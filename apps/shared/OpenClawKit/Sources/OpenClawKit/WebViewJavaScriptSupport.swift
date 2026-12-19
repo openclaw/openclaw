@@ -36,8 +36,6 @@ public enum WebViewJavaScriptSupport {
 
     static func evaluationResultString(_ result: Any?) -> String {
         guard let result else { return "" }
-        // WebKit bridges JavaScript booleans and numbers through NSNumber.
-        // Preserve the Boolean contract before generic numeric description.
         if let number = result as? NSNumber,
            CFGetTypeID(number) == CFBooleanGetTypeID()
         {

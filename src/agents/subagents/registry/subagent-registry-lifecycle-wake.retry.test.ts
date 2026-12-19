@@ -156,7 +156,6 @@ describe("requester settle retry lifetime", () => {
           "sessions.json",
         ),
       };
-      // A compaction successor replaced the transcript that admitted the yield.
       await upsertSessionEntryCore(requester, {
         sessionId: "successor",
         lifecycleRevision: "rev-2",
@@ -342,11 +341,6 @@ describe("requester settle retry lifetime", () => {
     },
   );
 
-  // Production: a Stop during the resumed turn retired the wake after the result was committed
-  // to the requester transcript, and the row stayed `pending` with nothing left to deliver it.
-  // A yielded cohort can also hold a member that was never owed a result; it keeps its status.
-  // An uncommitted result has no stored value for "retired by a Stop": it stays pending, and
-  // the retirement suppresses its completion delivery.
   it.each([
     {
       name: "a committed owed result",
@@ -363,7 +357,6 @@ describe("requester settle retry lifetime", () => {
       expected: "pending",
     },
     {
-      // A stored row without the field is owed, as ensureDeliveryState defaults it.
       name: "a committed result with no owed flag",
       status: "pending",
       expects: undefined,
@@ -397,7 +390,6 @@ describe("requester settle retry lifetime", () => {
           const stored = storedRun(input);
           expect(stored?.requesterSettleWake).toBeUndefined();
           expect(stored?.delivery?.status).toBe(expected);
-          // The delivered facts too: a row the codec reads back as not_required must not claim them.
           const delivered = expected === "delivered";
           expect(stored?.delivery?.disposition).toBe(delivered ? "delivered" : undefined);
           expect(typeof stored?.delivery?.deliveredAt).toBe(delivered ? "number" : "undefined");
@@ -598,7 +590,6 @@ describe("requester settle retry lifetime", () => {
               batchRunIds,
             });
           }
-          // No child changes again; the existing sweep must adopt the retained receipt.
           await driver.sweep();
         }
         expect(settlementWrites).toBe(failures + 1);

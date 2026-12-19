@@ -31,7 +31,6 @@ function readChannelMentionSource(value: unknown) {
       : undefined
     : transport?.accountId;
   const provenance = asOptionalRecord(message?.provenance);
-  // These are captured source facts, never text or the mutable session reply route.
   if (
     message?.role !== "user" ||
     message.display === false ||
@@ -50,7 +49,6 @@ function readChannelMentionSource(value: unknown) {
   return { message, channelId, accountId, parse };
 }
 
-/** Shared live fanout must defer person labels to each reader's authorized history view. */
 export function requiresChannelMentionDisplayRead(value: unknown): boolean {
   const source = readChannelMentionSource(value);
   if (!source) {
@@ -73,7 +71,6 @@ export function requiresChannelMentionDisplayRead(value: unknown): boolean {
   );
 }
 
-/** A presentation snapshot only: no transcript writes, recipients, or authority. */
 export function createChannelMentionProjector(
   context: Pick<GatewayRequestContext, "mentionInbox">,
   client: GatewayClient | null,
@@ -111,7 +108,6 @@ export function createChannelMentionProjector(
               const profileId = profiles.get(key);
               const label = (profileId ? names.get(profileId) : undefined) ?? ref.fallbackLabel;
               if (label) {
-                // The label is literal text even when it contains HTML or Markdown.
                 const literal = "@" + escapeHtml(label.replace(/[\\`*_{}[\]()#+.!|~-]/gu, "\\$&"));
                 displayed = displayed.slice(0, ref.start) + literal + displayed.slice(ref.end);
               }
@@ -157,8 +153,6 @@ export function createChannelMentionProjector(
       const profileIds = [
         ...new Set([...profiles.values()].filter((id): id is string => Boolean(id))),
       ];
-      // The directory owner checks this viewer and session. This read does not record
-      // involvement or notify anyone; an invisible/unlinked person keeps the source fallback.
       if (profileIds.length && context.mentionInbox) {
         await context.mentionInbox.mentionable(
           client,

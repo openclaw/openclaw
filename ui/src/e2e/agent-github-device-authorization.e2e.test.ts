@@ -91,7 +91,6 @@ suite.define(() => {
           .poll(async () => (await gateway.getRequests("users.self")).length)
           .toBeGreaterThan(identityReads);
         await heading.waitFor();
-        // Check the reconnected layout after the browser has painted the section.
         await page.evaluate(
           () =>
             new Promise<void>((resolve) => {
@@ -121,7 +120,6 @@ suite.define(() => {
         });
         await page.goto(`${suite.server.baseUrl}settings/profile`);
         const section = page.locator("#settings-profile-github-connections");
-        // Longer explanations stay one click away.
         const helpButton = section.locator(".settings-section__help-button");
         await helpButton.click();
         const help = page.locator(".settings-section__help-panel");

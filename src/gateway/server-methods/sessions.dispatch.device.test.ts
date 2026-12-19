@@ -6,6 +6,7 @@ import {
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { registerAgentHarness } from "../../agents/harness/registry.js";
 import type { PairedDevice } from "../../infra/device-pairing.types.js";
+import { NODE_WORKER_SANDBOX_EXEC_VERSION } from "../../infra/node-runner-inventory.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import {
   getActivePluginRegistry,
@@ -41,17 +42,35 @@ import {
 } from "./sessions-dispatch.test-support.js";
 import { registerNativeDeviceDispatchTests } from "./sessions.dispatch.native-device.suite.js";
 
-// Install session-store fixtures before environment handlers load their session accessors.
 const environmentMethods = await import("./environments.js");
 const dispatchTestMocks = getDispatchTestMocks();
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
   afterEach(async () => {
-    // Automatic session maintenance can retain shared-state readers after dispatch returns.
     await closeOpenClawAgentDatabasesAsync();
     await closeStateDatabaseForTest();
     cleanup();
   });
 });
+
+const SLOT_RUNTIME_ID = "slot-runtime";
+
+// OpenClaw device placements run their turn on the Gateway and consume no worker slot; a plugin
+// harness that declares slot use keeps capacity-aware Auto selection reachable.
+function useSlotDeviceSession(sessionId = dispatchTestSessionId): void {
+  registerAgentHarness({
+    id: SLOT_RUNTIME_ID,
+    label: "Slot runtime",
+    cloudPlacement: {
+      mode: "remote-exec",
+      devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
+    },
+    supports: () => ({ supported: true }),
+    runAttempt: async () => {
+      throw new Error("not used");
+    },
+  });
+  useDeviceSession(SLOT_RUNTIME_ID, sessionId);
+}
 
 function useDeviceSession(agentRuntimeOverride?: string, sessionId = dispatchTestSessionId): void {
   dispatchTestMocks.resolveTarget.mockReturnValue(
@@ -105,6 +124,7 @@ function connectedNode(deviceId: string, available: number): NodeWorkerSuperviso
       capacity: { total: Math.max(2, available), available },
       capturedExecPolicy: true,
       promptContext: 1,
+      sandboxExec: NODE_WORKER_SANDBOX_EXEC_VERSION,
     },
     commands: ["system.run"],
   });
@@ -217,6 +237,7 @@ describe("sessions.dispatch device targets", () => {
     );
 
     it("spreads six concurrent Auto dispatches across three two-slot nodes", async () => {
+      useSlotDeviceSession();
       const nodes = ["first", "second", "third"].map((id) => connectedNode(id, 2));
       vi.spyOn(environmentMethods, "listGatewayEnvironments").mockResolvedValue(
         deviceEnvironments(nodes),
@@ -224,6 +245,11 @@ describe("sessions.dispatch device targets", () => {
       dispatchTestMocks.resolveTarget.mockImplementation(({ key }: { key: string }) => {
         const target = makeSessionTarget({
           sessionId: key,
+          agentHarnessId: SLOT_RUNTIME_ID,
+          agentRuntimeOverride: SLOT_RUNTIME_ID,
+          modelSelectionLocked: true,
+          modelOverride: "gpt-test",
+          providerOverride: "openai",
           worktree: { id: key, branch: "test", repoRoot: "/repo" },
         });
         return {
@@ -328,7 +354,7 @@ describe("sessions.dispatch device targets", () => {
     ])(
       "tries the next host when the first $name before dispatch",
       async ({ unavailableReason }) => {
-        useDeviceSession();
+        useSlotDeviceSession();
         const nodes = [connectedNode("first", 3), connectedNode("second", 2)];
         vi.spyOn(environmentMethods, "listGatewayEnvironments").mockResolvedValue(
           deviceEnvironments(nodes),
@@ -400,13 +426,11 @@ describe("sessions.dispatch device targets", () => {
       async ({ afterAllocation, destroyFails, generation }) => {
         const root = tempDirs.make("openclaw-auto-device-retry-");
         if (afterAllocation) {
-          // Exercise maintenance against warm shared preferences, as in a running Gateway.
           openOpenClawStateDatabase();
         }
         const database = openOpenClawStateDatabase({ env: { OPENCLAW_STATE_DIR: root } });
         const placements = createWorkerSessionPlacementStore({ database, now: () => 1_000 });
         const first = await createHarness(database, placements, { destroyFails });
-        // Pre-allocation failure advances twice; allocated teardown adds another generation.
         const second = await createHarness(database, placements, {
           environmentGeneration: generation,
         });
@@ -455,7 +479,6 @@ describe("sessions.dispatch device targets", () => {
               sharedHost: true,
             };
           });
-          // Attachment resets the synthetic environment; preserve its paired-device binding.
           const attach = vi.mocked(harness.environments.attachSession).getMockImplementation()!;
           vi.mocked(harness.environments.attachSession).mockImplementation(async (...args) => {
             const credential = await attach(...args);
@@ -473,7 +496,7 @@ describe("sessions.dispatch device targets", () => {
                 : undefined,
         };
         bindDeviceWorkerAvailability(environments, availability);
-        useDeviceSession(undefined, "session-1");
+        useSlotDeviceSession("session-1");
         const respond = await invokeSessionDispatch(
           makeDispatchTestContext({
             nodeRegistry: {
@@ -683,7 +706,7 @@ describe("sessions.dispatch device targets", () => {
       });
       bindDeviceWorkerAvailability(harness.environments, runtime.resolveAvailability);
 
-      useDeviceSession();
+      useSlotDeviceSession();
       const respond = await invokeSessionDispatch(
         makeDispatchTestContext({
           workerPlacementDispatchService: harness.service,

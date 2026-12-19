@@ -204,7 +204,6 @@ export async function handleFeishuCommentEvent(
     dmScope: "per-account-channel-peer",
   });
   const bodyForAgent = `[message_id: ${turn.messageId}]\n${turn.prompt}`;
-  // Thread context stays in the prompt; only the event sender's own text can run commands.
   const rawBody = turn.senderReplyText ?? "";
   const conversationLabel = turn.documentTitle
     ? `Feishu comment · ${turn.documentTitle}`
@@ -235,7 +234,6 @@ export async function handleFeishuCommentEvent(
     reply: {
       to: commentTarget,
       originatingTo: commentTarget,
-      // Comment-aware tools use the inbound reply id as the native thread id.
       messageThreadId: turn.replyId,
     },
     message: { body: bodyForAgent, bodyForAgent, rawBody, commandBody: rawBody },

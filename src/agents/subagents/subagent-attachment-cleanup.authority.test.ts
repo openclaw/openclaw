@@ -1,6 +1,6 @@
 import type { RootRemoveOptions } from "@openclaw/fs-safe/root";
 import { beforeEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { cleanupMaterializedSubagentAttachments } from "./subagent-attachment-cleanup.js";
 
 const mocks = vi.hoisted(() => ({ root: vi.fn() }));
@@ -39,13 +39,11 @@ it("does not admit attachment removal after its original owner loses cleanup aut
 it.each([true, false])(
   "rechecks attachment cleanup authority at the maintained mutation boundary (current=%s)",
   async (remainsCurrent) => {
-    const entered = createDeferred();
-    const ready = createDeferred();
+    const gate = createEnteredGate();
     const mutate = vi.fn();
     let current = true;
     const remove = vi.fn(async (_path: string, options: RootRemoveOptions = {}) => {
-      entered.resolve();
-      await ready.promise;
+      await gate.hold();
       options.assertBeforeMutation?.();
       mutate();
     });
@@ -53,12 +51,12 @@ it.each([true, false])(
     const request = { childSessionKey, attachmentId, isCurrent: () => current };
     const operation = cleanupMaterializedSubagentAttachments(request);
     try {
-      await entered.promise;
+      await gate.entered;
       current = remainsCurrent;
       const settled = remainsCurrent
         ? expect(operation).resolves.toBeUndefined()
         : expect(operation).rejects.toThrow("cleanup owner is no longer current");
-      ready.resolve();
+      gate.release();
       await settled;
       expect(remove).toHaveBeenCalledExactlyOnceWith(
         attachmentId,
@@ -66,7 +64,7 @@ it.each([true, false])(
       );
       expect(mutate).toHaveBeenCalledTimes(remainsCurrent ? 1 : 0);
     } finally {
-      ready.resolve();
+      gate.release();
       await operation.catch(() => {});
     }
   },

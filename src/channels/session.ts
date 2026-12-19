@@ -7,19 +7,20 @@ const loadInboundSessionRuntime = createLazyRuntimeModule(
   () => import("../config/sessions/inbound.runtime.js"),
 );
 
-function shouldSkipPinnedMainDmRouteUpdate(
-  pin: InboundLastRouteUpdate["mainDmOwnerPin"] | undefined,
-): boolean {
+/** Main session key whose route this turn must keep because the sender is not the pinned owner. */
+export function resolvePinnedMainDmRouteSessionKey(
+  update: InboundLastRouteUpdate | undefined,
+): string | undefined {
+  const pin = update?.mainDmOwnerPin;
   if (!pin) {
-    return false;
+    return undefined;
   }
   const owner = normalizeLowercaseStringOrEmpty(pin.ownerRecipient);
   const sender = normalizeLowercaseStringOrEmpty(pin.senderRecipient);
   if (!owner || !sender || owner === sender) {
-    return false;
+    return undefined;
   }
-  pin.onSkip?.({ ownerRecipient: pin.ownerRecipient, senderRecipient: pin.senderRecipient });
-  return true;
+  return normalizeSessionKeyPreservingOpaquePeerIds(update.sessionKey);
 }
 
 export async function recordInboundSession(
@@ -27,15 +28,20 @@ export async function recordInboundSession(
 ): Promise<void> {
   const { storePath, sessionKey, ctx, groupResolution, createIfMissing } = params;
   const canonicalSessionKey = normalizeSessionKeyPreservingOpaquePeerIds(sessionKey);
+  const update = params.updateLastRoute;
+  const pinnedSessionKey = resolvePinnedMainDmRouteSessionKey(update);
   const runtime = await loadInboundSessionRuntime();
-  const write = runtime.recordInboundSessionMeta({
-    storePath,
-    sessionKey: canonicalSessionKey,
-    ctx,
-    groupResolution,
-    createIfMissing,
-    assertCommitAllowed: params.assertAuthority,
-  });
+  const write = runtime.recordInboundSessionMeta(
+    {
+      storePath,
+      sessionKey: canonicalSessionKey,
+      ctx,
+      groupResolution,
+      createIfMissing,
+      assertCommitAllowed: params.assertAuthority,
+    },
+    { keepDeliveryRoute: pinnedSessionKey === canonicalSessionKey },
+  );
   const metaTask = write.catch(async (err: unknown) => {
     try {
       await Promise.resolve(params.onRecordError(err));
@@ -52,11 +58,12 @@ export async function recordInboundSession(
     }
   });
 
-  const update = params.updateLastRoute;
   if (!update) {
     return;
   }
-  if (shouldSkipPinnedMainDmRouteUpdate(update.mainDmOwnerPin)) {
+  const pin = update.mainDmOwnerPin;
+  if (pinnedSessionKey && pin) {
+    pin.onSkip?.({ ownerRecipient: pin.ownerRecipient, senderRecipient: pin.senderRecipient });
     return;
   }
   const targetSessionKey = normalizeSessionKeyPreservingOpaquePeerIds(update.sessionKey);

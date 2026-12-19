@@ -12,13 +12,12 @@ import {
   isUiGlobalSessionKey,
   normalizeAgentId,
   resolveUiSelectedSessionAgentId,
-  resolveUiConversationIdentity,
 } from "../../lib/sessions/session-key.ts";
 import { assertUploadsEnabled } from "../../lib/uploads.ts";
 import { buildChatApiAttachments } from "./attachment-api.ts";
 import { isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import { chatProviderReviewRow } from "./chat-provider-review.ts";
+import { chatProviderReviewRow, storedChatProviderReviewRow } from "./chat-provider-review.ts";
 import { normalizeChatSendAck, type ChatSendAck } from "./chat-send-ack.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { reconcileChatAccessProgram } from "./chat-session.ts";
@@ -28,6 +27,7 @@ export async function requestChatSend(
   state: ChatHost,
   params: {
     message: string;
+    detachedCommand?: true;
     appContext?: ChatAppContextAttachment[];
     workContext?: ChatWorkContext;
     mentions?: readonly HumanMention[];
@@ -39,9 +39,11 @@ export async function requestChatSend(
     intent?: ChatSendIntent;
     useTalkSettings?: true;
     sessionId?: string;
+    expectedSessionId?: string;
+    requireIdle?: true;
+    retryAbortedAttempt?: string;
     replyToId?: string;
     expectedLeafEntryId?: string | null;
-    /** Text came from an agent-authored widget prompt; commands are never interpreted. */
     widgetPrompt?: true;
   },
 ): Promise<ChatSendAck> {
@@ -79,7 +81,7 @@ export async function requestChatSend(
   );
   const request = chatOutboxOwner(state).admissions.beginRequest(
     state,
-    resolveUiConversationIdentity(state, sessionKey, selectedAgentId),
+    { sessionKey, agentId: selectedAgentId },
     params.runId,
   );
   let payload: unknown;
@@ -106,6 +108,11 @@ export async function requestChatSend(
           ? { agentId: selectedAgentId }
           : {}),
         ...(sessionId ? { sessionId } : {}),
+        ...(params.requireIdle ? { requireIdle: true } : {}),
+        ...(params.requireIdle && params.retryAbortedAttempt
+          ? { retryAbortedAttempt: params.retryAbortedAttempt }
+          : {}),
+        ...(params.expectedSessionId ? { expectedSessionId: params.expectedSessionId } : {}),
         ...(controlUiReconnectResume ? { __controlUiReconnectResume: true } : {}),
         message: params.message,
         ...(params.workContext ? { workContext: params.workContext } : {}),
@@ -123,11 +130,10 @@ export async function requestChatSend(
         idempotencyKey: params.runId,
         attachments,
       },
-      // Audio transcription precedes admission; cancellation and connection lifetime
-      // still own that wait. Text retains the bounded startup admission deadline.
       {
-        timeoutMs: hasAudio ? null : GATEWAY_STARTUP_ADMISSION_WAIT_MS,
+        timeoutMs: hasAudio && !params.detachedCommand ? null : GATEWAY_STARTUP_ADMISSION_WAIT_MS,
         signal: request.signal,
+        ...(params.detachedCommand ? { detachedCommand: true } : {}),
         retainSentResultOnAbort: true,
       },
     );
@@ -138,6 +144,18 @@ export async function requestChatSend(
     state.reconnectResumeSessionId = null;
   }
   return normalizeChatSendAck(payload, params.runId);
+}
+
+// Stored scopes aggregate blockers only; live metadata repair keeps its exact row owner.
+export async function requestStoredChatSend(
+  state: ChatHost,
+  params: Parameters<typeof requestChatSend>[1],
+): Promise<ChatSendAck> {
+  const key = params.sessionKey ?? state.sessionKey;
+  if (storedChatProviderReviewRow(state, key, params.agentId)?.providerReview) {
+    throw new Error(t("chat.providerReview.pausedBody"));
+  }
+  return requestChatSend(state, params);
 }
 
 export function resolveDisplayedLeafEntryId(state: ChatState): string | null | undefined {

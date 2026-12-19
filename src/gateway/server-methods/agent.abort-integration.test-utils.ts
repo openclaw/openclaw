@@ -1,6 +1,6 @@
-// Imported by agent.test.ts to keep its mocked suite in one Vitest module graph.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
 import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
 import { runSessionMutation } from "../../sessions/session-controller.lifecycle.js";
 import {
@@ -25,6 +25,11 @@ import { registerAgentAbortSubagentTests } from "./agent.abort-subagents.test-ut
 import { registerAgentPreDispatchFailureTests } from "./agent.pre-dispatch-failure.test-utils.js";
 import { registerAgentGlobalGoalEventTest } from "./agent.session-events.test-utils.js";
 import {
+  addressedSessionParams,
+  sessionParams,
+  telegramFollowupParams,
+} from "./agent.session-fixtures.test-support.js";
+import {
   createElevatedExecApprovalFixture,
   mockTelegramSessionEntry,
   getAgentTestMocks,
@@ -40,6 +45,7 @@ import {
   backendGatewayClient,
   mockMainSessionEntry,
   invokeAgent,
+  mainAgentParams,
   describe1BeforeEach0,
   describe1AfterEach1,
   prime,
@@ -47,7 +53,7 @@ import {
 import { getAgentTestStorePath } from "./agent.user-turn-recorder.test-support.js";
 import { handleChatAbortRequest } from "./chat-abort-handler.js";
 import { handleDirectExternalChatSend } from "./chat-send-external-entry.js";
-import type { GatewayRequestContext } from "./types.js";
+import type { GatewayRequestContext, GatewayRequestHandlerOptions } from "./types.js";
 
 const mocks = getAgentTestMocks();
 
@@ -55,6 +61,40 @@ type HeldAgentResult = {
   payloads: Array<{ text: string }>;
   meta: { durationMs: number };
 };
+
+function sendChatAbort(
+  context: GatewayRequestContext,
+  respond: GatewayRequestHandlerOptions["respond"],
+  params: GatewayRequestHandlerOptions["params"],
+  client: GatewayRequestHandlerOptions["client"],
+  id = "abort-req",
+) {
+  return handleChatAbortRequest({
+    params,
+    respond,
+    context,
+    req: { type: "req", id, method: "chat.abort" },
+    client,
+    isWebchatConnect: () => false,
+  });
+}
+
+function expectTerminalTimeout(
+  respond: ReturnType<typeof vi.fn>,
+  runId: string,
+  stopReason: "rpc" | "stop",
+  fields: { timeoutPhase?: string; providerStarted?: boolean } = {},
+) {
+  const finalResponse = respond.mock.calls.find(
+    (call: unknown[]) => (call[1] as { status?: unknown } | undefined)?.status === "timeout",
+  );
+  expectRecordFields(requireValue(finalResponse, "terminal response missing")[1], {
+    runId,
+    status: "timeout",
+    stopReason,
+    ...fields,
+  });
+}
 
 function holdFirstMainSessionWrite() {
   let releaseSessionWrite: (() => void) | undefined;
@@ -171,19 +211,11 @@ describe("gateway agent handler chat.abort integration", () => {
     const context = makeContext();
     const runId = "idem-abort-register";
     try {
-      await invokeAgent(
-        {
-          message: "hi",
-          agentId: "main",
-          sessionKey: "agent:main:main",
-          idempotencyKey: runId,
-        },
-        {
-          context,
-          reqId: runId,
-          client: { ...operatorWriteCliClient(), connId: "conn-1" },
-        },
-      );
+      await invokeAgent(mainAgentParams("hi", runId), {
+        context,
+        reqId: runId,
+        client: { ...operatorWriteCliClient(), connId: "conn-1" },
+      });
 
       const entry = rpcSourceTesting.get(runId);
       const abortEntry = requireValue(entry, "chat abort entry missing");
@@ -214,15 +246,12 @@ describe("gateway agent handler chat.abort integration", () => {
     const context = makeContext();
     const respond = vi.fn();
     const runId = "idem-yield-before-dispatch";
-    const pending = invokeAgent(
-      {
-        message: "hi",
-        agentId: "main",
-        sessionKey: "agent:main:main",
-        idempotencyKey: runId,
-      },
-      { context, respond, reqId: runId, flushDispatch: false },
-    );
+    const pending = invokeAgent(mainAgentParams("hi", runId), {
+      context,
+      respond,
+      reqId: runId,
+      flushDispatch: false,
+    });
     await pending;
 
     expect(mockCallArg(respond)).toBe(true);
@@ -261,15 +290,12 @@ describe("gateway agent handler chat.abort integration", () => {
     const context = makeContext();
     const respond = vi.fn();
     const runId = "idem-abort-before-dispatch";
-    const pending = invokeAgent(
-      {
-        message: "hi",
-        agentId: "main",
-        sessionKey: "agent:main:main",
-        idempotencyKey: runId,
-      },
-      { context, respond, reqId: runId, flushDispatch: false },
-    );
+    const pending = invokeAgent(mainAgentParams("hi", runId), {
+      context,
+      respond,
+      reqId: runId,
+      flushDispatch: false,
+    });
     await pending;
     expect(respond).toHaveBeenCalled();
     expect(mocks.agentCommand).not.toHaveBeenCalled();
@@ -282,14 +308,7 @@ describe("gateway agent handler chat.abort integration", () => {
     const active = requireValue(rpcSourceTesting.get(runId), "active run missing");
 
     const abortRespond = vi.fn();
-    await handleChatAbortRequest({
-      params: { sessionKey: "agent:main:main", runId },
-      respond: abortRespond as never,
-      context,
-      req: { type: "req", id: "abort-req", method: "chat.abort" },
-      client: null,
-      isWebchatConnect: () => false,
-    });
+    await sendChatAbort(context, abortRespond, { sessionKey: "agent:main:main", runId }, null);
 
     expectRecordFields(mockCallArg(abortRespond, 0, 1), {
       aborted: true,
@@ -312,21 +331,11 @@ describe("gateway agent handler chat.abort integration", () => {
       timeoutPhase: "queue",
       providerStarted: false,
     });
-    const finalResponse = respond.mock.calls.find(
-      (call: unknown[]) => (call[1] as { status?: unknown } | undefined)?.status === "timeout",
-    );
-    expectRecordFields(requireValue(finalResponse, "terminal response missing")[1], {
-      runId,
-      status: "timeout",
-      stopReason: "rpc",
-      timeoutPhase: "queue",
-      providerStarted: false,
-    });
+    expectTerminalTimeout(respond, runId, "rpc", { timeoutPhase: "queue", providerStarted: false });
   });
 
   it("preserves stop-command reason when /stop lands during the accepted ack yield", async () => {
     prime();
-    // Keep the ACK yield pending while Stop reads durable retry state.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     mocks.agentCommand.mockResolvedValueOnce({
       payloads: [{ text: "unexpected dispatch" }],
@@ -336,15 +345,12 @@ describe("gateway agent handler chat.abort integration", () => {
     const context = makeContext();
     const respond = vi.fn();
     const runId = "idem-stop-before-dispatch";
-    await invokeAgent(
-      {
-        message: "hi",
-        agentId: "main",
-        sessionKey: "agent:main:main",
-        idempotencyKey: runId,
-      },
-      { context, respond, reqId: runId, flushDispatch: false },
-    );
+    await invokeAgent(mainAgentParams("hi", runId), {
+      context,
+      respond,
+      reqId: runId,
+      flushDispatch: false,
+    });
 
     expectRecordFields(mockCallArg(respond, 0, 1), {
       runId,
@@ -384,14 +390,7 @@ describe("gateway agent handler chat.abort integration", () => {
       summary: "aborted",
       stopReason: "stop",
     });
-    const finalResponse = respond.mock.calls.find(
-      (call: unknown[]) => (call[1] as { status?: unknown } | undefined)?.status === "timeout",
-    );
-    expectRecordFields(requireValue(finalResponse, "terminal response missing")[1], {
-      runId,
-      status: "timeout",
-      stopReason: "stop",
-    });
+    expectTerminalTimeout(respond, runId, "stop");
   });
 
   it.each([
@@ -423,12 +422,7 @@ describe("gateway agent handler chat.abort integration", () => {
         ? { ...operatorWriteCliClient(), connId: "preaccept-owner" }
         : null;
       const pending = invokeAgent(
-        {
-          message: "hi",
-          agentId: "main",
-          sessionKey: requestedSessionKey,
-          idempotencyKey: runId,
-        },
+        addressedSessionParams("hi", "main", requestedSessionKey, runId),
         { context, respond, client: ownerClient, reqId: runId, flushDispatch: false },
       );
       let cancellation: Promise<void> | undefined;
@@ -448,14 +442,12 @@ describe("gateway agent handler chat.abort integration", () => {
         }
 
         const abortRespond = vi.fn();
-        cancellation = handleChatAbortRequest({
-          params: { sessionKey: requestedSessionKey, ...(exactRun ? { runId } : {}) },
-          respond: abortRespond as never,
+        cancellation = sendChatAbort(
           context,
-          req: { type: "req", id: "abort-req", method: "chat.abort" },
-          client: ownerClient,
-          isWebchatConnect: () => false,
-        });
+          abortRespond,
+          { sessionKey: requestedSessionKey, ...(exactRun ? { runId } : {}) },
+          ownerClient,
+        );
         await cancellation;
         expect(source.input.abortSignal.aborted).toBe(true);
         expect(rpcSourceTesting.get(runId)).toBe(source);
@@ -479,15 +471,7 @@ describe("gateway agent handler chat.abort integration", () => {
 
         expect(mocks.agentCommand).not.toHaveBeenCalled();
         expect(rpcSourceTesting.has(runId)).toBe(false);
-        const finalResponse = respond.mock.calls.find(
-          (call: unknown[]) => (call[1] as { status?: unknown } | undefined)?.status === "timeout",
-        );
-        expectRecordFields(requireValue(finalResponse, "terminal response missing")[1], {
-          runId,
-          status: "timeout",
-          stopReason: "rpc",
-          ...terminalFields,
-        });
+        expectTerminalTimeout(respond, runId, "rpc", terminalFields);
       } finally {
         const settlement = captureAgentRunSettlement(runId);
         agentResult.resolve({ payloads: [], meta: { durationMs: 1 } });
@@ -539,15 +523,12 @@ describe("gateway agent handler chat.abort integration", () => {
     const context = makeContext();
     const respond = vi.fn();
     const runId = "idem-selected-global-alias-abort-before-registration";
-    const pending = invokeAgent(
-      {
-        message: "hi",
-        agentId: "work",
-        sessionKey: requestedSessionKey,
-        idempotencyKey: runId,
-      },
-      { context, respond, reqId: runId, flushDispatch: false },
-    );
+    const pending = invokeAgent(addressedSessionParams("hi", "work", requestedSessionKey, runId), {
+      context,
+      respond,
+      reqId: runId,
+      flushDispatch: false,
+    });
     let cancellation: Promise<void> | undefined;
     try {
       await waitForAssertion(() => expect(sessionWriteCalls).toBe(1));
@@ -564,14 +545,13 @@ describe("gateway agent handler chat.abort integration", () => {
       });
 
       const abortRespond = vi.fn();
-      cancellation = handleChatAbortRequest({
-        params: { sessionKey: "global", agentId: "work", runId },
-        respond: abortRespond as never,
+      cancellation = sendChatAbort(
         context,
-        req: { type: "req", id: "abort-selected-global-alias-req", method: "chat.abort" },
-        client: null,
-        isWebchatConnect: () => false,
-      });
+        abortRespond,
+        { sessionKey: "global", agentId: "work", runId },
+        null,
+        "abort-selected-global-alias-req",
+      );
       await cancellation;
       expect(source.input.abortSignal.aborted).toBe(true);
       expect(rpcSourceTesting.get(runId)).toBe(source);
@@ -596,14 +576,7 @@ describe("gateway agent handler chat.abort integration", () => {
 
       expect(mocks.agentCommand).not.toHaveBeenCalled();
       expect(rpcSourceTesting.has(runId)).toBe(false);
-      const finalResponse = respond.mock.calls.find(
-        (call: unknown[]) => (call[1] as { status?: unknown } | undefined)?.status === "timeout",
-      );
-      expectRecordFields(requireValue(finalResponse, "terminal response missing")[1], {
-        runId,
-        status: "timeout",
-        stopReason: "rpc",
-      });
+      expectTerminalTimeout(respond, runId, "rpc");
     } finally {
       const settlement = captureAgentRunSettlement(runId);
       agentResult.resolve({ payloads: [], meta: { durationMs: 1 } });
@@ -625,15 +598,12 @@ describe("gateway agent handler chat.abort integration", () => {
     const context = makeContext();
     const respond = vi.fn();
     const runId = "idem-stop-before-registration";
-    const pending = invokeAgent(
-      {
-        message: "hi",
-        agentId: "main",
-        sessionKey: requestedSessionKey,
-        idempotencyKey: runId,
-      },
-      { context, respond, reqId: runId, flushDispatch: false },
-    );
+    const pending = invokeAgent(addressedSessionParams("hi", "main", requestedSessionKey, runId), {
+      context,
+      respond,
+      reqId: runId,
+      flushDispatch: false,
+    });
     let cancellation: Promise<void> | undefined;
     try {
       await waitForAssertion(() => expect(sessionWrite.calls).toBe(1));
@@ -680,14 +650,7 @@ describe("gateway agent handler chat.abort integration", () => {
 
       expect(mocks.agentCommand).not.toHaveBeenCalled();
       expect(rpcSourceTesting.has(runId)).toBe(false);
-      const finalResponse = respond.mock.calls.find(
-        (call: unknown[]) => (call[1] as { status?: unknown } | undefined)?.status === "timeout",
-      );
-      expectRecordFields(requireValue(finalResponse, "terminal response missing")[1], {
-        runId,
-        status: "timeout",
-        stopReason: "stop",
-      });
+      expectTerminalTimeout(respond, runId, "stop");
     } finally {
       const settlement = captureAgentRunSettlement(runId);
       agentResult.resolve({ payloads: [], meta: { durationMs: 1 } });
@@ -742,14 +705,12 @@ describe("gateway agent handler chat.abort integration", () => {
       });
 
       const abortRespond = vi.fn();
-      cancellation = handleChatAbortRequest({
-        params: { sessionKey: "agent:main:main", runId },
-        respond: abortRespond as never,
+      cancellation = sendChatAbort(
         context,
-        req: { type: "req", id: "abort-req", method: "chat.abort" },
-        client: null,
-        isWebchatConnect: () => false,
-      });
+        abortRespond,
+        { sessionKey: "agent:main:main", runId },
+        null,
+      );
       await cancellation;
       expect(source.input.abortSignal.aborted).toBe(true);
       expect(rpcSourceTesting.get(runId)).toBe(source);
@@ -773,14 +734,7 @@ describe("gateway agent handler chat.abort integration", () => {
 
       expect(mocks.agentCommand).not.toHaveBeenCalled();
       expect(rpcSourceTesting.has(runId)).toBe(false);
-      const finalResponse = respond.mock.calls.find(
-        (call: unknown[]) => (call[1] as { status?: unknown } | undefined)?.status === "timeout",
-      );
-      expectRecordFields(requireValue(finalResponse, "terminal response missing")[1], {
-        runId,
-        status: "timeout",
-        stopReason: "rpc",
-      });
+      expectTerminalTimeout(respond, runId, "rpc");
     } finally {
       const settlement = captureAgentRunSettlement(runId);
       agentResult.resolve({ payloads: [], meta: { durationMs: 1 } });
@@ -906,14 +860,13 @@ describe("gateway agent handler chat.abort integration", () => {
       });
 
       const abortRespond = vi.fn();
-      cancellation = handleChatAbortRequest({
-        params: { sessionKey: "global", agentId: "work", runId },
-        respond: abortRespond as never,
+      cancellation = sendChatAbort(
         context,
-        req: { type: "req", id: "abort-selected-global-req", method: "chat.abort" },
-        client: null,
-        isWebchatConnect: () => false,
-      });
+        abortRespond,
+        { sessionKey: "global", agentId: "work", runId },
+        null,
+        "abort-selected-global-req",
+      );
       await cancellation;
       expect(source.input.abortSignal.aborted).toBe(true);
       expect(rpcSourceTesting.get(runId)).toBe(source);
@@ -938,14 +891,7 @@ describe("gateway agent handler chat.abort integration", () => {
 
       expect(mocks.agentCommand).not.toHaveBeenCalled();
       expect(rpcSourceTesting.has(runId)).toBe(false);
-      const finalResponse = respond.mock.calls.find(
-        (call: unknown[]) => (call[1] as { status?: unknown } | undefined)?.status === "timeout",
-      );
-      expectRecordFields(requireValue(finalResponse, "terminal response missing")[1], {
-        runId,
-        status: "timeout",
-        stopReason: "rpc",
-      });
+      expectTerminalTimeout(respond, runId, "rpc");
     } finally {
       const settlement = captureAgentRunSettlement(runId);
       agentResult.resolve({ payloads: [], meta: { durationMs: 1 } });
@@ -1009,14 +955,7 @@ describe("gateway agent handler chat.abort integration", () => {
       expect(rpcSourceTesting.has(runId)).toBe(false);
 
       const abortRespond = vi.fn();
-      await handleChatAbortRequest({
-        params: { sessionKey: "agent:main:main", runId },
-        respond: abortRespond as never,
-        context,
-        req: { type: "req", id: "abort-req", method: "chat.abort" },
-        client,
-        isWebchatConnect: () => false,
-      });
+      await sendChatAbort(context, abortRespond, { sessionKey: "agent:main:main", runId }, client);
 
       expectRecordFields(mockCallArg(abortRespond, 0, 1), {
         aborted: true,
@@ -1036,14 +975,7 @@ describe("gateway agent handler chat.abort integration", () => {
 
       expect(mocks.agentCommand).not.toHaveBeenCalled();
       expect(rpcSourceTesting.has(runId)).toBe(false);
-      const finalResponse = respond.mock.calls.find(
-        (call: unknown[]) => (call[1] as { status?: unknown } | undefined)?.status === "timeout",
-      );
-      expectRecordFields(requireValue(finalResponse, "terminal response missing")[1], {
-        runId,
-        status: "timeout",
-        stopReason: "rpc",
-      });
+      expectTerminalTimeout(respond, runId, "rpc");
     } finally {
       const settlement = captureAgentRunSettlement(runId);
       agentResult.resolve({ payloads: [], meta: { durationMs: 1 } });
@@ -1131,14 +1063,12 @@ describe("gateway agent handler chat.abort integration", () => {
     const context = makeContext();
     const respond = vi.fn();
     const runId = "idem-restart-during-session-write";
-    const pending = invokeAgent(
-      {
-        message: "hi",
-        sessionKey: "agent:main:main",
-        idempotencyKey: runId,
-      },
-      { context, respond, reqId: runId, flushDispatch: false },
-    );
+    const pending = invokeAgent(sessionParams("hi", "agent:main:main", runId), {
+      context,
+      respond,
+      reqId: runId,
+      flushDispatch: false,
+    });
     await waitForAssertion(() => expect(releaseSessionWrite).toBeTypeOf("function"));
 
     mocks.lifecycleGeneration = "post-restart-generation";
@@ -1170,19 +1100,12 @@ describe("gateway agent handler chat.abort integration", () => {
     const context = makeContext();
     const respond = vi.fn();
     const runId = "idem-restart-during-bare-reset";
-    const pending = invokeAgent(
-      {
-        message: "/reset",
-        sessionKey: "agent:main:main",
-        idempotencyKey: runId,
-      },
-      {
-        context,
-        respond,
-        reqId: runId,
-        client: operatorWriteCliClient(["operator.admin"]),
-      },
-    );
+    const pending = invokeAgent(sessionParams("/reset", "agent:main:main", runId), {
+      context,
+      respond,
+      reqId: runId,
+      client: operatorWriteCliClient(["operator.admin"]),
+    });
     await waitForAssertion(() => expect(releaseReset).toBeTypeOf("function"));
 
     mocks.lifecycleGeneration = "post-restart-generation";
@@ -1207,21 +1130,13 @@ describe("gateway agent handler chat.abort integration", () => {
     const context = makeContext();
     const respond = vi.fn();
     const runId = "idem-abort-before-registration-unauthorized";
-    const pending = invokeAgent(
-      {
-        message: "hi",
-        agentId: "main",
-        sessionKey: "agent:main:main",
-        idempotencyKey: runId,
-      },
-      {
-        context,
-        respond,
-        reqId: runId,
-        flushDispatch: false,
-        client: { ...operatorWriteCliClient(), connId: "owner-conn" },
-      },
-    );
+    const pending = invokeAgent(mainAgentParams("hi", runId), {
+      context,
+      respond,
+      reqId: runId,
+      flushDispatch: false,
+      client: { ...operatorWriteCliClient(), connId: "owner-conn" },
+    });
     try {
       await waitForAssertion(() => expect(sessionWrite.calls).toBe(1));
       const source = expectPreparingAgentSource(runId, {
@@ -1231,14 +1146,12 @@ describe("gateway agent handler chat.abort integration", () => {
       });
 
       const abortRespond = vi.fn();
-      await handleChatAbortRequest({
-        params: { sessionKey: "agent:main:main", runId },
-        respond: abortRespond as never,
+      await sendChatAbort(
         context,
-        req: { type: "req", id: "abort-req", method: "chat.abort" },
-        client: { ...operatorWriteCliClient(), connId: "other-conn" },
-        isWebchatConnect: () => false,
-      });
+        abortRespond,
+        { sessionKey: "agent:main:main", runId },
+        { ...operatorWriteCliClient(), connId: "other-conn" },
+      );
 
       expect(source.input.abortSignal.aborted).toBe(false);
       expect(rpcSourceTesting.get(runId)).toBe(source);
@@ -1331,14 +1244,12 @@ describe("gateway agent handler chat.abort integration", () => {
       );
 
       const abortRespond = vi.fn();
-      abortPending = handleChatAbortRequest({
-        params: { sessionKey: "agent:main:telegram:direct:123", runId },
-        respond: abortRespond as never,
+      abortPending = sendChatAbort(
         context,
-        req: { type: "req", id: "abort-req", method: "chat.abort" },
+        abortRespond,
+        { sessionKey: "agent:main:telegram:direct:123", runId },
         client,
-        isWebchatConnect: () => false,
-      });
+      );
 
       await abortPending;
       expect(source.input.abortSignal.aborted).toBe(true);
@@ -1363,13 +1274,7 @@ describe("gateway agent handler chat.abort integration", () => {
       await pending;
 
       const retryRespond = await invokeAgent(
-        {
-          message: "exec followup duplicate",
-          sessionKey: "agent:main:telegram:direct:123",
-          channel: "telegram",
-          idempotencyKey: secondRegistration.idempotencyKey,
-          internalRuntimeHandoffId: secondRegistration.handoffId,
-        },
+        telegramFollowupParams("exec followup duplicate", secondRegistration),
         {
           reqId: "exec-followup-preaccept-abort-2",
           client,
@@ -1477,13 +1382,11 @@ describe("gateway agent handler chat.abort integration", () => {
     prime();
     const agentResult = createDeferred<HeldAgentResult>();
     let settlement: Promise<void> | undefined;
-    let onExecutionStarted: (() => void | Promise<void>) | undefined;
-    mocks.agentCommand.mockImplementation(
-      (opts: { onExecutionStarted?: () => void | Promise<void> }) => {
-        onExecutionStarted = opts.onExecutionStarted;
-        return agentResult.promise;
-      },
-    );
+    let onExecutionStarted: AgentCommandGatewayIngressOpts["onExecutionStarted"];
+    mocks.agentCommand.mockImplementation((opts) => {
+      onExecutionStarted = opts.onExecutionStarted;
+      return agentResult.promise;
+    });
 
     const context = makeContext();
     const respond = vi.fn();
@@ -1547,13 +1450,11 @@ describe("gateway agent handler chat.abort integration", () => {
     await mutationStarted;
     const agentResult = createDeferred<HeldAgentResult>();
     let settlement: Promise<void> | undefined;
-    let onExecutionStarted: (() => void | Promise<void>) | undefined;
-    mocks.agentCommand.mockImplementation(
-      (opts: { onExecutionStarted?: () => void | Promise<void> }) => {
-        onExecutionStarted = opts.onExecutionStarted;
-        return agentResult.promise;
-      },
-    );
+    let onExecutionStarted: AgentCommandGatewayIngressOpts["onExecutionStarted"];
+    mocks.agentCommand.mockImplementation((opts) => {
+      onExecutionStarted = opts.onExecutionStarted;
+      return agentResult.promise;
+    });
     const context = makeContext();
     const respond = vi.fn();
     const admissionStartedAtMs = nowMs;
@@ -1624,23 +1525,11 @@ describe("gateway agent handler chat.abort integration", () => {
     const runId = "idem-abort-expires";
     const before = Date.now();
     try {
-      await invokeAgent(
-        {
-          message: "hi",
-          agentId: "main",
-          sessionKey: "agent:main:main",
-          idempotencyKey: runId,
-        },
-        { context, reqId: runId },
-      );
+      await invokeAgent(mainAgentParams("hi", runId), { context, reqId: runId });
       mocks.loadConfigReturn = {};
 
       const entry = rpcSourceTesting.get(runId);
       const abortEntry = requireValue(entry, "chat abort entry missing");
-      // 48h configured timeout must not be silently truncated to the 24h
-      // chat.send default cap baked into resolveChatRunExpiresAtMs. Assert
-      // at least 25h to leave headroom above the 24h cap; the expected
-      // value is ~48h.
       const TWENTY_FIVE_HOURS_MS = 25 * 60 * 60 * 1_000;
       expect(sourceExpiry(abortEntry) - before).toBeGreaterThan(TWENTY_FIVE_HOURS_MS);
     } finally {
@@ -1672,27 +1561,12 @@ describe("gateway agent handler chat.abort integration", () => {
     const context = makeContext();
     const runId = "idem-abort-snapshot-wins";
     try {
-      await invokeAgent(
-        {
-          message: "hi",
-          agentId: "main",
-          sessionKey: "agent:main:main",
-          idempotencyKey: runId,
-        },
-        { context, reqId: runId },
-      );
+      await invokeAgent(mainAgentParams("hi", runId), { context, reqId: runId });
 
       settlement = captureAgentRunSettlement(runId);
 
       const abortRespond = vi.fn();
-      abort = handleChatAbortRequest({
-        params: { sessionKey: "agent:main:main", runId },
-        respond: abortRespond as never,
-        context,
-        req: { type: "req", id: "abort-req", method: "chat.abort" },
-        client: null,
-        isWebchatConnect: () => false,
-      });
+      abort = sendChatAbort(context, abortRespond, { sessionKey: "agent:main:main", runId }, null);
       await Promise.race([abortObserved.promise, abort]);
       expect(capturedSignal?.aborted).toBe(true);
       expect(abortRespond).not.toHaveBeenCalled();
@@ -1749,27 +1623,12 @@ describe("gateway agent handler chat.abort integration", () => {
     const context = makeContext();
     const runId = "idem-abort-session";
     try {
-      await invokeAgent(
-        {
-          message: "hi",
-          agentId: "main",
-          sessionKey: "agent:main:main",
-          idempotencyKey: runId,
-        },
-        { context, reqId: runId },
-      );
+      await invokeAgent(mainAgentParams("hi", runId), { context, reqId: runId });
 
       settlement = captureAgentRunSettlement(runId);
 
       const abortRespond = vi.fn();
-      abort = handleChatAbortRequest({
-        params: { sessionKey: "agent:main:main" },
-        respond: abortRespond as never,
-        context,
-        req: { type: "req", id: "abort-req", method: "chat.abort" },
-        client: null,
-        isWebchatConnect: () => false,
-      });
+      abort = sendChatAbort(context, abortRespond, { sessionKey: "agent:main:main" }, null);
 
       await Promise.race([abortObserved.promise, abort]);
       expect(capturedSignal?.aborted).toBe(true);
@@ -1799,15 +1658,7 @@ describe("gateway agent handler chat.abort integration", () => {
 
     const context = makeContext();
     const runId = "idem-abort-cleanup-ok";
-    await invokeAgent(
-      {
-        message: "hi",
-        agentId: "main",
-        sessionKey: "agent:main:main",
-        idempotencyKey: runId,
-      },
-      { context, reqId: runId },
-    );
+    await invokeAgent(mainAgentParams("hi", runId), { context, reqId: runId });
 
     await waitForAssertion(() => {
       expect(rpcSourceTesting.has(runId)).toBe(false);
@@ -1824,15 +1675,7 @@ describe("gateway agent handler chat.abort integration", () => {
     const context = makeContext();
     const runId = "idem-abort-cleanup-persisting";
     try {
-      await invokeAgent(
-        {
-          message: "hi",
-          agentId: "main",
-          sessionKey: "agent:main:main",
-          idempotencyKey: runId,
-        },
-        { context, reqId: runId },
-      );
+      await invokeAgent(mainAgentParams("hi", runId), { context, reqId: runId });
 
       const entry = requireValue(rpcSourceTesting.get(runId), "chat abort entry missing");
       settlement = captureAgentRunSettlement(runId);
@@ -1863,15 +1706,7 @@ describe("gateway agent handler chat.abort integration", () => {
 
     const context = makeContext();
     const runId = "idem-abort-cleanup-err";
-    await invokeAgent(
-      {
-        message: "hi",
-        agentId: "main",
-        sessionKey: "agent:main:main",
-        idempotencyKey: runId,
-      },
-      { context, reqId: runId },
-    );
+    await invokeAgent(mainAgentParams("hi", runId), { context, reqId: runId });
 
     await waitForAssertion(() => {
       expect(rpcSourceTesting.has(runId)).toBe(false);
@@ -1904,15 +1739,7 @@ describe("gateway agent handler chat.abort integration", () => {
     mocks.registerAgentRunContext.mockClear();
     const respond = vi.fn();
 
-    await invokeAgent(
-      {
-        message: "hi",
-        agentId: "main",
-        sessionKey: "agent:main:main",
-        idempotencyKey: runId,
-      },
-      { context, reqId: runId, respond },
-    );
+    await invokeAgent(mainAgentParams("hi", runId), { context, reqId: runId, respond });
 
     expect(rpcSourceTesting.get(runId)).toBe(preExisting);
     expect(context.dedupe.has(`agent:${runId}`)).toBe(false);
@@ -2022,30 +1849,22 @@ describe("gateway agent handler chat.abort integration", () => {
     const context = makeContext();
     const runId = "idem-cached-accepted";
     try {
-      await invokeAgent(
-        {
-          message: "hi",
-          agentId: "main",
-          sessionKey: "agent:main:main",
-          idempotencyKey: runId,
-        },
-        { context, reqId: runId, flushDispatch: false },
-      );
+      await invokeAgent(mainAgentParams("hi", runId), {
+        context,
+        reqId: runId,
+        flushDispatch: false,
+      });
       expectRecordFields(context.dedupe.get(`agent:${runId}`)?.payload, {
         runId,
         status: "accepted",
         sessionKey: "agent:main:main",
       });
       const duplicateRespond = vi.fn();
-      await invokeAgent(
-        {
-          message: "hi again",
-          agentId: "main",
-          sessionKey: "agent:main:main",
-          idempotencyKey: runId,
-        },
-        { context, reqId: `${runId}-duplicate`, respond: duplicateRespond },
-      );
+      await invokeAgent(mainAgentParams("hi again", runId), {
+        context,
+        reqId: `${runId}-duplicate`,
+        respond: duplicateRespond,
+      });
       expect(mocks.agentCommand.mock.calls.length).toBe(0);
       expect(duplicateRespond).toHaveBeenCalledWith(
         true,

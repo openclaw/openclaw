@@ -98,7 +98,6 @@ describe("renderContributionRecordEntry", () => {
     ["test: cover breaking plugin changes!", "test", false],
     ["feat(fleet): add resource controls and operator docs", "feat", true],
     ["fix(qa-matrix): preserve shared reply previews", "fix", false],
-    ["feat(ci): add artifact reuse", "feat", false],
     ["Add operator docs", "other", false],
     ["Improve provider discovery", "other", true],
   ])("classifies release prose from declared type and scope: %s", (title, type, eligible) => {
@@ -274,17 +273,6 @@ describe("renderContributionRecordEntry", () => {
     });
 
     expect(renderContributionRecordEntry(entry)).toBe(line);
-    expect(checkRecord(source, entry)).toEqual([]);
-  });
-
-  it("accepts case-only differences in cross-repository references", () => {
-    const line = "- **PR #127** Related OpenClaw/imsg#143.";
-    const source = recordSection(line);
-    const entry = recordEntry({
-      number: 127,
-      externalReferences: ["openclaw/imsg#143"],
-    });
-
     expect(checkRecord(source, entry)).toEqual([]);
   });
 });

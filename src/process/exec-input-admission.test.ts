@@ -73,7 +73,7 @@ describe("child input admission", () => {
           ]),
           signal,
         );
-        active = false;
+        active = kind !== "retired";
         if (kind === "cancelled") {
           abort.abort(new Error("input cancelled"));
         }

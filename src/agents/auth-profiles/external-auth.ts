@@ -1,8 +1,3 @@
-/**
- * Runtime external auth profile overlays.
- * Combines provider plugin auth profiles with scoped external CLI credentials
- * and decides which runtime profiles may be persisted back to the store.
- */
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type {
   ProviderExternalAuthProfile,
@@ -46,8 +41,6 @@ function isExternalAuthProfileAllowed(
   explicitProfileIds: ReadonlySet<string> | undefined,
   env: NodeJS.ProcessEnv,
 ): boolean {
-  // A provider pin protects its declared auth from ambient takeover. Stored and explicitly
-  // bound profiles deliberately keep precedence; see runtime-plan/prepare-auth.test.ts.
   if (store.profiles[profile.profileId] || explicitProfileIds?.has(profile.profileId)) {
     return true;
   }
@@ -87,12 +80,10 @@ function hasScopedExternalCliOverlay(params?: ExternalCliOverlayOptions): boolea
   return Boolean(params?.externalCliProviderIds || params?.externalCliProfileIds);
 }
 
-/** Persist safe external CLI OAuth profiles that own their local profile slot. */
 export function syncPersistedExternalCliAuthProfiles(
   store: AuthProfileStore,
   params?: ExternalCliOverlayOptions,
 ): AuthProfileStore {
-  // MiniMax keeps its persisted external profile fresh without an explicit scope.
   if (
     !hasScopedExternalCliOverlay(params) &&
     store.profiles[MINIMAX_CLI_PROFILE_ID]?.type !== "oauth"
@@ -124,7 +115,6 @@ export function syncPersistedExternalCliAuthProfiles(
   return next ?? store;
 }
 
-// Only external-profile-dependent operations are bound.
 export function createExternalAuthRuntime(
   resolveExternalAuthProfilesWithPlugins: ProviderExternalAuthProfileResolver,
   withPreparedExternalAuthProfiles: WithPreparedExternalAuthProfiles,
@@ -175,7 +165,6 @@ export function createExternalAuthRuntime(
     return resolved;
   }
 
-  /** List runtime-only and persisted external auth profiles for this store. */
   function listRuntimeExternalAuthProfiles(params: {
     store: AuthProfileStore;
     agentDir?: string;
@@ -185,13 +174,11 @@ export function createExternalAuthRuntime(
     return Array.from(resolveExternalAuthProfiles(params).values());
   }
 
-  /** Overlay external auth profiles onto a cloned auth store for runtime use. */
   function overlayExternalAuthProfiles(
     store: AuthProfileStore,
     params?: { agentDir?: string; env?: NodeJS.ProcessEnv } & ExternalCliOverlayOptions,
   ): AuthProfileStore {
     const scoped = hasScopedExternalCliOverlay(params);
-    // Provider hooks own all runtime-only overlays; MiniMax CLI credentials are persisted.
     const refreshedProfileIds = new Set(store.runtimeExternalProfileIds ?? []);
     const base = removeRuntimeExternalProfileReferences({ store, profileIds: refreshedProfileIds });
     const resolved = resolveExternalAuthProfiles({

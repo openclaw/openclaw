@@ -73,7 +73,6 @@ export function shouldEmitSignalReactionNotification(params: {
     const normalizedAccount = accountId ? normalizeE164(accountId) : undefined;
     return targets.some((target) => {
       if (target.kind === "uuid") {
-        // UUID-only reaction payloads omit the phone identity carried by account.
         return [accountId, normalizedAccountUuid].some(
           (candidate) => candidate === target.id || candidate === `uuid:${target.id}`,
         );

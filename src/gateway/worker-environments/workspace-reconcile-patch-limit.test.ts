@@ -50,7 +50,6 @@ it("stops an oversized patch before its destination exceeds the byte budget", as
     const observer = typeof options === "object" ? options.onOutputChunk : undefined;
     const destination = argv.find((argument) => argument.startsWith("--output="))?.slice(9);
     const chunk = Buffer.alloc(MAX_RECONCILIATION_TOTAL_BYTES / 4, 0x61);
-    // Exercise both Git output modes: a post-generation stat cannot enforce this bound.
     for (let index = 0; index < 5; index += 1) {
       if (destination) {
         await fs.appendFile(destination, chunk);

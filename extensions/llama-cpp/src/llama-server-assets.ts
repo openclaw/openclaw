@@ -5,7 +5,6 @@ import { resolveLlamaCppDataDir } from "./defaults.js";
 export const CUSTOM_LLAMA_SERVER_GUIDE =
   "https://docs.openclaw.ai/plugins/llama-cpp#use-your-own-llama-server-build";
 
-// The binary build named by the upstream v1.1.0 stable release.
 export const LLAMA_SERVER_RELEASE = "b12774";
 export const LLAMA_SERVER_BUILD = 12_774;
 export const LLAMA_SERVER_COMMIT = "171527522610996f5f0acf12334e185156ca8f44";
@@ -54,11 +53,6 @@ const CUDA_ARCHIVE_LIMITS = {
   maxEntryBytes: 580 * MEBIBYTE,
 };
 
-// llama.cpp's Windows release binaries dynamically link the Visual C++ runtime.
-// Keep the current supported runtime app-local because managed llama-server runs
-// outside any MSIX package graph, including Store-installed OpenClaw. The pinned
-// Burn container metadata selects only the imported runtime DLLs from Microsoft's
-// signed 14.51.36247 redistributable bundles.
 const WINDOWS_X64_VC_RUNTIME = {
   archive: "vc-redist",
   name: "VC_redist.x64.exe",
@@ -90,8 +84,6 @@ const WINDOWS_ARM64_VC_RUNTIME = {
   ],
 } as const satisfies WindowsVcRuntimeDependency;
 
-// These basenames are authenticated by the adjacent release checksum. Archive-provided
-// links are ignored; update this manifest together with each pinned llama.cpp release.
 const MACOS_ALIASES = [
   ["libggml-rpc.1.1.1.dylib", ["libggml-rpc.1.dylib", "libggml-rpc.dylib"]],
   ["libllama.1.1.0.dylib", ["libllama.1.dylib", "libllama.dylib"]],
@@ -206,7 +198,6 @@ const LLAMA_SERVER_ASSETS: LlamaServerAsset[] = [
     sizeBytes: 357_985_904,
     executable: "llama-server.exe",
     regularFileAliases: [],
-    // b12774 expands to 797 MiB, including a 733 MiB ggml-cuda.dll.
     limits: {
       ...CUDA_ARCHIVE_LIMITS,
       maxExtractedBytes: 800 * MEBIBYTE,
@@ -285,8 +276,6 @@ export function selectLlamaServerAsset(
         `Your NVIDIA graphics card is too old for setup to use, so models will run on the CPU, which is slower. To use the graphics card, set up your own llama.cpp server. Learn more: ${CUSTOM_LLAMA_SERVER_GUIDE}`,
       );
     }
-    // The upstream builds use CUDA 12.4 Update 1 on Windows and CUDA 12.8 on Linux, with PTX.
-    // Require their full driver level: CUDA minor-version compatibility does not guarantee PTX JIT support.
     const driverMajor = platform === "linux" ? 570 : 551;
     const driverMinor = platform === "linux" ? 26 : 78;
     const driverSupported =
@@ -339,7 +328,6 @@ export function findManagedLlamaServerAsset(
   platform: NodeJS.Platform = process.platform,
   arch: string = process.arch,
 ): LlamaServerAsset | undefined {
-  // Recover only this host's pinned installation, including its selected backend.
   return LLAMA_SERVER_ASSETS.find(
     (asset) =>
       asset.platform === platform &&

@@ -52,7 +52,6 @@ export type WorkerEnvironmentCommitAdmission = Array<{
   attachmentAuthority: string;
 }>;
 
-/** Native mutation signatures own the host callbacks and the worker's serializable contract. */
 export type WorkerEnvironmentMutationMethods = {
   createIntent(input: WorkerEnvironmentIntentInput): WorkerEnvironmentRecord;
   recordResourceReceipt(input: {
@@ -175,7 +174,6 @@ export type WorkerEnvironmentMutationMethods = {
 };
 type WorkerEnvironmentMutationMethod = keyof WorkerEnvironmentMutationMethods;
 
-// Runtime closures stay with the host's transaction and commit admission owner.
 type WithoutAdmission<T> = T extends object
   ? Omit<T, "assertCurrent" | "placementBinding"> &
       (T extends { placementBinding?: infer Binding }

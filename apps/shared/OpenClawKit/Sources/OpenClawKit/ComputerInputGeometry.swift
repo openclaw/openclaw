@@ -1,8 +1,6 @@
 import CryptoKit
 import Foundation
 
-/// A target display expressed in the global CoreGraphics point space (top-left
-/// origin), which is exactly the space CGEvent mouse coordinates use.
 public struct OpenClawComputerDisplayGeometry: Sendable, Equatable {
     public var originX: Double
     public var originY: Double
@@ -17,12 +15,7 @@ public struct OpenClawComputerDisplayGeometry: Sendable, Equatable {
     }
 }
 
-/// Maps captured screenshot pixels to global display points with a uniform
-/// display-point-width / captured-pixel-width scale. Capture downsampling must
-/// be reflected in that width; Retina backing scale must not enter CGEvent coordinates.
 public enum OpenClawComputerInputGeometry {
-    /// Screenshot and input paths derive the same identity so display, geometry,
-    /// or reference-scale changes reject input targeting a stale frame.
     public static func displayFrameId(
         displayID: UInt32,
         sourceWidth: Double,
@@ -46,9 +39,6 @@ public enum OpenClawComputerInputGeometry {
         return "display-frame:v1:\(digest)"
     }
 
-    /// Whether capture-source dimensions and their target display form a safe,
-    /// finite coordinate mapping. Callers must reject invalid geometry before
-    /// dispatching input; otherwise the fallback mapper collapses to an origin.
     public static func isValidMappingGeometry(
         sourceWidth: Double,
         sourceHeight: Double,
@@ -69,21 +59,14 @@ public enum OpenClawComputerInputGeometry {
             display.heightPoints > 0
     }
 
-    /// The delivered screenshot pixel width for a reference width and the capture
-    /// source dimensions. `sourceWidth`/`sourceHeight` are the capture source
-    /// dimensions in the same units ScreenSnapshotService reads from the display.
     public static func capturedWidth(
         refWidth: Int?,
         sourceWidth: Double,
         sourceHeight: Double) -> Double
     {
         guard sourceWidth > 0 else { return 0 }
-        // Node width cap: ScreenSnapshotService downscales the source to
-        // min(refWidth, sourceWidth) and never upscales.
         let widthCap = refWidth.map { min(Double($0), sourceWidth) } ?? sourceWidth
         guard let refWidth, refWidth > 0, sourceHeight > 0 else { return widthCap }
-        // The agent also caps the longest edge on delivery and replay. Mirror its
-        // uniform portrait scaling so coordinates match the image the model saw.
         let cappedHeight = widthCap * sourceHeight / sourceWidth
         let longestEdge = max(widthCap, cappedHeight)
         let referenceWidth = Double(refWidth)
@@ -91,9 +74,6 @@ public enum OpenClawComputerInputGeometry {
         return widthCap * referenceWidth / longestEdge
     }
 
-    /// Converts a captured-pixel-space point to a global display point.
-    /// `capturedWidthPixels` is the actual pixel width of the screenshot the
-    /// model saw (see `capturedWidth`).
     public static func mapReferencePointToGlobal(
         x: Double,
         y: Double,
@@ -109,8 +89,6 @@ public enum OpenClawComputerInputGeometry {
             y: display.originY + y * scale)
     }
 
-    /// Keeps epsilon-tolerated edge coordinates inside the selected display;
-    /// posting its exact far edge could click an adjacent screen the model never saw.
     public static func clampToDisplay(
         x: Double,
         y: Double,

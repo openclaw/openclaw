@@ -34,20 +34,13 @@ import {
   WORKSHOP_DRAFTS_DIR,
 } from "./skills-root.js";
 
-// Drafts are proposed skills a background review saved instead of changing live skills.
-// They are plain directories (`<id>/SKILL.md` plus support files) that discovery never
-// loads; Doctor exports retired proposal drafts here in the same shape.
 const REASON_FILE = ".reason";
-// Matches retired proposal ids, so their exports are drafts as-is.
 const DRAFT_ID_PATTERN = /^[a-z0-9][a-z0-9-]{5,120}$/u;
-// An unreviewed inbox past this size is not being read; refuse instead of growing it.
 const MAX_DRAFTS = 50;
-// Keep a reviewed draft reserved through publication and removal, including no-op applies.
 const draftMutations = new KeyedAsyncQueue();
 
 export type WorkshopDraft = {
   id: string;
-  /** Frontmatter name of the drafted SKILL.md: the skill it creates or replaces. */
   skillName: string;
   description: string;
   reason?: string;
@@ -74,7 +67,6 @@ async function readDraft(
   if (content === null) {
     return undefined;
   }
-  // A draft with broken frontmatter still lists; view shows the file.
   const { frontmatter } = splitSkillFrontmatter(content);
   const reason = (
     await fs.readFile(path.join(draftDir, REASON_FILE), "utf8").catch(() => "")
@@ -90,7 +82,6 @@ async function readDraft(
   };
 }
 
-/** Drafts waiting for review, oldest first. */
 export async function listWorkshopDrafts(
   config: OpenClawConfig,
   agentId: string,
@@ -111,7 +102,6 @@ export async function listWorkshopDrafts(
   return drafts.toSorted((a, b) => a.createdAtMs - b.createdAtMs || a.id.localeCompare(b.id));
 }
 
-/** Saves a proposed SKILL.md for later review and returns its id; live skills stay unchanged. */
 export async function saveWorkshopDraft(
   config: OpenClawConfig,
   agentId: string,
@@ -131,8 +121,6 @@ export async function saveWorkshopDraft(
   const draftsDir = resolveWorkshopDraftsDir(config, agentId);
   const id = `${params.name.slice(0, 60).replace(/-+$/u, "")}-${randomUUID().slice(0, 8)}`;
   await fs.mkdir(draftsDir, { recursive: true });
-  // A symlinked .drafts must not carry writes outside the Workshop directory; resolving it as a
-  // skill copy refuses one that leaves the skills root through links.
   await readSkillCopyFile({ config, agentId, copyDir: WORKSHOP_DRAFTS_DIR, filePath: SKILL_FILE });
   const drafts = await root(draftsDir);
   const write = async (filePath: string, content: string) =>
@@ -142,7 +130,6 @@ export async function saveWorkshopDraft(
       overwrite: false,
       ...(params.assertLive ? { assertBeforeMutation: params.assertLive } : {}),
     });
-  // The reason goes first: a draft is listed once its SKILL.md exists.
   const reason = params.reason?.trim();
   if (reason) {
     await write(REASON_FILE, `${reason}\n`);
@@ -177,7 +164,6 @@ export async function viewWorkshopDraft(
   return { draft, filePath: file, content };
 }
 
-/** Deletes a reviewed draft, whether its lesson was saved or rejected. */
 export async function discardWorkshopDraft(
   config: OpenClawConfig,
   agentId: string,
@@ -201,11 +187,6 @@ async function removeDraft(draftDir: string, id: string, assertLive?: () => void
   });
 }
 
-/**
- * Makes a draft the live skill in one versioned change, then deletes the draft. Every file is
- * validated first and the whole next skill is published by one staged swap, so a refused file or
- * failed write leaves the skill untouched, and one undo restores it as it was before the draft.
- */
 export async function applyWorkshopDraft(
   ctx: WorkshopMutationContext,
   id: string,
@@ -239,7 +220,6 @@ async function applyDraft(
       `Draft "${id}" names no valid skill; its SKILL.md frontmatter needs a name like "deploy-staging".`,
     );
   }
-  // Bytes, not text: support assets such as images must publish exactly as drafted.
   const draftRoot = await root(draftDir);
   const files: Array<[string, Buffer]> = [];
   for (const file of draft.files) {

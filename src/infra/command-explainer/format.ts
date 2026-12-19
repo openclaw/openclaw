@@ -1,5 +1,3 @@
-// Command-explainer formatting converts parsed executable spans into approval
-// UI highlight ranges, omitting shells whose parsing semantics differ.
 import type { ExecApprovalCommandSpan } from "../exec-approvals.js";
 import { normalizeExecutableToken } from "../exec-wrapper-tokens.js";
 import {
@@ -9,7 +7,6 @@ import {
 } from "../shell-wrapper-resolution.js";
 import type { CommandExplanation } from "./types.js";
 
-// Approval spans must be strict positive source ranges to avoid broken highlighting.
 function spanToCommandSpan(span: {
   startIndex: number;
   endIndex: number;

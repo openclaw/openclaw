@@ -27,7 +27,6 @@ async function installOwnedEnv() {
   const testEnv = await installTestEnv({ mode: "hermetic" });
   const databasePath = resolveOpenClawStateSqlitePath();
   cleanups.push(() => {
-    // Callers close their handles before the environment removes its filesystem tree.
     closeOpenClawStateDatabaseByPath(databasePath);
     testEnv.cleanup();
   });

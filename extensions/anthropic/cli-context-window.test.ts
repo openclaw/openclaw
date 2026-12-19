@@ -9,8 +9,6 @@ describe("Claude CLI context-window selection", () => {
       const resolveModelId = backend.resolveModelId;
       const prepareExecution = backend.prepareExecution;
 
-      // Omitted selection must stay on the bare id: the CLI already defaults
-      // Claude 5 to 1M, and suffixed argv would regress CLIs without [1m] support.
       expect(resolveModelId?.({ modelId })).toBe(modelId);
       expect(resolveModelId?.({ modelId, contextWindow: "200k" })).toBe(modelId);
       expect(

@@ -1,16 +1,10 @@
 #!/usr/bin/env node
-// Alerts when the openclaw/docs mirror is stale relative to docs-touching
-// commits on main. Reads the watched paths from docs-sync-publish.yml itself so
-// the staleness definition can never drift from the sync trigger's path filters.
-// On staleness it dispatches one recovery sync, then exits nonzero so the
-// scheduled run fails and notifies. Runner: .github/workflows/docs-mirror-freshness.yml.
 
 import fs from "node:fs";
 import process from "node:process";
 
 const TOOL = "docs-mirror-freshness";
 const SOURCE_REPO = process.env.GITHUB_REPOSITORY || "openclaw/openclaw";
-// Publish-repo contract: docs mirror to openclaw/docs (root AGENTS.md, Docs section).
 const MIRROR_REPO = "openclaw/docs";
 const SYNC_WORKFLOW = "docs-sync-publish.yml";
 const SYNC_WORKFLOW_FILE = `.github/workflows/${SYNC_WORKFLOW}`;
@@ -72,9 +66,6 @@ function readSyncWatchPaths(workflowText) {
   return paths;
 }
 
-// The commits API takes plain file/directory paths, so only the trailing-glob
-// directory form used by the sync trigger is translatable; any other glob means
-// the filter shape changed and this check must be updated, not silently skipped.
 function parseWatchPath(pattern) {
   const excluded = pattern.startsWith("!");
   const value = excluded ? pattern.slice(1) : pattern;
@@ -92,8 +83,6 @@ function matchesWatchPath(pattern, path) {
 
 async function commitTouchesWatchPaths(sha, watchPaths) {
   const commit = await githubJson(`/repos/${SOURCE_REPO}/commits/${sha}?per_page=100`);
-  // A full page may omit a watched file. Keep the commit unless the inventory
-  // proves it contains only excluded or unwatched changes.
   if (!Array.isArray(commit.files) || commit.files.length === 0 || commit.files.length >= 100) {
     return true;
   }
@@ -165,8 +154,6 @@ async function mirrorCoversCommit(commitSha, mirroredSha) {
   const comparison = await githubJson(
     `/repos/${SOURCE_REPO}/compare/${commitSha}...${mirroredSha}`,
   );
-  // "ahead"/"identical": the mirrored sha contains the commit. "behind" or
-  // "diverged" (mirror off main history) both count as not covered.
   return comparison.status === "identical" || comparison.status === "ahead";
 }
 
@@ -208,7 +195,6 @@ async function main() {
   let stale = newest;
   const cutoff = now - STALE_MINUTES * 60_000;
   if (newest.committedAt > cutoff) {
-    // Recent edits must not renew grace for older changes the mirror still lacks.
     stale = await newestWatchedCommit(watchPaths, new Date(cutoff).toISOString());
     if (!stale || (await mirrorCoversCommit(stale.sha, mirroredSha))) {
       console.log(

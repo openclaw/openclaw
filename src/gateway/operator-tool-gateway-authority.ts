@@ -14,7 +14,6 @@ export function runWithOperatorToolGatewayAuthority<T>(
   return authority.run(value, run);
 }
 
-/** Accepted work and bounded cleanup no longer admit this request's input. */
 export function runOutsideOperatorToolGatewayAuthority<T>(run: () => T): T {
   return authority.exit(run);
 }

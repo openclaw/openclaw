@@ -32,7 +32,6 @@ it.for([false, true])(
     const cacheUrl = fixtureUrl(root, "vitest-worker-cache");
     const input = writeFixture(root, "fixture-input.ts", "export {};\n");
     const output = 'export const value = "compiled fixture";\n';
-    // The real owner still launches and joins a native compiler child and verifies its files.
     writeFixture(
       root,
       "scripts/lib/vitest-worker-compiler.mts",

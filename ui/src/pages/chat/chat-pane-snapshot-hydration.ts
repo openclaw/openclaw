@@ -64,7 +64,6 @@ export abstract class ChatPaneSnapshotHydration extends ChatPaneReplyNavigation 
       promise: Promise.resolve(),
     };
     requests.initialSnapshotHydration = projectChatFields(hydration, ["titlePending"]);
-    // A validated boot read joins header, composer, and transcript in the first pane frame.
     const ready = this.sessionSnapshotStore.readReady(cacheKey);
     if (ready) {
       adoptSnapshot(ready);

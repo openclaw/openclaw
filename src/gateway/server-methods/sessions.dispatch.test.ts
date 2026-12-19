@@ -96,7 +96,6 @@ function capturePlacementChanges() {
   const changes = vi.fn();
   onTestFinished(
     sessionChanges.subscribe((change) => {
-      // Exclude qualified owner publications and fixture preparation writes.
       if ("sessionKey" in change && change.agentId === undefined) {
         changes(change);
       }
@@ -571,11 +570,15 @@ describe("sessions.dispatch", () => {
           sessionId,
           sessionKey,
           agentId: "main",
-          executionMode: "worker-turn",
+          executionMode: "remote-exec",
           profileId,
           machineClass: "large",
           os: "os-a",
-          devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
+          devicePlacement: {
+            requiredNodeCommands: [],
+            consumesWorkerSlot: false,
+            sandboxExec: true,
+          },
         }),
         expect.any(Function),
         expect.any(Function),
@@ -962,7 +965,6 @@ describe("required-sandbox placement", () => {
   beforeEach(() => {
     mocks.resolveTarget.mockReturnValue(targetWithEntry({ sessionId, sandbox: "required" }));
   });
-  // "paired" is a configured profile on the paired-device provider.
   const getRuntimeConfig = () => ({
     cloudWorkers: {
       profiles: { paired: { provider: "device", settings: { device: "device-1" } } },

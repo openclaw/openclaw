@@ -18,7 +18,6 @@ describe("Codex app-server child exit", () => {
     if (mode === "clean") {
       harness.client.close();
     } else {
-      // A manual exit can arrive before the queued clean exit from stdin destruction.
       harness.process.stdin.destroy();
       harness.process.emit("exit", code, signal);
     }

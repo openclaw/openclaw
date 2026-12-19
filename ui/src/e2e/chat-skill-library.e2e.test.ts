@@ -149,7 +149,6 @@ suite.define(() => {
       await references.getByRole("option").filter({ hasText: "Alice" }).waitFor();
       await editor.press("Enter");
       await expect.poll(() => composer.inputValue()).toBe(`Use $${alice.entry.name} `);
-      // The canonical draft updates before focus transfers from the textarea to CodeMirror.
       const richEditor = editor.and(page.locator("[data-composer-editor]:focus"));
       await richEditor.waitFor({ state: "visible" });
       await page.keyboard.press("ControlOrMeta+A");
@@ -175,7 +174,6 @@ suite.define(() => {
       ).toBe(0);
       const attachables = menu.locator('.oc-menu-item[data-value^="library-attach:"]');
       const menuPanel = menu.locator(".oc-menu");
-      // Visible content can still share the dropdown's opening scale animation.
       await waitForControlUiProofSurface(menuPanel, [bobAttach, attachables.last()]);
       expect(
         await attachables.evaluateAll((items) =>

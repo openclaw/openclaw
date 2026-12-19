@@ -36,7 +36,6 @@ async function installStartupGateway(page: Page) {
     sessionKey,
     sessions: [ownedSession(sessionKey, "Selected conversation")],
     historyMessages: [{ role: "assistant", content: historyText }],
-    // Keep replacement startup reads held across visibility changes.
     heldMethods: ["chat.startup", ...bulkMethods],
     featureMethods: [
       ...defaultControlUiFeatureMethods,
@@ -96,7 +95,6 @@ async function openPendingChat(page: Page, gateway: Gateway) {
 }
 
 async function expectBulkReadsHeld(gateway: Gateway) {
-  // Cover the event refresh debounce as well as immediate mount requests.
   const deadline = Date.now() + 500;
   do {
     await expectNoRequests(gateway, bulkMethods, "before chat startup settled");
@@ -180,9 +178,7 @@ suite.define(() => {
         if (pendingSnapshot) {
           await gateway.resolveDeferred("progressCard.get");
         }
-        // Sidebar hovercards mirror this markdown; verify the active pane's card.
         await expectProgress(page, "Resumed progress");
-        // One coalesced follow-up reconciles events received during the pending snapshot.
         expect(await gateway.getRequests("progressCard.get")).toHaveLength(2);
       });
     },
@@ -231,12 +227,14 @@ suite.define(() => {
       const chipQuery = { source: "agent-roster" };
       const request = await gateway.waitForRequest("sessions.list", { match: chipQuery });
       expect(request.params).not.toHaveProperty("includeLastMessage");
+      expect(request.params).toMatchObject({ unreadAgentsOnly: true });
       await gateway.resolveDeferred(
         "sessions.list",
         {
           ts: 3,
           defaults: { model: null, modelProvider: null, contextTokens: null },
-          sessions: [{ ...ownedSession("agent:main:main", "Unread Home", 2), unread: true }],
+          sessions: [],
+          unreadAgentIds: ["main"],
         },
         { match: chipQuery },
       );

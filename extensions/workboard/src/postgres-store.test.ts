@@ -56,7 +56,6 @@ describe.skipIf(!postgresUrl)("experimental PostgreSQL workboard admission and r
       owner.close();
       throw new Error("Experimental workboard open did not select PostgreSQL");
     }
-    // The host anchor owns admission until the worker has released its connections.
     const fixture = openPostgresFixture({ dbPath, postgresInput });
     let closed = false;
     async function close() {
@@ -201,7 +200,6 @@ describe.skipIf(!postgresUrl)("experimental PostgreSQL workboard admission and r
       sent: false,
       failure: message,
     });
-    // Like SQLite, attempted writes keep their cache witness even after a known rollback.
     expect(readSqliteDatabaseWriteTokenForPath(dbPath)).not.toBe(token);
     expect(await rows(`SELECT id FROM ${quoteIdentifier(schema)}.workboard_boards`)).toEqual([]);
   });
@@ -269,7 +267,6 @@ describe.skipIf(!postgresUrl)("experimental PostgreSQL workboard admission and r
     expect(await readName(reopened.fixture, "remote")).toEqual([{ name: "Keep remote data" }]);
   });
 
-  // External metadata changes are visible on the next physical-store admission, not warm reopen.
   function replaceAnchorForFreshAdmission(dbPath: string) {
     fs.copyFileSync(dbPath, `${dbPath}.replacement`);
     fs.renameSync(`${dbPath}.replacement`, dbPath);

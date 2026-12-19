@@ -265,7 +265,6 @@ describe("session navigation intent prefetch", () => {
     await advancePrefetch(300);
     expect(request.mock.calls.map(sessionKeyFromCall)).toEqual(["agent:main:recent-1"]);
 
-    // The user opens another session while the first warm-up is in flight.
     updatePrefetch({ ...state, loadingSessionKeys: ["agent:main:main"] });
     fixture.intend("agent:main:recent-2");
     response.resolve(historyResult("agent:main:recent-1"));
@@ -303,7 +302,6 @@ describe("session navigation intent prefetch", () => {
     expect(readSpy).toHaveBeenCalledWith(cacheKey(sessionKey));
     expect(request).not.toHaveBeenCalled();
 
-    // The presented pane starts loading while IndexedDB is still answering.
     const pane = host.firstElementChild as HTMLElement & { transcriptLoading: boolean };
     pane.transcriptLoading = true;
     pane.dispatchEvent(

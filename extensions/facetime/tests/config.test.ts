@@ -107,7 +107,6 @@ describe("FaceTime doctor config compatibility", () => {
       changes: [],
     });
 
-    // The operator then takes owner tools away from every FaceTime caller; Doctor keeps that.
     const edited = structuredClone(first.config);
     edited.commands = { ownerAllowFrom: ["discord:123"] };
     expect(normalizeCompatibilityConfig({ cfg: edited })).toEqual({ config: edited, changes: [] });

@@ -47,14 +47,14 @@ async function dragFixture() {
   return { divider, resized, resizeStarted, resizeEnded };
 }
 
-function dispatchPointer(target: EventTarget, type: string, clientX: number, pointerId = 7) {
+function dispatchPointer(target: EventTarget, type: string, clientX: number) {
   target.dispatchEvent(
     new PointerEvent(type, {
       bubbles: true,
       button: 0,
       cancelable: true,
       clientX,
-      pointerId,
+      pointerId: 7,
       pointerType: "touch",
     }),
   );
@@ -156,14 +156,14 @@ it("coalesces pointer movement and emits the final resize", async () => {
   expect([...divider.classList]).toEqual(["dragging"]);
   expect(resizeStarted.mock.calls[0]?.[0]).toMatchObject({ target: divider, composed: true });
   expect(resized).not.toHaveBeenCalled();
-  dispatchPointer(document, "pointermove", 220, 7);
-  dispatchPointer(document, "pointermove", 120, 7);
+  dispatchPointer(document, "pointermove", 220);
+  dispatchPointer(document, "pointermove", 120);
   expect(resized).not.toHaveBeenCalled();
   vi.advanceTimersToNextFrame();
   expectLastResizeRatio(resized, 0.65);
   expect(calls(resized, resizeEnded)).toEqual([1, 0]);
 
-  dispatchPointer(document, "pointerup", 220, 7);
+  dispatchPointer(document, "pointerup", 220);
   expectLastResizeRatio(resizeEnded, 0.65);
   expect([...divider.classList]).toEqual([]);
   expect(calls(resizeStarted, resizeEnded)).toEqual([1, 1]);
@@ -173,7 +173,6 @@ it("commits pending movement when disconnected and retires input", async () => {
   const { divider, resized, resizeEnded } = await dragFixture();
   dispatchPointer(document, "pointermove", 120);
   divider.remove();
-  // The bridge preserves roots during same-turn reparenting.
   await Promise.resolve();
 
   expectLastResizeRatio(resized, 0.65);
@@ -184,4 +183,19 @@ it("commits pending movement when disconnected and retires input", async () => {
   dispatchPointer(divider, "pointerdown", 100);
   expect(calls(resized, resizeEnded)).toEqual([1, 1]);
   expect(divider.classList.contains("dragging")).toBe(false);
+});
+
+it("keeps drag resizes away from window resize listeners", async () => {
+  const windowResized = vi.fn();
+  window.addEventListener("resize", windowResized);
+  try {
+    const { resized } = await dragFixture();
+    dispatchPointer(document, "pointermove", 140);
+    vi.advanceTimersToNextFrame();
+    expect(resized).toHaveBeenCalledOnce();
+    // Window listeners treat `resize` as a viewport change and measure the page.
+    expect(windowResized).not.toHaveBeenCalled();
+  } finally {
+    window.removeEventListener("resize", windowResized);
+  }
 });

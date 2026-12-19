@@ -240,6 +240,7 @@ export async function repairRelativeSessionStores(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   registeredDatabases?: readonly { agentId: string; path: string }[];
+  integrityCheck?: "quick" | "full";
 }): Promise<{ changes: string[]; warnings: string[] }> {
   const changes: string[] = [];
   const warnings: string[] = [];
@@ -293,6 +294,7 @@ export async function repairRelativeSessionStores(params: {
               mode: "import",
               agent: source.databaseAgentId,
               store: legacyStorePath,
+              integrityCheck: params.integrityCheck,
             },
             authority,
           );

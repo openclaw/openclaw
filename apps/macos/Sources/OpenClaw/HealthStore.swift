@@ -166,19 +166,29 @@ final class HealthStore {
         }
     }
 
+    enum RefreshReason {
+        case background
+        case onDemand
+        case retryNow
+    }
+
     func refresh(onDemand: Bool = false) async {
-        guard !Task.isCancelled, let task = self.beginRefresh(onDemand: onDemand) else { return }
+        await self.refresh(onDemand ? .onDemand : .background)
+    }
+
+    func refresh(_ reason: RefreshReason) async {
+        guard !Task.isCancelled, let task = self.beginRefresh(reason) else { return }
         await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
     }
 
-    private func beginRefresh(onDemand: Bool = false) -> Task<Void, Never>? {
+    private func beginRefresh(_ reason: RefreshReason = .background) -> Task<Void, Never>? {
         self.clearReplacedSource()
         if let refresh = self.activeRefresh, self.refreshIsCurrent(refresh) { return nil }
         self.cancelRefresh()
         let refresh = GatewayStoreRefresh(revision: self.gateway.selectedEndpointRevision)
         self.activeRefresh = refresh
         let task = Task<Void, Never> { [weak self] in
-            await self?.performRefresh(onDemand: onDemand, refresh: refresh)
+            await self?.performRefresh(reason: reason, refresh: refresh)
         }
         refresh.task = task
         return task
@@ -234,7 +244,7 @@ final class HealthStore {
         }
     }
 
-    private func performRefresh(onDemand: Bool, refresh: GatewayStoreRefresh) async {
+    private func performRefresh(reason: RefreshReason, refresh: GatewayStoreRefresh) async {
         defer {
             if self.activeRefresh === refresh { self.activeRefresh = nil }
         }
@@ -242,7 +252,7 @@ final class HealthStore {
         let previousError = self.lastError
 
         do {
-            let lease = try await self.control.acquireServerLease()
+            let lease = try await self.control.acquireServerLease(retryRejectedConnection: reason == .retryNow)
             guard self.refreshIsCurrent(refresh), self.gateway.serverLeaseMatchesCurrentState(lease) else { return }
             refresh.lease = lease
             self.output.lease = lease
@@ -257,16 +267,16 @@ final class HealthStore {
                 }
             } else {
                 self.output.lastError = "health output not JSON"
-                if onDemand { self.output.snapshot = nil }
+                if reason != .background { self.output.snapshot = nil }
                 if previousError != self.lastError {
                     Self.logger.warning("health refresh failed: output not JSON")
                 }
             }
         } catch {
             guard self.ownsRefresh(refresh) else { return }
-            if onDemand { self.output.snapshot = nil }
+            if reason != .background { self.output.snapshot = nil }
             guard !(error is CancellationError), self.refreshIsCurrent(refresh) else { return }
-            let desc = error.localizedDescription
+            let desc = MacOpenClawIDConnectionIssue.current(error)?.message ?? error.localizedDescription
             self.output.lastError = desc
             if previousError != desc {
                 Self.logger.error("health refresh failed \(desc, privacy: .public)")
@@ -328,7 +338,11 @@ final class HealthStore {
         if let error = self.lastError, !error.isEmpty {
             return (.degraded(error), "Health check failed: \(error)")
         }
-        guard let snap = self.snapshot, let link = self.resolveHealthChannel(snap) else {
+        let snapshot = self.snapshot
+        if let snap = snapshot, snap.ok == true, snap.ts > 0, snap.channels.isEmpty {
+            return (.ok, "No channels configured")
+        }
+        guard let snap = snapshot, let link = self.resolveHealthChannel(snap) else {
             return (.unknown, "Health check pending")
         }
         let label = snap.channelLabels?[link.id] ?? link.id.capitalized

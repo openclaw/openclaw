@@ -188,7 +188,6 @@ describe("external-content security", () => {
     try {
       // oxlint-disable-next-line no-extend-native -- Vitest spies use push internally. Count only during this synchronous call.
       Array.prototype.push = function <T>(this: T[], ...values: T[]) {
-        // A dense source-offset array reaches the last UTF-16 code unit of the payload.
         if (values.length === 1 && values[0] === payload.length - 1 && this[0] === 0) {
           maps += 1;
         }

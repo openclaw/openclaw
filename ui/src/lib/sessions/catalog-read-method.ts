@@ -24,7 +24,6 @@ function sharedCatalogMethods(snapshot: RouteSnapshot): SessionCatalogRouteMetho
   };
 }
 
-/** Resolve each view against its current connection. Ordinary catalogs can have no share route. */
 export async function readCatalogRoute(
   client: Pick<GatewayBrowserClient, "request">,
   snapshot: RouteSnapshot,
@@ -41,8 +40,6 @@ export async function readCatalogRoute(
       return route;
     }
   }
-  // Published clients and catalogs without a pretty link use the shared methods
-  // when admitted. A restricted caller needs a route declared by its provider.
   const methods = sharedCatalogMethods(snapshot);
   return methods ? { methods } : null;
 }

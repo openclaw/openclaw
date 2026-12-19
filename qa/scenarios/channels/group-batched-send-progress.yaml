@@ -18,7 +18,7 @@ scenario:
     - The final marker is posted once, after the progress message.
   docsRefs:
     - docs/channels/groups.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - src/agents/embedded-agent-message-tool-source-reply.ts
     - src/agents/embedded-agent-runner/run/message-tool-terminal.ts

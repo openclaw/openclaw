@@ -214,7 +214,6 @@ describe("Telegram physical send acceptance over HTTP", () => {
       await expect(deniedPin).resolves.toEqual({ error: revoked });
       await authorizedPin;
       expect(authorizedChecks).toBeGreaterThan(0);
-      // An older caller must not inherit the rejected client's assertion.
       await pinThroughAdapter(token, 104);
       expect(requests.map(({ method, fields }) => [method, fields.message_id])).toEqual([
         ["pinChatMessage", 101],
@@ -257,7 +256,6 @@ describe("Telegram physical send acceptance over HTTP", () => {
     );
     try {
       await retryResponse.promise;
-      // Let grammY consume the response and enter the existing real retry sleep.
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });
@@ -308,7 +306,6 @@ describe("Telegram physical send acceptance over HTTP", () => {
   ] as const)(
     "checks pin authority through $failure fallback (revoked: $revoke)",
     async ({ failure, revoke }) => {
-      // Each control needs a fresh transport with an available fallback path.
       resetTelegramClientOptionsCacheForTests();
       const held = { arrived: createDeferred<void>(), release: createDeferred<void>() };
       fixture.requestHold = held;

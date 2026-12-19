@@ -179,8 +179,6 @@ describe.skipIf(!connection)("PostgreSQL search extension admission", () => {
     });
   });
 
-  // SQLite FTS5 unicode61 splits dates, paths and file names into words;
-  // PostgreSQL's parser kept them as single lexemes, so the same query missed.
   it("matches words inside dates, paths and file names like SQLite FTS5", () => {
     withEngineStoreAdmission(() => {
       const search = admitStoreSearch(db, textSchema("keywords_archive"), {

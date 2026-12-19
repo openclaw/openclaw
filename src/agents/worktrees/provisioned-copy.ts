@@ -18,7 +18,6 @@ async function copyProvisionedFile(params: {
   copyDetails?: ProvisionCopyDetails;
 }): Promise<boolean> {
   const relativePath = params.relativePath;
-  // Eligibility checks preserve skip behavior; copyIn guards the later mutation.
   if (
     !(await hasSafeParentDirectories(params.sourceRoot.rootReal, relativePath)) ||
     !(await hasSafeParentDirectories(params.destinationRoot.rootReal, relativePath))
@@ -35,7 +34,6 @@ async function copyProvisionedFile(params: {
     return false;
   }
   try {
-    // Absolute spellings preserve Git's literal "~" and POSIX drive-like filenames.
     await params.destinationRoot.copyIn(
       destination,
       { root: params.sourceRoot, relativePath: source },
@@ -54,7 +52,6 @@ async function copyProvisionedFile(params: {
     );
   } catch (error) {
     if (error instanceof FsSafeError && error.code === "already-exists") {
-      // Existing checkout state is user-owned. Never mutate or claim it as provisioned.
       return false;
     }
     throw error;
@@ -66,7 +63,6 @@ async function copyProvisionedFile(params: {
   return true;
 }
 
-/** The worker native section retains every copy descriptor through settlement. */
 export async function copyProvisionedPaths(
   repoRoot: string,
   worktreePath: string,

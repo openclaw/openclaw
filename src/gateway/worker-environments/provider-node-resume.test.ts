@@ -99,7 +99,6 @@ describe("same enrolled node admission recovery", () => {
     return {
       environment: admittedEnvironment,
       placement,
-      service,
       waiter,
       resumeNode,
       inspect,

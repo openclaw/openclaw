@@ -28,7 +28,6 @@ const schemas = {
   resume: Type.Object({ ...selector, ...incarnationSelector }, { additionalProperties: false }),
 };
 
-/** No saved descriptors confer authority. Every call enters the native session gate. */
 export function registerResearchViewApi(
   api: OpenClawPluginApi,
   getJobs: () => ResearchJobs | undefined,
@@ -61,7 +60,6 @@ export function registerResearchViewApi(
             });
             return;
           }
-          // Jobs follow the conversation key; only a new job store needs a refresh.
           const incarnation = hash(JSON.stringify([authority.target.sessionId]));
           if (
             action !== "list" &&
@@ -121,7 +119,6 @@ export function registerResearchViewApi(
         }
       },
       {
-        // The current native session gate requires operator.write, including pure reads.
         scope: "operator.write",
         sessionAccess: { mode: "write", requiredTool: "deep_research" },
       },

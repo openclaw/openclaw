@@ -18,7 +18,6 @@ export function prepareDiscordOutboundText(
     params.tableMode ??
     resolveMarkdownTableMode({ cfg: params.cfg, channel: "discord", accountId: account.accountId });
   const renderedText = renderDiscordMarkdown(text, tableMode);
-  // Both transports measure chunks after rendering and alias expansion; titles retain display names.
   return {
     renderedText,
     textLimit:

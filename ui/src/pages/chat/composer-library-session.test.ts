@@ -84,7 +84,6 @@ describe("composer session library ownership", () => {
       expect(library.error).toBe("Selection could not be saved.");
       expect(request).toHaveBeenCalledTimes(2);
     } else {
-      // Another client can add a pin after this tab read its Library list.
       const remote = { ...sibling, skillId: "remote-skill", name: "remote_command" };
       const confirmed = [...after, remote];
       const selections = confirmed.map(({ skillId, name, revision, ownerProfileId }) => ({
@@ -223,7 +222,6 @@ describe("composer session library ownership", () => {
     library.synchronize(libraryTarget(client));
     expect(await library.activate("refresh", read.entry.skillId)).toBeNull();
     expect(library.error).toBe("Chat metadata could not be refreshed.");
-    // A catalog read started before activation can neither apply nor repopulate the cache.
     settleBeta(pin("stale_beta"));
     await stale;
     expect(shown("stale_beta")).toBe(false);
@@ -235,7 +233,6 @@ describe("composer session library ownership", () => {
       await open(scope);
       expect.soft(shown(name), name).toBe(true);
     }
-    // Other sessions keep their cached catalog.
     await open('[null,"/other"]', "agent:main:other");
     expect(shown("other_pin")).toBe(true);
     expect(request.mock.calls.filter(([method]) => method === "commands.list")).toHaveLength(7);

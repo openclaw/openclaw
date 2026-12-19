@@ -153,6 +153,49 @@ it.each(["keys_missing", "key_mismatch"] as const)(
   },
 );
 
+it.each([
+  [
+    "held_elsewhere",
+    "Another copy of this claw is running",
+    "stop the Gateway on the old computer",
+  ],
+  ["stale", "This copy of the claw is out of date", "Stop this Gateway"],
+] as const)("explains a %s standby copy ahead of key warnings", async (reason, label, fix) => {
+  setup(async () => ({
+    ...status,
+    link: { linked: false },
+    status: { state: "standby", reason, hostname: "test.claw.example" },
+  }));
+  await waitForFast(() =>
+    expect(store?.entries).toMatchObject([
+      {
+        type: "attention",
+        kind: "openClawIdStandby",
+        severity: "error",
+        requiresAction: true,
+        dismissal: null,
+        label,
+        action: { kind: "openClawIdStandby" },
+      },
+    ]),
+  );
+  const detail = store?.entries[0]?.type === "attention" ? store.entries[0].detail : "";
+  expect(detail).toContain("test.claw.example");
+  expect(detail).toContain(fix);
+});
+
+it("does not alarm while the first registration answer is pending", async () => {
+  const h = setup(async () => ({ ...status, status: { state: "standby", reason: "checking" } }));
+  await waitForFast(() =>
+    expect(h.request.mock.calls.some(([method]) => method === "openclawId.status")).toBe(true),
+  );
+  expect(
+    store?.entries.some(
+      (entry) => entry.type === "attention" && entry.kind === "openClawIdStandby",
+    ),
+  ).toBe(false);
+});
+
 it("shows binding_superseded and clears after recovery", async () => {
   const current = { ...status, status: { state: "on" as const } };
   const h = setup(async () => current);
@@ -249,6 +292,7 @@ it("tells an owner about join requests and a non-owner nothing", async () => {
       {
         kind: "openClawIdRequest",
         label: "Ada asked to join",
+        detail: "Review this request in Remote access.",
         meta: { status: "2d left to decide" },
         action: {
           kind: "navigate",
@@ -259,6 +303,7 @@ it("tells an owner about join requests and a non-owner nothing", async () => {
       {
         kind: "openClawIdRequest",
         label: "Mac mini asked to join as a node",
+        detail: "Review this request in Remote access.",
         action: { search: "?request=node%3Amini" },
       },
     ]),
@@ -268,7 +313,6 @@ it("tells an owner about join requests and a non-owner nothing", async () => {
 });
 
 it("prompts once per new request and clears when requests resolve or expire", async () => {
-  // Expiry and the countdown run on this clock; the test advances it explicitly.
   vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["Date", "setTimeout", "clearTimeout"] });
   const navigate = vi.fn();
   const ada = memberRequest("ada", "Ada");
@@ -298,17 +342,14 @@ it("prompts once per new request and clears when requests resolve or expire", as
 
   h.requestsChanged({ invites: [memberRequest("cy", "Cy", Date.now() + 3_600_000), ada] });
   await waitForFast(() => expect(promptTitle()).toBe("Cy asked to join"));
-  // Cy's request expires without a Gateway event.
   vi.advanceTimersByTime(3_600_000);
   await waitForFast(() =>
     expect(store?.entries).toMatchObject([
       { label: "Ada asked to join", meta: { status: "2d left to decide" } },
     ]),
   );
-  // Ada was already shown to this profile, so the prompt closes rather than falling back to her.
   await waitForFast(() => expect(promptTitle()).toBeNull());
 
-  // Another owner profile on this browser has not been shown Ada.
   h.update({ selfUser: { id: "bob", name: "Bob" } });
   await waitForFast(() => expect(promptTitle()).toBe("Ada asked to join"));
   h.requestsChanged({ invites: [] });
@@ -325,9 +366,7 @@ it("schedules the next time-left change, not only the expiry", async () => {
     ),
   );
   const attention = await readSidebarOpenClawIdAttention(gateway);
-  // Days left: the Inbox re-renders hourly, so an idle row's time left stays current.
   expect(attention?.nextChangeAt(now)).toBe(now + 3_600_000);
-  // The last hour counts down every few seconds, then the row expires.
   const lastHour = now + 216_000_000 - 1_800_000;
   expect(attention?.nextChangeAt(lastHour)).toBe(lastHour + 5_000);
   expect(attention?.nextChangeAt(now + 216_000_000)).toBeUndefined();
@@ -420,7 +459,6 @@ it("shows each recovery use with a literal time and dismisses only that use acro
   h.requestsChanged({ recoveryUses: [recoveryUse, { ...recoveryUse, seq: 10 }] });
   await waitForFast(() => expect(store?.entries).toHaveLength(1));
   expect(store!.entries[0]!.dismissal?.signature).toBe(JSON.stringify(["test-claw", 10]));
-  // Reconnection starts other inventories before the owner-only history read completes.
   store!.dispose();
   const reloaded = setup(async () => tunnelOwner, uses);
   await waitForFast(() => expect(reloaded.request).toHaveBeenCalledWith("openclawId.people", {}));

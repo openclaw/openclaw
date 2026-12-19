@@ -51,14 +51,12 @@ const phases = [
   "turn-admit-sent",
 ] as const;
 
-/** Keep bootstrap diagnostics independent of the application/file-logging runtime. */
 export function logWorkerStartupPhase(phase: (typeof phases)[number], bytes?: number): void {
   process.stderr.write(
     `${JSON.stringify({ level: "debug", type: "worker-startup", phase, atMs: Date.now(), pid: process.pid, ...(bytes === undefined ? {} : { bytes }) })}\n`,
   );
 }
 
-/** Only fixed phase metadata may cross from worker stderr into the node's logs. */
 export function parseWorkerStartupPhase(line: string) {
   if (line.length > 256 || !line.startsWith('{"level":"debug","type":"worker-startup"')) {
     return undefined;
