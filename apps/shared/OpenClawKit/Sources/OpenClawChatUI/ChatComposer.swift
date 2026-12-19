@@ -699,6 +699,10 @@ struct OpenClawChatComposer: View {
         VStack(alignment: .leading, spacing: 8) {
             self.editorOverlay
 
+            #if os(iOS)
+            self.sendOptions
+            #endif
+
             Rectangle()
                 .fill(OpenClawChatTheme.divider)
                 .frame(height: 1)
@@ -789,22 +793,27 @@ struct OpenClawChatComposer: View {
     @ViewBuilder
     private var cleanEditor: some View {
         #if os(iOS)
-        self.cleanPhoneEditor(expanded: self.isFocused || self.hasComposerContent || self.isDictatingInComposer)
-            // One tap as dictation starts and one as it ends; nothing while the microphone listens.
-                .sensoryFeedback(trigger: self.isDictatingInComposer) { _, dictating in dictating ? .start : .stop }
-                .onChange(of: self.dictationTask == nil) { _, ended in
-                    guard ended, self.sendsAfterDictation else { return }
-                    self.sendsAfterDictation = false
-                    self.sendDraftAfterDictation()
-                }
-                .background {
-                    // Read the draft in its own section so typing does not re-evaluate the whole composer.
-                    ChatComposerSection {
-                        Color.clear.onChange(
-                            of: self.viewModel.hasDraftToSend || !self.viewModel.composerPreparingAttachments.isEmpty,
-                            initial: true) { self.hasComposerContent = $1 }
+        VStack(alignment: .leading, spacing: CleanChatComposerMetrics.rowGap) {
+            self.cleanPhoneEditor(expanded: self.isFocused || self.hasComposerContent || self.isDictatingInComposer)
+                // One tap as dictation starts and one as it ends; nothing while the microphone listens.
+                    .sensoryFeedback(trigger: self.isDictatingInComposer) { _, dictating in dictating ? .start : .stop }
+                    .onChange(of: self.dictationTask == nil) { _, ended in
+                        guard ended, self.sendsAfterDictation else { return }
+                        self.sendsAfterDictation = false
+                        self.sendDraftAfterDictation()
                     }
-                }
+                    .background {
+                        // Read the draft in its own section so typing does not re-evaluate the whole composer.
+                        ChatComposerSection {
+                            Color.clear.onChange(
+                                of: self.viewModel.hasDraftToSend || !self.viewModel.composerPreparingAttachments
+                                    .isEmpty,
+                                initial: true) { self.hasComposerContent = $1 }
+                        }
+                    }
+            self.sendOptions
+                .padding(.horizontal, CleanChatComposerMetrics.footerInlineInset)
+        }
         #elseif os(macOS)
         if self.isDesktopLayout {
             self.desktopEditor
@@ -1444,25 +1453,29 @@ extension OpenClawChatComposer {
             .accessibilityIdentifier("chat-send-message")
             .disabled(!self.canSendMessage)
             .chatActionContextMenu {
-                if self.canSendMessage {
-                    ForEach(self.inputModel?.sendModeChoices ?? [], id: \.self) { mode in
-                        Button {
-                            self.sendDraftIfEnabled(queueMode: mode)
-                        } label: {
-                            switch mode {
-                            case .steer:
-                                Label("Steer Now", systemImage: "arrow.turn.up.right")
-                                    .font(OpenClawChatTypography.body)
-                            case .followup:
-                                Label("Queue Next", systemImage: "clock")
-                                    .font(OpenClawChatTypography.body)
-                            }
-                        }
-                    }
+                self.sendModeMenuItems
+            }
+        }
+    }
+
+    private var sendModeMenuItems: some View {
+        ChatSendModeMenuItems(modes: self.canSendMessage ? self.inputModel?.sendModeChoices ?? [] : []) { mode in
+            self.sendDraftIfEnabled(queueMode: mode)
+        }
+    }
+
+    #if os(iOS)
+    @ViewBuilder
+    private var sendOptions: some View {
+        if let inputModel = self.inputModel, inputModel.canChooseSendMode, self.canSendMessage {
+            ChatSendOptions(defaultQueueMode: inputModel.effectiveFollowUpMode) {
+                ChatSendModeMenuItems(modes: inputModel.sendModeChoices) {
+                    self.sendPhoneDraft(queueMode: $0)
                 }
             }
         }
     }
+    #endif
 
     private var refreshButton: some View {
         Button {

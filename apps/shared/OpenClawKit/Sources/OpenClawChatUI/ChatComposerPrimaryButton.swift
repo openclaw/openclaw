@@ -100,13 +100,7 @@ extension OpenClawChatComposer {
                 ink: self.sendButtonForeground,
                 borderOpacity: self.sendButtonBorderOpacity,
                 queueModes: self.inputModel?.sendModeChoices ?? [],
-                action: { mode in
-                    if !self.viewModel.usesSuggestionComposer {
-                        self.markAwaitingReplyIfNeeded()
-                        ChatSendEntrance.composerWillSend()
-                    }
-                    self.sendDraftIfEnabled(queueMode: mode)
-                }),
+                action: self.sendPhoneDraft),
             stop: .init(
                 canStop: self.viewModel.hasAbortableRun,
                 isAborting: self.viewModel.isAborting,
@@ -116,6 +110,14 @@ extension OpenClawChatComposer {
             sessionKey: self.viewModel.sessionKey,
             controlSize: self.cleanControlHeight,
             visualSize: self.cleanIconControlSize)
+    }
+
+    func sendPhoneDraft(queueMode: OpenClawChatQueueMode?) {
+        if !self.viewModel.usesSuggestionComposer {
+            self.markAwaitingReplyIfNeeded()
+            ChatSendEntrance.composerWillSend()
+        }
+        self.sendDraftIfEnabled(queueMode: queueMode)
     }
 
     var phonePrimaryRole: ChatComposerPrimaryRole? {
@@ -142,8 +144,7 @@ extension OpenClawChatComposer {
 
     /// Sending during a reply queues or steers it, except in the Gateway's interrupt mode.
     private var sendKeepsReply: Bool {
-        (self.viewModel.defaultFollowUpMode?.rawValue ?? self.viewModel.currentSessionEntry()?.effectiveQueueMode)
-            != "interrupt"
+        self.viewModel.effectiveFollowUpMode != "interrupt"
     }
 
     /// Send tapped during dictation: the final words are in the field now, so send as the primary button does.
