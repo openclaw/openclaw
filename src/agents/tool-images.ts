@@ -26,6 +26,12 @@ export type ImageOmissionReason =
 type ToolImageSanitizationOptions = ImageSanitizationLimits & {
   verifyDecodability?: boolean;
   onOmission?: (reason: ImageOmissionReason) => void;
+  /**
+   * Add a short text block after an image whose dimensions were reduced, so
+   * the model knows it is looking at a smaller copy. Off by default because
+   * some callers map output blocks to input images by index.
+   */
+  annotateDownscale?: boolean;
 };
 
 export const MAX_IMAGE_INPUT_BYTES = 10 * 1024 * 1024;
@@ -162,6 +168,18 @@ function inferImageFileName(params: {
     return fileNameFromPathLike(params.label.slice("read:".length));
   }
   return undefined;
+}
+
+function describeDownscale(sourceBase64: string, outputBase64: string): string | undefined {
+  const source = readImageMetadataFromHeader(Buffer.from(sourceBase64, "base64"));
+  const output = readImageMetadataFromHeader(Buffer.from(outputBase64, "base64"));
+  if (!source || !output || source.width <= 0 || source.height <= 0) {
+    return undefined;
+  }
+  if (output.width >= source.width && output.height >= source.height) {
+    return undefined;
+  }
+  return `image downscaled from ${source.width}x${source.height} to ${output.width}x${output.height} to fit limits; small text may be unreadable`;
 }
 
 async function verifyImageDecodability(buffer: Buffer): Promise<boolean> {
@@ -329,6 +347,12 @@ export async function sanitizeContentBlocksImages(
         });
       }
       out.push(sanitized);
+      if (opts.annotateDownscale && resized.base64 !== canonicalData) {
+        const note = describeDownscale(canonicalData, resized.base64);
+        if (note) {
+          out.push({ type: "text", text: `[${label}] ${note}` });
+        }
+      }
     } catch (err) {
       omit(failureReason, `omitted image payload: ${String(err)}`);
     }
@@ -360,6 +384,9 @@ export async function sanitizeToolResultImages(
     return result;
   }
 
-  const next = await sanitizeContentBlocksImages(content, label, opts);
+  const next = await sanitizeContentBlocksImages(content, label, {
+    ...opts,
+    annotateDownscale: true,
+  });
   return { ...result, content: next };
 }

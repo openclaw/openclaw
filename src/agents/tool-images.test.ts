@@ -196,6 +196,36 @@ describe("tool image sanitizing", () => {
     });
   }, 20_000);
 
+  it("tells the model when a tool result image was downscaled", async () => {
+    const block = solidImage(420, 120);
+    const sanitized = await sanitizeToolResultImages(
+      { content: [block], details: {} },
+      "browser:screenshot",
+      { maxDimensionPx: 120 },
+    );
+    expect(sanitized.content).toHaveLength(2);
+    const image = getImageBlock(sanitized.content);
+    const meta = await getImageMetadata(Buffer.from(image.data, "base64"));
+    expect(sanitized.content[1]).toEqual({
+      type: "text",
+      text: `[browser:screenshot] image downscaled from 420x120 to ${meta?.width}x${meta?.height} to fit limits; small text may be unreadable`,
+    });
+  }, 20_000);
+
+  it("adds no downscale note when the image already fits or annotation is off", async () => {
+    const small = solidImage(40, 20);
+    const fits = await sanitizeToolResultImages(
+      { content: [small], details: {} },
+      "browser:screenshot",
+    );
+    expect(fits.content).toEqual([small]);
+
+    const blocks = await sanitizeContentBlocksImages([solidImage(420, 120)], "test", {
+      maxDimensionPx: 120,
+    });
+    expect(blocks.map((block) => block.type)).toEqual(["image"]);
+  }, 20_000);
+
   it("uses default image limits for non-finite options", async () => {
     const jpeg = createTinyJpegBuffer();
     const limits = { maxDimensionPx: Number.NaN, maxBytes: Number.NaN };
