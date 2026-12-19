@@ -1,6 +1,7 @@
 import os from "node:os";
 import path from "node:path";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { resolveConfigPath, resolveStateDir } from "../../config/paths.js";
 import { resolveRequiredHomeDir, resolveRequiredOsHomeDir } from "../../infra/home-dir.js";
 import { splitSandboxBindSpec } from "./bind-spec.js";
 import { SANDBOX_AGENT_WORKSPACE_MOUNT } from "./constants.js";
@@ -14,13 +15,15 @@ import { formatPodmanNetworkBlockedMessage, getBlockedNetworkModeReason } from "
 import { mountTargetCoversPodmanInit, PODMAN_INIT_PATH } from "./podman-init-mount.js";
 import type { SandboxDockerConfig } from "./types.js";
 
+const ROOT_HOME = "/root";
+
 const BLOCKED_HOST_PATHS = [
   "/etc",
   "/private/etc",
   "/proc",
   "/sys",
   "/dev",
-  "/root",
+  ROOT_HOME,
   "/boot",
   "/run",
   "/var/run",
@@ -76,23 +79,75 @@ type BlockedBindReason =
   | { kind: "outside_allowed_roots"; sourcePath: string; allowedRoots: string[] }
   | { kind: "reserved_target"; targetPath: string; reservedPath: string };
 
+type ResolvedBindPath = { lexical: string; canonical: string };
+
+type RootHomeBindPolicy = {
+  workspaces: ResolvedBindPath[];
+  state: ResolvedBindPath;
+  config: ResolvedBindPath;
+  credentialPaths: string[];
+};
+
 function parseBindSourcePath(bind: string): string {
   return splitSandboxBindSpec(bind)?.host ?? bind;
 }
 
-export function getBlockedBindReason(bind: string): BlockedBindSourceReason | null {
-  const sourceRaw = parseBindSourcePath(bind);
+function getBlockedBindReason(
+  sourceRaw: string,
+  rootHomePolicy: RootHomeBindPolicy | undefined,
+): BlockedBindSourceReason | null {
   if (!isSandboxHostPathAbsolute(sourceRaw)) {
     return { kind: "non_absolute", sourcePath: sourceRaw };
   }
   const normalized = normalizeSandboxHostPath(sourceRaw);
-  const blockedHostPaths = getBlockedHostPaths();
+  let blockedHostPaths = getBlockedHostPaths();
+  let canonical: string | undefined;
+  if (
+    rootHomePolicy &&
+    isPathInsidePolicyPath(ROOT_HOME, normalized) &&
+    !sourceRaw.split("/").includes("..")
+  ) {
+    const resolvedSource = resolveSandboxHostPathViaExistingAncestor(normalized);
+    canonical = resolvedSource;
+    const workspace = rootHomePolicy.workspaces.find(
+      ({ lexical, canonical: workspaceCanonical }) =>
+        (isPathInsidePolicyPath(lexical, normalized) ||
+          isPathInsidePolicyPath(workspaceCanonical, normalized)) &&
+        isPathInsidePolicyPath(workspaceCanonical, resolvedSource),
+    );
+    if (workspace) {
+      for (const [view, source] of [
+        ["lexical", normalized],
+        ["canonical", resolvedSource],
+      ] as const) {
+        const state = rootHomePolicy.state[view];
+        const workspaceRoot = workspace[view];
+        const stateSubtree = path.posix.relative(state, workspaceRoot).split("/")[0] ?? "";
+        const managedWorkspace =
+          isPathInsidePolicyPath(state, workspaceRoot) &&
+          (stateSubtree === "workspace" ||
+            stateSubtree === "sandboxes" ||
+            /^workspace-[a-z0-9][a-z0-9_-]*$/u.test(stateSubtree));
+        const blockedPaths = managedWorkspace
+          ? [rootHomePolicy.config[view]]
+          : [state, rootHomePolicy.config[view]];
+        const protectedPath = getBlockedReasonForSourcePath(source, blockedPaths);
+        if (protectedPath) {
+          return protectedPath;
+        }
+      }
+      blockedHostPaths = [
+        ...blockedHostPaths.filter((blocked) => blocked !== ROOT_HOME),
+        ...rootHomePolicy.credentialPaths,
+      ];
+    }
+  }
   const directReason = getBlockedReasonForSourcePath(normalized, blockedHostPaths);
   if (directReason) {
     return directReason;
   }
 
-  const canonical = resolveSandboxHostPathViaExistingAncestor(normalized);
+  canonical ??= resolveSandboxHostPathViaExistingAncestor(normalized);
   if (canonical !== normalized) {
     return getBlockedReasonForSourcePath(canonical, blockedHostPaths);
   }
@@ -163,20 +218,9 @@ function getBlockedHomeRoots(): string[] {
   return [...roots];
 }
 
-function normalizeAllowedRoots(roots: string[] | undefined): string[] {
-  if (!roots?.length) {
-    return [];
-  }
-  const normalized = roots.filter(isSandboxHostPathAbsolute).map(normalizeSandboxHostPath);
-  const expanded = new Set<string>();
-  for (const root of normalized) {
-    expanded.add(root);
-    const real = resolveSandboxHostPathViaExistingAncestor(root);
-    if (real !== root) {
-      expanded.add(real);
-    }
-  }
-  return [...expanded];
+function resolveBindPath(raw: string): ResolvedBindPath {
+  const lexical = normalizeSandboxHostPath(raw);
+  return { lexical, canonical: resolveSandboxHostPathViaExistingAncestor(lexical) };
 }
 
 function isPathInsidePolicyPath(root: string, target: string): boolean {
@@ -230,6 +274,7 @@ function formatBindRefusal(
   bind: string,
   reason: BlockedBindReason,
   dockerConfigPath: string,
+  allowedRoots: readonly string[],
 ): string {
   const prefix = `Sandbox security: bind mount "${bind}"`;
   if (reason.kind === "non_absolute") {
@@ -255,10 +300,13 @@ function formatBindRefusal(
     );
   }
   const verb = reason.kind === "covers" ? "covers" : "targets";
+  const workspaceHint = allowedRoots.length
+    ? `Use a path inside an allowed workspace (${allowedRoots.join(", ")}).`
+    : "Use a project-specific path instead.";
   return (
     `${prefix} ${verb} blocked path "${reason.blockedPath}". ` +
     "Mounting system directories, credential paths, or Docker socket paths into sandbox containers is not allowed. " +
-    "Use project-specific paths instead (e.g. /home/user/myproject)."
+    workspaceHint
   );
 }
 
@@ -267,22 +315,50 @@ export function* iterateSandboxBindRefusals(cfg: BindValidationConfig, backend?:
     return;
   }
 
-  const allowedRoots = normalizeAllowedRoots(cfg.allowedSourceRoots);
+  const roots = (cfg.allowedSourceRoots ?? [])
+    .filter(isSandboxHostPathAbsolute)
+    .map(resolveBindPath);
+  const allowedRoots = [
+    ...new Set(roots.flatMap(({ lexical, canonical }) => [lexical, canonical])),
+  ];
+  const rootHomeWorkspaces = roots.filter(({ lexical, canonical }) =>
+    [lexical, canonical].every(
+      (root) => root !== ROOT_HOME && isPathInsidePolicyPath(ROOT_HOME, root),
+    ),
+  );
+  const stateDir =
+    rootHomeWorkspaces.length && resolveRequiredHomeDir() === ROOT_HOME
+      ? resolveStateDir()
+      : undefined;
+  const rootHomePolicy = stateDir
+    ? {
+        workspaces: rootHomeWorkspaces,
+        state: resolveBindPath(stateDir),
+        config: resolveBindPath(resolveConfigPath(process.env, stateDir)),
+        credentialPaths: getBlockedHomeRoots().flatMap((home) =>
+          BLOCKED_HOME_SUBPATHS.map((suffix) =>
+            resolveSandboxHostPathViaExistingAncestor(path.posix.join(home, suffix)),
+          ),
+        ),
+      }
+    : undefined;
+  let workspaceHints: string[] | undefined;
   for (const [index, bind] of cfg.binds.entries()) {
-    if (!bind.trim()) {
+    if (typeof bind !== "string" || !bind.trim()) {
       continue;
     }
 
     const target = backend === "podman" ? splitSandboxBindSpec(bind)?.container : undefined;
-    let reason: BlockedBindReason | null =
-      target && mountTargetCoversPodmanInit(target)
-        ? { kind: "podman_init_target" }
-        : getBlockedBindReason(bind);
+    const sourceRaw = parseBindSourcePath(bind);
+    let reason: BlockedBindReason | null = getBlockedBindReason(sourceRaw, rootHomePolicy);
+    if (!reason && target && mountTargetCoversPodmanInit(target)) {
+      reason = { kind: "podman_init_target" };
+    }
     if (!reason && cfg.dangerouslyAllowReservedContainerTargets !== true) {
       reason = getReservedTargetReason(bind);
     }
     if (!reason && cfg.dangerouslyAllowExternalBindSources !== true) {
-      const source = normalizeSandboxHostPath(parseBindSourcePath(bind));
+      const source = normalizeSandboxHostPath(sourceRaw);
       for (const sourcePath of [source, resolveSandboxHostPathViaExistingAncestor(source)]) {
         reason = getOutsideAllowedRootsReason(sourcePath, allowedRoots);
         if (reason) {
@@ -300,7 +376,17 @@ export function* iterateSandboxBindRefusals(cfg: BindValidationConfig, backend?:
       const dockerConfigPath = usesAgentConfig
         ? `agents.entries.${agentSource.agentId}.sandbox.docker`
         : "agents.defaults.sandbox.docker";
-      yield { bind, kind: reason.kind, message: formatBindRefusal(bind, reason, dockerConfigPath) };
+      if ((reason.kind === "covers" || reason.kind === "targets") && !workspaceHints) {
+        workspaceHints = [...new Set(roots.map(({ lexical }) => lexical))].filter(
+          (root) => !getBlockedBindReason(root, rootHomePolicy),
+        );
+      }
+      yield {
+        bind,
+        kind: reason.kind,
+        dockerConfigPath,
+        message: formatBindRefusal(bind, reason, dockerConfigPath, workspaceHints ?? []),
+      };
     }
   }
 }

@@ -161,7 +161,7 @@ export async function sandboxExplainCommand(
             },
             sandboxCfg.backend,
           ),
-        ]
+        ].map(({ bind, kind, message }) => ({ bind, kind, message }))
       : [];
   const refusedBindSpecs = new Set(refusedBinds.map(({ bind }) => bind));
   const workspaceMounts =
