@@ -23,6 +23,10 @@ const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: Chann
   pluginId: "telegram",
   artifactBasename: "api.ts",
 });
+const { twitchPlugin } = await loadBundledPluginFacade<{ twitchPlugin: ChannelPlugin }>({
+  pluginId: "twitch",
+  artifactBasename: "api.ts",
+});
 const telegramRegistry = createTestRegistry([
   { pluginId: "telegram", plugin: telegramPlugin, source: "test" },
 ]);
@@ -197,6 +201,48 @@ it.each([
     );
   },
 );
+
+it("keeps a Telegram direct owner when the remembered Twitch allowFrom is only a user id", async () => {
+  const cfg: OpenClawConfig = {
+    channels: {
+      twitch: {
+        username: "bot",
+        accessToken: "oauth:test",
+        clientId: "cid",
+        channel: "home",
+        allowFrom: ["123456789"],
+      },
+      telegram: { botToken: "telegram-token", allowFrom: ["987654321"] },
+    },
+  };
+  setActivePluginRegistry(
+    createTestRegistry([
+      { pluginId: "twitch", plugin: twitchPlugin, source: "test" },
+      { pluginId: "telegram", plugin: telegramPlugin, source: "test" },
+    ]),
+  );
+  expect(
+    await resolveProactiveDeliveryTargetWithSessionRoute({
+      cfg,
+      agentId: "main",
+      entry: {
+        sessionId: "remembered-twitch",
+        updatedAt: 1,
+        chatType: "group",
+        delivery: {
+          kind: "external",
+          route: {
+            channel: "twitch",
+            accountId: "default",
+            target: { to: "home" },
+          },
+          context: { channel: "twitch", accountId: "default", to: "home" },
+          origin: { provider: "twitch", accountId: "default", to: "home" },
+        },
+      },
+    }),
+  ).toMatchObject({ channel: "telegram", to: "telegram:987654321", chatType: "direct" });
+});
 
 it("reports a scoped Telegram owner's heartbeat ready in the Gateway status summary", async () => {
   await withOpenClawTestState({ prefix: "heartbeat-owner-status-" }, async (state) => {

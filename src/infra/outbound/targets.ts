@@ -226,7 +226,7 @@ async function resolveProactiveOwnerRoute(
         cfg: params.cfg,
         accountId,
       }),
-    )[0];
+    ).find((candidate) => isPositivelyDirectOwnerTarget({ plugin, to: candidate }));
     if (ownerId) {
       return buildRoute(plugin, accountId, ownerId);
     }
