@@ -21,7 +21,10 @@ import {
   sessionAttentionTooltipParts,
   sessionAttentionIconName,
 } from "../session-attention-presentation.ts";
-import { resolveSessionYieldWaitLabel } from "../session-leading-indicator.ts";
+import {
+  resolveSessionYieldWaitLabel,
+  sessionShowsLeadingRun,
+} from "../session-leading-indicator.ts";
 import {
   resolveSessionRowBadges,
   type SessionRowBadgesParams,
@@ -450,9 +453,7 @@ export function renderSessionLeadingState(props: {
     !props.trailingState &&
     session().attention.kind === "none" &&
     session().yieldWaitReasons?.includes("message");
-  const running = createMemo(
-    () => ownRunActive() || (!pausedForMessage() && (Boolean(waitLabel()) || subagentsWorking())),
-  );
+  const running = createMemo(() => sessionShowsLeadingRun(session(), props.trailingState));
   const ownRunQueued = createMemo(() => ownRunActive() && session().status === "queued");
   const showRun = createMemo(
     () => running() && !props.trailingState && session().attention.kind !== "question",
