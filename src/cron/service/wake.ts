@@ -455,7 +455,11 @@ export async function wake(
       closedRepeating.push(slot);
     }
   }
-  if (receiver && receiver !== inWindow && (inWindow || waiting.size > 1)) {
+  if (
+    receiver &&
+    receiver !== inWindow &&
+    (inWindow || waiting.size + closedRepeating.length > 1)
+  ) {
     let best = inWindow;
     let receiverMayRunAtMs = Infinity;
     let bestAtMs =
