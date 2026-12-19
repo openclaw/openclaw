@@ -106,7 +106,8 @@ export function createUsageControls(
 
   const selectedPreset = createMemo(() => {
     if (props.filters.startDate === "1970-01-01") {
-      return "all";
+      const today = formatIsoDate(new Date(), props.filters.timeZone);
+      return props.filters.endDate === today ? "all" : "";
     }
     const match = datePresets.find((preset) => {
       const range = presetRange(preset.days);
