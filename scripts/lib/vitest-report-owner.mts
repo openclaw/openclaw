@@ -113,7 +113,7 @@ export async function createVitestReportOwner(invocations: Invocation[], cwd: st
 
   if (
     invocations.length < 2 ||
-    invocations.some(({ args }) => args[0] !== "run") ||
+    invocations.some(({ args }) => getVitestSubcommand(args) !== "run") ||
     !invocations.some(({ args }) => args.some((arg) => /^--reporters?(?:=|$)/u.test(arg))) ||
     !invocations.some(({ args }) =>
       args.some((arg) => /^--output(?:File|-file)(?:\.|=|$)/u.test(arg)),
