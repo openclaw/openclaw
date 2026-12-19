@@ -24,6 +24,7 @@ describe("retry header floors", () => {
     [{ "retry-after": "7", "retry-after-ms": "335" }, 7],
     [{ "Retry-After": 7, "retry-after-ms": 8500 }, 8.5],
     [{ "retry-after": "7", "retry-after-ms": "invalid" }, 7],
+    [{ "retry-after": "29.512345" }, 29.512345],
     [{ "retry-after": "Sun, 06 Nov 1994 08:49:37 GMT", "retry-after-ms": "335" }, 7],
     [{ "retry-after": "9007199254740993", "retry-after-ms": "335" }, Infinity],
     [{ "retry-after-ms": "9007199254740993" }, Infinity],

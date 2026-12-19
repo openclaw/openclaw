@@ -146,10 +146,24 @@ export function hasOrganizationTpmRateLimitEvidence(message: string | undefined)
   return message?.match(ORGANIZATION_MINUTE_LIMIT)?.[1]?.toLowerCase() === "tokens";
 }
 
+const KEY_WIDE_PROXY_RATE_LIMIT =
+  /(?:^(?:429:? +)?|"message"\s*:\s*")(?:rate limit exceeded for (?:api_key|user|team|team_member|organization): |litellm rate limit handler for rate limit type = (?:key|user|team)\.|max parallel request limit reached\b[^\r\n]*?\bhit limit for (?:key|user|team)\.)/i;
+
+export function hasKeyWideRateLimitEvidence(message: string | undefined): boolean {
+  return KEY_WIDE_PROXY_RATE_LIMIT.test(message ?? "");
+}
+
 export function hasSharedRateLimitEvidence(message: string | undefined): boolean {
   return Boolean(
     message &&
     (ORGANIZATION_MINUTE_LIMIT.test(message) ||
+      /\brate limit exceeded for [a-z_]+: [^\r\n]*?\. limit type: /i.test(message) ||
+      /\b(?:litellm rate limit handler for rate limit type =|max parallel request limit reached\b)/i.test(
+        message,
+      ) ||
+      /\b(?:model capacity reached for [^\r\n]*?\. priority: |priority-based rate limit exceeded\b|of its capacity, at or above the saturation threshold of |model_(?:rpm|tpm)_limit (?:borrow cap )?reached for |priority class share reached for |over available (?:tpm|rpm)=\d)/i.test(
+        message,
+      ) ||
       /\b(?:(?:organization|workspace|project)(?:['’]s|[- ]wide)?|provider[- ]wide)\s+(?:quota\b|(?:rate|usage|spend|token|request)\s*limit)/i.test(
         message,
       )),
