@@ -170,6 +170,7 @@ async function withModelTurn(
 }
 
 function createPolicyFixture(storePath: string) {
+  const enqueueSystemEvent = vi.fn();
   const commandRunner = vi.fn(async () => ({ status: "ok" as const }));
   const agentRunner = vi.fn(async () => ({ status: "ok" as const }));
   const scheduler = createTestGatewayScheduler();
@@ -179,7 +180,7 @@ function createPolicyFixture(storePath: string) {
     cronEnabled: false,
     defaultAgentId: "main",
     log: createNoopLogger(),
-    enqueueSystemEvent: vi.fn(),
+    enqueueSystemEvent,
     runIsolatedAgentJob: agentRunner,
     runCommandJob: commandRunner,
   });
@@ -222,6 +223,7 @@ function createPolicyFixture(storePath: string) {
     scheduler,
     cron,
     readJobs: () => loadCronStore(storePath),
+    enqueueSystemEvent,
     commandRunner,
     agentRunner,
     invoke,
@@ -990,11 +992,11 @@ it.each([true, false])("transfers an automation without changing enabled=%s", as
   );
 });
 
-const principal: OpenClawIdTunnelPrincipal = {
+const principal = {
   kind: "owner",
   peerKey: `iroh:${"ae".repeat(32)}`,
   authority: { clawId: "schedule", rootPub: "owner-root", listedSeq: 1 },
-};
+} satisfies OpenClawIdTunnelPrincipal;
 
 async function withSharedOwner(
   run: (
@@ -1378,12 +1380,99 @@ it.each(["personal", "Shared"] as const)(
   },
 );
 
-it("checks the Shared owner generation and host approval on each reset review item", async () => {
+function resetOwnerFixture() {
   const previous = { v: 2 as const, clawId: "schedule", generation: "previous" };
   const current = {
     ...principal,
     authority: { ...previous, generation: "current", grantId: "active" },
   };
+  const retired = { ...current, authority: { ...previous, grantId: "retired" } };
+  return { previous, current, retired };
+}
+
+it("restores paused and enabled main events with their reviewed delivery after reset", async () => {
+  const { previous, current, retired } = resetOwnerFixture();
+  await withSharedOwner(
+    async ({ cron, admin, context, source, readJobs, enqueueSystemEvent }) => {
+      const add = (enabled: boolean, delivery?: CronJobCreate["delivery"]) =>
+        cron.add(
+          {
+            ...jobInput,
+            enabled,
+            delivery,
+            sessionTarget: "main",
+            payload: { kind: "systemEvent", text: "Check the report" },
+          },
+          {
+            createdActor: { type: "human", source: "profile", id: "gateway-owner" },
+            operatorSource: {
+              ...source,
+              snapshot: { ...source.snapshot, openclawIdPrincipal: retired },
+            },
+          },
+        );
+      const events = [
+        await add(false, jobInput.delivery),
+        await add(true, jobInput.delivery),
+        await add(false),
+        await add(false, { mode: "none", failureDestination: {} }),
+        await add(true, {
+          mode: "webhook",
+          to: "https://example.org/done",
+          failureDestination: { mode: "webhook", to: "https://example.org/failed" },
+        }),
+      ];
+      await cron.suspendOpenClawIdJobs(previous, () => {});
+      const suspended = (await readJobs()).jobs;
+      const jobs = events.map(({ id, enabled }) => {
+        const job = expectDefined(
+          suspended.find((item) => item.id === id),
+          "suspended event",
+        );
+        expect(job).toMatchObject({
+          enabled: false,
+          openClawIdSuspension: { wasEnabled: enabled },
+        });
+        return { id, revision: resolveCronJobConfigRevision(job) };
+      });
+      const result = await dispatchGatewayRequestInProcess(
+        "cron.reauthorize",
+        { jobs },
+        {
+          client: admin,
+          context,
+          hasCurrentClientAuthority: () => true,
+        },
+      );
+      expect.soft(result).toEqual({
+        restored: events.map(({ id, enabled }) => ({ id, enabled })),
+        skipped: [],
+      });
+      cron.stop();
+      const reopened = (await readJobs()).jobs;
+      for (const event of events) {
+        const saved = expectDefined(
+          reopened.find((item) => item.id === event.id),
+          "stored event",
+        );
+        expect.soft(saved.enabled).toBe(event.enabled);
+        expect.soft(saved.delivery).toEqual(event.delivery);
+        expect.soft(saved.openClawIdSuspension).toBeUndefined();
+        expect.soft(saved.operatorSource?.source.snapshot.openclawIdPrincipal).toEqual(current);
+        expect
+          .soft(saved.operatorSource?.executionRevision)
+          .toBe(event.operatorSource?.executionRevision);
+        expect(saved.state.lastRunAtMs).toBeUndefined();
+      }
+      expect(enqueueSystemEvent).not.toHaveBeenCalled();
+    },
+    0,
+    current,
+  );
+});
+
+it("checks the Shared owner generation and host approval on each reset review item", async () => {
+  const { previous, current, retired } = resetOwnerFixture();
   await withSharedOwner(
     async ({ cron, writer, admin, source, invoke, readJobs, stateDir, context, rpc }) => {
       const actor = (id: string) => ({ type: "human", source: "profile", id }) as const;
@@ -1399,7 +1488,7 @@ it("checks the Shared owner generation and host approval on each reset review it
             snapshot: {
               ...source.snapshot,
               profileId: id,
-              openclawIdPrincipal: { ...current, authority: { ...previous, grantId: "retired" } },
+              openclawIdPrincipal: retired,
             },
           },
         });

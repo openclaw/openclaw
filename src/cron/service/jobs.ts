@@ -348,7 +348,7 @@ export function applyJobPatch(
         key === "displayName" ||
         key === "description" ||
         key === "ownerProfileId" ||
-        (key === "enabled" && value === false) ||
+        key === "enabled" ||
         isDeepStrictEqual(value, Reflect.get(job, key)),
     );
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
