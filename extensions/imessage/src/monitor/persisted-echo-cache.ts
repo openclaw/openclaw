@@ -12,10 +12,20 @@ import {
   type PersistedEchoEntry,
 } from "../state-contract.js";
 import { normalizeIMessageEchoText } from "./echo-text-corruption.js";
+import { sanitizeIMessageFinalOutboundText } from "./sanitize-outbound.js";
 
 type PersistedEchoStore = PluginStateKeyedStore<PersistedEchoEntry, 2>;
 
 const reportFailure = createPersistenceFailureReporter("echo-cache");
+const MIN_PENDING_PERSISTED_ECHO_TTL_MS = 60_000;
+const PENDING_PERSISTED_ECHO_GRACE_MS = 5_000;
+
+export function resolvePendingIMessageEchoTtlMs(sendTimeoutMs: number): number {
+  return Math.max(
+    MIN_PENDING_PERSISTED_ECHO_TTL_MS,
+    Math.max(0, sendTimeoutMs) + PENDING_PERSISTED_ECHO_GRACE_MS,
+  );
+}
 
 function normalizeMedia(
   media: MediaPlaceholderTextFact | null | undefined,
@@ -106,6 +116,35 @@ export async function rememberPersistedIMessageEcho(params: {
     return undefined;
   }
   return await persistEntry(entry, ttlMs ?? remainingTtlMs(entry.timestamp));
+}
+
+export async function sendWithIMessageBridgeEcho<T extends { messageId: string }>(
+  params: { accountId: string; chatGuid: string; text?: string; sendTimeoutMs: number },
+  send: () => Promise<T>,
+): Promise<T> {
+  const scopes = [`${params.accountId}:chat_guid:${params.chatGuid}`];
+  const [, chatKind, directHandle] = params.chatGuid.trim().split(";");
+  if (chatKind === "-" && directHandle) {
+    scopes.push(`${params.accountId}:imessage:${directHandle}`);
+  }
+  const text = params.text
+    ? sanitizeIMessageFinalOutboundText(params.text, { formatMarkdown: true }).text
+    : undefined;
+  const ttlMs = resolvePendingIMessageEchoTtlMs(params.sendTimeoutMs);
+  const pendingKeys = await Promise.all(
+    scopes.map((scope) => rememberPersistedIMessageEcho({ scope, text, ttlMs, pending: true })),
+  );
+  let result: T;
+  try {
+    result = await send();
+  } finally {
+    await Promise.all(pendingKeys.map((key) => forgetPersistedIMessageEchoKey(key)));
+  }
+  const messageId = normalizeIMessageMessageId(result.messageId) ?? undefined;
+  await Promise.all(
+    scopes.map((scope) => rememberPersistedIMessageEcho({ scope, text, messageId })),
+  );
+  return result;
 }
 
 export async function forgetPersistedIMessageEchoKey(key: string | undefined): Promise<void> {

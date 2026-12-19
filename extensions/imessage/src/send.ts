@@ -48,6 +48,7 @@ import { rememberIMessageReplyCache } from "./monitor-reply-cache.js";
 import {
   forgetPersistedIMessageEchoKey,
   rememberPersistedIMessageEcho,
+  resolvePendingIMessageEchoTtlMs,
 } from "./monitor/persisted-echo-cache.js";
 import {
   protectIMessageFencedRoleMarkers,
@@ -70,8 +71,6 @@ import {
 } from "./targets.js";
 
 type ParsedIMessageTarget = ReturnType<typeof parseIMessageTarget>;
-const MIN_PENDING_PERSISTED_ECHO_TTL_MS = 60_000;
-const PENDING_PERSISTED_ECHO_GRACE_MS = 5_000;
 type IMessageSendTransport = "auto" | "bridge" | "applescript";
 
 type IMessageApprovalPromptBinding = {
@@ -296,10 +295,7 @@ async function sendMessageIMessageForAccount(
   const timeoutMs =
     opts.timeoutMs ??
     Math.max(account.config.probeTimeoutMs ?? 0, DEFAULT_IMESSAGE_SEND_TIMEOUT_MS);
-  const pendingEchoTtlMs = Math.max(
-    MIN_PENDING_PERSISTED_ECHO_TTL_MS,
-    Math.max(0, timeoutMs) + PENDING_PERSISTED_ECHO_GRACE_MS,
-  );
+  const pendingEchoTtlMs = resolvePendingIMessageEchoTtlMs(timeoutMs);
   const region = opts.region?.trim() || account.config.region?.trim() || "US";
   const maxBytes = opts.maxBytes ?? (account.config.mediaMaxMb ?? 16) * 1024 * 1024;
   let message = opts.approvalPrompt

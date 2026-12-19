@@ -6,7 +6,10 @@ import {
   rememberIMessageSkippedFromMeForSelfChatDedupe,
   resolveIMessageInboundDecision,
 } from "./inbound-processing.js";
-import { rememberPersistedIMessageEcho } from "./persisted-echo-cache.js";
+import {
+  rememberPersistedIMessageEcho,
+  sendWithIMessageBridgeEcho,
+} from "./persisted-echo-cache.js";
 import { SelfChatCache } from "./self-chat-cache.js";
 
 const IMAGE_MEDIA_FACT = { contentType: "image/png", kind: "image" } as const;
@@ -243,5 +246,27 @@ describe("echo cache — text fallback for null-id inbound messages", () => {
       kind: "drop",
       reason: "echo",
     });
+  });
+});
+
+describe("private API bridge sends in the owner's self-chat", () => {
+  it("drops the bridge send's own row but answers the owner's same-text note", async () => {
+    await sendWithIMessageBridgeEcho(
+      {
+        accountId: "default",
+        chatGuid: `iMessage;-;${SELF_CHAT_HANDLE}`,
+        text: "run: date",
+        sendTimeoutMs: 10_000,
+      },
+      async () => ({ messageId: "GUID-effect" }),
+    );
+    const decide = (guid: string, id: number) =>
+      resolveDecision({
+        echoCache,
+        message: selfChatMessage({ id, guid, text: "run: date" }),
+      });
+
+    expectDecision(await decide("GUID-effect", 801), "agent echo in self-chat");
+    expectDecision(await decide("GUID-note", 802));
   });
 });

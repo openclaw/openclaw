@@ -29,8 +29,10 @@ import {
   unregisterIMessageApprovalReactionTarget,
   type IMessageApprovalConversationKey,
 } from "./approval-reactions.js";
+import { DEFAULT_IMESSAGE_SEND_TIMEOUT_MS } from "./constants.js";
 import { extractMarkdownFormatRuns } from "./markdown-format.js";
 import { normalizeIMessageMessageId } from "./message-guid.js";
+import { sendWithIMessageBridgeEcho } from "./monitor/persisted-echo-cache.js";
 import { normalizeIMessageMessagingTarget } from "./normalize.js";
 import { getCachedIMessagePrivateApiStatus } from "./private-api-status.js";
 import { sendMessageIMessage } from "./send.js";
@@ -370,13 +372,24 @@ export const imessageApprovalNativeRuntime = createChannelApprovalNativeRuntimeA
                 }
                 await delay(APPROVAL_POLL_ORDERING_DELAY_MS);
                 const runtime = await loadIMessageActionsRuntime();
-                const sent = await runtime.sendPoll({
-                  chatGuid,
-                  question: extractMarkdownFormatRuns(question).text,
-                  choices: options.map((option) => option.text),
-                  suppressComment: true,
-                  options: cliOptions,
-                });
+                const sent = await sendWithIMessageBridgeEcho(
+                  {
+                    accountId: account.accountId,
+                    chatGuid,
+                    sendTimeoutMs: Math.max(
+                      account.config.probeTimeoutMs ?? 0,
+                      DEFAULT_IMESSAGE_SEND_TIMEOUT_MS,
+                    ),
+                  },
+                  () =>
+                    runtime.sendPoll({
+                      chatGuid,
+                      question: extractMarkdownFormatRuns(question).text,
+                      choices: options.map((option) => option.text),
+                      suppressComment: true,
+                      options: cliOptions,
+                    }),
+                );
                 const pollGuid = normalizeIMessageMessageId(sent.messageId);
                 const optionDecisions = mapSentPollOptionsToDecisions({
                   requested: options,
