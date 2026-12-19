@@ -4435,8 +4435,7 @@ export function parseTestProjectsArgs(args: string[], cwd = process.cwd()) {
     } else if (
       !passthrough &&
       isPathLikeTargetArg(arg, cwd) &&
-      (getVitestSubcommand(nonTargetArgs) !== "related" ||
-        isVitestConfigFileTarget(toRepoRelativeTarget(arg, cwd)))
+      getVitestSubcommand(nonTargetArgs) !== "related"
     ) {
       targetArgs.push(arg);
     } else {
@@ -4904,11 +4903,7 @@ export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()
           shard.config === FULL_EXTENSIONS_VITEST_CONFIG));
     const configs = expandShard ? shard.projects : [shard.config];
     return configs.flatMap((config) => {
-      if (
-        expandShard &&
-        targetArgs.length === 0 &&
-        getVitestSubcommand(forwardedArgs) !== "related"
-      ) {
+      if (expandShard && targetArgs.length === 0 && !hasNonRunVitestSubcommand(forwardedArgs)) {
         let chunks: string[][] | null = null;
         if (config === AGENTS_CORE_VITEST_CONFIG) {
           chunks = splitTargetChunks(

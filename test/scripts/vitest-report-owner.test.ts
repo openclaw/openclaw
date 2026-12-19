@@ -132,7 +132,7 @@ it.for(["list", "related", "bench"])(
           [invocation("a.config.ts"), invocation("b.config.ts", "results.json")],
           cwd,
         ),
-      ).rejects.toThrow("require distinct output files");
+      ).rejects.toThrow("require distinct report destinations");
       if (command !== "list") {
         await expect(
           createVitestReportOwner(
@@ -142,7 +142,7 @@ it.for(["list", "related", "bench"])(
             })),
             cwd,
           ),
-        ).rejects.toThrow("require distinct output files");
+        ).rejects.toThrow("require distinct report destinations");
       }
       expect(text(output)).toBe("retained output");
       await expect(
@@ -172,6 +172,12 @@ it.for(["list", "related", "bench"])(
               config,
               args: ["--config", config, "list", "--json"],
             })),
+            cwd,
+          ),
+        ).rejects.toThrow("JSON stdout requires one project");
+        await expect(
+          createVitestReportOwner(
+            [{ config: "a.config.ts", args: ["--config", "a.config.ts", "list", "--json"] }],
             cwd,
           ),
         ).resolves.toBeNull();
@@ -279,8 +285,46 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
         nativeArgs: ["list", "--filesOnly", "--json", output],
       });
       expect(result.code, result.stderr).toBe(2);
-      expect(result.stderr).toContain("require distinct output files");
+      expect(result.stderr).toContain("require distinct report destinations");
       expect(text(output)).toBe("retained output");
+      expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
+    },
+  );
+
+  reportTest(
+    "rejects multiple project JSON stdout streams before launching",
+    async ({ expect, reports }) => {
+      const result = await reports.run("serial", {
+        entry: "projects",
+        report: false,
+        nativeArgs: ["list", "--filesOnly", "--json"],
+      });
+      expect(result.code, result.stderr).toBe(2);
+      expect(result.stderr).toContain("JSON stdout requires one project");
+      expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
+    },
+  );
+
+  reportTest.for([false, true])(
+    "preserves existing coverage output on a native project collision (explicit=%s)",
+    async (explicit, { expect, reports }) => {
+      const directory = path.join(reports.root, "coverage");
+      fs.mkdirSync(directory);
+      fs.writeFileSync(path.join(directory, "lcov.info"), "retained coverage");
+      const result = await reports.run("serial", {
+        entry: "projects",
+        report: false,
+        nativeArgs: [
+          "related",
+          "covered.ts",
+          "--run",
+          "--coverage",
+          ...(explicit ? [`--coverage.reportsDirectory=${directory}`] : []),
+        ],
+      });
+      expect(result.code, result.stderr).toBe(2);
+      expect(result.stderr).toContain("require distinct report destinations");
+      expect(text(directory, "lcov.info")).toBe("retained coverage");
       expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
     },
   );

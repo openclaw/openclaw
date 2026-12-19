@@ -76,26 +76,43 @@ function caseInventory(reports: JsonTestResults[]) {
 export async function createVitestReportOwner(invocations: Invocation[], cwd: string) {
   if (invocations.length > 1 && invocations.some(({ args }) => hasNonRunVitestSubcommand(args))) {
     const { parseCLI } = await import("vitest/node");
+    const { coverageConfigDefaults } = await import("vitest/config");
+    let jsonStdout = false;
     const destinations = invocations.flatMap(({ args }) => {
       if (nativeHelpRequested(args, parseCLI)) {
         return [];
       }
       const { options } = parseCLI(["vitest", ...args], { allowUnknownOptions: true });
-      const outputs = hasNonRunVitestSubcommand(args, listCommand)
+      const list = hasNonRunVitestSubcommand(args, listCommand);
+      jsonStdout ||= list && "json" in options && typeof options.json === "boolean";
+      const outputs = list
         ? ["json" in options ? options.json : undefined]
         : typeof options.outputFile === "string"
           ? [options.outputFile]
           : Object.values(options.outputFile ?? {});
+      const coverage = options.coverage;
+      if (
+        !list &&
+        coverage &&
+        coverage.enabled !== false &&
+        (coverage.enabled || coverage.reportsDirectory)
+      ) {
+        outputs.push(coverage.reportsDirectory ?? coverageConfigDefaults.reportsDirectory);
+      }
       return outputs.flatMap((output) =>
         typeof output === "string" && output
           ? [path.resolve(cwd, options.root ?? ".", output)]
           : [],
       );
     });
+    assert(
+      !jsonStdout,
+      "JSON stdout requires one project invocation. Select one config or use separate commands.",
+    );
     assert.equal(
       new Set(destinations).size,
       destinations.length,
-      "Native subcommands across multiple projects require distinct output files. Run each project separately.",
+      "Native subcommands across multiple projects require distinct report destinations. Run each project separately.",
     );
     return null;
   }

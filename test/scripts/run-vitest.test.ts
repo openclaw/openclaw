@@ -619,6 +619,19 @@ registerHooks({resolve(specifier, context, nextResolve) {
     }
   });
 
+  it("keeps missing related source operands visible to validation", () => {
+    expect(
+      resolveMissingExplicitTestFiles(["related", "src/missing-source.ts", "--run"], "/repo", {
+        existsSync: () => false,
+      }),
+    ).toEqual(["src/missing-source.ts"]);
+  });
+
+  it("does not infer a test config from a related source operand", () => {
+    const args = ["related", "test/scripts/run-vitest.test.ts", "--run"];
+    expect(resolveImplicitVitestArgs(args)).toEqual(args);
+  });
+
   it("uses the shortest enabled group deadline for shared compiler progress", () => {
     const shared = resolveSharedVitestCompilerEnv([
       watchdogEnv(20_000),

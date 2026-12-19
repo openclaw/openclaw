@@ -10,7 +10,7 @@ import {
   resolveVitestRuntimeConfigScopes,
   type VitestRuntimeTestSelection,
 } from "./vitest-build-prerequisites.mts";
-import { collectVitestFileFilters } from "./vitest-cli-mode.mts";
+import { collectVitestTestFilters } from "./vitest-cli-mode.mts";
 import type { VitestWorkerPreset } from "./vitest-worker-descriptor.mts";
 
 export const TUI_PTY_BUILT_CLI_CANARY_PATTERN =
@@ -257,7 +257,7 @@ function selectedFiles(
   unfilteredFiles: readonly string[] = [],
 ) {
   const included = includePatterns ?? loadPatternListFromEnv("OPENCLAW_VITEST_INCLUDE_FILE", env);
-  const files = included ?? collectVitestFileFilters(args);
+  const files = included ?? collectVitestTestFilters(args);
   return (included === null && files.length === 0 ? unfilteredFiles : files).map((file) =>
     file.replaceAll("\\", "/").replace(/^\.\//u, ""),
   );
@@ -361,7 +361,7 @@ export function shouldPrepareVitestCoreWorkers(
       "test/vitest/vitest.channels.config.ts",
       "test/vitest/vitest.gateway-methods.config.ts",
     ].includes(config) &&
-    collectVitestFileFilters(args).length === 0 &&
+    collectVitestTestFilters(args).length === 0 &&
     includePatterns == null &&
     !env.OPENCLAW_VITEST_INCLUDE_FILE?.trim()
   ) {

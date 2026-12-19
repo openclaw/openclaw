@@ -307,13 +307,30 @@ describe("test-projects args", () => {
     expect(resolveVitestPretestBuildMode(selections)).toBe("runtime");
   });
 
-  it("keeps bare JSON as stdout when full-suite plans add file filters", () => {
+  it.each([
+    ["list", "--json"],
+    ["list", "update-command-lease", "--filesOnly"],
+    ["bench", "subset", "--run"],
+  ])("keeps native full-suite operands unchanged: %j", (...args) => {
     vi.stubEnv("OPENCLAW_TEST_PROJECTS_LEAF_SHARDS", "1");
-    const plans = buildFullSuiteVitestRunPlans(["list", "--json"]);
-    expect(plans.some((plan) => plan.forwardedArgs.length > 2)).toBe(true);
+    const plans = buildFullSuiteVitestRunPlans(args);
+    expect(plans.length).toBeGreaterThan(0);
     for (const plan of plans) {
-      expect(parseCLI(["vitest", ...plan.forwardedArgs]).options).toMatchObject({ json: true });
+      expect(plan.forwardedArgs).toEqual(args);
     }
+  });
+
+  it("preserves runnable config paths used as related sources", () => {
+    const args = ["related", "test/vitest/vitest.unit-fast-isolated.config.ts", "--run"];
+    expect(parseArgs(args)).toMatchObject({ targetArgs: [], nonTargetArgs: args });
+  });
+
+  it("keeps generated list filters out of optional option values", () => {
+    const file = "src/commands/models.set.e2e.test.ts";
+    const [spec] = runSpecs([file, "--", "list", "--changed", "--json"]);
+    const parsed = parseCLI(["vitest", ...spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length)]);
+    expect(parsed.options).toMatchObject({ changed: true, json: true });
+    expect(parsed.filter).toContain(file);
   });
 
   it.each([["--watch", "false"], ["--no-watch"]])(

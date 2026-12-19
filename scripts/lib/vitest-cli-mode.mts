@@ -121,19 +121,22 @@ export function hasNonRunVitestSubcommand(
 
 export function collectVitestFileFilters(argv: string[]): string[] {
   const values = [...vitestPositionals(argv)].map((index) => argv[index]!);
-  if (values[0] === "related") {
-    return [];
-  }
   return values[0] && VITEST_SUBCOMMANDS.has(values[0]) ? values.slice(1) : values;
+}
+
+export function collectVitestTestFilters(argv: string[]): string[] {
+  return getVitestSubcommand(argv) === "related" ? [] : collectVitestFileFilters(argv);
 }
 
 export function appendVitestFileFilters(args: string[], files: string[]): string[] {
   const separator = args.indexOf("--");
-  const optionEnd = separator < 0 ? args.length : separator;
+  const first = vitestPositionals(args).next();
   const insertion =
-    getVitestSubcommand(args) === "list" && args[optionEnd - 1] === "--json"
-      ? optionEnd - 1
-      : optionEnd;
+    !first.done && args[first.value] === "list"
+      ? first.value + 1
+      : separator < 0
+        ? args.length
+        : separator;
   return [...args.slice(0, insertion), ...files, ...args.slice(insertion)];
 }
 
