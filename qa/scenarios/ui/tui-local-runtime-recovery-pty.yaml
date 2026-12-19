@@ -13,7 +13,7 @@ scenario:
   objective: Prove built embedded-local chat, config repair, validation-abort recovery, and provider auth through a real PTY without a Gateway.
   successCriteria:
     - The existing embedded-local chat assertion reaches the mock provider and renders its response.
-    - The approved CLI refuses a write while local state is owned, then repairs and validates the same config offline before a successful local turn.
+    - An approved built-CLI config repair updates and validates the isolated config before a successful local turn.
     - A local validation abort returns to a usable prompt that completes another mock-provider turn.
     - A manifest-discovered API-key auth flow masks input, persists to canonical SQLite, resumes the TUI, and preserves the active model.
   codeRefs: [src/tui/tui-pty-local.e2e.test.ts]
@@ -31,7 +31,7 @@ scenario:
           testNamePattern: ^TUI PTY real backends > drives and steers the real local backend with a mocked model endpoint$
         - coverageId: tui.config-repair-loop
           testFile: src/tui/tui-pty-local.e2e.test.ts
-          testNamePattern: ^TUI PTY real backends > repairs isolated config after local state release and resumes chat$
+          testNamePattern: ^TUI PTY real backends > repairs isolated config through the approved built CLI and resumes local chat$
         - coverageId: tui.gateway-free-recovery
           testFile: src/tui/tui-pty-local.e2e.test.ts
           testNamePattern: ^TUI PTY real backends > recovers local chat after aborting an invalid edit$
