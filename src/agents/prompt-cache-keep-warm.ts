@@ -705,6 +705,8 @@ type SlotOutcome =
 async function summarizeIdleSession(params: {
   cfg: OpenClawConfig;
   source: NonNullable<Plan["source"]>;
+  /** The session's transcript binding, under which the summary request rebuilds its view. */
+  target: SessionTranscriptTargetBinding;
   model: { provider: string; model: string; authProfileId?: string };
   requester: SessionForkRequester;
   workspaceDir: string;
@@ -802,6 +804,7 @@ async function summarizeIdleSession(params: {
           requester: params.requester,
           timeoutMs: resolveCompactionTimeoutMs(cfg),
           cachedReply: true,
+          sourceTarget: params.target,
           abortSignal: requestSignal,
           assertCallerCurrent: () => {
             if (!started && Date.now() > expiresAt - EGRESS_MARGIN_MS) {
@@ -1133,6 +1136,7 @@ async function processCandidate(
     ? await summarizeIdleSession({
         cfg,
         source,
+        target,
         model,
         requester,
         workspaceDir: prepared.workspaceDir,
