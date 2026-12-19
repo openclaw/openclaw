@@ -692,11 +692,28 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   gap: var(--space-5);
 }
 
+.plugins-settings-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
 .plugins-settings-tabs {
   width: max-content;
   max-width: 100%;
   align-self: flex-start;
   --indicator-color: transparent;
+}
+
+.settings-page.oc-app-surface .plugins-settings-explore.btn.oc-action {
+  min-height: var(--settings-control-height);
+  padding: 0 var(--space-3);
+  border-radius: var(--field-radius);
+  font-size: var(--control-ui-text-sm);
+  font-weight: 500;
+  white-space: nowrap;
 }
 
 .plugins-settings-search {
