@@ -56,7 +56,9 @@ export async function openMemoryHistoryReader(
     entry.transcriptSource === "sqlite"
       ? sessionPathForSessionIdentity(entry.agentId, entry.sessionId)
       : sessionPathForFile(entry.sessionFile);
-  type Source = Awaited<ReturnType<typeof listMemorySessionCorpusEntries>>[number];
+  type Source = Awaited<ReturnType<typeof listMemorySessionCorpusEntries>>[number] & {
+    sourceLineLimit?: number;
+  };
   let listedSources: Source[] | undefined;
   const historyEnabled = () => {
     const config = resolveMemorySearchSourceConfig(cfg, agentId);
@@ -97,6 +99,7 @@ export async function openMemoryHistoryReader(
       requesterSessionKey: context.authority.sessionKey,
       sandboxed: context.authority.sandboxed,
       conversationRecall: context.authority.conversationRecall,
+      includeSourceLineLimit: true,
       hits: sources.map((entry) => ({
         path: pathOf(entry),
         source: "sessions" as const,
@@ -107,8 +110,10 @@ export async function openMemoryHistoryReader(
       })),
     });
     await readCurrent();
-    const paths = new Set(visible.map((entry) => entry.path));
-    return sources.filter((entry) => paths.has(pathOf(entry)));
+    const limits = new Map(visible.map((entry) => [entry.path, entry.sourceLineLimit]));
+    return sources.flatMap((entry) =>
+      limits.has(pathOf(entry)) ? [{ ...entry, sourceLineLimit: limits.get(pathOf(entry)) }] : [],
+    );
   };
   await readCurrent();
   return {
@@ -138,7 +143,11 @@ export async function openMemoryHistoryReader(
       const source = await select();
       target = source;
       const assertUnchanged = async () => {
-        if ((await select()).contentRevision !== source.contentRevision) {
+        const current = await select();
+        if (
+          current.contentRevision !== source.contentRevision ||
+          current.sourceLineLimit !== source.sourceLineLimit
+        ) {
           throw new Error(
             "The selected history source changed; its next checkpoint was not advanced.",
           );
@@ -157,7 +166,11 @@ export async function openMemoryHistoryReader(
           await assertUnchanged();
           let stopped = false;
           const result = await readMemorySessionSource(
-            { entry: source, signal: context.signal },
+            {
+              entry: source,
+              signal: context.signal,
+              sourceLineLimit: source.sourceLineLimit,
+            },
             async (page) => {
               assertCurrent();
               if (!stopped) {

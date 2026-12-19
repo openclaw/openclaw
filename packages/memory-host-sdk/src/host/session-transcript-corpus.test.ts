@@ -389,6 +389,47 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
     });
   });
 
+  it("verifies an exact archive without directory enumeration and refuses symlink or outside targets", async () => {
+    await withCorpusState(async (state) => {
+      const dir = state.sessionsDir();
+      await fs.mkdir(dir, { recursive: true });
+      const archive = path.join(dir, "owned.jsonl.deleted.2026-02-16T22-27-33.000Z");
+      const neighbor = path.join(dir, "neighbor.jsonl.deleted.2026-02-16T22-27-33.000Z");
+      await fs.writeFile(archive, "synthetic owned archive");
+      await fs.writeFile(neighbor, "synthetic neighboring archive");
+      using discovery = vi.spyOn(fs, "readdir");
+      const all = await listCorpus("main", { readOnly: true });
+      const expected = all.filter((entry) => entry.sessionFile === archive);
+      expect(expected).toHaveLength(1);
+      expect(discovery.mock.calls.some(([directory]) => directory === dir)).toBe(true);
+      discovery.mockClear();
+      await expect(
+        listCorpus("main", {
+          readOnly: true,
+          target: { sessionId: "owned", artifactPath: archive },
+        }),
+      ).resolves.toEqual(expected);
+      expect(discovery.mock.calls.filter(([directory]) => directory === dir)).toEqual([]);
+      const outside = state.statePath("outside.jsonl.deleted.2026-02-16T22-27-33.000Z");
+      const symlink = path.join(dir, "symlink.jsonl.deleted.2026-02-16T22-27-33.000Z");
+      const missing = path.join(dir, "missing.jsonl.deleted.2026-02-16T22-27-33.000Z");
+      await fs.writeFile(outside, "synthetic outside archive");
+      await fs.symlink(outside, symlink);
+      for (const artifactPath of [outside, symlink, missing]) {
+        await expect(
+          listCorpus("main", { readOnly: true, target: { sessionId: "owned", artifactPath } }),
+        ).resolves.toEqual([]);
+      }
+      await fs.unlink(archive);
+      await expect(
+        listCorpus("main", {
+          readOnly: true,
+          target: { sessionId: "owned", artifactPath: archive },
+        }),
+      ).resolves.toEqual([]);
+    });
+  });
+
   it("targets current transcripts without losing cron ancestry or retaining replaced windows", async () => {
     await withCorpusState(async (state) => {
       const storePath = path.join(state.sessionsDir(), "sessions.json");

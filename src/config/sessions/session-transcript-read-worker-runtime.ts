@@ -229,11 +229,13 @@ export async function streamSessionEntriesInWorker(
   entries: SessionEntriesWorkerInput["entries"],
   deliver: (index: number, update: SessionEntriesWorkerUpdate) => Promise<void>,
   signal?: AbortSignal,
+  lifetime?: "owner",
 ): Promise<SessionEntriesStreamResult[]> {
   signal?.throwIfAborted();
   const results: SessionEntriesStreamResult[] = [];
   let received = 0;
-  const pool = signal ? ownerManagedSessionEntries : sessionEntries;
+  const ownerManaged = lifetime === "owner" && signal !== undefined;
+  const pool = ownerManaged ? ownerManagedSessionEntries : sessionEntries;
   const admitted = entries.map((entry) => {
     const receipt = resolveSessionTranscriptReadFence(entry.options);
     return { ...entry, ...(receipt ? { admission: { ...receipt } } : {}) };
@@ -246,7 +248,8 @@ export async function streamSessionEntriesInWorker(
       },
       {
         inputBytes: JSON.stringify(entries).length * 2,
-        ...(signal ? { signal, hostTimeout: "owner" as const } : {}),
+        ...(signal ? { signal } : {}),
+        ...(ownerManaged ? { hostTimeout: "owner" as const } : {}),
         onRequest: async (progress, context) => {
           signal?.throwIfAborted();
           // SAFETY: The paired worker delivers one entry's updates in order, then its summary.

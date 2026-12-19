@@ -100,19 +100,40 @@ async function readSessionTranscriptCorpusArtifacts(
   const artifacts: SessionTranscriptCorpusArtifact[] = [];
   const seen = new Set<string>();
   for (const dir of artifactDirs.values()) {
-    let entries: Dirent[];
-    try {
-      entries = await fs.readdir(dir, { withFileTypes: true });
-    } catch (error) {
-      if (isFileMissingError(error) && error.code === "ENOENT") {
+    let paths: string[];
+    if (target?.artifactPath) {
+      const name = path.basename(target.artifactPath);
+      if (
+        path.join(dir, name) !== target.artifactPath ||
+        !isUsageCountedSessionTranscriptFileName(name) ||
+        !isSessionArchiveArtifactName(name)
+      ) {
         continue;
       }
-      throw error;
+      try {
+        if (!(await fs.lstat(target.artifactPath)).isFile()) {
+          continue;
+        }
+      } catch (error) {
+        if (isFileMissingError(error) && error.code === "ENOENT") {
+          continue;
+        }
+        throw error;
+      }
+      paths = [target.artifactPath];
+    } else {
+      let entries: Dirent[];
+      try {
+        entries = await fs.readdir(dir, { withFileTypes: true });
+      } catch (error) {
+        if (isFileMissingError(error) && error.code === "ENOENT") {
+          continue;
+        }
+        throw error;
+      }
+      paths = sessionTranscriptArtifactPaths(dir, entries);
     }
-    for (const artifactPath of sessionTranscriptArtifactPaths(dir, entries)) {
-      if (target && artifactPath !== target.artifactPath) {
-        continue;
-      }
+    for (const artifactPath of paths) {
       const comparablePath = await normalizeRealComparablePathAsync(artifactPath);
       if (seen.has(comparablePath)) {
         continue;

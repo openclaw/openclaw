@@ -364,7 +364,7 @@ it("recovers an absent source's accepted short tail before append learning (fake
     ["User: The harbor is blue."],
     "sessions/main/harbor.jsonl.deleted.2026-01-01",
   );
-  f.state.stop = (window) => !window.complete;
+  f.state.stop = () => true;
   await expect(f.run()).rejects.toThrow("interrupted");
   const accepted = await f.progress();
   expect(accepted.pendingRequestId).toBeTruthy();
@@ -389,7 +389,7 @@ it("recovers an absent source's accepted short tail before append learning (fake
         revision: "sqlite:first",
         start: 0,
         end: f.state.lines[0]!.length + 1,
-        complete: false,
+        complete: true,
         prefixHash: expect.stringMatching(/^[a-f0-9]{64}$/u),
       },
     });
@@ -445,7 +445,7 @@ it("recovers a pending source before visiting an earlier completed source (fake 
       id,
       revision: f.state.revision,
     }));
-  f.state.stop = (window) => !window.complete;
+  f.state.stop = () => true;
   await expect(f.run()).rejects.toThrow("interrupted");
   const pending = (await f.progress()).pendingRequestId!;
   f.events.length = 0;
@@ -580,7 +580,7 @@ it("settles copied accepted history with the current journal reader and replays 
     input: normal,
     recoverOnly: false,
   });
-  f.state.stop = (window) => !window.complete;
+  f.state.stop = () => true;
   await expect(f.run()).rejects.toThrow("interrupted");
   const pending = (await f.progress()).pendingRequestId!;
   const copied = await f.reopen(true);
@@ -593,7 +593,7 @@ it("settles copied accepted history with the current journal reader and replays 
     revision: "sqlite:first",
     start: 0,
     end: f.state.lines[0]!.length + 1,
-    complete: false,
+    complete: true,
     prefixHash: expect.stringMatching(/^[a-f0-9]{64}$/u),
   });
   expect(
@@ -606,13 +606,8 @@ it("settles copied accepted history with the current journal reader and replays 
   await f.run();
   expect(f.complete).not.toHaveBeenCalled();
   const completed = (await f.progress()).published!;
-  expect(completed.sourceWindow).toMatchObject({
-    complete: true,
-    start: progress.sourceWindow.end,
-    end: progress.sourceWindow.end,
-    prefixHash: progress.sourceWindow.prefixHash,
-    previousRequestId: pending,
-  });
+  expect(completed).toEqual(progress);
+  expect(completed.requestId).toBe(pending);
   expect(copiedReader.mutation(f.access, completed.requestId).receipt?.state).toBe("published");
   const records = await f.runtime.client.call("records", f.access, { kind: "page" });
   const checkpoint = records.records.find(

@@ -350,6 +350,9 @@ export async function importMemoryHistorySource(params: {
       const read = await source.read(async (page) => {
         assertCurrent();
         for (const line of historyLines(page)) {
+          if (fragments.length === 24) {
+            await publish(false);
+          }
           prefix.append(line);
           end += line.text.length;
           if (end <= start) {
@@ -360,9 +363,6 @@ export async function importMemoryHistorySource(params: {
           }
           fragments.push(line);
           through = Math.max(through, line.timestamp);
-          if (fragments.length === 24) {
-            await publish(false);
-          }
         }
       });
       assertCurrent();
@@ -374,9 +374,6 @@ export async function importMemoryHistorySource(params: {
         throw new Error(
           "The selected history source changed or was not completely read; completion was not published.",
         );
-      }
-      if (fragments.length) {
-        await publish(false);
       }
       const receipt = await publish(true);
       return { complete: true, receipt };

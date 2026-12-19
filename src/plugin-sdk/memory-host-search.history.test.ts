@@ -12,6 +12,7 @@ import {
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEventsSync } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { resolveMemoryAudienceFromEntry } from "../plugins/memory-audience.js";
 import {
   AUDIENCE_ROOT_KEY,
   AUDIENCE_CHILD_KEY,
@@ -30,6 +31,7 @@ import {
   readSessionResetRecallCutoff,
   sessionPathForFile,
   sessionPathForSessionIdentity,
+  streamSessionEntry,
 } from "./memory-core-host-engine-sessions.js";
 import { openMemoryHistoryReader, type MemoryHistoryOpenParams } from "./memory-host-search.js";
 import type { OpenClawPluginApi, OpenClawPluginToolContext } from "./plugin-entry.js";
@@ -184,6 +186,160 @@ it("reads archives without live timestamps and excludes rendered system-only sou
     }
   }));
 
+it("keeps a reset-recall reader inside its admitted source prefix across rendered pages", () =>
+  withChildAudience(true, async ({ root, child, write, storePath }) => {
+    const recallKey = AUDIENCE_ROOT_KEY + ":active-memory:abcdef123456";
+    const recallEntry = { ...child, sessionId: randomUUID(), lifecycleRevision: randomUUID() };
+    write(recallKey, recallEntry);
+    const admitted = await resolveMemoryAudienceFromEntry(
+      {
+        agentId: "main",
+        sessionKey: recallKey,
+        sessionId: recallEntry.sessionId,
+        senderIsOwner: false,
+        storePath,
+      },
+      recallEntry,
+    );
+    if (admitted.status !== "granted") {
+      throw new Error(admitted.reason);
+    }
+    try {
+      const scope = {
+        agentId: "main",
+        sessionId: root.sessionId,
+        sessionKey: AUDIENCE_ROOT_KEY,
+        storePath,
+      };
+      expect(
+        replaceTranscriptEventsSync(scope, [
+          {
+            type: "message",
+            id: "before-reset",
+            message: {
+              role: "user",
+              content: "retained ".repeat(70_000) + "prefix tail",
+              timestamp: 1000,
+              __openclaw: { senderIsOwner: true },
+            },
+          },
+          { type: "reset", id: "reset-boundary", parentId: "before-reset" },
+          {
+            type: "message",
+            id: "after-reset",
+            parentId: "reset-boundary",
+            message: {
+              role: "user",
+              content: "Hidden after reset.",
+              timestamp: 2000,
+              __openclaw: { senderIsOwner: true },
+            },
+          },
+        ]),
+      ).toBe(true);
+      await expect(readSessionResetRecallCutoff(scope)).resolves.toEqual({
+        state: "valid",
+        cutoffLine: 2,
+      });
+      const reader = await openMemoryHistoryReader({
+        cfg,
+        agentId: "main",
+        context: {
+          authority: {
+            kind: "session",
+            sessionKey: recallKey,
+            sandboxed: false,
+            audience: admitted.audience,
+            conversationRecall: {
+              anchorSessionKey: AUDIENCE_ROOT_KEY,
+              scope: "same-agent-private",
+              corpus: "sessions",
+            },
+          },
+          assertCurrent() {},
+        },
+      });
+      const reference = (await reader.listSources()).find(
+        (item) => item.id === sessionPathForSessionIdentity("main", root.sessionId),
+      );
+      expect(reference).toBeDefined();
+      const source = await reader.open(reference!.id);
+      const lines: string[] = [];
+      let pages = 0;
+      const outcome = await source!.read(async (page) => {
+        pages++;
+        expect(page.startLine).toBe(lines.length);
+        expect(page.lineMap.every((line) => line === 1)).toBe(true);
+        expect(page.lineProvenance.every((value) => value.originClass === "owner")).toBe(true);
+        expect(JSON.stringify(page)).not.toContain("after-reset");
+        expect(JSON.stringify(page)).not.toContain("Hidden after reset.");
+        lines.push(...page.lines);
+      });
+      expect(pages).toBeGreaterThan(1);
+      expect(
+        lines
+          .map((line) => line.replace(/^User: /u, ""))
+          .join("")
+          .replace(/\s/gu, "")
+          .match(/retained/gu),
+      ).toHaveLength(70_000);
+      expect(lines.at(-1)).toContain("prefix tail");
+      expect(outcome).toEqual({ complete: true, lineCount: lines.length });
+    } finally {
+      admitted.release();
+    }
+  }));
+
+it("keeps the normal host deadline for an ordinary signalled transcript callback", () =>
+  withChildAudience(true, async ({ root, storePath }) => {
+    const scope = {
+      agentId: "main",
+      sessionId: root.sessionId,
+      sessionKey: AUDIENCE_ROOT_KEY,
+      storePath,
+    };
+    await persistSessionTranscriptTurn(scope, {
+      messages: [{ message: { role: "user", content: "ordinary callback ".repeat(70_000) } }],
+      touchSessionEntry: true,
+      updateMode: "none",
+    });
+    const controller = new AbortController();
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    let outcome: unknown = "pending";
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const pending = streamSessionEntry(
+      scope.sessionKey,
+      scope,
+      {
+        onPage: async (page) => {
+          if (page.startLine > 0) {
+            entered.resolve();
+            await release.promise;
+          }
+        },
+      },
+      controller.signal,
+    ).then(
+      () => {
+        outcome = "completed";
+      },
+      (error: unknown) => {
+        outcome = error;
+      },
+    );
+    try {
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(60_001);
+      expect(outcome).toMatchObject({ code: "timeout" });
+    } finally {
+      controller.abort();
+      release.resolve();
+      await pending;
+      vi.useRealTimers();
+    }
+  }));
+
 it("lets a bound history callback validate and outlive the read budget, then cancels its next pass", () =>
   withChildAudience(true, async ({ audience, root, storePath }) => {
     const scope = {
@@ -334,6 +490,76 @@ function publishedHistoryWindows(root: string) {
   }
 }
 
+it("publishes final history data and completion together at short and exact window boundaries", () =>
+  withChildAudience(true, async ({ audience }) => {
+    const sessionsDir = resolveSessionTranscriptsDirForAgent("main");
+    await fs.mkdir(sessionsDir, { recursive: true });
+    const expected = [];
+    for (const length of [1, 24, 25]) {
+      const archive = path.join(
+        sessionsDir,
+        `boundary-${length}.jsonl.deleted.2026-10-01T12-00-00.000Z`,
+      );
+      await fs.writeFile(
+        archive,
+        Array.from({ length }, (_, index) =>
+          JSON.stringify({
+            type: "message",
+            timestamp: "2026-10-01T11:00:00.000Z",
+            message: {
+              role: "user",
+              content: `Synthetic boundary ${length} fact ${index}.`,
+              __openclaw: { senderIsOwner: true },
+            },
+          }),
+        ).join("\n"),
+      );
+      expected.push({
+        sourcePath: sessionPathForFile(archive),
+        publications: Math.ceil(length / 24),
+        completions: 1,
+      });
+    }
+    const f = await historyImport(audience);
+    try {
+      await expect(f.run()).resolves.toMatchObject({ completed: [], files: [] });
+      expect((await f.claims()).total).toBe(50);
+      expect(f.complete).toHaveBeenCalledTimes(4);
+    } finally {
+      await f.stop();
+    }
+    const db = new DatabaseSync(path.join(path.dirname(f.root), "state.sqlite"), {
+      readOnly: true,
+    });
+    try {
+      const actual = db
+        .prepare(`
+        SELECT json_extract(plan, '$.conversationWindow.sessionKey') AS sourcePath,
+          count(*) AS publications,
+          sum(json_extract(plan, '$.conversationWindow.sourceWindow.complete')) AS completions
+        FROM mutations
+        WHERE state='published' AND json_extract(plan, '$.conversationWindow.sourceWindow') IS NOT NULL
+        GROUP BY sourcePath ORDER BY sourcePath
+      `)
+        .all();
+      expect(actual).toEqual(expected.toSorted((a, b) => a.sourcePath.localeCompare(b.sourcePath)));
+      const terminal = db
+        .prepare(`
+        SELECT json_extract(plan, '$.conversationWindow.sourceWindow.start') AS start,
+          json_extract(plan, '$.conversationWindow.sourceWindow.end') AS end
+        FROM mutations WHERE state='published'
+          AND json_extract(plan, '$.conversationWindow.sourceWindow.complete')=1
+      `)
+        .all();
+      expect(terminal).toHaveLength(3);
+      for (const window of terminal) {
+        expect(window.end).toBeGreaterThan(window.start);
+      }
+    } finally {
+      db.close();
+    }
+  }));
+
 it("imports a canonical multi-source corpus from one inventory without growing a near-full ordinary checkpoint (fake model metadata cost)", async () => {
   await withChildAudience(true, async ({ audience, root, storePath }) => {
     const sourceCount = 4;
@@ -460,7 +686,7 @@ it("imports a canonical multi-source corpus from one inventory without growing a
       sourcePaths.toSorted((left, right) => left.localeCompare(right)),
     );
     for (const window of windows) {
-      expect(window.start).toBe(window.end);
+      expect(window.start).toBeLessThan(window.end);
       expect(window.end).toBeGreaterThan(0);
       expect(window.prefixHash).toMatch(/^[a-f0-9]{64}$/u);
     }

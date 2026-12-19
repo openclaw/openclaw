@@ -33,11 +33,16 @@ export async function listMemorySessionCorpusEntries(params: {
 }
 
 export async function readMemorySessionSource(
-  params: { entry: SessionTranscriptCorpusEntry; signal?: AbortSignal },
+  params: {
+    entry: SessionTranscriptCorpusEntry;
+    signal?: AbortSignal;
+    sourceLineLimit?: number;
+  },
   onPage: (page: SessionEntryPage) => Promise<void>,
 ) {
-  const { entry, signal } = params;
+  const { entry, signal, sourceLineLimit } = params;
   let reset = false;
+  let lineCount = 0;
   const summary = await streamSessionEntry(
     entry.sessionFile,
     {
@@ -51,9 +56,39 @@ export async function readMemorySessionSource(
         : {}),
     },
     {
+      lifetime: "owner",
       onPage: async (page) => {
-        if (!reset) {
-          await onPage(page);
+        if (reset) {
+          return;
+        }
+        const boundary =
+          sourceLineLimit === undefined
+            ? -1
+            : page.lineMap.findIndex((line) => line > sourceLineLimit);
+        const count = boundary < 0 ? page.lines.length : boundary;
+        lineCount += count;
+        if (count > 0) {
+          await onPage(
+            count === page.lines.length
+              ? page
+              : {
+                  ...page,
+                  lines: page.lines.slice(0, count),
+                  lineMap: page.lineMap.slice(0, count),
+                  messageTimestampsMs: page.messageTimestampsMs.slice(0, count),
+                  lineProvenance: page.lineProvenance.slice(0, count),
+                  ...(page.entryIds ? { entryIds: page.entryIds.slice(0, count) } : {}),
+                  ...(page.corpusLines
+                    ? {
+                        corpusLines: Object.fromEntries(
+                          Object.entries(page.corpusLines).filter(
+                            ([index]) => Number(index) < count,
+                          ),
+                        ),
+                      }
+                    : {}),
+                },
+          );
         }
       },
       onReset: () => {
@@ -69,5 +104,5 @@ export async function readMemorySessionSource(
   if (reset && indexable) {
     throw new Error("The selected transcript changed; retry the source.");
   }
-  return { summary, indexable };
+  return { summary: { ...summary, lineCount }, indexable };
 }
