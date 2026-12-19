@@ -1,9 +1,12 @@
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { defaultControlUiFeatureMethods } from "../test-helpers/control-ui-e2e-defaults.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
+import { rasterizeProofAnnotations } from "../test-helpers/proof-annotations.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { nativeAuth, terminalSession } from "./workspace-terminal.test-support.ts";
 
@@ -231,6 +234,65 @@ suite.define(() => {
         await content.locator(".tp-composer input").waitFor();
       },
     );
+  });
+  it("shows composer focus on its frame instead of an input outline", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 800 } }, async ({ page }) => {
+      const session = terminalSession("replay", { title: "Replay" });
+      await installMockGateway(page, {
+        terminalEnabled: true,
+        featureMethods: [...defaultControlUiFeatureMethods, "terminal.open"],
+        methodResponses: {
+          "terminal.attach": { ...session, buffer: "", seq: 0 },
+          "terminal.list": { sessions: [{ ...session, attached: true, createdAtMs: 1 }] },
+        },
+      });
+      await page.goto(new URL("terminal/replay", suite.server.baseUrl).href);
+      const composer = page.locator("openclaw-terminal-page .tp-composer");
+      const input = composer.locator("input");
+      await input.waitFor();
+      const restingBorder = await composer.evaluate((form) => getComputedStyle(form).borderColor);
+      await input.click();
+      await expect.poll(() => input.evaluate((el) => el.matches(":focus-visible"))).toBe(true);
+
+      if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+        const surface = page.locator("openclaw-terminal-page");
+        const viewport = page.viewportSize()!;
+        for (const scheme of ["light", "dark"] as const) {
+          await page.emulateMedia({ colorScheme: scheme });
+          const frame = await takeControlUiScreenshotFrame(page, surface, [composer], {
+            animations: "disabled",
+            elements: [composer],
+          });
+          const rect = frame.elements[0]!.bounds;
+          const annotation = {
+            viewport,
+            scale: await page.evaluate(() => window.devicePixelRatio),
+            annotations: [
+              {
+                kind: "outline" as const,
+                rect,
+                text: "Focused terminal composer",
+                labelAt: { x: rect.x, y: rect.y - 72 },
+                color: "#2563eb",
+              },
+            ],
+          };
+          const prefix = path.join(suite.artifactDir, `composer-focus-${scheme}`);
+          await writeFile(`${prefix}-clean.png`, frame.png);
+          await writeFile(
+            `${prefix}-annotated.png`,
+            await rasterizeProofAnnotations(suite.browser, { ...annotation, image: frame.png }),
+          );
+        }
+        await page.emulateMedia({ colorScheme: "light" });
+        console.log(`Terminal composer proof: ${suite.artifactDir}`);
+      }
+
+      expect(await input.evaluate((el) => getComputedStyle(el).outlineStyle)).toBe("none");
+      expect(await composer.evaluate((form) => getComputedStyle(form).borderColor)).not.toBe(
+        restingBorder,
+      );
+    });
   });
   it.each([
     { reason: "disabled", terminalEnabled: false, operatorScopes: ["operator.admin"] },
