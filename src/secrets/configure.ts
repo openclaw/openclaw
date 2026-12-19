@@ -26,12 +26,8 @@ import {
 } from "../config/types.secrets.js";
 import { isSafeExecutableValue } from "../infra/exec-safety.js";
 import { loadPluginManifestRegistryCore } from "../plugins/manifest-registry.js";
-<<<<<<< 366ed34ef872ac233fa8515b41f9e7d21253ed3e
 import { normalizeAgentIdSelectorStrict } from "../routing/session-key.js";
-=======
-import { normalizeAgentId } from "../routing/session-key.js";
 import { formatConcreteConfigPath } from "../shared/dot-path.js";
->>>>>>> 3352849f7666eb1bbe54edc03d97c47ce2eee5ec
 import { runSecretsApply } from "./apply.js";
 import { iterateAuthProfileCredentials } from "./auth-profiles-scan.js";
 import { createSecretsConfigIO } from "./config-io.js";
