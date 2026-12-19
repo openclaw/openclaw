@@ -399,6 +399,7 @@ export function createOpenClawIdAuthority(
         }
         record = undefined;
         notifyListeners(peopleListeners, undefined);
+        await deleteEndedInvitePlaceholders(current, undefined, profiles);
         return true;
       });
     },

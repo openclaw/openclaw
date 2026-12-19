@@ -75,7 +75,7 @@ function heldPlaceholders(record: StoredClaw | undefined): Set<string> {
 
 export async function deleteEndedInvitePlaceholders(
   previous: StoredClaw | undefined,
-  next: StoredClaw,
+  next: StoredClaw | undefined,
   profiles: OpenClawIdMemberProfiles,
 ): Promise<void> {
   const held = heldPlaceholders(next);
