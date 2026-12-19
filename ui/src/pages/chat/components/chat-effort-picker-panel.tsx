@@ -1,6 +1,7 @@
 import { For, createMemo, onSettled } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { MenuHeading } from "../../../components/solid/menu-heading.tsx";
+import { Switch } from "../../../components/solid/switch.tsx";
 import type { ChatFastModeSelectValue } from "../../../lib/chat/model-select-state.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
@@ -126,7 +127,6 @@ function ReasoningOption(props: {
   label: string;
   selected: boolean;
   disabled: boolean;
-  toggle?: boolean;
   onSelect: (value: string) => void;
 }) {
   return (
@@ -141,7 +141,7 @@ function ReasoningOption(props: {
       disabled={props.disabled}
       onClick={(event: MouseEvent) => {
         event.stopPropagation();
-        if (props.disabled || (props.selected && !props.toggle)) {
+        if (props.disabled || props.selected) {
           event.preventDefault();
           return;
         }
@@ -472,22 +472,40 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
             />
           ) : undefined}
           <For each={view().modes} keyed={(mode) => mode.value}>
-            {(mode) => (
-              <ReasoningOption
-                value={mode().value}
-                label={mode().label}
-                selected={view().effectiveThinkingValue === mode().value}
-                disabled={props.thinkingDisabled}
-                onSelect={(value) => {
-                  if (view().selectedThinkingValue === value) {
-                    select("");
-                  } else if (view().effectiveThinkingValue !== value) {
-                    select(value);
+            {(mode) => {
+              let input: HTMLInputElement | undefined;
+              const active = () => view().effectiveThinkingValue === mode().value;
+              return (
+                <MenuHeading
+                  label={mode().label}
+                  trailing={
+                    <Switch
+                      size="sm"
+                      ariaLabel={mode().label}
+                      checked={active()}
+                      disabled={props.thinkingDisabled}
+                      inputRef={(element) => {
+                        input = element;
+                        element.dataset.chatThinkingOption = mode().value;
+                      }}
+                      onChange={(checked) => {
+                        if (!checked && view().selectedThinkingValue !== mode().value) {
+                          return false;
+                        }
+                        void props
+                          .onThinkingSelect(checked ? mode().value : "", props.sessionKey)
+                          .finally(() => {
+                            if (input) {
+                              input.checked = active();
+                            }
+                          });
+                        return true;
+                      }}
+                    />
                   }
-                }}
-                toggle
-              />
-            )}
+                />
+              );
+            }}
           </For>
         </div>
       )}

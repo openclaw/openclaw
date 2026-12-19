@@ -23,6 +23,8 @@ let updatePicker: ((props: Parameters<typeof ChatEffortPicker>[0]) => void) | un
 const speed = (value: string) =>
   host!.querySelector<HTMLButtonElement>(`[data-chat-speed-option="${value}"]`)!;
 const summary = () => host!.querySelector("summary")!;
+const ultraSwitch = () =>
+  host!.querySelector<HTMLInputElement>('[role="switch"][data-chat-thinking-option="ultra"]');
 
 function speedState(
   mode: boolean | "ultrafast",
@@ -375,10 +377,10 @@ it("maps actual supported stops and handles a single available effort", async ()
   for (const minimum of ["low", "medium", "high"]) {
     await fixture([minimum, "ultra"], minimum);
     expect(host!.querySelector("input[type=range]")).toBeNull();
-    expect([option(minimum), option("ultra")]).toEqual(["true", "false"]);
+    expect([option(minimum), ultraSwitch()?.checked]).toEqual(["true", false]);
   }
   await fixture(["medium", "ultra"], "ultra");
-  expect([option("medium"), option("ultra")]).toEqual(["false", "true"]);
+  expect([option("medium"), ultraSwitch()?.checked]).toEqual(["false", true]);
   expect(summary().textContent?.trim()).toBe("Ultra");
   await fixture(["medium"], "medium");
   expect(host!.querySelector("input[type=range]")).toBeNull();
@@ -400,13 +402,15 @@ it("shows only confirmed effort, Default for an unknown route, and Ultra apart",
 
   const first = await fixture(confirmed, "high");
   expect(stops()).toBe("medium,high");
-  expect(option("ultra")?.getAttribute("aria-pressed")).toBe("false");
+  expect(ultraSwitch()?.checked).toBe(false);
+  expect(ultraSwitch()?.getAttribute("aria-label")).toBe("Ultra");
+  expect(ultraSwitch()?.closest(".oc-menu-heading")?.textContent).toBe("Ultra");
 
   const fallback = await fixture(unknown, "high");
   expect(stops()).toBeUndefined();
   expect(summary().textContent?.trim()).toBe("High");
   expect(option("default")?.getAttribute("aria-pressed")).toBe("false");
-  expect(option("ultra")?.getAttribute("aria-pressed")).toBe("false");
+  expect(ultraSwitch()?.checked).toBe(false);
 
   const back = await fixture(confirmed, "high");
   expect(stops()).toBe("medium,high");
@@ -419,24 +423,27 @@ it("shows only confirmed effort, Default for an unknown route, and Ultra apart",
   expect(summary().textContent?.trim()).toBe("Default");
   expect(summary().getAttribute("aria-label")).toBe("Effort: Default");
   expect(option("default")?.getAttribute("aria-pressed")).toBe("true");
-  option("ultra")!.click();
+  ultraSwitch()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
   expect(inherited.onThinkingSelect).toHaveBeenCalledExactlyOnceWith("ultra", "effort-preview");
+  expect(ultraSwitch()?.checked).toBe(true);
+  await vi.waitFor(() => expect(ultraSwitch()?.checked).toBe(false));
 
   const ultra = await fixture(unknown, "ultra");
   expect(summary().textContent?.trim()).toBe("Ultra");
-  option("ultra")!.click();
+  ultraSwitch()!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
   expect(ultra.onThinkingSelect).toHaveBeenCalledExactlyOnceWith("", "effort-preview");
 
   const inheritedUltra = await fixture(confirmed, "ultra", true);
-  expect(option("ultra")?.getAttribute("aria-pressed")).toBe("true");
-  option("ultra")!.click();
+  expect(ultraSwitch()?.checked).toBe(true);
+  ultraSwitch()!.click();
   expect(inheritedUltra.onThinkingSelect).not.toHaveBeenCalled();
+  expect(ultraSwitch()?.checked).toBe(true);
   const gauge = () =>
     host!.querySelector(".chat-controls__effort-gauge-progress")?.getAttribute("stroke");
   expect(gauge()).toMatch(/^url\(/);
 
   await fixture(["low", "high"], "ultra");
-  expect(option("ultra")).toBeNull();
+  expect(ultraSwitch()).toBeNull();
   expect(gauge()).toBe("var(--muted)");
 });
 

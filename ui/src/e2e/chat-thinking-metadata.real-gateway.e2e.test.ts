@@ -97,7 +97,7 @@ async function expectUnselectedUltraChoice(page: Page, currentValue: "" | "off")
   const ultra = page.locator('[data-chat-thinking-option="ultra"]');
   await ultra.waitFor({ state: "visible" });
   expect(await page.locator("[data-chat-thinking-option]").count()).toBe(1);
-  expect(await ultra.getAttribute("aria-pressed")).toBe("false");
+  expect(await page.getByRole("switch", { name: "Ultra", exact: true }).isChecked()).toBe(false);
   await control.click();
 }
 
@@ -177,8 +177,7 @@ suite.define(() => {
         page
           .locator('[data-chat-thinking-slider="true"]')
           .getAttribute("data-chat-thinking-values");
-      const option = (value: string) =>
-        page.locator(`[data-chat-thinking-option="${value}"]`).getAttribute("aria-pressed");
+      const ultraOn = () => page.getByRole("switch", { name: "Ultra", exact: true }).isChecked();
       const switchModel = async (model: string, name: string) => {
         await composer.fill(`/model thinking-fixture/${model}`);
         await expectSendEnabled(page);
@@ -189,15 +188,17 @@ suite.define(() => {
       await expect.poll(() => modelControl.textContent()).toContain("Medium high");
       let control = await captureEffortMenu(page, "confirmed-medium-high");
       expect(await stops()).toBe("medium,high");
-      expect(await option("ultra")).toBe("false");
+      expect(await ultraOn()).toBe(false);
       await control.click();
 
       await switchModel("with-effort", "With effort");
       control = await captureEffortMenu(page, "unknown-route-default");
       await page.locator('[data-chat-thinking-option="default"]').waitFor({ state: "visible" });
       expect(await page.locator('[data-chat-thinking-slider="true"]').count()).toBe(0);
-      expect(await option("default")).toBe("false");
-      expect(await option("ultra")).toBe("false");
+      expect(
+        await page.locator('[data-chat-thinking-option="default"]').getAttribute("aria-pressed"),
+      ).toBe("false");
+      expect(await ultraOn()).toBe(false);
       expect(await control.textContent()).toContain("High");
       await control.click();
 
