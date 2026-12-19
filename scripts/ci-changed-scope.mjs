@@ -83,7 +83,7 @@ export function resolveReleaseFastLaneScope(changedPaths, options = {}) {
       !file.startsWith("scripts/") &&
       !file.startsWith("test/scripts/") &&
       !/^\.agents\/skills\/release-[^/]+\//u.test(file) &&
-      file !== "docs/reference/RELEASING.md" &&
+      file !== "contributing/reference/RELEASING.md" &&
       !isIndependentlyCheckedDocumentation(file, cwd),
   );
   return outsideScope === undefined

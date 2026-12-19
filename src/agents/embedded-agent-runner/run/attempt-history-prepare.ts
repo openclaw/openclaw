@@ -112,7 +112,12 @@ export async function prepareEmbeddedAttemptHistory(
 ) {
   const { attempt, activeContextEngine, isRawModelRun } = input;
   const {
-    agentSession: { activeSession, settingsManager, setActiveSessionSystemPrompt },
+    agentSession: {
+      activeSession,
+      compactionEnabled,
+      settingsManager,
+      setActiveSessionSystemPrompt,
+    },
     boundary: { orphanRepair },
     cacheTrace,
     isOpenAIResponsesApi,
@@ -239,12 +244,12 @@ export async function prepareEmbeddedAttemptHistory(
         const entries = await readSessionEntrySummariesInWorker({
           agentId: sessionAgentId,
           storePath,
-          spawnedBy: sessionEntry.sessionId,
+          spawnedBy: attempt.sessionKey,
           fields: ["spawnedBy", "subagentRole"],
         });
         assertActive();
         const subagents = entries.flatMap(({ entry }) =>
-          entry.spawnedBy === sessionEntry.sessionId
+          entry.spawnedBy === attempt.sessionKey
             ? [{ sessionId: entry.sessionId, role: entry.subagentRole, lastStatus: entry.status }]
             : [],
         );
@@ -325,7 +330,16 @@ export async function prepareEmbeddedAttemptHistory(
       sourceEntry?.forkSource !== undefined &&
       sourceEntry.forkSource.entryId === undefined &&
       isExplicitChatFork(viewSessionKey, sourceEntry.createdVia, sourceEntry.spawnDepth);
+    const historyGuardRequiresCompaction =
+      !cacheReadFork &&
+      !isSettledTurnFinalization &&
+      compactionEnabled &&
+      attempt.trigger !== "memory" &&
+      !activeContextEngine?.info.ownsCompaction &&
+      sessionManager.getHistoryGuardPressure?.(resolveEmbeddedSessionContextLimits(attempt))
+        ?.shouldCompact;
     const switchViewEligible =
+      !historyGuardRequiresCompaction &&
       !isSettledTurnFinalization &&
       viewSessionKey !== undefined &&
       (cacheReadFork || attempt.sessionPersistence !== "detached") &&

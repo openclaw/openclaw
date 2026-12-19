@@ -1,7 +1,7 @@
-import { once } from "node:events";
 import { createServer, type ServerResponse } from "node:http";
 import { buffer } from "node:stream/consumers";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { listenLoopback } from "../../test/helpers/gateway-integration-fixtures.js";
 import { enforceEmbeddingMaxInputTokens } from "../plugin-sdk/memory-core-host-engine-indexing.js";
 import {
   createCapturedPluginRegistration,
@@ -10,7 +10,7 @@ import {
   createEmptyPluginRegistry,
   registerEmbeddingProvider,
 } from "../plugin-sdk/plugin-test-runtime.js";
-import { acquireTestPortBlock, useIsolatedStateGuard } from "../plugin-sdk/test-env.js";
+import { useIsolatedStateGuard } from "../plugin-sdk/test-env.js";
 import type {
   EmbeddingProviderCreateOptions,
   EmbeddingProviderCreateResult,
@@ -55,7 +55,7 @@ describe("actual ClawRouter native memory embeddings", () => {
     ) => Promise<EmbeddingProviderCreateResult>;
   };
   let previousRegistry: ReturnType<typeof getActivePluginRegistry>;
-  let baseUrl: string, releasePort: () => Promise<void>;
+  let baseUrl: string;
   let selected: readonly [string, string, string, number] = cases[0];
   let routeKind = "native",
     eligible = true,
@@ -277,17 +277,15 @@ describe("actual ClawRouter native memory embeddings", () => {
       pluginId: "memory-core",
       artifactBasename: "runtime-api.js",
     });
-    const claim = await acquireTestPortBlock({ offsets: [0] });
-    releasePort = claim.release;
-    server.listen(claim.port, "127.0.0.1");
-    await once(server, "listening");
-    baseUrl = "http://127.0.0.1:" + claim.port + "/v1";
+    baseUrl = `${await listenLoopback(server)}/v1`;
   });
   afterAll(async () => {
+    if (!server.listening) {
+      return;
+    }
     const closed = server[Symbol.asyncDispose]();
     server.closeAllConnections();
     await closed;
-    await releasePort();
   });
   afterEach(() => {
     heldResponse?.destroy();

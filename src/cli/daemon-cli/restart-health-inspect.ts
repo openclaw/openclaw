@@ -189,6 +189,7 @@ export async function inspectGatewayRestart(params: {
       readActiveGatewayLockIdentity({
         env,
         includeEmbedded: true,
+        includeMaintenance: true,
         requireInspection: true,
         timeoutMs: remainingTimeoutMs(),
         signal,
@@ -197,7 +198,7 @@ export async function inspectGatewayRestart(params: {
     if (identity && (identity.port === undefined || identity.port === params.port)) {
       hasOwner = true;
       fileOwnerPid = identity.pid;
-      if (portUsage.status === "free") {
+      if (portUsage.status === "free" && identity.role !== "agent-embedded") {
         startupPhase ??= "startup migration";
       }
     }

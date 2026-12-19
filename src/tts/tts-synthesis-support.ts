@@ -254,6 +254,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
   isTalk?: boolean;
   providerOverrides?: Record<string, SpeechProviderOverrides>;
   timeoutMs?: number;
+  signal?: AbortSignal;
   target: SpeechSynthesisTarget;
   logLabel: string;
   providerRegistry: TtsProviderRegistry;
@@ -295,6 +296,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
   );
 
   for (const [attemptIndex, { provider, voiceModel }] of providers.entries()) {
+    params.signal?.throwIfAborted();
     if (voiceModel && attemptedVoiceModels.has(voiceModel)) {
       continue;
     }
@@ -387,6 +389,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         };
       };
       const resolvedProvider = await resolveReadyProvider();
+      params.signal?.throwIfAborted();
       if (resolvedProvider.kind === "skip") {
         recordSkipped(
           provider,
@@ -419,12 +422,14 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         personaProviderConfig: resolvedProvider.personaProviderConfig,
         target: params.target,
         timeoutMs,
+        signal: params.signal,
       };
       if (isModelFallback && request.providerOverrides) {
         const { model: _model, modelId: _modelId, ...rest } = request.providerOverrides;
         request.providerOverrides = rest;
       }
       const overrides = await resolvedProvider.provider.prepareSynthesis?.({ ...request });
+      params.signal?.throwIfAborted();
       const prepared = {
         text: overrides?.text ?? request.text,
         providerConfig: overrides?.providerConfig
@@ -441,8 +446,10 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         target: params.target,
         providerOverrides: prepared.providerOverrides,
         timeoutMs,
+        signal: params.signal,
       });
       try {
+        params.signal?.throwIfAborted();
         const latencyMs = Date.now() - providerStart;
         attempts.push({
           provider,
@@ -475,6 +482,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
         );
       }
     } catch (err) {
+      params.signal?.throwIfAborted();
       const errorMsg = formatTtsProviderError(provider, err);
       const reasonCode = isTtsTimeoutError(err) ? "timeout" : "provider_error";
       const latencyMs = Date.now() - providerStart;

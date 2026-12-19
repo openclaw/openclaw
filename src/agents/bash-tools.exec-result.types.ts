@@ -15,6 +15,7 @@ export type ExecApprovalFollowupOutcome = {
 export type ExecToolApprovalReview = Omit<ToolApprovalReview, "userAuthorization">;
 
 export type ExecToolDetails = {
+  host?: ExecHost;
   permissionMissing?: NodePermissionRequest;
   approvalNote?: { decision: ExecApprovalDecision; text: string };
   approvalReviews?: readonly ExecToolApprovalReview[];

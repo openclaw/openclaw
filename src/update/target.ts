@@ -32,7 +32,7 @@ import {
   LOCAL_REPLAY_CONFLICT_REASON,
   replayLocalCommits,
 } from "../infra/update-runner-git-replay.js";
-import { fetchGitUpdateTarget, selectChannelTag } from "../infra/update-runner-git-target.js";
+import { fetchGitUpdateTarget, resolveChannelTag } from "../infra/update-runner-git-target.js";
 import type { RunStepOptions } from "../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../infra/update-step-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -51,14 +51,8 @@ export type UpdateTarget = {
   | { kind: "package"; spec: string; archivePath?: string }
 );
 
-export function localGitCommit(opts: {
-  restart: boolean;
-  channel?: UpdateChannel | null;
-  sha?: string;
-}) {
-  return !opts.restart && !opts.channel && opts.sha && isFullGitObjectId(opts.sha)
-    ? opts.sha
-    : undefined;
+export function localGitCommit(opts: { sha?: string }) {
+  return opts.sha && isFullGitObjectId(opts.sha) ? opts.sha : undefined;
 }
 
 export function resolveGitReleaseTag({
@@ -330,7 +324,7 @@ export async function resolveTarget(params: {
     explicit ??
     (params.channel === "dev"
       ? (fetched.devSource?.revision ?? fetched.devSource?.mergeRef)
-      : selectChannelTag((await git(["tag", "--list", "v*"])).split("\n"), params.channel));
+      : await resolveChannelTag(runCommand, checkout, timeoutMs, params.channel));
   if (!ref) {
     throw new Error("No Git release is available for this channel.");
   }
