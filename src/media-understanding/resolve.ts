@@ -1,4 +1,5 @@
 import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
+import { normalizeStaticProviderModelIdWithPolicies } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import {
   clampPositiveTimerTimeoutMs,
   MAX_TIMER_TIMEOUT_MS,
@@ -295,7 +296,7 @@ export function resolveModelEntries(params: {
       });
     }
   });
-  const preferred = config?.preferredModel;
+  const preferred = config?.preferredModel?.trim();
   if (preferred) {
     entries.sort(
       (left, right) =>
@@ -306,16 +307,26 @@ export function resolveModelEntries(params: {
   if (params.modelOverride) {
     const provider = normalizeMediaExecutionProviderId(params.modelOverride.provider);
     const model = params.modelOverride.model.trim();
+    const normalizedModel = normalizeStaticProviderModelIdWithPolicies(provider, model);
     const candidates = entries.filter(
       ({ entry }) =>
         (entry.type ?? (entry.command ? "cli" : "provider")) === "provider" &&
         normalizeMediaExecutionProviderId(entry.provider ?? "") === provider,
     );
-    const exact = candidates.find(({ entry }) => entry.model?.trim() === model);
+    const exact = candidates.find(
+      ({ entry }) =>
+        entry.model?.trim() &&
+        normalizeStaticProviderModelIdWithPolicies(provider, entry.model.trim()) ===
+          normalizedModel,
+    );
     if (exact) {
       return [exact];
     }
-    if (params.defaultModel === model) {
+    if (
+      params.defaultModel &&
+      normalizeStaticProviderModelIdWithPolicies(provider, params.defaultModel.trim()) ===
+        normalizedModel
+    ) {
       const implicit = candidates.find(({ entry }) => !entry.model?.trim());
       if (implicit) {
         return [{ ...implicit, entry: { ...implicit.entry, model } }];

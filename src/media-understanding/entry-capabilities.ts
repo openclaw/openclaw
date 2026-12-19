@@ -1,4 +1,8 @@
-import { normalizeMediaProviderId } from "../../packages/media-understanding-common/src/provider-id.js";
+import { normalizeStaticProviderModelIdWithPolicies } from "@openclaw/model-catalog-core/provider-model-id-normalization";
+import {
+  normalizeMediaExecutionProviderId,
+  normalizeMediaProviderId,
+} from "../../packages/media-understanding-common/src/provider-id.js";
 import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
 import type {
   MediaUnderstandingCapability,
@@ -63,8 +67,18 @@ export function preferredMediaModelRank(
   if (!model) {
     return preferred === `provider:${entry.provider?.trim() ?? ""}` ? 2 : 0;
   }
-  if (preferred === `${entry.provider?.trim() ?? ""}/${model}`) {
+  const provider = normalizeMediaExecutionProviderId(entry.provider ?? "");
+  const normalizedModel = normalizeStaticProviderModelIdWithPolicies(provider, model);
+  const slash = preferred.indexOf("/");
+  if (
+    slash !== -1 &&
+    normalizeMediaExecutionProviderId(preferred.slice(0, slash)) === provider &&
+    normalizeStaticProviderModelIdWithPolicies(provider, preferred.slice(slash + 1).trim()) ===
+      normalizedModel
+  ) {
     return 2;
   }
-  return preferred === model ? 1 : 0;
+  return normalizeStaticProviderModelIdWithPolicies(provider, preferred) === normalizedModel
+    ? 1
+    : 0;
 }

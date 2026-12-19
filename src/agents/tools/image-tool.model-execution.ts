@@ -1,3 +1,4 @@
+import { normalizeStaticProviderModelIdWithPolicies } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { findCapabilityProviderById } from "../../../packages/media-generation-core/src/capability-model-ref.js";
 import { normalizeMediaProviderId } from "../../../packages/media-understanding-common/src/provider-id.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -115,7 +116,10 @@ function matchesImageModelEntry(params: {
   const normalizedConfiguredModel = configuredModel.startsWith(providerPrefix)
     ? configuredModel.slice(providerPrefix.length)
     : configuredModel;
-  return normalizedConfiguredModel === params.model;
+  return (
+    normalizeStaticProviderModelIdWithPolicies(selectedProvider, normalizedConfiguredModel) ===
+    normalizeStaticProviderModelIdWithPolicies(selectedProvider, params.model)
+  );
 }
 
 export async function runImagePrompt(params: {

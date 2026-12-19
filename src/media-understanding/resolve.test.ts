@@ -82,21 +82,32 @@ describe("resolveModelEntries", () => {
     expect(resolve(models, "audio")).toHaveLength(0);
   });
 
-  it("orders capability-tagged shared entries by the per-capability preference", () => {
-    const imageEntries = resolve(
-      [
-        { type: "cli", command: "unused-media-fixture" },
-        { provider: "openai", model: "gpt-5.4-mini", capabilities: ["image"] },
-        { provider: "openai", model: "gpt-5.4", capabilities: ["image"] },
-      ],
-      "image",
-      "openai/gpt-5.4",
-    );
-    expect(imageEntries).toMatchObject([
-      { entry: { model: "gpt-5.4" }, secretOwnerId: "media-model:shared:2" },
-      { entry: { model: "gpt-5.4-mini" }, secretOwnerId: "media-model:shared:1" },
-    ]);
-  });
+  it.each([
+    { provider: "google", model: "gemini-3-flash-preview", preferred: "google/gemini-3-flash" },
+    { provider: "google", model: "gemini-3-flash-preview", preferred: "gemini-3-flash" },
+    {
+      provider: "together",
+      model: "moonshotai/Kimi-K2.6",
+      preferred: "together/moonshotai/Kimi-K2.5",
+    },
+  ])(
+    "orders media entries by the normalized preference $preferred",
+    ({ provider, model, preferred }) => {
+      const imageEntries = resolve(
+        [
+          { type: "cli", command: "unused-media-fixture" },
+          { provider, model: "other-model", capabilities: ["image"] },
+          { provider, model, capabilities: ["image"] },
+        ],
+        "image",
+        preferred,
+      );
+      expect(imageEntries).toMatchObject([
+        { entry: { model }, secretOwnerId: "media-model:shared:2" },
+        { entry: { model: "other-model" }, secretOwnerId: "media-model:shared:1" },
+      ]);
+    },
+  );
 
   it("ranks an exact provider-qualified preference above a matching bare model id", () => {
     const entries = resolve(
