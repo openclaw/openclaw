@@ -57,6 +57,30 @@ Removing only agent-local auth tables or legacy `auth-profiles.json` files does 
 
 Hardening: keep permissions tight (`700` on dirs, `600` on files); use full-disk encryption on the gateway host; prefer a dedicated OS user account if the host is shared.
 
+### OpenClaw ID identity keys
+
+On a claw with members, [sandbox their tools](/gateway/sandboxing), keep the
+state directory out of sandbox mounts, and restrict host and elevated execution.
+Anyone who can run commands as the Gateway's OS user can read its keys, including
+members who can ask an unsandboxed agent to run those commands. File permissions
+alone do not separate processes running as the same user.
+
+Protect these files under the state directory, including copies in backups:
+
+- `openclaw-id/gateway-v2.key` and the staged `openclaw-id/gateway-v2.next.key`
+- `openclaw-id/endpoint.key` and its staged `endpoint.key.next`
+- The node endpoint and signing keys under `node-openclaw-id/`
+
+OpenClaw's built-in agent file tools refuse these key paths. This guard does not
+block shell commands, plugins, or other programs with access to the files.
+
+A stolen v2 Gateway signing key can take remote access offline by publishing a
+forged newer state. While the real Gateway does not hold the registration, the
+key holder can impersonate the claw. The key alone cannot read data, change
+roles or membership, or approve devices on the real claw. If the key may have
+leaked, secure the host and **reset all remote access**. Restarting the Gateway
+or removing a member does not replace the signing key.
+
 ### File permissions
 
 - `~/.openclaw/openclaw.json`: `600` (user read/write only)

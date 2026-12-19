@@ -822,7 +822,7 @@ extensions/whatsapp/src/qa-driver.runtime.ts	1
 extensions/whatsapp/src/quoted-message.ts	1
 extensions/whatsapp/src/session-errors.ts	15
 extensions/whatsapp/src/session.ts	1
-extensions/whatsapp/src/setup-finalize.ts	2
+extensions/whatsapp/src/setup-finalize.ts	1
 extensions/whatsapp/src/targets-runtime.ts	1
 extensions/workboard/browser/lib/workboard/normalization.ts	5
 extensions/workboard/src/cli.ts	1
@@ -2219,7 +2219,6 @@ src/worker/node-workspace-protocol.ts	1
 src/worker/worker-connection-frames.ts	2
 src/worker/worker-process.ts	1
 src/worker/workspace-rsync-receiver.ts	1
-ui/src/app-navigation.ts	1
 ui/src/app-routes.ts	1
 ui/src/app/app-shell-chrome.ts	2
 ui/src/app/app-shell-gateway.ts	1

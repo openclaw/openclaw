@@ -72,7 +72,7 @@ function nonEmptyYamlString(value: unknown): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
-export function parseCrabboxYamlBroker(content: string): {
+function parseCrabboxYamlBroker(content: string): {
   url?: string;
   token?: string;
   mode?: string;
@@ -184,7 +184,7 @@ function cliConfigCandidates(
   return [...new Set(candidates)];
 }
 
-export function resolveCoordinatorAuth(
+function resolveCoordinatorAuth(
   config: ConsoleSettings,
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
@@ -391,7 +391,7 @@ function withQuery(basePath: string, params: Record<string, string | undefined>)
   return encoded ? `${basePath}?${encoded}` : basePath;
 }
 
-export function planCoordinatorRequest(
+function planCoordinatorRequest(
   spec: Plan,
   auth: CoordinatorAuth,
   options: { allowHealthDoctor?: boolean; allowDirectRelease?: boolean } = {},
@@ -690,7 +690,7 @@ async function readBoundedBody(
   return { text, droppedBytes };
 }
 
-export async function runCoordinator(
+async function runCoordinator(
   config: ConsoleSettings,
   spec: Plan,
   auth: CoordinatorAuth,
@@ -791,7 +791,7 @@ export async function runCoordinator(
   }
 }
 
-export function resolveCoordinatorPlan(
+function resolveCoordinatorPlan(
   config: ConsoleSettings,
   spec: Plan,
   resolveAuth: (cfg: ConsoleSettings) => CoordinatorAuth | undefined = resolveCoordinatorAuth,

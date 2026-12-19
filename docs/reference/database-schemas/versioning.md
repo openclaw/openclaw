@@ -46,7 +46,9 @@ PostgreSQL steps retain the greater of the stored floor and the step's floor.
 A build admits a store when its supported schema version is at least the floor.
 It retains the actual writer version without downgrading metadata or repairing
 newer DDL. A higher floor causes an actionable schema refusal. Never lower a floor
-manually. A tolerable step must remain safe for every reader at or above its floor,
+manually. Linux systemd activation repairs only older stores and leaves a newer
+store to this startup admission, so a service still starts after a rolled-back
+update trial. A tolerable step must remain safe for every reader at or above its floor,
 including after an interrupted boot.
 
 Schema changes are additive by default. The `schema-reader-floor` CI check

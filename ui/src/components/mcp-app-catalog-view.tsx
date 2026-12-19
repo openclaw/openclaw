@@ -38,12 +38,13 @@ export function McpAppCatalogView(props: {
   host: () => HTMLElement;
   catalog: ReturnType<typeof createMcpAppCatalog>;
   visible: boolean;
+  expanded: boolean;
+  onExpandedChange: (expanded: boolean) => void;
   rows: { server: McpAppDiscoveredServer; entry: McpAppDiscoveredEntrypoint }[];
   entries: (server: McpAppDiscoveredServer) => McpAppDiscoveredEntrypoint[];
 }) {
   const surface = () => props.surface ?? "global";
   const context = useApplication();
-  const [expanded, setExpanded] = createSignal(false);
   const [operation, setOperation] = createSignal<{
     current: () => boolean;
     result: Promise<null>;
@@ -115,7 +116,7 @@ export function McpAppCatalogView(props: {
         ...(surface() === "file" ? { filePath: props.filePath ?? "" } : {}),
       })
     ) {
-      setExpanded(false);
+      props.onExpandedChange(false);
     } else {
       recordOutcome(
         captureOperation().current,
@@ -176,14 +177,19 @@ export function McpAppCatalogView(props: {
               <button
                 class="btn btn--sm"
                 type="button"
-                aria-expanded={expanded() ? "true" : "false"}
-                onClick={() => setExpanded(!expanded())}
+                aria-expanded={props.expanded ? "true" : "false"}
+                onClick={() => {
+                  if (!props.expanded) {
+                    props.catalog.refreshDeferred();
+                  }
+                  props.onExpandedChange(!props.expanded);
+                }}
               >
                 <Icon name="puzzle" />
                 {t(surface() === "file" ? "mcpApp.openWith" : "mcpApp.threadApps")}
               </button>
             </Show>
-            <Show when={!compact() || expanded()}>
+            <Show when={!compact() || props.expanded}>
               <div class="mcp-app-catalog__entries">
                 <Loading fallback={<p role="status">{t("mcpApp.loading")}</p>}>
                   <DiscoveryStatus

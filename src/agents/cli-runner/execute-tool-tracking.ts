@@ -64,7 +64,9 @@ type CliLoopbackCall = Deadline.CliLoopbackCall;
 export function createCliToolTracking(context: PreparedCliRunContext) {
   const { mcpClientGrantCapture } = context.preparedBackend;
   let activeInput =
-    context.params.promptOrigin === "host" ? undefined : context.params.userTurnTranscriptRecorder;
+    context.params.promptOrigin === "host" || context.params.trigger === "memory"
+      ? undefined
+      : context.params.userTurnTranscriptRecorder;
   let gatewayCaptureKey: string | undefined;
   let bindStartup: ReturnType<typeof captureCliMcpStartup>;
   let yieldAcknowledgment: string | undefined;

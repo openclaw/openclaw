@@ -15,14 +15,14 @@ function formatWikiCount(
   kind: "page" | "claimRow" | "openQuestion" | "contradiction" | "chat" | "signal",
   count: number,
 ): string {
-  return t(`dreaming.wiki.counts.${kind}${count === 1 ? "One" : "s"}`, {
+  return t(`memoryWikiPanel.wiki.counts.${kind}${count === 1 ? "One" : "s"}`, {
     count: String(count),
   });
 }
 
 function formatWikiOverviewClusterSummary(cluster: WikiOverview["clusters"][number]): string {
   const parts = [
-    t("dreaming.wiki.sectionPageSummary", {
+    t("memoryWikiPanel.wiki.sectionPageSummary", {
       label: cluster.label,
       count: formatWikiCount("page", cluster.itemCount),
     }),
@@ -35,7 +35,7 @@ function formatWikiOverviewClusterSummary(cluster: WikiOverview["clusters"][numb
     const questionCount = formatWikiCount("openQuestion", cluster.questionCount);
     parts.push(
       questionPageCount > 0
-        ? t("dreaming.wiki.questionCountOnPages", {
+        ? t("memoryWikiPanel.wiki.questionCountOnPages", {
             questionCount,
             pageCount: formatWikiCount("page", questionPageCount),
           })
@@ -61,7 +61,7 @@ export function WikiPreviewOverlay(props: MemoryWikiPanelProps) {
         };
         return (
           <openclaw-modal-dialog
-            label={current().page.title || t("dreaming.wiki.previewFallbackTitle")}
+            label={current().page.title || t("memoryWikiPanel.wiki.previewFallbackTitle")}
             style={{ "--openclaw-modal-width": "1120px" }}
             onModal-cancel={() => props.onCloseWikiPreview()}
           >
@@ -69,7 +69,7 @@ export function WikiPreviewOverlay(props: MemoryWikiPanelProps) {
               <div class="memory-wiki__preview-header">
                 <div>
                   <div class="memory-wiki__preview-title">
-                    {current().page.title || t("dreaming.wiki.previewFallbackTitle")}
+                    {current().page.title || t("memoryWikiPanel.wiki.previewFallbackTitle")}
                   </div>
                   <div class="memory-wiki__preview-meta">
                     {current().page.path} {updatedAtLabel()}
@@ -85,7 +85,9 @@ export function WikiPreviewOverlay(props: MemoryWikiPanelProps) {
                   <Loading
                     on={readScope()}
                     fallback={
-                      <div class="memory-wiki__empty-text">{t("dreaming.wiki.loadingPage")}</div>
+                      <div class="memory-wiki__empty-text">
+                        {t("memoryWikiPanel.wiki.loadingPage")}
+                      </div>
                     }
                   >
                     <Show when={props.wikiPreview?.readPage()}>
@@ -94,10 +96,10 @@ export function WikiPreviewOverlay(props: MemoryWikiPanelProps) {
                           {page().truncated === true ? (
                             <div class="memory-wiki__preview-hint">
                               {page().totalLines != null
-                                ? t("dreaming.wiki.previewTruncatedWithTotal", {
+                                ? t("memoryWikiPanel.wiki.previewTruncatedWithTotal", {
                                     count: String(page().totalLines),
                                   })
-                                : t("dreaming.wiki.previewTruncated")}
+                                : t("memoryWikiPanel.wiki.previewTruncated")}
                             </div>
                           ) : undefined}
                           <pre class="memory-wiki__preview-pre">{page().content}</pre>
@@ -113,7 +115,7 @@ export function WikiPreviewOverlay(props: MemoryWikiPanelProps) {
                   class="btn btn--subtle btn--sm"
                   onClick={() => props.onCloseWikiPreview()}
                 >
-                  {t("dreaming.wiki.close")}
+                  {t("memoryWikiPanel.wiki.close")}
                 </button>
               </openclaw-modal-actions>
             </div>
@@ -154,28 +156,28 @@ function renderWikiInsightBody(card: WikiInsightCard) {
     const item = card.item;
     return (
       <>
-        {renderInsightList("dreaming.wiki.candidateSignals", item.candidateSignals)}
-        {renderInsightList("dreaming.wiki.corrections", item.correctionSignals)}
+        {renderInsightList("memoryWikiPanel.wiki.candidateSignals", item.candidateSignals)}
+        {renderInsightList("memoryWikiPanel.wiki.corrections", item.correctionSignals)}
         {item.preferenceSignals.length > 0 ? (
           <p class="memory-review__wiki-line">{item.preferenceSignals.join(" · ")}</p>
         ) : undefined}
         <div class="memory-review__wiki-list">
-          <strong>{t("dreaming.wiki.importDetails")}</strong>
-          {renderInsightDetail("dreaming.wiki.startedWith", item.firstUserLine)}
+          <strong>{t("memoryWikiPanel.wiki.importDetails")}</strong>
+          {renderInsightDetail("memoryWikiPanel.wiki.startedWith", item.firstUserLine)}
           {renderInsightDetail(
-            "dreaming.wiki.endedOn",
+            "memoryWikiPanel.wiki.endedOn",
             item.lastUserLine !== item.firstUserLine ? item.lastUserLine : undefined,
           )}
           {renderInsightDetail(
-            "dreaming.wiki.messages",
-            `${t("dreaming.wiki.counts.userMessages", {
+            "memoryWikiPanel.wiki.messages",
+            `${t("memoryWikiPanel.wiki.counts.userMessages", {
               count: String(item.userMessageCount),
-            })} · ${t("dreaming.wiki.counts.assistantMessages", {
+            })} · ${t("memoryWikiPanel.wiki.counts.assistantMessages", {
               count: String(item.assistantMessageCount),
             })}`,
           )}
-          {renderInsightDetail("dreaming.wiki.riskReasons", item.riskReasons.join(", "))}
-          {renderInsightDetail("dreaming.wiki.labels", item.labels.join(", "))}
+          {renderInsightDetail("memoryWikiPanel.wiki.riskReasons", item.riskReasons.join(", "))}
+          {renderInsightDetail("memoryWikiPanel.wiki.labels", item.labels.join(", "))}
         </div>
       </>
     );
@@ -184,13 +186,13 @@ function renderWikiInsightBody(card: WikiInsightCard) {
   const item = card.item;
   return (
     <>
-      {renderInsightList("dreaming.wiki.claims", item.claims)}
-      {renderInsightList("dreaming.wiki.openQuestions", item.questions)}
-      {renderInsightList("dreaming.wiki.contradictions", item.contradictions)}
+      {renderInsightList("memoryWikiPanel.wiki.claims", item.claims)}
+      {renderInsightList("memoryWikiPanel.wiki.openQuestions", item.questions)}
+      {renderInsightList("memoryWikiPanel.wiki.contradictions", item.contradictions)}
       <div class="memory-review__wiki-list">
-        <strong>{t("dreaming.wiki.pageDetails")}</strong>
-        {renderInsightDetail("dreaming.wiki.wikiPage", item.pagePath)}
-        {renderInsightDetail("dreaming.wiki.id", item.id)}
+        <strong>{t("memoryWikiPanel.wiki.pageDetails")}</strong>
+        {renderInsightDetail("memoryWikiPanel.wiki.wikiPage", item.pagePath)}
+        {renderInsightDetail("memoryWikiPanel.wiki.id", item.id)}
       </div>
     </>
   );
@@ -213,10 +215,10 @@ function WikiInsightRow(props: { owner: MemoryWikiPanelProps; card: WikiInsightC
       return null;
     }
     return card.item.digestStatus === "withheld"
-      ? { kind: "warn" as const, key: "dreaming.wiki.risk.needsReview" }
+      ? { kind: "warn" as const, key: "memoryWikiPanel.wiki.risk.needsReview" }
       : card.item.riskLevel === "high"
-        ? { kind: "danger" as const, key: "dreaming.wiki.risk.high" }
-        : { kind: "muted" as const, key: `dreaming.wiki.risk.${card.item.riskLevel}` };
+        ? { kind: "danger" as const, key: "memoryWikiPanel.wiki.risk.high" }
+        : { kind: "muted" as const, key: `memoryWikiPanel.wiki.risk.${card.item.riskLevel}` };
   };
   const metadata = () => {
     const card = props.card;
@@ -225,7 +227,7 @@ function WikiInsightRow(props: { owner: MemoryWikiPanelProps; card: WikiInsightC
         ? formatCompactDateTime(item().updatedAt!)
         : pathDisplayName(item().pagePath),
       card.kind === "import" && card.item.activeBranchMessages > 0
-        ? t("dreaming.wiki.counts.messages", {
+        ? t("memoryWikiPanel.wiki.counts.messages", {
             count: String(card.item.activeBranchMessages),
           })
         : null,
@@ -285,8 +287,8 @@ function WikiInsightRow(props: { owner: MemoryWikiPanelProps; card: WikiInsightC
             >
               {t(
                 props.card.kind === "import"
-                  ? "dreaming.wiki.openSourcePage"
-                  : "dreaming.wiki.openWikiPage",
+                  ? "memoryWikiPanel.wiki.openSourcePage"
+                  : "memoryWikiPanel.wiki.openWikiPage",
               )}
             </button>
           </div>
@@ -312,7 +314,7 @@ function BoundedResults(props: { truncated: boolean; returned: number; total: nu
   return (
     <Show when={props.truncated}>
       <p class="memory-review__meta memory-review__bounded">
-        {t("dreaming.wiki.boundedResults", {
+        {t("memoryWikiPanel.wiki.boundedResults", {
           returned: props.returned.toLocaleString(i18n.getLocale()),
           total: props.total.toLocaleString(i18n.getLocale()),
         })}
@@ -334,7 +336,7 @@ export function ImportedInsightsContent(props: {
       current.label,
       formatWikiCount("chat", current.itemCount),
       ...(current.highRiskCount > 0
-        ? [t("dreaming.wiki.counts.sensitive", { count: String(current.highRiskCount) })]
+        ? [t("memoryWikiPanel.wiki.counts.sensitive", { count: String(current.highRiskCount) })]
         : []),
       ...(current.preferenceSignalCount > 0
         ? [formatWikiCount("signal", current.preferenceSignalCount)]
@@ -344,8 +346,8 @@ export function ImportedInsightsContent(props: {
     current.withheldCount > 0
       ? t(
           current.withheldCount === 1
-            ? "dreaming.wiki.withheldDigestOne"
-            : "dreaming.wiki.withheldDigests",
+            ? "memoryWikiPanel.wiki.withheldDigestOne"
+            : "memoryWikiPanel.wiki.withheldDigests",
           { count: String(current.withheldCount) },
         )
       : undefined;
@@ -354,8 +356,8 @@ export function ImportedInsightsContent(props: {
       when={clusters().length > 0}
       fallback={
         <WikiEmpty
-          message={t("dreaming.wiki.noInsights")}
-          hint={t("dreaming.wiki.noInsightsHint")}
+          message={t("memoryWikiPanel.wiki.noInsights")}
+          hint={t("memoryWikiPanel.wiki.noInsightsHint")}
         />
       }
     >
@@ -404,7 +406,11 @@ export function WikiOverviewContent(props: {
       when={clusters().length > 0}
       fallback={
         <WikiEmpty
-          message={t(props.data?.totalPages ? "dreaming.wiki.noCards" : "dreaming.wiki.emptyWiki")}
+          message={t(
+            props.data?.totalPages
+              ? "memoryWikiPanel.wiki.noCards"
+              : "memoryWikiPanel.wiki.emptyWiki",
+          )}
           hint={props.data?.totalPages ? vault() : undefined}
         />
       }

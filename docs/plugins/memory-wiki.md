@@ -79,7 +79,6 @@ Bridge mode can index, per `bridge.*` config toggle:
 
 - exported memory artifacts (`indexMemoryRoot`)
 - daily notes (`indexDailyNotes`)
-- historical dream reports (`indexDreamReports`)
 - memory event logs (`followMemoryEvents`)
 
 When bridge mode is active and `bridge.readMemoryArtifacts` is enabled,
@@ -437,7 +436,6 @@ Put config under `plugins.entries.memory-wiki.config`:
           bridge: {
             enabled: false,
             readMemoryArtifacts: true,
-            indexDreamReports: true,
             indexDailyNotes: true,
             indexMemoryRoot: true,
             followMemoryEvents: true,
@@ -599,7 +597,6 @@ entities, claims, dashboards, and source pages.
           bridge: {
             enabled: true,
             readMemoryArtifacts: true,
-            indexDreamReports: true,
             indexDailyNotes: true,
             indexMemoryRoot: true,
             followMemoryEvents: true,
