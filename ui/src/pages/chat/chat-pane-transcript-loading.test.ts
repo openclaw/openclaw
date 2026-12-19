@@ -95,3 +95,21 @@ it("reports each transcript loading edge from the load owner", async () => {
     expect(changed).toHaveBeenCalledTimes(index * 2 + 2);
   }
 });
+
+it("offers queued message retry only after initial history is available", async () => {
+  const history = createDeferred<ChatHistoryResult>();
+  const { pane, state } = createRefreshChatPane(
+    createGatewayBrowserClientFixture({ request: () => history.promise }),
+  );
+  const retry = vi.spyOn(state, "retryQueuedChatMessage").mockResolvedValue(undefined);
+  const loading = loadChatHistory(state, { startup: true, deferBranches: true });
+  pane.render();
+  expect(pane.chatProps?.onDiscardQueuedMessage).toBeTypeOf("function");
+  expect(pane.chatProps?.onQueueRetry).toBeUndefined();
+
+  history.resolve({ completeSnapshot: true, messages: [], sessionId: "recovered" });
+  await loading;
+  pane.render();
+  pane.chatProps?.onQueueRetry?.("failed");
+  expect(retry.mock.calls).toEqual([["failed"]]);
+});
