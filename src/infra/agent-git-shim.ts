@@ -330,9 +330,10 @@ EOF
           ! "$git" "$@" config --get-all "remotes.$fetch_remote" >/dev/null 2>&1; then
         single_remote=1
       fi
-      # Check a filtered absolute pull before registering any other remote.
-      case $single_remote:$command:$explicit_filter:$fetch_remote in
-        1:fetch:*|1:pull:1:/*) remotes=$fetch_remote ;;
+      # A source path may contain newlines. Keep it out of the remote name list.
+      direct_remote=
+      case $single_remote:$command:$fetch_remote in
+        1:fetch:*|1:pull:/*) direct_remote=$fetch_remote; remotes= ;;
         *)
           remotes=$("$git" "$@" remote) || return 1
           if [ "$single_remote" = 1 ]; then
@@ -378,7 +379,11 @@ EOF
           bundle_remote=$fetch_remote
         fi
       fi
-      while IFS= read -r remote; do
+      while [ -n "$direct_remote" ] || IFS= read -r remote; do
+        if [ -n "$direct_remote" ]; then
+          remote=$direct_remote
+          direct_remote=
+        fi
         [ -n "$remote" ] || continue
         url=$("$git" "$@" ls-remote --get-url -- "$remote") || return 1
         resolve_fetch_path "$@" || return 1
