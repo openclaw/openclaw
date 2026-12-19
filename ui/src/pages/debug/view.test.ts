@@ -198,6 +198,11 @@ it.each(["global", "per-session"] as const)(
       await h.refresh();
       expect(h.query(".command-lane-row")?.classList).toContain("command-lane-row--saturated");
     }
+    lane = { ...lane, maxConcurrent: Number.MAX_SAFE_INTEGER };
+    await h.refresh();
+    expect(normalizedText(h.query(".command-lane-row"))).toContain(
+      perSession ? "16 · ∞/session" : "2/∞",
+    );
   },
 );
 
