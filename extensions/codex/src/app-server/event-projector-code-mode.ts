@@ -147,3 +147,10 @@ export function codeModeWrapperKind(
       ? ("with-output" as const)
       : ("empty" as const);
 }
+
+const CODE_MODE_NESTED_CALL_ID =
+  /^exec-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
+
+export function isCodeModeNestedCallId(id: string): boolean {
+  return CODE_MODE_NESTED_CALL_ID.test(id);
+}

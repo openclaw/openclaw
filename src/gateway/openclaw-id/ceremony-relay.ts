@@ -3,19 +3,30 @@ import {
   type ClientRecoveryRequest,
   type BrowserDeviceKeys,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import type { EnrollmentSelection } from "./client-recovery.js";
+import type { JoinMail, JoinResult } from "./live-membership.js";
 import type { CeremonyRelay } from "./reset-relay.js";
-
 export type EnrollRelay = {
+  listJoins?(clawId: string, holder: string, signal: AbortSignal): Promise<JoinMail[]>;
+  postJoinResult?(
+    clawId: string,
+    holder: string,
+    requestId: string,
+    result: JoinResult,
+    signal: AbortSignal,
+  ): Promise<void>;
   listEnrollments(
     clawId: string,
     holder: string,
     signal: AbortSignal,
   ): Promise<
     Array<
-      { requestId: string; accountId: string; keys: BrowserDeviceKeys } & Pick<
-        ClientRecoveryRequest,
-        "peerKey" | "method"
-      >
+      {
+        requestId: string;
+        accountId: string;
+        keys: BrowserDeviceKeys;
+        operationId?: string;
+      } & EnrollmentSelection
     >
   >;
   postChallenge(
@@ -31,6 +42,7 @@ export type EnrollRelay = {
     holder: string,
     requestId: string,
     signal: AbortSignal,
+    operationId?: string,
   ): Promise<unknown>;
   postResult(
     clawId: string,
@@ -210,31 +222,75 @@ export function createCeremonyRelay(
         checkpoints: { projection: checkpoints.projection, route: checkpoints.route },
       };
     },
+    async listJoins(clawId, holder, signal) {
+      const rows = expect(
+        await call("GET", `${claw(clawId)}/join-requests`, signal, holder),
+        [200],
+        "join list",
+      );
+      if (!Array.isArray(rows)) {
+        throw new Error("Invalid join list");
+      }
+      return rows.filter(
+        (row): row is JoinMail =>
+          typeof row?.requestId === "string" &&
+          row.requestId.length > 0 &&
+          row.requestId.length <= 256 &&
+          Number.isSafeInteger(row.expiresAtMs) &&
+          typeof row?.join?.request?.inviteId === "string" &&
+          typeof row.join.request.target?.role === "string" &&
+          (typeof row.email === "string" || row.email === null),
+      );
+    },
+    async postJoinResult(clawId, holder, requestId, result, signal) {
+      expect(
+        await call(
+          "POST",
+          `${claw(clawId)}/join-requests/${encodeURIComponent(requestId)}/result`,
+          signal,
+          holder,
+          result,
+        ),
+        [204],
+        "join result",
+      );
+    },
     async listEnrollments(clawId, holder, signal) {
       const json = expect(
         await call("GET", `${claw(clawId)}/enroll-requests`, signal, holder),
         [200],
         "enrollment list",
       );
-      return (Array.isArray(json) ? json : []).flatMap((entry) => {
+      if (!Array.isArray(json)) {
+        throw new Error("Invalid enrollment list");
+      }
+      return json.map((entry) => {
         const item = record(entry);
         const keys = record(item.keys);
-        return typeof item.requestId === "string" &&
-          typeof item.accountId === "string" &&
-          isIrohEndpointKey(item.peerKey) &&
-          (item.method === "kit" || item.method === "approval") &&
-          typeof keys.ed25519 === "string" &&
-          typeof keys.mlDsa87 === "string"
-          ? [
-              {
-                requestId: item.requestId,
-                peerKey: item.peerKey,
-                method: item.method,
-                accountId: item.accountId,
-                keys: { ed25519: keys.ed25519, mlDsa87: keys.mlDsa87 },
-              },
-            ]
-          : [];
+        if (
+          typeof item.requestId !== "string" ||
+          !item.requestId ||
+          typeof item.accountId !== "string" ||
+          !item.accountId ||
+          !isIrohEndpointKey(item.peerKey) ||
+          (item.method !== "kit" && item.method !== "approval") ||
+          (item.askOwner !== undefined && (item.askOwner !== true || item.method !== "approval")) ||
+          (item.operationId !== undefined &&
+            (typeof item.operationId !== "string" || !item.operationId)) ||
+          typeof keys.ed25519 !== "string" ||
+          typeof keys.mlDsa87 !== "string"
+        ) {
+          throw new Error("Invalid enrollment list");
+        }
+        return {
+          requestId: item.requestId,
+          peerKey: item.peerKey,
+          method: item.method,
+          askOwner: item.askOwner,
+          operationId: item.operationId,
+          accountId: item.accountId,
+          keys: { ed25519: keys.ed25519, mlDsa87: keys.mlDsa87 },
+        };
       });
     },
     async postChallenge(clawId, holder, requestId, request, gatewaySignature, signal) {
@@ -250,15 +306,13 @@ export function createCeremonyRelay(
         "enrollment challenge",
       );
     },
-    async readProof(clawId, holder, requestId, signal) {
+    async readProof(clawId, holder, requestId, signal, operationId) {
+      const path = `${claw(clawId)}/enroll-requests/${encodeURIComponent(requestId)}`;
       const json = record(
         expect(
-          await call(
-            "GET",
-            `${claw(clawId)}/enroll-requests/${encodeURIComponent(requestId)}`,
-            signal,
-            holder,
-          ),
+          operationId
+            ? await call("POST", `${path}/claim`, signal, holder, { operationId })
+            : await call("GET", path, signal, holder),
           [200],
           "enrollment read",
         ),

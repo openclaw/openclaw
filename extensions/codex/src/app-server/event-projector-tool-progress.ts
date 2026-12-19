@@ -73,6 +73,7 @@ export type ToolTranscriptCallInput = {
   arguments?: unknown;
   hideFromChannelProgress?: boolean;
   codeModeWrapper?: "empty" | "with-output";
+  deferredGroupedCodeMode?: boolean;
 };
 
 export type ToolTranscriptResultInput = {
@@ -84,6 +85,7 @@ export type ToolTranscriptResultInput = {
   captureTruncated?: true;
   details?: unknown;
   resultContentSource?: ReturnType<typeof getInternalToolResultContentSource>;
+  codeModeWrapper?: "empty" | "with-output";
 };
 
 type ToolProgressRawSignature = { length: number; prefix: string };
@@ -110,6 +112,7 @@ export class CodexToolProgressProjection {
   private hasDynamicSideEffects = false;
   private readonly transcriptProgressCallIds = new Set<string>();
   private readonly groupedWrapperIds = new Set<string>();
+  private readonly deferredGroupedCodeModeIds = new Set<string>();
   readonly approvalTimeoutKinds = new Map<string, CodexApprovalKind>();
   private lastNativeToolError: EmbeddedRunAttemptResult["lastToolError"];
 
@@ -436,6 +439,10 @@ export class CodexToolProgressProjection {
       }
       return;
     }
+    if (this.params.groupedToolProgress && params.deferredGroupedCodeMode) {
+      this.deferredGroupedCodeModeIds.add(params.id);
+      return;
+    }
     if (params.hideFromChannelProgress || !shouldEmitTranscriptToolProgress(params.name)) {
       this.transcriptProgressSuppressedIds.add(params.id);
     } else {
@@ -556,6 +563,15 @@ export class CodexToolProgressProjection {
   }
 
   recordTranscriptResult(params: ToolTranscriptResultInput): void {
+    if (this.params.groupedToolProgress && this.deferredGroupedCodeModeIds.delete(params.id)) {
+      if (params.codeModeWrapper === "empty") {
+        this.transcriptProgressSuppressedIds.add(params.id);
+        return;
+      }
+      if (params.codeModeWrapper === "with-output") {
+        this.groupedWrapperIds.add(params.id);
+      }
+    }
     if (
       (params.name === "progress_card" && !params.isError) ||
       this.transcriptProgressSuppressedIds.has(params.id) ||
