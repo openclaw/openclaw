@@ -4889,13 +4889,16 @@ export function buildVitestRunPlans(
               return lightLanePatterns ?? [toScopedIncludePattern(targetArg, cwd)];
             }),
           );
-    const broadToolingScriptPlans = createBroadToolingScriptPlans({
-      config,
-      cwd,
-      forwardedArgs: forwardedPlanArgs,
-      includePatterns,
-      watchMode,
-    });
+    const broadToolingScriptPlans =
+      nativeCommand === "list"
+        ? null
+        : createBroadToolingScriptPlans({
+            config,
+            cwd,
+            forwardedArgs: forwardedPlanArgs,
+            includePatterns,
+            watchMode,
+          });
     if (broadToolingScriptPlans) {
       plans.push(...broadToolingScriptPlans);
       continue;
@@ -5277,7 +5280,7 @@ export function createVitestRunSpecs(
     return inheritedIncludes && plan.includePatterns?.length === 0 ? [] : [plan];
   });
   const boundedPlans = scopedPlans.flatMap((plan) => {
-    if (plan.watchMode) {
+    if (plan.watchMode || nativeCommand === "list") {
       return [plan];
     }
     const isGateway = plan.config === GATEWAY_SERVER_VITEST_CONFIG;

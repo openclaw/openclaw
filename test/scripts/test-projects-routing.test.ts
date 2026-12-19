@@ -346,6 +346,17 @@ describe("test-projects args", () => {
     expect(parsed.filter).not.toContain("smoke");
   });
 
+  it("keeps a Gateway listing in one invocation", () => {
+    const specs = runSpecs([
+      "test/vitest/vitest.gateway-server.config.ts",
+      "--",
+      "list",
+      "--filesOnly",
+    ]);
+    expect(specs).toHaveLength(1);
+    expect(specs[0]!.pnpmArgs).toContain("list");
+  });
+
   it("retains forwarded E2E files in mixed package listings", () => {
     const target = "packages/sdk/src/app-sdk-external-boundary.e2e.test.ts";
     const extra = "src/commands/models.set.e2e.test.ts";
