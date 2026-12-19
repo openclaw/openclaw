@@ -117,6 +117,7 @@ struct ChatProTab: View {
     @State private var speech: OpenClawChatSpeechController?
     var childKey: String?
     var childName: String?
+    var floatingHeaderHasVerticalToolbar: Bool?
     let headerSidebarAction: OpenClawSidebarHeaderAction?
     /// Set only while no Gateway has ever been saved or connected on this device.
     let startFirstGatewaySetup: (() -> Void)?
@@ -455,6 +456,7 @@ struct ChatProTab: View {
             .padding(.horizontal, OpenClawProMetric.pagePadding)
             .padding(.vertical, 4)
         }
+        .environment(\.openClawFloatingHeaderVerticalToolbar, self.floatingHeaderHasVerticalToolbar)
     }
 
     @available(iOS 27.1, *)
@@ -1175,6 +1177,7 @@ struct ChatVoiceAvatar<Avatar: View>: View {
 extension ChatProTab: @MainActor Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.childKey == rhs.childKey && lhs.childName == rhs.childName &&
+            lhs.floatingHeaderHasVerticalToolbar == rhs.floatingHeaderHasVerticalToolbar &&
             lhs.headerSidebarAction?.systemName == rhs.headerSidebarAction?.systemName &&
             lhs.headerSidebarAction?.accessibilityIdentifier == rhs.headerSidebarAction?.accessibilityIdentifier &&
             lhs.headerSidebarAction?.drawerPresentation === rhs.headerSidebarAction?.drawerPresentation &&
