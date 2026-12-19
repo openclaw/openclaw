@@ -4,7 +4,7 @@ import type {
   DiagnosticEventMetadata,
   DiagnosticEventPrivateData,
 } from "openclaw/plugin-sdk/diagnostic-runtime";
-import { asPositiveFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
+import { asNonNegativeFiniteNumber } from "openclaw/plugin-sdk/number-runtime";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import { redactOtelAttributes } from "./service-attributes.js";
 import type { DiagnosticHandlers } from "./service-events.js";
@@ -12,7 +12,6 @@ import {
   addUpstreamRequestIdSpanEvent,
   assignGenAiModelCallAttrs,
   assignModelCallPromptStatsAttrs,
-  assignPositiveNumberAttr,
   assignModelCallUsageAttrs,
   assignModelResponseUsageAttrs,
   genAiOperationName,
@@ -49,7 +48,7 @@ export function createModelRecorders(runtime: DiagnosticsRecorderRuntime) {
       [runtime.modelCallResponseBytesHistogram, evt.responseStreamBytes],
       [runtime.modelCallTimeToFirstByteHistogram, evt.timeToFirstByteMs],
     ] as const) {
-      const normalized = asPositiveFiniteNumber(value);
+      const normalized = asNonNegativeFiniteNumber(value);
       if (normalized !== undefined) {
         histogram.record(normalized, metricAttrs);
       }
@@ -86,7 +85,10 @@ export function createModelRecorders(runtime: DiagnosticsRecorderRuntime) {
       ["openclaw.model_call.response_bytes", evt.responseStreamBytes],
       ["openclaw.model_call.time_to_first_byte_ms", evt.timeToFirstByteMs],
     ] as const) {
-      assignPositiveNumberAttr(spanAttrs, key, value);
+      const normalized = asNonNegativeFiniteNumber(value);
+      if (normalized !== undefined) {
+        spanAttrs[key] = normalized;
+      }
     }
     assignModelCallPromptStatsAttrs(spanAttrs, evt);
     assignModelCallUsageAttrs(spanAttrs, evt);

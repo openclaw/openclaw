@@ -2364,7 +2364,7 @@ describe("diagnostics-otel service", () => {
     },
   );
 
-  test("maps model call APIs and preserves zero usage on terminal spans", async () => {
+  test("maps model call APIs and preserves zero measurements on terminal spans and metrics", async () => {
     await startServiceFixture(["traces", "metrics"]);
     const zeroUsage = {
       input: 0,
@@ -2406,6 +2406,9 @@ describe("diagnostics-otel service", () => {
       durationMs: 40,
       errorCategory: "TimeoutError",
       failureKind: "terminated",
+      requestPayloadBytes: 0,
+      responseStreamBytes: 0,
+      timeToFirstByteMs: 0,
       upstreamRequestIdHash: "sha256:123456abcdef",
       usage: zeroUsage,
     });
@@ -2467,7 +2470,13 @@ describe("diagnostics-otel service", () => {
       "openclaw.model_call.response_bytes",
       "openclaw.model_call.time_to_first_byte_ms",
     ]) {
-      expect(modelCallAttrs[0]).not.toHaveProperty(key);
+      expect(modelCallAttrs[0]).toHaveProperty(key, 0);
+      expect(modelCallAttrs[2]).toHaveProperty(key, 0);
+      expect(modelCallAttrs[1]).not.toHaveProperty(key);
+      expect(modelCallAttrs[3]).not.toHaveProperty(key);
+      expect(telemetryState.histograms.get(key)?.record.mock.calls.map((call) => call[0])).toEqual([
+        0, 0,
+      ]);
     }
     expect(
       Object.keys(modelCallAttrs[1] ?? {}).filter(
@@ -2482,6 +2491,31 @@ describe("diagnostics-otel service", () => {
     });
     expect(modelCallAttrs[3]).not.toHaveProperty("openclaw.model_call.usage.input_tokens");
   });
+
+  test.each([-1, Number.NaN, Number.POSITIVE_INFINITY])(
+    "omits invalid model call byte and first-event measurements (%s)",
+    async (value) => {
+      await startServiceFixture(["traces", "metrics"]);
+      await emitEventAndFlush(
+        "model.call.completed",
+        {
+          requestPayloadBytes: value,
+          responseStreamBytes: value,
+          timeToFirstByteMs: value,
+        },
+        ["trace"],
+      );
+      const attrs = startedSpanOptions("openclaw.model.call")?.attributes;
+      for (const key of [
+        "openclaw.model_call.request_bytes",
+        "openclaw.model_call.response_bytes",
+        "openclaw.model_call.time_to_first_byte_ms",
+      ]) {
+        expect(attrs).not.toHaveProperty(key);
+        expect(telemetryState.histograms.get(key)?.record).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   test("uses latest GenAI request and agent span shapes only when semconv opt-in is set", async () => {
     process.env.OTEL_SEMCONV_STABILITY_OPT_IN = "http,gen_ai_latest_experimental";

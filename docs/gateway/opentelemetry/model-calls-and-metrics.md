@@ -34,6 +34,12 @@ session titles, Activity recaps, and plugin `runtime.llm.complete` calls.
 Each request records a start and one completion or error with its duration;
 token and cost accounting remains separate in `model.usage`.
 
+Model-call byte counts and time-to-first-byte measurements preserve observed
+zero values in both OpenTelemetry spans and histograms. Missing measurements
+remain absent; negative or non-finite values are omitted. Time to first byte
+measures the first observable streamed event, not first content or token-level
+timing.
+
 Codex app-server turns also emit one `model.response.observed` diagnostic for
 each distinct provider response received during the turn. OpenTelemetry records
 it as an `openclaw.model.response.observed` event on the turn's model-call span,
