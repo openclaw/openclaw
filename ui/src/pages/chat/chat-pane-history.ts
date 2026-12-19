@@ -286,13 +286,15 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     return true;
   }
 
-  private recordReaderDirection(upward: boolean): void {
-    if (!upward) {
-      this.historyReaderIntent = false;
-    } else if (this.consumeHistoryIntent()) {
+  private recordUpwardIntent(continued = false): void {
+    if (this.historyIntentTimer === null || continued) {
       this.historyAutoLoadBlocked = false;
       this.historyReaderIntent = true;
     }
+    window.clearTimeout(this.historyIntentTimer ?? undefined);
+    this.historyIntentTimer = window.setTimeout(() => {
+      this.historyIntentTimer = null;
+    }, CHAT_HISTORY_INTENT_IDLE_MS);
   }
 
   protected handleTranscriptScroll(event: Event): void {
@@ -329,22 +331,27 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
       !this.transcript.isProgrammaticScroll &&
       !this.transcript.isMaintenanceScroll
     ) {
-      this.recordReaderDirection(
-        viewport.scrollTop < previousScrollTop &&
-          viewport.scrollTop < viewport.scrollHeight - viewport.clientHeight,
-      );
+      const input = this.transcript.hasReaderInput;
+      if (
+        viewport.scrollTop > previousScrollTop ||
+        viewport.scrollTop >= viewport.scrollHeight - viewport.clientHeight
+      ) {
+        this.historyReaderIntent = false;
+      } else if (
+        this.historyReaderIntent ||
+        input ||
+        root?.ownerDocument.getSelection()?.isCollapsed !== false
+      ) {
+        this.recordUpwardIntent(
+          input &&
+            previousScrollTop > 0 &&
+            viewport.scrollHeight > viewport.clientHeight &&
+            !this.historyAutoLoadBlocked,
+        );
+      }
     }
     this.evaluateHistoryEdge();
     this.state?.handleChatScroll(event);
-  }
-
-  protected consumeHistoryIntent(): boolean {
-    const consumed = this.historyIntentTimer !== null;
-    window.clearTimeout(this.historyIntentTimer ?? undefined);
-    this.historyIntentTimer = window.setTimeout(() => {
-      this.historyIntentTimer = null;
-    }, CHAT_HISTORY_INTENT_IDLE_MS);
-    return !consumed;
   }
 
   protected handleTranscriptHistoryIntent(event: Event): void {
@@ -352,11 +359,13 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     if (!root || !this.historyInput.isUpward(event, root)) {
       return;
     }
-    this.transcriptScrollTop = root.scrollTop;
+    if (this.historyIntentTimer === null) {
+      this.transcriptScrollTop = root.scrollTop;
+    }
     if (root.scrollTop <= CHAT_HISTORY_PREFETCH_EDGE_PX) {
       this.transcript.cancelScroll();
     }
-    this.recordReaderDirection(true);
+    this.recordUpwardIntent();
     this.evaluateHistoryEdge();
   }
 

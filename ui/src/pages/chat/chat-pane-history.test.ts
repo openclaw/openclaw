@@ -2,7 +2,7 @@
 
 import type { UsersMentionableResult } from "@openclaw/gateway-protocol";
 import { createComponent, createMemo, merge } from "solid-js";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { composeTranscriptDisplay } from "../../../../src/chat/transcript-display-position.ts";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -628,6 +628,51 @@ it("starts exactly one load per upward reader intent on a short page", () => {
   expect(load).toHaveBeenCalledOnce();
 });
 
+it.each([4000, 180])(
+  "uses the prepared page after sustained upward travel from %i px",
+  async (top) => {
+    const request = stagedPagesRequest();
+    const { pane, state } = createStagedPrefetchPane(request);
+    const thread = appendChatThread(pane, { scrollHeight: 6000 });
+    document.body.append(thread);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    pane.transcript.start();
+    onTestFinished(() => {
+      pane.transcript.dispose();
+      vi.useRealTimers();
+      thread.remove();
+    });
+    pane.transcript.renderSession(state.sessionKey, (session) =>
+      session.scrollElementRef(thread.appendChild(document.createElement("div"))),
+    );
+    await Promise.resolve();
+    thread.addEventListener("wheel", (event) => pane.handleTranscriptHistoryIntent(event));
+    const loads = vi.spyOn(pane, "loadOlderMessages");
+    const wheel = () => thread.dispatchEvent(new WheelEvent("wheel", { deltaY: -500 }));
+    thread.scrollTop = 0;
+    wheel();
+    expect(loads).toHaveBeenCalledOnce();
+    await loads.mock.results[0]?.value;
+    await pane.stagedOlder.load;
+    wheel();
+    expect(loads).toHaveBeenCalledOnce();
+    thread.scrollTop = top;
+    thread.dispatchEvent(new Event("scroll"));
+    wheel();
+    expect(state.chatMessages.map(nativeHistorySeq)).toEqual([5, 6, 7, 8]);
+    thread.scrollTop = Math.min(1000, top - 1);
+    wheel();
+    thread.dispatchEvent(new Event("scroll"));
+    await loads.mock.results.at(-1)?.value;
+    expect(state.chatMessages.map(nativeHistorySeq)).toEqual([3, 4, 5, 6, 7, 8]);
+    expect(request.mock.calls.map(([, params]) => params.cursor)).toEqual([
+      "older-2",
+      "older-4",
+      "older-6",
+    ]);
+  },
+);
+
 it("keeps the short-viewport fill one-shot", () => {
   const { pane } = historyPane();
   appendChatThread(pane, { scrollHeight: 400, clientHeight: 600 });
@@ -662,8 +707,10 @@ it.each([
   { readerInput: true, previous: null },
   { readerInput: false, previous: 0 },
   { readerInput: true, previous: 0 },
+  { readerInput: true, previous: "selected" },
+  { readerInput: false, previous: "selected" },
 ])(
-  "loads an unobserved first jump only after reader input ($readerInput, $previous)",
+  "loads a first jump only after reader input ($readerInput, $previous)",
   async ({ readerInput, previous }) => {
     const { pane, state, request } = historyPane();
     state.handleChatScroll = vi.fn();
@@ -672,24 +719,26 @@ it.each([
       clientHeight: 500,
       scrollTop: 5500,
     });
-    if (previous === 0) {
-      thread.scrollTop = 0;
-      const initial = new Event("scroll");
-      Object.defineProperty(initial, "target", { value: thread });
-      pane.handleTranscriptScroll(initial);
+    const scroll = scrollTo(pane, thread);
+    if (previous === "selected") {
+      document.body.append(thread);
+      onTestFinished(() => thread.remove());
+      thread.textContent = "Selected text";
+      document.getSelection()?.selectAllChildren(thread);
+      expect(document.getSelection()?.isCollapsed).toBe(false);
+      scroll(thread.scrollTop);
+    } else if (previous === 0) {
+      scroll(0);
       thread.scrollTop = 5500;
     }
+    const loads = vi.spyOn(pane, "loadOlderMessages");
     if (readerInput) {
       pane.handleTranscriptHistoryIntent(new KeyboardEvent("keydown", { key: "Home" }));
     }
     expect(request).not.toHaveBeenCalled();
-    thread.scrollTop = 0;
-    const event = new Event("scroll");
-    Object.defineProperty(event, "target", { value: thread });
-    pane.handleTranscriptScroll(event);
-    await vi.waitFor(() =>
-      expect(state.chatMessages.map(nativeHistorySeq)).toEqual(readerInput ? [1, 2, 3, 4] : [3, 4]),
-    );
+    scroll(0);
+    await loads.mock.results[0]?.value;
+    expect(state.chatMessages.map(nativeHistorySeq)).toEqual(readerInput ? [1, 2, 3, 4] : [3, 4]);
     expect(request).toHaveBeenCalledTimes(Number(readerInput));
   },
 );
