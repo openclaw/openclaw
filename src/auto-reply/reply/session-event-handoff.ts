@@ -189,7 +189,7 @@ export function enqueueSessionEventForHost(
   const automationAdmission: ScheduledAutomationAdmission = { admissionDeferred: false };
   let adopted = false;
   let abandoned = false;
-  let admittedContext: ReturnType<typeof buildSessionEventContext>;
+  let checkInteraction: (() => Promise<void>) | undefined;
   let senderPolicyChanged = false;
   const admissionPolicy = {
     get changed() {
@@ -383,13 +383,8 @@ export function enqueueSessionEventForHost(
     if (startedAtMs !== undefined) {
       return;
     }
-    const interaction = target && readSessionEventInteraction(target);
-    if (interaction) {
-      senderPolicyChanged ||= await reauthorizeSessionEventInteraction(
-        interaction,
-        admittedContext,
-      );
-      assertEffectCurrent();
+    if (checkInteraction) {
+      await checkInteraction();
     }
     const startSignal = operation ? AbortSignal.any([signal, operation.abortSignal]) : signal;
     const handoff = runId ? beforeNoticeExposure : undefined;
@@ -672,8 +667,16 @@ export function enqueueSessionEventForHost(
       target,
       assertCurrent,
     });
-    admittedContext = ctx;
-    const interactionExecution: InteractionExecution = readSessionEventInteraction(target)
+    const interaction = readSessionEventInteraction(target);
+    if (interaction) {
+      checkInteraction = async () => {
+        const changed = await reauthorizeSessionEventInteraction(interaction, ctx);
+        senderPolicyChanged ||= changed;
+        assertEffectCurrent();
+      };
+      await checkInteraction();
+    }
+    const interactionExecution: InteractionExecution = interaction
       ? { readInteractionSenderName: () => ctx.SenderName }
       : {};
     const wakeOrigin = readSessionEventTargetRequesterOrigin(target);

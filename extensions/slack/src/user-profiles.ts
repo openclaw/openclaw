@@ -53,11 +53,11 @@ export async function resolveSlackUserProfile(
   if (cached) {
     return cached;
   }
-  const { user } = await params.client.users.info({
+  const { ok, user } = await params.client.users.info({
     ...(params.token ? { token: params.token } : {}),
     user: params.userId,
   });
-  if (params.refresh && user?.deleted === true) {
+  if (params.refresh && (!ok || user?.id !== params.userId || user.deleted === true)) {
     return { inactive: true };
   }
   const profile = user?.profile;

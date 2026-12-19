@@ -1,4 +1,3 @@
-import { WebAPIHTTPError } from "@slack/web-api";
 import {
   type ChannelIngressDecision,
   type ChannelIngressEventInput,
@@ -36,7 +35,6 @@ import {
   SLACK_USER_NAME_KIND,
 } from "./ingress-identity.js";
 import { getOrCreateWeakOwnerMap } from "./lru-map-cache.js";
-import { isNonRecoverableSlackAuthError } from "./reconnect-policy.js";
 import { isTransientSlackApiError } from "./transient-api-error.js";
 
 type SlackChannelMembersCacheEntry = {
@@ -398,14 +396,8 @@ export async function authorizeSlackSystemEventSender(params: {
   if (params.refreshSender && senderInfo?.inactive) {
     return { allowed: false, reason: "inactive-sender", channelType, channelName };
   }
-  const lookupError = params.refreshSender && senderInfo?.error;
-  if (
-    lookupError &&
-    (isNonRecoverableSlackAuthError(lookupError) ||
-      (lookupError instanceof WebAPIHTTPError &&
-        (lookupError.statusCode === 401 || lookupError.statusCode === 403)))
-  ) {
-    return { allowed: false, reason: "slack-access-revoked", channelType, channelName };
+  if (params.refreshSender && senderInfo?.error && !isTransientSlackApiError(senderInfo.error)) {
+    return { allowed: false, reason: "sender-lookup-failed", channelType, channelName };
   }
   const ingressChannelType = channelType ?? "channel";
 

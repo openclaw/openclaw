@@ -2,6 +2,7 @@ import "../../test-utils/prepare-compiled-subprocesses.js";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { prepareConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
 import { projectConversationToolNames } from "../../agents/conversation-tool-policy-pipeline.js";
+import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
 import { resolveEffectiveCurrentChannelContextForRequest } from "../../agents/tools/message-tool-discovery.js";
 import {
   createHostIngressFixture,
@@ -11,7 +12,10 @@ import {
 } from "../../channels/message-access/host-ingress.test-support.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
-import { writeSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry-store.js";
+import {
+  readSessionEntryRow,
+  writeSessionEntry,
+} from "../../config/sessions/session-accessor.sqlite-entry-store.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../../cron/scheduled-occurrence.test-support.js";
@@ -305,6 +309,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       }
       const profiles = new Map([["U4", "Ada"]]);
       const main = "agent:main:main";
+      const unopened = "agent:main:slack:channel:c1:thread:1712345678.222222";
       const peer = "agent:main:slack:direct:u2";
       const modal = "agent:main:slack:channel:c99";
       const modalThread = "1712345678.123456";
@@ -350,6 +355,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         return (destination = to) =>
           system.enqueueSessionEvent("Interaction", {
             ...scope,
+            createIfMissing: sessionKey === unopened ? true : undefined,
             expectedTarget,
             deliveryContext: { channel, accountId, to: destination },
           });
@@ -828,7 +834,9 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
               `${profile.senderId} ${profile.profileFailure ?? profile.initialName ?? "recovered"}`,
             );
             if (profile.senderId === "U1") {
-              expect.soft(attempts.length - before).toBe(profile.initialName === "Cedar" ? 2 : 1);
+              expect
+                .soft(attempts.length - before, "dispatch only with the refreshed profile")
+                .toBe(1);
             }
           }
         } finally {
@@ -919,6 +927,34 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         },
       };
       await publishOwners(["slack:U2"]);
+      const blockedSender = "U77777777";
+      const blockedProfile = ensureProfileForEmail("pending@example.test");
+      setUserProfileRole(blockedProfile.id, "blocked");
+      const pendingButton = await capture(unopened, blockedSender);
+      await changeCanonicalUserChannelIdentity("link", blockedProfile.id, {
+        channelId: channel,
+        accountId,
+        senderId: blockedSender,
+      });
+      const beforeDispatch = boundary.mock.calls.length;
+      const refused = pendingButton();
+      await expect(refused.accepted).resolves.toMatchObject({ ok: false });
+      await expect(refused.settled).resolves.toMatchObject(stopped);
+      expect
+        .soft(boundary, "refuse before session initialization or adoption")
+        .toHaveBeenCalledTimes(beforeDispatch);
+      expect(readSessionEntryRow(database, unopened)).toBeUndefined();
+      await publishOwners(["slack:U2", "slack:U77777777"]);
+      const unchangedOwner = await capture(main, blockedSender);
+      const ownerReceipt = unchangedOwner();
+      await expect
+        .soft(ownerReceipt.settled, "unchanged configured owner with denied role")
+        .resolves.toMatchObject({ status: "completed", executionStarted: true });
+      expect.soft(starts.at(-1)).toMatchObject({ sender: blockedSender, owner: true });
+      const removedOwner = await capture(main, blockedSender);
+      await publishOwners(["slack:U2"]);
+      await expect(removedOwner().settled).resolves.toMatchObject(stopped);
+      await expect(capture(main, blockedSender)).rejects.toThrow("verified channel interaction");
       for (const [senderId, role, retry] of [
         ["U11111111", "blocked", false],
         ["U44444444", "member", false],
@@ -994,6 +1030,45 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       };
       await publishOwners(["slack:U2"]);
       await expect(changedGrant().settled).resolves.toMatchObject(stopped);
+
+      const policy = { sourceAgent: "main", allow: ["fixture/*"], deny: ["restricted"] };
+      const setAlias = async (model: string) => {
+        config = {
+          ...config,
+          agents: {
+            entries: {
+              main: { model: "fixture/primary", models: { [model]: { alias: "restricted" } } },
+            },
+          },
+          gateway: {
+            roles: {
+              default: "member",
+              definitions: {
+                member: {
+                  scopes: ["operator.read", "operator.write"],
+                  agents: "*",
+                  sessions: { others: "view" },
+                  modelPolicy: policy,
+                },
+              },
+            },
+          },
+        };
+        await publishOwners(["slack:U2"]);
+        return prepareOperatorModelPolicy({ cfg: config, policy, manifestPlugins: [] });
+      };
+      const firstPolicy = await setAlias("fixture/one");
+      const aliasChange = await capture(main, "U44444444");
+      const secondPolicy = await setAlias("fixture/two");
+      expect(firstPolicy?.models).toEqual(secondPolicy?.models);
+      expect(firstPolicy?.allows({ provider: "fixture", model: "one" })).toBe(false);
+      expect(secondPolicy?.allows({ provider: "fixture", model: "one" })).toBe(true);
+      await expect
+        .soft(aliasChange().settled, "changed alias membership")
+        .resolves.toMatchObject(stopped);
+      const sameAlias = await capture(main, "U44444444");
+      await expectCompleted(sameAlias(), "unchanged model membership");
+
       const promoted = await capture(main, "U3");
       const formerOwner = await capture(peer, "U2");
       await publishOwners(["slack:U3"]);
@@ -1003,11 +1078,15 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         error: expect.stringContaining("owner access ended"),
       });
       const revoked = await capture(main, "U1");
+      const beforeRevocation = boundary.mock.calls.length;
       allowed = false;
       await expect(revoked().settled).resolves.toMatchObject({
         ...stopped,
         error: expect.stringContaining("interaction access ended"),
       });
+      expect
+        .soft(boundary, "Slack access ended before dispatch")
+        .toHaveBeenCalledTimes(beforeRevocation);
       const stale = await capture(main, "U1");
       host.retire();
       await expect(stale().settled).resolves.toMatchObject({

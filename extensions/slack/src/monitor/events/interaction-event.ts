@@ -1,10 +1,15 @@
+import { isDeepStrictEqual } from "node:util";
 import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
 import { isAcpSessionKey, normalizeAccountId } from "openclaw/plugin-sdk/routing";
 import type { ChannelInteractionBindingV1 } from "openclaw/plugin-sdk/session-binding-runtime";
 import { normalizeSessionKeyForComparison } from "openclaw/plugin-sdk/session-key-runtime";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { isSlackPluginAccountConfigured } from "../../account-configured.js";
-import { listSlackAccountIds, resolveSlackAccount } from "../../accounts.js";
+import {
+  listSlackAccountIds,
+  resolveSlackAccount,
+  resolveSlackOperationToken,
+  type ResolvedSlackAccount,
+} from "../../accounts.js";
 import { resolveSlackGroupToolSenderKeys } from "../../group-policy.js";
 import { getSlackRuntime } from "../../runtime.js";
 import { truncateSlackText } from "../../truncate.js";
@@ -179,11 +184,28 @@ export type SlackInteractionEventRoute = {
   onNotStarted: ReportRefusal;
 };
 
+function interactionInstallation(account: ResolvedSlackAccount) {
+  const mode = account.config.mode ?? "socket";
+  return {
+    identity: account.identity,
+    bot: account.identity === "bot" ? account.botToken : undefined,
+    read: resolveSlackOperationToken(account, "read"),
+    write: resolveSlackOperationToken(account, "write"),
+    mode,
+    transport:
+      mode === "http"
+        ? account.config.signingSecret
+        : mode === "relay"
+          ? account.config.relay
+          : account.appToken,
+  };
+}
+
 export function bindSlackInteractionCapture(ctx: SlackMonitorContext) {
   return captureSlackInteractionEventRoute.bind(
     undefined,
     getSlackRuntime(),
-    ctx.readRuntimeContext,
+    bindSlackInteractionPolicyReader(ctx),
   );
 }
 
@@ -201,30 +223,23 @@ export async function resolveSlackInteractionDestination(
   }
 }
 
-function bindSlackInteractionPolicyReader(
-  ctx: SlackMonitorContext,
-  readRuntimeContext: SlackMonitorContext["readRuntimeContext"],
-) {
-  const { accountId, installationIdentity } = ctx;
-  return async () => {
+function bindSlackInteractionPolicyReader(ctx: SlackMonitorContext) {
+  const { accountId, readRuntimeContext } = ctx;
+  const installation = interactionInstallation(resolveSlackAccount({ cfg: ctx.cfg, accountId }));
+  return async (identity: SlackMonitorContext["installationIdentity"]) => {
     if (!ctx.isInstallationCurrent()) {
       return undefined;
     }
     const current = await readRuntimeContext();
     if (
       current.accountId !== accountId ||
-      current.installationIdentity !== installationIdentity ||
+      current.installationIdentity !== identity ||
       !listSlackAccountIds(current.cfg).some((id) => normalizeAccountId(id) === accountId)
     ) {
       return undefined;
     }
     const account = resolveSlackAccount({ cfg: current.cfg, accountId });
-    if (
-      !account.enabled ||
-      (current.cfg !== ctx.cfg &&
-        !isSlackPluginAccountConfigured(account) &&
-        isSlackPluginAccountConfigured(resolveSlackAccount({ cfg: ctx.cfg, accountId })))
-    ) {
+    if (!account.enabled || !isDeepStrictEqual(installation, interactionInstallation(account))) {
       return undefined;
     }
     return current;
@@ -246,7 +261,7 @@ function assertRegisteredInteractionOwner(
 
 async function captureSlackInteractionEventRoute(
   runtime: PluginRuntime,
-  readRuntimeContext: SlackMonitorContext["readRuntimeContext"],
+  readCurrent: ReturnType<typeof bindSlackInteractionPolicyReader>,
   route: Pick<SessionEventOptions, "agentId" | "sessionKey"> | undefined,
   source: {
     ctx: SlackMonitorContext;
@@ -270,8 +285,7 @@ async function captureSlackInteractionEventRoute(
     source;
   const { agentId, sessionKey } = route;
   const resolvedKey = normalizeSessionKeyForComparison(sessionKey);
-  const { accountId } = ctx;
-  const readCurrent = bindSlackInteractionPolicyReader(ctx, readRuntimeContext);
+  const { accountId, installationIdentity } = ctx;
   const teamId = eventScope?.teamId ?? ctx.teamId;
   const kind = channelType === "im" ? "user" : "channel";
   const id = source.sessionOnly ? undefined : kind === "user" ? senderId : channelId;
@@ -280,7 +294,7 @@ async function captureSlackInteractionEventRoute(
   const chatType = resolveSlackChatType(ingressChannelType);
   const conversationId = channelId ?? senderId;
   const reauthorize: Interaction["reauthorize"] = async () => {
-    const current = await readCurrent();
+    const current = await readCurrent(installationIdentity);
     if (!current) {
       return false;
     }

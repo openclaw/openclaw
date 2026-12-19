@@ -8,6 +8,7 @@ import type { TurnGrant } from "../../agents/admitted-run-operator-authority.typ
 import { prepareAgentDeletionBlocked } from "../../agents/agent-lifecycle-registry.js";
 import { resolveAgentConfig, resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
+import { readOperatorModelPolicyMembership } from "../../agents/operator-model-policy.js";
 import {
   captureRequesterOrigin,
   hasSameRequesterOrigin,
@@ -731,6 +732,10 @@ function interactionSenderPolicyChanged(context: RuntimeMsgContext, refreshed: I
 }
 
 function interactionRights(authority: AdmittedRunOperatorAuthority | undefined) {
+  const membership = readOperatorModelPolicyMembership(authority?.modelPolicy);
+  if (membership === undefined) {
+    throw new Error("Channel interaction model permissions could not be verified");
+  }
   return (
     authority && {
       profileId: authority.profileId,
@@ -740,6 +745,7 @@ function interactionRights(authority: AdmittedRunOperatorAuthority | undefined) 
       grant: authority.grant,
       access: authority.gatewayAccessGrant,
       role: authority.rolePolicy,
+      membership,
       models: authority.modelPolicy?.models,
     }
   );
@@ -773,6 +779,7 @@ async function assertInteractionSenderAdmission({
     throw new Error("Channel interaction owner access ended before execution");
   }
   const operator = current.operatorAuthority;
+  const configuredOwner = decideChannelOwnerPrincipal(config, principal);
   const original = getRequesterProfile(context)?.operatorAuthority ?? owner?.operatorAuthority;
   if (
     readConfig() !== config ||
@@ -780,14 +787,15 @@ async function assertInteractionSenderAdmission({
     captured.profileId !== (current.requester?.linked.profileId ?? null) ||
     (current.requester && !current.requester.isCurrent()) ||
     !operator ||
-    operator.state === "denied" ||
-    (operator.state === "linked" && !operator.isCurrent(config)) ||
+    (!configuredOwner &&
+      (operator.state === "denied" ||
+        (operator.state === "linked" && !operator.isCurrent(config)))) ||
     (original && "refusal" in original)
   ) {
     throw new Error("Channel interaction requester is no longer current");
   }
   const admitted =
-    decideChannelOwnerPrincipal(config, principal) ??
+    configuredOwner ??
     (operator.state === "linked"
       ? { ...operator.operatorProfile, recoveryReference: operator.recoveryReference }
       : undefined);

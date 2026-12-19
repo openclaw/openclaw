@@ -1,7 +1,7 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { WebAPIHTTPError, WebAPIPlatformError } from "@slack/web-api";
 import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
-import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import type { OpenClawConfig, SlackAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import { getSessionBindingService } from "openclaw/plugin-sdk/conversation-binding-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import {
@@ -734,25 +734,33 @@ describe("Slack interaction lifecycle", () => {
     },
   );
 
+  async function captureAccountButton(accountId: string, cfg: OpenClawConfig) {
+    setRuntimeConfigSnapshot(cfg, cfg);
+    onTestFinished(() => clearRuntimeConfigSnapshot());
+    const { ctx, getHandler } = createContext({ cfg });
+    const monitor = Object.assign(createMonitorTestContext({ cfg, teamId: "T_TEST" }), ctx, {
+      accountId,
+    });
+    monitor.readRuntimeContext = createSlackRuntimeContextReader(monitor, "synthetic-lookup");
+    registerSlackInteractionEvents({ ctx: monitor, handleSlackMessage: vi.fn() });
+    await getHandler()(interaction());
+    const source = captureInteraction.mock.calls[0]?.[2];
+    expect(source?.context.AccountId).toBe(accountId);
+    await expect(source?.reauthorize()).resolves.toBeTruthy();
+    return async (reloaded: OpenClawConfig) => {
+      setRuntimeConfigSnapshot(reloaded, reloaded);
+      expect(monitor.isInstallationCurrent()).toBe(true);
+      return source?.reauthorize();
+    };
+  }
+
   it.each(["disabled", "removed", "removed default", "provider disabled", "unrelated"])(
     "requires an active account while its previous monitor is still running (%s)",
     async (change) => {
       const accountId = change === "removed default" ? "default" : "team";
       const account = { botToken: "xoxb-fixture", appToken: "xapp-fixture" };
       const slack = { groupPolicy: "open" as const, accounts: { [accountId]: account } };
-      const cfg = { channels: { slack } };
-      setRuntimeConfigSnapshot(cfg, cfg);
-      onTestFinished(() => clearRuntimeConfigSnapshot());
-      const { ctx, getHandler } = createContext({ cfg });
-      const monitor = Object.assign(createMonitorTestContext({ cfg, teamId: "T_TEST" }), ctx, {
-        accountId,
-      });
-      monitor.readRuntimeContext = createSlackRuntimeContextReader(monitor, "synthetic-lookup");
-      registerSlackInteractionEvents({ ctx: monitor, handleSlackMessage: vi.fn() });
-      await getHandler()(interaction());
-      const source = captureInteraction.mock.calls[0]?.[2];
-      expect(source?.context.AccountId).toBe(accountId);
-      await expect(source?.reauthorize()).resolves.toBeTruthy();
+      const recheck = await captureAccountButton(accountId, { channels: { slack } });
       const reloaded: OpenClawConfig = {
         channels: {
           slack: {
@@ -764,44 +772,78 @@ describe("Slack interaction lifecycle", () => {
           },
         },
       };
-      setRuntimeConfigSnapshot(reloaded, reloaded);
-      expect(monitor.isInstallationCurrent()).toBe(true);
-      await expect(source?.reauthorize()).resolves.toEqual(
+      await expect(recheck(reloaded)).resolves.toEqual(
         change === "unrelated" ? { senderName: undefined } : false,
       );
     },
   );
 
+  const socket = { botToken: "xoxb-fixture", appToken: "xapp-fixture" };
+  const relay = { url: "https://relay.example.test", gatewayId: "one", authToken: "fixture" };
   it.each([
-    "token_revoked",
-    "team_access_not_granted",
-    "account_inactive",
-    "HTTP 401",
-    "HTTP 403",
-    "outage",
-    "retry then revoked",
+    { change: "bot", before: socket, after: { botToken: "xoxb-next" } },
+    { change: "app", before: socket, after: { appToken: "xapp-next" } },
+    {
+      change: "user",
+      before: { ...socket, postAs: "user", userToken: "xoxp-first" },
+      after: { userToken: "xoxp-next" },
+    },
+    {
+      change: "identity",
+      before: { ...socket, userToken: "xoxp-first" },
+      after: { postAs: "user" },
+    },
+    {
+      change: "HTTP signer",
+      before: { ...socket, mode: "http", signingSecret: "fixture" },
+      after: { signingSecret: "replacement" },
+    },
+    {
+      change: "relay",
+      before: { ...socket, mode: "relay", relay },
+      after: { relay: { ...relay, gatewayId: "two" } },
+    },
+    { change: "unrelated", before: socket, after: { name: "renamed" } },
+  ] satisfies { change: string; before: SlackAccountConfig; after: SlackAccountConfig }[])(
+    "binds the interaction to the monitor installation across a same-account reload ($change)",
+    async ({ change, before, after }) => {
+      const config = (account: SlackAccountConfig): OpenClawConfig => ({
+        channels: { slack: { groupPolicy: "open", accounts: { team: account } } },
+      });
+      const recheck = await captureAccountButton("team", config(before));
+      await expect(recheck(config({ ...before, ...after }))).resolves.toEqual(
+        change === "unrelated" ? { senderName: undefined } : false,
+      );
+    },
+  );
+
+  const unavailable = new WebAPIHTTPError(503, "Service Unavailable", {}, "outage");
+  const platformError = (error: string) => new WebAPIPlatformError({ ok: false, error });
+  it.each([
+    { failure: "token_revoked", error: platformError("token_revoked") },
+    { failure: "team_access_not_granted", error: platformError("team_access_not_granted") },
+    { failure: "account_inactive", error: platformError("account_inactive") },
+    { failure: "HTTP 401", error: new WebAPIHTTPError(401, "Access denied", {}, "") },
+    { failure: "HTTP 403", error: new WebAPIHTTPError(403, "Access denied", {}, "") },
+    { failure: "outage", error: unavailable, retry: true, recoverable: true },
+    { failure: "retry then revoked", error: platformError("token_revoked"), retry: true },
+    { failure: "user_not_found", error: platformError("user_not_found") },
+    { failure: "retry then missing", error: platformError("user_not_found"), retry: true },
+    { failure: "missing user", result: { ok: true } },
+    { failure: "wrong user", result: { ok: true, user: { id: "U999" } } },
+    { failure: "unknown failure", error: new Error("Lookup failed") },
   ])(
-    "distinguishes revoked Slack access from an unavailable sender profile (%s)",
-    async (failure) => {
+    "distinguishes revoked Slack access from an unavailable sender profile ($failure)",
+    async ({ error, result, retry, recoverable }) => {
       const monitor = createMonitorTestContext();
       const info = vi.fn();
-      const outage = new WebAPIHTTPError(503, "Service Unavailable", {}, "outage");
-      if (failure === "retry then revoked") {
-        info.mockRejectedValueOnce(outage);
+      if (retry) {
+        info.mockRejectedValueOnce(unavailable);
       }
-      if (failure.startsWith("HTTP ")) {
-        info.mockRejectedValue(
-          new WebAPIHTTPError(Number(failure.slice(5)), "Access denied", {}, ""),
-        );
+      if (result) {
+        info.mockResolvedValue(result);
       } else {
-        info.mockRejectedValue(
-          failure === "outage"
-            ? outage
-            : new WebAPIPlatformError({
-                ok: false,
-                error: failure === "retry then revoked" ? "token_revoked" : failure,
-              }),
-        );
+        info.mockRejectedValue(error);
       }
       Object.assign(monitor.app.client, { users: { info } });
       const { getHandler } = setupInteractions({
@@ -812,8 +854,9 @@ describe("Slack interaction lifecycle", () => {
       await getHandler()(interaction());
       const source = captureInteraction.mock.calls[0]?.[2];
       await expect(source?.reauthorize()).resolves.toEqual(
-        failure === "outage" ? { unavailableProfile: { conversationSenderKeys: [] } } : false,
+        recoverable ? { unavailableProfile: { conversationSenderKeys: [] } } : false,
       );
+      expect(info).toHaveBeenCalledTimes(retry ? 2 : 1);
     },
   );
 
@@ -822,8 +865,9 @@ describe("Slack interaction lifecycle", () => {
     const user = { id: "U123", name: "Ada" };
     const info = vi
       .fn()
-      .mockResolvedValueOnce({ user })
+      .mockResolvedValueOnce({ ok: true, user })
       .mockResolvedValue({
+        ok: true,
         user: { ...user, deleted: true },
       });
     Object.assign(monitor.app.client, { users: { info } });
@@ -989,7 +1033,9 @@ describe("Slack interaction lifecycle", () => {
     const { getHandler, resolveSessionKey } = setupInteractions({
       cfg: { channels: { slack: { channels } } },
       channelsConfig: channels,
-      resolveUserName: async () => ({ error: new Error("Profile unavailable") }),
+      resolveUserName: async () => ({
+        error: unavailable,
+      }),
     });
     resolveSessionKey.mockImplementation(createMonitorTestContext().resolveSlackSystemEventRoute);
     await getHandler()(interaction());
@@ -1012,7 +1058,9 @@ describe("Slack interaction lifecycle", () => {
       const { getHandler } = setupInteractions({
         cfg: { channels: { slack: { channels } } },
         channelsConfig: channels,
-        resolveUserName: async () => ({ error: new Error("Profile unavailable") }),
+        resolveUserName: async () => ({
+          error: unavailable,
+        }),
       });
       await getHandler()(interaction());
       const source = captureInteraction.mock.calls[0]?.[2];
