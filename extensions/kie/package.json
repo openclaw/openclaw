@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/kie-provider",
-  "version": "2026.12.14",
+  "version": "2026.12.15",
   "private": true,
   "description": "OpenClaw Kie AI video provider plugin",
   "type": "module",

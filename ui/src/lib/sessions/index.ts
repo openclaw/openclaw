@@ -28,7 +28,6 @@ import {
   isSessionListInvalidation,
 } from "./session-list-query.ts";
 import { createSessionMutations } from "./session-mutations.ts";
-import { optimisticSessionRowFields } from "./session-pending-rows.ts";
 import { createSessionPermissionProjection } from "./session-permission-projection.ts";
 import { createSessionReconciliation } from "./session-reconciliation.ts";
 import { sessionRetryDelayMs } from "./session-retry.ts";
@@ -272,13 +271,7 @@ export function createSessionCapability(
       const projected = permissions.reconcileList(admitted, revision, agentId);
       roster.observations.inherit(projected, admitted);
       for (const row of admitted?.sessions ?? []) {
-        mutations.observePendingFields(
-          row,
-          row.rowMode
-            ? optimisticSessionRowFields.filter((field) => Object.hasOwn(row, field))
-            : optimisticSessionRowFields,
-          agentId,
-        );
+        mutations.observePendingFields(row, agentId);
       }
       return projected;
     },

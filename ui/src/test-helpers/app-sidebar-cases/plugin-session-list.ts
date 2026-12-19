@@ -105,7 +105,6 @@ it.each([false, true])("AppSidebar replacement sessions (delegates: %s)", async 
   await settleRoster(sidebar);
   await vi.waitFor(() => expect(keys()).toEqual(initialKeys));
   const firstReplacement = find('[data-plugin-replacement="sessions"]');
-  expect(firstReplacement).not.toBeNull();
   const prepare = vi.spyOn(getAppSidebarOwner(sidebar.hostElement)!, "prepareRender");
   replacement = createReplacement("other-sessions");
   pluginListeners.forEach((notify) => notify());

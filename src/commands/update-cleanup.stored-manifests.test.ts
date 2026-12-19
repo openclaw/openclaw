@@ -8,6 +8,7 @@ import { resolveSessionSqliteMigrationRunsDir } from "../infra/session-sqlite-mi
 import { createUpdateRun, finishUpdateRun } from "../infra/update-run-ledger.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { resolvePrefix, writeTrial, type Trial } from "../update/store.js";
 import { inspectSessionSqliteRecovery } from "./doctor-session-sqlite-recovery-inventory.js";
 import { retireSessionSqliteRecovery } from "./doctor-session-sqlite-retirement.js";
 import {
@@ -271,4 +272,62 @@ it("settles stored disposal receipts whose original is already gone", async () =
   expect(report.missingOriginals).toBe(1);
   expect(fs.readFileSync(untouched.manifestPath, "utf8")).toBe(untouchedBytes);
   expectOnlyReceiptsChanged(interrupted);
+});
+
+async function previewAfterAppTrial(
+  trial: Pick<Trial, "phase" | "outcome"> & { offsetMs: number },
+) {
+  const completedAt = Date.now();
+  const destinations = ["main", "openclaw"].map((agent) =>
+    path.join(stateDir, "agents", agent, "agent", "openclaw-agent.sqlite"),
+  );
+  for (const file of destinations) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    using database = new DatabaseSync(file);
+    database.exec("CREATE TABLE migrated(value TEXT); INSERT INTO migrated VALUES ('migrated')");
+  }
+  const stored = storedManifest(destinations, new Date(completedAt).toISOString());
+  const { offsetMs, ...settled } = trial;
+  await writeTrial(
+    {
+      v: 2,
+      runId: randomUUID(),
+      target: "releases/next/openclaw",
+      previous: "releases/current/openclaw",
+      version: "2026.12.12",
+      createdAt: completedAt + offsetMs,
+      attempts: 1,
+      ...settled,
+    },
+    resolvePrefix(env),
+  );
+  const archives = stored.manifest.targets.map((target) => target.completedMoves[0]!.archivePath);
+  return outcomes(await inspectSessionSqliteRecovery({ cfg: {}, env }), archives);
+}
+
+const succeeded = { status: "succeeded", at: Date.now() + 120_000 } as const;
+
+it("offers originals once a later app-published release trial commits without an update run", async () => {
+  expect(
+    await previewAfterAppTrial({ phase: "committed", outcome: succeeded, offsetMs: 60_000 }),
+  ).toEqual([
+    ["candidate", "producer-verified-original", undefined],
+    ["candidate", "producer-verified-original", undefined],
+  ]);
+});
+
+it("keeps originals while the later release trial is unsettled", async () => {
+  expect(await previewAfterAppTrial({ phase: "trial", offsetMs: 60_000 })).toEqual([
+    ["protected", "awaiting-later-completed-update", undefined],
+    ["protected", "awaiting-later-completed-update", undefined],
+  ]);
+});
+
+it("keeps originals produced after the committed release trial started", async () => {
+  expect(
+    await previewAfterAppTrial({ phase: "committed", outcome: succeeded, offsetMs: -60_000 }),
+  ).toEqual([
+    ["protected", "awaiting-later-completed-update", undefined],
+    ["protected", "awaiting-later-completed-update", undefined],
+  ]);
 });

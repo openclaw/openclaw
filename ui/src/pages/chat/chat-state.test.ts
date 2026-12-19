@@ -911,6 +911,29 @@ describe("canonical session message recovery", () => {
 });
 
 describe("chat state render lifecycle", () => {
+  it.each([
+    [
+      { name: "  Buns  ", avatar: "🦞" },
+      { userName: "Buns", userAvatar: "🦞" },
+    ],
+    [
+      { name: "  ", avatar: "https://example.com/avatar.png" },
+      { userName: null, userAvatar: null },
+    ],
+  ])("loads normalized local identity when opening chat with %j", (stored, expected) => {
+    const storage = createStorageMock();
+    storage.setItem("openclaw.control.user.v1", JSON.stringify(stored));
+    vi.stubGlobal("localStorage", storage);
+
+    const state = createPageState(
+      createChatPageStateContext(),
+      { afterCommit: () => () => {} },
+      { dispatchEvent: () => true },
+    );
+
+    expect(state).toMatchObject(expected);
+  });
+
   it("publishes queued-edit retention without rendering and preserves the edit token", () => {
     const changed = vi.fn();
     const awaitDomCommit = vi.fn(async () => true);

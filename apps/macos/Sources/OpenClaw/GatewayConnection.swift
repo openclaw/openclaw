@@ -46,6 +46,7 @@ actor GatewayConnection: Observable {
         OpenClawGatewayClientCapability.inlineWidgets,
         OpenClawGatewayClientCapability.personalSessionPins,
         OpenClawGatewayClientCapability.modelSelectionPolicy,
+        OpenClawGatewayClientCapability.sessionEditorAttachmentWarnings,
         OpenClawGatewayClientCapability.ultrafast,
         OpenClawGatewayClientCapability.usageRefreshing,
     ]
