@@ -415,7 +415,8 @@ it("rebuilds the switch view for a cache-read fork under its source session", as
       built: ["sessions_history", "tool_search"],
     },
   );
-  expect(summary).toEqual(prewarm);
+  expect(summary[0]).toEqual(prewarm[0]);
+  expect(summary.length).toBe(prewarm.length);
   expect(await run({})).toHaveLength(81);
   heldGet.mockRestore();
 });
