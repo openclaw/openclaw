@@ -421,6 +421,11 @@ export function createApplicationGateway(
       get includeSessionMessageBodies() {
         return messageBodies.connectPreference;
       },
+      get knownModelCatalogRevision() {
+        return client === nextClient && nextClient
+          ? metadataObserver.knownRevision(nextClient)
+          : undefined;
+      },
       get modelCatalog() {
         return client === nextClient
           ? metadataObserver.captureTarget(
@@ -431,9 +436,12 @@ export function createApplicationGateway(
             )
           : undefined;
       },
-      onHello: (hello: GatewayHelloOk) => {
+      onHello: (hello, earlyCatalog) => {
         if (client !== nextClient) {
           return;
+        }
+        if (earlyCatalog) {
+          metadataObserver.captureTarget(earlyCatalog);
         }
         credentials.acceptHello(hello.auth, nextConnection.token);
         persistSessionToken(
@@ -554,6 +562,7 @@ export function createApplicationGateway(
         }
         const { restartPending, suspensionPhase, transient } = availability.observeClose(error);
         const retainPresentation = transient && !nextClient.offlineRecoveryRetired;
+        metadataObserver.close(retainPresentation && willRetry);
         if (!retainPresentation) {
           deferredIntents.discard();
           if (!isCurrentClient(nextClient)) {
