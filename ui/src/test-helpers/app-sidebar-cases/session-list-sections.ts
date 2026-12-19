@@ -77,7 +77,6 @@ describe("AppSidebar session section visibility", () => {
     const toolbar = sidebar.querySelector(".sidebar-session-toolbar");
     expect(toolbar?.querySelector(".sidebar-panel-header__title")?.textContent).toBe("Sessions");
     const filter = toolbar?.querySelector<HTMLButtonElement>(".sidebar-session-sort");
-    expect(filter).not.toBeNull();
     expect(filter?.getAttribute("aria-label")).toBe("Filter & sort · Active");
     expect(toolbar?.querySelector('[aria-label="New session"]')).not.toBeNull();
     filter?.click();
@@ -138,8 +137,6 @@ describe("AppSidebar session section visibility", () => {
       const emptyCategoryHeader = emptyCategory?.querySelector(
         ":scope > .sidebar-recent-sessions__head",
       );
-      expect(emptyCategory).not.toBeNull();
-      expect(emptyCategoryHeader).not.toBeNull();
       expect(emptyCategory?.querySelector(".sidebar-session-group-toggle")?.textContent).toContain(
         "Empty",
       );

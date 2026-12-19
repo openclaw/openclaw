@@ -700,14 +700,14 @@ describe("tools.effective handler", () => {
     expect(runtimeMocks.resolveEffectiveToolInventory).toHaveBeenCalledTimes(2);
   });
 
-  it.each(["matched", "wrong agent", "wrong key", "worker turn", "inactive"])(
-    "projects remote-exec sandbox policy with local mode off (%s)",
+  it.each(["matched", "matched codex", "wrong agent", "wrong key", "inactive"])(
+    "projects the runner's placement tool policy with local mode off (%s)",
     async (scenario) => {
       const placement =
         scenario === "inactive"
           ? localPlacement()
           : activePlacement("session-1", {
-              executionMode: scenario === "worker turn" ? "worker-turn" : "remote-exec",
+              executionMode: "remote-exec",
               agentId: scenario === "wrong agent" ? "other" : "main",
               sessionKey: scenario === "wrong key" ? "agent:main:other" : "main:abc",
             });
@@ -715,7 +715,10 @@ describe("tools.effective handler", () => {
       const getMany = vi.fn(() => new Map());
       const prepareRuntimeRefresh = vi.fn();
       mockSession(
-        { sandboxMode: "off" },
+        {
+          sandboxMode: "off",
+          ...(scenario === "matched codex" ? { agentRuntimeOverride: "codex" } : {}),
+        },
         { cfg: { agents: { defaults: { sandbox: { mode: "off" } } } } },
       );
       mockMcpTools([makeMcpTool()]);
@@ -728,8 +731,10 @@ describe("tools.effective handler", () => {
         },
       );
       expectResponsesOk(respond);
+      // A native OpenClaw placement offers the Gateway-local surface, as the
+      // runner does; other harnesses keep the agent's sandbox tool policy.
       expect(payloadOf(respond).groups.some((group) => group.source === "mcp")).toBe(
-        scenario !== "matched",
+        scenario !== "matched codex",
       );
       expect(getManyAsync).toHaveBeenCalledWith(["session-1"]);
       expect(getMany).not.toHaveBeenCalled();

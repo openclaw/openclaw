@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { inspect } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { requestMcpEvent } from "./mcp-event-request.js";
 import * as mcpTransport from "./mcp-transport.js";
 
@@ -79,10 +80,7 @@ beforeEach(() => {
   Object.values(mocks).forEach((mock) => mock.mockReset());
   mocks.lookup.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 it.each(["json", "sse"] as const)("sends one direct MCP 2 request and accepts %s", async (mode) => {
   const resolution = vi.spyOn(mcpTransport, "resolveMcpTransport");
   mocks.fetch.mockImplementation(async (_url, init) =>

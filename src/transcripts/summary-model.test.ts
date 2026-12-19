@@ -3,6 +3,7 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { FailoverError } from "../agents/failover-error.js";
 import "../agents/model-fallback-runner.js";
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import { createTranscriptSummaryUpdates, persistTranscriptSummary } from "./capture-summary.js";
 import { resolveTranscriptsConfig } from "./config.js";
 import { createTranscriptSpeakerLabels } from "./speaker-labels.js";
@@ -80,10 +81,7 @@ beforeEach(() => {
     agentDir: "/tmp/meeting-agent",
   }));
 });
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 describe("model-backed transcript summaries", () => {
   it("does not repeat the primary after the utility chain already attempted it", async () => {

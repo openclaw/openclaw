@@ -5,6 +5,7 @@ import {
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   type ResponsesInputItem,
+  progressExecCommand,
   QA_A2A_MESSAGE_TOOL_MIRROR_PROMPT_RE,
 } from "./mock-openai-contracts.js";
 import { extractCurrentRuntimeContextTexts, extractInstructionsText } from "./mock-openai-input.js";
@@ -54,7 +55,7 @@ export function extractSlackProgressCommentaryDirectives(text: string) {
     return null;
   }
   const suffix = commentaryMarker.slice("SLACK-QA-COMMENTARY-".length);
-  const execCommand = `printf '%s' 'SLACK-QA-TOOL-${suffix}' >/dev/null; sleep 5; printf '%s\\n' 'SLACK-QA-OUTPUT-${suffix}'`;
+  const execCommand = progressExecCommand(suffix);
   const commandDirective = extractLastCapture(
     text.replaceAll("&gt;", ">"),
     /\b(printf '%s' 'SLACK-QA-TOOL-[A-F0-9]{8}' >\/dev\/null; sleep 5; printf '%s\\n' 'SLACK-QA-OUTPUT-[A-F0-9]{8}')(?=[.`\s]|$)/u,

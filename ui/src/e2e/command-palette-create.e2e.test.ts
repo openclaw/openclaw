@@ -42,6 +42,57 @@ async function changePicker(
 }
 
 suite.define(() => {
+  it.each(["admin", "writer"])("shows only usable command destinations for a %s", async (role) => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      await installMockGateway(page, {
+        ...scenario({
+          "environments.list": {
+            environments: [
+              {
+                id: "node:paired",
+                type: "node",
+                label: "Paired",
+                status: "available",
+                sessionHost: true,
+                workerSlots: { total: 2, available: 1 },
+              },
+              {
+                id: "node:ssh:Cedar",
+                type: "node",
+                label: "Cedar",
+                status: "available",
+                capabilities: ["ssh", "system.run"],
+                sessionHost: false,
+              },
+            ],
+            profiles: [],
+          },
+        }),
+        operatorScopes:
+          role === "admin"
+            ? ["operator.admin", "operator.read", "operator.write"]
+            : ["operator.read", "operator.write"],
+      });
+      const { palette, input } = await openFromForeground(page, suite.server.baseUrl);
+      await input.press("Tab");
+      await palette.getByRole("button", { name: "New session settings", exact: true }).click();
+      const workspace = palette.locator(".palette-session-settings__workspace");
+      const panel = palette.locator(".palette-session-project");
+      await changePicker(panel, "overlay-after-show", () => workspace.click());
+      const choice = panel.locator('[data-machine="device:ssh:Cedar"]');
+      await panel.locator('[data-machine="device:paired"][data-project=""]').waitFor();
+      if (role === "writer") {
+        expect(await choice.count()).toBe(0);
+        return;
+      }
+      expect(await choice.allTextContents()).toEqual([expect.stringContaining("Commands only")]);
+      await changePicker(panel, "overlay-after-hide", () => choice.click());
+      await changePicker(panel, "overlay-after-show", () => workspace.click());
+      await expect.poll(() => choice.getAttribute("aria-pressed")).toBe("true");
+      expect(await panel.locator('[data-machine="local"][aria-pressed="true"]').count()).toBe(0);
+    });
+  });
+
   it.each([
     { width: 1280, colorScheme: "dark", reducedMotion: "no-preference" },
     { width: 390, colorScheme: "light", reducedMotion: "reduce" },
