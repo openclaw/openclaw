@@ -48,7 +48,6 @@ async function runGateway(port: number, count: boolean) {
       stopCounting?.();
       stopBodyMetrics();
       await server.close();
-      send(null);
       process.disconnect?.();
     }
   };
@@ -233,9 +232,11 @@ async function runFixture() {
     },
   );
   const failed = Promise.withResolvers<never>();
+  const closed = Promise.withResolvers<number | null>();
   void failed.promise.catch(() => {});
   gateway.once("error", failed.reject);
   gateway.once("exit", (code) => failed.reject(new Error(`Gateway exited with code ${code}`)));
+  gateway.once("close", (code) => closed.resolve(code));
   function receive<T>(): Promise<T> {
     return Promise.race([
       failed.promise,
@@ -244,7 +245,7 @@ async function runFixture() {
       }),
     ]);
   }
-  async function gatewayCommand<T>(command: "begin" | "end" | "close") {
+  async function gatewayCommand<T>(command: "begin" | "end") {
     const result = receive<T>();
     gateway.send(command);
     return await result;
@@ -269,6 +270,7 @@ async function runFixture() {
   const chatStates = new Map<string, unknown>();
   const liveText = new Map<string, { message: unknown; text: string; ordered: boolean }>();
   let live: { pending: Set<string>; complete: () => void } | undefined;
+  let terminalFramesSent = false;
   let sessionEvents = 0;
   const client = new GatewayClient({
     url: `ws://127.0.0.1:${port}`,
@@ -295,7 +297,10 @@ async function runFixture() {
       } else if (payload.state === "delta") {
         const previous = liveText.get(runId);
         const message = mergeChatStreamMessage(previous?.message, payload);
-        const text = textOf(message)?.trim() ?? "";
+        const mergedText = textOf(message)?.trim() ?? "";
+        const clearsDraft =
+          terminalFramesSent && payload.replace === true && payload.deltaText === "" && !mergedText;
+        const text = clearsDraft ? (previous?.text ?? "") : mergedText;
         const ordered =
           expected.startsWith(text) &&
           (previous === undefined || (previous.ordered && text.startsWith(previous.text)));
@@ -317,6 +322,7 @@ async function runFixture() {
   }
 
   async function measure(wave: number, count: number) {
+    terminalFramesSent = false;
     expectedArrivals = count;
     pending = [];
     arrivals = Promise.withResolvers<void>();
@@ -398,6 +404,7 @@ async function runFixture() {
         "Live WebSocket progress before terminal",
       );
     }
+    terminalFramesSent = true;
     for (const { response, index } of pending) {
       const item = {
         type: "message",
@@ -426,6 +433,7 @@ async function runFixture() {
     const records = (deltas.length + 4) * count;
     const hash = createHash("sha256");
     for (const [index, { runId }] of runs.entries()) {
+      assert(liveText.get(runId)?.ordered, "Live WebSocket ordering through terminal");
       const finalText = textOf(chatStates.get(runId));
       assert.equal(finalText?.trim(), expected, "Final WebSocket bytes");
       chatStates.delete(runId);
@@ -471,11 +479,22 @@ async function runFixture() {
       console.log(JSON.stringify(await measure(wave, wave === 0 ? 1 : sessions)));
     }
   } finally {
-    await client.stopAndWait();
-    provider.closeAllConnections();
-    provider.close();
-    if (gateway.connected) {
-      await gatewayCommand("close");
+    try {
+      await client.stopAndWait({ timeoutMs: 10_000 });
+    } finally {
+      provider.closeAllConnections();
+      provider.close();
+      if (gateway.connected) {
+        gateway.send("close", () => {});
+      }
+      try {
+        const exitCode = await abortable(AbortSignal.timeout(10_000), closed.promise);
+        assert.equal(exitCode, 0, "Gateway shutdown exit code");
+      } catch (error) {
+        gateway.kill("SIGKILL");
+        console.error("Gateway benchmark cleanup failed", error);
+        process.exitCode = 1;
+      }
     }
   }
 }
