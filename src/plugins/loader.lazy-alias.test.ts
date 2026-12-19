@@ -232,6 +232,33 @@ describe("native plugin alias preparation", () => {
     },
   );
 
+  it.each(["src", "dist"] as const)(
+    "loads retry core from %s with default plugin resolution",
+    (kind) => {
+      const f = fixture();
+      if (kind === "src") {
+        f.write(
+          "packages/gateway-client/src/index.ts",
+          'export { value } from "./protocol-client.ts";',
+        );
+        f.write(
+          "packages/gateway-client/src/protocol-client.ts",
+          'export { value } from "@openclaw/retry/core";',
+        );
+      }
+      f.write(
+        kind === "src" ? "packages/retry/src/core.ts" : "dist/retry/core.js",
+        `export const value = "${kind}";`,
+      );
+      const entry = f.write(
+        kind === "src" ? "extensions/demo/index.ts" : "dist/extensions/demo/index.cjs",
+        `module.exports = require("${kind === "src" ? "@openclaw/gateway-client" : "@openclaw/retry/core"}");`,
+      );
+      const load = createPluginModuleLoader({ devSourceRoot: f.root });
+      expect(load(entry)).toMatchObject({ value: kind });
+    },
+  );
+
   it("loads a workspace alias without reading unrelated SDK artifacts", () => {
     const f = fixture();
     f.write("dist/retry/index.js", 'export const value = "family";');

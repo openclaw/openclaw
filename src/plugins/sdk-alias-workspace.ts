@@ -33,7 +33,7 @@ const WORKSPACE_PACKAGE_ALIAS_SUBPATHS = [
     ],
   ],
   ["media-generation-core", ["", "capability-model-ref", "catalog", "model-ref", "normalization"]],
-  ["retry", [""]],
+  ["retry", ["", "core"]],
   ["worker-runtime", ["", "worker", "lifecycle"]],
   [
     "terminal-core",
