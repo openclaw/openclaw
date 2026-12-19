@@ -290,6 +290,106 @@ describe("plugin tools MCP server", () => {
       }
     },
   );
+
+  it("lists TypeBox symbol-bearing and ordinary tools together and calls them over MCP transport", async () => {
+    const kindSym = Symbol.for("TypeBox.Kind");
+    const modifierSym = Symbol.for("TypeBox.Modifier");
+    const typeboxLikeSchema = {
+      [kindSym]: "Object",
+      type: "object",
+      properties: {
+        query: {
+          [kindSym]: "String",
+          type: "string",
+          description: "Search pattern",
+        },
+        limit: {
+          [kindSym]: "Number",
+          [modifierSym]: "Optional",
+          type: "number",
+        },
+        filters: {
+          [kindSym]: "Array",
+          type: "array",
+          items: {
+            [kindSym]: "Union",
+            anyOf: [
+              { [kindSym]: "String", type: "string" },
+              { [kindSym]: "Number", type: "number" },
+            ],
+          },
+        },
+      },
+      required: ["query"],
+    };
+    const lcmExecute = vi.fn().mockResolvedValue({
+      content: [{ type: "text", text: "matched: needle" }],
+    });
+    const plainExecute = vi.fn().mockResolvedValue({
+      content: [{ type: "text", text: "plain-ok" }],
+    });
+    const typeboxTool = {
+      ...createTool("lcm_grep", lcmExecute),
+      parameters: typeboxLikeSchema,
+    };
+    const ordinaryTool = {
+      ...createTool("plain_lookup", plainExecute),
+      parameters: {
+        type: "object",
+        properties: { key: { type: "string" } },
+        required: ["key"],
+      },
+    };
+
+    const { createToolsMcpServer } =
+      await vi.importActual<typeof import("./tools-stdio-server.js")>("./tools-stdio-server.js");
+    const server = createToolsMcpServer({
+      name: "openclaw-plugin-tools",
+      tools: [typeboxTool, ordinaryTool],
+    });
+
+    await withMcpConnection(server, async (client) => {
+      const listed = await client.listTools();
+      expect(listed.tools).toEqual([
+        {
+          name: "lcm_grep",
+          description: "lcm_grep",
+          inputSchema: {
+            type: "object",
+            properties: {
+              query: { type: "string", description: "Search pattern" },
+              limit: { type: "number" },
+              filters: {
+                type: "array",
+                items: {
+                  anyOf: [{ type: "string" }, { type: "number" }],
+                },
+              },
+            },
+            required: ["query"],
+          },
+        },
+        {
+          name: "plain_lookup",
+          description: "plain_lookup",
+          inputSchema: {
+            type: "object",
+            properties: { key: { type: "string" } },
+            required: ["key"],
+          },
+        },
+      ]);
+
+      const callResult = await client.callTool({
+        name: "lcm_grep",
+        arguments: { query: "needle", limit: 5 },
+      });
+      expect(callResult.isError).toBeUndefined();
+      expect(callResult.content).toEqual([{ type: "text", text: "matched: needle" }]);
+      expect(lcmExecute).toHaveBeenCalledOnce();
+    });
+    expect(Object.getOwnPropertySymbols(typeboxLikeSchema)).toEqual([kindSym]);
+  });
 });
 
 describe("Codex supervision MCP server", () => {
