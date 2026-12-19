@@ -69,3 +69,32 @@ describe("terminal completion session reuse", () => {
     },
   );
 });
+
+it("keeps the main conversation when the stopped run saves its partial reply after Stop", async () => {
+  const storePath = path.join(tempDirs.make("openclaw-main-stop-"), "sessions.json");
+  const sessionKey = "agent:main:main";
+  const sessionId = "stopped-main";
+  const scope = { agentId: "main", storePath, sessionId, sessionKey };
+  await writeSessionStoreFast(storePath, {
+    [sessionKey]: {
+      sessionId,
+      lifecycleRevision: "before-stop",
+      status: "killed",
+      abortedLastRun: true,
+      lastRunId: "stopped-run",
+      updatedAt: Date.now(),
+    },
+  });
+  await appendTranscriptMessage(scope, {
+    eventId: "partial-reply",
+    message: { role: "assistant", content: "Working", stopReason: "aborted" },
+  });
+  const before = await loadTranscriptEvents(scope);
+  const result = await initSessionState({
+    cfg: { session: { store: storePath } },
+    ctx: { Body: "Continue", SessionKey: sessionKey, Provider: "webchat" },
+  });
+  expect(result.isNewSession).toBe(false);
+  expect(readSessionStoreFast(storePath)[sessionKey]?.lifecycleRevision).toBe("before-stop");
+  expect(await loadTranscriptEvents(scope)).toEqual(before);
+});
