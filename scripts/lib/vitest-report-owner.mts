@@ -28,16 +28,26 @@ const consoleReporters = new Set([
   "hanging-process",
 ]);
 
-export async function writeEmptyVitestListing(args: string[], cwd: string): Promise<boolean> {
+export async function writeEmptyVitestListing(args: string[], cwd: string): Promise<number | null> {
   if (getVitestSubcommand(args) !== "list") {
-    return false;
+    return null;
   }
   const { parseCLI } = await import("vitest/node");
-  if (nativeHelpRequested(args, parseCLI)) {
-    return false;
+  let options: ReturnType<typeof parseCLI>["options"];
+  try {
+    const help = nativeHelpRequested(args, parseCLI);
+    ({ options } = parseCLI(["vitest", ...args]));
+    if (help) {
+      return 0;
+    }
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    return 1;
   }
-  const { options } = parseCLI(["vitest", ...args]);
-  assert(!options.listTags, "Tag discovery requires a selected project.");
+  if (options.listTags) {
+    console.error("Tag discovery requires a selected project.");
+    return 1;
+  }
   if (typeof options.json === "string") {
     const destination = path.resolve(cwd, options.root ?? ".", options.json);
     fs.mkdirSync(path.dirname(destination), { recursive: true });
@@ -45,7 +55,7 @@ export async function writeEmptyVitestListing(args: string[], cwd: string): Prom
   } else if (typeof options.json === "boolean") {
     process.stdout.write("[]\n");
   }
-  return true;
+  return 0;
 }
 
 export function canParallelizeVitestOutput(

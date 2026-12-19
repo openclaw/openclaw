@@ -272,6 +272,27 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
     },
   );
 
+  reportTest.for(["--unknown-option", "--help"])(
+    "preserves native CLI handling for an empty listing: %s",
+    async (control, { expect, reports }) => {
+      const output = path.join(reports.root, "reports/retained-inventory.json");
+      fs.writeFileSync(output, "retained inventory");
+      const result = await reports.run("empty-selection", {
+        entry: "projects",
+        report: false,
+        wrapperArgs: ["--changed", "HEAD"],
+        nativeArgs: ["list", "--filesOnly", `--json=${output}`, control],
+      });
+      expect(result.code, result.stderr).toBe(control === "--help" ? 0 : 1);
+      if (control === "--help") {
+        expect(result.stdout).toContain("Usage:");
+      } else {
+        expect(result.stderr).toContain("Unknown option");
+      }
+      expect(text(output)).toBe("retained inventory");
+    },
+  );
+
   reportTest.for(["single", "serial"] as const)(
     "preserves native usage-error status for malformed listing (%s)",
     async (mode, { expect, reports }) => {
