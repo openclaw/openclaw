@@ -24,7 +24,16 @@ type BedrockEmbeddingClient = {
 
 export const DEFAULT_BEDROCK_EMBEDDING_MODEL = "amazon.titan-embed-text-v2:0";
 
-type Family = "titan-v1" | "titan-v2" | "cohere-v3" | "cohere-v4" | "nova" | "twelvelabs";
+const TITAN_IMAGE_DEFAULT_DIMS = 1024;
+
+type Family =
+  | "titan-image"
+  | "titan-v1"
+  | "titan-v2"
+  | "cohere-v3"
+  | "cohere-v4"
+  | "nova"
+  | "twelvelabs";
 
 interface ModelSpec {
   maxTokens: number;
@@ -42,7 +51,12 @@ const MODELS: Record<string, ModelSpec> = {
   },
   "amazon.titan-embed-text-v1": { maxTokens: 8000, dims: 1536, family: "titan-v1" },
   "amazon.titan-embed-g1-text-02": { maxTokens: 8000, dims: 1536, family: "titan-v1" },
-  "amazon.titan-embed-image-v1": { maxTokens: 128, dims: 1024, family: "titan-v1" },
+  "amazon.titan-embed-image-v1": {
+    maxTokens: 128,
+    dims: TITAN_IMAGE_DEFAULT_DIMS,
+    validDims: [256, 384, TITAN_IMAGE_DEFAULT_DIMS],
+    family: "titan-image",
+  },
   "cohere.embed-english-v3": { maxTokens: 512, dims: 1024, family: "cohere-v3" },
   "cohere.embed-multilingual-v3": { maxTokens: 512, dims: 1024, family: "cohere-v3" },
   "cohere.embed-v4:0": {
@@ -132,6 +146,13 @@ function buildBody(family: Family, text: string, dims?: number): string {
       }
       return JSON.stringify(b);
     }
+    case "titan-image":
+      return JSON.stringify({
+        inputText: text,
+        ...(dims !== undefined && dims !== TITAN_IMAGE_DEFAULT_DIMS
+          ? { embeddingConfig: { outputEmbeddingLength: dims } }
+          : {}),
+      });
     case "titan-v1":
       return JSON.stringify({ inputText: text });
     case "nova":
@@ -326,6 +347,7 @@ export async function createBedrockEmbeddingProvider(
     provider: {
       id: "bedrock",
       model: client.model,
+      dimensions: spec ? client.dimensions : undefined,
       maxInputTokens: spec?.maxTokens,
       embed: async (input, optionsValue) => {
         const text = typeof input === "string" ? input : input.text;
@@ -396,9 +418,10 @@ function resolveBedrockEmbeddingClient(
 
   let dimensions: number | undefined;
   if (options.dimensions != null) {
-    if (spec?.validDims && !spec.validDims.includes(options.dimensions)) {
+    const validDims = spec?.validDims ?? (spec ? [spec.dims] : undefined);
+    if (validDims && !validDims.includes(options.dimensions)) {
       throw new Error(
-        `Invalid dimensions ${options.dimensions} for ${model}. Valid values: ${spec.validDims.join(", ")}`,
+        `Invalid dimensions ${options.dimensions} for ${model}. Valid values: ${validDims.join(", ")}`,
       );
     }
     dimensions = options.dimensions;

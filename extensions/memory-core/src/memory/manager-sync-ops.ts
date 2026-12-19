@@ -22,6 +22,7 @@ import {
 import type { MemoryManagerProviderFactory } from "./manager-registry.js";
 import { MemoryManagerReindexOps } from "./manager-reindex-ops.js";
 import {
+  canRepairIndexConfiguration,
   canUpgradeMemoryIndexProviderKey,
   resolveConfiguredSourcesForMeta,
   resolveMemoryIndexIdentityState,
@@ -249,7 +250,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
       const indexIdentity = resolveMemoryIndexIdentityState({
         meta,
         // Also detects provider→FTS-only transitions so orphaned old-model FTS rows are cleaned up.
-        provider: syncProvider ? { id: syncProvider.id, model: syncProvider.model } : null,
+        provider: syncProvider,
         providerKey: syncProviderKey ?? undefined,
         providerAliases: syncProviderIdentities.slice(1),
         configuredSources: resolveConfiguredSourcesForMeta(this.sources),
@@ -319,11 +320,8 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         !hasTargetArchiveFiles;
       // A scope mismatch cannot serve the previous corpus. Rebuild it through
       // the same shadow publication owner used for runtime format upgrades.
-      const needsConfiguredScopeReindex =
-        indexIdentity.status === "mismatched" &&
-        indexIdentity.owner === "configuration" &&
-        indexIdentity.code === "scope" &&
-        !hasTargetArchiveFiles;
+      const needsConfigurationReindex =
+        !hasTargetArchiveFiles && canRepairIndexConfiguration(indexIdentity, meta);
       const canRunRetryFullReindex =
         indexIdentity.status !== "missing" || needsInitialIndex || canRebuildMissingIdentity;
       const retryFullReindexRequested = this.memoryFullRetryDirty || this.sessionsFullRetryDirty;
@@ -348,7 +346,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
           (needsInitialIndex ||
             needsMissingIdentityReindex ||
             needsRuntimeVersionReindex ||
-            needsConfiguredScopeReindex)) ||
+            needsConfigurationReindex)) ||
         (!hasTargetArchiveFiles &&
           !deferAutomaticFullReindex &&
           ((this.memoryFullRetryDirty && canRunRetryFullReindex) ||
