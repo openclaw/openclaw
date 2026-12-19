@@ -483,6 +483,9 @@ export async function executePluginOwnedProcess(params: {
       ...(prepareCredentialUse
         ? { prepareCredentialUse: AsyncLocalStorage.bind(prepareCredentialUse) }
         : {}),
+      ...(params.context.runBeforeAgentFinalize
+        ? { runBeforeAgentFinalize: AsyncLocalStorage.bind(params.context.runBeforeAgentFinalize) }
+        : {}),
       timeoutMs: run.timeoutMs,
       ...(run.executionMode ? { executionMode: run.executionMode } : {}),
       ...(run.cliToolAvailability ? { toolAvailability: run.cliToolAvailability } : {}),

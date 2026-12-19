@@ -13,7 +13,7 @@ import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runti
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { OwnedStdioCleanupError } from "openclaw/plugin-sdk/process-runtime";
-import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isRecord, readStringValue } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createClaudeUserInput } from "./cli-input-message.js";
 import { isFailedClaudeResult } from "./cli-output.js";
 import type { ClaudeCliSecretInput } from "./cli-process.js";
@@ -41,6 +41,7 @@ type ClaudeCliTurn = {
   promptInputUuid: string;
   sawTerminalResult: boolean;
   interrupted: boolean;
+  finalizeRevisions: number;
   promptIds: Set<string>;
   childLaunches: Map<string, string>;
   childRuns: Map<string, { agentId: string; promptId?: string; completed?: boolean }>;
@@ -216,6 +217,23 @@ async function handleRequest(
     return additionalContext
       ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext } }
       : {};
+  }
+  if (request.callback_id === "Stop" && input.hook_event_name === "Stop") {
+    const finalize = signal.aborted ? undefined : turn?.context.runBeforeAgentFinalize;
+    if (!turn || !finalize || turn.finalizeRevisions >= 3) {
+      return {};
+    }
+    const outcome = await finalize({
+      stopHookActive: input.stop_hook_active === true,
+      lastAssistantMessage: readStringValue(input.last_assistant_message),
+      transcriptPath: readStringValue(input.transcript_path),
+      cwd: readStringValue(input.cwd),
+    });
+    if (outcome.action !== "revise") {
+      return {};
+    }
+    turn.finalizeRevisions += 1;
+    return { decision: "block", reason: outcome.reason };
   }
   if (request.callback_id === "PreToolUse" && input.hook_event_name === "PreToolUse") {
     if (
@@ -619,6 +637,7 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
       message.result === "" &&
       message.stop_reason === null &&
       message.terminal_reason === undefined;
+    turn.finalizeRevisions = 0;
     if (!priorInputResult) {
       await emitHeldInterimResult(turn);
       for (const [replayedId, state] of turn.taskNotifications) {
@@ -738,6 +757,7 @@ function startSessionTransport(
         hooks: {
           UserPromptSubmit: [{ hookCallbackIds: promptHooks.PROMPT_CONTEXT_HOOK_IDS }],
           PreToolUse: [{ hookCallbackIds: ["PreToolUse"] }],
+          Stop: [{ hookCallbackIds: ["Stop"] }],
           WorktreeCreate: [{ hookCallbackIds: ["WorktreeCreate"] }],
           WorktreeRemove: [{ hookCallbackIds: ["WorktreeRemove"] }],
         },
@@ -782,6 +802,7 @@ export async function* executeClaudeCli(
     promptInputUuid: inputUuid,
     sawTerminalResult: false,
     interrupted: false,
+    finalizeRevisions: 0,
     promptIds: new Set(),
     childLaunches: new Map(),
     childRuns: new Map(),

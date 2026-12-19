@@ -38,6 +38,7 @@ let synthetic;
 let privateContext;
 let lateDecision;
 let pendingInputUuid;
+let firstStops;
 let firstInputUuid;
 let injectedContext;
 let injectedRerunContext;
@@ -108,6 +109,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
     assert.ok(hooks.PreToolUse[0].hookCallbackIds[0]);
     assert.ok(hooks.UserPromptSubmit[0].hookCallbackIds[0]);
+    assert.ok(hooks.Stop[0].hookCallbackIds[0]);
     send({ type: "control_response", response: {
       subtype: "success", request_id: message.request_id, response: { commands: [], models: [] },
     } });
@@ -359,10 +361,49 @@ for await (const line of createInterface({ input: process.stdin })) {
       result();
       continue;
     }
+    if (scenario === "stop-hook") {
+      hook("stop-" + turn, "Stop", { stop_hook_active: false, last_assistant_message: "I'll pick up the tests next.", cwd: process.cwd() });
+      continue;
+    }
+    if (scenario.startsWith("stop-hook-loop")) {
+      if (scenario.endsWith("-reset")) tasks([{ task_id: "stop-agent", task_type: "local_agent" }]);
+      if (scenario.endsWith("-prior")) {
+        system("init", { capabilities: ["msg_lifecycle_v1"] });
+        system("task_started", { task_id: "prior-agent", task_type: "local_agent" });
+        lifecycle("started", message.uuid);
+        system("task_notification", { task_id: "prior-agent", status: "completed" });
+      }
+      hook("stop-loop-1", "Stop", { stop_hook_active: false, last_assistant_message: "Done." });
+      continue;
+    }
     promptHook("prompt-" + turn, user);
   } else if (message.type === "control_response") {
     assert.equal(message.response.subtype, "success");
     const { request_id: id, response } = message.response;
+    if (id === "stop-" + turn) {
+      result({ stopDecision: response });
+      continue;
+    }
+    if (id.startsWith("stop-loop-")) {
+      const stops = Number(id.slice("stop-loop-".length));
+      if (response.decision === "block" && stops < 10) {
+        hook("stop-loop-" + (stops + 1), "Stop", { stop_hook_active: true, last_assistant_message: "Done." });
+      } else if (scenario.endsWith("-reset") && firstStops === undefined) {
+        firstStops = stops;
+        nativeResult("", { num_turns: 1 });
+        system("task_notification", { task_id: "stop-agent", status: "completed" });
+        hook("stop-loop-1", "Stop", { stop_hook_active: false, last_assistant_message: "Agent done." });
+      } else if (scenario.endsWith("-prior") && firstStops === undefined) {
+        firstStops = stops;
+        nativeResult("", { num_turns: 1, origin: { kind: "task-notification" } });
+        hook("stop-loop-1", "Stop", { stop_hook_active: false, last_assistant_message: "Own answer." });
+      } else if (firstStops && scenario.endsWith("-prior")) {
+        result({ stops, firstStops, lastStopDecision: response });
+      } else if (firstStops) {
+        nativeResult(JSON.stringify({ stops, firstStops, lastStopDecision: response }), { origin: { kind: "task-notification" } });
+      } else result({ stops, lastStopDecision: response });
+      continue;
+    }
     if (id === "admitted-context") {
       privateContext = response.hookSpecificOutput?.additionalContext;
       if (scenario.startsWith("steer-hook-")) {

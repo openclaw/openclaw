@@ -81,6 +81,7 @@ import { runBeforeAgentRunGate } from "./harness/before-agent-run.js";
 import { buildAgentHookContext, type AgentHarnessHookContext } from "./harness/hook-context.js";
 import { buildAgentHookConversationMessages } from "./harness/hook-history.js";
 import {
+  runAgentHarnessBeforeAgentFinalizeHook,
   runAgentHarnessLlmInputHook,
   runAgentHarnessLlmOutputHook,
 } from "./harness/lifecycle-hook-helpers.js";
@@ -333,6 +334,33 @@ async function runPreparedCliAgentOwned(
     prompt: promptForHooks,
     history: () => historyMessages,
   });
+  if (hookRunner?.hasHooks("before_agent_finalize")) {
+    context.runBeforeAgentFinalize = async (stop) => {
+      const outcome = await runAgentHarnessBeforeAgentFinalizeHook({
+        event: {
+          ...stop,
+          sessionId: params.sessionId,
+          sessionKey: params.sessionKey,
+          provider: params.provider,
+          model: context.modelId,
+        },
+        ctx: { ...hookContext, modelId: context.modelId },
+        hookRunner,
+      });
+      const gate = context.beforeModelRequest;
+      if (outcome.action !== "revise" || !gate) {
+        return outcome;
+      }
+      const gated = await gate({ prompt: outcome.reason }).catch(() => undefined);
+      const parts = [gated?.prependContext, gated?.prompt, gated?.appendContext];
+      const reason = parts.filter((part) => part?.trim()).join("\n\n");
+      if (reason) {
+        return { action: "revise", reason };
+      }
+      log.warn("before_model_request blocked or emptied a before_agent_finalize revision");
+      return { action: "continue" };
+    };
+  }
 
   const buildAgentEndMessages = (lastAssistant?: unknown): unknown[] =>
     buildAgentHookConversationMessages({
