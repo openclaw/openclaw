@@ -13,22 +13,19 @@ import {
   resolveServiceEntrypointIndex,
 } from "../daemon/service-layout.js";
 import { reconcileGatewayServiceDefinition } from "../daemon/service-reconciliation.js";
-import { resolveManagedGatewayServiceCommand } from "../daemon/service-types.js";
+import {
+  assertServiceDefinitionWritable,
+  resolveManagedGatewayServiceCommand,
+  type GatewayServiceCommandConfig,
+} from "../daemon/service-types.js";
 import { resolveGatewayService } from "../daemon/service.js";
 import { createNullWriter } from "../shared/null-writer.js";
 import { activeManagedNodePatch } from "./managed-node.js";
 
-export async function stageReleaseService(params: {
-  runningRoot: string;
-  launcher: string;
-  runtime?: string;
-  preferPatchedNode?: boolean;
-  env: NodeJS.ProcessEnv;
-  warn: (message: string) => void;
-}): Promise<void> {
+async function inspectReleaseService(params: { runningRoot: string; env: NodeJS.ProcessEnv }) {
   const service = resolveGatewayService();
   if ((await service.hasInstalledDefinition?.({ env: params.env })) === false) {
-    return;
+    return undefined;
   }
   const command = await service
     .readCommand(params.env, { requireEffective: true })
@@ -51,7 +48,7 @@ export async function stageReleaseService(params: {
       throw error;
     });
   if (!command || (await gatewayServiceCommandMatchesRoot(params.runningRoot, command)) !== true) {
-    return;
+    return undefined;
   }
   const source = command.sourcePath?.replaceAll("\\", "/");
   if (
@@ -62,17 +59,53 @@ export async function stageReleaseService(params: {
     source?.startsWith("/usr/lib/systemd/") ||
     source?.startsWith("/lib/systemd/")
   ) {
-    return;
+    return undefined;
   }
   const seal = await service.readDefinitionMutationCapability?.({ env: params.env });
-  if (seal?.kind === "sealed" && !isNamedProfile(params.env)) {
-    return params.warn("Sealed service definition left unchanged; it starts the new release.");
-  }
+  return { service, command, seal };
+}
+
+function resolveReleaseServiceEntry(command: GatewayServiceCommandConfig) {
   const managed = resolveManagedGatewayServiceCommand(command)!;
   const entry = resolveServiceEntrypointIndex(managed.programArguments);
   if (entry === undefined) {
     throw new Error("The managed Gateway entrypoint could not be inspected.");
   }
+  return { managed, entry };
+}
+
+export async function assertReleaseServiceDefinitionWritable(params: {
+  runningRoot: string;
+  launcher: string;
+  env: NodeJS.ProcessEnv;
+}): Promise<void> {
+  const inspected = await inspectReleaseService(params);
+  if (!inspected?.seal || (inspected.seal.kind === "sealed" && !isNamedProfile(params.env))) {
+    return;
+  }
+  const { managed, entry } = resolveReleaseServiceEntry(inspected.command);
+  if (path.resolve(managed.programArguments[entry]!) !== params.launcher) {
+    assertServiceDefinitionWritable(inspected.seal);
+  }
+}
+
+export async function stageReleaseService(params: {
+  runningRoot: string;
+  launcher: string;
+  runtime?: string;
+  preferPatchedNode?: boolean;
+  env: NodeJS.ProcessEnv;
+  warn: (message: string) => void;
+}): Promise<void> {
+  const inspected = await inspectReleaseService(params);
+  if (!inspected) {
+    return;
+  }
+  const { service, command, seal } = inspected;
+  if (seal?.kind === "sealed" && !isNamedProfile(params.env)) {
+    return params.warn("Sealed service definition left unchanged; it starts the new release.");
+  }
+  const { managed, entry } = resolveReleaseServiceEntry(command);
   if (path.resolve(managed.programArguments[entry]!) === params.launcher) {
     return;
   }
