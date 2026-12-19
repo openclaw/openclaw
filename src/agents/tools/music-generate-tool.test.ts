@@ -96,7 +96,7 @@ function textOf(result: { content?: { type: string; text?: string }[] }) {
   return first?.type === "text" ? (first.text ?? "") : "";
 }
 
-function registerMusicProvider(overrides: Partial<MusicGenerationProvider> = {}) {
+function registerMusicProvider(overrides: Partial<MusicGenerationProvider>) {
   const provider: MusicGenerationProvider = {
     id: "minimax",
     defaultModel: "music-2.6",

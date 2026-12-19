@@ -153,11 +153,11 @@ The table lists default placement. On eligible hybrid first attempts, the [hoste
 
 Control UI unit rows (`checks-ui`) stay on the existing Blacksmith 8-class for canonical hybrid/RunsOn first attempts, with the existing 20-minute timeout. Optional hosted admission does not move these shards. Explicit hosted routes, including retries and the `github` override, retain their 35-minute timeout. Coverage, workers, and per-test deadlines are unchanged.
 
-Repository checks and Node shards start independently after preflight. The final gate requires the selected checks to pass. The repository checks job uses `blacksmith-2vcpu-ubuntu-2404` on same-repository hybrid first attempts, automatic main runs, and admitted qualification dispatches. `check-plan` uses the 16-class for shared compiler snapshot memory on upstream first attempts with an unset, `blacksmith`, or `hybrid` backend, excluding fork PRs. The GitHub override, retries, ordinary manual and frozen targets, RunsOn planners, and other repository contexts retain hosted planning. Fork core type stripes remain hosted with their logical GitHub profile, five-stripe coverage, and restore-only cache authority; same-repository hybrid health admission retains its existing placement rules. Compiler and lint rows still wait for their complete plan; eligible guards and dependency rows start after preflight. See [admission measurements and cost](routing-costs.md#repository-checks-and-node-tests).
+Baseline ratchets and Node shards start independently after preflight. The final gate requires the selected checks to pass. The baseline ratchet job uses `blacksmith-2vcpu-ubuntu-2404` on same-repository hybrid first attempts, automatic main runs, and admitted qualification dispatches. `check-plan` uses the 16-class for shared compiler snapshot memory on upstream first attempts with an unset, `blacksmith`, or `hybrid` backend, excluding fork PRs. The GitHub override, retries, ordinary manual and frozen targets, RunsOn planners, and other repository contexts retain hosted planning. Fork core type stripes remain hosted with their logical GitHub profile, five-stripe coverage, and restore-only cache authority; same-repository hybrid health admission retains its existing placement rules. Compiler and lint rows still wait for their complete plan; eligible guards and dependency rows start after preflight. See [admission measurements and cost](routing-costs.md#ratchet-admission-and-node-tests).
 
 Current upstream core lint stripes use the 16-class on automatic first attempts with an unset, `blacksmith`, or `hybrid` backend, excluding fork PRs. Five hosted fork rows own their core and extension lint chunks; the remaining extension chunk stays in the hosted `check-lint` row. Standalone `check-lint-extensions-*` rows are hybrid-only and retain their existing route. PR caches stay restore-only. Retries, ordinary dispatches, frozen targets, other repositories, and `OPENCLAW_CI_RUNNER_BACKEND=github` keep hosted core lint; existing RunsOn and qualification routes are unchanged.
 
-RunsOn retains its hosted placement for repository checks and check planning, including qualification dispatches.
+RunsOn retains its hosted placement for standalone ratchets and check planning, including qualification dispatches.
 
 Same-repository hybrid PR first attempts run `check-plan` on hosted
 `ubuntu-24.04` using the existing serial compiler discovery mode. The complete
@@ -664,7 +664,7 @@ and 32-class to `boat-xlarge`. Node jobs retain their logical 2/4/8-CPU budgets;
 group memory floors can select a larger physical runner without increasing those
 budgets. Rows that prepare the real worker compiler use at least `boat-large`
 (8 CPUs, 16 GiB), retaining their logical CPU budget. The selected board-store job requires 28 GiB and uses `boat-xlarge` with
-a 4-CPU budget. Repository checks use the 16-GiB `boat-large` class. Actual RAM
+a 4-CPU budget. Baseline ratchets use the 16-GiB `boat-large` class. Actual RAM
 still gates overlap and memory-qualified workers. Node test children drop the
 inherited read/search capability so ordinary Unix permission checks apply.
 Android uses `boat-large`; its compact and main-PR test profiles retain their

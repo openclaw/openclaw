@@ -522,25 +522,34 @@ export async function prepareGatewayKernelState(params: {
   );
   const transportBridge = createGatewayTransportBridge();
   const openclawIdService = createOpenClawIdService({
+    v2: opts.openClawIdAuthority,
     memberRolePresets: bootstrap.memberRolePresets,
+    resetScheduler: () => resolvePluginGatewayContext()?.cron,
+    scheduledWorkImpact: (lineage) =>
+      resolvePluginGatewayContext()?.cron.openClawIdResetImpact?.(lineage) ?? null,
     getConfig: () => getRuntimeConfig().gateway?.openclawId,
     getStateDir: () => resolveStateDir(),
     getGatewayServer: () => transportBridge.current()?.httpServer,
     log: log.child("openclaw-id"),
-    onOwnerAttention: (item, isCurrent) => {
+    onOwnerAttention: async (item, isCurrent) => {
       const ownerAccountId = resolveOpenClawIdOwnerAccount();
-      void resolveOpenClawIdOwnerProfile().then(
-        (owner) =>
-          connectionState.deliverNotification(
-            openclawIdAttentionIntent({
-              item,
-              ownerProfileId: owner?.profileId,
-              isOwnerCurrent: () => resolveOpenClawIdOwnerAccount() === ownerAccountId,
-              isCurrent,
-            }),
-          ),
-        (error: unknown) => log.warn(`openclaw-id: owner alert skipped: ${String(error)}`),
-      );
+      try {
+        const owner = await resolveOpenClawIdOwnerProfile();
+        const intent = openclawIdAttentionIntent({
+          item,
+          ownerProfileId: owner?.profileId,
+          isOwnerCurrent: () => resolveOpenClawIdOwnerAccount() === ownerAccountId,
+          isCurrent,
+        });
+        if (item.kind === "kit-used") {
+          return await connectionState.deliverConfirmedNotification(intent);
+        }
+        connectionState.deliverNotification(intent);
+        return true;
+      } catch (error) {
+        log.warn(`openclaw-id: owner alert skipped: ${String(error)}`);
+        return false;
+      }
     },
   });
   void openclawIdService.loadTokenBindings();

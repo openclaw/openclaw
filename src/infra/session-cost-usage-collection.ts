@@ -55,7 +55,9 @@ export type UsageCostCollectionAccess = {
     markers: readonly SqliteSessionFileMarker[],
   ) => Promise<
     Array<
-      (SessionTranscriptStats & Pick<UsageCostTranscriptFile, "generation" | "cold">) | undefined
+      | (SessionTranscriptStats &
+          Pick<UsageCostTranscriptFile, "generation" | "cold" | "rewriteUpdatedAtMs">)
+      | undefined
     >
   >;
 };
@@ -292,6 +294,7 @@ async function readUsageCostSqliteFiles(
       eventCount: stats.eventCount,
       maxSeq: stats.maxSeq,
       generation: stats.generation,
+      rewriteUpdatedAtMs: stats.rewriteUpdatedAtMs,
       cold: stats.cold,
     };
   });

@@ -115,7 +115,8 @@ update path.
 
 An independently managed [Node Gateway](/install/node) is an alternative to the
 bundled Gateway. Connect the app to it after installation. This is also an option
-for unbundled development setups.
+for unbundled development setups. To hand an existing app-managed Gateway over to
+npm, see [Switch an app-managed Gateway to npm](/platforms/mac/switch-to-npm).
 
 1. Find the app version in **About OpenClaw**, or run
    `openclaw-mac status --json` to see its version and build.
@@ -529,7 +530,14 @@ Local connections prefer configured `gateway.auth.token` or
 matching Gateway startup. Environment credentials are fallbacks when no
 configured credential resolves. Remote connections keep environment overrides.
 
-If your token comes from a file, a command, or the secret store, the Mac app
+For a remote connection, OpenClaw reads `gateway.remote.password` or
+`gateway.remote.token` [SecretRefs](/gateway/secrets/secretref-contract) on
+this Mac. If OpenClaw can’t read the saved sign-in details, check that the
+provider is available to the app and that your vault is unlocked. Choose
+**Reload** in Dashboard after restoring access. Leave the sign-in fields blank when
+editing other settings for the same destination to keep the reference.
+
+If your local token comes from a file, a command, or the secret store, the Mac app
 may say it can’t read the token even though the Gateway is running. To reconnect,
 make the same token available to both the app and the Gateway in an environment
 variable, such as `LOCAL_GATEWAY_TOKEN`. Change `gateway.auth.token` to refer to

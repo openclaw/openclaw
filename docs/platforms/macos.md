@@ -302,7 +302,7 @@ notification permission instead of browser push because the app delivers notific
 | Use voice wake or push-to-talk           | [Voice wake](/platforms/mac/voicewake)                                                                    |
 | Present hosted widgets in the Mac panel  | [Widget panel](/platforms/mac/canvas)                                                                     |
 | Host PeekabooBridge for UI automation    | [Peekaboo bridge](/platforms/mac/peekaboo)                                                                |
-| Configure command approvals              | [Exec approvals](/tools/exec-approvals), [advanced details](/tools/exec-approvals-advanced)               |
+| Configure command approvals              | [Exec approvals](/tools/exec-approvals)                                                                   |
 | Inspect Mac node commands and app IPC    | [macOS IPC](/platforms/mac/xpc)                                                                           |
 | Capture logs                             | [macOS logging](/platforms/mac/logging)                                                                   |
 | Build from source                        | [macOS dev setup](https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mac/dev-setup.md) |

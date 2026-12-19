@@ -693,6 +693,8 @@ describe("pending Stop admission", () => {
         expect(
           await prepareAgentRequestRouting({
             ...routing,
+            knownAgents: ["main"],
+            requestedAgentId: pendingScope.agentId,
             respond: vi.fn(),
             isRawModelRun: false,
             reserveDedupe: lifecycle.reserve,

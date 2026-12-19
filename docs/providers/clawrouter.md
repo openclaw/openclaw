@@ -96,7 +96,7 @@ Model metadata:
   `temperature` support, and image size limits for exact upstream id matches.
 - Audio input is reported only when the Responses endpoint lists `"audio"` in
   `nativeCapabilities.endpoints.responses.input`
-  (`clawrouter.native-capabilities.v1`). It does not enable chat audio attachments.
+  (`clawrouter.native-capabilities.v1`). On those models, the Control UI can [send a recording](/web/control-ui/chat#send-a-recording) directly to the model.
 - `displayName` is the picker label. Without it, OpenClaw shows the provider
   name and catalog `id`, for example `Anthropic · claude-sonnet-4-6`.
   Responses and Chat Completions send the catalog `id`; native Anthropic and
@@ -447,7 +447,7 @@ Only the probe and the canary prove inference. For diagnosis, set
 [model-fetch] response provider=clawrouter api=openai-responses model=openai/gpt-5.5 status=200
 ```
 
-See [model transport diagnostics](/logging#targeted-model-transport-diagnostics).
+See [model transport diagnostics](/gateway/logging#model-transport-diagnostics).
 Diagnostics never log credentials, prompts, or completions.
 
 The plugin sends `X-ClawRouter-Client`, `X-ClawRouter-Agent-Id`, and

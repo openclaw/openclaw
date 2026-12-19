@@ -1,3 +1,14 @@
+import { createHash } from "node:crypto";
+
+export const managedWorktreeTemplateCacheKey = (options: {
+  commonDir: string;
+  worktreeRoot: string;
+  sourceOnly?: boolean;
+}) =>
+  createHash("sha256")
+    .update(`${options.commonDir}\n${options.worktreeRoot}\n${options.sourceOnly === true}`)
+    .digest("hex");
+
 export type WorktreeTemplateRecord = {
   cacheKey: string;
   id: string;
@@ -36,7 +47,7 @@ export type ManagedTemplateRequest = {
 export type RecentWorktreeTemplate = {
   request: ManagedTemplateRequest;
   usedAt: number;
-  nextFetchAt: number;
+  discovery: { nextFetchAt: number };
   targetCommit: string;
   preparedCommit?: string;
 };

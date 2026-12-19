@@ -250,6 +250,7 @@ export async function handleEmbeddedAssistantFailure(input: {
       assistant: failedAssistant,
     });
   if (
+    runInput.runParams.retryTransientErrors !== false &&
     replaySafeSilentErrorFailure &&
     unclassifiedError &&
     input.emptyErrorRetries < MAX_EMPTY_ERROR_RETRIES

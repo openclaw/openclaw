@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { basename, delimiter, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { deflateSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from "vitest";
 import { hasUnjoinedWork, runManagedCommand } from "../../scripts/lib/managed-child-process.mts";
 import { resolveNodeCompilerArgs } from "../../scripts/lib/vitest-node-args.mts";
@@ -1392,10 +1393,11 @@ describe.skipIf(process.platform === "win32")(
   "staging recovery through the real producer and wrapper",
   () => {
     it(
-      "recovers a real prepared capsule after its owner dies through the public wrapper",
+      "recovers unchanged staging during shared Git writes and preserves changed staging",
       async () =>
         withFixture(async (f) => {
           const before = f.git("rev-parse", "HEAD");
+          f.git("repack", "-ad");
           const stage = await f.prepare();
           expect(stage.receipt).toMatchObject({
             version: 2,
@@ -1408,7 +1410,44 @@ describe.skipIf(process.platform === "win32")(
           f.git("-C", stage.source, "write-tree");
           f.git("-C", stage.source, "update-index", "--index-version=4");
           expect(readFileSync(index)).not.toEqual(beforeIndex);
-          const recovered = await f.recover(stage);
+          const stagedFile = join(stage.source, "source.txt");
+          writeFileSync(stagedFile, "changed staged source\n");
+          expect((await f.recover(stage)).report.recovered).toBe(false);
+          expect(readFileSync(stagedFile, "utf8")).toBe("changed staged source\n");
+          writeFileSync(stagedFile, "retained source\n");
+          const marker = join(f.root, "shared-git-writes");
+          const preload = join(f.root, "shared-git-writes.mjs");
+          writeFileSync(
+            preload,
+            `import fs from "node:fs";
+import cp from "node:child_process";
+import {join,basename} from "node:path";
+import {syncBuiltinESMExports} from "node:module";
+const spawn=cp.spawn;
+cp.spawn=(binary,args,options)=>{
+  const child=spawn(binary,args,options);
+  if(basename(binary)==="git"&&args.includes("fsck")){
+    const repo=${JSON.stringify(f.source)};
+    const packs=join(repo,".git/objects/pack");
+    const now=new Date(Date.now()+60000);
+    for(const name of fs.readdirSync(packs)){if(name.endsWith(".pack"))fs.utimesSync(join(packs,name),now,now);}
+    cp.execFileSync("git",["-C",repo,"update-ref","refs/heads/other-session",${JSON.stringify(before)}]);
+    cp.execFileSync("git",["-C",repo,"config","branch.other-session.remote","."]);
+    cp.execFileSync("git",["-C",repo,"config","branch.other-session.merge","refs/heads/main"]);
+    cp.execFileSync("git",["-C",repo,"hash-object","-w","source.txt"]);
+    fs.writeFileSync(${JSON.stringify(marker)},"shared Git writes completed");
+  }
+  return child;
+};
+syncBuiltinESMExports();
+`,
+          );
+          const recovered = await f.recover(stage, [], {
+            NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(preload).href}`]
+              .filter(Boolean)
+              .join(" "),
+          });
+          expect(existsSync(marker)).toBe(true);
           expect(recovered.status, recovered.stderr + recovered.stdout).toBe(0);
           expect(recovered.report).toMatchObject({ id: stage.receipt.id, recovered: true });
           const policies = f.nodePolicies();
@@ -1425,6 +1464,59 @@ describe.skipIf(process.platform === "win32")(
         }),
       60_000,
     );
+
+    it("preserves staging when retained object content changes during payload validation", async () =>
+      withFixture(async (f) => {
+        f.git("-c", "pack.compression=0", "repack", "-ad", "--window=0");
+        const stage = await f.prepare();
+        const packs = join(f.source, ".git/objects/pack");
+        const pack = join(
+          packs,
+          readdirSync(packs).find((name) => name.endsWith(".pack"))!,
+        );
+        const bytes = readFileSync(pack);
+        const encoded = deflateSync(Buffer.from("retained source\n"), { level: 0 });
+        const replacement = deflateSync(Buffer.from("modified source\n"), { level: 0 });
+        const offset = bytes.indexOf(encoded);
+        expect(offset).toBeGreaterThanOrEqual(0);
+        expect(replacement.length).toBe(encoded.length);
+        replacement.copy(bytes, offset);
+        const corrupted = join(f.root, "changed-pack");
+        writeFileSync(corrupted, bytes);
+        const marker = join(f.root, "object-changed");
+        const preload = join(f.root, "change-retained-object.mjs");
+        writeFileSync(
+          preload,
+          `import fs from "node:fs";
+import {syncBuiltinESMExports} from "node:module";
+const open=fs.openSync;
+fs.openSync=(path,...args)=>{
+  const fd=open(path,...args);
+  if(path===${JSON.stringify(join(stage.source, "source.txt"))}){
+    const pack=${JSON.stringify(pack)};
+    fs.chmodSync(pack,0o644);
+    fs.copyFileSync(${JSON.stringify(corrupted)},pack);
+    fs.chmodSync(pack,0o444);
+    fs.writeFileSync(${JSON.stringify(marker)},"required object changed");
+  }
+  return fd;
+};
+syncBuiltinESMExports();
+`,
+        );
+        const result = await f.recover(stage, [], {
+          NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${pathToFileURL(preload).href}`]
+            .filter(Boolean)
+            .join(" "),
+        });
+        expect(existsSync(marker)).toBe(true);
+        expect(result.report).toMatchObject({
+          recovered: false,
+          reason: expect.stringContaining("raw object identity mismatch"),
+        });
+        expect(readFileSync(join(stage.source, "source.txt"), "utf8")).toBe("retained source\n");
+        expect(existsSync(join(stage.root, "recovery.lock"))).toBe(false);
+      }));
 
     it(
       "recovers legacy capsules after native sync writes their final transport tree",

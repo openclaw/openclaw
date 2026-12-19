@@ -669,8 +669,13 @@ describe("CI observation export", () => {
   it("decodes shared dependency sets without accepting malformed references or prefixes", () => {
     const original = collectTestObservations(receipts().join("\n"), context, dependencies);
     const row = original.invocations[0]!.files[0]!;
-    row.dependencies = Array.from({ length: 100 }, (_, index) => `src/${index}.ts`).toReversed();
-    original.invocations[0]!.files = Array.from({ length: 20 }, () => ({ ...row }));
+    const dependencyCount = 100;
+    const fileCount = 20;
+    row.dependencies = Array.from(
+      { length: dependencyCount },
+      (_, index) => `src/${index}.ts`,
+    ).toReversed();
+    original.invocations[0]!.files = Array.from({ length: fileCount }, () => ({ ...row }));
     const stringify = vi.spyOn(JSON, "stringify");
     let compact;
     let listSerializations;
@@ -682,28 +687,40 @@ describe("CI observation export", () => {
     } finally {
       stringify.mockRestore();
     }
-    expect(listSerializations).toBe(20);
+    expect(listSerializations).toBe(fileCount);
     expect(compact).toHaveProperty("dependencySets");
     for (const entry of compact.invocations[0]!.files) {
       expect(entry.dependencies).toBeNull();
     }
-    expect(decodeTestObservations(compact)).toEqual(original);
+    const integer = vi.spyOn(Number, "isSafeInteger");
+    let decoded;
+    let integerChecks;
+    try {
+      decoded = decodeTestObservations(compact);
+      integerChecks = integer.mock.calls.length;
+    } finally {
+      integer.mockRestore();
+    }
+    expect(integerChecks).toBeLessThanOrEqual(dependencyCount + 2 + fileCount);
+    expect(decoded).toEqual(original);
     for (const dependencySet of [-1, 0.5, 1, "0"]) {
       const malformed = structuredClone(compact);
       Object.assign(malformed.invocations[0]!.files[0]!, { dependencySet });
       expect(() => decodeTestObservations(malformed)).toThrow("Invalid dependency set reference");
     }
-    for (const encoded of [
-      [1, 0],
-      [0, 1],
-      [0, 0, -1],
-      [0, 0, 100],
-      [0, 0, "0"],
-    ]) {
+    const sparseSet = [0, 0];
+    sparseSet.length = 3;
+    for (const encoded of [sparseSet, [1, 0], [0, 1], [0, 0, -1], [0, 0, 100], [0, 0, "0"]]) {
       expect(() => decodeTestObservations({ ...compact, dependencySets: [encoded] })).toThrow(
         "Invalid dependency set",
       );
     }
+    expect(() =>
+      decodeTestObservations({
+        ...compact,
+        dependencySets: [...compact.dependencySets, [0, 0, compact.dependencyPaths.length]],
+      }),
+    ).toThrow("Invalid dependency set");
     expect(() =>
       decodeTestObservations({
         ...compact,
@@ -713,6 +730,42 @@ describe("CI observation export", () => {
       }),
     ).toThrow("Dependency expansion exceeds limit");
   });
+
+  it.each([
+    { paths: 17, existing: "none", shared: false },
+    { paths: 18, existing: "none", shared: false },
+    { paths: 19, existing: "none", shared: true },
+    { paths: 17, existing: "sets", shared: true },
+    { paths: 17, existing: "reference", shared: true },
+  ])(
+    "keeps exact format choice for $paths paths and $existing metadata",
+    ({ paths, existing, shared }) => {
+      const original = collectTestObservations(receipts().join("\n"), context, dependencies);
+      Object.assign(original.context, { annotation: 'escaped "quotes", \\ and Unicode 🌟' });
+      const invocation = original.invocations[0]!;
+      const row = invocation.files[0]!;
+      row.dependencies = Array.from({ length: paths }, (_, index) => `src/${index}.ts`);
+      if (existing === "sets") {
+        Object.assign(original, { dependencySets: [] });
+      }
+      if (existing === "reference") {
+        Object.assign(row, { dependencySet: 0 });
+      }
+      invocation.files = Array.from({ length: 3 }, () => ({ ...row }));
+      const compact = compactTestObservations(original);
+      expect(Object.hasOwn(compact, "dependencySets")).toBe(shared);
+      for (const encodedFile of compact.invocations[0]!.files) {
+        if (shared) {
+          expect(encodedFile).toMatchObject({ dependencies: null, dependencySet: 0 });
+        } else {
+          expect(encodedFile.dependencies).toHaveLength(paths);
+        }
+      }
+      if (existing === "none") {
+        expect(decodeTestObservations(compact)).toEqual(original);
+      }
+    },
+  );
 
   it("reports encoding sort work without counting unexecuted collection work", () => {
     const result = spawnSync(
@@ -726,6 +779,7 @@ describe("CI observation export", () => {
     expect(measured.samples[0]).not.toHaveProperty("sorts");
     expect(measured.samples[0]).not.toHaveProperty("collectionMs");
     expect(measured.samples[0]).not.toHaveProperty("collectionAndEncodingMs");
+    expect(measured.samples[0].encoding.documentSerializations).toBe(1);
     expect(measured.samples[0].encoding.sorts).toBe(1);
     expect(measured.samples[0].encoding.sortComparisons).toBeGreaterThan(0);
   });

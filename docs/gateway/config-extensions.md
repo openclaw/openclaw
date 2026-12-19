@@ -270,7 +270,7 @@ selected model against those lists without expanding plugin aliases in the lists
 
 The bundled `codex` plugin owns native Codex app-server harness settings under
 `plugins.entries.codex.config`. See
-[Codex harness reference](/plugins/codex-harness-reference) for the full config
+[Codex plugin config fields](/plugins/codex-harness/config-fields) for the full config
 surface and [Codex harness](/plugins/codex-harness) for the runtime model.
 
 `codexPlugins` applies only to sessions that select the native Codex harness.

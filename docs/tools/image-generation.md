@@ -9,31 +9,19 @@ sidebarTitle: "Image generation"
 ---
 
 The `image_generate` tool creates and edits images through your configured
-providers. In chat sessions it runs asynchronously: the native media-generation
-owner tracks the operation, returns the task id immediately, and wakes the agent
-when the provider finishes. The completion agent follows the session's current
-visible-reply contract with a short
-user-facing caption and every structured generated attachment. If generation
-fails, the agent returns a concise visible failure instead. If the requester
-session is inactive or its active wake fails, OpenClaw sends a
-direct fallback with the generated images so the result is not lost. Retries do
-not post the same images again.
+providers.
 
-Cron runs are already background work, so there the tool waits for the provider
-and returns the generated images as its result. The cron run then uses or sends
-them itself before it finishes.
+In chat sessions it runs in the background: the tool returns a task id at once
+and wakes the agent when the provider finishes. The agent then replies with a
+short caption and every generated attachment, or a short failure message. If the
+requesting session is inactive or cannot be woken, OpenClaw sends the images
+directly so the result is not lost. Retries do not post the same images twice.
+In cron runs, the tool waits and returns the images as its result.
 
-You can send a follow-up while the completion agent is still working. The new
-turn waits for the completion and its delivery to settle before starting.
-On an external channel, the generated files are sent once the turn that
-requested them has finished, even while later turns in that chat are still
-running.
-
-In WebChat and the macOS app, generated attachments stay on the completion
-reply instead of appearing again in a separate image-only message. An interactive
-WebChat request keeps its completion in that session even when a previous channel
-conversation left an external delivery route there. Replaying a completed delivery
-keeps the same message and attachment identities.
+A follow-up message sent while the completion is running waits for it to finish.
+On external channels, files are sent once the requesting turn finishes, even if
+later turns are still running. In WebChat and the macOS app, attachments stay on
+the completion reply instead of a separate image-only message.
 
 <Note>
 The tool only appears when at least one image-generation provider is
@@ -42,9 +30,9 @@ configure `agents.defaults.mediaModels.image`, set up a provider API key,
 or sign in with OpenAI ChatGPT/Codex OAuth.
 </Note>
 
-A key in `models.providers.<provider>.apiKey` also makes the tool available,
-including an env-backed SecretRef. Inline keys in an auth or billing cooldown
-remain unavailable.
+A key in `models.providers.<provider>.apiKey` (including an env-backed
+SecretRef) also makes the tool available. Inline keys in an auth or billing
+cooldown stay unavailable.
 
 ## Review before delivery
 
@@ -55,61 +43,45 @@ quality check before the user sees an image, the agent can opt in per request:
 action=generate deliveryMode=review prompt="..."
 ```
 
-The tool returns a task ID immediately. Once generation finishes, OpenClaw saves
-the candidate and its held disposition in the existing durable delivery queue
-**before** waiting for the originating turn or waking the agent to review it.
-The review completion provides private file references, not a visible image send.
-The agent inspects the candidate against the request and reference images, then
-chooses an exact-task action:
+The tool returns a task ID. When generation finishes, OpenClaw holds the
+candidate in the durable delivery queue and wakes the agent with private file
+references instead of a visible send. The agent checks the candidate against the
+request and reference images, then chooses an action for that exact task:
 
-- `action=review` lists at most eight saved candidate summaries in stable task
-  order in the current original session, including after a restart. Continue with
-  `cursor=nextCursor` until `nextCursor` is null; omit the cursor to refresh this
-  live list. Add `taskId` to prepare private `inspectionFiles` for one
-  candidate without widening filesystem access; original sandbox references
-  remain available in its `inspectionContext`.
-- `action=deliver taskId="<task-id>"` approves only that candidate for the existing
-  delivery queue. Approval is not delivery confirmation; the agent must not send
-  the same files independently.
-- `action=supersede taskId="<task-id>"` suppresses only that older task's automatic
-  delivery. Accepted generation continues and its paid output is retained. Other
-  concurrent jobs are unaffected. Generate a corrected candidate separately with
-  `deliveryMode=review`.
+- `action=review` lists up to eight held candidates for the current session,
+  including after a restart. Continue with `cursor=nextCursor` until
+  `nextCursor` is null; omit the cursor to refresh. Add `taskId` to get private
+  `inspectionFiles` for one candidate; original sandbox references stay in its
+  `inspectionContext`.
+- `action=deliver taskId="<task-id>"` approves that candidate for delivery.
+  Approval is not delivery confirmation; the agent must not send the same files
+  itself.
+- `action=supersede taskId="<task-id>"` suppresses that task's delivery only.
+  The generated output is kept, and other jobs are unaffected. Generate a
+  corrected candidate separately with `deliveryMode=review`.
 
-Review mode requires a durable chat session. Cancelling the requesting turn does
-not cancel already accepted generation. A failed reviewer wake or Gateway restart
-leaves the candidate held; startup does not start a review or provider inference.
-Use `action=review` in a later turn to resume the decision. Files whose delivery has
-already started cannot be retracted. Ambiguous send evidence is reconciled from
-its original receipt, never by blindly sending again.
+Review mode needs a durable chat session. Cancelling the turn does not cancel an
+accepted generation. If the review wake fails or the Gateway restarts, the
+candidate stays held; use `action=review` in a later turn to decide. Files whose
+delivery has started cannot be retracted.
 
-Held candidates use an inert queue payload kind and candidate-specific names in
-the existing durable media spool. Rolling back does not approve a held candidate,
-but older releases may refuse state written with a newer database schema. Do not
-assume downgrade compatibility; keep a verified backup before changing versions.
-Return to a version supporting review mode to make a decision. This feature adds
-no database schema migration, configuration change, or global media-retention
-extension.
+Held candidates are stored in the existing media queue, with no new config or
+retention setting. Older releases may refuse state written by a newer database
+schema, so keep a verified backup before downgrading, and return to a version
+with review mode to decide on held candidates.
 
 ## Creative projects
 
 The bundled `creative-project` skill guides branding, posters, illustrations,
-and related visual assets. With bundled skills enabled for the agent, ordinary
-requests such as “redesign these social assets using the posters in this repo”
-can select it through normal [skill discovery](/tools/skills). No special command
-or provider-specific generation script is required.
+and related visual assets. With bundled skills enabled, requests such as
+"redesign these social assets using the posters in this repo" can select it
+through normal [skill discovery](/tools/skills).
 
-The workflow inspects existing compositions before choosing a direction, selects
-references by purpose, and preserves the current candidate and revision
-constraints. It uses editable project sources for precise vector or typographic
-work and the available image tool for raster generation or editing. Looking at a
-reference does not automatically pass it to the generator: the generation request
-must include the selected inputs.
-
-The skill does not add providers or bypass file access. It can select a supported
-review-before-delivery mode for the current chat; otherwise background results
-follow the tool’s automatic delivery contract. Inspection after completion does
-not retract an attachment already sent.
+The skill inspects existing work before choosing a direction, picks references
+by purpose, uses editable project sources for vector or typographic work, and
+uses the image tool for raster generation or editing. A reference the agent looks
+at is sent to the generator only when the request includes it. The skill does not
+add providers or bypass file access, and it can use review-before-delivery mode.
 
 ## Quick start
 
@@ -160,16 +132,14 @@ internal image endpoints remain blocked by default.
 </Warning>
 
 OpenAI-compatible image endpoints, including LiteLLM and custom endpoints under
-`models.providers.openai`, can return either `b64_json` or `data[].url`.
-OpenClaw automatically trusts image URLs at the configured provider origin.
-Other private destinations require an explicit private-network opt-in; a local
-provider does not authorize arbitrary LAN or loopback image hosts. Every redirect
-is checked, and downloads obey the operation deadline and image size cap from
-`agents.defaults.mediaMaxMb`.
-The image server must return an image `Content-Type`. Provider HTTP credentials are
-not forwarded to image URLs; provider TLS credentials stay on the provider's
-origin, including across redirects. GPT Image models return base64 directly; OpenClaw
-does not force the legacy `response_format` parameter on custom endpoints.
+`models.providers.openai`, can return `b64_json` or `data[].url`. Image URLs at
+the configured provider origin are trusted; other private destinations need the
+private-network opt-in above. Redirects are checked, downloads obey the operation
+deadline and the `agents.defaults.mediaMaxMb` size cap, and the server must
+return an image `Content-Type`. Provider HTTP credentials are not forwarded to
+image URLs, and provider TLS credentials stay on the provider's origin, including
+across redirects. OpenClaw does not send the legacy `response_format`
+parameter to custom endpoints.
 
 ## Common routes
 
@@ -197,10 +167,9 @@ provider does not declare support. OpenAI GPT Image 2.5 and 2.6 and fal GPT
 Image 2.5 declare transparent-background support. Other providers may still preserve PNG alpha if their
 backend emits it.
 
-OpenAI supports `low` and `auto` moderation for both text-to-image generation
-and reference-image edits through the direct Images API or the Codex Responses
-backend. For CLI requests, pass `--openai-moderation low|auto` to either
-`openclaw infer image generate` or `openclaw infer image edit`.
+OpenAI supports `low` and `auto` moderation for generation and edits on both the
+Images API and the Codex Responses backend. On the CLI, pass
+`--openai-moderation low|auto` to `openclaw infer image generate` or `edit`.
 
 ## Supported providers
 
@@ -247,20 +216,11 @@ Check the current session's active image task with `action: "status"`.
 /tool image_generate action=status
 ```
 
-Task status and duplicate detection are scoped to the requesting chat, even
-when direct chats share the main session transcript. Completion returns to
-the peer who requested the image.
-Exact retries reuse active or recently completed tasks. Keeping the same prompt while changing
-references, model, delivery mode, or options starts different work; image references are loaded
-before duplicate detection, so replacing a file at the same path also counts.
-Started and completed receipts include ordered `referenceInputs` facts (SHA-256,
-byte count, and MIME type) for the bytes loaded, not proof of what the provider
-visually preserved. Inline image payloads are omitted from printable receipts.
-
-## Provider capabilities
-
-Reference-image limits and output controls depend on the selected provider and model.
-Use `image_generate action=list` to inspect runtime capabilities.
+Task status and duplicate detection are scoped to the requesting chat, and
+completion returns to the peer who asked. Exact retries reuse active or recently
+completed tasks. Changing references (including replacing a file at the same
+path), model, delivery mode, or options starts new work. Task results list
+`referenceInputs` (SHA-256, byte count, and MIME type) for each loaded reference.
 
 ## Tool parameters
 
@@ -317,16 +277,13 @@ Use `image_generate action=list` to inspect runtime capabilities.
 </ParamField>
 
 <Note>
-Not all providers support all parameters. When a fallback provider supports a
-nearby geometry option instead of the exact requested one, OpenClaw remaps to
-the closest supported size, aspect ratio, or resolution before submission.
-Unsupported output hints are dropped for providers that do not declare
-support and reported in the tool result. Completed results keep request hints in
-`details.requested` and report each saved image in `details.outputs`. Dimensions
-and format come from the image bytes; quality is included only when the provider
-reports a concrete value. Missing output settings remain unknown.
-`details.normalization` describes adjustments before submission, not proof that
-the provider applied them. Completion messages include the observed output settings.
+Not all providers support all parameters. OpenClaw remaps to the closest size,
+aspect ratio, or resolution a provider supports, and drops unsupported output
+hints with a note in the result. Results keep request hints in
+`details.requested`, report each saved image in `details.outputs` (dimensions and
+format read from the image bytes), and describe pre-submission adjustments in
+`details.normalization`. Reference-image limits and output controls vary by
+provider and model; use `action=list` to check.
 </Note>
 
 ## Configuration
@@ -382,14 +339,11 @@ the supplied reference count are skipped.
     OpenClaw does not append auto-detected providers.
   </Accordion>
   <Accordion title="Timeouts">
-    Set `agents.defaults.mediaModels.image.timeoutMs` for slow image
-    backends. A per-call `timeoutMs` tool parameter overrides the configured
-    default, and configured defaults override plugin-authored provider
-    defaults. Google and OpenRouter hosted image providers use 180 second
-    defaults. Microsoft Foundry MAI, xAI, and Azure OpenAI image generation use
-    600 seconds. Codex dynamic-tool calls use a 120 second `image_generate`
-    bridge default and honor the same timeout budget when configured, bounded
-    by OpenClaw's 600000 ms dynamic-tool bridge maximum.
+    Set `agents.defaults.mediaModels.image.timeoutMs` for slow backends. A
+    per-call `timeoutMs` overrides it, and it overrides provider defaults:
+    180 seconds for Google and OpenRouter, 600 seconds for Microsoft Foundry
+    MAI, xAI, and Azure OpenAI. Codex dynamic-tool calls default to 120 seconds
+    and are capped at 600000 ms.
   </Accordion>
   <Accordion title="Inspect at runtime">
     Use `action: "list"` to inspect the currently registered providers,
@@ -480,12 +434,10 @@ and ComfyUI support 1.
     those into a supported `size`, otherwise the tool reports them as
     ignored overrides.
 
-    OpenClaw also reports `size` in `ignoredOverrides` when it can read a
-    returned image's dimensions and they differ from the size sent to the provider.
-    If the subscription route maps a requested size to a preset, the image CLI reports
-    the requested and applied sizes in `normalization.size` with `--json`. An image
-    matching that preset is not an ignored override. An image with different
-    dimensions is still returned.
+    `size` is also reported in `ignoredOverrides` when the returned image's
+    dimensions differ from the size sent. When the subscription route maps a
+    size to a preset, `--json` output shows the requested and applied sizes in
+    `normalization.size`.
 
     For direct OpenAI Images API requests, `gpt-image-2` and its
     `gpt-image-2-2026-04-21` snapshot preserve valid explicit
@@ -734,13 +686,10 @@ openclaw infer image generate \
   </Tab>
 </Tabs>
 
-The same `--output-format`, `--background`, and `--quality` flags are available
-on `openclaw infer image edit`. `--openai-background` remains as an
-OpenAI-specific alias. Use `--openai-moderation low|auto` with both OpenAI image
-generation and reference-image edits. The direct OpenAI Images API and the
-ChatGPT/Codex OAuth Responses backend both support the moderation hint.
-OpenAI and fal GPT Image 2.5 models support explicit background control.
-Other bundled providers report `background: "transparent"` as ignored.
+`openclaw infer image edit` takes the same `--output-format`, `--background`,
+`--quality`, and `--openai-moderation low|auto` flags. `--openai-background` is an
+OpenAI-specific alias. Providers without background support report
+`background: "transparent"` as ignored.
 
 ## Related
 

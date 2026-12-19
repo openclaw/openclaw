@@ -1,11 +1,18 @@
 import path from "node:path";
 import { estimateBase64DecodedBytes, isValidBase64 } from "@openclaw/media-core/base64";
-import { MAX_VIDEO_BYTES, mediaKindFromMime } from "@openclaw/media-core/constants";
+import {
+  MAX_AUDIO_BYTES,
+  MAX_VIDEO_BYTES,
+  isNativeAudioMime,
+  mediaKindFromMime,
+} from "@openclaw/media-core/constants";
 import {
   GATEWAY_CLIENT_IDS,
   isControlUiClient,
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import type { ConnectParams } from "../../../packages/gateway-protocol/src/schema/frames.js";
+import type { SessionsRewindResult } from "../../../packages/gateway-protocol/src/schema/sessions.js";
+import type { SessionEditorMediaRef } from "../../config/sessions/session-accessor.types.js";
 import { parseInboundMediaUri } from "../../media/media-reference.js";
 import { MEDIA_MAX_BYTES, readMediaBuffer } from "../../media/store.js";
 import { resolveChatAttachmentFrameBudgetBytes } from "../../shared/chat-attachment-frame-budget.js";
@@ -16,10 +23,10 @@ const APPLE_EDITOR_MEDIA_MAX_BYTES = 5_000_000;
 const ANDROID_EDITOR_FILE_MAX_BYTES = 8 * 1024 * 1024;
 const APPLE_FRAME_MAX_BYTES = 16 * 1024 * 1024;
 
-type EditorAttachment = { mimeType: string; data: string; fileName?: string };
+type EditorAttachment = NonNullable<SessionsRewindResult["editorAttachments"]>[number];
 
 export async function resolveEditorMediaAttachments(
-  refs: Array<{ path: string; contentType: string; fileName?: string }> | undefined,
+  refs: readonly SessionEditorMediaRef[] | undefined,
   inline: readonly EditorAttachment[],
   recipient: {
     client: ConnectParams["client"] | undefined;
@@ -44,6 +51,7 @@ export async function resolveEditorMediaAttachments(
         ? ANDROID_EDITOR_FILE_MAX_BYTES
         : maxMediaBytes;
   const inlineVideo = recipient.acceptsInlineVideo && client?.id === GATEWAY_CLIENT_IDS.CONTROL_UI;
+  let remainingRecordingBytes = MAX_AUDIO_BYTES;
   let remainingSendBytes = resolveChatAttachmentFrameBudgetBytes(maxFrameBytes);
   let remainingWireBytes = maxFrameBytes - envelopeBytes + 1;
   const attachments: EditorAttachment[] = [];
@@ -85,6 +93,7 @@ export async function resolveEditorMediaAttachments(
     }
     const metadata = {
       mimeType: ref.contentType,
+      ...(ref.nativeAudio ? { type: "native-audio" as const } : {}),
       ...(ref.fileName ? { fileName: ref.fileName } : {}),
     };
     files.push({
@@ -100,12 +109,18 @@ export async function resolveEditorMediaAttachments(
   )) {
     const overhead = metadataBytes(metadata);
 
+    const recording =
+      recipient.isBrowser &&
+      metadata.type === "native-audio" &&
+      isNativeAudioMime(metadata.mimeType);
     const limit = Math.min(
-      video
-        ? Math.min(MAX_VIDEO_BYTES, remainingSendBytes)
-        : mediaKindFromMime(metadata.mimeType) === "document"
-          ? maxDocumentBytes
-          : maxMediaBytes,
+      recording
+        ? Math.min(remainingRecordingBytes, remainingSendBytes)
+        : video
+          ? Math.min(MAX_VIDEO_BYTES, remainingSendBytes)
+          : mediaKindFromMime(metadata.mimeType) === "document"
+            ? maxDocumentBytes
+            : maxMediaBytes,
       Math.floor(Math.max(0, remainingWireBytes - overhead) / 4) * 3,
     );
     if (limit <= 0) {
@@ -118,6 +133,9 @@ export async function resolveEditorMediaAttachments(
       resolved[index] = { ...metadata, data };
       remainingWireBytes -= overhead + data.length;
       remainingSendBytes -= media.buffer.length;
+      if (recording) {
+        remainingRecordingBytes -= media.buffer.length;
+      }
     } catch {
       incomplete = true;
     }

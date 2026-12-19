@@ -9,15 +9,12 @@ read_when:
 
 The Model Context Protocol (MCP) is how an agent borrows tools from another program: an MCP server exposes tools, resources, and prompts, and OpenClaw connects to it and makes those tools available to your agents. Server definitions live under `mcp.servers` in config, and the tools they expose go through the same tool-profile and tool-policy controls as everything else — connecting a server does not bypass your policy.
 
-When a server publishes usage instructions during initialization, the embedded
-agent receives them alongside its available tools. Direct tools include the
-guidance in the system prompt; tools deferred behind Tool Search or Code Mode
-provide it through discovery. If discovery shows an `instructionsHint`, load
-the server guidance with `tool_describe` or the Code Mode handle's `describe()`
-before calling the tool. To bound embedded prompt cost, OpenClaw keeps at most
-the first 2,000 characters per server, followed by a truncation marker when needed.
-The system prompt, Tool Search, and Code Mode share that capped text. Native
-Claude CLI loopback connections continue to receive the complete server guidance.
+When a server publishes usage instructions, the agent receives them with its
+tools: in the system prompt for direct tools, or through discovery for tools
+behind Tool Search or Code Mode. If discovery shows an `instructionsHint`, load
+the guidance with `tool_describe` or the Code Mode handle's `describe()` before
+calling the tool. OpenClaw keeps the first 2,000 characters per server; native
+Claude CLI connections receive the complete guidance.
 
 <Note>
 This guide is about connecting third-party MCP servers **to OpenClaw**. For the reverse — exposing OpenClaw channel conversations to another MCP client — use [`openclaw mcp serve`](/cli/mcp#openclaw-as-an-mcp-server).
@@ -39,47 +36,27 @@ Once the server is saved, verify it actually answers:
 openclaw mcp doctor <name> --probe
 ```
 
-Saving a definition proves nothing about reachability — the check does. With Gateway hot reload enabled, changed or removed servers retire immediately and the next turn's discovery uses the new definition. Unchanged servers keep their connections and cached tools, including for runs already in progress. Requester sign-in tools refresh on the next message after runtime replacement.
+Saving a definition proves nothing about reachability; the check does. With
+Gateway hot reload enabled, changed or removed servers retire immediately and the
+next turn uses the new definition. Unchanged servers keep their connections.
 
-For a server configuration and authentication scope already listed in this Gateway,
-a new session uses the last successfully listed catalog. For a remote server, the
-session's own connection refreshes it in the background. A stdio server starts a
-session's own process only on that session's first call; until then, when the shared
-catalog is older than 10 minutes, one short-lived process refreshes it in the
-background. Later turns receive the refreshed catalog. Only first-time discovery
-waits for listing, with the existing 10-second default catalog deadline (or the
-server’s explicit request timeout). If it fails, the turn receives a
-server-unavailable notice with a recovery step, and the tool inventory shows the
-diagnostic. Catalogs are bounded in memory and survive reload for unchanged server
-identities; Gateway restart clears them. They never grant execution access.
+New sessions reuse the server's last listed tool catalog and refresh it in the
+background. Only first-time discovery waits, up to 10 seconds by default (or the
+server's `requestTimeoutMs`). If a server is unavailable, the turn gets a notice
+with a recovery step, and the tool inventory shows the diagnostic. If a connected
+server exits, the agent keeps its last listed tools while recovery runs; calls
+still report the server as unavailable.
 
-If a connected server exits or its connection must be replaced, OpenClaw keeps
-its last successfully listed tools and utilities in the session's model-facing
-catalog while recovery runs in the background. Connection diagnostics and tool
-call errors still report unavailability; retained schemas do not grant execution
-access. A successful listing replaces the catalog, including tools removed by
-the server. Explicit config changes, removals, and plugin reloads retire the
-changed runtime immediately; unchanged servers keep their catalogs.
+When a server cannot start, OpenClaw retries in the background with exponential
+backoff (30 seconds, doubling up to 10 minutes); turns never wait for retries,
+and recovered tools appear at the next turn. A successful connection, config
+change, or `openclaw mcp reload` clears the backoff. Reload the process that owns
+the connection; a CLI reload does not reset a separate Gateway.
 
-For legacy SSE servers, reconnecting to the same session endpoint preserves the
-session. If the server announces a new endpoint, OpenClaw reconnects and
-initializes a fresh session before sending further tool calls.
-
-If a Streamable HTTP server does not confirm its session DELETE, OpenClaw logs a
-warning and continues local cleanup. Once the local transport and client close,
-the next turn can replace the runtime. Failed local cleanup still blocks
-replacement. The remote server may retain the abandoned session until it expires it.
-
-When OpenClaw's built-in MCP client cannot start a server, it retries with exponential backoff: 30 seconds, doubling up to 10 minutes. The runtime that encountered the first failure can retry once on its normal five-second catalog schedule, using a fresh connection after retiring the failed one. A server configuration and requester without a retained successful catalog still waits for bounded initialization and catalog listing. After a startup failure, turns never wait for retries: recovery runs in the background, and recovered tools become available at the next turn boundary. If that recovery attempt also fails, the same exponential backoff applies to it. Failure state survives ordinary session cleanup and is scoped to the server configuration and requester. The effective tool inventory keeps one unavailable notice per server while the failure persists, with that runtime's next retry time and a reachability check as the next step; recovery removes the notice without adding chat or transcript messages. Each failed retry logs once; skipped runs do not repeat the warning. A successful connection, config publication, or explicit MCP reload clears the backoff. Reload the process that owns the connection; a CLI reload does not reset a separate Gateway.
-
-Native OAuth authorization failures wait for a credential change instead of a
-timer. The Gateway remembers the failure across sessions, logs it once, and hides
-that server's tools while retaining the sign-in guidance in its catalog diagnostic.
-If a previous OAuth refresh has an uncertain outcome, sign in again to restore the server's tools.
-Signing in, updating that credential, changing the server configuration, or
-explicitly reloading MCP allows discovery again. Other users' credential changes
-do not clear the failure. Inspect `openclaw mcp status --verbose` or
-`openclaw mcp doctor <name>` for authorization status and sign-in instructions.
+After an OAuth authorization failure, OpenClaw hides that server's tools until
+you sign in again, update the credential, change the server configuration, or
+reload MCP. Run `openclaw mcp status --verbose` or `openclaw mcp doctor <name>`
+for authorization status and sign-in instructions.
 
 ## Add a server from the composer
 
@@ -88,11 +65,7 @@ In a Control UI chat, select **+** → **Plugins** → **Add MCP server…**. Th
 Choose **This session** for session-only enablement or **Everywhere** for global enablement. Either scope saves a global server definition; session policy is the per-session layer. See [Composer capability menu](/web/control-ui/chat#composer-capability-menu) for the complete scope and tool-access behavior.
 
 From an active conversation, open **+ → Plugins → Tool access** to inspect
-or deny individual tools for that session. The view follows the session's
-actual runtime owner: built-in OpenClaw sessions read the in-process MCP
-catalog, while native agent harnesses can contribute their thread-owned
-catalog. Session server and tool denials are enforced by either runtime before
-the next turn starts.
+or deny individual tools for that session. Denials apply from the next turn.
 
 ## Add a server from the CLI
 
@@ -141,13 +114,11 @@ The same `docs` server, written straight into config:
 }
 ```
 
-An enabled server needs either a command (stdio) or a URL (SSE or Streamable HTTP). Config validation rejects definitions containing both, and writes reject new or edited mixed definitions. Existing mixed definitions keep their prior runtime behavior with a warning so upgrades can start. Doctor can normalize aliases but leaves the transport choice and authentication settings unchanged. For HTTP, remove the command, arguments, environment, and working directory; for stdio, remove the URL and HTTP transport, headers, OAuth, and TLS options. Updates can still record their channel before this explicit repair. The exact server name `__proto__` is reserved; choose a different name. Setting `enabled: false` keeps the definition around without connecting it. Keep credentials out of config literals — store sensitive headers and environment values through the supported secret mechanisms.
+An enabled server needs either a command (stdio) or a URL (SSE or Streamable HTTP), not both; config validation rejects mixed definitions. To fix one, for HTTP remove the command, arguments, environment, and working directory; for stdio remove the URL and HTTP transport, headers, OAuth, and TLS options. The server name `__proto__` is reserved. Setting `enabled: false` keeps the definition around without connecting it. Keep credentials out of config literals — store sensitive headers and environment values through the supported secret mechanisms.
 
 Local `claude-cli` turns receive configured server tools through the Gateway's
-MCP bridge as `<server>__<tool>`, including when `tools.exec.host` is `"node"`.
-The Gateway owns the server connections, so Claude does not start duplicate
-stdio servers. Node execution does not change that mode's native Bash or user
-settings. See [CLI backend MCP overlays](/gateway/cli-backends#bundle-mcp-overlays).
+MCP bridge as `<server>__<tool>`, including when `tools.exec.host` is `"node"`,
+so Claude does not start duplicate stdio servers. See [CLI backend MCP overlays](/gateway/cli-backends#bundle-mcp-overlays).
 Native ACP chats, such as Antigravity, get the same tools inside the turn's
 `openclaw` server; see [OpenClaw tools in native chat](/tools/acp-agents-setup#openclaw-tools-in-native-chat).
 
@@ -163,14 +134,11 @@ does not enable its UI code automatically or bypass session tool permissions.
 
 Codex MCP tool approvals follow the session permission posture: the default full-permission posture does not prompt, while stricter modes check tools without safety annotations (`workspace` can use automatic review; `guarded` and `read-only` can prompt the operator).
 
-When durable persistence is offered, **Allow Always** saves a per-agent grant
-for the exact configured server and tool, even when its arguments change.
-This applies to Gateway-hosted Codex runs when OpenClaw can unambiguously match
-the approval to a live Gateway-owned tool call; missing or ambiguous matches retain
-Codex's native/session behavior. Codex apps, native plugin servers, and
-computer-use servers are excluded. Grants survive restarts and apply at the
-next thread configuration and hook registration, such as a new session or
-restart; the current session uses Codex's remembered decision.
+When offered, **Allow Always** saves a per-agent grant for the exact configured
+server and tool, whatever its arguments, for Gateway-hosted Codex runs. Codex
+apps, native plugin servers, and computer-use servers are excluded. Grants
+survive restarts and apply from the next session; the current session uses
+Codex's remembered decision.
 
 Override a server with `openclaw mcp configure <server> --approval approve|prompt|auto`; an explicit mode takes precedence over the posture-derived default. Stored grants apply only under `auto` or an unspecified server mode; explicit `prompt` keeps asking. Inspect or revoke grants through [MCP tool grants](/tools/exec-approvals#mcp-tool-grants). See [Codex tool approvals](/cli/mcp#codex-tool-approvals) for details and [Native approvals in Slack](/channels/slack/messaging#native-approvals-in-slack) for Slack button delivery.
 
@@ -186,15 +154,9 @@ details do not need to match that schema.
 ### JSON Schema validation
 
 MCP schemas use draft-07 unless they declare draft-2020-12. Draft-07 checks known
-formats such as `email`; draft-2020-12 treats formats as annotations. Schema URLs
-identify resources; validation does not fetch them from the network. Local
-references and resources already registered by the same MCP client are supported.
-
-Node, Bun, and JIT standalone hosts retain compiled validators. AOT standalone
-hosts evaluate cached schemas without generating JavaScript. In AOT hosts,
-`__proto__`, `constructor`, and `prototype` must be actual input properties when
-a schema requires them; inherited JavaScript prototype members do not satisfy
-those requirements.
+formats such as `email`; draft-2020-12 treats formats as annotations. Validation
+never fetches schema URLs; only local references and resources already
+registered by the same MCP client resolve.
 
 ### The server appears in Settings but exposes no tools
 
@@ -204,21 +166,17 @@ Run `openclaw mcp doctor <name> --probe`. Doctor validates the saved definition 
 
 Confirm the `command` resolves in the Gateway process environment and that `cwd` exists. Arguments belong in `args`, and an explicit `transport: "stdio"` requires a non-empty command.
 
-For servers launched by OpenClaw's built-in MCP client, debug logs report stderr activity once per connection as `bundle-mcp:<name>: stderr output omitted`. Server output is not copied into ordinary logs because it can contain message text or tool content. Stderr is still drained through shutdown. Startup and connection failures retain their normal diagnostics. Explicit SDK stderr collectors and their returned failure tails are unchanged.
+Server stderr is not copied into logs, because it can contain message or tool content; debug logs show `bundle-mcp:<name>: stderr output omitted` once per connection. Startup and connection failures keep their normal diagnostics.
 
 ### An HTTP server needs authorization
 
-If a Streamable HTTP server refuses initialization with HTTP 401, its startup log and catalog diagnostic report `authentication refused (401)` alongside the configured server name. Check the credentials for that entry under `mcp.servers`, or sign in again if it uses OAuth. Response bodies and header values remain redacted; the diagnostic does not expose the server's raw error message.
+If a Streamable HTTP server refuses initialization with HTTP 401, the log and diagnostic report `authentication refused (401)` with the server name. Check the credentials for that entry under `mcp.servers`, or sign in again if it uses OAuth.
 
 Set `auth: "oauth"` plus any required `oauth` metadata. In **Settings → MCP**, an administrator can select **Sign in** for an enabled HTTP server that uses shared native OAuth credentials. Approve access in the browser, then return to Settings. If the browser blocks the new tab, use the sign-in link in the dialog.
 
-Agents sharing a native OAuth credential can reuse a fresh stored access token concurrently. Token refreshes, authorization challenges, sign-in, and sign-out still use the credential's exclusive flow lease. An expired or rejected token may wait for another refresh; the existing lease wait limit still applies.
+**Authentication saved** means credentials were saved on the Gateway; it does not prove the server is reachable. Run a check or use the server next. A Gateway restart ends an unfinished browser sign-in but keeps saved credentials.
 
-**Authentication saved** means credentials were saved on the Gateway selected when sign-in started. It does not prove the server is reachable or its tools work; run a check or use the server next. Changing the selected Gateway or agent closes the dialog. A Gateway restart ends an unfinished browser sign-in, but does not remove saved credentials.
-
-Browser sign-in requires Settings on the Gateway's own HTTPS address (including an operator-managed reverse proxy or Tailscale Serve route), its local loopback address, its published Tailscale address, or the linked claw's address when reached through [OpenClaw ID](/gateway/remote#openclaw-id-alongside-existing-access). A separately hosted UI cannot receive the Gateway's callback. Older Gateways and unsupported addresses keep the terminal instructions. Servers with an existing auth-profile mapping or per-requester identity use that account's sign-in path instead; Settings does not create a second credential for them.
-
-An unfinished CLI attempt can leave a client registration for the CLI callback. When no credentials have been saved, browser sign-in registers its own callback automatically. Registrations associated with saved credentials are retained so refresh tokens remain usable.
+Browser sign-in requires Settings on the Gateway's own HTTPS address (including an operator-managed reverse proxy or Tailscale Serve route), its local loopback address, its published Tailscale address, or the linked claw's address when reached through [OpenClaw ID](/gateway/remote#openclaw-id-alongside-existing-access). A separately hosted UI cannot receive the Gateway's callback; use the terminal instructions instead. Servers with an existing auth-profile mapping or per-requester identity use that account's sign-in path.
 
 You can also sign in from the terminal of the installation that owns the server. The running Gateway owns the shared sign-in; no stop or restart is needed:
 
@@ -234,9 +192,9 @@ To sign out of a plugin-declared server, open the plugin's page and select **Acc
 
 ### A stdio server needs a new sign-in
 
-A server that manages its own credentials, such as a local stdio server, can ask for a new sign-in through MCP URL-mode elicitation. OpenClaw declares URL mode on every connection. When a tool call, resource read, or prompt retrieval sends a URL request, or fails with a URL elicitation error (`-32042`), the owner sees a sign-in button for that address in a direct chat: **Sign in** on a card below the reply in the Control UI, with the destination domain shown on the card, or a `Connect <server>` button on the reply in other channels. OpenClaw never opens the address itself, and the address stays out of the model's text. The request is answered `cancel` at once because the button arrives with the reply. After signing in, ask again. Group chats and other senders get no button.
+A server that manages its own credentials, such as a local stdio server, can ask for a new sign-in through MCP URL-mode elicitation (including a `-32042` URL elicitation error). The owner sees a sign-in button in a direct chat: **Sign in** on a card below the reply in the Control UI, showing the destination domain, or a `Connect <server>` button in other channels. OpenClaw never opens the address itself or shows it to the model. After signing in, ask again. Group chats and other senders get no button.
 
-With the [MCP Apps host](/cli/mcp/apps) enabled, a server can ask you to fill in a form while your agent calls a tool, reads a resource, or retrieves a prompt. Answer in the same chat to let the server continue. When you receive a form, the question card shows the server’s message above the fields so you can see what your answer applies to. When the built-in `openclaw` runtime runs the tool, a run started from a channel such as Telegram also gets the question in that chat: a form with one single-choice question shows a button for each choice where the channel supports buttons, and other forms arrive as text.
+With the [MCP Apps host](/cli/mcp/apps) enabled, a server can ask you to fill in a form while your agent calls a tool, reads a resource, or retrieves a prompt. Answer in the same chat to let the server continue; the card shows the server's message above the fields. With the built-in `openclaw` runtime, channel runs such as Telegram also get the question: a single-choice form shows a button per choice where supported, and other forms arrive as text.
 
 ### Changes do not reach an active agent
 

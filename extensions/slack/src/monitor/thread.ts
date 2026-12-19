@@ -24,7 +24,6 @@ import {
   resolveSlackBlocksText,
   resolveSlackMessageText as resolveSharedSlackMessageText,
 } from "./block-text.js";
-import { inferSlackChannelType } from "./channel-type.js";
 import { resolveSlackTimestampMs } from "./message-handler/timestamp.js";
 import { isTransientSlackApiError } from "./transient-api-error.js";
 
@@ -270,8 +269,6 @@ export async function resolveSlackThreadHistory(params: {
   }
 
   const fetchLimit = 200;
-  const readText =
-    inferSlackChannelType(params.channelId) === "im" ? readNonBlankString : normalizeOptionalString;
   const retained: SlackThreadStarter[] = [];
   let cursor: string | undefined;
   let pagesFetched = 0;
@@ -293,7 +290,7 @@ export async function resolveSlackThreadHistory(params: {
 
       for (const msg of response.messages ?? []) {
         const timestamp = resolveSlackTimestampMs(msg.ts);
-        const text = resolveSlackHistoryMessageText(msg, readText);
+        const text = resolveSlackHistoryMessageText(msg, readNonBlankString);
         if (!text) {
           continue;
         }

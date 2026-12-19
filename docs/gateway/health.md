@@ -487,7 +487,7 @@ arguments, memory addresses, and user data.
 
 `state=D` with `folio_wait` or `filemap_fault` in `wchan`/`stack` points to page
 or file-backed waits; `compact_zone` or `try_to_compact_pages` points to compaction.
-A `state=D` observation can request a [post-return JavaScript stack](/logging#slow-reply-preparation)
+A `state=D` observation can request a [post-return JavaScript stack](https://github.com/openclaw/openclaw/blob/main/contributing/gateway/logging.md#slow-reply-preparation)
 on Node. The stack may show the next JavaScript callback.
 Writeback/fsync symbols and the architecture-specific `syscall` number distinguish
 write waits; futex symbols identify a lock or `Atomics.wait`. `state=R` means

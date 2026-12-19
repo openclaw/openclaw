@@ -1,10 +1,12 @@
 ---
-summary: "What giving the model a real browser exposes, and the SSRF policy that bounds it"
+summary: "What giving the model a real browser exposes, control API auth, remote CDP credentials, and the SSRF policy that bounds it"
 read_when:
   - Enabling browser control or the Chrome extension relay
   - Deciding which browser profile an agent may drive
+  - Reviewing how the browser control API authenticates
+  - Handling remote CDP tokens
   - Tuning the browser SSRF allow and block lists
-title: "Browser control risks"
+title: "Browser security"
 sidebarTitle: "Browser control"
 ---
 
@@ -14,7 +16,6 @@ Enabling browser control gives the model a real browser. If that profile already
 
 - Prefer a dedicated profile for the agent (the default `openclaw` profile); avoid your personal daily-driver profile.
 - Keep host browser control disabled for sandboxed agents unless you trust them.
-- The standalone loopback browser control API only honors shared-secret auth (gateway token bearer auth or gateway password) - it does not consume trusted-proxy or Tailscale Serve identity headers.
 - Treat browser downloads as untrusted input; prefer an isolated downloads directory.
 - Disable browser sync/password managers in the agent profile if possible.
 - Snapshots replace password, one-time-code, and card number/security code field values with `[redacted]` across managed and Chrome MCP existing-session profiles. They also mask labels and descriptions that repeat a captured value, including coincidental matches across frames. The optional Links list also hides matching display text from masked links. Another link with the same display text can be masked too. Link destinations remain visible. A scoped snapshot can still show a copy from a field outside the selection.
@@ -50,13 +51,69 @@ Enabling browser control gives the model a real browser. If that profile already
   OpenClaw refuses symlinks, unsafe ownership/modes, wildcard origins, and
   foreign registrations using the same host name. Windows uses the manual
   pairing fallback until an executable native-host path is supported.
-- Run a **node host** on the browser machine and let the Gateway proxy browser actions when the Gateway is remote from the browser (see [Browser tool](/tools/browser)); treat node pairing like admin access, keep Gateway and node host on the same tailnet, and avoid exposing relay/control ports over LAN, public internet, or Tailscale Funnel.
+- Run a **node host** on the browser machine and let the Gateway proxy browser actions when the Gateway is remote from the browser (see [Remote and hosted browsers](/tools/browser/remote)); treat node pairing like admin access, keep Gateway and node host on the same tailnet, and avoid exposing relay/control ports over LAN, public internet, or Tailscale Funnel.
 
-### Browser SSRF policy (strict by default)
+## Control API authentication
+
+Browser control is loopback-only; access flows through the Gateway's auth or node pairing.
+
+- The standalone loopback browser HTTP API uses **shared-secret auth only**:
+  gateway token bearer auth, `x-openclaw-password`, or HTTP Basic auth with the
+  configured gateway password.
+- Tailscale Serve identity headers and `gateway.auth.mode: "trusted-proxy"` do
+  **not** authenticate this API.
+- If an HTTP listener (the standalone browser server or a sandbox browser bridge)
+  starts and no shared-secret auth is configured, OpenClaw generates a
+  browser-control credential for it:
+  - When `gateway.auth.mode` is `none`, it generates a token and persists it as
+    `gateway.auth.token`.
+  - When `gateway.auth.mode` is `trusted-proxy`, it generates a password that
+    stays in the Gateway process and is never written to config. Under
+    trusted-proxy auth, `gateway.auth.password` is also a local Gateway login,
+    and changing it restarts the Gateway. Out-of-process clients of the
+    standalone API therefore need an explicit `gateway.auth.password`.
+  - Auto-generation is skipped when an explicit string credential is already
+    configured for that mode, or when `gateway.auth.mode` is `password`.
+- The Gateway's in-process browser service has no HTTP listener. Starting it on
+  first browser use never generates a credential or writes config.
+- Configure `gateway.auth.token`, `gateway.auth.password`, `OPENCLAW_GATEWAY_TOKEN`, or
+  `OPENCLAW_GATEWAY_PASSWORD` explicitly if you want a stable secret you control.
+
+## Remote CDP credentials
+
+- Prefer encrypted endpoints (HTTPS or WSS) and short-lived tokens where possible.
+- Treat remote CDP URLs and tokens as secrets; prefer env vars or a secrets manager over long-lived tokens in config files.
+- Keep the Gateway and any node hosts on a private network (Tailscale); avoid public exposure.
+
+## Local preview access
+
+When `browser.ssrfPolicy` is absent, agents with unrestricted execution on the
+Gateway host can navigate to `localhost`, `127.0.0.1`, and `::1` on any port in
+OpenClaw's own live, managed local Chrome. This includes unrelated services bound
+to loopback, consistent with that agent's existing host execution access.
+For Gateway-managed execution, `tools.gatewayPolicy` must also permit `exec`;
+independently authorized native harness execution keeps its own authority.
+
+Any explicit `browser.ssrfPolicy`, including `{}`, disables this automatic
+exception. Restricted or sandboxed agents, remote browser targets, externally
+managed profiles, and browsers reached through a tunnel do not qualify. A live
+OpenClaw-owned process is required; a loopback CDP address alone is insufficient.
+Playwright is also required.
+
+The exception lasts for one tool invocation. OpenClaw checks its authority again
+before navigation and before each intercepted redirect hop, including
+out-of-process iframe documents. It does not widen stored policy or grant private
+network access to other tools. After the invocation ends, a loopback page it opened stays
+open and can reload itself or follow links within its own origin, but a document
+it requests from another loopback origin (a different port, for example) is
+stopped. A runtime config reload ends the current grant; the next assistant turn
+prepares it again.
+
+## Browser SSRF policy (strict by default)
 
 Direct navigation to private/internal destinations stays blocked unless you explicitly opt in or configure a destination exception.
 
-- Default: `browser.ssrfPolicy.dangerouslyAllowPrivateNetwork` unset, so direct navigation to private/internal/special-use destinations stays blocked. Legacy alias `allowPrivateNetwork` still accepted.
+- Default: `browser.ssrfPolicy.dangerouslyAllowPrivateNetwork` unset, so direct navigation to private/internal/special-use destinations stays blocked. The retired `allowPrivateNetwork` key is invalid; rename it to `dangerouslyAllowPrivateNetwork`.
 - Existing-session reads and guarded actions check the current page after waiting for other Chrome MCP operations. If a page changes during the check or capture, OpenClaw rejects the affected result. Take a new snapshot and try again.
 - CDP and Playwright document reads check the committed main document that produces the result. A screenshot waiting for an element may follow an allowed navigation. OpenClaw rejects a denied or unidentified main document before returning or saving its content. Response-body reads use the producing document's recorded origins, including observed redirects. Navigating the tab afterward does not change those origins. These checks cannot undo browser requests already sent.
 - **Default-mode redirect limitation:** Chrome MCP (`existing-session`) and raw CDP fallback check the requested and final URLs, without inspecting intermediate redirects. A permitted public URL can redirect to a private destination before the final-URL check rejects the result. That rejection cannot undo a request already sent.

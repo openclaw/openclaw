@@ -9,6 +9,7 @@ import { stagedInputPathDirectory } from "../../media/staged-inputs.js";
 import { shellEscape } from "../../shared/shell-quote.js";
 import type { DB } from "../../state/openclaw-state-db.generated.js";
 import {
+  decodeLocalWorkspaceSourcePathSet,
   decodeLocalWorkspaceTree,
   localWorkspaceDigestBytes,
   localWorkspaceDigestReference,
@@ -16,7 +17,7 @@ import {
   prepareLocalWorkspaceTreeUpdate,
 } from "./local-workspace-cas.js";
 import {
-  readLocalWorkspaceSourcePaths,
+  readLocalWorkspaceSourcePathsZstd,
   readLocalWorkspaceTree,
 } from "./local-workspace-cas.kernel.js";
 import {
@@ -63,6 +64,7 @@ import {
 import { workspacePathAncestors } from "./workspace-path-ancestors.js";
 import {
   buildCacheInputPaths,
+  IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS,
   isIgnoredWorkspaceBuildOutput,
   LEGACY_DERIVED_ELIGIBILITY_SUBSETS,
 } from "./workspace-path-exclusions.js";
@@ -119,15 +121,16 @@ function readManifestRowsInSnapshot(db: EngineConnection, input: LocalWorkspaceM
   if (!row || row.revision !== input.revision) {
     throw new Error("Local workspace binding changed");
   }
-  if (needsSourcePaths && row.source_paths_digest) {
-    row.source_paths_json = readLocalWorkspaceSourcePaths(db, row.source_paths_digest);
-  }
+  const snapshot: { row: typeof row; sourcePathsZstd?: Uint8Array } =
+    needsSourcePaths && row.source_paths_digest
+      ? { row, sourcePathsZstd: readLocalWorkspaceSourcePathsZstd(db, row.source_paths_digest) }
+      : { row };
   if (
     row.tree_root_digest &&
     input.knownTreeRoot === localWorkspaceDigestReference(row.tree_root_digest) &&
     ["scan", "probe", "materialize", "archive"].includes(input.action.kind)
   ) {
-    return { row, records: undefined, knownPacks: undefined };
+    return { ...snapshot, records: undefined, knownPacks: undefined };
   }
   let records: string[] = [];
   const replacing =
@@ -156,7 +159,7 @@ function readManifestRowsInSnapshot(db: EngineConnection, input: LocalWorkspaceM
           allowMissing: true,
         })
       : undefined;
-  return { row, records, ...(knownPacks ? { knownPacks } : {}) };
+  return { ...snapshot, records, ...(knownPacks ? { knownPacks } : {}) };
 }
 
 function prepareBaselineReplacement(
@@ -211,6 +214,10 @@ export async function executeLocalWorkspaceManifestRead(
   const { row } = snapshot;
   if (!preparedRecords && !snapshot.records) {
     throw new Error("Local workspace prepared baseline is unavailable");
+  }
+  if (snapshot.sourcePathsZstd !== undefined) {
+    row.source_paths_json = decodeLocalWorkspaceSourcePathSet(snapshot.sourcePathsZstd);
+    snapshot.sourcePathsZstd = undefined;
   }
   const baselineRecords =
     preparedRecords ?? decodeLocalWorkspaceTree(snapshot.records!, !row.tree_root_digest);
@@ -533,12 +540,14 @@ export async function executeLocalWorkspaceManifestRead(
   const capture = action.kind === "scan" ? action.capture : undefined;
   const root =
     capture?.root ?? (target === "canonical" ? row.projection_path : action.canonicalRoot);
-  const gitIgnore = await readLocalWorkspaceGitExclusions(
-    action.canonicalRoot,
-    root,
-    canonicalPaths,
-  );
   const includePaths = target === "projection" ? new Set(canonicalPaths) : undefined;
+  const loadGitIgnore = () =>
+    readLocalWorkspaceGitExclusions(action.canonicalRoot, root, canonicalPaths);
+  const needsGitIgnore = IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS.some((output) => {
+    const topLevel = output.split("/", 1)[0]!;
+    return includePaths ? includePaths.has(topLevel) || records.has(topLevel) : records.has(output);
+  });
+  const gitIgnore = needsGitIgnore ? await loadGitIgnore() : undefined;
   const excluded = new Set<string>();
   const preserveDirectories = new Set<string>();
   for (const [entryPath, { node }] of records) {
@@ -546,6 +555,7 @@ export async function executeLocalWorkspaceManifestRead(
       continue;
     }
     if (
+      gitIgnore &&
       !canonicalPaths.has(entryPath) &&
       isIgnoredWorkspaceBuildOutput(entryPath, gitIgnore.paths)
     ) {
@@ -588,6 +598,7 @@ export async function executeLocalWorkspaceManifestRead(
       baseCommit: row.base_commit,
       includePaths,
       gitIgnore,
+      loadGitIgnore: !includePaths && !gitIgnore ? loadGitIgnore : undefined,
       preserveDirectories,
       buildCacheInputs: new Set(retained),
       reuseFile: (entryPath, stats) => {

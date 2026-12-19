@@ -11,7 +11,7 @@ export type ScribeId =
 export type ScribeMode = "once" | "ongoing";
 export type ConversationScope = "active" | "all";
 export type ConversationSince = "30d" | "90d" | "all" | "today";
-export type MemorySource = "memory-md" | "lancedb" | "daily-notes" | "dreams";
+export type MemorySource = "memory-md" | "lancedb" | "daily-notes";
 export type GranolaMeetings = "mine" | "all";
 export type GranolaSince = "7d" | "30d" | "today";
 export type NotionCoverage = "edited" | "created";
@@ -265,7 +265,6 @@ const MEMORY_WORDS: Record<MemorySource, string> = {
   lancedb: "this agent’s saved memories",
   "daily-notes":
     "notes in memory/ and the configured memory folders, including daily and reset notes",
-  dreams: "the Dreaming diary (DREAMS.md)",
 };
 
 export const SCHEDULE_CHOICES: Partial<Record<ScribeId, readonly string[]>> = {
@@ -284,9 +283,13 @@ export function previousMemorySources(value: unknown): MemorySource[] {
   if (!Array.isArray(value)) {
     return [];
   }
-  const selected = new Set<unknown>(value);
+  const current = value.filter((source) => source !== "dreams");
+  const selected = new Set<unknown>(current);
   const sources = choicesOf(MEMORY_WORDS).filter((source) => selected.has(source));
-  if (sources.length !== value.length || (selected.has("lancedb") && !selected.has("memory-md"))) {
+  if (
+    sources.length !== current.length ||
+    (selected.has("lancedb") && !selected.has("memory-md"))
+  ) {
     return [];
   }
   return sources;

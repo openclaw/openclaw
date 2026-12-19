@@ -21,10 +21,14 @@ import {
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
+import {
+  appendSessionTranscriptMessageByIdentity,
+  filterAnsweredChannelHistory,
+} from "openclaw/plugin-sdk/session-transcript-runtime";
 import type * as SystemEventRuntime from "openclaw/plugin-sdk/system-event-runtime";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { slackPlugin } from "../../channel.js";
 import type { SlackMessageEvent } from "../../types.js";
 import { registerSlackMessageEvents } from "../events/messages.js";
@@ -64,6 +68,7 @@ describe("Slack platform-authoritative automatic room history", () => {
   const mediaPaths = new Set<string>();
   beforeEach(() => mediaFetchMock.mockReset());
   afterEach(async () => {
+    clearRuntimeConfigSnapshot();
     vi.restoreAllMocks();
     await Promise.all([...mediaPaths].map((path) => fs.rm(path, { force: true })));
     mediaPaths.clear();
@@ -144,6 +149,7 @@ describe("Slack platform-authoritative automatic room history", () => {
       setHistory,
       setThread,
       seed,
+      storePath,
       supplementalReader: () => readSupplementalContext,
       readSupplementalContext: () => readSupplementalContext?.({ assertCurrent: () => {} }),
     };
@@ -592,7 +598,7 @@ describe("Slack platform-authoritative automatic room history", () => {
     expect(revoked).toBeNull();
   });
 
-  it("recovers only the exact warm thread and does not add a second initial window", async () => {
+  it("recovers only the exact warm thread without replaying an answered batch", async () => {
     const f = fixture(2);
     const now = Date.now();
     await f.seed(
@@ -607,10 +613,11 @@ describe("Slack platform-authoritative automatic room history", () => {
     f.ctx.resolveUserName = async (id) => ({ name: id === "U2" ? "Alice" : id });
     f.setHistory([{ ts: "19.000", user: "U1", text: "other channel discussion" }]);
     const root = { ts: "10.000", user: "U1", text: "thread root" };
+    const second = { ts: "19.000", user: "U1", text: "thread history two" };
     const messages = [
       { ts: "11.000", user: "U1", text: "outside thread cap" },
       { ts: "18.000", user: "U1", text: "ask <@U2> about Friday" },
-      { ts: "19.000", user: "U1", text: "thread history two" },
+      second,
       { ts: "20.000", user: "U1", text: "current request" },
       { ts: "21.000", user: "U1", text: "future thread message" },
     ];
@@ -638,6 +645,38 @@ describe("Slack platform-authoritative automatic room history", () => {
     expect(current?.ThreadStarterBody).toBe("edited thread root");
     expect(current?.ThreadHistoryBody).toBeUndefined();
     expect(current?.InboundHistory).toEqual(prepared?.InboundHistory);
+    second.text = "  thread history two  ";
+    setRuntimeConfigSnapshot(f.ctx.cfg);
+    const target = {
+      agentId: "main",
+      sessionId: "warm-thread",
+      sessionKey: "agent:main:slack:channel:c1:thread:10.000",
+      storePath: f.storePath,
+    };
+    await appendSessionTranscriptMessageByIdentity({
+      ...target,
+      message: {
+        role: "user",
+        content: "ask <@U2> (Alice) about Friday\n  thread history two",
+        timestamp: now,
+        __openclaw: {
+          transport: {
+            channel: "slack",
+            messageId: "19.000",
+            messageIds: ["18.000", "19.000"],
+          },
+        },
+      },
+    });
+    await appendSessionTranscriptMessageByIdentity({
+      ...target,
+      message: { role: "assistant", content: "answered", stopReason: "stop", timestamp: now },
+    });
+    const answered = await f.prepare({ thread_ts: "10.000" });
+    assert(answered?.InboundHistory);
+    expect(
+      await filterAnsweredChannelHistory({ ...target, history: answered.InboundHistory }),
+    ).toEqual([]);
   });
 
   it.each([false, true])(

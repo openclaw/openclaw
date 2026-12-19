@@ -30,6 +30,7 @@ import { buildSystemRunApprovalBinding } from "../../infra/system-run-approval-b
 import { resetLogger, setLoggerOverride } from "../../logging.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { expectObjectFields as expectRecordFields } from "../../test-utils/mock-call-assertions.js";
+import { clearAndRestoreTimers } from "../../test-utils/mock-cleanup.js";
 import { setGatewayDedupeEntry, waitForAgentJob } from "../agent-turn/agent-job.js";
 import { dropPreSessionStartAnnouncePairs } from "../chat-display-projection.history.js";
 import {
@@ -230,10 +231,7 @@ describe("waitForAgentJob", () => {
   const lifecycle = (runId: string, data: Record<string, unknown>) =>
     emitAgentEvent({ runId, stream: "lifecycle", data });
   beforeEach(() => vi.useFakeTimers());
-  afterEach(() => {
-    vi.clearAllTimers();
-    vi.useRealTimers();
-  });
+  afterEach(clearAndRestoreTimers);
 
   it.each([
     { phase: "error", error: "late rejection", publishBefore: true },
@@ -545,7 +543,7 @@ describe("sanitizeChatHistoryMessages", () => {
       ],
     },
     {
-      name: "preserves OpenAI-compatible assistant usage aliases for display context",
+      name: "adds canonical counters to OpenAI-compatible assistant usage aliases",
       messages: [
         assistantHistoryMessage("done", {
           usage: {
@@ -564,6 +562,8 @@ describe("sanitizeChatHistoryMessages", () => {
             prompt_tokens: 11,
             completion_tokens: 1,
             total_tokens: 12,
+            input: 11,
+            output: 1,
           },
           timestamp: 1,
         }),
