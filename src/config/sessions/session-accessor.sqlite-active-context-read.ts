@@ -433,18 +433,15 @@ export function createSessionTranscriptActiveContextReader(
                     .where("session_id", "=", projection.resolved.sessionId)
                     .where("event_type", "not in", ["custom", "reset", "branch_summary"]);
                   const excluded = eb("active.context_eligible", "=", 0);
-                  // Keep the bulk identity filter for PostgreSQL and legacy windows without facts.
                   if (postgres || !selectedRows.some((row) => row.fact_seq != null)) {
                     return eb.or([
                       excluded,
                       eb("active.event_seq", "not in", ordinary.select("seq")),
                     ]);
                   }
-                  // Selecting event_id keeps SQLite on the sequence index even without statistics.
                   const identity = ordinary
                     .select("event_id")
                     .whereRef("seq", "=", "active.event_seq");
-                  // A missing fact must still reach the guarded payload fallback.
                   return eb
                     .case()
                     .when("facts.dependency_navigation_json", "=", "{}")
