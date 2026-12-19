@@ -192,6 +192,8 @@ describe("provider local service shutdown", () => {
           lease.release();
           await withTestTimeout(stopping.promise, 5_000, "Provider did not enter SIGTERM handler");
           expect(hasManagedProviderLocalServices()).toBe(true);
+          expect(hasManagedProviderLocalServices(new URL(healthUrl).origin)).toBe(true);
+          expect(hasManagedProviderLocalServices("http://unrelated.invalid")).toBe(false);
 
           const stopped = track(stopManagedProviderLocalServices(), "stop");
           const replacement = track(

@@ -1,6 +1,5 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { setImmediate } from "node:timers/promises";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { withMockedPlatform } from "openclaw/plugin-sdk/test-node-mocks";
@@ -38,7 +37,6 @@ afterEach(() => {
 type ProbeOptions = { cwd?: string; signal?: AbortSignal };
 type Callback = (error: unknown, stdout: string, stderr: string) => void;
 
-// Same callback contract as node:child_process execFile, including its abort.
 function mockCommand(listing: () => string | Promise<string>, help = () => PINNED_HELP) {
   execFile.mockImplementation(
     (_file: string, args: string[], options: ProbeOptions, callback: Callback) => {
@@ -52,7 +50,6 @@ function mockCommand(listing: () => string | Promise<string>, help = () => PINNE
   );
 }
 
-// A custom router whose service reads llama.cpp's own config.ini from the test's folder.
 type Service = { command: string; cwd?: string; env: { XDG_CONFIG_HOME: string } };
 async function createService(): Promise<Service> {
   const root = tempDirs.make("llama-server-probe-");
@@ -66,19 +63,16 @@ const lookup = (service: Service, asset?: LlamaServerAsset, platform: NodeJS.Pla
     lookupDirectIoDefault({ command: service.command, asset, localService: service }),
   );
 
-// The Gateway service starts the probe for its router's preset; without a preset it starts none.
 function startGateway(service: Service, preset = true) {
   gateway = new AbortController();
   const localService = { ...service, args: preset ? ["--models-preset", "models.ini"] : [] };
-  withMockedPlatform("linux", () =>
+  return withMockedPlatform("linux", () =>
     startDirectIoProbe({ baseUrl: "", models: [], localService }, gateway.signal),
   );
 }
 
-// No lookup waits: this lets the probe the service started finish, then asks.
 async function answer(service: Service) {
-  startGateway(service);
-  await setImmediate();
+  await startGateway(service);
   return lookup(service);
 }
 
@@ -100,10 +94,8 @@ it.each([
   async ({ platform, asset, command = (file: string) => file, expected }) => {
     const created = await createService();
     const service = { ...created, command: command(created.command) };
-    mockCommand(() => CUDA_LISTING);
-    startGateway(service, false);
-    expect(lookup(service, asset, platform)).toBe(expected);
-    await setImmediate();
+    await startGateway(service, false);
+    expect(await lookup(service, asset, platform)).toBe(expected);
     expect(execFile).not.toHaveBeenCalled();
   },
 );
@@ -117,27 +109,21 @@ it.each([
 ])("answers %s, once its background probe finished", async (_label, listing, help, expected) => {
   const service = await createService();
   mockCommand(listing, help);
-  startGateway(service);
-  expect(lookup(service)).toBeUndefined();
-  await setImmediate();
-  // One probe for the service and the lookup, in the service's launch context, owned by the
-  // Gateway service. The router's arguments are not part of that context.
-  const launch = { timeout: 15_000, env: service.env, signal: gateway.signal };
+  await startGateway(service);
+  const launch = { timeout: 15_000, env: service.env, killSignal: "SIGKILL" };
   const call = [service.command, ["--list-devices"], launch, expect.any(Function)];
   expect(probes(service.command)).toMatchObject([call]);
-  expect(lookup(service)).toBe(expected);
+  expect(await lookup(service)).toBe(expected);
   // A failed probe runs again on the next lookup.
   expect(probes(service.command)).toHaveLength(expected === undefined ? 2 : 1);
 });
 
-// The real-child test below shows a running probe ending with its Gateway service.
 it("starts no probe once its Gateway service has ended", async () => {
   const service = await createService();
   mockCommand(() => CUDA_LISTING);
-  startGateway(service, false);
+  await startGateway(service, false);
   gateway.abort();
-  expect(lookup(service)).toBeUndefined();
-  await setImmediate();
+  expect(await lookup(service)).toBeUndefined();
   expect(execFile).not.toHaveBeenCalled();
   // The next Gateway service starts over.
   expect(await answer(service)).toBe(true);
@@ -149,30 +135,19 @@ it("probes again when the binary's modification time or size or its launch conte
     await fs.writeFile(service.command, contents);
     await fs.utimes(service.command, new Date(modified), new Date(modified));
   };
-  // The first lookup after a change starts a probe; a reused answer would come back at once.
-  const changed = async (next: Service) => {
-    const first = lookup(next);
-    await setImmediate();
-    return first;
-  };
   mockCommand(() => CUDA_LISTING);
   expect(await answer(service)).toBe(true);
   await replace("custom BUILD", "2026-12-02T00:00:00Z");
-  expect(await changed(service)).toBeUndefined();
+  expect(await lookup(service)).toBeUndefined();
   await replace("custom build, CPU only", "2026-12-02T00:00:00Z");
-  expect(await changed(service)).toBeUndefined();
+  expect(await lookup(service)).toBeUndefined();
   const root = path.dirname(service.command);
-  expect(await changed({ ...service, cwd: root })).toBeUndefined();
-  expect(await changed({ ...service, env: { XDG_CONFIG_HOME: root } })).toBeUndefined();
-  expect(lookup(service)).toBe(true);
+  expect(await lookup({ ...service, cwd: root })).toBeUndefined();
+  expect(await lookup({ ...service, env: { XDG_CONFIG_HOME: root } })).toBeUndefined();
+  expect(await lookup(service)).toBe(true);
   expect(probes(service.command)).toHaveLength(5);
 });
 
-// llama.cpp b12774 applies /etc/llama.cpp/config.ini and then
-// ${XDG_CONFIG_HOME:-$HOME/.config}/llama.cpp/config.ini, a relative path from its working
-// directory, before the environment and the command line (common/arg.cpp:738-788,
-// common/common.cpp:1001-1015): the keys above the first section, [default] and [*]
-// (common/preset.cpp:231, 339). A preset line would override them.
 it.each([
   { name: "[default]", contents: "; mine\n[default]\nlm = mmap # keep\n", expected: false },
   { name: "a relative XDG_CONFIG_HOME", contents: "mmap = 1\n", relative: true, expected: false },
@@ -219,8 +194,11 @@ it.skipIf(process.platform === "win32")(
           )
           .once("close", (code, signal) => closed.resolve({ code, signal })),
     );
-    startGateway({ ...service, command, cwd: root });
+    const running = { ...service, command, cwd: root };
+    await startGateway(running);
     await vi.waitFor(() => fs.access(path.join(root, "started")), { timeout: 10_000 });
+    expect(await lookup(running)).toBeUndefined();
+    expect(probes(command)).toHaveLength(1);
     gateway.abort();
     expect(await closed.promise).toEqual({ code: null, signal: "SIGKILL" });
   },

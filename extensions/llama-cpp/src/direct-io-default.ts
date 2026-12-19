@@ -1,4 +1,4 @@
-import fs from "node:fs";
+import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
@@ -14,39 +14,44 @@ const probes = new Map<string, { answer?: boolean }>();
 // The Gateway service's signal: a probe starts only while it is live, and ends with it.
 let owner: AbortSignal | undefined;
 
-export function startDirectIoProbe(provider: ModelProviderConfig, signal: AbortSignal): void {
+export async function startDirectIoProbe(
+  provider: ModelProviderConfig,
+  signal: AbortSignal,
+): Promise<void> {
   owner = signal;
   const service = provider.localService;
   if (service && resolveLlamaCppPresetPath(service)) {
-    lookupDirectIoDefault({ command: service.command, localService: service });
+    await lookupDirectIoDefault({ command: service.command, localService: service });
   }
 }
 
 // llama-server applies these before its environment and command line, so a preset line would
 // override a load mode set there (llama.cpp common_params_apply_system_config). It opens a
 // relative path from its working directory.
-function hasNativeChoice(env: NodeJS.ProcessEnv, cwd = ""): boolean {
+async function hasNativeChoice(env: NodeJS.ProcessEnv, cwd = ""): Promise<boolean> {
   const config = env.XDG_CONFIG_HOME || path.join(env.HOME || os.userInfo().homedir, ".config");
   const files = ["/etc/llama.cpp/config.ini", path.resolve(cwd, config, "llama.cpp", "config.ini")];
-  return files.some((file) => {
+  for (const file of files) {
     try {
-      return hasNativeLoadModeChoice(fs.readFileSync(file, "utf8"));
-    } catch (error) {
-      if (asOptionalRecord(error)?.code === "ENOENT") {
-        return false;
+      if (hasNativeLoadModeChoice(await fs.readFile(file, "utf8"))) {
+        return true;
       }
-      throw error;
+    } catch (error) {
+      if (asOptionalRecord(error)?.code !== "ENOENT") {
+        throw error;
+      }
     }
-  });
+  }
+  return false;
 }
 
 // true: write `load-mode = dio`; false: keep llama.cpp's default; undefined: not known yet.
-// Never waits: a missing answer starts a background probe for the next lookup.
-export function lookupDirectIoDefault(params: {
+// Only filesystem checks are awaited, never the child processes.
+export async function lookupDirectIoDefault(params: {
   command: string;
   asset?: LlamaServerAsset;
   localService?: ModelProviderConfig["localService"];
-}): boolean | undefined {
+}): Promise<boolean | undefined> {
   const { command } = params;
   const { cwd, env: serviceEnv } = params.localService ?? {};
   // Managed builds, CPU or CUDA, keep llama.cpp's default: it was measured only on operators'
@@ -59,13 +64,9 @@ export function lookupDirectIoDefault(params: {
     return false;
   }
   try {
-    const stat = fs.statSync(command, { throwIfNoEntry: false });
-    if (!stat) {
-      // Possibly being replaced.
-      return undefined;
-    }
+    const stat = await fs.stat(command);
     const env = { ...process.env, ...serviceEnv };
-    if (!stat.isFile() || hasNativeChoice(env, cwd)) {
+    if (!stat.isFile() || (await hasNativeChoice(env, cwd))) {
       return false;
     }
     // A downgraded build must not inherit a yes: its router would reject the key at startup.
@@ -87,7 +88,7 @@ export function lookupDirectIoDefault(params: {
     })().catch(() => probes.delete(key)); // The next lookup starts over.
     return undefined;
   } catch {
-    // A config.ini that cannot be read.
+    // Missing binary during replacement or unreadable config.ini.
     return undefined;
   }
 }

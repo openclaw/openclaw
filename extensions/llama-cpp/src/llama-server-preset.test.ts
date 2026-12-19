@@ -190,7 +190,7 @@ describe("managed direct I/O load mode default", () => {
     ["a no adds none", undefined, false, WITHOUT],
     ["a no removes it", WRITTEN, false, WITHOUT],
     ["an unknown answer adds none", undefined, undefined, WITHOUT],
-    ["an unknown answer keeps it", WRITTEN, undefined, WRITTEN],
+    ["a cold start discards an unverified default", WRITTEN, undefined, WITHOUT],
   ])("%s, then leaves the preset as it is", (_name, existing, answer, expected) => {
     const preset = configureChat(existing, { defaultDirectIo: answer });
     expect(preset).toBe(existing === undefined ? expected.replace(GLOBAL, "") : expected);
@@ -226,11 +226,12 @@ describe("managed direct I/O load mode default", () => {
     expect(configureChat(WITHOUT, { ...rebuild, defaultDirectIo: true, routerTracked: true })).toBe(
       WITHOUT,
     );
-    expect(configureChat(WRITTEN, { ...rebuild, defaultDirectIo: undefined })).toBe(WRITTEN);
+    expect(
+      configureChat(WRITTEN, { ...rebuild, routerTracked: true, defaultDirectIo: undefined }),
+    ).toBe(WRITTEN);
     const chosen = after("load-mode = mmap")(WITHOUT);
     expect(configureChat(chosen, { ...rebuild, defaultDirectIo: true })).toBe(chosen);
-    // A no rebuilds the section as before.
-    expect(configureChat(chosen, { ...rebuild, defaultDirectIo: false })).toBe(WITHOUT);
+    expect(configureChat(chosen, { ...rebuild, defaultDirectIo: false })).toBe(chosen);
     // llama.cpp reads the alias whose raw name sorts last: [chat:q4], not [chat:Q4]. A load
     // setting also counts under its short name.
     const aliases = configureChat("[chat:Q4]\nmlock = true\n\n[chat:q4]\nlm = mmap\n", {

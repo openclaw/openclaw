@@ -82,8 +82,6 @@ const modelPromises = new Map<string, Promise<string>>();
 const log = createSubsystemLogger("llama-cpp");
 const recoveries = new Map<string, Promise<"recovered" | "cancelled">>();
 const resolvedModelArtifacts = new Map<string, ModelArtifact>();
-// Presets this Gateway process prepared for a router.
-const routerPresets = new Set<string>();
 type PresetRevision = {
   preset: string;
   applied?: string;
@@ -452,8 +450,11 @@ async function updatePreset(
       }
       throw error;
     });
-    // A router of this process may read the preset until the host has no local service left.
-    const routerTracked = routerPresets.has(presetPath) && hasManagedProviderLocalServices();
+    // Different origins can share a preset. Only a live reader defers the default.
+    const routerTracked = [...presetRevisions].some(
+      ([origin, revision]) =>
+        revision.preset.startsWith(`${presetPath}\0`) && hasManagedProviderLocalServices(origin),
+    );
     let next = buildLlamaServerPreset(existing ?? params.initialContents, {
       ...params,
       routerTracked,
@@ -478,7 +479,6 @@ async function updatePreset(
     if (!reconcileOrigin) {
       return {};
     }
-    routerPresets.add(presetPath);
     const revision: PresetRevision = presetRevisions.get(reconcileOrigin) ?? { preset: "" };
     revision.preset = `${presetPath}\0${next}`;
     const file = params.embeddingModelPath;
@@ -819,7 +819,7 @@ export async function prepareManagedLlamaServer(params: {
   try {
     presetUpdate = await updatePreset(presetPath, {
       signal: params.signal,
-      defaultDirectIo: lookupDirectIoDefault({ ...params, command, asset }),
+      defaultDirectIo: await lookupDirectIoDefault({ ...params, command, asset }),
       chatModel: params.chatModel,
       configuredChatModelIds: params.configuredChatModelIds,
       embeddingModelPath: params.embeddingModelPath,

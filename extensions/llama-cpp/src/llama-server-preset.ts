@@ -204,22 +204,14 @@ function updateDirectIoDefault(
   if (!wanted && !section.includes(MANAGED_DIRECT_IO_LINE)) {
     return section;
   }
-  const userChoice = readLoadSettings(section).some((line) => !isManagedDirectIoLine(line));
-  if (wanted === undefined && !userChoice) {
+  const settings = readLoadSettings(section);
+  if (settings.some((line) => !isManagedDirectIoLine(line)) || wanted === false) {
+    return withoutDirectIoDefault(section);
+  }
+  if (!wanted || settings.length === 1) {
     return section;
   }
-  let missing = wanted === true && !userChoice;
-  const contents = section.replace(PRESET_SETTING_PATTERN, (line: string) => {
-    if (!isManagedDirectIoLine(line)) {
-      return line;
-    }
-    const kept = missing ? line : "";
-    missing = false;
-    return kept;
-  });
-  if (!missing) {
-    return contents;
-  }
+  const contents = settings.length ? withoutDirectIoDefault(section) : section;
   const separator = /(?:\r\n|\n|\r)[ \t\r\n]*$/u.exec(contents);
   return (
     contents.slice(0, separator?.index ?? contents.length) +
@@ -415,7 +407,12 @@ export function buildLlamaServerPreset(
         (configuredIds && !configuredIds.has(normalizePresetName(id))))
     ) {
       if (rebuilt.has(id)) {
-        carried.set(normalizePresetName(id), section);
+        carried.set(
+          normalizePresetName(id),
+          readLoadSettings(section)
+            .map((line) => withoutLineEnding(line) + newline)
+            .join(""),
+        );
       }
       sections.delete(id);
     }
@@ -475,16 +472,11 @@ export function buildLlamaServerPreset(
     if (name === "*" || name === DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID) {
       continue;
     }
-    const previous = carried.get(normalizePresetName(name));
-    const loadSettings =
-      previous && directIo !== false
-        ? readLoadSettings(previous).map((line) => withoutLineEnding(line) + newline)
-        : [];
-    // A router reloads a changed preset and stops the models it reloads. While one reads this
-    // preset, a yes adds the line only to a section this update creates.
-    const wanted =
-      directIo && params.routerTracked && (previous || retained.has(name)) ? undefined : directIo;
-    sections.set(name, updateDirectIoDefault(section + loadSettings.join(""), wanted, newline));
+    const id = normalizePresetName(name);
+    // Changing a live section reloads the model. A cold start needs positive support.
+    const live = params.routerTracked && (carried.has(id) || retained.has(name));
+    const wanted = live && directIo !== false ? undefined : directIo === true;
+    sections.set(name, updateDirectIoDefault(section + (carried.get(id) ?? ""), wanted, newline));
   }
   const embeddingPath =
     params.embeddingModelPath ??

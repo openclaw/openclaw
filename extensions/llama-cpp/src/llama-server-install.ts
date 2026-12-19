@@ -378,36 +378,36 @@ export async function runServerCommand(
   signal?: AbortSignal,
   timeoutMs = PROBE_TIMEOUT_MS,
   formatError: (error: Error, stderr: string) => Error = formatRuntimeDependencyError,
-  launch?: { cwd?: string; env: NodeJS.ProcessEnv; killSignal?: NodeJS.Signals },
+  launch?: { cwd?: string; env: NodeJS.ProcessEnv; killSignal: NodeJS.Signals },
 ): Promise<string> {
   return await new Promise((resolve, reject) => {
-    let child: ReturnType<typeof execFile> | undefined;
-    const killSignal = launch?.killSignal;
-    // execFile applies killSignal only to its timeout. An abort sends SIGTERM and cancels the
-    // timeout, so a child that ignores SIGTERM would outlive it. Register before execFile.
-    const kill =
-      signal && killSignal ? addAbortListener(signal, () => child?.kill(killSignal)) : undefined;
-    try {
-      child = execFile(
-        command,
-        args,
-        { ...launch, timeout: timeoutMs, signal, windowsHide: true },
-        (error, stdout, stderr) => {
-          kill?.[Symbol.dispose]();
-          if (error) {
-            reject(
-              signal?.aborted
-                ? toErrorObject(signal.reason, "Installation cancelled")
-                : formatError(error, stderr),
-            );
-          } else {
-            resolve(`${stdout}${stderr}`.trim());
-          }
-        },
-      );
-    } catch (error) {
-      kill?.[Symbol.dispose]();
-      throw error;
+    if (launch) {
+      signal?.throwIfAborted();
+    }
+    // execFile abort sends SIGTERM even with a custom timeout signal. Own cancellation
+    // for background probes so a server ignoring SIGTERM cannot outlive the Gateway.
+    let kill: ReturnType<typeof addAbortListener> | undefined;
+    const child = execFile(
+      command,
+      args,
+      { ...launch, timeout: timeoutMs, signal: launch ? undefined : signal, windowsHide: true },
+      (error, stdout, stderr) => {
+        kill?.[Symbol.dispose]();
+        if (error) {
+          reject(
+            signal?.aborted
+              ? toErrorObject(signal.reason, "Installation cancelled")
+              : formatError(error, stderr),
+          );
+        } else {
+          resolve(`${stdout}${stderr}`.trim());
+        }
+      },
+    );
+    if (launch && signal) {
+      kill = addAbortListener(signal, () => {
+        child?.kill(launch.killSignal);
+      });
     }
   });
 }
