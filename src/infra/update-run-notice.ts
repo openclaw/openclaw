@@ -1,8 +1,8 @@
 import { UPDATE_RUN_PHASES } from "../../packages/gateway-protocol/src/update-run-vocabulary.js";
 import {
   formatSharedInstallGatewayFailure,
+  formatUpdateFailureCause,
   selectUpdateFailureReportSteps,
-  UPDATE_DESTINATION_RECOVERY,
 } from "./update-failure-facts-format.js";
 import {
   isAcknowledgedAbandonedUpdateRun,
@@ -149,21 +149,22 @@ export function renderUpdateRunSummary(
       const end = lines.findIndex(
         (line, index) => cause !== -1 && index > cause && /^…$|^\[openclaw\] /u.test(line),
       );
+      const marked = (line: string, index: number) =>
+        index > end && /[Ee]rror|ERROR|^E[A-Z]{3,}\b/u.test(line);
+      const last = lines.some(marked)
+        ? -1
+        : lines.findLastIndex((line) => line.trim() && !/^\[openclaw\] /u.test(line));
       return lines
         .filter(
           (line, index) =>
             index >= cause &&
-            (end === -1 || index < end || /[Ee]rror|ERROR|^E[A-Z]{3,}\b/u.test(line)) &&
+            (end === -1 || index < end || index === last || marked(line, index)) &&
             !/^\s+at |^Node\.js v\d/u.test(line),
         )
         .map((line) => line.replace(ERROR_LINE, ""))
         .join(" ");
     });
-    const facts = (step.failureFacts ?? []).map(
-      (fact) =>
-        `${fact.affectedKey ? `${fact.affectedKey}: ` : ""}${fact.message ?? (fact.destination ? UPDATE_DESTINATION_RECOVERY : "")}`,
-    );
-    values.push(...raw, ...facts);
+    values.push(...raw, ...(step.failureFacts ?? []).map(formatUpdateFailureCause));
   }
   const diagnostics = new Set<string>();
   for (const value of [...values, run.verification?.rollbackOutcome?.reason ?? ""]) {

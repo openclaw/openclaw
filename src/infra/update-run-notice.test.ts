@@ -314,6 +314,64 @@ describe("update conversation notices", () => {
     );
   });
 
+  it("keeps the final build line after a truncated excerpt", () => {
+    const text = renderUpdateRunSummary({
+      status: "failed",
+      reason: "build-failed",
+      steps: [
+        {
+          step: "staging",
+          status: "failed",
+          detail:
+            "Error: Build failed\n    at build (/opt/x.js:1:1)\n…\nwarning: unused\nsrc/broken.ts:1:30 Unexpected token",
+        },
+      ],
+    });
+    expect(text.split("\n")[1]).toBe(
+      "Update failed while preparing the update. Build failed src/broken.ts:1:30 Unexpected token",
+    );
+  });
+
+  it("keeps structured recovery facts in the failure summary", () => {
+    const text = renderUpdateRunSummary({
+      status: "failed",
+      reason: "plugin-load-failed",
+      steps: [
+        {
+          step: "staging",
+          status: "failed",
+          failureFacts: [
+            {
+              check: "candidate",
+              code: "plugin-load",
+              pluginId: "acme",
+              message: "plugin load failed",
+            },
+            {
+              check: "npm",
+              code: "destination",
+              message: "Use the destination's owning installation",
+              destination: {
+                ownership: "foreign",
+                cause: "package-mismatch",
+                destinationKind: "npm-global",
+                prefix: "/usr/local",
+                packageRoot: null,
+                runningRoot: "/opt/other",
+                runningPrefix: null,
+                launcher: null,
+                launcherTarget: null,
+              },
+            },
+          ],
+        },
+      ],
+    });
+    expect(text).toContain("plugin acme: plugin load failed");
+    expect(text).toContain("ownership foreign; cause package-mismatch");
+    expect(text).toContain("running install `/opt/other`");
+  });
+
   it.each([
     ["runtime-artifact-publication", "runtime-artifact-publication"],
     ["service-restart-failed", "shared-install-gateway"],

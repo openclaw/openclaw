@@ -66,6 +66,16 @@ export function formatSharedInstallGatewayFailure(run: {
     .join(" ");
 }
 
+export function formatUpdateFailureCause(fact: UpdateFailureFact): string {
+  const subject = [fact.pluginId && `plugin ${fact.pluginId}`, fact.affectedKey, fact.location]
+    .filter(Boolean)
+    .join(", ");
+  const message = fact.destination
+    ? formatUpdateDestinationFailure(fact.destination)
+    : fact.message;
+  return `${subject && message ? `${subject}: ` : subject}${message ?? ""}${fact.leaseLoss ? `; ${formatStateLeaseLoss(fact.leaseLoss)}` : ""}`;
+}
+
 export function formatUpdateFailureFact(fact: UpdateFailureFact): string {
   const message = fact.destination
     ? formatUpdateDestinationFailure(fact.destination)
