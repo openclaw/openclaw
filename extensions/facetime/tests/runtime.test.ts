@@ -54,11 +54,16 @@ function outgoingCall(
 describe("FaceTime runtime call sequencing", () => {
   beforeEach(resetRuntimeTestState);
 
-  it("answers muted after suppression, then waits for provider and route readiness", async () => {
+  it("keeps ringing until the provider connects, then answers muted before route readiness", async () => {
     const order: string[] = [];
+    let releaseProvider = () => {};
     let releaseReadiness = () => {};
     const talk = createTalkDriver({
       order,
+      providerConnected: () =>
+        new Promise<void>((resolve) => {
+          releaseProvider = resolve;
+        }),
       readyForAudio: () =>
         new Promise<void>((resolve) => {
           releaseReadiness = resolve;
@@ -97,9 +102,24 @@ describe("FaceTime runtime call sequencing", () => {
     const runtime = await createRuntime();
 
     void mocks.helperParams?.onMessage(incomingCall());
+    await vi.waitFor(() => expect(order).toContain("suppression-ready"));
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+
+    expect(mocks.helper.answerCall).not.toHaveBeenCalled();
+    expect(order).toEqual(["suppression-ready", "provider-readiness"]);
+    expect(talk.readyForAudio).not.toHaveBeenCalled();
+
+    releaseProvider();
     await vi.waitFor(() => expect(talk.readyForAudio).toHaveBeenCalledOnce());
 
-    expect(order).toEqual(["suppression-ready", "answer-muted", "provider-and-route-readiness"]);
+    expect(order).toEqual([
+      "suppression-ready",
+      "provider-readiness",
+      "answer-muted",
+      "provider-and-route-readiness",
+    ]);
     expect(mocks.helper.setMuted).not.toHaveBeenCalled();
     expect(mocks.helper.startTransmission).not.toHaveBeenCalled();
     expect(talk.activate).not.toHaveBeenCalled();
@@ -108,6 +128,7 @@ describe("FaceTime runtime call sequencing", () => {
     await vi.waitFor(() => expect(talk.activate).toHaveBeenCalledOnce());
     expect(order).toEqual([
       "suppression-ready",
+      "provider-readiness",
       "answer-muted",
       "provider-and-route-readiness",
       "unmute",
@@ -116,6 +137,458 @@ describe("FaceTime runtime call sequencing", () => {
     ]);
     await runtime.stop();
   });
+
+  it("answers muted when the provider is still connecting after the pickup grace", async () => {
+    try {
+      let releaseProvider = () => {};
+      let releaseReadiness = () => {};
+      const talk = createTalkDriver({
+        providerConnected: () => {
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+          return new Promise<void>((resolve) => {
+            releaseProvider = resolve;
+          });
+        },
+        readyForAudio: () =>
+          new Promise<void>((resolve) => {
+            releaseReadiness = resolve;
+          }),
+      });
+      mocks.startTalk.mockResolvedValueOnce(talk);
+      const runtime = await createRuntime();
+
+      void mocks.helperParams?.onMessage(incomingCall());
+      while (!talk.providerConnected.mock.calls.length) {
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+      }
+      await vi.advanceTimersByTimeAsync(3_999);
+      expect(mocks.helper.answerCall).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(talk.readyForAudio).toHaveBeenCalledOnce();
+      expect(mocks.helper.answerCall).toHaveBeenCalledOnce();
+      expect(mocks.helper.setMuted).not.toHaveBeenCalled();
+      expect(talk.activate).not.toHaveBeenCalled();
+
+      releaseProvider();
+      releaseReadiness();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(talk.activate).toHaveBeenCalledOnce();
+      expect(mocks.helper.answerCall).toHaveBeenCalledOnce();
+      expect(mocks.helper.leaveCall).not.toHaveBeenCalled();
+      vi.useRealTimers();
+      await runtime.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  describe("bounds the provider pickup grace by the native route deadline", () => {
+    const failingCarrierInspection = () =>
+      mocks.helper.inspectCall.mockResolvedValue(
+        helperResult([
+          { outcome: "present", found: true, call_uuid: "call-1" },
+          { outcome: "absent", found: false },
+        ]),
+      );
+    const yieldUntil = async (condition: () => boolean) => {
+      while (!condition()) {
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+      }
+    };
+
+    it.each([
+      ["ample time", 20_000, 4_000],
+      ["less than the full grace", 8_000, 2_000],
+    ])(
+      "%s: answers when the provider connects within the grace",
+      async (_label, remaining, grace) => {
+        try {
+          const provider = Promise.withResolvers<void>();
+          const talk = createTalkDriver({
+            nativeRouteRemainingMs: remaining,
+            providerConnected: async () => {
+              vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+              await provider.promise;
+            },
+          });
+          mocks.startTalk.mockResolvedValueOnce(talk);
+          const runtime = await createRuntime();
+
+          void mocks.helperParams?.onMessage(incomingCall());
+          await yieldUntil(() => talk.providerConnected.mock.calls.length > 0);
+          await vi.advanceTimersByTimeAsync(grace - 500);
+          expect(mocks.helper.answerCall).not.toHaveBeenCalled();
+
+          provider.resolve();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(mocks.helper.answerCall).toHaveBeenCalledOnce();
+          expect(talk.activate).toHaveBeenCalledOnce();
+          expect(mocks.helper.leaveCall).not.toHaveBeenCalled();
+          vi.useRealTimers();
+          await runtime.stop();
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it.each([
+      ["ample time", 20_000, 4_000],
+      ["less than the full grace", 8_000, 2_000],
+    ])("%s: answers muted when the provider is late", async (_label, remaining, grace) => {
+      try {
+        const provider = Promise.withResolvers<void>();
+        const readiness = Promise.withResolvers<void>();
+        const talk = createTalkDriver({
+          nativeRouteRemainingMs: remaining,
+          providerConnected: async () => {
+            vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+            await provider.promise;
+          },
+          readyForAudio: async () => await readiness.promise,
+        });
+        mocks.startTalk.mockResolvedValueOnce(talk);
+        const runtime = await createRuntime();
+
+        void mocks.helperParams?.onMessage(incomingCall());
+        await yieldUntil(() => talk.providerConnected.mock.calls.length > 0);
+        await vi.advanceTimersByTimeAsync(grace - 10);
+        expect(mocks.helper.answerCall).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(10);
+        expect(mocks.helper.answerCall).toHaveBeenCalledOnce();
+        expect(mocks.helper.setMuted).not.toHaveBeenCalled();
+        expect(talk.activate).not.toHaveBeenCalled();
+
+        provider.resolve();
+        readiness.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(talk.activate).toHaveBeenCalledOnce();
+        expect(mocks.helper.leaveCall).not.toHaveBeenCalled();
+        vi.useRealTimers();
+        await runtime.stop();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each([
+      ["ample time", 20_000, 4_000],
+      ["less than the full grace", 8_000, 2_000],
+    ])(
+      "%s: does not answer when the provider fails within the grace",
+      async (_label, remaining, grace) => {
+        let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined;
+        try {
+          const providerError = new Error("provider connect failed");
+          const failProvider = Promise.withResolvers<void>();
+          let reportFailure: ((error: Error) => Promise<boolean>) | undefined;
+          const talk = createTalkDriver({
+            nativeRouteRemainingMs: remaining,
+            providerConnected: async () => {
+              vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+              await failProvider.promise;
+              void talk.suspendMedia();
+              await reportFailure?.(providerError);
+              throw providerError;
+            },
+          });
+          mocks.startTalk.mockImplementationOnce(
+            async (params: { onFailure: (error: Error) => Promise<boolean> }) => {
+              reportFailure = params.onFailure;
+              return talk;
+            },
+          );
+          failingCarrierInspection();
+          runtime = await createRuntime();
+
+          const ringing = mocks.helperParams?.onMessage(incomingCall());
+          await yieldUntil(() => talk.providerConnected.mock.calls.length > 0);
+          await vi.advanceTimersByTimeAsync(grace - 200);
+          failProvider.resolve();
+          await vi.advanceTimersByTimeAsync(300);
+          vi.useRealTimers();
+          await ringing;
+
+          expect(mocks.helper.answerCall).not.toHaveBeenCalled();
+          expect(mocks.helper.leaveCall).toHaveBeenCalledOnce();
+          expect((await runtime.status()).calls).toMatchObject([
+            { callUUID: "call-1", carrierHangupPending: true },
+          ]);
+        } finally {
+          vi.useRealTimers();
+          mocks.helper.inspectCall.mockResolvedValue(completeAbsence());
+          await runtime?.stop();
+        }
+      },
+    );
+
+    it.each([
+      ["less than the route reserve", 5_000],
+      ["already past the deadline", -1_000],
+    ])("%s: answers muted at once when the provider is ready", async (_label, remaining) => {
+      const talk = createTalkDriver({ nativeRouteRemainingMs: remaining });
+      mocks.startTalk.mockResolvedValueOnce(talk);
+      const runtime = await createRuntime();
+
+      await mocks.helperParams?.onMessage(incomingCall());
+
+      expect(talk.providerConnected).not.toHaveBeenCalled();
+      expect(mocks.helper.answerCall).toHaveBeenCalledOnce();
+      expect(talk.activate).toHaveBeenCalledOnce();
+      expect(mocks.helper.leaveCall).not.toHaveBeenCalled();
+      await runtime.stop();
+    });
+
+    it.each([
+      ["less than the route reserve", 5_000],
+      ["already past the deadline", -1_000],
+    ])(
+      "%s: answers muted at once without waiting for a late provider",
+      async (_label, remaining) => {
+        const readiness = Promise.withResolvers<void>();
+        const talk = createTalkDriver({
+          nativeRouteRemainingMs: remaining,
+          providerConnected: async () => await new Promise<void>(() => {}),
+          readyForAudio: async () => await readiness.promise,
+        });
+        mocks.startTalk.mockResolvedValueOnce(talk);
+        const runtime = await createRuntime();
+
+        const ringing = mocks.helperParams?.onMessage(incomingCall());
+        await vi.waitFor(() => expect(mocks.helper.answerCall).toHaveBeenCalledOnce(), {
+          timeout: 500,
+        });
+        expect(talk.providerConnected).not.toHaveBeenCalled();
+        expect(talk.readyForAudio).toHaveBeenCalledOnce();
+        expect(mocks.helper.setMuted).not.toHaveBeenCalled();
+        expect(talk.activate).not.toHaveBeenCalled();
+
+        readiness.resolve();
+        await ringing;
+        expect(talk.activate).toHaveBeenCalledOnce();
+        expect(mocks.helper.leaveCall).not.toHaveBeenCalled();
+        await runtime.stop();
+      },
+    );
+
+    it.each([
+      ["less than the route reserve", 5_000],
+      ["already past the deadline", -1_000],
+    ])(
+      "%s: leaves a provider failure after the muted answer to call control",
+      async (_label, remaining) => {
+        let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined;
+        try {
+          const providerError = new Error("provider connect failed");
+          let reportFailure: ((error: Error) => Promise<boolean>) | undefined;
+          const talk = createTalkDriver({
+            nativeRouteRemainingMs: remaining,
+            readyForAudio: async () => {
+              void talk.suspendMedia();
+              await reportFailure?.(providerError);
+              throw providerError;
+            },
+          });
+          mocks.startTalk.mockImplementationOnce(
+            async (params: { onFailure: (error: Error) => Promise<boolean> }) => {
+              reportFailure = params.onFailure;
+              return talk;
+            },
+          );
+          failingCarrierInspection();
+          runtime = await createRuntime();
+
+          const ringing = mocks.helperParams?.onMessage(incomingCall());
+          await vi.waitFor(() => expect(mocks.helper.leaveCall).toHaveBeenCalledOnce(), {
+            timeout: 500,
+          });
+          await ringing;
+
+          expect(talk.providerConnected).not.toHaveBeenCalled();
+          expect(mocks.helper.answerCall).toHaveBeenCalledOnce();
+          expect(mocks.helper.leaveCall).toHaveBeenCalledOnce();
+          expect(talk.activate).not.toHaveBeenCalled();
+          expect((await runtime.status()).calls).toMatchObject([
+            { callUUID: "call-1", carrierHangupPending: true },
+          ]);
+        } finally {
+          mocks.helper.inspectCall.mockResolvedValue(completeAbsence());
+          await runtime?.stop();
+        }
+      },
+    );
+  });
+
+  it("leaves carrier cleanup to call control when the provider fails just before the pickup grace and teardown stalls", async () => {
+    let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined;
+    const failProvider = Promise.withResolvers<void>();
+    const teardown = Promise.withResolvers<void>();
+    try {
+      const providerError = new Error("provider connect failed");
+      let reportFailure: ((error: Error) => Promise<boolean>) | undefined;
+      const talk = createTalkDriver({
+        providerConnected: async () => {
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+          await failProvider.promise;
+          // Same order as the driver: start suspension, report, then await teardown.
+          void talk.suspendMedia();
+          await reportFailure?.(providerError);
+          await teardown.promise;
+          throw providerError;
+        },
+      });
+      mocks.startTalk.mockImplementationOnce(
+        async (params: { onFailure: (error: Error) => Promise<boolean> }) => {
+          reportFailure = params.onFailure;
+          return talk;
+        },
+      );
+      mocks.helper.inspectCall.mockResolvedValue(
+        helperResult([
+          { outcome: "present", found: true, call_uuid: "call-1" },
+          { outcome: "absent", found: false },
+        ]),
+      );
+      runtime = await createRuntime();
+
+      const ringing = mocks.helperParams?.onMessage(incomingCall());
+      while (!talk.providerConnected.mock.calls.length) {
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+      }
+      await vi.advanceTimersByTimeAsync(3_999);
+      failProvider.resolve();
+      await vi.advanceTimersByTimeAsync(1);
+      vi.useRealTimers();
+      await ringing;
+
+      expect(talk.providerConnected).toHaveBeenCalledOnce();
+      expect(mocks.helper.answerCall).not.toHaveBeenCalled();
+      expect(mocks.helper.safetyMute).toHaveBeenCalledOnce();
+      expect(mocks.helper.leaveCall).toHaveBeenCalledOnce();
+      expect(talk.close).not.toHaveBeenCalled();
+      expect((await runtime.status()).calls).toMatchObject([
+        { callUUID: "call-1", carrierHangupPending: true },
+      ]);
+    } finally {
+      vi.useRealTimers();
+      mocks.helper.inspectCall.mockResolvedValue(completeAbsence());
+      teardown.resolve();
+      await runtime?.stop();
+    }
+  });
+
+  it("keeps carrier cleanup pending when the provider fails to connect while ringing", async () => {
+    let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined;
+    try {
+      const providerError = new Error("provider connect failed");
+      let reportFailure: ((error: Error) => Promise<boolean>) | undefined;
+      const talk = createTalkDriver({
+        providerConnected: async () => {
+          if (await reportFailure?.(providerError)) {
+            await talk.close();
+          }
+          throw providerError;
+        },
+      });
+      mocks.startTalk.mockImplementationOnce(
+        async (params: { onFailure: (error: Error) => Promise<boolean> }) => {
+          reportFailure = params.onFailure;
+          return talk;
+        },
+      );
+      mocks.helper.inspectCall.mockResolvedValue(
+        helperResult([
+          { outcome: "present", found: true, call_uuid: "call-1" },
+          { outcome: "absent", found: false },
+        ]),
+      );
+      runtime = await createRuntime();
+
+      await mocks.helperParams?.onMessage(incomingCall());
+
+      expect(talk.providerConnected).toHaveBeenCalledOnce();
+      expect(mocks.helper.answerCall).not.toHaveBeenCalled();
+      expect(talk.readyForAudio).not.toHaveBeenCalled();
+      expect(mocks.helper.leaveCall).toHaveBeenCalledOnce();
+      expect(talk.close).not.toHaveBeenCalled();
+      expect((await runtime.status()).calls).toMatchObject([
+        { callUUID: "call-1", carrierHangupPending: true },
+      ]);
+
+      mocks.helper.inspectCall.mockResolvedValue(completeAbsence());
+      await vi.waitFor(
+        async () => {
+          expect((await runtime?.status())?.calls).toEqual([]);
+        },
+        { timeout: 3_000 },
+      );
+      expect(talk.close).toHaveBeenCalled();
+    } finally {
+      mocks.helper.inspectCall.mockResolvedValue(completeAbsence());
+      await runtime?.stop();
+    }
+  });
+
+  it.each([
+    ["the same carrier", "call-1"],
+    ["a replacement carrier", "replacement-call"],
+  ])(
+    "leaves pickup to %s that becomes active while the provider connects",
+    async (_label, activeCallUUID) => {
+      let releaseProvider = () => {};
+      let releaseReadiness = () => {};
+      const talk = createTalkDriver({
+        providerConnected: () =>
+          new Promise<void>((resolve) => {
+            releaseProvider = resolve;
+          }),
+        readyForAudio: () =>
+          new Promise<void>((resolve) => {
+            releaseReadiness = resolve;
+          }),
+      });
+      mocks.startTalk.mockResolvedValueOnce(talk);
+      const runtime = await createRuntime();
+
+      const ringing = mocks.helperParams?.onMessage(
+        incomingCall(4, { conversation_uuid: "conversation-1" }),
+      );
+      await vi.waitFor(() => expect(talk.providerConnected).toHaveBeenCalledOnce());
+
+      void mocks.helperParams?.onMessage(
+        incomingCall(1, { call_uuid: activeCallUUID, conversation_uuid: "conversation-1" }),
+      );
+      await vi.waitFor(() => expect(talk.readyForAudio).toHaveBeenCalledOnce());
+
+      releaseProvider();
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 0);
+      });
+      expect(mocks.helper.answerCall).not.toHaveBeenCalled();
+      expect(mocks.helper.leaveCall).not.toHaveBeenCalled();
+      expect(talk.close).not.toHaveBeenCalled();
+
+      releaseReadiness();
+      await vi.waitFor(() => expect(talk.activate).toHaveBeenCalledOnce());
+      expect(mocks.helper.setMuted).toHaveBeenCalledWith(activeCallUUID, false);
+      expect(mocks.helper.startTransmission).toHaveBeenCalledWith(activeCallUUID);
+      expect(mocks.helper.answerCall).not.toHaveBeenCalled();
+      expect(mocks.helper.leaveCall).not.toHaveBeenCalled();
+      await ringing;
+      expect((await runtime.status()).calls).toMatchObject([
+        { callUUID: "call-1", phase: "active", carrierMode: "active" },
+      ]);
+      await runtime.stop();
+    },
+  );
 
   it("targets the replacement outbound carrier while preserving the call lifecycle identity", async () => {
     let releaseReadiness = () => {};

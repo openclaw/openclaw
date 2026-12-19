@@ -241,8 +241,12 @@ export function isIncomingRingingCall(event: FaceTimeCallStatusEvent): boolean {
   );
 }
 
+export function isActiveCallStatus(callStatus: number | undefined): boolean {
+  return callStatus === TU_CALL_STATUS.active;
+}
+
 export function isActiveCall(event: FaceTimeCallStatusEvent): boolean {
-  return event.data.call_status === TU_CALL_STATUS.active;
+  return isActiveCallStatus(event.data.call_status);
 }
 
 export function isOutgoingRingingCall(event: FaceTimeCallStatusEvent): boolean {

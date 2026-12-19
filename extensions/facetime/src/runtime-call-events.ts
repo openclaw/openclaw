@@ -1,7 +1,9 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { RuntimeLogger } from "openclaw/plugin-sdk/plugin-runtime";
+import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import {
   isActiveCall,
+  isActiveCallStatus,
   isEndedCall,
   isIncomingRingingCall,
   isOutgoingRingingCall,
@@ -27,6 +29,9 @@ import {
   updateCallStatus,
   type FaceTimeCallRegistry,
 } from "./runtime-state.js";
+
+const PROVIDER_PICKUP_GRACE_MS = 4_000;
+const NATIVE_ROUTE_PICKUP_RESERVE_MS = 6_000;
 
 export function createFaceTimeCallEventHandler(params: {
   calls: FaceTimeCallRegistry;
@@ -154,12 +159,45 @@ export function createFaceTimeCallEventHandler(params: {
     let answerAttempted = false;
     try {
       await params.callControl.startCallTalk(call);
+      const talk = call.talk;
+      const providerGraceMs = talk
+        ? Math.min(
+            PROVIDER_PICKUP_GRACE_MS,
+            talk.nativeRouteDeadline - performance.now() - NATIVE_ROUTE_PICKUP_RESERVE_MS,
+          )
+        : 0;
+      const providerReady =
+        !talk ||
+        (providerGraceMs > 0 &&
+          (await raceWithTimeout(
+            talk.providerConnected().then(() => true),
+            providerGraceMs,
+            () => false,
+            { ref: false },
+          )));
       if (
         call.lifecycleAbort.signal.aborted ||
         params.calls.active !== call ||
         call.carrierHangupPending
       ) {
         throw new Error("FaceTime call closed before answer");
+      }
+      if (!providerReady) {
+        params.logger.info(
+          providerGraceMs > 0
+            ? "[facetime] answering muted while the realtime provider is still connecting"
+            : "[facetime] answering muted without a provider grace; the native route deadline is near",
+        );
+      }
+      if (
+        call.phase !== "ringing" ||
+        call.carrierCallUUID !== callUUID ||
+        isActiveCallStatus(call.callStatus)
+      ) {
+        params.logger.info(
+          "[facetime] skipped answer; the FaceTime call became active while the provider connected",
+        );
+        return;
       }
       const generation = call.beginAnswering();
       answerAttempted = true;
@@ -173,6 +211,9 @@ export function createFaceTimeCallEventHandler(params: {
       params.logger.info("[facetime] answered authorized FaceTime call");
     } catch (error) {
       params.logger.warn(`[facetime] failed to answer FaceTime call: ${formatErrorMessage(error)}`);
+      if (call.talk && call.carrierHangupPending) {
+        return;
+      }
       if (answerAttempted) {
         await params.callControl.attemptCarrierHangup(call, "answer-failed");
         return;

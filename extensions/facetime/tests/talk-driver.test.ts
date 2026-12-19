@@ -119,6 +119,64 @@ describe("FaceTime talk driver lifecycle", () => {
     expect(driver.realtimeActive()).toBe(true);
   });
 
+  it("dates the native route deadline from before the capture process starts", async () => {
+    const suppression = createDeferred<void>();
+    mocks.pump.suppressionReady.mockReturnValueOnce(suppression.promise);
+    const beforeStart = performance.now();
+    const starting = startFaceTimeTalkDriver(startParams());
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    suppression.resolve();
+    const driver = await starting;
+
+    expect(driver.nativeRouteDeadline).toBeGreaterThanOrEqual(beforeStart + 10_000);
+    expect(driver.nativeRouteDeadline).toBeLessThan(beforeStart + 10_050);
+  });
+
+  it("reports provider connection without waiting for microphone routing", async () => {
+    const connect = createDeferred<void>();
+    const route = createDeferred<void>();
+    mocks.bridge.connect.mockReturnValueOnce(connect.promise);
+    mocks.pump.routeReady.mockReturnValueOnce(route.promise);
+    const driver = await startFaceTimeTalkDriver(startParams());
+    let connected = false;
+    const providerConnected = driver.providerConnected().then(() => {
+      connected = true;
+    });
+
+    await vi.waitFor(() => expect(mocks.bridge.connect).toHaveBeenCalledOnce());
+    connect.resolve();
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+    expect(connected).toBe(false);
+
+    mocks.sessionParams?.onReady();
+    await providerConnected;
+    expect(connected).toBe(true);
+    expect(mocks.pump.routeReady).not.toHaveBeenCalled();
+    route.resolve();
+  });
+
+  it("reports a provider startup failure before media teardown settles", async () => {
+    const connect = createDeferred<void>();
+    const bridgeClose = createDeferred<void>();
+    mocks.bridge.connect.mockReturnValueOnce(connect.promise);
+    mocks.bridge.close.mockReturnValueOnce(bridgeClose.promise);
+    const onFailure = vi.fn(async () => false);
+    const driver = await startFaceTimeTalkDriver(startParams({ onFailure }));
+    const providerConnected = driver.providerConnected().catch((error: unknown) => error);
+    await vi.waitFor(() => expect(mocks.bridge.connect).toHaveBeenCalledOnce());
+
+    connect.reject(new Error("provider connect failed"));
+    await vi.waitFor(() => expect(onFailure).toHaveBeenCalledOnce());
+    expect(mocks.bridge.close).toHaveBeenCalledOnce();
+
+    bridgeClose.resolve();
+    await expect(providerConnected).resolves.toBeInstanceOf(Error);
+  });
+
   it("keeps the carrier alive for a recoverable provider error after readiness", async () => {
     const onFailure = vi.fn(async () => true);
     const driver = await startReadyFaceTimeTalkDriver(startParams({ onFailure }));

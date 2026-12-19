@@ -33,6 +33,8 @@ import {
 const FACETIME_INITIAL_GREETING =
   "Greet the caller briefly, introduce yourself using your configured identity, and ask how you can help.";
 const FACETIME_GREETING_MEDIA_SETTLE_MS = 100;
+// Mirrors waitForOpenClawRoutes in the openclaw-facetime companion, which starts after capture spawns.
+const NATIVE_INITIAL_ROUTE_DEADLINE_MS = 10_000;
 
 export async function startFaceTimeTalkDriver(params: {
   config: FaceTimeConfig;
@@ -336,6 +338,7 @@ export async function startFaceTimeTalkDriver(params: {
   });
 
   remember({ type: "session.started", payload: { callUUID: params.callUUID } });
+  const nativeRouteDeadline = performance.now() + NATIVE_INITIAL_ROUTE_DEADLINE_MS;
   const pump = startFaceTimeAudioPump({
     captureBinary: params.captureBinary,
     logger: params.logger,
@@ -593,8 +596,11 @@ export async function startFaceTimeTalkDriver(params: {
       providerReady = true;
     } catch (error) {
       const normalized = error instanceof Error ? error : new Error(String(error));
-      await suspendMedia(params.signal?.aborted || stopped ? "startup-aborted" : "connect-failed");
+      const suspended = suspendMedia(
+        params.signal?.aborted || stopped ? "startup-aborted" : "connect-failed",
+      );
       const safeToClose = stopped || (await reportFailure(normalized));
+      await suspended;
       if (safeToClose) {
         await close(params.signal?.aborted || stopped ? "startup-aborted" : "connect-failed");
       }
@@ -619,6 +625,10 @@ export async function startFaceTimeTalkDriver(params: {
   return {
     get recentTalkEvents() {
       return talk.recentEvents;
+    },
+    nativeRouteDeadline,
+    async providerConnected() {
+      await providerConnect;
     },
     async readyForAudio() {
       audioReadyPromise ??= providerConnect.then(async () => {
