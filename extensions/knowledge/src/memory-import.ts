@@ -182,15 +182,19 @@ export async function importMemory(context: MemoryImportContext): Promise<Memory
   )
     ? await prepareMemoryNotes(context)
     : undefined;
+  const pendingLanceDb = await context.runtime.enqueue(
+    () => assertImportCurrent(context),
+    () => context.runtime.client.call("memoryImportPending", context.access),
+    { signal: context.access.signal },
+  );
+  if (!pendingLanceDb) {
+    await recoverMemoryHistory(context, selection.sources.includes("sessions"));
+  }
   if (
     selection.sources.includes("lancedb") &&
     (context.tool.toolBindings?.knowledge_memory_import_lancedb ||
       context.tool.toolBindings?.knowledge_memory_import_expects_lancedb === true ||
-      (await context.runtime.enqueue(
-        () => assertImportCurrent(context),
-        () => context.runtime.client.call("memoryImportPending", context.access),
-        { signal: context.access.signal },
-      )))
+      pendingLanceDb)
   ) {
     const result = await importLanceDbMemories(
       context.tool,
@@ -205,7 +209,9 @@ export async function importMemory(context: MemoryImportContext): Promise<Memory
     }
   }
 
-  await recoverMemoryHistory(context, selection.sources.includes("sessions"));
+  if (pendingLanceDb) {
+    await recoverMemoryHistory(context, selection.sources.includes("sessions"));
+  }
   const sources = async function* () {
     if (notes) {
       yield* memoryNoteSources(context, notes);

@@ -169,6 +169,7 @@ async function historyFixture(lines: string[], sourcePath = "sessions/main/harbo
     sessionKind: "interactive" | "unknown";
     supersedesKey?: string;
     stop?: (window: ConversationSourceWindow) => boolean;
+    stopMemories?: boolean;
     afterModel?: () => Promise<void>;
   } = {
     lines,
@@ -193,6 +194,12 @@ async function historyFixture(lines: string[], sourcePath = "sessions/main/harbo
       events.push(
         op === "resume" && input && "requestId" in input ? `resume:${input.requestId}` : op,
       );
+      if (op === "createClaims" && input && "values" in input && state.stopMemories) {
+        state.stopMemories = false;
+        return f
+          .stopAt("after-accept")
+          .createClaims(input.values, caller, input.actor, input.memoryImportRows);
+      }
       if (
         op === "finishConversation" &&
         input &&
@@ -369,6 +376,22 @@ it("recovers an absent source's accepted short tail before append learning (fake
     ["User: The harbor is blue."],
     "sessions/main/harbor.jsonl.deleted.2026-01-01",
   );
+  f.owner.tool.workspaceDir = f.root;
+  Object.assign(f.api.runtime.state, {
+    openKeyedStoreV2: () => ({ lookup: async () => undefined }),
+  });
+  const readMemories = vi.fn(() => {
+    f.events.push("lancedb-read");
+    return { entries: [] };
+  });
+  f.owner.tool.toolBindings = {
+    knowledge_scribe: {
+      kind: "memory",
+      sources: ["memory-md", "daily-notes", "dreams", "lancedb", "sessions"],
+      automatic: true,
+    },
+    knowledge_memory_import_lancedb: { read: readMemories },
+  };
   f.state.stop = (window) => !window.complete;
   await expect(f.run()).rejects.toThrow("interrupted");
   const accepted = await f.progress();
@@ -388,6 +411,10 @@ it("recovers an absent source's accepted short tail before append learning (fake
     expect(f.read).not.toHaveBeenCalled();
     expect(f.complete).not.toHaveBeenCalled();
     expect(f.events).toContain(`resume:${accepted.pendingRequestId}`);
+    expect(f.events.indexOf(`resume:${accepted.pendingRequestId}`)).toBeLessThan(
+      f.events.indexOf("resumeMemoryImport"),
+    );
+    expect(f.events.indexOf("resumeMemoryImport")).toBeLessThan(f.events.indexOf("lancedb-read"));
     expect((await f.progress()).published).toMatchObject({
       requestId: accepted.pendingRequestId,
       sourceWindow: {
@@ -428,6 +455,34 @@ it("recovers an absent source's accepted short tail before append learning (fake
   await expect(f.run()).resolves.toMatchObject({ complete: true, skipped: 1 });
   expect(f.read).not.toHaveBeenCalled();
   expect(f.complete).not.toHaveBeenCalled();
+});
+
+it("settles pending LanceDB before history recovery or new source reads (fake model control flow)", async () => {
+  const f = await historyFixture(["User: The harbor is blue."]);
+  const memory = { id: "harbor", text: "The quay is copper.", category: "fact", createdAt: 1234 };
+  const read = vi.fn(() => {
+    f.events.push("lancedb-read");
+    return { entries: [memory] };
+  });
+  f.owner.tool.toolBindings = {
+    knowledge_scribe: { kind: "memory", sources: ["lancedb", "sessions"], automatic: true },
+    knowledge_memory_import_lancedb: { read },
+  };
+  f.state.stopMemories = true;
+  await expect(f.run()).rejects.toThrow("interrupted");
+  expect(await f.runtime.client.call("memoryImportPending", f.access)).toBe(true);
+  expect(f.read).not.toHaveBeenCalled();
+  expect(f.complete).not.toHaveBeenCalled();
+  await f.reopen();
+  f.events.length = 0;
+  await expect(f.run()).resolves.toMatchObject({ complete: true, saved: 2 });
+  expect(f.events.indexOf("resumeMemoryImport")).toBeLessThan(f.events.indexOf("lancedb-read"));
+  expect(f.events.indexOf("resumeMemoryImport")).toBeLessThan(
+    f.events.indexOf("historyImportProgress"),
+  );
+  expect(f.events.indexOf("historyImportProgress")).toBeLessThan(f.events.indexOf("read"));
+  expect((await f.claims()).total).toBe(2);
+  expect(await f.runtime.client.call("memoryImportPending", f.access)).toBe(false);
 });
 
 it("recovers a pending source before visiting an earlier completed source (fake model control flow)", async () => {
@@ -547,26 +602,52 @@ it.each(["source changed", "cancelled"])(
   },
 );
 
-it("leaves an accepted normal conversation untouched (fake model control flow)", async () => {
-  const f = await historyFixture(["User: The harbor is blue."]);
-  const input = {
-    sessionKey: "agent:main:normal",
-    through: 1_800_000_000_000,
-    lessons: [],
-  };
-  await expect(f.stopAt("after-accept").finishConversation(input, f.access)).rejects.toThrow(
-    "interrupted",
-  );
-  await expect(f.run()).rejects.toThrow("publication pending or conflicted");
-  expect(f.read).not.toHaveBeenCalled();
-  expect(f.complete).not.toHaveBeenCalled();
-  expect(f.events.some((event) => event.startsWith("resume:"))).toBe(false);
-  const storage = new KnowledgeStorage(f.config);
-  expect(storage.history(f.access, {}).mutations[0]?.state).toBe("accepted");
-  await expect(
-    storage.historyImportProgress({ sourcePath: "sessions/other/harbor.jsonl" }, f.access),
-  ).rejects.toThrow("private source");
-});
+it.each([false, true])(
+  "leaves an unrelated accepted publication untouched (other agent=%s, fake model control flow)",
+  async (otherAgent) => {
+    const f = await historyFixture(["User: The harbor is blue."]);
+    const input = {
+      sessionKey: "agent:main:normal",
+      through: 1_800_000_000_000,
+      lessons: [],
+    };
+    const access = otherAgent ? { ...f.access, agentId: "other" } : f.access;
+    await expect(
+      f
+        .stopAt("after-accept")
+        .finishConversation(
+          otherAgent ? { ...input, sessionKey: "sessions/other/harbor.jsonl" } : input,
+          access,
+          undefined,
+          false,
+          otherAgent
+            ? {
+                revision: "sqlite:other",
+                start: 0,
+                end: 0,
+                complete: true,
+                prefixHash: digest("empty"),
+              }
+            : undefined,
+        ),
+    ).rejects.toThrow("interrupted");
+    const read = vi.fn(() => ({ entries: [] }));
+    f.owner.tool.toolBindings = {
+      knowledge_scribe: { kind: "memory", sources: ["lancedb", "sessions"], automatic: true },
+      knowledge_memory_import_lancedb: { read },
+    };
+    await expect(f.run()).rejects.toThrow("publication pending or conflicted");
+    expect(read).not.toHaveBeenCalled();
+    expect(f.read).not.toHaveBeenCalled();
+    expect(f.complete).not.toHaveBeenCalled();
+    expect(f.events.some((event) => event.startsWith("resume:"))).toBe(false);
+    const storage = new KnowledgeStorage(f.config);
+    expect(storage.history(f.access, {}).mutations[0]?.state).toBe("accepted");
+    await expect(
+      storage.historyImportProgress({ sourcePath: "sessions/other/harbor.jsonl" }, f.access),
+    ).rejects.toThrow("private source");
+  },
+);
 
 it("settles copied accepted history with the current journal reader and replays normal conversation receipts with four checkpoint columns", async () => {
   const f = await historyFixture(["User: The harbor is blue."]);

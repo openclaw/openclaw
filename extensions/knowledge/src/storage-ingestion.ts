@@ -640,17 +640,24 @@ export class StorageIngestion extends StorageLifecycle {
     return this.store.withDatabase((db) => {
       let query = getNodeSqliteKysely<StorageTables>(db)
         .selectFrom("mutations")
-        .select(["rowid", "request", "intent", "plan", "receipt"])
+        .select(["rowid", "request", "intent", "state", "plan", "receipt"])
         .where("scope", "=", scope)
         .where((eb) =>
-          eb(
-            eb.fn<string | null>("json_extract", [
-              eb.ref("plan"),
-              eb.val("$.record.metadata.attribution"),
-            ]),
-            "=",
-            attribution,
-          ),
+          eb.or([
+            eb(
+              eb.fn<string | null>("json_extract", [
+                eb.ref("plan"),
+                eb.val("$.record.metadata.attribution"),
+              ]),
+              "=",
+              attribution,
+            ),
+            eb(
+              eb.fn<number | null>("json_extract", [eb.ref("plan"), eb.val("$.duplicateOnly")]),
+              "=",
+              1,
+            ),
+          ]),
         );
       if (input.before !== undefined) {
         query = query.where("rowid", "<", input.before);
@@ -663,24 +670,29 @@ export class StorageIngestion extends StorageLifecycle {
         requestId: string;
         input?: RememberInput;
         activity?: Plan["activity"];
+        duplicateOnly?: true;
         ids: string[];
       }[] = [];
       for (const row of rows) {
         const plan: Plan | DuplicateRememberPlan | { bulk: true } = JSON.parse(row.plan);
         if (
           "bulk" in plan ||
-          "duplicateOnly" in plan ||
           !plan.rememberPlan ||
           plan.scope !== scope ||
-          plan.actor !== "agent" ||
-          plan.agentId !== access.agentId ||
-          plan.conversationWindow
+          (!("duplicateOnly" in plan) &&
+            (plan.actor !== "agent" || plan.agentId !== access.agentId || plan.conversationWindow))
         ) {
           continue;
         }
-        const records = plan.records ?? [plan.record];
+        const records = plan.records ?? ("record" in plan ? [plan.record] : []);
+        const receipt: Receipt = JSON.parse(row.receipt);
         if (
-          !records.length ||
+          ("duplicateOnly" in plan
+            ? row.state !== "published" ||
+              receipt.id ||
+              receipt.items?.length !== 0 ||
+              records.length
+            : !records.length) ||
           records.some(
             (record) =>
               record.metadata.kind !== "claim" || record.metadata.attribution !== attribution,
@@ -688,7 +700,6 @@ export class StorageIngestion extends StorageLifecycle {
         ) {
           continue;
         }
-        const receipt: Receipt = JSON.parse(row.receipt);
         const verified = (value: RememberInput) => {
           if (
             !Check(RememberInput, value) ||
@@ -711,7 +722,7 @@ export class StorageIngestion extends StorageLifecycle {
           return row.intent === intent || row.intent === "remember:" + intent;
         };
         let original = input.original;
-        if (!original) {
+        if (!original && !("duplicateOnly" in plan) && records.length) {
           const evidence = records[0]!.metadata.evidence?.find(
             (item) => item.path === `artifacts/${row.request}/excerpt.txt`,
           );
@@ -757,7 +768,9 @@ export class StorageIngestion extends StorageLifecycle {
         publications.push({
           requestId: row.request,
           ...(original && verified(original) && { input: original }),
-          ...(plan.activity && { activity: plan.activity }),
+          ...("duplicateOnly" in plan
+            ? { duplicateOnly: true as const }
+            : plan.activity && { activity: plan.activity }),
           ids: [
             ...new Set([
               ...records.map((record) => record.id),

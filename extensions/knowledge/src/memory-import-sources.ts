@@ -664,7 +664,9 @@ function decodeImportPage(bytes: Buffer, offset: number, size: number, maxBytes:
   const end = Math.min(bytes.length, maxBytes);
   for (let trim = 0; trim <= 3 && trim <= end; trim++) {
     try {
-      const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, end - trim));
+      const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+        bytes.subarray(0, end - trim),
+      );
       if (!text && offset < size) {
         continue;
       }

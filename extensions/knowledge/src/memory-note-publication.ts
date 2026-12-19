@@ -253,8 +253,15 @@ export async function recoverNotePublications(
       let input = publication.input;
       let staged: NotePublication | undefined;
       const pendingProposal = dates.pendingDates.some((row) => !row.settled);
-      if ((!input || pendingProposal) && publication.activity) {
-        const activity = publication.activity;
+      const activity =
+        publication.activity ??
+        (publication.duplicateOnly &&
+        publication.ids.some((id) => unresolved.has(id)) &&
+        tool.sessionKey &&
+        tool.sessionId
+          ? { sessionKey: tool.sessionKey, sessionId: tool.sessionId, toolCallId: undefined }
+          : undefined);
+      if ((!input || pendingProposal) && activity) {
         let cursor: string | undefined;
         for (let historyPage = 0; historyPage < 4; historyPage++) {
           assertImportCurrent(context);
@@ -280,16 +287,15 @@ export async function recoverNotePublications(
                   (part) =>
                     isRecord(part) &&
                     part.type === "toolCall" &&
-                    part.id === activity.toolCallId &&
+                    (!activity.toolCallId || part.id === activity.toolCallId) &&
                     part.name === "knowledge_memory_import_progress",
                 )
               : [],
           );
-          if (calls.length > 1) {
+          if (activity.toolCallId && calls.length > 1) {
             break;
           }
-          if (calls.length === 1) {
-            const call = calls[0];
+          for (const call of calls) {
             const args: unknown = isRecord(call) ? call.arguments : undefined;
             if (
               Check(MemoryImportProgressInput, args) &&
@@ -317,9 +323,12 @@ export async function recoverNotePublications(
                 input = checked.publications[0]?.input;
                 if (input) {
                   staged = candidate;
+                  break;
                 }
               }
             }
+          }
+          if (staged || (activity.toolCallId && calls.length)) {
             break;
           }
           if (typeof history.olderCursor !== "string" || history.olderCursor === cursor) {

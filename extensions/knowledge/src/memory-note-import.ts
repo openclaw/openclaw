@@ -91,6 +91,9 @@ export async function prepareMemoryNotes(context: MemoryImportContext) {
   const key = (sourcePath: string) =>
     JSON.stringify([runtime.vaultId, access.agentId, scopeKey(access.scope), sourcePath]);
   const inventory = await listMemoryImportPaths(tool, access.signal);
+  if (!inventory) {
+    throw new Error("The selected memory file inventory is unavailable.");
+  }
   const files: string[] = [];
   let cursor: string | undefined;
   do {
@@ -99,7 +102,7 @@ export async function prepareMemoryNotes(context: MemoryImportContext) {
       cursor,
       async () => inventory,
     );
-    files.push(...page.paths);
+    files.push(...page.paths.filter((sourcePath) => inventory.includes(sourcePath)));
     cursor = page.nextCursor;
   } while (cursor);
   assertMemoryImportPathsSelected(tool.toolBindings?.knowledge_scribe, files, inventory);
@@ -333,11 +336,14 @@ export async function* memoryNoteSources(
               counts.saved += result.saved;
               counts.alreadyKnown += result.alreadyKnown;
               if (
-                dates.coverage?.originals &&
+                dates.coverage &&
+                flight.prepared.note.offset !== undefined &&
                 flight.prepared.note.input &&
                 flight.prepared.note.learning.items.some((item) => item.pending !== undefined)
               ) {
-                dates.coverage.originals.push(projectNotePublication(flight.prepared.note));
+                (dates.coverage.originals ??= []).push(
+                  projectNotePublication(flight.prepared.note),
+                );
               }
             } else {
               const saved = await runtime.client.call("createClaim", access, {
@@ -510,7 +516,7 @@ export async function* memoryNoteSources(
               continue;
             }
             let text = row.excerptKey ? dates.excerpts?.[row.excerptKey] : undefined;
-            const offset = row.span?.[0] ?? 0;
+            let offset = row.span?.[0];
             if (row.span) {
               const size = row.span[1] - row.span[0];
               if (size > REMEMBER_EXCERPT_MAX_BYTES) {
@@ -522,7 +528,7 @@ export async function* memoryNoteSources(
                 access.signal,
                 undefined,
                 [],
-                { offset, maxBytes: size },
+                { offset: row.span[0], maxBytes: size },
               );
               if (!read?.page || read.sha256 !== sha256 || read.page.nextOffset !== row.span[1]) {
                 throw new Error("A pending proposal's original source passage changed.");
@@ -532,6 +538,19 @@ export async function* memoryNoteSources(
             if (!text || importTextPrefix(text) !== text) {
               continue;
             }
+            if (offset === undefined) {
+              const checked = await verifyMemoryImportSource(
+                tool,
+                { path: sourcePath, sha256 },
+                text,
+                access.signal,
+              );
+              offset = checked.offset;
+              if (offset === undefined) {
+                continue;
+              }
+            }
+            const start = offset;
             const end = dates.coverage?.offset ?? 0;
             await consume({
               input: {
@@ -539,7 +558,7 @@ export async function* memoryNoteSources(
                 ...(referenceDate && { referenceDate }),
                 proposal: { text: row.proposal.text, kind: row.proposal.kind },
               },
-              publish: (lessons) => publish(lessons, text!, offset, end, row.number),
+              publish: (lessons) => publish(lessons, text!, start, end, row.number),
             });
           }
         };

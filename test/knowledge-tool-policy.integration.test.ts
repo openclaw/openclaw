@@ -1829,94 +1829,155 @@ it.each([
   },
 );
 
-it("recovers the exact legacy import tool call under the bound history reader and never falls back after denial", async () => {
-  const text = "The workshop uses copper labels.";
-  const { f, file, key, checkpoints } = await openImport(text);
-  const learning = {
-    excerpt: text,
-    items: [{ infer_subject: false, kind: "fact" as const, text }],
-  };
-  const requestId = publicationRequestId(
-    JSON.stringify(["memory-import", key, file.sha256, learning]),
-  );
-  const activity = {
-    sessionKey: "agent:main:legacy-import",
-    sessionId: "legacy-import",
-    toolCallId: "original-import-call",
-    operation: "knowledge",
-    at: "2026-11-01T00:00:00Z",
-  };
-  await expect(
-    f.seedRemember({ ...learning, attribution: file.path, requestId }, true, activity),
-  ).rejects.toThrow("interrupted after acceptance");
-  await checkpoints.register(
-    JSON.stringify([f.f.manifest.vaultId, "main", "private", file.path + ":pending-dates"]),
-    { sourceHash: file.sha256, pendingDates: [], settledClaims: [] },
-  );
-  Object.assign(f.context, { sessionKey: "agent:main:import-fixture" });
-  Object.assign(f.context.toolBindings, {
-    knowledge_scribe: { kind: "memory", sources: ["memory-md"], automatic: true },
-  });
-  const request = vi.fn(
-    async (_method: string, _params?: Record<string, unknown>): Promise<unknown> => {
-      throw new Error("history access denied");
-    },
-  );
-  Object.assign(f.f.api.runtime, { gateway: { request } });
-  const complete = vi.fn<typeof f.f.api.runtime.llm.complete>(async () => ({
-    text: JSON.stringify({ lessons: [{ kind: "fact", text, excerpt: text }] }),
-    provider: "fixture",
-    model: "fake-control-flow",
-    agentId: "main",
-    usage: {},
-    execution: { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "fixture" } },
-    audit: { caller: { kind: "plugin", id: "knowledge" } },
-    stopReason: "stop",
-  }));
-  f.f.api.runtime.llm = {
-    complete,
-    acquireLocalService: async () => {
-      throw new Error("unused");
-    },
-  };
-  await expect(f.tool(progress, { operation: "import" })).rejects.toThrow("history access denied");
-  expect(complete).not.toHaveBeenCalled();
-  expect(request).toHaveBeenCalledTimes(1);
-  expect(
-    (await f.tool("knowledge_mutation", { requestId, includeFiles: false })).receipt.state,
-  ).toBe("accepted");
-  request.mockImplementation(async (method, params) => {
-    expect(method).toBe("chat.history");
-    expect(params).toMatchObject({
-      sessionKey: activity.sessionKey,
-      sessionId: activity.sessionId,
-    });
-    return {
-      sessionId: activity.sessionId,
-      messages: [
-        {
-          role: "assistant",
-          content: [
-            {
-              type: "toolCall",
-              id: activity.toolCallId,
-              name: progress,
-              arguments: { operation: "save", file, result: learning },
-            },
-          ],
-        },
-      ],
+it.each(["accepted", "withdrawn duplicate", "corrected duplicate"])(
+  "recovers the exact legacy import tool call under the bound history reader (%s) without a denial fallback",
+  async (mode) => {
+    const text = "The workshop uses copper labels.";
+    const { f, file, key, checkpoints } = await openImport(text);
+    const learning = {
+      excerpt: text,
+      items: [{ infer_subject: false, kind: "fact" as const, text }],
     };
-  });
-  expect(await f.tool(progress, { operation: "import" })).toMatchObject({
-    importSummary: { complete: true, saved: 1 },
-  });
-  expect(complete).toHaveBeenCalledTimes(1);
-  expect(
-    (await f.tool("knowledge_mutation", { requestId, includeFiles: false })).receipt.state,
-  ).toBe("published");
-  expect((await f.tool("knowledge_records", { kind: "claim" })).records).toMatchObject([{ text }]);
-});
+    const requestId = publicationRequestId(
+      JSON.stringify(["memory-import", key, file.sha256, learning]),
+    );
+    const activity = {
+      sessionKey: "agent:main:legacy-import",
+      sessionId: "legacy-import",
+      toolCallId: "original-import-call",
+      operation: "knowledge",
+      at: "2026-11-01T00:00:00Z",
+    };
+    let duplicateId: string | undefined;
+    if (mode === "accepted") {
+      await expect(
+        f.seedRemember({ ...learning, attribution: file.path, requestId }, true, activity),
+      ).rejects.toThrow("interrupted after acceptance");
+    } else {
+      await f.seedRemember({ ...learning, attribution: file.path, requestId: randomUUID() });
+      const saved = await f.seedRemember({ ...learning, attribution: file.path, requestId });
+      expect(saved.items).toMatchObject([{ status: "duplicate" }]);
+      duplicateId = saved.items[0]!.id;
+      const original = await f.detail(duplicateId);
+      const fence = {
+        id: original.id,
+        expectedRevision: original.revision,
+        expectedHash: original.hash,
+      };
+      if (mode === "withdrawn duplicate") {
+        await f.write("knowledge_withdraw", { ...fence, reason: "Withdraw the original claim." });
+      } else {
+        const correction = "The workshop uses silver labels.";
+        const evidence = await f.attach(correction, "Workshop correction");
+        await f.write("knowledge_correct", {
+          ...fence,
+          expectedOntologyFingerprint: (await f.tool("knowledge_ontology", {})).fingerprint,
+          reason: "Correct the original claim.",
+          replacement: {
+            kind: "claim",
+            title: correction,
+            body: correction,
+            claim_kind: "fact",
+            assertion_origin: "source",
+            attribution: "Workshop correction",
+            evidence: [evidence],
+          },
+        });
+      }
+    }
+    const pendingKey = JSON.stringify([
+      f.f.manifest.vaultId,
+      "main",
+      "private",
+      file.path + ":pending-dates",
+    ]);
+    const state = {
+      sourceHash: file.sha256,
+      pendingDates: [],
+      settledClaims: duplicateId ? [duplicateId] : [],
+    };
+    await checkpoints.register(pendingKey, state);
+    Object.assign(f.context, { sessionKey: activity.sessionKey, sessionId: activity.sessionId });
+    Object.assign(f.context.toolBindings, {
+      knowledge_scribe: { kind: "memory", sources: ["memory-md"], automatic: true },
+    });
+    const request = vi.fn(
+      async (_method: string, _params?: Record<string, unknown>): Promise<unknown> => {
+        throw new Error("history access denied");
+      },
+    );
+    Object.assign(f.f.api.runtime, { gateway: { request } });
+    const complete = vi.fn<typeof f.f.api.runtime.llm.complete>(async () => ({
+      text: JSON.stringify({ lessons: [{ kind: "fact", text, excerpt: text }] }),
+      provider: "fixture",
+      model: "fake-control-flow",
+      agentId: "main",
+      usage: {},
+      execution: { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "fixture" } },
+      audit: { caller: { kind: "plugin", id: "knowledge" } },
+      stopReason: "stop",
+    }));
+    f.f.api.runtime.llm = {
+      complete,
+      acquireLocalService: async () => {
+        throw new Error("unused");
+      },
+    };
+    await expect(f.tool(progress, { operation: "import" })).rejects.toThrow(
+      "history access denied",
+    );
+    expect(complete).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(
+      (await f.tool("knowledge_mutation", { requestId, includeFiles: false })).receipt.state,
+    ).toBe(mode === "accepted" ? "accepted" : "published");
+    if (duplicateId) {
+      request.mockResolvedValue({ sessionId: activity.sessionId, messages: [] });
+      expect(await f.tool(progress, { operation: "import" })).toMatchObject({
+        importSummary: { complete: false, unfinished: 1, saved: 0 },
+      });
+      expect(await checkpoints.lookup(pendingKey)).toEqual(state);
+      expect(await checkpoints.lookup(key)).toBeUndefined();
+      expect(complete).not.toHaveBeenCalled();
+    }
+    request.mockImplementation(async (method, params) => {
+      expect(method).toBe("chat.history");
+      expect(params).toMatchObject({
+        sessionKey: activity.sessionKey,
+        sessionId: activity.sessionId,
+      });
+      return {
+        sessionId: activity.sessionId,
+        messages: [
+          {
+            role: "assistant",
+            content: [
+              {
+                type: "toolCall",
+                id: activity.toolCallId,
+                name: progress,
+                arguments: { operation: "save", file, result: learning },
+              },
+            ],
+          },
+        ],
+      };
+    });
+    expect(await f.tool(progress, { operation: "import" })).toMatchObject({
+      importSummary: { complete: true, saved: duplicateId ? 0 : 1 },
+    });
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(
+      (await f.tool("knowledge_mutation", { requestId, includeFiles: false })).receipt.state,
+    ).toBe("published");
+    expect(await checkpoints.lookup(key)).toBe(file.sha256);
+    expect((await f.tool("knowledge_records", { kind: "claim" })).records).toMatchObject(
+      mode === "withdrawn duplicate"
+        ? []
+        : [{ text: mode === "corrected duplicate" ? "The workshop uses silver labels." : text }],
+    );
+  },
+);
 
 it("recovers a rejected legacy date beside a reconstructable published preference without reviving either claim", async () => {
   const excerpt = "The team prefers short handoffs. " + datedDelivery;
@@ -2456,7 +2517,7 @@ it("keeps a boundary-spanning note event intact and leaves indivisible passages 
   const prefix = routine.repeat(Math.floor((16 * 1024 - 35) / Buffer.byteLength(routine)));
   const event =
     "On 2026-11-09, the warehouse selected copper labels for the reference kit and scheduled its first inspection for 2026-11-16.";
-  const text = prefix + event;
+  const text = "\uFEFF" + prefix + event + " 🦞";
   const { f, file, key, checkpoints, workspace } = await openImport(text);
   Object.assign(f.context, { sessionKey: "agent:main:import-fixture" });
   Object.assign(f.context.toolBindings, {
@@ -2522,16 +2583,25 @@ it("covers all inventory pages and rereads no unchanged automatic sources", asyn
   Object.assign(f.context.toolBindings, {
     knowledge_scribe: { kind: "memory", sources: ["memory-md", "daily-notes"], automatic: true },
   });
-  const complete = vi.fn<typeof f.f.api.runtime.llm.complete>(async () => ({
-    text: JSON.stringify({ lessons: [] }),
-    provider: "fixture",
-    model: "fake-control-flow",
-    agentId: "main",
-    usage: {},
-    execution: { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "fixture" } },
-    audit: { caller: { kind: "plugin", id: "knowledge" } },
-    stopReason: "stop",
-  }));
+  let included: string | undefined;
+  const complete = vi.fn<typeof f.f.api.runtime.llm.complete>(async (input) => {
+    const batch = JSON.parse(input.messages[0]!.content);
+    if (included) {
+      expect(batch.text.trim()).toBe(included);
+    }
+    return {
+      text: JSON.stringify({
+        lessons: included ? [{ kind: "fact", text: included, excerpt: included }] : [],
+      }),
+      provider: "fixture",
+      model: "fake-control-flow",
+      agentId: "main",
+      usage: {},
+      execution: { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "fixture" } },
+      audit: { caller: { kind: "plugin", id: "knowledge" } },
+      stopReason: "stop",
+    };
+  });
   f.f.api.runtime.llm = {
     complete,
     acquireLocalService: async () => {
@@ -2553,59 +2623,190 @@ it("covers all inventory pages and rereads no unchanged automatic sources", asyn
     importSummary: { complete: true, skipped: 102, saved: 0 },
   });
   expect(complete).not.toHaveBeenCalled();
-});
 
-it("corrects an automatic note proposal with app-held identity and prior wording", async () => {
-  const text = "On 2026-11-09, the warehouse ledger closed with marker ledger-01.";
-  const proposal = "The warehouse ledger closed with marker ledger-01 on 2026-11-09.";
-  const { f, note } = await openDailyImport(text);
-  Object.assign(f.context, { sessionKey: "agent:main:import-fixture" });
+  const excluded = "The excluded fixed file must not be learned.";
+  await writeFile(path.join(workspace, "MEMORY.md"), excluded);
+  await writeFile(path.join(workspace, "DREAMS.md"), excluded);
+  f.context.config = { memory: { search: { excludePaths: ["MEMORY.md", "DREAMS.md"] } } };
   Object.assign(f.context.toolBindings, {
-    knowledge_scribe: { kind: "memory", sources: ["daily-notes"], automatic: true },
+    knowledge_scribe: {
+      kind: "memory",
+      sources: ["memory-md", "daily-notes", "dreams"],
+      automatic: true,
+    },
   });
-  const complete = vi.fn<typeof f.f.api.runtime.llm.complete>(async (input) => {
-    const batch = JSON.parse(input.messages[0]!.content);
-    expect(Object.keys(batch).toSorted()).toEqual(
-      batch.proposal ? ["proposal", "referenceDate", "text"] : ["referenceDate", "text"],
-    );
-    expect(batch.text).toBe(text);
-    if (batch.proposal) {
-      expect(batch.proposal).toEqual({ kind: "event", text: proposal });
-    }
-    return {
-      text: JSON.stringify({
-        lessons: [
-          {
-            ...(batch.proposal ? {} : { kind: "event" }),
-            text: batch.proposal ? text : proposal,
-            occurred_at: "2026-11-09",
-            excerpt: text,
-          },
-        ],
-      }),
-      provider: "fixture",
-      model: "fake-control-flow",
-      agentId: "main",
-      usage: {},
-      execution: { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "fixture" } },
-      audit: { caller: { kind: "plugin", id: "knowledge" } },
-      stopReason: "stop",
-    };
+  const added = "The included archive uses copper labels.";
+  await writeFile(path.join(workspace, sources[0]!), "Routine check.\n" + added);
+  included = added;
+  expect(await f.tool(progress, { operation: "import" })).toMatchObject({
+    importSummary: { complete: true, read: 1, skipped: 100, saved: 1 },
   });
-  f.f.api.runtime.llm = {
-    complete,
-    acquireLocalService: async () => {
-      throw new Error("unused");
+  expect(complete).toHaveBeenCalledOnce();
+  expect((await f.tool("knowledge_records", { kind: "claim" })).records).toMatchObject([
+    { text: added },
+  ]);
+  const key = JSON.stringify([f.f.manifest.vaultId, "main", "private", file.path]);
+  expect(await checkpoints.lookup(key)).toBe(file.sha256);
+  expect(
+    await checkpoints.lookup(
+      JSON.stringify([f.f.manifest.vaultId, "main", "private", "DREAMS.md"]),
+    ),
+  ).toBeUndefined();
+
+  const learning = { excerpt: excluded, items: [{ kind: "fact" as const, text: excluded }] };
+  const input = { ...learning, attribution: file.path, requestId: randomUUID() };
+  const pendingKey = JSON.stringify([
+    f.f.manifest.vaultId,
+    "main",
+    "private",
+    file.path + ":pending-dates",
+  ]);
+  const state = {
+    sourceHash: createHash("sha256").update(excluded).digest("hex"),
+    pendingDates: [],
+    settledClaims: [],
+    coverage: {
+      offset: 0,
+      inFlight: {
+        end: Buffer.byteLength(excluded),
+        index: 0,
+        steps: [{ learning, offset: 0 }],
+        prepared: { note: { learning, accepted: [0], known: [], offset: 0, input } },
+      },
     },
   };
-  expect(await f.tool(progress, { operation: "import" })).toMatchObject({
-    importSummary: { complete: true, saved: 1, unfinished: 0 },
-  });
-  expect(complete).toHaveBeenCalledTimes(2);
-  expect((await f.tool("knowledge_records", { kind: "claim" })).records).toMatchObject([
-    { text, claimKind: "event" },
-  ]);
-  expect(await f.tool(progress, { operation: "check", files: [{ path: note }] })).toMatchObject({
-    completed: [note],
-  });
+  await checkpoints.register(pendingKey, state);
+  await expect(f.seedRemember(input, true)).rejects.toThrow("interrupted after acceptance");
+  complete.mockClear();
+  await expect(f.tool(progress, { operation: "import" })).rejects.toThrow(
+    "publication pending or conflicted",
+  );
+  expect(complete).not.toHaveBeenCalled();
+  expect(
+    (await f.tool("knowledge_mutation", { requestId: input.requestId, includeFiles: false }))
+      .receipt.state,
+  ).toBe("accepted");
+  expect(await checkpoints.lookup(pendingKey)).toEqual(state);
+  expect(await checkpoints.lookup(key)).toBe(file.sha256);
+  f.context.workspaceDir = undefined;
+  f.context.toolBindings.knowledge_scribe = {
+    kind: "memory",
+    sources: ["dreams"],
+    automatic: true,
+  };
+  await expect(f.tool(progress, { operation: "import" })).rejects.toThrow(
+    "inventory is unavailable",
+  );
 });
+
+it.each([false, true])(
+  "corrects a note proposal with app-held identity and prior wording (manual=%s)",
+  async (manual) => {
+    const text = "On 2026-11-09, the warehouse ledger closed with marker ledger-01.";
+    const proposal = "The warehouse ledger closed with marker ledger-01 on 2026-11-09.";
+    const { f, note, check } = await openDailyImport(text);
+    const checkpoints = createPluginStateRuntimeStores("knowledge", () => {}).openKeyedStoreV2<
+      PendingImportDates | string
+    >({ namespace: "memory-import-progress", retention: "retained" }, { assertCurrent() {} });
+    const key = JSON.stringify([f.f.manifest.vaultId, "main", "private", note]);
+    const pendingKey = JSON.stringify([
+      f.f.manifest.vaultId,
+      "main",
+      "private",
+      note + ":pending-dates",
+    ]);
+    if (manual) {
+      await f.tool(progress, check);
+      expect(
+        await f.tool(progress, {
+          operation: "save",
+          file: { path: note },
+          result: {
+            excerpt: text,
+            items: [{ kind: "event", text: proposal, occurred_at: "2026-11-09" }],
+          },
+        }),
+      ).toMatchObject({ saved: 0, unresolvedDate: true, completed: [] });
+      const rejected = await checkpoints.lookup(pendingKey);
+      expect(rejected).toMatchObject({
+        sourceHash: createHash("sha256").update(text).digest("hex"),
+        pendingDates: [
+          {
+            number: 1,
+            proposal: { kind: "event", text: proposal },
+            span: [0, Buffer.byteLength(text)],
+          },
+        ],
+        settledClaims: [],
+      });
+      expect(typeof rejected === "object" && rejected.coverage).toBeUndefined();
+      expect(await checkpoints.lookup(key)).toBeUndefined();
+    }
+    Object.assign(f.context, { sessionKey: "agent:main:import-fixture" });
+    Object.assign(f.context.toolBindings, {
+      knowledge_scribe: { kind: "memory", sources: ["daily-notes"], automatic: true },
+    });
+    const complete = vi.fn<typeof f.f.api.runtime.llm.complete>(async (input) => {
+      const batch = JSON.parse(input.messages[0]!.content);
+      expect(Object.keys(batch).toSorted()).toEqual(
+        batch.proposal ? ["proposal", "referenceDate", "text"] : ["referenceDate", "text"],
+      );
+      expect(batch.text).toBe(text);
+      if (batch.proposal) {
+        expect(batch.proposal).toEqual({ kind: "event", text: proposal });
+      }
+      return {
+        text: JSON.stringify({
+          lessons: [
+            {
+              ...(batch.proposal ? {} : { kind: "event" }),
+              text: batch.proposal
+                ? text
+                : manual
+                  ? "The warehouse closed ledger ledger-01."
+                  : proposal,
+              ...((batch.proposal || !manual) && { occurred_at: "2026-11-09" }),
+              excerpt: text,
+            },
+          ],
+        }),
+        provider: "fixture",
+        model: "fake-control-flow",
+        agentId: "main",
+        usage: {},
+        execution: { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "fixture" } },
+        audit: { caller: { kind: "plugin", id: "knowledge" } },
+        stopReason: "stop",
+      };
+    });
+    f.f.api.runtime.llm = {
+      complete,
+      acquireLocalService: async () => {
+        throw new Error("unused");
+      },
+    };
+    if (manual) {
+      await expect(f.tool(progress, { operation: "import" })).rejects.toThrow(
+        "overlaps an original imported claim whose wording or identity changed",
+      );
+      expect(await checkpoints.lookup(key)).toBeUndefined();
+      const state = await checkpoints.lookup(pendingKey);
+      expect(state).toMatchObject({
+        pendingDates: [{ number: 1, settled: true }],
+        coverage: { offset: 0, originals: [{ claims: [{ span: [0, Buffer.byteLength(text)] }] }] },
+      });
+      expect(typeof state === "object" && state.coverage?.inFlight).toBeUndefined();
+    } else {
+      expect(await f.tool(progress, { operation: "import" })).toMatchObject({
+        importSummary: { complete: true, saved: 1, unfinished: 0 },
+      });
+    }
+    expect(complete).toHaveBeenCalledTimes(2);
+    expect((await f.tool("knowledge_records", { kind: "claim" })).records).toMatchObject([
+      { text, claimKind: "event" },
+    ]);
+    expect(await f.tool(progress, { operation: "check", files: [{ path: note }] })).toMatchObject({
+      completed: manual ? [] : [note],
+    });
+  },
+);
