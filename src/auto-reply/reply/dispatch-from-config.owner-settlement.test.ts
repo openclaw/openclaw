@@ -303,6 +303,7 @@ describe("dispatchReplyFromConfig owner settlement", () => {
             cause: new Error("offline"),
           });
         }
+        return undefined;
       },
       onError: () => {},
     });
