@@ -48,6 +48,7 @@ import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fen
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
 import { messageEvent } from "./transcript-message.test-support.js";
 import { createTranscriptEventInserter } from "./transcript-payload.js";
+import * as transcriptTree from "./transcript-tree.js";
 
 // mock-isolation: These owner transactions do not exercise background entry maintenance.
 vi.mock("./session-accessor.sqlite-maintenance-kick.js", () => ({
@@ -553,6 +554,7 @@ it.each([511, 512])("keeps the conservative taint limit at %s candidates", async
         }),
       ),
     );
+    using scans = vi.spyOn(transcriptTree, "scanSessionTranscriptTree");
     expect(
       readProjection(f.database, f.scope, (projection) =>
         readSessionTranscriptAccountingFromProjection(projection, {
@@ -568,6 +570,7 @@ it.each([511, 512])("keeps the conservative taint limit at %s candidates", async
         turnTainted: count === 512,
       },
     });
+    expect(scans).not.toHaveBeenCalled();
   });
 });
 
