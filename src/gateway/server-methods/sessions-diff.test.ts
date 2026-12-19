@@ -725,9 +725,9 @@ describe("loadSessionDiff", () => {
     }
   });
 
-  it.each([false, true])(
-    "keeps a later source removal across managed comparisons (split=%s)",
-    async (split) => {
+  it.each(["copies", "rewritten", "restored", "replaced", "existing destination"])(
+    "keeps a later source removal across managed comparisons (%s)",
+    async (history) => {
       vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
       vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
       await drainGlobalSingletonLifecycleState("restart");
@@ -735,33 +735,74 @@ describe("loadSessionDiff", () => {
       vi.stubEnv("OPENCLAW_STATE_DIR", stateRoot);
       try {
         openOpenClawStateDatabase();
-        seedRepo({ [split ? "base.txt" : "a.txt"]: "same\n" });
+        const source = "middle.txt";
+        const destination = "last.txt";
+        const restored = history === "restored";
+        const existingDestination = history === "existing destination";
+        const rewritten = history === "rewritten" || existingDestination;
+        seedRepo({ [restored ? source : rewritten ? "base.txt" : "first.txt"]: "original\n" });
+        repoGit("branch", "original");
         repoGit("update-ref", "refs/remotes/origin/main", revision());
         repoGit("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
-        write("b.txt", "same\n");
-        commitFiles("copy");
-        const baseCommit = revision();
-        repoGit("checkout", "-qb", "task");
-        if (split) {
-          write("b.txt", "rewritten\n");
+        if (restored) {
+          repoGit("rm", "-q", source);
+        } else if (history === "replaced") {
+          repoGit("rm", "-q", "first.txt");
+          write(source, "replaced\n");
         } else {
-          repoGit("rm", "-q", "a.txt");
+          write(source, "original\n");
         }
-        commitFiles("change first copy");
-        fs.copyFileSync(path.join(repoRoot, "b.txt"), path.join(repoRoot, "c.txt"));
-        repoGit("add", "c.txt");
-        const capture = () =>
+        if (existingDestination) {
+          write(destination, "earlier destination\n");
+        }
+        commitFiles("accepted base");
+        const baseCommit = revision();
+        repoGit("branch", "accepted");
+        repoGit("checkout", "-qb", "task");
+        if (existingDestination) {
+          repoGit("rm", "-q", destination);
+        }
+        if (history === "copies") {
+          repoGit("rm", "-q", "first.txt");
+        } else {
+          write(source, rewritten ? "rewritten\n" : "original\n");
+        }
+        commitFiles("task head");
+        fs.copyFileSync(path.join(repoRoot, source), path.join(repoRoot, destination));
+        repoGit("add", destination);
+        const capture = (base: string) =>
           captureSessionDiffBaseline({
             cwd: repoRoot,
             workspaceRoot: repoRoot,
-            baseCommit,
+            baseCommit: base,
             sessionId: "s1",
           });
-        const copy = await capture();
-        repoGit("rm", "-q", "b.txt");
-        const moved = await capture();
-        const earlier = await baseline();
-        const legacy = { ...earlier, files: earlier?.files.slice(0, 1) };
+        const singleComparison = async (branch: string) => {
+          repoGit("symbolic-ref", "HEAD", "refs/heads/" + branch);
+          try {
+            return await capture(revision());
+          } finally {
+            repoGit("symbolic-ref", "HEAD", "refs/heads/task");
+          }
+        };
+        const snapshots = async () => ({
+          original: await singleComparison("original"),
+          accepted: await singleComparison("accepted"),
+          fresh: await baseline(),
+          managed: await capture(baseCommit),
+        });
+        const copies = await snapshots();
+        const priorCopy = rewritten ? await capture(revision()) : copies.accepted;
+        repoGit("rm", "-q", source);
+        const moves = await snapshots();
+        const ambiguousOriginal = history === "copies" || rewritten;
+        expect(moves.original).toBeDefined();
+        expect(moves.accepted).toBeDefined();
+        if (ambiguousOriginal) {
+          expect(moves.original).toEqual(priorCopy);
+        } else if (restored) {
+          expect(moves.accepted).toEqual(copies.original);
+        }
         const worktree = { id: randomUUID(), repoRoot, branch: "task" };
         await seedManagedReview(
           worktree,
@@ -769,22 +810,28 @@ describe("loadSessionDiff", () => {
           stateRoot,
           baseCommit,
         );
-        for (const sessionDiffBaseline of [copy, legacy, moved, earlier]) {
+        const check = async (sessionDiffBaseline: typeof moves.original, later: boolean) => {
           mockSession(repoRoot, { worktree, sessionDiffBaseline });
-          const later = sessionDiffBaseline === copy || sessionDiffBaseline === legacy;
           for (const summaryOnly of [false, true]) {
             expect.soft(await readDiff({ scope: "all", summaryOnly })).toMatchObject({
-              files: later ? [{ path: "b.txt", status: "deleted" }] : [],
+              files: later && !restored ? [{ path: source, status: "deleted" }] : [],
               additions: 0,
-              deletions: later ? 1 : 0,
+              deletions: later && !restored ? 1 : 0,
             });
             expect.soft(await readDiff({ scope: "uncommitted", summaryOnly })).toMatchObject({
-              files: later ? [{ path: "c.txt", status: "renamed", oldPath: "b.txt" }] : [],
+              files: later ? [{ path: destination, status: "renamed", oldPath: source }] : [],
               additions: 0,
               deletions: 0,
             });
           }
+        };
+        for (const copied of Object.values(copies)) {
+          await check(copied, true);
         }
+        await check(moves.original, ambiguousOriginal);
+        await check(moves.accepted, restored);
+        await check(moves.fresh, false);
+        await check(moves.managed, false);
       } finally {
         await closeOpenClawStateDatabaseAsync();
         await drainGlobalSingletonLifecycleState("restart");

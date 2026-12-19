@@ -690,15 +690,41 @@ async function readBaselineDescriptors(root: string, base: string | undefined) {
   };
 }
 
-async function readDefaultBaseDescriptors(checkout: CheckoutRevision) {
+async function readDefaultBaseDescriptors(
+  checkout: CheckoutRevision,
+  branch?: BaselineDescriptors,
+) {
   const base = await resolveCheckoutBase({ ...checkout, baseCommit: undefined });
-  return readBaselineDescriptors(
-    checkout.root,
-    base?.base !== checkout.baseCommit ? base?.base : undefined,
-  );
+  if (base?.base === checkout.baseCommit) {
+    return branch ?? readBaselineDescriptors(checkout.root, undefined);
+  }
+  return readBaselineDescriptors(checkout.root, base?.base);
 }
 
 type BaselineDescriptors = Awaited<ReturnType<typeof readBaselineDescriptors>>;
+
+function provesEarlierMove(
+  source: string,
+  original: BaselineDescriptors,
+  originalMatch: BaselineCandidate | undefined,
+  managed?: BaselineDescriptors,
+  managedMatch?: BaselineCandidate,
+) {
+  if (!original.complete || (managed && !managed.complete)) {
+    return false;
+  }
+  if (
+    (originalMatch && original.files.has(source)) ||
+    (managedMatch && managed?.files.has(source))
+  ) {
+    return false;
+  }
+  return (
+    originalMatch?.status === "renamed" ||
+    managedMatch?.status === "renamed" ||
+    Boolean(originalMatch && managedMatch)
+  );
+}
 
 export function matchesSessionBaselineRoot(
   stored: string,
@@ -752,6 +778,29 @@ async function applySessionDiffBaseline(params: {
   };
   const pending = new Map<SessionDiffFile, BaselineContent>();
   let working: BaselineDescriptors | undefined;
+  const hideHeadSource = async (
+    path: string,
+    data: BaselineContent,
+    saved: Set<string>,
+    original?: BaselineDescriptors,
+    originalMatch?: BaselineCandidate,
+  ) => {
+    working ??= await readBaselineDescriptors(params.checkout.root, params.checkout.head);
+    const other = working.files.get(path);
+    if (other?.status !== "renamed" || !other.oldPath || !deletions.has(other.oldPath)) {
+      return;
+    }
+    if (
+      saved.has(hashBaselineDescriptor(other, data)) ||
+      (original &&
+        saved.size === 1 &&
+        !baseline.truncated &&
+        !fingerprints.has(other.oldPath) &&
+        provesEarlierMove(other.oldPath, original, originalMatch))
+    ) {
+      hideRenameSource(other);
+    }
+  };
   for (const file of diff.files) {
     const saved = fingerprints.get(file.path);
     if (!saved) {
@@ -766,11 +815,7 @@ async function applySessionDiffBaseline(params: {
       if (file.untracked && saved.size === 1) {
         fingerprints.delete(file.path);
       } else if (compareHead && saved.size > 1 && !file.untracked && file.status !== "deleted") {
-        working ??= await readBaselineDescriptors(diff.root, params.checkout.head);
-        const other = working.files.get(file.path);
-        if (other?.status === "renamed" && saved.has(hashBaselineDescriptor(other, data))) {
-          hideRenameSource(other);
-        }
+        await hideHeadSource(file.path, data, saved);
       }
     } else if (
       !file.untracked &&
@@ -800,8 +845,6 @@ async function applySessionDiffBaseline(params: {
     ) {
       continue;
     }
-    const allowsSource = (inventory: BaselineDescriptors) =>
-      !missingSource || (inventory.complete && !inventory.files.has(source));
     const matchIn = (inventory: BaselineDescriptors) => {
       const other = inventory.files.get(file.path);
       if (!other || (other.status === file.status && other.oldPath === source)) {
@@ -812,23 +855,29 @@ async function applySessionDiffBaseline(params: {
     let match: BaselineCandidate | undefined;
     if (compareBranch) {
       branch ??= await readBaselineDescriptors(diff.root, base);
-      if (!allowsSource(branch)) {
+      if (
+        missingSource &&
+        !params.checkout.baseCommit &&
+        (!branch.complete || branch.files.has(source))
+      ) {
         continue;
       }
       match = matchIn(branch);
     }
-    if (!match && params.checkout.baseCommit) {
-      previous ??= await readDefaultBaseDescriptors(params.checkout);
-      if (
-        allowsSource(previous) &&
-        (!missingSource || previous.files.get(file.path)?.status === "renamed")
-      ) {
-        match = matchIn(previous);
+    if (params.checkout.baseCommit && (!match || missingSource)) {
+      previous ??= await readDefaultBaseDescriptors(params.checkout, branch);
+      const original = matchIn(previous);
+      if (missingSource && !provesEarlierMove(source, previous, original, branch, match)) {
+        continue;
       }
+      match ??= original;
     }
     if (match) {
       unchanged.add(file);
       hideRenameSource(match);
+      if (compareHead && (saved.size > 1 || match.status === "renamed")) {
+        await hideHeadSource(file.path, data, saved, previous, match);
+      }
     }
   }
   const files = diff.files.filter((file) => !unchanged.has(file));
