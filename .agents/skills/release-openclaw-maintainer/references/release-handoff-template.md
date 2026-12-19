@@ -29,7 +29,7 @@ operator steering. Do not preserve superseded scope.
 - track: `<regular beta/stable | extended-stable>`
 - branch: `<release/YYYY.M.PATCH exactly, no -cutN | extended-stable/YYYY.M.33>`
 - cut SHA: `<full sha>`
-- cut time: `<UTC timestamp>`
+- cut time: `<UTC and Pacific time>`
 - Code SHA: `<regular release full sha | not applicable>`
 - integrated prepush: `<passing Code SHA + pinned comparison base | pending>`
 - Candidate C: `<exact qualification target sha>`
@@ -67,7 +67,7 @@ operator steering. Do not preserve superseded scope.
 - beta sync run: `<openclaw-npm-dist-tags sync_beta_to_stable run id or pending>`
 - Docker release/repair: `<run ids / tag / aliases or none>`
 - GitHub Release: `<public URL / non-Latest readback or none>`
-- GitHub release flipped at: `<UTC timestamp | by parent | by hand>`
+- GitHub release flipped at: `<UTC and Pacific time | by parent | by hand>`
 - macOS preflight/publish run ids: `<preflight run/attempt, publish run/attempt, appcast PR or none>`
 - immutable successful children: `<run ids / artifacts or none>`
 - registry/provenance readback: `<artifact or command result>`
@@ -119,6 +119,8 @@ reference for commands rather than redispatching the release parent.
 - roles: `<one operator | one transition watcher | zero or one current-failure investigator>`
 - retry budget: `<declared automatic wave used: n/1 | diagnosis/fix/narrow retry, then reassess>`
 - wall-clock objectives: `<seal by cut time + 20m, publish by + 1h | actual elapsed h:mm | blockers and next action>`
+- explicit publication target, if set: `<milestone; target and outer limit; forecast and as-of time (all UTC and Pacific); margin or slip>`
+- remaining gates: `<gate, dependency, time left or unknown, evidence link; next checkpoint>`
 
 ## Failure policy
 

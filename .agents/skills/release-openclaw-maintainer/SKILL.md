@@ -10,6 +10,10 @@ Read `contributing/reference/RELEASING.md` for current policy. Load `$release-pr
 when available before resolving private credential locators or host topology;
 credential operations use `$one-password`.
 
+In all human-facing release reports, handoffs, and retrospectives, show clock
+times in both UTC and Pacific time (`America/Los_Angeles`, PST or PDT for that
+instant). Include both dates when they differ. Leave machine timestamps unchanged.
+
 ## Choose the role
 
 - **Release owner (default):** “Manage this release” owns one release from
