@@ -117,6 +117,51 @@ describe("createSidebarNarration", () => {
     vi.restoreAllMocks();
   });
 
+  it("shares the selected chat opening without sending a sidebar request first", async () => {
+    const history = { ok: true, payload: { messages: [], pendingInputs: { items: [] } } };
+    const request = vi.fn().mockResolvedValue({ key: runKey, initialHistory: history });
+    const source = coordinatedSource(request);
+    const { narration, emit, line } = startNarration(source, { openSessionKey: runKey });
+    const pane = await source.coordinator.acquire(runKey, {
+      initialHistory: { limit: 20 },
+      includeApprovals: true,
+      includeLiveToolOutput: true,
+    });
+    const sidebar = await source.subscribeMessages.mock.results[0]!.value;
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0]?.[1]).toMatchObject({
+      initialHistory: { limit: 20 },
+      includeApprovals: true,
+      includeLiveToolOutput: true,
+    });
+    expect(pane.initialHistory).toEqual(history);
+    expect(sidebar.initialHistory).toBeUndefined();
+    const second = await source.coordinator.acquire(runKey, { includeLiveToolOutput: true });
+    await source.coordinator.release(pane);
+    expect(request).toHaveBeenCalledTimes(1);
+    await source.coordinator.release(second);
+    expect(request.mock.lastCall?.[1].mode).toBe("narration");
+    emit(digest("Still running."));
+    line("Still running.");
+    narration.disconnect();
+    expect(request.mock.lastCall?.[0]).toBe("sessions.messages.unsubscribe");
+  });
+
+  it("drops a superseded global sidebar interest before dispatch", async () => {
+    const source = messageSource();
+    const { narration, input } = startNarration(source, {
+      openSessionKey: "global",
+      rows: [runningRow("global")],
+    });
+    narration.sync({ ...input, agentId: "research" });
+    await Promise.resolve();
+    expect(source.subscribeMessages).toHaveBeenCalledExactlyOnceWith("global", {
+      agentId: "research",
+      mode: "narration",
+    });
+    narration.disconnect();
+  });
+
   it("retains pending interests while switching foreground and resets the window on reconnect", async () => {
     const ready = createDeferred();
     const source = messageSource(async (key) => {
@@ -164,6 +209,7 @@ describe("createSidebarNarration", () => {
     narration.sync(input);
     expect(source.subscribeMessages).toHaveBeenCalledTimes(8);
     narration.sync({ ...input, connectionIdentity: {} });
+    await Promise.resolve();
     await Promise.all(source.subscribeMessages.mock.results.map(({ value }) => value));
     expect(source.subscribeMessages).toHaveBeenCalledTimes(15);
     expect(source.subscribeMessages.mock.calls.slice(8).map(([key]) => key)).toContain(
