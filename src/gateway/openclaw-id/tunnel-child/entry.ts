@@ -1,4 +1,5 @@
 import fs from "node:fs/promises";
+import { MAX_CONCURRENT_STREAMS } from "../../../../packages/openclaw-id-protocol/src/index.js";
 import {
   TUNNEL_EXIT_KEY_MISMATCH,
   TUNNEL_EXIT_KEY_MISSING,
@@ -94,6 +95,7 @@ async function serve(
       relayUrl: start.relayUrl,
       ...(start.relayUrls ? { relayUrls: start.relayUrls } : {}),
       alpns: [TUNNEL_ALPN_BYTES],
+      maxConcurrentBiStreams: MAX_CONCURRENT_STREAMS,
       ...(start.bindAddr ? { bindAddr: start.bindAddr } : {}),
     });
   } finally {

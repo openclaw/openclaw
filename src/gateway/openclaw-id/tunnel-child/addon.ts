@@ -50,6 +50,7 @@ export type IrohBinding = {
     relayUrls?: string[];
     alpns?: Uint8Array[];
     bindAddr?: string;
+    maxConcurrentBiStreams?: number;
   }): Promise<IrohEndpoint>;
   Endpoint: { prototype: Partial<Pick<IrohEndpoint, "watchHomeRelay">> };
 };
