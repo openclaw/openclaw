@@ -6,10 +6,40 @@ import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatLiveTools } from "./chat-live-tools.ts";
 import { isChatRunStartupPhase, reconcileChatRunStartup } from "./chat-run-startup.ts";
 import type { ChatState } from "./chat-state-contract.ts";
-import { knownStreamCausalInterval } from "./stream-causal-boundary.ts";
+import { knownStreamCausalInterval, lastUserMessageIndex } from "./stream-causal-boundary.ts";
 import { buildToolStreamIdentity, extractToolMessageRefs } from "./tool-stream-identity.ts";
 import { bindTextBeforeRootTool } from "./tool-stream-preamble.ts";
 import { acceptsToolStreamSession } from "./tool-stream-status.ts";
+
+function isNativeAssistant(message: unknown, runId: string) {
+  const identity = readSessionMessageIdentity(message);
+  return (
+    asOptionalRecord(message)?.provider === "claude-cli" &&
+    identity?.isImported &&
+    identity.role === "assistant" &&
+    (!identity.runId || identity.runId === runId)
+  );
+}
+
+export function needsNativeToolHistory(
+  run: NonNullable<ChatHistoryResult["inFlightRun"]>,
+  messages: unknown[] = [],
+) {
+  return (
+    run.text &&
+    run.textFromMessage == null &&
+    lastUserMessageIndex(messages) < 0 &&
+    messages.some((message) => isNativeAssistant(message, run.runId)) &&
+    run.events?.some(
+      ({ runId, stream, data }) =>
+        runId === run.runId &&
+        stream === "tool" &&
+        data.phase === "start" &&
+        !data.parentToolCallId &&
+        typeof data.bufferEnd === "number",
+    )
+  );
+}
 
 function reconcileNativeToolPreambles(
   state: ChatState,
@@ -28,19 +58,15 @@ function reconcileNativeToolPreambles(
   }
   const imported = new Map<string, string>();
   const preceding: string[] = [];
+  let unreplayed = "";
   let covered = 0;
   for (const message of interval ? messages.slice(interval.start, interval.end) : messages) {
-    const identity = readSessionMessageIdentity(message);
-    if (!interval && identity?.role === "user") {
+    if (!interval && readSessionMessageIdentity(message)?.role === "user") {
       break;
     }
-    if (
-      asOptionalRecord(message)?.provider !== "claude-cli" ||
-      !identity?.isImported ||
-      identity.role !== "assistant" ||
-      (identity.runId && identity.runId !== runId)
-    ) {
+    if (!isNativeAssistant(message, runId)) {
       preceding.length = 0;
+      unreplayed = "";
       continue;
     }
     const text = extractText(message)?.trim();
@@ -52,19 +78,22 @@ function reconcileNativeToolPreambles(
       continue;
     }
     const end = starts?.get(call.id);
-    if (preceding.length && (!starts || end !== undefined)) {
+    if (preceding.length) {
       const preamble = preceding.join("\n\n");
+      preceding.length = 0;
+      if (starts && end === undefined) {
+        unreplayed += preamble + "\n\n";
+        continue;
+      }
       imported.set(call.id, preamble);
-      if (
-        end &&
-        end > covered &&
-        end <= snapshot.length &&
-        snapshot.slice(covered, end).trim() === preamble
-      ) {
-        covered = end;
+      if (end && end > covered && end <= snapshot.length) {
+        const span = snapshot.slice(covered, end).trim();
+        if (span === preamble || span === unreplayed + preamble) {
+          covered = end;
+        }
       }
     }
-    preceding.length = 0;
+    unreplayed = "";
   }
   if (!imported.size) {
     return;
