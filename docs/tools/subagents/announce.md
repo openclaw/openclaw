@@ -88,6 +88,11 @@ and gets no System row.
 A result queued for a busy requester is not a delivery failure. The queue
 delivers it when the requester can accept it, without another user message.
 
+While a requester turn is running, OpenClaw keeps the result owed and appends
+the entry after that turn ends, preserving the prompt cache. Until then, up to
+eight finished (not paused) results appear in the `Child results awaiting delivery`
+prompt context. An owed result survives a Gateway restart.
+
 The entry names the child label, session and run, and its status:
 
 - `completed`, with the child's result (at most 8,000 characters per child and
