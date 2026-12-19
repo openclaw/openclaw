@@ -72,7 +72,7 @@ actor GatewayConnection: Observable {
             } else {
                 try await self.tunnel.authenticate()
             }
-            guard self.revision == connection.selectedEndpointRevision, self.isConnected else {
+            guard self.revision == connection.selectedEndpointRevision else {
                 throw OpenClawIDNodeTransportError.closed
             }
         }

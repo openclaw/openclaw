@@ -54,19 +54,53 @@ struct BrowserTunnelStatusTests {
         await control.disconnect()
         await tunnel.shutdown()
     }
+
+    @Test func `Settings test passes when liveness verifies a changed server key`() async throws {
+        let url = try #require(URL(string: "wss://claw.example.test/"))
+        let endpoint = StatusEndpoint()
+        let serverKey = LockIsolated("server")
+        let revision = LockIsolated<UInt64>(1)
+        let tunnel = try OpenClawIDNodeTunnel(
+            endpoint: endpoint,
+            relayURL: #require(URL(string: "https://relay.example.test/")),
+            clock: .init(),
+            requiresProof: true)
+        {
+            if serverKey.value == "reselected" { revision.setValue(2) }
+            return .init(serverKey: serverKey.value, admission: { _ in })
+        }
+        try await tunnel.authenticate()
+        let gateway = GatewayConnection(
+            testEndpointProvider: {
+                .init(config: (url, nil, nil), routeAuthority: 1, revision: 1, openClawIDTransport: .browser(tunnel))
+            },
+            currentEndpointRevision: { revision.value })
+        serverKey.setValue("moved")
+        let moved = await RemoteGatewayProbe.probeGateway(connection: gateway, timeoutMs: 5000)
+        #expect(moved == .ready(.init(authSource: nil)))
+        #expect(await endpoint.keys == ["server", "moved"])
+        #expect(!tunnel.isConnected)
+        serverKey.setValue("reselected")
+        let stale = await RemoteGatewayProbe.probeGateway(connection: gateway, timeoutMs: 5000)
+        #expect(stale == .failed(OpenClawIDNodeTransportError.closed.localizedDescription))
+        #expect(await endpoint.keys == ["server", "moved", "reselected"])
+        await tunnel.shutdown()
+    }
 }
 
 private actor StatusEndpoint: OpenClawIDNodeEndpoint {
     private var reject = false
     private(set) var dials = 0
+    private(set) var keys: [String] = []
 
     func rejectNextDial() {
         self.reject = true
     }
 
-    func connect(serverKey _: String, relayURL _: URL, alpn: Data) throws -> any OpenClawIDNodeConnection {
+    func connect(serverKey: String, relayURL _: URL, alpn: Data) throws -> any OpenClawIDNodeConnection {
         #expect(alpn == Data("openclaw/tunnel/2".utf8))
         self.dials += 1
+        self.keys.append(serverKey)
         if self.reject {
             self.reject = false
             throw OpenClawIDNodeTransportError.wrongRoute
