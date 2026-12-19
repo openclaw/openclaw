@@ -147,6 +147,7 @@ For the full key index and the other top-level config domains, see [Configuratio
       locale: "en", // Control UI language; omit to follow the browser language
       chatShowThinking: true,
       chatShowToolCalls: true,
+      chatShowLiveText: true, // Show assistant text while a run works; false shows the answer only once it completes
       chatPersistCommentary: true, // Keep commentary after runs in Control UI; does not deliver it to channels
       chatSendShortcut: "enter", // enter | modifier-enter
       chatFollowUpMode: "steer", // steer | queue; omit to use the server queue mode
@@ -176,6 +177,12 @@ Agent display names, emoji, and avatars belong to each agent's `identity` block 
   commentary visible during a run but removes it at completion and prevents new
   Codex commentary from entering the durable transcript mirror. Messaging-channel
   delivery remains separate and unchanged.
+  `chatShowLiveText` defaults to `true`. Setting it to `false` hides all assistant
+  text while a run works, so a question shows tool activity and the working
+  indicator until the run completes. Answers then appear at once instead of
+  streaming in. If a run is stopped or fails, the text it had
+  written so far appears. `chatPersistCommentary` still decides which notes stay
+  after a run, and what is saved or delivered to channels does not change.
   Presentation-only preferences such as advanced-tier visibility, text scale,
   chat width, and live sidebar activity stay browser-local and are configured in Settings.
   Connected clients apply server-side changes live: the gateway broadcasts a

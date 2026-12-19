@@ -91,6 +91,7 @@ export type ChatState = StreamCausalBoundaryState & {
   canvasPluginSurfaceUrl?: string | null;
   settings?: {
     chatPersistCommentary?: boolean;
+    chatShowLiveText?: boolean;
     chatInlineCommands?: boolean;
     gatewayUrl?: string | null;
   };

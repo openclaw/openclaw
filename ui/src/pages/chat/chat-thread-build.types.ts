@@ -22,6 +22,7 @@ export type BuildChatItemsProps = ChatInputPlacementProps &
     liveContextHandoff?: ChatContextHandoff | null;
     streamSegments: ChatStreamSegment[];
     persistCommentary?: boolean;
+    showLiveText?: boolean;
     revealedMessageKeys?: ReadonlySet<string>;
     runFinalizing?: boolean;
     runActive?: boolean;

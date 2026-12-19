@@ -50,6 +50,7 @@ afterEach(() => {
 const settings = (): HeaderMenuElement["settings"] => ({
   chatShowThinking: true,
   chatShowToolCalls: true,
+  chatShowLiveText: true,
   chatPersistCommentary: true,
 });
 const query = (root: ParentNode, selector: string): HTMLButtonElement =>
@@ -433,6 +434,7 @@ it.each([false, true])("gates view preferences during onboarding=%s", async (onb
     !onboarding,
     true,
     true,
+    true,
     false,
     false,
   ]);
@@ -449,6 +451,7 @@ it.each([false, true])("gates view preferences during onboarding=%s", async (onb
   for (const value of [
     "reasoning",
     "tool-calls",
+    "live-text",
     "commentary",
     "inline-commands",
     "speech-bubbles",
@@ -461,6 +464,7 @@ it.each([false, true])("gates view preferences during onboarding=%s", async (onb
       : [
           { chatShowThinking: false },
           { chatShowToolCalls: false },
+          { chatShowLiveText: false },
           { chatPersistCommentary: false },
           { chatInlineCommands: true },
           { chatBubbleSessionKeys: ["agent:main:test"], chatBubbleDisabledSessionKeys: undefined },

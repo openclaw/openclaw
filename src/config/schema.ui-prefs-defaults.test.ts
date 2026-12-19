@@ -9,6 +9,7 @@ const scalarDefaults = {
   chatShowThinking: true,
   chatShowToolCalls: true,
   chatPersistCommentary: true,
+  chatShowLiveText: true,
   chatSendShortcut: "enter",
 };
 

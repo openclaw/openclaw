@@ -142,6 +142,75 @@ it("recovers a failure missed before the initial route subscription", async () =
   expect(state.chatMessages).toEqual(history.messages);
 });
 
+it.each([
+  "live text saved by history catch-up",
+  "an imported text row",
+  "imported text beside its call",
+  "imported text whose call is missing",
+  "imported text on a page without the input",
+] as const)("keeps %s hidden until the answer when live text is off", async (shape) => {
+  const runId = "run-live";
+  const question = "Who ordered most?";
+  const note = "Checking the orders.";
+  const live = shape === "live text saved by history catch-up";
+  const row = (id: string, seq: number, role: string, content: unknown[]) => ({
+    role,
+    content,
+    __openclaw: { id, seq, ...(live ? { runId } : {}) },
+  });
+  const input = message("user", question, { idempotencyKey: runId + ":user", seq: 1 });
+  const text = { type: "text", text: note };
+  const call = { type: "toolCall", id: "orders", name: "read" };
+  const result = {
+    ...row("result", 4, "toolResult", [{ type: "text", text: "Noodles 5, Cafe 3" }]),
+    toolCallId: "orders",
+  };
+  // Imported rows without a recorded stop reason are supported.
+  const noteRow = row("note", 2, "assistant", [text]);
+  const callRow = row("call", 3, "assistant", [call]);
+  const rows = {
+    "live text saved by history catch-up": [input, callRow, result],
+    "an imported text row": [input, noteRow, callRow, result],
+    "imported text beside its call": [input, row("note", 2, "assistant", [text, call])],
+    "imported text whose call is missing": [input, noteRow, result],
+    "imported text on a page without the input": [noteRow, callRow, result],
+  }[shape];
+  const history = activeSnapshot(runId, live ? note : "", rows);
+  const start = toolEvent("orders");
+  if (live) {
+    start.data.textLengthBeforeTool = note.length;
+    history.inFlightRun!.events = [start];
+  }
+  const state = createState(history);
+  const replies = (showLiveText: boolean) =>
+    renderedText(state, {
+      persistCommentary: false,
+      runActive: true,
+      showLiveText,
+      stream: null,
+    }).filter((entry) => entry && entry !== question && !entry.startsWith("Noodles 5"));
+  vi.stubGlobal("window", globalThis);
+  try {
+    adoptStartedChatRun(state, runId, 1);
+    if (live) {
+      state.chatMessages = [input];
+      assistant(state, runId, note);
+      handleAgentEvent(state, start);
+    }
+    await loadChatHistory(state);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  expect(replies(true)).toEqual([note]);
+  expect(replies(false)).toEqual([]);
+  // Nothing follows the answer, so it shows even while the session row lags.
+  state.chatMessages = [
+    ...state.chatMessages,
+    message("assistant", "Example Noodles.", { id: "answer", seq: 5 }),
+  ];
+  expect(replies(false)).toEqual(["Example Noodles."]);
+});
+
 it("restores cleared activity alongside an owned run's current text", async () => {
   const snapshot = activeSnapshot("run-live", "Restored.");
   snapshot.inFlightRun!.events = [toolEvent("call-reconnected")];

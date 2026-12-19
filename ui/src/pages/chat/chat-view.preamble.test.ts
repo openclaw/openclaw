@@ -109,6 +109,59 @@ it.each(["explicit", "segment", "tool", "cached"] as const)(
   },
 );
 
+it("shows only activity until the answer when live text is off", async () => {
+  const container = createComposerContainer();
+  const props = {
+    persistCommentary: false,
+    showLiveText: false,
+    messages: [
+      preamble("Older run's commentary.", 0, "old", "old-run"),
+      user,
+      preamble("Checking the result.", 2, "check"),
+      message(
+        "assistant",
+        [
+          { type: "text", text: "Checking the orders." },
+          { type: "toolCall", id: "orders", name: "read", arguments: { path: "orders.md" } },
+        ],
+        2,
+        { runId, stopReason: "toolUse" },
+      ),
+    ],
+    toolMessages: [activeTool],
+    streamSegments: [
+      { text: "Reading the files.", ts: 3, runId, itemId: "read" },
+      { text: "Comparing them.", ts: 4, runId },
+    ],
+  };
+  // Any live text starts the "answer" phase, so a note enters it too. The last
+  // draw only grows the stream, which takes the cached stream path.
+  for (const [stream, startupStatus] of [
+    ["", null],
+    ["Now checking", { state: "status", phase: "answer", runId }],
+    ["Now checking the top three.", { state: "status", phase: "answer", runId }],
+  ] as const) {
+    draw(container, { ...props, stream, startupStatus });
+    await flushDeferredRowPrune();
+    expect(content(container)).toEqual([]);
+    expect(container.querySelector(".chat-working-indicator")).not.toBeNull();
+    expect(container.querySelector(".chat-activity-group, .chat-tool-msg-summary")).not.toBeNull();
+  }
+
+  draw(container, {
+    ...props,
+    messages: [...props.messages, message("assistant", "None is overdue.", 5, { runId })],
+    runActive: false,
+    runId: null,
+    stream: null,
+    streamSegments: [],
+    toolMessages: [],
+  });
+  await flushDeferredRowPrune();
+  // Keep commentary alone decides what stays after the run.
+  expect(content(container)).toEqual(["Checking the orders.", "None is overdue."]);
+});
+
 it("leaves unphased answers and mixed-phase narration and final text in the transcript", async () => {
   const container = createComposerContainer();
   renderChatInto(container, {

@@ -100,6 +100,7 @@ export const SYNCED_PREFS = {
   chatShowThinking: booleanPrefSpec((settings) => settings.chatShowThinking),
   chatShowToolCalls: booleanPrefSpec((settings) => settings.chatShowToolCalls),
   chatPersistCommentary: booleanPrefSpec((settings) => settings.chatPersistCommentary !== false),
+  chatShowLiveText: booleanPrefSpec((settings) => settings.chatShowLiveText !== false),
   chatSendShortcut: prefSpec<ChatSendShortcut>({
     extract: (value) => (value === "enter" || value === "modifier-enter" ? value : undefined),
     local: (settings) => normalizeChatSendShortcut(settings.chatSendShortcut),

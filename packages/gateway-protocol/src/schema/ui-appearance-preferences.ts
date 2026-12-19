@@ -13,6 +13,7 @@ export const UI_PREFERENCE_DEFAULTS = {
   chatShowThinking: true,
   chatShowToolCalls: true,
   chatPersistCommentary: true,
+  chatShowLiveText: true,
   chatSendShortcut: "enter",
 } as const;
 

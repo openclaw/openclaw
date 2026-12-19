@@ -86,6 +86,7 @@ export class TranscriptLayoutOwner {
       props.showToolCalls,
       props.inlineCommands,
       props.persistCommentary,
+      props.showLiveText,
       typeof window === "undefined" ? 1 : window.devicePixelRatio,
       ...getExpandedToolCards(props.sessionKey),
       ...getExpandedUserMessages(props.sessionKey),

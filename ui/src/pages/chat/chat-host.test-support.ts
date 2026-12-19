@@ -323,6 +323,7 @@ export function makeChatHost(
         chatShowThinking: next.chatShowThinking,
         chatShowToolCalls: next.chatShowToolCalls,
         chatPersistCommentary: next.chatPersistCommentary,
+        chatShowLiveText: next.chatShowLiveText,
         chatSendShortcut: next.chatSendShortcut,
         chatBubbleSessionKeys: next.chatBubbleSessionKeys,
         chatBubbleDisabledSessionKeys: next.chatBubbleDisabledSessionKeys,

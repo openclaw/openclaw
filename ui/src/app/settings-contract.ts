@@ -194,6 +194,7 @@ export type UiSettings = {
   chatShowToolCalls: boolean;
   chatInlineCommands?: boolean;
   chatPersistCommentary?: boolean;
+  chatShowLiveText?: boolean; // Assistant text while a run works (default true)
   chatShowTaskProgress?: boolean;
   chatCollapseTaskProgress?: boolean;
   chatSendShortcut?: ChatSendShortcut;

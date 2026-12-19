@@ -17,6 +17,7 @@ import { projectChatReasoning } from "../chat-reasoning.ts";
 import { indexRecordedSubagentStopNames } from "../chat-subagent-history.ts";
 import { groupReadsHandoffRoster, projectSubagentStatus } from "../chat-subagent-wait.ts";
 import type { SystemEventRenderItem } from "../chat-system-event-grouping.ts";
+import { hidesLiveReplyText } from "../chat-thread-facts.ts";
 import {
   buildCachedChatItems,
   getExpansionStateVersion,
@@ -120,6 +121,7 @@ export function projectChatTranscript(
     !searchFiltering
       ? activeSession.yieldWaitReasons
       : undefined;
+  const hideLiveText = hidesLiveReplyText(props);
   const chatItemsInput = {
     paneId: props.paneId,
     sessionKey: props.sessionKey,
@@ -135,7 +137,8 @@ export function projectChatTranscript(
     liveContextHandoff: props.contextHandoff,
     streamSegments: props.streamSegments,
     get stream() {
-      return props.stream ?? null;
+      // An empty live stream keeps the working indicator.
+      return props.stream && hideLiveText ? "" : (props.stream ?? null);
     },
     reasoning,
     showReasoning,
@@ -155,6 +158,7 @@ export function projectChatTranscript(
         : undefined,
     showToolCalls: props.showToolCalls,
     persistCommentary: props.persistCommentary,
+    showLiveText: props.showLiveText,
     revealedMessageKeys: props.replyMessageAccess?.revealedMessageKeys,
     runWorking: Boolean(props.runWorking),
     runFinalizing: props.runFinalizing,

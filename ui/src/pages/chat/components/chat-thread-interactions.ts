@@ -185,6 +185,7 @@ export type ChatThreadProps = Omit<
     showToolCalls: boolean;
     inlineCommands?: InlineCommandPresentation;
     persistCommentary?: boolean;
+    showLiveText?: boolean;
     runWorking?: boolean;
     runFinalizing?: boolean;
     startupLabel?: string;
