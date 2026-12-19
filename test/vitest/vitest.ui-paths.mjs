@@ -127,6 +127,7 @@ const uiNodeDrivenBrowserTestFiles = [
   "ui/src/styles/reduced-motion.browser.test.ts",
   "ui/src/styles/incognito-shade.browser.test.ts",
   "ui/src/styles/forced-colors-indicators.browser.test.ts",
+  "ui/src/styles/option-card-direction.browser.test.ts",
   "ui/src/styles/sr-only.browser.test.ts",
 ];
 
