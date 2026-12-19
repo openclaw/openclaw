@@ -334,7 +334,7 @@ describe("update conversation notices", () => {
     };
     const text = renderUpdateRunSummary(run);
     expect(text.split("\n")[1]).toBe(
-      `Update failed while preparing the update. ${cause} Caused by: quota exceeded gateway.port: Expected a number.`,
+      `Update failed while preparing the update. file:///opt/openclaw/dist/check-release.js:4 ${cause} Caused by: quota exceeded gateway.port: Expected a number.`,
     );
     expect(
       isUpdateRunTerminalNoticeText(
@@ -361,22 +361,26 @@ describe("update conversation notices", () => {
     );
   });
 
-  it("keeps the final build line after a truncated excerpt", () => {
+  it.each([
+    [
+      "Error: Build failed\n    at build (/opt/x.js:1:1)\n…\nwarning: unused\nsrc/broken.ts:1:30 Unexpected token",
+      "Build failed src/broken.ts:1:30 Unexpected token",
+    ],
+    [
+      "Error: Build failed\n…\nwarning: unused\nsrc/broken.ts:1:30 Unexpected token\n    at build (/opt/build.js:1:1)\n[openclaw] For help, run `openclaw doctor`.",
+      "Build failed src/broken.ts:1:30 Unexpected token",
+    ],
+    [
+      "/checkout/src/build.js:42\nconst value = ;\n              ^\n\nSyntaxError: Unexpected token ';'\n    at compile (node:internal:1:1)\n\nNode.js v24.22.1",
+      "/checkout/src/build.js:42 const value = ; Unexpected token ';'",
+    ],
+  ])("keeps the build cause and its location in %#", (detail, expected) => {
     const text = renderUpdateRunSummary({
       status: "failed",
       reason: "build-failed",
-      steps: [
-        {
-          step: "staging",
-          status: "failed",
-          detail:
-            "Error: Build failed\n    at build (/opt/x.js:1:1)\n…\nwarning: unused\nsrc/broken.ts:1:30 Unexpected token",
-        },
-      ],
+      steps: [{ step: "staging", status: "failed", detail }],
     });
-    expect(text.split("\n")[1]).toBe(
-      "Update failed while preparing the update. Build failed src/broken.ts:1:30 Unexpected token",
-    );
+    expect(text.split("\n")[1]).toBe(`Update failed while preparing the update. ${expected}`);
   });
 
   it("keeps structured recovery facts in the failure summary", () => {

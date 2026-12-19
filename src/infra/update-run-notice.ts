@@ -64,6 +64,8 @@ export const UPDATE_RUN_DETAILS =
   "For details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.";
 const PLUGIN_RETRY_FACT = "plugin-maintenance-retry";
 const ERROR_LINE = /^(?:\s*ERROR\s+|\[openclaw\] Reason: *|\w*Error(?: \[[^\]]+\])?: *)+/u;
+const NOISE_LINE =
+  /^\s+at |^Node\.js v\d|^\s*\^+\s*$|^…$|^\s*(?:openclaw: )?warning\b|^\[openclaw\] (?!Reason:)/iu;
 
 export function createPluginMaintenanceRetry(
   action: "update" | "reload",
@@ -141,29 +143,14 @@ export function renderUpdateRunSummary(
       continue;
     }
     const observed = updateStepDiagnostics(step);
-    const raw = [step.detail, observed.reasonDetails, ...observed.tails].map((value) => {
-      const lines = (value ?? "")
+    const raw = [step.detail, observed.reasonDetails, ...observed.tails].map((value) =>
+      (value ?? "")
         .split(/\r?\n/u)
-        .map((line) => line.replace(/^npm (?:error|ERR!) ?/u, ""));
-      const cause = lines.findIndex((line) => ERROR_LINE.test(line));
-      const end = lines.findIndex(
-        (line, index) => cause !== -1 && index > cause && /^…$|^\[openclaw\] /u.test(line),
-      );
-      const marked = (line: string, index: number) =>
-        index > end && /[Ee]rror|ERROR|^E[A-Z]{3,}\b/u.test(line);
-      const last = lines.some(marked)
-        ? -1
-        : lines.findLastIndex((line) => line.trim() && !line.startsWith("[openclaw] "));
-      return lines
-        .filter(
-          (line, index) =>
-            index >= cause &&
-            (end === -1 || index < end || index === last || marked(line, index)) &&
-            !/^\s+at |^Node\.js v\d/u.test(line),
-        )
+        .map((line) => line.replace(/^npm (?:error|ERR!) ?/u, ""))
+        .filter((line) => !NOISE_LINE.test(line))
         .map((line) => line.replace(ERROR_LINE, ""))
-        .join(" ");
-    });
+        .join(" "),
+    );
     values.push(...raw, ...(step.failureFacts ?? []).map(formatUpdateFailureCause));
   }
   const diagnostics = new Set<string>();
