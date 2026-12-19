@@ -3,6 +3,7 @@ import type { RealtimeTranscriptionProviderPlugin } from "../../plugins/types.js
 import {
   buildTalkTranscriptionConfig,
   resolveConfiguredRealtimeTranscriptionProvider,
+  resolveTalkRealtimeProviderInstructions,
 } from "./session-config.js";
 
 const mocks = vi.hoisted(() => {
@@ -103,4 +104,12 @@ it("uses the Talk streaming provider before the Voice Call provider", async () =
     source: "streaming",
     provider: "keyed",
   });
+});
+
+it("includes the configured agent name in Talk provider instructions", async () => {
+  const instructions = await resolveTalkRealtimeProviderInstructions({
+    config: { agents: { entries: { main: { identity: { name: "Test Talk Agent" } } } } },
+    agentId: "main",
+  });
+  expect(instructions).toContain("- Name: Test Talk Agent");
 });
