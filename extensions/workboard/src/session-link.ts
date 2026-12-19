@@ -1,5 +1,10 @@
 import type { WorkboardCard } from "@openclaw/workboard-contract";
-import { cardBoardId, cardRunId, cardSessionKey } from "./store-card-helpers.js";
+import {
+  cardBoardId,
+  cardRunId,
+  cardSessionKey,
+  workboardLifecycleRunMatches,
+} from "./store-card-helpers.js";
 import { DEFAULT_WORKBOARD_DISPATCH_OWNER } from "./store-constants.js";
 
 function sanitizeSessionSegment(value: string | undefined, fallback: string): string {
@@ -38,10 +43,10 @@ export function workboardCardMatchesLifecycleLink(
   );
   const linkedRunId = cardRunId(card);
   if (linkedRunId && source.runId) {
-    if (source.runId !== linkedRunId && !linkedRunId.startsWith(`workboard:${card.id}:`)) {
-      return false;
-    }
-    return linkedSessionKey && source.sessionKey ? sessionMatches : true;
+    return (
+      workboardLifecycleRunMatches(card, source.runId) &&
+      (!linkedSessionKey || !source.sessionKey || sessionMatches)
+    );
   }
   return sessionMatches;
 }

@@ -507,6 +507,139 @@ describe("Workboard gateway lifecycle sync", () => {
     });
   });
 
+  it("preserves an accepted Workboard run across two sibling callback settlements", async () => {
+    const card = await store.create({
+      title: "Two signed results share a launch",
+      status: "ready",
+      agentId: "worker",
+      workspaceAccess: { unrestricted: true },
+    });
+    const result = await dispatchAndStartWorkboardCards({
+      store,
+      subagent: {
+        run: async ({ sessionKey, idempotencyKey }) => {
+          if (!idempotencyKey) {
+            throw new Error("Expected the native launch idempotency key");
+          }
+          return { sessionKey, runId: idempotencyKey };
+        },
+      },
+      options: { maxStarts: 1 },
+    });
+    expect(result.startFailures).toEqual([]);
+    const [owner] = result.started;
+    if (!owner) {
+      throw new Error("Expected one started card");
+    }
+    expect(owner).toMatchObject({ cardId: card.id });
+    const accepted = await store.get(card.id);
+    const claim = accepted?.metadata?.claim;
+    expect(claim).toMatchObject({ ownerId: "worker" });
+    expect(accepted?.metadata?.automation?.launch).toMatchObject({
+      phase: "accepted",
+      acceptedRunId: owner.runId,
+    });
+    expect(owner.runId).toMatch(/^workboard:/);
+    const service = managedService(async () => lifecycleSnapshot());
+    await service.start(serviceContext());
+    const settle = (runId: string, ts: number) =>
+      service.onRunSettled({
+        sessionKey: owner.sessionKey,
+        runId,
+        stream: "lifecycle",
+        seq: 1,
+        ts,
+        data: { phase: "end", executionSettled: true },
+      });
+    await settle(owner.runId, (accepted?.updatedAt ?? 0) + 1);
+    const reviewed = await store.get(card.id);
+    expect(reviewed).toMatchObject({
+      status: "review",
+      runId: owner.runId,
+      metadata: { attempts: [{ status: "succeeded", runId: owner.runId }] },
+    });
+
+    for (const sibling of ["security-scan", "pr-checks"]) {
+      const beforeCallbackSettlement = await store.addProof(
+        card.id,
+        { label: sibling, status: "passed" },
+        claim,
+      );
+      await settle(sibling, beforeCallbackSettlement.updatedAt + 1);
+      expect(await store.get(card.id)).toEqual(beforeCallbackSettlement);
+    }
+    expect((await store.get(card.id))?.metadata?.proof?.map((proof) => proof.label)).toEqual([
+      "security-scan",
+      "pr-checks",
+    ]);
+  });
+
+  it("rejects a callback selected before acceptance when the accepted link did not change", async () => {
+    const card = await store.create({
+      title: "Acceptance keeps the provisional IDs",
+      status: "ready",
+      agentId: "worker",
+      workspaceAccess: { unrestricted: true },
+    });
+    const prepared = Promise.withResolvers<{ sessionKey: string; runId: string }>();
+    const gatewayAck = Promise.withResolvers<{ sessionKey: string; runId: string }>();
+    const dispatch = dispatchAndStartWorkboardCards({
+      store,
+      subagent: {
+        run: async ({ sessionKey, idempotencyKey }) => {
+          if (!idempotencyKey) {
+            throw new Error("Expected the native launch idempotency key");
+          }
+          prepared.resolve({ sessionKey, runId: idempotencyKey });
+          return await gatewayAck.promise;
+        },
+      },
+      options: { maxStarts: 1 },
+    });
+    const link = await prepared.promise;
+    const selected = Promise.withResolvers<void>();
+    const allowWrite = Promise.withResolvers<void>();
+    const sync = store.syncLifecycle.bind(store);
+    using syncSpy = vi.spyOn(store, "syncLifecycle").mockImplementationOnce(async (id, input) => {
+      selected.resolve();
+      await allowWrite.promise;
+      return await sync(id, input);
+    });
+    const service = managedService(async () => lifecycleSnapshot());
+    await service.start(serviceContext());
+    const before = await store.get(card.id);
+    expect(before?.metadata?.automation?.launch?.phase).toBe("prepared");
+    const settle = (runId: string, ts: number) =>
+      service.onRunSettled({
+        ...link,
+        runId,
+        stream: "lifecycle",
+        seq: 1,
+        ts,
+        data: { phase: "end", executionSettled: true },
+      });
+    const staleCallback = settle("sibling-callback", (before?.updatedAt ?? 0) + 1);
+    let accepted: Awaited<ReturnType<WorkboardStore["get"]>>;
+    try {
+      await selected.promise;
+      gatewayAck.resolve(link);
+      expect((await dispatch).started).toMatchObject([{ ...link, cardId: card.id }]);
+      accepted = await store.get(card.id);
+      expect(accepted).toMatchObject({
+        ...link,
+        metadata: { automation: { launch: { phase: "accepted", acceptedRunId: link.runId } } },
+      });
+    } finally {
+      gatewayAck.resolve(link);
+      allowWrite.resolve();
+    }
+    await staleCallback;
+    expect(syncSpy).toHaveBeenCalledTimes(1);
+    expect(await store.get(card.id)).toEqual(accepted);
+    await settle(link.runId, (accepted?.updatedAt ?? 0) + 1);
+    expect(await store.get(card.id)).toMatchObject({ ...link, status: "review" });
+  });
+
   it.each([false, true])(
     "recovers an unlinked dispatcher claim only with a unique owner (ambiguous=%s)",
     async (ambiguous) => {

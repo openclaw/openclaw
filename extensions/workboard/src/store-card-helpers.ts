@@ -44,6 +44,23 @@ export function cardRunId(card: WorkboardCard): string | undefined {
   return card.runId ?? card.execution?.runId;
 }
 
+export function workboardLifecycleRunMatches(
+  card: WorkboardCard,
+  observedRunId: string | undefined,
+): boolean {
+  const linkedRunId = cardRunId(card);
+  if (!linkedRunId || !observedRunId || linkedRunId === observedRunId) {
+    return true;
+  }
+  const launch = card.metadata?.automation?.launch;
+  // The Gateway can accept the dispatch key itself. Remapping remains valid
+  // only while an accepted run ID has not been recorded.
+  return (
+    linkedRunId.startsWith(`workboard:${card.id}:`) &&
+    !(launch?.phase === "accepted" && launch.acceptedRunId)
+  );
+}
+
 function executionAttemptStatus(execution: WorkboardExecution): WorkboardAttemptStatus {
   if (execution.status === "running") {
     return "running";
