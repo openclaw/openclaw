@@ -30,7 +30,7 @@ export default {
           ...entry,
           inference: {
             ...entry.inference,
-            chat: entry.inference?.chat ?? false,
+            chat: entry.inference?.chat ?? true,
             decision: buildOmlxDecisionCapabilities({ supportsImage }),
           },
         },

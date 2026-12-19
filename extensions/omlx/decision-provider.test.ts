@@ -9,6 +9,7 @@ import { buildOmlxDecisionCapabilities } from "./decision-metadata.js";
 import { buildOmlxDecisionProvider } from "./decision-provider.js";
 import { OMLX_LOCAL_API_KEY } from "./defaults.js";
 import plugin from "./index.js";
+import providerDiscovery from "./provider-discovery.js";
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), release: vi.fn() }));
 vi.mock("openclaw/plugin-sdk/provider-http", async (importOriginal) => ({
@@ -422,4 +423,71 @@ it.each([
 ])("rejects malformed answers %#", async (overrides) => {
   reply(overrides);
   await expectUnavailable("invalid-response");
+});
+
+it("preserves implicit chat support when augmentModelCatalog adds Decision capabilities", async () => {
+  const augmented = await providerDiscovery.augmentModelCatalog({
+    config: {},
+    env: {},
+    entries: [
+      {
+        provider: "omlx",
+        id: "Qwen3-4B-Instruct",
+        name: "Qwen3-4B-Instruct",
+        input: ["text"],
+      },
+      {
+        provider: "omlx",
+        id: "Qwen3.5-VL-4B",
+        name: "Qwen3.5-VL-4B",
+        input: ["text", "image"],
+      },
+      {
+        provider: "omlx",
+        id: "clef-flash-4bit",
+        name: "clef-flash-4bit",
+        input: ["text"],
+        inference: {
+          chat: false,
+          decision: buildOmlxDecisionCapabilities({ supportsImage: false }),
+        },
+      },
+      {
+        provider: "omlx",
+        id: "bge-m3",
+        name: "bge-m3",
+        input: ["text"],
+        inference: { chat: false },
+      },
+      {
+        provider: "openai",
+        id: "gpt-5",
+        name: "gpt-5",
+        input: ["text"],
+      },
+    ],
+  });
+
+  expect(augmented).toEqual([
+    {
+      provider: "omlx",
+      id: "Qwen3-4B-Instruct",
+      name: "Qwen3-4B-Instruct",
+      input: ["text"],
+      inference: {
+        chat: true,
+        decision: buildOmlxDecisionCapabilities({ supportsImage: false }),
+      },
+    },
+    {
+      provider: "omlx",
+      id: "Qwen3.5-VL-4B",
+      name: "Qwen3.5-VL-4B",
+      input: ["text", "image"],
+      inference: {
+        chat: true,
+        decision: buildOmlxDecisionCapabilities({ supportsImage: true }),
+      },
+    },
+  ]);
 });
