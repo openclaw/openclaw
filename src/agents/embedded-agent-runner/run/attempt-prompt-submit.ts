@@ -222,8 +222,8 @@ export async function submitEmbeddedAttemptPrompt(input: {
           assertRequestCurrent();
           const { compactBeforeRequest, measureRequestBoundaryCompaction } = input;
           if (foregroundRequest && compactBeforeRequest) {
-            const compact = () =>
-              compactBeforeRequest(
+            const compact = async () => {
+              await compactBeforeRequest(
                 async (compactionModel, compactionContext, compactionOptions, extendsRequest) => {
                   await input.onModelRequest?.(
                     compactionModel,
@@ -243,10 +243,11 @@ export async function submitEmbeddedAttemptPrompt(input: {
                 fixedTokenPressure,
                 assembledView,
               );
+              assertRequestCurrent();
+            };
             await (measureRequestBoundaryCompaction
               ? measureRequestBoundaryCompaction(compact)
               : compact());
-            assertRequestCurrent();
           }
           assertRequestCurrent();
           input.assertHostActive?.();

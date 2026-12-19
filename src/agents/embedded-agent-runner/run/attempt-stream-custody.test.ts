@@ -108,7 +108,7 @@ describe("installed replay repair ownership", () => {
     const fixture = await createFixture(() => source);
     const waits: string[] = [];
     fixture.input.setup.recordPrepWait = (name) => waits.push(name);
-    const summaryStarted = createDeferred<void>();
+    const summaryStarted = createDeferred();
     const compacting = fixture.streamGuards.measureRequestBoundaryCompaction(async () => {
       const stream = await checkpointSummaryRequest.run(true, fixture.open);
       summaryStarted.resolve();
