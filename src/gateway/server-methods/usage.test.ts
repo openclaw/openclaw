@@ -59,6 +59,10 @@ beforeEach(() => {
 });
 
 it.each([
+  ["usage.cost", { mode: "local", timeZone: "Asia/Taipei" }, "invalid mode"],
+  ["usage.cost", { mode: ["utc"] }, "invalid mode"],
+  ["usage.cost", { mode: "" }, "invalid mode"],
+  ["usage.cost", { mode: null }, "invalid mode"],
   ["usage.cost", { range: "14d" }, "invalid range"],
   ["usage.cost", { range: 14 }, "invalid range"],
   ["usage.cost", { range: "" }, "invalid range"],

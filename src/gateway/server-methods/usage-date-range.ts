@@ -146,6 +146,8 @@ export const resolveDateInterpretation = (params: {
     ) {
       return { ok: false, error: "invalid utcOffset: expected UTC-12:00 through UTC+14:00" };
     }
+  } else if (params.mode !== undefined && params.mode !== "utc") {
+    return { ok: false, error: "invalid mode: expected one of utc, gateway, specific" };
   }
   return { ok: true, value: { mode: "utc" } };
 };
