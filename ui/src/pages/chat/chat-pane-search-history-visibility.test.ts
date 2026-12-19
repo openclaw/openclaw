@@ -12,8 +12,12 @@ import {
   installTranscriptDomMocks,
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
+import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
+beforeEach(() => {
+  installTranscriptDomMocks();
+  installOutboxBrowserStorage();
+});
 afterEach(() => {
   vi.restoreAllMocks();
   resetTranscriptTestDom();

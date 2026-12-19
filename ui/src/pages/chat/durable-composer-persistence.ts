@@ -346,7 +346,7 @@ export class DurableChatComposerPersistence {
           : undefined;
       if (
         revision === undefined ||
-        (newerTab && !activeSelection && !originalSelection && !sameAttachments)
+        (newerTab && (!draft || (!activeSelection && !originalSelection && !sameAttachments)))
       ) {
         if (isCurrent()) {
           this.restoreStatus = "ready";
