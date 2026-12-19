@@ -1,16 +1,34 @@
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import type { ChannelId } from "../channels/plugins/types.public.js";
 import { listAmbientOnlyConfiguredChannelIds } from "../plugins/channel-presence-policy.js";
+import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import type { prepareGatewayLifecycle } from "./server-lifecycle.js";
 import type { GatewayReloadHandlerParams } from "./server-reload-contracts.js";
+
+function skillSignatures(registry: PluginRegistry, manifests?: readonly PluginManifestRecord[]) {
+  const byId = new Map(manifests?.map((m) => [m.id, m]) ?? []);
+  return new Map(
+    registry.plugins
+      .filter((r) => r.enabled && r.status === "loaded")
+      .map(
+        (r) =>
+          [
+            r.id,
+            `${r.agentSkillsDir ?? byId.get(r.id)?.agentSkillsDir ?? ""}:${(byId.get(r.id)?.skills ?? []).join(",")}`,
+          ] as const,
+      )
+      .filter(([, sig]) => sig !== ":"),
+  );
+}
 
 type ChannelManager = Awaited<ReturnType<typeof prepareGatewayLifecycle>>["channelManager"];
 
 export function createPluginReloadChannels({
   channelManager,
   previousRegistry,
+  previousManifests,
   skipChannels,
   previousStopStarted,
   reloadParams,
@@ -18,6 +36,7 @@ export function createPluginReloadChannels({
 }: {
   channelManager: ChannelManager;
   previousRegistry: PluginRegistry;
+  previousManifests?: readonly PluginManifestRecord[];
   skipChannels: boolean;
   previousStopStarted: () => boolean;
   reloadParams: Pick<
@@ -93,33 +112,48 @@ export function createPluginReloadChannels({
       await attempt(errors, () => channelManager.releaseChannelRouteHandoffs(channelId));
     }
   };
-  const collectTargets = (nextRegistry: PluginRegistry, changedPluginIds: ReadonlySet<string>) => {
-    if (
+  const resolveTargets = (
+    nextRegistry: PluginRegistry,
+    changedPluginIds: ReadonlySet<string>,
+    nextManifests?: readonly PluginManifestRecord[],
+  ) => {
+    const commandsChanged =
       previousRegistry.commands.some((entry) => !nextRegistry.commands.includes(entry)) ||
-      nextRegistry.commands.some((entry) => !previousRegistry.commands.includes(entry))
-    ) {
-      for (const channel of previousRegistry.channels) {
-        channelTargets.add(channel.plugin.id);
-      }
-    }
-    for (const channel of [...previousRegistry.channels, ...nextRegistry.channels]) {
-      if (changedPluginIds.has(channel.pluginId)) {
-        channelTargets.add(channel.plugin.id);
-      }
+      nextRegistry.commands.some((entry) => !previousRegistry.commands.includes(entry));
+    const prevSkills = skillSignatures(previousRegistry, previousManifests);
+    const nextSkills = skillSignatures(nextRegistry, nextManifests);
+    const skillsChanged =
+      prevSkills.size !== nextSkills.size ||
+      [...prevSkills].some(([id, sig]) => changedPluginIds.has(id) || nextSkills.get(id) !== sig) ||
+      [...nextSkills.keys()].some((id) => changedPluginIds.has(id));
+    return [...previousRegistry.channels, ...nextRegistry.channels]
+      .filter(
+        ({ plugin, pluginId }) =>
+          commandsChanged ||
+          changedPluginIds.has(pluginId) ||
+          (skillsChanged && plugin.capabilities?.nativeCommands === true),
+      )
+      .map(({ plugin }) => plugin.id);
+  };
+  const collectTargets = (
+    nextRegistry: PluginRegistry,
+    changedPluginIds: ReadonlySet<string>,
+    nextManifests?: readonly PluginManifestRecord[],
+  ) => {
+    for (const channelId of resolveTargets(nextRegistry, changedPluginIds, nextManifests)) {
+      channelTargets.add(channelId);
     }
   };
   const stopAdditional = async (
     nextRegistry: PluginRegistry,
     changedPluginIds: ReadonlySet<string>,
+    nextManifests?: readonly PluginManifestRecord[],
   ) => {
     const additionalChannels = new Set<ChannelId>();
-    const commandsChanged =
-      previousRegistry.commands.some((entry) => !nextRegistry.commands.includes(entry)) ||
-      nextRegistry.commands.some((entry) => !previousRegistry.commands.includes(entry));
-    for (const { plugin, pluginId } of [...previousRegistry.channels, ...nextRegistry.channels]) {
-      if ((commandsChanged || changedPluginIds.has(pluginId)) && !channelTargets.has(plugin.id)) {
-        additionalChannels.add(plugin.id);
-        channelTargets.add(plugin.id);
+    for (const channelId of resolveTargets(nextRegistry, changedPluginIds, nextManifests)) {
+      if (!channelTargets.has(channelId)) {
+        additionalChannels.add(channelId);
+        channelTargets.add(channelId);
       }
     }
     if (additionalChannels.size) {

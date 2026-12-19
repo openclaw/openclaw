@@ -189,19 +189,14 @@ const RETIRED_SELECTION_REPLY = {
   text: "⚠️ This command is no longer available after the plugin registry changed. Please try again.",
 } as const;
 
-function resolveNativeCandidateRegistry(
-  registry: PluginRegistry,
-  registration: PluginCommandRegistration,
-): PluginRegistry {
-  if (!isPluginRegistryRetired(registry)) {
-    return registry;
-  }
+function resolveLiveRegistry(registry: PluginRegistry, allowContextFallback: boolean) {
   const owner = getPluginRegistryGatewayOwner(registry);
-  const current = owner ? owner.current() : getPluginRegistryForContext();
-  if (current && !isPluginRegistryRetired(current) && current.commands.includes(registration)) {
-    return current;
-  }
-  return registry;
+  const current = owner
+    ? owner.current()
+    : allowContextFallback
+      ? getPluginRegistryForContext()
+      : null;
+  return current && !isPluginRegistryRetired(current) ? current : undefined;
 }
 
 function createSelectedPluginCommandDispatch(
@@ -305,7 +300,11 @@ export async function executeScheduledPluginCommandDispatch(
 }
 
 export function createPluginCommandRuntime(): PluginCommandRuntime {
-  const registry = getPluginRegistryForContext();
+  const scoped = getPluginRegistryForContext();
+  const registry =
+    scoped && isPluginRegistryRetired(scoped)
+      ? (resolveLiveRegistry(scoped, false) ?? scoped)
+      : scoped;
   if (!registry) {
     throw new Error("Plugin command runtime requires an active or request-scoped registry.");
   }
@@ -341,8 +340,11 @@ export function createPluginCommandRuntime(): PluginCommandRuntime {
                 if (args && !command.acceptsArgs) {
                   return Object.freeze({ kind: "non-plugin" as const });
                 }
+                const live = isPluginRegistryRetired(state.registry)
+                  ? resolveLiveRegistry(state.registry, true)
+                  : undefined;
                 return createSelectedPluginCommandDispatch(
-                  resolveNativeCandidateRegistry(state.registry, registration),
+                  live?.commands.includes(registration) ? live : state.registry,
                   { availability: "loaded", command, args },
                   channel,
                 );

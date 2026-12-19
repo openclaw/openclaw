@@ -525,6 +525,7 @@ it("keeps native command channels running when an unrelated plugin reloads", asy
             const runInStartupScope = AsyncLocalStorage.snapshot();
             runRetained = () =>
               runInStartupScope(async () => {
+                expect(createPluginCommandRuntime().listNativeCandidates(id)).toHaveLength(1);
                 const cmd = candidate.prepareDispatch();
                 assert(cmd.kind === "plugin");
                 return await cmd.execute(context);
@@ -548,6 +549,57 @@ it("keeps native command channels running when an unrelated plugin reloads", asy
     await expect(runRetained()).resolves.toEqual({ text: "ok" });
   } finally {
     await Promise.all([manager.stopChannel("native"), manager.stopChannel("plain")]);
+  }
+});
+
+it("allows an overlap-enabled plugin reload to add a command and refreshes native channels on skill changes", async () => {
+  const starts: string[] = [];
+  let firstReloads = 0;
+  const fixture = await createRecoveryFixture({
+    generationOverlap: true,
+    abortOnCandidateStart: false,
+    register(api, owner) {
+      if (owner === "first") {
+        firstReloads += 1;
+        if (firstReloads > 1) {
+          api.registerCommand({
+            name: "added",
+            description: "k",
+            handler: async () => ({ text: "new" }),
+          });
+        }
+        return;
+      }
+      api.registerCommand({
+        name: "stay",
+        description: "k",
+        handler: async () => ({ text: "ok" }),
+      });
+      const base = createChannelTestPluginBase({
+        id: "native",
+        capabilities: { chatTypes: ["direct"], nativeCommands: true },
+      });
+      api.registerChannel({
+        plugin: {
+          ...base,
+          gateway: {
+            startAccount: async ({ abortSignal }) => {
+              starts.push("native");
+              await waitForChannelAbort(abortSignal);
+            },
+          },
+        },
+      });
+    },
+  });
+  const manager = createRecoveryChannelManager(fixture);
+  fixture.runtime.channelManager = manager;
+  try {
+    await manager.startChannel("native");
+    await fixture.reload();
+    expect(starts).toEqual(["native", "native"]);
+  } finally {
+    await manager.stopChannel("native");
   }
 });
 

@@ -673,30 +673,22 @@ when initialization must finish before the child runs.
     `openclaw/plugin-sdk/plugin-command-runtime`. Create one runtime while
     planning the catalog, merge its candidates with built-in and skill entries,
     and retain the winning candidate object in the registered handler closure.
-    When a channel's own plugin or the plugin command catalog changes, a
-    plugin registry replacement drains and restarts affected channel accounts
-    so their handlers, command catalogs, and routes use the new generation.
-    Unrelated plugin reloads leave unchanged channel accounts running, and
-    retained native candidates bind new `prepareDispatch(rawArgs)` calls to
-    the active registry generation as long as their exact command registration
-    is retained. Manually stopped accounts stay stopped. Ordinary channel
-    config changes still restart only the affected channel or accounts.
-    `retainNativeCatalog(provider)` has been deprecated since 2026.9.2 and
-    will be removed in the next breaking SDK release; it is retained for
-    callers written against 2026.9.1, and existing calls only assert that the
-    captured registry generation is still active.
-    Call `prepareDispatch(rawArgs)` only on that winner and execute the returned
-    dispatch with `dispatch.execute(context)`. Carry an explicit
-    `{ kind: "non-plugin" }` decision for retained built-in and skill winners.
-    This keeps the advertised command bound to its exact plugin registration
-    across retained reloads.
+    When a channel plugin, plugin command catalog, or plugin skill catalog
+    changes, registry replacement restarts affected channel accounts; unrelated
+    reloads keep unchanged accounts running, and retained candidates rebind new
+    `prepareDispatch(rawArgs)` calls while their registration stays retained.
+    Manually stopped accounts stay stopped, and ordinary channel config changes
+    still restart only the affected accounts. `retainNativeCatalog(provider)`
+    is deprecated since 2026.9.2 (kept only for 2026.9.1 callers to assert the
+    captured generation is active). Call `prepareDispatch(rawArgs)` on the
+    winner, execute via `dispatch.execute(context)`, and pass
+    `{ kind: "non-plugin" }` for built-in and skill winners.
 
-    Candidates expose only immutable display/auth/progress metadata plus an
-    opaque process-local dispatch. They do not expose handlers, plugin roots,
-    or registry rows. Dispatches cannot cross runtime factories or channels;
-    dispatches prepared before a registry replacement, or from a replaced or
-    removed registration, return an unavailable result instead of rematching
-    command text against the replacement registry.
+    Candidates expose only immutable display/auth/progress metadata and an
+    opaque process-local dispatch (no handlers, plugin roots, or registry rows).
+    Dispatches cannot cross runtimes or channels; dispatches prepared before a
+    registry replacement, or from a replaced/removed registration, return an
+    unavailable result instead of rematching against the replacement registry.
     A command already admitted before retirement may finish on its captured
     generation. Do not serialize candidates or dispatches; project only their
     display fields into provider API payloads.
