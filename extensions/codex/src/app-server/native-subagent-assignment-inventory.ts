@@ -16,6 +16,7 @@ import {
   hasCanonicalRunId,
   hasGenericRunId,
   matchesNativeAssignmentLifecycle,
+  sameRunId,
   type CodexNativeSubagentPendingAssignment,
 } from "./native-subagent-pending-assignments.js";
 import { DEFAULT_RECOVERY_POLL_DELAYS_MS } from "./native-subagent-recovery-coordinator.js";
@@ -135,10 +136,6 @@ function sameWorker(entry: Pending, assignment: Pending): boolean {
     entry.nativeParentThreadId === assignment.nativeParentThreadId &&
     matchesNativeAssignmentLifecycle(entry.owner, assignment.owner)
   );
-}
-
-function sameRunId(entry: Pending, assignment: Pending): boolean {
-  return entry.runId === assignment.runId;
 }
 
 function findAssignmentByRun(rows: readonly Pending[] | undefined, assignment: Pending) {
