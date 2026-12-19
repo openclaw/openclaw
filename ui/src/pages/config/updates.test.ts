@@ -480,6 +480,27 @@ describe("renderUpdates", () => {
     },
   );
 
+  it("keeps a previous plugin retry in the recorded output when the restart also failed", async () => {
+    const message = "Retry plugin maintenance separately.";
+    const run = createUpdateRunFixture({
+      status: "failed",
+      phase: "finished",
+      reason: "post-update-failed",
+      steps: [
+        {
+          step: "plugins",
+          status: "failed",
+          failureFacts: [{ check: "plugins", code: "plugin-maintenance-retry", message }],
+        },
+        { step: "restarting", status: "failed" },
+      ],
+    });
+    const entry = await renderHistoryEntry(run, { current: false, full: true });
+    expect(entry.querySelector("aside")?.textContent).toContain("Plugin maintenance also failed.");
+    expect(entry.querySelector("aside")?.textContent).not.toContain(message);
+    expect(entry.querySelector(".updates-output pre")?.textContent).toContain(message);
+  });
+
   it("keeps the full warning available on a successful update", async () => {
     const detail = "openclaw: SECURITY WARNING: Node.js 26.12.1 …\nOther diagnostic";
     const entry = await renderHistoryEntry(

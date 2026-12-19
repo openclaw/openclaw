@@ -51,6 +51,7 @@ const enUpdateActions = {
       restoreFailed: "OpenClaw couldn’t restore the previous version.",
       unverified: "OpenClaw couldn’t confirm that the Gateway was healthy after the update.",
       serviceDown: "The Gateway wasn’t running after this attempt.",
+      maintenanceFailed: "Plugin maintenance also failed.",
       runningAfterRollback: "OpenClaw v{version} was running after rollback.",
       recordedServing: "OpenClaw v{version} was running after this attempt.",
       inspect: "Open Step details to review the update output.",

@@ -68,10 +68,11 @@ export function updateAdvisories(steps: UpdateRunStep[], historical = false) {
       break;
     }
   }
-  const maintenance = !historical && independentMaintenance(steps);
-  const message = maintenance && maintenanceRetry(maintenance)?.message;
-  if (message) {
-    advisories.push({ title: t("updates.run.warning"), message });
+  if (!historical && independentMaintenance(steps)) {
+    advisories.push({
+      title: t("updates.run.warning"),
+      message: t("updates.run.maintenanceFailed"),
+    });
   }
   return advisories;
 }

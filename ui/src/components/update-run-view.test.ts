@@ -1018,7 +1018,10 @@ it("keeps earlier plugin maintenance out of the restart diagnosis", () => {
     ],
   });
   expect(view.report.lines.join(" ")).not.toMatch(/plugin/i);
-  expect(view.report.advisories.map((item) => item.message)).toContain(message);
+  expect(view.report.advisories.map((item) => item.message)).toEqual([
+    "Plugin maintenance also failed.",
+  ]);
+  expect(view.details).toContain(message);
   expect(view.details).toContain("plugin-maintenance-retry");
 });
 
