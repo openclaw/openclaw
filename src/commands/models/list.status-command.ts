@@ -1,4 +1,5 @@
 import path from "node:path";
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { stripSelfProviderModelPrefix } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import {
   parseStrictFiniteNumber,
@@ -29,6 +30,7 @@ import {
 } from "../../agents/auth-profiles/store-runtime.js";
 import { getRuntimeAuthProfileStoreSnapshot } from "../../agents/auth-profiles/store.js";
 import type { AuthProfileCredential } from "../../agents/auth-profiles/types.js";
+import { configuredModelKey } from "../../agents/configured-provider-model.js";
 import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
 import {
   resolveAgentHarnessOwnerPluginIds,
@@ -50,7 +52,6 @@ import { resolveConfiguredModelPolicyAllow } from "../../agents/model-selection-
 import {
   buildModelAliasIndex,
   isCliProvider,
-  modelKey,
   normalizeProviderId,
   resolveConfiguredModelRef,
   resolveModelRefFromString,
@@ -310,7 +311,7 @@ async function runModelsStatusCommand(
 
       const rawDefaultsModel = resolveAgentModelPrimaryValue(cfg.agents?.defaults?.model) ?? "";
       const rawModel = agentModelPrimary ?? rawDefaultsModel;
-      const resolvedLabel = modelKey(resolved.provider, resolved.model);
+      const resolvedLabel = buildModelCatalogRef(resolved.provider, resolved.model);
       const defaultLabel = rawModel || resolvedLabel;
       const defaultsFallbacks = resolveAgentModelFallbackValues(cfg.agents?.defaults?.model);
       const fallbacks = agentFallbacksOverride ?? defaultsFallbacks;
@@ -334,7 +335,7 @@ async function runModelsStatusCommand(
       const aliases = Object.fromEntries(
         [...aliasIndex.byAlias.values()].map((match) => [
           match.alias,
-          modelKey(match.ref.provider, match.ref.model),
+          buildModelCatalogRef(match.ref.provider, match.ref.model),
         ]),
       );
       const resolveStatusModelRef = (raw: string | undefined) => {
@@ -410,7 +411,10 @@ async function runModelsStatusCommand(
       // route issues/probes always report the resolved ref.
       const resolvedUtilityRef = utility.ref ? resolveStatusModelRef(utility.ref) : undefined;
       const utilityModelDisplayRef = resolvedUtilityRef
-        ? modelKey(normalizeProviderId(resolvedUtilityRef.provider), resolvedUtilityRef.model)
+        ? buildModelCatalogRef(
+            normalizeProviderId(resolvedUtilityRef.provider),
+            resolvedUtilityRef.model,
+          )
         : (utility.ref ?? null);
 
       const providersFromEnv = new Set<string>();
@@ -496,10 +500,14 @@ async function runModelsStatusCommand(
         ? []
         : [
             ...new Set([
-              ...visibilityPolicy.allowedCatalog.map((entry) => modelKey(entry.provider, entry.id)),
+              ...visibilityPolicy.allowedCatalog.map((entry) =>
+                buildModelCatalogRef(entry.provider, entry.id),
+              ),
               ...configuredAllowRefs.flatMap((raw) => {
                 const key = parseModelPolicyWildcardRef(raw)?.key;
-                const keys = catalog.entries.map((entry) => modelKey(entry.provider, entry.id));
+                const keys = catalog.entries.map((entry) =>
+                  buildModelCatalogRef(entry.provider, entry.id),
+                );
                 return key && !keys.some((k) => modelPolicyWildcardMatches(key, k)) ? [key] : [];
               }),
             ]),
@@ -510,11 +518,10 @@ async function runModelsStatusCommand(
       >();
       const resolveStatusRouteIdentityKey = (entry: { provider: string; id: string }) => {
         const provider = normalizeProviderId(entry.provider);
-        // Physical catalog rows may repeat their provider in the model id.
-        // Collapse only that prefix; the remaining model id stays case-sensitive.
+        // Only a transport-added prefix is redundant. Declared literal IDs own both segments.
         return resolveModelCatalogIdentityKey({
           provider,
-          id: stripSelfProviderModelPrefix(provider, modelKey(provider, entry.id)),
+          id: stripSelfProviderModelPrefix(provider, configuredModelKey(cfg, provider, entry.id)),
         });
       };
       for (const entry of catalog.routeVariants) {

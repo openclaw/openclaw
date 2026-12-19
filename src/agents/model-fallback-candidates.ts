@@ -1,3 +1,4 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 /** Resolves ordered model and image fallback candidate chains. */
@@ -34,7 +35,6 @@ import type {
 } from "./model-fallback.types.js";
 import {
   type ModelManifestNormalizationContext,
-  modelKey,
   normalizeModelRef,
   normalizeProviderId,
 } from "./model-ref-shared.js";
@@ -339,7 +339,8 @@ function resolveFallbackCandidatesUncached(
       cfg: params.cfg,
       provider: normalizedPrimary.provider,
       model: normalizedPrimary.model,
-    }) || aliasIndex.byKey.has(modelKey(normalizedPrimary.provider, normalizedPrimary.model));
+    }) ||
+    aliasIndex.byKey.has(buildModelCatalogRef(normalizedPrimary.provider, normalizedPrimary.model));
   // Persisted legacy pairs may still contain aliases. Prepared routes already
   // own their provider, so reparsing them can silently select another route.
   if (requestedRouteResolution === "raw" && !exactRequestedRouteConfigured) {

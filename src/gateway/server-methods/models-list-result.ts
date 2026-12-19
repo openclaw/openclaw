@@ -1,3 +1,4 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type {
   ModelChoice,
@@ -25,7 +26,6 @@ import {
 } from "../../agents/model-catalog-visibility.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { createModelSpeedPolicyResolver } from "../../agents/model-fast-mode.js";
-import { modelKey } from "../../agents/model-ref-shared.js";
 import {
   omitCliRuntimeAliasTwins,
   resolveCliRuntimeTwinRoute,
@@ -402,7 +402,9 @@ export async function prepareModelsListResult({
         const runtimeKey = runtimeChoice ?? "";
         let preparedEntry = prepared.get(entry)?.get(runtimeKey);
         if (!preparedEntry) {
-          const configuredEntry = configuredEntriesByKey.get(modelKey(entry.provider, entry.id));
+          const configuredEntry = configuredEntriesByKey.get(
+            buildModelCatalogRef(entry.provider, entry.id),
+          );
           const alias = configuredEntry?.aliases.at(-1);
           const publicEntry = configuredEntry?.aliasDisabled
             ? Object.assign({}, entry, { alias: undefined })
@@ -631,7 +633,7 @@ export async function prepareModelsListResult({
             twinRoutes.set(key, twin);
           }
           const requestedRuntimes = configuredEntriesByKey.get(
-            modelKey(entry.provider, entry.id),
+            buildModelCatalogRef(entry.provider, entry.id),
           )?.pickerRuntimes;
           const baseRuntime = requestedRuntimes?.length
             ? resolveAgentHarnessPolicy({

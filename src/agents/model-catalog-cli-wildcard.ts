@@ -1,3 +1,4 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 /**
  * Claude CLI sign-in writes `agents.*.models["anthropic/*"]` with the `claude-cli` runtime so any
  * typed Claude ID runs through Claude Code. In catalog decisions that wildcard lights up only the
@@ -6,7 +7,6 @@
  */
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { modelKey } from "../shared/model-key.js";
 import { resolveAgentConfig } from "./agent-scope-config.js";
 import { resolveConfiguredModelEntries } from "./configured-model-entries.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
@@ -117,6 +117,6 @@ export function createUnlistedClaudeCliWildcardCheck(params: {
       cfg: params.cfg,
       agentId: params.agentId,
     }).byKey;
-    return !listed.has(modelId) && !configuredRefs.has(modelKey(provider, modelId));
+    return !listed.has(modelId) && !configuredRefs.has(buildModelCatalogRef(provider, modelId));
   };
 }

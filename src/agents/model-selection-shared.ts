@@ -1,3 +1,4 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { stripSelfProviderModelPrefix } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 /**
  * Shared model-selection resolution, alias, allowlist, and visibility logic.
@@ -23,10 +24,7 @@ import { getActivePluginRegistryWorkspaceDirFromState } from "../plugins/runtime
 import { dedupeByKey, indexFirstByKey } from "../shared/dedupe-by-key.js";
 import { resolveAgentConfig, resolveAgentModelConfigForRuntime } from "./agent-scope-config.js";
 import { resolveConfiguredProviderFallback } from "./configured-provider-fallback.js";
-import {
-  configuredModelKey,
-  hasExactConfiguredProviderModelRef,
-} from "./configured-provider-model.js";
+import { hasExactConfiguredProviderModelRef } from "./configured-provider-model.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import { configuredModelCatalogEntry } from "./model-catalog-entry.js";
 import { findModelCatalogEntry, findModelInCatalog } from "./model-catalog-lookup.js";
@@ -223,7 +221,7 @@ function buildEffectiveModelAliases(
     if (!ref) {
       continue;
     }
-    const key = configuredModelKey(params.cfg, ref.provider, ref.model);
+    const key = buildModelCatalogRef(ref.provider, ref.model);
     // Reinsert replacements so agent-owned aliases win duplicate-alias lookup
     // while an omitted agent alias leaves the inherited record untouched.
     aliasesByKey.delete(key);
@@ -505,7 +503,7 @@ function buildModelAliasIndexWithManifestContext(
   for (const { alias, ref, qualifiedOnly } of aliases) {
     const aliasKey = normalizeLowercaseStringOrEmpty(alias);
     const match = { alias, ref };
-    const key = configuredModelKey(params.cfg, ref.provider, ref.model);
+    const key = buildModelCatalogRef(ref.provider, ref.model);
     if (!qualifiedOnly) {
       byAlias.set(aliasKey, match);
     }
@@ -536,7 +534,9 @@ function applyModelCatalogMetadata(params: {
   metadata: ModelCatalogMetadata;
 }): ModelCatalogEntry {
   const configuredEntry = params.metadata.configuredByKey.get(modelCatalogEntryKey(params.entry));
-  const alias = params.metadata.aliasByKey.get(modelKey(params.entry.provider, params.entry.id));
+  const alias = params.metadata.aliasByKey.get(
+    buildModelCatalogRef(params.entry.provider, params.entry.id),
+  );
   if (!configuredEntry && !alias) {
     return params.entry;
   }
@@ -982,7 +982,7 @@ function buildAllowedModelSetFromPrepared(
     if (uncataloged && !syntheticCatalogEntries.has(syntheticKey)) {
       // Config can allow a model before it appears in live provider catalogs.
       // Synthetic entries keep UI/model switchers aligned with that allowlist.
-      const alias = metadata.aliasByKey.get(key);
+      const alias = metadata.aliasByKey.get(buildModelCatalogRef(parsed.provider, parsed.model));
       syntheticCatalogEntries.set(syntheticKey, {
         ...entry,
         name: parsed.model,
