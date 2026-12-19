@@ -147,7 +147,7 @@ export async function changeMembership(
     if ("url" in result && result.url && result.inviteId) {
       return result;
     }
-  } else if ("ok" in result && result.ok === true) {
+  } else if ("ok" in result && result.ok) {
     return true;
   }
   throw new Error("Membership change not confirmed");

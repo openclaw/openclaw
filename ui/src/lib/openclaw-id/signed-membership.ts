@@ -4,6 +4,7 @@ import {
 } from "../../../../packages/openclaw-id-protocol/src/index.ts";
 import { webKitHostWindow } from "../../app/native-webkit-bridge.ts";
 import type { AccessRequest } from "../../pages/access/access-host.ts";
+import { listen } from "../reactive/listener.ts";
 
 type Statement = {
   method: string;
@@ -38,7 +39,7 @@ export function isNativeMembershipDashboard() {
 function nativeMembershipSigner() {
   const handler = nativeMembershipHandler();
   if (handler === undefined) {
-    return;
+    return undefined;
   }
   if (!isNativeSigner(handler)) {
     throw new Error("Membership approval unavailable");
@@ -105,6 +106,7 @@ async function signWithLoader(controller: ServiceWorker | undefined | null, stat
     throw new Error("Membership approval unavailable");
   }
   const { port1, port2 } = new MessageChannel();
+  const stops: (() => void)[] = [];
   try {
     const result = await new Promise<{
       ok: boolean;
@@ -113,12 +115,10 @@ async function signWithLoader(controller: ServiceWorker | undefined | null, stat
       const expiry = AbortSignal.timeout(
         Math.max(1, Math.min(120000, statement.expiresAtMs - Date.now())),
       );
-      expiry.addEventListener("abort", () => reject(expiry.reason), { once: true });
-      port1.addEventListener("message", (event) => resolve(event.data), { once: true });
-      port1.addEventListener(
-        "messageerror",
-        () => reject(new Error("Membership approval unavailable")),
-        { once: true },
+      stops.push(
+        listen(expiry, "abort", () => reject(new Error("Membership approval expired"))),
+        listen(port1, "message", (event) => resolve(event.data)),
+        listen(port1, "messageerror", () => reject(new Error("Membership approval unavailable"))),
       );
       port1.start();
       controller.postMessage({ type: "ocl-v2-sign-membership", statement }, [port2]);
@@ -128,6 +128,9 @@ async function signWithLoader(controller: ServiceWorker | undefined | null, stat
     }
     return result.device;
   } finally {
+    for (const stop of stops) {
+      stop();
+    }
     port1.close();
   }
 }

@@ -44,7 +44,8 @@ const { binding, bindingDigest } = await prepareClawBinding({
   kind: "setup",
   initial: { ...vector.request.initial, role: "owner" },
 });
-const { sign } = await nativeRecoveryMlDsa87.derive(new Uint8Array(32).fill(1));
+const routeSigner = await nativeRecoveryMlDsa87.derive(new Uint8Array(32).fill(1));
+const sign = routeSigner.sign.bind(routeSigner);
 const description = {
   display_name: "Test node",
   platform: "linux",

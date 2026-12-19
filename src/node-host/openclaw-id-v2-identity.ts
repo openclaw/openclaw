@@ -69,7 +69,7 @@ export async function loadNodeV2Identity(
         }
         return key;
       },
-      async sign(context: BrowserDeviceContext) {
+      sign: async (context: BrowserDeviceContext) => {
         if (
           context.role !== "node" ||
           context.clawId !== clawId ||

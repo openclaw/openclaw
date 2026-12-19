@@ -231,7 +231,7 @@ export function MembershipPanel(props: {
     approval = false,
   ): Promise<T | undefined> => {
     if (active || disposed || disabled() || props.host.signal.aborted) {
-      return;
+      return undefined;
     }
     active = true;
     setBusy(true);

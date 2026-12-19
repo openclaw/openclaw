@@ -165,7 +165,7 @@ async function setup() {
       keys: signer.keys,
       target: { role: "member" as const, accountId, label: "Laptop" },
     };
-    const join = await proveJoin(request, secret, signer.sign);
+    const join = await proveJoin(request, secret, signer.sign.bind(signer));
     expect(
       await api.receive(
         { requestId: crypto.randomUUID(), join, email: null, expiresAtMs: Date.now() + 300_000 },

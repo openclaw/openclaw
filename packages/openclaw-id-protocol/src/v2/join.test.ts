@@ -36,7 +36,7 @@ it("binds both signing keys, role, target, invitation, gateway and peer before a
       keys: signer.keys,
       target,
     };
-    const join = await proveJoin(request, secret, signer.sign);
+    const join = await proveJoin(request, secret, signer.sign.bind(signer));
     expect(await verifyJoin(join, nativeMlDsa87)).toBe(true);
     expect(await verifyJoin(join, nativeMlDsa87, secret)).toBe(true);
     expect(await verifyJoin(join, nativeMlDsa87, digest())).toBe(false);

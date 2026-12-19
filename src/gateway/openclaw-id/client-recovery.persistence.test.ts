@@ -3093,7 +3093,7 @@ async function checkMemberAndNodeGrants(stateDir: string, action: "remove" | "un
       const mail = {
         requestId: crypto.randomUUID(),
         email: null,
-        join: await proveJoin(request, secret, signer.sign),
+        join: await proveJoin(request, secret, signer.sign.bind(signer)),
         expiresAtMs: Date.now() + 300_000,
       };
       expect(await api.membership.receive({ ...mail, expiresAtMs: Date.now() }, guard)).toEqual({
@@ -3201,7 +3201,7 @@ async function checkMemberAndNodeGrants(stateDir: string, action: "remove" | "un
           scopeDigest: result.scopeDigest,
         },
         nativeMlDsa87,
-        signer.sign,
+        signer.sign.bind(signer),
       );
       const gateway = await live.answerBrowserChannel({ ...transport, hello: client.hello });
       if (!gateway) {
