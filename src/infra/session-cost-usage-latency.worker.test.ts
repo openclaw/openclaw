@@ -9,6 +9,37 @@ const DAY = 86_400_000;
 const START = Date.UTC(2026, 10, 1);
 const END = START + 14 * DAY - 1;
 
+function canonicalMetadata(bytes: number) {
+  return JSON.stringify({
+    version: 1,
+    report: { kind: "canonical" },
+    navigation: {},
+    reset: {},
+    model: {},
+    modelBytes: bytes,
+    modelWithoutCheckpointBytes: bytes,
+    withoutCustomDataBytes: bytes,
+  });
+}
+
+function observePayloadFields(reader: DatabaseSync, lengths?: number[]) {
+  const calls = { payloadFieldCalls: 0 };
+  const register = reader.function.bind(reader);
+  reader.function = ((name: string, options: object, fn: (...args: unknown[]) => unknown) =>
+    register(name, { ...options, varargs: true }, (...args: unknown[]) => {
+      const value = fn(...args);
+      if (
+        name === "openclaw_transcript_payload_field" ||
+        name === "openclaw_transcript_payload_fields"
+      ) {
+        calls.payloadFieldCalls += 1;
+      }
+      lengths?.push(typeof value === "string" ? value.length : 0);
+      return value as never;
+    })) as typeof reader.function;
+  return calls;
+}
+
 it("samples the range p95 from the most recently active sessions; rows stay exact", async () => {
   await withOpenClawTestState({ label: "usage-latency-p95" }, async () => {
     const { db } = openOpenClawAgentDatabase({ agentId: "main" });
@@ -132,16 +163,7 @@ it("never returns a whole compressed body from a SQL function", async () => {
       resolveZstdCodec().compress(Buffer.from(question)),
       bytes,
       START,
-      JSON.stringify({
-        version: 1,
-        report: { kind: "canonical" },
-        navigation: {},
-        reset: {},
-        model: {},
-        modelBytes: bytes,
-        modelWithoutCheckpointBytes: bytes,
-        withoutCustomDataBytes: bytes,
-      }),
+      canonicalMetadata(bytes),
     );
     const reply = db.prepare(
       "INSERT INTO transcript_events (session_id, seq, event_zstd, event_utf8_bytes, created_at, message_role, navigation_json) VALUES ('big', ?, ?, ?, ?, 'assistant', ?)",
@@ -163,34 +185,12 @@ it("never returns a whole compressed body from a SQL function", async () => {
         resolveZstdCodec().compress(Buffer.from(event)),
         eventBytes,
         at,
-        JSON.stringify({
-          version: 1,
-          report: { kind: "canonical" },
-          navigation: {},
-          reset: {},
-          model: {},
-          modelBytes: eventBytes,
-          modelWithoutCheckpointBytes: eventBytes,
-          withoutCustomDataBytes: eventBytes,
-        }),
+        canonicalMetadata(eventBytes),
       );
     }
     const reader = new DatabaseSync(path, { readOnly: true });
     const longest: number[] = [];
-    let payloadFieldCalls = 0;
-    const register = reader.function.bind(reader);
-    reader.function = ((name: string, options: object, fn: (...args: unknown[]) => unknown) =>
-      register(name, { ...options, varargs: true }, (...args: unknown[]) => {
-        const value = fn(...args);
-        if (
-          name === "openclaw_transcript_payload_field" ||
-          name === "openclaw_transcript_payload_fields"
-        ) {
-          payloadFieldCalls += 1;
-        }
-        longest.push(typeof value === "string" ? value.length : 0);
-        return value as never;
-      })) as typeof reader.function;
+    const calls = observePayloadFields(reader, longest);
     try {
       expect(
         readUsageLatencyInDatabase(reader, {
@@ -203,7 +203,7 @@ it("never returns a whole compressed body from a SQL function", async () => {
     } finally {
       reader.close();
     }
-    expect(payloadFieldCalls).toBe(202);
+    expect(calls.payloadFieldCalls).toBe(202);
     expect(longest.length).toBeGreaterThan(0);
     expect(Math.max(...longest)).toBeLessThan(1_024);
   });
@@ -231,17 +231,6 @@ it.each([1, 101])("bounds compressed p95 decoding for %i sessions", async (count
     );
     const codec = resolveZstdCodec();
     const body = "z".repeat(1_024);
-    const payload = (eventBytes: number) =>
-      JSON.stringify({
-        version: 1,
-        report: { kind: "canonical" },
-        navigation: {},
-        reset: {},
-        model: {},
-        modelBytes: eventBytes,
-        modelWithoutCheckpointBytes: eventBytes,
-        withoutCustomDataBytes: eventBytes,
-      });
     db.exec("BEGIN");
     for (const [sessionIndex, sessionId] of sessionIds.entries()) {
       const sessionKey = `agent:main:dashboard:${sessionId}`;
@@ -263,26 +252,14 @@ it.each([1, 101])("bounds compressed p95 decoding for %i sessions", async (count
           codec.compress(Buffer.from(event)),
           eventBytes,
           at,
-          payload(eventBytes),
+          canonicalMetadata(eventBytes),
         );
       }
     }
     db.exec("COMMIT");
 
     const reader = new DatabaseSync(path, { readOnly: true });
-    let payloadFieldCalls = 0;
-    const register = reader.function.bind(reader);
-    reader.function = ((name: string, options: object, fn: (...args: unknown[]) => unknown) =>
-      register(name, { ...options, varargs: true }, (...args: unknown[]) => {
-        const value = fn(...args);
-        if (
-          name === "openclaw_transcript_payload_field" ||
-          name === "openclaw_transcript_payload_fields"
-        ) {
-          payloadFieldCalls += 1;
-        }
-        return value as never;
-      })) as typeof reader.function;
+    const calls = observePayloadFields(reader);
     try {
       expect(
         readUsageLatencyInDatabase(reader, {
@@ -296,7 +273,7 @@ it.each([1, 101])("bounds compressed p95 decoding for %i sessions", async (count
     } finally {
       reader.close();
     }
-    expect(payloadFieldCalls).toBeLessThanOrEqual(10_001);
+    expect(calls.payloadFieldCalls).toBeLessThanOrEqual(10_001);
   });
 });
 
@@ -312,17 +289,6 @@ it("uses a compressed previous-user timestamp for an untimed compressed reply", 
       "INSERT INTO session_windows (session_id, session_key, created_at, updated_at, transcript_updated_at) VALUES (?, ?, ?, ?, ?)",
     ).run(sessionId, sessionKey, START, END, END);
     const codec = resolveZstdCodec();
-    const metadata = (eventBytes: number) =>
-      JSON.stringify({
-        version: 1,
-        report: { kind: "canonical" },
-        navigation: {},
-        reset: {},
-        model: {},
-        modelBytes: eventBytes,
-        modelWithoutCheckpointBytes: eventBytes,
-        withoutCustomDataBytes: eventBytes,
-      });
     const insertEvent = db.prepare(
       "INSERT INTO transcript_events (session_id, seq, event_zstd, event_utf8_bytes, created_at, message_role, navigation_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
     );
@@ -359,7 +325,7 @@ it("uses a compressed previous-user timestamp for an untimed compressed reply", 
         eventBytes,
         row.at,
         row.role,
-        metadata(eventBytes),
+        canonicalMetadata(eventBytes),
       );
     }
 
