@@ -225,7 +225,11 @@ export function createPersistCronSessionEntry(params: {
     const liveEntry = entry ?? params.cronSession.sessionEntry;
     const resetBoundaryPending = params.cronSession.resetBoundaryPending !== undefined;
     if (assertCommitAllowed && resetBoundaryPending) {
-      throw new CronSessionLifecycleClaimError(params.agentSessionKey);
+      throw new CronSessionLifecycleClaimError(
+        params.agentSessionKey,
+        undefined,
+        "lifecycle_claim_lost",
+      );
     }
     const persistedEntry =
       isCronSessionKey(params.agentSessionKey) &&
@@ -271,12 +275,20 @@ export function createPersistCronSessionEntry(params: {
       });
     } catch (error) {
       if (isSessionWorkStartInvalidatedError(error)) {
-        throw new CronSessionLifecycleClaimError(params.agentSessionKey, error.message);
+        throw new CronSessionLifecycleClaimError(
+          params.agentSessionKey,
+          error.message,
+          error.reason,
+        );
       }
       throw error;
     }
     if (!committedEntry) {
-      throw new CronSessionLifecycleClaimError(params.agentSessionKey);
+      throw new CronSessionLifecycleClaimError(
+        params.agentSessionKey,
+        undefined,
+        "lifecycle_claim_lost",
+      );
     }
     params.cronSession.resetBoundaryPending = undefined;
     params.cronSession.contextTotalsAccounted = undefined;
@@ -359,7 +371,11 @@ export function createCronRunContinuationSession(params: {
       if (phase === "ready") {
         return;
       }
-      throw new CronSessionLifecycleClaimError(params.runSessionKey);
+      throw new CronSessionLifecycleClaimError(
+        params.runSessionKey,
+        undefined,
+        "lifecycle_claim_lost",
+      );
     }
     const source = structuredClone(params.cronSession.sessionEntry);
     delete source.communication;
@@ -411,11 +427,15 @@ export function createCronRunContinuationSession(params: {
         },
       );
       if (!persisted) {
-        throw new CronSessionLifecycleClaimError(params.runSessionKey);
+        throw new CronSessionLifecycleClaimError(
+          params.runSessionKey,
+          undefined,
+          "lifecycle_claim_lost",
+        );
       }
     } catch (error) {
       if (isSessionWorkStartInvalidatedError(error)) {
-        throw new CronSessionLifecycleClaimError(params.runSessionKey, error.message);
+        throw new CronSessionLifecycleClaimError(params.runSessionKey, error.message, error.reason);
       }
       throw error;
     }

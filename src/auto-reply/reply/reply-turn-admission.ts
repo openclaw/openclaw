@@ -7,6 +7,7 @@ import { loadSessionEntryForAdmission } from "../../config/sessions/session-acce
 import { resolveSessionWorkStartBlock } from "../../config/sessions/session-work-start.js";
 import { sessionStoreWriterIdentities } from "../../config/sessions/store-entry.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import type { SessionWorkStartChangedReason } from "../../config/sessions/work-start-error.js";
 import { admitOperatorSessionTarget } from "../../gateway/operator-admission.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
@@ -106,9 +107,15 @@ export async function admitReplyTurn(
   let admitting = true;
   let inputWaitDeadline: number | undefined;
   function rejectSessionChange(
+    reason: SessionWorkStartChangedReason,
     message = `Session "${params.sessionKey}" changed while starting work. Retry.`,
   ): never {
-    rejectLifecycleInvalidatedWork({ kind: params.kind, message, transientSessionChange: true });
+    rejectLifecycleInvalidatedWork({
+      kind: params.kind,
+      message,
+      transientSessionChange: true,
+      reason,
+    });
   }
   const assertDatabaseOwnerCurrent = (nextClaim?: SessionAdmissionDatabaseClaim) => {
     if (
@@ -125,6 +132,7 @@ export async function admitReplyTurn(
         void release.catch(() => {});
       }
       rejectSessionChange(
+        "store_incarnation_changed",
         `Session store for "${params.sessionKey}" changed while starting work. Retry.`,
       );
     }
@@ -298,6 +306,7 @@ export async function admitReplyTurn(
                 admittedSessionEntry = currentEntry;
                 if (expectedSessionId && !currentEntry) {
                   rejectSessionChange(
+                    "session_row_missing",
                     `Session "${params.sessionKey}" was deleted while starting work. Retry.`,
                   );
                 }
@@ -325,7 +334,7 @@ export async function admitReplyTurn(
                   currentEntry?.sessionId !== expectedSessionId &&
                   !activeOperationRotatedExpectedSession
                 ) {
-                  rejectSessionChange();
+                  rejectSessionChange("session_replaced");
                 }
                 if (activeOperationRotatedExpectedSession) {
                   expectedSessionId = currentEntry?.sessionId;
@@ -356,7 +365,7 @@ export async function admitReplyTurn(
             throw new ReplyRunSuccessorAdmissionBlockedError(params.sessionKey);
           }
           if (interruptedBeforeOperation || params.upstreamAbortSignal?.aborted) {
-            rejectSessionChange();
+            rejectSessionChange("operation_changed");
           }
           assertDatabaseOwnerCurrent();
           if (rotationObservation?.changed()) {
@@ -445,7 +454,11 @@ export async function admitReplyTurn(
           return { status: "skipped", reason: "aborted" };
         }
         if (error instanceof QueuedFollowupLifecycleInvalidatedError) {
-          return { status: "skipped", reason: "lifecycle-invalidated", error: error.cause };
+          return {
+            status: "skipped",
+            reason: "lifecycle-invalidated",
+            error: error.cause,
+          };
         }
         if (error instanceof ReplyOperationChangedDuringAdmissionError) {
           if (!rotations.hasCurrentRotationEvidence()) {
@@ -453,6 +466,7 @@ export async function admitReplyTurn(
               kind: params.kind,
               message: `Session "${params.sessionKey}" changed while starting work. Retry.`,
               transientSessionChange: true,
+              reason: "operation_changed",
             });
           }
           continue;

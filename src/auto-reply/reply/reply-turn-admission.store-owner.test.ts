@@ -231,6 +231,13 @@ function queue(storePath?: string, id = sessionId) {
     upstreamAbortSignal: suiteAbort.signal,
   });
 }
+it("skips a queued follow-up for a replaced session with the cause as data and no failure error", async () => {
+  const result = await queue(store(), "replaced-session-id");
+  expect(result).toEqual({
+    status: "skipped",
+    reason: "lifecycle-invalidated",
+  });
+});
 function rotate(operation: registry.ReplyOperation, storePath: string, id = successorId) {
   operation.updateSessionId(id);
   seed(storePath, id);

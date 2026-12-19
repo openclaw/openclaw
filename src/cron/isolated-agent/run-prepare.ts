@@ -522,7 +522,11 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
           input.assertCurrent?.();
           (input.abortSignal ?? input.signal)?.throwIfAborted();
           if (!sessionPreparationEffect.isActive()) {
-            throw new CronSessionLifecycleClaimError(agentSessionKey);
+            throw new CronSessionLifecycleClaimError(
+              agentSessionKey,
+              undefined,
+              "lifecycle_claim_lost",
+            );
           }
         };
         const { sourcePromptPrefix, isExternalHook, commandBody } =

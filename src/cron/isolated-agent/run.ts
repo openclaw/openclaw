@@ -18,6 +18,10 @@ import { createAgentLifecycleTerminalBackstop } from "../../auto-reply/reply/age
 import { cleanupBrowserSessionsForLifecycleEnd } from "../../browser-lifecycle-cleanup.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import {
+  readSessionWorkStartChangedReason,
+  type SessionWorkStartChangedReason,
+} from "../../config/sessions/work-start-error.js";
+import {
   assertAgentRunLifecycleGenerationCurrent,
   getAgentEventLifecycleGeneration,
   withAgentRunLifecycleGeneration,
@@ -373,6 +377,7 @@ async function runCronIsolatedAgentTurnInTrace(
             let outcome: "completed" | "error" = "completed";
             let outcomeError: string | undefined;
             let interruptedByRestart = false;
+            let outcomeReason: SessionWorkStartChangedReason | undefined;
             let finalModelResponse: string | undefined;
             let cronRunSessionCleanupHandled = false;
             let completedPromptRuns: readonly CronCompletedPromptRun[] = [];
@@ -603,6 +608,7 @@ async function runCronIsolatedAgentTurnInTrace(
               );
               outcome = "error";
               outcomeError = error;
+              outcomeReason = readSessionWorkStartChangedReason(err);
               const admissionDisposition =
                 err instanceof CronSessionLifecycleClaimError
                   ? err.admissionDisposition
@@ -708,6 +714,7 @@ async function runCronIsolatedAgentTurnInTrace(
                 messageLifecycle.markProcessed(outcome, {
                   ...finalSessionRef,
                   error: outcomeError,
+                  ...(outcomeReason ? { reason: outcomeReason } : {}),
                   userPrompt: prepared.context.commandBody || undefined,
                   finalResponse: finalModelResponse,
                 });

@@ -205,6 +205,22 @@ it("reports a queued event's admission refusal to its source before consuming it
   expect(onFailed).toHaveBeenCalledExactlyOnceWith(error);
 });
 
+it("settles a queued event's cause-only admission skip without calling its failure handler", async () => {
+  state.admitReply.mockResolvedValue({
+    status: "skipped",
+    reason: "lifecycle-invalidated",
+  });
+  const queued = createRun();
+  const onFailed = vi.fn();
+  queued.run.internalEventExecution = { onStarted: vi.fn(), onTerminal: vi.fn(), onFailed };
+
+  await expect(prepare(queued)).resolves.toEqual({
+    kind: "skipped",
+    reason: "lifecycle-invalidated",
+  });
+  expect(onFailed).not.toHaveBeenCalled();
+});
+
 it.each([
   { match: "sender-id", enqueuedOwner: false, currentOwner: true },
   { match: "sender-id", enqueuedOwner: true, currentOwner: false },

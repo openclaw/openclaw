@@ -14,6 +14,7 @@ import type { PendingFinalDeliveryState } from "../../config/sessions/pending-fi
 import { createMemorySessionActorOwner } from "../../config/sessions/session-actor-memory.js";
 import { runWithSessionActorStorage } from "../../config/sessions/session-actor-storage-binding.js";
 import { readSessionActorStorageResult } from "../../config/sessions/session-actor-storage-result.js";
+import { createSessionWorkStartChangedError } from "../../config/sessions/work-start-error.js";
 import {
   createDiagnosticTraceContext,
   getActiveDiagnosticTraceContext,
@@ -1194,6 +1195,36 @@ describe("dispatchReplyFromConfig", () => {
     );
     expect(failedAuditEvent).not.toHaveProperty("error");
     expect(JSON.stringify(failedAuditEvent)).not.toContain("dispatch failed");
+  });
+
+  it("reports the session-start cause on the processed diagnostic when admission refuses the turn", async () => {
+    setNoAbort();
+    const cfg = { diagnostics: { enabled: true } } as OpenClawConfig;
+    const ctx = buildTestCtx({
+      OriginatingChannel: "discord",
+      OriginatingTo: "discord:channel:1",
+      To: "discord:channel:1",
+      AccountId: "default",
+      MessageSid: "msg-start-refused",
+      SessionKey: "agent:main:discord:channel:1",
+      CommandBody: "hello",
+      RawBody: "hello",
+      Body: "hello",
+    });
+    const sessionKey = "agent:main:discord:channel:1";
+    const replyResolver = vi.fn(async () => {
+      throw createSessionWorkStartChangedError(sessionKey, "store_incarnation_changed");
+    });
+
+    await expect(
+      dispatchReplyFromConfig({ ctx, cfg, dispatcher: createDispatcher(), replyResolver }),
+    ).rejects.toThrow(`Session "${sessionKey}" changed while starting work. Retry.`);
+
+    const errorEvent = diagnosticMocks.logMessageProcessed.mock.calls
+      .map(([event]) => event as { error?: unknown; outcome?: unknown; reason?: unknown })
+      .find((event) => event.outcome === "error");
+    expect(errorEvent?.reason).toBe("store_incarnation_changed");
+    expect(errorEvent?.error).toContain("changed while starting work");
   });
 
   it.each([

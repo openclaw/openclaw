@@ -128,6 +128,8 @@ it.each(["rotated", "deleted", "archived"] as const)("rejects %s sessions", asyn
   expect(result).toEqual({
     status: "lifecycle-invalidated",
     error: `Session "${sessionKey}" ${errors[state]}`,
+    ...(state === "rotated" ? { reason: "session_replaced" } : {}),
+    ...(state === "deleted" ? { reason: "session_row_missing" } : {}),
     ...(current ? { entry: current } : {}),
   });
   expect(read()).toEqual(current);
