@@ -110,8 +110,7 @@ export async function previewUpdateCommand(params: {
   malformedConfig?: ConfigFileSnapshot;
 }): Promise<void> {
   const { target, prepared, opts } = params;
-  const devSha =
-    prepared.shouldRestart && Boolean(opts.sha) && target.requestedChannel === "dev";
+  const devSha = prepared.shouldRestart && Boolean(opts.sha) && target.requestedChannel === "dev";
   const preflight =
     params.preflight ??
     (await preflightUpdateCommandSchemas({
