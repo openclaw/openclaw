@@ -200,6 +200,17 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     if (params.selection.cfg.cloudWorkers?.requiredProfile) {
       return policy.runtime;
     }
+    if (
+      runContext?.transcriptContinuation &&
+      !requestedRuntime &&
+      !placementRuntime &&
+      !params.selection.pinnedHarnessId &&
+      policy.runtime === "codex" &&
+      policy.runtimeSource === "implicit" &&
+      !policy.forcedByEnvironment
+    ) {
+      return "openclaw";
+    }
     return requestedRuntime || !placementRuntime
       ? requestedRuntime
       : policy.runtimeSource === "implicit"
@@ -308,6 +319,9 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             ).kind === "cli"
           ) {
             return false;
+          }
+          if (runContext?.transcriptContinuation) {
+            return true;
           }
           const evidence = readChannelDeliveryEvidence();
           return (
@@ -555,6 +569,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             const result = await params
               .runCandidate(provider, model, {
                 modelWorkState,
+                previousAttempts: options.previousAttempts,
                 observeMeteredPhase: (phase) => {
                   if (phase === "assistant_output_started" || phase === "tool_execution_started") {
                     modelWorkState.hasModelWork = true;
