@@ -1,0 +1,583 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { resolveStoredSessionPermissionPolicy } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
+import {
+  applyEmbeddedAttemptToolsAllow,
+  buildAgentHookContextChannelFields,
+  buildEmbeddedAttemptToolRunContext,
+  embeddedAgentLog,
+  extractMessagingToolSend,
+  extractMessagingToolSendResult,
+  extractToolErrorMessage,
+  finalizeAgentToolAvailability,
+  finalizeToolTerminalPresentation,
+  formatToolExecutionErrorMessage,
+  getBeforeToolCallFailureDisposition,
+  getPluginToolMeta,
+  getPluginToolSideEffectOwnerKey,
+  isDeliveredMessageToolOnlySourceReplyResult,
+  isDeliveredMessagingToolResult,
+  isMessagingTool,
+  isReplaySafeToolCall,
+  isSubagentSessionKey,
+  isToolResultError,
+  normalizeAgentRuntimeTools,
+  projectRuntimeToolInputSchema,
+  resolveAgentDir,
+  resolveMessageToolSourceReplyFinal,
+  resolveToolExecutionErrorKind,
+  runAgentHarnessAfterToolCallHook,
+  sanitizeToolResult,
+  type AgentHarnessAttemptParamsV2,
+  type AgentHarnessAttemptResult,
+  type AnyAgentTool,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  createAgentHarnessToolExecutionBoundaryRegistry,
+  collectMessagingMediaUrlsFromRecord,
+  extractMessagingToolSourceReplyPayload,
+  isAsyncStartedToolResult,
+  readAsyncStartedTaskIds,
+  readToolExecutionRefusal,
+  normalizeAcceptedSessionSpawnResult,
+  recordAgentHarnessMessagingDelivery,
+  recordAgentHarnessToolResultMedia,
+  type AgentHarnessMessagingDeliveryFacts,
+  type AgentHarnessToolMediaFacts,
+  runAgentHarnessToolInvocation,
+} from "openclaw/plugin-sdk/agent-harness-tool-runtime";
+import { validateJsonSchemaValue } from "openclaw/plugin-sdk/json-schema-runtime";
+import { asOptionalRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
+  resolveLiveToolResultMaxChars,
+  sliceToolResultTextToBudget,
+} from "openclaw/plugin-sdk/text-utility-runtime";
+import { textResult } from "openclaw/plugin-sdk/tool-results";
+import { CLIENT_TOOL_PREFIX } from "./history.js";
+import type { VibeClientTool } from "./server.js";
+
+// Vibe calls client tools from generated TypeScript, so names must be identifiers.
+const TOOL_NAME = /^[A-Za-z_$][A-Za-z0-9_$]*$/u;
+
+type ToolDelivery = AgentHarnessMessagingDeliveryFacts &
+  AgentHarnessToolMediaFacts &
+  Pick<
+    AgentHarnessAttemptResult,
+    "didDeliverSourceReplyViaMessageTool" | "sourceReplyDelivered" | "toolTrustedLocalMedia"
+  >;
+
+export type VibeToolCall = { callId: string; name: string; input: unknown; toolCallId: string };
+export type VibeToolResult = { output: string } | { error: { message: string } };
+
+export type VibeToolSurface = {
+  definitions: VibeClientTool[];
+  execute: (call: VibeToolCall) => Promise<VibeToolResult>;
+  delivery: ToolDelivery;
+  runtimeFacts: Pick<AgentHarnessAttemptResult, "acceptedSessionSpawns">;
+  toolMetas: AgentHarnessAttemptResult["toolMetas"];
+  readonly lastToolError: AgentHarnessAttemptResult["lastToolError"];
+};
+
+function serializeOutput(content: readonly unknown[], withText = true): string {
+  return content
+    .map((block) =>
+      isRecord(block) && block.type === "text" && typeof block.text === "string"
+        ? withText
+          ? block.text
+          : ""
+        : "[Image result omitted from Vibe tool output]",
+    )
+    .join("\n");
+}
+
+export async function buildVibeToolSurface(
+  params: AgentHarnessAttemptParamsV2,
+  signal: AbortSignal,
+  assertCurrent: () => void,
+  registerCleanup: (cleanup: (reason: string) => Promise<void>) => void,
+): Promise<VibeToolSurface> {
+  const agentId = params.agentId;
+  if (!agentId) {
+    throw new Error("Vibe tool construction requires a resolved agent ID");
+  }
+  const forceMessageTool =
+    params.disableMessageTool !== true &&
+    (params.forceMessageTool === true || params.sourceReplyDeliveryMode === "message_tool_only");
+  const runContext = buildEmbeddedAttemptToolRunContext({ ...params, forceMessageTool });
+  const policySessionKey = params.sandboxSessionKey ?? params.sessionKey;
+  const cwd = params.cwd ?? params.workspaceDir;
+  const channelId = buildAgentHookContextChannelFields({
+    ...params,
+    sessionKey: policySessionKey,
+  }).channelId;
+  const createToolSurfaceAsync = params.hostCapabilities.createToolSurfaceAsync;
+  if (!createToolSurfaceAsync) {
+    throw new Error("Vibe tool construction requires a current host capability");
+  }
+  const constructed = params.disableTools
+    ? []
+    : await createToolSurfaceAsync(
+        {
+          ...runContext,
+          agentId,
+          policyAgentId: params.sandboxAgentId ?? agentId,
+          sessionKey: policySessionKey,
+          runSessionKey: params.sessionKey !== policySessionKey ? params.sessionKey : undefined,
+          sessionId: params.sessionId,
+          runId: params.runId,
+          config: params.config,
+          agentDir: params.agentDir ?? resolveAgentDir(params.config ?? {}, agentId),
+          workspaceDir: params.workspaceDir,
+          cwd,
+          sessionPermissionPolicy: resolveStoredSessionPermissionPolicy(
+            params,
+            params.workspaceDir,
+          ),
+          requireWorkspaceOnly: params.requireWorkspaceOnly,
+          exec: { ...params.execOverrides, config: params.config, elevated: params.bashElevated },
+          spawnWorkspaceDir: params.workspaceDir,
+          preparedModelRuntime: params.preparedModelRuntime,
+          skillsSnapshot: params.skillsSnapshot,
+          authProfileStore: params.toolAuthProfileStore ?? params.authProfileStore,
+          messageProvider: params.messageChannel ?? params.messageProvider,
+          messageChannel: params.messageChannel,
+          toolPolicyMessageProvider: params.messageProvider ?? params.messageChannel,
+          channelContext: params.channelContext,
+          hookChannelId: channelId,
+          inboundEventKind: params.currentInboundEventKind,
+          requireExplicitMessageTarget:
+            params.requireExplicitMessageTarget ??
+            (params.sessionKey !== undefined && isSubagentSessionKey(params.sessionKey)),
+          disableMessageTool: params.disableMessageTool,
+          forceMessageTool,
+          ...(params.onToolResult
+            ? {
+                questionPrompt: {
+                  send: params.onToolResult,
+                  messageChannel: params.messageChannel,
+                },
+              }
+            : {}),
+          inputProvenance: params.inputProvenance,
+          trustedInternalHandoff: params.trustedInternalHandoff,
+          delegationCapability: params.delegationCapability,
+          allowGatewaySubagentBinding: params.allowGatewaySubagentBinding,
+          githubPublicationAvailable: params.githubPublicationAvailable,
+          abortSignal: signal,
+          onToolOutcome: params.onToolOutcome,
+          isTurnTainted: params.isTurnTainted,
+          allocateToolOutcomeOrdinal: params.allocateToolOutcomeOrdinal,
+          registerRunCleanup: registerCleanup,
+          oneShotCliRun: params.oneShotCliRun,
+          modelProvider: params.model.provider,
+          modelId: params.modelId,
+          modelApi: params.model.api,
+          modelCompat: params.model.compat,
+          modelContextWindowTokens: params.contextTokenBudget ?? params.model.contextWindow,
+          modelHasVision: false,
+          includeToolSearchControls: false,
+          toolConstructionPlan: {
+            includeBaseCodingTools: false,
+            includeShellTools: false,
+            includeChannelTools: false,
+            includeOpenClawTools: true,
+            includePluginTools: true,
+          },
+        },
+        { cwd },
+      );
+  assertCurrent();
+  signal.throwIfAborted();
+  const tools = applyEmbeddedAttemptToolsAllow(
+    constructed.filter(
+      (tool) =>
+        tool.name !== "web_search" &&
+        tool.name !== "image_generate" &&
+        tool.name !== "sessions_yield",
+    ),
+    runContext.runtimeToolAllowlist,
+    { toolMeta: getPluginToolMeta },
+  );
+  const normalized = normalizeAgentRuntimeTools({
+    tools,
+    runtimePlan: params.runtimePlan,
+    provider: params.provider,
+    config: params.config,
+    workspaceDir: params.workspaceDir,
+    modelId: params.modelId,
+    modelApi: params.model.api,
+    model: params.model,
+    allowProviderRuntimePluginLoad: false,
+  });
+  finalizeAgentToolAvailability(normalized);
+  const entries = normalized
+    .filter((tool) => {
+      if (TOOL_NAME.test(tool.name)) {
+        return true;
+      }
+      embeddedAgentLog.warn(`Vibe cannot expose OpenClaw tool ${tool.name}: invalid name`);
+      return false;
+    })
+    .toSorted((a, b) => a.name.localeCompare(b.name))
+    .flatMap((tool) => {
+      const projection = projectRuntimeToolInputSchema(tool.parameters, `${tool.name}.parameters`);
+      if (projection.violations.length || !isRecord(projection.schema)) {
+        embeddedAgentLog.warn(`Vibe cannot expose OpenClaw tool ${tool.name}: unsupported schema`);
+        return [];
+      }
+      return [
+        {
+          tool,
+          schema: projection.schema,
+          validationCacheKey: `vibe-tool-input:${tool.name}:${JSON.stringify(projection.schema)}`,
+        },
+      ];
+    });
+  const toolMap = new Map(entries.map((entry) => [entry.tool.name, entry]));
+  const definitions: VibeClientTool[] = entries.map(({ tool, schema }) => ({
+    namespace: "openclaw",
+    name: tool.name,
+    description: tool.description,
+    inputSchema: schema,
+    outputSchema: null,
+  }));
+  const delivery: ToolDelivery = {
+    didSendViaMessagingTool: false,
+    messagingToolSentTexts: [],
+    messagingToolSentMediaUrls: [],
+    messagingToolSentTargets: [],
+    messagingToolSourceReplyPayloads: [],
+    toolMediaUrls: [],
+  };
+  const toolMetas: VibeToolSurface["toolMetas"] = [];
+  const runtimeFacts: VibeToolSurface["runtimeFacts"] = { acceptedSessionSpawns: [] };
+  let lastToolError: VibeToolSurface["lastToolError"];
+  const executionBoundaries = createAgentHarnessToolExecutionBoundaryRegistry();
+  const contextTokens = params.contextTokenBudget ?? params.model.contextWindow;
+  const maxOutputChars =
+    contextTokens === undefined
+      ? DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS
+      : resolveLiveToolResultMaxChars({ contextWindowTokens: contextTokens });
+
+  const runInAttemptContext = AsyncLocalStorage.snapshot();
+  let sequentialBarrier = Promise.resolve();
+  const pendingCalls = new Set<Promise<void>>();
+  const schedule = (call: VibeToolCall) => {
+    const name = call.name.startsWith(CLIENT_TOOL_PREFIX)
+      ? call.name.slice(CLIENT_TOOL_PREFIX.length)
+      : call.name;
+    const sequential = toolMap.get(name)?.tool.executionMode === "sequential";
+    const ready = sequential ? Promise.all(pendingCalls) : sequentialBarrier;
+    const run = ready.then(() => runInAttemptContext(() => execute(call)));
+    const settled = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    pendingCalls.add(settled);
+    void settled.then(() => pendingCalls.delete(settled));
+    if (sequential) {
+      sequentialBarrier = settled;
+    }
+    return run;
+  };
+
+  const execute = async (call: VibeToolCall): Promise<VibeToolResult> => {
+    assertCurrent();
+    signal.throwIfAborted();
+    const name = call.name.startsWith(CLIENT_TOOL_PREFIX)
+      ? call.name.slice(CLIENT_TOOL_PREFIX.length)
+      : call.name;
+    const entry = toolMap.get(name);
+    const toolCallId = call.toolCallId || call.callId;
+    let startedAt = Date.now();
+    let executedArgs: Record<string, unknown> = {};
+    let executionBoundary:
+      | ReturnType<ReturnType<typeof createAgentHarnessToolExecutionBoundaryRegistry>["begin"]>
+      | undefined;
+    let terminalObserved = false;
+    let resultObserved = false;
+    let afterHookDispatched = false;
+    let replaySafe = false;
+    let asyncStarted = false;
+    let asyncTaskIds: ReturnType<typeof readAsyncStartedTaskIds> = {};
+    const observeTerminal = (result: unknown, outcome: "success" | "failure", error?: string) => {
+      if (terminalObserved) {
+        return;
+      }
+      terminalObserved = true;
+      executionBoundary?.capture();
+      executedArgs = executionBoundary?.executedArguments ?? executedArgs;
+      const ownerKey = entry ? getPluginToolSideEffectOwnerKey(entry.tool) : undefined;
+      const pluginMeta = entry ? getPluginToolMeta(entry.tool) : undefined;
+      const resolution = params.observeToolTerminal?.({
+        toolCallId,
+        toolName: name,
+        arguments: executedArgs,
+        result,
+        outcome,
+        executionStarted: executionBoundary?.executionStarted ?? false,
+        replaySafe:
+          !asyncStarted &&
+          (!pluginMeta || pluginMeta.replaySafe === true) &&
+          isReplaySafeToolCall(name, executedArgs),
+        ...(ownerKey ? { ownerMutation: { ownerKey } } : {}),
+        ...(error ? { failure: { error } } : {}),
+      });
+      if (resolution) {
+        lastToolError = resolution.lastToolError;
+        if (resolution.executedArguments) {
+          executedArgs = resolution.executedArguments;
+        }
+        replaySafe = ["not_started", "read_completed", "failed_no_effect"].includes(
+          resolution.effectReceipt.state,
+        );
+      }
+    };
+    const finishPresentation = (
+      result: Awaited<ReturnType<AnyAgentTool["execute"]>>,
+      isError: boolean,
+    ) => {
+      if (resultObserved) {
+        return;
+      }
+      resultObserved = true;
+      toolMetas.push({
+        toolName: name,
+        toolCallId,
+        isError,
+        replaySafe,
+        ...(asyncStarted ? { asyncStarted: true, ...asyncTaskIds } : {}),
+      });
+      try {
+        params.onAgentToolResult?.({ toolName: name, result: sanitizeToolResult(result), isError });
+        finalizeToolTerminalPresentation({
+          toolCallId,
+          runId: params.runId,
+          toolName: name,
+          result,
+          isError,
+          observer: params.onToolOutcome,
+        });
+      } catch (error) {
+        embeddedAgentLog.warn(
+          `Vibe tool result observer failed: ${formatToolExecutionErrorMessage(error, "Unknown error")}`,
+        );
+      }
+    };
+    const dispatchAfterHook = (result?: unknown, error?: string) => {
+      if (afterHookDispatched || readToolExecutionRefusal(entry?.tool.execute)?.pureGate === true) {
+        return;
+      }
+      afterHookDispatched = true;
+      void runAgentHarnessAfterToolCallHook({
+        runId: params.runId,
+        agentId,
+        sessionId: params.sessionId,
+        sessionKey: params.sessionKey,
+        channelId,
+        toolName: name,
+        toolCallId,
+        startArgs: executedArgs,
+        ...(result !== undefined ? { result } : {}),
+        ...(error ? { error } : {}),
+        startedAt,
+      }).catch((failure: unknown) => {
+        embeddedAgentLog.warn(
+          `Vibe after-tool hook failed: ${formatToolExecutionErrorMessage(failure, "Unknown error")}`,
+        );
+      });
+    };
+    const messagingContext = {
+      config: params.config,
+      currentChannelId: params.currentChannelId,
+      currentMessagingTarget: params.currentMessagingTarget,
+      currentThreadId: params.currentThreadTs,
+      currentMessageId: params.currentMessageId,
+      replyToMode: params.replyToMode,
+      hasRepliedRef: params.hasRepliedRef ? { value: params.hasRepliedRef.value } : undefined,
+    };
+    return await runAgentHarnessToolInvocation<VibeToolResult>({
+      tool: entry?.tool,
+      unavailableToolMessage: `OpenClaw tool is not available for this turn: ${name}`,
+      call: { toolCallId, toolName: name, arguments: call.input, cwd },
+      runId: params.runId,
+      signal,
+      boundaries: executionBoundaries,
+      resultBound: {
+        contextWindowTokens: contextTokens,
+        spill: false,
+        reservedChars: (content) => serializeOutput(content, false).length,
+      },
+      prepareArguments: (args) => {
+        if (!isRecord(args)) {
+          throw new Error(`Arguments for OpenClaw tool ${name} must be an object`);
+        }
+        return args;
+      },
+      assertCurrent: () => {
+        assertCurrent();
+        signal.throwIfAborted();
+      },
+      beforeExecute: async () => {
+        await params.onToolStreamBoundary?.();
+        assertCurrent();
+        signal.throwIfAborted();
+      },
+      validateArguments:
+        entry && getPluginToolMeta(entry.tool)?.mcp?.operation !== "tool"
+          ? (value) => {
+              const validation = validateJsonSchemaValue({
+                schema: entry.schema,
+                cacheKey: entry.validationCacheKey,
+                value,
+              });
+              if (!validation.ok) {
+                throw new Error(
+                  `Invalid arguments for OpenClaw tool ${name}: ${validation.errors
+                    .slice(0, 4)
+                    .map((error) => error.text)
+                    .join("; ")}`,
+                );
+              }
+            }
+          : undefined,
+      applyMiddleware: async (event) => event.result,
+      onExecutionResult: entry
+        ? (execution) => {
+            executionBoundary = execution.boundary;
+            startedAt = execution.startedAt;
+            executedArgs = execution.executedArguments;
+            const { rawResult: raw, rawIsError } = execution;
+            const tool = entry.tool;
+            asyncStarted = !rawIsError && isAsyncStartedToolResult(raw);
+            asyncTaskIds = asyncStarted ? readAsyncStartedTaskIds(raw) : {};
+            const acceptedSpawn =
+              name === "sessions_spawn" && !rawIsError
+                ? normalizeAcceptedSessionSpawnResult(raw)
+                : null;
+            if (acceptedSpawn) {
+              runtimeFacts.acceptedSessionSpawns?.push(acceptedSpawn);
+            }
+            const sourceReplyDelivered =
+              name === "message" &&
+              asOptionalRecord(asOptionalRecord(raw.details)?.messageDelivery)
+                ?.sourceReplyDelivered === true;
+            const sourceRouteDelivered = isDeliveredMessageToolOnlySourceReplyResult({
+              sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
+              toolName: name,
+              args: executedArgs,
+              result: raw,
+              isError: rawIsError,
+            });
+            const messageFinal = resolveMessageToolSourceReplyFinal(
+              executedArgs,
+              params.messageToolFinalByDefault,
+            );
+            if (sourceReplyDelivered) {
+              delivery.sourceReplyDelivered = true;
+            }
+            if (sourceRouteDelivered || sourceReplyDelivered) {
+              delivery.didDeliverSourceReplyViaMessageTool = true;
+            }
+            if (
+              isMessagingTool(tool.name) &&
+              isDeliveredMessagingToolResult({
+                toolName: tool.name,
+                args: executedArgs,
+                result: raw,
+              })
+            ) {
+              const payload = extractMessagingToolSourceReplyPayload(raw);
+              if (payload) {
+                recordAgentHarnessMessagingDelivery({
+                  facts: delivery,
+                  sourceReplyPayload: payload,
+                  sourceReplyFinal: messageFinal,
+                });
+              } else {
+                const pending = extractMessagingToolSend(
+                  tool.name,
+                  { provider: params.messageChannel ?? params.messageProvider, ...executedArgs },
+                  messagingContext,
+                );
+                const text = ["message", "text", "content", "body"]
+                  .map((key) => executedArgs[key])
+                  .find(
+                    (value): value is string =>
+                      typeof value === "string" && value.trim().length > 0,
+                  );
+                recordAgentHarnessMessagingDelivery({
+                  facts: delivery,
+                  messageAction: tool.name === "message" ? executedArgs.action : undefined,
+                  target: pending ? extractMessagingToolSendResult(pending, raw) : undefined,
+                  text,
+                  mediaUrls: collectMessagingMediaUrlsFromRecord(executedArgs),
+                  sourceReplyFinal: sourceRouteDelivered ? messageFinal : undefined,
+                });
+              }
+            }
+            if (!signal.aborted && !isToolResultError(raw)) {
+              const pluginMeta = getPluginToolMeta(tool);
+              const media = recordAgentHarnessToolResultMedia({
+                facts: delivery,
+                toolName:
+                  pluginMeta && pluginMeta.trustedLocalMedia !== true ? undefined : tool.name,
+                result: raw,
+                trustedLocalMediaToolNames: pluginMeta
+                  ? new Set(pluginMeta.trustedLocalMedia === true ? [tool.name] : [])
+                  : undefined,
+              });
+              if (
+                media?.trustedLocalMedia &&
+                (!pluginMeta || pluginMeta.trustedLocalMedia === true) &&
+                media.mediaUrls.length
+              ) {
+                delivery.toolTrustedLocalMedia = true;
+              }
+            }
+            observeTerminal(
+              raw,
+              rawIsError ? "failure" : "success",
+              rawIsError ? extractToolErrorMessage(raw) : undefined,
+            );
+            execution.executedArguments = executedArgs;
+          }
+        : undefined,
+      onResult: ({ result: presented, observerResult, isError }) => {
+        finishPresentation(observerResult, isError);
+        assertCurrent();
+        signal.throwIfAborted();
+        dispatchAfterHook(presented);
+        const text = sliceToolResultTextToBudget(
+          serializeOutput(presented.content) || "Tool completed with no text output.",
+          maxOutputChars,
+        );
+        return isError ? { error: { message: text } } : { output: text };
+      },
+      onError: ({ error, message, boundary, executedArguments, rawResult, startedAt: began }) => {
+        executionBoundary = boundary;
+        executedArgs = executedArguments;
+        startedAt = began;
+        const disposition =
+          getBeforeToolCallFailureDisposition(error) ??
+          (signal.aborted ? "cancelled" : resolveToolExecutionErrorKind(error));
+        const failed = textResult(message, { status: disposition, error: message });
+        observeTerminal(rawResult ?? error, "failure", message);
+        finishPresentation(failed, true);
+        dispatchAfterHook(undefined, message);
+        return { error: { message } };
+      },
+    });
+  };
+
+  return {
+    definitions,
+    execute: schedule,
+    delivery,
+    runtimeFacts,
+    toolMetas,
+    get lastToolError() {
+      return lastToolError;
+    },
+  };
+}

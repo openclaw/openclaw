@@ -1,0 +1,334 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import * as AgentHarnessRuntime from "openclaw/plugin-sdk/agent-harness-runtime";
+import type {
+  AgentHarnessAttemptParamsV2,
+  AgentHarnessAttemptResult,
+  AnyAgentTool,
+} from "openclaw/plugin-sdk/agent-harness-runtime";
+import { AuthStorage, ModelRegistry, SessionManager } from "openclaw/plugin-sdk/agent-sessions";
+import type * as ExecApprovalsRuntime from "openclaw/plugin-sdk/exec-approvals-runtime";
+import { runInHarnessToolAuthorityForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
+import type * as TranscriptRuntime from "openclaw/plugin-sdk/session-transcript-runtime";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createVibeAgentHarness as createHarnessImpl, type VibeSessionBinding } from "./harness.js";
+
+const writes = vi.hoisted(() => ({
+  append: vi.fn(async (params: { messages: unknown[] }) => params.messages),
+  publish: vi.fn(async () => undefined),
+}));
+vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof TranscriptRuntime>()),
+  appendSessionTranscriptMessagesByIdentity: writes.append,
+  publishSessionTranscriptUpdateByIdentity: writes.publish,
+}));
+const approvals = vi.hoisted(() => ({
+  load: vi.fn<typeof ExecApprovalsRuntime.loadExecApprovalsReadOnlyAsync>(),
+}));
+vi.mock("openclaw/plugin-sdk/exec-approvals-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof ExecApprovalsRuntime>()),
+  loadExecApprovalsReadOnlyAsync: approvals.load,
+}));
+
+const fixture = fileURLToPath(
+  new URL("./src/test-support/fake-vibe-app-server.mjs", import.meta.url),
+);
+let workspace: string;
+beforeAll(async () => {
+  workspace = await mkdtemp(join(tmpdir(), "vibe-harness-test-"));
+});
+afterAll(() => rm(workspace, { recursive: true, force: true }));
+beforeEach(() => {
+  approvals.load.mockResolvedValue({ version: 1, agents: {} });
+  vi.spyOn(SessionManager, "openModelContextAsync").mockResolvedValue(SessionManager.inMemory());
+  vi.stubEnv("OPENCLAW_STATE_DIR", join(workspace, "state"));
+});
+const harnesses = new Set<ReturnType<typeof createHarnessImpl>>();
+afterEach(async () => {
+  await Promise.all([...harnesses].map(async (harness) => await harness.dispose?.()));
+  harnesses.clear();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+  writes.append.mockClear();
+});
+
+function lookupTool(
+  execute = vi.fn(async (_id: string, args: unknown) => ({
+    content: [{ type: "text" as const, text: `found ${JSON.stringify(args)}` }],
+    details: {},
+  })),
+) {
+  const tool = {
+    name: "lookup",
+    label: "Lookup",
+    description: "Looks something up.",
+    parameters: {
+      type: "object",
+      properties: { query: { type: "string" } },
+      required: ["query"],
+      additionalProperties: false,
+    },
+    execute,
+  } as unknown as AnyAgentTool;
+  return { tool, execute };
+}
+
+function setup(options: { idleReleaseMs?: number; tools?: AnyAgentTool[] } = {}) {
+  const log = join(workspace, `${crypto.randomUUID()}.jsonl`);
+  vi.stubEnv("VIBE_FAKE_LOG", log);
+  const bindings = new Map<string, VibeSessionBinding>();
+  const harness = createHarnessImpl({
+    binaryPath: fixture,
+    idleReleaseMs: options.idleReleaseMs,
+    sessionStore: {
+      lookup: async (key) => bindings.get(key),
+      register: async (key, value) => void bindings.set(key, value),
+      delete: async (key) => bindings.delete(key),
+    },
+  });
+  harnesses.add(harness);
+  const requestApproval = vi.fn(async () => ({ decision: "allow-once" as const }));
+  const events: Array<{ stream: string; data: Record<string, unknown> }> = [];
+  const authStorage = AuthStorage.inMemory();
+  const sessionId = crypto.randomUUID();
+  const params: AgentHarnessAttemptParamsV2 = {
+    runId: crypto.randomUUID(),
+    sessionId,
+    sessionKey: "agent:main:vibe-test",
+    agentId: "main",
+    workspaceDir: workspace,
+    agentDir: workspace,
+    provider: "mistral",
+    modelId: "mistral-large-4-0",
+    model: {
+      id: "mistral-large-4-0",
+      name: "Mistral Large 4",
+      provider: "mistral",
+      api: "openai-completions",
+      baseUrl: "https://api.mistral.ai/v1",
+      reasoning: true,
+      input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 128_000,
+      maxTokens: 8192,
+    },
+    authStorage,
+    modelRegistry: ModelRegistry.inMemory(authStorage),
+    thinkLevel: "off",
+    sessionFile: join(workspace, "session.jsonl"),
+    timeoutMs: 10_000,
+    prompt: "hello",
+    sessionTarget: {
+      sessionId: "transcript-id",
+      sessionKey: "agent:main:vibe-test",
+      storePath: join(workspace, "sessions.json"),
+    },
+    authProfileStore: { version: 1, profiles: {} },
+    onAgentEvent: async (event) => void events.push(event),
+    hostCapabilities: {
+      kind: "agent-harness-host-capability",
+      version: 1,
+      assertActive: () => undefined,
+      bindToolSurface: (tools) => tools,
+      createToolSurfaceAsync: async () => options.tools ?? [],
+      runBeforeToolCall: async (request) => ({ blocked: false, params: request.params }),
+      requestApproval,
+      waitForApproval: vi.fn(async () => undefined),
+    },
+  };
+  const run = (overrides: Partial<AgentHarnessAttemptParamsV2> = {}) =>
+    runInHarnessToolAuthorityForTest(
+      { ...params, runId: crypto.randomUUID(), ...overrides },
+      "vibe",
+      (admitted) => harness.runAttempt(admitted),
+    );
+  const requests = async () =>
+    (await readFile(log, "utf8"))
+      .trim()
+      .split("\n")
+      .map(
+        (line) =>
+          JSON.parse(line) as { channel: string; method: string; params: Record<string, unknown> },
+      );
+  return { harness, params, run, requests, events, bindings, requestApproval };
+}
+
+function terminal(result: AgentHarnessAttemptResult) {
+  if (!("terminal" in result)) {
+    throw new Error("Vibe must return a canonical attempt terminal.");
+  }
+  return result.terminal;
+}
+
+describe("Vibe app-server harness", () => {
+  it("only claims explicit vibe routes on Mistral's official endpoint", () => {
+    const { harness } = setup();
+    const supported = (modelProvider: Record<string, unknown>, requestedRuntime = "vibe") =>
+      harness.supports({
+        provider: "mistral",
+        modelId: "mistral-large-4-0",
+        requestedRuntime,
+        modelProvider,
+      }).supported;
+    expect(supported({ endpointOverrides: "none" })).toBe(true);
+    expect(supported({ endpointOverrides: "present", baseUrl: "https://proxy.example/v1" })).toBe(
+      false,
+    );
+    expect(supported({ endpointOverrides: "none" }, "auto")).toBe(false);
+  });
+
+  it("streams the reply, records it, and reuses the open Vibe session on the next turn", async () => {
+    const { run, requests, events } = setup();
+    const first = await run({ prompt: "hello" });
+    expect(terminal(first).kind).toBe("ok");
+    expect(first.assistantTexts).toEqual(["echo: hello"]);
+    expect(
+      events
+        .filter((event) => event.stream === "assistant")
+        .map((event) => event.data.delta)
+        .join(""),
+    ).toBe("echo: hello");
+    expect(writes.append).toHaveBeenCalledWith(
+      expect.objectContaining({
+        messages: [
+          expect.objectContaining({ message: expect.objectContaining({ role: "assistant" }) }),
+        ],
+      }),
+    );
+    const second = await run({ prompt: "again" });
+    expect(second.assistantTexts).toEqual(["echo: again"]);
+    const methods = (await requests()).map((request) => request.method);
+    expect(methods.filter((method) => method === "initialize")).toHaveLength(1);
+    expect(methods.filter((method) => method === "session/start")).toHaveLength(1);
+    expect(methods.filter((method) => method === "turn/start")).toHaveLength(2);
+  });
+
+  it("runs OpenClaw tools that Vibe calls through the turn's tool surface", async () => {
+    const { tool, execute } = lookupTool();
+    const { run, requests } = setup({ tools: [tool] });
+    const result = await run({ prompt: "call-tool" });
+    expect(terminal(result).kind).toBe("ok");
+    expect(execute).toHaveBeenCalledWith(
+      expect.any(String),
+      { query: "penguins" },
+      expect.anything(),
+    );
+    expect(result.assistantTexts).toEqual(['tool said found {"query":"penguins"}']);
+    expect(result.toolMetas).toEqual([
+      expect.objectContaining({ toolName: "lookup", isError: false }),
+    ]);
+    const initialize = (await requests()).find((request) => request.method === "initialize");
+    expect(initialize?.params.capabilities).toMatchObject({
+      clientTools: ["tools/call"],
+      clientToolDefinitions: [expect.objectContaining({ namespace: "openclaw", name: "lookup" })],
+    });
+  });
+
+  it("runs OpenClaw tools inside the attempt's async context", async () => {
+    const caller = new AsyncLocalStorage<string>();
+    const seen: Array<string | undefined> = [];
+    const { tool } = lookupTool(
+      vi.fn(async () => {
+        seen.push(caller.getStore());
+        return { content: [{ type: "text" as const, text: "ok" }], details: {} };
+      }),
+    );
+    const { run } = setup({ tools: [tool] });
+    await caller.run("first-turn", () => run({ prompt: "warm up" }));
+    await caller.run("second-turn", () => run({ prompt: "call-tool" }));
+    expect(seen).toEqual(["second-turn"]);
+  });
+
+  it("requests approvals inside the attempt's async context", async () => {
+    const caller = new AsyncLocalStorage<string>();
+    const { run, requestApproval } = setup();
+    const seen: Array<string | undefined> = [];
+    requestApproval.mockImplementation(async () => {
+      seen.push(caller.getStore());
+      return { decision: "allow-once" as const };
+    });
+    await caller.run("first-turn", () => run({ prompt: "warm up" }));
+    await caller.run("second-turn", () => run({ prompt: "needs-approval" }));
+    expect(seen).toEqual(["second-turn"]);
+  });
+
+  it("answers Vibe approvals with the OpenClaw decision", async () => {
+    const allowed = setup();
+    const approved = await allowed.run({ prompt: "needs-approval" });
+    expect(allowed.requestApproval).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Vibe: file_system.bash",
+        description: "bash: rm -rf build",
+      }),
+    );
+    expect(approved.assistantTexts).toEqual(["approval approve"]);
+    const denied = setup();
+    denied.requestApproval.mockResolvedValueOnce({ decision: "deny" as const });
+    const refused = await denied.run({ prompt: "needs-approval" });
+    expect(refused.assistantTexts).toEqual(["approval deny"]);
+  });
+
+  it("releases an idle session and resumes the saved Vibe session on the next turn", async () => {
+    const { run, requests, bindings, params } = setup({ idleReleaseMs: 20 });
+    await run({ prompt: "first" });
+    const saved = bindings.get(params.sessionId)?.sessionId;
+    expect(saved).toMatch(/^vibe-session-/u);
+    await vi.waitFor(async () =>
+      expect((await requests()).some((request) => request.method === "channel/close")).toBe(true),
+    );
+    const result = await run({ prompt: "second" });
+    expect(result.assistantTexts).toEqual(["echo: second"]);
+    const resume = (await requests()).find((request) => request.method === "session/resume");
+    expect(resume?.params.sessionId).toBe(saved);
+  });
+
+  it("steers a running turn and commits the steered input", async () => {
+    let handle: Parameters<typeof AgentHarnessRuntime.setActiveEmbeddedRun>[1] | undefined;
+    vi.spyOn(AgentHarnessRuntime, "setActiveEmbeddedRun").mockImplementation((_id, registered) => {
+      handle = registered;
+      return undefined;
+    });
+    const { run } = setup();
+    const running = run({ prompt: "slow" });
+    const injection = await vi.waitFor(() => {
+      if (!handle?.messageInjectionV2?.isAvailable()) {
+        throw new Error("turn not started yet");
+      }
+      return handle.messageInjectionV2;
+    });
+    let persisted = false;
+    const recorder = {
+      hasPersisted: () => persisted,
+      persistApproved: vi.fn(async () => {
+        persisted = true;
+      }),
+      markSentToProvider: vi.fn(),
+    } as unknown as NonNullable<AgentHarnessAttemptParamsV2["userTurnTranscriptRecorder"]>;
+    const onQueueAccepted = vi.fn();
+    const outcome = await injection.queueMessage(
+      "also this",
+      { userTurnTranscriptRecorder: recorder, onQueueAccepted },
+      () => undefined,
+      "run",
+    );
+    expect(outcome).toBeUndefined();
+    expect(onQueueAccepted).toHaveBeenCalledWith(true);
+    expect(recorder.persistApproved).toHaveBeenCalledOnce();
+    const result = await running;
+    expect(result.assistantTexts).toEqual(["echo: slow +also this"]);
+    expect(injection.isAvailable()).toBe(false);
+  });
+
+  it("fails clearly when Vibe speaks another protocol version", async () => {
+    vi.stubEnv("VIBE_FAKE_PROTOCOL", "2");
+    const { run } = setup();
+    const result = await run({ prompt: "hello" });
+    expect(terminal(result)).toMatchObject({
+      kind: "failed",
+      error: expect.objectContaining({ message: expect.stringContaining("requires protocol 1") }),
+    });
+  });
+});

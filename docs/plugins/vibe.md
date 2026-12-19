@@ -1,0 +1,97 @@
+---
+summary: "Run OpenClaw agent turns for Mistral models through a shared Mistral Vibe app server"
+title: "Mistral Vibe agent runtime"
+read_when:
+  - You want an agent to run Mistral models through Mistral Vibe's own agent loop
+  - You need configuration examples for the `vibe` runtime
+  - You are choosing between the `vibe` runtime and Vibe over ACP (`acp-vibe`)
+---
+
+The external `@openclaw/vibe` plugin runs agent turns for `mistral/*` models
+through [Mistral Vibe](https://github.com/mistralai/mistral-vibe). It starts one
+`vibe-app-server` for the Gateway and keeps it running, so a reply doesn't wait
+for Vibe to start.
+
+Vibe owns the agent loop: its shell and file tools, its model calls and its
+session history. OpenClaw still owns chat channels, model selection, approvals,
+the visible chat transcript and its own tools.
+
+For the broader model/provider/runtime split, start with
+[Agent runtimes](/concepts/agent-runtimes).
+
+## Requirements
+
+- Mistral Vibe installed on the Gateway host, with `vibe-app-server` on the
+  Gateway's `PATH` or set in `binaryPath`.
+- A Mistral API key in OpenClaw (`MISTRAL_API_KEY` or a `mistral` auth profile).
+  OpenClaw passes it to Vibe.
+- If your config uses `plugins.allow`, allow `vibe` (the manifest id), not the
+  npm package name.
+
+## Install and select
+
+```bash
+openclaw plugins install @openclaw/vibe
+```
+
+Pin the runtime on a Mistral model:
+
+```json5
+{
+  agents: {
+    defaults: {
+      model: { primary: "mistral/mistral-large-4-0" },
+      models: { "mistral/mistral-large-4-0": { agentRuntime: { id: "vibe" } } },
+    },
+  },
+}
+```
+
+Vibe is used only when a model or provider asks for the `vibe` runtime, and
+only on Mistral's official API endpoint. Custom Mistral endpoints keep the
+OpenClaw runtime.
+
+## What to expect
+
+- **OpenClaw tools.** Vibe sees the turn's OpenClaw tools, such as `message`,
+  `sessions_list` and `cron`, under an `openclaw` namespace. They run in
+  OpenClaw with the same tool policy and approvals as on the OpenClaw runtime.
+- **Approvals.** When Vibe asks before running a command or editing a file,
+  OpenClaw shows its usual approval prompt. With full access, Vibe runs its
+  tools without asking. Vibe can't enforce an exec allowlist or
+  `ask: "always"`; turns with those settings are refused.
+- **Steering.** A message sent while Vibe is replying joins the running turn.
+- **Sessions.** Each chat keeps its Vibe session. After two idle minutes the
+  chat releases it and reopens it on the next message, which takes about half a
+  second.
+- **Host access.** Vibe runs its tools on the Gateway host, outside OpenClaw's
+  sandbox and workspace-only restrictions. Sandboxed or workspace-only chats are
+  refused.
+- **Connectors.** Vibe's Mistral account connectors are turned off for these
+  sessions; use OpenClaw's tools and MCP servers instead.
+
+## Configuration
+
+| Key                                      | Default           | Meaning                                            |
+| ---------------------------------------- | ----------------- | -------------------------------------------------- |
+| `plugins.entries.vibe.config.binaryPath` | `vibe-app-server` | Path to `vibe-app-server`, or a command on `PATH`. |
+
+## Limitations
+
+- Signing in through Vibe itself (`vibe` login) isn't used yet: OpenClaw needs a
+  Mistral API key.
+- Images in the message aren't sent to Vibe.
+- Plugin tool-result middleware doesn't run on Vibe turns.
+
+## Vibe over ACP
+
+Vibe also runs over ACP as `acp-vibe/<model>`
+([setup](/tools/acp-agents-setup#mistral-vibe-in-native-chat)). The `vibe`
+runtime avoids restarting Vibe for every reply and supports steering, which ACP
+Vibe doesn't.
+
+## Related
+
+- [Agent runtimes](/concepts/agent-runtimes)
+- [Agent harness plugins](/plugins/sdk-agent-harness)
+- [ACP agents setup](/tools/acp-agents-setup)

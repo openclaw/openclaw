@@ -1,0 +1,21 @@
+{
+  "id": "vibe",
+  "name": "Mistral Vibe agent runtime",
+  "description": "Runs Mistral models through a shared Mistral Vibe app server.",
+  "version": "2026.12.14",
+  "categories": ["agent-runtimes"],
+  "activation": { "onStartup": false, "onAgentHarnesses": ["vibe"] },
+  "sessionRouteStateOwners": [
+    { "id": "vibe", "label": "Mistral Vibe", "providerIds": ["mistral"], "runtimeIds": ["vibe"], "cliSessionKeys": ["vibe"], "authProfilePrefixes": ["mistral:"] }
+  ],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "binaryPath": { "type": "string", "minLength": 1, "default": "vibe-app-server" }
+    }
+  },
+  "uiHints": {
+    "binaryPath": { "label": "Vibe app server", "help": "vibe-app-server executable path, or command resolved on PATH. Install Mistral Vibe separately.", "advanced": true }
+  }
+}
