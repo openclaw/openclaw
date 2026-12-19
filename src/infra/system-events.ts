@@ -23,13 +23,13 @@ import {
 } from "./exec-request-context.js";
 import { scheduledNoticeBatches, scheduledNoticeStores } from "./scheduled-notice.js";
 import { generateSecureUuid } from "./secure-random.js";
-import * as managedDelivery from "./system-event-managed-delivery.js";
 import {
   recordSystemEventDeparture,
   recordSystemEventRefusal,
   type SystemEventCapacity,
   type SystemEventDeparture,
 } from "./system-event-capacity.js";
+import * as managedDelivery from "./system-event-managed-delivery.js";
 import {
   getSystemEventStorePath,
   isSystemEventStoreCurrent,
