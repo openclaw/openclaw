@@ -263,12 +263,11 @@ access, **Settings > Profile > Your access** hides **Request admin**: ask an
 administrator to change the role, then reconnect. The optional
 `hello-ok.auth.roleAllowsAdmin` field reports this for presentation only.
 
-When `gateway.roles.default` is set, identity-authenticated operator connections
-do not receive reusable device or bootstrap tokens. Device-token or
-bootstrap-token authentication without a verified user identity is rejected for
-operator connections and HTTP requests. Reconnect through the trusted proxy or
-another verified identity, such as Tailscale; a device-token connection through
-Tailscale Serve carries the Tailscale identity. Node connections and
+With `gateway.roles.default`, operator device and bootstrap tokens require a
+verified identity over WebSocket and HTTP. For trusted proxy and Tailscale Serve
+sign-ins, the Control UI signs in again when a promotion unlocks approved device
+scopes. The old token gains no permissions. A promotion cannot restore scopes
+removed by rotating a personal token with narrower explicit scopes. Node and
 shared-secret/password access are unaffected.
 
 ### Access policy plugins

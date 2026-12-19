@@ -11,7 +11,10 @@ import { compareOpenClawReleaseVersions } from "../../../infra/npm-registry-spec
 import { loadVoiceWakeRoutingConfig } from "../../../infra/voicewake-routing.js";
 import { loadVoiceWakeConfig } from "../../../infra/voicewake.js";
 import { resolveLocalNodeId } from "../../../node-host/local-id.js";
-import { roleScopesAllow } from "../../../shared/operator-scope-compat.js";
+import {
+  resolveMissingOperatorScope,
+  roleScopesAllow,
+} from "../../../shared/operator-scope-compat.js";
 import { recordRemoteNodeInfo, refreshRemoteNodeBins } from "../../../skills/runtime/remote.js";
 import { classifyTailscaleLogin } from "../../../state/user-profiles-tailscale-login.js";
 import {
@@ -20,6 +23,7 @@ import {
 } from "../../../utils/message-channel.js";
 import { resolveRuntimeServiceVersion } from "../../../version.js";
 import { verifyAgentRuntimeIdentityToken } from "../../agent-runtime-identity-token.js";
+import { CONTROL_UI_ROLE_REFRESH_CAP } from "../../control-ui-bootstrap-contract.js";
 import { prepareGatewayRecipientProfile } from "../../expected-profile.js";
 import { shouldUseGatewayOwnerProfile } from "../../gateway-owner-profile.js";
 import {
@@ -301,6 +305,30 @@ export async function attachAuthenticatedGatewayConnect(
   state.scopes = scopes;
   connectParams.scopes = scopes;
   await completeGatewayConnectDeviceTokens(state, preparedProfile?.authority, scopes);
+  const person = authResult.deviceTokenPerson;
+  if (
+    rolePolicy &&
+    connectParams.client.id === GATEWAY_CLIENT_IDS.CONTROL_UI &&
+    person?.authPolicy.verifiedIdentity &&
+    state.deviceToken &&
+    connectParams.caps?.includes(CONTROL_UI_ROLE_REFRESH_CAP)
+  ) {
+    const cappedDeviceScopes = applyConnectionScopeCap({
+      role,
+      scopes: person.deviceScopes,
+      upgradeReq: context.handler.upgradeReq,
+    });
+    const { scopes: approvedScopes } = capConnectionScopesByRole(cappedDeviceScopes, rolePolicy);
+    if (resolveMissingOperatorScope(approvedScopes, state.deviceToken.scopes)) {
+      markHandshakeFailure("operator-role-refresh");
+      sendHandshakeErrorResponse(ErrorCodes.UNAVAILABLE, "Sign in again to refresh your role", {
+        retryable: true,
+        details: { code: ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_STALE, approvedScopes },
+      });
+      close(4001, "operator role changed");
+      return;
+    }
+  }
   if (role === "operator" && authenticatedUserId) {
     const addedIdentityScopes = scopes.filter(
       (scope) => !roleScopesAllow({ role, requestedScopes: [scope], allowedScopes: deviceScopes }),

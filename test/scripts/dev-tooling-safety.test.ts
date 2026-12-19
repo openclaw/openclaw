@@ -541,6 +541,18 @@ describe("script-specific dev tooling hardening", () => {
     expect(() => resolve(invalid)).toThrow(error);
   });
 
+  it("paces 24 kHz mono PCM16 at capture speed", async () => {
+    vi.useFakeTimers();
+    const sendAudio = vi.fn();
+    const sent = realtime.sendPcmAudioInChunks({ sendAudio } as never, Buffer.alloc(1920));
+    await vi.advanceTimersByTimeAsync(19);
+    expect(sendAudio).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sendAudio).toHaveBeenCalledTimes(2);
+    await vi.runAllTimersAsync();
+    await sent;
+  });
+
   it("chunks PCM input without copying or dropping bytes", async () => {
     const sent: Buffer[] = [];
     const chunkCount = await realtime.sendPcmAudioInChunks(

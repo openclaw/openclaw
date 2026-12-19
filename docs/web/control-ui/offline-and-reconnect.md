@@ -75,6 +75,12 @@ page reload, corrected credentials, or a new pairing request. A visible tab that
 reconnecting also checks same-origin reachability, so it recovers even when the
 OS never reports an offline or online change.
 
+When the open conversation has a message ready to send or a reply in progress,
+the browser gives it priority on reconnect. Automatic catalog and background
+list refreshes can wait for that turn to finish, for up to two minutes across
+reconnects. You can still open a picker, refresh a list, approve a request, or
+stop the run without waiting for those refreshes.
+
 Apart from the queues described below, reconnecting never replays requests.
 Reads retry; plugin installs, setup answers, and Usage exports must be repeated
 by hand.

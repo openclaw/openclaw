@@ -18,7 +18,6 @@ type NavigationPresentation = readonly [icon: IconName, titleKey: string, subtit
 
 export {
   DEFAULT_SIDEBAR_ENTRIES,
-  normalizeSidebarEntries,
   parseSidebarEntry,
   serializeSidebarEntry,
   sidebarEntriesByKey,

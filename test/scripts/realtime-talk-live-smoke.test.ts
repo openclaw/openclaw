@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { RealtimeVoiceBridgeCreateRequest } from "../../src/talk/provider-contexts.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../helpers/promise.js";
 
-const backend = vi.hoisted(() => ({ onFirstAudio: () => {} }));
+const backend = vi.hoisted(() => ({ onFirstAudio: () => {}, failResponse: false }));
 const browser = vi.hoisted(() => ({
   close: vi.fn(async () => {}),
   contextClose: vi.fn(async () => {}),
@@ -14,6 +14,7 @@ const browser = vi.hoisted(() => ({
 
 vi.mock("playwright", () => ({
   chromium: {
+    executablePath: () => "/missing/managed/chromium",
     launch: async () => ({
       close: browser.close,
       newPage: async () => ({ evaluate: browser.googleEvaluate, close: async () => {} }),
@@ -61,6 +62,11 @@ vi.mock("../../extensions/openai/realtime-voice-provider.ts", () => ({
           options.onAudio(Buffer.alloc(1024));
           options.onTranscript?.("user", "glacier", true);
           options.onTranscript?.("assistant", "glacier", true);
+          options.onResponseDone?.(
+            backend.failResponse
+              ? { status: "failed", message: "private provider failure" }
+              : { status: "completed" },
+          );
           options.onEvent?.({ direction: "server", type: "response.done" });
         },
       };
@@ -101,6 +107,7 @@ async function runSmoke(started: Promise<void>, boundary: string) {
 afterEach(() => {
   vi.useRealTimers();
   backend.onFirstAudio = () => {};
+  backend.failResponse = false;
   process.argv = originalArgv;
   process.exitCode = originalExitCode ?? 0;
   vi.unstubAllEnvs();
@@ -143,14 +150,16 @@ it("reports malformed Google Live frames from the serialized browser callback", 
   expect(process.exitCode).toBe(1);
 });
 
-it.each<[string, string, number, boolean, boolean]>([
+it.each<[string, string, number, boolean, boolean, boolean?]>([
   ["failed browser media", "failed", 0.2, true, false],
   ["audio too brief to establish speech", "connected", 0.02, true, false],
   ["unrelated browser audio", "connected", 0.2, false, false],
+  ["failed backend despite complete speech", "connected", 0.2, true, true, true],
   ["completed browser speech", "connected", 0.2, true, true],
 ])(
   "reports %s through the smoke command",
-  async (_name, connectionState, speechSeconds, transcriptMarker, ok) => {
+  async (_name, connectionState, speechSeconds, transcriptMarker, ok, failResponse = false) => {
+    backend.failResponse = failResponse;
     browser.evaluate.mockResolvedValue({
       answerHasAudio: true,
       remoteDescriptionApplied: true,
@@ -176,7 +185,11 @@ it.each<[string, string, number, boolean, boolean]>([
       `openai-webrtc-browser: ${ok ? "ok" : "failed"}`,
       expect.objectContaining({ protocol: "ga-realtime" }),
     );
-    expect(process.exitCode).toBe(ok ? 0 : 1);
+    expect(output).toHaveBeenCalledWith(
+      `openai-backend-audio-roundtrip: ${failResponse ? "failed audioFailure=response" : "ok"}`,
+      expect.anything(),
+    );
+    expect(process.exitCode).toBe(ok && !failResponse ? 0 : 1);
     expect(browser.contextClose).toHaveBeenCalledOnce();
   },
 );

@@ -37,6 +37,10 @@ export type BindingRequest = BindingKeys & {
     | { kind: "upgrade"; current: ClawBinding; currentDigest: string }
   );
 
+export function sameGeneration(a: { generation: string }, b: { generation: string }) {
+  return a.generation === b.generation;
+}
+
 export function gatewayKeyId(publicKey: string) {
   return signingKeyId("gateway", publicKey);
 }

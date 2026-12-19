@@ -6,6 +6,7 @@ import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../packages/gateway-pro
 import type { McpAppDiscoverResult } from "../../../src/shared/mcp-app-extensions.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { GatewayEventFrame } from "../api/gateway.ts";
+import { createConnectionBootstrapCoordinator } from "../app/connection-bootstrap.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { t } from "../i18n/index.ts";
 import { createMcpAppCatalog } from "../lib/mcp-app-catalog.ts";
@@ -133,6 +134,9 @@ function mountCatalog(context: unknown, initial: Parameters<typeof McpAppCatalog
         get filePath() {
           return props().filePath;
         },
+        get open() {
+          return props().open;
+        },
       }),
     { wrapper: createSolidApplicationContextProvider(application).wrapper },
   );
@@ -148,6 +152,57 @@ function mountCatalog(context: unknown, initial: Parameters<typeof McpAppCatalog
 }
 
 describe("app launch catalog", () => {
+  it.each(["picker", "menu", "closed"] as const)(
+    "refreshes thread apps when requested during reconnect priority (%s)",
+    async (state) => {
+      const request = vi.fn().mockResolvedValue(result);
+      const { gateway, publish } = createApplicationGateway();
+      const client = createTestGatewayClient(request);
+      const hello = gatewayHelloForMethods(["mcp.app.discover"]);
+      const sessionKey = "agent:main:one";
+      publish({ ...gateway.snapshot, client, phase: "connected", hello });
+      const mounted = mountCatalog(
+        { ...discoveryContext(request).context, gateway },
+        { surface: "thread", sessionKey },
+      );
+      const element = mounted.element;
+      await waitForSolid(() => expect(element.querySelector("button")).not.toBeNull());
+      const toggle = element.querySelector<HTMLButtonElement>("button")!;
+      if (state === "picker") {
+        toggle.click();
+        flush();
+      } else if (state === "menu") {
+        mounted.update({ open: true });
+      }
+      publish({ ...gateway.snapshot, phase: "reconnecting", hello: null });
+      flush();
+      const bootstrap = createConnectionBootstrapCoordinator();
+      onTestFinished(() => bootstrap.reset());
+      bootstrap.setForegroundRoute(sessionKey);
+      bootstrap.setForegroundPane(element, {
+        client,
+        sessionKey,
+        ready: true,
+        replyRunId: () => "pending",
+      });
+      bootstrap.prioritizeReconnect(client);
+      publish({ ...gateway.snapshot, phase: "connected", hello });
+      flush();
+      if (state === "closed") {
+        expect(request).toHaveBeenCalledOnce();
+        toggle.click();
+        flush();
+      }
+      if (state !== "menu") {
+        expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      }
+      expect(request).toHaveBeenCalledTimes(2);
+      bootstrap.setForegroundRoute(null);
+      await Promise.resolve();
+      expect(request).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it.each([
     {
       scenario: "a parsed app link without a usable entry",

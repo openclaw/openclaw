@@ -239,3 +239,30 @@ describe("Crabbox CLI operations", () => {
     expect(redact("Authorization: Bearer " + marker)).not.toContain(marker);
   });
 });
+
+it("uses only the session exec grant for session writes", async () => {
+  const service = makeConsole(consoleSettings({ mode: "session" }));
+  const cmd = { action: "stop", id: "example" };
+  const sessionExec = vi.fn(async () => ({
+    content: [{ type: "text" as const, text: "ok" }],
+    details: { status: "completed", exitCode: 0, aggregated: "ok" },
+  }));
+  try {
+    expect(await service.approval(caller, cmd)).toBeUndefined();
+    await expect(service.execute(caller, cmd)).rejects.toThrow(/session exec/i);
+    const who = { ...caller, sessionExec, workspaceDir: "/session/worktree" };
+    expect(await service.execute(who, { ...cmd, preview: true })).toMatchObject({
+      workspace: "/session/worktree",
+    });
+    expect(sessionExec).not.toHaveBeenCalled();
+    expect(await service.execute(who, cmd)).toMatchObject({ state: "succeeded" });
+    expect(sessionExec).toHaveBeenCalledWith(
+      expect.objectContaining({ argv: expect.arrayContaining(["crabbox", "stop", "example"]) }),
+    );
+    const aborted = AbortSignal.abort();
+    await expect(service.execute({ ...who, signal: aborted }, cmd)).rejects.toThrow();
+    expect(sessionExec).toHaveBeenCalledTimes(1);
+  } finally {
+    service.close();
+  }
+});

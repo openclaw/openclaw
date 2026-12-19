@@ -154,6 +154,132 @@ it("passes the candidate companion registry through the native installer job", (
   expect(evaluateWorkflowExpression(run.env.REGISTRY_IDENTITY_JSON, context)).toBe(registryJson);
 });
 
+it
+  .runIf(process.platform === "linux")
+  .each([
+    "one",
+    "replacement",
+    "unexplained",
+    "missing-invocation",
+    "duplicate-invocation",
+    "wrong-pid",
+    "wrong-rpc-version",
+    "one-fallback",
+    "wrong-unit",
+    "wrong-port",
+    "wrong-candidate",
+    "wrong-version",
+    "fallback",
+    "extra-start",
+    "missing-doctor",
+  ])("checks published-running systemd evidence: %s", (scenario) => {
+  const f = fixture("published-running");
+  const before = "a".repeat(32);
+  const middle = "b".repeat(32);
+  const after = "c".repeat(32);
+  const unit = "openclaw-gateway.service";
+  const version = scenario === "wrong-version" ? "2026.11.35" : "2026.11.34";
+  const start = (id: string, pid: string) => [
+    {
+      _COMM: "systemd",
+      _UID: "1002",
+      USER_UNIT: unit,
+      USER_INVOCATION_ID: id,
+      MESSAGE_ID: "39f53479d3a045ac8e11786248231fbf",
+    },
+    { _UID: "1002", _SYSTEMD_USER_UNIT: unit, _PID: pid, _SYSTEMD_INVOCATION_ID: id },
+  ];
+  const intermediate =
+    scenario === "missing-invocation" ? "" : scenario === "duplicate-invocation" ? after : middle;
+  const journal = [
+    ...(scenario.startsWith("one")
+      ? []
+      : start(intermediate, scenario === "wrong-pid" ? "99" : "42")),
+    ...(scenario === "extra-start" ? start("d".repeat(32), "44") : []),
+    ...start(after, "43"),
+  ];
+  f.file("journal", journal.map((row) => JSON.stringify(row)).join("\n") + "\n");
+  f.file("package/dist/build-info.json", JSON.stringify({ version, buildId: "candidate" }));
+  f.file("native.sh", readFileSync("scripts/e2e/install-cli-stopped-systemd.sh", "utf8"));
+  f.executable("id", [
+    "#!/bin/bash",
+    "if [[ $1 == -un ]]; then echo openclaw-e2e; else echo 1002; fi",
+  ]);
+  f.executable("curl", ["#!/bin/bash", "exit 0"]);
+  f.executable("npm", ["#!/bin/bash", "exit 0"]);
+  f.executable("journalctl", [
+    "#!/bin/bash",
+    'if [[ "$*" == *--show-cursor* ]]; then echo "-- cursor: test"; else cat journal; fi',
+  ]);
+  f.executable("systemctl", [
+    "#!/bin/bash",
+    `
+    if [[ "$2" == start ]]; then exit 0; fi
+    case "$4" in
+      --property=LoadState) echo not-found ;;
+      --property=InvocationID) if [[ -f installed ]]; then echo ${after}; else echo ${before}; fi ;;
+      --property=MainPID) if [[ -f installed ]]; then echo 43; else echo 41; fi ;;
+      --property=FragmentPath) echo "$HOME/.config/systemd/user/${scenario === "wrong-unit" ? "other.service" : unit}" ;;
+      --property=ExecStart) echo "$HOME/.local/lib/node_modules/openclaw/dist/index.js gateway --port ${scenario === "wrong-port" ? 1234 : 28789}" ;;
+      --property=ActiveState) echo active ;;
+      *) exit 1 ;;
+    esac`,
+  ]);
+  f.file(
+    "install.sh",
+    `touch installed
+    cp package/dist/build-info.json "$HOME/.local/lib/node_modules/openclaw/dist/"
+    echo 'WARNING: The running Gateway restarted itself for the replaced installation during this stop; its service was inspected again and the restarted process is drained and stopped instead.'
+    echo 'Stopped the managed Gateway for Doctor repair.'
+    echo 'Restarted systemd service: openclaw-gateway.service'
+    ${scenario === "missing-doctor" ? "" : "echo 'Gateway restarted and verified after Doctor maintenance.'"}
+    echo 'Warning: Replaced stale Gateway PID 41 through its service manager; verified 2026.11.34 build candidate after Doctor maintenance.'
+    ${scenario.endsWith("fallback") ? "echo 'Gateway daemon detected; restarting'" : ":"}`,
+  );
+  const result = f.run(
+    `
+    mkdir -p .local/bin .local/lib/node_modules/openclaw/dist
+    tar -czf candidate.tgz package
+    cat > .local/bin/openclaw <<'SH'
+#!/bin/bash
+case "$*" in
+  'gateway status '*)
+    if [[ -f installed ]]; then
+      echo '{"rpc":{"ok":true,"server":{"version":"${scenario === "wrong-rpc-version" ? "2026.11.33" : "2026.11.34"}","buildId":"${scenario === "wrong-candidate" ? "other" : "candidate"}"}}}'
+    else
+      echo '{"rpc":{"ok":true,"server":{"version":"2026.11.33","buildId":"published"}}}'
+    fi ;;
+  'gateway install '*)
+    mkdir -p .openclaw/state
+    node -e 'const db = new (require("node:sqlite").DatabaseSync)(".openclaw/state/openclaw.sqlite");
+      db.exec("CREATE TABLE gateway_boot_lifecycle(pid,started_at_ms,completed_at_ms,outcome,reason)");
+      const row = db.prepare("INSERT INTO gateway_boot_lifecycle VALUES (?,?,?,?,?)");
+      row.run(41,1,2,"planned_restart","${scenario === "unexplained" ? "restart" : "gateway.installation_replaced: Installation replaced: running 2026.11.33 build published; on-disk 2026.11.34 build candidate."}");
+      row.run(42,3,4,"clean_stop","stop (SIGTERM)"); row.run(43,5,null,null,null);' ;;
+  --version) echo 'OpenClaw 2026.11.34' ;;
+esac
+SH
+    chmod +x .local/bin/openclaw
+    bash native.sh candidate.tgz install.sh published-running`,
+    { HOME: f.file(".") },
+  );
+  expect(result.status, result.stderr + result.stdout).toBe(scenario === "one" ? 0 : 1);
+  if (
+    [
+      "unexplained",
+      "missing-invocation",
+      "duplicate-invocation",
+      "wrong-pid",
+      "missing-doctor",
+    ].includes(scenario)
+  ) {
+    expect(result.stderr).toContain("replacement-correlated=false");
+  }
+  expect(result.stderr.includes("replacement-correlated=true"), result.stderr).toBe(
+    scenario === "replacement",
+  );
+});
+
 it.each([
   ["2026.11.34", "extended-stable/2026.11.33", "openclaw@2026.11.33", "published-running"],
   ["2026.11.34", "extended-stable/2026.11.33", "openclaw@2026.10.34", ""],

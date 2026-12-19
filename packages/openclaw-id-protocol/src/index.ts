@@ -48,6 +48,7 @@ export {
 export {
   gatewayKeyId,
   prepareClawBinding,
+  sameGeneration,
   type BindingRequest,
   type ClawBinding,
 } from "./v2/binding.js";
