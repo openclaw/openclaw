@@ -150,10 +150,20 @@ describe("server-owned pending input display", () => {
     ).toEqual([input.runId]);
     await loadNoticeContent.preload();
     const options = { canResend: true };
-    expect(noticeText(buildPendingInputItems([hidden], options)).filter(Boolean)).toEqual([]);
+    const hiddenItems = buildPendingInputItems([hidden], options);
+    expect(noticeText(hiddenItems).filter(Boolean)).toEqual([]);
+    expect(hiddenItems).not.toContainEqual(
+      expect.objectContaining({ retiredPendingInput: expect.anything() }),
+    );
     const visible = buildPendingInputItems([wake("The tomatoes need watering.")], options);
     expect(noticeText(visible)).toContain("The tomatoes need watering.");
-    expect(JSON.stringify(visible)).not.toMatch(/send it again|retiredPendingInput/i);
+    expect(noticeText(visible).join(" ")).not.toMatch(/send it again/i);
+    expect(visible).toContainEqual(
+      expect.objectContaining({
+        kind: "notice",
+        retiredPendingInput: { id: input.id, preview: "The tomatoes need watering." },
+      }),
+    );
   });
 
   it("publishes custody changes through the run projection while retaining the pending view", () => {

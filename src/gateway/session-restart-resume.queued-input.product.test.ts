@@ -17,6 +17,9 @@ it(
       const target = { agentId: "main", sessionKey: "agent:main:dashboard:queued-restart" };
       const restartNotice = "The Gateway restarted while you were working.";
       const answer = "Resumed after restart.";
+      const wake = "The tomatoes need watering.";
+      const wakeAnswer = "The garden check is complete.";
+      const human = "OWNER_QUEUED";
       const reached = createDeferred();
       let restarted = false;
       const fixture = createChatFixture("queued-input-restart", {
@@ -28,9 +31,9 @@ it(
           plugins: { slots: { memory: "none" } },
           tools: { profile: "minimal" },
         }),
-        async respond() {
+        async respond(body) {
           if (restarted) {
-            return answer;
+            return body.includes(wake) && !body.includes(human) ? wakeAnswer : answer;
           }
           reached.resolve();
           return undefined;
@@ -59,7 +62,7 @@ it(
             payload: {
               kind: "script",
               toolsAllow: [],
-              script: 'return { wake: "now", notify: "The tomatoes need watering." };',
+              script: `return { wake: "now", notify: ${JSON.stringify(wake)} };`,
             },
             delivery: { mode: "none" },
           });
@@ -72,7 +75,7 @@ it(
           ).toMatchObject({ run: { status: "ok" } });
           await fixture.client.request("chat.send", {
             ...target,
-            message: "OWNER_QUEUED",
+            message: human,
             queueMode: "followup",
             idempotencyKey: "owner-restart-queued",
           });
@@ -96,10 +99,13 @@ it(
             target,
           );
           const messages = history.messages.map((message) => JSON.stringify(message));
-          const wake = "The tomatoes need watering.";
           expect(messages.filter((message) => message.includes(wake))).toHaveLength(1);
-          expect(messages.findIndex((message) => message.includes(wake))).toBeLessThan(
-            messages.findIndex((message) => message.includes("OWNER_QUEUED")),
+          const completedWake = messages.findIndex((message) => message.includes(wakeAnswer));
+          expect(completedWake).toBeGreaterThan(
+            messages.findIndex((message) => message.includes(wake)),
+          );
+          expect(completedWake).toBeLessThan(
+            messages.findIndex((message) => message.includes(human)),
           );
           expect(
             await fixture.client.request("cron.runs", { id: job.id, limit: 10 }),

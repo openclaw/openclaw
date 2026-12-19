@@ -241,7 +241,7 @@ The script may return an object with these optional fields:
 - `notify`: Text delivered through the job's `announce`, `webhook`, or `none` delivery mode. If omitted, nothing is delivered. For a `main` job, the text is posted as a chat notice.
 - `checks`: [Request repair or verify recovery](/automation/cron-jobs/delivery#owner-conversation-repair) independently of `notify`.
 - `result`: A dashboard outcome shaped like `record_result`, for example `{ outcome: "needs_attention", summary: "Disk usage is 96%." }`. It sends nothing on its own.
-- `wake`: `"now"` processes `notify` or a completion event in chat. Retained jobs' accepted follow-ups resume after restart under the original requester without rerunning scripts. `"next-heartbeat"` waits for an eligible automation.
+- `wake`: `"now"` processes `notify` or a completion event in chat. After restart, accepted follow-ups for retained recurring jobs resume without rerunning the script if the job definition and conversation still match and the saved requester can still be authorized. `"next-heartbeat"` without a session waits for an eligible automation.
 - `state`: JSON state, capped at 16 KB, saved only after a successful run with confirmed required delivery. The next run receives it as frozen `trigger.state`. A script payload cannot be combined with a condition trigger on the same job.
 - `nextCheck`: A duration such as `"15m"`, valid only for jobs with pacing enabled.
 

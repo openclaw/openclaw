@@ -150,14 +150,12 @@ const loadTurnReadmission = createLazyRuntimeNamedExport(
 
 export function enqueueSessionEventForHost(
   text: string,
-  eventOptions: SessionEventOptions,
+  options: SessionEventOptions,
   retry: SessionEventReadmission = createSessionEventReadmission(),
 ): SessionEventReceipt {
   const scriptWake =
-    eventOptions.source === "cron" ? eventOptions.expectedTarget?.retainedScriptWake : undefined;
-  const recovery = eventOptions.recoverScriptWake;
-  const options =
-    scriptWake?.deliver === false ? { ...eventOptions, deliver: false } : eventOptions;
+    options.source === "cron" ? options.expectedTarget?.retainedScriptWake : undefined;
+  const recovery = options.recoverScriptWake;
   const beforeNoticeExposure = options.scheduledAutomation
     ? scheduledNoticePreparations.get(options.scheduledAutomation.assertCurrent)
     : undefined;

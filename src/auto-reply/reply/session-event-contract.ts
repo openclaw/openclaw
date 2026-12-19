@@ -93,7 +93,7 @@ export type SessionEventTarget = {
   toolsAllow?: ToolGrant;
   agentId?: string;
   sessionKey?: string;
-  retainedScriptWake?: { jobId: string; jobRevision: string; deliver?: false };
+  retainedScriptWake?: { jobId: string; jobRevision: string };
 };
 
 export type ScriptWakeOrigin = {

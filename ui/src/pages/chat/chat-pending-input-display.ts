@@ -113,12 +113,7 @@ function describePendingInputPreview(
 }
 
 function isDismissablePendingInput(input: ChatPendingInputsPage["items"][number]): boolean {
-  return (
-    !input.queued &&
-    input.state === "cancelled" &&
-    input.endCause !== "user-stop" &&
-    hasHumanPendingInput(input.message)
-  );
+  return !input.queued && input.state === "cancelled" && input.endCause !== "user-stop";
 }
 
 export type PendingInputDisplayOptions = {

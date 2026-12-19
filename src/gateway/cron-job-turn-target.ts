@@ -38,7 +38,6 @@ export async function captureCronJobTurnTarget(params: {
       target.retainedScriptWake = {
         jobId: job.id,
         jobRevision: resolveCronJobConfigRevision(job),
-        ...(job.delivery?.mode === "none" ? { deliver: false as const } : {}),
       };
     }
     return target;
