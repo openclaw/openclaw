@@ -16,6 +16,7 @@ import {
   operatorScopeSatisfied,
   intersectOperatorScopes,
 } from "../shared/operator-scope-compat.js";
+import { sameScheduleLineage } from "./openclaw-id/schedule-lineage.js";
 import { isSameOpenClawIdTunnelPrincipal } from "./openclaw-id/tunnel-principal.js";
 import {
   AutomationEditError,
@@ -224,8 +225,7 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
       !original?.authority ||
       !replacement?.authority ||
       original.kind !== replacement.kind ||
-      original.authority.clawId !== replacement.authority.clawId ||
-      original.authority.rootPub !== replacement.authority.rootPub ||
+      !sameScheduleLineage(original.authority, replacement.authority) ||
       (original.kind === "member" &&
         replacement.kind === "member" &&
         original.accountId !== replacement.accountId) ||

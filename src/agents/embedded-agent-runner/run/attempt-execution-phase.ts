@@ -69,6 +69,7 @@ export async function runEmbeddedAttemptExecutionPhase(
   const toolBoundaryRef: { current?: () => boolean } = {};
   const {
     normalizeToolCallIds,
+    measureRequestBoundaryCompaction,
     startProviderRequestPreparation,
     onModelRequest,
     onModelUsage,
@@ -226,6 +227,7 @@ export async function runEmbeddedAttemptExecutionPhase(
   const preparedStreamRuntime = {
     abortable,
     normalizeToolCallIds,
+    measureRequestBoundaryCompaction,
     startProviderRequestPreparation,
     cache: {
       onModelRequest,

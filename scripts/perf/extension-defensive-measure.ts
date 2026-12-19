@@ -7,7 +7,8 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import type { RegistrySnapshot } from "../../extensions/knowledge/src/store-registry.js";
-import { parsePolicy, storesRevision } from "../../extensions/knowledge/src/stores-config.js";
+import { storesRevision } from "../../extensions/knowledge/src/store-revisions.js";
+import { parsePolicy } from "../../extensions/knowledge/src/stores-config.js";
 import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const [mode = "timing", rawIterations = "4000", sourceRoot = process.cwd()] = process.argv.slice(2);

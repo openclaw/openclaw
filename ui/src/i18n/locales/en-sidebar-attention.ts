@@ -47,6 +47,9 @@ const enSidebarAttention = {
       repairQuestion:
         "Guide me through fixing this Gateway alert. Verify the current state and installation method on the Gateway host first. Explain the safest steps and how to verify recovery. Ask for explicit approval before making any changes or restarting anything.\n{facts}",
     },
+    resetPausedOne: "1 automation paused by the reset",
+    resetPaused: "{count} automations paused by the reset",
+    resetReview: "Review your automations",
     scriptOffer: "Can run as a script without the model",
     scriptOfferSavings: "Can run as a script and save about {count} tokens per run",
     promptOffer: "Has suggested instructions from its daily review",

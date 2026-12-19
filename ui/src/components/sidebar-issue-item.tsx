@@ -294,7 +294,9 @@ export function SidebarIssueItem(props: {
         ? props.item.detail.split("\n")
         : action.kind === "openClawIdRecovery"
           ? [props.item.detail]
-          : [];
+          : action.kind === "openClawIdStandby"
+            ? props.item.detail.split("\n")
+            : [];
   });
   return (
     <Show
@@ -325,49 +327,42 @@ export function SidebarIssueItem(props: {
               </ul>
             ) : null}
             <Show
-              when={props.item.action.kind === "gatewayHealth" ? props.item.action : null}
-              fallback={
-                <div class="sidebar-issues-panel__actions">
-                  <Show when={props.item.inlineAction}>
-                    {(action) => (
-                      <button
-                        ref={sidebarAttentionFocusRef()}
-                        type="button"
-                        class="sidebar-issues-panel__action sidebar-issues-panel__action--primary"
-                        onClick={() => props.handlers.onNavigate(action().routeId)}
-                      >
-                        {action().label}
-                      </button>
-                    )}
-                  </Show>
-                  <button
-                    ref={sidebarAttentionFocusRef()}
-                    type="button"
-                    class={[
-                      "sidebar-issues-panel__action",
-                      { "sidebar-issues-panel__action--primary": !props.item.inlineAction },
-                    ]}
-                    onClick={() => props.handlers.onOpen(props.item)}
-                  >
-                    {props.item.action.kind === "openClawIdRecovery" ||
-                    props.item.action.kind === "openClawIdBrowserApproval"
-                      ? props.item.action.label
-                      : askBrandLabel()}
-                  </button>
-                </div>
+              when={
+                props.item.action.kind !== "openClawIdStandby" &&
+                (props.item.action.kind !== "gatewayHealth" || props.item.action.canAsk)
               }
             >
-              {(health) => (
-                <Show when={health().canAsk}>
-                  <div class="sidebar-issues-panel__actions">
+              <div class="sidebar-issues-panel__actions">
+                <Show when={props.item.inlineAction}>
+                  {(action) => (
                     <button
                       ref={sidebarAttentionFocusRef()}
                       type="button"
                       class="sidebar-issues-panel__action sidebar-issues-panel__action--primary"
-                      onClick={() => props.handlers.onOpen(props.item)}
+                      onClick={() => props.handlers.onNavigate(action().routeId)}
                     >
-                      {t("attention.gatewayHealth.investigate")}
+                      {action().label}
                     </button>
+                  )}
+                </Show>
+                <button
+                  ref={sidebarAttentionFocusRef()}
+                  type="button"
+                  class={[
+                    "sidebar-issues-panel__action",
+                    { "sidebar-issues-panel__action--primary": !props.item.inlineAction },
+                  ]}
+                  onClick={() => props.handlers.onOpen(props.item)}
+                >
+                  {props.item.action.kind === "openClawIdRecovery" ||
+                  props.item.action.kind === "openClawIdBrowserApproval"
+                    ? props.item.action.label
+                    : props.item.action.kind === "gatewayHealth"
+                      ? t("attention.gatewayHealth.investigate")
+                      : askBrandLabel()}
+                </button>
+                <Show when={props.item.action.kind === "gatewayHealth" ? props.item.action : null}>
+                  {(health) => (
                     <button
                       ref={sidebarAttentionFocusRef()}
                       type="button"
@@ -381,9 +376,9 @@ export function SidebarIssueItem(props: {
                     >
                       {t("attention.gatewayHealth.repair")}
                     </button>
-                  </div>
+                  )}
                 </Show>
-              )}
+              </div>
             </Show>
           </div>
         </details>
