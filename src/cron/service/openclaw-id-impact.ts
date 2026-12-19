@@ -14,7 +14,7 @@ export type ScheduledWorkImpact = (
   lineage: OpenClawIdScheduleLineage,
 ) => { enabled: number; disabled: number } | null;
 
-export function cronStreamRequester(job: CronStoredJob) {
+function cronStreamRequester(job: CronStoredJob) {
   const source = job.streamSandbox?.operatorSource ?? job.streamOperatorSource;
   if (!source || !("kind" in source)) {
     return source;

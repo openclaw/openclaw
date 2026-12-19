@@ -9,7 +9,7 @@ import {
 } from "../../sessions/input-provenance.js";
 import { isInternalMessageChannel, normalizeMessageChannel } from "../../utils/message-channel.js";
 
-export function isChannelStreamingModeOff(
+function isChannelStreamingModeOff(
   config: OpenClawConfig | undefined,
   channel: string | null | undefined,
   accountId?: string | null,
