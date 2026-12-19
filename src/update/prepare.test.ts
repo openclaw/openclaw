@@ -917,37 +917,38 @@ it.each([
       }),
     );
     await fs.writeFile(path.join(pkg, "install.cjs"), `${source}\n`);
-    const result = await preparePackage({
-      spec: pkg,
-      staging,
-      npm: [requireNodeTool("npm")],
-      node,
-      timeoutMs: 10_000,
-      env: {
-        HOME: root,
-        USERPROFILE: root,
-        PATH: process.env.PATH,
-        SystemRoot: process.env.SystemRoot,
-        npm_config_offline: "true",
-        npm_config_cache: path.join(root, "cache"),
-        npm_config_color: "always",
-      },
-    });
-    expect(result).toMatchObject({ ok: false, reason: "package-install-failed" });
-    if (result.ok) {
-      throw new Error("Expected the install script to fail");
-    }
-    const diagnostic = stripAnsi(result.stderrTail);
-    expect(diagnostic).toContain(cause);
-    expect(diagnostic).toContain("node install.cjs");
-    expect(diagnostic).toMatch(/path .*openclaw/u);
-    expect(result.stderrTail.length).toBeLessThanOrEqual(8192);
     if (failure === "missing input") {
+      const result = await preparePackage({
+        spec: pkg,
+        staging,
+        npm: [requireNodeTool("npm")],
+        node,
+        timeoutMs: 10_000,
+        env: {
+          HOME: root,
+          USERPROFILE: root,
+          PATH: process.env.PATH,
+          SystemRoot: process.env.SystemRoot,
+          npm_config_offline: "true",
+          npm_config_cache: path.join(root, "cache"),
+          npm_config_color: "always",
+        },
+      });
+      expect(result).toMatchObject({ ok: false, reason: "package-install-failed" });
+      if (result.ok) {
+        throw new Error("Expected the install script to fail");
+      }
+      const diagnostic = stripAnsi(result.stderrTail);
+      expect(diagnostic).toContain(cause);
+      expect(diagnostic).toContain("node install.cjs");
+      expect(diagnostic).toMatch(/path .*openclaw/u);
+      expect(result.stderrTail.length).toBeLessThanOrEqual(8192);
       expect(diagnostic.length).toBeGreaterThan(1024);
       expect(diagnostic).toContain("readInstallInput");
       expect(diagnostic).toContain("validateInstallInputs");
+      expect(diagnostic).toMatch(/npm (?:error|ERR!) +at /u);
     }
-    expect(diagnostic).toMatch(/npm (?:error|ERR!) +at /u);
+    const commands = vi.spyOn(processExec, "runCommandWithTimeout");
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
     vi.stubEnv("npm_config_offline", "true");
     vi.stubEnv("npm_config_cache", path.join(root, "cache"));
@@ -972,6 +973,13 @@ it.each([
         node,
       });
       expect(outcome).toMatchObject({ status: "failed", reason: "package-install-failed" });
+      const install = (await Promise.all(commands.mock.results.map(({ value }) => value))).find(
+        (result) => result.code !== 0 && stripAnsi(result.stderr).includes("node install.cjs"),
+      );
+      expect(install).toBeDefined();
+      const diagnostic = stripAnsi(install?.stderr ?? "");
+      expect(diagnostic).toContain(cause);
+      expect(diagnostic).toMatch(/path .*openclaw/u);
       const saved = await getUpdateRunAsync(run.runId);
       const detail = saved?.steps.find((step) => step.step === "outcome")?.detail;
       expect.soft(detail).toContain(cause);

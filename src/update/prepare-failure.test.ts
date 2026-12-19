@@ -151,10 +151,11 @@ it.each([
         : phase === "build"
           ? "missing-compiler-input.json"
           : "missing-runtime-input.mjs";
+    const syntaxSource = phase === "build" ? "const broken = ; value:1" : "const broken = ;";
     await fs.writeFile(
       path.join(checkout, entry),
       failure === "syntax"
-        ? "const broken = ;\n"
+        ? `${syntaxSource}\n`
         : phase === "build"
           ? `require('node:fs').readFileSync(${JSON.stringify(filename)});`
           : `await import(${JSON.stringify("./" + filename)});`,
@@ -214,11 +215,11 @@ it.each([
       }
       if (failure === "syntax") {
         if (process.versions.bun) {
-          expect.soft(diagnostic?.detail).toContain("1 | const broken = ;");
+          expect.soft(diagnostic?.detail).toContain(`1 | ${syntaxSource}`);
         } else {
-          expect.soft(diagnostic?.detail).toContain(`${filename}:1\nconst broken = ;\n`);
+          expect.soft(diagnostic?.detail).toContain(`${filename}:1\n${syntaxSource}\n`);
         }
-        expect.soft(diagnostic?.detail).toMatch(/const broken = ;\n\s+\^/u);
+        expect.soft(diagnostic?.detail).toMatch(/const broken = ;(?: value:1)?\n\s+\^/u);
         if (!process.versions.bun) {
           expect.soft(summary).toContain(`${filename}:1`);
           if (phase === "build") {
