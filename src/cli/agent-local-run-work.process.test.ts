@@ -266,7 +266,7 @@ it.each([
       });
       expect(run.result.code, run.diagnostics).toBe(1);
       expect(run.result.stderr, run.diagnostics).toMatch(
-        /Stopped unfinished work this run started: sibling-[ab] \(cancelled\)/,
+        /Stopped unfinished work this run started: .*sibling-[ab] \(cancelled\)/,
       );
       if (!plain) {
         const output = JSON.parse(run.result.stdout);

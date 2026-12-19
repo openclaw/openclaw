@@ -143,6 +143,7 @@ export async function prepareLocalWorkspaceCheckout(
     temporaryRoot: string;
     baseCommit: string;
     retainedCommit?: string;
+    callerCleansTemporaryRoot?: true;
     branch: string;
   },
 ) {
@@ -326,7 +327,9 @@ export async function prepareLocalWorkspaceCheckout(
         await fs.rm(`${staged}${extension}`, { force: true });
       }
     }
-    await nativeWorktreeFilesystem.remove(temporary, { commitGuard: () => {} });
+    if (!params.callerCleansTemporaryRoot) {
+      await nativeWorktreeFilesystem.remove(temporary, { commitGuard: () => {} });
+    }
   }
 }
 
@@ -449,7 +452,9 @@ export async function initializeLocalWorkspaceProjection(
       }));
     if (!cloned) {
       phases.mark(`${RECONCILE_PHASE}.checkout`);
-      await timeWorktreePreparationPhase("checkout", () => prepareLocalWorkspaceCheckout(checkout));
+      await timeWorktreePreparationPhase("checkout", () =>
+        prepareLocalWorkspaceCheckout({ ...checkout, callerCleansTemporaryRoot: true }),
+      );
     } else if (dependencies?.template?.record.sourceCommit === checkout.baseCommit) {
       await configureProjectionFetch(checkout, checkoutGitEnvironment(temporary));
     }
