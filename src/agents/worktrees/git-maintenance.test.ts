@@ -435,6 +435,8 @@ it("keeps packs intact until a source is eligible for maintenance", async () => 
   expect(() => resolveSandboxConfigForAgent(config, "remote")).toThrow(
     "Sandbox SSH workspaceRoot must be an absolute POSIX path",
   );
+  using clock = vi.spyOn(performance, "now");
+  clock.mockReturnValue(0);
   const automatic = new WorktreeGcProgress();
   let current: OpenClawConfig = config;
   const maintain = createWorktreeGitMaintenance(env, () => current);
