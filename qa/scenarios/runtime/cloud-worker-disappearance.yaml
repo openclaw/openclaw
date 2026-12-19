@@ -5,6 +5,8 @@ scenario:
   surface: gateway
   category: gateway.session-apis
   coverage:
+    primary:
+      - containers.worker-loss-persistence
     secondary:
       - gateway.session-apis-sessions-list
       - gateway.restart-and-stop-gateway-restart
