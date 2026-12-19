@@ -282,3 +282,34 @@ it("keeps the answer in the source and refreshes the linked chat only when its r
     expect(view.snapshot({ key: sessionKey, agentId }).row?.backgroundRunId).toBe(runId);
   });
 });
+
+it("finishes a moved request when the command it yielded for wakes the assistant", async () => {
+  await withOpenClawTestState({}, async (state) => {
+    const storePath = path.join(state.sessionsDir(), "sessions.json");
+    setRuntimeConfigSnapshot({ session: { store: storePath } });
+    const sessionKey = "agent:main:dashboard:warehouse";
+    const origin = { agentId: "main", sessionKey, storePath };
+    const sessionId = "inventory";
+    await upsertSessionEntryCore(origin, {
+      sessionId,
+      updatedAt: 1,
+      $backgroundTurn: { runId: "launch", sourceId: sessionId, key: "copy", sessionId: "next" },
+    });
+    const runId = "counted";
+    registerAgentRunContext(runId, { sessionKey, sessionId, execSourceRunId: "launch" });
+    onTestFinished(() => clearAgentRunContext(runId));
+    for (const phase of ["start", "end"]) {
+      await persistGatewaySessionLifecycleEvent({
+        sessionKey,
+        agentId: origin.agentId,
+        event: { ts: phase === "start" ? 20 : 30, sessionId, runId, data: { phase } },
+      });
+    }
+    expect(
+      loadSessionEntry({ ...origin, readConsistency: "latest" })?.$backgroundTurn,
+    ).toMatchObject({
+      runId,
+      status: "done",
+    });
+  });
+});

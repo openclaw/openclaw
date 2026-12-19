@@ -69,8 +69,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
     return async () => {};
   }
   const runId = params.event.runId;
-  const restartSourceRunId =
-    phase === "start" && runId ? getAgentRunContext(runId)?.restartSourceRunId : undefined;
+  const startContext = phase === "start" && runId ? getAgentRunContext(runId) : undefined;
   const resumeOnShutdown =
     getGatewayRestartDrainSignal().aborted &&
     !(
@@ -109,7 +108,8 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
         config,
         resumeOnShutdown,
         restartOperatorSource,
-        restartSourceRunId,
+        startContext?.restartSourceRunId,
+        startContext?.execSourceRunId,
       );
     } catch (error) {
       if (
@@ -148,6 +148,7 @@ async function persistPreparedGatewaySessionLifecycleEvent(
   resumeOnShutdown?: true,
   restartOperatorSource?: ReturnType<typeof captureSessionRestartOperatorSource>,
   restartSourceRunId?: string,
+  execSourceRunId?: string,
 ): Promise<void> {
   const { entry: previousEntry } = sessionEntry;
   if (!previousEntry) {
@@ -160,9 +161,10 @@ async function persistPreparedGatewaySessionLifecycleEvent(
   };
   const startedRunId = phase === "start" ? normalizeLifecycleRunId(params.event.runId) : undefined;
   const moved = previousEntry.$backgroundTurn;
-  let yieldSourceRunId: string | undefined;
+  let yieldSourceRunId = execSourceRunId;
   if (
     startedRunId &&
+    !yieldSourceRunId &&
     moved &&
     moved.endedAt === undefined &&
     moved.sourceId === previousEntry.sessionId
