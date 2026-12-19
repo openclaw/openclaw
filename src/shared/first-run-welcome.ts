@@ -284,6 +284,18 @@ const welcomeCopy = {
       "També pots connectar aplicacions com Gmail i Google Calendar amb connectors de tercers.",
     invitation: "Si prefereixes ometre la instal·lació, en què t’agradaria que t’ajudés?",
   },
+  sl: {
+    title: "Dobrodošli v OpenClaw",
+    intro:
+      "Živjo, sem {name}, tvoj agent OpenClaw. Pomagam ti lahko neposredno ali pa zate ustvarim druge agente.",
+    fallback:
+      "Prek ClawHuba lahko povežeš aplikacije, kot so Notion, Granola in Dropbox. Samo prosi me, naj namestim vtičnik, ki ga potrebuješ.",
+    question: "Pri čem ti lahko pomagam?",
+    matching: "Delam lahko z nekaterimi aplikacijami, ki so že nameščene na tvojem Macu:",
+    secondary:
+      "Z vtičniki tretjih oseb lahko povežeš tudi aplikacije, kot sta Gmail in Google Koledar.",
+    invitation: "Če želiš preskočiti namestitev, pri čem ti lahko pomagam?",
+  },
 } satisfies Record<Locale, FirstRunWelcomeCopy>;
 
 export const MOLTY_IDENTITY = {
