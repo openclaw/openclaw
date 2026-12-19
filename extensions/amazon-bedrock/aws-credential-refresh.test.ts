@@ -1095,81 +1095,162 @@ describe("Bedrock IMDSv2 recovery and shared caching", () => {
     });
   });
 
-  it("lets independent chat clients recover when an earlier credential_process helper stalls", async () => {
-    const dir = tempDirs.make("bedrock-stalled-proc-");
+  it.each([
+    ["with IMDS disabled", true],
+    ["with IMDS enabled", false],
+  ] as const)(
+    "lets independent chat clients recover when an earlier credential_process helper stalls (%s)",
+    async (_label, imdsDisabled) => {
+      const dir = tempDirs.make("bedrock-stalled-proc-");
+      const credentialsFile = path.join(dir, "credentials");
+      const configFile = path.join(dir, "config");
+      const startedFile = path.join(dir, "started.txt");
+      const releaseFile = path.join(dir, "release.txt");
+      const helperScript = path.join(dir, "stalling-proc.cjs");
+      await Promise.all([
+        writeFile(credentialsFile, ""),
+        writeFile(
+          helperScript,
+          [
+            'const fs = require("node:fs");',
+            `const started = ${JSON.stringify(startedFile)};`,
+            `const release = ${JSON.stringify(releaseFile)};`,
+            "const emit = (key) => process.stdout.write(JSON.stringify({",
+            "  Version: 1,",
+            "  AccessKeyId: key,",
+            '  SecretAccessKey: "synthetic-secret",',
+            '  SessionToken: "synthetic-session",',
+            "  Expiration: new Date(Date.now() + 300_000).toISOString(),",
+            "}));",
+            "let isFirst = false;",
+            "try {",
+            '  fs.writeFileSync(started, "1", { flag: "wx" });',
+            "  isFirst = true;",
+            "} catch {}",
+            "if (!isFirst) {",
+            '  emit("TEST_RECOVERED");',
+            "  process.exit(0);",
+            "}",
+            "const timer = setInterval(() => {",
+            "  if (fs.existsSync(release)) {",
+            "    clearInterval(timer);",
+            '    emit("TEST_STALLED_RELEASED");',
+            "    process.exit(0);",
+            "  }",
+            "}, 25);",
+          ].join("\n"),
+        ),
+        writeFile(
+          configFile,
+          `[profile work]\ncredential_process = "${process.execPath.replaceAll("\\", "/")}" "${helperScript.replaceAll("\\", "/")}"\n`,
+        ),
+      ]);
+      useAwsFiles(credentialsFile, configFile);
+      vi.stubEnv("AWS_PROFILE", "work");
+      vi.stubEnv("AWS_REGION", "us-east-1");
+      if (imdsDisabled) {
+        vi.stubEnv("AWS_EC2_METADATA_DISABLED", "true");
+      }
+
+      const imds = createImdsV2Server();
+      await withAwsServer(imds.handler, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+        await withBedrockRuntimeHttp2Server(async (baseUrl, requests) => {
+          const stalledTurn = streamSimpleBedrock(
+            bedrockModel({ baseUrl, reasoning: false }),
+            userContext(),
+          ).result();
+
+          try {
+            await vi.waitFor(
+              async () => {
+                await expect(readFile(startedFile, "utf8")).resolves.toBe("1");
+              },
+              { timeout: 5_000, interval: 25 },
+            );
+
+            const freshTurn = await streamSimpleBedrock(
+              bedrockModel({ baseUrl, reasoning: false }),
+              userContext(),
+            ).result();
+            expect(freshTurn.stopReason).toBe("stop");
+            expect(requests).toHaveLength(1);
+            expect(requests[0]?.authorization).toMatch(
+              /^AWS4-HMAC-SHA256 Credential=TEST_RECOVERED\//,
+            );
+            expect(imds.state.tokenRequests).toBe(0);
+          } finally {
+            await writeFile(releaseFile, "go");
+            await stalledTurn;
+          }
+        });
+      });
+    },
+  );
+
+  it("coalesces concurrent embedding batch credential_process lookups with IMDS enabled without persisting across operations", async () => {
+    const dir = tempDirs.make("bedrock-embed-proc-batch-");
     const credentialsFile = path.join(dir, "credentials");
     const configFile = path.join(dir, "config");
-    const startedFile = path.join(dir, "started.txt");
-    const releaseFile = path.join(dir, "release.txt");
-    const helperScript = path.join(dir, "stalling-proc.cjs");
+    const countFile = path.join(dir, "count.txt");
+    const stateFile = path.join(dir, "key.txt");
+    const helperScript = path.join(dir, "batch-proc.cjs");
     await Promise.all([
       writeFile(credentialsFile, ""),
+      writeFile(countFile, "0"),
+      writeFile(stateFile, "TEST_BATCH_A"),
       writeFile(
         helperScript,
         [
           'const fs = require("node:fs");',
-          `const started = ${JSON.stringify(startedFile)};`,
-          `const release = ${JSON.stringify(releaseFile)};`,
-          "const emit = (key) => process.stdout.write(JSON.stringify({",
-          "  Version: 1,",
-          "  AccessKeyId: key,",
-          '  SecretAccessKey: "synthetic-secret",',
-          '  SessionToken: "synthetic-session",',
-          "  Expiration: new Date(Date.now() + 300_000).toISOString(),",
-          "}));",
-          "let isFirst = false;",
-          "try {",
-          '  fs.writeFileSync(started, "1", { flag: "wx" });',
-          "  isFirst = true;",
-          "} catch {}",
-          "if (!isFirst) {",
-          '  emit("TEST_RECOVERED");',
-          "  process.exit(0);",
-          "}",
-          "const timer = setInterval(() => {",
-          "  if (fs.existsSync(release)) {",
-          "    clearInterval(timer);",
-          '    emit("TEST_STALLED_RELEASED");',
-          "    process.exit(0);",
-          "  }",
-          "}, 25);",
+          `const countPath = ${JSON.stringify(countFile)};`,
+          `const statePath = ${JSON.stringify(stateFile)};`,
+          'const next = Number(fs.readFileSync(countPath, "utf8")) + 1;',
+          "fs.writeFileSync(countPath, String(next));",
+          'const key = fs.readFileSync(statePath, "utf8").trim();',
+          "setTimeout(() => {",
+          "  process.stdout.write(JSON.stringify({",
+          "    Version: 1,",
+          "    AccessKeyId: key,",
+          '    SecretAccessKey: "synthetic-secret",',
+          "  }));",
+          "}, 40);",
         ].join("\n"),
       ),
       writeFile(
         configFile,
-        `[profile work]\ncredential_process = "${process.execPath.replaceAll("\\", "/")}" "${helperScript.replaceAll("\\", "/")}"\n`,
+        `[profile embed-work]\ncredential_process = "${process.execPath.replaceAll("\\", "/")}" "${helperScript.replaceAll("\\", "/")}"\n`,
       ),
     ]);
     useAwsFiles(credentialsFile, configFile);
-    vi.stubEnv("AWS_PROFILE", "work");
+    vi.stubEnv("AWS_PROFILE", "embed-work");
     vi.stubEnv("AWS_REGION", "us-east-1");
-    vi.stubEnv("AWS_EC2_METADATA_DISABLED", "true");
 
-    await withBedrockRuntimeHttp2Server(async (baseUrl, requests) => {
-      const stalledTurn = streamSimpleBedrock(
-        bedrockModel({ baseUrl, reasoning: false }),
-        userContext(),
-      ).result();
+    const imds = createImdsV2Server();
+    await withAwsServer(imds.handler, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+      await withBedrockRuntimeHttp2Server(async (baseUrl, requests) => {
+        const { provider } = await createBedrockEmbeddingProvider({
+          config: {},
+          model: "",
+          remote: { baseUrl },
+        });
+        const inputs = Array.from({ length: 20 }, (_, i) => `chunk ${i}`);
+        await expect(provider.embedBatch(inputs)).resolves.toEqual(inputs.map(() => [0.6, 0.8]));
+        expect(Number(await readFile(countFile, "utf8"))).toBe(1);
+        expect(requests).toHaveLength(20);
+        for (const req of requests) {
+          expect(req.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=TEST_BATCH_A\//);
+        }
 
-      try {
-        await vi.waitFor(
-          async () => {
-            await expect(readFile(startedFile, "utf8")).resolves.toBe("1");
-          },
-          { timeout: 5_000, interval: 25 },
-        );
-
-        const freshTurn = await streamSimpleBedrock(
-          bedrockModel({ baseUrl, reasoning: false }),
-          userContext(),
-        ).result();
-        expect(freshTurn.stopReason).toBe("stop");
-        expect(requests).toHaveLength(1);
-        expect(requests[0]?.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=TEST_RECOVERED\//);
-      } finally {
-        await writeFile(releaseFile, "go");
-        await stalledTurn;
-      }
+        requests.length = 0;
+        await writeFile(stateFile, "TEST_BATCH_B");
+        await expect(provider.embedBatch(inputs)).resolves.toEqual(inputs.map(() => [0.6, 0.8]));
+        expect(Number(await readFile(countFile, "utf8"))).toBe(2);
+        expect(requests).toHaveLength(20);
+        for (const req of requests) {
+          expect(req.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=TEST_BATCH_B\//);
+        }
+        expect(imds.state.tokenRequests).toBe(0);
+      });
     });
   });
 

@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join, sep } from "node:path";
 import type { BedrockRuntimeClientConfig } from "@aws-sdk/client-bedrock-runtime";
 import type { DefaultProviderInit, defaultProvider } from "@aws-sdk/credential-provider-node";
-import type { AwsCredentialIdentity, AwsCredentialIdentityProvider } from "@smithy/types";
+import type { AwsCredentialIdentity } from "@smithy/types";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 export type BedrockDefaultCredentialProviderLoader = () => Promise<typeof defaultProvider | null>;
@@ -15,11 +15,6 @@ type BedrockRetryPolicy = {
   maxAttempts: number;
   maxWindowMs: number;
 };
-type BypassCredentialResolver = (
-  defaultProviderFn: typeof defaultProvider,
-  init: DefaultProviderInit,
-  options: BedrockCredentialProviderOptions | undefined,
-) => Promise<AwsCredentialIdentity>;
 type CachedCredentialEntry = {
   credentials?: AwsCredentialIdentity;
   inFlight: Map<string, Promise<AwsCredentialIdentity>>;
@@ -29,6 +24,16 @@ type ChainLink = "env" | "sso" | "ini" | "process" | "tokenFile" | "remote";
 type AttemptOutcome =
   | { ok: true; credentials: AwsCredentialIdentity; pureEc2Imds: boolean }
   | { ok: false; error: unknown; retryable: boolean };
+
+class JoinSharedImdsFlightError extends Error {
+  readonly flight: Promise<AwsCredentialIdentity>;
+
+  constructor(flight: Promise<AwsCredentialIdentity>) {
+    super("Joining established EC2 IMDS credential lookup");
+    this.name = "JoinSharedImdsFlightError";
+    this.flight = flight;
+  }
+}
 
 const REFRESH_WINDOW_MS = 5 * 60_000;
 const REFRESH_FAILURE_COOLDOWN_MS = 30_000;
@@ -213,6 +218,7 @@ function isChainExhaustedError(error: unknown): boolean {
 function createSdkChainObserver(
   baseLogger: DefaultProviderInit["logger"],
   onEnterEc2Imds: () => void,
+  onEnterPureEc2Imds?: () => Promise<AwsCredentialIdentity> | undefined,
 ) {
   let activeLink: ChainLink | undefined;
   let iniConfigured = false;
@@ -234,6 +240,12 @@ function createSdkChainObserver(
       }
       if (first === "@aws-sdk/credential-provider-node - remoteProvider::fromInstanceMetadata") {
         reachedEc2Imds = true;
+        if (skipped.size === 5) {
+          const existingFlight = onEnterPureEc2Imds?.();
+          if (existingFlight) {
+            throw new JoinSharedImdsFlightError(existingFlight);
+          }
+        }
         onEnterEc2Imds();
       } else if (
         first === "AWS SDK Instance Metadata" &&
@@ -297,6 +309,7 @@ async function runProviderAttempt(
   options: BedrockCredentialProviderOptions | undefined,
   timeout: number,
   remainingWindowMs: number,
+  onEnterPureEc2Imds?: () => Promise<AwsCredentialIdentity> | undefined,
 ): Promise<AttemptOutcome> {
   let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
   let imdsDeadlineExceeded = false;
@@ -305,19 +318,23 @@ async function runProviderAttempt(
     rejectDeadline = reject;
   });
 
-  const observer = createSdkChainObserver(init.logger, () => {
-    if (deadlineTimer !== undefined) {
-      return;
-    }
-    const imdsBudgetMs = Math.max(
-      1,
-      Math.min(remainingWindowMs, timeout + Math.min(timeout, IMDS_ATTEMPT_GRACE_MS)),
-    );
-    deadlineTimer = setTimeout(() => {
-      imdsDeadlineExceeded = true;
-      rejectDeadline?.(new Error("Timed out waiting for EC2 instance metadata service response"));
-    }, imdsBudgetMs);
-  });
+  const observer = createSdkChainObserver(
+    init.logger,
+    () => {
+      if (deadlineTimer !== undefined) {
+        return;
+      }
+      const imdsBudgetMs = Math.max(
+        1,
+        Math.min(remainingWindowMs, timeout + Math.min(timeout, IMDS_ATTEMPT_GRACE_MS)),
+      );
+      deadlineTimer = setTimeout(() => {
+        imdsDeadlineExceeded = true;
+        rejectDeadline?.(new Error("Timed out waiting for EC2 instance metadata service response"));
+      }, imdsBudgetMs);
+    },
+    onEnterPureEc2Imds,
+  );
 
   // Fresh chain per attempt resets Smithy's IMDSv2 token state so token PUT retries cleanly.
   const attemptPromise = defaultProviderFn({
@@ -337,6 +354,9 @@ async function runProviderAttempt(
       pureEc2Imds: observer.isPureEc2Imds(),
     };
   } catch (error) {
+    if (error instanceof JoinSharedImdsFlightError) {
+      throw error;
+    }
     const retryable =
       observer.isPureEc2Imds() &&
       (imdsDeadlineExceeded || (observer.hasImdsTokenFallback() && isChainExhaustedError(error)));
@@ -353,6 +373,7 @@ async function resolveDefaultProviderWithImdsRecovery(
   init: DefaultProviderInit,
   options: BedrockCredentialProviderOptions | undefined,
   policy: BedrockRetryPolicy,
+  onEnterPureEc2Imds?: () => Promise<AwsCredentialIdentity> | undefined,
 ): Promise<{ credentials: AwsCredentialIdentity; pureEc2Imds: boolean }> {
   const startedAt = performance.now();
   const timeout = init.timeout ?? IMDS_TIMEOUT_MS;
@@ -365,6 +386,7 @@ async function resolveDefaultProviderWithImdsRecovery(
       options,
       timeout,
       remainingWindowMs,
+      onEnterPureEc2Imds,
     );
     if (outcome.ok) {
       return {
@@ -387,6 +409,22 @@ async function resolveDefaultProviderWithImdsRecovery(
   throw lastError;
 }
 
+function getOrCreateCacheEntry(key: string): CachedCredentialEntry {
+  const existing = sharedCredentialCache.get(key);
+  if (existing) {
+    return existing;
+  }
+  if (sharedCredentialCache.size >= MAX_CACHE_ENTRIES) {
+    const oldestKey = sharedCredentialCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      sharedCredentialCache.delete(oldestKey);
+    }
+  }
+  const entry: CachedCredentialEntry = { inFlight: new Map() };
+  sharedCredentialCache.set(key, entry);
+  return entry;
+}
+
 function pruneCacheEntryIfEmpty(key: string, entry: CachedCredentialEntry): void {
   if (!entry.credentials && entry.inFlight.size === 0 && sharedCredentialCache.get(key) === entry) {
     sharedCredentialCache.delete(key);
@@ -398,7 +436,6 @@ async function resolveSharedBedrockCredentials(
   options: BedrockCredentialProviderOptions | undefined,
   policy: BedrockRetryPolicy,
   loadCredentialProvider?: BedrockDefaultCredentialProviderLoader,
-  resolveBypass?: BypassCredentialResolver,
 ): Promise<AwsCredentialIdentity | null> {
   const defaultProviderFn = await (loadCredentialProvider ?? loadDefaultProvider)();
   if (!defaultProviderFn) {
@@ -407,9 +444,7 @@ async function resolveSharedBedrockCredentials(
   const explicitProfile =
     init.profile || options?.callerClientConfig?.profile || process.env.AWS_PROFILE || undefined;
   if (shouldBypassSharedImdsCache(init, explicitProfile)) {
-    return resolveBypass
-      ? await resolveBypass(defaultProviderFn, init, options)
-      : await defaultProviderFn({ ...init, ignoreCache: true })(options);
+    return await defaultProviderFn({ ...init, ignoreCache: true })(options);
   }
   const key = await resolveImdsCacheKey(init, options, explicitProfile);
   const existing = sharedCredentialCache.get(key);
@@ -426,64 +461,79 @@ async function resolveSharedBedrockCredentials(
   ) {
     return cached;
   }
-  let entry = existing;
-  if (!entry) {
-    if (sharedCredentialCache.size >= MAX_CACHE_ENTRIES) {
-      const oldestKey = sharedCredentialCache.keys().next().value;
-      if (oldestKey !== undefined) {
-        sharedCredentialCache.delete(oldestKey);
-      }
-    }
-    entry = { inFlight: new Map() };
-    sharedCredentialCache.set(key, entry);
-  }
   const timeout = init.timeout ?? IMDS_TIMEOUT_MS;
   const maxRetries = init.maxRetries ?? 0;
   const inFlightKey = `${policy.name}:${policy.maxAttempts}:${policy.maxWindowMs}:${timeout}:${maxRetries}`;
-  let refreshPromise = entry.inFlight.get(inFlightKey);
+  let refreshPromise = existing?.inFlight.get(inFlightKey);
+  let registeredEntry: CachedCredentialEntry | undefined;
   if (refreshPromise === undefined) {
-    const activeRefresh = resolveDefaultProviderWithImdsRecovery(
-      defaultProviderFn,
-      init,
-      options,
-      policy,
-    )
+    const activeRefresh: Promise<AwsCredentialIdentity> = Promise.resolve()
+      .then(() =>
+        resolveDefaultProviderWithImdsRecovery(defaultProviderFn, init, options, policy, () => {
+          const currentEntry = sharedCredentialCache.get(key);
+          const inFlight = currentEntry?.inFlight.get(inFlightKey);
+          if (inFlight && inFlight !== activeRefresh) {
+            return inFlight;
+          }
+          const entry = currentEntry ?? getOrCreateCacheEntry(key);
+          entry.inFlight.set(inFlightKey, activeRefresh);
+          registeredEntry = entry;
+          return undefined;
+        }),
+      )
       .then(({ credentials, pureEc2Imds }) => {
-        entry.credentials =
-          pureEc2Imds && isCacheableEc2ImdsCredential(credentials) ? credentials : undefined;
-        entry.nextRefreshAttemptAt = undefined;
+        if (pureEc2Imds && isCacheableEc2ImdsCredential(credentials)) {
+          const entry = registeredEntry ?? getOrCreateCacheEntry(key);
+          entry.credentials = credentials;
+          entry.nextRefreshAttemptAt = undefined;
+        } else if (registeredEntry) {
+          registeredEntry.credentials = undefined;
+          registeredEntry.nextRefreshAttemptAt = undefined;
+        }
         return credentials;
       })
-      .finally(() => {
-        if (entry.inFlight.get(inFlightKey) === activeRefresh) {
-          entry.inFlight.delete(inFlightKey);
+      .catch((error: unknown) => {
+        if (error instanceof JoinSharedImdsFlightError) {
+          return error.flight;
         }
-        pruneCacheEntryIfEmpty(key, entry);
+        throw error;
+      })
+      .finally(() => {
+        if (registeredEntry) {
+          if (registeredEntry.inFlight.get(inFlightKey) === activeRefresh) {
+            registeredEntry.inFlight.delete(inFlightKey);
+          }
+          pruneCacheEntryIfEmpty(key, registeredEntry);
+        }
       });
-    entry.inFlight.set(inFlightKey, activeRefresh);
     refreshPromise = activeRefresh;
   }
   try {
     return await refreshPromise;
   } catch (error) {
-    const current = entry.credentials;
+    const entry = registeredEntry ?? sharedCredentialCache.get(key);
+    const current = entry?.credentials;
     const currentNow = Date.now();
-    if (!forceRefresh && current && isUnexpired(current, currentNow)) {
+    if (entry && !forceRefresh && current && isUnexpired(current, currentNow)) {
       entry.nextRefreshAttemptAt = currentNow + REFRESH_FAILURE_COOLDOWN_MS;
       return current;
     }
-    if (current && !isUnexpired(current, currentNow)) {
+    if (entry && current && !isUnexpired(current, currentNow)) {
       entry.credentials = undefined;
       entry.nextRefreshAttemptAt = undefined;
     }
-    pruneCacheEntryIfEmpty(key, entry);
+    if (entry) {
+      pruneCacheEntryIfEmpty(key, entry);
+    }
     throw error;
   }
 }
 
 function createClientCredentialDefaultProvider(
   init: DefaultProviderInit,
-  resolveBypass?: BypassCredentialResolver,
+  resolveRuntime?: (
+    options: BedrockCredentialProviderOptions | undefined,
+  ) => Promise<AwsCredentialIdentity | null>,
 ) {
   let clientCredentials: AwsCredentialIdentity | undefined;
   return async (options?: BedrockCredentialProviderOptions): Promise<AwsCredentialIdentity> => {
@@ -494,13 +544,9 @@ function createClientCredentialDefaultProvider(
     ) {
       return clientCredentials;
     }
-    const credentials = await resolveSharedBedrockCredentials(
-      init,
-      options,
-      RUNTIME_RETRY_POLICY,
-      undefined,
-      resolveBypass,
-    );
+    const credentials = resolveRuntime
+      ? await resolveRuntime(options)
+      : await resolveSharedBedrockCredentials(init, options, RUNTIME_RETRY_POLICY);
     if (!credentials) {
       throw new Error("@aws-sdk/credential-provider-node is unavailable");
     }
@@ -514,14 +560,23 @@ export function bedrockCredentialDefaultProvider(init: DefaultProviderInit) {
 }
 
 export function createBedrockEmbeddingCredentialDefaultProvider(): typeof bedrockCredentialDefaultProvider {
-  let sharedBypassProvider: AwsCredentialIdentityProvider | undefined;
+  const inFlight = new Map<string, Promise<AwsCredentialIdentity | null>>();
   return (init: DefaultProviderInit) =>
-    createClientCredentialDefaultProvider(init, (defaultProviderFn, bypassInit, bypassOptions) => {
-      const shared = (sharedBypassProvider ??= defaultProviderFn({
-        ...bypassInit,
-        ignoreCache: true,
-      }));
-      return shared({ ...bypassOptions, forceRefresh: true });
+    createClientCredentialDefaultProvider(init, (options) => {
+      const flightKey = options?.forceRefresh === true ? "force" : "default";
+      let pending = inFlight.get(flightKey);
+      if (pending === undefined) {
+        const active = resolveSharedBedrockCredentials(init, options, RUNTIME_RETRY_POLICY).finally(
+          () => {
+            if (inFlight.get(flightKey) === active) {
+              inFlight.delete(flightKey);
+            }
+          },
+        );
+        inFlight.set(flightKey, active);
+        pending = active;
+      }
+      return pending;
     });
 }
 
