@@ -211,7 +211,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     const row = rows.get(id);
     if (row) {
       childRows.remove(row);
-      rowFacts.track(row, undefined);
+      rowFacts.track(row, "removed");
       revisions.invalidate(true);
       revisions.invalidateDisclosure();
       invalidateRowMembership(row);
@@ -250,7 +250,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     } else if (pendingLinks.size) {
       pendingLinks.delete(rowId);
     }
-    rowFacts.track(row, row.unresolvedDatabaseFacts);
+    rowFacts.track(row);
     rowIdentities.indexSessionRow(row, indexes, false, previous);
     placementFacts.update(row, previous, (sessionId) =>
       [...(byKey.get(`id:${sessionId}`) ?? [])].flatMap((id) => rows.get(id) ?? []),
@@ -788,7 +788,8 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
       state: () => ({ cfg, context: metadata.current }),
       referenced,
       lookup,
-      pendingLinkedRows: (queries) => pendingLinkedRows(queries, metadata.current, membership),
+      pendingLinkedRows: (queries) =>
+        pendingLinkedRows(queries, metadata.current, membership, rowFacts.hasPendingLinkedMetadata),
       prepareExactRows,
       prepareSelection,
       retainExactPreparation,

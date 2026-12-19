@@ -6,7 +6,7 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
-import { parseArgs } from "node:util";
+import { isDeepStrictEqual, parseArgs } from "node:util";
 import type { SessionsListParams } from "../../packages/gateway-protocol/src/schema/sessions-list.ts";
 import { PROTOCOL_VERSION } from "../../packages/gateway-protocol/src/version.ts";
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
@@ -37,6 +37,7 @@ const { values } = parseArgs({
     revision: { type: "string" },
     "start-at": { type: "string" },
     "mutation-ms": { type: "string", default: "0" },
+    "linked-sidebar": { type: "boolean", default: false },
   },
 });
 const integer = (raw: string, label: string, min = 1) =>
@@ -62,6 +63,10 @@ if (
     mutationMs)
 ) {
   throw new Error("--cold-burst requires a built dist/entry.js and no other workload options");
+}
+const linkedSidebar = values["linked-sidebar"];
+if (linkedSidebar && (coldBurst || searchAllocation)) {
+  throw new Error("--linked-sidebar cannot be combined with cold bursts or search allocation");
 }
 if (!values["state-dir"]) {
   throw new Error("--state-dir is required (offline team-shape fixture)");
@@ -533,7 +538,7 @@ if (isMainThread) {
     );
     return;
   }
-  const variants: Array<{ name: string; params: SessionsListParams }> = [
+  const defaultVariants: Array<{ name: string; params: SessionsListParams }> = [
     { name: "sidebar", params: { rowMode: "sidebar", source: "sidebar" } },
     { name: "general", params: { source: "sessions-page" } },
     {
@@ -575,18 +580,41 @@ if (isMainThread) {
       },
     },
   ];
+  const childKeys = Array.from(
+    { length: 4 },
+    (_, index) => `agent:main:dashboard:team-shape-list-child-${index}`,
+  );
+  const variants: typeof defaultVariants = linkedSidebar
+    ? [
+        {
+          name: "linked-sidebar",
+          params: {
+            source: "sidebar",
+            rowMode: "sidebar",
+            agentId: "main",
+            configuredAgentsOnly: true,
+            includeGlobal: true,
+            includeUnknown: true,
+            archived: false,
+          },
+        },
+      ]
+    : defaultVariants;
   for (let index = 0; index < clientCount; index++) {
     const client = await connect();
     if (index === 0) {
       await rpc(client, "sessions.create", { key: parentKey, visibility: "shared" });
-      for (let child = 0; child < 4; child++) {
+      for (const key of childKeys) {
         await rpc(client, "sessions.create", {
-          key: `agent:main:dashboard:team-shape-list-child-${child}`,
+          key,
           parentSessionKey: parentKey,
           spawnDepth: 1,
           fork: false,
           visibility: "shared",
         });
+      }
+      if (linkedSidebar) {
+        await rpc(client, "sessions.patch", { key: parentKey, pinned: true });
       }
     }
   }
@@ -685,11 +713,23 @@ if (isMainThread) {
                 throw new Error("Owner variant returned no owner counts");
               }
               timings.push(performance.now() - at);
+              if (
+                linkedSidebar &&
+                (!Array.isArray(result.sessions) ||
+                  !result.sessions.some(
+                    (row: unknown) =>
+                      isRecord(row) &&
+                      row.key === parentKey &&
+                      isDeepStrictEqual(row.childSessions, childKeys),
+                  ))
+              ) {
+                throw new Error("Expected the sidebar parent and its four linked children");
+              }
               responseBytes.push(Buffer.byteLength(JSON.stringify(result)));
               returnedCounts.add(result.count);
               totalCounts.add(result.totalCount);
               shapes[result.rowsUnchanged ? "unchanged" : result.rowsDelta ? "delta" : "full"]++;
-              if (typeof result.rowsRevision === "string") {
+              if (!linkedSidebar && typeof result.rowsRevision === "string") {
                 revisions.set(client, result.rowsRevision);
               }
             }),

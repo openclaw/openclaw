@@ -82,7 +82,8 @@ it("keeps pending link preparation flat as unrelated dirty rows grow", async () 
       setRuntimeConfigSnapshot(config);
       const { query } = seedProjectionRow("parent", { updatedAt: 2 });
       const child = seedProjectionRow("subagent:linked", { spawnedBy: query.key }, "other");
-      for (let index = 0; index < size; index++) {
+      const unrelated = seedProjectionRow("unrelated", {}, "other");
+      for (let index = 1; index < size; index++) {
         seedProjectionRow(`unrelated-${index}`, {}, "other");
       }
       let calls = 0;
@@ -111,21 +112,37 @@ it("keeps pending link preparation flat as unrelated dirty rows grow", async () 
       const projection = await create({ cfg: config, modelCatalog: [] });
       const context = bindSessionRowProjection(requestContext(config), () => projection);
       await projection.ensureMaterialized();
+      const checkSidebar = async () => {
+        calls = visits = 0;
+        const { sessions: rows } = await listSessions({
+          client: { connect: gatewayConnect(["operator.admin"]) },
+          context,
+          request: { agentId: "main", rowMode: "sidebar", limit: 1 },
+        });
+        expect(rows.map((row) => [row.key, row.childSessions])).toEqual([
+          [query.key, [child.query.key]],
+        ]);
+        expect(calls).toBeGreaterThan(0);
+        expect(calls).toBeLessThanOrEqual(2);
+      };
       await projection.withSelectionPreparation(async () => {
+        sessionChanges.emit({ ...unrelated.scope, scope: "automation" });
+        expect(projection.dirtyRowCount).toBe(1);
+        await checkSidebar();
+        expect(visits).toBe(0);
+
+        sessionChanges.emit({ ...child.scope, scope: "session-entry" });
+        expect(projection.capture(child.query)?.sharingEntry).toBeUndefined();
+        await checkSidebar();
+        expect(visits).toBeGreaterThan(0);
+        expect(projection.capture(child.query)?.sharingEntry?.spawnedBy).toBe(query.key);
+        await checkSidebar();
+        expect(visits).toBe(0);
+
         sessionChanges.emit({ all: true, scope: { agentId: "other" } });
         expect(projection.dirtyRowCount).toBe(size + 1);
         for (let sample = 0; sample < 5; sample++) {
-          calls = visits = 0;
-          const { sessions: rows } = await listSessions({
-            client: { connect: gatewayConnect(["operator.admin"]) },
-            context,
-            request: { agentId: "main", rowMode: "sidebar", limit: 1 },
-          });
-          expect(rows.map((row) => [row.key, row.childSessions])).toEqual([
-            [query.key, [child.query.key]],
-          ]);
-          expect(calls).toBeGreaterThan(0);
-          expect(calls).toBeLessThanOrEqual(2);
+          await checkSidebar();
           expect(visits, `${size} unrelated dirty rows, sample ${sample + 1}`).toBeLessThanOrEqual(
             calls * 3,
           );

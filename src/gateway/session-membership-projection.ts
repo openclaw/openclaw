@@ -86,14 +86,22 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
       (previous.length !== next.length || previous.some((id, index) => id !== next[index]))
     );
   };
-  const storeNeedsPreparation = (store: Store) => store.all || store.dirty.size > 0;
-  const needsPreparation = () => !disposed && [...stores.values()].some(storeNeedsPreparation);
+  let pendingStores = new Set<Store>();
+  const needsPreparation = () => !disposed && pendingStores.size > 0;
+  function trackPending(store: Store, collection = pendingStores) {
+    if (store.all || store.dirty.size > 0) {
+      collection.add(store);
+    } else {
+      collection.delete(store);
+    }
+  }
   function updateTargets(targets: readonly SessionMembershipProjectionTarget[]) {
     if (disposed) {
       return;
     }
     const next = new Map<string | symbol, Store>();
     const nextAliases = new Map<string, Store>();
+    const nextPending = new Set<Store>();
     for (const target of targets) {
       if (typeof target.identity !== "string") {
         continue;
@@ -110,6 +118,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
         };
         store.target = { ...target };
         next.set(target.identity, store);
+        trackPending(store, nextPending);
       } else if (
         target.discoveryAgentId != null &&
         (store.target.discoveryAgentId == null ||
@@ -129,6 +138,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
     }
     stores = next;
     aliases = nextAliases;
+    pendingStores = nextPending;
     groups = undefined;
   }
   function matching(change: { agentId?: string; storePath?: string }) {
@@ -156,6 +166,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
       }
       for (const store of matching(typeof change.scope === "string" ? {} : change.scope)) {
         store.all = true;
+        trackPending(store);
         if (change.factsInvalidated) {
           store.facts.clear();
           store.read = undefined;
@@ -198,11 +209,13 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
             ) || membershipChanged;
           store.publishedSource = source;
           store.dirty.delete(change.sessionKey);
+          trackPending(store);
           continue;
         }
         if (change.factsInvalidated) {
           membershipChanged = replaceFact(store, change.sessionKey) || membershipChanged;
           store.dirty.add(change.sessionKey);
+          trackPending(store);
           continue;
         }
         if (
@@ -216,6 +229,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
         if (facts.kind === "removed") {
           membershipChanged = replaceFact(store, change.sessionKey) || membershipChanged;
           store.dirty.delete(change.sessionKey);
+          trackPending(store);
           continue;
         }
         const previous = store.facts.get(change.sessionKey);
@@ -233,6 +247,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
         ) {
           membershipChanged = replaceFact(store, change.sessionKey) || membershipChanged;
           store.dirty.add(change.sessionKey);
+          trackPending(store);
           continue;
         }
         let category = previous[1];
@@ -289,7 +304,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
   }
   async function refresh() {
     if (needsPreparation()) {
-      const selected = [...stores.values()].filter(storeNeedsPreparation);
+      const selected = [...stores.values()].filter((store) => pendingStores.has(store));
       const requests = selected.map((store) => {
         const read: NonNullable<Store["read"]> = { changes: [], rerun: false };
         store.read = read;
@@ -359,6 +374,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
               }
               store.initial = false;
               store.all = read.rerun;
+              trackPending(store);
               groups = undefined;
               if (keys === undefined) {
                 publishMembership();
@@ -447,7 +463,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
     needsPreparationIn(paths: Iterable<string>) {
       for (const path of paths) {
         const store = aliases.get(path);
-        if (store && storeNeedsPreparation(store)) {
+        if (store && pendingStores.has(store)) {
           return true;
         }
       }
@@ -501,6 +517,7 @@ export function createSessionMembershipProjection(options: { env?: NodeJS.Proces
     dispose() {
       disposed = true;
       stores.clear();
+      pendingStores.clear();
       aliases.clear();
       listeners.clear();
       groups = undefined;

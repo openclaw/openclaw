@@ -41,8 +41,15 @@ export function createSessionRowFactsReadiness(
 ) {
   const categories = new Set<string>();
   const structural = new Map<string, Set<string>>();
-  function track(row: records.Row, domain: records.Row["unresolvedDatabaseFacts"]) {
+  const pendingLinkedMetadata = new Set<string>();
+  function track(row: records.Row, state: "present" | "removed" = "present") {
+    const domain = state === "present" ? row.unresolvedDatabaseFacts : undefined;
     const id = records.identity(row);
+    if (state === "present" && row.parents.size && records.hasPendingSessionRowMetadata(row)) {
+      pendingLinkedMetadata.add(id);
+    } else if (pendingLinkedMetadata.size) {
+      pendingLinkedMetadata.delete(id);
+    }
     if (domain === "category") {
       categories.add(id);
     } else {
@@ -64,7 +71,7 @@ export function createSessionRowFactsReadiness(
       const next = row.unresolvedDatabaseFacts === true ? true : domain;
       row.unresolvedDatabaseFacts = next;
       if (rows.has(records.identity(row))) {
-        track(row, next);
+        track(row);
       }
       return next === "category";
     },
@@ -86,6 +93,7 @@ export function createSessionRowFactsReadiness(
       }
       return change;
     },
+    hasPendingLinkedMetadata: () => pendingLinkedMetadata.size > 0,
     needsPreparation: () => categories.size > 0,
     async prepare(this: void) {
       const pending = [...categories];
@@ -108,6 +116,7 @@ export function createSessionRowFactsReadiness(
     clear() {
       categories.clear();
       structural.clear();
+      pendingLinkedMetadata.clear();
     },
   };
 }

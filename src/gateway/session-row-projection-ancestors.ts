@@ -50,12 +50,15 @@ export function createSessionRowRelationReads(owner: {
         readonly needsPreparation: boolean;
         ready: (storePath: string, key: string) => boolean;
       },
+      hasPendingLinkedMetadata: () => boolean,
     ) {
-      if (
-        !targets.length ||
-        (!owner.byParent.size && !owner.pendingLinks.size) ||
-        (!owner.dirty.size && !membership.needsPreparation)
-      ) {
+      if (!targets.length || (!owner.byParent.size && !owner.pendingLinks.size)) {
+        return;
+      }
+      const checkMetadata =
+        owner.dirty.size > 0 &&
+        (owner.pendingLinks.size > 0 || hasPendingLinkedMetadata() || !owner.isReady());
+      if (!checkMetadata && !membership.needsPreparation) {
         return;
       }
       let pendingChildren: Map<records.Row, records.Row[]> | undefined;

@@ -168,6 +168,44 @@ it.each([false, true])(
   },
 );
 
+it.each([1, 64])("checks membership readiness without enumerating %i stores", async (count) => {
+  const targets = Array.from({ length: count }, (_, index) => ({
+    agentId: `profile-${index}`,
+    identity: `1:${100 + index}`,
+    storePath: `/sessions/${index}/store.json`,
+  }));
+  const last = targets.at(-1)!;
+  readFacts.mockResolvedValue({ kind: "session-membership-facts", facts: [] });
+  using projection = membershipProjection(targets);
+  const read = () => {
+    const values = vi.spyOn(Map.prototype, "values");
+    try {
+      return { pending: projection.needsPreparation, enumerations: values.mock.calls.length };
+    } finally {
+      values.mockRestore();
+    }
+  };
+  const check = (pending: boolean) => expect(read()).toEqual({ pending, enumerations: 0 });
+  check(true);
+  await projection.prepare();
+  expect(readFacts).toHaveBeenCalledTimes(count);
+  check(false);
+  projection.invalidate({ storePath: last.storePath, sessionKey, factsInvalidated: true });
+  check(true);
+  expect(projection.needsPreparationIn([last.storePath])).toBe(true);
+  projection.invalidate({ storePath: last.storePath, sessionKey, facts: { kind: "removed" } });
+  check(false);
+  projection.invalidate({ all: true, scope: { storePath: last.storePath } });
+  check(true);
+  projection.updateTargets(targets.slice(0, -1));
+  check(false);
+  projection.updateTargets(targets);
+  check(true);
+  await projection.prepare();
+  expect(readFacts).toHaveBeenCalledTimes(count + 1);
+  check(false);
+});
+
 it.each(["member revocation", "owner reassignment"] as const)(
   "coalesces viewer preparation without replaying stale membership after %s",
   async (change) => {
