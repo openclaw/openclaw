@@ -14,7 +14,7 @@ export function renderVitestCliOptions(cli: ReturnType<typeof import("vitest/nod
       ),
     ),
   );
-  const entries = [...options].sort(([left], [right]) =>
+  const entries = [...options].toSorted(([left], [right]) =>
     left < right ? -1 : left > right ? 1 : 0,
   );
   return [
