@@ -49,6 +49,7 @@ is_probe() {
   filter_fetch=
   projection_fetch=
   fetch_stdin=
+  single_remote=
   fetch_ref_update=
   ref_walk=
   multiple_fetch=
@@ -316,7 +317,6 @@ EOF
     register_remotes)
       fetch_cwd=
       bundle_remote=
-      single_remote=
       if [ "$command" = fetch ] && [ "$explicit_filter" = 1 ] && [ -z "$fetch_remote" ] &&
           [ -z "$all_fetch" ] && [ "$("$git" "$@" config --bool --get fetch.all)" = true ]; then
         IFS=' .' read -r git_label version_label major minor release <<EOF
@@ -384,7 +384,7 @@ EOF
         if is_fetch_bundle "$@"; then
           [ "$remote" != "$bundle_remote" ] || bundle_fetch=1
           if [ "$command" = fetch ] && [ "$single_remote" = 1 ] && [ -z "$fetch_stdin" ]; then
-            ref_walk=bundle
+            ref_walk=1
           fi
           continue
         fi
@@ -1147,11 +1147,6 @@ fetch_defaults() {
       return 1
     fi
     query_repository register_remotes "$@" || return 1
-    # Git can inherit the promisor filter when a refspec updates a local ref.
-    if [ "$command" = fetch ] && [ "$single_remote" = 1 ] && [ -n "$explicit_filter$fetch_ref_update" ] &&
-        [ -z "$fetch_stdin$ref_walk" ]; then
-      ref_walk=1
-    fi
   elif [ "$command" = pull ]; then
     return 0
   elif [ "$(query_repository projection "$@")" = true ]; then
@@ -1268,13 +1263,14 @@ if ! is_probe "$@"; then
       set -- "$@" "$1"; shift; tail_count=$((tail_count - 1))
     done
   fi
-  if [ "$ref_walk" = bundle ]; then
+  if [ "$command" = fetch ] && [ "$single_remote" = 1 ] && [ -z "$fetch_stdin" ]; then
     ${SHARED_PACK_DEFAULTS}
-    pace_shared_walk "$@"
-  elif [ "$ref_walk" = 1 ]; then
-    if [ "$command" = fetch ] || { query_repository blobless "$@" && query_repository shared "$@"; }; then
+    # A plain tip fetch can map many packs without needing the shared history lock.
+    if [ -n "$ref_walk$explicit_filter$fetch_ref_update" ]; then
       pace_shared_walk "$@"
     fi
+  elif [ "$ref_walk" = 1 ] && query_repository blobless "$@" && query_repository shared "$@"; then
+    pace_shared_walk "$@"
   fi
   exec "$git" "$@"
 fi
