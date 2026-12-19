@@ -42,6 +42,8 @@ if (request.op === "stage") {
 } else if (request.op === "snapshot") {
   let total = 0;
   function walk(relative) {
+    // Node renames live compile-cache files during snapshots. Keep this scratch on the candidate.
+    if (relative === "runtime/node-compile-cache") return;
     if (relative === "artifacts/profiling" && !request.profiles) return;
     const directory = contained(relative);
     if (!fs.existsSync(directory)) return;
