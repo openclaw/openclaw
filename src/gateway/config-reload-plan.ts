@@ -520,7 +520,7 @@ export function resolveConfigReloadMetadata(path: string): Pick<ReloadRule, "kin
   return { kind: matchRule(path)?.kind ?? "restart" };
 }
 
-export function isPluginInstallTimestampPath(path: string): boolean {
+function isPluginInstallTimestampPath(path: string): boolean {
   return PLUGIN_INSTALL_TIMESTAMP_PATH.test(path);
 }
 
