@@ -21,13 +21,12 @@ import {
   type TelegramTopicCacheObservation,
   type TopicRevisions,
 } from "./topic-discovery-state.js";
+import type { CachedTopic, TelegramTopicNameSource, TopicEntry } from "./topic-name-store.js";
 
 const TELEGRAM_TOPIC_NAME_CACHE_MAX_ENTRIES = 2_048;
 const STORE_NAMESPACE_PREFIX = "telegram.topic-name-cache";
 const TOPIC_NAME_CACHE_STATE_KEY = Symbol.for("openclaw.telegramTopicNameCacheState");
 const DEFAULT_TOPIC_NAME_CACHE_SCOPE = "default";
-
-export type TelegramTopicNameSource = "automatic" | "created" | "explicit" | "quoted";
 
 export function isAutomaticTelegramTopicName(
   name: string | undefined,
@@ -37,27 +36,10 @@ export function isAutomaticTelegramTopicName(
   return source === "automatic" || (source === undefined && name === "New Thread");
 }
 
-type TopicEntry = {
-  name?: string;
-  nameSource?: TelegramTopicNameSource;
-  creatorUserId?: number;
-  iconColor?: number;
-  iconCustomEmojiId?: string;
-  closed?: boolean;
-  hidden?: boolean;
-  observedAt?: number;
-  botUserId?: number;
-  observedByBotId?: number;
-  topicEndpoint?: string;
-  contentRevision?: string;
-  updatedAt: number;
-};
-
 type TopicDetails = Omit<
   TopicEntry,
   "updatedAt" | "contentRevision" | "topicEndpoint" | "botUserId" | "observedByBotId"
 >;
-export type CachedTopic = TopicEntry & { retiredOn?: string[] };
 // Keep a damaged key occupied so a lookup cannot fall through to an older
 // private title. Healthy topics in the same namespace remain readable.
 type TopicNameStore = Map<string, CachedTopic | undefined>;

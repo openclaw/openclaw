@@ -617,7 +617,9 @@ export const dispatchTelegramMessage = async (
           await runAuthorizedTelegramRequest(
             () => {
               if (!isCurrentTopicBot()) {
-                throw new Error("Telegram account changed before the topic rename");
+                throw new Error(
+                  "Renaming this Telegram topic requires the same enabled bot and API endpoint.",
+                );
               }
             },
             () => bot.api.editForumTopic(dispatchContext.chatId, topicThreadId, { name: label }),
