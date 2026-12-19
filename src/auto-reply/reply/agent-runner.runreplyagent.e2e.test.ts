@@ -69,6 +69,7 @@ import { createReplyQueueFixture } from "./agent-runner.runreplyagent.queue.test
 import { registerRequiredReplyCompletionCases } from "./agent-runner.runreplyagent.required-reply.cases.js";
 import { registerSteeringReceiptCases } from "./agent-runner.runreplyagent.steering-receipts.cases.js";
 import { registerWaitingStatusCases } from "./agent-runner.runreplyagent.waiting-status.cases.js";
+import { setBlockReplyDelivery } from "./block-reply-delivery.js";
 import { resolveActiveExplicitSteerSessionKey } from "./explicit-steer-routing.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import type { HistoryEntry } from "./history.types.js";
@@ -3403,6 +3404,31 @@ describe("runReplyAgent typing", () => {
       });
       expect(onBlockReply.mock.calls[2]?.[0]).toMatchObject({ text: "streamed answer" });
       expect(payloads).toHaveLength(0);
+    } finally {
+      fallbackSpy.mockRestore();
+    }
+  });
+
+  it.each([
+    { outcome: "delivered", pending: false, retry: false },
+    { outcome: "delivered-not-visible", pending: true, retry: false },
+    { outcome: "failed-before-deliver", pending: false, retry: true },
+  ] as const)("settles a queued fallback notice: $outcome", async ({ outcome, pending, retry }) => {
+    state.runEmbeddedAgentMock.mockResolvedValueOnce({ payloads: [{ text: "final" }], meta: {} });
+    const fallbackSpy = vi
+      .spyOn(modelFallbackModule, "runWithModelFallback")
+      .mockImplementationOnce(makeCompletedFallbackRunner(fireworksCooldownFallback()));
+    try {
+      const onBlockReply = vi.fn(() =>
+        setBlockReplyDelivery(Promise.resolve({ outcome, pending })),
+      );
+      const { run } = createMinimalRun({ blockStreamingEnabled: true, opts: { onBlockReply } });
+      const res = await run();
+      const payloads = Array.isArray(res) ? res : res ? [res] : [];
+      expect(onBlockReply).toHaveBeenCalledOnce();
+      expect(payloads.map((payload) => payload.text)).toEqual(
+        retry ? [expect.stringContaining("Model Fallback:"), "final"] : ["final"],
+      );
     } finally {
       fallbackSpy.mockRestore();
     }

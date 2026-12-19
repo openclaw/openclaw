@@ -51,7 +51,7 @@ import {
   resolveModelFallbackOptions,
   resolveRunFastModeForFallbackCandidate,
 } from "./agent-runner-utils.js";
-import { hasBlockReplyDeliveryCustody } from "./block-reply-delivery.js";
+import { deliverBlockReply, hasBlockReplyDeliveryCustody } from "./block-reply-delivery.js";
 import { beginReplyOperationFinalizationWork } from "./reply-run-finalization-lease.js";
 import { resolveReplyRunTrigger } from "./reply-turn-kind.js";
 import {
@@ -305,8 +305,9 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           cliExecution: useCliExecution,
         });
         const route = runOptions.modelRoutingProvenance;
+        const onBlockReply = turn.opts?.onBlockReply;
         if (
-          turn.opts?.onBlockReply &&
+          onBlockReply &&
           route.stage === "fallback" &&
           !route.selectionChanged &&
           runOptions.previousAttempts?.length &&
@@ -336,10 +337,14 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
               transition.fallbackActive && transition.stateChanged && buildFallbackNotice(notice);
             if (text && text !== params.state.liveFallbackNotice) {
               try {
-                await turn.opts.onBlockReply(
-                  markReplyPayloadForSourceSuppressionDelivery({ text, isFallbackNotice: true }),
-                );
-                params.state.liveFallbackNotice = text;
+                const payload = markReplyPayloadForSourceSuppressionDelivery({
+                  text,
+                  isFallbackNotice: true,
+                });
+                const delivery = await deliverBlockReply(() => onBlockReply(payload));
+                if (delivery.outcome === "delivered" || hasBlockReplyDeliveryCustody(delivery)) {
+                  params.state.liveFallbackNotice = text;
+                }
               } catch {
                 params.runAbortSignal?.throwIfAborted();
               }
