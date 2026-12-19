@@ -1,6 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
-import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../../test/helpers/promise.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { FailoverError } from "../../agents/failover-error.js";
@@ -215,22 +219,34 @@ it.for([false, true])(
       let first: ReturnType<typeof enqueueSessionEventForHost> | undefined;
       let second: ReturnType<typeof enqueueSessionEventForHost> | undefined;
       try {
-        await withinTest(bootEntered.promise, signal);
+        await withinTest(
+          awaitGateBeforeSettlement(bootEntered.promise, boot.settled, "Bootstrap ended before inference entry"),
+          signal,
+        );
         first = enqueueSessionEventForHost("first completion", {
           ...eventOptions,
           contextKey: "exec:first",
         });
         await expect(first.accepted).resolves.toEqual({ ok: true });
-        await withinTest(firstQueued.promise, signal);
+        await withinTest(
+          awaitGateBeforeSettlement(firstQueued.promise, first.settled, "First child event ended before queue entry"),
+          signal,
+        );
         bootRelease.resolve();
         await expect(boot.settled).resolves.toMatchObject({ status: "completed" });
-        await withinTest(entered.promise, signal);
+        await withinTest(
+          awaitGateBeforeSettlement(entered.promise, first.settled, "First child event ended before its configured backup ran"),
+          signal,
+        );
         second = enqueueSessionEventForHost("second completion", {
           ...eventOptions,
           contextKey: "exec:second",
         });
         await expect(second.accepted).resolves.toEqual({ ok: true });
-        await withinTest(secondQueued.promise, signal);
+        await withinTest(
+          awaitGateBeforeSettlement(secondQueued.promise, second.settled, "Second child event ended before queue entry"),
+          signal,
+        );
         if (assigned) {
           const patch = await patchModel(cfg, state, "child", signal, childScope.sessionKey);
           expect(patch, JSON.stringify(patch)).toMatchObject({ ok: true });
