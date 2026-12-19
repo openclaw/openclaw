@@ -88,6 +88,26 @@ function extractCodexNativeSubagentCompletions(
   });
 }
 
+export function readCodexNativeFinalAnswer(item: JsonObject) {
+  const author = readString(item, "author");
+  const recipient = readString(item, "recipient");
+  const content = item.content;
+  if (
+    item.type !== "agent_message" ||
+    !author ||
+    !recipient ||
+    !Array.isArray(content) ||
+    content.length !== 1
+  ) {
+    return undefined;
+  }
+  const part = content[0];
+  const text =
+    isJsonObject(part) && part.type === "input_text" ? readString(part, "text") : undefined;
+  const prefix = `Message Type: FINAL_ANSWER\nTask name: ${recipient}\nSender: ${author}\nPayload:\n`;
+  return text?.startsWith(prefix) ? { author, result: text.slice(prefix.length) } : undefined;
+}
+
 export function readCodexNativeSubagentNotification(
   notification: CodexServerNotification,
 ): CodexNativeSubagentNotification {
@@ -128,20 +148,9 @@ export function readCodexNativeSubagentNotification(
     notification.method === "rawResponseItem/completed" &&
     item?.type === "agent_message"
   ) {
-    const author = readString(item, "author");
-    const recipient = readString(item, "recipient");
-    const content = item.content;
-    if (author && recipient && Array.isArray(content) && content.length === 1) {
-      const part = content[0];
-      const text =
-        isJsonObject(part) && part.type === "input_text" ? readString(part, "text") : undefined;
-      if (
-        text?.startsWith(
-          `Message Type: FINAL_ANSWER\nTask name: ${recipient}\nSender: ${author}\nPayload:\n`,
-        )
-      ) {
-        addReceipt(author, text.split("\nPayload:\n").slice(1).join("\nPayload:\n"));
-      }
+    const answer = readCodexNativeFinalAnswer(item);
+    if (answer) {
+      addReceipt(answer.author, answer.result);
     }
   } else {
     for (const completion of completions) {
