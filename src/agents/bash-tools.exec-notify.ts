@@ -435,8 +435,7 @@ export function wakeOwedExec(
 ): Promise<void> {
   const wakeAgain =
     storedRetries === 1
-      ? (stored: Owed, bind = onWake, complete = onCompleted) =>
-          wakeOwedExec(stored, options, bind, 0, complete)
+      ? (stored: Owed) => wakeOwedExec(stored, options, onWake, 0, onCompleted)
       : undefined;
   let receipt: ReturnType<typeof enqueueSessionEvent>;
   try {
@@ -493,16 +492,13 @@ export function wakeOwedExec(
     if (outcome.status === "completed") {
       onCompleted?.();
     } else if (outcome.status === "failed") {
-      const shared = receipt.retryFolded?.(async (bind) => {
+      const shared = receipt.retryFolded?.(async (target, bind) => {
         let completed = false;
-        const complete = () => {
-          completed = true;
-        };
-        await settleOwedExecWake(
-          owed,
-          outcome,
-          wakeAgain ? (stored) => wakeAgain(stored, bind, complete) : undefined,
-        );
+        const retry = (stored: Owed) =>
+          wakeOwedExec(stored, { ...options, expectedTarget: target }, bind, 0, () => {
+            completed = true;
+          });
+        await settleOwedExecWake(owed, outcome, wakeAgain ? retry : undefined);
         return completed;
       });
       if (shared) {

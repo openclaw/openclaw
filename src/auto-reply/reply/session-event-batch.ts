@@ -6,6 +6,7 @@ import {
 } from "../../infra/system-events.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
 import {
+  bindGatewayContextResolver,
   getSharedGatewayContextResolver,
   withPluginRuntimeGatewayContextResolver,
 } from "../../plugins/runtime/gateway-request-scope.js";
@@ -22,6 +23,7 @@ import type {
   SessionEventOptions,
   SessionEventOutcome,
   SessionEventReceipt,
+  SessionEventTarget,
 } from "./session-event-contract.js";
 import {
   combineSessionEventTargetsForHost,
@@ -45,10 +47,13 @@ type SharedBatch = {
   size: number;
   cancelled: Set<HeldOccurrence>;
   cancel?: () => boolean;
-  folded?: { head: HeldOccurrence; settled: Deferred<boolean> };
+  folded?: { head: HeldOccurrence; target: SessionEventTarget; settled: Deferred<boolean> };
 };
 
-type StoredRetry = (bind: (cancel: () => boolean) => void) => Promise<boolean>;
+type StoredRetry = (
+  target: SessionEventTarget,
+  bind: (cancel: () => boolean) => void,
+) => Promise<boolean>;
 
 type BatchReceipt = SessionEventReceipt & {
   retryFolded?: (retry: StoredRetry) => Promise<boolean> | undefined;
@@ -144,7 +149,7 @@ export function enqueueBatchedSessionEventForHost(
       }
       // Only the first row survives. Keep every removal callback alive through its retry.
       if (folded.head === member) {
-        folded.settled.resolve(retry((cancel) => bindCancellation(batch, cancel)));
+        folded.settled.resolve(retry(folded.target, (cancel) => bindCancellation(batch, cancel)));
       }
       return folded.settled.promise;
     },
@@ -333,7 +338,7 @@ function startSharedTurn(
     return;
   }
   if (first.batch) {
-    first.batch.folded = { head: first, settled: createDeferredCore() };
+    first.batch.folded = { head: first, target, settled: createDeferredCore() };
     if (combined) {
       // A stale removal for one command must not abort the combined turn.
       consumeSelectedSystemEventEntries(first.queueKey, occurrences);
@@ -345,6 +350,9 @@ function startSharedTurn(
     const resolveGatewayContext = getSharedGatewayContextResolver(
       group.map((member) => member.options.expectedTarget),
     );
+    if (first.batch) {
+      bindGatewayContextResolver(target, resolveGatewayContext);
+    }
     receipt = withPluginRuntimeGatewayContextResolver(
       resolveGatewayContext,
       () =>

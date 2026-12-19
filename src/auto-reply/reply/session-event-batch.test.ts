@@ -9,6 +9,10 @@ import {
   peekSystemEvents,
   resetSystemEventsForTest,
 } from "../../infra/system-events.js";
+import {
+  bindGatewayContextResolver,
+  getGatewayContextResolver,
+} from "../../plugins/runtime/gateway-request-scope.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import * as owedStore from "../../sessions/owed.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -19,7 +23,6 @@ const mocks = vi.hoisted(() => ({ enqueue: vi.fn() }));
 vi.mock("./session-event-handoff.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./session-event-handoff.js")>()),
   enqueueSessionEventForHost: mocks.enqueue,
-  combineSessionEventTargetsForHost: (targets: unknown[]) => targets[0],
 }));
 
 const { enqueueBatchedSessionEventForHost } = await import("./session-event-batch.js");
@@ -34,7 +37,7 @@ function completion(text: string): SessionEventReceipt {
     agentId: "main",
     sessionKey: "agent:main:long-task",
     source: "exec",
-    expectedTarget: { sessionId: "long-task", generation: "g", storePath: "/tmp/long-task" },
+    expectedTarget: target,
   } satisfies SessionEventOptions);
 }
 
@@ -69,7 +72,7 @@ const item: owedStore.Owed = {
   kind: "exec",
   text: "extra result",
 };
-const target = { sessionId: "long-task", generation: "g", storePath };
+const target = { agentId: "main", sessionKey, sessionId: "long-task", generation: "g", storePath };
 
 test.each([false, true])(
   "holds one stored retry through batch admission, stopped=%s",
@@ -303,7 +306,16 @@ test.each([
         entry.id === item.id && mocks.enqueue.mock.calls.length < 2 ? combined : undefined,
       );
     using withheld = vi.spyOn(owedStore, "withhold").mockResolvedValue(undefined);
-    mocks.enqueue.mockImplementationOnce(() => {
+    const assertSecond = vi.fn();
+    const resolveSecond = vi.fn(() => undefined);
+    const head = { ...target, toolsAllow: ["read", "write"] };
+    const sibling = { ...target, toolsAllow: ["read"], assertCurrent: assertSecond };
+    bindGatewayContextResolver(head, () => undefined);
+    bindGatewayContextResolver(sibling, resolveSecond);
+    let shared: SessionEventOptions["expectedTarget"];
+    mocks.enqueue.mockImplementationOnce((_text: string, options: SessionEventOptions) => {
+      shared = options.expectedTarget;
+      assertSecond.mockClear();
       throw new Error("refused before admission");
     });
     const remove = new Map<string, () => boolean>();
@@ -312,7 +324,7 @@ test.each([
     const wakes = [item, second].map((entry) =>
       wakeOwedExec(
         entry,
-        { expectedTarget: target },
+        { expectedTarget: entry === item ? head : sibling },
         (cancel) => {
           if (polled && entry === item) {
             cancel();
@@ -350,7 +362,13 @@ test.each([
       expect(completed).not.toHaveBeenCalled();
     } else {
       expect(mocks.enqueue).toHaveBeenCalledTimes(2);
+      const retry: SessionEventOptions = mocks.enqueue.mock.calls[1]![1];
       expect(mocks.enqueue.mock.calls[1]?.[0]).toBe(combined.text);
+      expect(retry.expectedTarget).toBe(shared);
+      expect(retry.expectedTarget?.toolsAllow).toEqual(["read"]);
+      expect(assertSecond).toHaveBeenCalled();
+      getGatewayContextResolver(retry.expectedTarget!)?.();
+      expect(resolveSecond).toHaveBeenCalled();
       expect(withheld).not.toHaveBeenCalled();
       expect(completed).toHaveBeenCalledWith(item.id);
       expect(completed).toHaveBeenCalledWith(second.id);
