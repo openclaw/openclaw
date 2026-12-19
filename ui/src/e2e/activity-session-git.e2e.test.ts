@@ -277,6 +277,8 @@ suite.define(() => {
         const href = await sessionLink.getAttribute("href");
         expect(href).toBeTruthy();
         const destination = new URL(href!, page.url());
+        await page.mouse.move(1, 1);
+        await page.getByRole("tooltip").waitFor({ state: "hidden" });
         await page.keyboard.press("Escape");
         await expectCount(card).toBe(0);
         await sessionLink.click();
