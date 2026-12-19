@@ -133,8 +133,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createVitestCacheSlots } from ${JSON.stringify(owner)};
 import { pruneFsModuleCache } from ${JSON.stringify(pruner)};
-fs.mkdirSync("storage");
-fs.symlinkSync(path.resolve("storage"), ".cache", "dir");
+fs.mkdirSync(".cache");
 let directory;
 await createVitestCacheSlots()({
   config: "test/vitest/vitest.unit-fast.config.ts", watchMode: false,
@@ -164,19 +163,25 @@ assert.ok(!fs.existsSync(directory + ".lock"));
   },
 );
 
-it.skipIf(process.platform === "win32").each(["parent", "project"])(
-  "leaves a linked %s record directory untouched and uses isolated capture",
+it.skipIf(process.platform === "win32").each(["root", "config", "parent", "project"])(
+  "leaves a linked %s cache path untouched and uses isolated capture",
   async (position) => {
     const spec = fixture();
-    const outside = temporary.make("vitest-unowned-records-");
+    const outside = path.join(spec.cwd, "storage");
     const record = path.join(outside, "project", "dependencies.json");
-    fs.mkdirSync(path.dirname(record));
+    fs.mkdirSync(path.dirname(record), { recursive: true });
     fs.writeFileSync(record, "unowned record");
     const env: NodeJS.ProcessEnv = { CI: "1" };
     await createVitestCacheSlots(process.platform, spec.cwd)({ ...spec, env }, async (assigned) => {
       const directory = assigned.env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR!;
       fs.mkdirSync(directory, { recursive: true });
-      if (position === "parent") {
+      if (position === "root") {
+        fs.renameSync(path.join(spec.cwd, ".cache"), path.join(spec.cwd, "original-cache"));
+        fs.symlinkSync(outside, path.join(spec.cwd, ".cache"), "dir");
+      } else if (position === "config") {
+        fs.rmdirSync(directory);
+        fs.symlinkSync(outside, directory, "dir");
+      } else if (position === "parent") {
         fs.symlinkSync(outside, path.join(directory, "vitest"), "dir");
       } else {
         fs.mkdirSync(path.join(directory, "vitest"));
@@ -184,6 +189,15 @@ it.skipIf(process.platform === "win32").each(["parent", "project"])(
       }
       return { groupJoined: true };
     });
+    if (position === "root" || position === "config") {
+      expect(
+        projectWorkspaceEntries(
+          [{ path: "storage/project/dependencies.json", type: "file" }],
+          () => false,
+        ),
+      ).toHaveLength(1);
+      expect(visitInAnotherProcess({ ...spec, env })).toBeNull();
+    }
     const result = await createVitestCacheSlots(process.platform, spec.cwd)(
       spec,
       async (assigned) => ({

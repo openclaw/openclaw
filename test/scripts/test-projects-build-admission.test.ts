@@ -1564,6 +1564,9 @@ describe("test-projects build admission", () => {
       const env = commands.reader.mock.calls[0]![0].env;
       expect(env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR).toBeUndefined();
       expect(env.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH).toContain(`${path.sep}slots${path.sep}`);
+      const args = commands.reader.mock.calls[0]![0].pnpmArgs;
+      expect(args).not.toContain("run");
+      expect(args).toContain(command);
     },
   );
 

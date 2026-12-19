@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, realpathSync } from "node:fs";
 import path from "node:path";
 import type { FileLockHandle } from "@openclaw/fs-safe/file-lock";
 import {
@@ -60,11 +60,20 @@ async function withObservationCache<T extends CacheSpec, R extends { groupJoined
   ) {
     return run(spec);
   }
-  const directory = path.join(
-    findRepoRoot(cwd) ?? cwd,
+  const repoRoot = findRepoRoot(cwd) ?? cwd;
+  const relativeDirectory = path.join(
     VITEST_OBSERVATION_CACHE_SUBDIR,
     configCacheKey(spec.config, cwd),
   );
+  const directory = path.join(repoRoot, relativeDirectory);
+  try {
+    mkdirSync(directory, { recursive: true });
+    if (realpathSync(directory) !== path.join(realpathSync(repoRoot), relativeDirectory)) {
+      return run(spec);
+    }
+  } catch {
+    return run(spec);
+  }
   const assigned = {
     ...spec,
     env: { ...spec.env, OPENCLAW_VITEST_OBSERVATION_CACHE_DIR: directory },
@@ -79,7 +88,6 @@ async function withObservationCache<T extends CacheSpec, R extends { groupJoined
       import("@openclaw/fs-safe/file-lock"),
       import("@openclaw/fs-safe/root"),
     ]);
-    mkdirSync(path.dirname(directory), { recursive: true });
     const cache = await root(path.dirname(directory), {
       symlinks: "reject",
       mutationSymlinks: "reject",
@@ -96,7 +104,6 @@ async function withObservationCache<T extends CacheSpec, R extends { groupJoined
       staleRecovery: "fail-closed",
       shouldReclaim: () => false,
     });
-    await cache.mkdir(cacheName);
     clearRecords = async () => {
       const projects = `${cacheName}/vitest`;
       if (await cache.exists(projects)) {
