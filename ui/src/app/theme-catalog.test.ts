@@ -1,4 +1,6 @@
 import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
 /* @vitest-environment jsdom */
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -28,6 +30,8 @@ import {
 } from "./gateway-store.test-support.ts";
 import { loadSettings, patchSettings, saveSettings, settingsKeyForGateway } from "./settings.ts";
 import { currentThemeBranding, setCurrentThemeBranding } from "./theme-branding.ts";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
 
 const descriptor: ThemeDescriptor = {
   id: "space-pack/xenovessel",
@@ -104,7 +108,7 @@ beforeEach(async (testContext) => {
       },
     });
   }
-  const html = await readFile(new URL("../../index.html", import.meta.url), "utf8");
+  const html = await readFile(path.resolve(here, "../../index.html"), "utf8");
   const script = html.match(/<script\b[^>]*>([\s\S]*?)<\/script>/u)?.[1];
   window.eval(expectDefined(script, "inline boot script"));
   const stylesheet = document.createElement("link");
