@@ -15,7 +15,7 @@ tabs, and carriage returns as `\n`, `\t`, and `\r`. Workspace paths and other
 values in saved configuration and `--json` output retain their original contents.
 
 Agent ids that select an already-configured agent (`openclaw agents` subcommands and
-`--agent` on `openclaw agent`, `models`, `skills`, `sessions cleanup` and
+`--agent` on `openclaw agent`, `skills`, `sessions cleanup` and
 `secrets configure`) accept surrounding whitespace and ASCII case differences only. An id that would need
 characters dropped, replaced, or truncated is rejected instead of targeting another
 agent. `openclaw agents add` still maps a new display name to a fresh id.

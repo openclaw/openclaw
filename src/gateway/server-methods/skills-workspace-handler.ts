@@ -1,4 +1,3 @@
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { AgentSelectionRequiredError } from "../../agents/agent-scope-config.js";
 import {
   listAgentIds,
@@ -14,10 +13,10 @@ export function resolveSkillsAgentWorkspace(
   context: GatewayRequestContext,
 ) {
   const cfg = context.getRuntimeConfig();
-  const agentIdRaw = normalizeOptionalString(params.agentId);
-  const selector = agentIdRaw ? normalizeAgentIdSelectorStrict(agentIdRaw) : undefined;
+  const selector =
+    params.agentId === undefined ? undefined : normalizeAgentIdSelectorStrict(params.agentId);
   if (selector && !selector.ok) {
-    return invalidSessionRequest(`unknown agent id "${agentIdRaw}"`);
+    return invalidSessionRequest(`unknown agent id "${params.agentId}"`);
   }
   let agentId: string;
   try {
@@ -33,8 +32,8 @@ export function resolveSkillsAgentWorkspace(
     }
     return invalidSessionRequest(error.message);
   }
-  if (agentIdRaw && !listAgentIds(cfg).includes(agentId)) {
-    return invalidSessionRequest(`unknown agent id "${agentIdRaw}"`);
+  if (selector && !listAgentIds(cfg).includes(agentId)) {
+    return invalidSessionRequest(`unknown agent id "${params.agentId}"`);
   }
   return {
     ok: true as const,
