@@ -12,7 +12,7 @@ scenario:
         visibleReplies: message_tool
   successCriteria:
     - The room gets one progress post and one distinct final answer, in order, with one successful message-tool call.
-    - The write-then-empty turn still runs finalization and posts the recovered marker once.
+    - A write posts its marker once. Smoke CI forces empty continuations and verifies tool-free recovery for both turns; live QA verifies delivery and tool effects.
   docsRefs:
     - docs/channels/groups.md
   codeRefs:
@@ -21,7 +21,6 @@ scenario:
     - src/agents/embedded-agent-runner/run/settled-turn-finalization.ts
   execution:
     kind: flow
-    providerMode: mock-openai
     summary: Check delivered replies and tool-free finalization after a progress send or a write.
     config:
       progressConversationId: qa-progress-empty-room
@@ -30,7 +29,7 @@ scenario:
       finalReply: Sent one progress message. QA-GROUP-FINAL-OK
       writeConversationId: qa-write-empty-room
       writeSnippet: Empty response after write recovery QA check
-      writePrompt: "@openclaw Empty response after write recovery QA check: write qa-empty-response-side-effect.txt with the text side effect completed once, then reply with exact marker: `QA-GROUP-WRITE-FINALIZED-OK`."
+      writePrompt: "@openclaw Empty response after write recovery QA check: use the write tool exactly once to write qa-empty-response-side-effect.txt with the text side effect completed once, then reply with exact marker: `QA-GROUP-WRITE-FINALIZED-OK`."
       writeMarker: QA-GROUP-WRITE-FINALIZED-OK
       finalizationNeedle: Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.
 
@@ -46,6 +45,9 @@ flow:
           args:
             - ref: env
             - 60000
+        - assert:
+            expr: "env.providerMode !== 'mock-openai' || Boolean(env.mock)"
+            message: missing mock provider trace for empty-response recovery
         - call: reset
         - set: groupSessionKey
           value:
@@ -67,7 +69,7 @@ flow:
             expr: "groupSessionKey(transport.buildAgentDelivery({ target: `group:${config.progressConversationId}` }))"
         - set: requestCursorBefore
           value:
-            expr: "(await fetchJson(`${env.mock.baseUrl}/debug/request-cursor`)).cursor"
+            expr: "env.mock ? (await fetchJson(`${env.mock.baseUrl}/debug/request-cursor`)).cursor : null"
         - sendInbound:
             conversation:
               id:
@@ -77,7 +79,7 @@ flow:
             senderId: alice
             senderName: Alice
             text:
-              expr: '`@openclaw ${config.progressSnippet}. Send progress "${config.progressText}", then reply exactly \`${config.finalReply}\`.`'
+              expr: '`@openclaw ${config.progressSnippet}. Use message(action=send, final=false) exactly once to post "${config.progressText}" as progress. After it succeeds, do not use tools again. In your final answer reply exactly \`${config.finalReply}\`.`'
         - call: waitForGroupReply
           args:
             [
@@ -87,7 +89,7 @@ flow:
             ]
         - set: progressRequests
           value:
-            expr: "(await fetchJson(`${env.mock.baseUrl}/debug/requests?after=${requestCursorBefore}`)).filter((request) => String(request.allInputText ?? '').includes(config.progressSnippet))"
+            expr: "env.mock ? (await fetchJson(`${env.mock.baseUrl}/debug/requests?after=${requestCursorBefore}`)).filter((request) => String(request.allInputText ?? '').includes(config.progressSnippet)) : []"
         - set: progressPosts
           value:
             expr: "state.getSnapshot().messages.filter((message) => message.direction === 'outbound' && message.conversation.id === config.progressConversationId)"
@@ -113,9 +115,9 @@ flow:
                 requests.every((request, index) => request.prompt.includes(config.finalizationNeedle) === (index === 2)) &&
                 (requests[2].body.tool_choice === 'none' || !requests[2].body.tools?.length)
         - assert:
-            expr: "recoveredOnce(progressRequests, 'message') && progressRequests[0].plannedToolArgs?.final === false"
+            expr: "!env.mock || (recoveredOnce(progressRequests, 'message') && progressRequests[0].plannedToolArgs?.final === false)"
             message: expected a nonfinal send, its result, then one tool-free finalization
-      detailsExpr: "JSON.stringify({ posts: progressPosts.map((message) => message.text), messageCalls: transcript.assistantToolCallCounts.message, finalizations: progressRequests.filter((request) => request.prompt.includes(config.finalizationNeedle)).length })"
+      detailsExpr: "JSON.stringify({ posts: progressPosts.map((message) => message.text), messageCalls: transcript.assistantToolCallCounts.message, finalizations: env.mock ? progressRequests.filter((request) => request.prompt.includes(config.finalizationNeedle)).length : null })"
     - name: a turn that sent nothing still gets its finalization
       actions:
         - set: writeSessionKey
@@ -123,7 +125,7 @@ flow:
             expr: "groupSessionKey(transport.buildAgentDelivery({ target: `group:${config.writeConversationId}` }))"
         - set: requestCursorBefore
           value:
-            expr: "(await fetchJson(`${env.mock.baseUrl}/debug/request-cursor`)).cursor"
+            expr: "env.mock ? (await fetchJson(`${env.mock.baseUrl}/debug/request-cursor`)).cursor : null"
         - sendInbound:
             conversation:
               id:
@@ -143,9 +145,15 @@ flow:
             ]
         - set: writeRequests
           value:
-            expr: "(await fetchJson(`${env.mock.baseUrl}/debug/requests?after=${requestCursorBefore}`)).filter((request) => String(request.allInputText ?? '').includes(config.writeSnippet))"
+            expr: "env.mock ? (await fetchJson(`${env.mock.baseUrl}/debug/requests?after=${requestCursorBefore}`)).filter((request) => String(request.allInputText ?? '').includes(config.writeSnippet)) : []"
+        - call: readSessionTranscriptSummary
+          saveAs: writeTranscript
+          args: [{ ref: env }, { ref: writeSessionKey }]
         - assert:
-            expr: "recoveredOnce(writeRequests, 'write')"
+            expr: "writeTranscript.assistantToolCallCounts.write === 1 && writeTranscript.successfulToolCallCounts.write === 1"
+            message: expected one successful write
+        - assert:
+            expr: "!env.mock || recoveredOnce(writeRequests, 'write')"
             message: expected one write followed by tool-free finalization
         - set: writePosts
           value:
@@ -154,4 +162,4 @@ flow:
             expr: "writePosts.length === 1 && writePosts[0].text.includes(config.writeMarker)"
             message:
               expr: "`expected one group post after write then empty, saw ${JSON.stringify(writePosts.map((message) => message.text))}`"
-      detailsExpr: "JSON.stringify({ posts: writePosts.map((message) => message.text), modelRequests: writeRequests.length })"
+      detailsExpr: "JSON.stringify({ posts: writePosts.map((message) => message.text), modelRequests: env.mock ? writeRequests.length : null })"
