@@ -1116,6 +1116,23 @@ describe("ModelProvidersPage agent scope", () => {
     expect(context.agents.refreshList).toHaveBeenCalledOnce();
   });
 
+  it("shows a missing read-access notice instead of a forever skeleton for session-only operators", async () => {
+    const { context, snapshot, request } = createHarness("main");
+    snapshot.hello = {
+      ...snapshot.hello!,
+      auth: { role: "operator", scopes: ["operator.sessions.write"] },
+    } as typeof snapshot.hello;
+
+    const page = appendPage(context);
+
+    await waitForSolid(() => expect(page.view.props.loading).toBe(false));
+    expect(page.view.props.error).toContain("read access to model providers");
+    expect(page.querySelector(".settings-loading-skeleton")).toBeNull();
+    expect(page.renderRoot.textContent).toContain("read access to model providers");
+    expect(page.renderRoot.textContent).not.toContain("Retry");
+    expect(requestCount(request, "models.authStatus")).toBe(0);
+  });
+
   it("discards stale route data when selection changes during preload", async () => {
     const { context, snapshot, request } = createHarness("writer");
     const staleData = { ...EMPTY_MODEL_PROVIDERS_DATA, updatedAt: 1 };

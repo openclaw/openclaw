@@ -364,14 +364,16 @@ function ProviderAccess(props: ModelProvidersViewProps) {
           {(error) => (
             <SettingsGroup>
               {renderProviderNoticeRow(t("modelProviders.configUnavailable"), error())}
-              <button
-                type="button"
-                class="btn btn--sm"
-                disabled={props.refreshing}
-                onClick={() => props.onRefresh()}
-              >
-                {t("common.retry")}
-              </button>
+              <Show when={!props.missingReadAccess}>
+                <button
+                  type="button"
+                  class="btn btn--sm"
+                  disabled={props.refreshing}
+                  onClick={() => props.onRefresh()}
+                >
+                  {t("common.retry")}
+                </button>
+              </Show>
             </SettingsGroup>
           )}
         </Show>
