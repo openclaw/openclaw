@@ -7,8 +7,8 @@ import {
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { OpenClawIdAuthority } from "./authority.js";
 import type { EnrollRelay } from "./ceremony-relay.js";
-import type { ClientTrust } from "./client-trust.js";
 import { isEnrollmentApprover } from "./client-recovery.js";
+import type { ClientTrust } from "./client-trust.js";
 import type { V2GatewaySigner } from "./live-authority-key.js";
 import type { MembershipActor } from "./live-membership.js";
 
