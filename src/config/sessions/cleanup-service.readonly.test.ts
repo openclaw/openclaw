@@ -16,7 +16,7 @@ import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { runSessionsCleanup } from "./cleanup-service.js";
 import { afterCleanupRead } from "./cleanup-service.test-support.js";
-import { replaceSessionEntrySync } from "./session-accessor.entry.js";
+import { loadSessionEntry, replaceSessionEntrySync } from "./session-accessor.entry.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import { commitMemory } from "./session-actor-memory-publication.test-support.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
@@ -57,6 +57,34 @@ afterEach(() => {
   closeOpenClawStateDatabaseForTest();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
+});
+
+it("previews cleanup without copying saved tool reports or losing skill references", async () => {
+  const now = Date.now();
+  const scope = { agentId: "main", storePath, sessionKey: "agent:main:dispatch:report" };
+  const entry: SessionEntry = {
+    sessionId: "report",
+    updatedAt: now,
+    skillsSnapshot: { prompt: "retained prompt", skills: [] },
+    systemPromptReport: {
+      source: "run",
+      generatedAt: now,
+      sessionId: "report",
+      systemPrompt: { chars: 27, projectContextChars: 0, nonProjectContextChars: 27 },
+      injectedWorkspaceFiles: [],
+      skills: { promptChars: 27, entries: [] },
+      tools: { listChars: 0, schemaChars: 0, entries: [] },
+    },
+  };
+  replaceSessionEntrySync(scope, entry);
+  const result = await cleanup({ dryRun: true });
+  const preview = result.previewResults[0]?.beforeStore[scope.sessionKey];
+  expect(preview?.skillsSnapshot).toEqual(entry.skillsSnapshot);
+  expect(preview?.systemPromptReport).toBeUndefined();
+  expect(loadSessionEntry(scope)?.systemPromptReport).toEqual(entry.systemPromptReport);
+  const applied = await cleanup({ enforce: true, fixMissing: true });
+  expect(applied.appliedSummaries[0]?.missing).toBe(1);
+  expect(loadSessionEntry(scope)).toBeUndefined();
 });
 
 it.each(["warn", "enforce"])(
