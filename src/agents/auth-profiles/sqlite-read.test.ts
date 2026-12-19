@@ -53,16 +53,7 @@ async function prepare(env: NodeJS.ProcessEnv = { OPENCLAW_STATE_DIR: "/fixture"
 }
 
 function copyInspectionRows() {
-  child.read.mockImplementation(
-    async (source: string, options: { mode: string; stagingRoot: string }) => {
-      if (options.mode === "sync") {
-        const image = path.join(options.stagingRoot, "database.sqlite");
-        fs.copyFileSync(source, image);
-        return image;
-      }
-      return { ...structuredClone(rows), cacheable: false };
-    },
-  );
+  child.read.mockImplementation(async () => ({ ...structuredClone(rows), cacheable: false }));
 }
 
 async function changeDatabase(write: () => void) {
