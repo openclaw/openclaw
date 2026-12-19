@@ -1341,6 +1341,10 @@ describe("loadSessionDiff", () => {
   it.skipIf(process.platform === "win32")(
     "retries Git installation probes after a timeout without restarting the worker",
     async () => {
+      const systemConfig = path.join(tempDir("openclaw-git-config-"), "gitconfig");
+      vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+      vi.stubEnv("GIT_CONFIG_NOSYSTEM", "0");
+      vi.stubEnv("GIT_CONFIG_SYSTEM", systemConfig);
       seedRepo({ "tracked.txt": "base\n" });
       await drainGlobalSingletonLifecycleState("restart");
       const probe = vi.spyOn(worktreeGit, "runGitBytes").mockResolvedValueOnce({
@@ -1360,10 +1364,18 @@ describe("loadSessionDiff", () => {
         });
       expect(await readRevision()).toBeNull();
       expect(probe.mock.calls[0]?.[1]).toContain("var");
+      probe.mockClear();
       expect(await readRevision()).not.toBeNull();
+      expect(
+        probe.mock.calls
+          .flatMap(([, args]) => (args.includes("var") ? args.slice(-1) : []))
+          .toSorted(),
+      ).toEqual(["GIT_ATTR_SYSTEM", "GIT_CONFIG_SYSTEM"]);
       expect((await readDiff({ summaryOnly: true })).files).toEqual([]);
       append("tracked.txt", "edit\n");
       expect(filePaths(await readDiff({ summaryOnly: true }))).toEqual(["tracked.txt"]);
+      fs.writeFileSync(systemConfig, '[filter "fixture"]\n  required = false\n');
+      expect(await readRevision()).toBeNull();
     },
   );
 
