@@ -166,7 +166,7 @@ export function renderUpdateRunSummary(
       const cause = lines.findIndex((line) => ERROR_LINE.test(line) || /^E[A-Z0-9_]+:/u.test(line));
       const locations = lines
         .slice(0, Math.max(0, cause))
-        .filter((line) => /^(?:file:\/\/|\/|[A-Za-z]:[\\/]|~[\\/]).*:\d+(?::\d+)?$/u.test(line));
+        .filter((line) => /^(?:.*[\\/])?[^\\/:]+:\d+(?::\d+)?$/u.test(line));
       return [...locations, ...lines.slice(Math.max(0, cause))]
         .filter((line) => !NOISE_LINE.test(line))
         .map((line) => line.replace(ERROR_LINE, ""))
