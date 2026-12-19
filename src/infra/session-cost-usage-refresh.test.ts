@@ -377,6 +377,222 @@ const test = it.extend<{ usage: ReturnType<typeof makeRefreshFixture> }>({
   usage: async ({ task: _task }, use) => withRefreshFixture(use),
 });
 
+test("bounds cross-agent refreshes and yields partial batches to queued agents", async ({
+  usage: { files, event, newScope, refresh, request },
+}) => {
+  const root = path.resolve(path.dirname(files[0]!), "../../..");
+  const agentIds = ["refresh-fair-a", "refresh-fair-b", "refresh-fair-c"];
+  const owners = agentIds.map(() => newScope());
+  const started: Array<{ label: string; release: ReturnType<typeof event> }> = [];
+  let active = 0;
+  let maxActive = 0;
+  refresh.mockImplementation((params) => {
+    const release = event();
+    const label = `${params.agentId}:${params.sessionFiles ? "partial" : "full"}`;
+    started.push({ label, release });
+    active++;
+    maxActive = Math.max(maxActive, active);
+    return release.promise.then(() => {
+      active--;
+      if (params.agentId === agentIds[0] && !params.sessionFiles) {
+        params.onRemaining?.([{ sessionFile: files[0]!, rollupId: files[0]! }]);
+      }
+      return "refreshed" as const;
+    });
+  });
+
+  agentIds.forEach((agentId, index) => {
+    request(
+      {
+        agentId,
+        databasePath: path.join(root, "agents", agentId, "openclaw-agent.sqlite"),
+        storePath: path.join(root, "agents", agentId, "sessions", "sessions.json"),
+      },
+      owners[index]!,
+    );
+  });
+
+  await vi.waitFor(() => expect(started).toHaveLength(2), { timeout: 1_000, interval: 1 });
+  expect(started.map(({ label }) => label)).toEqual(["refresh-fair-a:full", "refresh-fair-b:full"]);
+  expect(maxActive).toBe(2);
+
+  started[0]!.release.resolve();
+  await vi.waitFor(() => expect(started).toHaveLength(3), { timeout: 1_000, interval: 1 });
+  expect(started[2]?.label).toBe("refresh-fair-c:full");
+
+  started[1]!.release.resolve();
+  await vi.waitFor(() => expect(started).toHaveLength(4), { timeout: 1_000, interval: 1 });
+  expect(started[3]?.label).toBe("refresh-fair-a:partial");
+
+  started[2]!.release.resolve();
+  started[3]!.release.resolve();
+  await AsyncWorkScope.runWhenAllIdle(
+    () => owners,
+    () => undefined,
+  );
+  owners.forEach((owner) => owner.beginClose());
+  await Promise.all(owners.map((owner) => owner.drain()));
+  expect(maxActive).toBe(2);
+  expect(started.map(({ label }) => label)).toEqual([
+    "refresh-fair-a:full",
+    "refresh-fair-b:full",
+    "refresh-fair-c:full",
+    "refresh-fair-a:partial",
+  ]);
+});
+
+test("lets a report waiting on refresh bypass the fleet permit queue", async ({
+  usage: { files, event, newScope, refresh, request },
+}) => {
+  const root = path.resolve(path.dirname(files[0]!), "../../..");
+  const agentIds = ["refresh-read-a", "refresh-read-b", "refresh-read-c"];
+  const owners = agentIds.map(() => newScope());
+  const started: Array<{ label: string; release: ReturnType<typeof event> }> = [];
+  let active = 0;
+  let maxActive = 0;
+  refresh.mockImplementation((params) => {
+    const release = event();
+    const label = `${params.agentId}:${params.sessionFiles ? "partial" : "full"}`;
+    started.push({ label, release });
+    active++;
+    maxActive = Math.max(maxActive, active);
+    return release.promise.then(() => {
+      active--;
+      return "refreshed" as const;
+    });
+  });
+
+  const sessionsDir = path.join(root, "agents", agentIds[2]!, "sessions");
+  const priorityFile = path.join(sessionsDir, "priority.jsonl");
+  await fs.mkdir(sessionsDir, { recursive: true });
+  await fs.writeFile(priorityFile, usageLine("priority"));
+  agentIds.slice(0, 2).forEach((agentId, index) => {
+    request(
+      { storePath: path.join(root, "agents", agentId, "sessions", "sessions.json"), agentId },
+      owners[index]!,
+    );
+  });
+  await vi.waitFor(() => expect(started).toHaveLength(2), { timeout: 1_000, interval: 1 });
+
+  request(
+    {
+      storePath: path.join(root, "agents", agentIds[2]!, "sessions", "sessions.json"),
+      agentId: agentIds[2]!,
+    },
+    owners[2]!,
+  );
+  const reading = loadSessions({
+    config,
+    agentId: agentIds[2]!,
+    sessions: [{ sessionFile: priorityFile }],
+    startMs: 0,
+    endMs: Date.now(),
+    requestRefresh: false,
+  });
+  await vi.waitFor(() => expect(started).toHaveLength(3), { timeout: 1_000, interval: 1 });
+  expect(started[2]?.label).toBe("refresh-read-c:partial");
+  expect(maxActive).toBe(3);
+  started[2]!.release.resolve();
+  await reading;
+
+  started[0]!.release.resolve();
+  await vi.waitFor(() => expect(started).toHaveLength(4), { timeout: 1_000, interval: 1 });
+  expect(started[3]?.label).toBe("refresh-read-c:full");
+  started[1]!.release.resolve();
+  started[3]!.release.resolve();
+  await AsyncWorkScope.runWhenAllIdle(
+    () => owners,
+    () => undefined,
+  );
+  owners.forEach((owner) => owner.beginClose());
+  await Promise.all(owners.map((owner) => owner.drain()));
+});
+
+test.for(["timeout", "cancel", "overlap"] as const)(
+  "returns publication to fleet admission when a report leaves (%s)",
+  async (
+    phase,
+    { signal, usage: { agentId, storePath, newScope, refresh, request, event, read } },
+  ) => {
+    const root = path.resolve(storePath, "../../..");
+    const sessions = Array.from({ length: 51 }, (_, i) => ({
+      sessionFile: path.join(storePath, `batch-${i}.jsonl`),
+    }));
+    const last = sessions.at(-1)!.sessionFile;
+    await Promise.all(
+      sessions.map(({ sessionFile }) => fs.writeFile(sessionFile, usageLine("usage"))),
+    );
+    const actual = await vi.importActual<typeof import("./session-cost-usage-aggregation.js")>(
+      "./session-cost-usage-aggregation.js",
+    );
+    const first = event();
+    const firstPublished = event();
+    const blocker = event();
+    const batches: string[][] = [];
+    refresh.mockImplementation(async (params) => {
+      if (params.agentId !== agentId) {
+        await blocker.promise;
+        return "refreshed";
+      }
+      const selected = params.sessionFiles ?? [];
+      batches.push(selected);
+      if (batches.length === 1) {
+        await first.promise;
+      }
+      // Commit the scheduler's first 50 files together, independent of the worker's wall-clock yield.
+      const result = await actual.refreshCostUsageCacheForAgent(
+        batches.length === 1 ? { ...params, maxFiles: undefined } : params,
+      );
+      if (batches.length === 1) {
+        firstPublished.resolve();
+      }
+      return result;
+    });
+    for (const peer of ["usage-held-a", "usage-held-b"]) {
+      request(
+        { agentId: peer, storePath: path.join(root, "agents", peer, "sessions", "sessions.json") },
+        newScope(),
+      );
+    }
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(2));
+
+    request({ sessionFiles: sessions.map(({ sessionFile }) => sessionFile) }, newScope());
+    const reader = newScope();
+    const report = reader.track(() =>
+      loadSessions({
+        config,
+        agentId,
+        sessions,
+        requestRefresh: false,
+        maxPublicationWaitMs: phase === "timeout" ? 100 : Infinity,
+      }),
+    );
+    const outcome = Promise.allSettled([report]);
+    const firstFiles = sessions.slice(0, 50).map(({ sessionFile }) => sessionFile);
+    await vi.waitFor(() => expect(batches[0]).toEqual(firstFiles), { interval: 1 });
+    const sibling = phase === "overlap" ? read(last) : undefined;
+    if (phase === "timeout") {
+      await vi.advanceTimersByTimeAsync(100);
+      expect((await outcome)[0]?.status).toBe("fulfilled");
+    } else {
+      const reason = new Error("report closed");
+      reader.beginClose(reason);
+      expect((await outcome)[0]).toMatchObject({ status: "rejected", reason });
+    }
+    first.resolve();
+    await withinTest(firstPublished.promise, signal);
+    // The first admission warmed this agent's deletion check. Let the next batch's timer fire.
+    await vi.advanceTimersByTimeAsync(1);
+    expect(batches.length).toBe(sibling ? 2 : 1);
+    blocker.resolve();
+    if (sibling) {
+      expect((await sibling).summaries[0]).toMatchObject({ totalTokens: 10, totalCost: 1 });
+    }
+    await vi.waitFor(() => expect(batches[1]).toEqual([last]), { interval: 1 });
+    expect((await read(last)).summaries[0]).toMatchObject({ totalTokens: 10, totalCost: 1 });
+  },
+);
+
 it("stops a cancelled cost lookup before capturing its session", async () => {
   await withRefreshFixture(
     async ({ agentId, storePath }) => {
@@ -1012,3 +1228,75 @@ test("keeps same-agent refreshes owned by independent scopes", async ({
   await second.drain();
   expect(completed).toEqual(["first", "second"]);
 });
+
+it.for(["coalesced", "immediate"] as const)(
+  "preserves a %s append's priority after a busy retry with a live sibling reader",
+  async (mode) => {
+    const worker = await import("./session-cost-usage-worker-runtime.js");
+    const journal = await import("../state/agent-deletion-journal.read.js");
+    const agentId = "busy-window";
+    const { location } = worker.prepareUsageCostWorker({ config, agentId });
+    const first = path.join(location.storePath, "first.jsonl");
+    const second = path.join(location.storePath, "second.jsonl");
+    const fixture = makeRefreshFixture(agentId, [first, second]);
+    const busy = fixture.hold("busy");
+    const published = new Set<string>();
+    using journalSpy = vi.spyOn(journal, "readAgentDeletionJournalStatusInWorker");
+    journalSpy.mockResolvedValue("absent");
+    using reportSpy = vi.spyOn(worker, "runUsageCostWorker");
+    reportSpy.mockImplementation(async (_prepared, task) => {
+      if (task.kind !== "sessions") {
+        throw new Error("Expected a selected-session report");
+      }
+      const fresh = task.sessions.every(({ sessionFile }) => published.has(sessionFile));
+      return {
+        kind: "sessions",
+        summaries: task.sessions.map(() => null),
+        cacheStatus: {
+          status: fresh ? "fresh" : "stale",
+          cachedFiles: fresh ? task.sessions.length : 0,
+          staleFiles: fresh ? 0 : task.sessions.length,
+          pendingFiles: 0,
+        },
+        staleSessionFiles: [],
+        invalidRows: [],
+      };
+    });
+    fixture.refresh
+      .mockReturnValueOnce(busy.promise)
+      .mockImplementation(async ({ sessionFiles = [] }) => {
+        for (const file of sessionFiles) {
+          published.add(file);
+        }
+        return "refreshed";
+      });
+    vi.useFakeTimers();
+    try {
+      fixture.request({ ...location, sessionFiles: [first, second], coalesce: true });
+      const expires = fixture.read(first, { maxPublicationWaitMs: 10 });
+      const live = fixture.read(second);
+      await tick(0, 1);
+      expect(fixture.refresh.mock.lastCall?.[0].sessionFiles).toEqual([first, second]);
+      busy.resolve("busy");
+      await vi.advanceTimersByTimeAsync(10);
+      expect((await expires).cacheStatus.status).toBe("stale");
+      fixture.request({ ...location, sessionFiles: [first], coalesce: mode === "coalesced" });
+      await vi.advanceTimersByTimeAsync(42);
+      expect((await live).cacheStatus.status).toBe("fresh");
+      expect(fixture.refresh.mock.calls[1]?.[0].sessionFiles).toEqual([second]);
+      if (mode === "coalesced") {
+        await tick(29_957, 2);
+        await tick(1, 3);
+      }
+      expect(fixture.refresh.mock.calls.map(([params]) => params.sessionFiles)).toEqual([
+        [first, second],
+        [second],
+        [first],
+      ]);
+    } finally {
+      await fixture.close();
+      fixture.refresh.mockReset();
+      vi.useRealTimers();
+    }
+  },
+);

@@ -5,7 +5,6 @@ import { normalizeAgentId } from "../routing/session-key.js";
 import { getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { monotonicDeadlineAfter, monotonicNow } from "../shared/monotonic-time.js";
-import { createPermitPool } from "../shared/permit-pool.js";
 import { readAgentDeletionJournalStatusInWorker } from "../state/agent-deletion-journal.read.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -32,6 +31,7 @@ import type {
   UsageOverviewSqlViewer,
 } from "./session-cost-usage-overview-sql.worker.js";
 import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing-context.js";
+import { acquireUsageCostRefreshPermit } from "./session-cost-usage-refresh-admission.js";
 import {
   prepareUsageCostWorker,
   resolveUsageCostWorkerDayBucket,
@@ -48,9 +48,7 @@ import type {
   UsageCacheStatus,
   UsageDailyBucket,
 } from "./session-cost-usage.types.js";
-import { resolveSqliteBrokerWorkerCount } from "./worker-pool-sizing.js";
 
-const backgroundRefreshes = createPermitPool(resolveSqliteBrokerWorkerCount());
 const USAGE_COST_REFRESH_RETRY_MIN_MS = 50;
 const USAGE_COST_PUBLICATION_QUIET_MS = 30_000;
 const USAGE_COST_PUBLICATION_MAX_WAIT_MS = 5 * 60_000;
@@ -58,6 +56,31 @@ const USAGE_COST_REFRESH_RETRY_MAX_MS = 5_000;
 const USAGE_COST_MEMORY_RETRY_MS = 5 * 60_000;
 const USAGE_REPORT_REFRESH_WAIT_MS = 10_000;
 const logger = createSubsystemLogger("usage-cost-cache");
+
+type UsageCostPublicationReader = Pick<Deferred, "resolve" | "reject">;
+
+class UsageCostPublication {
+  readonly readers = new Set<UsageCostPublicationReader>();
+
+  constructor(
+    readonly state: UsageCostRefreshState,
+    readonly file: string,
+  ) {}
+
+  resolve(): void {
+    for (const reader of this.readers) {
+      reader.resolve();
+    }
+  }
+
+  reject(reason: unknown): void {
+    for (const reader of this.readers) {
+      reader.reject(reason);
+    }
+  }
+}
+
+type UsageCostRefreshWindow = { firstAt: number; lastAt: number };
 
 type UsageCostRefreshState = {
   agentId: string;
@@ -71,12 +94,13 @@ type UsageCostRefreshState = {
   publishRequested?: boolean;
   completion?: ReturnType<typeof runQueuedUsageCostRefresh>;
   lossReaders: Set<(files: string[]) => void>;
-  pendingSessionFiles: Map<string, { firstAt: number; lastAt: number } | null>;
+  pendingSessionFiles: Map<string, UsageCostRefreshWindow | null>;
   pendingRebuildRows: Map<string, SessionCostUsageRollupRow>;
   pendingForkRecount?: string[];
   storePath: string;
   dirtySessionFiles: Set<string>;
-  readingSessionFiles: Map<string, Deferred>;
+  readingSessionFiles: Map<string, UsageCostPublication>;
+  waitingSessionFiles: Set<string>;
   runningSessionFiles: Set<string> | "all";
   agentBusy: boolean;
   idleAt: number;
@@ -162,13 +186,13 @@ async function flushPendingUsageCostRefresh(
   const recordLoss = (files: string[]) => {
     record(sessionFiles ? files.filter((file) => sessionFiles.includes(file)) : files);
   };
-  const pending: Promise<void>[] = [];
+  const pending = new Set<UsageCostPublication>();
   for (const refreshes of usageCostRefreshes.values()) {
     const state = refreshes.get(key);
     if (!state) {
       continue;
     }
-    const before = pending.length;
+    const before = pending.size;
     for (const file of sessionFiles ?? state.dirtySessionFiles) {
       if (
         !state.fullRefreshRequested &&
@@ -180,24 +204,43 @@ async function flushPendingUsageCostRefresh(
       }
       let completion = state.readingSessionFiles.get(file);
       if (!completion) {
-        completion = createDeferredCore();
+        completion = new UsageCostPublication(state, file);
         state.readingSessionFiles.set(file, completion);
       }
-      if (state.pendingSessionFiles.has(file)) {
-        state.pendingSessionFiles.set(file, null);
-      }
-      pending.push(completion.promise);
+      state.waitingSessionFiles.add(file);
+      pending.add(completion);
     }
-    if (pending.length > before) {
+    if (pending.size > before) {
       state.lossReaders.add(recordLoss);
       watching.push(state);
     }
     state.resume?.();
   }
-  if (pending.length > 0) {
+  if (pending.size > 0) {
+    const published = createDeferredCore();
+    let remaining = pending.size;
+    const reader: UsageCostPublicationReader = {
+      resolve() {
+        if (--remaining === 0) {
+          published.resolve();
+        }
+      },
+      reject: published.reject,
+    };
+    for (const completion of pending) {
+      completion.readers.add(reader);
+    }
     try {
-      await waitForUsageCostPublication(Promise.all(pending), maxPublicationWaitMs, signal);
+      await waitForUsageCostPublication(published.promise, maxPublicationWaitMs, signal);
     } finally {
+      for (const completion of pending) {
+        const { file, state } = completion;
+        completion.readers.delete(reader);
+        if (completion.readers.size === 0 && state.readingSessionFiles.get(file) === completion) {
+          state.waitingSessionFiles.delete(file);
+          state.readingSessionFiles.delete(file);
+        }
+      }
       for (const state of watching) {
         state.lossReaders.delete(recordLoss);
       }
@@ -701,6 +744,7 @@ function enqueueUsageCostCacheRefresh(
     dirtySessionFiles: new Set(),
     readingSessionFiles: new Map(),
     lossReaders: new Set(),
+    waitingSessionFiles: new Set(),
     runningSessionFiles: new Set(),
     agentBusy: false,
     idleAt: monotonicNow(),
@@ -743,6 +787,18 @@ function mergeUsageCostRefreshRequest(
   }
 }
 
+function usageCostRefreshDueAt(
+  state: UsageCostRefreshState,
+  file: string,
+  pending: UsageCostRefreshWindow,
+): number {
+  const quietAt =
+    state.agentBusy && state.dirtySessionFiles.has(file)
+      ? Infinity
+      : Math.max(pending.lastAt, state.idleAt) + USAGE_COST_PUBLICATION_QUIET_MS;
+  return Math.min(pending.firstAt + USAGE_COST_PUBLICATION_MAX_WAIT_MS, quietAt);
+}
+
 function usageCostRefreshDelay(state: UsageCostRefreshState, now: number, file?: string): number {
   if (
     (file === undefined && (state.readingSessionFiles.size > 0 || state.fullRefreshRequested)) ||
@@ -759,14 +815,7 @@ function usageCostRefreshDelay(state: UsageCostRefreshState, now: number, file?:
     if (!pending) {
       return 0;
     }
-    const quietAt =
-      state.agentBusy && state.dirtySessionFiles.has(pendingFile)
-        ? Infinity
-        : Math.max(pending.lastAt, state.idleAt) + USAGE_COST_PUBLICATION_QUIET_MS;
-    delay = Math.min(
-      delay,
-      Math.min(pending.firstAt + USAGE_COST_PUBLICATION_MAX_WAIT_MS, quietAt) - now,
-    );
+    delay = Math.min(delay, usageCostRefreshDueAt(state, pendingFile, pending) - now);
   }
   return Math.max(0, delay);
 }
@@ -810,7 +859,6 @@ async function runQueuedUsageCostRefresh(
     state.fullRefreshRequested ||
     state.pendingSessionFiles.size > 0 ||
     state.readingSessionFiles.size > 0;
-  const hasReader = () => state.readingSessionFiles.size > 0 && state.lossReaders.size > 0;
   const offActivity = observeAgentRunActivity(state.agentId, (busy) => {
     state.agentBusy = busy;
     if (!busy) {
@@ -831,24 +879,22 @@ async function runQueuedUsageCostRefresh(
       if (monotonicNow() < retryAt || usageCostRefreshDelay(state, monotonicNow()) > 0) {
         continue;
       }
-      let release: (() => void) | null = null;
-      if (!hasReader() && !state.sessionActor) {
-        const wake = new AbortController();
-        state.resume = () => {
-          if (hasReader()) {
-            wake.abort();
-          }
-        };
-        release = await backgroundRefreshes.acquire({
-          signal: signal ? AbortSignal.any([signal, wake.signal]) : wake.signal,
-        });
-        state.resume = undefined;
+      const admission = await acquireUsageCostRefreshPermit(state, signal);
+      if (admission.kind === "aborted") {
+        return;
+      }
+      if (admission.kind === "retry") {
+        continue;
       }
       let partialBatch = false;
       const sessionFiles: string[] = [];
+      const selectedWindows: Array<UsageCostRefreshWindow | null | undefined> = [];
       try {
         if (signal?.aborted) {
           return;
+        }
+        if (usageCostRefreshDelay(state, monotonicNow()) > 0) {
+          continue;
         }
         if (
           (await readAgentDeletionJournalStatusInWorker(
@@ -859,11 +905,20 @@ async function runQueuedUsageCostRefresh(
         ) {
           return;
         }
-        if (!release && !state.sessionActor && !hasReader()) {
+        if (usageCostRefreshDelay(state, monotonicNow()) > 0) {
           continue;
         }
-        if (usageCostRefreshDelay(state, monotonicNow()) === 0) {
-          const priorityFiles = [...state.readingSessionFiles.keys()];
+        if (
+          !admission.releasePermit &&
+          !state.sessionActor &&
+          state.waitingSessionFiles.size === 0
+        ) {
+          continue;
+        }
+        if (hasWork()) {
+          const priorityFiles = state.waitingSessionFiles.size
+            ? [...state.waitingSessionFiles]
+            : [...state.readingSessionFiles.keys()];
           const fullRefreshRequested = state.fullRefreshRequested && priorityFiles.length === 0;
           partialBatch = !fullRefreshRequested;
           if (fullRefreshRequested) {
@@ -876,15 +931,24 @@ async function runQueuedUsageCostRefresh(
             for (const file of priorityFiles.length
               ? priorityFiles
               : state.pendingSessionFiles.keys()) {
-              if (usageCostRefreshDelay(state, monotonicNow(), file) > 0) {
+              const now = monotonicNow();
+              if (usageCostRefreshDelay(state, now, file) > 0) {
                 continue;
               }
               sessionFiles.push(file);
+              const pending = state.pendingSessionFiles.get(file);
+              // A batch already due before selection keeps its normal busy retry.
+              selectedWindows.push(
+                pending && usageCostRefreshDueAt(state, file, pending) <= now ? null : pending,
+              );
               state.pendingSessionFiles.delete(file);
               if (sessionFiles.length === USAGE_COST_REFRESH_BATCH_SIZE) {
                 break;
               }
             }
+          }
+          if (partialBatch && sessionFiles.length === 0) {
+            continue;
           }
           const rebuildRows = [...state.pendingRebuildRows.values()];
           const publish = fullRefreshRequested && state.publishRequested === true;
@@ -936,6 +1000,7 @@ async function runQueuedUsageCostRefresh(
               missing.push(file);
               state.readingSessionFiles.get(file)?.resolve();
               state.readingSessionFiles.delete(file);
+              state.waitingSessionFiles.delete(file);
               state.dirtySessionFiles.delete(file);
               state.pendingRebuildRows.delete(file);
             }
@@ -953,13 +1018,21 @@ async function runQueuedUsageCostRefresh(
               state.fullRefreshRequested = true;
               state.publishRequested ||= publish;
             } else {
-              for (const file of sessionFiles) {
+              const retries = sessionFiles.map((file, index) => {
+                const selected = selectedWindows[index];
+                const queued = state.pendingSessionFiles.get(file);
                 state.pendingSessionFiles.delete(file);
-              }
-              state.pendingSessionFiles = new Map([
-                ...sessionFiles.map((file) => [file, null] as const),
-                ...state.pendingSessionFiles,
-              ]);
+                if (selected === null || queued === null) {
+                  return [file, null] as const;
+                }
+                // The first enqueue bounds the wait. An append during refresh restarts the quiet interval.
+                const window =
+                  selected && queued
+                    ? { firstAt: selected.firstAt, lastAt: queued.lastAt }
+                    : (queued ?? selected ?? null);
+                return [file, window] as const;
+              });
+              state.pendingSessionFiles = new Map([...retries, ...state.pendingSessionFiles]);
             }
             retryAt = monotonicNow() + busyRetryDelayMs;
             busyRetryDelayMs = Math.min(busyRetryDelayMs * 2, USAGE_COST_REFRESH_RETRY_MAX_MS);
@@ -979,6 +1052,7 @@ async function runQueuedUsageCostRefresh(
               state.dirtySessionFiles.delete(file);
               state.readingSessionFiles.get(file)?.resolve();
               state.readingSessionFiles.delete(file);
+              state.waitingSessionFiles.delete(file);
             }
           }
           state.runningSessionFiles = new Set();
@@ -1022,6 +1096,7 @@ async function runQueuedUsageCostRefresh(
             state.dirtySessionFiles.delete(file);
             state.readingSessionFiles.get(file)?.resolve();
             state.readingSessionFiles.delete(file);
+            state.waitingSessionFiles.delete(file);
           }
           state.runningSessionFiles = new Set();
           continue;
@@ -1036,7 +1111,7 @@ async function runQueuedUsageCostRefresh(
           state.pendingSessionFiles.set(file, null);
         }
       } finally {
-        release?.();
+        admission.releasePermit?.();
       }
     } while (hasWork());
   } finally {
