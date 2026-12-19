@@ -2,6 +2,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
+import { loadAgentIdentityFromWorkspaceAsync } from "../agents/identity-file.js";
 import { writeFixtureJson } from "../cli/cli-fixtures.test-support.js";
 import { readConfigFileSnapshot } from "../config/config.js";
 import { replaceConfigFile } from "../config/mutate.js";
@@ -240,6 +242,44 @@ describe("setupCommand", () => {
           await expect(fs.stat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
         }
         expect(await readInclude()).toBe(includeRaw);
+      });
+    },
+  );
+
+  it.each([true, false])(
+    "keeps other agents on the shared workspace root when moving a pinned system agent (configured: %s)",
+    async (configured) => {
+      await withSetupHome(async (home, { runtime, writeConfig, readConfig }) => {
+        const root = configured ? path.join(home, "teams") : undefined;
+        const support = root
+          ? path.join(root, "support")
+          : path.join(home, ".openclaw", "workspace-support");
+        await fs.mkdir(support, { recursive: true });
+        await fs.writeFile(
+          path.join(support, "IDENTITY.md"),
+          "# IDENTITY.md\n- Name: Support desk\n",
+        );
+        const workspace = path.join(home, "new-ops");
+        await writeConfig({
+          agents: {
+            ownership: "explicit",
+            defaults: { systemAgent: { agentId: "ops" }, workspace: root },
+            entries: { ops: { workspace: path.join(home, "ops") }, support: {} },
+          },
+          gateway: { mode: "local" },
+        });
+
+        await setupCommand({ workspace }, runtime);
+
+        const config = JSON.parse(await readConfig()) as OpenClawConfig;
+        const { agents } = config;
+        expect(agents?.entries?.ops?.workspace).toBe(workspace);
+        expect(agents?.defaults?.workspace).toBe(root);
+        const activeSupport = resolveAgentWorkspaceDir(config, "support");
+        expect(activeSupport).toBe(support);
+        await expect(loadAgentIdentityFromWorkspaceAsync(activeSupport)).resolves.toMatchObject({
+          name: "Support desk",
+        });
       });
     },
   );
