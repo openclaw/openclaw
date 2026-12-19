@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import type { Minimatch } from "minimatch";
-import { collectVitestTestFilters } from "../../scripts/lib/vitest-cli-mode.mts";
+import { collectVitestFileFilters } from "../../scripts/lib/vitest-cli-mode.mts";
 import {
   isPlainRepoRelativePath,
   narrowIncludePatterns,
@@ -177,7 +177,7 @@ function loadPatternListFromArgvForScope(
   options: { scopedDir?: string } = {},
 ): string[] | null {
   const scopedDir = normalizeScopedDir(options.scopedDir);
-  const patterns = collectVitestTestFilters(argv.slice(2))
+  const patterns = collectVitestFileFilters(argv.slice(2))
     .map(normalizeCliFileFilter)
     .map((value) => applyScopedDir(value, scopedDir))
     .filter(looksLikeCliIncludePattern)
@@ -243,7 +243,7 @@ export function matchesVitestCliSelection(
   ) {
     return false;
   }
-  const filters = collectVitestTestFilters(args).map(normalizeCliFileFilter);
+  const filters = collectVitestFileFilters(args).map(normalizeCliFileFilter);
   const dir = path.resolve(repoRoot, scopedDir);
   return (
     filters.length === 0 ||

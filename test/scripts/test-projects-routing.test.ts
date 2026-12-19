@@ -252,12 +252,12 @@ describe("test-projects args", () => {
     ]);
   });
 
-  it.each(["list", "related", "bench"])("preserves the native %s command", (command) => {
+  it("preserves the native list command", () => {
     const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
-    const [spec] = runSpecs([config, "--", command, "--run"]);
+    const [spec] = runSpecs([config, "--", "list", "--filesOnly"]);
     const args = spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length);
-    expect(args).toEqual(["--config", config, command, "--run"]);
-    expect(parseCLI(["vitest", ...args]).filter).not.toContain(command);
+    expect(args).toEqual(["--config", config, "list", "--filesOnly"]);
+    expect(parseCLI(["vitest", ...args]).filter).not.toContain("list");
   });
 
   it("keeps a native list destination out of project selection", () => {
@@ -290,28 +290,10 @@ describe("test-projects args", () => {
     ]);
   });
 
-  it("preserves related source operands through full-suite planning", () => {
-    const args = ["related", "src/update/launcher.ts", "--run"];
-    expect(parseArgs(args).targetArgs).toEqual([]);
-    const plans = buildFullSuiteVitestRunPlans(args);
-    expect(plans.length).toBeGreaterThan(0);
-    for (const plan of plans) {
-      expect(plan.forwardedArgs).toEqual(args);
-    }
-    const selections = resolveVitestRuntimeCliSelections(
-      "test/vitest/vitest.unit-src.config.ts",
-      args,
-      {},
-      false,
-    );
-    expect(resolveVitestPretestBuildMode(selections)).toBe("runtime");
-  });
-
   it.each([
     ["list", "--json"],
     ["list", "update-command-lease", "--filesOnly"],
-    ["bench", "subset", "--run"],
-  ])("keeps native full-suite operands unchanged: %j", (...args) => {
+  ])("keeps native full-suite list operands unchanged: %j", (...args) => {
     vi.stubEnv("OPENCLAW_TEST_PROJECTS_LEAF_SHARDS", "1");
     const plans = buildFullSuiteVitestRunPlans(args);
     expect(plans.length).toBeGreaterThan(0);
@@ -320,9 +302,20 @@ describe("test-projects args", () => {
     }
   });
 
-  it("preserves runnable config paths used as related sources", () => {
-    const args = ["related", "test/vitest/vitest.unit-fast-isolated.config.ts", "--run"];
-    expect(parseArgs(args)).toMatchObject({ targetArgs: [], nonTargetArgs: args });
+  it.each([["--staticParseConcurrency", "2"], ["--staticParseConcurrency=2"]])(
+    "preserves list after native option operands: %j",
+    (...option) => {
+      const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
+      const [spec] = runSpecs([config, "--", ...option, "list", "--filesOnly"]);
+      const args = spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length);
+      expect(args).toEqual(["--config", config, ...option, "list", "--filesOnly"]);
+      expect(parseCLI(["vitest", ...args]).options.staticParseConcurrency).toBe(2);
+    },
+  );
+
+  it("keeps a package-only list in the package-contract project", () => {
+    const [spec] = runSpecs([packageContractTestFiles[0]!, "--", "list", "--filesOnly"]);
+    expect(spec?.config).toBe("test/vitest/vitest.package-contract.config.ts");
   });
 
   it("keeps generated list filters out of optional option values", () => {
@@ -331,12 +324,6 @@ describe("test-projects args", () => {
     const parsed = parseCLI(["vitest", ...spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length)]);
     expect(parsed.options).toMatchObject({ changed: true, json: true });
     expect(parsed.filter).toContain(file);
-  });
-
-  it("keeps file-scoped related selection separate from source operands", () => {
-    const file = "src/commands/models.set.e2e.test.ts";
-    const args = ["related", "src/runtime.ts", "--run"];
-    expect(planRuns([file, "--", ...args])).toEqual([expectedPlan("e2e", [file], args)]);
   });
 
   it.each([["--watch", "false"], ["--no-watch"]])(

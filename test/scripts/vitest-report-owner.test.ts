@@ -107,84 +107,45 @@ it.for([
   },
 );
 
-it.for(["list", "related", "bench"])(
-  "rejects shared native %s JSON destinations before writing",
-  async (command, { expect, onTestFinished }) => {
-    const lifetime = createFixtureLifetime();
-    onTestFinished(() => lifetime.cleanup());
-    await lifetime.run(async () => {
-      const cwd = lifetime.createTempDir("native-json-destination-");
-      const output = path.join(cwd, "results.json");
-      fs.writeFileSync(output, "retained output");
-      const invocation = (config: string, destination = output) => ({
-        config,
-        args: [
-          "--config",
-          config,
-          command,
-          ...(command === "list"
-            ? [`--json=${destination}`]
-            : ["--run", "--reporter=json", `--outputFile=${destination}`]),
-        ],
-      });
-      await expect(
-        createVitestReportOwner(
-          [invocation("a.config.ts"), invocation("b.config.ts", "results.json")],
-          cwd,
-        ),
-      ).rejects.toThrow("require distinct report destinations");
-      if (command !== "list") {
-        await expect(
-          createVitestReportOwner(
-            ["a.config.ts", "b.config.ts"].map((config) => ({
-              config,
-              args: ["--config", config, command, "--run", `--outputFile.json=${output}`],
-            })),
-            cwd,
-          ),
-        ).rejects.toThrow("require distinct report destinations");
-      }
-      expect(text(output)).toBe("retained output");
-      await expect(
-        createVitestReportOwner(
-          [invocation("a.config.ts"), invocation("b.config.ts", path.join(cwd, "other.json"))],
-          cwd,
-        ),
-      ).resolves.toBeNull();
-      await expect(createVitestReportOwner([invocation("a.config.ts")], cwd)).resolves.toBeNull();
-      const log = vi.spyOn(console, "log").mockImplementation(() => {});
-      onTestFinished(() => log.mockRestore());
-      await expect(
-        createVitestReportOwner(
-          [invocation("a.config.ts"), invocation("b.config.ts")].map(({ config, args }) => ({
-            config,
-            args: [...args, "--help"],
-          })),
-          cwd,
-        ),
-      ).resolves.toBeNull();
-      expect(log).not.toHaveBeenCalled();
-      log.mockRestore();
-      if (command === "list") {
-        await expect(
-          createVitestReportOwner(
-            ["a.config.ts", "b.config.ts"].map((config) => ({
-              config,
-              args: ["--config", config, "list", "--json"],
-            })),
-            cwd,
-          ),
-        ).rejects.toThrow("JSON stdout requires one project");
-        await expect(
-          createVitestReportOwner(
-            [{ config: "a.config.ts", args: ["--config", "a.config.ts", "list", "--json"] }],
-            cwd,
-          ),
-        ).resolves.toBeNull();
-      }
+it("checks native list destinations before writing", async ({ expect, onTestFinished }) => {
+  const lifetime = createFixtureLifetime();
+  onTestFinished(() => lifetime.cleanup());
+  await lifetime.run(async () => {
+    const cwd = lifetime.createTempDir("native-json-destination-");
+    const output = path.join(cwd, "results.json");
+    fs.writeFileSync(output, "retained output");
+    const invocation = (config: string, destination = output) => ({
+      config,
+      args: ["--config", config, "list", `--json=${destination}`],
     });
-  },
-);
+    await expect(
+      createVitestReportOwner(
+        [invocation("a.config.ts"), invocation("b.config.ts", "results.json")],
+        cwd,
+      ),
+    ).rejects.toThrow("require distinct report destinations");
+    expect(text(output)).toBe("retained output");
+    await expect(
+      createVitestReportOwner(
+        [invocation("a.config.ts"), invocation("b.config.ts", path.join(cwd, "other.json"))],
+        cwd,
+      ),
+    ).resolves.toBeNull();
+    await expect(createVitestReportOwner([invocation("a.config.ts")], cwd)).resolves.toBeNull();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    onTestFinished(() => log.mockRestore());
+    await expect(
+      createVitestReportOwner(
+        [invocation("a.config.ts"), invocation("b.config.ts")].map(({ config, args }) => ({
+          config,
+          args: [...args, "--help"],
+        })),
+        cwd,
+      ),
+    ).resolves.toBeNull();
+    expect(log).not.toHaveBeenCalled();
+  });
+});
 
 describe.skipIf(process.platform === "win32")("native multi-invocation report ownership", () => {
   const cacheLifetime = createFixtureLifetime();
@@ -249,7 +210,7 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
     const result = await reports.run("serial", {
       entry: "projects",
       report: false,
-      nativeArgs: ["list", "--filesOnly"],
+      nativeArgs: ["--staticParseConcurrency", "2", "list", "--filesOnly"],
     });
     expect(result.code, result.stderr).toBe(0);
     expect(result.stdout).toContain("alpha.test.ts");
@@ -306,39 +267,15 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
   );
 
   reportTest(
-    "rejects related JSON reporter stdout before launching",
+    "rejects multiple project JSON tag listings before launching",
     async ({ expect, reports }) => {
       const result = await reports.run("serial", {
         entry: "projects",
         report: false,
-        nativeArgs: ["related", "covered.ts", "--run", "--reporter=json"],
+        nativeArgs: ["list", "--listTags=json"],
       });
       expect(result.code, result.stderr).toBe(2);
       expect(result.stderr).toContain("JSON stdout requires one project");
-      expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
-    },
-  );
-
-  reportTest.for([false, true])(
-    "preserves existing coverage output on a native project collision (explicit=%s)",
-    async (explicit, { expect, reports }) => {
-      const directory = path.join(reports.root, "coverage");
-      fs.mkdirSync(directory);
-      fs.writeFileSync(path.join(directory, "lcov.info"), "retained coverage");
-      const result = await reports.run("serial", {
-        entry: "projects",
-        report: false,
-        nativeArgs: [
-          "related",
-          "covered.ts",
-          "--run",
-          "--coverage",
-          ...(explicit ? [`--coverage.reportsDirectory=${directory}`] : []),
-        ],
-      });
-      expect(result.code, result.stderr).toBe(2);
-      expect(result.stderr).toContain("require distinct report destinations");
-      expect(text(directory, "lcov.info")).toBe("retained coverage");
       expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
     },
   );

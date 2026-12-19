@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CliOptions, JsonTestResults } from "vitest/node";
-import { hasNonRunVitestSubcommand, vitestOptionConsumesNextArg } from "./vitest-cli-mode.mts";
+import { getVitestSubcommand, vitestOptionConsumesNextArg } from "./vitest-cli-mode.mts";
 import { nativeHelpRequested, parseVitestExecutionArgs } from "./vitest-cli.mts";
 import { vitestInfrastructureExitCode } from "./vitest-outcome.mts";
 import type { VitestReportCapture } from "./vitest-report-capture.mts";
@@ -18,7 +18,6 @@ type Attempt = { json: string; blob: string; outcome?: VitestReportOutcome; erro
 
 const captureReporter = fileURLToPath(new URL("./vitest-report-capture.mts", import.meta.url));
 const reporterConfigModule = new URL("../../test/vitest/vitest.reporters.ts", import.meta.url).href;
-const listCommand = new Set(["list"]);
 const consoleReporters = new Set([
   "default",
   "verbose",
@@ -74,41 +73,21 @@ function caseInventory(reports: JsonTestResults[]) {
 }
 
 export async function createVitestReportOwner(invocations: Invocation[], cwd: string) {
-  if (invocations.length > 1 && invocations.some(({ args }) => hasNonRunVitestSubcommand(args))) {
+  if (
+    invocations.length > 1 &&
+    invocations.some(({ args }) => getVitestSubcommand(args) === "list")
+  ) {
     const { parseCLI } = await import("vitest/node");
-    const { coverageConfigDefaults } = await import("vitest/config");
     let jsonStdout = false;
     const destinations = invocations.flatMap(({ args }) => {
       if (nativeHelpRequested(args, parseCLI)) {
         return [];
       }
       const { options } = parseCLI(["vitest", ...args], { allowUnknownOptions: true });
-      const list = hasNonRunVitestSubcommand(args, listCommand);
-      const reporters = [options.reporter ?? [], options.reporters ?? []].flat();
-      const jsonOutput =
-        typeof options.outputFile === "string" ? options.outputFile : options.outputFile?.json;
-      jsonStdout ||= list
-        ? "json" in options && typeof options.json === "boolean"
-        : reporters.includes("json") && !jsonOutput;
-      const outputs = list
-        ? ["json" in options ? options.json : undefined]
-        : typeof options.outputFile === "string"
-          ? [options.outputFile]
-          : Object.values(options.outputFile ?? {});
-      const coverage = options.coverage;
-      if (
-        !list &&
-        coverage &&
-        coverage.enabled !== false &&
-        (coverage.enabled || coverage.reportsDirectory)
-      ) {
-        outputs.push(coverage.reportsDirectory ?? coverageConfigDefaults.reportsDirectory);
-      }
-      return outputs.flatMap((output) =>
-        typeof output === "string" && output
-          ? [path.resolve(cwd, options.root ?? ".", output)]
-          : [],
-      );
+      jsonStdout ||= ("json" in options && options.json === true) || options.listTags === "json";
+      return "json" in options && typeof options.json === "string" && options.json
+        ? [path.resolve(cwd, options.root ?? ".", options.json)]
+        : [];
     });
     assert(
       !jsonStdout,
@@ -117,10 +96,11 @@ export async function createVitestReportOwner(invocations: Invocation[], cwd: st
     assert.equal(
       new Set(destinations).size,
       destinations.length,
-      "Native subcommands across multiple projects require distinct report destinations. Run each project separately.",
+      "Native lists across multiple projects require distinct report destinations. Run each project separately.",
     );
     return null;
   }
+
   if (
     invocations.length < 2 ||
     invocations.some(({ args }) => args[0] !== "run") ||

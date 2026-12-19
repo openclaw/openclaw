@@ -31,7 +31,6 @@ import { createVitestCacheSlots, resolveVitestCacheRoot } from "./lib/vitest-cac
 import {
   hasNonRunVitestSubcommand,
   collectVitestFileFilters,
-  getVitestSubcommand,
   replaceVitestFileFilters,
   resolveBooleanModeFlag,
   resolveExplicitVitestMode,
@@ -580,7 +579,7 @@ function isToolingDockerTestTarget(target: string): boolean {
 }
 
 export function resolveImplicitVitestArgs(argv: string[], cwd = process.cwd()): string[] {
-  if (hasExplicitVitestConfigArg(argv) || getVitestSubcommand(argv) === "related") {
+  if (hasExplicitVitestConfigArg(argv)) {
     return argv;
   }
   const separatorIndex = argv.indexOf("--");
@@ -1163,7 +1162,7 @@ export async function runVitest(
   const canonicalRootRun =
     execution &&
     !hasAlternateVitestRootArg(vitestArgs) &&
-    (!hasNonRunVitestSubcommand(vitestArgs) || getVitestSubcommand(vitestArgs) === "related") &&
+    !hasNonRunVitestSubcommand(vitestArgs) &&
     !hasExplicitDisabledRunFlag(vitestArgs);
   const canonicalSelection = canonicalRootRun && !hasExplicitVitestProjectArg(vitestArgs);
   const invocationEnv =

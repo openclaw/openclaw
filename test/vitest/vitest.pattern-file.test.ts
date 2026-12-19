@@ -78,26 +78,6 @@ it("plans Node CI test ownership before dependencies are installed", () => {
 const infraFile = "src/infra/example.test.ts";
 const absoluteInfra = path.resolve(import.meta.dirname, "../..", infraFile);
 const helperFile = "ui/src/helper.ts";
-it.each(["src/update/launcher.ts", path.resolve("src/update/launcher.ts")])(
-  "keeps the test inventory for related source %s",
-  (source) => {
-    const include = ["src/**/*.test.ts"];
-    const args = ["--config", "test/vitest/vitest.unit-src.config.ts", "related", source, "--run"];
-    expect(cli.narrowIncludePatternsForCli(include, ["node", "vitest", ...args])).toBeNull();
-    expect(
-      cli.matchesVitestCliSelection("src/entry.release-launcher.test.ts", include, args, "", {}),
-    ).toBe(true);
-    expect(
-      cli.matchesVitestCliSelection(
-        "src/entry.release-launcher.test.ts",
-        include,
-        [...args, "--exclude", "src/entry.release-launcher.test.ts"],
-        "",
-        {},
-      ),
-    ).toBe(false);
-  },
-);
 const uiOwner = ["ui/src/**/" + cliPatterns.nonBrowserTestBasenamePattern];
 it.each([
   [infraFile, ["src/infra/**/*.test.ts"], absoluteInfra, true],

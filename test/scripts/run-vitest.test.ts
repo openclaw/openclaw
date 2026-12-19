@@ -7,7 +7,7 @@ import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseCLI } from "vitest/node";
-import * as buildPrerequisites from "../../scripts/lib/vitest-build-prerequisites.mts";
+import { resolveVitestCliEntry } from "../../scripts/lib/vitest-build-prerequisites.mts";
 import {
   DEFAULT_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS,
   resolveDefaultVitestNoOutputTimeoutMs,
@@ -246,7 +246,7 @@ describe("scripts/run-vitest", () => {
       pnpmArgs: [
         "exec",
         "node",
-        buildPrerequisites.resolveVitestCliEntry(),
+        resolveVitestCliEntry(),
         "run",
         "--config",
         config,
@@ -455,7 +455,7 @@ registerHooks({resolve(specifier, context, nextResolve) {
         throw new Error("must use hydrated modules");
       });
       expect(
-        buildPrerequisites.resolveVitestCliEntry({
+        resolveVitestCliEntry({
           baseDir: "/repo",
           env: { [key]: modulesDir },
           fsImpl: {
@@ -616,46 +616,6 @@ registerHooks({resolve(specifier, context, nextResolve) {
       expect(resolveMissingExplicitTestFiles(argv, "/repo", { existsSync: () => false })).toEqual(
         [],
       );
-    }
-  });
-
-  it("keeps missing related source operands visible to validation", () => {
-    expect(
-      resolveMissingExplicitTestFiles(["related", "src/missing-source.ts", "--run"], "/repo", {
-        existsSync: () => false,
-      }),
-    ).toEqual(["src/missing-source.ts"]);
-  });
-
-  it("does not infer a test config from a related source operand", () => {
-    const args = ["related", "test/scripts/run-vitest.test.ts", "--run"];
-    expect(resolveImplicitVitestArgs(args)).toEqual(args);
-  });
-
-  it("prepares declared runtime prerequisites for direct related runs", async () => {
-    const previousExitCode = process.exitCode;
-    const prepare = vi
-      .spyOn(buildPrerequisites, "prepareVitestRuntime")
-      .mockRejectedValue(new Error("direct related runtime preparation"));
-    const command = vi.spyOn(testRuntime, "resolveVitestTestCommand").mockImplementation(() => {
-      throw new Error("test launched without runtime preparation");
-    });
-    try {
-      await expect(
-        runVitest(vi.fn(), [
-          "--config",
-          "test/vitest/vitest.unit-src.config.ts",
-          "related",
-          "src/update/launcher.ts",
-          "--run",
-          "--maxWorkers=1",
-          "--testNamePattern=^no-matching-related-case$",
-        ]),
-      ).rejects.toThrow("direct related runtime preparation");
-    } finally {
-      prepare.mockRestore();
-      command.mockRestore();
-      process.exitCode = previousExitCode;
     }
   });
 

@@ -1594,15 +1594,6 @@ describe("test-projects build admission", () => {
   it.skipIf(process.platform === "win32").each(["related", "bench"])(
     "keeps %s on native Vite cache with scheduled transforms",
     async (command) => {
-      const compiler = createControlledWorkerCompiler(
-        tempDirs.make("native-command-"),
-        process.env,
-      );
-      commands.prepare.mockImplementation((invocation) =>
-        path.basename(invocation.args[0]) === "vitest-worker-compiler.mts"
-          ? runCliCommand({ ...invocation, args: compiler.args(invocation.args[1]) })
-          : Promise.resolve(0),
-      );
       vi.stubEnv("CI", "1");
       vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE", "1");
       vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE_PATH", "");
@@ -1610,7 +1601,6 @@ describe("test-projects build admission", () => {
       vi.stubEnv("OPENCLAW_VITEST_OBSERVATION_DIR", "");
       await start([configPath("unit-fast"), "--", command]);
       await expectPassed();
-      expect(compiler.read()).toHaveLength(1);
       expect(commands.reader).toHaveBeenCalledOnce();
       const env = commands.reader.mock.calls[0]![0].env;
       expect(env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR).toBeUndefined();

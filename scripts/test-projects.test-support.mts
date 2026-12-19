@@ -138,7 +138,6 @@ import {
   appendVitestFileFilters,
   collectVitestFileFilters,
   getVitestSubcommand,
-  hasNonRunVitestSubcommand,
   replaceVitestFileFilters,
   resolveBooleanModeFlag,
   vitestOptionConsumesNextArg,
@@ -4391,7 +4390,7 @@ export function createVitestArgs(
     "node",
     ...resolveVitestNodeArgs(params.env),
     resolveVitestCliEntry(),
-    ...(params.watchMode || hasNonRunVitestSubcommand(params.forwardedArgs) ? [] : ["run"]),
+    ...(params.watchMode || getVitestSubcommand(params.forwardedArgs) === "list" ? [] : ["run"]),
     "--config",
     params.config,
     ...(params.config === UI_E2E_VITEST_CONFIG ? ["--configLoader", "runner"] : []),
@@ -4432,11 +4431,7 @@ export function parseTestProjectsArgs(args: string[], cwd = process.cwd()) {
       forwardedArgs.push(next!);
       nonTargetArgs.push(arg, next!);
       index++;
-    } else if (
-      !passthrough &&
-      isPathLikeTargetArg(arg, cwd) &&
-      getVitestSubcommand(nonTargetArgs) !== "related"
-    ) {
+    } else if (!passthrough && isPathLikeTargetArg(arg, cwd)) {
       targetArgs.push(arg);
     } else {
       nonTargetArgs.push(arg);
@@ -4551,7 +4546,7 @@ export function buildVitestRunPlans(
     classifiedTargets.some(({ kind }) => kind === "e2e") ||
     (!explicitConfigTargets.includes(PACKAGE_CONTRACT_VITEST_CONFIG) &&
       hasPackageFileTarget &&
-      collectVitestFileFilters(["run", ...nonTargetArgs]).length > 0);
+      collectVitestFileFilters(nonTargetArgs).length > 0);
   if (
     explicitConfigTargets.every(isVitestConfigFileTarget) &&
     impliedDatabaseWorkerTargets.length === 0
@@ -4779,12 +4774,11 @@ export function buildVitestRunPlans(
     }
     const config = VITEST_CONFIG_BY_KIND[kind] ?? DEFAULT_VITEST_CONFIG;
     const useCliTargetArgs =
-      getVitestSubcommand(nonTargetArgs) !== "related" &&
-      (kind === "e2e" ||
-        kind === "packageContract" ||
-        grouped.every((targetArg) => isCanonicalAgentOwnerDirectoryTarget(targetArg, cwd)) ||
-        (kind === "default" &&
-          grouped.every((targetArg) => isTestFileTarget(toRepoRelativeTarget(targetArg, cwd)))));
+      kind === "e2e" ||
+      kind === "packageContract" ||
+      grouped.every((targetArg) => isCanonicalAgentOwnerDirectoryTarget(targetArg, cwd)) ||
+      (kind === "default" &&
+        grouped.every((targetArg) => isTestFileTarget(toRepoRelativeTarget(targetArg, cwd))));
     const useWholeConfigTarget = grouped.some((targetArg) =>
       shouldUseWholeConfigTarget(kind, targetArg, cwd),
     );
@@ -4904,7 +4898,7 @@ export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()
           shard.config === FULL_EXTENSIONS_VITEST_CONFIG));
     const configs = expandShard ? shard.projects : [shard.config];
     return configs.flatMap((config) => {
-      if (expandShard && targetArgs.length === 0 && !hasNonRunVitestSubcommand(forwardedArgs)) {
+      if (expandShard && targetArgs.length === 0 && getVitestSubcommand(forwardedArgs) !== "list") {
         let chunks: string[][] | null = null;
         if (config === AGENTS_CORE_VITEST_CONFIG) {
           chunks = splitTargetChunks(

@@ -329,12 +329,6 @@ describe("isolated Vitest admission", () => {
       expect(() => admitArgs(args, tracked)).toThrow();
     }
   });
-
-  it("does not treat related source operands as an empty whole-UI selection", () => {
-    expect(() =>
-      admitArgs(["--run", "related", "src/input.ts", "--config", uiConfig], new Set([uiConfig])),
-    ).toThrow("Isolated test target");
-  });
   it.each(["node", "bun"] as const)(
     "fixes isolation limits and exact %s bindings/environment",
     (runtime) => {

@@ -39,6 +39,7 @@ const VITEST_OPTIONS_WITH_VALUE = new Set([
   "--shard",
   "--silent",
   "--slowTestThreshold",
+  "--staticParseConcurrency",
   "--tagsFilter",
   "--teardownTimeout",
   "--testNamePattern",
@@ -122,10 +123,6 @@ export function hasNonRunVitestSubcommand(
 export function collectVitestFileFilters(argv: string[]): string[] {
   const values = [...vitestPositionals(argv)].map((index) => argv[index]!);
   return values[0] && VITEST_SUBCOMMANDS.has(values[0]) ? values.slice(1) : values;
-}
-
-export function collectVitestTestFilters(argv: string[]): string[] {
-  return getVitestSubcommand(argv) === "related" ? [] : collectVitestFileFilters(argv);
 }
 
 export function appendVitestFileFilters(args: string[], files: string[]): string[] {
