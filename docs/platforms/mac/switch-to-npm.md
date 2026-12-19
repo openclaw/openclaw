@@ -19,10 +19,14 @@ terminal command. `<state>` below is `~/.openclaw`; for a named profile, use
 
 ## Handoff steps
 
-1. **Back up.**
+1. **Back up and note the Gateway version.**
    [Create a verified backup](/cli/update/repair-and-recovery#before-updating-create-a-verified-backup).
    Removing the LaunchAgent drops its environment, so move any settings that
-   exist only there into your config or `<state>/.env` first.
+   exist only there into your config or `<state>/.env` first. While the app's
+   Gateway is still running, run `openclaw gateway status --deep --require-rpc`
+   and note its `Gateway version`. Step 4 installs that exact version so the npm
+   CLI can read your existing state. Stop if the command can't verify the
+   version.
 
 2. **Quit OpenClaw.app, then remove its service.**
 
@@ -48,12 +52,15 @@ terminal command. `<state>` below is `~/.openclaw`; for a named profile, use
 4. **Install the npm CLI.**
 
    ```bash
-   curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install.sh | bash -s -- --install-method npm --no-onboard
+   curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install.sh | OPENCLAW_BETA=0 bash -s -- --install-method npm --no-onboard --version <gateway-version>
    ```
 
-   The installer runs `openclaw doctor --fix` against your existing state. If the
-   new version is newer than OpenClaw.app, update the app too so it can read that
-   state; see [Version compatibility](/platforms/mac/bundled-gateway#version-compatibility).
+   Replace `<gateway-version>` with the version from step 1. An older npm release
+   cannot read state the app's Gateway already migrated. The installer runs
+   `openclaw doctor --fix` against your existing state. After step 7,
+   `openclaw update` updates on your configured channel; if that installs a
+   release newer than OpenClaw.app, update the app too. See
+   [Version compatibility](/platforms/mac/bundled-gateway#version-compatibility).
 
 5. **Install and start the npm Gateway service.** Open a new terminal so it
    picks up the installer's `PATH` changes. Run `command -v openclaw` and check
