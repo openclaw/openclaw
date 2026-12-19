@@ -342,6 +342,13 @@ it.each(["ok", "failed", "missing-command-result"] as const)(
       "agent.wait",
       "stop",
     ]);
+    expect(call).toHaveBeenCalledWith(
+      "agent",
+      expect.objectContaining({
+        message: expect.stringContaining("Do not ask for approval in chat"),
+      }),
+      expect.anything(),
+    );
     expect(stopGateway).toHaveBeenCalledWith(outcome !== "ok");
     expect(call).toHaveBeenCalledWith("chat.abort", { runId, sessionKey }, { timeoutMs: 10_000 });
   },

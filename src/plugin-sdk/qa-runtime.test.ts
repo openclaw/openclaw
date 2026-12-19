@@ -6,6 +6,7 @@ import { Command } from "commander";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { unstubGlobalsAndEnvs } from "../test-utils/mock-cleanup.js";
 import type {
   LiveTransportQaCliRegistrationOptions,
   QaDockerFetchLike,
@@ -51,10 +52,7 @@ beforeEach(async () => {
   module = await import("./qa-runtime.js");
 });
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
-});
+afterEach(unstubGlobalsAndEnvs);
 
 async function occupyLoopbackPort(): Promise<{ close: () => Promise<void>; port: number }> {
   const server = createServer();
