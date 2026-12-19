@@ -91,7 +91,7 @@ const CODEX_RUNTIME_GUIDANCE = [
 ];
 
 const CODEX_CODE_MODE_READ_GUIDANCE =
-  "Search with `rg` or `rg --files` when available. Batch independent reads in one `functions.exec` with `Promise.allSettled`; keep dependent, mutating, or approval-gated steps sequential.";
+  "Search with `rg` or `rg --files` when available. Batch independent reads only when their tools are callable from Code Mode. Keep dependent, mutating, or approval-gated steps sequential.";
 
 const CODEX_NATIVE_TOOL_GUIDANCE = [
   "Shell command text is code: `JSON.stringify()` is not shell escaping, and backticks or `$()` in `cmd` still execute. Never repurpose `$HOME` or `$CODEX_HOME`.",
