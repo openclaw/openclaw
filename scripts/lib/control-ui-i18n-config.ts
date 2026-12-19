@@ -25,6 +25,7 @@ const LANGUAGE_LABELS = new Map([
   ["ru", "Russian"],
   ["sv", "Swedish"],
   ["ca", "Catalan"],
+  ["sl", "Slovenian"],
   ["de", "German"],
   ["es", "Spanish"],
 ]);

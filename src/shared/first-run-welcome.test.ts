@@ -15,6 +15,9 @@ test("every saved welcome title starts with one lobster before its localized wor
     expect(title, locale).toMatch(/^🦞 (?!🦞)\S/u);
   }
   expect(firstRunWelcomeCopy("ja-JP", "Molty").title).toBe("🦞 OpenClaw へようこそ");
+  expect(firstRunWelcomeCopy("sl", "Molty").intro).toBe(
+    "Živjo, sem Molty, tvoj agent OpenClaw. Pomagam ti lahko neposredno ali pa zate ustvarim druge agente.",
+  );
 });
 
 const card: ClawHubRecommendation = {

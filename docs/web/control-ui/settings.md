@@ -207,9 +207,12 @@ The **Session** section saves the **Default session** for this Gateway in this b
 
 The Control UI picks a language from your browser locale. Override it in **Settings → Appearance → Language**.
 
-- Supported locales: `en`, `ar`, `ca`, `de`, `es`, `fa`, `fr`, `hi`, `id`, `it`, `ja-JP`, `ko`, `nl`, `pl`, `pt-BR`, `ru`, `sv`, `th`, `tr`, `uk`, `vi`, `zh-CN`, `zh-TW`
-- The choice is saved in the browser. New agents use the selected language for their greeting; existing messages are not translated.
-- Missing translations fall back to English.
+- Supported locales: `en`, `ar`, `ca`, `de`, `es`, `fa`, `fr`, `hi`, `id`, `it`, `ja-JP`, `ko`, `nl`, `pl`, `pt-BR`, `ru`, `sl`, `sv`, `th`, `tr`, `uk`, `vi`, `zh-CN`, `zh-TW`
+- Non-English translations are lazy-loaded in the browser.
+- The selected locale is saved in browser storage and reused on future visits. When you create an agent, its saved greeting and first role question use the language selected at creation. Changing the language does not translate existing messages.
+- Missing translation keys fall back to English. Slovenian (`sl`) uses English until its first post-merge locale refresh completes.
+
+Docs translations are generated for the same non-English locale set except Catalan and Slovenian, including Swedish (`sv`) once its first translation refresh completes. The custom docs website supports these locales, including Thai (`th`) and Persian (`fa`).
 
 ## Appearance themes
 
