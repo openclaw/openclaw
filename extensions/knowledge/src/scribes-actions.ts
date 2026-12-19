@@ -190,6 +190,7 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
     sources: [...defaultOptions("memory").sources, "sessions"],
   });
   const text = setupPrompt(setup);
+  let unfinished: MemoryImportError | undefined;
   for (const { id } of agents) {
     const incomplete = () => failure(id, "importIncomplete");
     try {
@@ -221,17 +222,20 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
         if (result.status === "timeout" && result.endedAt === undefined) {
           continue;
         }
-        if (
-          result.status !== "ok" ||
-          statusFromText(result.terminalReply?.text ?? "")?.state !== "done"
-        ) {
+        if (result.status !== "ok") {
           throw incomplete();
+        }
+        if (statusFromText(result.terminalReply?.text ?? "")?.state !== "done") {
+          unfinished ??= incomplete();
         }
         break;
       }
     } catch (error) {
       throw error instanceof MissingScribeTools ? failure(id, "importTools") : incomplete();
     }
+  }
+  if (unfinished) {
+    throw unfinished;
   }
 }
 

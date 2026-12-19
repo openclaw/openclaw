@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { copyFile, readFile, readlink, symlink, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { listDirectoryTreeStrictSync } from "openclaw/plugin-sdk/file-access-runtime";
 import { buildSessionEntry } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import * as memoryHistory from "openclaw/plugin-sdk/memory-host-search";
@@ -9,13 +10,16 @@ import { expect, it, vi } from "vitest";
 import { contract } from "./contract.js";
 import { SqliteIdentityStore } from "./identity-store.js";
 import { importMemoryHistorySource } from "./memory-history-import.js";
+import type { Page } from "./page-context.js";
 import {
   deriveMemoryFlushRequestId,
   type ConversationSourceWindow,
 } from "./publication-request-id.js";
 import type { RememberInput } from "./remember-contract.js";
 import { claimPayload } from "./remember.js";
+import { importAgentMemories } from "./scribes-actions.js";
 import { createKnowledgeService } from "./service.js";
+import { StorageClient } from "./storage-client.js";
 import { StorageIngestion } from "./storage-ingestion.js";
 import { canonical } from "./storage-types.js";
 import { KnowledgeStorage } from "./storage.js";
@@ -24,6 +28,8 @@ import {
   accessFor,
   afterTest,
   defaultOrder,
+  type HostApiOptions,
+  operatorContext,
   storeFixture,
   toolContext,
   useTestTempDirs,
@@ -39,9 +45,10 @@ const fence = ({ id, revision, hash }: SavedRevision) => ({
   expectedHash: hash,
 });
 
-async function fixture() {
+async function fixture(options: HostApiOptions = {}) {
   const f = await storeFixture(tempDirs.make("knowledge-remember-"), {
     policy: { writesEnabled: true, operatorRead: true },
+    ...options,
   });
   const service = createKnowledgeService(f.api),
     owner = toolContext(f.api);
@@ -149,8 +156,12 @@ it("covers a verified empty history source without publishing, but rejects an in
   }
 });
 
-async function historyFixture(lines: string[], sourcePath = "sessions/main/harbor.jsonl") {
-  const f = await fixture();
+async function historyFixture(
+  lines: string[],
+  sourcePath = "sessions/main/harbor.jsonl",
+  options: HostApiOptions = {},
+) {
+  const f = await fixture(options);
   f.owner.tool.sessionKey = "agent:main:history-import";
   const state: {
     lines: string[];
@@ -447,6 +458,139 @@ it("keeps a disappeared partially published source incomplete on retry (fake mod
   await expect(f.run()).resolves.toMatchObject({ complete: true });
   expect(f.complete.mock.calls[0]![0].messages[0]!.content).not.toContain("Harbor fact 0.");
   expect((await f.claims()).total).toBe(25);
+});
+
+it("automatic switch retry reaches the pending shared-store owner (fake model control flow)", async () => {
+  const f = await historyFixture(
+    Array.from({ length: 25 }, (_, i) => `User: Harbor fact ${i}.`),
+    "sessions/main/harbor.jsonl",
+    {
+      agents: ["main", "research"],
+      stores: { team: { agents: ["main", "research"] } },
+      binding: "named:team",
+    },
+  );
+  vi.mocked(memoryHistory.openMemoryHistoryReader).mockImplementation(async ({ agentId }) => ({
+    ...f.sourceReader,
+    listSources: async () => [
+      {
+        providerId: "memory-core",
+        id: `sessions/${agentId}/harbor.jsonl`,
+        revision: "sqlite:first",
+      },
+    ],
+  }));
+  Object.assign(f.api.runtime.state, {
+    openKeyedStoreV2: () => ({ lookupMany: async () => [] }),
+  });
+  let interrupted = false;
+  const resumes: { agent: string; requestId: string }[] = [];
+  const original = Object.getOwnPropertyDescriptor(StorageClient.prototype, "call")!
+    .value as StorageClient["call"];
+  using calls = vi.spyOn(StorageClient.prototype, "call");
+  calls.mockImplementation(function (this: StorageClient, op, caller, ...args) {
+    const input = args[0];
+    if (op === "resume" && input && "requestId" in input) {
+      resumes.push({ agent: caller.agentId, requestId: input.requestId });
+    }
+    if (
+      !interrupted &&
+      caller.agentId === "research" &&
+      op === "finishConversation" &&
+      input &&
+      "recoverOnly" in input &&
+      input.sourceWindow &&
+      input.sourceWindow.start > 0
+    ) {
+      interrupted = true;
+      return f
+        .stopAt("after-accept")
+        .finishConversation(
+          input.input,
+          caller,
+          input.listedAt,
+          input.recoverOnly,
+          input.sourceWindow,
+          input.lessonAttributions,
+        );
+    }
+    return original.bind(this)(op, caller, ...args);
+  });
+  const attempts: string[] = [];
+  const failures: string[] = [];
+  const runs = new Map<string, Promise<unknown>>();
+  const workspace = tempDirs.make("knowledge-switch-workspace-");
+  const host = {
+    agents: {
+      rows: [
+        { id: "main", name: "Main" },
+        { id: "research", name: "Research" },
+      ],
+    },
+    sessions: {
+      create: async ({ agentId }: { agentId: string }) => `agent:${agentId}:dock:${randomUUID()}`,
+    },
+    request: async (method: string, params: Record<string, unknown>) => {
+      if (method === "chat.send") {
+        const agentId = String(params.agentId);
+        f.state.lines = Array.from({ length: 25 }, (_, i) => `User: ${agentId} harbor fact ${i}.`);
+        attempts.push(agentId);
+        const context = toolContext(f.api, agentId);
+        context.tool.sessionKey = params.sessionKey;
+        context.tool.workspaceDir = workspace;
+        context.tool.toolBindings = params.toolBindings;
+        const runId = randomUUID();
+        runs.set(
+          runId,
+          Promise.resolve(
+            f.service.memory_import_progress({ operation: "check", files: [] }, context),
+          ).then(
+            ({ nextAction }) => ({
+              status: "ok",
+              terminalReply: { text: `Scribe status: ${nextAction ? "needs attention" : "done"}` },
+            }),
+            (error: unknown) => {
+              failures.push(`${agentId}: ${String(error)}`);
+              return { status: "ok", terminalReply: { text: "Scribe status: needs attention" } };
+            },
+          ),
+        );
+        return { runId };
+      }
+      if (method === "agent.wait") {
+        return runs.get(String(params.runId));
+      }
+      throw new Error(method);
+    },
+  } as unknown as ControlUiHost;
+  const base = {
+    invoke: async (op: string) =>
+      op === "stores_snapshot"
+        ? f.service.stores_snapshot({}, operatorContext(f.api))
+        : { missing: [] },
+  } as unknown as Page["base"];
+  const runSwitch = () => importAgentMemories(host, base);
+  await expect(runSwitch()).rejects.toThrow("Research couldn’t finish copying memories");
+  const other = { ...f.access, agentId: "research" };
+  const progress = await f.runtime.client.call("historyImportProgress", other, {
+    sourcePath: "sessions/research/harbor.jsonl",
+  });
+  expect(progress.published?.sourceWindow.complete).toBe(false);
+  expect(progress.pendingRequestId).toBeTruthy();
+  await expect(runSwitch()).rejects.toThrow("Main couldn’t finish copying memories");
+  expect(failures[1]).toContain("publication pending or conflicted");
+  expect(attempts).toEqual(["main", "research", "main", "research"]);
+  expect(resumes).toEqual([{ agent: "research", requestId: progress.pendingRequestId }]);
+  expect(
+    (
+      await f.runtime.client.call("mutation", other, {
+        requestId: progress.pendingRequestId!,
+        includeFiles: false,
+      })
+    ).receipt?.state,
+  ).toBe("published");
+  await expect(runSwitch()).resolves.toBeUndefined();
+  expect((await f.claims()).total).toBe(50);
 });
 
 it("lets the owning agent recover an accepted history window in a shared store", async () => {

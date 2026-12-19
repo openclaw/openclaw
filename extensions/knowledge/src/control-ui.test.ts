@@ -211,10 +211,22 @@ it.each([
 );
 
 it.each([
-  { name: "Birch Grove", identityName: "birch", snapshotName: "birch", label: "Birch Grove" },
-  { name: " ", identityName: undefined, snapshotName: "birch", label: "An agent" },
-  { name: undefined, identityName: undefined, snapshotName: "Birch Grove", label: "Birch Grove" },
-])("describes partial import failures ($name)", async (scenario) => {
+  {
+    name: "Birch Grove",
+    identityName: "birch",
+    snapshotName: "birch",
+    label: "Birch Grove",
+    status: "ok",
+  },
+  { name: " ", identityName: undefined, snapshotName: "birch", label: "An agent", status: "error" },
+  {
+    name: undefined,
+    identityName: undefined,
+    snapshotName: "Birch Grove",
+    label: "Birch Grove",
+    status: "timeout",
+  },
+])("describes partial import failures ($name, $status)", async (scenario) => {
   const { name, identityName, snapshotName, label } = scenario;
   const { host, registerAction } = mountView({});
   const action = registerAction.mock.calls.find(([entry]) => entry.id === "import-memory")![0];
@@ -228,7 +240,7 @@ it.each([
         result:
           params.actionId === "stores_snapshot"
             ? {
-                agents: ["ember", "birch"].map((id) => ({
+                agents: ["ember", "birch", "cedar"].map((id) => ({
                   id,
                   name: id === "birch" ? snapshotName : id,
                   binding: `agent:${id}`,
@@ -257,8 +269,12 @@ it.each([
         queued = false;
         return { status: "pending" };
       }
-      const state = params.runId === "ember" ? "done" : "needs attention";
-      return { status: "ok", terminalReply: { text: `Scribe status: ${state} — Files checked.` } };
+      const state = params.runId === "birch" ? "needs attention" : "done";
+      return {
+        status: params.runId === "birch" ? scenario.status : "ok",
+        endedAt: 42,
+        terminalReply: { text: `Scribe status: ${state} — Files checked.` },
+      };
     }
     throw new Error(method);
   };
@@ -275,16 +291,18 @@ it.each([
     action.run({ agentId: "ember", sessionKey: "main", host: target, signal: host.signal }),
   ).rejects.toThrow(`${label} couldn’t finish copying memories`);
   expect(sends).toMatchObject(
-    ["ember", "birch"].map((agentId) => ({
-      agentId,
-      sessionKey: `agent:${agentId}:dock:new`,
-      toolBindings: {
-        knowledge_scribe: {
-          kind: "memory",
-          sources: ["memory-md", "lancedb", "daily-notes", "sessions"],
+    (scenario.status === "ok" ? ["ember", "birch", "cedar"] : ["ember", "birch"]).map(
+      (agentId) => ({
+        agentId,
+        sessionKey: `agent:${agentId}:dock:new`,
+        toolBindings: {
+          knowledge_scribe: {
+            kind: "memory",
+            sources: ["memory-md", "lancedb", "daily-notes", "sessions"],
+          },
         },
-      },
-    })),
+      }),
+    ),
   );
 });
 
