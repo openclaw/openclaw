@@ -211,7 +211,9 @@ export async function channelsRemoveCommand(
       await persistChannelPluginConfig({
         cfg: removal.value.nextConfig,
         pluginInstalled: false,
-        writeOptions: writeSnapshot.writeOptions,
+        writeOptions: deleteConfig
+          ? { ...writeSnapshot.writeOptions, allowConfigSizeDrop: true }
+          : writeSnapshot.writeOptions,
         baseHash: writeSnapshot.snapshot.hash,
         runtime,
       });
