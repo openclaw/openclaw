@@ -69,6 +69,7 @@ import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { createOpenClawIdAuthority } from "./authority.js";
 import { createCeremonyRelay } from "./ceremony-relay.js";
 import { clawOriginOfRecord } from "./claw-origin.js";
+import * as clawStore from "./claw-store.js";
 import { readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import { fullClaw } from "./claw-store.test-support.js";
 import {
@@ -2254,6 +2255,69 @@ it("forgets a retired v2 installation on startup and accepts ordinary setup agai
     await service.stop();
   }
 });
+
+for (const outcome of ["rejected", "acknowledgement lost"] as const) {
+  it(`recovers a retired v2 installation after a clear failure: ${outcome}`, async ({ state }) => {
+    state.applyEnv();
+    const f = liveFixture(state.stateDir);
+    let service = f.open();
+    try {
+      await enrollFirstOwner(f, service);
+      await service.stop();
+      await closeOpenClawStateDatabaseAsync();
+      const acquire = vi.fn(async () => ({ status: "unlinked" }) as const);
+      let lease: ReturnType<typeof createRegistrationLease>;
+      f.inputs.exclusiveRegistration = (signer) => {
+        lease = createRegistrationLease({
+          signer,
+          audience: "local.test",
+          retryMs: 250,
+          transport: { challenge: async () => digest(7), lease: acquire },
+        });
+        return lease;
+      };
+      const clear = clawStore.clearStoredClaw;
+      let blocked = outcome === "rejected";
+      using attempts = vi.spyOn(clawStore, "clearStoredClaw").mockImplementation(async (guard) => {
+        if (blocked) {
+          throw new Error("storage unavailable");
+        }
+        await clear(guard);
+        if (outcome === "acknowledgement lost") {
+          throw new Error("acknowledgement lost");
+        }
+      });
+      service = f.open();
+      const restored = (await service.liveAuthority())!;
+      lease!.start();
+      if (blocked) {
+        await vi.waitFor(() =>
+          expect(service.status()).toMatchObject({
+            state: "failed",
+            reason: expect.stringMatching(/unlink/i),
+          }),
+        );
+        expect((await readStoredClaw())?.claw_id).toBe(f.identity.clawId);
+        expect(await restored.setupKey(f.connection)).toBeNull();
+        blocked = false;
+      }
+      await vi.waitFor(
+        async () => {
+          expect(await service.linkSummary()).toEqual({ version: 2, linked: false });
+        },
+        { timeout: 5000 },
+      );
+      expect(await readStoredClaw()).toBeUndefined();
+      expect(await restored.setupKey(f.connection)).not.toBeNull();
+      expect(acquire).toHaveBeenCalledOnce();
+      if (outcome === "acknowledgement lost") {
+        expect(attempts).toHaveBeenCalledOnce();
+      }
+    } finally {
+      await service.stop();
+    }
+  });
+}
 
 it("delivers a saved kit-use notice when the restarted Gateway acquires registration", async ({
   state,
