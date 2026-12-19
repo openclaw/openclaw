@@ -15,7 +15,7 @@ Run `openclaw automations --help` for the full command surface. See [Automations
 </Tip>
 
 <Note>
-With `operator.write`, owners can run, edit, pause, resume or remove their jobs. Creation and managing other jobs require `operator.admin`. CLI scratch commands still request `operator.admin`; direct owner scratch writes require `operator.write`. Command jobs run in the Gateway, not through agent `tools.exec` or its approvals.
+Starting in `2026.12.18-beta.1`, owners with `operator.write` can run, edit, pause, resume, or remove their jobs from the CLI. Earlier releases (including `2026.12.15`) request `operator.admin` for all CLI automation mutations. Creation and managing other jobs always require `operator.admin`. CLI scratch commands still request `operator.admin`; direct owner scratch writes require `operator.write`. Command jobs run in the Gateway, not through agent `tools.exec` or its approvals.
 </Note>
 
 Every automation subcommand accepts the shared Gateway connection options. Use

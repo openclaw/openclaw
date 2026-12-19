@@ -62,11 +62,14 @@ with `raw` and `parsed` set to `null`.
 ### Automations
 
 `operator.cron` lets a fresh authenticated conversation turn create automations
-and manage jobs owned by that conversation and account. Editing, pausing,
-running, deleting, or changing scratch of your own automations through the
-Control UI, CLI, or Gateway API requires `operator.write` in both your role and
-your paired device grant; `operator.read`, `operator.cron`, or ownership alone
-is not enough. Other people's automations stay read-only without `operator.admin`. `operator.cron` does not make the
+and manage jobs owned by that conversation and account. Starting in
+`2026.12.18-beta.1`, editing, pausing, running, deleting, or changing scratch of
+your own automations through the Control UI, CLI, or Gateway API requires
+`operator.write` in both your role and your paired device grant;
+`operator.read`, `operator.cron`, or ownership alone is not enough (on
+`2026.12.15` and earlier, CLI automation mutations request `operator.admin` and
+direct owner access checks `operator.cron`). Other people's automations stay
+read-only without `operator.admin`. `operator.cron` does not make the
 requester a Gateway owner. Combine it with `operator.sessions.write` to also
 start conversations. Read-only and session-only scopes do not imply
 `operator.cron`.
