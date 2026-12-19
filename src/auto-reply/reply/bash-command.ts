@@ -11,6 +11,7 @@ import { CHAT_BASH_SCOPE_KEY } from "../../agents/bash-process-scope.js";
 import { renderExecExitLabel } from "../../agents/bash-tools.exec-output.js";
 import { createExecTool } from "../../agents/bash-tools.js";
 import { createBashSandboxConfig } from "../../agents/bash-tools.shared.js";
+import { resolveReplyCompletion } from "../../agents/reply-completion.js";
 import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-status.js";
 import { isCommandFlagEnabled } from "../../config/commands.flags.js";
 import type { SessionEntry } from "../../config/sessions.js";
@@ -27,6 +28,10 @@ import { buildDisabledCommandReply } from "./command-gates.js";
 import { formatElevatedUnavailableMessage } from "./elevated-unavailable.js";
 import { stripMentions } from "./mentions.js";
 import type { resolveElevatedPermissions } from "./reply-elevated.js";
+import {
+  resolveReplyOperationRunState,
+  type ReplyOptionsWithOperationRunState,
+} from "./reply-operation-run-state.js";
 
 const DEFAULT_FOREGROUND_MS = 2000;
 
@@ -130,6 +135,7 @@ function getScopedSession(scopeKey: string, sessionId: string) {
 export async function handleBashChatCommand(params: {
   ctx: MsgContext;
   cfg: OpenClawConfig;
+  opts?: ReplyOptionsWithOperationRunState;
   agentId?: string;
   sessionKey: string;
   sessionEntry?: SessionEntry;
@@ -368,9 +374,14 @@ export async function handleBashChatCommand(params: {
       });
       logVerbose(`Started bash session ${formatSessionSnippet(sessionId)}`);
       if (params.ctx.GatewayUiCommandTarget) {
-        return {
-          text: "Command started in the background. Select the running command to see its output. Find recent results in **Processes**.",
-        };
+        const state = resolveReplyOperationRunState(params.opts);
+        if (state && state.replyCompletion?.outcome !== "blocked") {
+          state.replyCompletion = resolveReplyCompletion(
+            state.replyCompletion?.expectation ?? "optional",
+            "silent",
+          );
+        }
+        return {};
       }
       return {
         text: `⚙️ bash started (session ${sessionId}). Still running; use !poll / !stop (or /bash poll / /bash stop).`,

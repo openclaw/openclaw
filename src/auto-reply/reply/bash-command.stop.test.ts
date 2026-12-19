@@ -12,6 +12,10 @@ import {
 } from "../../infra/system-events.js";
 import { withStateDirEnv } from "../../test-helpers/state-dir-env.js";
 import type { MsgContext } from "../templating.js";
+import {
+  REPLY_OPERATION_RUN_STATE,
+  type ReplyOperationRunState,
+} from "./reply-operation-run-state.js";
 
 const {
   cancelBackgroundExecSessionMock,
@@ -169,12 +173,15 @@ describe("handleBashChatCommand", () => {
         return backgroundExecResult("slow");
       }),
     }));
+    const state: ReplyOperationRunState = {};
     const reply = await handleBashChatCommand({
       ...params,
       agentId: target.agentId,
       sessionEntry: { sessionId: target.sessionId, updatedAt: 1 },
+      opts: { [REPLY_OPERATION_RUN_STATE]: state },
     });
-    expect(reply.text).toContain("Processes");
+    expect(reply.text).toBeUndefined();
+    expect(state.replyCompletion?.outcome).toBe("silent");
     expect(backgroundBashChatCommand(target)).toBe(false);
     expect(move).toHaveBeenCalledOnce();
     expect(execute).toHaveBeenCalledOnce();
