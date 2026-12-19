@@ -1,14 +1,14 @@
 ---
-summary: "Connect Drex Max v1.1 as a native Decision model"
+summary: "Connect Drex Max v2 as a native Decision model"
 title: "Nace"
 read_when:
   - Configuring Nace credentials for native decisions
-  - Selecting Drex Max v1.1 for typed decisions
+  - Selecting Drex Max v2 for typed decisions
 ---
 
 # Nace
 
-Drex Max v1.1 answers typed questions with probabilities instead of
+Drex Max v2 answers typed questions with probabilities instead of
 generating chat text. OpenClaw uses its native OpenAI Decisions-compatible endpoint:
 
 ```text
@@ -41,10 +41,14 @@ Select the [Decision model](/concepts/decision-models) explicitly:
 ```json5
 {
   agents: {
-    defaults: { decisionModel: "nace/drex-max-v1.1" },
+    defaults: { decisionModel: "nace/drex-max-v2" },
   },
 }
 ```
+
+Nace retired Drex Max v1.1 on 2026-11-25. If a config still selects
+`nace/drex-max-v1.1`, run `openclaw doctor --fix` to replace it with
+`nace/drex-max-v2`. Until then, that selection returns `unsupported-input`.
 
 ## Supported decisions
 
@@ -69,14 +73,14 @@ supported. There is no chat-completions fallback.
 
 ## Limits and routing
 
-Drex Max v1.1 documents 512 questions, but this adapter uses the shared OpenAI
+Drex Max v2 documents 512 questions, but this adapter uses the shared OpenAI
 Decisions transport's conservative limit of 400. Choice and Score questions
 accept 2–255 options or levels. Its 262,144-token limit covers the **whole packed
 request**: state, all questions, formatting, and decision markers. It is not a
 per-question budget. The upstream serialized-body limit is 4 MiB. The provider
 rejects oversized requests; OpenClaw does not truncate or split the evidence.
 
-The selected model is pinned to `drex-max-v1.1`; this adapter does not substitute
+The selected model is pinned to `drex-max-v2`; this adapter does not substitute
 `drex-latest` or retired aliases. Nace documents that model availability can vary
 by environment and API key. A catalog entry does not establish access.
 
