@@ -1,3 +1,4 @@
+import { splitShellArgs } from "openclaw/plugin-sdk/process-runtime";
 import { readStringField as readItemString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { CodexThreadItem } from "./protocol.js";
 
@@ -80,12 +81,94 @@ export function unknownItemStatus(item: CodexThreadItem): string | undefined {
   return status === undefined || itemStatuses.has(status) ? undefined : status;
 }
 
-export function auditNativeToolTerminalStatus(item: CodexThreadItem): CodexNativeToolAuditStatus {
+function executableName(token: string): string {
+  return token.slice(token.lastIndexOf("/") + 1);
+}
+
+function isRelativePathExecutable(token: string): boolean {
+  return token.includes("/") && !token.startsWith("/");
+}
+
+function isPlainSearchArgv(argv: string[] | null): boolean {
+  if (!argv || argv.length < 2) {
+    return false;
+  }
+  const rawExecutable = argv[0] ?? "";
+  if (isRelativePathExecutable(rawExecutable)) {
+    return false;
+  }
+  const executable = executableName(rawExecutable);
+  return executable === "rg" || executable === "grep";
+}
+
+function isPlainSearchCommand(command: string): boolean {
+  const outer = splitShellArgs(command);
+  if (!outer || outer.length === 0) {
+    return false;
+  }
+  const rawExecutable = outer[0] ?? "";
+  if (isRelativePathExecutable(rawExecutable)) {
+    return false;
+  }
+  const executable = executableName(rawExecutable);
+  if (
+    (executable === "bash" || executable === "sh" || executable === "zsh") &&
+    (outer[1] === "-lc" || outer[1] === "-c")
+  ) {
+    if (outer.length !== 3) {
+      return false;
+    }
+    return isPlainSearchArgv(splitShellArgs(outer[2] ?? "", { rejectShellSyntax: true }));
+  }
+  return isPlainSearchArgv(splitShellArgs(command, { rejectShellSyntax: true }));
+}
+
+function hasReportedOutput(output: unknown): boolean {
+  return typeof output === "string" && output.length > 0;
+}
+
+function reportsNoCommandOutput(
+  item: CodexThreadItem,
+  streamedOutput: string | undefined,
+): boolean {
+  return !hasReportedOutput(item.aggregatedOutput) && !hasReportedOutput(streamedOutput);
+}
+
+export function isConfirmedNoMatchSearchItem(
+  item: CodexThreadItem,
+  streamedOutput?: string,
+): boolean {
+  return (
+    item.type === "commandExecution" &&
+    itemStatus(item) === "failed" &&
+    item.exitCode === 1 &&
+    typeof item.command === "string" &&
+    isPlainSearchCommand(item.command) &&
+    reportsNoCommandOutput(item, streamedOutput)
+  );
+}
+
+export function itemTerminalStatus(
+  item: CodexThreadItem,
+  streamedOutput?: string,
+): CodexItemStatus {
+  const status = itemStatus(item);
+  return status === "failed" && isConfirmedNoMatchSearchItem(item, streamedOutput)
+    ? "completed"
+    : status;
+}
+
+export function auditNativeToolTerminalStatus(
+  item: CodexThreadItem,
+  streamedOutput?: string,
+): CodexNativeToolAuditStatus {
   if (item.type === "imageView" || item.type === "sleep") {
     return "completed";
   }
   const status = itemStatuses.get(readItemString(item, "status") ?? "");
-  return status === undefined || status === "running" ? "unknown" : status;
+  return status === undefined || status === "running"
+    ? "unknown"
+    : itemTerminalStatus(item, streamedOutput);
 }
 
 export function auditNativeToolUnfinishedStatus(

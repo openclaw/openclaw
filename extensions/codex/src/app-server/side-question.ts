@@ -371,6 +371,7 @@ export async function runCodexAppServerSideQuestion(
     let collector: CodexEphemeralTurn | undefined;
     const runAbortController = new AbortController();
     let nativeToolLifecycleProjector: CodexNativeToolLifecycleProjector | undefined;
+    const streamedOutputItems = new Set<string>();
     let nativeToolRunWasAbortedBeforeCleanup: boolean | undefined;
     const nativePreToolUseFailures = createCodexNativePreToolUseFailureBuffer({
       agentId: sessionAgentId,
@@ -828,8 +829,23 @@ export async function runCodexAppServerSideQuestion(
                 onAssistantMessageStart: async () => {
                   await params.opts?.onAssistantMessageStart?.();
                 },
-                onNotification: (notification) =>
-                  nativeToolLifecycleProjector?.handleNotification(notification),
+                onNotification: (notification) => {
+                  if (notification.method === "item/commandExecution/outputDelta") {
+                    const notificationParams = isJsonObject(notification.params)
+                      ? notification.params
+                      : undefined;
+                    const itemId = notificationParams
+                      ? readString(notificationParams, "itemId")
+                      : undefined;
+                    const delta = notificationParams
+                      ? readString(notificationParams, "delta")
+                      : undefined;
+                    if (itemId && delta) {
+                      streamedOutputItems.add(itemId);
+                    }
+                  }
+                  nativeToolLifecycleProjector?.handleNotification(notification);
+                },
               });
               await fork?.registerChild(
                 forkClient,
@@ -953,6 +969,7 @@ export async function runCodexAppServerSideQuestion(
         turnId,
         {
           runAbortSignal: runAbortController.signal,
+          getStreamedOutput: (itemId) => (streamedOutputItems.has(itemId) ? "output" : undefined),
         },
       );
       for (const failure of nativePreToolUseFailures.pending) {

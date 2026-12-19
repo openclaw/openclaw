@@ -7,8 +7,10 @@ import {
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   auditNativeToolTerminalStatus,
+  isConfirmedNoMatchSearchItem,
   itemName,
   itemStatus,
+  itemTerminalStatus,
   auditNativeToolName,
   unknownItemStatus,
   isProjectedNativeToolItem,
@@ -55,6 +57,7 @@ export function projectCodexToolActivity(
   item: CodexThreadItem,
   phase: "start" | "result" | "history",
   meta?: string,
+  streamedOutput?: string,
 ) {
   const name = itemName(item) ?? auditNativeToolName(item);
   const summarizeArgs = !(
@@ -65,13 +68,17 @@ export function projectCodexToolActivity(
   );
   let status =
     phase === "history"
-      ? auditNativeToolTerminalStatus(item)
+      ? auditNativeToolTerminalStatus(item, streamedOutput)
       : item.type === "collabAgentToolCall" && item.status === "interrupted"
         ? "failed"
         : unknownItemStatus(item)
           ? "unknown"
-          : itemStatus(item);
-  if (phase === "history" && status !== "blocked") {
+          : itemTerminalStatus(item, streamedOutput);
+  if (
+    phase === "history" &&
+    status !== "blocked" &&
+    !isConfirmedNoMatchSearchItem(item, streamedOutput)
+  ) {
     if (
       item.error != null ||
       item.success === false ||

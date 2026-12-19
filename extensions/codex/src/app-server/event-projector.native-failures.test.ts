@@ -4,6 +4,7 @@ import {
 } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { afterEach, beforeEach } from "vitest";
 import { createNativeCommandItem } from "./event-projector-command.test-support.js";
+import type { CodexAppServerEventProjectorOptions } from "./event-projector-options.js";
 import { CodexToolProgressProjection } from "./event-projector-tool-progress.js";
 import { CodexToolTranscriptProjection } from "./event-projector-tool-transcript.js";
 import { readItem } from "./event-projector-values.js";
@@ -185,6 +186,178 @@ it.each([
     }
   },
 );
+
+async function observeNativeCommand(
+  item: Record<string, unknown>,
+  options: {
+    streamedOutput?: string;
+    trajectoryRecorder?: NonNullable<CodexAppServerEventProjectorOptions["trajectoryRecorder"]>;
+  } = {},
+) {
+  const params = await createParams();
+  params.observeToolTerminal = createContractToolTerminalObserver(params.runId);
+  const onAgentEvent = vi.fn();
+  params.onAgentEvent = onAgentEvent;
+  const projector = await createProjector(
+    params,
+    options.trajectoryRecorder ? { trajectoryRecorder: options.trajectoryRecorder } : undefined,
+  );
+  await notify(
+    projector,
+    { ...item, status: "inProgress", exitCode: null, aggregatedOutput: null },
+    true,
+  );
+  if (options.streamedOutput !== undefined) {
+    await projector.handleNotification(
+      forCurrentTurn("item/commandExecution/outputDelta", {
+        itemId: item.id,
+        delta: options.streamedOutput,
+      }),
+    );
+  }
+  await notify(projector, item);
+  const attempt = projector.buildResult(buildEmptyToolTelemetry());
+  const payloads = buildContractReplyPayloads({
+    attempt,
+    runParams: {
+      sessionId: params.sessionId,
+      runId: params.runId,
+      workspaceDir: params.workspaceDir,
+      prompt: params.prompt,
+      timeoutMs: params.timeoutMs,
+      config: params.config,
+      provider: params.provider,
+      model: params.modelId,
+    },
+  });
+  return { attempt, payloads, onAgentEvent };
+}
+
+function nativeCommand(script: string, overrides: Record<string, unknown> = {}) {
+  return {
+    ...createNativeCommandItem({ id: "cmd-observed" }),
+    command: script,
+    status: "failed",
+    exitCode: 1,
+    aggregatedOutput: null,
+    ...overrides,
+  };
+}
+
+const searchScript = `rg -n "LIVE QC|silent" JOBS.md`;
+const windowsShell = `"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -Command`;
+
+it.each([
+  [
+    "the POSIX wrapper and the pinned app-server's null aggregate",
+    `/bin/bash -lc '${searchScript}'`,
+    null,
+  ],
+  ["the POSIX wrapper and an empty aggregate", `/bin/bash -lc '${searchScript}'`, ""],
+  [
+    "the non-login POSIX wrapper and the pinned app-server's null aggregate",
+    `/bin/bash -c '${searchScript}'`,
+    null,
+  ],
+  ["the non-login POSIX wrapper and an empty aggregate", `/bin/sh -c '${searchScript}'`, ""],
+  [
+    "the POSIX wrapper with a shlex-joined apostrophe pattern",
+    `/bin/bash -lc 'rg -n "don'"'"'t" JOBS.md'`,
+    null,
+  ],
+])(
+  "settles a single plain no-match search through %s as a completed search",
+  async (_label, script, out) => {
+    const item = nativeCommand(script, { aggregatedOutput: out });
+    const { attempt, payloads, onAgentEvent } = await observeNativeCommand(item);
+
+    expect(attempt.lastToolError).toBeUndefined();
+    expect(attempt.toolMetas).toEqual([
+      expect.objectContaining({ toolName: "bash", isError: false }),
+    ]);
+    expect(
+      attempt.messagesSnapshot.find(
+        (message) => message.role === "toolResult" && message.toolCallId === item.id,
+      ),
+    ).toMatchObject({ isError: false });
+    expect(payloads).toEqual([]);
+    expect(
+      findAgentEvent(onAgentEvent, { stream: "item", phase: "end", itemId: item.id }).data,
+    ).toMatchObject({ name: "bash", status: "completed" });
+  },
+);
+
+it.each([
+  ["a piped search", `/bin/bash -lc 'rg -n "LIVE QC|silent" JOBS.md | head -5'`],
+  ["a command list", `/bin/bash -lc 'cd /workspace && rg -n silent JOBS.md'`],
+  ["a redirect", `/bin/bash -lc 'grep -n silent JOBS.md > matches.txt'`],
+  ["a substitution", `/bin/bash -lc 'echo $(rg -n silent JOBS.md)'`],
+  ["a non-search program", `/bin/bash -lc 'cat JOBS.md'`],
+  ["an unwrapped command list", "rg -n silent JOBS.md; rm -rf build"],
+  ["an unhonored shell override", `cmd.exe /c 'rg -n silent JOBS.md'`],
+  ["a relative search executable", `/bin/bash -lc './rg -n silent JOBS.md'`],
+  ["a relative unwrapped search executable", "./rg -n silent JOBS.md"],
+  ["a PowerShell no-match wrapper", `${windowsShell} '${searchScript}'`],
+  [
+    "a PowerShell wrapper with suppressed missing-file errors",
+    `${windowsShell} 'rg --no-messages alpha MISSING.md'`,
+  ],
+  ["a shell pipeline", `${windowsShell} 'rg -n silent JOBS.md | Select-Object -First 5'`],
+])("keeps %s failing", async (_label, script) => {
+  const { attempt } = await observeNativeCommand(nativeCommand(script));
+
+  expect(attempt.lastToolError).toMatchObject({ toolName: "bash" });
+});
+
+it.each([
+  ["an error exit", { exitCode: 2 }],
+  ["printed output", { aggregatedOutput: "JOBS.md:4:silent\n" }],
+])("keeps a no-output search with %s failing", async (_label, overrides) => {
+  const item = nativeCommand(`/bin/bash -lc 'rg -n "LIVE QC|silent" JOBS.md'`, overrides);
+  const { attempt } = await observeNativeCommand(item);
+
+  expect(attempt.lastToolError).toMatchObject({ toolName: "bash" });
+});
+
+it("keeps a search that only streamed its output failing", async () => {
+  const item = nativeCommand(`/bin/bash -lc 'rg -n "LIVE QC|silent" JOBS.md'`);
+  const recordEvent = vi.fn();
+  const { attempt, payloads, onAgentEvent } = await observeNativeCommand(item, {
+    streamedOutput: "JOBS.md:4:silent\n",
+    trajectoryRecorder: { recordEvent, flush: vi.fn() },
+  });
+
+  expect(attempt.lastToolError).toMatchObject({ toolName: "bash" });
+  expect(attempt.toolMetas).toEqual([expect.objectContaining({ toolName: "bash", isError: true })]);
+  expect(
+    attempt.messagesSnapshot.find(
+      (message) => message.role === "toolResult" && message.toolCallId === item.id,
+    ),
+  ).toMatchObject({ isError: true });
+  expect(payloads).toEqual([expect.objectContaining({ text: "⚠️ Bash failed", isError: true })]);
+  expect(
+    findAgentEvent(onAgentEvent, { stream: "item", phase: "end", itemId: item.id }).data,
+  ).toMatchObject({ name: "bash", status: "failed" });
+  const trajectoryResults = recordEvent.mock.calls.filter(([type]) => type === "tool.result");
+  expect(trajectoryResults).toHaveLength(1);
+  expect(trajectoryResults[0]?.[1]).toMatchObject({
+    toolCallId: item.id,
+    status: "failed",
+    success: false,
+    isError: true,
+  });
+  await flushDiagnosticEvents();
+  expect(
+    diagnosticEvents
+      .filter(
+        (event) =>
+          event.type.startsWith("tool.execution.") &&
+          "toolCallId" in event &&
+          event.toolCallId === item.id,
+      )
+      .map((event) => event.type),
+  ).toEqual(["tool.execution.started", "tool.execution.error"]);
+});
 
 it("persists an approval timeout as failed tool evidence without aborting the turn", async () => {
   const afterToolCall = vi.fn();
