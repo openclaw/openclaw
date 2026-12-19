@@ -112,7 +112,7 @@ it("excludes audio profile availability and observations without hiding chat fai
     "example:chat": {
       type: "api_key",
       provider: "example",
-      keyRef: { source: "env", provider: "default", id: "MISSING_CATALOG_CHAT_KEY" },
+      keyRef: { source: "file", provider: "vault", id: "/chat-key" },
     },
     "example:audio": apiKey("example"),
   });
