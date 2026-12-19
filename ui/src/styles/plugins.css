@@ -179,14 +179,14 @@
 }
 
 .plugin-catalog-search > span {
-  left: 11px;
+  inset-inline-start: 11px;
   z-index: 1;
 }
 
 .plugin-catalog-search input {
   width: 100%;
   min-height: 44px;
-  padding-left: 34px;
+  padding-inline-start: 34px;
 }
 
 .plugin-catalog-search input.settings-input {

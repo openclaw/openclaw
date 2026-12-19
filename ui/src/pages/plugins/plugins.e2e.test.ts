@@ -62,6 +62,35 @@ describeControlUiE2e("Control UI Plugins mocked Gateway E2E", () => {
   beforeAll(setupPluginsE2e);
   afterAll(teardownPluginsE2e);
 
+  it.each([
+    { locale: "fa", dir: "rtl", width: 400, query: "افزونه OpenAI" },
+    { locale: "ar", dir: "rtl", width: 820, query: "إضافة OpenAI" },
+    { locale: "en", dir: "ltr", width: 1280, query: "OpenAI" },
+  ])(
+    "places the catalog search icon at reading start in $locale",
+    async ({ locale, dir, width, query }) => {
+      const { page } = await setup({}, {}, { width, height: 900 }, { locale });
+      await page.goto(server.baseUrl + "plugins");
+      const search = page.locator(`html[lang="${locale}"][dir="${dir}"] .plugin-catalog-search`);
+      const input = search.locator("input");
+      for (const value of ["", "   ", query]) {
+        await input.fill(value);
+        expect
+          .soft(
+            await search.evaluate((label, direction) => {
+              const bounds = label.getBoundingClientRect();
+              const icon = label.querySelector("span")!.getBoundingClientRect();
+              return {
+                inset: direction === "rtl" ? bounds.right - icon.right : icon.left - bounds.left,
+                padding: getComputedStyle(label.querySelector("input")!).paddingInlineStart,
+              };
+            }, dir),
+          )
+          .toEqual({ inset: 11, padding: "34px" });
+      }
+    },
+  );
+
   it("keeps known catalog identity visible while details load, fail, and retry", async () => {
     const name = "Shopify AI Toolkit";
     const summary = "Search Shopify developer docs, explore APIs, and build storefronts.";
