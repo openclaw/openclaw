@@ -377,7 +377,6 @@ export async function runMemoryFlushIfNeeded(
           initialTurnTainted:
             !params.followupRun.run.senderIsOwner || sessionLogSnapshot?.turnTainted === true,
           prompt: memoryFlushPlan.prompt,
-          transcriptPrompt: "",
           extraSystemPrompt: flushSystemPrompt,
           isFinalFallbackAttempt: runOptions.isFinalFallbackAttempt,
           resolvedModelSelection: runOptions.resolvedModelSelection,
