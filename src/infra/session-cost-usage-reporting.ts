@@ -96,7 +96,7 @@ async function withSessionUsageDiagnosticSource<
 
 const archiveTimestamp = (name: string) =>
   parseSessionArchiveTimestamp(name, "deleted") ?? parseSessionArchiveTimestamp(name, "reset") ?? 0;
-export function compareUsageArchiveNames(left: string, right: string): number {
+function compareUsageArchiveNames(left: string, right: string): number {
   return archiveTimestamp(right) - archiveTimestamp(left) || right.localeCompare(left);
 }
 
