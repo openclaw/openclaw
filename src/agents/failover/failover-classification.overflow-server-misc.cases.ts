@@ -43,6 +43,7 @@ export const overflowServerMiscCases = [
   ]),
   ...messageRows(retrySource, reason("server_error"), [
     { id: "retry-http-500", message: "HTTP 500 temporary provider response" },
+    { id: "retry-http2-502", message: "HTTP/2 502" },
   ]),
   ...failoverSignalRows(billingSource, reason("server_error"), [
     [
