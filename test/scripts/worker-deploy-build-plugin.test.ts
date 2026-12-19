@@ -280,8 +280,8 @@ export { clearToolSearchCatalog, createToolSearchCatalogRef } from "../agents/to
       await tar.extract({ file: preparedArchive, cwd: extractedBundle });
     }, 180_000);
 
-    function copyRelocatedBundle(root: string) {
-      const relocated = path.join(root, "bundle");
+    function copyRelocatedBundle(root: string, subdir = "bundle") {
+      const relocated = path.join(root, subdir);
       fs.cpSync(extractedBundle, relocated, { recursive: true });
       return relocated;
     }
@@ -410,9 +410,7 @@ try {
       ({ signal }) =>
         fixtureLifetime.run(async () => {
           const root = fixtureLifetime.createTempDir("openclaw-worker-exec-authorization-");
-          const relocated = path.join(root, "dist", "worker");
-          fs.mkdirSync(relocated, { recursive: true });
-          await tar.extract({ file: preparedArchive, cwd: relocated });
+          const relocated = copyRelocatedBundle(root, "dist/worker");
           expect(
             fs.readFileSync(path.join(relocated, WORKER_BUNDLE_WINDOWS_SECURITY_HELPER_PATH)),
           ).toEqual(
@@ -520,9 +518,7 @@ console.log("relocated exec authorization persisted");
       async (fault, { signal }) =>
         fixtureLifetime.run(async () => {
           const root = fixtureLifetime.createTempDir("openclaw-worker-native-refusal-");
-          const relocated = path.join(root, "bundle");
-          fs.mkdirSync(relocated);
-          await tar.extract({ file: preparedArchive, cwd: relocated });
+          const relocated = copyRelocatedBundle(root);
           const asset =
             process.arch === "arm64"
               ? WORKER_BUNDLE_DARWIN_NATIVE_ARTIFACTS["darwin-arm64"]
@@ -587,16 +583,14 @@ console.log("archive-owned native credentials refused " + fault);
         fixtureLifetime.run(async () => {
           const root = fixtureLifetime.createTempDir("openclaw-worker-facade-");
           const packageRoot = path.join(root, "pkg");
-          const relocated = path.join(packageRoot, "dist/worker");
+          const relocated = copyRelocatedBundle(packageRoot, "dist/worker");
           const bundledRoot = path.join(packageRoot, "dist/extensions");
           const pluginRoot = path.join(bundledRoot, "fixture");
-          fs.mkdirSync(relocated, { recursive: true });
           fs.mkdirSync(pluginRoot, { recursive: true });
           fs.writeFileSync(
             path.join(packageRoot, "package.json"),
             JSON.stringify({ name: "openclaw", version: "0.0.0", type: "module" }),
           );
-          await tar.extract({ file: preparedArchive, cwd: relocated });
           fs.writeFileSync(
             path.join(pluginRoot, "package.json"),
             JSON.stringify({
