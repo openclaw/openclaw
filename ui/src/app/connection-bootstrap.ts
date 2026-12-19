@@ -8,6 +8,7 @@ const MAX_CONNECTION_BOOTSTRAP_CONCURRENCY = 2;
 const MAX_RECONNECT_PRIORITY_MS = 120_000;
 const MAX_RECONNECT_TURNS = 128;
 const replies = new WeakMap<object, Promise<boolean>>();
+const turnKey = (sessionKey: string, runId: string) => JSON.stringify([sessionKey, runId]);
 
 export function pendingReconnectReply(client: object) {
   return replies.get(client);
@@ -42,7 +43,7 @@ export function createConnectionBootstrapCoordinator() {
       return undefined;
     }
     const runId = foregroundPane.replyRunId?.();
-    return runId && JSON.stringify([foregroundRoute, runId]);
+    return runId && turnKey(foregroundPane.sessionKey, runId);
   };
   const priorityWindow = (source: object) => {
     const turn = foregroundTurn(source);
@@ -77,14 +78,6 @@ export function createConnectionBootstrapCoordinator() {
       const changedPane = priority.owner !== foregroundPane?.owner;
       const turn = changedPane ? undefined : foregroundTurn(priority.client);
       if (changedPane || (turn !== null && turn !== priority.turn)) {
-        if (
-          !changedPane &&
-          turn === undefined &&
-          foregroundPane?.client === priority.client &&
-          foregroundPane.sessionKey === foregroundRoute
-        ) {
-          deadlines.delete(priority.turn);
-        }
         finishPriority(true);
       }
     }
@@ -153,6 +146,19 @@ export function createConnectionBootstrapCoordinator() {
         },
       };
       replies.set(source, reply.promise);
+    },
+    completeReply(this: void, sessionKeys: readonly string[], runId: string) {
+      if (!deadlines.size) {
+        return;
+      }
+      for (const key of sessionKeys) {
+        const turn = turnKey(key, runId);
+        deadlines.delete(turn);
+        if (priority?.turn === turn) {
+          finishPriority(true);
+          drain();
+        }
+      }
     },
     reconcileReply(this: void, owner: object) {
       if (priority?.owner === owner) {

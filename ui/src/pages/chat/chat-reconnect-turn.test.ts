@@ -208,6 +208,67 @@ it("skips a failed send but not a failed command, just like the outbox", () => {
   expect(reconnectChatRunId(host)).toBeUndefined();
 });
 
+it.each(["pause", "edit"] as const)(
+  "releases reads during a queue %s without renewing the turn deadline",
+  async (action) => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const host = makeChatHost({ connected: false, requestHandlers: {}, chatQueue: [pending()] });
+    admitAndSubscribe(host);
+    const client = host.client!;
+    const coordinator = createConnectionBootstrapCoordinator();
+    onTestFinished(() => coordinator.reset());
+    coordinator.setForegroundRoute(host.sessionKey);
+    const reconnect = () => {
+      host.connected = false;
+      coordinator.synchronize({ client, connected: false });
+      coordinator.setForegroundPane(host, {
+        sessionKey: host.sessionKey,
+        client,
+        ready: true,
+        replyRunId: () => reconnectChatRunId(host),
+      });
+      coordinator.prioritizeReconnect(client);
+      host.connected = true;
+      host.connectionEpoch += 1;
+      syncChatSending(host);
+      coordinator.synchronize({ client, connected: true });
+    };
+    const read = vi.fn(async () => {});
+    const queue = () => coordinator.run("roster", read, { background: true });
+    reconnect();
+    const firstRead = queue();
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(read).not.toHaveBeenCalled();
+    if (action === "pause") {
+      setChatQueuePaused(host, true);
+    } else {
+      expect(beginQueuedMessageEdit(host, "next")).toBe("started");
+    }
+    coordinator.reconcileReply(host);
+    expect(read).toHaveBeenCalledOnce();
+    await firstRead;
+    if (action === "pause") {
+      setChatQueuePaused(host, false);
+    } else {
+      expect(cancelQueuedMessageEdit(host)).toBe(true);
+    }
+    expect(host.chatQueue).toMatchObject([
+      { id: "next", sendRunId: "run-next", sendState: "waiting-reconnect" },
+    ]);
+    expect(reconnectChatRunId(host)).toBe("run-next");
+    reconnect();
+    const resumedRead = queue();
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(read).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(read).toHaveBeenCalledTimes(2);
+    await resumedRead;
+  },
+);
+
 it("follows edit, pause, dispatch and terminal ownership for the selected input", () => {
   const host = makeChatHost({ connected: false, requestHandlers: {}, chatQueue: [pending()] });
   admitHostQueueItems(host);

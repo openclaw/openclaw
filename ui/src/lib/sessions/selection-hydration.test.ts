@@ -158,6 +158,44 @@ describe("session selection hydration", () => {
       expect(read).toHaveBeenCalledTimes(Number(warm) + 1);
     },
   );
+  it("only releases reconnect reads for the matching terminal session and run", async () => {
+    const coordinator = createConnectionBootstrapCoordinator();
+    const sessionKey = "agent:main:current";
+    const read = vi.fn(() => sessionsResult([row(sessionKey)]));
+    const h = createSubscriptionHydrationHarness(listRequest(read), "main", {
+      connectionBootstrap: coordinator,
+    });
+    onTestFinished(() => h.sessions.dispose());
+    onTestFinished(() => coordinator.reset());
+    coordinator.setForegroundRoute(sessionKey);
+    coordinator.setForegroundPane(
+      {},
+      {
+        sessionKey,
+        client: h.client,
+        ready: true,
+        replyRunId: () => "active",
+      },
+    );
+    coordinator.prioritizeReconnect(h.client);
+    coordinator.synchronize({ client: h.client, connected: true });
+    h.connect();
+    const terminal = {
+      sessionKeys: [sessionKey],
+      runId: "active",
+      status: "done" as const,
+      endedAt: 2,
+    };
+    h.sessions.reconcileRunTerminal({ ...terminal, sessionKeys: ["agent:main:other"] });
+    h.sessions.reconcileRunTerminal({ ...terminal, runId: "another" });
+    h.sessions.reconcileRunTerminal({ ...terminal, status: "queued" });
+    h.sessions.reconcileRunTerminal({ ...terminal, status: "running" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).not.toHaveBeenCalled();
+    h.sessions.reconcileRunTerminal(terminal);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledOnce();
+  });
   it("rehydrates an observed archive without opening the navigation roster", async () => {
     const archived = row("agent:main:archived", 1, { archived: true });
     const reads: unknown[] = [];
