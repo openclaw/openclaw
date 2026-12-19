@@ -947,3 +947,41 @@ it("reports directories and continues past them on PATH", async () => {
     ],
   });
 });
+
+it("rejects stdio-only options with --url and HTTP-only options with --command in mcp add", async () => {
+  await expect(
+    mcp(
+      "add",
+      "demo-http",
+      "--url",
+      "https://example.com/mcp",
+      "--env",
+      "FOO=bar",
+      "--cwd",
+      "/tmp",
+      "--no-probe",
+    ),
+  ).rejects.toMatchObject({ code: 1 });
+  expect(mockError).toHaveBeenLastCalledWith(
+    "Stdio-only options --env, --cwd cannot be used with --url; use --command instead.",
+  );
+
+  await expect(
+    mcp(
+      "add",
+      "demo-stdio",
+      "--command",
+      "echo",
+      "--header",
+      "X-Test=1",
+      "--transport",
+      "sse",
+      "--ssl-verify",
+      "false",
+      "--no-probe",
+    ),
+  ).rejects.toMatchObject({ code: 1 });
+  expect(mockError).toHaveBeenLastCalledWith(
+    "HTTP-only options --transport, --header, --ssl-verify cannot be used with --command; use --url instead.",
+  );
+});
