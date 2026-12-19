@@ -506,9 +506,11 @@ describe("cold transcript storage workers", () => {
     const pathname = fixture.scope.storePath;
     await fs.chmod(pathname, 0o400);
     const originalMode = (await fs.stat(pathname)).mode;
+    const prepare = vi.spyOn(archiveWorkers, "prepareSqliteColdArchiveBatch");
     const originalHash = await fileHash(pathname);
     try {
       await expectCounts(maintain(fixture), 0);
+      expect(prepare).not.toHaveBeenCalled();
       expect((await fs.stat(pathname)).mode).toBe(originalMode);
       expect(await fileHash(pathname)).toBe(originalHash);
       expect(getOpenClawAgentDatabaseIfOpen(fixture.options)).toBeUndefined();

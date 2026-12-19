@@ -310,6 +310,10 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "session-maintenance-usage", ...input }),
     (value) => value,
   ),
+  isColdStoreIdle: reader(
+    (input) => ({ kind: "cold-store-idle", ...input }),
+    (value) => value.idle,
+  ),
   readColdStorageInventory: reader(
     (input) => ({ kind: "cold-storage-inventory", ...input }),
     (value) => value,
