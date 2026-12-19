@@ -1,5 +1,6 @@
 import "./owner-devices-dialog.css";
 import "./reset-dialog.css";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { createSignal, For, onSettled, Show } from "solid-js";
 import {
   canCancelReset,
@@ -146,6 +147,7 @@ export function showResetDialog({ gateway, client, revision }: ResetTarget) {
           modal.finish(state() === "published" || state() === "publication_pending");
         let active = false;
         let changed = false;
+        let reviewing: ResetStatus | undefined;
         const update = async (action: "status" | "review" | "start" | "cancel") => {
           if (!current() || modal.settled) {
             modal.finish(false);
@@ -156,6 +158,8 @@ export function showResetDialog({ gateway, client, revision }: ResetTarget) {
             return;
           }
           active = true;
+          const previousReview = reviewing;
+          reviewing = undefined;
           setBusy(true);
           setError("");
           try {
@@ -181,7 +185,14 @@ export function showResetDialog({ gateway, client, revision }: ResetTarget) {
             if (modal.settled) {
               return;
             }
-            if (next.state === "idle" || (action === "review" && !resetInProgress(next.state))) {
+            const sameReview =
+              previousReview?.state === next.state &&
+              previousReview.operationId === next.operationId;
+            if (
+              next.state === "idle" ||
+              sameReview ||
+              (action === "review" && !resetInProgress(next.state))
+            ) {
               const preview = await request("preview");
               if (!modal.settled) {
                 setImpact((previous) =>
@@ -189,6 +200,7 @@ export function showResetDialog({ gateway, client, revision }: ResetTarget) {
                     ? previous
                     : preview.impact,
                 );
+                reviewing = next;
                 setStatus({ state: "idle" });
               }
             } else {
@@ -216,8 +228,11 @@ export function showResetDialog({ gateway, client, revision }: ResetTarget) {
           }
         };
         onSettled(() => {
-          const stopEvents = gateway.subscribeEvents((event) => {
-            if (event.event === "openclawId.people.changed") {
+          const stopEvents = gateway.subscribeEvents(({ event, payload }) => {
+            if (
+              event === "openclawId.people.changed" &&
+              asNullableRecord(payload)?.activityOnly !== true
+            ) {
               void update("status");
             }
           });

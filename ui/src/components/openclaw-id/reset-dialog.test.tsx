@@ -147,6 +147,36 @@ it("keeps consent across unrelated updates but requires it again when impact cha
   expect(button("Start reset")?.disabled).toBe(true);
 });
 
+it.each([
+  ["cancelled", "reset was cancelled", "Retry"],
+  ["published", "Set up a device again", "Review another reset"],
+] as const)(
+  "keeps an explicit review after %s only for the same reset",
+  async (state, message, label) => {
+    const previous = { state, operationId: "previous" };
+    const dialog = open(previous);
+    await shows(message);
+    click(label);
+    await shows(impact.hostname);
+    document.querySelector<HTMLInputElement>('input[type="checkbox"]')?.click();
+    flush();
+    expect(button("Start reset")?.disabled).toBe(false);
+    dialog.change(previous);
+    await waitForSolid(() => {
+      expect(dialog.actions.slice(3)).toEqual(["status", "preview"]);
+      expect(button("Start reset")?.disabled).toBe(false);
+    });
+    dialog.h.emitEvent("openclawId.people.changed", { activityOnly: true });
+    expect(dialog.actions).toHaveLength(5);
+    dialog.change(previous, { ...impact, ownerDevices: 7 });
+    await waitForSolid(() => expect(document.querySelectorAll("dd")[2]?.textContent).toBe("7"));
+    expect(button("Start reset")?.disabled).toBe(true);
+    dialog.change({ state, operationId: "another" });
+    await shows(message);
+    expect(button("Start reset")).toBeUndefined();
+  },
+);
+
 it("resumes an active reset and follows owner approval through publication without exposing the old code", async () => {
   const dialog = open({ state: "waiting_keys", ...approval });
   await shows(approval.code);
