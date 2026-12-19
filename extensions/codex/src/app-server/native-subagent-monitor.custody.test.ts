@@ -2002,7 +2002,6 @@ it.each([
     }
     expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
     if (status === "failed") {
-      // An incomplete duplicate must not finalize the placeholder first.
       await client.completeTurn({ turnId: "turn-b", status });
       expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
       await client.completeTurn({ turnId: "turn-b", status, error: detail });
@@ -2182,125 +2181,165 @@ it.each(["notification", "history"] as const)(
   },
 );
 
-it.each(["predecessor", "successor", "empty", "interrupted", "paged", "paged failure"] as const)(
-  "applies only a current terminal result across promotion (%s)",
-  async (during) => {
-    const {
-      client,
-      read,
-      history,
-      custody,
-      expectBothDelivered,
-      runtime,
-      submissionStore,
-      readWorkerStatus,
-    } = await startQueuedWorker();
-    await startTurn(client, "turn-c");
-    const full = completedFollowupHistory("B", "C");
-    if (during === "empty") {
-      full.thread.turns?.splice(-1, 1, ...(threadRead({ turnId: "turn-c" }).thread.turns ?? []));
-    }
-    read.mockClear();
-    if (during === "predecessor") {
-      read.mockReturnValueOnce(full).mockReturnValueOnce(completedFollowupHistory("B"));
-      await vi.advanceTimersByTimeAsync(4000);
-      expect(read.mock.calls.length).toBeGreaterThan(1);
+it.each([
+  "predecessor",
+  "successor",
+  "empty",
+  "interrupted",
+  "paged",
+  "paged failure",
+  "paged offline",
+  "paged after error",
+  "paged slow",
+] as const)("applies only a current terminal result across promotion (%s)", async (during) => {
+  const {
+    client,
+    read,
+    history,
+    custody,
+    expectBothDelivered,
+    runtime,
+    submissionStore,
+    readWorkerStatus,
+  } = await startQueuedWorker();
+  await startTurn(client, "turn-c");
+  const full = completedFollowupHistory("B", "C");
+  if (during === "empty") {
+    full.thread.turns?.splice(-1, 1, ...(threadRead({ turnId: "turn-c" }).thread.turns ?? []));
+  }
+  read.mockClear();
+  if (during === "predecessor") {
+    read.mockReturnValueOnce(full).mockReturnValueOnce(completedFollowupHistory("B"));
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(read.mock.calls.length).toBeGreaterThan(1);
+    client.setThreadRead("child-thread", new Error("Worker unloaded"));
+  } else if (during.startsWith("paged")) {
+    const missing = during !== "paged" && during !== "paged failure";
+    const details = createDeferred<void>();
+    const reportError = () =>
+      client.notify({
+        method: "thread/status/changed",
+        params: { threadId: "child-thread", status: { type: "systemError" } },
+      });
+    const headers = createDeferred<void>();
+    const requested = vi.fn();
+    const items = vi.fn();
+    const original = client.request.getMockImplementation();
+    assert(original);
+    read.mockReturnValueOnce({
+      thread: { ...history.thread, historyMode: "paginated", turns: [] },
+    });
+    client.request.mockImplementation(async (method, params, options) => {
+      if (method === "thread/turns/list") {
+        requested();
+        await headers.promise;
+        return {
+          data: ["turn-c", "turn-b", "turn-a"].map((id) =>
+            id === "turn-c" && during === "paged failure"
+              ? { id, status: "failed", error: { message: "" }, items: [] }
+              : { id, status: "completed", items: [] },
+          ),
+        };
+      }
+      if (method === "thread/items/list") {
+        items((params as { turnId: string }).turnId);
+        if (during === "paged slow") {
+          await details.promise;
+        }
+        if (during !== "paged" || (params as { cursor?: string }).cursor) {
+          throw new Error("Worker unloaded");
+        }
+        return {
+          nextCursor: "older",
+          data: [{ turnId: "turn-c", item: agentMessage("c", "result C", "final_answer") }],
+        };
+      }
+      return original(method, params, options);
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(requested).toHaveBeenCalledOnce();
       client.setThreadRead("child-thread", new Error("Worker unloaded"));
-    } else if (during === "paged" || during === "paged failure") {
-      const headers = createDeferred<void>();
-      const requested = vi.fn();
-      const items = vi.fn();
-      const original = client.request.getMockImplementation();
-      assert(original);
-      read.mockReturnValueOnce({
-        thread: { ...history.thread, historyMode: "paginated", turns: [] },
-      });
-      client.request.mockImplementation(async (method, params, options) => {
-        if (method === "thread/turns/list") {
-          requested();
-          await headers.promise;
-          return {
-            data: ["turn-c", "turn-b", "turn-a"].map((id) =>
-              id === "turn-c" && during === "paged failure"
-                ? { id, status: "failed", error: { message: "" }, items: [] }
-                : { id, status: "completed", items: [] },
-            ),
-          };
-        }
-        if (method === "thread/items/list") {
-          items((params as { turnId: string }).turnId);
-          if (during === "paged failure" || (params as { cursor?: string }).cursor) {
-            throw new Error("Worker unloaded");
-          }
-          return {
-            nextCursor: "older",
-            data: [{ turnId: "turn-c", item: agentMessage("c", "result C", "final_answer") }],
-          };
-        }
-        return original(method, params, options);
-      });
-      try {
-        await vi.advanceTimersByTimeAsync(2000);
-        expect(requested).toHaveBeenCalledOnce();
-        client.setThreadRead("child-thread", new Error("Worker unloaded"));
-        await completeTurn(client, "turn-b", "result B");
+      if (during === "paged slow") {
+        headers.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(items).toHaveBeenCalledExactlyOnceWith("turn-c");
+      }
+      await completeTurn(client, "turn-b", "result B");
+      if (during !== "paged slow") {
         expect(items).not.toHaveBeenCalled();
-      } finally {
+        if (during === "paged after error") {
+          await reportError();
+        }
         headers.resolve();
       }
       await vi.advanceTimersByTimeAsync(0);
       expect(items).toHaveBeenCalledExactlyOnceWith("turn-c");
-    } else {
-      const hold = createDeferred<typeof history>();
-      const inflight = vi
-        .fn((): typeof history | Promise<typeof history> => history)
-        .mockReturnValueOnce(hold.promise);
-      client.setThreadReadFactory("child-thread", inflight);
-      try {
-        await vi.advanceTimersByTimeAsync(2000);
-        expect(inflight).toHaveBeenCalled();
-        client.setThreadRead("child-thread", new Error("Worker unloaded"));
-        await completeTurn(client, "turn-b", "result B");
-        if (during === "interrupted") {
-          await client.notify(
-            childTurnCompletedNotification({ status: "interrupted", turnId: "turn-c" }),
-          );
+      if (missing) {
+        if (during !== "paged after error") {
+          await reportError();
         }
-      } finally {
-        hold.resolve(full);
+        await vi.advanceTimersByTimeAsync(7_000);
+        expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
       }
+    } finally {
+      headers.resolve();
+      details.resolve();
     }
-    await vi.advanceTimersByTimeAsync(0);
-    if (during === "interrupted") {
-      expect(readWorkerStatus()).toBe("interrupted");
-      expect(custody.executions.size).toBe(0);
-      expect(
-        runtime.deliverAgentHarnessCompletion.mock.calls.map(([event]) => event.result),
-      ).not.toContain("result C");
-      expect((await submissionStore.read()).map((item) => item.submissionId)).toContain("turn-c");
-      return;
-    }
-    if (during === "empty") {
-      expect(readWorkerStatus()).not.toBe("completed");
+    if (missing) {
+      await vi.advanceTimersByTimeAsync(0);
       await completeTurn(client, "turn-c", "result C");
     }
-    if (during === "paged failure") {
-      await vi.advanceTimersByTimeAsync(2_000);
-      expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalledWith(
-        expect.objectContaining({ childSessionKey: "codex-thread:child-thread:turn:turn-c" }),
-      );
+  } else {
+    const hold = createDeferred<typeof history>();
+    const inflight = vi
+      .fn((): typeof history | Promise<typeof history> => history)
+      .mockReturnValueOnce(hold.promise);
+    client.setThreadReadFactory("child-thread", inflight);
+    try {
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(inflight).toHaveBeenCalled();
+      client.setThreadRead("child-thread", new Error("Worker unloaded"));
+      await completeTurn(client, "turn-b", "result B");
+      if (during === "interrupted") {
+        await client.notify(
+          childTurnCompletedNotification({ status: "interrupted", turnId: "turn-c" }),
+        );
+      }
+    } finally {
+      hold.resolve(full);
     }
-    await vi.advanceTimersByTimeAsync(7_000);
+  }
+  await vi.advanceTimersByTimeAsync(0);
+  if (during === "interrupted") {
+    expect(readWorkerStatus()).toBe("interrupted");
+    expect(custody.executions.size).toBe(0);
+    expect(
+      runtime.deliverAgentHarnessCompletion.mock.calls.map(([event]) => event.result),
+    ).not.toContain("result C");
+    expect((await submissionStore.read()).map((item) => item.submissionId)).toContain("turn-c");
+    return;
+  }
+  if (during === "empty") {
+    expect(readWorkerStatus()).not.toBe("completed");
+    await completeTurn(client, "turn-c", "result C");
+  }
+  if (during === "paged failure") {
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalledWith(
+      expect.objectContaining({ childSessionKey: "codex-thread:child-thread:turn:turn-c" }),
+    );
+  }
+  await vi.advanceTimersByTimeAsync(7_000);
 
-    await expectBothDelivered(during === "paged failure" ? "Subagent failed." : "result C");
-    if (during === "paged failure") {
-      expect(runtime.deliverAgentHarnessCompletion).toHaveBeenLastCalledWith(
-        expect.objectContaining({ status: "failed" }),
-      );
-    }
-    expect(custody.live()).toEqual([]);
-  },
-);
+  await expectBothDelivered(during === "paged failure" ? "Subagent failed." : "result C");
+  if (during === "paged failure") {
+    expect(runtime.deliverAgentHarnessCompletion).toHaveBeenLastCalledWith(
+      expect.objectContaining({ status: "failed" }),
+    );
+  }
+  expect(custody.live()).toEqual([]);
+});
 it.each(["late", "deferred", "both"] as const)(
   "keeps the newer wait through a reordered start (%s)",
   async (mode) => {

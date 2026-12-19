@@ -102,8 +102,6 @@ export class CodexNativeSubagentHistoryRecovery {
       metadataOnly: (metadata) =>
         Boolean(recordedOnly && !pendingTurnIds.size) || unboundFork(metadata),
       onLegacyReadFailure(error, metadata) {
-        // Legacy peers can unload history after returning metadata. A durable
-        // answer still belongs to the restored child under the verified parent.
         const saved =
           recordedCompletion &&
           restoreParentThreadId &&
@@ -160,9 +158,6 @@ export class CodexNativeSubagentHistoryRecovery {
       currentId && saved.some((row) => row.runId === known?.runId && row.recordedCompletion);
     const paginated = thread.historyMode === "paginated";
     const forkedFromId = readString(thread, "forkedFromId");
-    // Scan to the predecessor of each unconfirmed submission. Its successor
-    // cannot be older. A saved answer also needs its target page so we can
-    // reject a reversed pair before delivery.
     const lookup = [predecessorNativeTurnId, currentId, ...pendingTurnIds];
     if (!predecessorNativeTurnId || recordedCompletion) {
       lookup.push(assignment.nativeTurnId);
@@ -436,9 +431,6 @@ export class CodexNativeSubagentHistoryRecovery {
       fallbackCompletion = undefined;
       threadState = "other";
     }
-    // Keep active recovery independent of an already delivered turn. An
-    // interruption chain can still span pages, so check it after reading the
-    // answer. A delayed start must not restart a restored worker.
     const activeAfterDelivery = nativeTurnState === "active" && replacesRecorded;
     if (
       older &&
@@ -526,8 +518,6 @@ export async function readHistoryCompletion(
     (turn.status === "completed" || (turn.status === "failed" && !readTurnErrorMessage(turn.error)))
   ) {
     try {
-      // Items arrive newest first. Keep only the newest unphased reply
-      // until an explicit final answer wins, never the worker's tool output.
       let candidate: CodexTurn["items"][number] | undefined;
       for await (const page of history.itemPages(turn.id)) {
         const final = page.find((item) => readAgentReply(item)?.final);
@@ -609,9 +599,6 @@ export function hasTurnFallback(child: ChildState): boolean {
 }
 
 export function awaitsTurnDetails(child: ChildState): boolean {
-  // The next turn can start before a completed turn's items load. Keep
-  // routing its answer and reject weaker thread errors, but only start
-  // the fallback clock for an actual empty reply or incomplete failure.
   return child.nativeTurnState === "completed" || hasTurnFallback(child);
 }
 

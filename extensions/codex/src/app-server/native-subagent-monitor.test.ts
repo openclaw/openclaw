@@ -353,8 +353,6 @@ describe("CodexNativeSubagentMonitor", () => {
           thread: { ...thread, historyMode: "paginated", turns: [] },
         });
         await registerDetachedChild(client, monitor);
-        // A start after a bound turn queues behind it. Only an unbound
-        // lookup can be superseded by a start without ending the prior turn.
         if (status !== "completed") {
           await client.startTurn("old");
         }
@@ -423,8 +421,6 @@ describe("CodexNativeSubagentMonitor", () => {
     const { client, runtime, monitor } = createFixture();
     await registerDetachedChild(client, monitor);
     const { thread } = threadRead();
-    // Native paginated forks inherit the parent's model context, but only
-    // turns created by this worker appear on its turn and item pages.
     client.setThreadRead("child-thread", {
       thread: { ...thread, historyMode: "paginated", forkedFromId: "parent-thread", turns: [] },
     });
@@ -525,8 +521,6 @@ describe("CodexNativeSubagentMonitor", () => {
         client.setThreadRead("child-thread", {
           thread: { ...thread, historyMode: "paginated", turns: [] },
         });
-        // The older parent notice has no worker turn ID. The newer
-        // failed header is authoritative even while its detail is offline.
         client.setThreadTurns("child-thread", {
           data: [
             {

@@ -2710,7 +2710,6 @@ describe("native pending assignment inventory through registered monitor admissi
       } else if (!unavailable) {
         client.setThreadRead("child-thread", complete);
       }
-      // Keep the legacy full read as empty as the metadata until both assignments have registered.
       history.resolve(
         unavailable ? emptyHistory() : state === "active then partial" ? next() : complete,
       );

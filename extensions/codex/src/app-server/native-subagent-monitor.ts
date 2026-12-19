@@ -1688,8 +1688,6 @@ class Monitor {
       releaseNativeDirectChild(childState);
       releaseNativeModelExecution(childState);
     }
-    // Only an in-flight history lookup has already attempted reconciliation.
-    // Replay of a queued empty turn must still check for a final answer now.
     if (history) {
       await this.processRecoveredCompletion(state, childState, history);
       return;
@@ -1786,13 +1784,11 @@ class Monitor {
     if (!state) {
       return false;
     }
-    // An interruption releases both subscriptions without changing the
-    // turn ID. An older active page must not acquire them again.
-    const { nativeTurnId, settledWithoutCompletion } = childState;
+    const { nativeTurnId, nativeTurnState } = childState;
     const isCurrent = () =>
       !childState.terminal &&
       childState.nativeTurnId === nativeTurnId &&
-      childState.settledWithoutCompletion === settledWithoutCompletion &&
+      (childState.nativeTurnState !== "interrupted" || nativeTurnState === "interrupted") &&
       this.childStates.get(childState.runId) === childState &&
       this.isCurrentParent(state);
     const recovery = await this.historyRecovery
@@ -1889,8 +1885,6 @@ class Monitor {
       return this.processCompletion(state, child, completion, completion.completedAt);
     }
     const fallback = recovery.completion ?? recovery.fallbackCompletion;
-    // A failed turn outranks an empty parent success even when its detail
-    // page is offline. A thread-level system error cannot identify that turn.
     if (fallback && (fallback.statusLabel === "task_failed" || !hasTurnFallback(child))) {
       this.recovery.setRecoveryFallback(child, fallback, fallback.completedAt ?? Date.now());
     }

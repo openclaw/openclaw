@@ -1002,8 +1002,6 @@ export class CodexNativeSubagentSubmissionOwner {
   }
 
   transferResumed(state: ParentState, receipt: CodexNativeSubagentSubmission): void {
-    // Inventory and receipt reads can race after restart. Only hand off a
-    // stored receipt whose complete identity matches the resumed assignment.
     const custody = this.savedCustody(state, receipt);
     if (custody && this.isObserving(state, custody)) {
       this.transferExecution(custody);
@@ -1148,8 +1146,6 @@ export class CodexNativeSubagentSubmissionOwner {
     if (!this.dependencies.prepareReceiver(state, childThreadId)) {
       return undefined;
     }
-    // The predecessor can finish between pages. Only the exact promoted
-    // child may inherit this receipt's outstanding history read.
     const isCurrent = () =>
       custody.phase === "promoting"
         ? Boolean(this.promotedChild(state, custody))
@@ -1168,8 +1164,21 @@ export class CodexNativeSubagentSubmissionOwner {
       receipt.predecessorNativeTurnId,
       receipt.submissionId,
     );
-    if (!successor) {
+    if (!successor || !isCurrent()) {
       return undefined;
+    }
+    if (thread.historyMode === "paginated" && successor.status === "completed") {
+      const child = this.promotedChild(state, custody);
+      if (child && !awaitsTurnDetails(child)) {
+        child.nativeTurnState = "completed";
+        this.dependencies.recovery.clearSystemErrorFallback(child);
+      } else if (!child) {
+        const known = this.dependencies.knownChildren.get(childThreadId);
+        const pending = known?.pendingTurns.find((entry) => entry.admittedSubmission === receipt);
+        if (pending && !pending.completion && known?.parent === state) {
+          pending.state = "completed";
+        }
+      }
     }
     const { turn, ...details } = await readHistoryCompletion(history, thread, successor, {
       retryMissingItems: true,
@@ -1177,8 +1186,6 @@ export class CodexNativeSubagentSubmissionOwner {
     if (!isJsonObject(turn)) {
       return undefined;
     }
-    // Admission measures distance by reference. Keep intervening turns and
-    // replace the unloaded header at its original position before queueing.
     turns[turns.indexOf(successor)] = turn;
     return { ...details, turn, turns };
   }
@@ -1373,8 +1380,6 @@ export class CodexNativeSubagentSubmissionOwner {
     if (!nativeState) {
       return false;
     }
-    // Keep the verified successor if its items are offline. Recovery can
-    // retry that exact turn, but only a loaded reply can finish it.
     const hasTerminalPayload =
       nativeState !== "active" &&
       (observation
