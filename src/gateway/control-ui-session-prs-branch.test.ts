@@ -269,6 +269,8 @@ describe("session branch diff stats", () => {
       worktree,
       sessionRoot: root,
       spawnedCwd: cwd,
+      execHost: "gateway",
+      execNode: "test-node",
       sessionDiffBaselineCapture: createSessionDiffBaselineCaptureClaim(),
     }));
     const { entry, cfg, storePath } = await loadGatewaySessionEntryReadOnlyAsync(sessionKey);
@@ -307,7 +309,7 @@ describe("session branch diff stats", () => {
     }
     const read = () => loadControlUiSessionPullRequests({ sessionKey });
     expect.soft((await read()).repository).toEqual({ owner: "openclaw", repo: "openclaw" });
-    await patchSessionEntryCore(target, () => ({ execHost: "gateway", execNode: "test-node" }));
+    await patchSessionEntryCore(target, () => ({ execNode: undefined }));
     expect(await loadSessionDiff({ sessionKey })).toMatchObject({
       root,
       files: [{ path: "after.txt" }],

@@ -32,6 +32,20 @@ function invalidateWorkspaceRead(error: unknown): never {
   );
 }
 
+export function shouldCaptureSessionDiffBaseline(
+  entry: InternalSessionEntry,
+  isNewSession: boolean,
+) {
+  if (
+    (entry.execNode && !entry.worktree?.id) ||
+    entry.sessionDiffBaseline?.sessionId === entry.sessionId
+  ) {
+    return false;
+  }
+  const capture = entry.sessionDiffBaselineCapture;
+  return capture ? capture.status === "pending" : isNewSession && entry.createdVia === "operator";
+}
+
 export async function ensureSessionDiffBaseline(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -47,15 +61,10 @@ export async function ensureSessionDiffBaseline(params: {
   if (pending) {
     return pending;
   }
-  const capture = entry.sessionDiffBaselineCapture;
-  if (
-    entry.execNode ||
-    entry.sessionDiffBaseline?.sessionId === entry.sessionId ||
-    capture?.status === "unavailable" ||
-    (!capture && (!params.isNewSession || entry.createdVia !== "operator"))
-  ) {
+  if (!shouldCaptureSessionDiffBaseline(entry, params.isNewSession)) {
     return entry;
   }
+  const capture = entry.sessionDiffBaselineCapture;
 
   return await getOrCreatePromise(
     captureInFlight,

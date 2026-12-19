@@ -5,7 +5,10 @@ import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { ensureSessionDiffBaseline } from "../../sessions/session-diff-baseline.js";
+import {
+  ensureSessionDiffBaseline,
+  shouldCaptureSessionDiffBaseline,
+} from "../../sessions/session-diff-baseline.js";
 import type { SessionInitResult } from "./session-init.types.js";
 
 type ReplySessionDiffBaselineParams = {
@@ -45,11 +48,7 @@ export async function withReplySessionDiffBaseline<T>(
         });
         capture = pending;
         void pending.catch(() => {});
-        return !sessionEntry.execNode &&
-          (sessionEntry.sessionDiffBaselineCapture?.status === "pending" ||
-            (isNewSession &&
-              sessionEntry.createdVia === "operator" &&
-              sessionEntry.sessionDiffBaseline?.sessionId !== sessionEntry.sessionId))
+        return shouldCaptureSessionDiffBaseline(sessionEntry, isNewSession)
           ? () => pending
           : undefined;
       },
