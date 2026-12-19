@@ -192,8 +192,10 @@ describe("startup canonical ownership", () => {
     retireSqliteDatabaseAdmissionForPath(agentPath);
     {
       using agent = new DatabaseSync(agentPath);
+      // Continuation (karmaterminal): the fork's previous version published its own strict floor.
       agent.exec(`PRAGMA user_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1};
-        UPDATE schema_meta SET schema_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1};
+        UPDATE schema_meta SET schema_version = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1},
+          min_reader = ${OPENCLAW_AGENT_SCHEMA_VERSION - 1};
         PRAGMA wal_checkpoint(TRUNCATE);`);
     }
     const log = { info: vi.fn(), warn: vi.fn() };
