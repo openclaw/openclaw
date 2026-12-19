@@ -539,19 +539,59 @@ function hostSeedParams() {
   return { params, prepareBoundedSeed, transcript, previous };
 }
 
-it("delivers turns another model answered to a reused host-seeded thread", async () => {
-  const { params, transcript, previous } = hostSeedParams();
-  const harness = selectedHarness();
-  await runTurn(params, harness, "codex-first");
-  const later = Date.now() + 60_000;
-  await transcript.appendMessageAsync(userMessage("OFF_THREAD_QUESTION", later));
-  await transcript.appendMessageAsync(previous("OFF_THREAD_ANSWER", later + 1));
-  const resumed = await runTurn(params, harness, "codex-after-switch");
-  expect(resumed.some(({ method }) => method === "thread/start")).toBe(false);
-  const delivered = JSON.stringify(selectedItems(resumed));
-  expect(delivered).toContain("OFF_THREAD_QUESTION");
-  expect(delivered.split("OFF_THREAD_ANSWER")).toHaveLength(2);
-});
+it.each([false, true])(
+  "delivers turns another model answered to a reused host-seeded thread (expanded tools: %s)",
+  async (expandedTools) => {
+    const { params, transcript, previous } = hostSeedParams();
+    const harness = selectedHarness();
+    await runTurn(params, harness, "codex-first");
+    const later = Date.now() + 60_000;
+    await transcript.appendMessageAsync(userMessage("ORIGINAL_GOAL", later));
+    if (expandedTools) {
+      params.contextTokenBudget = 40_000;
+      params.config!.agents!.defaults!.contextHandoff = { maxBytes: 46_000 };
+      for (const [id, arguments_, offset] of [
+        ["older-call", { ranges: Array.from({ length: 1_200 }, () => [0]) }, 1],
+        ["latest-call", { path: "latest.txt" }, 3],
+      ] as const) {
+        await transcript.appendMessageAsync({
+          ...previous("", later + offset),
+          content: [{ type: "toolCall", id, name: "read", arguments: arguments_ }],
+          stopReason: "toolUse",
+        });
+        await transcript.appendMessageAsync({
+          role: "toolResult",
+          toolCallId: id,
+          toolName: "read",
+          content: [{ type: "text", text: `${id}-result` }],
+          isError: false,
+          timestamp: later + offset + 1,
+        });
+      }
+    }
+    await transcript.appendMessageAsync(userMessage("OFF_THREAD_QUESTION", later + 5));
+    await transcript.appendMessageAsync(
+      previous(`OFF_THREAD_ANSWER${expandedTools ? "a".repeat(42_000) : ""}`, later + 6),
+    );
+    const resumed = await runTurn(params, harness, "codex-after-switch");
+    expect(resumed.some(({ method }) => method === "thread/start")).toBe(false);
+    const delivered = historyText(
+      selectedItems(resumed).flatMap((item) =>
+        isJsonObject(item) && Array.isArray(item.content) ? item.content : [],
+      ),
+    );
+    expect(delivered).toContain("ORIGINAL_GOAL");
+    expect(delivered).toContain("OFF_THREAD_QUESTION");
+    expect(delivered.split("OFF_THREAD_ANSWER")).toHaveLength(2);
+    if (expandedTools) {
+      expect(delivered).toContain("a".repeat(42_000));
+      expect(delivered).toContain("latest-call");
+      expect(delivered).toContain("latest-call-result");
+      expect(delivered).not.toContain("older-call");
+      expect(delivered).toContain("[OpenClaw context handoff]");
+    }
+  },
+);
 
 it("fails a resume whose missed turns fit in no form instead of dropping them", async () => {
   const { params, transcript, previous } = hostSeedParams();

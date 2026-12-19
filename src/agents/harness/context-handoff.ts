@@ -398,7 +398,7 @@ const RENDERED_MESSAGE_OVERHEAD_BYTES = 128;
 
 /**
  * Text size of one history message as the model reads it: its text (a user turn's recorded
- * model prompt, when it has one), sender labels, tool-call names and arguments and tool-result text.
+ * model prompt, when it has one), tool-call names and arguments and tool-result text.
  * Signatures, usage and routing metadata do not spend the cap.
  */
 function handoffMessageBytes(message: AgentMessage): number {
@@ -416,20 +416,8 @@ function handoffMessageBytes(message: AgentMessage): number {
         return type === "image" || type === "thinking" ? "" : (Reflect.get(part, "text") ?? part);
       })
     : content;
-  const metadata: unknown = Reflect.get(message, "__openclaw");
-  const sender =
-    message.role === "user" &&
-    metadata &&
-    typeof metadata === "object" &&
-    typeof Reflect.get(metadata, "senderId") === "string"
-      ? ["senderId", "senderName", "senderUsername"]
-          .map((key): unknown => Reflect.get(metadata, key))
-          .filter((value) => typeof value === "string")
-      : undefined;
   return (
-    Buffer.byteLength(JSON.stringify([summary, parts]) ?? "") +
-    RENDERED_MESSAGE_OVERHEAD_BYTES +
-    (sender ? Buffer.byteLength(JSON.stringify(sender)) : 0)
+    Buffer.byteLength(JSON.stringify([summary, parts]) ?? "") + RENDERED_MESSAGE_OVERHEAD_BYTES
   );
 }
 
@@ -691,7 +679,7 @@ export function selectSwitchView(params: {
   /** `provider/model` of this request. */
   route: string;
   maxBytes: number;
-  replayMaxBytes?: number;
+  replayTooLarge?: true;
   /** The configured active-transcript limit; a compaction summary over it cannot be kept. */
   transcriptMaxBytes?: number;
   /** Send time of this request when this route has not answered in the current run. */
@@ -1162,7 +1150,7 @@ export function selectSwitchView(params: {
           .reduce((sum, message) => sum + measure(message), 0)
       : historyBytes;
     if (
-      replayBytes <= (params.replayMaxBytes ?? Infinity) &&
+      params.replayTooLarge !== true &&
       (selection.bytes + (pointer ? measure(pointer) : 0)) * 100 > replayBytes * 85
     ) {
       return replay;
@@ -1227,6 +1215,7 @@ export function selectNativeSwitchHistory(params: {
    * view whose later turns outgrew it, yields undefined so the consumer keeps its own bounded seed.
    */
   maxBytes?: number;
+  replayTooLarge?: true;
   /** Size of one message as this consumer sends it, separators included. */
   messageBytes?: (message: AgentMessage) => number;
 }): { messages: AgentMessage[]; maxBytes: number; record?: ContextHandoffRecord } | undefined {
@@ -1248,7 +1237,7 @@ export function selectNativeSwitchHistory(params: {
       pendingStart: params.messages.length,
       route: params.route,
       maxBytes,
-      replayMaxBytes: params.maxBytes,
+      replayTooLarge: params.replayTooLarge,
       transcriptMaxBytes,
       now: Date.now(),
       cacheLifetimeMs: () => undefined,

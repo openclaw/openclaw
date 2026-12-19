@@ -15,7 +15,10 @@ import {
   resolveContextEngineBootstrapProjectionDecision,
 } from "./attempt-context.js";
 import { projectCodexModelHistory } from "./codex-model-history.js";
-import { buildCodexSelectedHistoryItems } from "./context-engine-history-items.js";
+import {
+  buildCodexSelectedHistoryItems,
+  CodexHistoryOverflowError,
+} from "./context-engine-history-items.js";
 import {
   CodexContextAttachmentError,
   isCodexDurableCustomMessage,
@@ -90,6 +93,7 @@ export async function prepareCodexContextEngineHistory(params: {
   switchHistory?: (
     messages: AgentMessage[],
     maxBytes?: number,
+    replayTooLarge?: true,
   ) => { messages: AgentMessage[]; maxBytes: number; record?: ContextHandoffRecord } | undefined;
   /** Records the switch view the delivered history carries; undefined when it carries none. */
   recordSwitch?: (record: ContextHandoffRecord | undefined) => void;
@@ -158,10 +162,15 @@ export async function prepareCodexContextEngineHistory(params: {
     });
   // A switch view is delivered only when the renderer fits it, restored media included, within
   // the selector's allowance; otherwise the caller keeps its own bounded history.
-  const buildSwitchSeed = async (seedMessages: AgentMessage[], attachments = true) => {
+  const buildSwitchSeed = async (
+    seedMessages: AgentMessage[],
+    attachments = true,
+    replayTooLarge?: true,
+  ) => {
     const view = params.switchHistory?.(
       seedMessages,
       params.historyTokenBudget === undefined ? undefined : params.historyTokenBudget * 4,
+      replayTooLarge,
     );
     if (!view || view.messages.length === 0) {
       return undefined;
@@ -219,7 +228,15 @@ export async function prepareCodexContextEngineHistory(params: {
         throw error;
       })) ??
       (await buildSwitchSeed(missed, false)) ??
-      (await buildSeed(missed, { attachments: false })))
+      (await buildSeed(missed, { attachments: false }).catch(async (error: unknown) => {
+        if (error instanceof CodexHistoryOverflowError) {
+          const switched = await buildSwitchSeed(missed, false, true);
+          if (switched) {
+            return switched;
+          }
+        }
+        throw error;
+      })))
     : configured && selection?.prefixLength !== undefined && !projectionDecision.project
       ? await buildSeed(messages.slice(selection.prefixLength))
       : undefined;
