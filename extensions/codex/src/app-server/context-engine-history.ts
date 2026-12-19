@@ -162,16 +162,13 @@ export async function prepareCodexContextEngineHistory(params: {
     });
   // A switch view is delivered only when the renderer fits it, restored media included, within
   // the selector's allowance; otherwise the caller keeps its own bounded history.
-  const buildSwitchSeed = async (
-    seedMessages: AgentMessage[],
-    attachments = true,
-    replayTooLarge?: true,
-  ) => {
-    const view = params.switchHistory?.(
+  const selectSwitchSeed = (seedMessages: AgentMessage[], replayTooLarge?: true) =>
+    params.switchHistory?.(
       seedMessages,
       params.historyTokenBudget === undefined ? undefined : params.historyTokenBudget * 4,
       replayTooLarge,
     );
+  const buildSwitchSeed = async (view: ReturnType<typeof selectSwitchSeed>, attachments = true) => {
     if (!view || view.messages.length === 0) {
       return undefined;
     }
@@ -194,7 +191,7 @@ export async function prepareCodexContextEngineHistory(params: {
     : prepareSeed
       ? async (assertSeedCurrent: () => void) => {
           params.recordSwitch?.(undefined);
-          const switched = await buildSwitchSeed(messages);
+          const switched = await buildSwitchSeed(selectSwitchSeed(messages));
           const items =
             switched ??
             (await buildSeed(
@@ -219,24 +216,34 @@ export async function prepareCodexContextEngineHistory(params: {
     configured && prepareSeed && !params.hasContinuation
       ? params.missedHistory?.(messages)
       : undefined;
-  const historyDeltaItems = missed?.length
-    ? ((await buildSwitchSeed(missed)) ??
-      (await buildSeed(missed).catch((error: unknown) => {
-        if (error instanceof CodexContextAttachmentError) {
-          return undefined;
-        }
-        throw error;
-      })) ??
-      (await buildSwitchSeed(missed, false)) ??
-      (await buildSeed(missed, { attachments: false }).catch(async (error: unknown) => {
-        if (error instanceof CodexHistoryOverflowError) {
-          const switched = await buildSwitchSeed(missed, false, true);
-          if (switched) {
-            return switched;
+  const buildMissedSeed = async (seedMessages: AgentMessage[]) => {
+    const normal = selectSwitchSeed(seedMessages);
+    let required: ReturnType<typeof selectSwitchSeed>;
+    let replayTooLarge = false;
+    for (let attachments = true; ; attachments = false) {
+      const switched = await buildSwitchSeed(replayTooLarge ? required : normal, attachments);
+      if (switched) {
+        return switched;
+      }
+      try {
+        return await buildSeed(seedMessages, { attachments });
+      } catch (error) {
+        if (error instanceof CodexHistoryOverflowError && !replayTooLarge && !normal) {
+          replayTooLarge = true;
+          required = selectSwitchSeed(seedMessages, true);
+          const recovered = await buildSwitchSeed(required, attachments);
+          if (recovered) {
+            return recovered;
           }
         }
-        throw error;
-      })))
+        if (!attachments || !(error instanceof CodexContextAttachmentError)) {
+          throw error;
+        }
+      }
+    }
+  };
+  const historyDeltaItems = missed?.length
+    ? await buildMissedSeed(missed)
     : configured && selection?.prefixLength !== undefined && !projectionDecision.project
       ? await buildSeed(messages.slice(selection.prefixLength))
       : undefined;

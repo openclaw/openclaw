@@ -539,19 +539,27 @@ function hostSeedParams() {
   return { params, prepareBoundedSeed, transcript, previous };
 }
 
-it.each([false, true])(
-  "delivers turns another model answered to a reused host-seeded thread (expanded tools: %s)",
-  async (expandedTools) => {
+it.each(["ordinary", "expanded-text", "expanded-image"] as const)(
+  "delivers turns another model answered to a reused host-seeded thread (%s)",
+  async (kind) => {
+    const expandedTools = kind !== "ordinary";
+    const withImage = kind === "expanded-image";
+    const answerLength = withImage ? 82_000 : 42_000;
+    const image = {
+      type: "image" as const,
+      mimeType: "image/png",
+      data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=",
+    };
     const { params, transcript, previous } = hostSeedParams();
     const harness = selectedHarness();
     await runTurn(params, harness, "codex-first");
     const later = Date.now() + 60_000;
     await transcript.appendMessageAsync(userMessage("ORIGINAL_GOAL", later));
     if (expandedTools) {
-      params.contextTokenBudget = 40_000;
-      params.config!.agents!.defaults!.contextHandoff = { maxBytes: 46_000 };
+      params.contextTokenBudget = withImage ? 52_000 : 40_000;
+      params.config!.agents!.defaults!.contextHandoff = { maxBytes: withImage ? 94_000 : 46_000 };
       for (const [id, arguments_, offset] of [
-        ["older-call", { ranges: Array.from({ length: 1_200 }, () => [0]) }, 1],
+        ["older-call", { ranges: Array.from({ length: withImage ? 3_400 : 1_200 }, () => [0]) }, 1],
         ["latest-call", { path: "latest.txt" }, 3],
       ] as const) {
         await transcript.appendMessageAsync({
@@ -569,22 +577,35 @@ it.each([false, true])(
         });
       }
     }
-    await transcript.appendMessageAsync(userMessage("OFF_THREAD_QUESTION", later + 5));
+    if (withImage) {
+      params.hostCapabilities = {
+        ...params.hostCapabilities,
+        prepareContextMedia: async ({ message }) => ({
+          images: JSON.stringify(message).includes("OFF_THREAD_QUESTION") ? [image] : [],
+        }),
+      };
+    }
+    await transcript.appendMessageAsync({
+      ...userMessage("OFF_THREAD_QUESTION", later + 5),
+      ...(withImage && { content: [{ type: "text", text: "OFF_THREAD_QUESTION" }, image] }),
+    });
     await transcript.appendMessageAsync(
-      previous(`OFF_THREAD_ANSWER${expandedTools ? "a".repeat(42_000) : ""}`, later + 6),
+      previous(`OFF_THREAD_ANSWER${expandedTools ? "a".repeat(answerLength) : ""}`, later + 6),
     );
     const resumed = await runTurn(params, harness, "codex-after-switch");
     expect(resumed.some(({ method }) => method === "thread/start")).toBe(false);
-    const delivered = historyText(
-      selectedItems(resumed).flatMap((item) =>
-        isJsonObject(item) && Array.isArray(item.content) ? item.content : [],
-      ),
+    const content = selectedItems(resumed).flatMap((item) =>
+      isJsonObject(item) && Array.isArray(item.content) ? item.content : [],
     );
+    const delivered = historyText(content);
     expect(delivered).toContain("ORIGINAL_GOAL");
     expect(delivered).toContain("OFF_THREAD_QUESTION");
     expect(delivered.split("OFF_THREAD_ANSWER")).toHaveLength(2);
+    expect(content.filter(isImage)).toEqual(
+      withImage ? [{ type: "input_image", image_url: `data:image/png;base64,${image.data}` }] : [],
+    );
     if (expandedTools) {
-      expect(delivered).toContain("a".repeat(42_000));
+      expect(delivered).toContain("a".repeat(answerLength));
       expect(delivered).toContain("latest-call");
       expect(delivered).toContain("latest-call-result");
       expect(delivered).not.toContain("older-call");
