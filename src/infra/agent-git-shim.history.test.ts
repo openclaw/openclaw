@@ -375,7 +375,7 @@ it.skipIf(process.platform === "win32")("keeps filtered directory imports recove
       ["fetch", multiline],
       ["pull", multiline],
       ["fetch", trailing],
-    ]) {
+    ] as const) {
       const rejected = await invoke([command, "--filter=blob:none", source, "main"]);
       expect(rejected.code).toBe(2);
       expect(rejected.stderr).toContain("Use a named remote with --filter");
