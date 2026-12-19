@@ -145,7 +145,7 @@ function maintenanceRetry(step: UpdateRunStep) {
 }
 
 function independentMaintenance(steps: UpdateRunStep[]) {
-  const maintenance = steps.findIndex((step) => maintenanceRetry(step));
+  const maintenance = steps.findIndex(maintenanceRetry);
   return maintenance >= 0 &&
     steps.some(
       (step, index) =>
@@ -158,7 +158,7 @@ function independentMaintenance(steps: UpdateRunStep[]) {
 }
 
 export function pluginRetryMessage(run: UpdateRunRecord) {
-  const step = run.steps.find((step) => maintenanceRetry(step));
+  const step = run.steps.find(maintenanceRetry);
   return step && maintenanceRetry(step)?.message;
 }
 
