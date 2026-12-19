@@ -23,7 +23,6 @@ import {
   hasBillableUsage,
   toDiagnosticUsage,
 } from "../../agents/usage.js";
-import { normalizeChatType } from "../../channels/chat-type.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
 import { emitTrustedDiagnosticEvent, isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
 import {
@@ -40,6 +39,7 @@ import {
   buildFallbackClearedNotice,
   buildFallbackNotice,
   buildProviderPolicyRetryNotice,
+  resolveFallbackNoticeAudience,
 } from "../fallback-state.js";
 import {
   getReplyPayloadMetadata,
@@ -420,11 +420,7 @@ export async function prepareReplyAgentPayloads(state: {
       ? providerPolicyRetry
       : undefined;
   const providerPolicyRetrySucceeded = successfulProviderPolicyRetry !== undefined;
-  const chatType = normalizeChatType(sessionCtx.ChatType);
-  const privateAudience =
-    chatType !== "group" &&
-    chatType !== "channel" &&
-    followupRun.providerFailureAudience !== "member";
+  const { privateAudience, visible: noticeAudience } = resolveFallbackNoticeAudience(context);
   const fallbackNoticeChanged =
     !fallbackExhausted &&
     !preserveUserFacingSessionState &&
@@ -461,7 +457,7 @@ export async function prepareReplyAgentPayloads(state: {
           }
         : { phase: "fallback_cleared", ...models, previousActiveModel },
     });
-    if (!providerPolicyRetrySucceeded && privateAudience) {
+    if (!providerPolicyRetrySucceeded && noticeAudience) {
       fallbackNoticeText = fallbackTransitioned
         ? buildFallbackNotice({ ...models, attempts: fallbackAttempts, cfg })
         : buildFallbackClearedNotice({ selectedProvider, selectedModel, previousActiveModel });
@@ -472,7 +468,7 @@ export async function prepareReplyAgentPayloads(state: {
       ? runResult.meta.agentMeta?.ultrafastFallback
       : undefined;
   const fallbackNoticePayloads: ReplyPayload[] = [
-    ...(fallbackNoticeText
+    ...(fallbackNoticeText && fallbackNoticeText !== context.execution.fallback.liveNotice
       ? [
           {
             text: fallbackNoticeText,
