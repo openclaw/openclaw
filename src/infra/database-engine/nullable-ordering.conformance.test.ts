@@ -166,6 +166,63 @@ describe.each(mixedAgentConnection ? (["sqlite", "postgres"] as const) : (["sqli
         ).toEqual(["newest", "tie-a", "tie-b", "null-a", "null-z"]);
       }));
 
+    it("filters sandbox container and browser registries by workspaceDir with malformed, NUL, and surrogate rows", () =>
+      withEngineStoreAdmission(() => {
+        const { db } = openOpenClawStateDatabase();
+        const base = (containerName: string, workspaceDir?: string, browser = false) => ({
+          containerName,
+          backendId: "docker",
+          sessionKey: `session-${containerName}`,
+          createdAtMs: 1,
+          lastUsedAtMs: 1,
+          image: "img",
+          configHash: "hash",
+          ...(workspaceDir !== undefined ? { workspaceDir } : {}),
+          ...(browser ? { cdpPort: 9222 } : {}),
+        });
+        runSqliteImmediateTransactionSync(db, () => {
+          const insert = db.prepare(
+            "INSERT INTO sandbox_registry_entries (registry_kind, container_name, entry_json, updated_at) VALUES (?, ?, ?, 1)",
+          );
+          for (const kind of ["container", "browser"] as const) {
+            const browser = kind === "browser";
+            insert.run(kind, "b-match", JSON.stringify(base("b-match", "/target", browser)));
+            insert.run(kind, "a-match", JSON.stringify(base("a-match", "/target", browser)));
+            insert.run(kind, "other", JSON.stringify(base("other", "/other", browser)));
+            insert.run(kind, "missing", JSON.stringify(base("missing", undefined, browser)));
+            insert.run(kind, "empty", JSON.stringify(base("empty", "", browser)));
+            insert.run(
+              kind,
+              "numeric",
+              JSON.stringify({ ...base("numeric", undefined, browser), workspaceDir: 123 }),
+            );
+            insert.run(kind, "array", '["/target"]');
+            insert.run(kind, "malformed", "{not-json");
+            insert.run(kind, "nul", JSON.stringify(base("nul", "/a\u0000b", browser)));
+            insert.run(kind, "surrogate", JSON.stringify(base("surrogate", "/\ud800", browser)));
+          }
+        });
+        for (const op of [
+          sandboxRegistryReadOperations["sandboxRegistry.list"],
+          sandboxRegistryReadOperations["sandboxRegistry.browsers"],
+        ]) {
+          expect(op({ workspaceDir: "/target" }, db).entries.map((e) => e.containerName)).toEqual([
+            "a-match",
+            "b-match",
+          ]);
+          expect(op({ workspaceDir: "" }, db).entries.map((e) => e.containerName)).toEqual([
+            "empty",
+          ]);
+          expect(op({ workspaceDir: "123" }, db).entries).toEqual([]);
+          expect(op({ workspaceDir: "/a\u0000b" }, db).entries.map((e) => e.containerName)).toEqual(
+            ["nul"],
+          );
+          expect(op({ workspaceDir: "/\ud800" }, db).entries.map((e) => e.containerName)).toEqual([
+            "surrogate",
+          ]);
+        }
+      }));
+
     it("puts windows without transcripts last only when they are included", () =>
       withEngineStoreAdmission(() => {
         const database = openOpenClawAgentDatabase({ agentId: "windows" });
