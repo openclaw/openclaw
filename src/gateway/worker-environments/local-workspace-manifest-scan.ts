@@ -64,6 +64,7 @@ import {
 import { workspacePathAncestors } from "./workspace-path-ancestors.js";
 import {
   buildCacheInputPaths,
+  IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS,
   isIgnoredWorkspaceBuildOutput,
   LEGACY_DERIVED_ELIGIBILITY_SUBSETS,
 } from "./workspace-path-exclusions.js";
@@ -539,12 +540,16 @@ export async function executeLocalWorkspaceManifestRead(
   const capture = action.kind === "scan" ? action.capture : undefined;
   const root =
     capture?.root ?? (target === "canonical" ? row.projection_path : action.canonicalRoot);
-  const gitIgnore = await readLocalWorkspaceGitExclusions(
-    action.canonicalRoot,
-    root,
-    canonicalPaths,
-  );
   const includePaths = target === "projection" ? new Set(canonicalPaths) : undefined;
+  const needsGitIgnore =
+    !includePaths ||
+    IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS.some((output) => {
+      const topLevel = output.split("/", 1)[0]!;
+      return includePaths.has(topLevel) || records.has(topLevel);
+    });
+  const gitIgnore = needsGitIgnore
+    ? await readLocalWorkspaceGitExclusions(action.canonicalRoot, root, canonicalPaths)
+    : undefined;
   const excluded = new Set<string>();
   const preserveDirectories = new Set<string>();
   for (const [entryPath, { node }] of records) {
@@ -552,6 +557,7 @@ export async function executeLocalWorkspaceManifestRead(
       continue;
     }
     if (
+      gitIgnore &&
       !canonicalPaths.has(entryPath) &&
       isIgnoredWorkspaceBuildOutput(entryPath, gitIgnore.paths)
     ) {

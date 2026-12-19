@@ -14,6 +14,12 @@ Creation summaries strip terminal escape sequences and show embedded newlines,
 tabs, and carriage returns as `\n`, `\t`, and `\r`. Workspace paths and other
 values in saved configuration and `--json` output retain their original contents.
 
+Agent ids that select an already-configured agent (`openclaw agents` subcommands,
+`openclaw sessions cleanup --agent`, `openclaw secrets configure --agent`) accept
+surrounding whitespace and ASCII case differences only. An id that would need
+characters dropped, replaced, or truncated is rejected instead of targeting another
+agent. `openclaw agents add` still maps a new display name to a fresh id.
+
 ## Reserved agent IDs
 
 `openclaw` and `crestodian` are reserved system-agent IDs (case-insensitive). A display name such as `OpenClaw` is fine when the agent's ID is different.

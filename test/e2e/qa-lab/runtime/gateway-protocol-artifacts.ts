@@ -256,27 +256,36 @@ async function runCommand(params: {
   });
 }
 
-async function withPreservedPackageOutputs<T>(repoRoot: string, run: () => Promise<T>): Promise<T> {
+export async function withPreservedPackageOutputs<T>(
+  repoRoot: string,
+  run: () => Promise<T>,
+): Promise<T> {
   const packageRoot = path.join(repoRoot, "packages", "gateway-protocol");
   const targets = [path.join(packageRoot, "dist"), path.join(packageRoot, "protocol.schema.json")];
-  const backupRoot = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-gateway-protocol-pack-"));
+  const backupRoot = await fs.mkdtemp(path.join(packageRoot, ".qa-pack-backup-"));
   const backups: Array<{ backup: string; target: string }> = [];
   try {
     for (const [index, target] of targets.entries()) {
-      try {
-        await fs.access(target);
-      } catch {
-        continue;
-      }
       const backup = path.join(backupRoot, String(index));
-      await fs.rename(target, backup);
+      try {
+        await fs.rename(target, backup);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+          continue;
+        }
+        throw error;
+      }
       backups.push({ backup, target });
     }
-    return await run();
-  } finally {
-    for (const target of targets) {
-      await fs.rm(target, { force: true, recursive: true });
+    // Only remove generated files once every original is safely out of the way.
+    try {
+      return await run();
+    } finally {
+      for (const target of targets) {
+        await fs.rm(target, { force: true, recursive: true });
+      }
     }
+  } finally {
     for (const { backup, target } of backups) {
       await fs.rename(backup, target);
     }

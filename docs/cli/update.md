@@ -194,7 +194,9 @@ preservation names `openclaw doctor --fix` instead. `--dry-run` reports the
 condition without repairing it.
 
 Already-current updates preview supported legacy config repairs through Doctor
-and save them with a backup.
+and save them with a backup. Release updates accept supported legacy settings in
+a single config file, so Doctor on the new version can migrate them; unknown keys
+still report `invalid-config`.
 
 ## `update status`
 

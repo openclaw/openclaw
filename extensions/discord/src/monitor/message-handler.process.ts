@@ -366,15 +366,17 @@ async function processDiscordMessageWithHistory(
       }
       return await draftPreview.pushItemEvent(payload);
     },
-    onPlanUpdate: async (payload) => {
-      if (payload.phase === "update") {
-        return await draftPreview.pushPlanProgress(payload.steps, {
-          explanation: payload.explanation,
-          explanationFormat: payload.explanationFormat,
-        });
-      }
-      return false;
-    },
+    onPlanUpdate: draftPreview.canStreamDraft
+      ? async (payload) => {
+          if (payload.phase === "update") {
+            return await draftPreview.pushPlanProgress(payload.steps, {
+              explanation: payload.explanation,
+              explanationFormat: payload.explanationFormat,
+            });
+          }
+          return false;
+        }
+      : undefined,
     onApprovalEvent: async (payload) => {
       return await draftPreview.pushApprovalEvent(payload);
     },
