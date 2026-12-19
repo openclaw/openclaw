@@ -102,6 +102,9 @@
             "codex"
           ]
         },
+        "keylessWebSearchProviderIds": [
+          "codex"
+        ],
         "install": {
           "clawhubSpec": "clawhub:@openclaw/codex",
           "npmSpec": "@openclaw/codex",
