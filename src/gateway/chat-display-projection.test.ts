@@ -319,6 +319,18 @@ it("normalizes context markers independently from assistant billing", () => {
   ]);
 });
 
+it("sends the prompt size of replies saved without a context marker", () => {
+  const usage = { input: 1_000, output: 40, cacheRead: 500 };
+  const projected = sanitizeChatHistoryMessages([
+    assistant("done", { usage }),
+    assistant("done", { api: "cli", usage }),
+  ]) as Array<{ usage?: unknown }>;
+  expect(projected.map((entry) => entry.usage)).toEqual([
+    { ...usage, contextUsage: { state: "available", promptTokens: 1_500, totalTokens: 1_540 } },
+    usage,
+  ]);
+});
+
 describe("transcript display metadata", () => {
   it("keeps display identity while omitting upstream prompt metadata", () => {
     const metadata = { id: "message-1", mirrorIdentity: "turn-1:prompt", replyToId: "message-0" };

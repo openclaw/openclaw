@@ -1914,6 +1914,7 @@
     "check:no-runtime-action-load-config": "node --import ./scripts/tsx.mjs scripts/check-no-runtime-action-load-config.mts",
     "check:opengrep-rule-metadata": "node security/opengrep/check-rule-metadata.mjs",
     "check:protocol-coverage": "node scripts/check-protocol-event-coverage.mjs",
+    "check:ui-server-owned-ratchet": "node --import ./scripts/tsx.mjs scripts/check-ui-server-owned-ratchet.mts",
     "check:provider-branching-ratchet": "node --import ./scripts/tsx.mjs scripts/check-provider-branching-ratchet.mts",
     "check:runtime-process-lifecycle": "node --import ./scripts/tsx.mjs scripts/check-runtime-process-lifecycle.mts",
     "check:runtime-sidecar-loaders": "node --import ./scripts/tsx.mjs scripts/check-runtime-sidecar-loaders.mts",

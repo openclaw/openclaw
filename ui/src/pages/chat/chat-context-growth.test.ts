@@ -28,3 +28,17 @@ describe("indexContextGrowth", () => {
     expect([...growth]).toEqual([]);
   });
 });
+
+it("measures growth across a transcript notice between two replies", () => {
+  const growth = indexContextGrowth([
+    call(1000, ["read-call"]),
+    {
+      role: "assistant",
+      provider: "openclaw",
+      model: "delivery-mirror",
+      content: [{ type: "text", text: "Learned: updated a skill." }],
+    },
+    call(1500, []),
+  ]);
+  expect([...growth]).toEqual([["read-call", { tokens: 500, shared: false }]]);
+});

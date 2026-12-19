@@ -1,0 +1,6 @@
+# Control UI reads of usage and cost off transcript rows, per file.
+# Ratchet: counts may only shrink. Read the Gateway's projected fact or session row instead.
+# Format: repo-relative path, tab, positive count. Zero-count files are omitted.
+ui/src/pages/chat/chat-context-growth.ts	1
+ui/src/pages/chat/components/chat-message-timestamp-view.tsx	2
+ui/src/pages/cron/view-runs.tsx	6

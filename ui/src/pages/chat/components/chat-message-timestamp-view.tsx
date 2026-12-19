@@ -1,6 +1,7 @@
 import { asNullableRecord, asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
 import { createMemo, For, Show, useContext } from "solid-js";
+import { isTranscriptArtifactProvider } from "../../../../../packages/agent-core/src/harness/session/transcript-model.js";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import { formatDurationCompact } from "../../../lib/format-duration.ts";
@@ -164,9 +165,7 @@ export function extractGroupMeta(
   let cost = 0;
   let model: string | null = null;
   let hasUsage = false;
-  let maxPromptTokens = 0;
-  let maxLegacyPromptTokens = 0;
-  let hasContextUsage = false;
+  let promptTokens = 0;
   let usageUnavailable = false;
   let generationTokensPerSecond: number | undefined;
 
@@ -176,10 +175,16 @@ export function extractGroupMeta(
     if (m.role !== "assistant") {
       continue;
     }
-    if (typeof m.model === "string" && m.model !== "gateway-injected") {
+    const usageRecord = asNullableRecord(m.usage);
+    // A transcript notice made no model call: it names no model and adds no usage. An interrupted
+    // partial is saved the same way and still reports that its usage is unavailable.
+    if (isTranscriptArtifactProvider(m.provider)) {
+      usageUnavailable ||= asNullableRecord(usageRecord?.usageReport)?.state === "unavailable";
+      continue;
+    }
+    if (typeof m.model === "string") {
       model = m.model;
     }
-    const usageRecord = asNullableRecord(m.usage);
     // SAFETY: Gateway display projection validates numeric usage, including the generation rate.
     const usage = usageRecord as Record<string, number> | null;
     generationTokensPerSecond =
@@ -192,26 +197,16 @@ export function extractGroupMeta(
     }
     if (usage) {
       hasUsage = true;
-      const callInput = usage.input ?? usage.inputTokens ?? 0;
-      const callOutput = usage.output ?? usage.outputTokens ?? 0;
-      const callCacheRead = usage.cacheRead ?? usage.cache_read_input_tokens ?? 0;
-      const callCacheWrite = usage.cacheWrite ?? usage.cache_creation_input_tokens ?? 0;
-      input += callInput;
-      output += callOutput;
-      cacheRead += callCacheRead;
-      cacheWrite += callCacheWrite;
+      input += usage.input ?? 0;
+      output += usage.output ?? 0;
+      cacheRead += usage.cacheRead ?? 0;
+      cacheWrite += usage.cacheWrite ?? 0;
+      // The group's context is the latest reply's prompt, as the Gateway aggregate reports it.
       const context = asOptionalRecord(usageRecord?.contextUsage);
-      if (context?.state === "available" && typeof context.promptTokens === "number") {
-        hasContextUsage = true;
-        maxPromptTokens = Math.max(maxPromptTokens, context.promptTokens);
-      } else if (context?.state === "unavailable") {
-        hasContextUsage = true;
-      } else {
-        maxLegacyPromptTokens = Math.max(
-          maxLegacyPromptTokens,
-          callInput + callCacheRead + callCacheWrite,
-        );
-      }
+      promptTokens =
+        context?.state === "available" && typeof context.promptTokens === "number"
+          ? context.promptTokens
+          : 0;
     }
     const c =
       // SAFETY: Assistant usage stores a structured cost separately from its numeric token fields.
@@ -240,7 +235,6 @@ export function extractGroupMeta(
     return null;
   }
 
-  const promptTokens = hasContextUsage ? maxPromptTokens : maxLegacyPromptTokens;
   const contextPercent =
     contextWindow && promptTokens > 0
       ? Math.min(Math.round((promptTokens / contextWindow) * 100), 100)
