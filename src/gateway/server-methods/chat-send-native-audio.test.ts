@@ -431,7 +431,9 @@ it.each([[17], [9, 8]])(
       expect(respond).toHaveBeenCalledWith(
         false,
         undefined,
-        expect.objectContaining({ message: expect.stringMatching(/exceeds.*limit/i) }),
+        expect.objectContaining({
+          message: expect.stringMatching(/exceeds.*limit.*shorter clip or fewer recordings/i),
+        }),
       );
     });
   },

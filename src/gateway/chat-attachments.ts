@@ -307,34 +307,51 @@ function normalizeAttachment(att: ChatAttachment, idx: number): NormalizedAttach
   return { label, mime, base64 };
 }
 
-const RECORDING_FORMAT_ERROR = "Recordings must be WAV or MP3 audio.";
+class RecordingInputError extends Error {}
+
+function createRecordingPreparer(maxBytes: number, signal?: AbortSignal) {
+  let remaining = MAX_AUDIO_BYTES;
+  return async (input: NormalizedAttachment, inspectOnly = false) => {
+    try {
+      const prepared = await prepareMediaAttachment(
+        { ...input, inspectOnly },
+        Math.min(maxBytes, remaining),
+        signal,
+      );
+      if (!isNativeAudioMime(prepared.byteMime)) {
+        throw new RecordingInputError("Recordings must be WAV or MP3 audio.");
+      }
+      remaining -= prepared.sizeBytes;
+      return prepared;
+    } catch (error) {
+      if (error instanceof AttachmentTooLargeError) {
+        throw new RecordingInputError(
+          "The recording exceeds the size limit. Send a shorter clip or fewer recordings together.",
+          { cause: error },
+        );
+      }
+      throw error;
+    }
+  };
+}
 
 export async function initialRecordingError(
   attachments: readonly ChatAttachment[],
   maxBytes: number,
   signal?: AbortSignal,
 ): Promise<string | undefined> {
-  let remaining = MAX_AUDIO_BYTES;
-  for (const [index, attachment] of attachments.entries()) {
-    if (attachment.type !== "native-audio") {
-      continue;
-    }
-    try {
-      const prepared = await prepareMediaAttachment(
-        { ...normalizeAttachment(attachment, index), inspectOnly: true },
-        Math.min(maxBytes, remaining),
-        signal,
-      );
-      if (!isNativeAudioMime(prepared.byteMime)) {
-        return RECORDING_FORMAT_ERROR;
+  const prepareRecording = createRecordingPreparer(maxBytes, signal);
+  try {
+    for (const [index, attachment] of attachments.entries()) {
+      if (attachment.type === "native-audio") {
+        await prepareRecording(normalizeAttachment(attachment, index), true);
       }
-      remaining -= prepared.sizeBytes;
-    } catch (error) {
-      if (error instanceof AttachmentTooLargeError) {
-        return "The recording exceeds the size limit. Send a shorter clip or fewer recordings together.";
-      }
-      throw error;
     }
+  } catch (error) {
+    if (error instanceof RecordingInputError) {
+      return error.message;
+    }
+    throw error;
   }
   return undefined;
 }
@@ -392,7 +409,7 @@ export async function parseMessageWithAttachments(
   const offloadedRefs: OffloadedRef[] = [];
   let updatedMessage = message;
   let textOnlyImageOffloadCount = 0;
-  let remainingRecordingBytes = MAX_AUDIO_BYTES;
+  const prepareRecording = createRecordingPreparer(maxBytes, opts?.signal);
   const savedMediaIds: string[] = [];
   const commits: (() => Promise<void>)[] = [];
 
@@ -429,23 +446,21 @@ export async function parseMessageWithAttachments(
         });
         continue;
       }
-      const { base64: b64, label, mime } = normalizeAttachment(att, idx);
+      const input = normalizeAttachment(att, idx);
+      const { base64: b64, label, mime } = input;
 
       if (b64.length === 0) {
         throw new UnsupportedAttachmentError("empty-payload", `attachment ${label}: empty payload`);
       }
-      const prepared = await prepareMediaAttachment(
-        { base64: b64, label, mime, imageStorage: opts?.imageStorage },
-        att.type === "native-audio" ? Math.min(maxBytes, remainingRecordingBytes) : maxBytes,
-        opts?.signal,
-      );
+      const prepared =
+        att.type === "native-audio"
+          ? await prepareRecording(input)
+          : await prepareMediaAttachment(
+              { ...input, imageStorage: opts?.imageStorage },
+              maxBytes,
+              opts?.signal,
+            );
       const { sizeBytes, mime: finalMime } = prepared;
-      if (att.type === "native-audio") {
-        if (!isNativeAudioMime(prepared.byteMime)) {
-          throw new Error(RECORDING_FORMAT_ERROR);
-        }
-        remainingRecordingBytes -= sizeBytes;
-      }
       if (
         opts?.imagesForModelOnly &&
         (!prepared.byteMime?.startsWith("image/") || !(await resolveSupportsImages()))

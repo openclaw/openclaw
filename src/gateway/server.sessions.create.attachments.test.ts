@@ -166,7 +166,9 @@ test.each(["invalid", "over budget"])(
       ok: false,
       error: {
         code: "INVALID_REQUEST",
-        message: expect.stringMatching(kind === "invalid" ? /WAV or MP3/ : /exceeds.*limit/i),
+        message: expect.stringMatching(
+          kind === "invalid" ? /WAV or MP3/ : /exceeds.*limit.*shorter clip or fewer recordings/i,
+        ),
       },
     });
   },
