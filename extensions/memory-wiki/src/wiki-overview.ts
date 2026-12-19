@@ -42,7 +42,7 @@ function capOverviewItem(item: MemoryWikiOverviewItem): MemoryWikiOverviewItem {
 
 function extractSnippet(body: string): string | undefined {
   const prefixes = ["#", "```", "<!--", "- ", "* "];
-  for (const rawLine of body.split(/\r?\n/)) {
+  for (const rawLine of body.split(/\r\n?|\n/)) {
     const line = rawLine.trim();
     if (line && !prefixes.some((prefix) => line.startsWith(prefix))) {
       return line;

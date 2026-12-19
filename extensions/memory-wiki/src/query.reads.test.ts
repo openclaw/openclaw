@@ -108,6 +108,15 @@ describe("wiki query page reads", () => {
     },
   );
 
+  it("shows the matching line in a search snippet after a carriage return", async () => {
+    const { search, targetPath } = await createReadVault();
+    await fs.writeFile(
+      targetPath,
+      "# Report\r" + "x".repeat(750) + "\rCopperleaf is ready.\rOther notes.",
+    );
+    expect(await search("Copperleaf")).toMatchObject([{ snippet: "Copperleaf is ready." }]);
+  });
+
   it.each(["large", "hardlinked"] as const)(
     "keeps exact, basename and ID reads equivalent for a %s page",
     async (kind) => {
