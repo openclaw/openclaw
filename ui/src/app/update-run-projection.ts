@@ -106,7 +106,9 @@ export function projectUpdateRun(
     failure?.phase === "restarting" &&
     run.verification.rollbackOutcome?.status === "succeeded";
   const next = failure?.next ?? (partial ? pluginRetryMessage(run) : undefined);
-  const diagnosticText = terminal ? updateDiagnostics(run, visibleSteps, next) : "";
+  const diagnosticText = terminal
+    ? updateDiagnostics(run, visibleSteps, historical ? undefined : next)
+    : "";
   const summary =
     historical ??
     (failure
@@ -172,7 +174,7 @@ export function projectUpdateRun(
     startupRollback: rollback,
     headline: rollback ? `× ${t("updates.run.restartFailed")}` : headline,
     lines: reportLines,
-    advisories: terminal ? updateAdvisories(visibleSteps) : [],
+    advisories: terminal ? updateAdvisories(visibleSteps, Boolean(historical)) : [],
   };
   const currentIndex = UPDATE_RUN_PHASES.indexOf(run.phase);
   const phases = UPDATE_RUN_PHASES.flatMap((phase, index) => {

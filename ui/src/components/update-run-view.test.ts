@@ -1055,3 +1055,37 @@ it("dates a saved rollback observation when the live connection is lost", () => 
   );
   expect(view.report.lines.join(" ")).toContain("OpenClaw v1.0.0 was running after rollback.");
 });
+
+it("keeps the updater’s terminal requirement for a refused repair", () => {
+  const view = project({
+    status: "failed",
+    phase: "finished",
+    reason: "inside-triage-process-tree",
+    origin: { nextAction: "Run `openclaw --profile work update repair`." },
+    steps: [makeStep("repairing", "failed")],
+  });
+  expect(view.report.lines.join(" ")).toContain(
+    "openclaw --profile work update repair` from a terminal outside automatic triage",
+  );
+});
+
+it("keeps a superseded plugin retry only in the recorded output", () => {
+  const message = "Retry plugin maintenance separately.";
+  const attempt = run({
+    phase: "finished",
+    status: "failed",
+    reason: "post-update-failed",
+    before: { version: "1.0.0" },
+    verification: { serviceRunning: true, runningVersion: "1.0.0" },
+    steps: [
+      {
+        ...makeStep("plugins", "failed"),
+        failureFacts: [{ check: "plugins", code: "plugin-maintenance-retry", message }],
+      },
+      makeStep("restarting", "failed"),
+    ],
+  });
+  const view = projectUpdateRun(attempt, true, { version: "2.0.0" });
+  expect(view.report.advisories).toEqual([]);
+  expect(view.details).toContain(message);
+});

@@ -7,6 +7,7 @@ import {
   formatSharedInstallGatewayFailure,
   formatUpdateFailureFact,
 } from "../../../src/infra/update-failure-facts-format.ts";
+import { updateRepairRefusalNextAction } from "../../../src/infra/update-preflight-details.ts";
 import {
   classifyUpdateRunCause,
   type UpdateRunCause,
@@ -44,7 +45,7 @@ function nodeWarningDetail(step: UpdateRunStep) {
   );
 }
 
-export function updateAdvisories(steps: UpdateRunStep[]) {
+export function updateAdvisories(steps: UpdateRunStep[], historical = false) {
   const warnings = updateRunWarningMessages(steps.filter((step) => !nodeWarningDetail(step)));
   const advisories = warnings.map((message) => ({ title: t("updates.run.warning"), message }));
   for (const step of steps) {
@@ -67,7 +68,7 @@ export function updateAdvisories(steps: UpdateRunStep[]) {
       break;
     }
   }
-  const maintenance = independentMaintenance(steps);
+  const maintenance = !historical && independentMaintenance(steps);
   const message = maintenance && maintenanceRetry(maintenance)?.message;
   if (message) {
     advisories.push({ title: t("updates.run.warning"), message });
@@ -249,6 +250,12 @@ function failureGuidance(run: UpdateRunRecord, cause: UpdateRunCause) {
   }
   if (run.target.installationMethod === "ocm") {
     return t("updates.run.ocm");
+  }
+  const refusal = updateRepairRefusalNextAction(run.reason, (command) =>
+    recordedCommand(run, command),
+  );
+  if (refusal) {
+    return refusal;
   }
   const { rollbackOutcome, serviceRunning } = run.verification;
   const checkService =
