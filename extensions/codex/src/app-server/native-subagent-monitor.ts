@@ -1788,7 +1788,9 @@ class Monitor {
         },
       )
       .catch((error: unknown) => {
-        if (isCurrent()) throw error;
+        if (isCurrent()) {
+          throw error;
+        }
         return undefined;
       });
     if (!recovery || !isCurrent()) {

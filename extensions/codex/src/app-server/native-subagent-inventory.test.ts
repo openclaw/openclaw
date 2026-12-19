@@ -1865,7 +1865,9 @@ describe("native pending assignment inventory through registered monitor admissi
         const original = restart.request.getMockImplementation();
         assert(original);
         restart.request.mockImplementation(async (method, params, options) => {
-          if (method !== "thread/items/list") return original(method, params, options);
+          if (method !== "thread/items/list") {
+            return original(method, params, options);
+          }
           expect(params).toMatchObject({ threadId: "child-thread", turnId });
           return {
             data: [{ turnId, item: agentMessage("message-1", "Other result", "final_answer") }],
@@ -1877,7 +1879,9 @@ describe("native pending assignment inventory through registered monitor admissi
         expect(requests(restart).filter((method) => method === "thread/items/list")).toHaveLength(
           matches ? 0 : 1,
         );
-        if (matches) expect(requests(restart)).not.toContain("thread/turns/list");
+        if (matches) {
+          expect(requests(restart)).not.toContain("thread/turns/list");
+        }
         for (const target of [peerClient, restart]) {
           expect(
             target.request.mock.calls.filter(
@@ -2374,7 +2378,9 @@ describe("native pending assignment inventory through registered monitor admissi
         if (method !== "thread/turns/list") {
           return original(method, params, options);
         }
-        if (offline) throw new Error("History offline");
+        if (offline) {
+          throw new Error("History offline");
+        }
         const cursor = (params as { cursor?: string }).cursor;
         if (!cursor) {
           return {
@@ -2395,7 +2401,9 @@ describe("native pending assignment inventory through registered monitor admissi
       const promoted = createDeferred<void>();
       const recovered = await f.register(next, undefined, undefined, undefined, {
         retainParentThread: (id) => () => {
-          if (id === "child-thread") promoted.resolve();
+          if (id === "child-thread") {
+            promoted.resolve();
+          }
         },
       });
       try {
@@ -2481,7 +2489,9 @@ describe("native pending assignment inventory through registered monitor admissi
                 older++;
                 throw new Error("older page unavailable");
               }
-              if (offline) throw new Error("offline");
+              if (offline) {
+                throw new Error("offline");
+              }
               return {
                 data: [
                   { id: "later-turn", status: active ? "inProgress" : "completed", items: [] },
@@ -2492,7 +2502,9 @@ describe("native pending assignment inventory through registered monitor admissi
             }
             if (method === "thread/items/list") {
               itemReads++;
-              if (offline) throw new Error("offline");
+              if (offline) {
+                throw new Error("offline");
+              }
               expect(params).toMatchObject({ turnId: "later-turn" });
               return {
                 data: [
@@ -4426,7 +4438,9 @@ describe("native pending assignment inventory through registered monitor admissi
         const original = client.request.getMockImplementation();
         assert(original);
         client.request.mockImplementation(async (method, params, options) => {
-          if (method !== "thread/items/list") return original(method, params, options);
+          if (method !== "thread/items/list") {
+            return original(method, params, options);
+          }
           const { turnId, cursor } = params as { turnId: string; cursor?: string };
           if (turnId === "third-turn" && !cursor) {
             return {

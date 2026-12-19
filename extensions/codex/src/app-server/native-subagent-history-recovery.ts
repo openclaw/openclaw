@@ -178,7 +178,7 @@ export class CodexNativeSubagentHistoryRecovery {
     ].filter(
       (id) => !predecessorNativeTurnId || recordedCompletion || id !== assignment.nativeTurnId,
     );
-    const { turns, reachedStart } = await history.turns(thread, lookup, {
+    const { turns: historyTurns, reachedStart } = await history.turns(thread, lookup, {
       needFirst:
         needFirst ||
         (!forkedFromId &&
@@ -199,7 +199,7 @@ export class CodexNativeSubagentHistoryRecovery {
         !pendingTurnIds.size &&
         thread.status?.type === "systemError",
     });
-    let rawTurns = turns;
+    let rawTurns = historyTurns;
     const identity = {
       parentThreadId: readThreadParentThreadId(thread),
       agentPath: normalizeOptionalString(readString(readThreadSpawnSource(thread), "agent_path")),
@@ -459,7 +459,7 @@ export class CodexNativeSubagentHistoryRecovery {
       confirmedInitialTurnId,
       ...identity,
       nativeTurnId: readString(selected, "id"),
-      nativeTurnState: nativeTurnState,
+      nativeTurnState,
       interruptedSuccessorId,
       observedPendingTurns,
       precedingTurnIds,
