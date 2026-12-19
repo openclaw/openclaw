@@ -12,6 +12,7 @@ import {
 import { disposeSidebarContextLifecycles } from "../../test-helpers/app-sidebar-context-lifecycle.ts";
 import { createContext, createGatewayHarness } from "../../test-helpers/app-sidebar.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import {
   gatewayHelloForMethods,
   SESSION_MUTATION_TEST_METHODS,
@@ -131,7 +132,10 @@ function fixture(
       listener();
     }
   });
+  const subscribe = vi.spyOn(context.gateway, "subscribeEvents");
   const data = new SubagentsPanelData(context, changed);
+  const [deliverPanelEvent] = subscribe.mock.calls[0]!;
+  subscribe.mockRestore();
   onTestFinished(() => {
     data.dispose();
     sessions.dispose();
@@ -170,6 +174,7 @@ function fixture(
   };
   return {
     data,
+    deliverPanelEvent,
     context,
     when,
     open,
@@ -1498,6 +1503,55 @@ describe("subagent roster pages and selected membership", () => {
       expect(f.data.hasCompleteRoster).toBe(false);
     },
   );
+
+  it("skips unchanged ancestor references for an off-page selection", async () => {
+    const selected = child("off-page", { childOwnerSessionKeys: [parentKey] });
+    const listed = child("listed");
+    const readSelected = vi.fn(() => ({ session: selected }));
+    const f = fixture(
+      ({ subagentView }) =>
+        subagentView === "finished" ? page([listed], { hasMore: true, nextOffset: 1 }) : page([]),
+      () => history(selected),
+      ({ key }) => (key === selected.key ? readSelected() : { session: null }),
+    );
+    await ready(f);
+    f.data.selection.select(selected.key, selected.agentId);
+    await vi.waitFor(() => expect(readSelected).toHaveBeenCalledOnce());
+
+    let reads = 0;
+    const reference = {
+      get key() {
+        reads += 1;
+        return selected.key;
+      },
+      sessionId: selected.sessionId,
+      revision: "unchanged",
+      snapshotAt: 2,
+    };
+    let primaryReads = 0;
+    const deliver = (changed: boolean) =>
+      f.deliverPanelEvent(
+        gatewayEventFrame("sessions.changed", {
+          session: {
+            ...listed,
+            get updatedAt() {
+              primaryReads += 1;
+              return listed.updatedAt;
+            },
+          },
+          ancestorSessions: changed ? [selected] : [],
+          ancestorSessionRefs: changed ? [] : [reference],
+        }),
+      );
+    deliver(false);
+    expect(reads).toBe(0);
+    expect(primaryReads).toBe(1);
+    expect(readSelected).toHaveBeenCalledOnce();
+    expect(f.data.selection.target?.key).toBe(selected.key);
+
+    deliver(true);
+    await vi.waitFor(() => expect(readSelected).toHaveBeenCalledTimes(2));
+  });
 
   it("confirms hidden exact-read failures through scoped discovery while retaining inconclusive detail", async () => {
     const selected = child("private", { childOwnerSessionKeys: [parentKey] });

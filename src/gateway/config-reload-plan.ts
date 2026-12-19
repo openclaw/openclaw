@@ -34,6 +34,7 @@ export type GatewayReloadPlan = {
     waitForDrain?: boolean;
     drainSignal?: AbortSignal;
     expectedSourceDigests?: Readonly<Record<string, string>>;
+    reloadGroups?: readonly (readonly string[])[];
   };
   restartChannels: Set<ChannelKind>;
   restartServices?: Set<string>;
@@ -199,6 +200,7 @@ const CORE_RELOAD_POLICIES: ReloadPolicy[] = [
       "gateway.nodes.browser",
       "gateway.nodes.pairing",
       "gateway.nodes.commands",
+      "gateway.nodes.ssh",
       "gateway.nodes.pluginTools.enabled",
       "gateway.nodes.allowSkills",
       "gateway.push.apns.relay",

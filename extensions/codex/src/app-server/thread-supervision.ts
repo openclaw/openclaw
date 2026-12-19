@@ -27,6 +27,7 @@ import type {
   CodexAppServerThreadBinding,
 } from "./session-binding.js";
 import type { CodexThreadConfigurationOptions } from "./thread-configuration-options.js";
+import { clientHistorySource } from "./thread-history.js";
 import {
   CodexThreadBindingConflictError,
   CodexThreadStartRequestError,
@@ -49,6 +50,7 @@ import {
   cleanPendingSupervisionArtifacts,
   withPendingSupervisionCleanup,
 } from "./thread-supervision-cleanup.js";
+import { readCodexSupervisionHistory } from "./thread-supervision-history.js";
 import { projectBoundedCodexThreadHistory } from "./transcript-history-projection.js";
 
 type PendingSupervisionMaterializationParams = Omit<
@@ -127,26 +129,35 @@ export async function materializePendingSupervisionBranch(
   pending = await recoverPendingSupervisionArtifacts(params, pending);
   params.throwIfAborted();
 
-  const sourceResponse = await params.lifecycleTiming.measure("supervision-source-read", () =>
-    params.client.request(
-      "thread/read",
-      { threadId: pending.sourceThreadId, includeTurns: true },
-      requestOptions,
-    ),
+  const historyDeadline = performance.now() + params.appServer.requestTimeoutMs;
+  const remainingHistoryMs = () => {
+    params.throwIfAborted();
+    const timeoutMs = Math.ceil(historyDeadline - performance.now());
+    if (timeoutMs <= 0) {
+      throw new Error("Codex supervision history read timed out");
+    }
+    return timeoutMs;
+  };
+  const { thread: sourceThread } = await params.lifecycleTiming.measure(
+    "supervision-source-read",
+    () =>
+      readCodexSupervisionHistory(
+        clientHistorySource(params.client, () => ({
+          ...requestOptions,
+          timeoutMs: remainingHistoryMs(),
+        })),
+        pending.sourceThreadId,
+        { throughTurnId: pending.lastTurnId ?? null },
+      ),
   );
-  params.throwIfAborted();
-  const sourceThread = sourceResponse.thread;
-  if (sourceThread.id !== pending.sourceThreadId) {
-    throw new Error(
-      `Codex supervision source read returned ${sourceThread.id} for ${pending.sourceThreadId}`,
-    );
-  }
+  // The request waiter has a 100 ms floor. A late final page must not authorize a fork.
+  remainingHistoryMs();
   if (
     !pending.lastTurnId &&
     (sourceThread.status?.type === "active" || (sourceThread.turns?.length ?? 0) > 0)
   ) {
     throw new Error(
-      "Codex source changed after Continue; reopen the source session before sending a message",
+      "Codex source changed after Continue. This chat has a fixed, empty history. Continue in the original Codex session or start a new thread.",
     );
   }
   const history = projectBoundedCodexThreadHistory({

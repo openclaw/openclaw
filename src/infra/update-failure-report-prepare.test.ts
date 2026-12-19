@@ -13,10 +13,10 @@ import type { UpdateRunRecord, UpdateRunStep } from "./update-run-record.js";
 
 await preparePublicUpdateFailureIdentifiers();
 const context = { env: {}, stateDir: "/report-test-state" };
-function step(name: string, fields: Partial<UpdateRunStep> = {}): UpdateRunStep {
+function step(name: string, fields: Partial<UpdateRunStep>): UpdateRunStep {
   return { step: name, status: "failed", exitCode: 1, ...fields };
 }
-function report(fields: Partial<UpdateRunRecord> = {}) {
+function report(fields: Partial<UpdateRunRecord>) {
   return prepareUpdateFailureReport(failedUpdateRun(fields), context);
 }
 type ExcludedText = readonly string[] | RegExp;

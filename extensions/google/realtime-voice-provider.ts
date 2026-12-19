@@ -61,7 +61,7 @@ import { buildGoogleRealtimeSystemInstruction } from "./realtime-voice-language.
 import {
   GOOGLE_REALTIME_DEFAULT_MODEL,
   GOOGLE_REALTIME_VOICE_METADATA,
-  isGemini4LiveModel,
+  isGoogleLiveThinkingModel,
   isGoogleLiveTranslateModel,
   withGoogleLiveCapabilities,
 } from "./realtime-voice-metadata.js";
@@ -75,7 +75,7 @@ import {
   modelSupportsToolResultContinuation,
   supportsAsyncFunctionCalling,
   supportsClientContentInterrupt,
-  usesGemini4BackgroundReasoning,
+  usesGoogleLiveBackgroundReasoning,
 } from "./realtime-voice-model-contract.js";
 import { GoogleLiveOutputAudio } from "./realtime-voice-output-audio.js";
 
@@ -322,7 +322,7 @@ function buildGoogleLiveConnectConfig(
     };
   }
   const proactivity =
-    isGemini4LiveModel(model) && config.proactiveVideo === true
+    isGoogleLiveThinkingModel(model) && config.proactiveVideo === true
       ? { proactiveAudio: true, proactiveVideo: true }
       : undefined;
   if (proactivity && config.turnCoverage === "only-activity") {
@@ -333,7 +333,7 @@ function buildGoogleLiveConnectConfig(
   const functionDeclarations = buildFunctionDeclarations(
     config.tools,
     supportsAsyncFunctionCalling(model),
-    usesGemini4BackgroundReasoning(model, config),
+    usesGoogleLiveBackgroundReasoning(model, config),
   );
   const realtimeInputConfig = buildRealtimeInputConfig(
     proactivity
@@ -351,7 +351,7 @@ function buildGoogleLiveConnectConfig(
     ...(functionDeclarations.length > 0 ? { tools: [{ functionDeclarations }] } : {}),
     ...(realtimeInputConfig ? { realtimeInputConfig } : {}),
     ...(!isGemini31LiveModel(model) &&
-    !isGemini4LiveModel(model) &&
+    !isGoogleLiveThinkingModel(model) &&
     config.enableAffectiveDialog !== undefined
       ? { enableAffectiveDialog: config.enableAffectiveDialog }
       : {}),
@@ -498,7 +498,7 @@ class GoogleRealtimeVoiceBridge implements RealtimeVoiceBridge {
       apiKey: this.config.apiKey,
       httpOptions: {
         apiVersion:
-          isGemini4LiveModel(this.model) || isGoogleLiveTranslateModel(this.model)
+          isGoogleLiveThinkingModel(this.model) || isGoogleLiveTranslateModel(this.model)
             ? GOOGLE_REALTIME_DEFAULT_API_VERSION
             : (this.config.apiVersion ?? GOOGLE_REALTIME_DEFAULT_API_VERSION),
       },
@@ -1181,7 +1181,7 @@ async function createGoogleRealtimeBrowserSession(
     config.voice ??
     (isGoogleLiveTranslateModel(model) ? undefined : GOOGLE_REALTIME_CONVERSATION_DEFAULTS.voice);
   const apiVersion =
-    isGemini4LiveModel(model) || isGoogleLiveTranslateModel(model) ? "v1beta" : "v1alpha";
+    isGoogleLiveThinkingModel(model) || isGoogleLiveTranslateModel(model) ? "v1beta" : "v1alpha";
   const liveConfig = buildGoogleLiveConnectConfig(
     { ...config, apiKey, voice, instructions: req.instructions, tools: req.tools },
     model,
@@ -1230,7 +1230,7 @@ async function createGoogleRealtimeBrowserSession(
         model: model.startsWith("models/") ? model : `models/${model}`,
         generationConfig: {
           responseModalities: [Modality.AUDIO],
-          ...(isGemini4LiveModel(model) && liveConfig.thinkingConfig
+          ...(isGoogleLiveThinkingModel(model) && liveConfig.thinkingConfig
             ? { thinkingConfig: liveConfig.thinkingConfig }
             : {}),
         },

@@ -42,7 +42,9 @@ export type PreparedModelThinkingCapability = Readonly<{
   compat: ModelThinkingCompat;
 }>;
 
-export function projectModelThinkingCompat(compat: unknown): ModelThinkingCompat | undefined {
+// Prepared overlays carry transport facts only. Replaying a full profile here
+// would overwrite the policy selected for the actual runtime model.
+function projectModelThinkingCompat(compat: unknown): ModelThinkingCompat | undefined {
   const record = asOptionalRecord(compat);
   if (!record) {
     return undefined;
@@ -139,11 +141,16 @@ export function prepareModelRunCapabilities(
 ) {
   const entry = findModelInCatalog(catalog ?? [], provider, modelId);
   const configuredEntry = findModelInCatalog(configuredCatalog, provider, modelId);
+  const route = agentRuntime === "openclaw" ? configuredEntry : undefined;
+  // Visibility can retain a discovered variant even when the provider selects another endpoint.
+  // Never attach that variant's thinking controls to the configured transport.
+  const thinkingEntry =
+    entry && (!route || modelTransportRoutesMatch(entry, route)) ? entry : configuredEntry;
   return {
     modelHasVision: modelSupportsInput(entry, "image"),
     modelThinkingCapability: prepareModelThinkingCapability({
-      entry: entry ?? configuredEntry,
-      route: agentRuntime === "openclaw" ? (configuredEntry ?? entry) : undefined,
+      entry: thinkingEntry,
+      route,
       agentRuntime,
     }),
   };

@@ -1,5 +1,6 @@
 import type { AgentProfileV2Origin } from "agentprofiles";
 import type { AgentToolSurfacePresentation } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
+import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import { getActiveAgentRingZeroTools } from "./agent-tools.ring-zero-context.js";
 import type { CodeModeConfig } from "./code-mode-config.types.js";
 import {
@@ -40,20 +41,7 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
     restrictions.some(
       (allow) => allow.length === 1 && normalizeToolPolicyName(allow[0] ?? "") === "message",
     );
-  const { runtimeConfig, selectedToolConfig } = selectAgentToolSurfaceRuntimeConfig(
-    params,
-    completionPrivateMessageOnly,
-  );
-  const isMemoryFlushRun = params.trigger === "memory";
-  const disablesToolSearch =
-    params.disableToolSearch ||
-    (isMemoryFlushRun && params.memoryFlushDispatcher !== "tool-search");
-  const toolSearchRuntimeConfig = disablesToolSearch
-    ? {
-        ...selectedToolConfig,
-        tools: { ...selectedToolConfig?.tools, toolSearch: false as const },
-      }
-    : selectedToolConfig;
+  const runtimeConfig = selectLiveRuntimeConfig(params.config);
   const modelProfile = params.runtimePlan
     ? params.runtimePlan.modelProfile
     : resolveBuiltInModelProfile(
@@ -66,6 +54,22 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
         },
         resolveModelProfileSelection(runtimeConfig, params.agentId),
       );
+  const selectedToolConfig = selectAgentToolSurfaceRuntimeConfig(
+    params,
+    completionPrivateMessageOnly,
+    runtimeConfig,
+    modelProfile?.toolCatalog?.mode === "compact",
+  );
+  const isMemoryFlushRun = params.trigger === "memory";
+  const disablesToolSearch =
+    params.disableToolSearch ||
+    (isMemoryFlushRun && params.memoryFlushDispatcher !== "tool-search");
+  const toolSearchRuntimeConfig = disablesToolSearch
+    ? {
+        ...selectedToolConfig,
+        tools: { ...selectedToolConfig?.tools, toolSearch: false as const },
+      }
+    : selectedToolConfig;
   const codeModeOrigins: Partial<Record<keyof CodeModeConfig, CodeModeOrigin>> = {};
   const codeModeLimitAdjustments: CodeModeLimitAdjustment[] = [];
   const codeModeConfig = resolveCodeModeConfig(
@@ -106,13 +110,11 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
   );
   const setting = toolSearchRuntimeConfig?.tools?.toolSearch;
   const authored = typeof setting === "object" ? setting : undefined;
-  const settingOrigin = {
-    kind: disablesToolSearch
-      ? "runtime-override"
-      : selectedToolConfig !== runtimeConfig
-        ? "model-default"
-        : "configuration",
-  } as const;
+  const settingOrigin = disablesToolSearch
+    ? { kind: "runtime-override" as const }
+    : selectedToolConfig !== runtimeConfig
+      ? (modelProfile?.toolCatalog?.origin ?? { kind: "model-default" as const })
+      : { kind: "configuration" as const };
   const toolSearchOrigins = {
     enabled: setting === undefined ? toolSearch.origins.enabled : settingOrigin,
     mode: authored?.mode === undefined ? toolSearch.origins.mode : settingOrigin,

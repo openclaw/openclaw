@@ -236,6 +236,13 @@ public final class OpenClawChatViewModel {
                 ? self.explicitSessionAgentID ?? self.activeAgentId : nil)
     }
 
+    var fullMessageHistoryRevision = UUID()
+    var fullMessageRevisions: [String: UUID] = [:]
+
+    func fullMessageRevision(for messageID: String) -> UUID {
+        self.fullMessageRevisions[messageID] ?? self.fullMessageHistoryRevision
+    }
+
     var readerHistoryDeletionRevision: UInt64 = 0
 
     public private(set) var streamingAssistantText: String?
@@ -521,6 +528,9 @@ public final class OpenClawChatViewModel {
     /// This client's runs that a lifecycle failure settled before their chat error arrived, newest last.
     /// The chat error still carries the cause the status strip names.
     var lifecycleFailedLocalRunIDs: [String] = []
+    /// Local runs a sequence gap released before their terminal event; a late error still
+    /// reaches the user. A route change or reconnect clears them.
+    @ObservationIgnored var gapReleasedRunIDs = Set<String>()
     @ObservationIgnored
     nonisolated(unsafe) var activeSessionRunIndicatorTimeoutTask: Task<Void, Never>?
     var pendingRunWaitTimeoutMs: UInt64 = 120_000

@@ -93,6 +93,8 @@ const enTemplates = {
     automationDisabled: "Disabled",
     automationEnabled: "Enabled",
     integrations: "Plugins",
+    viewPlugin: "View plugin",
+    pluginSummaryUnavailable: "No description available for this plugin.",
     backToTemplate: "Back to template",
     backToCategory: "Back to {category}",
     description: "Description",

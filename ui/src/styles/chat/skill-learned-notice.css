@@ -71,10 +71,10 @@
   text-decoration-color: transparent;
   text-underline-offset: 2px;
   transition: text-decoration-color var(--duration-fast) var(--ease-out);
-}
 
-.chat-skill-notice__name:hover {
-  text-decoration-color: currentColor;
+  &:hover {
+    text-decoration-color: currentColor;
+  }
 }
 
 .chat-skill-notice__name:focus-visible,

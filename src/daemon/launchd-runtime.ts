@@ -258,12 +258,17 @@ export async function readLoadedLaunchAgentState(
     resolveLaunchAgentEnvironmentReadOptions(env, label),
   );
   const environment = Object.fromEntries(parseLoadedLaunchAgentEnvironment(job.environment ?? ""));
+  const effectiveEnvironment = {
+    ...Object.fromEntries(parseLoadedLaunchAgentEnvironment(job.defaultEnvironment ?? "")),
+    ...Object.fromEntries(parseLoadedLaunchAgentEnvironment(job.inheritedEnvironment ?? "")),
+    ...environment,
+  };
   const command: GatewayServiceCommandConfig = {
     programArguments: layout ? args.slice(layout.commandStartIndex) : args,
     ...(job.fields.get("working directory")
       ? { workingDirectory: job.fields.get("working directory") }
       : {}),
-    ...(Object.keys(environment).length ? { environment } : {}),
+    ...(Object.keys(effectiveEnvironment).length ? { environment: effectiveEnvironment } : {}),
     sourcePath,
   };
   const parsed = job.runtime;

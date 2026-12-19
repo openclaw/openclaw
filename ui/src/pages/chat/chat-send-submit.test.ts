@@ -977,6 +977,7 @@ describe("handleSendChat session ownership", () => {
           "chat.send": { status: "started" },
         },
         hasPendingInitialTurn: () => pending,
+        hasPendingStoredInitialTurn: () => pending,
       });
       const readiness = vi.spyOn(host.client!, "recoveryScopeReady", "get").mockReturnValue(false);
       await handleSendChat(host);

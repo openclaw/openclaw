@@ -675,6 +675,11 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         let truncated: Bool?
         let tokensBefore: Double?
         let tokensAfter: Double?
+        struct TranscriptPosition: Codable, Hashable, Sendable {
+            let inherited: Bool?
+        }
+
+        var transcriptPosition: TranscriptPosition?
         var catalogSource: Bool?
         var catalogTruncated: Bool?
         var importedFrom: String?
@@ -729,6 +734,10 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     }
 
     let sourceMetadata: SourceMetadata?
+    var isInheritedContext: Bool {
+        self.sourceMetadata?.transcriptPosition?.inherited == true
+    }
+
     var isCatalogTruncated: Bool {
         self.sourceMetadata?.catalogSource == true && self.sourceMetadata?.catalogTruncated == true
     }
@@ -1136,6 +1145,50 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     private static let streamErrorFallbackText = "[assistant turn failed before producing content]"
     private static let transcriptTruncationMarker = "\n...(truncated)..."
 
+    var inlinePreviewID: String? {
+        guard self.isTruncated, self.role.lowercased() == "assistant" else { return nil }
+        if self.presentationBlockIndex != nil,
+           !self.content.contains(where: { $0.text?.hasSuffix(Self.transcriptTruncationMarker) == true })
+        { return nil }
+        return ChatPayloadDecoding.trimmedNonEmptyString(self.transcriptMessageID)
+    }
+
+    func inlinePreview() -> Self {
+        var preview = self
+        for index in preview.content.indices {
+            if let text = preview.content[index].text, text.hasSuffix(Self.transcriptTruncationMarker) {
+                preview.content[index].text = String(text.dropLast(Self.transcriptTruncationMarker.count))
+            }
+        }
+        return preview
+    }
+
+    func expandingPreview(with full: Self) -> Self? {
+        guard let id = self.inlinePreviewID, full.role.lowercased() == "assistant", !full.isTruncated,
+              full.transcriptMessageID == nil || full.transcriptMessageID == id else { return nil }
+        var expanded = self.inlinePreview()
+        let truncated = self.content.indices.filter {
+            self.content[$0].text?.hasSuffix(Self.transcriptTruncationMarker) == true
+        }
+        if truncated.isEmpty {
+            guard self.streamSegmentID == nil, self.presentationBlockIndex == nil else { return nil }
+            expanded.content = full.content
+        }
+        for index in truncated {
+            guard let prefix = expanded.content[index].text else { return nil }
+            let matches = full.content.filter {
+                ChatMessageVisibleText.isVisibleContentType($0.type, role: full.role) &&
+                    $0.text?.hasPrefix(prefix) == true
+            }
+            guard matches.count == 1, let text = matches.first?.text, text != prefix else { return nil }
+            expanded.content[index].text = text
+        }
+        guard !ChatMessageVisibleText.visibleText(in: expanded).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        expanded.isTruncated = false
+        return expanded
+    }
+
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(self.role, forKey: .role)
@@ -1166,6 +1219,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
                     truncated: self.isTruncated ? true : nil,
                     tokensBefore: self.historyMarker?.tokensBefore,
                     tokensAfter: self.historyMarker?.tokensAfter,
+                    transcriptPosition: self.sourceMetadata?.transcriptPosition,
                     catalogSource: self.sourceMetadata?.catalogSource,
                     catalogTruncated: self.sourceMetadata?.catalogTruncated,
                     importedFrom: self.sourceMetadata?.importedFrom,
@@ -1232,6 +1286,7 @@ extension OpenClawChatMessage.OpenClawMetadata {
         self.truncated = try container.decodeIfPresent(Bool.self, forKey: .truncated)
         self.tokensBefore = try container.decodeIfPresent(Double.self, forKey: .tokensBefore)
         self.tokensAfter = try container.decodeIfPresent(Double.self, forKey: .tokensAfter)
+        self.transcriptPosition = try? container.decodeIfPresent(TranscriptPosition.self, forKey: .transcriptPosition)
         self.catalogSource = try? container.decodeIfPresent(Bool.self, forKey: .catalogSource)
         self.catalogTruncated = try? container.decodeIfPresent(Bool.self, forKey: .catalogTruncated)
         self.importedFrom = try? container.decodeIfPresent(String.self, forKey: .importedFrom)
@@ -1502,12 +1557,14 @@ public struct OpenClawChatEditorAttachment: Codable, Sendable {
 public struct OpenClawChatRewindResponse: Codable, Sendable {
     public let editorText: String?
     public let editorAttachments: [OpenClawChatEditorAttachment]?
+    public var editorAttachmentsIncomplete: Bool?
 }
 
 public struct OpenClawChatForkAtMessageResponse: Codable, Sendable {
     public let sessionKey: String
     public let editorText: String?
     public let editorAttachments: [OpenClawChatEditorAttachment]?
+    public var editorAttachmentsIncomplete: Bool?
 }
 
 public struct OpenClawChatSessionBranch: Codable, Sendable, Equatable, Identifiable {

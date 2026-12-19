@@ -1,6 +1,7 @@
 import { mapJsonSchema } from "@openclaw/normalization-core/json-schema";
 import type {
   PluginConfigUiHint,
+  PluginManifestConfigArgvPath,
   PluginManifestProviderRequest,
 } from "../plugins/manifest-types.js";
 import { escapeRegExp } from "../shared/regexp.js";
@@ -16,7 +17,12 @@ import {
 } from "./schema.shared.js";
 import { applyConfigTierHints, applyResolvedConfigTierHints } from "./schema.tiers.js";
 
-export { classifyConfigSchemaPathSegment, lookupConfigSchema } from "./schema.lookup.js";
+export {
+  classifyConfigSchemaPathSegment,
+  isConfigSchemaPureRecordPath,
+  isConfigSchemaStructuredValueMismatch,
+  lookupConfigSchema,
+} from "./schema.lookup.js";
 export type { ConfigSchemaResponse } from "./schema.shared.js";
 
 type ConfigSchema = Record<string, unknown>;
@@ -82,6 +88,7 @@ export type PluginUiMetadata = {
   id: string;
   name?: string;
   description?: string;
+  configArgvPaths?: readonly PluginManifestConfigArgvPath[];
   configSecretInputPaths?: readonly string[];
   configGroups?: ConfigUiHint["groups"];
   configUiHints?: Record<string, PluginConfigUiHint>;

@@ -3,6 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import * as resourceProfile from "../infra/gateway-resource-profile.js";
 import * as hostIo from "../infra/host-io-pressure.js";
 import * as hostMemory from "../infra/host-memory.js";
 import {
@@ -237,6 +238,24 @@ function scheduleDependencyPreparation(options: Partial<PrewarmOptions> = {}) {
   return sidecar;
 }
 
+it("leaves optional services cold in lean mode while preserving template preparation", async () => {
+  vi.spyOn(resourceProfile, "getResourceProfile").mockReturnValue("lean");
+  mocks.getMemoryCapabilityRegistration.mockReturnValue({ pluginId: "memory-core" });
+
+  const handles = scheduleGatewayPrewarm(prewarmOptions());
+  sidecars.push(...handles);
+  await vi.advanceTimersByTimeAsync(5_000);
+  await vi.dynamicImportSettled();
+
+  expect(handles).toHaveLength(1);
+  expect(mocks.events).toEqual([]);
+  expect(mocks.prewarmGatewaySessionHistory).not.toHaveBeenCalled();
+  expect(mocks.prewarmMemorySearchWorker).not.toHaveBeenCalled();
+  expect(mocks.prewarmContextWindowCacheAfterReady).not.toHaveBeenCalled();
+  expect(mocks.listManagedPlugins).not.toHaveBeenCalled();
+  expect(mocks.prewarmLocalWorkspaceTemplates).toHaveBeenCalledOnce();
+});
+
 it("retries dependency preparation after startup pressure and a failed idle pass", async () => {
   const lowMemory = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(true);
   mocks.prewarmLocalWorkspaceTemplates.mockRejectedValueOnce(new Error("fixture failure"));
@@ -246,7 +265,7 @@ it("retries dependency preparation after startup pressure and a failed idle pass
   expect(mocks.prewarmLocalWorkspaceTemplates).not.toHaveBeenCalled();
 
   lowMemory.mockReturnValue(false);
-  await vi.advanceTimersByTimeAsync(60_000);
+  await vi.advanceTimersByTimeAsync(2_000);
   await vi.dynamicImportSettled();
   expect(options.log.warn).toHaveBeenCalledWith(expect.stringContaining("fixture failure"));
 
@@ -303,7 +322,7 @@ it("skips handler warmups when readiness arrives under pressure and retries temp
   expect(mocks.prewarmLocalWorkspaceTemplates).not.toHaveBeenCalled();
 
   lowMemory.mockReturnValue(false);
-  await vi.advanceTimersByTimeAsync(60_000);
+  await vi.advanceTimersByTimeAsync(2_000);
   await vi.dynamicImportSettled();
   expect(mocks.prewarmLocalWorkspaceTemplates).toHaveBeenCalledOnce();
   expect(mocks.prewarmGatewaySessionHistory).not.toHaveBeenCalled();

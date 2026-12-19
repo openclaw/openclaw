@@ -66,6 +66,27 @@ describe("Browser panel streaming", () => {
   }
   type LiveStream = Awaited<ReturnType<typeof live>>;
 
+  it("refreshes a background speaker when playback ends without switching tabs", async () => {
+    let audible = true;
+    const { controller } = setup(async ({ path }) =>
+      path === "/tabs"
+        ? {
+            running: true,
+            tabs: [
+              createBrowserPanelTestTab("tab-a", PAGE_URL, "Page"),
+              { ...createBrowserPanelTestTab("tab-b", NEXT_URL, "Radio"), muted: false, audible },
+            ],
+          }
+        : undefined,
+    );
+    const socket = await start(controller);
+    expect(controller.tabs[1]?.audible).toBe(true);
+    audible = false;
+    await receive(socket, JSON.stringify({ type: "audio" }));
+    expect(controller.tabs[1]?.audible).toBe(false);
+    expect(controller.activeTargetId).toBe("tab-a");
+  });
+
   it("streams over the remote-access loader's socket when one carries the page", async () => {
     const root = document.documentElement;
     root.setAttribute("data-openclaw-id-enabled", "true");
@@ -321,6 +342,27 @@ describe("Browser panel streaming", () => {
   };
   const remaining = { running: true, tabs: [sibling] };
   const stopped = { running: false, tabs: [] };
+
+  it("selects the surviving tab if its mute completes during a close", async () => {
+    const list = createDeferred<unknown>();
+    const lists = [both, list.promise];
+    const { controller } = setup(async ({ path }) => {
+      if (path === "/tabs") {
+        return lists.shift();
+      }
+      if (path === "/tabs/mute") {
+        return { muted: true };
+      }
+      return path === "/screencast" ? {} : undefined;
+    });
+    await controller.refreshAll();
+    const close = controller.closeTab("tab-a");
+    await flush();
+    await controller.muteTab("raw-tab-b", true);
+    list.resolve({ running: true, tabs: [{ ...both.tabs[1], muted: true }] });
+    await close;
+    expect(controller.activeTargetId).toBe("tab-b");
+  });
 
   it.each(["recovered", "overlap", "stopped", "disconnected", "suspended"])(
     "rechecks an unconfirmed close without repeating it (%s)",

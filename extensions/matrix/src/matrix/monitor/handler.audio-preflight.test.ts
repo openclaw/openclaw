@@ -259,6 +259,20 @@ describe("createMatrixRoomMessageHandler inbound media", () => {
     });
   });
 
+  it.each([
+    { body: "example.com", filename: "voice.ogg", expected: "example.com" },
+    { body: "voice.ogg", filename: undefined, expected: media.placeholder },
+    { body: "voice.ogg", filename: "voice.ogg", expected: media.placeholder },
+  ])("prepares audio body $body with filename $filename", async ({ body, filename, expected }) => {
+    const harness = setup();
+    await harness.voice({ body, filename });
+    expect(harness.context()).toMatchObject({
+      RawBody: expected,
+      CommandBody: expected,
+      BodyForAgent: expected,
+    });
+  });
+
   it("keeps non-filename audio fallback text while still surfacing the transcript", async () => {
     transcribe.mockResolvedValue("hello bot from fallback audio");
     const f = setup();

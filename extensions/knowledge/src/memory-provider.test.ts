@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { assertMemorySearchContract } from "openclaw/plugin-sdk/plugin-test-contracts";
 import { expect, it } from "vitest";
 import { memoryFixture } from "./memory-provider.test-support.js";
 import type { Recall } from "./model.js";
@@ -65,6 +66,7 @@ it("filters the shared search by score before paginating complete and partial ma
   expect([answer.reference.id, botanical.reference.id]).toEqual([complete.id, plant.id]);
   expect(answer.score).toBeLessThan(botanical.score);
   const minScore = (answer.score + botanical.score) / 2;
+  await assertMemorySearchContract(provider, { query, minScore, expected: [botanical.reference] });
   const page = await provider.search({ query, minScore, maxResults: 1 });
   expect(page.hits).toHaveLength(1);
   expect(page.hits[0].reference.id).toBe(plant.id);
@@ -280,6 +282,11 @@ it("cursor preserves query/scope/snapshot and revision fences reject stale reads
   expect(page.nextCursor).toBeTruthy();
   const next = await provider.search({ query: "Orchid", maxResults: 1, cursor: page.nextCursor });
   expect(next.hits[0].reference.id).not.toBe(page.hits[0].reference.id);
+  await assertMemorySearchContract(provider, {
+    query: "Orchid",
+    minScore: 0,
+    expected: [page.hits[0].reference, next.hits[0].reference],
+  });
   await expect(provider.search({ query: "different", cursor: page.nextCursor })).rejects.toThrow(
     /cursor/,
   );
@@ -564,4 +571,154 @@ it("retirement drains the shared lane, rollback resumes, close-all fences retain
   await runtime.closeAllMemorySearchManagers();
   await expect(provider.health()).rejects.toThrow(/closed/);
   expect((await (await f.open()).provider.health()).status).toBe("ready");
+});
+
+it("advertises storeFields and enforces host excerpt verification and contradiction checks", async () => {
+  const f = await memoryFixture(tempDirs);
+  const allowedQuotes = new Set(["I prefer concise replies.", "The pump is not running."]);
+  const verifiedContext = {
+    authority: {
+      kind: "session" as const,
+      sessionKey: "agent:main:owner",
+      sessionId: "owner-1",
+      sandboxed: false,
+      audience: { kind: "owner-private" as const, agentId: "main" },
+      resolveUserMessageExcerpt: (quote: string) => (allowedQuotes.has(quote) ? quote : undefined),
+    },
+    assertCurrent() {},
+  };
+  const { provider } = await f.open(verifiedContext);
+  expect(provider.capabilities.store).toBe(true);
+  expect(provider.capabilities.storeFields).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ field: "excerpt", required: true }),
+      expect.objectContaining({ field: "kind", required: true }),
+    ]),
+  );
+
+  await expect(
+    provider.store!({ text: "Prefer concise replies", kind: "preference" }),
+  ).resolves.toEqual({
+    status: "rejected",
+    reason: expect.stringContaining("excerpt"),
+  });
+  await expect(
+    provider.store!({
+      text: "Prefer concise replies",
+      excerpt: "I prefer concise replies.",
+      kind: "invalid-kind",
+    }),
+  ).resolves.toEqual({
+    status: "rejected",
+    reason: expect.stringContaining("kind"),
+  });
+  await expect(
+    provider.store!({
+      text: "Fabricated preference",
+      excerpt: "User never said this.",
+      kind: "preference",
+    }),
+  ).resolves.toEqual({
+    status: "rejected",
+    reason: expect.stringContaining("Nothing was saved."),
+  });
+  await expect(
+    provider.store!({
+      text: "The pump is running.",
+      excerpt: "The pump is not running.",
+      kind: "fact",
+    }),
+  ).resolves.toEqual({
+    status: "rejected",
+    reason: expect.stringContaining("Nothing was saved."),
+  });
+
+  const stored = await provider.store!({
+    text: "Prefer concise replies",
+    excerpt: "I prefer concise replies.",
+    kind: "preference",
+    attribution: "user in session",
+  });
+  expect(stored).toMatchObject({
+    status: "stored",
+    reference: { providerId: "knowledge", id: expect.any(String) },
+  });
+  const search = await provider.search({ query: "concise replies" });
+  expect(
+    search.hits.some((hit: { excerpt: string }) => hit.excerpt.includes("Prefer concise replies")),
+  ).toBe(true);
+});
+
+it("blocks subsequent private writes when a conversation grant is downgraded to read-only", async () => {
+  const f = await memoryFixture(tempDirs);
+  const adminAction = {
+    source: "session-action" as const,
+    api: f.api,
+    action: {
+      pluginId: "knowledge",
+      actionId: "stores_grant",
+      client: {
+        connId: "admin-conn",
+        scopes: ["operator.read", "operator.write", "operator.admin"],
+        assertCurrent() {},
+      },
+    },
+  };
+  const sessionKey = f.conversation.sessionKey;
+  const quote = "Keep the deploy window at 2am.";
+  const snap1 = await f.service.stores_snapshot({ includeRecordCounts: false }, adminAction);
+  await f.service.stores_grant(
+    { sessionKey, access: "read-write", expectedRevision: snap1.grants.revision },
+    adminAction,
+  );
+  const ctx = {
+    authority: {
+      kind: "session" as const,
+      sessionKey,
+      sessionId: f.conversation.sessionId,
+      sandboxed: false,
+      audience: f.conversation,
+      resolveUserMessageExcerpt: (text: string) => (text === quote ? quote : undefined),
+    },
+    assertCurrent() {},
+  };
+  const { provider } = await f.open(ctx);
+  expect(provider.capabilities.store).toBe(true);
+  const snap2 = await f.service.stores_snapshot({ includeRecordCounts: false }, adminAction);
+  await f.service.stores_grant(
+    { sessionKey, access: "read", expectedRevision: snap2.grants.revision },
+    adminAction,
+  );
+  await expect(
+    provider.store!({
+      text: "Deploy window is 2am.",
+      excerpt: quote,
+      kind: "decision",
+    }),
+  ).rejects.toThrow(/read-only|permission to save/i);
+  expect((await provider.search({ query: "Deploy window" })).hits).toHaveLength(0);
+});
+
+it("omits store capability when writesEnabled is false or no excerpt verifier is supplied", async () => {
+  const readOnly = await memoryFixture(tempDirs, {}, { writesEnabled: false });
+  const { provider: ro } = await readOnly.open({
+    authority: {
+      kind: "session",
+      sessionKey: "agent:main:owner",
+      sessionId: "owner-1",
+      sandboxed: false,
+      audience: { kind: "owner-private", agentId: "main" },
+      resolveUserMessageExcerpt: (q: string) => q,
+    },
+    assertCurrent() {},
+  });
+  expect(ro.capabilities.store).toBeUndefined();
+  expect(ro.capabilities.storeFields).toBeUndefined();
+  expect(ro.store).toBeUndefined();
+
+  const noVerifier = await memoryFixture(tempDirs);
+  const { provider: nv } = await noVerifier.open();
+  expect(nv.capabilities.store).toBeUndefined();
+  expect(nv.capabilities.storeFields).toBeUndefined();
+  expect(nv.store).toBeUndefined();
 });

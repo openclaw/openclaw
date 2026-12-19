@@ -259,7 +259,10 @@ export function createFixture({ pendingPrompt = "hello", pendingImageCount = 1 }
         },
         cacheTrace: null,
         contextGuards: {
-          observeRequestPressure: vi.fn(async () => 0),
+          observeRequestPressure: vi.fn(async () => ({
+            estimatedPromptTokens: 0,
+            source: "transcript_estimate",
+          })),
         },
         preparedUserTurnMessage: {
           ...makeUserMessage("hello", 100),
@@ -277,7 +280,10 @@ export function createFixture({ pendingPrompt = "hello", pendingImageCount = 1 }
           streamStrategy: "default",
         },
       },
-      systemPrompt: { runtimeInfo: { model: "model-1" } },
+      systemPrompt: {
+        runtimeInfo: { model: "model-1" },
+        promptCapabilityToolNames: new Set(["read"]),
+      },
       toolCatalog: {
         toolSearch: { compacted: false },
         toolSearchRunPlan: { capabilityToolNames: new Set(["read"]) },

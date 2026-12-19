@@ -36,6 +36,11 @@ import {
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { createPersistCronSessionEntry } from "../../cron/isolated-agent/run-session-state.js";
 import { prepareCronSession } from "../../cron/isolated-agent/session.js";
+import { getSessionRowSelectionMetrics } from "../../infra/gateway-work-metrics.js";
+import {
+  createMainThreadStallMonitor,
+  runWithMainThreadTask,
+} from "../../infra/main-thread-stall.js";
 import { refreshCostUsageCacheForAgent } from "../../infra/session-cost-usage-aggregation.js";
 import * as usagePricing from "../../infra/session-cost-usage-pricing-context.js";
 import * as usageWorkerRuntime from "../../infra/session-cost-usage-worker-runtime.js";
@@ -1078,9 +1083,9 @@ it.each(["direct owner", "compressed history", "compressed bomb history", "curre
       const config = getRuntimeConfig();
       const mainKey = "agent:main:chat";
       const opusKey = "agent:opus:chat";
-      const directKey = "agent:main:chat:run:retained";
       const archiveManager = SessionManager.inMemory(state.workspaceDir);
       const firstId = artifact ? archiveManager.getSessionId() : "family-first";
+      const directKey = `agent:main:subagent:${firstId}`;
       const secondId = "family-second";
       const currentId = currentArtifact ? archiveManager.getSessionId() : "family-current";
       const timestamp = Date.now();
@@ -1147,6 +1152,12 @@ it.each(["direct owner", "compressed history", "compressed bomb history", "curre
           sessionId: firstId,
           label: "retained run",
           updatedAt: timestamp,
+          archivedAt: timestamp,
+        });
+        await upsertSessionEntryCore(sessionScope(state, "main", "agent:main:retained-alias"), {
+          sessionId: firstId,
+          label: "newer alias",
+          updatedAt: timestamp + 2,
         });
       }
       expect(current?.usageFamilySessionIds).toEqual([firstId, secondId, currentId]);
@@ -1207,3 +1218,48 @@ it.each(["direct owner", "compressed history", "compressed bomb history", "curre
     });
   },
 );
+
+it("reads usage ownership from matching rows regardless of unrelated store size", async () => {
+  await withUsageState(async (state) => {
+    const timestamp = Date.now() - 60_000;
+    const key = "agent:main:usage-count";
+    const scope = sessionScope(state, "main", key);
+    await seedUsage(state, scope, "usage-count", 17, timestamp);
+    await warmUsage(["main"]);
+    const day = new Date(timestamp).toISOString().slice(0, 10);
+    const monitor = createMainThreadStallMonitor();
+    onTestFinished(() => monitor.stop());
+
+    const selectedRows = () =>
+      getSessionRowSelectionMetrics()
+        .selections.filter(({ task }) => task === "sessions.usage")
+        .reduce((count, { rows }) => count + rows, 0);
+    const read = async () => {
+      const before = selectedRows();
+      const result = await runWithMainThreadTask("gateway:rpc:sessions.usage", () =>
+        readUsage({
+          agentId: "main",
+          groupBy: "family",
+          startDate: day,
+          endDate: day,
+          mode: "utc",
+        }),
+      );
+      expect(result.sessions).toMatchObject([
+        { key, sessionId: "usage-count", usage: { totalTokens: 17 } },
+      ]);
+      return selectedRows() - before;
+    };
+
+    expect(await read()).toBe(1);
+    for (let index = 0; index < 512; index++) {
+      const sessionId = `unrelated-${index}`;
+      replaceSessionEntrySync(sessionScope(state, "main", `agent:main:${sessionId}`), {
+        sessionId,
+        updatedAt: 1,
+      });
+    }
+    await patchSessionEntryCore(scope, () => ({ label: "Refreshed usage" }));
+    expect(await read()).toBe(1);
+  });
+});

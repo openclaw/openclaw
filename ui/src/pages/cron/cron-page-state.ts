@@ -1,4 +1,5 @@
 import { createSignal, onSettled } from "solid-js";
+import type { CronReviewOffer } from "../../../../src/cron/review/review.js";
 import { cronRunEntryMatchesLink } from "../../../../src/cron/run-link.js";
 import type { CronJob, CronRunLogEntry } from "../../api/types.ts";
 import { routeIdFromPath } from "../../app-route-paths.ts";
@@ -24,11 +25,12 @@ import {
   runCronJob,
   startCronClone,
   startCronEdit,
-  switchCronJobToScript,
+  applyCronReviewOffer,
   toggleCronJob,
 } from "../../lib/cron/index.ts";
 import { isCronInventoryInvalidation } from "../../lib/cron/inventory-connection.ts";
 import { validateCronModelThinkingSelection } from "../../lib/cron/model-thinking-validation.ts";
+import { automationRecovery } from "../../lib/cron/reset-recovery.ts";
 import {
   loadCronRuns,
   retryCronRuns,
@@ -99,11 +101,12 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     captureConnection: () => gateway.capture(),
     isCurrentConnection: (scope) => gateway.isCurrent(scope),
   });
+  const attached = () => active && host().isConnected;
   const eventSource = createCronEventEditor({
     currentCronState: () => cron,
     context,
     canManage: canManageCron,
-    isConnected: () => active && host().isConnected,
+    isConnected: attached,
     captureConnection: () => gateway.capture(),
     isCurrentConnection: (scope) => gateway.isCurrent(scope),
     notify: publish,
@@ -281,8 +284,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
 
   function canRefreshCron(current: CronState = cron) {
     return (
-      active &&
-      host().isConnected &&
+      attached() &&
       cron === current &&
       isGatewayAvailable(context().gateway.snapshot) &&
       hasOperatorReadAccess(context().gateway.snapshot.hello?.auth ?? null) &&
@@ -364,6 +366,9 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     }
     presentation.retire();
     routeSearch = search;
+    if (search === "?paused") {
+      onSettled(() => automationRecovery(context().gateway).review());
+    }
     const routeData = cronRoute.resolveCronRouteData(search);
     const job = cron.cronEditingJob;
     if (job && routeData.jobId === job.id && !routeData.clone) {
@@ -730,8 +735,8 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     onClone: cloneJob,
     onToggle: (job: CronJob, enabled: boolean) => toggle(job, enabled),
     onRun: (job: CronJob) => runCronAdminTask(job, (cronState) => runCronJob(cronState, job.id)),
-    onSwitchToScript: (job: CronJob, script: string) =>
-      runCronAdminTask(job, (cronState) => switchCronJobToScript(cronState, job, script)),
+    onApplyReviewOffer: (job: CronJob, offer: CronReviewOffer) =>
+      runCronAdminTask(job, (cronState) => applyCronReviewOffer(cronState, job, offer)),
     onRemove: (job: CronJob) => {
       const view = presentation.capture();
       return removeJob(job).catch((error: unknown) => presentation.reportError(view, error));
@@ -769,6 +774,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     actions,
     deliveryDirectory,
     eventSource,
+    attached,
     revision: projection.revision,
     publish,
     setRouteSearch,

@@ -5,7 +5,7 @@ import { readSessionEntryInWorker } from "../../config/sessions/session-entry-re
 import { bindUserTurnInputActor } from "../../config/sessions/session-input-actor.js";
 import { derivePersistedSessionLifecyclePatch } from "../../config/sessions/session-run-lifecycle-projection.js";
 import { buildSessionTranscriptTurnExpectedState } from "../../config/sessions/session-transcript-turn-state.js";
-import { captureMemoryImportStart } from "../../gateway/operator-run-recovery-source.js";
+import { captureChatRunRecoveryStart } from "../../gateway/operator-run-recovery-source.js";
 import { resolveSessionWorkerPlacementContext } from "../../gateway/session-worker-placement-context.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
@@ -112,28 +112,31 @@ export function createReplyInputAdmission(params: {
         assertCurrent,
       });
       const input = followupRun.controllerInput;
-      const selection = followupRun.run.toolBindings?.knowledge_scribe;
-      const memoryImportStart =
-        selection !== undefined &&
-        ((input?.protocolRunId &&
+      const provenance = followupRun.run.inputProvenance;
+      const recoveryStart =
+        (input?.protocolRunId &&
           getRpcSourceForSignal(input.protocolRunId, input.abortSignal)?.adapter.kind ===
-            "chat-send") ||
-          (followupRun.run.internalEventExecution?.requiredQueuedStartScope === "operator.write" &&
-            followupRun.run.inputProvenance?.sourceTool === "restart"))
-          ? captureMemoryImportStart(
-              params.runId,
-              selection,
-              followupRun.operatorAuthority,
-              followupRun.originatingChannel,
-            )
+            "chat-send" &&
+          (!provenance || provenance.kind === "external_user")) ||
+        (followupRun.run.internalEventExecution &&
+          provenance?.kind === "internal_system" &&
+          provenance.sourceTool === "restart")
+          ? captureChatRunRecoveryStart({
+              runId: params.runId,
+              sessionKey,
+              entry,
+              authority: followupRun.operatorAuthority,
+              originatingChannel: followupRun.originatingChannel,
+              memoryImport: followupRun.run.toolBindings?.knowledge_scribe,
+            })
           : undefined;
       if (
         !stagedWorkerInput &&
         recorder &&
         !recorder.hasPersisted() &&
         !(
-          !memoryImportStart &&
-          followupRun.run.inputProvenance?.kind === "internal_system" &&
+          !recoveryStart &&
+          provenance?.kind === "internal_system" &&
           recorder.getPendingInputMessage?.()
         )
       ) {
@@ -158,7 +161,7 @@ export function createReplyInputAdmission(params: {
             },
           }),
           activeWriterRunId: params.runId,
-          ...memoryImportStart,
+          ...recoveryStart,
         };
         bindUserTurnInputActor(recorder, { phase: "adoptRun", acquire });
         if (deferToBeforeAgentRun) {

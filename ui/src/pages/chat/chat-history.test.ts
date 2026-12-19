@@ -12,6 +12,7 @@ import {
   rewindChatHistory,
   switchChatHistoryBranch,
 } from "./chat-history-actions.ts";
+import { getChatBranchesQueryState, loadChatBranches } from "./chat-history-branches.ts";
 import { loadOlderChatHistoryPage } from "./chat-history-request.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
@@ -23,6 +24,7 @@ import {
 import { loadChatHistory, type ChatEventPayload } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import type { ChatState } from "./chat-state-contract.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { ChatAttachmentReadLifecycle } from "./components/chat-attachment-reads.ts";
 import { getChatSessionProjection, publishChatSessionProjection } from "./history-merge.ts";
 import { handleChatDraftChange } from "./input-history.ts";
@@ -293,7 +295,7 @@ it("reconciles committed rewind history without overwriting a replacement draft"
   expect(state.handleChatDraftChange).not.toHaveBeenCalled();
 });
 
-it("retries branch metadata after a reconnect read fails", async () => {
+it("keeps a reconnect branch error visible until explicit Retry", async () => {
   const state = withSessions(
     { messages: [] },
     {
@@ -305,13 +307,17 @@ it("retries branch metadata after a reconnect read fails", async () => {
         ]),
     },
   );
-  state.chatBranchesSessionKey = state.sessionKey;
-  state.chatBranchesConnectionEpoch = state.connectionEpoch - 1;
+  await loadChatBranches(state);
+  expect(getChatBranchesQueryState(state).status).toBe("error");
   await loadChatHistory(state);
-  expect(state.chatBranchesConnectionEpoch).toBe(state.connectionEpoch - 1);
-  await loadChatHistory(state);
-  expect(state.chatBranchesSessionKey).toBe(state.sessionKey);
-  expect(state.chatBranchesConnectionEpoch).toBe(state.connectionEpoch);
+  expect(state.sessions.listBranches).toHaveBeenCalledOnce();
+  expect(getChatBranchesQueryState(state)).toEqual({
+    status: "error",
+    message: "gateway hiccup",
+  });
+  await loadChatBranches(state, { retry: true });
+  expect(state.sessions.listBranches).toHaveBeenCalledTimes(2);
+  expect(getChatBranchesQueryState(state).status).toBe("ready");
   expect(state.chatBranches).toHaveLength(1);
 });
 
@@ -550,19 +556,15 @@ it.each(["relocated branch activity", "rewrite generation"])(
     const positioned = (id: string, rawSeq: number, source = "before") =>
       message("assistant", id, historyPosition(id, rawSeq, source));
     const anchor = positioned("B", 2);
-    const activity = {
-      role: "toolResult",
-      content: "old branch activity",
-      __openclaw: {
-        id: "old-activity",
-        seq: 4,
-        transcriptPosition: {
-          source: "before",
-          rawSeq: 4,
-          activity: { afterRawSeq: 1, scopeId: "scope", startOrder: 0 },
-        },
+    const activity = untimedMessage("toolResult", "old branch activity", {
+      id: "old-activity",
+      seq: 4,
+      transcriptPosition: {
+        source: "before",
+        rawSeq: 4,
+        activity: { afterRawSeq: 1, scopeId: "scope", startOrder: 0 },
       },
-    };
+    });
     const old =
       change === "relocated branch activity"
         ? composeTranscriptDisplay([anchor, positioned("old-C", 3), activity])
@@ -641,11 +643,11 @@ it.each(["unrelated tip", "sequence-only overlap", "window reset"])(
 describe("full tail after a long live turn", () => {
   const prompt = message("user", "opening prompt", { id: "prompt", seq: 1 });
   const call = (seq: number) => message("assistant", `call ${seq}`, { id: `call-${seq}`, seq });
-  const result = (seq: number) => ({
-    role: "toolResult",
-    content: [{ type: "text", text: `result ${seq}` }],
-    __openclaw: { id: `result-${seq}`, seq },
-  });
+  const result = (seq: number) =>
+    untimedMessage("toolResult", [{ type: "text", text: `result ${seq}` }], {
+      id: `result-${seq}`,
+      seq,
+    });
   const transcript = [prompt, call(2), result(3), call(4), result(5), call(6), call(7)];
   const sessionInfo = historySession;
   const tailFrom = (start: number, totalMessages = transcript.length) => ({

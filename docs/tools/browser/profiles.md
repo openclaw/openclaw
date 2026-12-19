@@ -1,9 +1,10 @@
 ---
-summary: "The built-in openclaw, user, and chrome profiles, the Control UI Browser panel, and Browser handoff (Take control)"
+summary: "The built-in openclaw, user, and chrome profiles, signing in to sites, the Control UI Browser panel, and Browser handoff (Take control)"
 title: "Browser profiles"
 read_when:
   - You are choosing between the managed browser and a signed-in Chrome session
   - You need a profile that works with nobody at the computer
+  - You need to log into sites for browser automation or post to X/Twitter
   - You are using the Browser panel in the Control UI or taking manual control from the agent
 ---
 
@@ -33,6 +34,92 @@ to attach. Chrome MCP and shared extension-relay tab counts reflect the last
 explicit tab enumeration; locally owned relays report their current tab metadata.
 Live readiness and graphics inspection are available through `browser doctor --deep`.
 
+<a id="isolation-guarantees" />
+The managed `openclaw` profile uses a dedicated user data directory that never
+touches your personal browser profile, and dedicated CDP ports that avoid `9222`
+so it does not collide with dev workflows.
+
+## Sign in to sites
+
+<a id="manual-login-recommended" />
+When a site requires login, sign in manually in the host browser's `openclaw`
+profile. Automated logins often trigger anti-bot defenses and can lock the
+account. For an owner-authorized task, the agent may use owner-supplied
+credentials through browser form fills. Keep credentials out of chat and
+replies.
+
+Use the host browser for both reading and posting on X/Twitter and other
+bot-sensitive sites. Sandboxed browser sessions are more likely to trigger bot
+detection. Use `profile="user"` only when existing logged-in sessions matter and
+you are at the computer to approve the attach prompt. If you have several
+user-browser profiles, name the profile explicitly.
+
+### Sign in through a visible window
+
+Local managed browsers are headless by default. For manual login, use a browser
+host with a desktop session and full Chrome/Chromium; headless shell cannot show
+a login window. If your profile uses headless shell, create a separate profile
+with `executablePath` set to a full browser before signing in. Do not reuse its
+data directory across shell/full distributions. See
+[Browser configuration](/tools/browser/configuration).
+
+On the browser host, set `browser.headless` to `false`. If the selected profile
+has its own `headless` value, set that to `false` too. Remove a
+`OPENCLAW_BROWSER_HEADLESS=1` override from the Gateway process environment, or
+set it to `0`; it takes precedence over config. Do not pass `start --headless`.
+
+Stop an already-running browser before starting it in headed mode. For the
+default `openclaw` profile without a per-profile override:
+
+```bash
+openclaw browser stop
+openclaw config set browser.headless false
+openclaw browser start
+openclaw browser open https://x.com
+```
+
+Sign in through the visible window. For a non-default profile, put
+`--browser-profile <name>` before the subcommand. Keep the same profile when
+switching between headed and headless modes of the same full browser. Do not use
+`reset-profile`, which removes its saved browser data.
+
+### Passkeys in headless browsers
+
+Chrome's invisible passkey dialog can block clicks and key presses in headless
+mode. OpenClaw dismisses modal passkey requests in headless Chromium so the site
+can offer another sign-in method, such as a password or one-time code. Passkey
+autofill requests and headed browsers keep Chrome's normal behavior.
+
+Use a headed profile to sign in with a passkey or security key. If a page already
+requested a passkey before OpenClaw connected, navigate to the same URL to reload
+it. Attached and remote browsers must report their headless launch flags; a
+failed detection is logged. `existing-session` profiles are unchanged.
+
+<a id="sandboxing-allow-host-browser-access" />
+### Sandboxed agents and the host browser
+
+If the agent is sandboxed, its `browser` tool calls default to the sandbox
+browser, not the host. To let the agent target the host browser instead:
+
+```json5
+{
+  agents: {
+    defaults: {
+      sandbox: {
+        mode: "non-main",
+        browser: {
+          allowHostControl: true,
+        },
+      },
+    },
+  },
+}
+```
+
+Alternatively, disable sandboxing for the agent that posts updates. CLI
+invocations always target the host browser, never the sandbox, so you can open
+the host browser yourself regardless of this setting.
+
 ## Browser panel in the Control UI
 
 The Browser panel follows the current session's latest successful browser tab,
@@ -49,6 +136,13 @@ deleted, with idle and per-session limits controlled by `browser.tabCleanup`.
 Tabs opened from a panel before this ownership existed have no recorded
 session, so they stay open but appear only in the Browser dock outside a chat
 session.
+
+In managed Chromium with Playwright, tabs the agent opens start muted. Tabs
+you open in the panel start unmuted. Select the speaker to change a tab’s sound
+without switching tabs. It replaces the site icon while the tab is muted or
+playing audio or video. On a quiet tab, hover over the icon or use the keyboard
+to reveal the control. Tabs already open when OpenClaw connects keep their own
+sound controls.
 
 The panel fits the viewport of an isolated, locally managed browser to its size.
 For existing-session Chrome, extension-attached browsers, attach-only CDP, and

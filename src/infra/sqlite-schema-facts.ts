@@ -190,6 +190,7 @@ function trackSchemaChanges(
   native: NativeSqlite,
   writable: boolean,
 ): void {
+  let writesMaySpanTransactions = false;
   const settle = (boundary = false, rolledBack = false) => {
     if (rolledBack) {
       const snapshot = getSqlitePinnedReadSnapshot(database);
@@ -228,6 +229,8 @@ function trackSchemaChanges(
       return { finish: () => {} };
     }
     const { control, dataChange } = mutation;
+    writesMaySpanTransactions ||=
+      control !== undefined && (!control.single || owner.nativeDepth > 0);
     const schemaChange = control?.outerRollback === true ? false : mutation.schemaChange;
     const mainSchemaChange = mutation.mainSchemaChange && control?.outerRollback !== true;
     observeTransactionState(database, owner);
@@ -410,7 +413,11 @@ function trackSchemaChanges(
           openingMutationRevision,
         );
         if (owner.mutationDepth === 0 && !database.isTransaction) {
-          finishSqliteDatabaseWrite(database, noEffect);
+          finishSqliteDatabaseWrite(
+            database,
+            noEffect || (rolledBack && !writesMaySpanTransactions),
+          );
+          writesMaySpanTransactions = false;
         }
         owner.transactionRead ||= database.isTransaction && Boolean(control && !control.single);
       },
@@ -418,6 +425,7 @@ function trackSchemaChanges(
   });
   observeSqliteNativeClose(database, () => {
     finishSqliteDatabaseWrite(database);
+    writesMaySpanTransactions = false;
     forgetSqliteRowWatch(database);
     releaseSqliteDatabaseAdmission(database);
   });

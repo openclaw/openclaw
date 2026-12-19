@@ -351,6 +351,21 @@ describe("/context saved-report command gate", () => {
 });
 
 describe("buildContextReply", () => {
+  it("includes measured tool descriptions in the default context budget", async () => {
+    const params = makeParams("/context", false, { totalTokens: 50_000, contextTokens: 100_000 });
+    const report = expectDefined(params.sessionEntry?.systemPromptReport, "context fixture report");
+    report.systemPrompt.chars = 40_000;
+    report.tools = {
+      listChars: 400,
+      schemaChars: 11_600,
+      entries: [{ name: "read", schemaChars: 11_600, summaryChars: 400, propertiesCount: 1 }],
+    };
+    const reply = await buildContextReply(params);
+    expect(reply.text).toContain("🟦 Messages & other · ~37k");
+    expect(reply.text).toContain("🟩 Tool schemas · ~3.1k");
+    expect(reply.text).toContain("50k / 100k");
+  });
+
   it("replays a saved selection and cached usage without a configured model", async () => {
     const params = detailParams({
       cfg: { agents: { defaults: { modelProfile: "fixture/not-installed" } } },
@@ -655,6 +670,21 @@ describe("buildContextReply", () => {
     expect(result.text).toContain("Causes: 1 file(s) exceeded max/file.");
     expect(result.text).toContain("agents.entries.*.bootstrapMaxChars");
     expect(result.text).toContain("agents.defaults.*");
+  });
+
+  it("explains a saved profile budget below the configured limits", async () => {
+    const params = makeParams("/context detail", true);
+    const file = expectDefined(
+      params.sessionEntry?.systemPromptReport?.injectedWorkspaceFiles[0],
+      "workspace file",
+    );
+    file.rawChars = 9_000;
+    file.injectedChars = 7_500;
+    file.profileBudget = { maxChars: 7_500, remainingChars: 11_500 };
+    const { text } = await buildContextReply(params);
+    expect(text).toContain("profile limit 7,500 chars");
+    expect(text).toContain("replaces the profile workspace budget");
+    expect(text).not.toContain("over configured limits");
   });
 
   it("reports native Codex project docs as unverified without OpenClaw limit advice", async () => {

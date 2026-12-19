@@ -12,7 +12,7 @@ import { getTranscriptLibrary, listTranscriptLibrary } from "./library.js";
 import type { TranscriptStartRequest } from "./provider-types.js";
 import { useTranscriptStatusFixture } from "./status.producer.test-harness.js";
 import { createTranscriptsStore, TranscriptsStore } from "./store.js";
-import { summarizeTranscripts } from "./summary.js";
+import { summarizeTranscripts } from "./summary.test-helpers.js";
 import type { TranscriptsSummary } from "./types.js";
 
 const { complete, select, loadRuntime } = vi.hoisted(() => ({

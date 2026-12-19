@@ -1,6 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
 import { threadId } from "node:worker_threads";
-import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { notifyListeners } from "../shared/listeners.js";
 import {
   isPostgresSqlConnection,
@@ -14,7 +13,6 @@ import {
 import { createSqliteDatabaseDescriptorOwner } from "./sqlite-database-admission-descriptor.js";
 import { createSqliteDatabaseAdmissionReader } from "./sqlite-database-admission-read.js";
 import {
-  SqliteDatabaseGenerationSlot,
   readSqliteDatabaseFactRevision,
   readSqliteDatabaseGeneration,
   advanceSqliteDatabaseGeneration,
@@ -29,11 +27,6 @@ import {
   type SqliteDatabaseFactKey,
   type StagedAdmissionFact,
 } from "./sqlite-database-admission-record.js";
-import {
-  integrityVerificationKey,
-  quickIntegrityVerificationKey,
-  SqliteDatabaseCleanCloseSeals,
-} from "./sqlite-database-admission-seal.js";
 import { withSqliteDatabaseAdmissionSettlement } from "./sqlite-database-admission-wait.js";
 import { createSqliteDatabaseWriteReceipts } from "./sqlite-database-write-receipts.js";
 import { getSqliteNativeAdmissionFacts } from "./sqlite-native-admission.js";
@@ -61,18 +54,13 @@ export {
   canShareSqliteDatabaseAdmissions,
 } from "./sqlite-database-admission-context.js";
 
-const seals = resolveGlobalSingleton(
-  Symbol.for("openclaw.sqliteDatabaseCleanCloseSeals"),
-  () =>
-    new SqliteDatabaseCleanCloseSeals(publishFact, {
-      retain: (record) => state.registry.changeReferences(record, 1),
-      release: releaseReference,
-      publish: (record) => state.registry.publish(record),
-      descriptor: (record) => state.registry.getDescriptorCustody(record.identity),
-    }),
-);
+const integrityVerificationKey: SqliteDatabaseAdmissionKey<number> = {
+  name: "sqlite.full-verification",
+  lifetime: "process",
+  read: (value) => (typeof value === "number" && Number.isSafeInteger(value) ? value : undefined),
+};
 
-const descriptors = createSqliteDatabaseDescriptorOwner(seals);
+const descriptors = createSqliteDatabaseDescriptorOwner();
 export const {
   prepareOwnedSqliteDatabaseAdmission,
   prepareSqliteDatabaseAdmissionAsync,
@@ -84,28 +72,14 @@ const { pathAdmission } = descriptors;
 export const useConnectionScopedSqliteDatabaseAdmissionFacts = (): void =>
   state.registry.useConnectionScopedFacts();
 
-export function invalidateSqliteDatabaseCleanClose(location: string): void {
-  seals.invalidate(location, pathAdmission(location));
-}
-
 export function recordSqliteDatabaseIntegrity(db: DatabaseSync, verifiedAt = Date.now()): void {
   publishSqliteDatabaseAdmission(db, integrityVerificationKey, verifiedAt);
-}
-
-export function prepareSqliteDatabaseCleanClose(database: DatabaseSync) {
-  return seals.prepare(
-    database,
-    admission(database),
-    getSqliteDatabaseAdmission(database, integrityVerificationKey) ??
-      getSqliteDatabaseAdmission(database, quickIntegrityVerificationKey),
-  );
 }
 
 const reader = createSqliteDatabaseAdmissionReader({
   state,
   admission,
   pathAdmission,
-  prepareFileIdentity: prepareSqliteDatabaseAdmission,
   integrityVerificationKey,
   exchange,
   publishFact,
@@ -113,11 +87,9 @@ const reader = createSqliteDatabaseAdmissionReader({
   release: releaseReference,
 });
 export const {
-  readSqliteDatabaseCleanClose,
   readSqliteDatabaseWriteRevision,
   readSqliteDatabaseSiblingWriteRevision,
   readSqliteDatabaseIntegrityVerification,
-  readSqliteDatabaseCleanCloseRefusal,
   getSqliteDatabaseAdmission,
   getSqliteDatabaseSchemaRevision,
   getOrLoadSqliteDatabaseAdmissionForPath,
@@ -321,12 +293,6 @@ function publishFact<T>(
 
 export function beginSqliteDatabaseWrite(database: DatabaseSync, unscoped = false): void {
   const record = admission(database);
-  if (
-    record &&
-    Atomics.load(new Int32Array(record.generation), SqliteDatabaseGenerationSlot.sealPresent) === 1
-  ) {
-    seals.invalidate(record.location, record);
-  }
   scopedWrites.begin(database, unscoped);
   if (state.dataWriters.has(database)) {
     return;
@@ -525,15 +491,8 @@ export function publishSqliteDatabaseSchemaChange(
   }
 }
 
-function revoke(record: Admission | undefined, location = record?.location): void {
-  if (location) {
-    seals.invalidate(location, record);
-  }
-  revokeSqliteDatabaseAdmissionFacts(record);
-}
-
 export function revokeSqliteDatabaseAdmissions(database: DatabaseSync): void {
-  revoke(state.connections.get(database) ?? admission(database));
+  revokeSqliteDatabaseAdmissionFacts(state.connections.get(database) ?? admission(database));
   state.local.delete(database);
 }
 
@@ -549,7 +508,7 @@ export function revokeSqliteDatabaseAdmissionsForPath(
     record && verified && isSqliteDatabaseAdmissionFactCurrent(record, verified)
       ? verified.value
       : undefined;
-  revoke(record, location);
+  revokeSqliteDatabaseAdmissionFacts(record);
   if (record && verifiedAt !== undefined) {
     publishFact(
       record,

@@ -45,7 +45,10 @@ import {
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
 import { createDurableProcessStore } from "./bash-durable-process-store.js";
-import { stopSessionExecProcesses } from "./bash-process-control.js";
+import {
+  captureExecRequestCancellation,
+  stopSessionExecProcesses,
+} from "./bash-process-control.js";
 import { prepareAdoptedDurableProcessNotification } from "./bash-process-durable-notify.js";
 import {
   disposeDurableProcesses,
@@ -491,6 +494,12 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
     assert.equal(adopted.independentService, true);
     assert.equal(hasExitWake(adopted), true);
     const chat = { agentId: "main", sessionKey };
+    const stop = captureExecRequestCancellation({ ...chat, sessionId });
+    stop.cancel();
+    await stop.settle();
+    assert.equal(hasExecYieldWake(chat), false, "Stop must retire the restored service wake");
+    assert.equal((await store.list())[0]?.notificationSettled, true);
+    assert.equal(getSession(id), adopted);
     await markProcessAwaitedByYield(adopted, "restored-wait");
     assert.equal(hasExecYieldWake(chat), true);
     await Promise.all(retireExecYieldWake("restored-wait", sessionKey, chat.agentId));

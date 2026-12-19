@@ -3,7 +3,7 @@ import { resolveCronDeliveryPreviews } from "../../cron/delivery-preview.js";
 import { resolveCronJobSessionBindings } from "../../cron/job-session-bindings.js";
 import type { CronListPageResult } from "../../cron/service/list-page-types.js";
 import type { CronJob } from "../../cron/types.js";
-import { normalizeAgentId } from "../../routing/session-key.js";
+import { normalizeAgentIdStrict } from "../../routing/session-key.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import {
   cronJobMatchesCallerScope,
@@ -32,8 +32,29 @@ export const cronListHandler = createPreparedReadHandler((options) => {
     const p = params;
     const admittedScope = readCronCallerScope(client);
     const callerScope = admittedScope?.manageAll ? undefined : admittedScope;
-    const requestedAgentId = p.agentId ? normalizeAgentId(p.agentId) : undefined;
-    if (callerScope && requestedAgentId && requestedAgentId !== callerScope.agentId) {
+    const requestedAgentId =
+      p.agentId === undefined ? undefined : normalizeAgentIdStrict(p.agentId);
+    if (requestedAgentId && !requestedAgentId.ok) {
+      respondInvalidCronParams(
+        respondToCaller,
+        "cron.list",
+        "Invalid agentId. Use an agent ID from agents.list.",
+      );
+      return undefined;
+    }
+    const sessionAgentId =
+      p.sessionKey && p.sessionAgentId && !parseAgentSessionKey(p.sessionKey)
+        ? normalizeAgentIdStrict(p.sessionAgentId)
+        : undefined;
+    if (sessionAgentId && !sessionAgentId.ok) {
+      respondInvalidCronParams(
+        respondToCaller,
+        "cron.list",
+        "Invalid sessionAgentId. Use an agent ID from agents.list.",
+      );
+      return undefined;
+    }
+    if (callerScope && requestedAgentId && requestedAgentId.value !== callerScope.agentId) {
       respondInvalidCronParams(respondToCaller, "cron.list", "agentId outside caller scope");
       return undefined;
     }
@@ -64,7 +85,7 @@ export const cronListHandler = createPreparedReadHandler((options) => {
           trigger: p.trigger,
           sortBy: p.sortBy,
           sortDir: p.sortDir,
-          agentId: callerScope ? undefined : p.agentId,
+          agentId: callerScope ? undefined : requestedAgentId?.value,
         };
         const matchesRequestScope = (job: CronJob) => {
           const scope = readCronCallerScope(client);
@@ -90,9 +111,7 @@ export const cronListHandler = createPreparedReadHandler((options) => {
           }).get(p.sessionKey);
           return (
             bindingAgentId !== undefined &&
-            (parseAgentSessionKey(p.sessionKey) !== null ||
-              !p.sessionAgentId ||
-              bindingAgentId === normalizeAgentId(p.sessionAgentId))
+            (!sessionAgentId || bindingAgentId === sessionAgentId.value)
           );
         };
         await visibilityRead.prepare();

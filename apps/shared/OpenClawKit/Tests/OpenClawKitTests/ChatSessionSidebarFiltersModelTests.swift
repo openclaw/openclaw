@@ -181,7 +181,7 @@ struct ChatSessionSidebarFiltersModelTests {
     ])
     func `Coding classification follows web display key parsing`(key: String, coding: Bool) {
         let sections = ChatSessionSidebarModel.sections(
-            sessions: [self.entry(key: "ordinary"), self.entry(key: key)],
+            sessions: [OpenClawChatSessionEntry(key: "ordinary"), OpenClawChatSessionEntry(key: key)],
             currentSessionKey: "ordinary",
             query: "",
             viewOptions: .init())
@@ -202,28 +202,5 @@ struct ChatSessionSidebarFiltersModelTests {
             viewOptions: .init(grouping: .person))
         #expect(sections.first?.title == "Current name")
         #expect(sections.first?.nodes.map(\.id) == ["newer", "older"])
-    }
-
-    private func entry(key: String) -> OpenClawChatSessionEntry {
-        OpenClawChatSessionEntry(
-            key: key,
-            kind: nil,
-            displayName: nil,
-            surface: nil,
-            subject: nil,
-            room: nil,
-            space: nil,
-            updatedAt: nil,
-            sessionId: nil,
-            systemSent: nil,
-            abortedLastRun: nil,
-            thinkingLevel: nil,
-            verboseLevel: nil,
-            inputTokens: nil,
-            outputTokens: nil,
-            totalTokens: nil,
-            modelProvider: nil,
-            model: nil,
-            contextTokens: nil)
     }
 }

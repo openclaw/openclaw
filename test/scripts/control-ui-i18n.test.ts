@@ -180,7 +180,7 @@ describe("translation provider privacy and fallback", () => {
         const { syncNativeLocale } = await import(${JSON.stringify(scriptUrl)});
         const result = await syncNativeLocale("fr", [{ id: "native.android.0123456789abcdef", source: "Connect {count}", surface: "android", sites: [{ kind: "fixture", path: "apps/android/wear/src/main/res/values/strings.xml" }], sourceContext: "VoiceGestureLabel(onHold: startDictate)" }], { translationsDir: ${JSON.stringify(translationsDir)} });
         const artifact = JSON.parse(await readFile(${JSON.stringify(path.join(translationsDir, "fr.json"))}, "utf8"));
-        assert.deepEqual(artifact, { version: 2, locale: "fr", translations: { "native.android.0123456789abcdef": "Connecter {count}" } });
+        assert.deepEqual(artifact, { version: 3, locale: "fr", translations: { "native.android.0123456789abcdef": "Connecter {count}" } });
         assert.equal(result.translated, 1);
         assert.equal(requests, 1);
         console.log("isolated-runtime-ok");

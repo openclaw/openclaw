@@ -2,7 +2,6 @@
 import { cleanupPreparedModelRuntimeHarness, getPreparedModelRuntimeMocks, resetPreparedModelRuntimeHarness } from "../../prepared-model-runtime.test-harness.js";
 import { afterEach, beforeEach, expect, vi } from "vitest";
 import {
-  clearConfigCache,
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
   type OpenClawConfig,
@@ -90,7 +89,6 @@ export function installSpawnBoundaryFixture() {
   async function writeTestConfig(maxChildrenPerAgent?: number) {
     const config = createSpawnBoundaryConfig(stateDir, maxChildrenPerAgent);
     await state.writeConfig(config);
-    clearConfigCache();
     setRuntimeConfigSnapshot(config);
     return config;
   }
@@ -234,7 +232,6 @@ export function installSpawnBoundaryFixture() {
       gateway: { roles: { default: "guest", definitions: { guest: guestRole } } },
     };
     await state.writeConfig(runtimeConfig);
-    clearConfigCache();
     setRuntimeConfigSnapshot(runtimeConfig);
     const modelPolicy = prepareOperatorModelPolicy({
       cfg: runtimeConfig,
@@ -263,7 +260,6 @@ export function installSpawnBoundaryFixture() {
   ) {
     runtimeConfig = typeof next === "function" ? next(runtimeConfig) : next;
     await state.writeConfig(runtimeConfig);
-    clearConfigCache();
     if (useSnapshot) {
       setRuntimeConfigSnapshot(runtimeConfig);
     } else {
@@ -331,7 +327,6 @@ export function installSpawnBoundaryFixture() {
     vi.mocked(runSubagentAnnounceFlow).mockReset();
     vi.mocked(callGateway).mockReset();
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     releaseProfileCatalog?.();
     releaseProfileCatalog = undefined;
     await cleanupPreparedModelRuntimeHarness(state, task.result?.state === "fail");

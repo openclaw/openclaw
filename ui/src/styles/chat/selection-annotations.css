@@ -140,11 +140,11 @@ openclaw-chat-comment-pins {
   overflow-y: auto;
   overscroll-behavior: contain;
   white-space: pre-wrap;
-}
 
-.chat-comment-preview__text--comment:focus-visible {
-  outline: 1px solid var(--muted);
-  outline-offset: -1px;
+  &:focus-visible {
+    outline: 1px solid var(--muted);
+    outline-offset: -1px;
+  }
 }
 
 .chat-comment-preview__text + .muted {
@@ -299,9 +299,9 @@ openclaw-chat-comment-pins {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
 
-.chat-sent-comments-inline__selection:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
+  &:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
 }

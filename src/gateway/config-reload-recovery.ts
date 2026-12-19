@@ -5,19 +5,23 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { diffConfigPaths } from "./config-diff.js";
 import { isPluginInstallTimestampPath, type GatewayReloadPlan } from "./config-reload-plan.js";
 
-export function shouldRefreshContextWindowCache(plan: GatewayReloadPlan): boolean {
+export function shouldRefreshContextWindowCache(
+  plan: GatewayReloadPlan,
+  sameCatalogInputs?: boolean,
+): boolean {
   return (
     plan.reloadPlugins ||
     plan.changedPaths.some(
       (path) =>
         path === "models" ||
         path.startsWith("models.") ||
-        path === "agents" ||
-        path === "agents.defaults" ||
-        path === "agents.entries" ||
-        path.startsWith("agents.entries.") ||
-        path === "agents.defaults.workspace" ||
-        path.startsWith("agents.defaults.workspace."),
+        (sameCatalogInputs !== true &&
+          (path === "agents" ||
+            path === "agents.defaults" ||
+            path === "agents.entries" ||
+            path.startsWith("agents.entries.") ||
+            path === "agents.defaults.workspace" ||
+            path.startsWith("agents.defaults.workspace."))),
     )
   );
 }
@@ -58,10 +62,15 @@ export function resolveModelRuntimeReloadPaths(
   previousConfig: OpenClawConfig,
   nextConfig: OpenClawConfig,
 ): string[] {
+  return resolveRuntimeReloadPaths(plan, diffConfigPaths(previousConfig, nextConfig));
+}
+
+export function resolveRuntimeReloadPaths(
+  plan: GatewayReloadPlan,
+  additionalPaths: string[] = [],
+): string[] {
   const noopTimestamps = new Set(plan.noopPaths.filter(isPluginInstallTimestampPath));
-  return [...plan.changedPaths, ...diffConfigPaths(previousConfig, nextConfig)].filter(
-    (path) => !noopTimestamps.has(path),
-  );
+  return [...plan.changedPaths, ...additionalPaths].filter((path) => !noopTimestamps.has(path));
 }
 
 const PROVIDER_AUTH_RELEVANT_CONFIG_ROOTS = new Set([
@@ -107,11 +116,15 @@ export function isProviderAuthRelevantReloadPath(path: string): boolean {
   if (head !== "agents") {
     return false;
   }
-  if (second === undefined || second === "list") {
+  if (second === undefined || second === "list" || second === "ownership") {
     return true;
   }
   if (second === "defaults") {
-    return isAuthRelevantAgentSubfield(third, segments[3]);
+    return (
+      third === "authInheritance" ||
+      third === "systemAgent" ||
+      isAuthRelevantAgentSubfield(third, segments[3])
+    );
   }
   if (second === "entries") {
     return isAuthRelevantAgentSubfield(fourth, segments[4]);

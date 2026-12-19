@@ -18,6 +18,7 @@ import { loadChatHistory } from "./chat-history.ts";
 import { activeChatRunStartupStatus, chatStartupStatusLabel } from "./chat-run-startup.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
+import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
 import {
   getChatSessionProjection,
   publishChatSessionProjection,
@@ -32,6 +33,7 @@ import {
   applyChatCacheSnapshot,
   cacheChatSessionSnapshot,
   readChatMessagesFromCache,
+  readChatSessionSnapshot,
 } from "./session-message-cache.ts";
 import { createSnapshotRecord, parseSnapshotRecord } from "./session-snapshot-record.ts";
 import {
@@ -156,12 +158,10 @@ it("replaces only the stopped reply when its saved row arrives after a browser r
   receive(live, "aborted", {
     runId,
     seq: 2,
-    message: {
-      role: "assistant",
-      content: [{ type: "text", text }],
-      timestamp: 123,
-      __openclaw: { runId, idempotencyKey: "stopped:assistant" },
-    },
+    message: nativeMessage("assistant", [{ type: "text", text }], 123, {
+      runId,
+      idempotencyKey: "stopped:assistant",
+    }),
   });
   expect(live.chatMessages).toHaveLength(3);
   const prepared = await createSnapshotRecord(live.sessionKey, {
@@ -691,27 +691,59 @@ describe("handleChatGatewayEvent", () => {
     expect(state.chatRunId).toBe("run-1");
   });
 
-  it("appends one projected background final across three panes", () => {
-    const cache = new Map();
-    const states = ["one", "two", "three"].map((sessionKey) =>
-      createState({ chatMessagesBySession: cache, sessionKey }),
-    );
-    const payload: ChatEventPayload = chatEvent("final", {
-      sessionKey: "background",
-      message: {
-        ...replyText("complete delivery result"),
-        openclawDisplayContent: [{ type: "text", text: "background final" }],
-      },
-    });
-    seedChatSnapshot(states[0]!, { sessionKey: "background" });
+  it.each(["background", "agent:main:main:thread:$ab"])(
+    "appends one projected background final across three panes (%s)",
+    (sessionKey) => {
+      const cache = new Map();
+      const states = ["one", "two", "three"].map((selectedSessionKey) =>
+        createState({ chatMessagesBySession: cache, sessionKey: selectedSessionKey }),
+      );
+      const payload: ChatEventPayload = chatEvent("final", {
+        sessionKey,
+        message: {
+          ...replyText("complete delivery result"),
+          openclawDisplayContent: [{ type: "text", text: "background final" }],
+        },
+      });
+      seedChatSnapshot(states[0]!, { sessionKey });
 
-    for (const state of states) {
-      handleChatGatewayEvent(state, payload);
-    }
-    expect(readChatMessagesFromCache(cache, states[0]!, { sessionKey: "background" })).toEqual([
-      replyText("background final"),
-    ]);
-  });
+      for (const state of states) {
+        handleChatGatewayEvent(state, payload);
+      }
+      expect(readChatMessagesFromCache(cache, states[0]!, { sessionKey })).toEqual([
+        replyText("background final"),
+      ]);
+    },
+  );
+
+  it.each(["agent:main:main:thread:$Ab", "agent:main:unrelated"])(
+    "keeps a foreign opaque Matrix final out of a cached transcript (selected=%s)",
+    (sessionKey) => {
+      const target = { sessionKey: "agent:main:main:thread:$Ab" };
+      const original = replyText("Original thread reply", { id: "original", seq: 1 });
+      const state = createState({ sessionKey, chatMessagesBySession: new Map() });
+      const cache = state.chatMessagesBySession!;
+      cacheChatSessionSnapshot(cache, state, target, {
+        messages: [original],
+        pagination: { hasMore: false, completeSnapshot: true },
+        sessionId: "original-session",
+      });
+
+      receive(state, "final", {
+        sessionKey: "agent:main:main:thread:$ab",
+        runId: "foreign-run",
+        message: replyText("Foreign thread reply", { id: "foreign", seq: 2 }),
+      });
+
+      const cached = readChatSessionSnapshot(cache, state, target);
+      expect(cached?.messages).toEqual([original]);
+      expect(cached?.sessionId).toBe("original-session");
+      const restored = createState({ sessionKey: target.sessionKey });
+      applyChatCacheSnapshot(restored, cached!);
+      expect(restored.chatMessages).toEqual([original]);
+      expect(restored.currentSessionId).toBe("original-session");
+    },
+  );
 
   it("appends inactive global finals under the payload agent only", () => {
     const visibleMessage = replyText("work visible");
@@ -1560,12 +1592,12 @@ describe("loadChatHistory retry handling", () => {
 
   it("clears live tool cards for recorded content-block results", async () => {
     const persistedUser = userText("latest ask", { seq: 1 });
-    const persistedToolResult = {
-      role: "assistant",
-      content: [{ type: "toolResult", id: "call_1", name: "shell", text: "done" }],
-      timestamp: 2,
-      __openclaw: { seq: 2 },
-    };
+    const persistedToolResult = nativeMessage(
+      "assistant",
+      [{ type: "toolResult", id: "call_1", name: "shell", text: "done" }],
+      2,
+      { seq: 2 },
+    );
     const state = createLiveToolHistoryState(
       [persistedUser, persistedToolResult],
       "Still answering.",

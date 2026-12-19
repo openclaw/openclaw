@@ -8,6 +8,7 @@ import type { createSubsystemLogger } from "../logging/subsystem.js";
 import { bindLegacyPluginSdkResourceHost } from "../plugins/legacy-sdk-resource-host.js";
 import { bindGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
+import { getAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import { closeGatewayDeviceRevocation } from "./device-revocation.js";
 import { shouldUseGatewayOwnerProfile } from "./gateway-owner-profile.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
@@ -67,7 +68,7 @@ export async function prepareGatewayKernelRequestRuntime(params: {
     });
   });
   gatewayRequestContext.restartResumeWindows = runtime.opts.restartResumeWindows;
-  const orchestrator = runtime.opts.dangerouslyAllowSessionsAsUser;
+  const orchestrator = runtime.opts.dangerouslyAllowWorkerMessagesAsUser;
   if (orchestrator !== undefined) {
     const { bindAgentLifecycleMatcher, captureAgentLifecycleBinding } =
       await import("../agents/agent-lifecycle-binding.js");
@@ -78,11 +79,11 @@ export async function prepareGatewayKernelRequestRuntime(params: {
       (binding.provenance && binding.provenance.createdVia !== "operator")
     ) {
       throw new Error(
-        "Choose an existing agent for --dangerously-allow-sessions-as-user. Agents recorded as created by another agent or a template are ineligible.",
+        "Choose an existing agent for --dangerously-allow-worker-messages-as-user. Agents recorded as created by another agent or a template are ineligible.",
       );
     }
     log.warn(
-      `Dangerous permission enabled: ${orchestrator} can start sessions as you. Workers use their own permissions.`,
+      `Dangerous permission enabled: ${orchestrator} can send messages as you to its independent workers.`,
     );
     const matches = bindAgentLifecycleMatcher(binding);
     gatewayRequestContext.isSessionOrchestrator = (agentId) =>
@@ -196,6 +197,8 @@ export async function prepareGatewayKernelRequestRuntime(params: {
       }
     }
     if (!runtime.opts.updateCanary) {
+      const admissions = getAgentDatabaseStartupAdmission()?.pendingAdmissions;
+      const lean = getResourceProfile() === "lean" ? params.waitForPostReadyWork?.() : undefined;
       await startupTrace.measure("gateway.lifetime-sidecars", () =>
         attachInitialGatewayLifetimeSidecars({
           scheduler: runtime.scheduler,
@@ -204,8 +207,8 @@ export async function prepareGatewayKernelRequestRuntime(params: {
           flushPendingSessionsChangedEvents: shutdownRuntime.flushPendingSessionsChangedEvents,
           minimalTestGateway,
           canStartUsageBackfill:
-            getResourceProfile() === "lean"
-              ? params.waitForPostReadyWork?.().then(() => !runtime.lifecycle.closePreludeStarted)
+            admissions || lean
+              ? Promise.all([admissions, lean]).then(() => !runtime.lifecycle.closePreludeStarted)
               : undefined,
           logWarning: (message) => log.warn(message),
           ...(!workerPlacementRuntime && githubPublicationRuntime

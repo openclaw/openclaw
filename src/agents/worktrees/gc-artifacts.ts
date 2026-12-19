@@ -4,7 +4,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "../../config/config.js";
 import { materializeErrorStack } from "../../infra/error-graph-internal.js";
-import { hasErrnoCode, isMissingPathError } from "../../infra/errors.js";
+import { formatErrorMessage, hasErrnoCode, isMissingPathError } from "../../infra/errors.js";
+import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { lstatIfExists } from "../../infra/path-existence.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -13,6 +14,7 @@ import {
   withWorktreeMutationLease,
   type WorktreeAllocationGuard,
 } from "./allocation.js";
+import { hasMissingManagedWorktreeGitdir } from "./checkout-inspection.js";
 import { isSandboxWritableWorktreeSource } from "./checkout-policy.js";
 import type { WorktreeGcProgress } from "./gc-progress.js";
 import { worktreePathExists } from "./git.js";
@@ -23,6 +25,7 @@ import {
 import {
   createOrphanPathProtection,
   defaultWorktreeRootKey,
+  isOwnedScratchRepository,
   retiredCheckoutName,
   retiredCheckoutProtectionReason,
   retiredCheckoutRecordId,
@@ -41,10 +44,15 @@ import type { ManagedWorktreeRecord, WorktreeMutationGuard } from "./types.js";
 
 const log = createSubsystemLogger("agents/worktrees");
 
-const ORPHAN_RETRY_DELAY_MS = 30 * 60_000;
+const ARTIFACT_RETRY_DELAY_MS = 30 * 60_000;
 export type WorktreeOrphanCleanup = {
   failures: Map<string, { dev: number; ino: number; error: unknown; retryAt: number }>;
   nextRetirement?: string;
+  nextSnapshotId?: string;
+  failedSnapshots?: Map<
+    string,
+    Pick<ManagedWorktreeRecord, "removedAt" | "snapshotRef"> & { retryAt: number }
+  >;
 };
 
 function customRetirementParents(
@@ -102,6 +110,7 @@ export async function collectRetiredWorktreeArtifacts({
   admitOrphanRemoval,
   progress,
   orphanCleanup,
+  reserveForSnapshots,
   guard: callerGuard,
   beforeRemoval = () => {},
   automatic,
@@ -115,6 +124,7 @@ export async function collectRetiredWorktreeArtifacts({
   admitOrphanRemoval?: (alreadyRetired: boolean) => boolean | Promise<boolean>;
   progress: WorktreeGcProgress;
   orphanCleanup: WorktreeOrphanCleanup;
+  reserveForSnapshots: boolean;
   guard: WorktreeMutationGuard;
   beforeRemoval?: () => void;
   automatic?: boolean;
@@ -178,6 +188,9 @@ export async function collectRetiredWorktreeArtifacts({
   }
   const repositories = new Set<string>();
   for (const repoRoot of new Set(branchOwners.map((record) => record.repoRoot))) {
+    if (isOwnedScratchRepository(repoRoot)) {
+      continue;
+    }
     try {
       if (!(await worktreePathExists(repoRoot))) {
         continue;
@@ -201,7 +214,7 @@ export async function collectRetiredWorktreeArtifacts({
       }
     } catch (error) {
       context.admission.assertCurrent();
-      progress.error("orphans", error, repoRoot);
+      log.warn(`managed branch scan skipped for ${repoRoot}: ${formatErrorMessage(error)}`);
     }
   }
   if (hasOrphanCandidates || expired.length > 0 || pending.length > 0 || repositories.size > 0) {
@@ -223,9 +236,10 @@ export async function collectRetiredWorktreeArtifacts({
               `Interrupted worktree creation retained at ${record.path}; inspect its Git registration and native processes before manual recovery`,
             ),
             record.id,
+            "retained-creation",
           );
         }
-        if (hasOrphanCandidates) {
+        if (hasOrphanCandidates && (!reserveForSnapshots || expired.length === 0)) {
           try {
             const pendingRecords = slots.map(({ record }) => record);
             const currentRecords = await readRegistryWorktrees(context.environment, {}, context);
@@ -263,26 +277,71 @@ export async function collectRetiredWorktreeArtifacts({
             }
             for (const branch of cleanup.branches) {
               if (branch.outcome === "failed") {
-                progress.error("orphans", branch.reason, branch.branch);
+                log.warn(`managed branch cleanup skipped for ${branch.branch}: ${branch.reason}`);
               }
             }
           } catch (error) {
             guard.commitGuard();
-            progress.error("orphans", error, repoRoot);
+            log.warn(
+              `managed branch cleanup skipped for ${repoRoot}: ${formatErrorMessage(error)}`,
+            );
           }
         }
         const reportedPaths = new Set(progress.result.retiredCheckoutPaths);
-        const remaining = new Map<string, Map<string, string>>();
-        for (const record of expired) {
+        const remaining = new Map<string, Map<string, string[]>>();
+        const delayFailures = automatic && admitOrphanRemoval && !retryDeferred;
+        const nextSnapshotId = admitOrphanRemoval && orphanCleanup.nextSnapshotId;
+        const start = nextSnapshotId
+          ? Math.max(
+              0,
+              expired.findIndex((record) => record.id === nextSnapshotId),
+            )
+          : 0;
+        if (admitOrphanRemoval) {
+          orphanCleanup.nextSnapshotId = undefined;
+        }
+        for (let offset = 0; offset < expired.length; offset++) {
+          const record = expired[(start + offset) % expired.length]!;
+          if (admitOrphanRemoval && !(await admitOrphanRemoval(true))) {
+            orphanCleanup.nextSnapshotId = record.id;
+            progress.record(
+              "snapshots",
+              "deferred",
+              "Snapshot expiry reached the sweep time budget",
+              record.id,
+            );
+            break;
+          }
+          const failure = orphanCleanup.failedSnapshots?.get(record.id);
+          const retryAt =
+            delayFailures &&
+            failure &&
+            failure.removedAt === record.removedAt &&
+            failure.snapshotRef === record.snapshotRef
+              ? failure.retryAt
+              : undefined;
+          if (retryAt !== undefined && performance.now() < retryAt) {
+            progress.record(
+              "snapshots",
+              "deferred",
+              "Waiting to retry failed snapshot expiry",
+              record.id,
+            );
+            continue;
+          }
           beforeRemoval();
+          if (delayFailures) {
+            orphanCleanup.failedSnapshots?.delete(record.id);
+          }
           try {
             const parent = worktreePathKey(path.dirname(record.path));
-            if (
-              path.dirname(parent) === defaultRoot &&
-              !record.snapshotRef?.startsWith("refs/openclaw/snapshots/exact-")
-            ) {
+            if (!record.snapshotRef?.startsWith("refs/openclaw/snapshots/exact-")) {
+              const custom = path.dirname(parent) !== defaultRoot;
               let siblings = remaining.get(parent);
               if (!siblings) {
+                if (custom && (await lstatIfExists(parent))?.isSymbolicLink()) {
+                  throw new Error("Retired checkout parent is a symbolic link; recovery preserved");
+                }
                 siblings = new Map();
                 const children = await fs
                   .readdir(parent, { withFileTypes: true })
@@ -295,12 +354,25 @@ export async function collectRetiredWorktreeArtifacts({
                 for (const entry of children) {
                   const id = retiredCheckoutRecordId(entry.name);
                   if (id && entry.isDirectory()) {
-                    siblings.set(id, path.join(parent, entry.name));
+                    const paths = siblings.get(id) ?? [];
+                    paths.push(path.join(parent, entry.name));
+                    siblings.set(id, paths);
                   }
                 }
                 remaining.set(parent, siblings);
               }
-              const leftover = siblings.get(record.id);
+              let leftover: string | undefined;
+              for (const candidate of siblings.get(record.id) ?? []) {
+                if (
+                  !custom ||
+                  reportedPaths.has(candidate) ||
+                  isRetiredCheckoutDeletionPending(candidate) ||
+                  (await hasMissingManagedWorktreeGitdir(record, candidate))
+                ) {
+                  leftover = candidate;
+                  break;
+                }
+              }
               if (leftover) {
                 const alreadyReported = reportedPaths.has(leftover);
                 if (!alreadyReported) {
@@ -339,7 +411,18 @@ export async function collectRetiredWorktreeArtifacts({
               snapshotsPruned += 1;
             }
           } catch (error) {
-            progress.error("snapshots", error, record.id);
+            const outcome = progress.error("snapshots", error, record.id);
+            if (delayFailures && outcome === "failed") {
+              const delay =
+                retryAt === undefined ? ARTIFACT_RETRY_DELAY_MS : 2 * ARTIFACT_RETRY_DELAY_MS;
+              orphanCleanup.failedSnapshots ??= new Map();
+              orphanCleanup.failedSnapshots.set(record.id, {
+                removedAt: record.removedAt,
+                snapshotRef: record.snapshotRef,
+                retryAt: performance.now() + delay,
+              });
+              pruneMapToMaxSize(orphanCleanup.failedSnapshots, 4096);
+            }
             log.warn(`snapshot retention failed for ${record.id}: ${String(error)}`);
           }
         }
@@ -584,7 +667,7 @@ async function reconcileOrphans(
           const acceptRecord =
             retirement && captureWorktreeRegistryReadGuard(context, "record", retirement);
           const slots = await readPendingWorktrees(env);
-          const current = await readRegistryWorktrees(env);
+          const current = await readRegistryWorktrees(env, { unordered: true });
           const assertPathsCurrent = acceptPaths(undefined);
           const assertRecordCurrent = acceptRecord?.(retirement);
           const owners = await protection.refresh(
@@ -747,7 +830,7 @@ async function reconcileOrphans(
             dev: stat.dev,
             ino: stat.ino,
             error,
-            retryAt: performance.now() + ORPHAN_RETRY_DELAY_MS,
+            retryAt: performance.now() + ARTIFACT_RETRY_DELAY_MS,
           });
         }
         log.warn(

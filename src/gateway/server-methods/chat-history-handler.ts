@@ -261,7 +261,8 @@ export async function handleChatHistoryRequest({
           limit: max,
           maxChars: effectiveMaxChars,
           cronStorePath: context.cronStorePath,
-          isCurrentSession,
+          // Retained pages publish recorded messages, not the root's live input queue.
+          isCurrentSession: isCurrentSession && !retainedTranscript,
           inputRunIds,
           messageId,
           client,
@@ -542,7 +543,9 @@ export async function handleChatHistoryRequest({
           });
         };
       }
-      const inFlightRun = readInFlightRun(read.physicalPaths);
+      // A successor can replace its live buffer while the recorded generation is read.
+      // Keep transcript ownership, sharing and run binding checks at publication below.
+      const inFlightRun = retainedTranscript ? undefined : readInFlightRun(read.physicalPaths);
       if (inFlightRun === "run-changed" || !hasCompatibleQueue(sessionInfo)) {
         return "run-changed" as const;
       }

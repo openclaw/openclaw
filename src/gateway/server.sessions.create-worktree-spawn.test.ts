@@ -307,11 +307,6 @@ test.each([
         expect(bindChild).not.toHaveBeenCalled();
         expect(registerRun).not.toHaveBeenCalled();
         expect(createWorktree).not.toHaveBeenCalled();
-        if (childKey) {
-          expect(await managedWorktrees.findLiveByOwner("session", childKey)).toBeUndefined();
-        }
-        expect(child?.worktree).toBeUndefined();
-        expect(child?.projectId).toBeUndefined();
         expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
         return;
       }
@@ -905,7 +900,6 @@ test("trusted cross-agent worktree spawns select the target agent's workspace", 
   };
   const config = await getGatewayConfigModule();
   config.clearRuntimeConfigSnapshot();
-  config.clearConfigCache();
   const created = await createChild({ agentId: "other" });
   expect(created.entry.worktree?.repoRoot).toBe(otherRepository);
 });

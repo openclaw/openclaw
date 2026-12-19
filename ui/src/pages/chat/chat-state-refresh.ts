@@ -1,5 +1,6 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ModelCatalogResult } from "../../api/types.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import type {
   ChatMetadataResult,
   ChatMetadataRefresh,
@@ -256,6 +257,13 @@ export async function refreshChatMetadata(
   if (host.chatMetadataIsPresented?.() === false) {
     return;
   }
+  const reply = pendingReconnectReply(binding.client);
+  if (
+    reply &&
+    (!(await reply) || !binding.isCurrent() || host.chatMetadataIsPresented?.() === false)
+  ) {
+    return;
+  }
   const refresh = loadChatMetadataRefresh(binding.client, binding.scope, {
     kind: options?.startup ? "startup" : undefined,
   });
@@ -373,6 +381,10 @@ export async function refreshChatModelAuthStatus(host: ChatPageHost, runId?: str
     host.sessionKey === sessionKey &&
     resolveChatAgentId(host) === agentId;
   try {
+    const reply = pendingReconnectReply(client);
+    if (reply && (!(await reply) || !ownsRequest())) {
+      return;
+    }
     const result = await loadModelAuthStatus(client, { agentId, refreshUsage: Boolean(runId) });
     if (!ownsRequest()) {
       return;
@@ -544,6 +556,10 @@ export async function refreshPageChat(host: ChatPageHost, opts?: ChatRefreshOpti
     if (metadata) {
       publication.publish(metadata);
     } else {
+      const reply = pendingReconnectReply(binding.client);
+      if (reply && (!(await reply) || !publication.isCurrent())) {
+        return;
+      }
       const fallback = loadChatMetadataRefresh(binding.client, binding.scope, {
         kind: "metadata",
         revalidateMetadata: () => publication.isCurrent(),

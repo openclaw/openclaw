@@ -167,7 +167,6 @@ function LiveAutomation(props: { jobId: string; name: string }) {
                   iconButtonClass({ size: 28, glyph: "row" }),
                   "chat-created-automations__menu-trigger",
                 ]}
-                triggerAttributes={{ title: t("cron.actions.moreJob", { name: name() }) }}
                 trigger={sessionIcon("moreHorizontal", 12, ROW_GLYPH_STROKE)}
                 placement="bottom-end"
                 items={menuItems(loaded())}

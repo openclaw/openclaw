@@ -239,6 +239,7 @@ describe("configured speed defaults", () => {
       const result = await output.result();
       expect(result.errorMessage).toContain("does not support Ultrafast");
       expect(result.errorType).toBe("invalid_request_error");
+      expect(result.errorCode).toBe("unsupported_service_tier");
       expect(params).toHaveLength(before);
     }
   });
