@@ -1,14 +1,12 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import * as groups from "./child-process-tree.js";
 import { settleCommandProcessGroups } from "./command-process-custody.js";
 import * as identity from "./command-process-identity.js";
 import { COMMAND_PROCESS_GROUP_EXIT_CONFIRMATION_MS } from "./exec-spawn.js";
 import * as termination from "./kill-tree.js";
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 it.skipIf(process.platform === "win32")(
   "never signals an unknown, orphaned, or recycled group leader",

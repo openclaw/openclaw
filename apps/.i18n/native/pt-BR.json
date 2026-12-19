@@ -4885,6 +4885,7 @@
     "native.apple.d4015177cb634fc6": "Leu e alterou arquivos",
     "native.apple.d401f81314492cec": "Ocultar plano",
     "native.apple.d40597f2d391f8cf": "A entrada de áudio selecionada não tem um formato Float32 utilizável",
+    "native.apple.d40aee7f93a6d731": "Não foi possível carregar um anexo. Revise a mensagem e anexe o arquivo novamente antes de enviar.",
     "native.apple.d41a945dcaad4944": "O pin do certificado TLS salvo para %@ não corresponde mais ao certificado do Gateway. O novo certificado é confiável para este dispositivo; isso geralmente é causado pela rotação de certificados.",
     "native.apple.d45ae0bafb4079af": "Não foi possível falar a resposta. Leia-a no Chat.",
     "native.apple.d4693fe5e971933d": "Não foi possível atualizar as habilidades.",
