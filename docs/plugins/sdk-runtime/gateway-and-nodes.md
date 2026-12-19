@@ -159,7 +159,30 @@ not acknowledge the child's result.
 
 ### Session resource methods
 
-A plugin can declare `sessionAccess` when registering an additive Gateway method:
+Require a Gateway version that supports read mode before registering this descriptor.
+Older Gateways reject the declaration during method registration. For external
+plugins that require read mode, set [`openclaw.install.minHostVersion`](/plugins/manifest/package-json)
+to the first compatible release so older hosts skip the plugin. If you also
+support older hosts, leave the viewer method disabled there. Never substitute
+a write grant for a missing read grant.
+
+For a viewer, register a read method and use the authenticated caller's existing
+session access. The Gateway checks the role, agent and session visibility,
+including invitation requirements.
+
+```typescript
+api.registerGatewayMethod("my-plugin.session.view", handleView, {
+  scope: "operator.sessions.read",
+  sessionAccess: { mode: "read" },
+});
+```
+
+Use `retain()` for ongoing reads, check it before sending each update and
+release it on disconnect. Read access cannot be detached with `retainSession()`
+or used to start a fork. Keep edits on a separately authorized write method.
+The plugin remains responsible for any external service permissions.
+
+For a writer:
 
 ```typescript
 api.registerGatewayMethod("my-plugin.session.open", handleOpen, {

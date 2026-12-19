@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ADMIN_SCOPE, READ_SCOPE, WRITE_SCOPE } from "../operator-scopes.js";
+import { ADMIN_SCOPE, READ_SCOPE, SESSION_READ_SCOPE, WRITE_SCOPE } from "../operator-scopes.js";
 import type { GatewayRequestHandler } from "../server-methods/types.js";
 import { isSessionProfileDependentMethod } from "../session-method-policy.js";
 import { listCoreGatewayMethodNames } from "./core-method-policy.js";
@@ -22,6 +22,38 @@ const core = (
 });
 
 describe("gateway method registry", () => {
+  it("limits session readers to authenticated, unshared read methods", () => {
+    const reader = createPluginGatewayMethodDescriptor({
+      pluginId: "example",
+      name: "example.view",
+      handler,
+      scope: SESSION_READ_SCOPE,
+      sessionAccess: { mode: "read" },
+    });
+    expect(createGatewayMethodRegistry([reader]).requiresAuthenticatedProfile(reader.name)).toBe(
+      true,
+    );
+    for (const invalid of [
+      { scope: WRITE_SCOPE },
+      { scope: READ_SCOPE },
+      { profileAccess: "independent" },
+    ] satisfies Partial<GatewayMethodDescriptorInput>[]) {
+      expect(() => createGatewayMethodRegistry([{ ...reader, ...invalid }])).toThrow(
+        "require operator.sessions.read",
+      );
+    }
+    for (const [option, invalid] of [
+      ["controlPlaneWrite", { controlPlaneWrite: true }],
+      ["allowOwnSessionScope", { sessionAccess: { mode: "read", allowOwnSessionScope: false } }],
+      ["requiredTool", { sessionAccess: { mode: "read", requiredTool: "read" } }],
+    ] as const) {
+      const descriptor = Object.assign({}, reader, invalid);
+      expect(() => createGatewayMethodRegistry([descriptor])).toThrow(
+        `read method example.view cannot use write-only option ${option}`,
+      );
+    }
+  });
+
   it("requires a profile for session-scoped plugin and core methods", () => {
     const sessionAccess = { mode: "write" as const, allowOwnSessionScope: true, requiredTool: "x" };
     const plugin = createPluginGatewayMethodDescriptor({
