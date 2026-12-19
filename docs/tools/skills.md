@@ -181,6 +181,8 @@ A new session selects up to 64 enabled library skills, personal skills first.
 If the library exceeds that limit, the Skills page explains how to swap
 selections. Enablement does not bypass agent allowlists, required binaries, or
 OS restrictions.
+The Control UI slash menu previews these defaults before the first message,
+including when a project is selected.
 
 | Limit                        | Value                                  |
 | ---------------------------- | -------------------------------------- |

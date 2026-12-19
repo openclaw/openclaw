@@ -156,8 +156,20 @@ suite.define(() => {
         },
       });
       await pauseVirtualClock(page);
-      await page.clock.runFor(150_000);
-
+      const panelError = page.getByText("Couldn’t load this panel.", { exact: true });
+      let advancedMs = 0;
+      await expect
+        .poll(
+          async () => {
+            if (advancedMs < 150_000) {
+              await page.clock.runFor(1_000);
+              advancedMs += 1_000;
+            }
+            return panelError.isVisible();
+          },
+          { timeout: 30_000 },
+        )
+        .toBe(true);
       await page.getByText("Couldn’t load this panel.", { exact: true }).waitFor();
       expect(await startup.count()).toBe(0);
       expect(await page.getByRole("button", { name: "Retry", exact: true }).isEnabled()).toBe(true);

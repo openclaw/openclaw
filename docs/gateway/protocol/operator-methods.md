@@ -16,6 +16,9 @@ Methods an operator client calls on behalf of a person: helper reads, exec appro
 - `commands.list` (`operator.read`) fetches the runtime command inventory for
   an agent.
   - `agentId` is optional; omit it to read the default agent workspace.
+  - Without an existing `sessionKey`, the inventory previews the authenticated
+    caller's enabled personal and shared library defaults. Existing sessions
+    use their pinned selections instead.
   - `projectId` is optional and only valid without `sessionKey`. It previews
     the skills of a registered project selected before a session exists. The
     Gateway reads that project's `skills/` and `.agents/skills/` only when the
