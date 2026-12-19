@@ -10,6 +10,7 @@ import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
+  prepareSqliteQueryIterator,
   prepareSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
@@ -95,12 +96,15 @@ type SessionTranscriptProjectionRow = {
   navigation_type?: string | null;
 };
 
+type ProjectionRange = { first: number; last: number };
+
 type SessionTranscriptProjectionSource = {
   sessionId: string;
   transcriptGeneration: string | null;
   transcriptUpdatedAt: number | null;
   rows: (navigationOnly?: boolean) => Iterable<SessionTranscriptProjectionRow>;
   row: (seq: number) => SessionTranscriptProjectionRow | undefined;
+  range?: (range: ProjectionRange) => Iterable<SessionTranscriptProjectionRow>;
 };
 
 type TranscriptProjectionSourceSnapshot = {
@@ -209,6 +213,7 @@ function readProjectionSource(
       parameter((seq) => seq),
     ),
   );
+  let readRange: SessionTranscriptProjectionSource["range"];
   return {
     sessionId,
     transcriptGeneration: session.generation,
@@ -220,6 +225,28 @@ function readProjectionSource(
           : page.select(payload),
       ),
     row: (seq) => read(seq).rows[0],
+    range: isPostgresSqlConnection(db)
+      ? undefined
+      : (range) => {
+          readRange ??= prepareSqliteQueryIterator<
+            ProjectionRange,
+            InferResult<typeof query>[number]
+          >(db, (parameter) =>
+            query
+              .where(
+                "seq",
+                ">=",
+                parameter((bounds) => bounds.first),
+              )
+              .where(
+                "seq",
+                "<=",
+                parameter((bounds) => bounds.last),
+              )
+              .orderBy("seq", "asc"),
+          );
+          return readRange(range);
+        },
   };
 }
 
@@ -264,6 +291,31 @@ export function selectSessionTranscriptProjectionReadSelection(
   };
 }
 
+function* readSelectedProjectionRows(
+  source: SessionTranscriptProjectionSource,
+  seqs: readonly number[],
+) {
+  let offset = 0;
+  while (offset < seqs.length) {
+    const first = seqs[offset++]!;
+    let last = first;
+    if (source.range) {
+      while (seqs[offset] === last + 1) {
+        offset++;
+        last++;
+      }
+      if (last !== first) {
+        yield* source.range({ first, last });
+        continue;
+      }
+    }
+    const row = source.row(first);
+    if (row) {
+      yield row;
+    }
+  }
+}
+
 function visitProjectionSource(
   source: SessionTranscriptProjectionSource,
   visitor: Parameters<typeof visitSessionTranscriptProjection>[2],
@@ -272,18 +324,10 @@ function visitProjectionSource(
   if (!selection) {
     return undefined;
   }
-  const visibleSeqs = selection.visibleSeqs;
   const rows =
-    visibleSeqs === undefined
+    selection.visibleSeqs === undefined
       ? source.rows()
-      : (function* () {
-          for (const seq of visibleSeqs) {
-            const row = source.row(seq);
-            if (row) {
-              yield row;
-            }
-          }
-        })();
+      : readSelectedProjectionRows(source, selection.visibleSeqs);
   let activeEventCount = 0;
   let activeMessageCount = 0;
   for (const row of rows) {
