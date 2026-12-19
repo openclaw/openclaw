@@ -63,7 +63,8 @@ vi.mock("./http-utils.js", async (importOriginal) => ({
   authorizeScopedGatewayHttpRequestOrReply: lifecycle.authorize,
 }));
 
-vi.mock("./tool-resolution.js", () => ({
+vi.mock("./tool-resolution.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./tool-resolution.js")>()),
   resolveGatewayScopedTools: () => {
     lifecycle.resolve();
     return {
