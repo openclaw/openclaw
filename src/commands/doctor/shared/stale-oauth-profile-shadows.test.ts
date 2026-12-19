@@ -2,14 +2,19 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SHARED_AUTH_STORE_STATE_KEY } from "../../../agents/auth-profiles/path-resolve.js";
 import {
   coercePersistedAuthProfileStore,
   loadPersistedAuthProfileStore,
 } from "../../../agents/auth-profiles/persisted.js";
 import { clearRuntimeAuthProfileStoreSnapshots } from "../../../agents/auth-profiles/runtime-snapshots.js";
-import { writePersistedAuthProfileStoreRaw } from "../../../agents/auth-profiles/sqlite.js";
+import {
+  resolveAuthProfileDatabasePath,
+  writePersistedAuthProfileStoreRaw,
+} from "../../../agents/auth-profiles/sqlite.js";
 import { saveAuthProfileStore } from "../../../agents/auth-profiles/store-runtime.js";
 import type { AuthProfileStore, OAuthCredential } from "../../../agents/auth-profiles/types.js";
+import { writeConfigMachineState } from "../../../state/config-machine-state-write.js";
 import { captureEnv } from "../../../test-utils/env.js";
 import { cleanupSessionStateForTest } from "../../../test-utils/session-state-cleanup.js";
 import { resolveLegacyAuthProfilesPath as resolveAuthStorePath } from "../../doctor-auth-legacy-paths.js";
@@ -163,10 +168,43 @@ describe("stale OAuth profile shadow doctor repair", () => {
 
     expect(hits).toEqual([
       expect.objectContaining({
-        authPath: resolveAuthStorePath(injectedChildDir),
+        authPath: resolveAuthProfileDatabasePath(injectedChildDir),
         profileId,
       }),
     ]);
+  });
+
+  it("retires only the stale main-agent copy after shared auth moves to the state database", async () => {
+    writeConfigMachineState(SHARED_AUTH_STORE_STATE_KEY, { location: "state-db" });
+    const mainDir = path.join(stateDir, "agents", "main", "agent");
+    const profileId = "openai:default";
+    const shared = shadowStore(profileId, now, "main");
+    const local = shadowStore(profileId, now, "child");
+    const unidentified = oauthCredential({
+      provider: "openai",
+      access: "private-access",
+      refresh: "private-refresh",
+    });
+    const privateLogins = {
+      "openai:work": { ...unidentified, accountId: "other", expires: now - 1 },
+      "openai:unknown": unidentified,
+      "openai:expired": { ...unidentified, expires: now - 1 },
+    };
+    for (const [id, credential] of Object.entries(privateLogins)) {
+      shared.profiles[id] = oauthCredential({ provider: "openai", accountId: "work" });
+      local.profiles[id] = credential;
+    }
+    writePersistedAuthProfileStoreRaw(shared);
+    writePersistedAuthProfileStoreRaw(local, mainDir);
+
+    const { hits } = await scanStaleOAuthProfileShadows({ cfg: {}, now });
+    expect(hits).toEqual([expect.objectContaining({ agentDir: mainDir, profileId })]);
+    expect(loadPersistedAuthProfileStore(mainDir)?.profiles).toEqual(local.profiles);
+    const result = await repairStaleOAuthProfileShadows({ cfg: {} });
+    expect(result.warnings).toEqual([]);
+    expect(result.changes).toHaveLength(1);
+    expect(loadPersistedAuthProfileStore(mainDir)?.profiles).toEqual(privateLogins);
+    expect(loadPersistedAuthProfileStore()?.profiles).toEqual(shared.profiles);
   });
 
   it("repairs shadows against the OPENCLAW_AGENT_DIR shared-main store", async () => {
@@ -293,7 +331,10 @@ describe("stale OAuth profile shadow doctor repair", () => {
     );
     const { hits } = await scanStaleOAuthProfileShadows({ cfg: {}, now });
     expect(hits).toEqual([
-      expect.objectContaining({ authPath: resolveAuthStorePath(childAgentDir), profileId }),
+      expect.objectContaining({
+        authPath: resolveAuthProfileDatabasePath(childAgentDir),
+        profileId,
+      }),
     ]);
     const warnings = collectStaleOAuthProfileShadowWarnings({
       hits,
