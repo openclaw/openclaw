@@ -122,6 +122,11 @@ enum class GatewayMediaKind(
   fun acceptsMimeType(mimeType: String): Boolean =
     // Files are exported, not rendered; the Gateway owns document admission.
     if (this == File) mimeType.isNotBlank() else mimeType.startsWith("$wireValue/")
+
+  companion object {
+    /** Streamed to disk rather than buffered, so the Gateway document limit is the only ceiling. */
+    const val MAXIMUM_DOWNLOAD_BYTES: Long = 100L * 1024L * 1024L
+  }
 }
 
 sealed interface GatewayLoadedMedia {
@@ -817,6 +822,7 @@ class GatewaySession(
     artifactId: String,
     kind: GatewayMediaKind,
     playbackRendition: Boolean = false,
+    download: Boolean = false,
   ): GatewayLoadedMedia? {
     val conn = readyConnection(expectedEndpointStableId) ?: return null
     val params =
@@ -844,15 +850,18 @@ class GatewaySession(
     if (mimeType != null && !kind.acceptsMimeType(mimeType)) return null
     val loaded =
       payload["data"].asStringOrNull()?.let { encoded ->
-        if (kind == GatewayMediaKind.Video) return@let null
-        val maximumEncodedLength = ((kind.maximumBufferedBytes + 2L) / 3L) * 4L
+        if (kind == GatewayMediaKind.Video && !download) return@let null
+        val maximumBytes = if (download) GatewayMediaKind.MAXIMUM_DOWNLOAD_BYTES else kind.maximumBufferedBytes
+        val maximumEncodedLength = ((maximumBytes + 2L) / 3L) * 4L
         if (encoded.length.toLong() > maximumEncodedLength) return@let null
         val bytes = runCatching { Base64.getDecoder().decode(encoded) }.getOrNull() ?: return@let null
-        if (bytes.size.toLong() > kind.maximumBufferedBytes) return@let null
+        if (bytes.size.toLong() > maximumBytes) return@let null
         val resolvedMimeType = mimeType ?: return@let null
         conn.bufferedMedia(bytes = bytes, mimeType = resolvedMimeType)
       } ?: payload["url"].asStringOrNull()?.trim()?.takeIf(String::isNotEmpty)?.let { ticketedPath ->
-        if (kind == GatewayMediaKind.Video) {
+        if (download) {
+          conn.resolveTicketedDownload(ticketedPath, kind, mimeType)
+        } else if (kind == GatewayMediaKind.Video) {
           conn.resolveTicketedMediaStream(ticketedPath, mimeType, playbackRendition)
         } else {
           conn.loadTicketedMedia(ticketedPath, kind, playbackRendition)
@@ -1263,6 +1272,28 @@ class GatewaySession(
         client = client,
         mimeType = mimeType,
         retryPreparingPlayback = playbackRendition,
+      )
+    }
+
+    /** Exports stream through the same ticketed route as playback, but never follow a redirect off the Gateway. */
+    fun resolveTicketedDownload(
+      ticketedPath: String,
+      kind: GatewayMediaKind,
+      mimeType: String?,
+    ): GatewayLoadedMedia.Streaming? {
+      val request = resolveTicketedMediaRequest(ticketedPath) ?: return null
+      return GatewayLoadedMedia.Streaming(
+        url = request.url,
+        headers = request.headers + ("Accept" to kind.acceptHeader),
+        client =
+          client
+            .newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .build(),
+        mimeType = mimeType,
+        retryPreparingPlayback = false,
       )
     }
 
