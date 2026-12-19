@@ -46,6 +46,12 @@ type TelegramDebounceLane = "default" | "forward";
 
 const FORWARD_BURST_QUIET_MS = 1_000;
 
+// The shared debouncer does not bound a collecting batch, so this lane must.
+// A forwarded burst can be arbitrarily long; without these limits one sender
+// retains every forwarded message until the quiet window closes.
+const INBOUND_BATCH_MAX_ITEMS = 12;
+const INBOUND_BATCH_MAX_CHARS = 50_000;
+
 export type TelegramInboundMediaHydration =
   | { kind: "ready"; allMedia: TelegramMediaRef[] }
   | { kind: "retry"; error: unknown };
@@ -182,11 +188,10 @@ export function createTelegramInboundBuffers({
     },
     canAppend: (entry, pending) =>
       entry.debounceLane === pending[0]?.debounceLane &&
-      (entry.debounceLane === "forward" ||
-        (pending.length < 12 &&
-          pending.reduce((total, item) => total + getTelegramTextParts(item.msg).text.length, 0) +
-            getTelegramTextParts(entry.msg).text.length <=
-            50_000)),
+      pending.length < INBOUND_BATCH_MAX_ITEMS &&
+      pending.reduce((total, item) => total + getTelegramTextParts(item.msg).text.length, 0) +
+        getTelegramTextParts(entry.msg).text.length <=
+        INBOUND_BATCH_MAX_CHARS,
     onFlush: (bufferedEntries, createFlush) =>
       createFlush({
         dispatch: async (lifecycle) => {
