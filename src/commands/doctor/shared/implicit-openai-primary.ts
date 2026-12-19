@@ -14,6 +14,8 @@ import { isImplicitPrimaryEraConfig } from "../../../config/implicit-primary-era
 import { resolveAgentModelPrimaryValue } from "../../../config/model-input.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { LEGACY_IMPLICIT_PRIMARY_MODEL_REF } from "../../../config/utility-model-separation-migration.js";
+import { collectNestedErrorCandidates } from "../../../infra/error-graph-internal.js";
+import { SqliteSnapshotCleanupError } from "../../../infra/sqlite-lifecycle-errors.js";
 
 const LEGACY_MODEL_ID = LEGACY_IMPLICIT_PRIMARY_MODEL_REF.slice("openai/".length);
 
@@ -101,7 +103,16 @@ async function hasOpenAIAuth(cfg: OpenClawConfig, agentId: string, env: NodeJS.P
   const authStore = await loadAuthProfileStoreForSecretsRuntimeAsync(agentDir, {
     config: cfg,
     externalCli: { mode: "scoped", providerIds: ["openai"], allowKeychainPrompt: false },
-  }).catch(() => undefined);
+  }).catch((error: unknown) => {
+    if (
+      collectNestedErrorCandidates(error).some(
+        (failure) => failure instanceof SqliteSnapshotCleanupError,
+      )
+    ) {
+      throw error;
+    }
+    return undefined;
+  });
   if (!authStore) {
     return false;
   }
