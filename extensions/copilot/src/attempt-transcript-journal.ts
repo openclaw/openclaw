@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
+  isEchoedAssistantMessage,
   projectAgentHarnessTranscriptMessageForDisplay,
   restorePreparedUserTurnOperationalMetaForRuntime,
   runAgentHarnessBeforeMessageWriteHook,
@@ -72,6 +73,7 @@ export function createAttemptTranscriptJournal(params: {
   messages: AgentMessage[];
   onInitialSdkUserValidated?: () => void;
   sdkSessionId: string;
+  suppressEchoedAssistantInstruction?: string;
 }) {
   const hiddenTurn = params.attempt.trigger === "memory";
   const projectDisplay = (message: AgentMessage) =>
@@ -138,6 +140,8 @@ export function createAttemptTranscriptJournal(params: {
   let initialSdkUserObserved = false;
   let initialSdkUserValidated = false;
   let persistedInitialUser: Extract<AgentMessage, { role: "user" }> | undefined;
+  let suppressedFinalizationUserEventId: string | undefined;
+  let pendingSdkHistoryTruncateEventId: string | undefined;
   let latestAssistantKey: string | undefined;
   let assistantTranscriptOwned = false;
   let assistantTranscriptIdempotencyKey: string | undefined;
@@ -505,6 +509,14 @@ export function createAttemptTranscriptJournal(params: {
           userText(persistedInitialUser.content) !== userText(input.message.content)
         ) {
           replayInvalid = true;
+          if (
+            !persistedInitialUser &&
+            params.suppressEchoedAssistantInstruction &&
+            userText(input.message.content).trim() ===
+              params.suppressEchoedAssistantInstruction.trim()
+          ) {
+            suppressedFinalizationUserEventId = input.eventId;
+          }
         } else {
           initialSdkUserValidated = true;
           params.onInitialSdkUserValidated?.();
@@ -550,6 +562,15 @@ export function createAttemptTranscriptJournal(params: {
       }
       replayInvalid ||= input.replayIncomplete === true;
       const message = withAssistantTurnTaint(input.message, turnTainted);
+      if (
+        params.suppressEchoedAssistantInstruction &&
+        input.toolCallIds.length === 0 &&
+        isEchoedAssistantMessage(message, params.suppressEchoedAssistantInstruction)
+      ) {
+        pendingSdkHistoryTruncateEventId = suppressedFinalizationUserEventId ?? input.eventId;
+        suppressedFinalizationUserEventId = undefined;
+        return;
+      }
       const key = `copilot-sdk:${params.sdkSessionId}:${input.eventId}`;
       latestAssistantKey = key;
       assistantTranscriptOwned = false;
@@ -648,6 +669,11 @@ export function createAttemptTranscriptJournal(params: {
     },
     waitForSdkUserPersisted(eventId: string) {
       return sdkUserPersistenceReceipt(eventId).promise;
+    },
+    consumePendingSdkHistoryTruncateEventId() {
+      const eventId = pendingSdkHistoryTruncateEventId;
+      pendingSdkHistoryTruncateEventId = undefined;
+      return eventId;
     },
     barrier,
     hasFailed: () => firstFailure !== undefined,

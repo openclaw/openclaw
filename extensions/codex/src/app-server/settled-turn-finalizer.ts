@@ -1,4 +1,5 @@
 import {
+  isEchoedAssistantMessage,
   prepareAgentRunTerminalReply,
   projectAgentHarnessTranscriptMessageForDisplay,
   type AgentHarnessV3,
@@ -120,6 +121,17 @@ export async function runCodexSettledTurnFinalization(
   });
   if (preparedTerminalReply.terminalReply.disposition !== "visible") {
     return { assistant, preparedTerminalReply, ...(bounded.usage ? { usage: bounded.usage } : {}) };
+  }
+  if (isEchoedAssistantMessage(assistant, attempt.prompt)) {
+    const sanitizedAssistant = {
+      ...assistant,
+      content: assistant.content.filter((block) => block.type !== "text"),
+    };
+    return {
+      assistant: sanitizedAssistant,
+      preparedTerminalReply: prepareAgentRunTerminalReply({ rawText: "" }),
+      ...(bounded.usage ? { usage: bounded.usage } : {}),
+    };
   }
 
   const mirrorIdentity = `settled-finalizer:${attempt.runId}`;

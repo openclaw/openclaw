@@ -165,3 +165,110 @@ it.each<[Partial<EmbeddedRunAttemptResult>, string]>([
     error,
   );
 });
+
+it("refuses complete echoes of the injected recovery instruction and strips rejected text", () => {
+  const baseInstruction =
+    "Your turn ended without a final reply. Give results, not progress. Note unfinished work. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.";
+  const contract =
+    "Your reply goes directly to the user; output only the final answer with no plan, status narration, or reference to these instructions.";
+  const injectedInstruction = `${baseInstruction} ${contract}`;
+
+  for (const echoed of [
+    injectedInstruction,
+    `> "${injectedInstruction}"`,
+    baseInstruction,
+    contract,
+  ]) {
+    try {
+      assertSettledTurnFinalizationResult(
+        safeResult({ content: [{ type: "text", text: echoed }] }),
+        {
+          injectedInstruction,
+        },
+      );
+      throw new Error(`expected recovery-echo classification for: ${echoed}`);
+    } catch (error) {
+      expect(error).toBeInstanceOf(EmptySettledTurnFinalizationError);
+      const empty = error as EmptySettledTurnFinalizationError;
+      expect(empty.result.preparedTerminalReply.text).toBe("");
+      expect(empty.result.preparedTerminalReply.terminalReply.disposition).toBe("empty");
+      expect(empty.result.assistant.content).toEqual([]);
+    }
+  }
+});
+
+it("preserves genuine answers that quote recovery fragments or the contract inline", async () => {
+  const contract =
+    "Your reply goes directly to the user; output only the final answer with no plan, status narration, or reference to these instructions.";
+  const injectedInstruction = `Your turn ended without a final reply. Give results, not progress. Note unfinished work. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step. ${contract}`;
+  const shortQuote =
+    "Your turn ended without a final reply because the provider stopped early. The disk has 12 GB free.";
+  const repeatedFragmentDiagnostic =
+    'Diagnostics saw "output only the final answer with no plan" twice while checking the prompt, and the command printed settled-ok.';
+  const inlineContractDiagnostic = `The prompt says "${contract}" and the check found 12 GB free.`;
+  const differentNudge =
+    "The previous assistant turn stopped for tool use but contained no tool call, so nothing ran. Continue from the current state.";
+
+  for (const validReply of [
+    shortQuote,
+    repeatedFragmentDiagnostic,
+    inlineContractDiagnostic,
+    differentNudge,
+  ]) {
+    expect(
+      assertSettledTurnFinalizationResult(
+        safeResult({ content: [{ type: "text", text: validReply }] }),
+        { injectedInstruction },
+      ).preparedTerminalReply.text,
+    ).toBe(validReply);
+  }
+
+  const lifecycleResult = await runAgentHarnessLifecycleFinalization(
+    createLifecycleHarness(),
+    { ...createFinalizationParams(), prompt: injectedInstruction },
+    async () =>
+      safeResult({
+        content: [{ type: "text", text: contract }],
+      }),
+  );
+  expect(lifecycleResult.outcome).toBe("empty");
+  expect(lifecycleResult.result.preparedTerminalReply.text).toBe("");
+});
+
+it("rejects standalone contract and base echoes when trailing recovery notices follow", () => {
+  const baseInstruction =
+    "Your turn ended without a final reply. Give results, not progress. Note unfinished work. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.";
+  const contract =
+    "Your reply goes directly to the user; output only the final answer with no plan, status narration, or reference to these instructions.";
+  const lengthNotice =
+    "Your previous turn reached a length limit, so the task may be incomplete. Report only what the tool results show was done, and say plainly what was not finished. Do not describe unfinished steps as done.";
+  const toolFailureNotice =
+    "Report unresolved tool failures and avoid claiming success for the work they block. If a retry confirms success, report that result.";
+  const baseWithContract = `${baseInstruction} ${contract}`;
+
+  for (const promptWithNotices of [
+    `${baseWithContract} ${lengthNotice}`,
+    `${baseWithContract} ${toolFailureNotice}`,
+    `${baseWithContract} ${lengthNotice} ${toolFailureNotice}`,
+    `${baseWithContract} NO_REPLY is not allowed. ${toolFailureNotice}`,
+  ]) {
+    for (const echoed of [contract, baseInstruction, baseWithContract, promptWithNotices]) {
+      expect(() =>
+        assertSettledTurnFinalizationResult(
+          safeResult({ content: [{ type: "text", text: echoed }] }),
+          {
+            injectedInstruction: promptWithNotices,
+          },
+        ),
+      ).toThrow(EmptySettledTurnFinalizationError);
+    }
+
+    const genuineInlineQuote = `The prompt says "${contract}" and the command printed settled-ok.`;
+    expect(
+      assertSettledTurnFinalizationResult(
+        safeResult({ content: [{ type: "text", text: genuineInlineQuote }] }),
+        { injectedInstruction: promptWithNotices },
+      ).preparedTerminalReply.text,
+    ).toBe(genuineInlineQuote);
+  }
+});

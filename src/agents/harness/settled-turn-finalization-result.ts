@@ -1,6 +1,7 @@
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
 import { normalizeAgentRunAttemptTerminal } from "../agent-run-terminal-outcome.js";
 import { prepareTerminalAssistantReply } from "../assistant-terminal-reply.js";
+import { isRecoveryInstructionEcho } from "../recovery-nudge-text.js";
 import {
   EmptySettledTurnFinalizationError,
   type PreparedSettledTurnFinalizationResult,
@@ -28,8 +29,13 @@ function assistantContainsToolCall(
   );
 }
 
+export type AssertSettledTurnFinalizationOptions = {
+  injectedInstruction?: string;
+};
+
 export function assertSettledTurnFinalizationResult(
   result: AgentHarnessSettledTurnFinalizationResult,
+  options?: AssertSettledTurnFinalizationOptions,
 ): PreparedSettledTurnFinalizationResult {
   const unknownKey = Object.keys(result).find(
     (key) => !ALLOWED_SETTLED_FINALIZATION_RESULT_KEYS.has(key),
@@ -63,11 +69,26 @@ export function assertSettledTurnFinalizationResult(
   if (preparedTerminalReply.terminalReply.disposition !== "visible" && !hasMedia) {
     throw new EmptySettledTurnFinalizationError(preparedResult);
   }
+  if (
+    !hasMedia &&
+    isRecoveryInstructionEcho(preparedTerminalReply.text, options?.injectedInstruction)
+  ) {
+    const sanitizedAssistant = {
+      ...result.assistant,
+      content: result.assistant.content.filter((block) => block.type !== "text"),
+    };
+    throw new EmptySettledTurnFinalizationError({
+      ...preparedResult,
+      assistant: sanitizedAssistant,
+      preparedTerminalReply: prepareTerminalAssistantReply(sanitizedAssistant),
+    });
+  }
   return preparedResult;
 }
 
 export function projectSettledTurnFinalizationAttemptResult(
   result: AgentHarnessAttemptResult,
+  options?: AssertSettledTurnFinalizationOptions,
 ): AgentHarnessSettledTurnFinalizationResult {
   const terminal =
     "terminal" in result ? result.terminal : normalizeAgentRunAttemptTerminal(result);
@@ -115,20 +136,23 @@ export function projectSettledTurnFinalizationAttemptResult(
   if (!assistant) {
     throw new Error("Settled-turn finalization attempt returned no completed assistant message");
   }
-  return assertSettledTurnFinalizationResult({
-    assistant,
-    preparedTerminalReply: result.preparedTerminalReply,
-    ...(result.attemptUsage ? { usage: result.attemptUsage } : {}),
-    ...(result.assistantTranscriptOwned
-      ? {
-          assistantTranscriptOwned: true,
-          ...(result.assistantTranscriptIdempotencyKey
-            ? { assistantTranscriptIdempotencyKey: result.assistantTranscriptIdempotencyKey }
-            : {}),
-        }
-      : result.lastAssistantTextMessageIndex !== undefined
-        ? { assistantMessageIndex: result.lastAssistantTextMessageIndex }
-        : {}),
-    ...(result.diagnosticTrace ? { diagnosticTrace: result.diagnosticTrace } : {}),
-  });
+  return assertSettledTurnFinalizationResult(
+    {
+      assistant,
+      preparedTerminalReply: result.preparedTerminalReply,
+      ...(result.attemptUsage ? { usage: result.attemptUsage } : {}),
+      ...(result.assistantTranscriptOwned
+        ? {
+            assistantTranscriptOwned: true,
+            ...(result.assistantTranscriptIdempotencyKey
+              ? { assistantTranscriptIdempotencyKey: result.assistantTranscriptIdempotencyKey }
+              : {}),
+          }
+        : result.lastAssistantTextMessageIndex !== undefined
+          ? { assistantMessageIndex: result.lastAssistantTextMessageIndex }
+          : {}),
+      ...(result.diagnosticTrace ? { diagnosticTrace: result.diagnosticTrace } : {}),
+    },
+    options,
+  );
 }

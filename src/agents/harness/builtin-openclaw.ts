@@ -111,7 +111,9 @@ export function createOpenClawAgentHarness(): AgentHarnessV2 {
       };
       const { runEmbeddedAttempt } = await import("../embedded-agent-runner/run/attempt.js");
       const result = await runEmbeddedAttempt(restrictedAttempt);
-      return projectSettledTurnFinalizationAttemptResult(result);
+      return projectSettledTurnFinalizationAttemptResult(result, {
+        injectedInstruction: restrictedAttempt.prompt,
+      });
     },
   };
   builtInOpenClawHarnesses.add(harness);

@@ -1002,6 +1002,40 @@ describe("runAgentHarnessAttempt", () => {
     ).rejects.toThrow("Agent harness codex cannot safely finalize a settled tool turn");
   });
 
+  it("scopes settled-turn finalization promptCacheKey per attempt so retries stay isolated", async () => {
+    const observedKeys: Array<string | undefined> = [];
+    const harness: AgentHarness = registerHarness({
+      id: "codex",
+      label: "Codex",
+      supports: () => ({ supported: true, priority: 100 }),
+      runAttempt: async () => createAttemptResult("run"),
+      finalizeSettledTurn: async ({ attempt }) => {
+        observedKeys.push(attempt.promptCacheKey);
+        return {
+          assistant: makeAgentAssistantMessage({
+            content: [{ type: "text", text: "final answer" }],
+            model: "gpt-5.5",
+            usage: createZeroUsageFixture(),
+          }),
+        };
+      },
+    });
+    const params = createAttemptParams(providerRuntimeConfig("codex", "codex"));
+    const settledAttempt = createAttemptResult("settled");
+
+    await runAgentHarnessSettledTurnFinalization(params, settledAttempt, harness);
+    await runAgentHarnessSettledTurnFinalization(params, settledAttempt, harness, {
+      finalizationAttempt: 1,
+    });
+    await runAgentHarnessSettledTurnFinalization(params, settledAttempt, harness, {
+      finalizationAttempt: 2,
+    });
+
+    expect(observedKeys[0]).toMatch(/^finalization:[a-f0-9]{32}$/);
+    expect(observedKeys[1]).toBe(observedKeys[0]);
+    expect(observedKeys[2]).toBe(`${observedKeys[0]}:attempt-2`);
+  });
+
   it("binds the host OpenClaw tool to the SDK construction path without leaking authority", async () => {
     const harnessId = "codex";
     let receivedPrivateAuthority = true;
