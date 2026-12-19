@@ -172,8 +172,9 @@ support sign-in requests.
 
 Check the domain on the sign-in card in chat. If the site has a supported
 username and password form, enter your details on the card and choose **Sign in**.
-The card encrypts both fields for the browser. When the site redirects you back
-after sign-in, your agent checks the page and continues on the same tab.
+The card encrypts both fields for the browser. When the site returns you to
+the original page or confirms sign-in, your agent checks the page and continues
+on the same tab.
 Never send passwords or codes as chat messages.
 
 If the site needs another step or the card can’t finish signing you in, choose

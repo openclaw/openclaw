@@ -18,18 +18,22 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
   "binds the card to a single document and clears only edited sign-in controls",
   async () => {
     let posts = 0;
+    let challenge = false;
     const form =
       '<iframe></iframe><form method="post"><input name="user"><input hidden name="extra"><input type="password" autocomplete="current-password" name="pass"><button name="action" value="login">Sign in</button></form>';
     const server = createServer((request, response) => {
       response.setHeader("Content-Type", "text/html");
       if (request.method !== "POST") {
-        response.end(
-          request.url === "/account"
-            ? "<h1>Account</h1>"
-            : request.url === "/verify"
-              ? '<input name="otp" inputmode="numeric">'
-              : form,
-        );
+        if (request.url === "/account") {
+          response.setHeader("Set-Login", "logged-in").end("<h1>Account</h1>");
+        } else if (request.url === "/verify") {
+          response.end("<p>Approve on your phone</p>");
+        } else if (challenge) {
+          challenge = false;
+          response.end('<iframe srcdoc="&lt;input name=code maxlength=6&gt;"></iframe>');
+        } else {
+          response.end(form);
+        }
         return;
       }
       posts++;
@@ -41,8 +45,9 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
         })
         .on("end", () => {
           const fields = new URLSearchParams(data);
-          if (fields.get("pass") === "needs-code") {
-            response.writeHead(303, { Location: "/verify" }).end();
+          if (fields.get("pass") === "needs-code" || fields.get("pass") === "needs-approval") {
+            challenge = fields.get("pass") === "needs-code";
+            response.writeHead(303, { Location: challenge ? "/" : "/verify" }).end();
             return;
           }
           if (
@@ -193,12 +198,15 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
           expect(await page.locator("[name=username]").first().inputValue()).toBe("");
           expect(await page.locator("[name=pass]").inputValue()).toBe("");
           await page.reload();
-          expect(await request(await prepare("needs-code"))).toBeNull();
-          expect(await page.locator('[name="otp"]').isVisible()).toBe(true);
+          expect.soft(await request(await prepare("needs-approval"))).toBeNull();
+          expect(await page.getByText("Approve on your phone").isVisible()).toBe(true);
+          await page.goto(`http://127.0.0.1:${port}/`);
+          expect.soft(await request(await prepare("needs-code"))).toBeNull();
+          expect(await page.frameLocator("iframe").locator("[name=code]").isVisible()).toBe(true);
           await page.goto(`http://127.0.0.1:${port}/`);
           expect(await request(await prepare())).toEqual({ readyToCheck: true });
           expect(await page.getByRole("heading", { name: "Account" }).isVisible()).toBe(true);
-          expect(posts).toBe(3);
+          expect(posts).toBe(4);
         },
       );
     } finally {
