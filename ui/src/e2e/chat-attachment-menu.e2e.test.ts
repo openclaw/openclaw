@@ -188,6 +188,33 @@ suite.define(() => {
       );
     },
   );
+  it("shows the voice bubble without file controls while a recording is still sending", async () => {
+    await suite.withPage(
+      { viewport: { width: 390, height: 844 }, permissions: ["microphone"] },
+      async ({ page }) => {
+        const gateway = await installMockGateway(page, {
+          audioRecordingsEnabled: true,
+          deferredMethods: ["chat.send"],
+        });
+        await page.goto(suite.server.baseUrl + "chat");
+        await page.getByRole("button", { name: "Record audio", exact: true }).click();
+        const send = page.getByRole("button", { name: "Send", exact: true });
+        await expect.poll(() => send.isEnabled()).toBe(true);
+        await send.click();
+        await gateway.waitForRequest("chat.send");
+        const pending = page.locator(".chat-group.user").filter({ hasText: "Sending…" });
+        await pending.getByRole("button", { name: "Play", exact: true }).waitFor();
+        await pending.screenshot({ path: `${suite.artifactDir}/pending-mic.png` });
+        expect(await pending.locator(".chat-assistant-attachment-card__header").count()).toBe(0);
+        expect(await pending.getByRole("button", { name: /download|expand/i }).count()).toBe(0);
+        expect(await pending.textContent()).not.toContain(".wav");
+        await pending.locator(".chat-voice-clip .chat-audio-player__waveform").waitFor();
+        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
+        await gateway.resolveDeferred("chat.send");
+      },
+    );
+  });
+
   it("retains a playable unsent mic clip across a Gateway disconnect", async () => {
     await suite.withPage(
       { viewport: { width: 1280, height: 860 }, permissions: ["microphone"] },

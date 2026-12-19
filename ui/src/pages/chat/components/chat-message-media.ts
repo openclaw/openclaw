@@ -74,7 +74,6 @@ export function assistantMediaPolicyKey(
 }
 
 export type AttachmentItem = Extract<MessageContentItem, { type: "attachment" }> & {
-  nativeAudio?: boolean;
   audioCaption?: string;
 };
 type AttachmentFailureItem = Extract<MessageContentItem, { type: "attachment_error" }>;

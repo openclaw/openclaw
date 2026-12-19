@@ -443,6 +443,7 @@ export type MessageContentItem =
     }
   | {
       type: "attachment";
+      nativeAudio?: boolean;
       attachment: {
         url: string;
         kind: Exclude<MediaKind, "sticker" | "unknown">;
