@@ -61,8 +61,9 @@ OpenClaw runtime.
 - **OpenClaw tools.** Vibe sees the turn's OpenClaw tools, such as `message`,
   `sessions_list` and `cron`, under an `openclaw` namespace. They run in
   OpenClaw with the same tool policy and approvals as on the OpenClaw runtime.
-  Plugins such as [Tokenjuice](/tools/tokenjuice) can transform OpenClaw tool
-  results before Vibe sees them. This does not change Vibe’s own shell output.
+  Plugins can transform OpenClaw tool results before Vibe sees them.
+  Vibe uses its own shell instead of OpenClaw’s `exec` tool, so
+  [Tokenjuice](/tools/tokenjuice) does not compact its shell output.
 - **Approvals.** When Vibe asks before running a command or editing a file,
   OpenClaw shows its usual approval prompt. With full access, Vibe runs its
   tools without asking. Vibe can't enforce an exec allowlist or
