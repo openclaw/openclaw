@@ -51,28 +51,18 @@ const loadAttemptClientCleanup = createLazyRuntimeModule(
   () => import("./app-server/attempt-client-cleanup.js"),
 );
 
-function threadActionSchema<Action extends string, Properties extends TProperties>(
-  action: Action,
-  properties: Properties,
-) {
-  return Type.Object(
-    { action: Type.Literal(action), ...properties },
-    { additionalProperties: false },
-  );
-}
-
-const CodexThreadsParamsSchema = Type.Union([
-  threadActionSchema("list", {
+const threadActionProperties = {
+  list: {
     archived: Type.Optional(Type.Boolean()),
     cursor: Type.Optional(Type.String()),
     limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
     search: Type.Optional(Type.String()),
-  }),
-  threadActionSchema("read", {
+  },
+  read: {
     thread_id: Type.String(),
     include_turns: Type.Optional(Type.Boolean()),
-  }),
-  threadActionSchema("fork", {
+  },
+  fork: {
     thread_id: Type.String(),
     attach: Type.Optional(
       Type.Boolean({
@@ -80,21 +70,33 @@ const CodexThreadsParamsSchema = Type.Union([
         description: "Attach the fork to this OpenClaw session for its next turn.",
       }),
     ),
-  }),
-  threadActionSchema("rename", {
+  },
+  rename: {
     thread_id: Type.String(),
     name: Type.String(),
-  }),
-  threadActionSchema("archive", {
+  },
+  archive: {
     thread_id: Type.String(),
     confirm: Type.Literal(true, {
       description: "Required acknowledgement that the thread is closed in other Codex clients.",
     }),
-  }),
-  threadActionSchema("unarchive", {
+  },
+  unarchive: {
     thread_id: Type.String(),
-  }),
-]);
+  },
+} satisfies Record<string, TProperties>;
+
+const CodexThreadsParamsSchema = Type.Object(
+  { action: Type.Enum(Object.keys(threadActionProperties), { type: "string" }) },
+  {
+    anyOf: Object.entries(threadActionProperties).map(([action, properties]) =>
+      Type.Object(
+        { action: Type.TemplateLiteral([Type.Literal(action)]), ...properties },
+        { additionalProperties: false },
+      ),
+    ),
+  },
+);
 
 type CodexThreadsToolOptions = {
   bindingStore: CodexAppServerBindingStore;
