@@ -77,33 +77,30 @@ export async function sendQueuedChatMessage(
     return preparationStorageFailed ? "storage-failed" : "failed";
   }
   let expectedLeafEntryId = resolveQueuedChatLeaf(host, queued, options);
-  if (
-    queued.sendAttempts &&
-    queued.sendState === "waiting-reconnect" &&
-    visibleDeliverySessionMatches(
-      host,
-      { sessionKey: retrySessionKey, agentId: retryAgentId },
-      queued.routingSessionKey,
-      options?.routingSessionKey,
-    )
-  ) {
+  if (queued.sendAttempts && queued.sendState === "waiting-reconnect") {
     const requests = chatHistoryRequests(host);
-    let subscription: Promise<boolean> | undefined;
-    let ready: boolean | undefined;
-    do {
-      subscription = requests.subscriptionReady;
-      ready = await subscription;
+    const target = { sessionKey: retrySessionKey, agentId: retryAgentId };
+    const route = queued.routingSessionKey;
+    const visible = () =>
+      visibleDeliverySessionMatches(host, target, route, options?.routingSessionKey);
+    while (requests.subscriptionReady && visible()) {
+      const subscription = requests.subscriptionReady;
+      const ready = await subscription;
       if (!connectionIsCurrent()) {
         return "pending";
       }
-    } while (subscription !== requests.subscriptionReady);
-    if (ready === false) {
-      requests.resumeOutboxOnSubscription = () => {
-        if (connectionIsCurrent()) {
-          void flushStoredChatOutbox(host, chatOutboxDrainDependencies);
-        }
-      };
-      return "pending";
+      if (subscription !== requests.subscriptionReady) {
+        continue;
+      }
+      if (!ready && visible()) {
+        requests.resumeOutboxOnSubscription = () => {
+          if (connectionIsCurrent()) {
+            void scheduleOutboxDrain(host, target, chatOutboxDrainDependencies);
+          }
+        };
+        return "pending";
+      }
+      break;
     }
   }
   const history =
