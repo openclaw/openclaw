@@ -289,6 +289,7 @@ export async function executeCliProcess(params: {
           params.events.assistantSource.nativeReplies?.delete(externalId);
           params.options?.onNativeReplyRejected?.(externalId);
         },
+        onNativeReplyPhase: params.options?.onNativeReplyPhase,
         onNativeReply: (reply) => {
           sawNativeReply = true;
           if (!params.nodePlacement && !runParams.controlOperation) {
@@ -296,14 +297,15 @@ export async function executeCliProcess(params: {
             params.onNativeReplySession?.(reply.cliSessionId);
             rememberNativeReplyPrompt(context, reply.cliSessionId, reply.externalId);
           }
-          if (!params.toolTracking.shouldSuppressAssistantOutput()) {
-            params.options?.onNativeReply?.({
-              ...reply,
-              text: applyPluginTextReplacements(
-                reply.text,
-                context.backendResolved.textTransforms?.output,
-              ),
-            });
+          if (
+            params.options?.onNativeReply &&
+            !params.toolTracking.shouldSuppressAssistantOutput()
+          ) {
+            const text = applyPluginTextReplacements(
+              reply.text,
+              context.backendResolved.textTransforms?.output,
+            );
+            params.options.onNativeReply(text === reply.text ? reply : { ...reply, text });
           }
         },
         onObservedModel: observeBackendModel,

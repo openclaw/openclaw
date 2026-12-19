@@ -529,7 +529,6 @@ it("maps a narration span through the same non-global replacement as the deliver
     resolveCliAssistantRows({
       output,
       deliveryText: output.text,
-      finalMessageText: final.text,
       cliSessionId: "native",
       sourceReplyWasDelivered: false,
       nativeReplies,

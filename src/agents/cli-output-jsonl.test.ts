@@ -1538,6 +1538,7 @@ describe("parseCliJsonl", () => {
     const toolStarts: string[] = [];
     const toolResults: string[] = [];
     const assistantMessages: unknown[] = [];
+    const phases: string[] = [];
     let text = "";
     const parser = createClaudeParser({
       backend: createClaudeBackend("claude"),
@@ -1548,6 +1549,7 @@ describe("parseCliJsonl", () => {
       onToolUseStart: (delta) => toolStarts.push(delta.name),
       onToolResult: (delta) => toolResults.push(delta.toolCallId),
       onAssistantMessage: (message) => assistantMessages.push(message),
+      onNativeReplyPhase: (_ids, phase) => phases.push(phase),
     });
 
     parser.push(readFileSync("test/fixtures/cli/claude-2.1-subagent-forwarding.jsonl", "utf8"));
@@ -1558,6 +1560,7 @@ describe("parseCliJsonl", () => {
     expect(thinking.join("")).not.toContain("The Glob tool returned no files found");
     expect(thinking.join("")).toContain("The agent has completed");
     expect(assistantMessages).toHaveLength(6);
+    expect(phases).toEqual([]);
     expect(parser.getOutput()).toMatchObject({
       usage: { input: 10, output: 66, cacheRead: 29_095, cacheWrite1h: 650 },
       diagnosticUsage: {

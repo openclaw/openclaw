@@ -51,6 +51,17 @@ export function projectAssistantCommentaryFallbacks(
   ) {
     return { fallbacks: [], message };
   }
+  const fallback = readRecord(entry.openclawStreamFallback);
+  const wholeRowItemId =
+    entry.phase === "commentary" &&
+    fallback?.source === "segment" &&
+    typeof fallback.itemId === "string" &&
+    !entry.content.some((block) => {
+      const content = readRecord(block);
+      return content && parseAssistantTextSignature(content)?.phase;
+    })
+      ? fallback.itemId.trim()
+      : undefined;
   const transcriptMeta = readRecord(entry["__openclaw"]);
   const commentaryBlocks = new Set<unknown>(readAssistantTextBlocksForPhase(entry, "commentary"));
   const transcriptId =
@@ -72,6 +83,18 @@ export function projectAssistantCommentaryFallbacks(
   let projectedUnphasedText = false;
   let nextLine = 0;
   let group: (typeof groups)[number] | undefined;
+  if (wholeRowItemId) {
+    group = {
+      itemId: wholeRowItemId,
+      providerKeyed: true,
+      content: [],
+      text: [],
+      sourceBlocks: [],
+      startLine: 0,
+      endLine: 0,
+    };
+    groups.push(group);
+  }
   for (const block of entry.content) {
     const content = readRecord(block);
     if (!content) {
@@ -97,7 +120,7 @@ export function projectAssistantCommentaryFallbacks(
         nextLine++;
       }
     }
-    const providerItemId = signature?.id?.trim();
+    const providerItemId = signature?.id?.trim() || wholeRowItemId;
     const itemId = providerItemId || transcriptId;
     if (!commentaryBlocks.has(block) || !itemId) {
       group = undefined;

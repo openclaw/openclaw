@@ -132,11 +132,6 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
     text,
     textParts: text === output.text ? output.textParts : undefined,
     finalMessageText,
-    nativeFinalText:
-      finalMessageText ??
-      (prepared.terminalReply.disposition === "silent" && output.rawFinalText === undefined
-        ? output.text
-        : undefined),
     terminalReply:
       prepared.terminalReply.disposition === "visible"
         ? sanitizeAgentRunTerminalReply(finalText)
