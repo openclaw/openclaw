@@ -31,7 +31,7 @@ import { NO_RUN_GRANTED_TOOLS, RUN_GRANTED_TOOLS_HEADING } from "./tool-search-d
 import { WATCHED_SESSIONS_HEADING } from "./watched-sessions-prompt.js";
 
 export type TurnFactsParams = Omit<ExecutionHostRuntimeFactsParams, "includeEmptySnapshots"> &
-  ResolveExecDefaultsParams & { bashElevated?: ExecElevatedDefaults; sandboxSessionKey?: string };
+  ResolveExecDefaultsParams & { bashElevated?: ExecElevatedDefaults };
 
 export async function pendingUpdateExecHint(params: TurnFactsParams): Promise<string | undefined> {
   const campaign = getUpdateSchedule()?.campaign;
@@ -49,7 +49,6 @@ export async function pendingUpdateExecHint(params: TurnFactsParams): Promise<st
   const { resolveExecDefaultsAsync } = await import("./exec-defaults.js");
   const exec = await resolveExecDefaultsAsync({
     ...params,
-    sessionKey: params.sandboxSessionKey ?? params.sessionKey,
     elevatedRequested: resolveExecElevatedMode({ elevated }, undefined) !== "off",
   });
   if (exec.effectiveHost !== "gateway") {
