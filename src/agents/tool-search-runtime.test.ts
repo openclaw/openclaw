@@ -150,6 +150,7 @@ describe("MCP description lookup", () => {
 
   it.each([
     [alias, ", ", anchor, ". Some details"],
+    [alias, ", ", anchor, "."],
     [anchor, ",", alias, ""],
     [anchor, " , ", anchor, ""],
   ])(
@@ -178,6 +179,8 @@ describe("MCP description lookup", () => {
     await reject(alias + ", " + alias);
     await reject(alias + ", mcp:other:other__lookup");
     await reject(alias + ", " + anchor + ". See other__lookup");
+    await reject(alias + ", " + anchor + "..");
+    await reject(alias + ", " + anchor + ".other");
     await reject(alias + ", " + anchor + ", " + anchor);
     await reject(alias + ", " + anchor + ". " + "x".repeat(65_536));
     await reject(anchor + ", " + anchor + "-" + "x".repeat(256));

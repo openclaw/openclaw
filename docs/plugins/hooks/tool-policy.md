@@ -53,7 +53,8 @@ receives no conversation text.
   reference, a hyphen or whitespace must separate the ID from the extra text.
   For two comma-separated references, the host includes `references` in
   request order only when both resolve to that candidate in the same catalog
-  and at least one is an exact match. Exact matches take precedence at any
+  and at least one is an exact match. The pair may end with a period or
+  a period followed by plain text. Exact matches take precedence at any
   length. Suggestions are limited to 256 characters per reference and 65,536
   per request. The host preserves the full request. Before using a suggestion,
   check that `id` still matches `event.params.id` and that each suffix and any

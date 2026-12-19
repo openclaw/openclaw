@@ -34,7 +34,7 @@ function descriptionReferences(id: string, comma: number): readonly [string, str
   const right = id.slice(comma + 1).trimStart();
   const dot = right.indexOf(".");
   const second = dot < 0 ? right : right.slice(0, dot);
-  if (dot >= 0) {
+  if (dot >= 0 && dot !== right.length - 1) {
     const extra = right.slice(dot);
     if (!/^\.\s+\S/.test(extra) || /:|__|[A-Za-z0-9_][./][A-Za-z0-9_]/.test(extra)) {
       return undefined;
