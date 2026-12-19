@@ -68,6 +68,7 @@ suite.define(() => {
           return;
         }
         const frame = await takeControlUiScreenshotFrame(page, page.locator(".talk-page"), [], {
+          scrollTo: setup,
           animations: "disabled",
         });
         const target = path.join(proofDir, "pr-evidence");
@@ -75,9 +76,9 @@ suite.define(() => {
         await writeFile(path.join(target, `${stage}.png`), frame.png);
       };
       await liveVoice.locator(".talk-provider-setup:disabled").waitFor();
+      await capture("loading");
       const loadingBounds = await setupRow.boundingBox();
       const loadingSection = await liveVoice.boundingBox();
-      await capture("loading");
       await gateway.setMethodDelay("talk.catalog", null);
       await liveVoice.locator(".talk-provider-setup:enabled").waitFor();
       const settledBounds = await setupRow.boundingBox();
@@ -98,6 +99,40 @@ suite.define(() => {
       expect(JSON.parse(raw)).toMatchObject({ talk: { realtime: { provider: "xai" } } });
     });
   });
+
+  it.each([400, 820, 1280])(
+    "keeps Live voice stable when an automatic provider arrives at %i px",
+    async (width) => {
+      await suite.withPage({ viewport: { width, height: 900 } }, async ({ page }) => {
+        const gateway = await installMockGateway(page, {
+          methodDelays: { "talk.catalog": "forever" },
+          methodResponses: {
+            "config.get": {
+              exists: true,
+              ...configSnapshot({ talk: { realtime: {} } }, "automatic-provider"),
+            },
+            "config.schema": configSchema({
+              type: "object",
+              properties: { talk: { type: "object", additionalProperties: true } },
+            }),
+            "voicewake.get": { triggers: [] },
+            "talk.catalog": videoTalkCatalog("openai"),
+          },
+        });
+        await page.goto(`${suite.server.baseUrl}settings/talk`);
+        const section = page
+          .locator(".settings-section")
+          .filter({ has: page.getByRole("heading", { name: "Live voice", exact: true }) });
+        await section.locator(".talk-provider-setup:disabled").waitFor();
+        const before = await section.boundingBox();
+        await gateway.setMethodDelay("talk.catalog", null);
+        await section.getByRole("button", { name: /^Provider(?::|$)/u }).waitFor();
+        expect(before).not.toBeNull();
+        expect((await section.boundingBox())?.height).toBe(before?.height);
+        expect(await section.locator(".talk-provider-setup").count()).toBe(0);
+      });
+    },
+  );
 
   it("keeps the composer free of voice settings while preserving agent-requested voice changes", async () => {
     await suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {

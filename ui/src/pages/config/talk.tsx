@@ -487,6 +487,15 @@ function ModelFamilyRow(props: TalkViewProps) {
   );
 }
 
+// Keep the same row heights while the Gateway resolves an automatic provider.
+function UnconfiguredValue() {
+  return (
+    <span class="muted" style={{ "line-height": "var(--settings-control-height)" }}>
+      —
+    </span>
+  );
+}
+
 function TalkCatalogRows(props: TalkViewProps) {
   const [settingUp, setSettingUp] = createSignal(false);
   const noProvider = () =>
@@ -501,6 +510,7 @@ function TalkCatalogRows(props: TalkViewProps) {
           <SettingsRow
             info
             title={t("talkPage.provider.title")}
+            description={"\u00a0"}
             control={
               <button
                 type="button"
@@ -516,7 +526,15 @@ function TalkCatalogRows(props: TalkViewProps) {
       >
         <ProviderRow {...props} />
       </Show>
-      <Show when={!noProvider()}>
+      <Show
+        when={!noProvider()}
+        fallback={
+          <>
+            <TalkSettingRow field="model" info control={<UnconfiguredValue />} />
+            <TalkSettingRow field="voice" info control={<UnconfiguredValue />} />
+          </>
+        }
+      >
         <ModelRow {...props} />
         <VoiceRow {...props} />
         <ModelFamilyRow {...props} />
