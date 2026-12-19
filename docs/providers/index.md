@@ -79,6 +79,7 @@ Hosted providers with an OpenAI-compatible API share one setup flow: see
 - [OpenCode](/providers/opencode)
 - [OpenCode Go](/providers/opencode-go)
 - [OpenRouter](/providers/openrouter)
+- [OpenUncensored (uncensored and abliterated models)](/providers/openuncensored)
 - [Particle](/providers/particle)
 - [Perplexity (web search)](/providers/perplexity-provider)
 - [Poolside (Laguna)](/providers/poolside)
