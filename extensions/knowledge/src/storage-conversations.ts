@@ -518,7 +518,7 @@ export class StorageConversations extends StorageIngestion {
     }
     const previous = checkpoint?.body ?? "";
     const lines = previous.split("\n");
-    const cursor = checkpointCursor(lines, input.sessionKey);
+    const cursor = sourceWindow ? undefined : checkpointCursor(lines, input.sessionKey);
     if (
       published &&
       (cursor?.through !== input.through ||
@@ -540,12 +540,11 @@ export class StorageConversations extends StorageIngestion {
       }
       lines[cursor.rows[0]!] = row;
     }
-    const body =
-      sourceWindow && !sourceWindow.complete
-        ? previous
-        : cursor
-          ? lines.join("\n")
-          : previous + (previous && !previous.endsWith("\n") ? "\n" : "") + row + "\n";
+    const body = sourceWindow
+      ? previous
+      : cursor
+        ? lines.join("\n")
+        : previous + (previous && !previous.endsWith("\n") ? "\n" : "") + row + "\n";
     const items: BatchInput["items"] = [
       {
         key: "checkpoint",

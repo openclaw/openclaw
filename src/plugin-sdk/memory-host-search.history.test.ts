@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { getEventListeners } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { resolveMemorySearchIndexConfig } from "../agents/memory-search.js";
 import { resolveSessionTranscriptsDirForAgent } from "../config/sessions/paths.js";
@@ -311,11 +312,31 @@ async function historyImport(audience: Parameters<typeof childMemoryContext>[0])
   };
 }
 
-it("imports a synthetic canonical multi-source corpus without revisiting completed predecessors (fake model metadata cost)", async () => {
+function publishedHistoryWindows(root: string) {
+  const db = new DatabaseSync(path.join(path.dirname(root), "state.sqlite"), { readOnly: true });
+  try {
+    return db
+      .prepare(
+        `SELECT json_extract(plan, '$.conversationWindow.sessionKey') AS sourcePath,
+          json_extract(plan, '$.conversationWindow.sourceWindow.start') AS start,
+          json_extract(plan, '$.conversationWindow.sourceWindow.end') AS end,
+          json_extract(plan, '$.conversationWindow.sourceWindow.prefixHash') AS prefixHash
+        FROM mutations WHERE state='published'
+          AND json_extract(plan, '$.conversationWindow.sourceWindow.complete')=1`,
+      )
+      .all();
+  } finally {
+    db.close();
+  }
+}
+
+it("imports a canonical multi-source corpus from one inventory without growing a near-full ordinary checkpoint (fake model metadata cost)", async () => {
   await withChildAudience(true, async ({ audience, root, storePath }) => {
     const sourceCount = 4;
+    const sourcePaths: string[] = [];
     for (let index = 0; index < sourceCount - 1; index++) {
       const sessionId = index === 0 ? root.sessionId : randomUUID();
+      sourcePaths.push(sessionPathForSessionIdentity("main", sessionId));
       const sessionKey = index === 0 ? AUDIENCE_ROOT_KEY : `agent:main:synthetic-history-${index}`;
       await upsertSessionEntryCore(
         { agentId: "main", sessionKey, storePath },
@@ -354,41 +375,43 @@ it("imports a synthetic canonical multi-source corpus without revisiting complet
         },
       }),
     );
+    sourcePaths.push(sessionPathForFile(archive));
     const f = await historyImport(audience);
+    const row = () =>
+      [
+        `agent:main:${randomUUID()}`,
+        "2026-10-01T11:00:00.000Z",
+        "1790852400000",
+        randomUUID(),
+      ].join("\t") + "\n";
+    const body = Array.from({ length: Math.floor(24_000 / row().length) }, row).join("");
     using inventory = vi.spyOn(memoryCore, "listMemorySessionCorpusEntries");
     using stats = vi.spyOn(fs, "stat");
     try {
-      for (let step = 0; step < sourceCount; step++) {
-        inventory.mockClear();
-        stats.mockClear();
-        const result = await f.run();
-        expect(inventory.mock.calls.filter(([options]) => !options.target)).toHaveLength(1);
-        const targets = inventory.mock.calls.flatMap(([options]) =>
-          options.target ? [options.target] : [],
-        );
-        expect(new Set(targets.map((target) => target.artifactPath ?? target.sessionId)).size).toBe(
-          1,
-        );
-        expect(
-          stats.mock.calls.filter(
-            ([file, options]) =>
-              file === archive && typeof options === "object" && options?.bigint === true,
-          ).length,
-        ).toBe(1 + targets.filter((target) => target.artifactPath === archive).length);
-        if (step < sourceCount - 1) {
-          expect(result.nextAction).toContain("past conversations");
-        } else {
-          expect(result).toMatchObject({ completed: [], files: [] });
-        }
-      }
+      const checkpoint = await f.save(
+        "Knowledge scribe checkpoint · Learn from conversations",
+        body,
+      );
+      await expect(f.run()).resolves.toMatchObject({ completed: [], files: [] });
+      expect(inventory.mock.calls.filter(([options]) => !options.target)).toHaveLength(1);
+      const targets = inventory.mock.calls.flatMap(([options]) =>
+        options.target ? [options.target] : [],
+      );
+      expect(new Set(targets.map((target) => target.artifactPath ?? target.sessionId)).size).toBe(
+        sourceCount,
+      );
+      expect(
+        stats.mock.calls.filter(
+          ([file, options]) =>
+            file === archive && typeof options === "object" && options?.bigint === true,
+        ).length,
+      ).toBe(1 + targets.filter((target) => target.artifactPath === archive).length);
       expect((await f.claims()).total).toBe(sourceCount);
       expect(f.complete).toHaveBeenCalledTimes(sourceCount);
       inventory.mockClear();
       await expect(f.run()).resolves.toMatchObject({ files: [], completed: [] });
       expect(inventory).toHaveBeenCalledTimes(1);
       expect(f.complete).toHaveBeenCalledTimes(sourceCount);
-      const checkpoint = await f.checkpoint();
-      expect(checkpoint.body.trim().split("\n")).toHaveLength(sourceCount);
       await persistSessionTranscriptTurn(
         { agentId: "main", sessionId: root.sessionId, sessionKey: AUDIENCE_ROOT_KEY, storePath },
         {
@@ -412,10 +435,26 @@ it("imports a synthetic canonical multi-source corpus without revisiting complet
         "Synthetic harbor fact 0.",
       );
       expect((await f.claims()).total).toBe(sourceCount + 1);
+      expect(
+        (await fs.readFile(path.join(f.root, "private", checkpoint.path), "utf8")).replace(
+          /^---\n[\s\S]*?\n---\n/u,
+          "",
+        ),
+      ).toBe(body);
       f.revoke();
       await expect(f.run()).rejects.toThrow("revoked");
     } finally {
       await f.stop();
+    }
+    const windows = publishedHistoryWindows(f.root);
+    expect(windows).toHaveLength(sourceCount + 1);
+    expect([...new Set(windows.map((window) => window.sourcePath))].sort()).toEqual(
+      sourcePaths.sort(),
+    );
+    for (const window of windows) {
+      expect(window.start).toBe(window.end);
+      expect(window.end).toBeGreaterThan(0);
+      expect(window.prefixHash).toMatch(/^[a-f0-9]{64}$/u);
     }
   });
 });
@@ -442,15 +481,15 @@ it("settles a trailing Dreaming exclusion without lessons or checkpoint before c
       data: { runId: "dreaming-narrative-synthetic-history" },
     });
     const f = await historyImport(audience);
+    const archive = path.join(
+      resolveSessionTranscriptsDirForAgent("main"),
+      "valid-history.jsonl.deleted.2026-10-01T12-00-00.000Z",
+    );
     try {
       await expect(f.run()).resolves.toMatchObject({ files: [], completed: [] });
       expect(f.complete).not.toHaveBeenCalled();
       expect((await f.claims()).total).toBe(0);
       expect(await f.checkpoint()).toBeUndefined();
-      const archive = path.join(
-        resolveSessionTranscriptsDirForAgent("main"),
-        "valid-history.jsonl.deleted.2026-10-01T12-00-00.000Z",
-      );
       await fs.writeFile(
         archive,
         JSON.stringify({
@@ -466,10 +505,7 @@ it("settles a trailing Dreaming exclusion without lessons or checkpoint before c
       await expect(f.run()).resolves.toMatchObject({ files: [], completed: [] });
       expect(f.complete).toHaveBeenCalledTimes(1);
       expect((await f.claims()).total).toBe(1);
-      expect((await f.checkpoint()).body).not.toContain(
-        sessionPathForSessionIdentity("main", root.sessionId),
-      );
-      expect((await f.checkpoint()).body).toContain(sessionPathForFile(archive));
+      expect((await f.checkpoint()).body).toBe("");
       expect(
         replaceTranscriptEventsSync(
           scope,
@@ -506,4 +542,7 @@ it("settles a trailing Dreaming exclusion without lessons or checkpoint before c
     } finally {
       await f.stop();
     }
+    expect(publishedHistoryWindows(f.root).map((window) => window.sourcePath)).toEqual([
+      sessionPathForFile(archive),
+    ]);
   }));

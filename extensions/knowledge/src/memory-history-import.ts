@@ -109,9 +109,8 @@ export async function importMemoryHistorySource(params: {
   tool: OpenClawPluginToolContext;
   runtime: StoreRuntime;
   access: VaultAccess;
-  sourcePath?: string;
 }) {
-  const { api, tool, runtime, access, sourcePath } = params;
+  const { api, tool, runtime, access } = params;
   const assertCurrent = () => {
     access.signal?.throwIfAborted();
     access.assertCurrent();
@@ -128,7 +127,31 @@ export async function importMemoryHistorySource(params: {
     tool.assertInvocationCurrent();
     tool.assertMemoryAudienceCurrent?.();
   };
+  const call = <T>(work: () => Promise<T>) =>
+    runtime.enqueue(assertCurrent, work, { signal: access.signal });
+  const progress = async (sourcePath?: string) => {
+    let saved = await call(() =>
+      runtime.client.call("historyImportProgress", access, { sourcePath }),
+    );
+    if (saved.pendingRequestId) {
+      const requestId = saved.pendingRequestId;
+      const receipt = await call(() => runtime.client.call("resume", access, { requestId }));
+      if (receipt.state !== "published") {
+        throw new Error(
+          "The original history publication is still pending; retry its original receipt.",
+        );
+      }
+      saved = await call(() =>
+        runtime.client.call("historyImportProgress", access, { sourcePath }),
+      );
+      if (saved.pendingRequestId) {
+        throw new Error("History publication is still pending; retry its original receipt.");
+      }
+    }
+    return saved.published;
+  };
   assertCurrent();
+  await progress();
   const reader = await openMemoryHistoryReader({
     cfg: api.runtime.config.current({ clone: true }),
     agentId: access.agentId,
@@ -144,17 +167,12 @@ export async function importMemoryHistorySource(params: {
       signal: access.signal,
     },
   });
-  const importSource = async (selectedPath: string, recovering = false) => {
+  const importSource = async (selectedPath: string) => {
     const source = await reader.open(selectedPath);
     if (!source) {
-      if (recovering) {
-        throw new Error(
-          "The pending history source is unavailable; its original publication remains pending.",
-        );
-      }
       return { complete: true, covered: true };
     }
-    const call = <T>(work: () => Promise<T>) =>
+    const sourceCall = <T>(work: () => Promise<T>) =>
       runtime.enqueue(
         () => {
           assertCurrent();
@@ -163,32 +181,11 @@ export async function importMemoryHistorySource(params: {
         work,
         { signal: access.signal },
       );
-    const progress = async () => {
-      let saved = await call(() =>
-        runtime.client.call("historyImportProgress", access, { sourcePath: source.reference.id }),
-      );
-      if (saved.pendingRequestId) {
-        const requestId = saved.pendingRequestId;
-        const receipt = await call(() => runtime.client.call("resume", access, { requestId }));
-        if (receipt.state !== "published") {
-          throw new Error(
-            "The original history publication is still pending; retry its original receipt.",
-          );
-        }
-        saved = await call(() =>
-          runtime.client.call("historyImportProgress", access, { sourcePath: source.reference.id }),
-        );
-        if (saved.pendingRequestId) {
-          throw new Error("History publication is still pending; retry its original receipt.");
-        }
-      }
-      return saved.published;
-    };
     const revision = source.reference.revision;
     if (!revision) {
       throw new Error("The history source has no revision.");
     }
-    let saved = await progress();
+    let saved = await progress(source.reference.id);
     if (saved?.sourceWindow.complete && saved.sourceWindow.revision === revision) {
       await source.assertUnchanged();
       return { complete: true, covered: true };
@@ -330,7 +327,7 @@ export async function importMemoryHistorySource(params: {
       }
       assertCurrent();
       await source.assertUnchanged();
-      const receipt = await call(() =>
+      const receipt = await sourceCall(() =>
         runtime.client.call("finishConversation", access, {
           input,
           sourceWindow: window,
@@ -388,26 +385,14 @@ export async function importMemoryHistorySource(params: {
         error instanceof Error &&
         error.message === "History continuation changed; refresh saved progress."
       ) {
-        await progress();
+        await progress(source.reference.id);
         return { complete: false };
       }
       throw error;
     }
   };
-  if (sourcePath !== undefined) {
-    return importSource(sourcePath);
-  }
-  const pending = await runtime.enqueue(
-    assertCurrent,
-    () => runtime.client.call("historyImportProgress", access, {}),
-    { signal: access.signal },
-  );
-  if (pending.pendingSourcePath) {
-    await importSource(pending.pendingSourcePath, true);
-    return { complete: false };
-  }
   const references = await reader.listSources();
-  for (const [index, reference] of references.entries()) {
+  for (const reference of references) {
     const saved = await runtime.enqueue(
       assertCurrent,
       () => runtime.client.call("historyImportProgress", access, { sourcePath: reference.id }),
@@ -422,8 +407,8 @@ export async function importMemoryHistorySource(params: {
       continue;
     }
     const result = await importSource(reference.id);
-    if (!("covered" in result)) {
-      return index === references.length - 1 ? result : { complete: false };
+    if (!result.complete) {
+      return result;
     }
   }
   return { complete: true, covered: true };
