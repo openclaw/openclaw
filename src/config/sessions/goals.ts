@@ -8,6 +8,7 @@ import {
   buildCreatedSessionGoal,
   buildUpdatedSessionGoalObjective,
   buildUpdatedSessionGoalStatus,
+  resolveGoalRuntimeRefusal,
   SessionGoalTransitionError,
 } from "./goals-transitions.js";
 import { patchSessionEntryCore } from "./session-accessor.js";
@@ -32,6 +33,7 @@ type SessionGoalStoreOptions = {
 type CreateSessionGoalOptions = SessionGoalStoreOptions & {
   objective: string;
   tokenBudget?: number;
+  agentHarnessId?: string;
 };
 
 type SessionGoalMutationTarget = SessionGoalStoreOptions & {
@@ -173,11 +175,27 @@ export async function createSessionGoal(options: CreateSessionGoalOptions): Prom
   if (!objective) {
     throw new Error("objective required");
   }
+  const initialRefusal = resolveGoalRuntimeRefusal({
+    agentHarnessId: options.agentHarnessId,
+    sessionKey: options.sessionKey,
+  });
+  if (initialRefusal) {
+    throw new SessionGoalTransitionError(initialRefusal);
+  }
   const now = nowMs(options.now);
   let created: SessionGoal | undefined;
   const result = await patchSessionEntryCore(
     { sessionKey: options.sessionKey, storePath: options.storePath },
     (entry) => {
+      const refusal = resolveGoalRuntimeRefusal({
+        agentHarnessId: options.agentHarnessId ?? entry.agentHarnessId,
+        agentRuntimeOverride: entry.agentRuntimeOverride,
+        sessionKey: options.sessionKey,
+        acpMeta: entry.acp,
+      });
+      if (refusal) {
+        throw new SessionGoalTransitionError(refusal);
+      }
       created = buildCreatedSessionGoal(
         entry,
         { objective, tokenBudget: options.tokenBudget },
