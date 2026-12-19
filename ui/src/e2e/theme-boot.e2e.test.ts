@@ -279,7 +279,9 @@ async function checkStartup({
           ).toEqual([]);
         }
         await assertThemeFrames(page, expectedAppearance);
-        if (reload && saved) expect(presentationRequests).toBe(0);
+        if (reload && saved) {
+          expect(presentationRequests).toBe(0);
+        }
       }
     },
     async () => releaseAppScripts(),

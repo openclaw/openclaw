@@ -128,8 +128,12 @@ function controlUiThemePresentationPlugin(inputs: Set<string>, isBuild: boolean)
     transformIndexHtml: {
       order: "pre",
       handler(html) {
-        if (!isBuild || !presentation) presentation = buildControlUiThemePresentation(inputs);
-        if (!isBuild) developmentAssets.set(`/${presentation.fileName}`, presentation.source);
+        if (!isBuild || !presentation) {
+          presentation = buildControlUiThemePresentation(inputs);
+        }
+        if (!isBuild) {
+          developmentAssets.set(`/${presentation.fileName}`, presentation.source);
+        }
         return html.replace(
           "/* control-ui-theme-presentation */",
           `bootPresentationAsset = ${JSON.stringify([presentation.fileName, presentation.integrity])};`,
@@ -139,7 +143,9 @@ function controlUiThemePresentationPlugin(inputs: Set<string>, isBuild: boolean)
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const source = developmentAssets.get(req.url?.split("?")[0] ?? "");
-        if (source === undefined) return next();
+        if (source === undefined) {
+          return next();
+        }
         res.setHeader("Content-Type", "text/javascript; charset=utf-8");
         res.end(source);
       });

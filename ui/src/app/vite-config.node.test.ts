@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
+import fs, { readFileSync, readdirSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -74,10 +74,12 @@ const buildInfo = {
 };
 
 it("refreshes the development first-paint asset and integrity after token edits", async () => {
-  const read = fsMocks.readFileSync.getMockImplementation()!;
+  const read = fs.readFileSync;
   const base = path.join(repoRoot, "ui/src/styles/base.css");
   let tokens = readFileSync(base, "utf8");
-  await fsMocks.readFileSync.withImplementation(
+  const readMock = vi.spyOn(fs, "readFileSync");
+  onTestFinished(() => readMock.mockRestore());
+  await readMock.withImplementation(
     (...args: Parameters<typeof readFileSync>) => (args[0] === base ? tokens : read(...args)),
     async () => {
       const owner = controlUiViteConfig({ command: "serve", buildInfo }).plugins?.find(
