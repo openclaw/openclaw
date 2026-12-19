@@ -3,6 +3,7 @@ import fsPromises from "node:fs/promises";
 import path from "node:path";
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import { modelDefinition } from "../../agents/model-auth.fixtures.test-support.js";
 import type { ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -281,20 +282,6 @@ function privateAudioConfig(): OpenClawConfig {
   };
 }
 
-function configuredChatModel(id: string, baseUrl: string): ModelProviderConfig["models"][number] {
-  return {
-    id,
-    name: id,
-    baseUrl,
-    api: "openai-completions",
-    reasoning: false,
-    input: ["text"],
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 16384,
-    maxTokens: 1024,
-  };
-}
-
 it("skips a named private audio SecretRef and checks the provider's chat account", async () => {
   await state.writeAuthProfiles({
     version: 1,
@@ -361,10 +348,13 @@ it.each(["private", "shared", "inherited"] as const)(
         openai: providerConfig({
           baseUrl: shared ? "https://api.openai.com/v1" : audioBaseUrl,
           models: [
-            configuredChatModel(
-              "declared-chat",
-              shared ? audioBaseUrl : "https://api.openai.com/v1",
-            ),
+            modelDefinition("declared-chat", {
+              baseUrl: shared ? audioBaseUrl : "https://api.openai.com/v1",
+              api: "openai-completions",
+              reasoning: false,
+              contextWindow: 16384,
+              maxTokens: 1024,
+            }),
           ],
         }),
       },
@@ -474,7 +464,15 @@ it("recognizes inferred audio capabilities without treating a token as public ch
       groq: {
         baseUrl: "https://api.groq.com/openai/v1",
         api: "openai-completions",
-        models: [configuredChatModel("public-chat", "https://api.groq.com/openai/v1")],
+        models: [
+          modelDefinition("public-chat", {
+            baseUrl: "https://api.groq.com/openai/v1",
+            api: "openai-completions",
+            reasoning: false,
+            contextWindow: 16384,
+            maxTokens: 1024,
+          }),
+        ],
       },
     },
   };

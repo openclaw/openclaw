@@ -299,6 +299,7 @@ export async function loadSelectedProviderAccountCatalog(params: {
       params.workspaceDir,
       process.env,
       resolveRegisteredAgentIdForDir(params.agentDir),
+      profileId,
     )(providerId),
   );
   const lockedAuth: ReturnType<typeof createProviderAuthResolver> = (requested, options) => {

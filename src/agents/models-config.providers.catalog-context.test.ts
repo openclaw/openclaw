@@ -131,6 +131,18 @@ it.each(["api_key", "oauth"] as const)(
             expires: Date.now() + 60_000,
           });
     const config = {
+      tools: {
+        media: {
+          models: [
+            {
+              provider: "openai",
+              profile: profileId,
+              capabilities: ["audio" as const],
+              baseUrl: "https://transcription.example.test/v1",
+            },
+          ],
+        },
+      },
       models: {
         providers: {
           openai: {

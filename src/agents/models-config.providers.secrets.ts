@@ -117,6 +117,7 @@ function resolveCatalogAuthProfileOrder(params: {
   provider: string;
   store: AuthProfileStore;
   acceptsProfile: ReturnType<typeof createMediaEndpointProfileFilter>;
+  selectedProfileId?: string;
 }): string[] {
   return resolveAuthProfileOrder({
     cfg: params.config,
@@ -131,6 +132,7 @@ function resolveCatalogAuthProfileOrder(params: {
         provider: params.provider,
         profileId,
         profile: params.store.profiles[profileId],
+        boundProfileId: params.selectedProfileId,
       }),
     cooldownScope: "all-models",
     readinessMode: "read-only",
@@ -299,6 +301,7 @@ export function createProviderAuthResolver(
   workspaceDir?: string,
   syntheticAuthEnv = env,
   agentId?: string,
+  selectedProfileId?: string,
 ): ProviderAuthResolver {
   const acceptsProfile = createMediaEndpointProfileFilter({ config, env, workspaceDir, agentId });
   const getLookupCaches = createProviderAuthLookupCaches(env, config);
@@ -348,6 +351,7 @@ export function createProviderAuthResolver(
       provider,
       store: authStore,
       acceptsProfile,
+      selectedProfileId,
     });
     for (const id of ids) {
       if (excludedProfileIds.has(id)) {
