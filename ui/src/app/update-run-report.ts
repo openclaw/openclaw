@@ -167,40 +167,43 @@ function recoveryMessage(
   { phase, serving }: ReturnType<typeof updateRunFailureObservation>,
 ) {
   const { rollbackOutcome, recovery, serviceRunning, runningVersion } = run.verification;
-  if (rollbackOutcome?.status === "failed") {
-    return t("updates.run.restoreFailed");
-  }
-  if (admittedInstalledGateway(run)) {
-    return t("updates.run.retainedState");
-  }
+  const failed = rollbackOutcome?.status === "failed";
   const restored =
-    rollbackOutcome?.status === "succeeded" ||
-    recovery?.packageRollbackVerified ||
-    run.status === "rolled-back";
+    !failed &&
+    (rollbackOutcome?.status === "succeeded" ||
+      recovery?.packageRollbackVerified ||
+      run.status === "rolled-back");
+  const previous = revision(run.before.version, run.before.sha, run.target.version);
+  const outcome = failed
+    ? t("updates.run.restoreFailed")
+    : restored
+      ? previous
+        ? t("updates.history.wentBack", { version: previous })
+        : t("updates.run.restored")
+      : "";
+  const withOutcome = (health: string) => [outcome, health].filter(Boolean).join(" ");
+  if (admittedInstalledGateway(run)) {
+    return withOutcome(t("updates.run.retainedState"));
+  }
   const uncertain = recoveryUnverified(run);
   const readyAfterRollback =
     rollbackOutcome?.status === "succeeded" &&
     serviceRunning &&
     run.verification.booted &&
     run.verification.coreReady;
-  const previous = revision(run.before.version, run.before.sha, run.target.version);
   const version = serving ?? (readyAfterRollback ? runningVersion : undefined);
   if (version && !uncertain && serviceRunning !== false) {
     const unchanged = version === run.before.version && version !== run.target.version;
-    return t(
-      historical
-        ? "updates.run.recordedServing"
-        : unchanged
-          ? "updates.run.serving"
-          : "updates.run.running",
-      { version },
-    );
+    if (unchanged && restored && !historical) {
+      return t("updates.run.runningAfterRollback", { version });
+    }
+    const message = historical
+      ? "updates.run.recordedServing"
+      : unchanged
+        ? "updates.run.serving"
+        : "updates.run.running";
+    return withOutcome(t(message, { version }));
   }
-  const restoredMessage = restored
-    ? previous
-      ? t("updates.history.wentBack", { version: previous })
-      : t("updates.run.restored")
-    : "";
   const mayHaveChanged =
     restored ||
     recovery ||
@@ -212,7 +215,7 @@ function recoveryMessage(
       : uncertain || (mayHaveChanged && !serving)
         ? t("updates.run.unverified")
         : "";
-  return [restoredMessage, health].filter(Boolean).join(" ");
+  return withOutcome(health);
 }
 
 function failureGuidance(run: UpdateRunRecord, cause: UpdateRunCause) {
@@ -225,9 +228,7 @@ function failureGuidance(run: UpdateRunRecord, cause: UpdateRunCause) {
     return formatUpdateActivationTimeoutGuidance((command) => recordedCommand(run, command));
   }
   if (run.verification.recovery?.serviceRestartSafe === false) {
-    return t("updates.run.keepSnapshots", {
-      command: recordedCommand(run, "openclaw update repair"),
-    });
+    return t("updates.run.keepSnapshots");
   }
   if (run.target.installationMethod === "ocm") {
     return t("updates.run.ocm");

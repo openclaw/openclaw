@@ -184,7 +184,7 @@ it("separates restart failure, verified recovery and advisories without losing s
   const { find, update, output } = mount(attempt);
   const report = find('[aria-label="Update report"]')!;
   expect(report.querySelector("h4")?.textContent).toContain("Gateway restart failed");
-  expect(report.textContent).toContain("2026.9.1 is still running");
+  expect(report.textContent).toContain("2026.9.1 is still running after rollback");
   expect(report.textContent).not.toMatch(/Failing check|CVE-|startup trace/);
   const advisories = report.querySelectorAll("aside");
   expect(advisories[0]?.textContent).toContain("Node.js 26.12.1");
@@ -858,7 +858,8 @@ it("keeps recovery precautions visible when a service restart is unsafe", () => 
     },
     steps: [],
   });
-  expect(view.report.lines.join(" ")).toMatch(/Keep the recovery snapshots.*wait.*update repair/);
+  expect(view.report.lines.join(" ")).toMatch(/Keep the recovery snapshots.*recorded precautions/);
+  expect(view.report.lines.join(" ")).not.toContain("openclaw update repair");
   expect(view.report.lines.join(" ")).not.toContain("retry");
 });
 

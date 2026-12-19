@@ -791,6 +791,9 @@ describe("renderUpdates", () => {
       steps: [{ step: "installed gateway recovery admission", status: "completed", exitCode: 0 }],
     });
     renderUpdates({ update: { updateRun: run, diagnosableUpdateFailureId: run.runId } });
+    expect(now().querySelector(".updates-event__body")?.textContent).toMatch(
+      /couldn’t restore.*resumed using the retained state/,
+    );
     expect(now().querySelector('[role="alert"] > p')?.textContent).toMatch(
       /Keep the recovery snapshots.*[Ss]top the Gateway through its service owner.*openclaw --profile work update repair/,
     );

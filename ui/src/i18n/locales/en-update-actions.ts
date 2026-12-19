@@ -53,6 +53,7 @@ const enUpdateActions = {
       serviceDown: "The Gateway wasn’t running after this attempt.",
       serving: "OpenClaw v{version} is still running.",
       running: "OpenClaw v{version} is running.",
+      runningAfterRollback: "OpenClaw v{version} is still running after rollback.",
       recordedServing: "OpenClaw v{version} was running after this attempt.",
       inspect: "Open Step details to review the update output.",
       checkService: "Check the Gateway status before retrying.",
@@ -61,7 +62,7 @@ const enUpdateActions = {
       stopBeforeRepair:
         "Maintenance is unfinished. Keep the recovery snapshots. Stop the Gateway through its service owner, then run {command}.",
       keepSnapshots:
-        "Keep the recovery snapshots. Don’t restart the Gateway or roll back manually. Review the recovery details and wait for the updater and its child processes to stop before running {command}.",
+        "Keep the recovery snapshots. Don’t restart the Gateway or roll back manually. Review the recorded precautions in the update details before taking further action.",
       startGateway: "Run {command} to start the Gateway.",
       activatePlugins: "Run {command} to activate the updated plugins.",
       finishRepair: "Keep the recovery backups and run {command} to finish maintenance.",
