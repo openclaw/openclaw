@@ -390,9 +390,13 @@ EOF
         fi
         case $remote in
           /*)
-            # Git rejects promisor names starting with / and can walk all refs for these imports.
-            if [ "$command" = fetch ] && [ "$single_remote" = 1 ] && [ -z "$fetch_stdin" ] &&
-                [ -d "$local_path" ]; then
+            # Git rejects promisor names starting with /, leaving filtered blobs unreachable.
+            [ "$single_remote" = 1 ] && [ "$remote" = "$fetch_remote" ] || continue
+            if [ "$explicit_filter" = 1 ]; then
+              echo 'OpenClaw: Git cannot use an absolute path as a promisor. Use a named remote with --filter.' >&2
+              return 1
+            fi
+            if [ "$command" = fetch ] && [ -z "$fetch_stdin" ] && [ -d "$local_path" ]; then
               ref_walk=1
             fi
             continue ;;

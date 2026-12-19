@@ -352,6 +352,25 @@ it.skipIf(skipHistoryLock)("paces local bundle fetches without waiting on standa
   }),
 );
 
+it.skipIf(process.platform === "win32")("keeps filtered directory imports recoverable", () =>
+  withHistoryFixture(async ({ origin, reader, git }) => {
+    const { linked, invoke, requests } = await reader();
+    const rejected = await invoke(["fetch", "--filter=blob:none", origin, "main"]);
+    expect(rejected.code).toBe(2);
+    expect(rejected.stderr).toContain("Use a named remote with --filter");
+    expect(await requests()).toEqual([]);
+    expect(git(linked, ["config", "--local", "--name-only", "--list"])).not.toContain(
+      `remote.${origin}.`,
+    );
+
+    git(linked, ["remote", "add", "peer", origin]);
+    const fetched = await invoke(["fetch", "--filter=blob:none", "peer", "main"]);
+    expect(fetched.code, fetched.stderr).toBe(0);
+    expect(git(linked, ["rev-parse", "FETCH_HEAD"])).toBe(git(origin, ["rev-parse", "main"]));
+    expect(git(linked, ["config", "--get", "remote.peer.promisor"])).toBe("true\n");
+  }),
+);
+
 it.skipIf(skipHistoryLock)("paces absolute directory imports without registering the path", () =>
   withHistoryFixture(async ({ root, origin, reader, git, env, shim }) => {
     const tip = git(origin, ["rev-parse", "main"]).trim();
