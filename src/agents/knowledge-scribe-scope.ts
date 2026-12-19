@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CronStoredJob } from "../cron/types.js";
 
 export const KNOWLEDGE_CONVERSATION_SCRIBE = "knowledge:scribe:conversations";
@@ -47,6 +48,38 @@ export function isMemoryScribeSelection(value: unknown): value is MemoryScribeSe
     ) &&
     new Set(sources).size === sources.length
   );
+}
+
+export function readRecordedMemoryScribeSelection(
+  metadata: unknown,
+): MemoryScribeSelection | undefined {
+  const record = asOptionalRecord(metadata);
+  if (
+    !record ||
+    ![
+      "knowledgeMemorySources",
+      "knowledgeMemoryAutomatic",
+      "knowledgeMemoryInstructionsFromInput",
+    ].some((key) => Object.hasOwn(record, key))
+  ) {
+    return undefined;
+  }
+  const selection = {
+    kind: "memory",
+    sources: record.knowledgeMemorySources,
+    ...(Object.hasOwn(record, "knowledgeMemoryAutomatic") && {
+      automatic: record.knowledgeMemoryAutomatic,
+    }),
+    ...(Object.hasOwn(record, "knowledgeMemoryInstructionsFromInput") && {
+      instructionsFromInput: record.knowledgeMemoryInstructionsFromInput,
+    }),
+  };
+  if (!isMemoryScribeSelection(selection)) {
+    throw new Error(
+      "The saved Memory import selection is unavailable. Start again from Knowledge → Scribes.",
+    );
+  }
+  return { ...selection, sources: [...selection.sources] };
 }
 
 export function isAutomaticMemoryImport(value: unknown): value is MemoryScribeSelection & {

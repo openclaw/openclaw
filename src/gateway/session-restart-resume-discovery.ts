@@ -288,7 +288,12 @@ export function resolveStartupRestartMarker(
           orphanedRun
             ? {
                 sourceRunId: orphanedRun,
-                ...(crashed?.memoryImport && { memoryImport: crashed.memoryImport }),
+                ...(crashed?.memoryImport && {
+                  memoryImport: crashed.memoryImport,
+                  ...(crashed.inputIdempotencyKey && {
+                    inputIdempotencyKey: crashed.inputIdempotencyKey,
+                  }),
+                }),
                 ...(operatorSource && { operatorSource }),
               }
             : {},

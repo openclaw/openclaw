@@ -719,6 +719,9 @@ export function enqueueSessionEventForHost(
           operation = owned;
         },
         internalEventExecution: {
+          ...(options.source === "restart" && options.memoryImport && options.originalInput
+            ? { originalInput: options.originalInput }
+            : {}),
           execSourceRunId:
             options.source === "exec" && options.execResultStored !== undefined
               ? options.sourceRunId

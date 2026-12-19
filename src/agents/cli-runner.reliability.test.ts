@@ -2349,7 +2349,7 @@ it("finishes an automatic Memory import with canonical instructions without star
   );
 });
 
-it.each(["missing", "denied", "stopped", "missing instructions"] as const)(
+it.each(["missing", "denied", "stopped", "missing instructions", "internal instructions"] as const)(
   "cleans up an automatic native import when %s without model recovery",
   async (outcome) => {
     const context = buildPreparedContext();
@@ -2360,9 +2360,20 @@ it.each(["missing", "denied", "stopped", "missing instructions"] as const)(
         kind: "memory",
         sources: ["memory-md"],
         automatic: true,
-        ...(outcome === "missing instructions" && { instructionsFromInput: true }),
+        ...((outcome === "missing instructions" || outcome === "internal instructions") && {
+          instructionsFromInput: true,
+        }),
       },
     };
+    if (outcome === "internal instructions") {
+      context.params.userTurnTranscriptRecorder = createUserTurnTranscriptRecorder({
+        input: {
+          text: "Restart notice, not human instructions.",
+          provenance: { kind: "internal_system", sourceTool: "restart" },
+        },
+        target: () => undefined,
+      });
+    }
     if (outcome === "missing instructions") {
       context.params.prompt = "Assembled runtime context.";
       context.params.userTurnTranscriptRecorder = {
@@ -2380,8 +2391,8 @@ it.each(["missing", "denied", "stopped", "missing instructions"] as const)(
       context.automaticMemoryImportTool = {
         ...createStubTool("knowledge_memory_import_progress"),
         execute: async (_id, _args, signal) => {
-          if (outcome === "missing instructions") {
-            throw new Error("The importer must not start without the marked input.");
+          if (outcome === "missing instructions" || outcome === "internal instructions") {
+            throw new Error("The importer must not start without the marked human input.");
           }
           if (outcome === "denied") {
             return {
@@ -2422,7 +2433,7 @@ it.each(["missing", "denied", "stopped", "missing instructions"] as const)(
         ? /Memory import was refused/
         : outcome === "stopped"
           ? /Import stopped/
-          : outcome === "missing instructions"
+          : outcome === "missing instructions" || outcome === "internal instructions"
             ? /Your edited instructions are unavailable/
             : /Memory import is unavailable/,
     );

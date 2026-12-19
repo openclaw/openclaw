@@ -560,6 +560,7 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
     directChat?: true;
     admittedSource?: QueuedOperatorRecoverySource;
     memoryImport?: import("../../agents/knowledge-scribe-scope.js").MemoryScribeSelection;
+    inputIdempotencyKey?: string;
     operatorSource?: QueuedOperatorRecoverySource;
     scope?: string;
   };

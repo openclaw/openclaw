@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { hasExecYieldWake } from "../agents/bash-tools.exec-notify.js";
+import {
+  isAutomaticMemoryImport,
+  isMemoryScribeSelection,
+  readRecordedMemoryScribeSelection,
+} from "../agents/knowledge-scribe-scope.js";
 import { getSubagentRunsForRequesterSession } from "../agents/subagents/registry/subagent-registry-memory.js";
 import {
   resolveSessionYieldedRequesterRunId,
@@ -19,7 +24,10 @@ import {
 import { applySessionEntryReplacements } from "../config/sessions/session-accessor.js";
 import type { SessionEntryReplacementSnapshot } from "../config/sessions/session-accessor.types.js";
 import { captureSessionQueuedInputsForRestart } from "../config/sessions/session-pending-input-history.js";
-import { readQueuedWriterInputForYieldedSession } from "../config/sessions/session-pending-input-source.js";
+import {
+  readQueuedWriterInputForYieldedSession,
+  readSessionSubmittedInput,
+} from "../config/sessions/session-pending-input-source.js";
 import {
   acknowledgeRestartResumeMarker,
   reconcileInterruptedShellCalls,
@@ -57,6 +65,7 @@ import { chatRef } from "../sessions/chat-ref.js";
 import { shouldWake } from "../sessions/owed.js";
 import { resolveSendPolicy } from "../sessions/send-policy.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
+import type { PersistedUserTurnMessage } from "../sessions/user-turn-input.types.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { listAgentDatabaseAdmissionRefusals } from "../state/agent-database-admission.js";
 import {
@@ -778,6 +787,11 @@ async function resumeRestartStore(
           let replacement: Promise<unknown> | undefined;
           try {
             const memoryImport = marker.memoryImport;
+            if (memoryImport && !isMemoryScribeSelection(memoryImport)) {
+              throw new Error(
+                "The saved Memory import selection is unavailable. Start again from Knowledge → Scribes.",
+              );
+            }
             const requiredQueuedStartScope = memoryImport ? "operator.write" : undefined;
             const operatorSource = selectRestartResumeOperatorSource(entry, marker);
             authority = await prepareSessionSystemTurnAuthority({
@@ -855,6 +869,40 @@ async function resumeRestartStore(
                 chatType: entry.chatType,
               }) === "allow";
             admissionStage = "session-event";
+            let originalInput: PersistedUserTurnMessage | undefined;
+            if (isAutomaticMemoryImport(memoryImport)) {
+              const key =
+                marker.inputIdempotencyKey ??
+                (marker.sourceRunId ? `${marker.sourceRunId}:user` : undefined);
+              const savedInput = key
+                ? await readSessionSubmittedInput(
+                    { ...target, agentId, sessionKey, sessionId: entry.sessionId },
+                    key,
+                    { includeSource: true },
+                  )
+                : undefined;
+              assertRecoveryCurrent();
+              authority?.assertCurrent();
+              captured.assertCurrent?.();
+              originalInput = savedInput?.message;
+              const originalSelection = readRecordedMemoryScribeSelection(
+                originalInput?.["__openclaw"],
+              );
+              if (
+                !originalInput ||
+                (originalInput.provenance && originalInput.provenance.kind !== "external_user") ||
+                savedInput?.state === "cancelled" ||
+                !originalSelection ||
+                originalSelection.automatic !== memoryImport.automatic ||
+                originalSelection.instructionsFromInput !== memoryImport.instructionsFromInput ||
+                originalSelection.sources.length !== memoryImport.sources.length ||
+                !originalSelection.sources.every((source) => memoryImport.sources.includes(source))
+              ) {
+                throw new Error(
+                  "The original Memory import input is unavailable. Start again from Knowledge → Scribes.",
+                );
+              }
+            }
             const receipt = withPluginRuntimeGatewayContextResolver(
               context.resolveGatewayContext,
               () =>
@@ -867,6 +915,7 @@ async function resumeRestartStore(
                     restartProgress: showProgress ? context.lifecycleRuntime : undefined,
                     sourceRunId: marker.sourceRunId,
                     memoryImport,
+                    ...(originalInput && { originalInput }),
                     assertAcceptanceCurrent: memoryImport ? authority?.assertCurrent : undefined,
                     expectedTarget: captured,
                     abortSignal: signal,

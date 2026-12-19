@@ -102,6 +102,7 @@ export type PersistUserTurnTranscriptParams = UserTurnTranscriptTarget & {
 type UserTurnInputResolver = () => UserTurnInput | undefined | Promise<UserTurnInput | undefined>;
 
 export type CreateUserTurnTranscriptRecorderParams = {
+  originalInput?: PersistedUserTurnMessage;
   inputAlreadyAccepted?: boolean;
   prepareMentionInvitation?: (
     message: PersistedUserTurnMessage,

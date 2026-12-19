@@ -31,6 +31,7 @@ import type {
 import type { SystemEvent } from "../../infra/system-events.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
 import type { ReplyOperationObservation } from "../../sessions/reply-operation-state.js";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { ToolGrant } from "../../shared/tool-grant.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
@@ -143,6 +144,7 @@ export type SessionEventOptions = {
     ) => Promise<unknown>;
   };
   memoryImport?: import("../../agents/knowledge-scribe-scope.js").MemoryScribeSelection;
+  originalInput?: PersistedUserTurnMessage;
   abortSignal?: AbortSignal;
   expectedTarget?: SessionEventTarget;
   createIfMissing?: true;
@@ -210,6 +212,7 @@ export type ScheduledSessionAutomation = {
 };
 
 export type SessionEventExecution = {
+  originalInput?: PersistedUserTurnMessage;
   execSourceRunId?: string;
   requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];
   scheduledOrigin?: true;

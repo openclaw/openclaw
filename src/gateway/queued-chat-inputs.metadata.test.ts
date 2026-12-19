@@ -1,5 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeEach, expect, it, vi } from "vitest";
+import { runAutomaticMemoryImport } from "../agents/automatic-memory-import.js";
+import { createStubTool } from "../agents/test-helpers/agent-tool-stubs.js";
 import type { dispatchInboundMessage } from "../auto-reply/dispatch.js";
 import { getRequesterProfile } from "../auto-reply/requester-profile.js";
 import { getRuntimeConfig } from "../config/config.js";
@@ -10,6 +12,7 @@ import {
   listSessionPendingInputs,
   patchSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import { readTranscriptEventMessage } from "../config/sessions/session-accessor.sqlite-read.js";
 import { prepareSqliteScope } from "../config/sessions/session-accessor.sqlite-scope.js";
 import {
   captureSessionQueuedInputsForRestart,
@@ -126,6 +129,86 @@ async function retireOriginalInputs(fixture: Fixture) {
     assertCurrent() {},
   };
 }
+
+it.each(["automatic", "edited", "manual"] as const)(
+  "restores a queued %s Memory import through recovered chat admission",
+  async (mode) => {
+    const created = await createFixture();
+    await using fixture = created.fixture;
+    fixture.client.connect.client = {
+      ...fixture.client.connect.client,
+      id: "openclaw-control-ui",
+      mode: "webchat",
+    };
+    const selection = {
+      kind: "memory",
+      sources: mode === "manual" ? ["memory-md"] : ["memory-md", "sessions"],
+      ...(mode !== "manual" && { automatic: true }),
+      ...(mode === "edited" && { instructionsFromInput: true }),
+    };
+    const text = "Keep notebook decisions.\n  Preserve uncertainty.";
+    fixture.params.message = text;
+    fixture.params.toolBindings = { knowledge_scribe: selection };
+    expectStarted(await fixture.send());
+    const retained = await retireOriginalInputs(fixture);
+    const before = (await readSessionQueuedInputPage(retained.target)).rows;
+    expect(before).toHaveLength(1);
+    const execute = vi.fn(async () => ({
+      content: [],
+      details: {
+        importSummary: {
+          complete: true,
+          read: 0,
+          saved: 0,
+          alreadyKnown: 0,
+          skipped: 0,
+          unfinished: 0,
+        },
+      },
+    }));
+    dispatchInboundMessageMock.mockImplementation(async (input) => {
+      expect(input.ctx.GatewayRunToolBindings).toEqual({ knowledge_scribe: selection });
+      expect(input.replyOptions?.operatorAuthority?.profileId).toBe(created.profile.id);
+      const recorder = expectDefined(
+        input.replyOptions?.userTurnTranscriptRecorder,
+        "recovered input",
+      );
+      await recorder.persistApproved();
+      expect(recorder.message?.content).toBe(text);
+      const report = await runAutomaticMemoryImport({
+        selection: input.ctx.GatewayRunToolBindings?.knowledge_scribe,
+        inputMessage: recorder.message,
+        tools: [{ ...createStubTool("knowledge_memory_import_progress"), execute }],
+      });
+      if (mode === "manual") {
+        expect(report).toBeUndefined();
+      } else {
+        expect(report).toMatch(/^Scribe status: done/);
+      }
+      return {};
+    });
+    await continueSessionQueuedInputs(fixture.context, retained.target, retained);
+    await fixture.finishDispatch();
+    expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
+    if (mode === "manual") {
+      expect(execute).not.toHaveBeenCalled();
+    } else {
+      expect(execute).toHaveBeenCalledOnce();
+      expect(execute.mock.calls[0]?.slice(0, 2)).toEqual([
+        expect.any(String),
+        { operation: "import", ...(mode === "edited" && { instructions: text }) },
+      ]);
+    }
+    expect(
+      fixture
+        .readTranscript()
+        .filter(
+          (event) =>
+            readTranscriptEventMessage(event)?.idempotencyKey === before[0]!.idempotency_key,
+        ),
+    ).toHaveLength(1);
+  },
+);
 
 it("restores participation and literal commands from durable restart custody", async () => {
   const created = await createFixture("agent:main:dashboard:participation-queue");

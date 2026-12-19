@@ -35,7 +35,10 @@ export async function runAutomaticMemoryImport(params: {
         joinWith: "\n",
         normalizeText: (value) => value,
       });
-      if (!text?.trim()) {
+      if (
+        !text?.trim() ||
+        (params.inputMessage?.provenance && params.inputMessage.provenance.kind !== "external_user")
+      ) {
         throw new Error(
           "Your edited instructions are unavailable. Open Knowledge → Scribes and enter them again.",
         );

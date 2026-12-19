@@ -35,6 +35,7 @@ export function captureChatRunRecoveryStart(params: {
   authority: AdmittedRunOperatorAuthority | undefined;
   originatingChannel: string | undefined;
   memoryImport?: unknown;
+  inputIdempotencyKey?: string;
 }) {
   if (params.originatingChannel !== INTERNAL_MESSAGE_CHANNEL) {
     return undefined;
@@ -56,7 +57,10 @@ export function captureChatRunRecoveryStart(params: {
         resumeAfterRestart: createRestartResumeMarker({
           sourceRunId: params.runId,
           admittedSource,
-          ...(memoryImport && { memoryImport }),
+          ...(memoryImport && {
+            memoryImport,
+            ...(params.inputIdempotencyKey && { inputIdempotencyKey: params.inputIdempotencyKey }),
+          }),
         }),
       }
     : undefined;

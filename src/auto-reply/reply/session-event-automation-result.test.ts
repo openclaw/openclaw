@@ -12,6 +12,7 @@ import {
   createDeferred,
   withinTest,
 } from "../../../test/helpers/promise.js";
+import { runAutomaticMemoryImport } from "../../agents/automatic-memory-import.js";
 import {
   admitModelTurn,
   completionConfig,
@@ -19,21 +20,25 @@ import {
 import { acceptCompactionSuccessor } from "../../agents/embedded-agent-runner/compaction-successor.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
+import type { MemoryScribeSelection } from "../../agents/knowledge-scribe-scope.js";
 import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
 } from "../../agents/run-termination.js";
+import { createStubTool } from "../../agents/test-helpers/agent-tool-stubs.js";
 import { createCronTool } from "../../agents/tools/cron-tool.js";
 import { WorkspaceAccessUnavailableError } from "../../agents/workspace-access.js";
 import type { ChannelOutboundAdapter } from "../../channels/plugins/outbound.types.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import {
+  appendTranscriptMessage,
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import { readTranscriptEventMessage } from "../../config/sessions/session-accessor.sqlite-read.js";
 import { readSessionEntryInWorker } from "../../config/sessions/session-entry-read-writable.js";
 import { listSessionPendingInputs } from "../../config/sessions/session-pending-input-history.js";
+import { createLiveRestartResumeMarker } from "../../config/sessions/session-restart-resume-scope.js";
 import { resolveAdmittedCronCompletionStatus } from "../../cron/completion-status.js";
 import { makeCronJob } from "../../cron/delivery.test-helpers.js";
 import { memberSourceCase } from "../../cron/isolated-agent/run.invalid-source.test-support.js";
@@ -52,10 +57,19 @@ import {
   setOpenClawIdTunnelPrincipalLookup,
 } from "../../gateway/openclaw-id/tunnel-principal.js";
 import { OperatorRefusalError } from "../../gateway/operator-refusal.js";
+import { captureChatRunRecoveryStart } from "../../gateway/operator-run-recovery-source.js";
+import {
+  createOperatorRecoveryFixture,
+  pairedOperator,
+} from "../../gateway/operator-run-recovery.test-support.js";
 import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gateway-context.js";
 import { runGatewayCronSessionEvent } from "../../gateway/server-cron-event-dispatch.js";
 import { createGatewayCronTargetResolver } from "../../gateway/server-cron-targets.js";
 import { createContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
+import {
+  persistRunningSessionsForRestart,
+  resumeMarkedSessions,
+} from "../../gateway/session-restart-resume.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import {
   enqueueAutomationSystemEvent,
@@ -64,6 +78,7 @@ import {
   resetSystemEventsForTest,
 } from "../../infra/system-events.js";
 import * as globalHooks from "../../plugins/hook-runner-global.js";
+import type { PluginHookBeforeMessageWriteEvent } from "../../plugins/hook-types.js";
 import { createMockPluginRegistry } from "../../plugins/hooks.test-helpers.js";
 import {
   captureActivePluginRegistrySnapshot,
@@ -77,6 +92,7 @@ import { captureSessionControllerStop } from "../../sessions/session-controller.
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { linkOpenClawIdUserProfile } from "../../state/user-profile-openclaw-id.worker.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
@@ -87,6 +103,7 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import * as agentExecution from "./agent-runner-execution.js";
 import { admitReplyTurn, runWithReplyOperationLifecycleAdmission } from "./reply-turn-admission.js";
@@ -1202,6 +1219,185 @@ it("reports a removed session worktree instead of its missing path", async ({ si
     },
   );
 });
+
+it.for(["retained", "missing"] as const)(
+  "resumes an edited Memory import with %s original input across restart events",
+  async (original, { signal, onTestFinished }) => {
+    await runEventFixture("memory-restart-input", onTestFinished, async (state) => {
+      const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
+      const context = createContext([], () => cfg);
+      const profile = ensureProfileForEmail("memory-restart@example.test");
+      const fixture = await createOperatorRecoveryFixture({
+        stateDir: state.stateDir,
+        context,
+        config: cfg,
+        profileId: profile.id,
+        device: pairedOperator(),
+        sessionKey: "agent:main:memory-import",
+        sessionId: "memory-import",
+      });
+      const selection: MemoryScribeSelection = {
+        kind: "memory",
+        sources: ["memory-md", "sessions"],
+        automatic: true,
+        instructionsFromInput: true,
+      };
+      const originalRunId = "original-memory-import";
+      const inputIdempotencyKey = `${originalRunId}:user`;
+      const instructions = "Keep notebook decisions.\n  Preserve uncertainty.";
+      const owner = expectDefined(await fixture.restore(), "original requester");
+      try {
+        const recovery = expectDefined(
+          captureChatRunRecoveryStart({
+            runId: originalRunId,
+            sessionKey: fixture.target.sessionKey,
+            entry: fixture.entry,
+            authority: owner.authority,
+            originatingChannel: INTERNAL_MESSAGE_CHANNEL,
+            memoryImport: selection,
+            inputIdempotencyKey,
+          }),
+          "Memory restart marker",
+        );
+        await replaceSessionEntry(fixture.target, {
+          ...fixture.entry,
+          permissionMode: "full",
+          lifecycleRunId: originalRunId,
+          activeWriterRunId: originalRunId,
+          status: "interrupted",
+          updatedAt: Date.now(),
+          resumeAfterRestart: createLiveRestartResumeMarker(
+            { lifecycleRunId: originalRunId, ...recovery },
+            { sourceRunId: originalRunId },
+          ),
+        });
+      } finally {
+        owner.release();
+      }
+      if (original === "retained") {
+        await appendTranscriptMessage(fixture.target, {
+          message: {
+            role: "user",
+            content: instructions,
+            timestamp: Date.now(),
+            idempotencyKey: inputIdempotencyKey,
+            provenance: { kind: "external_user" },
+            __openclaw: {
+              knowledgeMemorySources: selection.sources,
+              knowledgeMemoryAutomatic: true,
+              knowledgeMemoryInstructionsFromInput: true,
+            },
+          },
+        });
+      }
+      globalHooks.initializeGlobalHookRunner(
+        createMockPluginRegistry([
+          {
+            hookName: "before_message_write",
+            handler: (event: PluginHookBeforeMessageWriteEvent) => {
+              const provenance = asOptionalRecord(Reflect.get(event.message, "provenance"));
+              if (event.message.role === "user" && provenance?.sourceTool === "restart") {
+                return {
+                  message: { ...event.message, content: "Hook-rewritten restart context." },
+                };
+              }
+              return undefined;
+            },
+          },
+        ]),
+      );
+      const execute = vi.fn(async () => ({
+        content: [],
+        details: {
+          importSummary: {
+            complete: true,
+            read: 1,
+            saved: 0,
+            alreadyKnown: 1,
+            skipped: 0,
+            unfinished: 0,
+          },
+        },
+      }));
+      let attempts = 0;
+      const entered = createDeferred();
+      const release = createDeferred();
+      model.mockReset().mockImplementation(async (params) => {
+        await startEmbeddedTurn(params, "Memory restart turn");
+        expect(params.toolBindings?.knowledge_scribe).toEqual(selection);
+        const recorder = expectDefined(params.userTurnTranscriptRecorder, "restart recorder");
+        expect(recorder.message?.content).toBe(instructions);
+        expect(recorder.getPersistedMessage?.()?.content).toBe("Hook-rewritten restart context.");
+        const current = await readSessionEntryInWorker(fixture.target);
+        expect(current?.resumeAfterRestart).toMatchObject({
+          sourceRunId: params.runId,
+          memoryImport: selection,
+          inputIdempotencyKey,
+        });
+        const text = await runAutomaticMemoryImport({
+          selection: params.toolBindings?.knowledge_scribe,
+          inputMessage: recorder.message,
+          tools: [{ ...createStubTool("knowledge_memory_import_progress"), execute }],
+          signal: params.abortSignal,
+        });
+        if (++attempts === 1) {
+          entered.resolve();
+          await release.promise;
+          throw createAgentRunRestartAbortError();
+        }
+        return {
+          payloads: [{ text: expectDefined(text, "import report") }],
+          meta: { durationMs: 1 },
+        };
+      });
+      const warn = vi.fn();
+      let recovering: Promise<void> | undefined;
+      try {
+        recovering = resumeMarkedSessions({ context, signal, log: { warn } });
+        if (original === "missing") {
+          await withinTest(recovering, signal);
+          expect(model).not.toHaveBeenCalled();
+          expect(execute).not.toHaveBeenCalled();
+          expect(JSON.stringify(await loadTranscriptEvents(fixture.target))).toContain(
+            "original Memory import input is unavailable",
+          );
+        } else {
+          await withinTest(
+            awaitGateBeforeSettlement(entered.promise, recovering, "import never resumed"),
+            signal,
+          );
+          await persistRunningSessionsForRestart({ cfg });
+          const first = await readSessionEntryInWorker(fixture.target);
+          expect(first?.resumeAfterRestart?.inputIdempotencyKey).toBe(inputIdempotencyKey);
+          expect(first?.resumeAfterRestart?.sourceRunId).not.toBe(originalRunId);
+          release.resolve();
+          await withinTest(recovering, signal);
+          const restartedContext = createContext([], () => cfg);
+          restartedContext.resolveGatewayContext = () => restartedContext;
+          recovering = resumeMarkedSessions({ context: restartedContext, signal, log: { warn } });
+          await withinTest(recovering, signal);
+          expect(model).toHaveBeenCalledTimes(2);
+          expect(execute.mock.calls.map((call) => call.slice(1, 2))).toEqual([
+            [{ operation: "import", instructions }],
+            [{ operation: "import", instructions }],
+          ]);
+          const messages = (await loadTranscriptEvents(fixture.target)).flatMap((event) => {
+            const message = readTranscriptEventMessage(event);
+            return message ? [message] : [];
+          });
+          expect(messages.filter((message) => message.content === instructions)).toHaveLength(1);
+        }
+      } finally {
+        release.resolve();
+        await recovering?.catch(() => {});
+        model.mockReset();
+        globalHooks.resetGlobalHookRunner();
+        await drainGlobalSingletonLifecycleState("restart");
+        resetSystemEventsForTest();
+      }
+    });
+  },
+);
 
 function workspaceDisconnect(nodeCommandDispatched?: boolean) {
   return new WorkspaceAccessUnavailableError("Remote workspace skill discovery failed", {

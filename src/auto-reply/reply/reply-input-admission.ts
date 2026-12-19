@@ -128,6 +128,7 @@ export function createReplyInputAdmission(params: {
               authority: followupRun.operatorAuthority,
               originatingChannel: followupRun.originatingChannel,
               memoryImport: followupRun.run.toolBindings?.knowledge_scribe,
+              inputIdempotencyKey: recorder.message?.idempotencyKey,
             })
           : undefined;
       if (

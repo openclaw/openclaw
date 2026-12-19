@@ -412,6 +412,7 @@ export async function executePreparedReplyRun(
     (userTurnInput
       ? createUserTurnTranscriptRecorder({
           input: userTurnInput,
+          originalInput: opts?.internalEventExecution?.originalInput,
           inputAlreadyAccepted: true,
           trackInputCompletion: opts?.internalEventExecution ? true : undefined,
           reclaimCancelledSourceTurn:

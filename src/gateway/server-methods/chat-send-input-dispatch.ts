@@ -461,6 +461,7 @@ export async function handleChatSendWithStorage(
                   authority: admission.operatorAuthority,
                   originatingChannel: ctx.OriginatingChannel,
                   memoryImport: request.toolBindings?.knowledge_scribe,
+                  inputIdempotencyKey: userTurnRecorder.message?.idempotencyKey,
                 })),
               lastRunId: undefined,
               lastInteractionAt: admissionStartedAt,

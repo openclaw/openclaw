@@ -23,6 +23,7 @@ import type { SessionGoal } from "../../../packages/gateway-protocol/src/schema/
 import {
   isKnowledgeScribeScope,
   isMemoryScribeSelection,
+  readRecordedMemoryScribeSelection,
 } from "../../agents/knowledge-scribe-scope.js";
 import { isAbortRequestText } from "../../auto-reply/reply/abort-primitives.js";
 import { isBtwRequestText } from "../../auto-reply/reply/btw-command.js";
@@ -447,6 +448,23 @@ export function normalizeChatSendRequest(params: {
         ...(targetPrecondition ? [targetPrecondition.requestIdentity] : []),
       ]);
 
+  let recoveredBindings: NormalizedChatSendRequest["toolBindings"];
+  if (recoveredInput) {
+    try {
+      const memoryImport = readRecordedMemoryScribeSelection(
+        recoveredInput.target.message["__openclaw"],
+      );
+      if (memoryImport) {
+        recoveredBindings = { knowledge_scribe: memoryImport };
+      }
+    } catch (error) {
+      return reject(
+        error instanceof Error
+          ? error.message
+          : "The saved Memory import selection is unavailable.",
+      );
+    }
+  }
   const value: NormalizedChatSendRequest = {
     ...(params.activeSteer ? { activeSteer: params.activeSteer } : {}),
     chatSendReceivedAtMs,
@@ -456,6 +474,7 @@ export function normalizeChatSendRequest(params: {
       ...p,
       ...(thinking !== undefined ? { thinking } : {}),
       ...(fastMode !== undefined ? { fastMode } : {}),
+      ...(recoveredBindings && { toolBindings: recoveredBindings }),
     },
     targetPrecondition,
     ...(params.providerReviewAcknowledgment
@@ -483,7 +502,7 @@ export function normalizeChatSendRequest(params: {
     systemProvenanceReceipt,
     suppressCommandInterpretation: commandInterpretationSuppressed,
     ...(widgetPromptSuppression ? { widgetPrompt: true } : {}),
-    toolBindings: p.toolBindings,
+    toolBindings: recoveredBindings ?? p.toolBindings,
     stopCommand,
     turnKind,
     normalizedAttachments,
