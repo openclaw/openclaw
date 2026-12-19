@@ -1662,7 +1662,11 @@ async function buildResponsesPayload(
       if (completedToolName === "message") {
         return buildAssistantEvents("NO_REPLY");
       }
-      return canCallMessage
+      // Internal child-settlement turns return final text through the requester route.
+      const internalDelivery = splitMockConversationContext(prompt).current.includes(
+        "[Subagent Context] Child completion delivery is internal;",
+      );
+      return canCallMessage && !internalDelivery
         ? buildToolCallEventsWithArgs("message", {
             action: "send",
             message: forkCompletion,
