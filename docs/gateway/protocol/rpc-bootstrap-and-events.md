@@ -349,10 +349,7 @@ or protocol-version change.
   agent text separately from cumulative chat text should not advertise it. The
   Gateway-connected TUI renders assistant text from `chat` and advertises this
   capability.
-- `agent.identity.changed`: `{ agentId }`. The agent's identity file was
-  written, for example through `agents.files.set`. Requires `operator.read`.
-  Refetch with `agent.identity.get`; configured `identity.*` values still take
-  precedence over the file.
+- `agent.identity.changed`: `{ agentId }`, `operator.read`.
 - `session.message`, `session.operation`, `session.tool`: transcript, in-flight
   session operation, and event-stream updates for a subscribed session.
   `session.tool` carries the tool event's run identity, session address, sequence,
@@ -364,10 +361,7 @@ or protocol-version change.
   mirrors from `details`, keeping the existing bounded display content and
   other details. Stored transcripts and internal tool-result callbacks keep the full
   output; recipient subscription and native delivery rules are unchanged.
-- `sessions.processes.changed`: `{ sessionKey, agentId? }`. The session's
-  background process list changed, including processes on a worker node.
-  Requires `operator.sessions.read` and access to the session. One notice can
-  cover several changes and slow clients can miss it; refetch the full list.
+- `sessions.processes.changed`: `{ sessionKey, agentId? }`, `operator.sessions.read`.
 - `session.narration`: bounded assistant-text snapshots for subscriptions with
   narration intent, paced and settled as described above.
 - `session.approval`: sanitized pending and terminal approval truth for an
@@ -557,28 +551,16 @@ or protocol-version change.
   and defer hidden views until they become visible. When the event is absent
   from the catalog, retain the older `cron`-event refresh behavior. The notice
   uses the ordinary per-connection sequence and slow-client gap recovery.
-- `worktrees.branches.changed`: `{ repoRoot }`, sent only to the connection that
-  read the branches. The branch list it received is stale; read it again.
-  Requires `operator.write`.
-- `projects.checkoutOptions.changed`: `{ projectId, agentId? }`, sent only to
-  the connection that requested the session creation preview, echoing that
-  request's IDs. The checkout options it received are stale; read them again.
-  Requires `operator.sessions.read`.
+- `worktrees.branches.changed`: `{ repoRoot }`, `operator.write`, caller only.
+- `projects.checkoutOptions.changed`: `{ projectId, agentId? }`, `operator.sessions.read`, caller only.
 - `shutdown`: Gateway shutdown notification. A tracked update restart may include
   `updateRunId` for `operator.admin` clients that advertise `shutdown-update-run-id`.
   After reconnecting, query that ID with `update.runs.get`.
 - `node.pair.requested` / `node.pair.resolved`: node pairing lifecycle.
 - `node.invoke.request`: node invoke request broadcast.
-- `node.runnerInventory.changed`: `{ nodeId }`. That node's runner inventory or
-  desktop availability changed; re-read its commands and worker capacity.
-  Requires `operator.read`.
-- `node.invoke.input`: `{ id, nodeId, seq, payloadJSON }`, sent only to the node
-  running the invoke when the caller sends it input. Operator clients do not
-  receive it.
+- `node.runnerInventory.changed`: `{ nodeId }`, `operator.read`.
 - `device.pair.requested` / `device.pair.resolved`: paired-device approval lifecycle.
-- `device.pair.changed`: empty payload. A paired device's metadata changed, for
-  example after `device.pair.rename`. Requires `operator.pairing`. Refresh the
-  paired-device list.
+- `device.pair.changed`: `{}`, `operator.pairing`.
 - `device.pair.setup.completed`: exact setup-code handoff completion, scoped to
   `operator.pairing`.
 - `device.pair.setup.deliveryUncertain`: replay-safe setup-code retirement whose
