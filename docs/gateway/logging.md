@@ -211,6 +211,12 @@ audio payloads, turn IDs, call IDs, and provider item IDs are never logged.
 These records also flow to OTEL log export when enabled; set
 `diagnostics.otel.logsExporter` to `otlp`, `stdout`, or `both`.
 
+When a realtime provider fails a Gateway relay Talk session, the Gateway logs
+one warning with the provider ID, the phase (`connect` or `stream`), the failure
+category, and the provider's own error `type` and `code` when it supplies them.
+The provider's message text is never logged; the client still receives the
+bounded `realtime_unavailable` error.
+
 ### Console output
 
 The console formatter is TTY-aware:

@@ -1,3 +1,4 @@
+import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveFailoverReasonFromError } from "../../../agents/failover-error.js";
 import { projectInternalRealtimeVoicePublicConfig } from "../../../talk/provider-internal.js";
@@ -40,7 +41,31 @@ export function resolveTalkRealtimeRelayPresentation(
     launch: { provider: params.provider.id, model: providerModel ?? model },
     publicError: (error: unknown) =>
       new Error(projectTalkRealtimeRelayProviderError(params.provider.id, opaqueRoute, error)),
+    describeProviderFailure: (error: unknown, phase: "connect" | "stream") =>
+      describeTalkRealtimeRelayProviderFailure(params.provider.id, phase, error),
   };
+}
+
+const PROVIDER_FAILURE_IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+
+function describeTalkRealtimeRelayProviderFailure(
+  provider: string,
+  phase: "connect" | "stream",
+  error: unknown,
+): string {
+  const failure = asOptionalObjectRecord(asOptionalObjectRecord(error)?.providerFailure);
+  const fields = [
+    `provider=${provider}`,
+    `phase=${phase}`,
+    `category=${resolveFailoverReasonFromError(error, provider) ?? "unclassified"}`,
+  ];
+  for (const key of ["type", "code"] as const) {
+    const value = failure?.[key];
+    if (typeof value === "string" && PROVIDER_FAILURE_IDENTIFIER.test(value)) {
+      fields.push(`${key}=${value}`);
+    }
+  }
+  return `talk relay: realtime provider failed (${fields.join(", ")})`;
 }
 
 function projectTalkRealtimeRelayProviderError(

@@ -76,7 +76,7 @@ export function createTalkRealtimeRelaySession(
     params.connId,
     "realtime relay",
   );
-  const { publicModel, publicError, voice, ...voiceSelection } =
+  const { publicModel, publicError, describeProviderFailure, voice, ...voiceSelection } =
     resolveTalkRealtimeRelayPresentation(params);
   const relaySessionId = randomUUID();
   const expiresAtMs = Date.now() + RELAY_SESSION_TTL_MS;
@@ -558,7 +558,9 @@ export function createTalkRealtimeRelaySession(
         }
         return;
       }
-      const issue = realtimeRelayIssue(publicError(error).message, ready ? "stream" : "connect");
+      const phase = ready ? "stream" : "connect";
+      params.context.logGateway.warn(describeProviderFailure(error, phase));
+      const issue = realtimeRelayIssue(publicError(error).message, phase);
       failureEmitted = true;
       emitError(issue);
     },
@@ -601,6 +603,7 @@ export function createTalkRealtimeRelaySession(
       reportCloseFailure();
     }
     if (earlyTerminal.kind === "error") {
+      params.context.logGateway.warn(describeProviderFailure(earlyTerminal.error, "connect"));
       throw publicError(earlyTerminal.error);
     }
     throw new Error(`Realtime provider closed during session creation: ${earlyTerminal.reason}`);
@@ -669,6 +672,7 @@ export function createTalkRealtimeRelaySession(
     if (active !== relay) {
       return;
     }
+    params.context.logGateway.warn(describeProviderFailure(error, "connect"));
     const issue = realtimeRelayIssue(publicError(error).message, "connect");
     failureEmitted = true;
     emitError(issue);
