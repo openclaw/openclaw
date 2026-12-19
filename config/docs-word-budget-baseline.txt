@@ -228,7 +228,7 @@ docs/web/control-ui/chat.md	68
 docs/web/control-ui/connect-and-pair.md	38
 docs/web/control-ui/development.md	32
 docs/web/control-ui/panels.md	60
-docs/web/control-ui/sessions-and-sidebar.md	53
+docs/web/control-ui/sessions-and-sidebar.md	52
 docs/web/control-ui/settings.md	60
 docs/web/dashboards.md	40
 docs/web/notifications.md	53

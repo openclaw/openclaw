@@ -530,9 +530,9 @@ model controls, or Incognito. Errors never fall back to another host or a Chat.
 
 ### OpenClaw Chat workspace startup
 
-After you send, the message shows **Starting** while the Gateway creates the
-session, then the chat opens. If creation is rejected, your prompt and attachments
-stay available. If navigation fails, choose **Open session**.
+After you send, a busy indicator appears below your message. Chat shows the
+elapsed time as the session starts. If creation fails, your prompt and attachments
+stay available. If the chat doesn't open, choose **Open session**.
 
 Press **⌘Enter** on Mac or **Ctrl+Enter** on Windows/Linux to start in the
 background. With the **Cmd/Ctrl+Enter** send shortcut selected, add **Shift**.
@@ -541,9 +541,8 @@ background. With the **Cmd/Ctrl+Enter** send shortcut selected, add **Shift**.
 If the model catalog is still loading after 20 seconds, the session is not created;
 retry shortly.
 
-For worktree, device, and cloud sessions, the chat shows provisioning, workspace
-preparation, and first-message delivery. Setup failures stay in the session; fix
-the problem and send again, or choose **Retry**. Remote starts dispatch by
+For worktree, device, and cloud sessions, setup failures stay in the chat.
+Fix the problem and send again, or choose **Retry**. Remote starts dispatch by
 `deviceId`, `autoDevice: true`, or `profileId` and then send the first message
 without duplicates. Explicit and automatic device dispatch require
 `operator.write`; cloud profile dispatch requires `operator.admin`.

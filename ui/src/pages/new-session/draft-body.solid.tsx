@@ -6,7 +6,6 @@ import "../../styles/chat/text.css";
 import "../../styles/chat/grouped.css";
 import "../../styles/chat/working-indicator.css";
 import { beginNativeWindowDragFromTopInset } from "../../app/native-window-drag.ts";
-import { ElapsedTime } from "../../components/elapsed-time.tsx";
 import type { ImageLightboxItem } from "../../components/image-lightbox.types.ts";
 import { createBackgroundLayoutRef } from "../../components/session-background-layout-context.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
@@ -149,11 +148,7 @@ export function NewSessionBody(props: NewSessionBodyProps) {
                       </div>
                       <div class="chat-group-footer" />
                     </div>
-                    <div class="new-session-page__starting-status" aria-hidden="true">
-                      {props.completion?.label ?? props.statusLabel ?? (
-                        <ElapsedTime startMs={message().timestamp} />
-                      )}
-                    </div>
+                    <span class="session-run-spinner" aria-hidden="true" />
                   </div>
                 }
               >
