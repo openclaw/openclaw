@@ -69,7 +69,7 @@ type Source = {
   dirty: boolean;
   sources?: WorkspaceSkillSources;
   fingerprint?: string;
-  syncedContentDigest?: string;
+  syncedTreeKey?: string;
   syncedContentStamp?: string;
   syncedContentVersion?: number;
   unavailable?: boolean;
@@ -220,6 +220,7 @@ function scanDirtySources(): Promise<void> {
         const response = await pool().run(
           {
             kind: "scan",
+            startedAtMs: Date.now(),
             nativeMode: getFsSafeNativeConfig().mode,
             requests: selected.map(([key, source]) => ({
               key,
@@ -274,8 +275,9 @@ function scanDirtySources(): Promise<void> {
         }
         const resourceVersion = getSkillsResourceVersion(source.workspaceDir);
         const current = resourceVersions.get(source.workspaceDir) === resourceVersion;
-        const { syncedContentDigest: digest, syncedContentStamp: stamp } = result;
-        const contentChanged = digest === undefined || source.syncedContentDigest !== digest;
+        const treeKey = result.syncedContentDigest ?? result.syncedTreeRevision;
+        const stamp = result.syncedContentStamp;
+        const contentChanged = treeKey === undefined || source.syncedTreeKey !== treeKey;
         if (contentChanged) {
           const peers =
             current && stamp !== undefined && !source.sources && !source.unavailable
@@ -287,7 +289,7 @@ function scanDirtySources(): Promise<void> {
               (peer) =>
                 peer.unavailable ||
                 peer.syncedContentVersion !== resourceVersion ||
-                peer.syncedContentDigest !== digest ||
+                peer.syncedTreeKey !== treeKey ||
                 peer.syncedContentStamp !== stamp ||
                 peer.fingerprint !== result.fingerprint,
             )
@@ -306,7 +308,7 @@ function scanDirtySources(): Promise<void> {
         } else {
           source.syncedContentVersion = undefined;
         }
-        source.syncedContentDigest = digest;
+        source.syncedTreeKey = treeKey;
         source.syncedContentStamp = stamp;
         if (source.unavailable) {
           source.unavailable = false;

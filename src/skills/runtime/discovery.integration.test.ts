@@ -610,12 +610,16 @@ it("keeps the resource revision when an equivalent registration follows a watche
   expect(getSkillsResourceVersion(workspace)).toBe(revision);
 });
 
-it("recopies sandbox skill files after a safety pass only when their bytes changed", async () => {
+it("reuses a sandbox with a large skill file across a safety pass and recopies equal-size edits", async () => {
   const target = temporary.make("skills-sandbox-");
   const skill = path.join(workspace, "skills", "guide");
   const synced = path.join(target, "skills", "guide");
   await write("Guide");
-  await fs.writeFile(path.join(skill, "helper.txt"), "before");
+  const offset = 8 * 1024 * 1024;
+  await using helper = await fs.open(path.join(skill, "helper.txt"), "w");
+  await helper.write("before", offset);
+  await helper.utimes(1, 1);
+  vi.setSystemTime((await helper.stat()).ctimeMs + 3000);
   vi.spyOn(directoryWatch, "watchDirectory").mockReturnValue({ close() {}, on() {} });
   const sync = () =>
     syncWorkspaceSkills({
@@ -625,18 +629,24 @@ it("recopies sandbox skill files after a safety pass only when their bytes chang
       bundledSkillsDir: path.join(workspace, ".bundled"),
       managedSkillsDir: path.join(workspace, ".managed"),
     });
+  expect(await descriptions()).toEqual(["Guide"]);
   await sync();
+  const revision = getSkillsResourceVersion(workspace);
   const marker = path.join(synced, "marker.txt");
   await fs.writeFile(marker, "kept");
 
   await completePassiveScan();
+  expect(getSkillsResourceVersion(workspace)).toBe(revision);
   await sync();
   expect(await fs.readFile(marker, "utf8")).toBe("kept");
 
-  await fs.writeFile(path.join(skill, "helper.txt"), "after!");
+  await helper.write("after!", offset);
+  await helper.utimes(1, 1);
   await completePassiveScan();
   await sync();
-  expect(await fs.readFile(path.join(synced, "helper.txt"), "utf8")).toBe("after!");
+  await using copy = await fs.open(path.join(synced, "helper.txt"));
+  const { buffer } = await copy.read({ position: offset, length: 6 });
+  expect(buffer.subarray(0, 6).toString()).toBe("after!");
 });
 
 it("invalidates an evicted workspace before accepting its next snapshot", async () => {
