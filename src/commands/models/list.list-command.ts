@@ -135,6 +135,7 @@ async function runModelsListCommand(
               },
               agentId,
               params,
+              includeManualSelection: true,
             });
             warnings = getModelCatalogWarnings(localResult, owner.config);
             return localResult;
@@ -190,6 +191,7 @@ async function runModelsListCommand(
       contextTokens: model.contextTokens,
       local: model.local ?? null,
       available: model.available ?? null,
+      manualSelectionAllowed: model.manualSelectionAllowed ?? null,
       tags: [...new Set([...(model.tags ?? []), ...(model.alias ? [`alias:${model.alias}`] : [])])],
     }));
   if (rows.length === 0 && !opts.json && !opts.plain) {
