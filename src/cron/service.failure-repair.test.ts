@@ -440,6 +440,46 @@ describe("CronService failure repair", () => {
     }),
   );
 
+  it.each([
+    "recovered",
+    "recovered after reload",
+    "alerted after reload",
+    "skipped after reload",
+  ] as const)("settles the original repair fallback when the job %s", async (outcome) =>
+    withRepair(async (f) => {
+      const pending = Promise.withResolvers<void>();
+      f.runCronFailureRepair.mockReturnValueOnce(pending.promise);
+      const job = await f.addJob("daily report", owned);
+      await f.cron.run(job.id, "force");
+      expectNotifications(f, 1, 0);
+      const current = outcome === "recovered" ? f.cron : f.createService();
+      try {
+        if (current !== f.cron) {
+          f.cron.handOver();
+          await current.start();
+        }
+        vi.setSystemTime(Date.now() + 60_000);
+        if (outcome === "skipped after reload") {
+          f.runIsolatedAgentJob.mockResolvedValueOnce({ status: "skipped", error: "nothing due" });
+        } else if (outcome !== "alerted after reload") {
+          f.runIsolatedAgentJob.mockResolvedValueOnce({ status: "ok", delivered: true });
+        }
+        await current.run(job.id, "force");
+        expectNotifications(f, 1, outcome === "alerted after reload" ? 1 : 0);
+        pending.reject(new Error("repair failed"));
+        await pending.promise.catch(() => {});
+        await current.status();
+        expectNotifications(f, 1, outcome.startsWith("recovered") ? 0 : 1);
+      } finally {
+        pending.resolve();
+        if (current !== f.cron) {
+          current.stop();
+          await current.waitForIdle();
+        }
+      }
+    }),
+  );
+
   it(
     "sends no fallback alert when a repair fails after the next failure already alerted",
     repairCase(async (f) => {

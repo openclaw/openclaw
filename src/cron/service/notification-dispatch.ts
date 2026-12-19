@@ -3,6 +3,7 @@ import { DEFAULT_AGENT_TIMEOUT_MS } from "../../agents/timeout.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { noteCronJobsStoreCommit } from "../store.js";
+import { loadCronJobsStoreWithConfigJobsReadOnlyByKey } from "../store/read-only.js";
 import type { CronRuntimeMutationInputs } from "../store/runtime-worker.types.js";
 import { locked } from "./locked.js";
 import {
@@ -67,8 +68,19 @@ async function requestFailureRepair(
       }
       return;
     }
-    const current = state.store?.jobs.find((candidate) => candidate.id === jobId)?.state;
-    if (current && current.lastFailureNotificationId !== cycle.notificationId) {
+    const jobs = state.handedOver
+      ? (
+          await locked(state, () =>
+            loadCronJobsStoreWithConfigJobsReadOnlyByKey(state.deps.storeKey, state.deps.env),
+          )
+        ).store.jobs
+      : state.store?.jobs;
+    const current = jobs?.find((candidate) => candidate.id === jobId)?.state;
+    if (
+      current &&
+      (current.lastFailureNotificationId !== cycle.notificationId ||
+        current.lastFailureAlertAtMs !== cycle.alertAtMs)
+    ) {
       return;
     }
     await dispatchCronNotification(state, {
