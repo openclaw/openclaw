@@ -108,6 +108,8 @@ export function deriveTaskSessionTitle(task: string): string | undefined {
 }
 
 export function deriveGoalSessionTitle(firstUserMessage?: string | null): string | undefined {
-  const text = firstUserMessage && sessionTitleText(resolveSessionTitleSource(firstUserMessage));
+  const text =
+    firstUserMessage &&
+    sessionTitleText(resolveSessionTitleSource(firstUserMessage.replaceAll("\0", " ")));
   return text ? truncateTitle(toSentenceCase(pickGoalSentence(text))) : undefined;
 }
