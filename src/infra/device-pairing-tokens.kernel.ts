@@ -186,7 +186,7 @@ export function rotateDeviceTokenInWorker(
     role,
     scopes: requestedScopes,
     person:
-      existing?.person?.authPolicy.authMethod === "trusted-proxy" && params.scopes
+      existing?.person?.authPolicy.verifiedIdentity && params.scopes
         ? {
             ...existing.person,
             deviceScopes: intersectOperatorScopes(existing.person.deviceScopes, requestedScopes),

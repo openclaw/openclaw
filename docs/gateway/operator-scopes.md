@@ -264,11 +264,11 @@ administrator to change the role, then reconnect. The optional
 `hello-ok.auth.roleAllowsAdmin` field reports this for presentation only.
 
 With `gateway.roles.default`, operator device and bootstrap tokens require a
-verified identity for WebSocket and HTTP access. Tailscale Serve supplies the
-Tailscale identity. Behind a trusted proxy, the Control UI automatically signs
-in again when a promotion unlocks previously approved device scopes. The old
-credential gains no permissions. Node connections and shared-secret/password
-access are unaffected.
+verified identity over WebSocket and HTTP. For trusted proxy and Tailscale Serve
+sign-ins, the Control UI signs in again when a promotion unlocks approved device
+scopes. The old token gains no permissions. A promotion cannot restore scopes
+removed by rotating a personal token with narrower explicit scopes. Node and
+shared-secret/password access are unaffected.
 
 ### Access policy plugins
 

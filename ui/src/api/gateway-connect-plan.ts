@@ -155,7 +155,7 @@ export async function buildBrowserGatewayConnectPlan({
   serverCapabilities,
   signal: nativeSignal,
   remoteIngress,
-  proxySignInScopes,
+  roleRefreshScopes,
   pendingDeviceTokenRetry,
 }: {
   opts: GatewayBrowserConnectOptions;
@@ -165,7 +165,7 @@ export async function buildBrowserGatewayConnectPlan({
   serverCapabilities: readonly string[];
   signal: AbortSignal;
   remoteIngress: boolean;
-  proxySignInScopes?: string[];
+  roleRefreshScopes?: string[];
   pendingDeviceTokenRetry: boolean;
 }): Promise<ConnectPlan> {
   const role = CONTROL_UI_OPERATOR_ROLE;
@@ -215,7 +215,7 @@ export async function buildBrowserGatewayConnectPlan({
   const deviceIdentity = nativeAuth ? null : await loadOrCreateDeviceIdentity().catch(() => null);
   if (deviceIdentity) {
     selectedAuth =
-      remoteIngress || proxySignInScopes
+      remoteIngress || roleRefreshScopes
         ? {}
         : selectBrowserGatewayConnectAuth(opts, deviceIdentity.deviceId, pendingDeviceTokenRetry);
   }
@@ -224,7 +224,7 @@ export async function buildBrowserGatewayConnectPlan({
   }
   const scopes =
     nativeAuth?.scopes ??
-    proxySignInScopes ??
+    roleRefreshScopes ??
     resolveGatewayConnectScopes({
       requestedScopes: selectedAuth.authBootstrapToken
         ? opts.bootstrapProfile === CONTROL_UI_OWNER_BOOTSTRAP_PROFILE_HINT

@@ -98,7 +98,7 @@ export class GatewayBrowserClient {
   #inboundSilenceTimer?: ReturnType<typeof setInterval>;
   #inboundSilenceProbe: SilenceProbe | null = null;
   #deviceTokenRetry: "pending" | "spent" | undefined;
-  #proxySignInScopes?: string[];
+  #roleRefreshScopes?: string[];
   readonly #remoteIngress = isRemoteControlUiIngress();
   #localConnectError: GatewayRequestError | null = null;
   // Close/stop advances this generation before another socket can make stale hello work look active.
@@ -146,10 +146,10 @@ export class GatewayBrowserClient {
         }
         this.#localConnectError = null;
         this.#recovery = { ...this.#recovery, generation: context.generation, resolved: false };
-        const proxySignInScopes = this.#proxySignInScopes;
-        this.#proxySignInScopes = undefined;
+        const roleRefreshScopes = this.#roleRefreshScopes;
+        this.#roleRefreshScopes = undefined;
         const plan = await buildBrowserGatewayConnectPlan({
-          proxySignInScopes,
+          roleRefreshScopes,
           opts: this.#opts,
           ...context,
           remoteIngress: this.#remoteIngress,
@@ -211,7 +211,7 @@ export class GatewayBrowserClient {
       onClose: (context, decision) => {
         this.#retireConnection(context.generation + 1);
         const error = decision.pendingError;
-        if (decision.notify && !this.#proxySignInScopes) {
+        if (decision.notify && !this.#roleRefreshScopes) {
           const info = {
             code: context.code,
             reason: context.reason,
@@ -335,7 +335,7 @@ export class GatewayBrowserClient {
     this.#reachabilityProbe = null;
     this.#client.stop();
     this.cancelScopeUpgrade();
-    this.#proxySignInScopes = undefined;
+    this.#roleRefreshScopes = undefined;
     this.#deviceTokenRetry = undefined;
   }
 
@@ -692,7 +692,7 @@ export class GatewayBrowserClient {
       Array.isArray(error.details.approvedScopes) &&
       error.details.approvedScopes.every((scope) => typeof scope === "string")
     ) {
-      this.#proxySignInScopes = error.details.approvedScopes;
+      this.#roleRefreshScopes = error.details.approvedScopes;
       return {
         closeCode: CONNECT_FAILED_CLOSE_CODE,
         closeReason: "operator role changed",

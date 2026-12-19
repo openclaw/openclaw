@@ -12,7 +12,6 @@ import { loadVoiceWakeRoutingConfig } from "../../../infra/voicewake-routing.js"
 import { loadVoiceWakeConfig } from "../../../infra/voicewake.js";
 import { resolveLocalNodeId } from "../../../node-host/local-id.js";
 import {
-  intersectOperatorScopes,
   resolveMissingOperatorScope,
   roleScopesAllow,
 } from "../../../shared/operator-scope-compat.js";
@@ -310,25 +309,22 @@ export async function attachAuthenticatedGatewayConnect(
   if (
     rolePolicy &&
     connectParams.client.id === GATEWAY_CLIENT_IDS.CONTROL_UI &&
-    person?.authPolicy.authMethod === "trusted-proxy" &&
+    person?.authPolicy.verifiedIdentity &&
     state.deviceToken &&
     connectParams.caps?.includes(CONTROL_UI_ROLE_REFRESH_CAP)
   ) {
     const approvedScopes = applyConnectionScopeCap({
       role,
-      scopes: intersectOperatorScopes(person.deviceScopes, rolePolicy.scopes),
+      scopes: person.deviceScopes,
       upgradeReq: context.handler.upgradeReq,
     });
-    if (resolveMissingOperatorScope(approvedScopes, state.deviceToken.scopes)) {
+    const { scopes: availableScopes } = capConnectionScopesByRole(approvedScopes, rolePolicy);
+    if (resolveMissingOperatorScope(availableScopes, state.deviceToken.scopes)) {
       markHandshakeFailure("operator-role-refresh");
-      sendHandshakeErrorResponse(
-        ErrorCodes.UNAVAILABLE,
-        "Sign in through the proxy again to refresh your role",
-        {
-          retryable: true,
-          details: { code: ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_STALE, approvedScopes },
-        },
-      );
+      sendHandshakeErrorResponse(ErrorCodes.UNAVAILABLE, "Sign in again to refresh your role", {
+        retryable: true,
+        details: { code: ConnectErrorDetailCodes.AUTH_DEVICE_TOKEN_STALE, approvedScopes },
+      });
       close(4001, "operator role changed");
       return;
     }

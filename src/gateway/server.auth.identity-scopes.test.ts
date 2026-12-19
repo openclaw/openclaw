@@ -44,6 +44,7 @@ import {
 } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { CONTROL_UI_ROLE_REFRESH_CAP } from "./control-ui-bootstrap-contract.js";
 import { gitHubPublicApi } from "./github-public-api.js";
 import { createPluginGatewayMethodDescriptor } from "./methods/descriptor.js";
 import { resolveIdentityOperatorScopes } from "./operator-identity-scopes.js";
@@ -144,11 +145,12 @@ function identityConnections(port: number, server: GatewayServer) {
       options: ConnectOptions = {},
       headers: Parameters<typeof openWs>[1] = TRUSTED_PROXY_HEADERS,
     ) => connectSocket(openWs(port, headers), options),
-    tailscale: (login: string, options: ConnectOptions = {}) =>
+    tailscale: (login: string, options: ConnectOptions = {}, headers?: Record<string, string>) =>
       connectSocket(
         openTailscaleWs(tailscaleEndpoint(server), {
           origin: BROWSER_ORIGIN,
           "tailscale-user-login": login,
+          ...headers,
         }),
         options,
       ),
@@ -661,22 +663,37 @@ test.each([
   });
 });
 
-test("refreshes a role-capped browser sign-in only through the verified proxy", async () => {
+test.each(["trusted-proxy", "tailscale"])("refreshes browser roles via %s", async (method) => {
   const email = "member@example.test";
-  const headers = { ...TRUSTED_PROXY_HEADERS, "x-forwarded-user": email };
   const limited: OperatorScope[] = ["operator.read", "operator.sessions.write"];
-  await configureGatewayAuth(proxyAuth(), {
+  const deviceScopes: OperatorScope[] = ["operator.approvals", ...READ_WRITE];
+  const roles = {
     default: "contributor",
-    definitions: { contributor: role(limited), maintainer: role(READ_WRITE) },
-  });
+    definitions: {
+      contributor: role(limited),
+      maintainer: role(READ_WRITE),
+      reviewer: role(deviceScopes),
+    },
+  } satisfies GatewayOperatorRolesConfig;
+  if (method === "tailscale") {
+    testTailscaleWhois.value = { login: email, name: "Member" };
+    await configureTailscale({}, roles);
+  } else {
+    await configureGatewayAuth(proxyAuth(), roles);
+  }
   const profile = ensureProfileForEmail(email);
-  await withIdentityServer(async ({ connect }) => {
+  await withIdentityServer(async (server) => {
+    const connect = (options: ConnectOptions, headers?: Record<string, string>) =>
+      method === "tailscale"
+        ? server.tailscale(email, options, headers)
+        : server.connect(options, {
+            ...TRUSTED_PROXY_HEADERS,
+            "x-forwarded-user": email,
+            ...headers,
+          });
     const identityPath = deviceIdentityPath("role-promotion");
     const { deviceId } = loadOrCreateDeviceIdentity({ path: identityPath });
-    const { connected } = await connect(
-      { scopes: READ_WRITE, deviceIdentityPath: identityPath },
-      headers,
-    );
+    const { connected } = await connect({ scopes: deviceScopes, deviceIdentityPath: identityPath });
     expectScopes(connected, limited);
     const replay = {
       prePairDevice: false,
@@ -684,26 +701,41 @@ test("refreshes a role-capped browser sign-in only through the verified proxy", 
       deviceToken: responseAuth(connected)?.deviceToken,
       scopes: limited,
     };
-    const automatic = { ...replay, caps: ["trusted-proxy-role-refresh"] };
-    expectScopes((await connect(automatic, headers)).connected, limited);
+    const automatic = { ...replay, caps: [CONTROL_UI_ROLE_REFRESH_CAP] };
+    expectScopes((await connect(automatic)).connected, limited);
     await setCanonicalUserProfileRole(profile.id, "maintainer");
-    expectScopes((await connect(replay, headers)).connected, limited);
-    const capped = await connect(automatic, { ...headers, "x-openclaw-scopes": "operator.read" });
+    expectScopes((await connect(replay)).connected, limited);
+    const capped = await connect(automatic, { "x-openclaw-scopes": "operator.read" });
     expectScopes(capped.connected, ["operator.read"]);
-    const refresh = await connect(automatic, headers);
+    const refresh = await connect(automatic);
     expect(refresh.connected).toMatchObject({
       ok: false,
       error: {
         retryable: true,
-        details: { code: "AUTH_DEVICE_TOKEN_STALE", approvedScopes: READ_WRITE },
+        details: { code: "AUTH_DEVICE_TOKEN_STALE", approvedScopes: deviceScopes },
       },
     });
-    const renewed = await connect(
-      { deviceIdentityPath: identityPath, prePairDevice: false, scopes: READ_WRITE },
-      headers,
-    );
+    expect((await getPairedDevice(deviceId))?.tokens?.operator?.scopes).toEqual(limited);
+    const renewed = await connect({
+      deviceIdentityPath: identityPath,
+      prePairDevice: false,
+      scopes: deviceScopes,
+    });
     expectScopes(renewed.connected, READ_WRITE);
-    await expectUnchangedPairing(deviceId, READ_WRITE);
+    const renewedToken = responseAuth(renewed.connected)?.deviceToken;
+    expect(renewedToken).toBeTruthy();
+    const refreshed = {
+      ...automatic,
+      deviceToken: renewedToken,
+      scopes: READ_WRITE,
+    };
+    expectScopes((await connect(refreshed)).connected, READ_WRITE);
+    await setCanonicalUserProfileRole(profile.id, "reviewer");
+    expect((await connect(refreshed)).connected).toMatchObject({
+      ok: false,
+      error: { details: { code: "AUTH_DEVICE_TOKEN_STALE", approvedScopes: deviceScopes } },
+    });
+    await expectUnchangedPairing(deviceId, deviceScopes);
     const rotated = await rotateDeviceToken({
       deviceId,
       role: "operator",
@@ -712,14 +744,11 @@ test("refreshes a role-capped browser sign-in only through the verified proxy", 
     if (!rotated.ok) {
       throw new Error("Expected a narrowed credential");
     }
-    const narrowed = await connect(
-      {
-        ...automatic,
-        deviceToken: deviceAuthTokenForWire(rotated.entry),
-        scopes: ["operator.read"],
-      },
-      headers,
-    );
+    const narrowed = await connect({
+      ...automatic,
+      deviceToken: deviceAuthTokenForWire(rotated.entry),
+      scopes: ["operator.read"],
+    });
     expectScopes(narrowed.connected, ["operator.read"]);
   });
 });

@@ -960,20 +960,21 @@ describe("GatewayBrowserClient", () => {
   });
 
   it("does not offer role refresh for an explicit scope request", async () => {
+    storeDeviceAuthToken({ token: STORED_CRED, scopes: ["operator.read"] });
     const scopes = ["operator.sessions.read"];
     const { connectFrame } = await startConnect(createClient({ scopes }));
     expect(connectFrame.params.scopes).toEqual(scopes);
-    expect(connectFrame.params.caps).not.toContain("trusted-proxy-role-refresh");
+    expect(connectFrame.params.caps).not.toContain("operator-role-refresh");
   });
 
-  it("signs in again through the proxy with the approved scopes after a role promotion", async () => {
+  it("signs in again with the approved scopes after a role promotion", async () => {
     useNodeFakeTimers();
     const scopes = ["operator.read", "operator.sessions.write"];
     const approvedScopes = ["operator.read", "operator.write"];
     storeDeviceAuthToken({ token: STORED_CRED, scopes });
     const onClose = vi.fn();
     const { ws, connectFrame } = await startConnect(createClient({ onClose }));
-    expect(connectFrame.params.caps).toContain("trusted-proxy-role-refresh");
+    expect(connectFrame.params.caps).toContain("operator-role-refresh");
     expect(connectFrame.params.scopes).toEqual(scopes);
     ws.emitMessage({
       type: "res",

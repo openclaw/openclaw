@@ -16,7 +16,7 @@ export const CONTROL_UI_BOOTSTRAP_PROFILE_FRAGMENT_PARAM = "bootstrapProfile";
 export const CONTROL_UI_OWNER_BOOTSTRAP_PROFILE_HINT = "owner";
 export type ControlUiBootstrapProfileHint = typeof CONTROL_UI_OWNER_BOOTSTRAP_PROFILE_HINT;
 
-export const CONTROL_UI_ROLE_REFRESH_CAP = "trusted-proxy-role-refresh";
+export const CONTROL_UI_ROLE_REFRESH_CAP = "operator-role-refresh";
 
 export const CONTROL_UI_OPERATOR_SCOPES = [
   "operator.admin",
