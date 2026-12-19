@@ -47,6 +47,8 @@ export type SubagentCompletionDeliveryState = {
     blockingRunId?: string;
   };
   requesterVisibleFinal?: { requesterTurnRunId: string; batchRunIds: string[] };
+  /** A private parent turn settled this result without a host-confirmed visible final. */
+  consumedPrivately?: true;
   lastAttemptAt?: number;
   attemptCount?: number;
   lastError?: string | null;

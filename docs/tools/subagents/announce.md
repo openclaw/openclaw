@@ -111,7 +111,10 @@ private turn of the original requester session. The parent reviews the result
 and continues unfinished work. OpenClaw does not send the child result, parent
 final, or generated media to a channel; the parent can still send a message with
 its permitted tools. With no current conversation, the parent records its final
-reply in the session.
+reply in the session. Once the parent turn that processes the result finishes,
+the run records delivery as `delivered`. The parent's later runtime context and
+the `subagents` tool report it as `consumed_privately` instead, unless that
+turn's final reply reached the source conversation.
 
 If the parent called `sessions_yield` while waiting, it resumes when the children
 settle and answers under its normal reply rules: with automatic replies its final
