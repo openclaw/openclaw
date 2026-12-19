@@ -70,6 +70,7 @@ type HookInstallForwardParams = InstallSafetyOverrides & {
   expectedPackageKind?: "hook-only";
   inspection?: "package-kind";
   beforePersistentApply?: () => void;
+  sourceArchivePath?: string;
   installPolicyRequest?: {
     kind: "plugin-archive" | "plugin-dir" | "plugin-npm";
     requestedSpecifier: string;
@@ -96,6 +97,7 @@ function buildHookInstallForwardParams(params: HookInstallForwardParams): HookIn
     expectedPackageKind: params.expectedPackageKind,
     inspection: params.inspection,
     beforePersistentApply: params.beforePersistentApply,
+    sourceArchivePath: params.sourceArchivePath,
     installPolicyRequest: params.installPolicyRequest,
   });
 }
@@ -315,6 +317,7 @@ async function installValidatedHookDirectory(
   const installRes = await runtime.installPackageDir(
     copyPackageDirInstallTransactionRequest(params, {
       sourceDir: source.directory,
+      sourceArchivePath: params.sourceArchivePath,
       targetDir,
       mode: effectiveMode,
       timeoutMs,
@@ -523,6 +526,7 @@ async function installHooksFromArchive(
           timeoutMs,
           workTimeoutMs,
           logger,
+          sourceArchivePath: archivePath,
           installPolicyRequest,
         }),
       ),

@@ -230,6 +230,7 @@ export async function sendGatewayHello(
         SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY,
         GATEWAY_SERVER_CAPS.BOARD_WIDGET_PUT_CANVAS_DOC,
         GATEWAY_SERVER_CAPS.CHAT_INPUT_CUSTODY,
+        GATEWAY_SERVER_CAPS.CHAT_SEND_REQUIRE_IDLE,
         GATEWAY_SERVER_CAPS.CHAT_SEND_ROUTING_CONTRACT,
         ...(controlUiBuildSource === "bundled" &&
         context.configSnapshot.gateway?.controlUi?.enabled !== false
@@ -282,6 +283,7 @@ export async function sendGatewayHello(
         GATEWAY_SERVER_CAPS.SKILL_PLUGIN_CATALOG_NAMES,
         GATEWAY_SERVER_CAPS.PROGRESS_CARD_AGENT_SCOPE,
         GATEWAY_SERVER_CAPS.SESSION_SCOPED_CHAT_METADATA,
+        GATEWAY_SERVER_CAPS.SESSION_SIDE_CHAT,
         ...(connectParams.caps?.includes(GATEWAY_CLIENT_CAPS.LONG_OPERATION_RECEIPTS)
           ? [GATEWAY_CLIENT_CAPS.LONG_OPERATION_RECEIPTS]
           : []),

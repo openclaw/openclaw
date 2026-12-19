@@ -190,6 +190,7 @@ async function reviewNodeHostCommand(
       workdir: prepared.cwd,
       host: "node",
       nodeId: target.nodeId,
+      ...(target.machine ? { warningText: `Run on SSH machine ${target.machine.name}` } : {}),
       trigger: params.trigger,
       toolCallId: params.toolCallId,
       security: hostSecurity,
@@ -389,7 +390,8 @@ async function reviewNodeHostCommand(
         },
         requiresExplicitApproval: (
           fallback: Awaited<ReturnType<typeof resolveCurrentTimeoutFallback>> | undefined,
-        ) => fallback?.requiresExplicitApproval ?? inlineEvalHit !== null,
+        ) =>
+          Boolean(target.machine) || (fallback?.requiresExplicitApproval ?? inlineEvalHit !== null),
         requiresAutoReviewHumanApproval: autoReviewRequiresHumanApproval,
       };
       const approvalRoute = await execHostShared.createExecApprovalRequestRoute({
@@ -527,6 +529,7 @@ async function reviewNodeHostCommand(
 
           try {
             await assertCurrentNodeGatewayPolicyAllowsDispatch({
+              machine: target.machine,
               request: params,
               authority: approvalSource ? "ask-fallback" : "human-approval",
               fallbackPolicy: currentFallback ?? undefined,
@@ -660,6 +663,7 @@ async function reviewNodeHostCommand(
         runId: inlineApprovalId,
       });
   await assertCurrentNodeGatewayPolicyAllowsDispatch({
+    machine: target.machine,
     request: params,
     authority: inlineDispatchAuthority,
     fallbackPolicy: inlineFallbackPolicy,

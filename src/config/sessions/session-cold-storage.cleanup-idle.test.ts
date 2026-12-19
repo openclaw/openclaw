@@ -4,6 +4,7 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as snapshots from "../../infra/sqlite-transaction.js";
+import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -27,11 +28,13 @@ import {
 } from "./session-cold-storage.js";
 import {
   createSessionColdStorageFixture,
+  currentId,
   historicalId,
   maintenanceConfig,
   setTranscriptActivity,
 } from "./session-cold-storage.test-support.js";
 import { waitForSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
+import * as historyReaders from "./session-transcript-worker-readers.js";
 import { prepareColdTranscriptPayload } from "./transcript-payload.js";
 
 const tempDirs = createTempDirTracker();
@@ -70,6 +73,52 @@ async function createFixture(prefix: string) {
   expect(readSessionColdTranscript(fixture.database(), historicalId)?.storage).toBe("file");
   return { ...fixture, maintain: () => runSessionColdStorageMaintenance({ config }) };
 }
+
+it("skips archive preparation for recent chats and picks up a newly eligible window", async () => {
+  const root = tempDirs.make("openclaw-cold-recent-");
+  const storePath = path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite");
+  databasePaths.push(storePath);
+  const { options } = await createSessionColdStorageFixture(storePath);
+  const config = maintenanceConfig(storePath);
+  const prepare = vi.spyOn(archiveWorkers, "prepareSqliteColdArchiveBatch");
+  setTranscriptActivity(options, historicalId, Date.now());
+  setTranscriptActivity(options, currentId, Date.now());
+  await runSessionColdStorageMaintenance({ config });
+  expect(prepare).not.toHaveBeenCalled();
+  setTranscriptActivity(options, historicalId);
+  await expect(runSessionColdStorageMaintenance({ config })).resolves.toMatchObject({
+    archivedTranscripts: 1,
+  });
+});
+
+it.each(["overloaded", "timeout"] as const)(
+  "falls back to archive preparation on idle reader %s but still rejects a draining store",
+  async (code) => {
+    const root = tempDirs.make("openclaw-cold-busy-reader-");
+    const storePath = path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite");
+    databasePaths.push(storePath);
+    await createSessionColdStorageFixture(storePath);
+    const config = maintenanceConfig(storePath);
+    const prepare = vi.spyOn(archiveWorkers, "prepareSqliteColdArchiveBatch");
+    const createReaders = historyReaders.createSessionHistoryWorkerReaders;
+    const unavailable = new WorkerTaskError("store draining", "unavailable");
+    const probe = vi
+      .fn<ReturnType<typeof createReaders>["isColdStoreIdle"]>()
+      .mockRejectedValueOnce(unavailable)
+      .mockRejectedValueOnce(new WorkerTaskError("reader busy", code));
+    vi.spyOn(historyReaders, "createSessionHistoryWorkerReaders").mockImplementation((run) => ({
+      ...createReaders(run),
+      isColdStoreIdle: probe,
+    }));
+
+    await expect(runSessionColdStorageMaintenance({ config })).rejects.toBe(unavailable);
+    expect(prepare).not.toHaveBeenCalled();
+    await expect(runSessionColdStorageMaintenance({ config })).resolves.toMatchObject({
+      archivedTranscripts: 1,
+    });
+    expect(prepare).toHaveBeenCalled();
+  },
+);
 
 type Fixture = Awaited<ReturnType<typeof createFixture>>;
 

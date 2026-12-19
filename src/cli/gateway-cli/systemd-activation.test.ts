@@ -7,6 +7,7 @@ import {
   classifyAgentDatabaseFailure,
   createAgentDatabaseInspectionRefusal,
 } from "../../state/agent-database-admission.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { resolveGatewayStartupFailureExitCode } from "./startup-maintenance.js";
 import { prepareSystemdGatewayActivation } from "./systemd-activation.js";
 
@@ -77,10 +78,7 @@ describe("prepareSystemdGatewayActivation", () => {
     });
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreMocksAndEnvs);
 
   it("migrates healthy stores past a corrupt agent but still stops on other refusals", async () => {
     const corrupt = classifyAgentDatabaseFailure(
