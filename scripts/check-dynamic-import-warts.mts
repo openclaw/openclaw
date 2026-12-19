@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 
-// Advises on ineffective or suspicious dynamic import patterns.
 import path from "node:path";
-import * as ts from "typescript/unstable/ast";
+import * as ts from "typescript/ast";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import {
   collectFileViolations,
@@ -10,38 +9,13 @@ import {
   toLine,
   visitModuleSpecifiers,
 } from "./lib/ts-guard-utils.mts";
+import { isTypeOnlyModuleReference } from "./lib/type-only-module-reference.mts";
 
 const repoRoot = resolveRepoRoot(import.meta.url);
 const defaultRoots = [path.join(repoRoot, "src"), path.join(repoRoot, "extensions")];
 
 type DynamicImportAdvisory = { line: number; reason: string };
 type ImportLines = Map<string, [number, ...number[]]>;
-
-function isTypeOnlyImportDeclaration(node: ts.ImportDeclaration) {
-  const clause = node.importClause;
-  return Boolean(
-    clause &&
-    (clause.phaseModifier === ts.SyntaxKind.TypeKeyword ||
-      (!clause.name &&
-        clause.namedBindings &&
-        ts.isNamedImports(clause.namedBindings) &&
-        clause.namedBindings.elements.length > 0 &&
-        clause.namedBindings.elements.every((element) => element.isTypeOnly))),
-  );
-}
-
-function isTypeOnlyExportDeclaration(node: ts.ExportDeclaration) {
-  const clause = node.exportClause;
-  return (
-    node.isTypeOnly ||
-    Boolean(
-      clause &&
-      ts.isNamedExports(clause) &&
-      clause.elements.length > 0 &&
-      clause.elements.every((element) => element.isTypeOnly),
-    )
-  );
-}
 
 function isExecuteDeclaration(node: ts.Node) {
   if (
@@ -94,10 +68,7 @@ export function findDynamicImportAdvisories(
   };
 
   visitModuleSpecifiers(sourceFile, ({ kind, node, specifier }) => {
-    if (
-      (ts.isImportDeclaration(node) && !isTypeOnlyImportDeclaration(node)) ||
-      (ts.isExportDeclaration(node) && !isTypeOnlyExportDeclaration(node))
-    ) {
+    if ((kind === "import" || kind === "export") && !isTypeOnlyModuleReference(node)) {
       addLine(staticRuntimeImports, specifier, toLine(sourceFile, node));
     }
 
@@ -136,8 +107,10 @@ export function findDynamicImportAdvisories(
   return advisories;
 }
 
-function collectDynamicImportAdvisories() {
-  return collectFileViolations({
+export async function main(argv = process.argv.slice(2)) {
+  const fail = argv.includes("--fail");
+  const json = argv.includes("--json");
+  const advisories = await collectFileViolations({
     repoRoot,
     sourceRoots: defaultRoots,
     extraTestSuffixes: [".suite.ts"],
@@ -147,12 +120,6 @@ function collectDynamicImportAdvisories() {
         ? []
         : findDynamicImportAdvisories(content, filePath, sourceFile),
   });
-}
-
-export async function main(argv = process.argv.slice(2)) {
-  const fail = argv.includes("--fail");
-  const json = argv.includes("--json");
-  const advisories = await collectDynamicImportAdvisories();
 
   if (json) {
     console.log(JSON.stringify({ advisories }, null, 2));

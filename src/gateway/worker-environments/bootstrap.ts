@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
-import { PROCESS_NODE_VERSION_CHECK } from "../../../node-version.mjs";
+import {
+  PROCESS_NODE_VERSION_CHECK,
+  SUPPORTED_NODE_VERSION_RANGE,
+} from "../../../node-version.mjs";
 import {
   type WorkerAdmissionHandshake,
   WORKER_PROTOCOL_MAX_FEATURE_LENGTH,
@@ -48,13 +51,19 @@ const BUNDLE_HASH_PATTERN = /^[a-f0-9]{64}$/u;
 const NPM_INTEGRITY_PATTERN = /^sha512-[A-Za-z0-9+/]{86}==$/u;
 
 const NODE_RUNTIME_CHECK_JS = String.raw`const parse = (value) => /^(\d+)\.(\d+)\.(\d+)$/.exec(value)?.slice(1).map(Number); const atLeast = (version, floor) => version[0] > floor[0] || (version[0] === floor[0] && (version[1] > floor[1] || (version[1] === floor[1] && version[2] >= floor[2])));
-const nodeSafe = ${PROCESS_NODE_VERSION_CHECK};
-if (!nodeSafe) process.exit(1);
-try { const { DatabaseSync } = require("node:sqlite"); const db = new DatabaseSync(":memory:");
-  const sqlite = parse(String(db.prepare("SELECT sqlite_version() AS version").get()?.version ?? ""));
-  db.close(); if (!sqlite) process.exit(1);
-  const sqliteSafe = atLeast(sqlite, [3, 51, 3]) || (sqlite[0] === 3 && ((sqlite[1] === 50 && sqlite[2] >= 7) || (sqlite[1] === 44 && sqlite[2] >= 6)));
-  process.exit(sqliteSafe ? 0 : 1); } catch { process.exit(1); }`;
+function checkRuntime() {
+  const nodeSafe = ${PROCESS_NODE_VERSION_CHECK};
+  if (!nodeSafe) return 1;
+  const { DatabaseSync } = require("node:sqlite");
+  const db = new DatabaseSync(":memory:");
+  try {
+    const sqlite = parse(String(db.prepare("SELECT sqlite_version() AS version").get()?.version ?? ""));
+    if (!sqlite) return 1;
+    const sqliteSafe = atLeast(sqlite, [3, 51, 3]) || (sqlite[0] === 3 && ((sqlite[1] === 50 && sqlite[2] >= 7) || (sqlite[1] === 44 && sqlite[2] >= 6)));
+    return sqliteSafe ? 0 : 1;
+  } finally { db.close(); }
+}
+try { process.exitCode = checkRuntime(); } catch { process.exitCode = 1; }`;
 
 const RECEIPT_MATCH_JS = String.raw`const fs = require("node:fs");
 try {
@@ -67,16 +76,15 @@ try {
     Array.isArray(expected.protocolFeatures) &&
     actual.protocolFeatures.length === expected.protocolFeatures.length &&
     actual.protocolFeatures.every((feature, index) => feature === expected.protocolFeatures[index]);
-  process.exit(
+  process.exitCode =
     shapeMatches &&
       actual.bundleHash === expected.bundleHash &&
       actual.openclawVersion === expected.openclawVersion &&
       featuresMatch
       ? 0
-      : 1,
-  );
+      : 1;
 } catch {
-  process.exit(1);
+  process.exitCode = 1;
 }`;
 
 const VERIFY_ARCHIVE_JS = String.raw`const crypto = require("node:crypto");
@@ -84,9 +92,9 @@ const fs = require("node:fs");
 try {
   const npm = process.argv[3] === "npm";
   const actual = (npm ? "sha512-" : "") + crypto.createHash(npm ? "sha512" : "sha256").update(fs.readFileSync(process.argv[1])).digest(npm ? "base64" : "hex");
-  process.exit(actual === process.argv[2] ? 0 : 1);
+  process.exitCode = actual === process.argv[2] ? 0 : 1;
 } catch {
-  process.exit(1);
+  process.exitCode = 1;
 }`;
 
 const READ_NPM_PACK_FILENAME_JS = String.raw`const fs = require("node:fs");
@@ -95,11 +103,11 @@ try {
   const value = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
   const filename = Array.isArray(value) && value.length === 1 ? value[0]?.filename : undefined;
   if (typeof filename !== "string" || !filename || path.basename(filename) !== filename) {
-    process.exit(1);
+    throw new Error("invalid npm pack filename");
   }
   process.stdout.write(filename);
 } catch {
-  process.exit(1);
+  process.exitCode = 1;
 }`;
 
 const WORKER_ARTIFACT_PATHS_JS = `const artifactPaths = ${JSON.stringify(WORKER_BUNDLE_ARTIFACT_PATHS)};
@@ -111,7 +119,6 @@ const selected = fs.readFileSync(process.argv[1], "utf8").split("\n").filter((en
 if (selected.length !== 1) throw new Error("missing or duplicate packaged worker bundle archive");
 process.stdout.write(selected.join("\n") + "\n");`;
 
-// Recompute the gateway's canonical flat file manifest before a receipt can attest to it.
 const VERIFY_INSTALL_JS = String.raw`const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -168,10 +175,10 @@ try {
   for (const entry of entries) {
     hash.update(entry.path + separator + entry.mode.toString(8) + separator + entry.size + separator + entry.sha256 + separator);
   }
-  process.exit(hash.digest("hex") === expected ? 0 : 1);
+  process.exitCode = hash.digest("hex") === expected ? 0 : 1;
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
-  process.exit(1);
+  process.exitCode = 1;
 }`;
 
 const ENSURE_PRIVATE_DIRECTORY_SH = String.raw`ensure_private_directory() {
@@ -436,7 +443,6 @@ type WorkerBootstrapRequest = {
   ssh: WorkerSshEndpoint;
   artifact: WorkerInstallationArtifact;
   operationId: string;
-  /** Provider endpoint host key copied by the gateway bootstrap adapter. */
   pinnedHostKey?: string;
 };
 
@@ -580,7 +586,7 @@ function parsePreflight(
   }
   if (matchesCommandFailure(result, NODE_UNSUPPORTED_EXIT_CODE, NODE_UNSUPPORTED_MARKER)) {
     throw new Error(
-      "Worker bootstrap requires Node 24.16.0+ or 26.1.0+ with WAL-reset-safe SQLite on the leased host; install a supported Node runtime in the provider setup phase and retry",
+      `Worker bootstrap requires Node ${SUPPORTED_NODE_VERSION_RANGE.replace(" || ", ", or ")} with WAL-reset-safe SQLite on the leased host; install a supported Node runtime in the provider setup phase and retry`,
     );
   }
   if (!isSuccess(result)) {
@@ -603,7 +609,6 @@ function parsePreflight(
   return { action: "install", path: normalizedPath };
 }
 
-/** Installs one exact worker artifact over SSH and returns its admission receipt. */
 export async function bootstrapWorker(
   request: WorkerBootstrapRequest,
   dependencies: WorkerBootstrapDependencies,
@@ -658,7 +663,6 @@ export async function bootstrapWorker(
     assertCurrent();
     const preflight = parsePreflight(preflightResult, receipt, uploadFilename);
     if (preflight.action === "current") {
-      // A validated current response already removed this operation's upload in preflight.
       needsUploadCleanup = false;
       return preflight.receipt;
     }
@@ -721,7 +725,6 @@ export async function bootstrapWorker(
     return parseReceiptJson(output.payload, receipt);
   } finally {
     if (needsUploadCleanup) {
-      // One operation reuses this upload across candidate attempts; only terminal cleanup removes it.
       await cleanupRemoteUpload({
         prepared,
         bundleHash: receipt.bundleHash,

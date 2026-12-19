@@ -1,7 +1,7 @@
-import { applySessionEntryPatchInDatabase } from "../../config/sessions/session-accessor.sqlite-entry-mutation.js";
+import { writeSessionEntryPatchInDatabase } from "../../config/sessions/session-accessor.sqlite-entry-mutation.js";
 import { readSessionEntrySelectionSnapshot } from "../../config/sessions/session-accessor.sqlite-entry-store.js";
-import { prepareSessionEntryReplacementPublication } from "../../config/sessions/session-accessor.sqlite-replacement-state.js";
-import { assertCanonicalSessionKeyWrite } from "../../config/sessions/session-canonical-key.js";
+import { prepareSessionEntryReplacementPublication } from "../../config/sessions/session-accessor.sqlite-replacement-publication.js";
+import { assertCanonicalSessionKeyWrite } from "../../config/sessions/session-canonical-row.js";
 import { mergeSessionEntry } from "../../config/sessions/types.js";
 import { deferSqliteWorkerCommitReceipt } from "../../infra/sqlite-worker-operation-admission.js";
 import {
@@ -15,13 +15,11 @@ import type {
   AcpSessionEntryMutationResult,
 } from "./session-meta-entry.types.js";
 
-/** Finite ACP field changes use the canonical entry kernel and its commit publication. */
 export function mutateAcpSessionEntryInWorker(
   opened: OpenClawAgentDatabase,
   options: OpenClawAgentDatabaseOptions,
   input: AcpSessionEntryMutationInput,
   admit: (stage: "transaction" | "commit", publication?: unknown) => void,
-  ownReceipt = true,
 ): AcpSessionEntryMutationResult {
   assertCanonicalSessionKeyWrite(input.sessionKey, input.agentId);
   return runOpenClawAgentWriteTransaction(
@@ -30,7 +28,7 @@ export function mutateAcpSessionEntryInWorker(
         throw new Error("ACP entry mutation lost its canonical database owner");
       }
       admit("transaction");
-      const prepared = readSessionEntrySelectionSnapshot(database, input.sessionKey, true);
+      const prepared = readSessionEntrySelectionSnapshot(database, input.sessionKey, true, true);
       const existing = prepared[0]?.entry;
       assertAcpSessionMutationEntry(
         existing,
@@ -42,9 +40,7 @@ export function mutateAcpSessionEntryInWorker(
       const base = existing ?? (mutation.kind === "touch" ? mutation.fallbackEntry : undefined);
       if (!base) {
         const result = { entry: null };
-        if (ownReceipt) {
-          deferSqliteWorkerCommitReceipt(database.db, { kind: "acp-entry-mutation", result });
-        }
+        deferSqliteWorkerCommitReceipt(database.db, { kind: "acp-entry-mutation", result });
         admit("commit");
         return result;
       }
@@ -53,12 +49,8 @@ export function mutateAcpSessionEntryInWorker(
           ? mergeSessionEntry(base, { updatedAt: mutation.updatedAt })
           : structuredClone(base);
       delete next.acp;
-      const changed = applySessionEntryPatchInDatabase(database, {
-        operationLabel: "session-entry.patch",
-        validateCanonicalKeys: false,
-        readSnapshot: (current) =>
-          readSessionEntrySelectionSnapshot(current, input.sessionKey, true),
-        prepared,
+      const changed = writeSessionEntryPatchInDatabase(database, {
+        fresh: prepared,
         sessionKey: input.sessionKey,
         writeBase: base,
         next,
@@ -74,12 +66,11 @@ export function mutateAcpSessionEntryInWorker(
               membershipInvalidatedKeys: [],
             },
             database,
+            { postimages: changed.postimages },
           )
         : undefined;
       const result = { entry: changed.entry, ...(publication ? { publication } : {}) };
-      if (ownReceipt) {
-        deferSqliteWorkerCommitReceipt(database.db, { kind: "acp-entry-mutation", result });
-      }
+      deferSqliteWorkerCommitReceipt(database.db, { kind: "acp-entry-mutation", result });
       admit("commit", publication);
       return result;
     },

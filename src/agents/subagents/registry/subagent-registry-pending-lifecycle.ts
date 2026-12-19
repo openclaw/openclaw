@@ -7,6 +7,7 @@ import {
 } from "./subagent-lifecycle-events.js";
 import { getCurrentSubagentRunOwner } from "./subagent-registry-memory.js";
 import type { SubagentCompletionRequest, SubagentRunRecord } from "./subagent-registry.types.js";
+import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 
 const PENDING_LIFECYCLE_TERMINAL_TTL_MS = 5 * 60_000;
 
@@ -42,18 +43,13 @@ export function createPendingLifecycleScheduler(params: {
     pendingByRunId.delete(runId);
   }
 
-  function clearAll() {
-    pendingByRunId.forEach(({ timer }) => clearTimeout(timer));
-    pendingByRunId.clear();
-  }
-
   const canComplete = (
     kind: PendingLifecycleKind,
     entry: SubagentRunRecord,
     expected: SubagentRunRecord,
   ) =>
     entry.execution.startedAt === expected.execution.startedAt &&
-    entry.pauseReason !== "sessions_yield" &&
+    !isSubagentPausedByYield(entry) &&
     entry.execution.outcome?.status !== "ok" &&
     (kind !== "error" || entry.endedReason !== SUBAGENT_ENDED_REASON_COMPLETE);
 
@@ -79,7 +75,7 @@ export function createPendingLifecycleScheduler(params: {
         const current = getCurrentSubagentRunOwner(params.runs, pending.expectedEntry);
         return (
           current !== undefined &&
-          current.pauseReason !== "sessions_yield" &&
+          !isSubagentPausedByYield(current) &&
           (publication
             ? current.endedReason === publication.endedReason &&
               isDeepStrictEqual(current.execution, publication.execution)
@@ -90,12 +86,10 @@ export function createPendingLifecycleScheduler(params: {
         {
           runId: entry.runId,
           expectedEntry: entry,
-          // Yield or retry-start can commit after this timer fires, before terminal admission.
           recoveryCurrent: {
             prepare: async () => isCurrent(),
             isHostCurrent: isCurrent,
             onPublished: ({ execution, endedReason }) => {
-              // Deadline normalization can change a cancellation into this owner's timeout.
               publication = { execution, endedReason };
             },
           },
@@ -121,7 +115,7 @@ export function createPendingLifecycleScheduler(params: {
         pending.cancellation ? "lifecycle-cancellation-grace" : `lifecycle-${kind}-grace`,
       );
     }, AGENT_RUN_TERMINAL_RETRY_GRACE_MS);
-    timer.unref?.();
+    timer.unref();
     pendingByRunId.set(scheduleParams.runId, { ...scheduleParams, kind, timer });
   }
 
@@ -140,7 +134,10 @@ export function createPendingLifecycleScheduler(params: {
     },
     clearError: (runId: string) => clearKind(runId, "error"),
     clearTimeout: (runId: string) => clearKind(runId, "timeout"),
-    clearAll,
+    clearAll() {
+      pendingByRunId.forEach(({ timer }) => clearTimeout(timer));
+      pendingByRunId.clear();
+    },
     scheduleCancellation: (scheduleParams: Parameters<typeof schedule>[1]) =>
       schedule("error", { ...scheduleParams, cancellation: true }),
     scheduleError: (scheduleParams: Parameters<typeof schedule>[1]) =>

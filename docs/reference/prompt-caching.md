@@ -4,58 +4,128 @@ title: "Prompt caching"
 read_when:
   - You want to reduce prompt token costs with cache retention
   - You need per-agent cache behavior in multi-agent setups
-  - You are tuning heartbeat and cache-ttl pruning together
+  - You are tuning automation cadence and cache-ttl pruning together
 ---
 
-Prompt caching lets a model provider reuse an unchanged prompt prefix (system/developer instructions, tool definitions, other stable context) across turns instead of reprocessing it every request. This cuts token cost and latency on long-running sessions with repeated context.
+Prompt caching lets a model provider reuse an unchanged prompt prefix (system instructions, tool definitions, earlier history) across turns instead of processing it again. It cuts token cost and latency on long sessions.
 
-OpenClaw normalizes provider usage into `cacheRead` and `cacheWrite` wherever the upstream API exposes those counters. Usage summaries (`/status` and similar) fall back to the last transcript usage entry when the live session snapshot lacks cache counters; a nonzero live value always wins over the fallback.
+OpenClaw normalizes provider usage into `cacheRead` and `cacheWrite` wherever the upstream API exposes those counters. OpenAI-compatible routes accept both nested `prompt_tokens_details.cached_tokens` and top-level `cached_tokens`. Usage summaries (`/status` and similar) fall back to the last transcript usage entry when the live session snapshot has no cache counters; a nonzero live value wins. When a provider omits cache counters, its hit rate is unknown, not zero. Cache hit rates leave out calls without a cache read count, but their tokens and cost still count toward usage totals.
 
-Provider references:
-
-- [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)
-- [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)
+Provider references: [Anthropic prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching), [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching).
 
 ## Keep model settings stable
 
-Prompt-cache reuse depends on provider request configuration as well as prompt
-text. Changing the model always starts a different cache lineage. Changing the
-thinking or reasoning level can also invalidate reuse even when the prompt and
-model stay the same. Supported native OpenAI Responses requests preserve the
-original effort and append turn-scoped configuration controls, including after
-transport expiry or a Gateway restart when saved replay metadata and history
-still match. See [OpenAI reasoning changes](/providers/openai). Other OpenAI
-models or incompatible modes can still reprocess the full prefix. Anthropic
-likewise documents cache invalidation when its thinking budget, effort, or mode
-changes.
+Cache reuse depends on request configuration as well as prompt text. Changing the model always starts a new cache lineage. Changing the thinking or reasoning level can also invalidate reuse; Anthropic documents this for thinking budget, effort, and mode changes. Supported native OpenAI Responses requests keep the original effort and append turn-scoped controls instead (see [OpenAI](/providers/openai)); other OpenAI models or modes can reprocess the full prefix.
 
-If cache continuity matters, choose the model and thinking level when creating
-the session and keep both stable. Start a new session for a planned change.
-Invalidating reuse means the next request misses that cached state; it does not
-necessarily delete the provider's older cache entry before its normal expiry.
+If cache continuity matters, choose the model and thinking level when you create the session and keep them. Start a new session for a planned change. A miss does not delete the provider's older cache entry before its normal expiry.
+
+## Stable tools between turns
+
+The tool set and every tool definition are fixed at the first request of a prompt series, whatever starts a later turn (user, cron, wake, subagent completion, or restart recovery). Per-turn limits refuse a call instead of removing the tool from the list:
+
+- The `nodes` tool lists allowed SSH machines in its `status` result. Adding or removing a machine leaves the tool definition unchanged.
+- Tool Search settings (`tools.toolSearch` on or off, any `mode`, `include`, or `exclude`) and Code Mode do not change the list between turns.
+- `message` is listed on every turn of a session that has a supported source or a configured messaging route. A turn whose delivery or tool policy does not allow it refuses the call with a visible message. A session with neither, such as `openclaw agent --local` without channels, omits it. Its description and schema follow the session's channel, bound account, and configured bindings, not the current turn's source.
+- A run's `toolsAllow` (scheduled runs, queued follow-ups, cross-session events) and group `tools` / `toolsBySender` policy keep tools listed and refuse calls they do not allow, including calls through `dispatch_action`. A group or sender deny of an MCP tool (`bundle-mcp`, `group:plugins`, `<server>__*`, or the exact tool name) keeps the server connected and refuses that sender's calls. The first narrowed turn waits for those servers to list their tools. CLI backends and the Codex harness still connect only the servers the current turn allows.
+- Tools that need a client capability (`screen`, plugin tools with `requiredClientCaps`) and `ask_user` are listed on every turn. A turn that lacks the capability refuses the call and names it. Their definitions do not depend on the requesting client: `show_widget` and `screen` keep the same guidance on a client such as the TUI.
+- The deferred MCP tool directory is part of the system prompt, not the `tool_search` definition. MCP servers that connect, disconnect, or change tools later reach the model as an appended prompt update. With `agents.defaults.experimental.usageRankedToolIndex`, a server that reconnects keeps its tools' learned rank, so the directory returns to the same text. A change to a requester's MCP listing starts a new series.
+- With Tool Search or Code Mode active, `computer` and `github_publish` can stay deferred for the whole series. Code Mode keeps its `exec` and `wait` schemas stable when the catalog changes; a changed callable index arrives as an appended prompt update.
+- The automations definition depends only on `tools.gatewayPolicy.automations.scope`, `allowCommandJobs`, `cron.triggers.enabled`, and whether the session is a job-scoped automation session. Each call is then checked against the turn's own authority. `scope: "caller"` keeps the narrower schema.
+
+An invited participant's turn lists the owner's tools, so switching between owner and participant keeps the cache. A call outside the participant's limit (including through Tool Search) is refused with a message that says whether the session creator can grant that tool. Under the QuickJS Code Mode executor, a participant turn reuses the owner's Code Mode list once an owner turn started it and it covers the participant's tools. Under the default `node` executor, or without QuickJS, participant turns run without Code Mode, so the owner and a participant see different lists. An isolated cron run starts its own series with only the tools allowed for that run; `/btw` and Side chat questions fork the session and reuse its series.
+
+A tool already in the pinned list keeps its pinned definition. If a turn builds it with a different description or schema, the pinned definition is sent, calls are validated against it, and the Gateway logs `tool definition differs from the session pin` once per session and tool. The new definition applies after compaction, `/new` or `/reset`, a model or route change, or a tool policy change. Listing a tool never grants it: execution gates still check each call against the current turn.
+
+Per-turn facts (delivery instructions, exec and elevated state, watched groups, `sessions_send` results) travel beside the current turn, so channel, heartbeat, and inter-session turns share one prefix. `sessions_send` turns and subagent completions run on the internal channel, and exec completions keep their producer's route, yet the system prompt still describes the session's recorded conversation, including its group activation and reply visibility; the turn's runtime context decides delivery. Settled-turn finalization after a `NO_REPLY` turn resends the last request with `tool_choice: none` on OpenAI Responses and Anthropic Messages.
+
+## Keep replayed tool results stable
+
+OpenClaw applies the same image sanitization and tool-result text cap on first send and on replay, so later turns replay the same bytes. When a preflight check predicts overflow, OpenClaw caps results from the current batch or compacts history; it does not truncate already-sent results. Recovery after an actual provider rejection can still truncate them. OpenAI Chat Completions keeps valid native tool-call IDs on replay.
+
+OpenAI requests use one cache key per agent, provider, API, base URL, model, and auth profile unless the caller supplies an explicit key. A new session on the same route and credential reads the system prompt and tools the previous session cached.
+
+## Warm compaction requests
+
+Automatic compaction at a request boundary sends its summary request as the session's next normal request: the same system prompt, tools, `tool_choice`, output limit, thinking settings, cache key, and history, plus one appended user item asking for the summary. The provider reads the cached prefix instead of a separate summarizer prompt. On routes without caching it costs ordinary input.
+
+This applies on every built-in route except sessions whose compaction belongs to a context engine, and memory-flush turns. Manual `/compact` and overflow recovery send a separate summary request. See [Compaction](/concepts/compaction#when-compaction-runs).
+
+## Idle keep-warm
+
+When an interactive session goes idle with a large cached prompt, the Gateway sends one read-only prewarm shortly before the provider's cache lifetime ends. The prewarm is the session's own next request with one trailing placeholder item, sent so the provider generates no output:
+
+- Anthropic Messages (direct API, setup-token, compatible proxies, GitHub Copilot Claude): `max_tokens: 0` without streaming.
+- OpenAI Responses: `prompt_cache_options.prewarm: true`, with the session's lifetime. With a live `previous_response_id` chain it sends only the placeholder; otherwise the full history.
+- Chat Completions (OpenRouter, Moonshot, and other compatible routes): an output cap of 1 token.
+
+The prewarm restarts the cache lifetime. Nothing is written to the transcript; usage is recorded as a background `model.usage` diagnostic.
+
+A session gets prewarms only when all of these hold:
+
+- The route has a known cache lifetime from 5 minutes to one hour: OpenAI Responses on the native API (30 minutes, GPT-5.6 and later), the cache-write tier the session's responses reported (5 minutes or 1 hour, which covers Anthropic markers on any route), or a lifetime the provider plugin declares (Kimi on Moonshot's API, 5 minutes). Routes whose cache outlives an idle half hour (DeepSeek, Z.AI GLM, xAI Grok) and the 12-hour OpenAI lifetime need none. Gemini, ChatGPT sign-in, third-party open-model hosts, Kimi through OpenRouter, Vertex, and local models get none.
+- The transport can send a prewarm (Anthropic Messages, OpenAI Responses, or Chat Completions). Bedrock Converse and Chat Completions on the native OpenAI API get none. `cacheRetention: "none"` gets none.
+- The session runs on the embedded OpenClaw runtime (not Codex or Agents API).
+- Fast mode is not `auto`, and the request would not ask for OpenAI's `ultrafast` service tier.
+- The request does not use Anthropic budget thinking, a forced tool, or structured output. On Chat Completions routes any reasoning setting blocks the prewarm.
+- The last reply settled on the current route with no compaction, reset, or model change after it, its prompt was at least 50,000 tokens, and it is below the compaction threshold. A successful `sessions_yield` handoff counts as settled once every tool call in that batch has its result (prewarms only, no idle summary); a yield that found nothing to wait on, deferred, or failed does not. A running tool call does not.
+- A person used the session within one cache lifetime of its last request. Automation runs, subagents, and ACP sessions get none, except that sessions eligible for an [idle summary](#idle-summary) get prewarms whatever started their last turn (not subagent, cron-run, ACP, or internal sessions).
+
+Prewarms stop when the user sends a message, after a miss (the prewarm read less than half the prompt, wrote more than it read, or generated more than 16 output tokens), after an error (15-minute provider pause), after 12 hours, and after a budget that keeps all prewarms below half the cost of one cache rewrite: `(write − read) / (2 × read)` prices relative to input, at most 24, or 3 when the route has no prices. A prewarm that cannot leave 10 seconds before expiry sends nothing.
+
+When a session with a settled prompt of at least 50,000 tokens is ruled out, the Gateway logs `Prompt cache keep-warm skipped` at info with the reason and a session-key hash, once per reason: `route changed`, `fast mode auto`, `model unavailable`, `near context limit`, `no known warmable lifetime`, `prewarm unsupported on the ultrafast tier`, `prewarm unsupported on this route`, or `not interactive`. A failed prewarm logs a warning.
+
+The schedule survives a Gateway restart, and cache-TTL pruning treats a prewarm as a cache touch. The Control UI counts down to the cache expiry in the context ring's Usage table and in `/usage`.
+
+Set `agents.defaults.promptCacheKeepWarm: false` to turn it off.
+
+### Idle summary
+
+Idle summaries are on by default. Turn them off in the Control UI under **Settings → Agents → Advanced settings → Defaults → Compaction → Idle compaction**, or in config:
+
+```json5
+{
+  agents: {
+    defaults: {
+      compaction: { idle: false },
+    },
+  },
+}
+```
+
+With it on, a session whose last prompt was at least 150,000 tokens ends its prewarm series with a summary instead of a third prewarm. The summary is a [warm compaction request](#warm-compaction-requests) sent as a background fork with `tool_choice: none`; no separate cold summary is ever sent. The fork reuses the session's runtime context without refreshing live facts such as the current date. Right after it, while the cache is warm, the session runs its [memory flush](/concepts/compaction#memory-flush). The summary is stored on the session row, so a restart or update keeps it.
+
+At the session's next request:
+
+- **The cache has expired:** OpenClaw commits the summary as an automatic compaction and sends the request on the compacted history. The Gateway logs `Idle compaction applied` with `precomputed: true`.
+- **The cache is still warm:** the summary is discarded and the request reads the full cached history.
+
+The summary is also discarded if the session moved on (another reply, compaction, reset, or model or route change).
+
+When no summary can be applied, a cold return of a session whose last prompt was at least 150,000 tokens gets a bounded [context handoff view](/concepts/model-failover#history-after-a-switch) instead of the whole history, but only when the view cuts the history it would otherwise replay by at least 15%. A session that returns again soon after an idle view, with little new history, replays that view and the turns since it rather than building a new one that saves only the recent growth. The view itself compacts nothing; the Gateway logs `idle return view for`, and the Control UI marks the turn `Idle compacted` with the prompt size before (recorded with the view from the last reply) and after (the returning reply's own prompt). Replies recorded without the before size show the plain label. When the session's latest prompt is again at least 150,000 tokens and it is otherwise eligible, its next idle period keeps that view warm and writes the idle summary from the view, so the following cold return applies `Idle compaction applied` and the view ends instead of being rebuilt. Of the messages it summarizes, the summary newly quotes only yours since that cold return, whose turns the view holds whole; quotes an earlier checkpoint already carried stay, and other earlier messages stay in the saved transcript, where the model can still look them up. Warm returns, smaller prompts, turns that ended waiting on tools or subagents, operator forks, and cron runs keep the full history. Turning off `compaction.idle` or `compaction.enabled` stops new idle views; an open view stays until the next compaction or model switch. A session whose history window is cut by another model's switch view, the channel history limit, or `agents.defaults.compaction.maxActiveTranscriptBytes` gets prewarms but no idle summary if interactive, and neither if automation-driven.
+
+Edge cases:
+
+- A request on another model keeps a summary held for the previous model: a direct API model that took over reads it, read-only, as the prefix of its switch view. Only the model the summary was written for can commit it.
+- If applying a held summary fails, the Gateway keeps it for the next eligible request and reloads the transcript first. A failed reload stops the request; rewritten history invalidates the summary.
+- Turning `compaction.idle` off discards a held summary at the next request; turning it back on before then keeps it.
+
+Idle summaries follow the same off switches as compaction: `compaction.idle: false`, `agents.defaults.promptCacheKeepWarm: false`, `agents.defaults.compaction.enabled: false`, or a selected [context engine](/concepts/context-engine). Direct chats skip idle summaries while a memory plugin with its own provider (such as Knowledge) holds the memory slot.
 
 ## Primary knobs
 
 ### Worker turns
 
-Gateway-proxied worker inference uses the same OpenAI cache-key derivation as local
-turns: an explicit Gateway key takes precedence; otherwise the key combines the
-session ID with the authoritative transcript's reset and compaction boundary count.
-The Gateway retains these facts with the admitted turn, rather than accepting a
-worker-provided cache key or deriving one from trimmed replay history.
-
-Delivered worker skills use stable session-scoped, content-addressed paths and a
-deterministic catalog order. Unchanged skills therefore keep the system prompt
-prefix stable between turns. Skill refreshes still deliver current verified bytes;
-a content change intentionally changes that skill's path. Worker and local prompts
-remain different in scope: workers load bounded workspace `AGENTS.md` and the
-Gateway's supplied instructions with their restricted tool set. Moving a session
-between runtimes or workspaces can still invalidate its cached prefix.
+Gateway-proxied worker inference uses the same OpenAI cache-key derivation as local turns: an explicit Gateway key wins; otherwise the key combines the session ID with the transcript's reset and compaction count. Unchanged delivered worker skills keep the prefix stable. Moving a session between runtimes or workspaces can still invalidate it.
 
 ### `cacheRetention`
 
-Values: `"none" | "short" | "long"`. Configurable as a global default, per model, and per agent.
-`"standard"` is not an alias; use `"short"` for the provider's default cache window. Invalid values are ignored with a warning.
+| Value     | Meaning                                                |
+| --------- | ------------------------------------------------------ |
+| `"none"`  | Send no cache markers, keys, or lifetime fields.       |
+| `"short"` | The provider's default cache window (often 5 minutes). |
+| `"long"`  | A longer window where the provider supports one.       |
+
+Configurable as a global default, per model, and per agent. `"standard"` is not an alias. Invalid values are ignored with a warning.
 
 ```yaml
 agents:
@@ -79,11 +149,9 @@ Merge order (later wins):
 3. `agents.entries.*.models["provider/model"].params` - agent-specific per-model override
 4. `agents.entries.*.params` - agent-wide override, matched by agent id
 
-Source: `src/agents/embedded-agent-runner/extra-params.ts` (`resolveExtraParams`).
-
 ### `contextPruning.mode: "cache-ttl"`
 
-Prunes old tool-result context after the cache TTL window elapses, so a post-idle request does not re-cache oversized history.
+Prunes old tool-result context after the cache TTL elapses, so a post-idle request does not re-cache oversized history.
 
 ```yaml
 agents:
@@ -93,198 +161,149 @@ agents:
       ttl: "1h"
 ```
 
-See [Session pruning](/concepts/session-pruning) for full behavior.
+See [Session pruning](/concepts/session-pruning).
 
-### Heartbeat keep-warm
+<a id="heartbeat-keep-warm" />
 
-Heartbeat can keep cache windows warm and reduce repeated cache writes after idle gaps. Configurable globally (`agents.defaults.heartbeat`) or per agent (`agents.entries.*.heartbeat`).
+### Scheduled cache reuse
 
-```yaml
-agents:
-  defaults:
-    heartbeat:
-      every: "55m"
+An agent-turn automation on the same persistent session can keep its prefix warm between useful checks; isolated jobs start a new session each time. For one-hour retention, adjust the job's schedule:
+
+```bash
+openclaw automations edit <job-id> --every 55m
 ```
+
+Each run costs tokens, and active hours or idle-only admission can delay it beyond the cache window. See [Automations](/automation/cron-jobs) and [Heartbeat migration](/gateway/heartbeat).
 
 ## Provider behavior
 
 ### Anthropic (direct API and Vertex AI)
 
-- When caching is enabled and the route supports tool cache control, the tool prefix is checkpointed separately from the system prompt.
-- `cacheRetention` is supported for `anthropic` and `anthropic-vertex` providers, and for Claude models on `amazon-bedrock` and custom `anthropic-messages`-compatible endpoints when `cacheRetention` is set explicitly.
-- When unset, OpenClaw seeds `cacheRetention: "short"` for direct Anthropic (`anthropic` and `anthropic-vertex` providers only; other Anthropic-family routes require an explicit value).
-- Native Anthropic Messages responses expose `cache_read_input_tokens` and `cache_creation_input_tokens`, mapped to `cacheRead` and `cacheWrite`.
-- `cacheRetention: "short"` maps to the default 5-minute ephemeral cache. `cacheRetention: "long"` requests the 1-hour TTL (`cache_control: { type: "ephemeral", ttl: "1h" }`) when set explicitly. An implicit/env-driven long retention (`OPENCLAW_CACHE_RETENTION=long` with no explicit `cacheRetention`) only upgrades to the 1-hour TTL on `api.anthropic.com` or Vertex AI (`aiplatform.googleapis.com` / `*-aiplatform.googleapis.com`) hosts; other hosts keep the 5-minute cache.
+- The tool prefix is checkpointed separately from the system prompt where the route supports tool cache control. Up to two conversation checkpoints cover recent user messages or tool results.
+- `cacheRetention` works for `anthropic` and `anthropic-vertex`, and for Claude on `amazon-bedrock` and custom `anthropic-messages` endpoints when set explicitly. When unset, OpenClaw uses `"short"` for `anthropic` and `anthropic-vertex` only.
+- `cache_read_input_tokens` and `cache_creation_input_tokens` map to `cacheRead` and `cacheWrite`.
+- `"short"` uses the 5-minute ephemeral cache. `"long"` requests the 1-hour TTL (`cache_control: { type: "ephemeral", ttl: "1h" }`). `OPENCLAW_CACHE_RETENTION=long` without an explicit `cacheRetention` upgrades to 1 hour only on `api.anthropic.com` and Vertex AI (`aiplatform.googleapis.com` / `*-aiplatform.googleapis.com`) hosts.
 
-Source: `packages/ai/src/transports/anthropic-payload-policy.ts` (`resolveAnthropicEphemeralCacheControl`, `isLongTtlEligibleEndpoint`).
+Keep `short` for requests less than five minutes apart. Choose `long` for longer gaps: writes cost 2× input instead of 1.25×, and reads normally cost 0.1×. The TTL starts when the request begins. Each model has a minimum cacheable token count.
 
 ### DeepInfra
 
-For `anthropic/*` models, the managed and SDK Chat Completions paths use the
-[shared marker layout](#chat-completions-cache-markers). `cacheRetention: "none"`
-disables these markers. By default, both `"short"` and `"long"` use ephemeral markers without
-a TTL override; OpenClaw does not assume one-hour support for this route.
+`anthropic/*` models use the [shared marker layout](#chat-completions-cache-markers). `"none"` disables markers; `"short"` and `"long"` both use ephemeral markers without a TTL override.
 
 ### Model Studio / DashScope (Qwen)
 
-Both Chat Completions builders enable the [shared marker layout](#chat-completions-cache-markers)
-on native or default Model Studio / DashScope routes through
-`compat.cacheControlFormat: "anthropic"`. Explicit model compat settings take
-precedence over detected defaults. Custom proxy endpoints receive no automatic
-format default; set `compat.cacheControlFormat: "anthropic"` explicitly only when
-the proxy supports these markers.
+Native or default Model Studio / DashScope routes use the [shared marker layout](#chat-completions-cache-markers) through `compat.cacheControlFormat: "anthropic"`; explicit model compat settings win. Custom proxies get no default; set `compat.cacheControlFormat: "anthropic"` only if the proxy supports these markers. The schema accepts only `"anthropic"`.
 
-Model Studio includes tool definitions in the system cache and ignores markers on
-tools themselves, so OpenClaw omits that marker on detected native routes.
-Qwen3.5 and later support message-level checkpoints only: splitting the stable and
-volatile system content into blocks does not guarantee independent reuse of the
-stable block. See [Model Studio explicit cache guidance](https://docs.modelstudio.console.alibabacloud.com/en/model-studio/explicit-cache-guide).
-
-Explicit `cacheRetention` values reach this transport without enabling
-`compat.supportsPromptCacheKey`; leave that flag unset because this route does not
-need OpenAI's `prompt_cache_key` or `prompt_cache_retention` fields. With no explicit
-retention, the transport keeps its `"short"` default. Model Studio uses a five-minute
-explicit cache window, so `"long"` keeps ephemeral markers without requesting a
-one-hour TTL.
-
-To disable OpenClaw's explicit markers, set `cacheRetention: "none"`. The current
-`compat.cacheControlFormat` schema accepts only `"anthropic"`, not a disable value;
-omitting it uses the detected default. Alibaba's automatic implicit caching is
-separate and cannot be disabled. Supported models, minimum prompt lengths, and
-cache billing are described in [Model Studio context caching](https://www.alibabacloud.com/help/en/model-studio/context-cache).
+Model Studio caches tool definitions with the system prompt, so OpenClaw puts no marker on tools. Qwen3.5 and later support message-level checkpoints only. Leave `compat.supportsPromptCacheKey` unset. The default retention is `"short"`; `"long"` keeps ephemeral markers without a one-hour TTL. `cacheRetention: "none"` disables OpenClaw's markers; Alibaba's implicit caching cannot be disabled. See [Model Studio context caching](https://www.alibabacloud.com/help/en/model-studio/context-cache) and [explicit cache guidance](https://docs.modelstudio.console.alibabacloud.com/en/model-studio/explicit-cache-guide).
 
 ### OpenAI (direct API)
 
-- Prompt caching is automatic on supported recent models; OpenClaw does not inject block-level cache markers.
-- OpenClaw sends `prompt_cache_key` to keep cache routing stable across turns. Responses and Chat Completions requests to direct `api.openai.com` hosts get this automatically when a session or explicit cache key is available; `compat.supportsPromptCacheKey: false` disables it. OpenAI-compatible proxies (oMLX, llama.cpp, custom endpoints) need `compat.supportsPromptCacheKey: true` in model config to opt in - this is never auto-detected for a proxy.
-- `cacheRetention: "long"` requests `prompt_cache_options: { ttl: "30m" }` for GPT-5.6 and later on both APIs. Earlier native models receive `prompt_cache_retention: "24h"` only for OpenAI's documented extended-retention models: GPT-5.5 / GPT-5.5 Pro, GPT-5.4, GPT-5.2, GPT-5.1 / Codex / Codex Max / Codex Mini / Chat Latest, GPT-5 / Codex, and GPT-4.1 (including dated snapshots). Other earlier native models receive no lifetime field. See [OpenAI cache lifetime](https://developers.openai.com/api/docs/guides/prompt-caching#cache-lifetime).
-- Lifetime fields require both cache-key support and `compat.supportsLongCacheRetention` (true by default; Together AI and Cloudflare profiles disable it). Opted-in proxies use the same GPT-5.6+ TTL mapping and otherwise receive `"24h"`; disable long-retention support if the proxy rejects lifetime fields.
-- `cacheRetention: "short"` sends the key without lifetime fields, leaving the provider's default lifetime in effect. `cacheRetention: "none"` suppresses the key and both lifetime fields; it does not disable OpenAI's automatic prompt caching.
-- Native ChatGPT-backed Responses routes keep the session cache key, honor `none`, and omit both OpenAI lifetime fields.
-- Cache hits surface via `usage.prompt_tokens_details.cached_tokens` (Chat Completions) or `input_tokens_details.cached_tokens` (Responses API), mapped to `cacheRead`.
-- Responses API payloads can also expose `input_tokens_details.cache_write_tokens`, mapped to `cacheWrite` and priced at the model's cache-write rate; Responses payloads that omit the field keep `cacheWrite` at `0`. OpenAI's Chat Completions API does not document or emit a `cache_write_tokens` counter, but OpenClaw still reads `prompt_tokens_details.cache_write_tokens` there for OpenRouter-compatible and DeepSeek-style proxies that report a separate write count.
-- Captured consecutive Responses request bodies retained byte-identical history prefixes, so history rewriting did not explain the observed shortfall. Provider breakpoint placement can affect reported `cacheRead`: OpenAI documents message-end breakpoints for GPT-5.6 and later on the Platform API, while the ChatGPT-backed Responses route was observed to report hits in 1,024-token steps. See [OpenAI live expectations](#openai-live-expectations) below.
-- On Responses routes the whole system prompt, including the volatile suffix below the cache boundary, is sent as `instructions`. A suffix change (date rollover, timezone, elevated level, watched sessions, model identity, Project Memory facts) re-caches from the changed point on the next request; the stable prefix and tools are not split into a separate cached block the way Anthropic checkpoints are. Cache observations report this as a `systemPromptSuffix` change.
+- Caching is automatic on supported models; OpenClaw adds no block-level markers.
+- OpenClaw sends a stable `prompt_cache_key`. Before GPT-5.6 it helps routing; on GPT-5.6 and later it separates cache accounting. Direct `api.openai.com` requests send it automatically; `compat.supportsPromptCacheKey: false` disables it. OpenAI-compatible proxies (oMLX, llama.cpp, custom endpoints) need `compat.supportsPromptCacheKey: true` to opt in; it is never auto-detected. Remove it if requests fail with HTTP 400 or 422.
+- `/status` shows `cache key: not sent` after the endpoint when the last completed request to an OpenAI-style route had no `prompt_cache_key` (route not opted in, `cacheRetention: "none"`, or `compat.supportsPromptCacheKey: false`).
+- `cacheRetention: "long"` requests `prompt_cache_options: { ttl: "30m" }` for GPT-5.6 and later. Earlier models get `prompt_cache_retention: "24h"` only for OpenAI's extended-retention models: GPT-5.5 / GPT-5.5 Pro, GPT-5.4, GPT-5.2, GPT-5.1 / Codex / Codex Max / Codex Mini / Chat Latest, GPT-5 / Codex, and GPT-4.1 (including dated snapshots). See [OpenAI cache lifetime](https://developers.openai.com/api/docs/guides/prompt-caching#cache-lifetime).
+- Lifetime fields need cache-key support and `compat.supportsLongCacheRetention` (default `true`; Together AI and Cloudflare profiles disable it). Opted-in proxies use the GPT-5.6+ mapping and otherwise get `"24h"`.
+- `"short"` sends the key without lifetime fields. `"none"` suppresses the key and lifetime fields; it does not disable OpenAI's automatic caching.
+- ChatGPT-backed Responses routes send the same key, honor `none`, and omit lifetime fields. With the Codex runtime on ChatGPT, each new Codex thread normally starts cold; runs with their own cache key (isolated automations, session forks) send a session id derived from that key, the agent, and the account, so repeated runs of one automation reuse the prefix.
+- Azure OpenAI Responses sends the key by default and honors `none`; set `compat.supportsPromptCacheKey: false` on deployments that reject it.
+- Hits come from `usage.prompt_tokens_details.cached_tokens` (Chat Completions) or `input_tokens_details.cached_tokens` (Responses), mapped to `cacheRead`. `input_tokens_details.cache_write_tokens` and `prompt_tokens_details.cache_write_tokens` map to `cacheWrite` when present; otherwise `cacheWrite` stays `0`.
+- On native Responses routes the system prompt is pinned and sent unchanged as `instructions`. Per-turn facts (temporal context, channel guidance, reasoning setting) travel as runtime context. Later changes to persistent sections (skills, workspace files, the tool directory, permissions) arrive as instruction messages after the current user turn, so the cached `instructions` and earlier history stay byte-identical. Changing the route or personal profile, resetting, or compacting starts a new series. See [Context](/concepts/context#how-openclaw-builds-the-system-prompt) and [Session prefix stability](#session-prefix-stability).
+- Models with `compat.cachesInstructions: false` (including GPT-6.2 Astra and Sol) never cache `instructions`. On the API-key Responses route OpenClaw sends the pinned prompt as a `developer` input item instead. `/responses/compact` still uses `instructions`.
+- Reported reuse grows in provider-sized steps (observed: 1,024 tokens on the ChatGPT-backed route), so `cacheRead` can lag the full prompt.
+
+### OpenAI 12-hour cache lifetime
+
+Set `params.promptCacheTtl` to `"12h"` (or `"30m"`) for GPT-5.6 and later on the OpenAI Responses API. It maps to `prompt_cache_options.ttl` and does not add breakpoints:
+
+```json5
+{
+  agents: {
+    defaults: {
+      models: {
+        "openai/gpt-6.1-sol": {
+          agentRuntime: { id: "openclaw" },
+          params: { promptCacheTtl: "12h" },
+        },
+      },
+    },
+  },
+}
+```
+
+It also works in `agents.defaults.params` or `agents.entries.<id>.params` (see [merge order](#primary-knobs)). An explicit value overrides the lifetime from `cacheRetention: "long"`; `"none"` suppresses it. Older models, Chat Completions, and the ChatGPT/Codex backend ignore it. Compatible endpoints must opt into prompt-cache keys and keep long retention enabled.
+
+Per [OpenAI's guide](https://developers.openai.com/api/docs/guides/prompt-caching#cache-lifetime), 30-minute writes cost 1.25× input and 12-hour writes 2.5× (total rates); reads cost the same. The lifetime is a minimum, not a guarantee of hits, and does not change data retention. Cost estimates price `ttl_30m_tokens` and `ttl_12h_tokens` from `input_tokens_details.cache_write_tokens_details` separately.
 
 ### Amazon Bedrock
 
-- Anthropic Claude model refs (`amazon-bedrock/*anthropic.claude*`, plus AWS system inference profile prefixes `us.`/`eu.`/`global.anthropic.claude*`) support explicit `cacheRetention` pass-through.
-- The stable system prefix is checkpointed separately from dynamic runtime additions. Conversation checkpoints advance through retained history, including tool results; transient runtime-context carriers remain outside the cached prefix. Bedrock Mantle's Anthropic Messages transport also preserves the separate stable system boundary.
-- Nova Micro, Lite, Pro, Premier (`amazon.nova-{micro,lite,pro,premier}-v1:0`), and Nova 2 Lite (`amazon.nova-2-lite-v1:0`) support explicit checkpoints in `system` and `messages`, including their AWS geographic inference profiles and foundation-model ARNs. Both `short` and `long` use Nova's five-minute TTL; `none` disables explicit checkpoints. OpenClaw does not add tool checkpoints for Nova.
-- Other non-Claude Bedrock models remain at `cacheRetention: "none"`.
-- Nova explicit caching is opt-in: set `cacheRetention` explicitly to `short` or `long`. With retention unset, Nova requests keep their existing payload layout with no checkpoints; neither the default `short` window nor `OPENCLAW_CACHE_RETENTION` enables Nova checkpoints.
-- Opaque Bedrock application inference profile ARNs (profile IDs that do not contain `claude`) also resolve to no cache retention unless `cacheRetention` is set explicitly, since the model family cannot be inferred from the ARN alone.
+- Claude refs (`amazon-bedrock/*anthropic.claude*`, plus `us.`/`eu.`/`global.anthropic.claude*` inference profiles) pass explicit `cacheRetention` through. One-hour retention is sent only for generations AWS documents as supporting it (including Haiku 5.5); older models keep five-minute checkpoints.
+- The stable system prefix is checkpointed separately from runtime additions; conversation checkpoints advance through history.
+- Nova Micro, Lite, Pro, Premier (`amazon.nova-{micro,lite,pro,premier}-v1:0`) and Nova 2 Lite (`amazon.nova-2-lite-v1:0`) support opt-in checkpoints in `system` and `messages`: set `cacheRetention` explicitly to `short` or `long` (both use a five-minute TTL). Unset retention and `OPENCLAW_CACHE_RETENTION` add no Nova checkpoints. AWS limits Nova to a 1K-token minimum, four checkpoints, and 20K cached tokens. Nova caching is not yet live-verified against AWS.
+- Other non-Claude models and opaque application inference profile ARNs (without `claude`) stay at `cacheRetention: "none"` unless set explicitly.
 
-AWS's [prompt caching guide](https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.html)
-and model cards for [Micro](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-micro.html),
-[Lite](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-lite.html),
-[Pro](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-pro.html),
-[Premier](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-premier.html),
-and [Nova 2 Lite](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-nova-2-lite.html)
-list these limits: a 1K-token minimum, four checkpoints, and at most 20K cached
-tokens for Nova. Provider token limits still determine whether a checkpoint is cached.
-
-Nova explicit caching has not been live-verified against AWS by OpenClaw maintainers yet.
-Live AWS acceptance proof remains a gap until a maintainer with Bedrock access runs it.
+See the [AWS prompt caching guide](https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.html).
 
 ### OpenRouter
 
-For `openrouter/anthropic/*` model refs, both Chat Completions builders apply the [shared marker layout](#chat-completions-cache-markers), but only when the request still targets a verified OpenRouter route (`openrouter` on its default endpoint, or any provider/base URL that resolves to `openrouter.ai`). Repointing the model at an arbitrary OpenAI-compatible proxy URL stops automatic marker injection. `cacheRetention: "long"` requests `ttl: "1h"` on these verified routes; `"none"` disables markers. See [OpenRouter prompt caching](https://openrouter.ai/docs/guides/best-practices/prompt-caching).
+`openrouter/anthropic/*` refs (including `openrouter/~anthropic/*-latest`) use the [shared marker layout](#chat-completions-cache-markers) only on verified OpenRouter routes (`openrouter` on its default endpoint, or a base URL on `openrouter.ai`). `"long"` requests `ttl: "1h"`; `"none"` disables markers. See [OpenRouter prompt caching](https://openrouter.ai/docs/guides/best-practices/prompt-caching).
 
-`contextPruning.mode: "cache-ttl"` is allowed for `openrouter/anthropic/*`, `openrouter/deepseek/*`, `openrouter/moonshot/*`, `openrouter/moonshotai/*`, and `openrouter/zai/*` model refs, because these routes handle provider-side prompt caching without needing OpenClaw's injected markers.
+`openrouter/google/gemini*` refs (including `~google/` aliases and `:variant` suffixes) get one `cache_control: { type: "ephemeral" }` breakpoint on the whole system message, with Runtime facts moved to the first user turn. `"short"` and `"long"` use the default window.
 
-Source: `extensions/openrouter/index.ts` (`OPENROUTER_CACHE_TTL_MODEL_PREFIXES`).
+`contextPruning.mode: "cache-ttl"` is allowed for `openrouter/anthropic/*`, `openrouter/deepseek/*`, `openrouter/moonshot/*`, `openrouter/moonshotai/*`, `openrouter/x-ai/*`, `openrouter/zai/*`, and `openrouter/google/gemini-*` from Gemini 2.5 on, including Gemini 4 and Gemini Helium. Gemini 1.x, 2.0 and other `google/*` models are excluded.
 
-DeepSeek cache construction on OpenRouter is best-effort and can take a few seconds; an immediate follow-up request may still show `cached_tokens: 0`. Verify with a repeated same-prefix request after a short delay, using `usage.prompt_tokens_details.cached_tokens` as the cache-hit signal.
+DeepSeek cache construction on OpenRouter can take a few seconds, so an immediate follow-up may show `cached_tokens: 0`.
 
 ### Google Gemini (direct API)
 
-- Direct Gemini transport (`api: "google-generative-ai"`) reports cache hits through upstream `cachedContentTokenCount`, mapped to `cacheRead`.
-- Eligible model families: `gemini-2.5*` and `gemini-3*` (excludes Live/preview variants outside that prefix match, for example `gemini-live-2.5-flash-preview`).
-- When `cacheRetention` is set on an eligible model, OpenClaw automatically creates, reuses, and refreshes a `cachedContents` resource containing the stable system prefix above the cache boundary plus tools and tool configuration - no manual cached-content handle needed. TTL is `300s` for `cacheRetention: "short"` and `3600s` for `"long"`.
-- The volatile system suffix travels first inside the current turn's hidden runtime-context carrier, before other runtime facts. This carrier is transient, so suffix changes reuse the same resource without accumulating history. Stable-prefix or tool changes create a new resource. If creation fails or the prompt has no cache boundary, the complete system prompt stays inline.
-- You can still pass a pre-existing Gemini cached-content handle through as `params.cachedContent` (or legacy `params.cached_content`); an explicit handle skips the automatic cache-management path entirely.
-- This is separate from Anthropic/OpenAI prompt-prefix caching: OpenClaw manages a provider-native `cachedContents` resource for Gemini instead of injecting inline cache markers.
-
-Source: `src/agents/embedded-agent-runner/google-prompt-cache.ts`.
+- `google-interactions` and `google-generative-ai` move `Runtime:` facts to a dedicated first user item, so sessions with identical instructions and tools can share Google's implicit cache. Upstream `cachedContentTokenCount` maps to `cacheRead`.
+- Gemini 4 uses implicit caching only.
+- For `gemini-2.5*` and `gemini-3*` on `google-generative-ai` (not `gemini-live-2.5-flash-preview`), setting `cacheRetention` makes OpenClaw manage a `cachedContents` resource with the system prompt and tools. TTL is `300s` for `"short"` and `3600s` for `"long"`. Changing prompt, tools, credentials, or request headers creates a new resource; on creation failure the request falls back to inline instructions.
+- A handle in `params.cachedContent` (or legacy `params.cached_content`) skips automatic management.
 
 ### CLI-harness providers (Claude Code, Gemini CLI)
 
-CLI backends that emit JSONL usage events (`jsonlDialect: "claude-stream-json"` or `"gemini-stream-json"`) go through a shared usage parser that recognizes several field-name variants, including a plain `cached` counter mapped to `cacheRead`. When the CLI's JSON payload omits a direct input-token field, OpenClaw derives it as `input_tokens - cached`. This is usage normalization only - it does not create Anthropic/OpenAI-style prompt-cache markers for these CLI-driven models.
+CLI backends with `jsonlDialect: "claude-stream-json"` or `"gemini-stream-json"` map a `cached` counter to `cacheRead` and derive input as `input_tokens - cached` when needed. This is usage normalization only; `cacheRetention` has no effect.
 
-Claude Code has no OpenClaw-controlled `cache_control` breakpoint on `--append-system-prompt-file`, so OpenClaw keeps its complete system prompt in that transport. When the bounded version check finds Claude Code 2.1.98 or newer, bundled `claude-cli` also passes `--exclude-dynamic-system-prompt-sections`. The first CLI execution or direct Anthropic OAuth request starts the shared check; concurrent executions reuse it, and API catalog discovery does not start it. That Claude Code flag moves only Claude's own per-machine cwd, environment, memory-path, and Git-status sections out of its native system prompt; an older, unknown, or failed check keeps the established argv. `cacheRetention` still has no effect on this path.
-
-One-shot helper runs dispatched through a CLI backend, such as Active Memory recall on `claude-cli`, get a new session key on every run. Those runs carry the Runtime facts line (agent, session, model, channel) in their only user turn instead of the system prompt, so repeated recalls of one agent send a byte-identical system prompt and can reuse Claude's prompt cache. Normal CLI turns keep the Runtime line in the system prompt.
-
-Source: `src/agents/cli-output.ts` (`toCliUsage`).
+For Claude Code, agent turns send OpenClaw's full system prompt as the replacement system prompt; one-shot side completions use `--append-system-prompt-file`. Manual `/compact` resumes with the last turn's exact prompt (`--system-prompt-file`) and tools, so it reads the warm cache; the first compaction after a Gateway restart can miss once. With Claude Code 2.1.98 or newer, bundled `claude-cli` passes `--exclude-dynamic-system-prompt-sections`. One-shot CLI helper runs (such as Active Memory recall) carry the Runtime line in the user turn so repeated runs share the system prompt.
 
 ### Other providers
 
-If a provider does not support any of the above cache modes, `cacheRetention` has no effect.
+If a provider supports none of these modes, `cacheRetention` has no effect.
 
 ## Chat Completions cache markers
 
-OpenAI-compatible routes with `compat.cacheControlFormat: "anthropic"` share one
-marker policy across the managed transport, SDK builder, and provider wrappers:
+OpenAI-compatible routes with `compat.cacheControlFormat: "anthropic"` share one marker layout (OpenRouter Gemini excepted):
 
-- The last tool definition is marked when the route supports tool markers; tools remain sorted by name.
-- The stable system/developer block is marked, with the volatile suffix in a separate unmarked block.
-- The latest eligible user text or tool result is marked, advancing through tool loops and new turns while skipping transient runtime-context carriers.
+- The last tool definition, when the route supports tool markers. Tools stay sorted by name.
+- The stable system block, with the volatile suffix in a separate unmarked block.
+- The latest eligible user text or tool result, advancing through tool loops.
+- On an opening OpenRouter Anthropic turn only, a fourth checkpoint before Runtime facts.
 
-The layout normally uses three markers and stays within the four-breakpoint
-budget. `cacheRetention: "none"` emits none. A conversation checkpoint covers
-all preceding tools, system content, and messages, so changing the volatile
-system suffix still invalidates that later checkpoint; the earlier stable-system
-checkpoint remains reusable where the backend supports block-level caching.
-Backend token minimums and cache lifetimes still apply.
+`cacheRetention: "none"` emits none. A change to the volatile suffix invalidates later conversation checkpoints but keeps the stable-system checkpoint where the backend supports block caching. With `compat.requiresStringContent: true`, message content stays as strings and only the tool marker remains.
 
-With `compat.requiresStringContent: true`, managed requests keep message content
-as strings and omit message-block markers, including through provider wrappers.
-The tool-definition marker remains where supported.
-
-Detected defaults request `ttl: "1h"` only on verified OpenRouter routes. For a
-custom endpoint that supports one-hour Anthropic caching, explicitly set
-`compat.cacheControlFormat: "anthropic"`, `compat.supportsLongCacheRetention: true`,
-and `cacheRetention: "long"` to send that TTL. Omitting the capability override
-keeps custom-endpoint markers without a TTL; setting it to `false` disables
-the one-hour TTL even on OpenRouter.
+Defaults request `ttl: "1h"` only for Anthropic models on verified OpenRouter routes. For a custom endpoint with one-hour Anthropic caching, set `compat.cacheControlFormat: "anthropic"`, `compat.supportsLongCacheRetention: true`, and `cacheRetention: "long"`. Setting `compat.supportsLongCacheRetention: false` disables the one-hour TTL even on OpenRouter.
 
 ## System-prompt cache boundary
 
-OpenClaw splits the system prompt into a **stable prefix** and a **volatile suffix** at an internal cache-prefix boundary. Content above the boundary (tool definitions, skills metadata, workspace files) is ordered to stay byte-identical across turns. Content below the boundary (for example runtime timestamps and other per-turn metadata) can change without invalidating the cached prefix.
+OpenClaw splits the system prompt into a stable prefix (tool definitions, skills metadata, workspace files) and a volatile suffix (timestamps and other per-turn metadata). The boundary applies on Anthropic-family, OpenAI-family, Google, and CLI transports. Prompt fingerprints ignore whitespace, line endings, and ordering noise.
 
-Key design choices:
+If `cacheWrite` spikes after a config or workspace change, check whether the change lands above or below the boundary.
 
-- Stable workspace project-context files are ordered before volatile per-turn metadata so routine churn does not bust the stable prefix.
-- The boundary applies across Anthropic-family, OpenAI-family, Google, and CLI transport shaping, so all supported providers benefit from the same prefix stability.
-- Codex Responses and Anthropic Vertex requests are routed through boundary-aware cache shaping so cache reuse stays aligned with what providers actually receive.
-- System-prompt fingerprints are normalized (whitespace, line endings, hook-added context, runtime capability ordering) so semantically unchanged prompts share cache across turns.
-
-If you see unexpected `cacheWrite` spikes after a config or workspace change, check whether the change lands above or below the cache boundary. Moving volatile content below the boundary (or stabilizing it) usually resolves the issue.
-
-Chat Completions routes without an explicit message-cache breakpoint move the
-bounded Runtime facts line to the first emitted user message. This keeps session
-identifiers behind the system-and-tools prefix on compatible local servers.
-The line stays on that first message during follow-ups. Behavioral instructions,
-including hook additions, permission notices, and Git coauthor guidance, retain
-their system/developer role. Routes with explicit message breakpoints keep their
-existing system layout. Current-turn Runtime Context snapshots still use their
-separate transient carrier; they do not become permanent first-message context.
+OpenAI Responses and Chat Completions routes without explicit message breakpoints move the Runtime facts line to the first user message and keep it there. Behavioral instructions keep their system role.
 
 ## OpenClaw cache-stability guards
 
-- Active exec sessions, subagent state, and media-generation progress travel in compact Runtime Context carriers after the current user message, so changes do not rewrite the system prompt ahead of conversation history. Project Memory facts, channel-specific ACP hints, delegation/orchestration mode, and the current elevated level stay below the system-prompt cache boundary; static recall, safety, and capability guidance stay above it.
-- Delivery instructions live after the system-prompt cache boundary. Native Codex carries the current delivery and target policy in late turn context, so alternating delivery modes does not rebuild its static prompt or message tool catalog when the available capabilities remain unchanged. Actual capability changes still update the catalog.
-- Bundled MCP tool catalogs are sorted deterministically (by server name, then tool name) before tool registration, so `listTools()` order changes do not churn the tools block and bust prompt-cache prefixes.
-- Message-tool action enums are sorted after policy filtering, keeping identical capabilities stable across channel discovery order changes.
-- Native Ollama requests sort tools by name so discovery order changes do not churn the tools prefix.
-- Legacy sessions with persisted image blocks keep the **3 most recent completed turns** intact (counting all completed turns, not just image-bearing ones). Older already-processed image blocks are replaced with a text marker so image-heavy follow-ups do not keep re-sending large stale payloads.
+- Active exec sessions, subagent state, and media progress travel in Runtime Context carriers after the user message. Delivery instructions sit below the boundary.
+- Subagent completion and `sessions_send` turns reuse the session's conversation metadata and configured owners (`commands.ownerAllowFrom`).
+- User-message metadata and timestamps replay as first sent. Prompt-hook prepend/append context and model-prompt replacements are captured on the user record and replayed byte for byte.
+- MCP tool catalogs, message-tool action enums, and native Ollama tools are sorted so discovery order does not churn the prefix.
+- An omitted image stays omitted; resend it in a new turn to retry. Legacy sessions keep image blocks of the 3 most recent completed turns and replace older ones with a text marker.
 
 ## Tuning patterns
 
 ### Mixed traffic (recommended default)
 
-Keep a long-lived baseline on your main agent, disable caching on bursty notifier agents:
+Keep a long-lived baseline on your main agent and disable caching on bursty notifier agents:
 
 ```yaml
 agents:
@@ -298,8 +317,6 @@ agents:
   list:
     - id: "research"
       default: true
-      heartbeat:
-        every: "55m"
     - id: "alerts"
       params:
         cacheRetention: "none"
@@ -309,43 +326,24 @@ agents:
 
 - Set baseline `cacheRetention: "short"`.
 - Enable `contextPruning.mode: "cache-ttl"`.
-- Keep heartbeat below your TTL only for agents that benefit from warm caches.
+- Keep a persistent-session automation's cadence below the cache TTL only when measured savings outweigh the extra turns.
 
 ## Live regression tests
 
-OpenClaw runs one combined live cache regression gate covering repeated prefixes, tool turns, image turns, MCP-style tool transcripts, and an Anthropic no-cache control.
-
-- `src/agents/live-cache-regression.live.test.ts`
-- `src/agents/test-helpers/live-cache-regression-runner.ts`
-- `src/agents/live-cache-regression-baseline.ts`
-
-Run it with:
-
 ```sh
 OPENCLAW_LIVE_TEST=1 OPENCLAW_LIVE_CACHE_TEST=1 pnpm test:live:cache
-```
-
-This command selects the existing cache regression test through the shared live runner. Set `OPENCLAW_VITEST_RUNTIME=bun` to run its provider calls on Bun; the default is Node. Provider usage summaries and advisory warnings remain visible, and hard regression floors fail the test.
-
-The baseline file stores the most recently observed live numbers plus the provider-specific regression floors the test checks against. Each run uses fresh per-run session IDs and prompt namespaces so previous cache state does not pollute the current sample. Anthropic and OpenAI use different enforcement: an Anthropic floor miss is a hard regression (test fails), while an OpenAI floor miss is watch-only (recorded as a warning, does not fail the run). They do not share a single cross-provider threshold.
-
-Claude CLI prompt reuse has a separate Docker lane because it exercises Claude Code's native session transport rather than the direct Anthropic API. After a fresh turn and tool-bearing warmup resume, it allows a no-tool settlement resume to run hot or cold, dirties the workspace, and requires at least 90% reuse on the following resume without rotating the settled live-session generation. It also verifies that a thinking-level change rotates the generation and that the next steady resume restores at least 90% reuse:
-
-```sh
 pnpm test:docker:live-cli-backend:claude:cache
 ```
 
+The first runs the combined live cache gate (repeated prefixes, tool, image, and MCP-style turns, and an Anthropic no-cache control); set `OPENCLAW_VITEST_RUNTIME=bun` to run provider calls on Bun. The second checks Claude Code session reuse. See [Prompt-cache regression coverage](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/suites.md#prompt-cache-regression-coverage).
+
 ### Anthropic live expectations
 
-- Expect explicit warmup writes via `cacheWrite`.
-- Expect near-full history reuse on repeated turns, because Anthropic's cache control advances the cache breakpoint through the conversation.
-- Baseline floors for stable, tool, image, and MCP-style lanes are hard regression gates.
+Expect `cacheWrite` on warmup and near-full history reuse on repeated turns. Floor misses fail the test.
 
 ### OpenAI live expectations
 
-- Expect `cacheRead` only; `cacheWrite` stays `0` on Chat Completions.
-- `cacheRead` can lag the full prompt and advance in provider-sized steps. The observed interval below is not a guaranteed bound on uncached input; routing, cache availability, and changed prompt content can also reduce reuse.
-- Floors are watch-only (a miss is logged as a warning, not a test failure), derived from live behavior observed on `gpt-5.4-mini` and unchanged since 2026.4.5:
+Expect `cacheRead` only (`cacheWrite` stays `0` on Chat Completions), growing in provider-sized steps. Floors are watch-only: a miss logs a warning.
 
 | Scenario             | `cacheRead` floor | Hit-rate floor |
 | -------------------- | ----------------: | -------------: |
@@ -353,17 +351,6 @@ pnpm test:docker:live-cli-backend:claude:cache
 | Tool transcript      |             4,096 |           0.85 |
 | Image transcript     |             3,840 |           0.82 |
 | MCP-style transcript |             4,096 |           0.85 |
-
-The most recently observed baseline numbers (from `live-cache-regression-baseline.ts`, recorded 2026-04-04) landed at: stable prefix `cacheRead=4864`, hit rate `0.966`; tool transcript `cacheRead=4608`, hit rate `0.896`; image transcript `cacheRead=4864`, hit rate `0.954`; MCP-style transcript `cacheRead=4608`, hit rate `0.891`.
-
-Why the assertions differ: Anthropic exposes explicit cache breakpoints, while OpenAI's reported reuse depends on available matching cached prefixes. The dated measurements below showed stepwise growth, not a universal hit-rate guarantee. Comparing the two providers against a single cross-provider percentage threshold produces false regressions.
-
-Observed on 2026-09-16 with `openai/gpt-5.6-luna` through the ChatGPT-backed Responses route (`transport: auto`, default `cacheRetention`), using both `openclaw agent --local` and an isolated Gateway:
-
-- Every reported `cacheRead` was congruent to 512 modulo 1,024 (`32256`, `33280`, `34304`, `35328`), consistent with 1,024-token reuse increments in this sample, not proof of a fixed provider-wide breakpoint policy. A session whose prompt grew from `32658` to `33098` tokens across four turns kept reporting `32256` until the prompt crossed the next interval; a 60-second pause between turns did not change this.
-- Consecutive request bodies were byte-identical up to the newly appended items, including replayed runtime-context carriers, ruling out history rewriting in those captures without establishing why every token was not reused.
-- Changing the host timezone mid-session (which rewrites the `## Temporal Context` lines inside `instructions`) dropped one turn from `32256` to `22016` cached tokens on a `32974`-token prompt; the following turn was back at `32256`.
-- A new session sometimes reused the shared instructions-and-tools prefix on its first request and sometimes started cold, with or without a shared `prompt_cache_key`; routing looked session-sticky rather than key-driven, which matches OpenAI's note that the key is not needed to optimize caching on GPT-5.6 and later.
 
 ## `diagnostics.cacheTrace` config
 
@@ -373,37 +360,58 @@ diagnostics:
     enabled: true
 ```
 
-`enabled` defaults to `false`. Cache traces otherwise write to `$OPENCLAW_STATE_DIR/logs/cache-trace.jsonl` and include messages, prompt text, and the system prompt by default. Output-path and payload-inclusion overrides are environment-only controls for one-off debugging.
+`enabled` defaults to `false`. Traces write to `$OPENCLAW_STATE_DIR/logs/cache-trace.jsonl` and include messages, prompt text, and the system prompt by default.
 
 ### Env toggles (one-off debugging)
 
-| Variable                             | Effect                               |
-| ------------------------------------ | ------------------------------------ |
-| `OPENCLAW_CACHE_TRACE=1`             | Enables cache tracing                |
-| `OPENCLAW_CACHE_TRACE_FILE=path`     | Overrides output path                |
-| `OPENCLAW_CACHE_TRACE_MESSAGES=0\|1` | Toggles full message payload capture |
-| `OPENCLAW_CACHE_TRACE_PROMPT=0\|1`   | Toggles prompt text capture          |
-| `OPENCLAW_CACHE_TRACE_SYSTEM=0\|1`   | Toggles system prompt capture        |
+| Variable                             | Effect                                               |
+| ------------------------------------ | ---------------------------------------------------- |
+| `OPENCLAW_CACHE_TRACE=1`             | Enables cache tracing                                |
+| `OPENCLAW_CACHE_TRACE_FILE=path`     | Overrides output path                                |
+| `OPENCLAW_CACHE_TRACE_MESSAGES=0\|1` | Toggles full message payload capture                 |
+| `OPENCLAW_CACHE_TRACE_PROMPT=0\|1`   | Toggles prompt text capture                          |
+| `OPENCLAW_CACHE_TRACE_SYSTEM=0\|1`   | Toggles system prompt capture                        |
+| `OPENCLAW_PROMPT_CACHE_ASSERT=1`     | Throws on an unexpected prefix change (test default) |
+
+Stream options omit internal tool-repeat state because its comparison keys contain
+tool arguments. These switches suppress the named payload fields; other diagnostic
+metadata can still contain content, so inspect traces before sharing them.
 
 ### What to inspect
 
-Prompt-cache observations record `input`, `cacheRead`, and `cacheWrite` per completed foreground model request alongside its stable system-prefix, volatile-suffix, and tools fingerprints, and flag cache-read drops from the previous request, including reported zero reads; billing totals remain separate. A flagged drop lists the tracked changes since the last request (`model`, `cacheRetention`, `transport`, `streamStrategy`, `systemPrompt`, `systemPromptSuffix`, `tools`, `aggregateToolResultTruncation`). Trace results require cache tracing (`diagnostics.cacheTrace.enabled` or `OPENCLAW_CACHE_TRACE=1`) and identify each request within its attempt.
+- `cacheRead` and `cacheWrite` show in `/usage tokens`, `/status`, session usage summaries, and `messages.usageTemplate` layouts. Anthropic reports both; OpenAI reports `cacheRead` and, on Responses payloads that include it, `cacheWrite`. Use the usage payload, not headers such as `x-request-id` or `x-ratelimit-*`, for cache accounting.
+- Trace events are JSONL with stages such as `session:loaded`, `prompt:before`, `stream:context`, and `session:after`.
+- OpenClaw compares each request's cache read with the prefix the previous request made reusable (its read plus write) and logs `[prompt-cache] cache read dropped`, for example `cache read dropped 6000 -> 0 (previous read 0 + write 6000)`. A response without a valid read count is treated as unavailable, not as a miss.
+- The warning lists tracked changes since the last request (`model`, `cacheRetention`, `transport`, `streamStrategy`, `systemPrompt`, `systemPromptSuffix`, `tools`, `aggregateToolResultTruncation`) and names changed sections or facts without printing values. With no tracked change, it records a cause: `compaction`, `tracked-input-change`, `provider-input-change:<part>`, `provider-cache-reuse-lost:unchanged-prefix`, or `unattributed:<reason>` (for example `unattributed:provider-prompt-unavailable` on Anthropic Messages).
+- `systemPromptSeries=pinned` means the saved series was reused; `systemPromptSeries=restarted:<reason>` gives `new`, `history`, `model-change`, or `route:<part>` (`provider`, `model`, `api`, `baseUrl`, or `personalProfile`).
+- `providerPrefix` names the first changed item (for example `message:3.encrypted_content` or `parameters:prompt_cache_key`); `prefix-match` means only output caps changed, `order` means only key order changed, and `continuation:` marks a `previous_response_id` delta. `historyRewrite` means history did not extend the previous request; it compares request history before provider serialization, ignoring message `timestamp` and `usage` (use `providerPrefix` for wire-level changes), and a request after a declared compaction or pruning is charged to that rewrite instead. `no tracked cache input change` does not rule out cache expiry.
 
-OpenClaw also checks that each converted request history extends the previous request in the same session. An undeclared edit, removal, or reorder records `historyRewrite` and warns once for the session. Set `OPENCLAW_PROMPT_CACHE_ASSERT=1` to throw at the first differing message during development or tests. Compaction, pruning, transient runtime-context removal, and image cleanup declare their rewrites as `compaction`, `pruning`, `runtimeContextCarrier`, and `imageCleanup`; model, transport, or retention changes start a new history series. Content-block fingerprints reuse hashes only while every primitive property still matches; unchanged large text and image data are not hashed again. Nested block values and message envelopes are checked on every observation, so in-place edits are detected even when wrappers or content arrays are reused. String-content hashes live with the bounded history baseline. Provider-owned tool schema declarations are fingerprinted once per object identity.
+## Session prefix stability
 
-- Cache trace events are JSONL with staged snapshots like `session:loaded`, `prompt:before`, `stream:context`, and `session:after`.
-- Per-turn cache token impact is visible in normal usage surfaces: `cacheRead` and `cacheWrite` show up in `/usage tokens`, `/status`, session usage summaries, and custom `messages.usageTemplate` layouts.
-- For Anthropic, expect both `cacheRead` and `cacheWrite` when caching is active.
-- For OpenAI, expect `cacheRead` on cache hits; `cacheWrite` is populated only on Responses API payloads that include it (see [OpenAI](#openai-direct-api) above).
-- OpenAI also returns tracing and rate-limit headers such as `x-request-id`, `openai-processing-ms`, and `x-ratelimit-*`; use those for request tracing, but cache-hit accounting should still come from the usage payload, not from headers.
+Every embedded Gateway session pins its system prompt and tool definitions at start, on every route. Each later request extends the previous one byte for byte.
+
+State snapshots in runtime-context carriers (exec sessions, subagents, media tasks, approved executables, temporal context, watched sessions, granted deferred tools) are sent only when they change. Runtime facts (exec wakes, inter-session input, subagent completions) go out as appended user-side context. The turn environment (channel messaging, formatting, approval-card, and reaction guidance, the reasoning setting, the channel and active node) is one of these snapshots, so a channel switch or `/reasoning` toggle does not change the system prompt. Persistent prompt changes (skills, workspace files, the deferred tool directory, permissions) arrive as their own `System prompt update.` message, framed as OpenClaw runtime context: an in-history system message where the API supports one, otherwise a separate user-role message (cloud workers append it to the runtime-context message after the user prompt). An update is never added to the user's own text; the stable system prompt names these updates as runtime context, so the same header pasted by a user stays ordinary user text. A rebuild drops earlier updates from history, including those inside a worker's runtime-context message. A turn that renders the same prompt, including a `continuation-skip` turn with unchanged workspace files, sends no update. Reordering existing `##` sections appends an update with the complete prompt in its new order; text edits send only the changed sections. The pinned prefix and earlier messages stay unchanged.
+
+The session prompt rebuilds only at these points:
+
+- A new session: the first request, `/new`, or `/reset`.
+- An explicit compaction (`/compact` or automatic compaction).
+- A move from the default workspace into a project when the session had the project move tool.
+- A model or provider switch, including a change of API, base URL, agent harness, tool surface (direct tools, tool search, or Code Mode), or the session's selected personal profile.
+
+Use `/compact` or `/new` to make the model see a fully re-rendered prompt.
+
+Routes that merge consecutive user turns (strict Chat Completions, Google, Bedrock) can rewrite the last message once when a turn with a prompt update ends without a stored assistant reply, so the next input merges into that update.
+
+Outside these points, a changed prefix is a bug. Tests fail on it (`OPENCLAW_PROMPT_CACHE_ASSERT=1`). The Gateway logs one `[prompt-cache] prefix changed within session outside a rebuild point` warning per session and changed component (`systemPrompt`, `systemPromptSuffix`, `tools`, or `historyRewrite`).
 
 ## Quick troubleshooting
 
-- **High `cacheWrite` on most turns**: check for volatile system-prompt inputs; verify the model/provider supports your cache settings.
-- **High `cacheWrite` on Anthropic**: often means the cache breakpoint is landing on content that changes every request. A volatile system-suffix change can preserve the stable system-prefix checkpoint while invalidating later conversation checkpoints; cache observations report `systemPromptSuffix` for that change.
-- **Low OpenAI `cacheRead`**: verify the stable prefix is at the front, the repeated prefix is at least 1024 tokens, and the same `prompt_cache_key` is reused for turns that should share a cache. A volatile system-suffix change can cause a one-turn drop that recovers on the next request; enable cache tracing and look for `systemPromptSuffix` in the `[prompt-cache]` warning. A small or stepwise shortfall can reflect provider granularity, but does not rule out prompt changes or cache availability.
-- **No effect from `cacheRetention`**: confirm the model key matches `agents.defaults.models["provider/model"]`.
-- **Bedrock Nova requests without cache hits**: set `cacheRetention` explicitly to `short` or `long`, verify that the model is one of the supported variants above, and check that the prefix meets AWS's token limits; `long` still uses a five-minute TTL.
+- **High `cacheWrite` on most turns:** look for volatile system-prompt inputs and check that the model supports your cache settings.
+- **High `cacheWrite` on Anthropic:** the breakpoint may land on content that changes every request. Look for `systemPromptSuffix` in cache observations.
+- **Low OpenAI `cacheRead`:** check that the stable prefix is at the front, the repeated prefix is at least 1024 tokens, and turns reuse the same `prompt_cache_key`. Enable cache tracing and read the `[prompt-cache]` warning; its `requests` field pairs the last hit with the dropping request using hashes only.
+- **No effect from `cacheRetention`:** confirm the model key matches `agents.defaults.models["provider/model"]`.
+- **Bedrock Nova without hits:** set `cacheRetention` explicitly to `short` or `long`, use a supported variant, and meet AWS's token limits.
 
 ## Related
 

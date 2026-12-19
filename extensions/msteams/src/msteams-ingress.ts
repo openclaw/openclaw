@@ -1,4 +1,3 @@
-// Microsoft Teams plugin owns durable Bot Framework activity admission and draining.
 import {
   createChannelIngressError,
   createChannelIngressMonitor,
@@ -61,9 +60,6 @@ function inspectMSTeamsIngressActivity(activity: MSTeamsIngressActivity): {
   if (!isDispatchableActivity(activity)) {
     return null;
   }
-  // @microsoft/teams.api's Activity contract defines id as unique on the
-  // channel. The queue is bot-account scoped, so the raw activity id is the
-  // stable redelivery key; composing mutable message fields would weaken it.
   const eventId = nonEmptyString(activity.id);
   if (!eventId) {
     throw new MSTeamsIngressPayloadError(
@@ -202,19 +198,12 @@ export function createMSTeamsIngress(options: MSTeamsIngressOptions) {
       if (!facts) {
         return;
       }
-      // Install before the durable append: the drain can claim and consume the
-      // entry the moment the insert commits; a set afterwards would leak. A
-      // duplicate delivery must not clobber the first delivery's context.
       const installedLiveContext = Boolean(liveContext) && !liveContexts.has(facts.eventId);
       if (liveContext && installedLiveContext) {
         liveContexts.set(facts.eventId, liveContext);
       }
-      // Identity-guarded uninstall: only remove OUR context so a concurrent
-      // redelivery's fresh install is never clobbered. A failed or
-      // tombstoned-duplicate append leaves no claim to consume the entry, and
-      // a later retry must not dispatch this request's stale context.
       const uninstallLiveContext = () => {
-        if (installedLiveContext && liveContexts.get(facts.eventId) === liveContext) {
+        if (installedLiveContext) {
           liveContexts.delete(facts.eventId);
         }
       };
@@ -241,8 +230,6 @@ export function createMSTeamsIngress(options: MSTeamsIngressOptions) {
       stopTask ??= (async () => {
         await monitor.pause();
         try {
-          // Preserve completed side effects when possible, but retain an abort path for
-          // deliveries that themselves wait on the lifecycle signal.
           await raceWithTimeout(
             () => monitor.waitForIdle(),
             MSTEAMS_REQUEST_TIMEOUT_MS,

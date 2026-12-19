@@ -36,8 +36,6 @@ const MODEL_MISSING_LOG_INTERVAL_MS = 10 * 60 * 1000;
 const CAPTURE_FAILURE_PAUSE_TICKS = 10;
 const CAPTURE_FAILURE_THRESHOLD = 3;
 const JPEG_QUALITY = 0.6;
-// Only Codex currently implements the structured image-extraction contract.
-// Borrowed defaults must not select a provider that will fail every batch.
 const STRUCTURED_MEDIA_PROVIDER = "codex";
 type SnapshotPayload = {
   format?: string;
@@ -47,7 +45,6 @@ type SnapshotPayload = {
   error?: string;
 };
 
-/** node.invoke responses wrap the node result in {payload, payloadJSON}. */
 function unwrapInvokePayload(raw: unknown): SnapshotPayload | null {
   if (!raw || typeof raw !== "object") {
     return null;
@@ -63,18 +60,15 @@ function unwrapInvokePayload(raw: unknown): SnapshotPayload | null {
       return null;
     }
   }
-  // Tolerate transports that already deliver the bare node payload.
-  return "base64" in envelope || "error" in envelope ? (envelope as SnapshotPayload) : null;
+  return null;
 }
 
-/** Capture commands in preference order: app nodes first, headless node hosts second. */
 const CAPTURE_COMMANDS = ["screen.snapshot", "logbook.snapshot"] as const;
 
 export class LogbookService {
   private store: LogbookStore | null = null;
   private readonly operations = new Set<Promise<unknown>>();
   private stopping: Promise<void> | undefined;
-  private starting: Promise<void> | undefined;
   private analysisInFlight = false;
   private capturePaused = false;
   private captureFailures = 0;
@@ -83,8 +77,6 @@ export class LogbookService {
   private lastCaptureError: string | undefined;
   private lastModelMissingLogMs = 0;
   private cachedNode: { nodeId: string; displayName?: string; command: string } | null = null;
-  // Nodes whose captures failed this rotation; skipped until every candidate
-  // has failed once, then retried so transient outages self-heal.
   private failedNodeIds = new Set<string>();
 
   constructor(
@@ -100,42 +92,35 @@ export class LogbookService {
   ) {}
 
   async start(): Promise<void> {
-    if (this.starting || this.stopping) {
-      throw new Error("Logbook service cannot be started again");
-    }
-    this.starting = this.trackOperation(async () => {
-      const store = await LogbookStore.open(this.deps.dataDir, this.deps.workerModuleUrl);
-      this.store = store;
-      try {
-        if (this.deps.scheduler.signal.aborted) {
-          return;
-        }
-        // Batches interrupted by a gateway restart go back to pending.
-        await store.resetRunningBatches();
-        if (this.deps.scheduler.signal.aborted) {
-          return;
-        }
-        await this.pruneStore(store);
-        if (this.deps.scheduler.signal.aborted) {
-          return;
-        }
-        for (const [id, everyMs, run] of [
-          ["capture", this.config.captureIntervalSeconds * 1000, () => this.captureTick()],
-          ["analysis", ANALYSIS_TICK_MS, () => this.analysisTick()],
-          ["prune", PRUNE_TICK_MS, () => this.prune()],
-        ] as const) {
-          this.deps.scheduler.schedule({ id, delayMs: everyMs, everyMs, run });
-        }
-        this.deps.logger.info(
-          `logbook: started (capture every ${this.config.captureIntervalSeconds}s, analysis window ${this.config.analysisIntervalMinutes}m, data ${this.deps.dataDir})`,
-        );
-      } catch (error) {
-        this.store = null;
-        await store.close();
-        throw error;
+    const store = await LogbookStore.open(this.deps.dataDir, this.deps.workerModuleUrl);
+    this.store = store;
+    try {
+      if (this.deps.scheduler.signal.aborted) {
+        return;
       }
-    });
-    await this.starting;
+      await store.resetRunningBatches();
+      if (this.deps.scheduler.signal.aborted) {
+        return;
+      }
+      await this.pruneStore(store);
+      if (this.deps.scheduler.signal.aborted) {
+        return;
+      }
+      for (const [id, everyMs, run] of [
+        ["capture", this.config.captureIntervalSeconds * 1000, () => this.captureTick()],
+        ["analysis", ANALYSIS_TICK_MS, () => this.analysisTick()],
+        ["prune", PRUNE_TICK_MS, () => this.prune()],
+      ] as const) {
+        this.deps.scheduler.schedule({ id, delayMs: everyMs, everyMs, run });
+      }
+      this.deps.logger.info(
+        `logbook: started (capture every ${this.config.captureIntervalSeconds}s, analysis window ${this.config.analysisIntervalMinutes}m, data ${this.deps.dataDir})`,
+      );
+    } catch (error) {
+      this.store = null;
+      await store.close();
+      throw error;
+    }
   }
 
   stop(): Promise<void> {
@@ -143,7 +128,6 @@ export class LogbookService {
       return this.stopping;
     }
     this.deps.scheduler.beginClose();
-    // Admitted work retains its connection through its final writes and error recording.
     this.stopping = Promise.allSettled([this.deps.scheduler.stop(), ...this.operations]).then(
       async () => {
         const store = this.store;
@@ -155,7 +139,6 @@ export class LogbookService {
   }
 
   private trackOperation<T>(run: () => Promise<T>): Promise<T> {
-    // Register ownership before runtime hooks can reenter shutdown.
     const operation = Promise.resolve().then(run);
     this.operations.add(operation);
     const settled = () => this.operations.delete(operation);
@@ -187,17 +170,12 @@ export class LogbookService {
     const { nodes } = await this.deps.runtime.nodes.list({ connected: true });
     const captureCommand = (node: { commands?: string[] }) =>
       CAPTURE_COMMANDS.find((command) => (node.commands ?? []).includes(command));
-    // App nodes (screen.snapshot) come first: plugin node-host commands are
-    // advertised on every platform, but logbook.snapshot only captures on
-    // macOS, so headless hosts are a fallback rather than the default pick.
     const commandRank = (node: { commands?: string[] }) =>
       CAPTURE_COMMANDS.indexOf(captureCommand(node) as (typeof CAPTURE_COMMANDS)[number]);
     const candidates = nodes
       .filter((node) => captureCommand(node) !== undefined)
       .toSorted((a, b) => commandRank(a) - commandRank(b) || a.nodeId.localeCompare(b.nodeId));
     const wanted = this.config.nodeId?.toLowerCase();
-    // Failed nodes rotate to the back until everything has failed once;
-    // without this, a broken node that sorts first is re-picked every tick.
     let pool = candidates.filter((node) => !this.failedNodeIds.has(node.nodeId));
     if (pool.length === 0) {
       this.failedNodeIds.clear();
@@ -318,8 +296,6 @@ export class LogbookService {
       return ref ? { ref, source: "config" } : { source: "missing" };
     }
     const media = this.deps.fullConfig.tools?.media;
-    // Operators who disabled image understanding must not have screenshots
-    // routed to a provider via the borrowed media defaults.
     if (media?.image?.enabled === false) {
       return { source: "missing" };
     }
@@ -332,8 +308,6 @@ export class LogbookService {
         (!entry.capabilities || entry.capabilities.includes("image"));
       if (usable) {
         return {
-          // Auth profile fields ride along so profile-scoped media credentials
-          // keep working when Logbook borrows the media-understanding default.
           ref: {
             provider: STRUCTURED_MEDIA_PROVIDER,
             model: entry.model as string,
@@ -357,27 +331,19 @@ export class LogbookService {
     }
     this.analysisInFlight = true;
     return this.trackOperation(async () => {
-      let handedOff = false;
       try {
-        // Explicit user action is the retry path for failed batches; automatic
-        // retries could loop model spend on a persistently failing batch.
         await store.resetErrorBatches();
         if (!(await store.nextPendingBatch())) {
-          // Force-close the current window so "analyze now" needs no elapsed time.
           if (!(await this.enqueueNextBatch(store, true))) {
             return { started: false, reason: "no unanalyzed activity captured yet" };
           }
         }
         this.requireStore();
-        this.analysisInFlight = false;
-        void this.analysisTick();
-        handedOff = true;
-        return { started: true };
       } finally {
-        if (!handedOff) {
-          this.analysisInFlight = false;
-        }
+        this.analysisInFlight = false;
       }
+      void this.analysisTick();
+      return { started: true };
     });
   }
 
@@ -386,14 +352,22 @@ export class LogbookService {
     if (this.deps.scheduler.signal.aborted || this.analysisInFlight || !store) {
       return;
     }
-    // Without a vision model, leave frames unbatched and batches pending so
-    // everything analyzes once the operator configures one; erroring here
-    // would permanently strand the assigned frames.
     if (!this.resolveVisionModel().ref) {
       const now = Date.now();
       if (now - this.lastModelMissingLogMs > MODEL_MISSING_LOG_INTERVAL_MS) {
-        this.lastModelMissingLogMs = now;
-        this.deps.logger.warn(`logbook: analysis paused; ${MODEL_MISSING_MESSAGE}`);
+        try {
+          const hasPendingWork =
+            (await store.countUnbatchedActiveFrames()) > 0 ||
+            Boolean(await store.nextPendingBatch());
+          if (hasPendingWork && !this.deps.scheduler.signal.aborted) {
+            this.lastModelMissingLogMs = now;
+            this.deps.logger.warn(`logbook: analysis paused; ${MODEL_MISSING_MESSAGE}`);
+          }
+        } catch (error) {
+          if (!this.deps.scheduler.signal.aborted) {
+            this.deps.logger.error(`logbook: analysis tick failed: ${String(error)}`);
+          }
+        }
       }
       return;
     }
@@ -439,15 +413,12 @@ export class LogbookService {
   }
 
   private async enqueueElapsedWindow(store: LogbookStore): Promise<void> {
-    // Windows close on elapsed wall-clock or on a capture gap; both cases are
-    // resolved by selectBatchFrames against the oldest unbatched frame.
     while (!this.deps.scheduler.signal.aborted && (await this.enqueueNextBatch(store))) {}
   }
 
   private async runBatch(store: LogbookStore, batch: LogbookBatch): Promise<void> {
     const vision = this.resolveVisionModel();
     if (!vision.ref) {
-      // Stay pending: the analysis tick pauses until a model is configured.
       return;
     }
     await store.setBatchStatus(
@@ -507,11 +478,7 @@ export class LogbookService {
       startMs: lookbackStart,
       endMs: batch.endMs,
     });
-    const observations = await store.observationsInRange(
-      batch.day,
-      Math.min(lookbackStart, batch.startMs),
-      batch.endMs,
-    );
+    const observations = await store.observationsInRange(batch.day, lookbackStart, batch.endMs);
     const window = revisionWindow({
       batchStartMs: batch.startMs,
       batchEndMs: batch.endMs,
@@ -524,8 +491,6 @@ export class LogbookService {
       windowStartMs: window.startMs,
       windowEndMs: window.endMs,
     });
-    // Coverage is validated alongside parsing: a partial-but-valid output must
-    // trigger the repair round-trip instead of erasing previous cards below.
     const requiredSpans = [
       ...previousCards.map((card) => ({ startMs: card.startMs, endMs: card.endMs })),
       { startMs: batch.startMs, endMs: batch.endMs },
@@ -567,9 +532,7 @@ export class LogbookService {
     if (!parsed.ok) {
       throw new Error(`card synthesis failed validation: ${parsed.error}`);
     }
-    await store.replaceCardsInWindow(batch.day, window.startMs, window.endMs, parsed.drafts, {
-      selectKeyframes: true,
-    });
+    await store.replaceCardsInWindow(batch.day, window.startMs, window.endMs, parsed.drafts);
   }
 
   async standup(day: string, refresh: boolean) {
@@ -596,12 +559,7 @@ export class LogbookService {
         purpose: "logbook.standup",
         maxTokens: 800,
       });
-      await store.saveStandup(day, result.text.trim());
-      const saved = await store.getStandup(day);
-      if (!saved) {
-        throw new Error("standup save failed");
-      }
-      return saved;
+      return await store.saveStandup(day, result.text.trim());
     });
   }
 

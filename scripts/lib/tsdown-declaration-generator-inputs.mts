@@ -2,12 +2,15 @@ import fs from "node:fs";
 import { builtinModules, createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import * as ts from "typescript/unstable/ast";
-import { API } from "typescript/unstable/sync";
+import * as ts from "typescript/ast";
+import { API } from "typescript/sync";
 import { collectModuleReferencesFromSource } from "./guard-inventory-utils.mjs";
+import { resolveTsxImport } from "./local-check-runtime.mts";
+import { resolveInstalledNativeTypeScriptCompiler } from "./native-typescript.mts";
+import { isRecord } from "./record-shared.mjs";
 import { createRuntimeImportGraph } from "./runtime-import-closure.mts";
+import { resolveSqliteSchemaAssetInputs } from "./sqlite-schema-assets.mts";
 import { STATE_SCHEMA_GENERATOR_INPUTS } from "./state-schema-inline-plugin.mts";
-import { resolveTsxImport } from "./tsx-cli-shim.mjs";
 import { resolveWorkerDeployGeneratorInputs } from "./worker-deploy-build-plugin.mts";
 
 const sourceFilePattern = /\.(?:[cm]?[jt]sx?)$/u;
@@ -39,12 +42,27 @@ function dynamicEdgeExpressions(sourceFile: ts.SourceFile) {
   return expressions;
 }
 
-/** Resolve the complete executable and non-module input graph for one declaration writer. */
-export function resolveTsdownDeclarationGeneratorInputs(rootDir: string, generatorEntry: string) {
+export function resolveTsdownDeclarationGeneratorInputs(
+  rootDir: string,
+  generatorEntry: string,
+  configEntry = "tsdown.config.ts",
+) {
   const root = fs.realpathSync(rootDir);
   const nativeManifest = createRequire(path.join(root, "package.json")).resolve(
     "typescript/package.json",
   );
+  const nativeManifestJson: unknown = JSON.parse(fs.readFileSync(nativeManifest, "utf8"));
+  const nativeExports =
+    isRecord(nativeManifestJson) && isRecord(nativeManifestJson.exports)
+      ? nativeManifestJson.exports
+      : {};
+  const nativeExport = (name: string) => {
+    const target = nativeExports[name];
+    if (typeof target !== "string") {
+      throw new Error(`Missing native TypeScript export: ${name}`);
+    }
+    return path.join(path.dirname(nativeManifest), target);
+  };
   const dynamicOwners = new Map<string, { expressions: string[]; targets: string[] }>([
     ["scripts/lib/dist-artifact-lock.mts", { expressions: ["script"], targets: [generatorEntry] }],
     [
@@ -52,6 +70,13 @@ export function resolveTsdownDeclarationGeneratorInputs(rootDir: string, generat
       {
         expressions: ['inputs.assert(path.join(nativeRoot, "lib/getExePath.js"))'],
         targets: [nativeManifest, path.join(path.dirname(nativeManifest), "lib/getExePath.js")],
+      },
+    ],
+    [
+      "scripts/lib/native-declaration-emitter.mts",
+      {
+        expressions: ["compilerModuleUrl"],
+        targets: [nativeManifest, nativeExport("./async"), nativeExport("./fs")],
       },
     ],
     [
@@ -85,20 +110,22 @@ export function resolveTsdownDeclarationGeneratorInputs(rootDir: string, generat
     [
       "scripts/tsdown-build.mts",
       {
-        // Runtime-only live Gateway dist fence. Declaration writers import this
-        // file for constants/plan helpers and must not walk daemon service-layout.
         expressions: ["liveGatewayDistFenceHref"],
         targets: [generatorEntry],
       },
     ],
   ]);
-  const observedDynamicOwners = new Set<string>();
   using parser: { api?: API; [Symbol.dispose](): void } = {
     [Symbol.dispose]() {
       this.api?.close();
     },
   };
-  const entryFiles = [generatorEntry, "scripts/tsx.mjs", "tsdown.config.ts"];
+  const entryFiles = [
+    generatorEntry,
+    "scripts/tsx.mjs",
+    "scripts/lib/tsdown-declaration-generator-inputs.mts",
+    configEntry,
+  ];
   const explicitSources = [...dynamicOwners.values()]
     .flatMap((owner) => owner.targets)
     .filter((file) => !file.includes("node_modules") && sourceFilePattern.test(file));
@@ -127,7 +154,11 @@ export function resolveTsdownDeclarationGeneratorInputs(rootDir: string, generat
     }
     visited.add(id);
     const source = fs.readFileSync(absolute, "utf8");
-    const sourceFile = (parser.api ??= new API({ cwd: root })).createSourceFile(absolute, source);
+    using retainedSource = (parser.api ??= new API({
+      cwd: root,
+      tsserverPath: resolveInstalledNativeTypeScriptCompiler().executable,
+    })).createSourceFile(absolute, source);
+    const sourceFile = retainedSource.sourceFile;
     const expressions = dynamicEdgeExpressions(sourceFile);
     const owner = dynamicOwners.get(id);
     if (
@@ -137,7 +168,6 @@ export function resolveTsdownDeclarationGeneratorInputs(rootDir: string, generat
       throw new Error(`Unresolved dynamic module edges in ${id}: ${JSON.stringify(expressions)}`);
     }
     if (owner) {
-      observedDynamicOwners.add(id);
       owner.targets.forEach((target) => visit(target));
     }
     for (const reference of collectModuleReferencesFromSource(sourceFile)) {
@@ -148,14 +178,12 @@ export function resolveTsdownDeclarationGeneratorInputs(rootDir: string, generat
             throw new Error(`Unowned import.meta directory in ${id}:${reference.line}`);
           }
         } else {
-          // The handoff config passes these files to the runtime compiler, not
-          // the declaration generator. Capture their bytes without interpreting
-          // staged runtime paths as files in the source checkout.
           const targetIsCompilerSource =
             id === "scripts/lib/managed-handoff-build-config.mts" &&
             [
               "../../src/shared/freebsd-process-identity.ts",
               "../../src/infra/update-managed-service-handoff-native-loader.ts",
+              "../../src/infra/package-update-activation-native-loader.ts",
             ].includes(reference.specifier);
           visit(target, targetIsCompilerSource);
         }
@@ -186,17 +214,10 @@ export function resolveTsdownDeclarationGeneratorInputs(rootDir: string, generat
       ) {
         visit(canonical);
       }
-      // The lockfile and installed topology own resolved package imports. Exact
-      // computed package targets above remain byte inputs in this same closure.
     }
   };
 
   entryFiles.forEach((entry) => visit(entry));
-  for (const owner of dynamicOwners.keys()) {
-    if (!observedDynamicOwners.has(owner)) {
-      throw new Error(`Dynamic module owner is outside the generator closure: ${owner}`);
-    }
-  }
   return [
     "package.json",
     "pnpm-lock.yaml",
@@ -205,7 +226,9 @@ export function resolveTsdownDeclarationGeneratorInputs(rootDir: string, generat
       .toSorted(([left], [right]) => left.localeCompare(right))
       .map(([, file]) => file),
     ...STATE_SCHEMA_GENERATOR_INPUTS,
+    ...resolveSqliteSchemaAssetInputs(root),
     ...resolveWorkerDeployGeneratorInputs(root),
     fs.realpathSync(path.resolve(root, "node_modules/tree-sitter-bash/LICENSE")),
+    fs.realpathSync(path.resolve(root, "node_modules/highlight.js/LICENSE")),
   ];
 }

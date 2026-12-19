@@ -24,6 +24,8 @@ import { normalizeUniqueTrimmedStringList } from "openclaw/plugin-sdk/string-coe
 import { resolveWhatsAppAccount } from "./accounts.js";
 import { getWhatsAppApprovalApprovers, whatsappApprovalAuth } from "./approval-auth.js";
 import { listWhatsAppDeliveredMessageIdentities } from "./inbound/send-result.js";
+import { isWhatsAppGroupJid, normalizeWhatsAppTarget } from "./normalize-target.js";
+import { buildWhatsAppReactionTargetKey } from "./reaction-target.js";
 import { getOptionalWhatsAppRuntime } from "./runtime.js";
 
 const PERSISTENT_NAMESPACE = "whatsapp.approval-reactions";
@@ -39,13 +41,6 @@ type WhatsAppApprovalReactionResolution = {
 
 type WhatsAppApprovalReactionTarget = ApprovalReactionTargetRecord & {
   approvalKind: ChannelApprovalKind;
-};
-
-type WhatsAppApprovalReactionEvent = {
-  remoteJids: string[];
-  messageId: string;
-  actorJid: string;
-  reactionKey: string;
 };
 
 type ResolvedWhatsAppApprovalReactionTarget = WhatsAppApprovalReactionResolution & {
@@ -64,31 +59,15 @@ const whatsappApprovalReactionTargets =
     namespace: PERSISTENT_NAMESPACE,
     maxEntries: PERSISTENT_MAX_ENTRIES,
     defaultTtlMs: DEFAULT_REACTION_TARGET_TTL_MS,
-    openStore: (storeParams) => getOptionalWhatsAppRuntime()?.state.openKeyedStore(storeParams),
+    openStore: (storeParams) => getOptionalWhatsAppRuntime()?.state.openKeyedStoreV2(storeParams),
     logPersistentError: reportPersistentApprovalReactionError,
     readPersistedTarget: readApprovalReactionTargetRecord,
   });
-
-function buildReactionTargetKey(params: {
-  accountId: string;
-  remoteJid: string;
-  messageId: string;
-}) {
-  const accountId = params.accountId.trim();
-  const remoteJid = params.remoteJid.trim();
-  const messageId = params.messageId.trim();
-  if (!accountId || !remoteJid || !messageId) {
-    return null;
-  }
-  return `${accountId}:${remoteJid}:${messageId}`;
-}
 
 function reportApprovalBindingCorrelationMismatch(binding: {
   approvalId: string;
   approvalKind: string;
 }): void {
-  // Fail closed but never silently: a pending command whose text collides with
-  // the marker lines would otherwise disable reactions with no operator signal.
   try {
     getOptionalWhatsAppRuntime()
       ?.logging.getChildLogger({ plugin: "whatsapp", feature: "approval-reaction-state" })
@@ -96,9 +75,7 @@ function reportApprovalBindingCorrelationMismatch(binding: {
         approvalId: binding.approvalId,
         approvalKind: binding.approvalKind,
       });
-  } catch {
-    // Best effort only.
-  }
+  } catch {}
 }
 
 const APPROVAL_ID_LINE_RE = /^\s*ID:\s*(\S(?:.*\S)?)\s*$/i;
@@ -108,10 +85,6 @@ function visibleApprovalBindingMatches(
   text: string | null | undefined,
   binding: ApprovalReactionDeliveryBinding,
 ): boolean {
-  // Text is only a correlation check. The typed metadata/action binding remains
-  // authoritative so transport copy can never choose an approval owner or id.
-  // Strip bold markers (**Exec approval required**, **ID:** …) the prompt
-  // builder emits so the canonical-format match still correlates.
   const lines = (text ?? "").split(/\r?\n/).map((line) => line.replace(/\*\*/g, ""));
   const kindMatches = lines
     .map((line) => line.match(APPROVAL_KIND_LINE_RE))
@@ -165,7 +138,6 @@ function visibleApprovalBindingMatches(
   return approvalReactionDecisionSetsMatch(binding.allowedDecisions, decisions);
 }
 
-/** Preserve a validated typed approval binding until the platform message id is known. */
 export function prepareWhatsAppApprovalPayloadForDelivery(params: {
   payload: ReplyPayload;
   presentation: MessagePresentation;
@@ -196,7 +168,7 @@ export async function registerWhatsAppApprovalReactionTarget(params: {
   allowedDecisions: readonly ExecApprovalReplyDecision[];
   ttlMs?: number;
 }): Promise<WhatsAppApprovalReactionTarget | null> {
-  const key = buildReactionTargetKey(params);
+  const key = buildWhatsAppReactionTargetKey(params);
   const approvalId = params.approvalId.trim();
   const allowedDecisions = listApprovalReactionBindings({
     allowedDecisions: params.allowedDecisions,
@@ -220,7 +192,6 @@ export async function registerWhatsAppApprovalReactionTarget(params: {
   return target;
 }
 
-/** Bind generic forwarded approvals to the exact WhatsApp messages accepted by Baileys. */
 export async function registerWhatsAppApprovalReactionTargetForDeliveredPayload(params: {
   cfg: OpenClawConfig;
   target: { channel: string; to: string; accountId?: string | null };
@@ -271,7 +242,7 @@ export async function unregisterWhatsAppApprovalReactionTarget(params: {
   remoteJid: string;
   messageId: string;
 }): Promise<void> {
-  const key = buildReactionTargetKey(params);
+  const key = buildWhatsAppReactionTargetKey(params);
   if (!key) {
     return;
   }
@@ -284,7 +255,7 @@ export async function resolveWhatsAppApprovalReactionTargetWithPersistence(param
   messageId: string;
   reactionKey: string;
 }): Promise<WhatsAppApprovalReactionResolution | null> {
-  const key = buildReactionTargetKey(params);
+  const key = buildWhatsAppReactionTargetKey(params);
   if (!key) {
     return null;
   }
@@ -301,51 +272,21 @@ export async function resolveWhatsAppApprovalReactionTargetWithPersistence(param
     : null;
 }
 
-async function resolveWhatsAppApprovalReactionTargetFromCandidates(params: {
+export async function maybeResolveWhatsAppApprovalReaction(params: {
+  cfg: OpenClawConfig;
   accountId: string;
-  observedRemoteJids: readonly string[];
-  messageId: string;
-  reactionKey: string;
-  resolveReactionTargetJids?: (jid: string) => Promise<readonly string[]>;
-  logVerboseMessage?: (message: string) => void;
-}): Promise<ResolvedWhatsAppApprovalReactionTarget | null> {
-  const candidateRemoteJids: string[] = [];
-  for (const observedRemoteJid of params.observedRemoteJids) {
-    candidateRemoteJids.push(observedRemoteJid);
-    try {
-      candidateRemoteJids.push(
-        ...((await params.resolveReactionTargetJids?.(observedRemoteJid)) ?? []),
-      );
-    } catch (error) {
-      params.logVerboseMessage?.(
-        `whatsapp: approval reaction target JID mapping failed for ${observedRemoteJid}: ${String(error)}`,
-      );
-    }
-  }
-
-  for (const remoteJid of normalizeUniqueTrimmedStringList(candidateRemoteJids)) {
-    const target = await resolveWhatsAppApprovalReactionTargetWithPersistence({
-      accountId: params.accountId,
-      remoteJid,
-      messageId: params.messageId,
-      reactionKey: params.reactionKey,
-    });
-    if (target) {
-      return { ...target, remoteJid };
-    }
-  }
-  return null;
-}
-
-function readWhatsAppApprovalReactionEvent(params: {
   msg: WAMessage;
   selfJid?: string | null;
   selfLid?: string | null;
-}): WhatsAppApprovalReactionEvent | null {
-  const msg = params.msg;
+  resolveInboundJid: (jid: string | null | undefined) => Promise<string | null>;
+  resolveReactionTargetJids?: (jid: string) => Promise<readonly string[]>;
+  logVerboseMessage?: (message: string) => void;
+}): Promise<boolean> {
+  const { msg, selfJid, selfLid } = params;
   const reaction = msg.message?.reactionMessage;
   const reactionKey = reaction?.text?.trim() ?? "";
   const messageId = reaction?.key?.id?.trim() ?? "";
+  const conversationId = normalizeWhatsAppTarget(msg.key?.remoteJid ?? "");
   const remoteJids = normalizeUniqueTrimmedStringList([
     reaction?.key?.remoteJid,
     msg.key?.remoteJid,
@@ -353,51 +294,49 @@ function readWhatsAppApprovalReactionEvent(params: {
   const actorJid =
     msg.key?.participant?.trim() ||
     (msg.key?.fromMe
-      ? (params.selfLid?.trim() ?? params.selfJid?.trim() ?? "")
+      ? (selfLid?.trim() ?? selfJid?.trim() ?? "")
       : (msg.key?.remoteJid?.trim() ?? ""));
   if (!reactionKey || !messageId || remoteJids.length === 0 || !actorJid) {
-    return null;
-  }
-  return {
-    remoteJids,
-    messageId,
-    actorJid,
-    reactionKey,
-  };
-}
-
-export async function maybeResolveWhatsAppApprovalReaction(params: {
-  cfg: OpenClawConfig;
-  accountId: string;
-  msg: WAMessage;
-  gatewayUrl?: string;
-  selfJid?: string | null;
-  selfLid?: string | null;
-  resolveInboundJid: (jid: string | null | undefined) => Promise<string | null>;
-  resolveReactionTargetJids?: (jid: string) => Promise<readonly string[]>;
-  logVerboseMessage?: (message: string) => void;
-}): Promise<boolean> {
-  const event = readWhatsAppApprovalReactionEvent({
-    msg: params.msg,
-    selfJid: params.selfJid,
-    selfLid: params.selfLid,
-  });
-  if (!event) {
     return false;
   }
-  const target = await resolveWhatsAppApprovalReactionTargetFromCandidates({
-    accountId: params.accountId,
-    observedRemoteJids: event.remoteJids,
-    messageId: event.messageId,
-    reactionKey: event.reactionKey,
-    resolveReactionTargetJids: params.resolveReactionTargetJids,
-    logVerboseMessage: params.logVerboseMessage,
-  });
+  const { accountId, resolveReactionTargetJids, logVerboseMessage } = params;
+  const candidateRemoteJids: string[] = [];
+  for (const observedRemoteJid of remoteJids) {
+    candidateRemoteJids.push(observedRemoteJid);
+    try {
+      candidateRemoteJids.push(...((await resolveReactionTargetJids?.(observedRemoteJid)) ?? []));
+    } catch (error) {
+      logVerboseMessage?.(
+        `whatsapp: approval reaction target JID mapping failed for ${observedRemoteJid}: ${String(error)}`,
+      );
+    }
+  }
+
+  let matchedTarget: ResolvedWhatsAppApprovalReactionTarget | null = null;
+  for (const remoteJid of normalizeUniqueTrimmedStringList(candidateRemoteJids)) {
+    if (
+      (isWhatsAppGroupJid(remoteJid) || (conversationId && isWhatsAppGroupJid(conversationId))) &&
+      normalizeWhatsAppTarget(remoteJid) !== conversationId
+    ) {
+      continue;
+    }
+    const candidateTarget = await resolveWhatsAppApprovalReactionTargetWithPersistence({
+      accountId,
+      remoteJid,
+      messageId,
+      reactionKey,
+    });
+    if (candidateTarget) {
+      matchedTarget = { ...candidateTarget, remoteJid };
+      break;
+    }
+  }
+  const target = matchedTarget;
   if (!target) {
     return false;
   }
 
-  const actorId = await params.resolveInboundJid(event.actorJid);
+  const actorId = await params.resolveInboundJid(actorJid);
   if (!actorId) {
     params.logVerboseMessage?.(
       `whatsapp: approval reaction ignored for ${target.approvalId}; missing actor identity`,
@@ -414,17 +353,17 @@ export async function maybeResolveWhatsAppApprovalReaction(params: {
       channel: "whatsapp",
       accountId: params.accountId,
       senderId: actorId,
-      gatewayUrl: params.gatewayUrl,
+      conversationId: target.remoteJid,
     },
     approvers: getWhatsAppApprovalApprovers({ cfg: params.cfg, accountId: params.accountId }),
-    authorizeActorAction: (input) => whatsappApprovalAuth.authorizeActorAction(input),
+    authorizeActorAction: (input) => whatsappApprovalAuth.authorizeActorActionAsync(input),
     loadResolver: async () =>
       (await import("openclaw/plugin-sdk/approval-gateway-runtime")).resolveApprovalOverGateway,
     clearTarget: () =>
       unregisterWhatsAppApprovalReactionTarget({
         accountId: params.accountId,
         remoteJid: target.remoteJid,
-        messageId: event.messageId,
+        messageId,
       }),
     onResolved: (result) => {
       const canonicalDecision =
@@ -438,8 +377,4 @@ export async function maybeResolveWhatsAppApprovalReaction(params: {
     logVerboseMessage: params.logVerboseMessage,
   });
   return true;
-}
-
-export function clearWhatsAppApprovalReactionTargetsForTest(): void {
-  whatsappApprovalReactionTargets.clearForTest();
 }

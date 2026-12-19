@@ -11,6 +11,7 @@ export interface SessionHeader {
   timestamp: string;
   cwd: string;
   parentSession?: string;
+  inheritedThrough?: string[];
 }
 
 export interface NewSessionOptions {
@@ -23,7 +24,6 @@ export interface SessionEntryBase {
   id: string;
   parentId: string | null;
   timestamp: string;
-  /** This row consumes the raw side cursor instead of the visible leaf. */
   appendMode?: "side";
 }
 
@@ -32,7 +32,9 @@ type CoreSessionEntry<Type extends SessionTreeEntry["type"]> = Extract<
   { type: Type }
 >;
 
-export interface SessionMessageEntry extends CoreSessionEntry<"message"> {}
+export interface SessionMessageEntry extends CoreSessionEntry<"message"> {
+  supersedesEntryId?: string;
+}
 
 export interface ThinkingLevelChangeEntry extends CoreSessionEntry<"thinking_level_change"> {}
 
@@ -43,9 +45,7 @@ export interface CompactionEntry<T = unknown> extends Omit<
   "details"
 > {
   __openclaw?: { runId?: string; itemId?: string };
-  /** Context estimate after compaction, retained with its ordinary transcript marker. */
   tokensAfter?: number;
-  /** Extension-specific data, such as artifact indexes or version markers. */
   details?: T;
 }
 
@@ -57,11 +57,9 @@ export interface BranchSummaryEntry<T = unknown> extends Omit<
   CoreSessionEntry<"branch_summary">,
   "details"
 > {
-  /** Extension-specific data that is not sent to the model. */
   details?: T;
 }
 
-/** Extension state that is persisted but excluded from model context. */
 export interface CustomEntry<T = unknown> extends Omit<CoreSessionEntry<"custom">, "data"> {
   data?: T;
 }
@@ -70,7 +68,6 @@ export interface LabelEntry extends CoreSessionEntry<"label"> {}
 
 export interface SessionInfoEntry extends CoreSessionEntry<"session_info"> {}
 
-/** Extension message that participates in model context. */
 export interface CustomMessageEntry<T = unknown> extends Omit<
   CoreSessionEntry<"custom_message">,
   "details"
@@ -94,7 +91,6 @@ export type FileEntry = SessionHeader | SessionEntry;
 
 export type AppendPersistenceOptions = {
   appendIntent?: "active-branch";
-  /** Synchronous fresh SQLite message assertion; never serialized into an entry. */
   beforeFreshMessageCommit?: () => void;
   config?: OpenClawConfig;
   idempotencyLookup?: "scan" | "scan-assistant" | "caller-checked";

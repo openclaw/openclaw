@@ -8,15 +8,13 @@ import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway
 import { createPluginRuntime } from "../plugins/runtime/index.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { restoreMocksAndGlobals } from "../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createFixture } from "./control-ui-session-pr-access.test-support.js";
 import { createRequestGatewayMethodRegistry } from "./server-methods.js";
 import { loadGatewayPlugins } from "./server-plugins.js";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+afterEach(restoreMocksAndGlobals);
 
 it.each(["in-process", "bound"] as const)(
   "resolves GitHub accounts through the %s trusted runtime and retains its lifetime",
@@ -39,23 +37,25 @@ it.each(["in-process", "bound"] as const)(
         let retireGateway: (() => void) | undefined;
         if (mode === "bound") {
           const loader = vi
-            .spyOn(pluginLoader, "loadOpenClawPlugins")
-            .mockImplementation((options = {}) => {
+            .spyOn(pluginLoader, "loadOpenClawPluginsAsync")
+            .mockImplementation(async (options = {}) => {
               runtime = createPluginRuntime(options.runtimeOptions);
               return createEmptyPluginRegistry();
             });
           try {
-            retireGateway = loadGatewayPlugins({
-              cfg,
-              autoEnabledReasons: {},
-              baseMethods: [],
-              loadIntent: "startup",
-              pluginIds: ["visitor-access"],
-              pluginMetadataSnapshot: createPluginMetadataSnapshotFixture({
-                plugins: [{ id: "visitor-access" }],
-              }),
-              resolveGatewayContext: () => fixture.context,
-            }).retireGatewayRuntimeBindings;
+            retireGateway = (
+              await loadGatewayPlugins({
+                cfg,
+                autoEnabledReasons: {},
+                baseMethods: [],
+                loadIntent: "startup",
+                pluginIds: ["visitor-access"],
+                pluginMetadataSnapshot: createPluginMetadataSnapshotFixture({
+                  plugins: [{ id: "visitor-access" }],
+                }),
+                resolveGatewayContext: () => fixture.context,
+              })
+            ).retireGatewayRuntimeBindings;
           } finally {
             loader.mockRestore();
           }

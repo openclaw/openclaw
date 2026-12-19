@@ -61,8 +61,6 @@ export async function readClaudeCatalogMetadata(
   };
   await readWindow(Math.min(fileSize, CLAUDE_METADATA_WINDOW_BYTES), false);
   const prefixReadToEnd = fileOffset >= fileSize;
-  // Commands append metadata after conversation rows. Read at most the last MiB too,
-  // charging the same budget; never interpret a clipped JSONL line as a record.
   const tailOffset = Math.max(fileOffset, fileSize - CLAUDE_METADATA_WINDOW_BYTES);
   skipPartial = tailOffset > fileOffset;
   if (skipPartial) {
@@ -79,11 +77,10 @@ export async function readClaudeCatalogMetadata(
 type CatalogJsonCacheEntry<T> = {
   mtimeMs: number;
   size: number;
-  ino?: number;
   value: T;
 };
 
-type FileSignature = { mtimeMs: number; size: number; ino: number };
+type FileSignature = { mtimeMs: number; size: number };
 type SafeSessionFile = ({ filePath: string } & FileSignature) | undefined;
 
 type ClaudeProjectDirectorySnapshot = {
@@ -106,6 +103,7 @@ const projectTreeSlots = new Map<
 >();
 
 export type ClaudeProjectsTreeSnapshot = {
+  complete?: boolean;
   root: string;
   resolvedRoot?: string;
   projectDirectories: ClaudeProjectDirectorySnapshot[];
@@ -153,7 +151,7 @@ async function safeSessionFile(
     }
     const stat = await fs.stat(resolvedCandidate);
     return stat.isFile()
-      ? { filePath: resolvedCandidate, mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino }
+      ? { filePath: resolvedCandidate, mtimeMs: stat.mtimeMs, size: stat.size }
       : undefined;
   } catch (error) {
     const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
@@ -185,8 +183,6 @@ export function safeSessionFileForScan(
   const key = `${sessionId}\0${resolved}`;
   let pending = context.safeFiles.get(key);
   if (!pending) {
-    // Canonical path + stat are valid only for this assembled scan. Sharing the promise prevents
-    // index fallback and discovery from serially resolving the same file twice.
     const request = safeSessionFile(context.root, context.resolvedRoot, candidate, sessionId);
     pending = request.catch(() => {
       context.complete = false;
@@ -201,13 +197,12 @@ export function safeSessionFileForScan(
 }
 
 export function createCatalogJsonReader<T>(project: (value: unknown) => T) {
-  // Each format retains only its projection, valid for the same file identity.
   const cache = new Map<string, CatalogJsonCacheEntry<T>>();
   return async (
     filePath: string,
     options: {
       onIoFailure?: () => void;
-      signature?: { mtimeMs: number; size: number; ino?: number };
+      signature?: FileSignature;
     } = {},
   ): Promise<T | undefined> => {
     const stat =
@@ -224,12 +219,7 @@ export function createCatalogJsonReader<T>(project: (value: unknown) => T) {
       return undefined;
     }
     const cached = cache.get(filePath);
-    if (
-      cached &&
-      cached.mtimeMs === stat.mtimeMs &&
-      cached.size === stat.size &&
-      cached.ino === stat.ino
-    ) {
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
       setBoundedCache(cache, filePath, cached, MAX_CATALOG_JSON_CACHE_ENTRIES);
       return cached.value;
     }
@@ -245,7 +235,7 @@ export function createCatalogJsonReader<T>(project: (value: unknown) => T) {
       setBoundedCache(
         cache,
         filePath,
-        { mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino, value },
+        { mtimeMs: stat.mtimeMs, size: stat.size, value },
         MAX_CATALOG_JSON_CACHE_ENTRIES,
       );
       return value;
@@ -277,8 +267,6 @@ export async function readProjectsTreeSnapshot(
 ): Promise<ClaudeProjectsTreeSnapshot> {
   let slot = projectTreeSlots.get(root);
   if (slot?.pending) {
-    // An in-flight read is as fresh as any poll that arrives during it; only a forced refresh
-    // (just-created session lookups) must observe writes that landed after that read began.
     if (!options.forceRefresh) {
       return slot.pending;
     }
@@ -286,7 +274,6 @@ export async function readProjectsTreeSnapshot(
     return readProjectsTreeSnapshot(root, options);
   }
   if (!slot) {
-    // Reserve the watcher owner before yielding so concurrent cold polls share the full read.
     slot = { watch: createDirtyDirectoryWatch(root), hardExpiresAt: 0 };
   }
   const current = slot;
@@ -295,7 +282,7 @@ export async function readProjectsTreeSnapshot(
   const full =
     !previous?.resolvedRoot ||
     options.forceRefresh ||
-    current.hardExpiresAt <= Date.now() ||
+    current.hardExpiresAt <= performance.now() ||
     dirty === "all";
   setBoundedCache(projectTreeSlots, root, current, 8, (evicted) => {
     void evicted.watch.close().catch((error: unknown) => {
@@ -305,7 +292,6 @@ export async function readProjectsTreeSnapshot(
   if (!full && dirty.size === 0 && previous) {
     return previous;
   }
-  // Attach before reading: concurrent writes remain dirty for the next snapshot.
   current.pending = (async () => {
     let complete = true;
     const onReadFailure = () => {
@@ -360,7 +346,7 @@ export async function readProjectsTreeSnapshot(
           ? dir.childNames.map((name) => async () => {
               const stat = await fs.lstat(path.join(dir.directory, name)).catch(onReadFailure);
               if (stat?.isFile()) {
-                dir.files.set(name, { mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino });
+                dir.files.set(name, { mtimeMs: stat.mtimeMs, size: stat.size });
               }
             })
           : [],
@@ -370,7 +356,6 @@ export async function readProjectsTreeSnapshot(
     });
     for (const dir of results) {
       if (dir) {
-        // Include inode so atomic replacements invalidate even with identical size and mtime.
         const files = dir.childNames.map((name) => [name, dir.files.get(name)]);
         directories.set(dir.name, {
           ...dir,
@@ -382,18 +367,18 @@ export async function readProjectsTreeSnapshot(
       a.name.localeCompare(b.name),
     );
     if (full) {
-      current.hardExpiresAt = Date.now() + CLAUDE_SESSION_SCAN_HARD_TTL_MS;
+      current.hardExpiresAt = performance.now() + CLAUDE_SESSION_SCAN_HARD_TTL_MS;
     }
     if (!complete) {
-      // Another dirty directory must not postpone recovery of an earlier failed read.
       current.hardExpiresAt = Math.min(
         current.hardExpiresAt,
-        Date.now() + CLAUDE_PARTIAL_SCAN_TTL_MS,
+        performance.now() + CLAUDE_PARTIAL_SCAN_TTL_MS,
       );
     }
     return {
       root,
       resolvedRoot,
+      complete,
       projectDirectories,
       treeStamp: JSON.stringify([resolvedRoot, projectDirectories.map((dir) => dir.stamp)]),
     };
@@ -408,10 +393,6 @@ export async function readProjectsTreeSnapshot(
   return current.pending;
 }
 
-export function desktopSessionsDir(homeDir: string): string {
-  return path.join(homeDir, "Library", "Application Support", "Claude", "claude-code-sessions");
-}
-
 export function configuredClaudeConfigDir(
   env: NodeJS.ProcessEnv = process.env,
 ): string | undefined {
@@ -424,8 +405,6 @@ export function gatewayClaudeScanOptions(allowProcessHomeFallback?: boolean): {
   includeDesktop: boolean;
 } {
   const configDir = configuredClaudeConfigDir();
-  // Upstream Claude Code's "Respect CLAUDE_CONFIG_DIR everywhere" convention replaces ~/.claude.
-  // Claude Desktop stays HOME/Library-scoped, so isolated scans exclude its metadata.
   return {
     ...(configDir ? { configDir } : {}),
     includeDesktop: allowProcessHomeFallback !== false,

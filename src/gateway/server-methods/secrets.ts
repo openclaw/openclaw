@@ -3,12 +3,17 @@ import {
   normalizeTrimmedStringList,
 } from "@openclaw/normalization-core/string-normalization";
 import {
+  GATEWAY_CLIENT_CAPS,
+  hasGatewayClientCap,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   ErrorCodes,
-  errorShape,
   type ValidationError,
   validateSecretsResolveParams,
   validateSecretsResolveResult,
   validateSecretsStoreDeleteParams,
+  validateSecretsStoreImportParams,
+  validateSecretsStoreAllowedHostsParams,
   validateSecretsStoreListParams,
   validateSecretsStoreListResult,
   validateSecretsStoreMutationResult,
@@ -19,22 +24,30 @@ import {
 import { formatErrorMessage as errorMessage } from "../../infra/errors.js";
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
 import type { resolveCommandSecretsFromActiveRuntimeSnapshot } from "../../secrets/runtime-command-secrets.js";
-import {
-  collectSecretStoreRefKeysInSnapshot,
-  getActiveSecretsRuntimeSnapshotState,
-} from "../../secrets/runtime-state.js";
+import { collectSecretStoreRefKeysInSnapshot } from "../../secrets/runtime-source-contract.js";
+import { getActiveSecretsRuntimeSnapshotState } from "../../secrets/runtime-state.js";
 import {
   deleteSecretStoreEntry,
   listSecretStoreEntries,
   purgeExpiredSecretStoreEntries,
   SecretStoreValidationError,
   writeSecretStoreEntry,
+  writeSecretStoreEntries,
+  updateSecretStoreAllowedHosts,
 } from "../../secrets/store/secret-store.js";
 import { isKnownCoreSecretTargetId, isKnownSecretTargetId } from "../../secrets/target-registry.js";
 import { holdGatewayPolicyResponse } from "../server/ws-policy-close.js";
-import { createAgentRuntimeAuthorityGuard } from "./agent-runtime-authority.js";
+import {
+  captureLocalStateMutationGuard,
+  localStateOwnerChangedError,
+} from "./local-state-owner.js";
+import { respondError } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
-import type { GatewayClient, GatewayRequestHandlers, RespondFn } from "./types.js";
+import type {
+  GatewayClient,
+  GatewayRequestHandlerOptions,
+  GatewayRequestHandlers,
+} from "./types.js";
 import { defineValidatedGatewayHandler } from "./validation.js";
 
 const teamScope = { kind: "team" } as const;
@@ -78,7 +91,6 @@ type SecretStoreLogger = {
   debug?: (message: string) => void;
 };
 
-/** Owns redaction-first store writes and the runtime refresh shared by Gateway RPCs. */
 export function createSecretStoreWriteService(params: {
   reloadSecrets: SecretStoreReload;
   log?: SecretStoreLogger;
@@ -91,18 +103,21 @@ export function createSecretStoreWriteService(params: {
     }
   };
   const reloadReference = async (
-    name: string,
+    names: string | readonly string[],
   ): Promise<{ reloaded: boolean; warningCount?: number }> => {
     await purgeRetention();
     const snapshot = getActiveSecretsRuntimeSnapshotState();
-    const refKeys = snapshot
-      ? collectSecretStoreRefKeysInSnapshot(snapshot, name)
-      : new Set<string>();
+    const refKeys = new Set<string>();
+    if (snapshot) {
+      for (const name of typeof names === "string" ? [names] : names) {
+        for (const key of collectSecretStoreRefKeysInSnapshot(snapshot, name)) {
+          refKeys.add(key);
+        }
+      }
+    }
     if (refKeys.size === 0) {
       return { reloaded: false };
     }
-    // Explicit replacement must cold-refresh affected owners instead of
-    // retaining an older credential from the active runtime snapshot.
     try {
       const reload = await params.reloadSecrets({ forceColdRefKeys: refKeys, joinInFlight: false });
       return { reloaded: true, warningCount: reload.warningCount };
@@ -116,8 +131,6 @@ export function createSecretStoreWriteService(params: {
     resolveUpdatedBy: storeUpdatedBy,
     reloadReference,
     write(input: Omit<Parameters<typeof writeSecretStoreEntry>[0], "scope" | "database">) {
-      // Registration precedes validation and SQLite so even write failures
-      // cannot disclose the submitted credential through downstream logging.
       registerSecretValueForRedaction(input.value);
       return writeSecretStoreEntry({ scope: teamScope, ...input });
     },
@@ -129,8 +142,6 @@ export type SecretStoreWriteService = ReturnType<typeof createSecretStoreWriteSe
 function invalidSecretsResolveField(
   errors: ValidationError[] | null | undefined,
 ): keyof SecretsResolveParams {
-  // Return the offending top-level field only. Detailed validator output can
-  // include paths and schema internals that are not useful for callers here.
   for (const issue of errors ?? []) {
     const instancePath = issue.instancePath ?? "";
     if (
@@ -157,6 +168,7 @@ function invalidSecretsResolveField(
 }
 
 export function createSecretsHandlers(params: {
+  getSecretsStoreOwnerId?: () => string | undefined;
   reloadSecrets: SecretStoreReload;
   storeWriteService: SecretStoreWriteService;
   resolveSecrets: (
@@ -164,48 +176,94 @@ export function createSecretsHandlers(params: {
   ) => ReturnType<typeof resolveCommandSecretsFromActiveRuntimeSnapshot>;
   log?: SecretStoreLogger;
 }): GatewayRequestHandlers {
-  const mutateStore = async (
-    action: "set" | "delete",
-    name: string,
-    respond: RespondFn,
-    mutate: () => Promise<boolean>,
-    assertCurrent: (() => void) | undefined,
+  const mutateStore = <TParams extends { expectedOwnerId?: string }>(
+    action: "set" | "delete" | "import" | "allowedHosts",
+    names: string[],
+    options: Omit<GatewayRequestHandlerOptions, "params"> & { params: TParams },
+    mutate: (
+      requestParams: TParams,
+      assertCurrent: (() => void) | undefined,
+      client: GatewayClient | null,
+    ) => Promise<unknown>,
   ) => {
-    const method = `secrets.store.${action}`;
-    let committed = false;
+    const { params: requestParams, respond, client } = options;
+    const requestAuthority = readGatewayRequestMutationAuthority(options);
+    let assertOwner: (() => void) | undefined;
     try {
-      if (!(await mutate())) {
-        return;
+      const { expectedOwnerId } = requestParams;
+      if (expectedOwnerId && action === "allowedHosts") {
+        const config = options.context.getRuntimeConfig();
+        assertOwner = () => {
+          if (
+            params.getSecretsStoreOwnerId?.() !== expectedOwnerId ||
+            options.context.getRuntimeConfig() !== config
+          ) {
+            throw new Error(
+              "Gateway state owner or configuration changed; reload the secrets list.",
+            );
+          }
+        };
+        assertOwner();
+      } else if (expectedOwnerId) {
+        assertOwner = captureLocalStateMutationGuard(expectedOwnerId, options);
       }
-      committed = true;
-      assertCurrent?.();
-      const result = {
-        ok: true as const,
-        ...(await params.storeWriteService.reloadReference(name)),
-      };
-      if (!validateSecretsStoreMutationResult(result)) {
-        throw new Error(`${method} returned invalid payload.`);
-      }
-      respond(true, result);
     } catch (error) {
-      if (!committed && error instanceof SecretStoreValidationError) {
-        respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, error.message));
-        return;
+      respond(false, undefined, localStateOwnerChangedError(error));
+      return Promise.resolve();
+    }
+    const assertCurrent = () => {
+      requestAuthority.assertCurrent();
+      assertOwner?.();
+    };
+    let mutationResult: unknown;
+    const attempt = async () => {
+      if (action === "delete") {
+        const agentId = client?.internal?.agentRuntimeIdentity?.agentId;
+        if (agentId) {
+          params.log?.debug?.(`secrets.store.delete requested by agent:${agentId}`);
+        }
       }
-      params.log?.warn?.(`${method} failed: ${errorMessage(error)}`);
-      respond(
-        false,
-        undefined,
-        errorShape(
+      assertCurrent();
+      holdGatewayPolicyResponse(respond);
+      mutationResult = await mutate(requestParams, assertCurrent, client);
+    };
+    return (async () => {
+      const method = `secrets.store.${action}`;
+      let committed = false;
+      try {
+        await attempt();
+        committed = true;
+        assertCurrent();
+        const result = {
+          ok: true as const,
+          ...(await params.storeWriteService.reloadReference(names)),
+          ...(requestParams.expectedOwnerId &&
+          action === "set" &&
+          (mutationResult === "secret" || mutationResult === "env")
+            ? { kind: mutationResult }
+            : {}),
+        };
+        if (!validateSecretsStoreMutationResult(result)) {
+          throw new Error(`${method} returned invalid payload.`);
+        }
+        respond(true, result);
+      } catch (error) {
+        if (!committed && error instanceof SecretStoreValidationError) {
+          respondError(respond, ErrorCodes.INVALID_REQUEST, error.message);
+          return;
+        }
+        params.log?.warn?.(`${method} failed: ${errorMessage(error)}`);
+        respondError(
+          respond,
           ErrorCodes.UNAVAILABLE,
           !committed
             ? `${method} failed`
-            : action === "set"
+            : action !== "delete"
               ? "Secret store entry was saved, but post-write runtime refresh failed. Resolve provider errors and retry secrets.reload."
               : "Secret store entry was deleted, but the active runtime could not refresh. Update the config reference or restore the entry, then retry secrets.reload.",
-        ),
-      );
-    }
+        );
+      }
+    })();
   };
   return {
     "secrets.reload": async ({ respond }) => {
@@ -215,31 +273,29 @@ export function createSecretsHandlers(params: {
         respond(true, { ok: true, warningCount: result.warningCount });
       } catch (error) {
         params.log?.warn?.(`secrets.reload failed: ${errorMessage(error)}`);
-        respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, "secrets.reload failed"));
+        respondError(respond, ErrorCodes.UNAVAILABLE, "secrets.reload failed");
       }
     },
     "secrets.resolve": async ({ params: requestParams, respond }) => {
       if (!validateSecretsResolveParams(requestParams)) {
         const field = invalidSecretsResolveField(validateSecretsResolveParams.errors);
-        respond(
-          false,
-          undefined,
-          errorShape(ErrorCodes.INVALID_REQUEST, `invalid secrets.resolve params: ${field}`),
+        respondError(
+          respond,
+          ErrorCodes.INVALID_REQUEST,
+          `invalid secrets.resolve params: ${field}`,
         );
         return;
       }
       const commandName = requestParams.commandName.trim();
       if (!commandName) {
-        respond(
-          false,
-          undefined,
-          errorShape(ErrorCodes.INVALID_REQUEST, "invalid secrets.resolve params: commandName"),
+        respondError(
+          respond,
+          ErrorCodes.INVALID_REQUEST,
+          "invalid secrets.resolve params: commandName",
         );
         return;
       }
       const targetIds = normalizeTrimmedStringList(requestParams.targetIds);
-      // Normalize allow/force/optional path lists before resolving so secrets
-      // code receives policy paths, not UI whitespace artifacts.
       const allowedPaths = normalizeArrayBackedTrimmedStringList(requestParams.allowedPaths);
       const forcedActivePaths = normalizeArrayBackedTrimmedStringList(
         requestParams.forcedActivePaths,
@@ -256,17 +312,12 @@ export function createSecretsHandlers(params: {
           : {}),
       };
 
-      // Target ids are a closed registry. Reject unknown ids before resolving
-      // so callers cannot probe arbitrary config paths through this method.
       for (const targetId of targetIds) {
         if (!isKnownCoreSecretTargetId(targetId) && !isKnownSecretTargetId(targetId)) {
-          respond(
-            false,
-            undefined,
-            errorShape(
-              ErrorCodes.INVALID_REQUEST,
-              `invalid secrets.resolve params: unknown target id "${String(targetId)}"`,
-            ),
+          respondError(
+            respond,
+            ErrorCodes.INVALID_REQUEST,
+            `invalid secrets.resolve params: unknown target id "${String(targetId)}"`,
           );
           return;
         }
@@ -288,14 +339,12 @@ export function createSecretsHandlers(params: {
           inactiveRefPaths: result.inactiveRefPaths,
         };
         if (!validateSecretsResolveResult(payload)) {
-          // Validate the returned shape as a final boundary check before any
-          // secret assignment payload leaves the gateway.
           throw new Error("secrets.resolve returned invalid payload.");
         }
         respond(true, payload);
       } catch (error) {
         params.log?.warn?.(`secrets.resolve failed: ${errorMessage(error)}`);
-        respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, "secrets.resolve failed"));
+        respondError(respond, ErrorCodes.UNAVAILABLE, "secrets.resolve failed");
       }
     },
     "secrets.store.list": defineValidatedGatewayHandler(
@@ -305,11 +354,16 @@ export function createSecretsHandlers(params: {
         const { respond } = options;
         const { assertCurrent } = readGatewayRequestMutationAuthority(options);
         try {
-          const result = {
-            entries: (await listSecretStoreEntries({ scope: teamScope, assertCurrent })).map(
-              toProtocolStoreEntry,
-            ),
-          };
+          const entries = (await listSecretStoreEntries({ scope: teamScope, assertCurrent })).map(
+            toProtocolStoreEntry,
+          );
+          const ownerId = hasGatewayClientCap(
+            options.client?.connect.caps,
+            GATEWAY_CLIENT_CAPS.SECRET_STORE_OWNER,
+          )
+            ? params.getSecretsStoreOwnerId?.()
+            : undefined;
+          const result = { entries, ...(ownerId ? { ownerId } : {}) };
           assertCurrent();
           if (!validateSecretsStoreListResult(result)) {
             throw new Error("secrets.store.list returned invalid payload.");
@@ -317,84 +371,77 @@ export function createSecretsHandlers(params: {
           respond(true, result);
         } catch (error) {
           params.log?.warn?.(`secrets.store.list failed: ${errorMessage(error)}`);
-          respond(
-            false,
-            undefined,
-            errorShape(ErrorCodes.UNAVAILABLE, "secrets.store.list failed"),
-          );
+          respondError(respond, ErrorCodes.UNAVAILABLE, "secrets.store.list failed");
         }
       },
     ),
     "secrets.store.set": defineValidatedGatewayHandler(
       "secrets.store.set",
       validateSecretsStoreSetParams,
-      (options) => {
-        const { params: requestParams, respond, client, context } = options;
-        const authority = createAgentRuntimeAuthorityGuard(
-          client,
-          context,
-          respond,
-          readGatewayRequestMutationAuthority(options).assertCurrent,
-        );
-        return mutateStore(
-          "set",
-          requestParams.name,
-          respond,
-          async () => {
-            if (!authority.ensureActive()) {
-              return false;
-            }
-            holdGatewayPolicyResponse(respond);
-            await params.storeWriteService.write({
-              name: requestParams.name,
-              value: requestParams.value,
-              kind: requestParams.kind,
-              ...(requestParams.allowedHosts !== undefined
-                ? { allowedHosts: requestParams.allowedHosts }
-                : {}),
+      (options) =>
+        mutateStore("set", [options.params.name], options, (requestParams, assertCurrent, client) =>
+          params.storeWriteService.write({
+            name: requestParams.name,
+            value: requestParams.value,
+            kind: requestParams.kind,
+            inheritExistingKind: requestParams.inheritExistingKind,
+            valueSource: requestParams.valueSource,
+            ...(requestParams.allowedHosts !== undefined
+              ? { allowedHosts: requestParams.allowedHosts }
+              : {}),
+            updatedBy: params.storeWriteService.resolveUpdatedBy(client),
+            assertCurrent,
+          }),
+        ),
+    ),
+    "secrets.store.import": defineValidatedGatewayHandler(
+      "secrets.store.import",
+      validateSecretsStoreImportParams,
+      (options) =>
+        mutateStore(
+          "import",
+          options.params.entries.map((entry) => entry.name),
+          options,
+          (requestParams, assertCurrent, client) =>
+            writeSecretStoreEntries({
+              scope: teamScope,
+              entries: requestParams.entries,
+              inheritExistingKind: requestParams.inheritExistingKind,
               updatedBy: params.storeWriteService.resolveUpdatedBy(client),
-              assertCurrent: authority.commitGuard,
-            });
-            return true;
-          },
-          authority.commitGuard,
-        );
-      },
+              assertCurrent,
+            }),
+        ),
+    ),
+    "secrets.store.allowedHosts": defineValidatedGatewayHandler(
+      "secrets.store.allowedHosts",
+      validateSecretsStoreAllowedHostsParams,
+      (options) =>
+        mutateStore(
+          "allowedHosts",
+          [options.params.name],
+          options,
+          (requestParams, assertCurrent, client) =>
+            updateSecretStoreAllowedHosts({
+              scope: teamScope,
+              name: requestParams.name,
+              allowedHosts: requestParams.allowedHosts,
+              expectedEntry: requestParams.expectedEntry,
+              updatedBy: params.storeWriteService.resolveUpdatedBy(client),
+              assertCurrent,
+            }),
+        ),
     ),
     "secrets.store.delete": defineValidatedGatewayHandler(
       "secrets.store.delete",
       validateSecretsStoreDeleteParams,
-      (options) => {
-        const { params: requestParams, respond, client, context } = options;
-        const authority = createAgentRuntimeAuthorityGuard(
-          client,
-          context,
-          respond,
-          readGatewayRequestMutationAuthority(options).assertCurrent,
-        );
-        return mutateStore(
-          "delete",
-          requestParams.name,
-          respond,
-          async () => {
-            const agentId = client?.internal?.agentRuntimeIdentity?.agentId;
-            if (agentId) {
-              params.log?.debug?.(`secrets.store.delete requested by agent:${agentId}`);
-            }
-            if (!authority.ensureActive()) {
-              return false;
-            }
-            holdGatewayPolicyResponse(respond);
-            await deleteSecretStoreEntry({
-              scope: teamScope,
-              name: requestParams.name,
-              assertCurrent: authority.commitGuard,
-            });
-            return true;
-          },
-          authority.commitGuard,
-        );
-      },
+      (options) =>
+        mutateStore("delete", [options.params.name], options, (requestParams, assertCurrent) =>
+          deleteSecretStoreEntry({
+            scope: teamScope,
+            name: requestParams.name,
+            assertCurrent,
+          }),
+        ),
     ),
   };
 }

@@ -9,9 +9,14 @@ import type {
   UsersSelectModelAccountResult,
   UsersUnlinkAuthProfileResult,
 } from "../../packages/gateway-protocol/src/schema/users.js";
+import { personalSignInChanges } from "../agents/auth-profiles/personal-store.js";
 import { resolveSharedMainAuthAgentDir } from "../agents/auth-profiles/shared-main-dir.js";
-import { ensureAuthProfileStoreWithoutExternalProfiles } from "../agents/auth-profiles/store-runtime.js";
+import {
+  ensureAuthProfileStoreWithoutExternalProfiles,
+  ensureAuthProfileStoreWithoutExternalProfilesAsync,
+} from "../agents/auth-profiles/store-runtime.js";
 import type { AuthProfileCredential } from "../agents/auth-profiles/types.js";
+import { resolveProviderDisplayName } from "../agents/provider-display-name.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { warnModelAccountConnectDeprecation } from "../plugins/compat/model-account-connect-deprecation.js";
@@ -108,12 +113,14 @@ async function resolveLinkableAuthProfileProvider(
   if (isUserModelAuthProfileId(authProfileId)) {
     return resolveOwnedAccountProvider(owner, authProfileId, context);
   }
-  return resolveSharedAuthProfileProvider(cfg, authProfileId);
+  const store = await ensureAuthProfileStoreWithoutExternalProfilesAsync(
+    resolveSharedMainAuthAgentDir(),
+    { readOnly: true },
+  );
+  return store.profiles[authProfileId]?.provider ?? cfg.auth?.profiles?.[authProfileId]?.provider;
 }
 
 function resolveSharedAuthProfileProvider(cfg: OpenClawConfig, authProfileId: string) {
-  // Stored credentials and config-only routes (e.g. aws-sdk) remain linkable;
-  // the caller cannot claim a provider the selected profile does not satisfy.
   const store = ensureAuthProfileStoreWithoutExternalProfiles(resolveSharedMainAuthAgentDir(), {
     readOnly: true,
   });
@@ -123,17 +130,19 @@ function resolveSharedAuthProfileProvider(cfg: OpenClawConfig, authProfileId: st
 function requireLinkableProvider(provider: string | undefined, authProfileId: string): string {
   if (!provider) {
     throw new ModelAccountConnectInputError(
-      `unknown auth profile "${authProfileId}"; sign the account in first with "openclaw models auth login --provider <id> --profile-id ${authProfileId}", then link it`,
+      `unknown auth profile "${authProfileId}"; sign the account in first, then link it`,
     );
   }
   return provider;
 }
 
-/** One Gateway lifetime owns sign-in steps and authority; provider methods only stage credentials. */
 export function createModelAccountConnectService(options: {
   getConfig: () => OpenClawConfig;
   onChanged?: () => void;
 }) {
+  const stopSignInChanges = options.onChanged
+    ? personalSignInChanges.subscribe(options.onChanged)
+    : undefined;
   const operations = new Map<string, ConnectOperation>();
   let stopped = false;
   const pendingWrites = new Set<Promise<unknown>>();
@@ -147,12 +156,9 @@ export function createModelAccountConnectService(options: {
   };
 
   const finish = (operation: ConnectOperation, result: TerminalResult): TerminalResult => {
-    // An acknowledged commit wins over cancellation that raced its worker reply.
     if (operation.terminal && result.status !== "connected") {
       return operation.terminal;
     }
-    // Revoke before aborting provider I/O. A late callback must never regain
-    // commit authority, including when the provider ignores cancellation.
     operation.terminal = result;
     clearTimeout(operation.timeout);
     operation.session?.cancel();
@@ -217,7 +223,6 @@ export function createModelAccountConnectService(options: {
     if (result.status !== "connected") {
       return result;
     }
-    // Replays retain the committed account, but never replay an obsolete default link.
     assertRunning(action);
     const links = await listUserProfileAuthLinksAsync(operation.owner);
     assertRunning(action);
@@ -239,28 +244,47 @@ export function createModelAccountConnectService(options: {
       }
     }
   };
-  const setLink = async (
+  const changeLink = async (
     action: ModelAccountConnectWorkerAction,
-    provider: string,
-    authProfileId: string,
-    context: OpenClawStateWorkerContext,
-    previous: readonly ConnectOperation[],
-  ) => {
-    action.assertCurrent();
-    const links = await setUserProfileAuthLinkAsync(
-      {
+    operation: "link" | "select" | "unlink",
+    target: string,
+  ): Promise<UsersLinkAuthProfileResult> => {
+    assertRunning(action);
+    const context = captureOpenClawStateWorkerContext();
+    const previous = [...operations.values()];
+    return retainWrite(async () => {
+      const provider =
+        operation === "unlink"
+          ? target
+          : operation === "select"
+            ? await resolveOwnedAccountProvider(action.owner, target, context)
+            : requireLinkableProvider(
+                await resolveLinkableAuthProfileProvider(
+                  options.getConfig(),
+                  action.owner,
+                  target,
+                  context,
+                ),
+                target,
+              );
+      if (operation !== "unlink") {
+        action.assertCurrent();
+      }
+      const input = {
         profileId: action.owner,
         provider,
-        authProfileId,
         authorityProfileIds: action.actorProfileId ? [action.actorProfileId] : [],
         assertCurrent: action.assertCurrent,
-      },
-      { context },
-    );
-    supersede(action.owner, provider, previous);
-    options.onChanged?.();
-    action.assertCurrent();
-    return { links };
+      };
+      const links =
+        operation !== "unlink"
+          ? await setUserProfileAuthLinkAsync({ ...input, authProfileId: target }, { context })
+          : await clearUserProfileAuthLinkAsync(input, { context });
+      supersede(action.owner, provider, previous);
+      options.onChanged?.();
+      action.assertCurrent();
+      return { links };
+    });
   };
   const setLinkNative = (
     action: ModelAccountConnectAction,
@@ -287,6 +311,7 @@ export function createModelAccountConnectService(options: {
   };
   const beginClose = () => {
     stopped = true;
+    stopSignInChanges?.();
     for (const operation of operations.values()) {
       if (operation.settlement) {
         operation.session?.cancel();
@@ -297,13 +322,13 @@ export function createModelAccountConnectService(options: {
   };
 
   return {
-    /** @deprecated Await listLinksAsync; synchronous SDK compatibility ends at the next SDK major. */
+    /** @deprecated Await listLinksAsync; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
     listLinks(action: ModelAccountConnectAction): UsersListAuthLinksResult {
       warnModelAccountConnectDeprecation("listLinks");
       assertRunning(action);
       return { links: nativeAccounts.listUserProfileAuthLinks(action.owner) };
     },
-    /** @deprecated Await linkAsync; synchronous SDK compatibility ends at the next SDK major. */
+    /** @deprecated Await linkAsync; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
     link(action: ModelAccountConnectAction, authProfileId: string): UsersLinkAuthProfileResult {
       warnModelAccountConnectDeprecation("link");
       assertRunning(action);
@@ -314,7 +339,7 @@ export function createModelAccountConnectService(options: {
         : resolveSharedAuthProfileProvider(options.getConfig(), authProfileId);
       return setLinkNative(action, requireLinkableProvider(provider, authProfileId), authProfileId);
     },
-    /** @deprecated Await unlinkAsync; synchronous SDK compatibility ends at the next SDK major. */
+    /** @deprecated Await unlinkAsync; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
     unlink(action: ModelAccountConnectAction, provider: string): UsersUnlinkAuthProfileResult {
       warnModelAccountConnectDeprecation("unlink");
       assertRunning(action);
@@ -327,7 +352,7 @@ export function createModelAccountConnectService(options: {
       options.onChanged?.();
       return { links };
     },
-    /** @deprecated Await listAsync; synchronous SDK compatibility ends at the next SDK major. */
+    /** @deprecated Await listAsync; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
     list(action: ModelAccountConnectAction, cursor?: string): UsersListModelAccountsResult {
       warnModelAccountConnectDeprecation("list");
       assertRunning(action);
@@ -337,7 +362,7 @@ export function createModelAccountConnectService(options: {
         links: nativeAccounts.listUserProfileAuthLinks(action.owner),
       };
     },
-    /** @deprecated Await selectAsync; synchronous SDK compatibility ends at the next SDK major. */
+    /** @deprecated Await selectAsync; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
     select(
       action: ModelAccountConnectAction,
       authProfileId: string,
@@ -352,13 +377,13 @@ export function createModelAccountConnectService(options: {
         authProfileId,
       );
     },
-    /** @deprecated Await statusAsync; synchronous SDK compatibility ends at the next SDK major. */
+    /** @deprecated Await statusAsync; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
     status(action: ModelAccountConnectAction, connectId: string): UsersAuthConnectStatusResult {
       warnModelAccountConnectDeprecation("status");
       const operation = findOperation(action, connectId);
       return operation ? projectResult(action, operation) : { status: "expired" };
     },
-    /** @deprecated Await cancelAsync; synchronous SDK compatibility ends at the next SDK major. */
+    /** @deprecated Await cancelAsync; final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
     cancel(action: ModelAccountConnectAction, connectId: string): UsersAuthConnectStatusResult {
       warnModelAccountConnectDeprecation("cancel");
       const operation = cancelOperation(action, connectId);
@@ -374,47 +399,13 @@ export function createModelAccountConnectService(options: {
       action: ModelAccountConnectWorkerAction,
       authProfileId: string,
     ): Promise<UsersLinkAuthProfileResult> {
-      assertRunning(action);
-      const context = captureOpenClawStateWorkerContext();
-      const previous = [...operations.values()];
-      return retainWrite(async () => {
-        const provider = await resolveLinkableAuthProfileProvider(
-          options.getConfig(),
-          action.owner,
-          authProfileId,
-          context,
-        );
-        return setLink(
-          action,
-          requireLinkableProvider(provider, authProfileId),
-          authProfileId,
-          context,
-          previous,
-        );
-      });
+      return changeLink(action, "link", authProfileId);
     },
-    async unlinkAsync(
+    unlinkAsync(
       action: ModelAccountConnectWorkerAction,
       provider: string,
     ): Promise<UsersUnlinkAuthProfileResult> {
-      assertRunning(action);
-      const context = captureOpenClawStateWorkerContext();
-      const previous = [...operations.values()];
-      return retainWrite(async () => {
-        const links = await clearUserProfileAuthLinkAsync(
-          {
-            profileId: action.owner,
-            provider,
-            authorityProfileIds: action.actorProfileId ? [action.actorProfileId] : [],
-            assertCurrent: action.assertCurrent,
-          },
-          { context },
-        );
-        supersede(action.owner, provider, previous);
-        options.onChanged?.();
-        action.assertCurrent();
-        return { links };
-      });
+      return changeLink(action, "unlink", provider);
     },
     async listAsync(
       action: ModelAccountConnectAction,
@@ -445,9 +436,13 @@ export function createModelAccountConnectService(options: {
       for (const choice of listPersonalAccountAuthChoices(options.getConfig())) {
         let provider = providers.get(choice.providerId);
         if (!provider) {
+          const name = resolveProviderDisplayName(choice.providerId, {
+            config: options.getConfig(),
+            fallbackName: choice.groupLabel,
+          });
           provider = {
             id: choice.providerId,
-            label: choice.groupLabel ?? choice.providerId,
+            label: name,
             methods: [],
           };
           providers.set(choice.providerId, provider);
@@ -467,13 +462,7 @@ export function createModelAccountConnectService(options: {
       action: ModelAccountConnectWorkerAction,
       authProfileId: string,
     ): Promise<UsersSelectModelAccountResult> {
-      assertRunning(action);
-      const context = captureOpenClawStateWorkerContext();
-      const previous = [...operations.values()];
-      return retainWrite(async () => {
-        const provider = await resolveOwnedAccountProvider(action.owner, authProfileId, context);
-        return setLink(action, provider, authProfileId, context, previous);
-      });
+      return changeLink(action, "select", authProfileId);
     },
     async start(
       action: ModelAccountConnectAction,
@@ -531,14 +520,10 @@ export function createModelAccountConnectService(options: {
       }
       const method = resolvedMethod;
       operation.session = new WizardSession(async (prompter, signal) => {
-        // Constructor runners start immediately; yield until the operation owns
-        // its session so synchronous provider failures can also be cancelled.
         await Promise.resolve();
         let failure: "exchange" | "unavailable" = "exchange";
         try {
           assertLive(operation);
-          // Reconnect may reuse only this person's selected private registration.
-          // Shared gateway profiles never enter a personal provider login context.
           const selected = await readSelectedUserModelAccountAsync(operation.owner, provider, {
             context,
           });
@@ -575,8 +560,6 @@ export function createModelAccountConnectService(options: {
             finish(operation, { status: "failed", reason: "identity" });
             return;
           }
-          // The private store repeats this guard inside its synchronous commit.
-          // Config patches, shared profile IDs, and global defaults are not applied.
           failure = "unavailable";
           operation.settlement = retainWrite(async () => {
             const connected = await connectUserModelAccountAsync(
@@ -632,19 +615,25 @@ export function createModelAccountConnectService(options: {
       }
       const step = operation.session?.getCurrentStep();
       if (!operation.session || step?.id !== stepId || step.type === "progress") {
-        // A browser callback can retire the displayed prompt before its answer
-        // arrives. Ignore that value without cancelling the advancing sign-in.
         const result = await projectResultAsync(action, operation);
-        return result.status === "pending"
-          ? { ...result, error: "This step has changed. Follow the current sign-in instructions." }
-          : result;
+        if (result.status !== "pending") {
+          return result;
+        }
+        const currentStep = result.step;
+        const hasInstructions =
+          currentStep &&
+          (currentStep.type !== "progress" || currentStep.externalUrl || currentStep.deviceCode);
+        return {
+          ...result,
+          error: hasInstructions
+            ? "This step has changed. Follow the current sign-in instructions."
+            : "This step has changed.",
+        };
       }
       if (step.sensitive && typeof value === "string") {
         registerSecretValueForRedaction(value);
       }
       operation.answerAction = action;
-      // Bind the answerer's authority before resolving the provider's prompt;
-      // its continuation may commit before this await returns.
       const error = await operation.session.answer(stepId, value);
       assertRunning(action);
       const result = await projectResultAsync(action, operation);
@@ -666,8 +655,6 @@ export function createModelAccountConnectService(options: {
     supersede: (owner: string, provider: string) => supersede(owner, provider),
     async stop(): Promise<void> {
       beginClose();
-      // Provider I/O may ignore cancellation; only accepted persistence retains
-      // settlement ownership and must finish before the state workers close.
       await Promise.allSettled(pendingWrites);
       operations.clear();
     },

@@ -10,6 +10,7 @@ import {
 import {
   asSessionCapabilityLookup,
   createSubagentSessionStore,
+  withPreparedSessionCapabilityRead,
   type SessionCapabilityLookup,
   type SessionCapabilityStore,
 } from "./subagent-session-store.js";
@@ -27,8 +28,7 @@ function buildKeyCandidates(
     config: cfg,
     agentId: explicitAgentId,
   });
-  const prefixed = `agent:${agentId}:${rawKey}`;
-  return prefixed === rawKey ? [rawKey] : [rawKey, prefixed];
+  return [rawKey, `agent:${agentId}:${rawKey}`];
 }
 
 function resolveEntryForSessionKey(params: {
@@ -65,8 +65,6 @@ function resolveEntryForSessionKey(params: {
   );
   for (const agentId of candidateAgentIds) {
     const storePath = resolveSessionStorePathCore(params.cfg.session?.store, { agentId });
-    // A fixed path still exposes an agent-scoped logical view. Reusing another
-    // agent's snapshot can erase cross-agent lineage or adopt the wrong row.
     const cacheKey = `${storePath}\0${normalizeAgentId(agentId)}`;
     let store = params.cache.get(cacheKey);
     if (!store) {
@@ -106,4 +104,10 @@ export function getSubagentDepthFromSessionStore(
       agentId: opts?.agentId,
     }),
   );
+}
+
+export function getSubagentDepthFromSessionStoreInWorker(
+  ...args: Parameters<typeof getSubagentDepthFromSessionStore>
+): Promise<number> {
+  return withPreparedSessionCapabilityRead(() => getSubagentDepthFromSessionStore(...args));
 }

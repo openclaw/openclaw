@@ -1,7 +1,10 @@
-// Shared exec approval types and mode normalization.
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import type { SchemaContract } from "../../packages/gateway-protocol/src/schema-contract.js";
-import type { ApprovalScope } from "../../packages/gateway-protocol/src/schema/approvals.js";
+import type {
+  ApprovalScope,
+  StreamApprovalProposal,
+} from "../../packages/gateway-protocol/src/schema/approvals.js";
 import type { ExecApprovalRequestParams } from "../../packages/gateway-protocol/src/schema/exec-approvals.js";
 import type { CommandExplanationSummary } from "./command-analysis/explain.js";
 import type { ExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot.js";
@@ -13,21 +16,21 @@ export type ExecSecurity = "deny" | "allowlist" | "full";
 export type ExecAsk = "off" | "on-miss" | "always";
 export type ExecMode = "deny" | "allowlist" | "ask" | "auto" | "full";
 export type ExecApprovalDecision = "allow-once" | "allow-always" | "deny";
+export const EXEC_APPROVAL_DECISIONS = ["allow-once", "allow-always", "deny"] as const;
 export type ExecApprovalUnavailableDecision = "allow-always";
 
 const EXEC_TARGET_VALUES: readonly ExecTarget[] = ["auto", "sandbox", "gateway", "node"];
 
-export function normalizeExecTarget(value?: string | null): ExecTarget | null {
+function normalizeExecPolicyValue<T extends string>(
+  value: unknown,
+  values: readonly T[],
+): T | null {
   const normalized = normalizeOptionalLowercaseString(value);
-  if (
-    normalized === "auto" ||
-    normalized === "sandbox" ||
-    normalized === "gateway" ||
-    normalized === "node"
-  ) {
-    return normalized;
-  }
-  return null;
+  return values.find((candidate) => candidate === normalized) ?? null;
+}
+
+export function normalizeExecTarget(value?: string | null): ExecTarget | null {
+  return normalizeExecPolicyValue(value, EXEC_TARGET_VALUES);
 }
 
 export function requireValidExecTarget(value?: unknown): ExecTarget | null {
@@ -55,33 +58,15 @@ export function requireValidExecTarget(value?: unknown): ExecTarget | null {
 }
 
 export function normalizeExecSecurity(value?: unknown): ExecSecurity | null {
-  const normalized = normalizeOptionalLowercaseString(value);
-  if (normalized === "deny" || normalized === "allowlist" || normalized === "full") {
-    return normalized;
-  }
-  return null;
+  return normalizeExecPolicyValue(value, ["deny", "allowlist", "full"]);
 }
 
 export function normalizeExecAsk(value?: unknown): ExecAsk | null {
-  const normalized = normalizeOptionalLowercaseString(value);
-  if (normalized === "off" || normalized === "on-miss" || normalized === "always") {
-    return normalized;
-  }
-  return null;
+  return normalizeExecPolicyValue(value, ["off", "on-miss", "always"]);
 }
 
 export function normalizeExecMode(value?: string | null): ExecMode | null {
-  const normalized = normalizeOptionalLowercaseString(value);
-  if (
-    normalized === "deny" ||
-    normalized === "allowlist" ||
-    normalized === "ask" ||
-    normalized === "auto" ||
-    normalized === "full"
-  ) {
-    return normalized;
-  }
-  return null;
+  return normalizeExecPolicyValue(value, ["deny", "allowlist", "ask", "auto", "full"]);
 }
 
 export function resolveExecModeFromPolicy(params: {
@@ -100,8 +85,6 @@ export function resolveExecModeFromPolicy(params: {
   return "ask";
 }
 
-// Migration, policy writes, and repair hints must preserve policies that the
-// display-mode projection cannot express: always-ask and full/on-miss.
 export function resolveExactExecModeFromPolicy(params: {
   security: ExecSecurity;
   ask: ExecAsk;
@@ -176,7 +159,6 @@ export type ExecApprovalCommandSpan = NonNullable<
   ExecApprovalRequestParams["commandSpans"]
 >[number];
 
-/** Cron job identity recorded at approval creation for a cron isolated run. */
 type ExecApprovalCronExecutionSource = {
   jobId: string;
   jobConfigRevision: string;
@@ -186,7 +168,6 @@ export type ExecApprovalRequestPayload = {
   command: string;
   commandPreview?: string | null;
   commandArgv?: string[];
-  // Optional UI-safe env key preview for approval prompts.
   envKeys?: string[];
   systemRunBinding?: SystemRunApprovalBinding | null;
   systemRunPlan?: SystemRunApprovalPlan | null;
@@ -195,8 +176,9 @@ export type ExecApprovalRequestPayload = {
   host?: string | null;
   security?: string | null;
   ask?: string | null;
+  acceptsNote?: boolean;
   warningText?: string | null;
-  /** Owner-declared blast-radius facts; display-only, never authorization. */
+  streamProposal?: StreamApprovalProposal;
   scope?: ApprovalScope | null;
   commandAnalysis?: CommandExplanationSummary | null;
   commandSpans?: ExecApprovalCommandSpan[];
@@ -212,14 +194,11 @@ export type ExecApprovalRequestPayload = {
   turnSourceTo?: string | null;
   turnSourceAccountId?: string | null;
   turnSourceThreadId?: string | number | null;
-  /** Gateway-recorded cron source; never taken from client request params. */
   cronExecutionSource?: ExecApprovalCronExecutionSource | null;
-  /** Exact operation binding prepared at creation for standing-grant minting. */
   cronOperationBinding?: string | null;
 };
 
 export type ExecApprovalRequest = {
-  /** Descriptive wire metadata; readers derive it from the payload when absent. */
   approvalKind?: "exec";
   id: string;
   request: ExecApprovalRequestPayload;
@@ -275,5 +254,35 @@ export type ExecApprovalsResolved = {
   file: ExecApprovalsFile;
 };
 
-// Keep CLI + gateway defaults in sync.
 export const DEFAULT_EXEC_APPROVAL_TIMEOUT_MS = 1_800_000;
+
+export function stripExecApprovalsSocketCredentials(file: ExecApprovalsFile): ExecApprovalsFile {
+  const { path: _path, token: _token, ...metadata } = file.socket ?? {};
+  return {
+    ...file,
+    socket: Object.keys(metadata).length ? metadata : undefined,
+  };
+}
+
+export function stripExecApprovalsRawSocketCredentials(raw: string): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw) as unknown;
+  } catch {
+    return raw;
+  }
+  if (
+    !isRecord(parsed) ||
+    !isRecord(parsed.socket) ||
+    (!Object.hasOwn(parsed.socket, "path") && !Object.hasOwn(parsed.socket, "token"))
+  ) {
+    return raw;
+  }
+  const { path: _path, token: _token, ...metadata } = parsed.socket;
+  if (Object.keys(metadata).length) {
+    parsed.socket = metadata;
+  } else {
+    delete parsed.socket;
+  }
+  return `${JSON.stringify(parsed, null, 2)}\n`;
+}

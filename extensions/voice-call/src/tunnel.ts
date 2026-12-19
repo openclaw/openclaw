@@ -1,6 +1,6 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { spawnOomScoreAdjusted as spawn } from "openclaw/plugin-sdk/process-runtime";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
-import { formatBoundedChildOutput } from "./bounded-child-output.js";
 import type { VoiceCallStreamExposurePath } from "./config.js";
 import {
   cleanupTailscaleExposureRoute,
@@ -8,6 +8,7 @@ import {
 } from "./webhook/tailscale.js";
 
 const NGROK_LOG_BUFFER_MAX_CHARS = 16_384;
+const NGROK_ERROR_OUTPUT_MAX_CHARS = 16_384;
 const NGROK_ERROR_MARKER = "ERR_NGROK";
 const NGROK_STDERR_TAIL_MAX_CHARS = NGROK_ERROR_MARKER.length - 1;
 const NGROK_STOP_GRACE_MS = 2_000;
@@ -38,9 +39,6 @@ async function terminateNgrokProcess(
       resolve();
     };
     proc.once("close", finish);
-    // Give ngrok a graceful window before forcing termination. The final bounded
-    // close wait avoids returning before SIGKILL normally reaps the child without
-    // letting an unobservable close event hang cleanup forever.
     const forceKillTimer = setTimeout(() => {
       forceKillWaitTimer = setTimeout(finish, NGROK_FORCE_KILL_WAIT_MS);
       if (!isClosed()) {
@@ -56,30 +54,19 @@ async function terminateNgrokProcess(
 
 interface TunnelConfig {
   provider: "ngrok" | "tailscale-serve" | "tailscale-funnel" | "none";
-  /** Local port to tunnel */
   port: number;
-  /** External HTTPS port used by Tailscale providers */
   tailscalePort?: number;
-  /** Path prefix for the tunnel (e.g., /voice/webhook) */
   path: string;
-  /** Additional public-to-local WebSocket paths exposed by Tailscale */
   streamPaths?: VoiceCallStreamExposurePath[];
-  /** ngrok auth token (optional, enables longer sessions) */
   ngrokAuthToken?: string;
-  /** ngrok custom domain (paid feature) */
   ngrokDomain?: string;
 }
 
 export interface TunnelResult {
-  /** The public URL */
   publicUrl: string;
-  /** Function to stop the tunnel */
   stop: () => Promise<void>;
-  /** Tunnel provider name */
-  provider: string;
 }
 
-/** Start an ngrok CLI tunnel and retain its child until the tunnel is stopped. */
 async function startNgrokTunnel(config: TunnelConfig): Promise<TunnelResult> {
   const args = ["http", String(config.port), "--log", "stdout", "--log-format", "json"];
 
@@ -95,13 +82,9 @@ async function startNgrokTunnel(config: TunnelConfig): Promise<TunnelResult> {
         : {}),
     });
 
-    // Startup settlement and OS process closure are separate: the deadline can
-    // win before the child has been reaped.
     let startupSettled = false;
     let childClosed = false;
     let outputBuffer = "";
-    // Keep only enough UTF-16-safe suffix to recognize an error marker split
-    // at the next stream chunk boundary; otherwise the caller loses the code.
     let stderrTail = "";
 
     const timeout = setTimeout(() => {
@@ -112,7 +95,6 @@ async function startNgrokTunnel(config: TunnelConfig): Promise<TunnelResult> {
         });
       }
     }, 30000);
-    // Do not keep the host process alive solely waiting on ngrok startup.
     timeout.unref();
 
     const rejectIfPending = (message: string, kill = false) => {
@@ -139,23 +121,17 @@ async function startNgrokTunnel(config: TunnelConfig): Promise<TunnelResult> {
         console.log(`[voice-call] ngrok tunnel active: ${publicUrl}`);
         resolve({
           publicUrl,
-          provider: "ngrok",
           stop: () => terminateNgrokProcess(proc, () => childClosed),
         });
-      } catch {
-        // Not JSON, might be startup message
-      }
+      } catch {}
     };
 
-    // Decode pipes statefully so a multibyte UTF-8 code point split across
-    // chunk boundaries does not become U+FFFD in startup logs / ERR_NGROK text.
     proc.stdout.setEncoding("utf8");
     proc.stderr.setEncoding("utf8");
     proc.stdout.on("data", (chunk: string) => {
       const lines = (outputBuffer + chunk).split("\n");
       outputBuffer = lines.pop() || "";
       if (outputBuffer.length > NGROK_LOG_BUFFER_MAX_CHARS) {
-        // Keep incomplete ngrok log lines bounded without leaving a lone surrogate.
         outputBuffer = sliceUtf16Safe(outputBuffer, -NGROK_LOG_BUFFER_MAX_CHARS);
       }
 
@@ -168,11 +144,14 @@ async function startNgrokTunnel(config: TunnelConfig): Promise<TunnelResult> {
     proc.stderr.on("data", (chunk: string) => {
       const combined = stderrTail + chunk;
       if (combined.includes(NGROK_ERROR_MARKER)) {
-        rejectIfPending(`ngrok error: ${formatBoundedChildOutput(combined)}`, true);
+        const diagnostic =
+          combined.length > NGROK_ERROR_OUTPUT_MAX_CHARS
+            ? `[output truncated]\n${sliceUtf16Safe(combined, -NGROK_ERROR_OUTPUT_MAX_CHARS)}`
+            : combined;
+        rejectIfPending(`ngrok error: ${diagnostic}`, true);
       }
       stderrTail = sliceUtf16Safe(combined, -NGROK_STDERR_TAIL_MAX_CHARS);
     });
-    // Keep stream error listeners after startup so late failures remain handled.
     for (const stream of ["stdout", "stderr"] as const) {
       proc[stream].on("error", (error) => {
         rejectIfPending(`ngrok ${stream} error: ${error.message}`, true);
@@ -221,7 +200,6 @@ export async function startTunnel(config: TunnelConfig): Promise<TunnelResult | 
 
       return {
         publicUrl,
-        provider: `tailscale-${mode}`,
         stop: async () => {
           for (const route of routes) {
             await cleanupTailscaleExposureRoute({

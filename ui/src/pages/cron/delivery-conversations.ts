@@ -1,40 +1,40 @@
 import type { ConversationListItem, ConversationListResult } from "@openclaw/gateway-protocol";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { createStore } from "solid-js";
+import { resolveCronDefaultDeliveryDestination } from "../../../../src/cron/delivery-config-defaults.js";
+import { hasExplicitCronDeliveryTarget } from "../../../../src/cron/delivery-target-validation.js";
+import type { ApplicationContext } from "../../app/context.ts";
+import { t } from "../../i18n/index.ts";
+import { invalidateStaleDeliveryRoute, normalizeCronFormState } from "../../lib/cron/form.ts";
 import type { CronFormState, CronState } from "../../lib/cron/types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import type { GatewayConnectionScope } from "../../lib/gateway-connection-lifecycle.ts";
 
-// Topics belong to an exact delivery route; retain one only when that route survives
-// or the same patch supplies a replacement.
-export function invalidateStaleDeliveryRoute(
-  current: CronFormState,
-  patch: Partial<CronFormState>,
-): Partial<CronFormState> {
-  const deliveryIdentityChanged =
-    ("deliveryMode" in patch && patch.deliveryMode !== current.deliveryMode) ||
-    ("deliveryChannel" in patch && patch.deliveryChannel !== current.deliveryChannel) ||
-    ("deliveryAccountId" in patch && patch.deliveryAccountId !== current.deliveryAccountId) ||
-    ("deliveryTo" in patch && patch.deliveryTo !== current.deliveryTo) ||
-    ("agentId" in patch && patch.agentId !== current.agentId);
-  return deliveryIdentityChanged && patch.deliveryThreadId === undefined
-    ? { ...patch, deliveryThreadId: undefined }
-    : patch;
+export function hasExplicitFormDelivery(form: CronFormState): boolean {
+  return hasExplicitCronDeliveryTarget({
+    target: form.deliveryTarget || undefined,
+    channel: form.deliveryChannel,
+    to: form.deliveryTo.trim(),
+    accountId: form.deliveryAccountId.trim(),
+    threadId: form.deliveryThreadId,
+  });
 }
 
-// Account filtering is local: only request-key changes rediscover the directory.
 export function requiresDirectoryReload(current: CronFormState, next: CronFormState): boolean {
   return (
     next.deliveryMode !== current.deliveryMode ||
+    next.deliveryTarget !== current.deliveryTarget ||
     next.deliveryChannel !== current.deliveryChannel ||
     next.agentId !== current.agentId
   );
 }
 
-/** The `conversations.list` request key an editor's form implies. */
-type DirectoryRoute = { mode: string; channel: string; agentId: string };
+type DirectoryRoute = { mode: string; target: string; channel: string; agentId: string };
 
 function readDirectoryRoute(cronState: CronState): DirectoryRoute {
   return {
     mode: cronState.cronForm.deliveryMode,
+    target: cronState.cronForm.deliveryTarget,
     channel: cronState.cronForm.deliveryChannel.trim(),
     agentId: cronState.cronForm.agentId.trim() || cronState.cronAgentId?.trim() || "",
   };
@@ -44,138 +44,178 @@ function sameDirectoryRoute(read: DirectoryRoute | null, next: DirectoryRoute): 
   return (
     read !== null &&
     read.mode === next.mode &&
+    read.target === next.target &&
     read.channel === next.channel &&
     read.agentId === next.agentId
   );
 }
 
-export type DeliveryConversationsHost = {
-  /** The page state that currently owns the editor. */
+type DeliveryConversationsDependencies = {
+  context: () => ApplicationContext;
+  resolveAgentId: (form: CronFormState) => string | undefined;
   currentCronState: () => CronState;
-  /** Admin access is revalidated per request because it can drop mid-flight. */
   canManage: () => boolean;
   captureConnection: () => GatewayConnectionScope | null;
   isCurrentConnection: (scope: GatewayConnectionScope) => boolean;
-  /** Re-render the page for the state that published the change. */
-  notify: (cronState: CronState) => void;
 };
 
-// The editor owns this bounded target directory; account and topic routing stay
-// operator-authored. Deferred completions must prove the editor still owns it.
-export class DeliveryConversationsController {
-  conversations: ConversationListItem[] = [];
-  error: string | null = null;
-  private requestId = 0;
-  // Page, connection, and admin scope can survive an editor swap.
-  private editorGeneration = 0;
-  // Compare the published route with the current form after a save.
-  private readRoute: DirectoryRoute | null = null;
+export function createDeliveryConversations(deps: DeliveryConversationsDependencies) {
+  const [state, setState] = createStore<{
+    conversations: ConversationListItem[];
+    error: string | null;
+  }>({ conversations: [], error: null });
+  let requestId = 0;
+  let editorGeneration = 0;
+  let readRoute: DirectoryRoute | null = null;
 
-  constructor(private readonly host: DeliveryConversationsHost) {}
-
-  clear(cronState: CronState = this.host.currentCronState()) {
-    this.requestId += 1;
-    this.conversations = [];
-    this.error = null;
-    this.readRoute = null;
-    this.host.notify(cronState);
-  }
-
-  get generation(): number {
-    return this.editorGeneration;
-  }
-
-  retireEditor(cronState: CronState = this.host.currentCronState()) {
-    this.editorGeneration += 1;
-    this.clear(cronState);
-  }
-
-  openEditor() {
-    this.editorGeneration += 1;
-    void this.load();
-  }
-
-  retireExitedEditor(
-    cronState: CronState,
-    connectionScope: GatewayConnectionScope | null,
-    editorGeneration: number,
-  ) {
-    if (this.ownedBy(cronState, connectionScope, editorGeneration)) {
-      this.retireEditor(cronState);
-    }
-  }
-
-  // Saving an edit reloads its directory; creating a job returns to overview.
-  afterSave(
-    cronState: CronState,
-    connectionScope: GatewayConnectionScope | null,
-    editorGeneration: number,
-    stillEditing: boolean,
-  ) {
-    if (!this.ownedBy(cronState, connectionScope, editorGeneration)) {
-      return;
-    }
-    this.clear(cronState);
-    if (stillEditing) {
-      void this.load(cronState);
-    } else {
-      this.editorGeneration += 1;
-    }
-  }
-
-  // Revision-conflict recovery may replace the route despite `saved: false`.
-  // Retire its stale suggestions and pending read, but keep unchanged routes quiet.
-  reconcileRoute(
-    cronState: CronState,
-    connectionScope: GatewayConnectionScope | null,
-    editorGeneration: number,
-  ) {
-    if (sameDirectoryRoute(this.readRoute, readDirectoryRoute(cronState))) {
-      return;
-    }
-    this.afterSave(cronState, connectionScope, editorGeneration, Boolean(cronState.cronEditingJob));
-  }
-
-  ownedBy(
-    cronState: CronState,
-    connectionScope: GatewayConnectionScope | null,
-    editorGeneration?: number,
-  ): boolean {
-    return (
-      this.host.currentCronState() === cronState &&
-      connectionScope !== null &&
-      this.host.isCurrentConnection(connectionScope) &&
-      this.host.canManage() &&
-      (editorGeneration === undefined || this.editorGeneration === editorGeneration)
+  function canLinkReport(agentId: string | undefined) {
+    const snapshot = deps.context().runtimeConfig.state.configSnapshot;
+    const config = snapshot?.runtimeConfig ?? snapshot?.config;
+    return Boolean(
+      config &&
+      !resolveCronDefaultDeliveryDestination({
+        cronConfig: asNullableRecord(config.cron) ?? undefined,
+        agentId,
+        creatorProfileId: deps.context().gateway.snapshot.selfUser?.id,
+      }),
     );
   }
 
-  async load(cronState: CronState = this.host.currentCronState()) {
-    const requestId = ++this.requestId;
-    this.conversations = [];
-    this.error = null;
-    this.host.notify(cronState);
+  function resolveEditorForm(current: CronFormState, patch: Partial<CronFormState>) {
+    const resolved = invalidateStaleDeliveryRoute(current, patch);
+    const next = normalizeCronFormState({ ...current, ...resolved }, resolved);
+    const leavingRecentChat =
+      current.sessionTarget === "current" && next.sessionTarget !== "current";
+    const pickingAgent = patch.agentId !== undefined || patch.clearAgent !== undefined;
+    if (deps.currentCronState().cronCreateOpen && (pickingAgent || leavingRecentChat)) {
+      const oldAgent = deps.resolveAgentId(current);
+      const requestedAgent = pickingAgent
+        ? (deps.resolveAgentId({ ...next, sessionKey: patch.sessionKey ?? "" }) ??
+          deps.resolveAgentId(next))
+        : oldAgent;
+      const agentChanged = oldAgent !== requestedAgent;
+      if (
+        agentChanged &&
+        patch.sessionTarget === undefined &&
+        next.sessionTarget.startsWith("session:")
+      ) {
+        next.sessionTarget = "isolated";
+      }
+      if (current.sessionKey && patch.sessionKey === undefined) {
+        const linkedReport =
+          current.deliveryMode === "announce" &&
+          !hasExplicitFormDelivery(current) &&
+          canLinkReport(oldAgent);
+        if (
+          agentChanged ||
+          (leavingRecentChat && (!linkedReport || next.sessionTarget === "main"))
+        ) {
+          next.sessionKey = "";
+        }
+        if (agentChanged && linkedReport && patch.deliveryMode === undefined) {
+          next.deliveryMode = "none";
+        }
+      }
+    }
+    return next;
+  }
+
+  function clear() {
+    requestId += 1;
+    setState((draft) => {
+      draft.conversations = [];
+      draft.error = null;
+    });
+    readRoute = null;
+  }
+
+  function retireEditor() {
+    editorGeneration += 1;
+    clear();
+  }
+
+  function openEditor() {
+    editorGeneration += 1;
+    void load();
+  }
+
+  function retireExitedEditor(
+    cronState: CronState,
+    connectionScope: GatewayConnectionScope | null,
+    generation: number,
+  ) {
+    if (ownedBy(cronState, connectionScope, generation)) {
+      retireEditor();
+    }
+  }
+
+  function afterSave(
+    cronState: CronState,
+    connectionScope: GatewayConnectionScope | null,
+    generation: number,
+    stillEditing: boolean,
+  ) {
+    if (!ownedBy(cronState, connectionScope, generation)) {
+      return;
+    }
+    clear();
+    if (stillEditing) {
+      void load(cronState);
+    } else {
+      editorGeneration += 1;
+    }
+  }
+
+  function reconcileRoute(
+    cronState: CronState,
+    connectionScope: GatewayConnectionScope | null,
+    generation: number,
+  ) {
+    if (sameDirectoryRoute(readRoute, readDirectoryRoute(cronState))) {
+      return;
+    }
+    afterSave(cronState, connectionScope, generation, Boolean(cronState.cronEditingJob));
+  }
+
+  function ownedBy(
+    cronState: CronState,
+    connectionScope: GatewayConnectionScope | null,
+    generation?: number,
+  ): boolean {
+    return (
+      deps.currentCronState() === cronState &&
+      connectionScope !== null &&
+      deps.isCurrentConnection(connectionScope) &&
+      deps.canManage() &&
+      (generation === undefined || editorGeneration === generation)
+    );
+  }
+
+  async function load(cronState: CronState = deps.currentCronState()) {
+    const request = ++requestId;
+    setState((draft) => {
+      draft.conversations = [];
+      draft.error = null;
+    });
     const client = cronState.client;
-    // Recorded before the guards so a route that reads nothing is still the
-    // route the (empty) cache answers for, and retrying its save stays quiet.
     const route = readDirectoryRoute(cronState);
-    this.readRoute = route;
+    readRoute = route;
     const { mode, channel, agentId } = route;
     if (
-      !this.host.canManage() ||
+      !deps.canManage() ||
       !client ||
       mode !== "announce" ||
+      route.target === "owner" ||
       !agentId ||
       channel === "last"
     ) {
       return;
     }
-    const connectionScope = this.host.captureConnection();
+    const connectionScope = deps.captureConnection();
     if (!connectionScope) {
       return;
     }
-    const isCurrent = () =>
-      requestId === this.requestId && this.ownedBy(cronState, connectionScope);
+    const isCurrent = () => request === requestId && ownedBy(cronState, connectionScope);
     try {
       const result = await client.request<ConversationListResult>("conversations.list", {
         agentId,
@@ -183,18 +223,42 @@ export class DeliveryConversationsController {
         limit: 100,
       });
       if (isCurrent()) {
-        // The directory is bounded, so it is authoritative only as a source of
-        // target suggestions. Never infer hidden account or topic routing from it.
-        this.conversations = result.conversations;
-        this.error = null;
-        this.host.notify(cronState);
+        setState((draft) => {
+          draft.conversations = result.conversations;
+          draft.error = null;
+        });
       }
     } catch (error) {
       if (isCurrent()) {
-        this.conversations = [];
-        this.error = `Could not load recipient suggestions: ${formatUiError(error)}`;
-        this.host.notify(cronState);
+        setState((draft) => {
+          draft.conversations = [];
+          draft.error = t("cron.form.recipientSuggestionsUnavailable", {
+            recipient: t("cron.form.to"),
+            sendResults: t("cron.form.deliveryModeLabel"),
+            details: formatUiError(error),
+          });
+        });
       }
     }
   }
+  return {
+    get conversations() {
+      return state.conversations;
+    },
+    get error() {
+      return state.error;
+    },
+    get generation() {
+      return editorGeneration;
+    },
+    clear,
+    canLinkReport,
+    resolveEditorForm,
+    retireEditor,
+    openEditor,
+    retireExitedEditor,
+    afterSave,
+    reconcileRoute,
+    load,
+  };
 }

@@ -1,4 +1,3 @@
-// Synthetic native history survives both Gateway processes; only OpenClaw authors its state.
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -55,7 +54,6 @@ function readPhase() {
     throw new Error("Unknown native assignment fixture phase");
   }
   if (!phase.startsWith("seed-") && phase !== "handoff" && !historyPruned) {
-    // Recovery must use the imported locator/result, not rediscover old spawn events.
     for (const turn of threads.get(parentId)?.turns ?? []) {
       turn.items = turn.items.filter((item) => item.type !== "collabAgentToolCall");
     }
@@ -77,7 +75,6 @@ function requestEvidence(message) {
   if (method === "account/login/start") {
     return { id, method, params: "[redacted]" };
   }
-  // Never copy thread config, dynamic tools, credentials, or incidental prompt text into proof logs.
   const safe = {};
   for (const field of ["threadId", "turnId", "includeTurns", "cursor", "limit"]) {
     if (params?.[field] !== undefined) {
@@ -146,11 +143,7 @@ function startThread(params, requestedId) {
   injectedItemsByThread.set(id, []);
   threadConfigurations.set(id, { params: structuredClone(params), response });
   loaded.add(id);
-  return { ...threadConfigurations.get(id).response, thread: thread(id) };
-}
-
-function subscribe(socket, threadId) {
-  subscriptions.get(socket).add(threadId);
+  return response;
 }
 
 function resumeChangesConfiguration(params, configured) {
@@ -217,15 +210,13 @@ function resumeThread(socket, phase, params) {
         status: selected.status,
       });
     }
-    // This v1 fixture's status is its execution state. Reconfigure only an idle,
-    // unsubscribed cache entry; retain its history and injected model context.
     selected.cwd = response.cwd;
     selected.modelProvider = response.modelProvider;
     selected.status = { type: "idle" };
     threadConfigurations.set(params.threadId, { params: structuredClone(nextParams), response });
     loaded.add(params.threadId);
   }
-  subscribe(socket, params.threadId);
+  subscriptions.get(socket).add(params.threadId);
   return { ...threadConfigurations.get(params.threadId).response, thread: selected };
 }
 
@@ -263,17 +254,16 @@ function completeTurn(socket, phase, threadId, turn, text, status = "completed")
   notify(socket, phase, "thread/status/changed", { threadId, status: { type: "idle" } });
 }
 
-function collabItem(socket, phase, threadId, turn, item, method) {
-  if (method === "item/completed") {
-    turn.items.push(item);
-  }
-  notify(socket, phase, method, { threadId, turnId: turn.id, item });
-}
-
 function runPhase(socket, phase, threadId, turn, input) {
   if (turn.status !== "inProgress") {
     return;
   }
+  const collabItem = (item, method = "item/completed") => {
+    if (method === "item/completed") {
+      turn.items.push(item);
+    }
+    notify(socket, phase, method, { threadId, turnId: turn.id, item });
+  };
   if (
     phase === "seed-assignments" &&
     threadId === parentId &&
@@ -291,23 +281,16 @@ function runPhase(socket, phase, threadId, turn, input) {
     ]) {
       const child = startThread({ cwd: thread(parentId).cwd }, id).thread;
       notify(socket, phase, "thread/started", { thread: child });
-      collabItem(
-        socket,
-        phase,
-        threadId,
-        turn,
-        {
-          id: `spawn-${id}`,
-          type: "collabAgentToolCall",
-          tool: "spawnAgent",
-          status: "completed",
-          senderThreadId: parentId,
-          receiverThreadIds: [id],
-          prompt: "Synthetic native upgrade assignment",
-          agentsStates: { [id]: { status: "running", message: null } },
-        },
-        "item/completed",
-      );
+      collabItem({
+        id: `spawn-${id}`,
+        type: "collabAgentToolCall",
+        tool: "spawnAgent",
+        status: "completed",
+        senderThreadId: parentId,
+        receiverThreadIds: [id],
+        prompt: "Synthetic native upgrade assignment",
+        agentsStates: { [id]: { status: "running", message: null } },
+      });
       const childTurn = startTurn(socket, phase, id, turnId);
       if (id === completeId) {
         completeTurn(socket, phase, id, childTurn, "NATIVE_UPGRADE_PENDING_RESULT");
@@ -336,19 +319,12 @@ function runPhase(socket, phase, threadId, turn, input) {
       agentsStates: {},
     };
     closeTurns.set(socket, { phase, threadId, turn });
-    collabItem(socket, phase, threadId, turn, item, "item/started");
-    collabItem(
-      socket,
-      phase,
-      threadId,
-      turn,
-      {
-        ...item,
-        status: "completed",
-        agentsStates: { [runningId]: { status: "running", message: null } },
-      },
-      "item/completed",
-    );
+    collabItem(item, "item/started");
+    collabItem({
+      ...item,
+      status: "completed",
+      agentsStates: { [runningId]: { status: "running", message: null } },
+    });
     return;
   }
   completeTurn(
@@ -418,7 +394,7 @@ function handle(socket, phase, message) {
       return result({ data: [], nextCursor: null });
     case "thread/start": {
       const response = startThread(params);
-      subscribe(socket, response.thread.id);
+      subscriptions.get(socket).add(response.thread.id);
       return result(response);
     }
     case "thread/resume":
@@ -439,7 +415,6 @@ function handle(socket, phase, message) {
       ) {
         throw new Error("Native upgrade fixture injection requires developer text items");
       }
-      // Raw model context has no transcript turn and must not expose policy text in proof logs.
       const items = injectedItemsByThread.get(params.threadId);
       items.push(...structuredClone(params.items));
       log("fixture-state", phase, {
@@ -469,7 +444,7 @@ function handle(socket, phase, message) {
     case "thread/subscribe":
       thread(params.threadId);
       loaded.add(params.threadId);
-      subscribe(socket, params.threadId);
+      subscriptions.get(socket).add(params.threadId);
       return result({});
     case "thread/unsubscribe": {
       if (!loaded.has(params.threadId)) {
@@ -525,7 +500,6 @@ function handle(socket, phase, message) {
         }
         thread(runningId).status = { type: "notLoaded" };
       }
-      // Closing proof uses one complete snapshot; the already-finished child is irrelevant.
       result({ data: [...loaded].filter((value) => value !== completeId), nextCursor: null });
       if (closing) {
         closeTurns.delete(socket);

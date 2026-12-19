@@ -4,6 +4,10 @@ import {
   GATEWAY_SERVICE_SELECTOR_ENV_KEYS,
 } from "../../daemon/constants.js";
 import {
+  readServiceHeapExecArgv,
+  resolveGatewayHeapNodeOptions,
+} from "../../daemon/gateway-heap.js";
+import {
   clearFsSafeEnvFallback,
   fsSafeEnvInput,
   normalizeFsSafeNativeEnv,
@@ -22,8 +26,8 @@ const MANAGED_UPDATE_SELECTOR_ENV_KEYS = [
   "OPENCLAW_HOME",
   ...GATEWAY_SERVICE_SELECTOR_ENV_KEYS,
 ] as const;
+const OPERATOR_SCRATCH_ENV_KEYS = ["TMPDIR", "TMP", "TEMP"] as const;
 
-/** Recovery can be printed inside an owned-env scope that the operator's shell never had. */
 export function resolveServiceRecoveryContext(
   params: Parameters<typeof resolveOwnedManagedUpdateEnv>[0],
 ): { env: NodeJS.ProcessEnv; command: string } {
@@ -77,8 +81,6 @@ export function resolveServiceRefreshEnv(
   env: NodeJS.ProcessEnv,
   invocationCwd?: string,
 ): NodeJS.ProcessEnv {
-  // A plain copy loses Windows process.env's case-insensitive lookups. Keep
-  // immutable snapshots usable by the config and database path resolvers.
   const resolvedEnv: NodeJS.ProcessEnv =
     process.platform === "win32"
       ? Object.fromEntries(
@@ -104,70 +106,61 @@ export function resolveServiceRefreshEnv(
   return resolvedEnv;
 }
 
-/** Run one update phase under the managed Gateway's authoritative environment. */
+function applyUpdateEnv(
+  entries: Iterable<readonly [string, string | undefined]>,
+  replace: boolean,
+): void {
+  clearFsSafeEnvFallback(process.env);
+  if (replace) {
+    for (const key of Object.keys(process.env)) {
+      delete process.env[key];
+    }
+  }
+  for (const [key, value] of entries) {
+    if (value !== undefined) {
+      process.env[key] = value;
+    } else if (!replace) {
+      delete process.env[key];
+    }
+  }
+  normalizeFsSafeNativeEnv();
+}
+
 export async function withOwnedManagedUpdateEnv<T>(
   env: NodeJS.ProcessEnv | undefined,
   run: () => Promise<T>,
 ): Promise<T> {
-  if (!env) {
-    return await run();
-  }
-  // Update finalization is a single serialized CLI phase. Some plugin/config owners still read
-  // process.env, so switch the complete phase atomically and restore the caller afterward.
-  const previousEnv = { ...fsSafeEnvInput(process.env) };
-  // Snapshot an aliased input before clearing the process environment.
-  const phaseEnv = env === process.env ? previousEnv : { ...fsSafeEnvInput(env) };
-  const replace = (snapshot: NodeJS.ProcessEnv) => {
-    clearFsSafeEnvFallback(process.env);
-    for (const key of Object.keys(process.env)) {
-      delete process.env[key];
-    }
-    for (const [key, value] of Object.entries(snapshot)) {
-      // Node stringifies undefined on assignment; unset selectors must remain absent.
-      if (value !== undefined) {
-        process.env[key] = value;
-      }
-    }
-    normalizeFsSafeNativeEnv();
-  };
-  replace(phaseEnv);
-  try {
-    return await run();
-  } finally {
-    replace(previousEnv);
-  }
+  return env ? await withUpdateEnvScope(env, run, true) : await run();
 }
 
-/** Restore only this phase's overrides; other environment writes remain with their owners. */
 export async function withUpdateEnv<T>(
   overrides: NodeJS.ProcessEnv,
   run: () => Promise<T>,
 ): Promise<T> {
-  const inputs = fsSafeEnvInput(overrides);
+  return await withUpdateEnvScope(overrides, run, false);
+}
+
+async function withUpdateEnvScope<T>(
+  env: NodeJS.ProcessEnv,
+  run: () => Promise<T>,
+  replace: boolean,
+): Promise<T> {
+  const inputs = fsSafeEnvInput(env);
   const before = fsSafeEnvInput(process.env);
-  const previous = Object.keys(inputs).map(
-    (key) =>
-      [
-        key,
-        process.platform === "win32" ? resolveEnvironmentValue(before, key) : before[key],
-      ] as const,
-  );
-  const apply = (entries: Iterable<readonly [string, string | undefined]>) => {
-    clearFsSafeEnvFallback(process.env);
-    for (const [key, value] of entries) {
-      if (value === undefined) {
-        delete process.env[key];
-      } else {
-        process.env[key] = value;
-      }
-    }
-    normalizeFsSafeNativeEnv();
-  };
-  apply(Object.entries(inputs));
+  const previous = replace
+    ? Object.entries(before)
+    : Object.keys(inputs).map(
+        (key) =>
+          [
+            key,
+            process.platform === "win32" ? resolveEnvironmentValue(before, key) : before[key],
+          ] as const,
+      );
+  applyUpdateEnv(Object.entries(inputs), replace);
   try {
     return await run();
   } finally {
-    apply(previous);
+    applyUpdateEnv(previous, replace);
   }
 }
 
@@ -177,7 +170,6 @@ export async function withUpdateInProgressEnv<T>(
 ): Promise<T> {
   const env = resolveServiceRefreshEnv(process.env, invocationCwd);
   env.OPENCLAW_UPDATE_IN_PROGRESS = "1";
-  // Package replacement can remove cwd. Retain resolved selectors through cleanup.
   const overrides = Object.fromEntries(
     Object.entries(env).filter(
       ([key, value]) => key === "OPENCLAW_UPDATE_IN_PROGRESS" || value !== process.env[key],
@@ -201,6 +193,22 @@ export function disableUpdatedPackageCompileCacheEnv(env: NodeJS.ProcessEnv): No
   };
 }
 
+export function resolveUpdateServiceHeapEnv(
+  env: NodeJS.ProcessEnv,
+  processEnv: NodeJS.ProcessEnv = process.env,
+  programArguments: readonly string[] = [],
+): NodeJS.ProcessEnv {
+  const resolved = { ...env };
+  if (resolved.NODE_OPTIONS !== undefined && !resolved.NODE_OPTIONS.trim()) {
+    resolved.NODE_OPTIONS = resolveGatewayHeapNodeOptions(processEnv.NODE_OPTIONS);
+  }
+  const heapArgs = readServiceHeapExecArgv(programArguments);
+  if (heapArgs.length) {
+    resolved.NODE_OPTIONS = [resolved.NODE_OPTIONS, ...heapArgs].filter(Boolean).join(" ");
+  }
+  return resolved;
+}
+
 export function resolveUpdatedInstallCommandEnv(params?: {
   processEnv?: NodeJS.ProcessEnv;
   serviceEnv?: NodeJS.ProcessEnv;
@@ -213,12 +221,13 @@ export function resolveUpdatedInstallCommandEnv(params?: {
   const serviceEnv = params?.serviceEnv
     ? resolveServiceRefreshEnv(params.serviceEnv, params.invocationCwd)
     : undefined;
-  // SecretRefs may resolve from the updater's runtime env even when the
-  // managed service intentionally omits resolved secrets from its definition.
-  return disableUpdatedPackageCompileCacheEnv({
-    ...processEnv,
-    ...serviceEnv,
-  });
+  const resolved = resolveUpdateServiceHeapEnv({ ...processEnv, ...serviceEnv }, processEnv);
+  for (const key of OPERATOR_SCRATCH_ENV_KEYS) {
+    if (processEnv[key] !== undefined) {
+      resolved[key] = processEnv[key];
+    }
+  }
+  return disableUpdatedPackageCompileCacheEnv(resolved);
 }
 
 export function resolveOwnedManagedUpdateEnv(

@@ -10,14 +10,15 @@ import {
 import {
   hydrateOpenClawStateWorkerError,
   retainOpenClawStateWorkerErrorPayload,
+  type OpenClawStateWorkerErrorPayload,
 } from "./openclaw-state-worker-error.js";
 
 type OpenClawStateOwnershipWorkerReply =
   | { ok: true; ownershipJson: string }
-  | { ok: false; workerError: unknown };
+  | { ok: false; workerError: OpenClawStateWorkerErrorPayload | undefined };
 
 function readOwnershipWorkerReply(stdout: string, stderr: string): string {
-  let reply: unknown;
+  let reply: OpenClawStateOwnershipWorkerReply;
   try {
     reply = JSON.parse(stdout);
   } catch {
@@ -37,7 +38,6 @@ function readOwnershipWorkerReply(stdout: string, stderr: string): string {
   throw createSqliteReadOnlyWorkerError("returned an invalid ownership result", stderr);
 }
 
-/** Read live ownership in a child so closing the reader cannot release this process's locks. */
 export function inspectOpenClawStateOwnershipWithWorker(
   databasePath: string,
   signal?: AbortSignal,

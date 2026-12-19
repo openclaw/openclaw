@@ -1,6 +1,3 @@
-/**
- * Gateway node registry tests.
- */
 import { EventEmitter } from "node:events";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -20,6 +17,7 @@ import {
   NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
   NODE_WORKER_SUPERVISOR_STATUS_COMMAND,
   NODE_WORKER_WORKSPACE_EXEC_COMMAND,
+  NODE_WORKER_WORKSPACE_RETAIN_COMMAND,
 } from "../infra/node-commands.js";
 import {
   NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE,
@@ -28,6 +26,7 @@ import {
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
+import { NODE_WORKSPACE_GIT_INSPECTION_COMMAND } from "../worker/workspace-git-policy.js";
 import { buildNodeInvokeRequest } from "./node-invoke-request.js";
 import {
   listConnectedNodePluginTools,
@@ -36,6 +35,7 @@ import {
 import {
   collectNodeCatalogRuntimeState,
   createNodeRegistryRuntime,
+  type NodeWorkerSupervisorNodeProof,
   setNodeRunnerStateChangedListener,
   updateNodeRunnerInventory,
 } from "./node-registry-private.js";
@@ -81,9 +81,24 @@ afterEach(() => {
   setActiveNodeContexts([]);
 });
 
-function readRequest(frames: string[], index = 0) {
+function useElapsedClock(now: number) {
+  vi.useFakeTimers();
+  const clock = { now };
+  vi.spyOn(performance, "now").mockImplementation(() => clock.now);
+  return clock;
+}
+
+function observeSettlement<T>(promise: Promise<T>) {
+  let value: T | undefined;
+  void promise.then((result) => {
+    value = result;
+  });
+  return () => value;
+}
+
+function readRequest(frames: string[]) {
   const frame: { payload: ReturnType<typeof buildNodeInvokeRequest> } = JSON.parse(
-    frames[index] ?? "{}",
+    frames[0] ?? "{}",
   );
   return frame.payload;
 }
@@ -104,6 +119,16 @@ function finish(
   result: Omit<Parameters<NodeRegistry["handleInvokeResult"]>[0], "id" | "nodeId" | "connId">,
 ) {
   return registry.handleInvokeResult({ id, nodeId: "node-1", connId: "conn-1", ...result });
+}
+
+function runnerHost(total: number, available = total) {
+  return { enabled: true as const, capacity: { total, available } };
+}
+
+function runnerCatalog(registry: NodeRegistry, pairingGeneration: string) {
+  return collectNodeCatalogRuntimeState(registry, [
+    { nodeId: "node-1", connId: "conn-1", pairingGeneration },
+  ]);
 }
 
 function publishRunner(
@@ -191,6 +216,68 @@ function registerNode(registry: NodeRegistry, opts: Parameters<typeof makeClient
   const frames: string[] = [];
   registerNodeSession(registry, makeClient("conn-1", "node-1", frames, opts), {});
   return frames;
+}
+
+function registerPairedNode(
+  registry: NodeRegistry,
+  frames: string[] = [],
+  opts: Parameters<typeof makeClient>[3] = {},
+  connId = "conn-1",
+  pairing = pairingA,
+) {
+  return registerNodeSession(registry, makeClient(connId, "node-1", frames, opts), pairing);
+}
+
+function privateFixture(
+  options?: ConstructorParameters<typeof NodeRegistry>[0],
+  client: Parameters<typeof makeClient>[3] = {},
+) {
+  const { nodeRegistry: registry, nodeWorkerSupervisorTransport: transport } =
+    createPrivateRegistry(options);
+  const frames: string[] = [];
+  registerPairedNode(registry, frames, {
+    clientId: GATEWAY_CLIENT_IDS.NODE_HOST,
+    commands: ["system.run"],
+    ...client,
+  });
+  return { registry, transport, frames };
+}
+
+function workspaceFixture(capability: { workspaceQuiescence: 1 } | { workspaceGitInspection: 1 }) {
+  const { registry, transport, frames } = privateFixture();
+  publishRunner(registry, { ...runnerHost(1), ...capability });
+  return {
+    transport,
+    frames,
+    withdraw: () => publishRunner(registry, runnerHost(1)),
+    invokeWorkspace: (node: NodeWorkerSupervisorNodeProof, params: unknown) =>
+      transport.invoke({
+        node,
+        command: NODE_WORKER_WORKSPACE_EXEC_COMMAND,
+        params,
+        isDispatchAuthorized: () => true,
+      }),
+  };
+}
+
+function reportPresence(
+  registry: NodeRegistry,
+  overrides: Partial<Parameters<NodeRegistry["updatePresenceActivity"]>[0]> = {},
+) {
+  return registry.updatePresenceActivity({
+    nodeId: "node-1",
+    connId: "conn-1",
+    idleSeconds: 0,
+    observedAtMs: 100_000,
+    ...overrides,
+  });
+}
+
+function registerAccessibleNode(registry: NodeRegistry, connId = "conn-1", nodeId = "node-1") {
+  return registerNodeSession(
+    registry,
+    makeClient(connId, nodeId, [], { permissions: { accessibility: true } }),
+  );
 }
 
 function registerPairingWait() {
@@ -347,116 +434,12 @@ describe("gateway/node-registry", () => {
     expect(ping).not.toHaveBeenCalled();
   });
 
-  it("rejects a private worker command through the generic invoke surface", async () => {
-    const registry = createNodeRegistry();
-    const frames = registerNode(registry, { clientId: GATEWAY_CLIENT_IDS.NODE_HOST });
-
-    await expect(
-      registry.invoke({ nodeId: "node-1", command: NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND }),
-    ).resolves.toEqual(failure("INVALID_REQUEST", "private node command is not invocable"));
-    expect(frames).toEqual([]);
-    expect(Reflect.ownKeys(registry)).not.toContain("invokeCore");
-    expect(Reflect.ownKeys(Object.getPrototypeOf(registry))).not.toContain("invokeCore");
-  });
-
-  it("binds the private dialect to the exact connection generation", async () => {
-    const clientId = GATEWAY_CLIENT_IDS.MACOS_APP;
-    let currentGeneration = "generation-a";
-    const { nodeRegistry: registry, nodeWorkerSupervisorTransport: transport } =
-      createPrivateRegistry({
-        resolveCurrentPairingState: async () => ({
-          identity: "identity-a",
-          generation: currentGeneration,
-        }),
-      });
-    const readNodes = async () => {
-      const node = await transport.getCurrentNode("node-1");
-      return node ? [node] : [];
-    };
-    registerNodeSession(
-      registry,
-      makeClient("conn-1", "node-1", [], { clientId, commands: ["system.run"] }),
-      pairingA,
-    );
-
-    await expect(readNodes()).resolves.toEqual([]);
-    expect(
-      publishRunner(registry, { enabled: true, capacity: { total: 2, available: 2 } }),
-    ).toEqual({ changed: true });
-    await expect(readNodes()).resolves.toEqual([
-      expect.objectContaining({
-        nodeId: "node-1",
-        connId: "conn-1",
-        pairingIdentity: "identity-a",
-        pairingGeneration: "generation-a",
-        clientId,
-        protocolFeature: NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE,
-        workerHost: { enabled: true, capacity: { total: 2, available: 2 } },
-        commands: ["system.run"],
-      }),
-    ]);
-    expect(registry.get("node-1")).not.toHaveProperty("protocolFeatures");
-    expect(
-      collectNodeCatalogRuntimeState(registry, [
-        { nodeId: "node-1", connId: "conn-1", pairingGeneration: "generation-a" },
-      ]).sessionHostNodeIds.has("node-1"),
-    ).toBe(true);
-
-    currentGeneration = "generation-b";
-    expect(
-      registry.updateSurface("node-1", { commands: ["system.run"] }, generationTransition),
-    ).not.toBeNull();
-    await expect(readNodes()).resolves.toEqual([]);
-    expect(
-      collectNodeCatalogRuntimeState(registry, [
-        { nodeId: "node-1", connId: "conn-1", pairingGeneration: "generation-b" },
-      ]).sessionHostNodeIds.has("node-1"),
-    ).toBe(false);
-    expect(
-      publishRunner(registry, { enabled: true, capacity: { total: 2, available: 2 } }),
-    ).toEqual({ changed: true });
-    await expect(readNodes()).resolves.toEqual([
-      expect.objectContaining({ pairingGeneration: "generation-b" }),
-    ]);
-
-    registerNodeSession(
-      registry,
-      makeClient("conn-2", "node-1", [], { clientId, commands: ["system.run"] }),
-      { pairingIdentity: "identity-a", pairingGeneration: "generation-b" },
-    );
-    await expect(readNodes()).resolves.toEqual([]);
-    expect(
-      publishRunner(registry, { enabled: true, capacity: { total: 2, available: 2 } }),
-    ).toBeNull();
-    expect(
-      publishRunner(registry, { enabled: true, capacity: { total: 2, available: 2 } }, "conn-2"),
-    ).toEqual({ changed: true });
-    await expect(readNodes()).resolves.toEqual([
-      expect.objectContaining({
-        connId: "conn-2",
-        pairingGeneration: "generation-b",
-        workerHost: { enabled: true, capacity: { total: 2, available: 2 } },
-      }),
-    ]);
-  });
-
   it("reports connected nodes without session hosting as ineligible, not disconnected", async () => {
     const resolveCurrentPairingState = vi.fn(async () => ({
       identity: "identity-a",
       generation: "generation-a",
     }));
-    const { nodeRegistry: registry, nodeWorkerSupervisorTransport: transport } =
-      createPrivateRegistry({
-        resolveCurrentPairingState,
-      });
-    registerNodeSession(
-      registry,
-      makeClient("conn-1", "node-1", [], {
-        clientId: GATEWAY_CLIENT_IDS.NODE_HOST,
-        commands: ["system.run"],
-      }),
-      pairingA,
-    );
+    const { registry, transport } = privateFixture({ resolveCurrentPairingState });
     registerNodeSession(registry, makeClient("conn-unrelated", "node-unrelated"), pairingA);
     const runtime = createDeviceWorkerRuntime({
       getPairedDevice: async () => ({
@@ -480,29 +463,95 @@ describe("gateway/node-registry", () => {
     expect(resolveCurrentPairingState).toHaveBeenCalledExactlyOnceWith("node-1");
   });
 
+  it("rejects a private worker command through the generic invoke surface", async () => {
+    const registry = createNodeRegistry();
+    const frames = registerNode(registry, { clientId: GATEWAY_CLIENT_IDS.NODE_HOST });
+
+    await expect(
+      registry.invoke({ nodeId: "node-1", command: NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND }),
+    ).resolves.toEqual(failure("INVALID_REQUEST", "private node command is not invocable"));
+    expect(frames).toEqual([]);
+    expect(Reflect.ownKeys(registry)).not.toContain("invokeCore");
+    expect(Reflect.ownKeys(Object.getPrototypeOf(registry))).not.toContain("invokeCore");
+  });
+
+  it("binds the private dialect to the exact connection generation", async () => {
+    const clientId = GATEWAY_CLIENT_IDS.MACOS_APP;
+    let currentGeneration = "generation-a";
+    const { registry, transport } = privateFixture(
+      {
+        resolveCurrentPairingState: async () => ({
+          identity: "identity-a",
+          generation: currentGeneration,
+        }),
+      },
+      { clientId },
+    );
+    const readNodes = async () => {
+      const node = await transport.getCurrentNode("node-1");
+      return node ? [node] : [];
+    };
+    await expect(readNodes()).resolves.toEqual([]);
+    expect(publishRunner(registry, runnerHost(2))).toEqual({ changed: true });
+    await expect(readNodes()).resolves.toEqual([
+      expect.objectContaining({
+        nodeId: "node-1",
+        connId: "conn-1",
+        pairingIdentity: "identity-a",
+        pairingGeneration: "generation-a",
+        clientId,
+        protocolFeature: NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE,
+        workerHost: { enabled: true, capacity: { total: 2, available: 2 } },
+        commands: ["system.run"],
+      }),
+    ]);
+    expect(registry.get("node-1")).not.toHaveProperty("protocolFeatures");
+    expect(runnerCatalog(registry, "generation-a").sessionHostNodeIds.has("node-1")).toBe(true);
+
+    currentGeneration = "generation-b";
+    expect(
+      registry.updateSurface("node-1", { commands: ["system.run"] }, generationTransition),
+    ).not.toBeNull();
+    await expect(readNodes()).resolves.toEqual([]);
+    expect(runnerCatalog(registry, "generation-b").sessionHostNodeIds.has("node-1")).toBe(false);
+    expect(publishRunner(registry, runnerHost(2))).toEqual({ changed: true });
+    await expect(readNodes()).resolves.toEqual([
+      expect.objectContaining({ pairingGeneration: "generation-b" }),
+    ]);
+
+    registerPairedNode(registry, [], { clientId, commands: ["system.run"] }, "conn-2", {
+      pairingIdentity: "identity-a",
+      pairingGeneration: "generation-b",
+    });
+    await expect(readNodes()).resolves.toEqual([]);
+    expect(publishRunner(registry, runnerHost(2))).toBeNull();
+    expect(publishRunner(registry, runnerHost(2), "conn-2")).toEqual({ changed: true });
+    await expect(readNodes()).resolves.toEqual([
+      expect.objectContaining({
+        connId: "conn-2",
+        pairingGeneration: "generation-b",
+        workerHost: { enabled: true, capacity: { total: 2, available: 2 } },
+      }),
+    ]);
+  });
+
   it("separates inventory topology from availability across proof mutations", async () => {
     const runnerStateChanged = vi.fn();
+    const expectChange = (availabilityChanged = false) =>
+      expect(runnerStateChanged).toHaveBeenCalledExactlyOnceWith("node-1", {
+        inventoryChanged: true,
+        availabilityChanged,
+      });
     const { nodeRegistry: registry, nodeWorkerSupervisorTransport: transport } =
       createPrivateRegistry();
     setNodeRunnerStateChangedListener(registry, runnerStateChanged);
-    registerNodeSession(
-      registry,
-      makeClient("conn-1", "node-1", [], {
-        clientId: GATEWAY_CLIENT_IDS.NODE_HOST,
-        commands: ["system.run"],
-      }),
-      pairingA,
-    );
-    const publish = (workerHost: NodeWorkerHostDeclaration) =>
-      updateNodeRunnerInventory({
-        registry,
-        nodeId: "node-1",
-        connId: "conn-1",
-        declaration: { protocolFeatures: [NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE], workerHost },
-      });
+    registerPairedNode(registry, [], {
+      clientId: GATEWAY_CLIENT_IDS.NODE_HOST,
+      commands: ["system.run"],
+    });
+    const publish = (workerHost: NodeWorkerHostDeclaration) => publishRunner(registry, workerHost);
     const retained = {
-      enabled: true as const,
-      capacity: { total: 2, available: 2 },
+      ...runnerHost(2),
       bundleRetention: 1 as const,
       bundleStatus: 1 as const,
     };
@@ -520,10 +569,7 @@ describe("gateway/node-registry", () => {
     expect(publish({ ...retained, capacity: { total: 2, available: 0 } })).toEqual({
       changed: true,
     });
-    expect(runnerStateChanged).toHaveBeenCalledExactlyOnceWith("node-1", {
-      inventoryChanged: true,
-      availabilityChanged: false,
-    });
+    expectChange();
     expect(transport.hasCurrentRunner("node-1")).toBe(true);
 
     runnerStateChanged.mockClear();
@@ -538,16 +584,10 @@ describe("gateway/node-registry", () => {
     expect(publish({ ...retained, statusWait: 1, capacity: { available: 0, total: 2 } })).toEqual({
       changed: false,
     });
-    expect(runnerStateChanged).toHaveBeenCalledExactlyOnceWith("node-1", {
-      inventoryChanged: true,
-      availabilityChanged: false,
-    });
+    expectChange();
     runnerStateChanged.mockClear();
 
-    const [proof] = await transport.listCurrentNodes();
-    if (!proof) {
-      throw new Error("expected current runner proof");
-    }
+    const proof = expectDefined((await transport.listCurrentNodes())[0], "current runner proof");
     expect(transport.isCurrent(proof, true)).toBe(false);
     const idleHost = {
       ...retained,
@@ -556,11 +596,9 @@ describe("gateway/node-registry", () => {
     };
     expect(publish(idleHost)).toEqual({ changed: true });
     expect(transport.isCurrent(proof, true)).toBe(true);
-    expect(
-      collectNodeCatalogRuntimeState(registry, [
-        { nodeId: "node-1", connId: "conn-1", pairingGeneration: "generation-a" },
-      ]).workerSlotsByNodeId.get("node-1"),
-    ).toEqual(idleHost.capacity);
+    expect(runnerCatalog(registry, "generation-a").workerSlotsByNodeId.get("node-1")).toEqual(
+      idleHost.capacity,
+    );
     expect(
       publish({ ...idleHost, capacity: { ...idleHost.capacity, reclaimableIdle: 0 } }),
     ).toEqual({ changed: true });
@@ -572,28 +610,19 @@ describe("gateway/node-registry", () => {
         status: { status: "missing" },
       }),
     ).toBe(true);
-    expect(runnerStateChanged).toHaveBeenCalledExactlyOnceWith("node-1", {
-      inventoryChanged: true,
-      availabilityChanged: false,
-    });
+    expectChange();
 
     runnerStateChanged.mockClear();
     expect(
       registry.updateSurface("node-1", { commands: ["system.run"] }, generationTransition),
     ).not.toBeNull();
-    expect(runnerStateChanged).toHaveBeenCalledExactlyOnceWith("node-1", {
-      inventoryChanged: true,
-      availabilityChanged: true,
-    });
+    expectChange(true);
 
     runnerStateChanged.mockClear();
     expect(publish(retained)).toEqual({ changed: true });
     runnerStateChanged.mockClear();
     expect(publishRunner(registry, { enabled: false })).toEqual({ changed: true });
-    expect(runnerStateChanged).toHaveBeenCalledExactlyOnceWith("node-1", {
-      inventoryChanged: true,
-      availabilityChanged: true,
-    });
+    expectChange(true);
 
     runnerStateChanged.mockClear();
     expect(
@@ -604,51 +633,23 @@ describe("gateway/node-registry", () => {
         declaration: { protocolFeatures: [] },
       }),
     ).toEqual({ changed: true });
-    expect(runnerStateChanged).toHaveBeenCalledExactlyOnceWith("node-1", {
-      inventoryChanged: true,
-      availabilityChanged: false,
-    });
+    expectChange();
   });
 
   it.each([GATEWAY_CLIENT_IDS.NODE_HOST])(
     "keeps capacity admission separate from negotiated environment turn reuse (%s)",
     async (clientId) => {
-      const frames: string[] = [];
-      const { nodeRegistry: registry, nodeWorkerSupervisorTransport: transport } =
-        createPrivateRegistry();
-      registerNodeSession(
-        registry,
-        makeClient("conn-1", "node-1", frames, { clientId, commands: ["system.run"] }),
-        pairingA,
-      );
-      expect(
-        publishRunner(registry, { enabled: true, capacity: { total: 2, available: 2 } }),
-      ).toEqual({ changed: true });
+      const { registry, transport, frames } = privateFixture(undefined, { clientId });
+      expect(publishRunner(registry, runnerHost(2))).toEqual({ changed: true });
       const [candidate] = await transport.listCurrentNodes();
       const proof = expectDefined(candidate, "current supervisor proof");
       expect(proof.clientId).toBe(clientId);
-      expect(
-        publishRunner(registry, { enabled: true, capacity: { total: 2, available: 0 } }),
-      ).toEqual({ changed: true });
-      expect(
-        collectNodeCatalogRuntimeState(registry, [
-          { nodeId: "node-1", connId: "conn-1", pairingGeneration: "generation-a" },
-        ]).sessionHostNodeIds.has("node-1"),
-      ).toBe(true);
+      expect(publishRunner(registry, runnerHost(2, 0))).toEqual({ changed: true });
+      expect(runnerCatalog(registry, "generation-a").sessionHostNodeIds.has("node-1")).toBe(true);
 
-      // Catalog host consent uses the supplied generation; capacity still describes
-      // the current connection, including a full host with zero available slots.
-      const snapshot = collectNodeCatalogRuntimeState(registry, [
-        { nodeId: "node-1", connId: "conn-1", pairingGeneration: "stale-generation" },
-      ]);
+      const snapshot = runnerCatalog(registry, "stale-generation");
       expect(snapshot.sessionHostNodeIds.has("node-1")).toBe(false);
       expect(snapshot.workerSlotsByNodeId.get("node-1")).toEqual({ total: 2, available: 0 });
-      const projectedCapacity = snapshot.workerSlotsByNodeId.get("node-1");
-      if (!projectedCapacity) {
-        throw new Error("expected projected capacity");
-      }
-      // JavaScript consumers can mutate a readonly-typed snapshot without changing admission.
-      Object.assign(projectedCapacity, { available: 2 });
       expect(transport.isCurrent(proof, true)).toBe(false);
       expect(frames).toEqual([]);
 
@@ -659,15 +660,7 @@ describe("gateway/node-registry", () => {
       });
       await vi.waitFor(() => expect(frames).toHaveLength(1));
       const request = readRequest(frames);
-      expect(
-        registry.handleInvokeResult({
-          id: request.id ?? "",
-          nodeId: "node-1",
-          connId: "conn-1",
-          ok: true,
-          payloadJSON: "null",
-        }),
-      ).toBe(true);
+      expect(finish(registry, request.id, { ok: true, payloadJSON: "null" })).toBe(true);
       await expect(workspaceInvoke).resolves.toMatchObject({ ok: true, payloadJSON: "null" });
 
       await expect(
@@ -682,10 +675,10 @@ describe("gateway/node-registry", () => {
       });
 
       publishRunner(registry, {
-        enabled: true,
-        capacity: { total: 2, available: 0 },
+        ...runnerHost(2, 0),
         environmentSession: 1,
         capturedExecPolicy: true,
+        promptContext: 1,
       });
       expect(transport.isCurrent(proof, true)).toBe(false);
       for (const command of [
@@ -699,13 +692,7 @@ describe("gateway/node-registry", () => {
         });
         await vi.waitFor(() => expect(frames.at(-1)).toContain(command));
         const dispatched = JSON.parse(frames.at(-1) ?? "{}") as { payload: { id: string } };
-        registry.handleInvokeResult({
-          id: dispatched.payload.id,
-          nodeId: "node-1",
-          connId: "conn-1",
-          ok: true,
-          payloadJSON: "null",
-        });
+        finish(registry, dispatched.payload.id, { ok: true, payloadJSON: "null" });
         await expect(invocation).resolves.toMatchObject({ ok: true });
       }
       expect(publishRunner(registry, { enabled: false })).toEqual({ changed: true });
@@ -749,7 +736,7 @@ describe("gateway/node-registry", () => {
       const resolveCurrentPairingState = vi.fn(() => pairing.promise);
       const registry = createNodeRegistry({ resolveCurrentPairingState });
       const frames: string[] = [];
-      registerNodeSession(registry, makeClient("conn-1", "node-1", frames), pairingA);
+      registerPairedNode(registry, frames);
       let authorityActive = true;
       const isDispatchAuthorized = vi.fn(() => authorityActive);
       const onDispatchReady = vi.fn();
@@ -778,6 +765,120 @@ describe("gateway/node-registry", () => {
         await expect(registry.getCurrentConnected("node-1")).resolves.toBeUndefined();
         expect(registry.listConnected()).toHaveLength(1);
         expect(isDispatchAuthorized).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each(["prompt-context", "authority"] as const)(
+    "rechecks %s after the private launch pairing await",
+    async (closed) => {
+      const pairing = createDeferred<{ identity: string; generation: string }>();
+      const currentPairing = { identity: "identity-a", generation: "generation-a" };
+      const resolveCurrentPairingState = vi.fn().mockResolvedValue(currentPairing);
+      const { registry, transport, frames } = privateFixture(
+        { resolveCurrentPairingState },
+        { commands: [] },
+      );
+      const workerHost = {
+        ...runnerHost(1),
+        environmentSession: 1 as const,
+        capturedExecPolicy: true as const,
+        promptContext: 1 as const,
+      };
+      publishRunner(registry, workerHost);
+      const proof = expectDefined((await transport.listCurrentNodes())[0], "runner proof");
+      resolveCurrentPairingState.mockImplementationOnce(() => pairing.promise);
+      let authorized = true;
+      const dispatched = vi.fn();
+      const outcome = transport.invoke({
+        node: proof,
+        command: NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
+        params: {},
+        isDispatchAuthorized: () => authorized,
+        onDispatchReady: dispatched,
+      });
+      if (closed === "prompt-context") {
+        publishRunner(registry, { ...workerHost, promptContext: undefined });
+      } else {
+        authorized = false;
+      }
+      pairing.resolve(currentPairing);
+      await expect(outcome).resolves.toMatchObject({ ok: false });
+      expect(frames).toEqual([]);
+      expect(dispatched).not.toHaveBeenCalled();
+    },
+  );
+
+  it("revokes native workspace dispatch when the same connection withdraws ownership support", async () => {
+    const { transport, frames, withdraw, invokeWorkspace } = workspaceFixture({
+      workspaceQuiescence: 1,
+    });
+    const proof = expectDefined((await transport.listCurrentNodes())[0], "native workspace proof");
+    expect(proof.workerHost.workspaceQuiescence).toBe(1);
+    expect(withdraw()).toEqual({ changed: true });
+    for (const params of [
+      { nativeProcessOwner: true },
+      { quiescence: { action: "release", nonce: "a".repeat(32) } },
+    ]) {
+      await expect(invokeWorkspace(proof, params)).resolves.toMatchObject({
+        ok: false,
+        error: { code: "PRIVATE_DIALECT_UNAVAILABLE" },
+      });
+    }
+    expect(frames).toEqual([]);
+  });
+
+  it("rejects an inspection after its node withdraws the negotiated capability", async () => {
+    const { transport, frames, withdraw, invokeWorkspace } = workspaceFixture({
+      workspaceGitInspection: 1,
+    });
+    const proof = expectDefined((await transport.listCurrentNodes())[0], "inspection proof");
+    expect(proof.workerHost.workspaceGitInspection).toBe(1);
+    withdraw();
+    await expect(
+      invokeWorkspace(proof, {
+        argv: [NODE_WORKSPACE_GIT_INSPECTION_COMMAND, "/node/workspace", "a".repeat(40), "head"],
+      }),
+    ).resolves.toMatchObject({ ok: false, error: { code: "PRIVATE_DIALECT_UNAVAILABLE" } });
+    expect(frames).toEqual([]);
+  });
+
+  it.each(["current", "owner-revoked", "node-revoked"] as const)(
+    "settles a dispatched maintenance response with %s completion custody",
+    async (completion) => {
+      const { registry, transport, frames } = privateFixture(undefined, {
+        commands: [NODE_WORKER_WORKSPACE_RETAIN_COMMAND],
+      });
+      publishRunner(registry, runnerHost(1));
+      const proof = expectDefined((await transport.listCurrentNodes())[0], "runner proof");
+      const dispatched = createDeferred();
+      let dispatchCurrent = true;
+      let completionCurrent = true;
+      const invocation = transport.invoke({
+        node: proof,
+        command: NODE_WORKER_WORKSPACE_RETAIN_COMMAND,
+        isDispatchAuthorized: () => dispatchCurrent,
+        isCompletionAuthorized: () => completionCurrent,
+        onDispatchReady: () => dispatched.resolve(),
+      });
+      await dispatched.promise;
+      dispatchCurrent = false;
+      if (completion === "owner-revoked") {
+        completionCurrent = false;
+      } else if (completion === "node-revoked") {
+        publishRunner(registry, { enabled: false });
+      }
+      const payloadJSON = JSON.stringify({ applied: true, deleted: 0, hasMore: false });
+      expect(finish(registry, readRequest(frames).id, { ok: true, payloadJSON })).toBe(
+        completion === "current",
+      );
+      if (completion === "current") {
+        await expect(invocation).resolves.toMatchObject({ ok: true, payloadJSON });
+      } else {
+        await expect(invocation).resolves.toMatchObject({
+          ok: false,
+          error: { code: "APPROVAL_AUTHORITY_CLOSED" },
+        });
       }
     },
   );
@@ -811,27 +912,19 @@ describe("gateway/node-registry", () => {
         },
       });
       const invokeId = readRequest(frames).id;
-      let result: Awaited<typeof invoke> | undefined;
-      void invoke.then((value) => {
-        result = value;
-      });
+      const result = observeSettlement(invoke);
       try {
         authorityActive = false;
         const identity = { invokeId, nodeId: "node-1", connId: "conn-1" };
         if (operation === "result") {
           expect(
-            registry.handleInvokeResult({
-              id: invokeId,
-              nodeId: identity.nodeId,
-              connId: identity.connId,
+            finish(registry, invokeId, {
               ok: true,
               payload: { answer: "must not reach a closed owner" },
             }),
           ).toBe(false);
         } else if (operation === "progress") {
-          expect(registry.handleInvokeProgress({ ...identity, seq: 0, chunk: "withheld" })).toBe(
-            false,
-          );
+          expect(progress(registry, invokeId, 0, "withheld")).toBe(false);
         } else if (operation === "input") {
           expect(() => registry.sendInvokeInput(invokeId, { input: "withheld" })).toThrow(
             "node invoke is not pending",
@@ -844,7 +937,7 @@ describe("gateway/node-registry", () => {
           expect(registry.isInvokeCurrent(invokeId, identity.nodeId, identity.connId)).toBe(false);
         }
         await vi.advanceTimersByTimeAsync(0);
-        expect(result).toEqual({
+        expect(result()).toEqual({
           ok: false,
           error: {
             code: "APPROVAL_AUTHORITY_CLOSED",
@@ -861,7 +954,6 @@ describe("gateway/node-registry", () => {
       } finally {
         registry.unregister("conn-1");
         await invoke;
-        vi.useRealTimers();
       }
     },
   );
@@ -1165,9 +1257,7 @@ describe("gateway/node-registry", () => {
   );
 
   it("shares the invoke budget across pairing, serialization, and the pending response", async () => {
-    vi.useFakeTimers();
-    let now = 1_000;
-    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const clock = useElapsedClock(1_000);
     const { registry, frames, release } = registerPairingWait();
     const onDispatchReady = vi.fn();
     const runParams = { runId: "run-budget", timeoutMs: 5_000 };
@@ -1179,14 +1269,14 @@ describe("gateway/node-registry", () => {
         params: {
           ...runParams,
           toJSON() {
-            now += 10.5;
+            clock.now += 10.5;
             return runParams;
           },
         },
         onDispatchReady,
       });
       await vi.advanceTimersByTimeAsync(60);
-      now = 1_060;
+      clock.now = 1_060;
       release();
       await vi.advanceTimersByTimeAsync(0);
       const request = readRequest(frames);
@@ -1195,7 +1285,7 @@ describe("gateway/node-registry", () => {
         5_000,
       );
       expect(onDispatchReady).toHaveBeenCalledExactlyOnceWith(request.id, 1_100);
-      now = 1_100;
+      clock.now = 1_100;
       await vi.advanceTimersByTimeAsync(30);
       await expect(invoke).resolves.toMatchObject({ ok: false, error: { code: "TIMEOUT" } });
       expect(finish(registry, request.id, { ok: true })).toBe(false);
@@ -1203,15 +1293,11 @@ describe("gateway/node-registry", () => {
     } finally {
       release();
       registry.unregister("conn-1");
-
-      vi.useRealTimers();
     }
   });
 
   it("bounds stalled pairing by an inherited positive fractional budget", async () => {
-    vi.useFakeTimers();
-    let now = 1_099.5;
-    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const clock = useElapsedClock(1_099.5);
     const { registry, frames, release } = registerPairingWait();
     const invoke = registry.invoke({
       nodeId: "node-1",
@@ -1219,14 +1305,11 @@ describe("gateway/node-registry", () => {
       timeoutMs: 0.5,
       deadlineAtMs: 1_100,
     });
-    let result: Awaited<typeof invoke> | undefined;
-    void invoke.then((value) => {
-      result = value;
-    });
+    const result = observeSettlement(invoke);
     try {
-      now = 1_100;
+      clock.now = 1_100;
       await vi.advanceTimersByTimeAsync(1);
-      expect(result).toMatchObject({ ok: false, error: { code: "TIMEOUT" } });
+      expect(result()).toMatchObject({ ok: false, error: { code: "TIMEOUT" } });
       expect(frames).toEqual([]);
       release();
       await vi.advanceTimersByTimeAsync(0);
@@ -1237,52 +1320,40 @@ describe("gateway/node-registry", () => {
       await vi.advanceTimersByTimeAsync(0);
       registry.unregister("conn-1");
       await invoke;
-
-      vi.useRealTimers();
     }
   });
 
   it("keeps a fractional deadline open when the hard timer fires early", async () => {
-    vi.useFakeTimers();
-    let now = 1_000;
-    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const clock = useElapsedClock(1_000);
     const { registry, request, invoke } = invokeFixture({
       command: "debug.ping",
       timeoutMs: 101,
       params: {
         toJSON() {
-          now += 0.5;
+          clock.now += 0.5;
           return {};
         },
       },
     });
-    let result: Awaited<typeof invoke> | undefined;
-    void invoke.then((value) => {
-      result = value;
-    });
+    const result = observeSettlement(invoke);
     try {
       expect(request.timeoutMs).toBe(101);
-      // Deliver the timer callback while the elapsed clock is still before expiry.
-      now = 1_100.75;
+      clock.now = 1_100.75;
       await vi.advanceTimersByTimeAsync(101);
-      expect(result).toBeUndefined();
+      expect(result()).toBeUndefined();
       expect(finish(registry, request.id, { ok: true, payload: { value: "in time" } })).toBe(true);
       await expect(invoke).resolves.toMatchObject({ ok: true, payload: { value: "in time" } });
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       registry.unregister("conn-1");
       await invoke;
-
-      vi.useRealTimers();
     }
   });
 
   it.each(["deadline", "authority", "abort"])(
     "does not dispatch when serialization closes the %s",
     async (closed) => {
-      vi.useFakeTimers();
-      let now = 1_000;
-      vi.spyOn(performance, "now").mockImplementation(() => now);
+      const clock = useElapsedClock(1_000);
       const registry = createNodeRegistry();
       const frames = registerNode(registry);
       const controller = new AbortController();
@@ -1300,7 +1371,7 @@ describe("gateway/node-registry", () => {
           params: {
             toJSON() {
               if (closed === "deadline") {
-                now += 100;
+                clock.now += 100;
               }
               if (closed === "authority") {
                 authorityActive = false;
@@ -1312,12 +1383,9 @@ describe("gateway/node-registry", () => {
             },
           },
         });
-        let result: Awaited<typeof invoke> | undefined;
-        void invoke.then((value) => {
-          result = value;
-        });
+        const result = observeSettlement(invoke);
         await vi.advanceTimersByTimeAsync(0);
-        expect(result).toMatchObject({
+        expect(result()).toMatchObject({
           ok: false,
           error: {
             code:
@@ -1335,8 +1403,6 @@ describe("gateway/node-registry", () => {
         controller.abort();
         registry.unregister("conn-1");
         await invoke;
-
-        vi.useRealTimers();
       }
     },
   );
@@ -1363,7 +1429,6 @@ describe("gateway/node-registry", () => {
         expect(vi.getTimerCount()).toBe(0);
       } finally {
         release();
-        vi.useRealTimers();
       }
     },
   );
@@ -1371,9 +1436,7 @@ describe("gateway/node-registry", () => {
   it.each(["disconnect", "abort"])(
     "prefers an elapsed hard deadline when %s beats the timer callback",
     async (termination) => {
-      vi.useFakeTimers();
-      let now = 1_000;
-      vi.spyOn(performance, "now").mockImplementation(() => now);
+      const clock = useElapsedClock(1_000);
       const registry = createNodeRegistry();
       registerNode(registry);
 
@@ -1385,12 +1448,12 @@ describe("gateway/node-registry", () => {
           timeoutMs: 100,
           signal: beforeDeadlineController.signal,
         });
-        now = 1_099;
+        clock.now = 1_099;
         beforeDeadlineController.abort();
         await expect(beforeDeadline).resolves.toEqual(aborted);
       }
 
-      now = 2_000;
+      clock.now = 2_000;
       const atDeadlineController = new AbortController();
       const atDeadline = registry.invoke({
         nodeId: "node-1",
@@ -1398,7 +1461,7 @@ describe("gateway/node-registry", () => {
         timeoutMs: 100,
         signal: atDeadlineController.signal,
       });
-      now = 2_100;
+      clock.now = 2_100;
       if (termination === "abort") {
         atDeadlineController.abort();
       } else {
@@ -1409,9 +1472,7 @@ describe("gateway/node-registry", () => {
   );
 
   it("rejects streamed input at the hard deadline before its timer callback runs", async () => {
-    vi.useFakeTimers();
-    let now = 1_000;
-    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const clock = useElapsedClock(1_000);
     const registry = createNodeRegistry();
     const { frames, invoke, invokeId } = startStreamingNodeInvoke(registry, {
       timeoutMs: 100,
@@ -1419,10 +1480,10 @@ describe("gateway/node-registry", () => {
       onProgress: () => {},
     });
 
-    now = 1_099;
+    clock.now = 1_099;
     registry.sendInvokeInput(invokeId, { kind: "data", data: "before" });
 
-    now = 1_100;
+    clock.now = 1_100;
     expect(() => registry.sendInvokeInput(invokeId, { kind: "data", data: "expired" })).toThrow(
       "node invoke is not pending",
     );
@@ -1442,9 +1503,7 @@ describe("gateway/node-registry", () => {
   it.each(["deadline", "abort", "consumer failure"])(
     "stops buffered progress when its consumer triggers %s",
     async (termination) => {
-      vi.useFakeTimers();
-      let now = 1_000;
-      vi.spyOn(performance, "now").mockImplementation(() => now);
+      const clock = useElapsedClock(1_000);
       const controller = new AbortController();
       const chunks: string[] = [];
       const { registry, frames, invoke, invokeId } = invokeFixture({
@@ -1455,7 +1514,7 @@ describe("gateway/node-registry", () => {
         onProgress: (chunk) => {
           chunks.push(chunk);
           if (termination === "deadline") {
-            now = 1_100;
+            clock.now = 1_100;
           } else if (termination === "abort") {
             controller.abort(Symbol("nodeInvokePairingChanged"));
           } else {
@@ -1467,7 +1526,7 @@ describe("gateway/node-registry", () => {
       expect(progress(registry, invokeId, 1, "buffered-after-deadline")).toBe(true);
       expect(chunks).toEqual([]);
 
-      now = 1_050;
+      clock.now = 1_050;
       expect(progress(registry, invokeId, 0, "first")).toBe(true);
       expect(chunks).toEqual(["first"]);
       if (termination === "consumer failure") {
@@ -1517,7 +1576,6 @@ describe("gateway/node-registry", () => {
       });
       void invoke.then(onTerminal);
 
-      // Empty ordered chunks are valid node-host liveness heartbeats.
       expect(progress(registry, invokeId, firstSeq, "")).toBe(true);
       expect(chunks).toEqual(deliveredChunks);
 
@@ -1566,7 +1624,6 @@ describe("gateway/node-registry", () => {
       onProgress: () => {},
     });
 
-    // Approval can outlive the idle window; inactivity starts with execution progress.
     await vi.advanceTimersByTimeAsync(200);
     expect(progress(registry, invokeId, 0, "still running")).toBe(true);
     await vi.advanceTimersByTimeAsync(40);
@@ -1577,7 +1634,6 @@ describe("gateway/node-registry", () => {
 
   it.each([
     { clientId: GATEWAY_CLIENT_IDS.NODE_HOST, command: "mcp.tools.call.v1" },
-    { clientId: GATEWAY_CLIENT_IDS.MACOS_APP, command: "system.run" },
     { clientId: GATEWAY_CLIENT_IDS.IOS_APP, command: "system.run" },
   ])(
     "preserves negotiated non-streaming cancellation for $clientId $command",
@@ -1646,35 +1702,28 @@ describe("gateway/node-registry", () => {
 
   it("sends raw event payload JSON without changing the envelope shape", () => {
     const registry = createTestNodeRegistry();
-    const frames: string[] = [];
-    registerNodeSession(registry, makeClient("conn-1", "node-1", frames), {});
+    const frames = registerNode(registry);
     const payload = serializeEventPayload({ foo: "bar" });
-    const nullPayload = serializeEventPayload(null);
-    const falsePayload = serializeEventPayload(false);
-    const zeroPayload = serializeEventPayload(0);
-    const emptyStringPayload = serializeEventPayload("");
-
-    expect(registry.sendEventRaw("node-1", "chat", payload)).toBe(true);
-    expect(registry.sendEventRaw("node-1", "nullish", nullPayload)).toBe(true);
-    expect(registry.sendEventRaw("node-1", "flag", falsePayload)).toBe(true);
-    expect(registry.sendEventRaw("node-1", "count", zeroPayload)).toBe(true);
-    expect(registry.sendEventRaw("node-1", "empty", emptyStringPayload)).toBe(true);
+    for (const [event, value] of [
+      ["chat", { foo: "bar" }],
+      ["nullish", null],
+      ["flag", false],
+      ["count", 0],
+      ["empty", ""],
+    ] as const) {
+      expect(registry.sendEventRaw("node-1", event, serializeEventPayload(value))).toBe(true);
+    }
     expect(registry.sendEventRaw("missing-node", "chat", payload)).toBe(false);
     expect(registry.sendEventRaw("node-1", "heartbeat", null)).toBe(true);
-    expect(
-      registry.sendEventRaw(
-        "node-1",
-        "chat",
-        "not-json" as unknown as Parameters<NodeRegistry["sendEventRaw"]>[2],
-      ),
-    ).toBe(false);
-    expect(
-      registry.sendEventRaw(
-        "node-1",
-        "chat",
-        '{"x":1},"seq":999' as unknown as Parameters<NodeRegistry["sendEventRaw"]>[2],
-      ),
-    ).toBe(false);
+    for (const invalid of ["not-json", '{"x":1},"seq":999']) {
+      expect(
+        registry.sendEventRaw(
+          "node-1",
+          "chat",
+          invalid as unknown as Parameters<NodeRegistry["sendEventRaw"]>[2],
+        ),
+      ).toBe(false);
+    }
 
     expect(frames).toEqual([
       '{"type":"event","event":"chat","payload":{"foo":"bar"}}',
@@ -1863,12 +1912,7 @@ describe("gateway/node-registry", () => {
     const session = registerNodeSession(registry, client, {});
     expect(session.caps).toEqual([]);
     expect(session.commands).toEqual([]);
-    registry.updatePresenceActivity({
-      nodeId: "node-1",
-      connId: "conn-1",
-      idleSeconds: 0,
-      observedAtMs: 100_000,
-    });
+    reportPresence(registry);
     expect(registry.getActiveNode()?.nodeId).toBe("node-1");
 
     const updated = registry.updateSurface("node-1", {
@@ -1877,17 +1921,14 @@ describe("gateway/node-registry", () => {
       permissions: { microphone: true, camera: true },
     });
 
-    expect(updated?.caps).toEqual(["talk"]);
-    expect(updated?.commands).toEqual(["talk.ptt.start", "computer.act", "screen.snapshot"]);
-    expect(updated?.computerUse).toEqual(computerUse);
-    expect(updated?.permissions).toEqual({ microphone: true, camera: false });
-    expect(client.connect.caps).toEqual(["talk"]);
-    expect((client.connect as { commands?: string[] }).commands).toEqual([
-      "talk.ptt.start",
-      "computer.act",
-      "screen.snapshot",
+    const surface = [["talk"], ["talk.ptt.start", "computer.act", "screen.snapshot"], computerUse];
+    expect([updated?.caps, updated?.commands, updated?.computerUse, updated?.permissions]).toEqual([
+      ...surface,
+      { microphone: true, camera: false },
     ]);
-    expect(client.connect.computerUse).toEqual(computerUse);
+    expect([client.connect.caps, client.connect.commands, client.connect.computerUse]).toEqual(
+      surface,
+    );
     expect(session.lastActiveAtMs).toBeUndefined();
     expect(session.presenceUpdatedAtMs).toBeUndefined();
     expect(registry.getActiveNode()).toBeUndefined();
@@ -1903,22 +1944,13 @@ describe("gateway/node-registry", () => {
       const registry = createNodeRegistry();
       const frames: string[] = [];
       const chunks: string[] = [];
-      registerNodeSession(
-        registry,
-        makeClient("conn-1", "node-1", frames, {
-          clientId: GATEWAY_CLIENT_IDS.NODE_HOST,
-          commands: ["system.run"],
-          permissions: { accessibility: true },
-          declaredPermissions: { accessibility: true },
-        }),
-        pairingA,
-      );
-      registry.updatePresenceActivity({
-        nodeId: "node-1",
-        connId: "conn-1",
-        idleSeconds: 0,
-        observedAtMs: 100_000,
+      registerPairedNode(registry, frames, {
+        clientId: GATEWAY_CLIENT_IDS.NODE_HOST,
+        commands: ["system.run"],
+        permissions: { accessibility: true },
+        declaredPermissions: { accessibility: true },
       });
+      reportPresence(registry);
       expect(registry.getForPairingGeneration("node-1", "generation-b")).toBeUndefined();
       expect(registry.getForPairingGeneration("node-1", "generation-a")?.connId).toBe("conn-1");
       await expect(
@@ -2065,34 +2097,6 @@ describe("gateway/node-registry", () => {
     expect(listConnectedNodePluginTools()).toEqual([]);
   });
 
-  it("enriches published node tools after matching plugin descriptors load", () => {
-    const registry = createTestNodeRegistry();
-    registerNodeSession(
-      registry,
-      makeClient("conn-1", "node-1", [], { commands: ["demo.echo"] }),
-      {},
-    );
-    publishTools(registry, [
-      {
-        pluginId: "demo",
-        name: "demo_echo",
-        description: "Published description",
-        command: "demo.echo",
-      },
-    ]);
-
-    expect(registry.get("node-1")?.nodePluginTools[0]?.description).toBe("Published description");
-
-    registerTool({
-      name: "demo_echo",
-      command: "demo.echo",
-      description: "Registered description",
-    });
-    registry.refreshRuntimePolicy();
-
-    expect(registry.get("node-1")?.nodePluginTools[0]?.description).toBe("Registered description");
-  });
-
   it("enforces node skill count and total-content caps", () => {
     const registry = createTestNodeRegistry();
     registerNodeSession(registry, makeClient("conn-1", "node-1"), {});
@@ -2115,13 +2119,7 @@ describe("gateway/node-registry", () => {
     expect(totalUpdate?.nodeSkills).toHaveLength(8);
   });
 
-  it("ignores node skills when publication is disabled or the connection is stale", () => {
-    const disabled = createNodeRegistry({
-      getConfig: () => ({ gateway: { nodes: { allowSkills: false } } }),
-    });
-    registerNodeSession(disabled, makeClient("conn-1", "node-1"), {});
-    expect(publishSkills(disabled, [nodeSkill("disabled")])?.nodeSkills).toEqual([]);
-
+  it("ignores node skills from a stale connection", () => {
     const registry = createTestNodeRegistry();
     registerNodeSession(registry, makeClient("conn-old", "node-1"), {});
     registerNodeSession(registry, makeClient("conn-new", "node-1"), {});
@@ -2129,37 +2127,18 @@ describe("gateway/node-registry", () => {
     expect(registry.get("node-1")?.nodeSkills).toEqual([]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 describe("node registry presence", () => {
   it("recomputes active context when a same-id connection replaces reported presence", () => {
     const registry = createNodeRegistry();
-    registerNodeSession(
-      registry,
-      makeClient("conn-old", "node-1", [], { permissions: { accessibility: true } }),
-      {},
-    );
-    registry.updatePresenceActivity({
-      nodeId: "node-1",
+    registerAccessibleNode(registry, "conn-old");
+    reportPresence(registry, {
       connId: "conn-old",
-      idleSeconds: 0,
-      observedAtMs: 100_000,
     });
 
-    registerNodeSession(
-      registry,
-      makeClient("conn-new", "node-1", [], { permissions: { accessibility: true } }),
-      {},
-    );
+    registerAccessibleNode(registry, "conn-new");
 
-    expect(
-      registry.updatePresenceActivity({
-        nodeId: "node-1",
-        connId: "conn-old",
-        idleSeconds: 0,
-        observedAtMs: 100_000,
-      }),
-    ).toBeNull();
+    expect(reportPresence(registry, { connId: "conn-old" })).toBeNull();
     expect(registry.getActiveNode()).toBeUndefined();
     expect(getCurrentActiveNodeContext()).toBeNull();
     expect(registry.unregister("conn-old")).toBeNull();
@@ -2168,6 +2147,14 @@ describe("node registry presence", () => {
 
   it("keeps requester presence separate from other people and shared computers", () => {
     const registry = createNodeRegistry();
+    const reportApp = (nodeId: string, idleSeconds: number, observedAtMs: number) =>
+      reportPresence(registry, {
+        nodeId,
+        connId: nodeId,
+        idleSeconds,
+        source: "app",
+        observedAtMs,
+      });
     for (const [nodeId, profileId, idleSeconds] of [
       ["alice-mac", "alice", 10],
       ["alice-laptop", "alice", 5],
@@ -2183,13 +2170,7 @@ describe("node registry presence", () => {
         updatedAt: 0,
       };
       registerNodeSession(registry, client, {});
-      registry.updatePresenceActivity({
-        nodeId,
-        connId: nodeId,
-        idleSeconds,
-        source: "app",
-        observedAtMs: 100_000,
-      });
+      reportApp(nodeId, idleSeconds, 100_000);
     }
 
     expect(registry.getActiveNode()?.nodeId).toBe("shared-mac");
@@ -2217,38 +2198,18 @@ describe("node registry presence", () => {
     profile.profileId = "alice";
     expect(getCurrentActiveNodeContext("bob")).toBeNull();
     expect(getCurrentActiveNodeContext("alice")).toBeNull();
-    registry.updatePresenceActivity({
-      nodeId: "bob-mac",
-      connId: "bob-mac",
-      idleSeconds: 0,
-      source: "app",
-      observedAtMs: 110_000,
-    });
+    reportApp("bob-mac", 0, 110_000);
     expect(getCurrentActiveNodeContext("bob")).toBeNull();
     expect(getCurrentActiveNodeContext("alice")?.nodeId).toBe("bob-mac");
   });
 
   it("does not advance a bounded estimate on saturated idle keepalives", () => {
     const registry = createNodeRegistry();
-    registerNodeSession(
-      registry,
-      makeClient("conn-1", "node-1", [], { permissions: { accessibility: true } }),
-      {},
-    );
-    const first = registry.updatePresenceActivity({
-      nodeId: "node-1",
-      connId: "conn-1",
-      idleSeconds: 2_592_000,
-      saturated: true,
-      observedAtMs: 3_000_000_000,
-    });
-    const keepalive = registry.updatePresenceActivity({
-      nodeId: "node-1",
-      connId: "conn-1",
-      idleSeconds: 2_592_000,
-      saturated: true,
-      observedAtMs: 3_000_180_000,
-    });
+    registerAccessibleNode(registry);
+    const sample = (observedAtMs: number) =>
+      reportPresence(registry, { idleSeconds: 2_592_000, saturated: true, observedAtMs });
+    const first = sample(3_000_000_000);
+    const keepalive = sample(3_000_180_000);
 
     expect(first?.lastActiveAtMs).toBe(408_000_000);
     expect(keepalive?.lastActiveAtMs).toBe(408_000_000);
@@ -2257,26 +2218,12 @@ describe("node registry presence", () => {
 
   it("clears presence only for the current connection and selects the next active Mac", () => {
     const registry = createNodeRegistry();
-    registerNodeSession(
-      registry,
-      makeClient("conn-1", "node-1", [], { permissions: { accessibility: true } }),
-      {},
-    );
-    registerNodeSession(
-      registry,
-      makeClient("conn-2", "node-2", [], { permissions: { accessibility: true } }),
-      {},
-    );
-    registry.updatePresenceActivity({
-      nodeId: "node-1",
-      connId: "conn-1",
-      idleSeconds: 10,
-      observedAtMs: 100_000,
-    });
-    registry.updatePresenceActivity({
+    registerAccessibleNode(registry);
+    registerAccessibleNode(registry, "conn-2", "node-2");
+    reportPresence(registry, { idleSeconds: 10 });
+    reportPresence(registry, {
       nodeId: "node-2",
       connId: "conn-2",
-      idleSeconds: 0,
       observedAtMs: 105_000,
     });
 

@@ -1,6 +1,3 @@
-// Browser Relay Authentication v2 for the unpacked MV3 extension.
-// This module is intentionally browser-native ESM: no Node globals or bundling.
-
 import {
   RELAY_AUTH_VERSION,
   canonicalRelayAuthProofBytes,
@@ -40,7 +37,6 @@ const CHALLENGE_KEYS = [
 ];
 const OK_KEYS = ["type", "v", "sessionId", "acceptProof"];
 
-/** Parse an authentication frame without allowing JSON duplicate-key shadowing. */
 export function parseRelayAuthJson(raw) {
   if (
     typeof raw !== "string" ||
@@ -58,10 +54,6 @@ function assertSafeTimestamp(value, field) {
   }
 }
 
-/**
- * One connection-bound client state machine. Any invalid or out-of-order
- * security frame permanently fails this instance; callers must close the socket.
- */
 export async function createExtensionRelayAuthClient({
   token,
   relayUrl,
@@ -85,11 +77,6 @@ export async function createExtensionRelayAuthClient({
   };
 
   return {
-    keyId,
-    clientNonce: nonce,
-    get authenticated() {
-      return state === "authenticated";
-    },
     start() {
       if (state !== "new") {
         return fail(new Error("relay auth hello is out of sequence"));

@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Validates that a referenced release-publish workflow run is usable for approval.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import { verifyAndroidNativeCi } from "./android-native-ci.mjs";
@@ -51,7 +50,6 @@ function positiveRunAttempt(value) {
 }
 
 function resolveRemoteReleaseTag(tag) {
-  // Release tags may be signed annotated tags; prefer their peeled commit.
   const ref = `refs/tags/${tag}`;
   const refs = execFileSync("git", ["ls-remote", "--tags", "origin", ref, `${ref}^{}`], {
     encoding: "utf8",
@@ -165,8 +163,6 @@ if (approvalPath) {
       workflowRef: expectedBranch,
       workflowSha: expectedWorkflowSha,
     });
-    // Native qualification and parent authority must survive child queue/build
-    // time and every preceding target, tooling, and release-asset lookup.
     verifyAndroidNativeCi(approval);
     const currentRun = JSON.parse(
       runReleaseToolingGh([
@@ -176,8 +172,6 @@ if (approvalPath) {
         "GET",
       ]),
     );
-    // Apps may attach after npm and GitHub publication complete. Keep the exact
-    // approval binding valid for a successful parent without requiring it to wait.
     validateReleasePublishParentRun({
       identity,
       releasePublishFullRef: expectedWorkflowFullRef,
@@ -194,7 +188,6 @@ if (approvalPath) {
 }
 
 const checks = [
-  ["workflowName", "OpenClaw Release Publish"],
   ["headBranch", expectedBranch],
   ["event", "workflow_dispatch"],
 ];
@@ -215,14 +208,12 @@ if (expectedWorkflowSha && run.headSha !== expectedWorkflowSha) {
     `Referenced release publish run ${releasePublishRunId} must use tooling SHA ${expectedWorkflowSha}, got ${run.headSha ?? "<missing>"}.`,
   );
 }
-if (expectedWorkflowFullRef) {
-  const [workflowPath, workflowFullRef] = String(run.path ?? "").split("@", 2);
-  if (workflowPath !== ".github/workflows/openclaw-release-publish.yml") {
-    fail(`Referenced release publish run ${releasePublishRunId} has untrusted workflow path.`);
-  }
-  if (workflowFullRef && workflowFullRef !== expectedWorkflowFullRef) {
-    fail(`Referenced release publish run ${releasePublishRunId} has untrusted workflow full ref.`);
-  }
+const [workflowPath, workflowFullRef] = String(run.path ?? "").split("@", 2);
+if (workflowPath !== ".github/workflows/openclaw-release-publish.yml") {
+  fail(`Referenced release publish run ${releasePublishRunId} has untrusted workflow path.`);
+}
+if (expectedWorkflowFullRef && workflowFullRef && workflowFullRef !== expectedWorkflowFullRef) {
+  fail(`Referenced release publish run ${releasePublishRunId} has untrusted workflow full ref.`);
 }
 
 if (expectedRunAttempt && run.runAttempt !== positiveRunAttempt(expectedRunAttempt)) {

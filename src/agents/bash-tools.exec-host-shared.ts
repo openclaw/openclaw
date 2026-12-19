@@ -1,18 +1,18 @@
-/**
- * Shared approval helpers for gateway and node exec hosts.
- * Owns pending-state construction, policy merging, unavailable-route handling,
- * follow-up dispatch, and approval-pending tool result rendering.
- */
 import crypto from "node:crypto";
 import { resolveExpiresAtMsFromDurationMs } from "@openclaw/normalization-core/number-coercion";
+import {
+  GatewayProtocolRequestError,
+  GatewayProtocolRequestTimeoutError,
+} from "../../packages/gateway-client/src/protocol-request.js";
 import { isApprovalNotFoundError } from "../infra/approval-errors.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { buildExecApprovalUnavailableReplyPayload } from "../infra/exec-approval-reply.js";
 import {
   type ExecApprovalInitiatingSurfaceState,
-  resolveExecApprovalInitiatingSurfaceState,
+  resolveExecApprovalInitiatingSurfaceStateAsync,
 } from "../infra/exec-approval-surface.js";
 import {
+  DEFAULT_EXEC_APPROVAL_TIMEOUT_MS,
   minSecurity,
   maxAsk,
   resolveExecApprovalAllowedDecisions,
@@ -26,19 +26,16 @@ import { LruCache } from "../infra/lru-cache.js";
 import { logWarn } from "../logger.js";
 import { registerExecApprovalFollowupRuntimeHandoff } from "./bash-tools.exec-approval-followup-state.js";
 import {
-  type ExecApprovalRegistration,
   isExecApprovalRunAbortedError,
   resolveRegisteredExecApprovalDecision,
 } from "./bash-tools.exec-approval-request.js";
-import {
-  buildApprovalPendingMessage,
-  DEFAULT_APPROVAL_TIMEOUT_MS,
-} from "./bash-tools.exec-runtime.js";
-import type { ExecElevatedDefaults, ExecToolDetails } from "./bash-tools.exec-types.js";
+import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
+import { buildApprovalPendingMessage } from "./bash-tools.exec-runtime.js";
+import type { ExecElevatedDefaults, ExecHostCommandParams } from "./bash-tools.exec-types.js";
 import { isExecDeniedResultText } from "./exec-approval-result.js";
+import type { ExecApprovalRegistration, ExecApprovalTransport } from "./exec-approval-transport.js";
 import type { AgentToolResult } from "./runtime/index.js";
 
-/** Cap for deduplicating repeated follow-up dispatch failure log keys. */
 const MAX_EXEC_APPROVAL_FOLLOWUP_FAILURE_LOG_KEYS = 256;
 const loggedExecApprovalFollowupFailures = new LruCache<boolean>(
   MAX_EXEC_APPROVAL_FOLLOWUP_FAILURE_LOG_KEYS,
@@ -52,7 +49,6 @@ function rememberExecApprovalFollowupFailureKey(key: string): boolean {
   return true;
 }
 
-/** Effective approval policy after caller config and approvals file are merged. */
 type ExecHostApprovalContext = {
   approvals: ExecApprovalsResolved;
   hostSecurity: ExecSecurity;
@@ -60,34 +56,28 @@ type ExecHostApprovalContext = {
   askFallback: ExecApprovalsResolved["agent"]["askFallback"];
 };
 
-/** Why an approval request cannot be delivered interactively. */
 type ExecApprovalUnavailableReason =
   | "no-approval-route"
   | "initiating-platform-disabled"
   | "initiating-platform-unsupported";
 
-/** Context returned after a default approval request is registered. */
 type RegisteredExecApprovalRequestContext = {
   approvalId: string;
   approvalSlug: string;
   warningText: string;
   expiresAtMs: number;
   preResolvedDecision: string | null | undefined;
+  hasAlternateDeliveryRoute?: true;
   initiatingSurface: ExecApprovalInitiatingSurfaceState;
   sentApproverDms: boolean;
   unavailableReason: ExecApprovalUnavailableReason | null;
 };
 
-/** Destination and context for async exec approval follow-up delivery. */
 type ExecApprovalFollowupTarget = {
   approvalId: string;
   agentId?: string;
   sessionKey?: string;
-  /** Session UUID active when the approval was requested. Lets the followup be
-   *  dropped if `/new` or `/reset` rebinds the session key to a new session. */
   expectedSessionId?: string;
-  /** Session-store template, so the direct/denied path can resolve the key's
-   *  current sessionId and drop a rebound followup before sending. */
   sessionStore?: string;
   turnSourceChannel?: string;
   turnSourceTo?: string;
@@ -97,7 +87,6 @@ type ExecApprovalFollowupTarget = {
   bashElevated?: ExecElevatedDefaults;
 };
 
-/** Converts a raw approval decision plus fallback policy into execution state. */
 function resolveBaseExecApprovalDecision(params: {
   decision: string | null;
   askFallback: ExecApprovalsResolved["agent"]["askFallback"];
@@ -121,7 +110,6 @@ function resolveBaseExecApprovalDecision(params: {
   return { approvedByAsk: false, deniedReason: null, timedOut: false };
 }
 
-/** Resolves effective exec policy for a gateway/node host. */
 export async function resolveExecHostApprovalContext(params: {
   agentId?: string;
   security: ExecSecurity;
@@ -133,8 +121,6 @@ export async function resolveExecHostApprovalContext(params: {
     security: params.security,
     ask: params.ask,
   });
-  // Session/config tool policy is the caller's requested contract. The host file
-  // may tighten that contract, but it must not silently broaden it.
   const hostSecurity = params.bypassHostApprovalFloors
     ? params.security
     : minSecurity(params.security, approvals.agent.security);
@@ -145,41 +131,9 @@ export async function resolveExecHostApprovalContext(params: {
     ? "deny"
     : minSecurity(hostSecurity, approvals.agent.askFallback);
   if (hostSecurity === "deny") {
-    throw new Error(`exec denied: host=${params.host} security=deny`);
+    throw execDeniedError(`exec denied: host=${params.host} security=deny`);
   }
   return { approvals, hostSecurity, hostAsk, askFallback };
-}
-
-/** Resolves approval delivery availability for the initiating channel/account. */
-function resolveExecApprovalUnavailableState(params: {
-  turnSourceChannel?: string;
-  turnSourceAccountId?: string;
-  preResolvedDecision: string | null | undefined;
-}): {
-  initiatingSurface: ExecApprovalInitiatingSurfaceState;
-  sentApproverDms: boolean;
-  unavailableReason: ExecApprovalUnavailableReason | null;
-} {
-  const initiatingSurface = resolveExecApprovalInitiatingSurfaceState({
-    channel: params.turnSourceChannel,
-    accountId: params.turnSourceAccountId,
-  });
-  // Native approval runtimes emit routed-elsewhere notices after actual delivery.
-  // Avoid claiming approver DMs were sent from config-only guesses here.
-  const sentApproverDms = false;
-  const unavailableReason =
-    params.preResolvedDecision === null
-      ? "no-approval-route"
-      : initiatingSurface.kind === "disabled"
-        ? "initiating-platform-disabled"
-        : initiatingSurface.kind === "unsupported"
-          ? "initiating-platform-unsupported"
-          : null;
-  return {
-    initiatingSurface,
-    sentApproverDms,
-    unavailableReason,
-  };
 }
 
 type DefaultExecApprovalRequestParams = {
@@ -188,34 +142,43 @@ type DefaultExecApprovalRequestParams = {
   createApprovalSlug: (approvalId: string) => string;
   turnSourceChannel?: string;
   turnSourceAccountId?: string;
-  register: (approvalId: string) => Promise<ExecApprovalRegistration>;
+  register: (
+    approvalId: string,
+    surface: ExecApprovalInitiatingSurfaceState,
+  ) => Promise<ExecApprovalRegistration>;
 };
 
-/** Creates, registers, and normalizes a default approval request context. */
 async function createAndRegisterDefaultExecApprovalRequest(
   params: DefaultExecApprovalRequestParams,
 ): Promise<RegisteredExecApprovalRequestContext> {
   const approvalId = crypto.randomUUID();
-  const defaultExpiresAtMs = resolveExpiresAtMsFromDurationMs(DEFAULT_APPROVAL_TIMEOUT_MS) ?? 0;
+  const defaultExpiresAtMs =
+    resolveExpiresAtMsFromDurationMs(DEFAULT_EXEC_APPROVAL_TIMEOUT_MS) ?? 0;
   const warningText = params.warnings.length ? `${params.warnings.join("\n")}\n\n` : "";
   const approvalSlug = params.createApprovalSlug(approvalId);
-  const registration = await params.register(approvalId);
+  const initiatingSurface = await resolveExecApprovalInitiatingSurfaceStateAsync({
+    channel: params.turnSourceChannel,
+    accountId: params.turnSourceAccountId,
+  });
+  const registration = await params.register(approvalId, initiatingSurface);
   const preResolvedDecision = registration.finalDecision;
-  const { initiatingSurface, sentApproverDms, unavailableReason } =
-    resolveExecApprovalUnavailableState({
-      turnSourceChannel: params.turnSourceChannel,
-      turnSourceAccountId: params.turnSourceAccountId,
-      preResolvedDecision,
-    });
-
+  const unavailableReason =
+    preResolvedDecision === null
+      ? "no-approval-route"
+      : initiatingSurface.kind === "disabled"
+        ? "initiating-platform-disabled"
+        : initiatingSurface.kind === "unsupported"
+          ? "initiating-platform-unsupported"
+          : null;
   return {
     approvalId,
     approvalSlug,
     warningText,
     expiresAtMs: registration.expiresAtMs ?? defaultExpiresAtMs,
     preResolvedDecision,
+    hasAlternateDeliveryRoute: registration.hasAlternateDeliveryRoute,
     initiatingSurface,
-    sentApproverDms,
+    sentApproverDms: false,
     unavailableReason,
   };
 }
@@ -249,7 +212,6 @@ type ExecApprovalDecisionState<TTimeoutContext> = {
   timeoutContext: TTimeoutContext | undefined;
 };
 
-/** Resolves explicit, timeout-fallback, and strict-human approval policy in one owner. */
 async function resolveExecApprovalDecisionState<TTimeoutContext = undefined>(
   params: ExecApprovalDecisionParams<TTimeoutContext>,
 ): Promise<ExecApprovalDecisionState<TTimeoutContext>> {
@@ -273,7 +235,6 @@ async function resolveExecApprovalDecisionState<TTimeoutContext = undefined>(
     typeof params.requiresExplicitApproval === "function"
       ? params.requiresExplicitApproval(timeoutContext)
       : params.requiresExplicitApproval;
-  // Timeout fallback cannot satisfy an explicit-human approval boundary.
   if (
     baseDecision.timedOut &&
     approvedByAsk &&
@@ -293,7 +254,6 @@ type ExecApprovalRequestRoute<TTimeoutContext> =
     })
   | (RegisteredExecApprovalRequestContext & { kind: "wait" });
 
-/** Registers an approval and resolves terminal no-route fallback through the shared policy owner. */
 export async function createExecApprovalRequestRoute<TTimeoutContext = undefined>(
   params: DefaultExecApprovalRequestParams &
     Omit<ExecApprovalDecisionParams<TTimeoutContext>, "decision">,
@@ -306,10 +266,22 @@ export async function createExecApprovalRequestRoute<TTimeoutContext = undefined
   return { ...request, kind: "inline", preResolvedDecision: null, state };
 }
 
-/** Waits for an approval and normalizes cancellation, request failure, and resolved policy. */
+function classifyExecApprovalWaitFailure(error: unknown) {
+  if (error instanceof GatewayProtocolRequestTimeoutError) {
+    return "gateway-timeout";
+  }
+  if (error instanceof GatewayProtocolRequestError) {
+    return "gateway-rejected";
+  }
+  return "unknown";
+}
+
 export async function resolveExecApprovalWaitOutcome<TTimeoutContext = undefined>(
   params: Omit<ExecApprovalDecisionParams<TTimeoutContext>, "decision"> & {
+    approvalDetails?: ExecHostCommandParams["approvalDetails"];
+    approvalTransport?: ExecApprovalTransport;
     approvalId: string;
+    expiresAtMs?: number;
     preResolvedDecision: string | null | undefined;
     signal?: AbortSignal;
   },
@@ -325,11 +297,20 @@ export async function resolveExecApprovalWaitOutcome<TTimeoutContext = undefined
   let decision: string | null;
   try {
     decision = await resolveRegisteredExecApprovalDecision({
+      approvalDetails: params.approvalDetails,
+      approvalTransport: params.approvalTransport,
       approvalId: params.approvalId,
+      expiresAtMs: params.expiresAtMs,
       preResolvedDecision: params.preResolvedDecision,
     });
   } catch (error) {
-    return { kind: isExecApprovalRunAbortedError(error) ? "run-aborted" : "request-failed" };
+    if (isExecApprovalRunAbortedError(error)) {
+      return { kind: "run-aborted" };
+    }
+    logWarn(
+      `exec approval wait failed (id=${params.approvalId}, reason=${classifyExecApprovalWaitFailure(error)})`,
+    );
+    return { kind: "request-failed" };
   }
   if (params.signal?.aborted) {
     return { kind: "run-aborted" };
@@ -338,7 +319,10 @@ export async function resolveExecApprovalWaitOutcome<TTimeoutContext = undefined
   return params.signal?.aborted ? { kind: "run-aborted" } : { kind: "resolved", decision, state };
 }
 
-/** Builds the denial copy for headless runs that cannot wait for approval. */
+export function execDeniedError(message: string): Error {
+  return Object.assign(new Error(message), { code: "SYSTEM_RUN_DENIED" });
+}
+
 export function buildHeadlessExecApprovalDeniedMessage(params: {
   trigger?: string;
   host: "gateway" | "node";
@@ -348,9 +332,6 @@ export function buildHeadlessExecApprovalDeniedMessage(params: {
 }): string {
   const runLabel = params.trigger === "cron" ? "Automation runs" : "Headless runs";
   const approvalTarget = params.host === "node" ? "--node <id|name|ip>" : "--gateway";
-  // The TUI and chat channels never receive automation approval cards
-  // (server-request-context canDeliverApprovals), so only name surfaces that
-  // can actually answer this run's approval.
   const approvalSurfaceFix =
     params.trigger === "cron" && params.host === "gateway"
       ? "- keep the Control UI or a macOS/iOS/Android app connected and answer the next run's approval card; Allow Always mints a standing grant"
@@ -367,7 +348,6 @@ export function buildHeadlessExecApprovalDeniedMessage(params: {
   ].join("\n");
 }
 
-/** Sends async approval follow-up results with deduped warning logs on failure. */
 export async function sendExecApprovalFollowupResult(
   target: ExecApprovalFollowupTarget,
   resultText: string,
@@ -416,7 +396,6 @@ export async function sendExecApprovalFollowupResult(
   }
 }
 
-/** Renders an approval-pending or approval-unavailable exec tool result. */
 export function buildExecApprovalPendingToolResult(params: {
   host: "gateway" | "node";
   command: string;

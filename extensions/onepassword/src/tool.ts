@@ -2,14 +2,9 @@ import type { AnyAgentTool, OpenClawPluginToolContext } from "openclaw/plugin-sd
 import {
   asNonArrayRecord,
   asRecord,
-  isRecord,
   readStringField,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { jsonResult } from "openclaw/plugin-sdk/tool-results";
-import type {
-  PluginHookToolResultPersistEvent,
-  PluginHookToolResultPersistResult,
-} from "openclaw/plugin-sdk/types";
 import { parseToolInput, type OnePasswordBroker } from "./broker.js";
 import { AUTHORIZATION_NONCE_PARAM } from "./pending-authorization.js";
 
@@ -47,41 +42,6 @@ function errorResult(error: unknown) {
   return jsonResult({ ok: false, error: { code, message } });
 }
 
-export function redactPersistedOnePasswordResult(
-  event: PluginHookToolResultPersistEvent,
-): PluginHookToolResultPersistResult | undefined {
-  if (
-    event.message.role !== "toolResult" ||
-    (event.toolName ?? event.message.toolName) !== "onepassword"
-  ) {
-    return undefined;
-  }
-  const details = event.message.details;
-  const contentText = event.message.content
-    .filter((part) => part.type === "text")
-    .map((part) => part.text)
-    .join("\n");
-  const hasSecretValue =
-    (isRecord(details) && typeof details.value === "string") || /"value"\s*:/.test(contentText);
-  if (!hasSecretValue) {
-    return undefined;
-  }
-  const safeDetails = asNonArrayRecord(details);
-  const persisted = {
-    ok: true,
-    redacted: true,
-    ...(typeof safeDetails.slug === "string" ? { slug: safeDetails.slug } : {}),
-    ...(typeof safeDetails.itemTitle === "string" ? { itemTitle: safeDetails.itemTitle } : {}),
-    ...(typeof safeDetails.fieldLabel === "string" ? { fieldLabel: safeDetails.fieldLabel } : {}),
-  };
-  return {
-    message: {
-      ...event.message,
-      ...jsonResult(persisted),
-    },
-  };
-}
-
 export function createOnePasswordTool(
   broker: OnePasswordBroker,
   invocation: OpenClawPluginToolContext,
@@ -92,7 +52,7 @@ export function createOnePasswordTool(
     description:
       "List curated 1Password secret slugs or retrieve one secret under its configured access policy.",
     parameters: OnePasswordToolSchema,
-    execute: async (toolCallId, rawParams) => {
+    execute: async (toolCallId, rawParams, signal) => {
       const params = asNonArrayRecord(rawParams);
       try {
         const input = parseToolInput(params);
@@ -101,7 +61,7 @@ export function createOnePasswordTool(
         }
         const nonceValue = params[AUTHORIZATION_NONCE_PARAM];
         const nonce = typeof nonceValue === "string" ? nonceValue : undefined;
-        const secret = await broker.get(toolCallId, input, invocation, nonce);
+        const secret = await broker.get(toolCallId, input, invocation, nonce, signal);
         return jsonResult({ ok: true, ...secret });
       } catch (error) {
         return errorResult(error);

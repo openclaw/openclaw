@@ -7,7 +7,11 @@ import type { DmPolicy, GroupPolicy } from "../../config/types.base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SecretInput } from "../../config/types.secrets.js";
 import { resolveSecretInputModeForEnvSelection } from "../../plugins/provider-auth-mode.js";
-import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../../routing/session-key.js";
+import {
+  DEFAULT_ACCOUNT_ID,
+  normalizeAccountId,
+  normalizeOptionalAccountId,
+} from "../../routing/session-key.js";
 import type { WizardPrompter } from "../../wizard/prompts.js";
 import { setTopLevelChannelEnabledInConfigSection, writeChannelSection } from "./config-helpers.js";
 import type { ChannelSetupAdapter } from "./setup-adapter.types.js";
@@ -46,11 +50,15 @@ export const promptAccountId: PromptAccountId = async (params: PromptAccountIdPa
     return normalizeAccountId(choice);
   }
 
+  const invalidId = "Enter a valid account ID, such as sales or team-2.";
   const entered = await params.prompter.text({
     message: `New ${params.label} account id`,
-    validate: (value) => (normalizeOptionalString(value) ? undefined : "Required"),
+    validate: (value) => (normalizeOptionalAccountId(value) ? undefined : invalidId),
   });
-  const normalized = normalizeAccountId(entered);
+  const normalized = normalizeOptionalAccountId(entered);
+  if (!normalized) {
+    throw new Error(invalidId);
+  }
   if ((normalizeOptionalString(entered) ?? "") !== normalized) {
     await params.prompter.note(
       `Normalized account id to "${normalized}".`,
@@ -122,17 +130,14 @@ export function parseMentionOrPrefixedId(params: {
     return null;
   }
 
-  const mentionMatch = trimmed.match(params.mentionPattern);
-  if (mentionMatch?.[1]) {
-    return params.normalizeId ? params.normalizeId(mentionMatch[1]) : mentionMatch[1];
-  }
-
-  const stripped = params.prefixPattern ? trimmed.replace(params.prefixPattern, "") : trimmed;
-  if (!params.idPattern.test(stripped)) {
+  const mentionId = trimmed.match(params.mentionPattern)?.[1];
+  const id =
+    mentionId || (params.prefixPattern ? trimmed.replace(params.prefixPattern, "") : trimmed);
+  if (!mentionId && !params.idPattern.test(id)) {
     return null;
   }
 
-  return params.normalizeId ? params.normalizeId(stripped) : stripped;
+  return params.normalizeId ? params.normalizeId(id) : id;
 }
 
 export function normalizeAllowFromEntries(
@@ -522,27 +527,22 @@ export async function runSingleChannelSecretStep(
     ...promptState,
   });
 
-  if (result.action === "use-env") {
-    return {
-      cfg: params.applyUseEnv ? await params.applyUseEnv(params.cfg) : params.cfg,
-      action: result.action,
-      resolvedValue: normalizeOptionalString(params.envValue),
-    };
+  if (result.action === "keep") {
+    return { cfg: params.cfg, action: result.action };
   }
-
-  if (result.action === "set") {
-    return {
-      cfg: params.applySet
+  const cfg =
+    result.action === "use-env"
+      ? params.applyUseEnv
+        ? await params.applyUseEnv(params.cfg)
+        : params.cfg
+      : params.applySet
         ? await params.applySet(params.cfg, result.value, result.resolvedValue)
-        : params.cfg,
-      action: result.action,
-      resolvedValue: result.resolvedValue,
-    };
-  }
-
+        : params.cfg;
   return {
-    cfg: params.cfg,
+    cfg,
     action: result.action,
+    resolvedValue:
+      result.action === "use-env" ? normalizeOptionalString(params.envValue) : result.resolvedValue,
   };
 }
 
@@ -566,27 +566,25 @@ export async function promptSingleChannelSecretInput(params: {
     copy: {
       modeMessage: `How do you want to provide this ${params.credentialLabel}?`,
       plaintextLabel: `Enter ${params.credentialLabel}`,
-      plaintextHint: "Stores the credential directly in OpenClaw config",
+      plaintextHint: "Saves the credential in the protected secret store",
       refLabel: "Use external secret provider",
       refHint: "Stores a reference to env or configured external secret providers",
     },
   });
 
-  if (selectedMode === "plaintext" && params.canUseEnv) {
-    const keepEnv = await params.prompter.confirm({
-      message: params.envPrompt,
-      initialValue: true,
-    });
-    if (keepEnv) {
-      return { action: "use-env" };
-    }
-  } else if (params.hasConfigToken && params.accountConfigured) {
+  const keepAction =
+    selectedMode === "plaintext" && params.canUseEnv
+      ? "use-env"
+      : params.hasConfigToken && params.accountConfigured
+        ? "keep"
+        : undefined;
+  if (keepAction) {
     const keep = await params.prompter.confirm({
-      message: params.keepPrompt,
+      message: keepAction === "use-env" ? params.envPrompt : params.keepPrompt,
       initialValue: true,
     });
     if (keep) {
-      return { action: "keep" };
+      return { action: keepAction };
     }
   }
 
@@ -594,8 +592,6 @@ export async function promptSingleChannelSecretInput(params: {
     const token = (
       await params.prompter.text({
         message: params.inputPrompt,
-        // Credential input: masked in terminal prompts, and the OpenClaw
-        // chat bridge relies on this flag to refuse plain-text secret entry.
         sensitive: true,
         validate: (value) => (value?.trim() ? undefined : "Required"),
       })
@@ -856,5 +852,3 @@ export async function promptResolvedAllowFrom(params: {
     return mergeAllowFromEntries(params.existing, ids);
   }
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

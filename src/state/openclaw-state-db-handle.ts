@@ -1,24 +1,31 @@
-// Native open/close and physical identity admission share one owner.
 import type { DatabaseSync } from "node:sqlite";
 import { assertStateDatabaseAccessAllowed } from "../infra/gateway-state-owner.js";
-import { registerNodeSqliteDisposeCallback } from "../infra/kysely-sync-cache-state.js";
+import {
+  clearNodeSqliteKyselyCacheForDatabase,
+  registerNodeSqliteDisposeCallback,
+} from "../infra/kysely-sync-cache-state.js";
 import { openNodeSqliteDatabase, resolveExistingSqliteFileUri } from "../infra/node-sqlite.js";
+import type { EngineConnection } from "../infra/sql-connection.js";
+import { isPostgresSqlConnection, sqlPublicationAnchor } from "../infra/sql-connection.js";
+import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
 import { withSqliteNativeOpen } from "../infra/sqlite-error-diagnostics.js";
+import { isSqliteWalWorkerMaintained } from "../infra/sqlite-wal-write-admission.js";
+import { applySqlitePerformancePragmas } from "../infra/sqlite-wal.js";
 import {
   assertExistingDatabaseIdentity,
   readDatabasePathIdentitySync,
   type DatabasePathIdentity,
 } from "../infra/sqlite-worker-identity.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import type { OpenClawStateDatabase, StateDatabaseHandle } from "./openclaw-state-db-contract.js";
 
 const identities = resolveGlobalSingleton(
   Symbol.for("openclaw.stateNativeIdentities"),
   () => new WeakMap<DatabaseSync, DatabasePathIdentity>(),
 );
 
-/** Physical identity admitted by the native opener, never a later pathname observation. */
-export function readTrackedStateDatabaseIdentity(database: DatabaseSync) {
-  return identities.get(database);
+export function readTrackedStateDatabaseIdentity(database: EngineConnection) {
+  return identities.get(sqlPublicationAnchor(database));
 }
 
 type StateDatabaseOpenOptions = {
@@ -40,7 +47,6 @@ export function openTrackedStateDatabase(
   return result.database;
 }
 
-/** Native open failure is an ordinary read failure; admitted handles retain their own cleanup. */
 export function openTrackedStateDatabaseResult(
   pathname: string,
   options?: StateDatabaseOpenOptions,
@@ -61,6 +67,9 @@ export function openTrackedStateDatabaseResult(
     const database = withSqliteNativeOpen(() => openNodeSqliteDatabase(location, nativeOptions));
     try {
       assertStateDatabaseAccessAllowed(pathname);
+      if (options?.readOnly) {
+        applySqlitePerformancePragmas(database, { databasePath: pathname });
+      }
       if (openingIdentity.key.startsWith("file:")) {
         assertExistingDatabaseIdentity(pathname, openingIdentity.key, openingIdentity.birthtime);
       }
@@ -88,4 +97,64 @@ export function closeTrackedStateDatabase(database: DatabaseSync): void {
   if (database.isOpen) {
     database.close();
   }
+}
+
+export function closeStateDatabaseHandle(
+  database: StateDatabaseHandle,
+  options?: Parameters<OpenClawStateDatabase["walMaintenance"]["close"]>[0],
+): { errors: unknown[]; cleanupPending: boolean } {
+  const errors: unknown[] = [];
+  if (isPostgresSqlConnection(database.db)) {
+    for (const connection of [database.db, database.db.anchor]) {
+      if (connection === database.db.anchor && database.db.isOpen) {
+        break;
+      }
+      try {
+        if (connection.isOpen) {
+          connection.close();
+        }
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    let cleanupPending = database.db.isOpen || database.db.anchor.isOpen;
+    if (!cleanupPending) {
+      try {
+        database.afterClose?.();
+      } catch (error) {
+        errors.push(error);
+        cleanupPending = true;
+      }
+    }
+    return { errors, cleanupPending };
+  }
+  const delegated = isSqliteWalWorkerMaintained(database.db);
+  try {
+    if (database.db.isOpen && !delegated) {
+      setSqliteBusyTimeout(database.db, 0);
+    }
+    database.walMaintenance?.close(options);
+  } catch (error) {
+    errors.push(error);
+  }
+  try {
+    clearNodeSqliteKyselyCacheForDatabase(database.db);
+  } catch (error) {
+    errors.push(error);
+  }
+  try {
+    closeTrackedStateDatabase(database.db);
+  } catch (error) {
+    errors.push(error);
+  }
+  let cleanupPending = false;
+  if (!database.db.isOpen) {
+    try {
+      database.afterClose?.();
+    } catch (error) {
+      errors.push(error);
+      cleanupPending = true;
+    }
+  }
+  return { errors, cleanupPending };
 }

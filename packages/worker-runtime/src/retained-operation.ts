@@ -12,7 +12,6 @@ export type RetainedOperation<T> = {
   service(): void;
 };
 
-/** One producer settlement serves awaited callers and its named synchronous consumer. */
 export function createRetainedOperation<T>(
   service: () => void,
   options: { observeRejection?: boolean } = {},
@@ -23,7 +22,6 @@ export function createRetainedOperation<T>(
 } {
   const completion = Promise.withResolvers<T>();
   let outcome: RetainedOutcome<T> = Object.freeze({ status: "pending" });
-  // A synchronous consumer can observe rejection without ever awaiting result.
   if (options.observeRejection !== false) {
     void completion.promise.catch(() => undefined);
   }
@@ -50,86 +48,80 @@ export function createRetainedOperation<T>(
   };
 }
 
-/** Transform settled facts without making Promise reactions part of their progress. */
+function driveRetainedOperation<T, U>(
+  source: RetainedOperation<T>,
+  advance: (completion: ReturnType<typeof createRetainedOperation<U>>, service: () => void) => void,
+  onError?: (error: unknown) => unknown,
+): RetainedOperation<U> {
+  const inContext = AsyncLocalStorage.snapshot();
+  let servicing = false;
+  const serviceInContext = () => inContext(service);
+  const completion = createRetainedOperation<U>(serviceInContext);
+  function service() {
+    if (servicing || completion.operation.read().status !== "pending") {
+      return;
+    }
+    servicing = true;
+    try {
+      advance(completion, serviceInContext);
+    } catch (error) {
+      try {
+        completion.reject(onError ? onError(error) : error);
+      } catch (combined) {
+        completion.reject(combined);
+      }
+    } finally {
+      servicing = false;
+    }
+  }
+  void source.result.then(serviceInContext, serviceInContext);
+  completion.operation.service();
+  return completion.operation;
+}
+
 export function mapRetainedOperation<T, U>(
   source: RetainedOperation<T>,
   receive: (value: T) => U,
 ): RetainedOperation<U> {
-  const inContext = AsyncLocalStorage.snapshot();
-  let servicing = false;
-  const serviceInContext = () => inContext(service);
-  const completion = createRetainedOperation<U>(serviceInContext);
-  function service() {
-    if (servicing || completion.operation.read().status !== "pending") {
-      return;
+  return driveRetainedOperation<T, U>(source, (completion) => {
+    source.service();
+    const outcome = source.read();
+    if (outcome.status === "fulfilled") {
+      completion.resolve(receive(outcome.value));
+    } else if (outcome.status === "rejected") {
+      completion.reject(outcome.error);
     }
-    servicing = true;
-    try {
-      source.service();
-      const outcome = source.read();
-      if (outcome.status === "fulfilled") {
-        completion.resolve(receive(outcome.value));
-      } else if (outcome.status === "rejected") {
-        completion.reject(outcome.error);
-      }
-    } catch (error) {
-      completion.reject(error);
-    } finally {
-      servicing = false;
-    }
-  }
-  void source.result.then(serviceInContext, serviceInContext);
-  completion.operation.service();
-  return completion.operation;
+  });
 }
 
-/** Sequence operations while retaining the continuation's captured caller context. */
 export function flatMapRetainedOperation<T, U>(
   source: RetainedOperation<T>,
   next: (value: T) => RetainedOperation<U>,
 ): RetainedOperation<U> {
-  const inContext = AsyncLocalStorage.snapshot();
   let child: RetainedOperation<U> | undefined;
-  let servicing = false;
-  const serviceInContext = () => inContext(service);
-  const completion = createRetainedOperation<U>(serviceInContext);
-  function service() {
-    if (servicing || completion.operation.read().status !== "pending") {
-      return;
-    }
-    servicing = true;
-    try {
-      if (!child) {
-        source.service();
-        const outcome = source.read();
-        if (outcome.status === "pending") {
-          return;
-        }
-        if (outcome.status === "rejected") {
-          throw outcome.error;
-        }
-        child = next(outcome.value);
-        void child.result.then(serviceInContext, serviceInContext);
+  return driveRetainedOperation<T, U>(source, (completion, service) => {
+    if (!child) {
+      source.service();
+      const outcome = source.read();
+      if (outcome.status === "pending") {
+        return;
       }
-      child.service();
-      const outcome = child.read();
-      if (outcome.status === "fulfilled") {
-        completion.resolve(outcome.value);
-      } else if (outcome.status === "rejected") {
-        completion.reject(outcome.error);
+      if (outcome.status === "rejected") {
+        throw outcome.error;
       }
-    } catch (error) {
-      completion.reject(error);
-    } finally {
-      servicing = false;
+      child = next(outcome.value);
+      void child.result.then(service, service);
     }
-  }
-  void source.result.then(serviceInContext, serviceInContext);
-  completion.operation.service();
-  return completion.operation;
+    child.service();
+    const outcome = child.read();
+    if (outcome.status === "fulfilled") {
+      completion.resolve(outcome.value);
+    } else if (outcome.status === "rejected") {
+      completion.reject(outcome.error);
+    }
+  });
 }
 
-/** Join the owner's real cleanup; that owner chooses how simultaneous failures combine. */
 export function finallyRetainedOperation<T>(
   source: RetainedOperation<T>,
   cleanup: (outcome: Exclude<RetainedOutcome<T>, { status: "pending" }>) => RetainedOperation<void>,
@@ -138,18 +130,11 @@ export function finallyRetainedOperation<T>(
     cleanupError,
   ) => cleanupError,
 ): RetainedOperation<T> {
-  const inContext = AsyncLocalStorage.snapshot();
   let original: Exclude<RetainedOutcome<T>, { status: "pending" }> | undefined;
   let child: RetainedOperation<void> | undefined;
-  let servicing = false;
-  const serviceInContext = () => inContext(service);
-  const completion = createRetainedOperation<T>(serviceInContext);
-  function service() {
-    if (servicing || completion.operation.read().status !== "pending") {
-      return;
-    }
-    servicing = true;
-    try {
+  return driveRetainedOperation<T, T>(
+    source,
+    (completion, service) => {
       if (!original) {
         try {
           source.service();
@@ -162,7 +147,7 @@ export function finallyRetainedOperation<T>(
           original = { status: "rejected", error };
         }
         child = cleanup(original);
-        void child.result.then(serviceInContext, serviceInContext);
+        void child.result.then(service, service);
       }
       if (!child) {
         return;
@@ -180,19 +165,7 @@ export function finallyRetainedOperation<T>(
       } else {
         completion.resolve(original.value);
       }
-    } catch (error) {
-      try {
-        completion.reject(
-          original?.status === "rejected" ? combineErrors(original.error, error) : error,
-        );
-      } catch (combined) {
-        completion.reject(combined);
-      }
-    } finally {
-      servicing = false;
-    }
-  }
-  void source.result.then(serviceInContext, serviceInContext);
-  completion.operation.service();
-  return completion.operation;
+    },
+    (error) => (original?.status === "rejected" ? combineErrors(original.error, error) : error),
+  );
 }

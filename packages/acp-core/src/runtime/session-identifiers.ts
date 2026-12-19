@@ -24,24 +24,6 @@ function normalizeAgentHintKey(value: unknown): string | undefined {
   return normalizeLowercaseStringOrEmpty(normalized).replace(/[\s_]+/g, "-");
 }
 
-function resolveAcpAgentResumeHintLine(params: {
-  agentId?: string;
-  agentSessionId?: string;
-}): string | undefined {
-  const agentSessionId = normalizeText(params.agentSessionId);
-  const agentKey = normalizeAgentHintKey(params.agentId);
-  if (!agentSessionId || !agentKey) {
-    return undefined;
-  }
-  const command = ACP_AGENT_RESUME_COMMAND_BY_KEY.get(agentKey);
-  if (!command) {
-    return undefined;
-  }
-  const label = command === "codex" ? "Codex" : "Kimi";
-  return `resume in ${label} CLI: \`${command} resume ${agentSessionId}\` (continues this conversation).`;
-}
-
-/** Renders resolved ACP backend/agent ids, hiding pending ids from thread intros. */
 export function resolveAcpSessionIdentifierLinesFromIdentity(params: {
   backend: string;
   identity?: SessionAcpIdentity;
@@ -55,8 +37,6 @@ export function resolveAcpSessionIdentifierLinesFromIdentity(params: {
   const acpxRecordId = normalizeText(identity?.acpxRecordId);
   const hasIdentifier = Boolean(agentSessionId || acpxSessionId || acpxRecordId);
   if (isSessionIdentityPending(identity) && hasIdentifier) {
-    // Status views explain that ids are still settling; thread intros stay quiet so
-    // users do not copy provisional backend ids before the first reply resolves them.
     if (mode === "status") {
       return ["session ids: pending (available after the first reply)"];
     }
@@ -75,17 +55,11 @@ export function resolveAcpSessionIdentifierLinesFromIdentity(params: {
   return lines;
 }
 
-/** Resolves the runtime cwd, preferring modern runtimeOptions over legacy metadata. */
 export function resolveAcpSessionCwd(meta?: SessionAcpMeta): string | undefined {
   return normalizeText(meta?.runtimeOptions?.cwd) ?? normalizeText(meta?.cwd);
 }
 
-/** Renders thread-detail identifier lines plus a backend-specific resume hint when stable. */
-export function resolveAcpThreadSessionDetailLines(params: {
-  sessionKey: string;
-  meta?: SessionAcpMeta;
-}): string[] {
-  const meta = params.meta;
+export function resolveAcpThreadSessionDetailLines(meta?: SessionAcpMeta): string[] {
   const identity = resolveSessionIdentityFromMeta(meta);
   const backend = normalizeText(meta?.backend) ?? "backend";
   const lines = resolveAcpSessionIdentifierLinesFromIdentity({
@@ -96,12 +70,16 @@ export function resolveAcpThreadSessionDetailLines(params: {
   if (lines.length === 0) {
     return lines;
   }
-  const hint = resolveAcpAgentResumeHintLine({
-    agentId: meta?.agent,
-    agentSessionId: identity?.agentSessionId,
-  });
-  if (hint) {
-    lines.push(hint);
+  const agentId = meta?.agent;
+  const agentSessionId = normalizeText(identity?.agentSessionId);
+  const agentKey = normalizeAgentHintKey(agentId);
+  const command =
+    agentSessionId && agentKey ? ACP_AGENT_RESUME_COMMAND_BY_KEY.get(agentKey) : undefined;
+  if (command) {
+    const label = command === "codex" ? "Codex" : "Kimi";
+    lines.push(
+      `resume in ${label} CLI: \`${command} resume ${agentSessionId}\` (continues this conversation).`,
+    );
   }
   return lines;
 }

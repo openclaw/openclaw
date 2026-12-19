@@ -10,7 +10,15 @@ export function createPluginGatewayRuntimeMock(): PluginRuntime["gateway"] {
       sessions: [],
     })),
     withSessionFacts: async (_select, run) =>
-      run({ scope: undefined, revision: "mock", redactionRevision: "mock", sessions: [] }),
+      run({ scope: undefined, revision: "mock", sessions: [] }),
+    notifyPage: vi.fn<PluginRuntime["gateway"]["notifyPage"]>(async () => ({
+      messageId: "mock",
+      replayed: false,
+    })),
+    appendAgentMessage: vi.fn<PluginRuntime["gateway"]["appendAgentMessage"]>(async () => ({
+      messageId: "mock",
+      replayed: false,
+    })),
     subscribeSessionChanges: vi.fn(() => () => {}),
   };
 }

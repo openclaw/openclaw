@@ -1,11 +1,14 @@
 import { appendTextDeltaToAssistantMessage } from "@openclaw/llm-core";
 import { WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
+import type { WorkerModelObserver } from "../../packages/gateway-protocol/src/schema/worker-model-observation.js";
+import { makeZeroUsageSnapshot } from "../agents/usage.js";
 import type {
   AssistantMessage,
   AssistantMessageEvent,
   AssistantMessageEventStreamLike,
 } from "../llm/types.js";
 import { createAssistantMessageEventStream } from "../llm/utils/event-stream.js";
+import { createNativeModelObservation } from "./native-model-observation.js";
 import type { NativeRuntimeResolved } from "./native-runtime.js";
 
 function stringParts(value: unknown, includeKeys: boolean, strings: string[]): string {
@@ -30,8 +33,6 @@ function stringParts(value: unknown, includeKeys: boolean, strings: string[]): s
 }
 
 function generatedOutput(message: AssistantMessage) {
-  // Fixed protocol/request tags are not generated output. Keep independent strings
-  // independent: a later safe argument must not conceal an earlier field's prefix.
   const {
     content,
     role: _role,
@@ -77,15 +78,18 @@ function generatedOutput(message: AssistantMessage) {
   return { all, strings, structured, text };
 }
 
-/** Guard provider output before the shared loop can publish it or execute generated tools. */
-export function createNativeInferenceStreamGuard(native: NativeRuntimeResolved) {
+export function createNativeInferenceStreamGuard(
+  native: NativeRuntimeResolved,
+  observe?: WorkerModelObserver,
+) {
   let completedText = "";
   return (
     start: () => AssistantMessageEventStreamLike | Promise<AssistantMessageEventStreamLike>,
     signal?: AbortSignal,
   ): AssistantMessageEventStreamLike => {
     const output = createAssistantMessageEventStream();
-    void (async () => {
+    const observation = observe ? createNativeModelObservation(native.model, observe) : undefined;
+    const consume = async () => {
       let pending: AssistantMessageEvent[] = [];
       let bytes = 0;
       let toolArgumentBytes = 0;
@@ -150,7 +154,6 @@ export function createNativeInferenceStreamGuard(native: NativeRuntimeResolved) 
             );
           }
           if (event.type === "toolcall_delta") {
-            // Parsed argument snapshots can lag an incomplete JSON key/value.
             const priorDelta = toolArgumentDeltas.get(event.contentIndex) ?? "";
             const delta = priorDelta + event.delta;
             if (Buffer.byteLength(delta) > WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES) {
@@ -163,8 +166,6 @@ export function createNativeInferenceStreamGuard(native: NativeRuntimeResolved) 
             toolArgumentDeltas.set(event.contentIndex, delta);
             strings.push(delta);
             try {
-              // JSON escape spelling is not credential spelling. Do not publish
-              // raw previews until all their strings can be checked decoded.
               strings.push(stringParts(JSON.parse(delta) as unknown, true, strings));
               incompleteToolArguments.delete(event.contentIndex);
             } catch (error) {
@@ -195,8 +196,6 @@ export function createNativeInferenceStreamGuard(native: NativeRuntimeResolved) 
             return;
           }
           if (terminal && incompleteToolArguments.size > 0) {
-            // An interrupted/malformed preview is not certified by a later
-            // snapshot. Preserve the checked authoritative result, not raw fragments.
             pending = [];
           }
           if (event.type === "error" && pending.length) {
@@ -231,17 +230,22 @@ export function createNativeInferenceStreamGuard(native: NativeRuntimeResolved) 
             publish(event);
           }
         }
-        // result() is authoritative, including end(result) without a terminal event.
-        // Guard it before allowing the output stream to settle or release held events.
-        const final = structuredClone(await source.result());
+        const final = await source.result();
         publish(
           final.stopReason === "error" || final.stopReason === "aborted"
             ? { type: "error", reason: final.stopReason, error: final }
             : { type: "done", reason: final.stopReason, message: final },
         );
+        observation?.finish(
+          final.stopReason === "aborted"
+            ? "cancelled"
+            : final.stopReason === "error"
+              ? "failed"
+              : "succeeded",
+        );
       } catch {
-        // Provider exceptions can contain headers/keys. Keep failures fixed and credential-free.
         const aborted = signal?.aborted === true;
+        observation?.finish(aborted ? "cancelled" : "failed");
         output.push({
           type: "error",
           reason: aborted ? "aborted" : "error",
@@ -256,20 +260,14 @@ export function createNativeInferenceStreamGuard(native: NativeRuntimeResolved) 
             errorMessage: aborted
               ? "Runtime-local inference cancelled"
               : "Runtime-local inference failed its output boundary",
-            usage: {
-              input: 0,
-              output: 0,
-              cacheRead: 0,
-              cacheWrite: 0,
-              totalTokens: 0,
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-            },
+            usage: makeZeroUsageSnapshot(),
           },
         });
       } finally {
         output.end();
       }
-    })();
+    };
+    void (observation ? observation.run(consume) : consume());
     return output;
   };
 }

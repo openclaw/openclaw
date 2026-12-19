@@ -80,11 +80,15 @@ accepted command work, and pending reaper hangups before closing its resources.
 analysis to the last N records (default 200). Output includes min/max/avg,
 p50, and p95 for turn latency and listen-wait times.
 
+Custom `--file` inputs for `latency` and `tail` must be regular files (symlinks
+to regular files are supported). FIFOs and other nonregular inputs are rejected
+without waiting for a writer.
+
 Voice Call JSONL logs are retired pre-July state. Upgrade through OpenClaw
 2026.9.7 and run `openclaw doctor --fix` to import them into SQLite before
 updating. That release preserves call data, event ordering, and the original
 log as `calls.jsonl.migrated`. Current Doctor preserves any remaining source
-and reports the intermediate upgrade; runtime reads only canonical SQLite.
+and reports the intermediate upgrade; runtime reads only the current SQLite format.
 
 Calls retain the agent selected when they were created. Changing the configured
 agent affects new calls. Older active records without an explicit `agentId` are
@@ -124,3 +128,9 @@ The voice-call plugin ships a matching agent skill.
 `dtmfSequence` is only valid with `mode: "conversation"`; notify-mode calls
 should use `voicecall.dtmf` after the call exists if they need post-connect
 digits.
+
+`voicecall.initiate` and `voicecall.start` accept `requesterSessionKey`: the
+call starts from that session's conversation and reports back to it, so the
+Gateway checks it like other session targets and the caller needs write access
+to that session. A caller whose [operator role](/gateway/operator-scopes) hides
+the session gets `Session "…" was not found.`, and no call is placed.

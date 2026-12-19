@@ -110,7 +110,6 @@ export function resolveChatSendOriginatingRoute(params: {
       explicitDeliverRoute: params.deliver === true,
     };
   }
-  // Internal WebChat bindings use the canonical session key, never a stored external route.
   const internalRoute: ChatSendOriginatingRoute = {
     originatingChannel: INTERNAL_MESSAGE_CHANNEL,
     originatingTo: params.sessionKey,
@@ -165,8 +164,6 @@ export function resolveChatSendOriginatingRoute(params: {
     params.hasConnectedClient &&
     (isFromGatewayCliClient || !hasClientMetadata);
 
-  // Webchat never inherits external delivery. Main-session inheritance is CLI-only
-  // unless an old caller omitted client metadata entirely.
   const canInheritDeliverableRoute = Boolean(
     !isFromWebchatClient &&
     sessionChannelHint &&
@@ -194,34 +191,21 @@ export function resolveChatSendOriginatingRoute(params: {
   };
 }
 
-function isAcpSessionKey(sessionKey: string | undefined): boolean {
-  return Boolean(sessionKey?.split(":").includes("acp"));
-}
-
-function resolveExplicitOriginBinding(origin: ChatSendExplicitOrigin | undefined) {
-  if (!origin?.accountId) {
-    return undefined;
-  }
-  if (origin.originatingChannel === INTERNAL_MESSAGE_CHANNEL) {
-    return undefined;
-  }
-  return getSessionBindingService().resolveByConversation({
-    channel: origin.originatingChannel,
-    accountId: origin.accountId,
-    conversationId: origin.originatingTo,
-  });
-}
-
-export function explicitOriginTargetsAcpSession(
+export async function resolveExplicitOriginBindingTargets(
   origin: ChatSendExplicitOrigin | undefined,
-): boolean {
-  return isAcpSessionKey(resolveExplicitOriginBinding(origin)?.targetSessionKey);
-}
-
-export function explicitOriginTargetsPluginBinding(
-  origin: ChatSendExplicitOrigin | undefined,
-): boolean {
-  return isPluginOwnedSessionBindingRecord(resolveExplicitOriginBinding(origin));
+): Promise<{ acp: boolean; plugin: boolean }> {
+  const binding =
+    origin?.accountId && origin.originatingChannel !== INTERNAL_MESSAGE_CHANNEL
+      ? await getSessionBindingService().resolveByConversationAsync({
+          channel: origin.originatingChannel,
+          accountId: origin.accountId,
+          conversationId: origin.originatingTo,
+        })
+      : undefined;
+  return {
+    acp: Boolean(binding?.targetSessionKey?.split(":").includes("acp")),
+    plugin: isPluginOwnedSessionBindingRecord(binding),
+  };
 }
 
 export function normalizeOptionalChatSystemReceipt(

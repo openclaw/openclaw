@@ -122,7 +122,7 @@ the primary connection.
 
 ## Remote transports
 
-- **SSH tunnel**: uses `ssh -N -L ...` to forward the Gateway port to localhost. The Gateway sees the node's IP as `127.0.0.1` because the tunnel is loopback.
+- **SSH tunnel**: uses `ssh -N -L ...` to forward the Gateway port to localhost. The Gateway sees the node's IP as `127.0.0.1` because the tunnel is loopback. The app also forwards the remote widget sandbox port (remote Gateway port plus one) to `127.0.0.1` on the same port on this Mac, in a second SSH connection, so Dashboard widgets and MCP Apps load without a manual forward. That forward never affects the Gateway connection. If the port is in use on this Mac, or belongs to a Gateway this Mac hosts, the app skips the forward and logs why. It checks the port again whenever it looks up or reuses the Gateway connection, and waits at least 30 seconds after a failed forward before trying again. A remote `mcp.apps.sandboxPort` other than the default is not forwarded; set `mcp.apps.sandboxOrigin` on the remote Gateway instead.
 - **Direct (ws/wss)**: connects straight to the Gateway URL. The Gateway sees the real client IP.
 
 The app disables SSH connection multiplexing and post-authentication backgrounding for its own SSH processes so it can monitor and restart the exact process, even if the selected alias enables `ControlMaster` or `ForkAfterAuthentication`.
@@ -179,7 +179,7 @@ into agent shell environments.
 ## Prereqs on the remote host
 
 1. Install the packaged OpenClaw CLI with `npm install -g openclaw@latest --allow-scripts=openclaw` (omit `--allow-scripts=openclaw` on npm 11.15 and earlier).
-2. Ensure `openclaw` is on PATH for non-interactive shells (symlink into `/usr/local/bin` or `/opt/homebrew/bin` if needed).
+2. Put `openclaw` on PATH for non-interactive shells (symlink into `/usr/local/bin` or `/opt/homebrew/bin` if needed).
 3. For SSH transport: set up key-based SSH auth. Tailscale IPs are recommended for stable reachability off-LAN.
 
 ## macOS app setup
@@ -258,6 +258,16 @@ credentials and dashboard browser data. Commands accept an exact Gateway ID
 or a unique case-insensitive name; ambiguous names produce an error listing
 candidates. Without `--yes`, removal asks once in an interactive terminal;
 noninteractive removal requires `--yes`.
+
+For a saved Gateway at a Tailscale Serve address (`wss://<host>.<tailnet>.ts.net`),
+**Settings → Gateways** shows **Sign in with my Tailscale account**. When it is
+on, that Gateway's chat windows and Dashboard stop sending the saved token or
+password, and the Gateway admits you as your verified Tailscale user (the Mac
+must already be paired with that Gateway). If the Gateway refuses, the window
+shows its error; the app does not retry with the shared secret. The choice is
+saved per Gateway and survives Reconnect. To act as yourself on the Gateway that
+runs on this Mac, add this Mac's own Serve address as a saved Gateway and turn
+the setting on; the primary connection keeps using loopback.
 
 ### Secrets, profiles, and app launch
 
@@ -340,7 +350,7 @@ To configure from the UI instead:
 3. Choose the connection and supply details from the Gateway owner through a source you trust:
    - **Gateway address or setup code**: paste a trusted URL, such as `wss://gateway.example.ts.net`, or a setup code into **Address or setup code**. Local/LAN `ws://` URLs remain supported.
    - **SSH tunnel**: enter **SSH target** as `user@host` (optional `:port`) and **Gateway port on the remote host**. Under **SSH details**, you can set **Identity file**, **Project root**, and **CLI path**. Discovery does not supply these values.
-4. Enter the destination's **Gateway token** or **Gateway password** when required. Changing the destination clears the form's saved credentials. Leave both fields empty only if that route already has device pairing, does not require a shared credential, or the setup code includes the ordinary Gateway credential.
+4. Enter the destination's **Gateway token** or **Gateway password** when required. Leave both fields empty if the saved connection uses a SecretRef, already has device pairing, needs no shared credential, or the setup code supplies one. Changing the destination clears the form's saved credentials.
 5. Choose **Save connection** to apply the connection. **Cancel** leaves the saved connection unchanged. A failed save keeps the editor open and shows the error.
 6. Choose **Test** to check the saved connection. The app checks SSH reachability when applicable, then authenticates and calls the Gateway health RPC. Connection, authentication, and pairing errors appear here; this check does not require a CLI on this Mac. Health checks and WebChat use the saved transport automatically.
 
@@ -348,7 +358,9 @@ A setup code imports its address and any supplied TLS certificate pin automatica
 
 Existing configured connections remain in place on upgrade. This setup flow does not require the Mac app and Gateway to have identical release versions; their Gateway protocol and the features you use must still be compatible. Explicit `OPENCLAW_GATEWAY_TOKEN` or `OPENCLAW_GATEWAY_PASSWORD` values in the app's launch environment continue to override the form's credentials. Update that environment before connecting to a different Gateway.
 
-Direct connections no longer use discovered SSH details for silent node-pairing approval; use the existing approval panel. This does not revoke existing pairings. Configured SSH connections and the app's own local node keep their existing approval policy.
+OpenClaw resolves [SecretRefs](/gateway/secrets/secretref-contract) for `gateway.remote.token` and `gateway.remote.password` on this Mac. If Dashboard can't read the saved sign-in details, restore access to the provider or unlock your vault, then choose **Reload**.
+
+Direct connections do not use discovered SSH details for silent node-pairing approval; approve new nodes in the approval panel. Existing pairings stay in place. Configured SSH connections and the app's own local node keep their existing approval policy.
 
 <a id="web-chat" />
 
@@ -384,7 +396,7 @@ produce a missing-local-port warning.
 - Prefer loopback binds on the remote host and connect via SSH, Tailscale Serve, or a trusted Tailnet/LAN direct URL.
 - SSH tunneling requires an already-trusted host key by default. Trust the host key first (add it to the configured known-hosts file), or explicitly set `gateway.remote.sshHostKeyPolicy: "openssh"` for a managed alias whose OpenSSH trust policy you accept.
 - If you bind the Gateway to a non-loopback interface, require valid Gateway auth: token, password, or an identity-aware reverse proxy with `gateway.auth.mode: "trusted-proxy"`.
-- Direct `wss://` connections apply one certificate policy to both operator/control traffic and the Mac companion node. Set `gateway.remote.tlsFingerprint` for an explicit pin. Without one, the app records a first-use pin only after normal macOS trust succeeds. Learned pins renew automatically when the replacement certificate passes macOS trust and hostname validation for the same host and port. This includes custom CA-trusted hostnames and Tailscale Serve, including opening or switching to a saved Gateway.
+- Direct `wss://` connections apply one certificate policy to both operator/control traffic and the Mac companion node. Set `gateway.remote.tlsFingerprint` for an explicit pin. Without one, the app records a first-use pin only after normal macOS trust succeeds. Learned pins renew automatically when the replacement certificate passes macOS trust and hostname validation for the same host and port. This includes custom CA-trusted hostnames and Tailscale Serve, opening or switching to a saved Gateway, and automatic reconnects after a Gateway restart or network loss. A declined renewal is logged at notice level with the failed check under subsystem `ai.openclaw`, category `gateway.tls-repair`.
 - Existing learned Keychain pins (including migrated older entries) use this renewal policy without an opt-in or manual cleanup. macOS trust includes administrator-installed roots; configure `gateway.remote.tlsFingerprint` when you deliberately require a narrower, fixed certificate identity. Configured pins never renew automatically. An untrusted, expired, or wrong-host replacement is rejected, and a self-signed endpoint still needs explicit trust or a configured pin.
 - See [Security](/gateway/security) and [Tailscale](/gateway/tailscale).
 

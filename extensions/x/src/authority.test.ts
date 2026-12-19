@@ -6,7 +6,8 @@ import { clearRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-s
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerXAllowlistMethods } from "./admin.js";
 import { openXAllowlist } from "./allowlist.js";
-import { createXApiClient } from "./api.js";
+import { xPlugin } from "./channel.js";
+import { createXTestApi as createXApiClient } from "./test-support/api-client.js";
 import {
   client,
   config,
@@ -17,6 +18,7 @@ import {
 } from "./test-support/monitor-fixture.js";
 import { createQueue } from "./test-support/monitor.js";
 import { createXTestSpend } from "./test-support/spend.js";
+import { openXWorkOrigins } from "./work-origin.js";
 
 vi.mock("./client.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./client.js")>()),
@@ -70,7 +72,6 @@ async function administrator(test: ReturnType<typeof fixture>) {
       isWebchatConnect: () => false,
       params: { userId: "30", accountId },
       respond,
-      // This handler only consumes config; the other host services stay outside the fixture.
       context: {
         getRuntimeConfig: () => accountsConfig,
       } as Parameters<Handler>[0]["context"],
@@ -90,6 +91,100 @@ async function administrator(test: ReturnType<typeof fixture>) {
 }
 
 describe("X stored allowlist authority", () => {
+  it.each(
+    (["origin", "unrelated conversation", "wrong account", "revoked at fetch"] as const).flatMap(
+      (scenario) => (["action", "outbound"] as const).map((route) => ({ scenario, route })),
+    ),
+  )(
+    "enforces work-origin authority before POST: $scenario via $route",
+    async ({ scenario, route }) => {
+      const target = scenario === "unrelated conversation" ? "502" : "501";
+      const mention = {
+        ...post(target, "30"),
+        conversation_id: scenario === "unrelated conversation" ? "600" : "500",
+        entities: {
+          mentions: [
+            { id: "100", username: "roboclawbot" },
+            { id: "101", username: "other_bot" },
+          ],
+        },
+      };
+      const test = fixture({ posts: [mention], cfg: accountsConfig });
+      const remove = await administrator(test);
+      const sessionKey = "agent:maintainer:work:origin";
+      await openXWorkOrigins(test.runtime).registerIfAbsent(sessionKey, {
+        accountId: "default",
+        postId: "501",
+        postUrl: "https://x.com/stored_maintainer/status/501",
+        authorHandle: "stored_maintainer",
+        conversationId: "500",
+        senderTier: "maintainer",
+      });
+      const posts: unknown[] = [];
+      const api = createXApiClient({
+        spend: createXTestSpend(),
+        clientId: "synthetic-client",
+        clientSecret: "synthetic-secret",
+        refreshToken: "synthetic-refresh",
+        saveRefreshToken: async () => {},
+        fetch: async (url, init) => {
+          if (url.endsWith("/oauth2/token")) {
+            return Response.json({ access_token: "synthetic-access" });
+          }
+          const request = new URL(url);
+          expect(request.pathname).toBe("/2/tweets");
+          if (init?.method !== "POST") {
+            expect(request.searchParams.get("ids")).toBe(target);
+            return Response.json(page([mention]));
+          }
+          posts.push(await new Response(init.body).json());
+          return Response.json({ data: { id: "901" } });
+        },
+      });
+      if (scenario === "revoked at fetch") {
+        const reply = api.reply.bind(api);
+        vi.spyOn(api, "reply").mockImplementation((params) =>
+          reply({
+            ...params,
+            assertActive: async () => {
+              const assertCurrent = await params.assertActive?.();
+              await remove();
+              return assertCurrent;
+            },
+          }),
+        );
+      }
+      client.getXApi.mockResolvedValue(api);
+      const accountId = scenario === "wrong account" ? "second" : "default";
+      const delivery =
+        route === "action"
+          ? xPlugin.actions!.handleAction!({
+              channel: "x",
+              action: "send",
+              cfg: accountsConfig,
+              accountId,
+              sessionKey,
+              params: { to: `x:${target}`, message: "Fixed." },
+            })
+          : xPlugin.outbound!.sendText!({
+              cfg: accountsConfig,
+              accountId,
+              sessionKey,
+              to: `x:${target}`,
+              text: "Fixed.",
+            });
+      if (scenario === "origin") {
+        await expect(delivery).resolves.toBeDefined();
+        expect(posts).toEqual([{ text: "Fixed.", reply: { in_reply_to_tweet_id: "501" } }]);
+      } else {
+        await expect(delivery).rejects.toThrow(
+          scenario === "revoked at fetch" ? "allowlist changed" : "only to its origin post",
+        );
+        expect(posts).toEqual([]);
+      }
+    },
+  );
+
   it.each(["thread", "binding", "unrelated account"] as const)(
     "settles the mention once after removal during %s admission",
     async (phase) => {
@@ -137,7 +232,6 @@ describe("X stored allowlist authority", () => {
           await vi.advanceTimersByTimeAsync(1_000);
         }
         await completed.promise;
-        // Offer the same mention on another poll and let pending retries run.
         await vi.advanceTimersByTimeAsync(60_000);
         const allowed = phase === "unrelated account";
         expect(running.status()).toMatchObject({ droppedMentions: allowed ? 0 : 1 });

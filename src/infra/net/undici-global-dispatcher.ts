@@ -1,11 +1,10 @@
-// Global Undici dispatcher setup keeps process-wide proxy routing, HTTP/1-only
-// enforcement, and long stream timeouts aligned across root fetch imports.
 import { isProxylineDispatcher } from "@openclaw/proxyline/dispatcher-brand";
 import {
   resolveEnvHttpProxyAgentOptions,
   type EnvHttpProxyAgentProxyOptions,
 } from "./proxy-env.js";
 import { resolveActiveManagedProxyTlsOptions } from "./proxy/managed-proxy-undici.js";
+import { setGlobalUndiciStreamTimeoutMs } from "./undici-dispatcher-options.js";
 import {
   createUndiciAutoSelectFamilyConnectOptions,
   resolveUndiciAutoSelectFamily,
@@ -22,9 +21,6 @@ export const DEFAULT_UNDICI_STREAM_TIMEOUT_MS = 30 * 60 * 1000;
 const HTTP1_ONLY_DISPATCHER_OPTIONS = Object.freeze({
   allowH2: false as const,
 });
-
-/** Shares the global timeout with guarded fetch without reading Undici's private options. */
-export let globalUndiciStreamTimeoutMs: number | undefined;
 
 let lastAppliedTimeoutKey: string | null = null;
 let lastAppliedProxyBootstrapKey: string | null = null;
@@ -72,8 +68,6 @@ function createTimedProxylineManagedDispatcher(
 ): UndiciDispatcher {
   const existingState = timedProxylineManagedDispatchers.get(dispatcher);
   if (existingState) {
-    // Managed proxy dispatchers may be reconfigured in place; update the shared
-    // state so existing wrappers pick up timeout/family changes without nesting.
     existingState.autoSelectFamily = autoSelectFamily;
     existingState.timeoutMs = timeoutMs;
     return dispatcher;
@@ -106,13 +100,9 @@ function createTimedProxylineManagedDispatcher(
         return value;
       }
       if (UNDICI_DISPATCHER_LIFECYCLE_METHODS.has(property)) {
-        // Lifecycle calls must hit the original dispatcher so close/destroy do
-        // not recurse through helper methods that intentionally see the proxy.
         return value.bind(target);
       }
       if (UNDICI_DISPATCH_HELPER_METHODS.has(property)) {
-        // Undici helper methods expect the dispatcher proxy as `this` so they
-        // still route through our wrapped dispatch implementation.
         return (...args: unknown[]) => Reflect.apply(value, receiver, args);
       }
       return value;
@@ -143,7 +133,6 @@ function resolveDispatcherKind(dispatcher: unknown): DispatcherKind {
 }
 
 function resolveEnvProxyBootstrapKey(options: EnvHttpProxyAgentProxyOptions): string {
-  // Either hop can own managed trust; rotating one must replace the pooled dispatcher.
   const proxyTls = [...new Set([options.httpProxy, options.httpsProxy])].map((proxyUrl) =>
     proxyUrl ? resolveActiveManagedProxyTlsOptions({ proxyUrl }) : undefined,
   );
@@ -170,7 +159,6 @@ function resolveCurrentDispatcherInfo(
   };
 }
 
-/** Installs the env-proxy global dispatcher once proxy env is available. */
 export function ensureGlobalUndiciEnvProxyDispatcher(): void {
   const proxyOptions = resolveEnvHttpProxyAgentOptions();
   if (!proxyOptions) {
@@ -197,19 +185,16 @@ export function ensureGlobalUndiciEnvProxyDispatcher(): void {
   try {
     setGlobalDispatcher(createHttp1EnvHttpProxyAgent(proxyOptions));
     lastAppliedProxyBootstrapKey = nextBootstrapKey;
-  } catch {
-    // Best-effort bootstrap only.
-  }
+  } catch {}
 }
 
-/** Forces timeout/family policy onto the current supported global dispatcher. */
 export function ensureGlobalUndiciDispatcherStreamTimeouts(opts?: { timeoutMs?: number }): void {
   const timeoutMsRaw = opts?.timeoutMs ?? DEFAULT_UNDICI_STREAM_TIMEOUT_MS;
   if (!Number.isFinite(timeoutMsRaw)) {
     return;
   }
   const timeoutMs = Math.max(DEFAULT_UNDICI_STREAM_TIMEOUT_MS, Math.floor(timeoutMsRaw));
-  globalUndiciStreamTimeoutMs = timeoutMs;
+  setGlobalUndiciStreamTimeoutMs(timeoutMs);
   const runtime = loadUndiciGlobalDispatcherDeps();
   const current = resolveCurrentDispatcherInfo(runtime);
   if (current === null) {
@@ -235,29 +220,25 @@ export function ensureGlobalUndiciDispatcherStreamTimeouts(opts?: { timeoutMs?: 
       const proxyOptions = {
         ...resolveEnvHttpProxyAgentOptions(),
         ...(connect ? { connect } : {}),
+        bodyTimeout: timeoutMs,
+        headersTimeout: timeoutMs,
       };
-      runtime.setGlobalDispatcher(createHttp1EnvHttpProxyAgent(proxyOptions, timeoutMs));
+      runtime.setGlobalDispatcher(createHttp1EnvHttpProxyAgent(proxyOptions));
     } else {
-      runtime.setGlobalDispatcher(createHttp1Agent(connect ? { connect } : undefined, timeoutMs));
+      runtime.setGlobalDispatcher(
+        createHttp1Agent({ connect, bodyTimeout: timeoutMs, headersTimeout: timeoutMs }),
+      );
     }
     lastAppliedTimeoutKey = nextKey;
-  } catch {
-    // Best-effort hardening only.
-  }
+  } catch {}
 }
 
-/** Clears module-level dispatcher bookkeeping between isolated tests. */
 export function resetGlobalUndiciStreamTimeoutsForTests(): void {
   lastAppliedTimeoutKey = null;
   lastAppliedProxyBootstrapKey = null;
-  globalUndiciStreamTimeoutMs = undefined;
+  setGlobalUndiciStreamTimeoutMs(undefined);
 }
 
-/**
- * Re-evaluate proxy env changes for root undici imports. Installs
- * EnvHttpProxyAgent when proxy env is present, and restores a direct Agent
- * after proxy env is cleared.
- */
 export function forceResetGlobalDispatcher(opts?: { preserveProxylineManaged?: boolean }): void {
   lastAppliedTimeoutKey = null;
   const proxyOptions = resolveEnvHttpProxyAgentOptions();
@@ -269,9 +250,7 @@ export function forceResetGlobalDispatcher(opts?: { preserveProxylineManaged?: b
     try {
       const { setGlobalDispatcher } = loadUndiciGlobalDispatcherDeps();
       setGlobalDispatcher(createHttp1Agent());
-    } catch {
-      // Best-effort reset only.
-    }
+    } catch {}
     return;
   }
   try {
@@ -286,7 +265,5 @@ export function forceResetGlobalDispatcher(opts?: { preserveProxylineManaged?: b
     }
     setGlobalDispatcher(createHttp1EnvHttpProxyAgent(proxyOptions));
     lastAppliedProxyBootstrapKey = resolveEnvProxyBootstrapKey(proxyOptions);
-  } catch {
-    // Best-effort reset only.
-  }
+  } catch {}
 }

@@ -13,11 +13,14 @@ shift
 
 local_tool="$ROOT_DIR/node_modules/.bin/$tool"
 if [[ -x "$local_tool" ]]; then
+  if [[ "$tool" == "oxfmt" && -f "$ROOT_DIR/scripts/run-format.mts" ]]; then
+    exec node "$ROOT_DIR/scripts/run-format.mts" "$@"
+  fi
   exec "$local_tool" "$@"
 fi
 
-# Code-only worktrees can use the existing PR tooling owner without linking or
-# installing dependencies. Keep stdin available for index-only formatting.
+
+
 if [[ "$tool" == "oxfmt" && -f "$ROOT_DIR/package.json" ]]; then
   exec node --input-type=module -e '
 import { spawnSync } from "node:child_process";

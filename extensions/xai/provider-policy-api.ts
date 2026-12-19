@@ -5,7 +5,14 @@ import type {
 import type { ProviderFastModePolicyContext } from "openclaw/plugin-sdk/provider-model-types";
 import { resolveXaiFastModelId } from "./fast-mode.js";
 import { resolveXaiCatalogEntry } from "./model-definitions.js";
-import { isXaiFrontierModelId, isXaiXhighModelId, normalizeXaiModelId } from "./model-id.js";
+import {
+  isXaiFrontierModelId,
+  isXaiGrok43ModelId,
+  isXaiXhighModelId,
+  normalizeXaiModelId,
+  normalizeXaiReasoningEfforts,
+  resolveXaiIdReasoningEfforts,
+} from "./model-id.js";
 import { isXaiProviderId } from "./provider-id.js";
 
 export function resolveFastModeSupport(ctx: ProviderFastModePolicyContext): boolean | undefined {
@@ -21,26 +28,38 @@ export function resolveThinkingProfile(
   ctx: ProviderDefaultThinkingPolicyContext,
 ): ProviderThinkingProfile {
   const modelId = normalizeXaiModelId(ctx.modelId.trim().toLowerCase());
-  const isGrok43 =
-    modelId === "grok-latest" || modelId === "grok-4.3" || modelId.startsWith("grok-4.3-");
-  const reasoning = ctx.reasoning ?? resolveXaiCatalogEntry(modelId)?.reasoning ?? isGrok43;
+  const isGrok43 = isXaiGrok43ModelId(modelId);
+  const isFrontier = isXaiFrontierModelId(modelId);
+  const catalog =
+    isGrok43 || isFrontier || ctx.reasoning === undefined
+      ? resolveXaiCatalogEntry(modelId)
+      : undefined;
+  const reasoning = ctx.reasoning ?? catalog?.reasoning ?? isGrok43;
   if (!isXaiProviderId(ctx.provider) || !reasoning) {
     return { levels: [{ id: "off" }], defaultLevel: "off" };
   }
-  if (isXaiFrontierModelId(modelId)) {
-    const levels: ProviderThinkingProfile["levels"] = isXaiXhighModelId(modelId)
-      ? [{ id: "low" }, { id: "medium" }, { id: "high" }, { id: "xhigh" }]
-      : [{ id: "low" }, { id: "medium" }, { id: "high" }];
+  const listedEfforts = normalizeXaiReasoningEfforts(ctx.compat?.supportedReasoningEfforts ?? []);
+  if (
+    listedEfforts.length > 0 &&
+    listedEfforts.join(",") !== resolveXaiIdReasoningEfforts(modelId).join(",")
+  ) {
+    const levels: ProviderThinkingProfile["levels"] = listedEfforts.map((effort) => ({
+      id: effort === "none" ? "off" : effort,
+    }));
     return {
       levels,
-      defaultLevel: "high",
+      defaultLevel: listedEfforts.includes("high") ? "high" : levels.at(-1)?.id,
     };
   }
-  if (!isGrok43) {
+  if (!isGrok43 && !isFrontier) {
     return { levels: [{ id: "off" }], defaultLevel: "off" };
   }
-  return {
-    levels: [{ id: "off" }, { id: "minimal" }, { id: "low" }, { id: "medium" }, { id: "high" }],
-    defaultLevel: "low",
-  };
+  const levels: ProviderThinkingProfile["levels"] = isGrok43
+    ? [{ id: "off" }, { id: "minimal" }, { id: "low" }, { id: "medium" }, { id: "high" }]
+    : isXaiXhighModelId(modelId)
+      ? [{ id: "low" }, { id: "medium" }, { id: "high" }, { id: "xhigh" }]
+      : [{ id: "low" }, { id: "medium" }, { id: "high" }];
+  const catalogDefault = catalog?.compat?.defaultThinkingLevel;
+  const defaultLevel = levels.find(({ id }) => id === catalogDefault)?.id;
+  return { levels, defaultLevel: defaultLevel ?? (isGrok43 ? "low" : "high") };
 }

@@ -1,6 +1,6 @@
 import { SQLITE_IDLE_HANDLE_TTL_MS } from "../infra/sqlite-handle-lifecycle.js";
-import { runInSqliteMaintenanceContext } from "../infra/sqlite-wal.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import type { StateDatabaseLifecycle } from "./openclaw-state-db-cache.types.js";
 import type {
   OpenClawStateDatabase,
@@ -9,7 +9,6 @@ import type {
 
 const log = createSubsystemLogger("state/db");
 
-/** Schedule native retirement against the canonical cache's handles and borrow pins. */
 export function createStateDatabaseIdleRetirement(
   {
     cachedDatabases,
@@ -36,7 +35,7 @@ export function createStateDatabaseIdleRetirement(
       previous.refresh();
       return;
     }
-    const timer = runInSqliteMaintenanceContext(() =>
+    const timer = runInDetachedAsyncContext(() =>
       setTimeout(() => {
         idleTimers.delete(database.db);
         try {
@@ -46,7 +45,6 @@ export function createStateDatabaseIdleRetirement(
             !borrowers.get(database.db)?.references.size &&
             !idleReferences.get(database.db)?.size
           ) {
-            // Pins restart idleness on release; expiry preserves independent worker admission.
             retire(database, false, { busyTimeoutMs: 0, checkpointMode: "PASSIVE" });
           }
         } catch (error) {
@@ -60,7 +58,6 @@ export function createStateDatabaseIdleRetirement(
   };
   return {
     touch,
-    /** Retained consumers postpone idle eviction without blocking explicit retirement. */
     retain(this: void, database: OpenClawStateDatabase): () => void {
       if (
         cachedDatabases.get(database.path) !== database ||

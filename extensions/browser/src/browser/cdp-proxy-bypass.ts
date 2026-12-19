@@ -1,27 +1,12 @@
-/**
- * Proxy bypass for CDP (Chrome DevTools Protocol) localhost connections.
- *
- * When HTTP_PROXY / HTTPS_PROXY / ALL_PROXY environment variables are set,
- * CDP connections to localhost/127.0.0.1 can be incorrectly routed through
- * the proxy, causing browser control to fail.
- *
- * @see https://github.com/nicepkg/openclaw/issues/31219
- */
 import http from "node:http";
 import https from "node:https";
 import { hasProxyEnvConfigured } from "openclaw/plugin-sdk/security-runtime";
 import { isLoopbackHost } from "openclaw/plugin-sdk/ssrf-runtime";
 import { registerManagedProxyBrowserCdpBypass } from "openclaw/plugin-sdk/ssrf-runtime-internal";
 
-/** HTTP agent that never uses a proxy — for localhost CDP connections. */
 const directHttpAgent = new http.Agent();
 const directHttpsAgent = new https.Agent();
 
-/**
- * Returns a plain (non-proxy) agent for WebSocket or HTTP connections
- * when the target is a loopback address. Returns `undefined` otherwise
- * so callers fall through to their default behaviour.
- */
 export function getDirectAgentForCdp(url: string): http.Agent | https.Agent | undefined {
   const parsed = URL.parse(url);
   if (parsed && isLoopbackHost(parsed.hostname)) {
@@ -41,13 +26,10 @@ function noProxyValueCoversLocalhost(value: string | undefined): boolean {
       .map((entry) => entry.trim().toLowerCase())
       .filter(Boolean),
   );
-  return entries.has("localhost") && entries.has("127.0.0.1") && entries.has("[::1]");
-}
-
-function noProxyAlreadyCoversLocalhost(): boolean {
   return (
-    noProxyValueCoversLocalhost(process.env.NO_PROXY) &&
-    noProxyValueCoversLocalhost(process.env.no_proxy)
+    entries.has("localhost") &&
+    entries.has("127.0.0.1") &&
+    (entries.has("[::1]") || entries.has("::1"))
   );
 }
 
@@ -55,103 +37,46 @@ function appendLoopbackEntries(value: string | undefined): string {
   return value ? `${value},${LOOPBACK_ENTRIES}` : LOOPBACK_ENTRIES;
 }
 
-function isLoopbackCdpUrl(url: string): boolean {
-  return isLoopbackHost(URL.parse(url)?.hostname ?? "");
-}
+let noProxyLeaseCount = 0;
+type NoProxyName = "NO_PROXY" | "no_proxy";
+let noProxySnapshot: Record<NoProxyName, string | undefined> | null = null;
 
-type NoProxySnapshot = {
-  noProxy: string | undefined;
-  noProxyLower: string | undefined;
-  appliedNoProxy: string;
-  appliedNoProxyLower: string;
-};
-
-class NoProxyLeaseManager {
-  private leaseCount = 0;
-  private snapshot: NoProxySnapshot | null = null;
-
-  acquire(url: string): (() => void) | null {
-    if (!isLoopbackCdpUrl(url) || !hasProxyEnvConfigured()) {
-      return null;
-    }
-
-    if (this.leaseCount === 0 && !noProxyAlreadyCoversLocalhost()) {
-      const noProxy = process.env.NO_PROXY;
-      const noProxyLower = process.env.no_proxy;
-      const appliedNoProxy = appendLoopbackEntries(noProxy || noProxyLower);
-      const appliedNoProxyLower = appendLoopbackEntries(noProxyLower || noProxy);
-      process.env.NO_PROXY = appliedNoProxy;
-      process.env.no_proxy = appliedNoProxyLower;
-      this.snapshot = { noProxy, noProxyLower, appliedNoProxy, appliedNoProxyLower };
-    }
-
-    this.leaseCount += 1;
-    let released = false;
-    return () => {
-      if (released) {
-        return;
-      }
-      released = true;
-      this.release();
-    };
-  }
-
-  private release() {
-    if (this.leaseCount <= 0) {
-      return;
-    }
-    this.leaseCount -= 1;
-    if (this.leaseCount > 0 || !this.snapshot) {
-      return;
-    }
-
-    const { noProxy, noProxyLower, appliedNoProxy, appliedNoProxyLower } = this.snapshot;
-    const currentNoProxy = process.env.NO_PROXY;
-    const currentNoProxyLower = process.env.no_proxy;
-    if (currentNoProxy === appliedNoProxy) {
-      if (noProxy !== undefined) {
-        process.env.NO_PROXY = noProxy;
-      } else {
-        delete process.env.NO_PROXY;
-      }
-    }
-    if (currentNoProxyLower === appliedNoProxyLower) {
-      if (noProxyLower !== undefined) {
-        process.env.no_proxy = noProxyLower;
-      } else {
-        delete process.env.no_proxy;
-      }
-    }
-
-    this.snapshot = null;
-  }
-}
-
-const noProxyLeaseManager = new NoProxyLeaseManager();
-
-/**
- * Scoped NO_PROXY bypass for loopback CDP URLs.
- *
- * This wrapper only mutates env vars for loopback destinations. On restore,
- * it avoids clobbering external NO_PROXY changes that happened while calls
- * were in-flight.
- */
 export async function withNoProxyForCdpUrl<T>(url: string, fn: () => Promise<T>): Promise<T> {
-  const release = noProxyLeaseManager.acquire(url);
+  if (!isLoopbackHost(URL.parse(url)?.hostname ?? "") || !hasProxyEnvConfigured()) {
+    return await fn();
+  }
+  if (
+    noProxyLeaseCount === 0 &&
+    !(
+      noProxyValueCoversLocalhost(process.env.NO_PROXY) &&
+      noProxyValueCoversLocalhost(process.env.no_proxy)
+    )
+  ) {
+    const previous = { NO_PROXY: process.env.NO_PROXY, no_proxy: process.env.no_proxy };
+    Object.assign(process.env, {
+      NO_PROXY: appendLoopbackEntries(previous.NO_PROXY || previous.no_proxy),
+      no_proxy: appendLoopbackEntries(previous.no_proxy || previous.NO_PROXY),
+    });
+    noProxySnapshot = previous;
+  }
+  noProxyLeaseCount += 1;
   try {
     return await fn();
   } finally {
-    release?.();
+    noProxyLeaseCount -= 1;
+    if (noProxyLeaseCount === 0 && noProxySnapshot) {
+      for (const name of ["NO_PROXY", "no_proxy"] as const) {
+        if (noProxySnapshot[name] !== undefined) {
+          process.env[name] = noProxySnapshot[name];
+        } else {
+          delete process.env[name];
+        }
+      }
+      noProxySnapshot = null;
+    }
   }
 }
 
-/**
- * Scoped managed-proxy bypass for the exact CDP URL about to be used.
- *
- * Proxyline dynamic bypass registrations are exact URL matches, so callers
- * must register the concrete `/json/version` or `ws://.../devtools/...` URL
- * rather than a CDP base URL.
- */
 export function withManagedProxyForCdpUrl<T>(url: string, fn: () => T): T {
   const release = registerManagedProxyBrowserCdpBypass(url);
   let result: T;
@@ -175,10 +100,6 @@ export function withManagedProxyForCdpUrl<T>(url: string, fn: () => T): T {
   return result;
 }
 
-/**
- * Validate managed-proxy loopback policy without keeping a long-lived bypass.
- * Exact CDP request sites install their own scoped bypasses.
- */
 export function assertManagedProxyAllowsCdpUrl(url: string): void {
   withManagedProxyForCdpUrl(url, () => undefined);
 }

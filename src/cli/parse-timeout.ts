@@ -1,12 +1,30 @@
-import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
+import {
+  parseStrictPositiveInteger,
+  positiveSecondsToSafeMilliseconds,
+} from "@openclaw/normalization-core/number-coercion";
+import { CliArgumentError, throwExpectedCliError } from "./expected-cli-error.js";
+
+export function parseUpdateTimeoutMs(
+  timeout?: string,
+  option: "--timeout" | "--drain-timeout" = "--timeout",
+): number | undefined {
+  if (timeout === undefined) {
+    return undefined;
+  }
+  const milliseconds = positiveSecondsToSafeMilliseconds(timeout.trim());
+  if (milliseconds === undefined) {
+    throw new CliArgumentError(`${option} must be a positive integer (seconds)`);
+  }
+  return milliseconds;
+}
 
 export function parseTimeoutMs(raw: unknown): number | undefined {
   return parseStrictPositiveInteger(typeof raw === "bigint" ? Number(raw) : raw);
 }
 
-function invalidTimeout(flagName: string, value?: string): Error {
+function invalidTimeout(flagName: string, value?: string): never {
   const suffix = value ? ` Received: "${value}".` : "";
-  return new Error(
+  throwExpectedCliError(
     `Invalid ${flagName}. Use a positive millisecond value, e.g. ${flagName} 30000.${suffix}`,
   );
 }
@@ -16,7 +34,6 @@ export function parseTimeoutMsWithFallback(
   fallbackMs: number,
   options: {
     invalidType?: "fallback" | "error";
-    // Each caller registers its own flag token; the rejection has to match it.
     flagName?: string;
   } = {},
 ): number {
@@ -34,14 +51,14 @@ export function parseTimeoutMsWithFallback(
 
   if (!value) {
     if (options.invalidType === "error") {
-      throw invalidTimeout(flagName);
+      invalidTimeout(flagName);
     }
     return fallbackMs;
   }
 
   const parsed = parseStrictPositiveInteger(value);
   if (parsed === undefined) {
-    throw invalidTimeout(flagName, value);
+    invalidTimeout(flagName, value);
   }
   return parsed;
 }

@@ -1,10 +1,5 @@
 import type { FeishuToolsConfig } from "./types.js";
 
-/**
- * Default tool configuration.
- * - doc, chat, wiki, drive, scopes, bitable: enabled by default
- * - perm: disabled by default (sensitive operation)
- */
 const DEFAULT_TOOLS_CONFIG: Required<FeishuToolsConfig> = {
   doc: true,
   chat: true,

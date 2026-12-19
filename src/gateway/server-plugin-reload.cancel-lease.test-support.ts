@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { expect, vi } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import {
   withPluginLifecycleLease,
   type PluginLifecycleLeaseContext,
 } from "../plugins/plugin-lifecycle-lease.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { observeSettlement } from "./server-plugin-reload.active-call.test-support.js";
 import type { RecoveryFixtureFactory } from "./server-plugin-reload.recovery.test-support.js";
 
 export async function verifyCancelledDrainRollbackLease(
@@ -14,8 +16,7 @@ export async function verifyCancelledDrainRollbackLease(
 ) {
   const env = { OPENCLAW_STATE_DIR: stateDir };
   const cancellation = new AbortController();
-  const rollbackStarted = createDeferredCore();
-  const finishRollback = createDeferredCore();
+  const rollbackGate = createEnteredGate();
   let reloadLease: PluginLifecycleLeaseContext | undefined;
   const fixture = await createRecoveryFixture({
     env,
@@ -29,8 +30,7 @@ export async function verifyCancelledDrainRollbackLease(
     prepareConfigEffects: () => ({
       retire: () => {},
       rollback: async () => {
-        rollbackStarted.resolve();
-        await finishRollback.promise;
+        await rollbackGate.hold();
       },
     }),
   });
@@ -44,41 +44,29 @@ export async function verifyCancelledDrainRollbackLease(
     drainEntered.resolve();
     return pending;
   });
-  let settled = false;
-  const reloading = withPluginLifecycleLease(
-    { env, waitMs: 0, signal: cancellation.signal },
-    async (lease) => {
+  const reloading = observeSettlement(
+    withPluginLifecycleLease({ env, waitMs: 0, signal: cancellation.signal }, async (lease) => {
       reloadLease = lease;
       return await fixture.reload();
-    },
-  ).then(
-    (result) => {
-      settled = true;
-      return result;
-    },
-    (error: unknown) => {
-      settled = true;
-      return error;
-    },
+    }),
   );
   try {
-    await Promise.race([drainEntered.promise, reloading]);
+    await Promise.race([drainEntered.promise, reloading.promise]);
     expect(fixture.owner.getReloadStatus()?.reason).toBeTruthy();
     cancellation.abort(new Error("operator cancelled reload"));
-    await rollbackStarted.promise;
+    await rollbackGate.entered;
     assert(reloadLease);
     const cancelledLease = reloadLease;
     expect(() => cancelledLease.assertOwned()).toThrow();
     expect(cancelledLease.signal.aborted).toBe(true);
-    expect(settled).toBe(false);
-    // Cancellation ends the wait, not the writer's custody of pending rollback.
+    expect(reloading.settled).toBe(false);
     await expect(
       withPluginLifecycleLease({ env, waitMs: 0 }, async () => "competing owner"),
     ).rejects.toMatchObject({ outcome: { kind: "held" } });
     expect(fixture.candidates).toHaveLength(0);
     expect(fixture.firstStop).not.toHaveBeenCalled();
-    finishRollback.resolve();
-    expect(await reloading).toBeInstanceOf(Error);
+    rollbackGate.release();
+    expect(await reloading.promise).toBeInstanceOf(Error);
     expect(fixture.registryOwner.registry).toBe(fixture.previousRegistry);
     expect(fixture.owner.getReloadStatus()).toBeUndefined();
     expect(instance.run(() => "still serving")).toBe("still serving");
@@ -93,9 +81,9 @@ export async function verifyCancelledDrainRollbackLease(
       }),
     ).resolves.toBe("reacquired");
   } finally {
-    finishRollback.resolve();
+    rollbackGate.release();
     releaseWork();
-    await reloading;
+    await reloading.promise;
     observation.mockRestore();
   }
 }

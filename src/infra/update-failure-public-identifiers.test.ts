@@ -4,7 +4,6 @@ import {
   projectPublicUpdateFailureIdentifiers,
 } from "./update-failure-public-identifiers.js";
 
-// Load the real catalogs before individual assertion deadlines, as the reporter does.
 await preparePublicUpdateFailureIdentifiers();
 
 it.each(["update-ledger-busy", "source-artifact-ownership"])(
@@ -14,6 +13,11 @@ it.each(["update-ledger-busy", "source-artifact-ownership"])(
     await expect(projectPublicUpdateFailureIdentifiers(fact)).resolves.toEqual(fact);
   },
 );
+
+it("preserves the named service runtime check in public refusal reports", async () => {
+  const fact = { check: "managed-service-runtime", code: "service-ownership-changed" };
+  await expect(projectPublicUpdateFailureIdentifiers(fact)).resolves.toEqual(fact);
+});
 
 it("keeps unknown check and reason identifiers private", async () => {
   await expect(

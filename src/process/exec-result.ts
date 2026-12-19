@@ -15,14 +15,12 @@ function isCanonicalCommandProcessCleanupError(candidate: unknown): boolean {
   }
 }
 
-/** An admitted command may still write; callers must retain its artifacts for recovery. */
 export class CommandProcessCleanupError extends Error {
   readonly code = "ERR_COMMAND_PROCESS_CLEANUP_UNCERTAIN";
   readonly cleanup = "uncertain";
 
   constructor(options?: ErrorOptions) {
     let message = commandCleanupMessage;
-    // Preserve the first canonical remedy without exposing unrelated cause text.
     for (const candidate of collectNestedErrorCandidates(options?.cause)) {
       if (!isCanonicalCommandProcessCleanupError(candidate)) {
         continue;
@@ -33,9 +31,7 @@ export class CommandProcessCleanupError extends Error {
           message = detail;
           break;
         }
-      } catch {
-        // Opaque causes must not prevent cleanup classification.
-      }
+      } catch {}
     }
     super(message, options);
     this.name = "CommandProcessCleanupError";
@@ -43,9 +39,15 @@ export class CommandProcessCleanupError extends Error {
   }
 }
 
-/** Preserve canonical cleanup classification across cause chains and module copies. */
 export function hasCommandProcessCleanupError(error: unknown): boolean {
   return collectNestedErrorCandidates(error).some(isCanonicalCommandProcessCleanupError);
+}
+
+export function ignoreNonCleanupCommandError(error: unknown): null {
+  if (hasCommandProcessCleanupError(error)) {
+    throw error;
+  }
+  return null;
 }
 
 export type SpawnResult = {
@@ -59,9 +61,7 @@ export type SpawnResult = {
   code: number | null;
   signal: NodeJS.Signals | null;
   killed: boolean;
-  /** The runner accepted cancellation and requested termination, independent of the OS signal. */
   killIssuedByAbort?: boolean;
-  /** Completion of this invocation's cleanup; never an escaped-descendant inventory. */
   cleanup?: "normal" | "cooperative" | "forced" | "uncertain";
   termination: "exit" | "timeout" | "no-output-timeout" | "signal";
   noOutputTimedOut?: boolean;
@@ -69,16 +69,32 @@ export type SpawnResult = {
   outputErrorStream?: "stdout" | "stderr";
 };
 
+type CommandProcessCleanup = Promise<NonNullable<SpawnResult["cleanup"]>>;
+const commandProcessCleanup = Symbol.for("openclaw.command-process-cleanup");
+
+export function recordCommandProcessCleanup<Result extends object>(
+  result: Result,
+  cleanup: CommandProcessCleanup | undefined,
+): Result {
+  return cleanup
+    ? Object.defineProperty(result, commandProcessCleanup, { value: cleanup })
+    : result;
+}
+
+export function readCommandProcessCleanup(result: object): CommandProcessCleanup | undefined {
+  const descriptor: TypedPropertyDescriptor<CommandProcessCleanup> | undefined =
+    Object.getOwnPropertyDescriptor(result, commandProcessCleanup);
+  return descriptor?.value;
+}
+
 export type CommandProcessOutcome = Pick<
   SpawnResult,
-  "pid" | "code" | "cleanup" | "termination"
+  "pid" | "code" | "cleanup" | "termination" | "killIssuedByAbort" | "outputLimitExceeded"
 > & {
-  /** False only while a managed beforeInput callback has withheld every input byte. */
   inputReleased?: boolean;
 };
 const commandFailureOutcome = Symbol.for("openclaw.command-process-outcome");
 
-/** Lifecycle facts stay private; callers retain the original error and its diagnostics. */
 export function recordCommandProcessFailure(error: unknown, outcome: CommandProcessOutcome): Error {
   const failure = toErrorObject(error, "Command failed");
   const target = Object.isExtensible(failure)
@@ -93,34 +109,11 @@ export function recordCommandProcessFailure(error: unknown, outcome: CommandProc
 export function readCommandProcessFailure(error: unknown): CommandProcessOutcome | undefined {
   for (const cause of collectNestedErrorCandidates(error)) {
     try {
-      const outcome: unknown = isRecord(cause)
-        ? Object.getOwnPropertyDescriptor(cause, commandFailureOutcome)?.value
+      const descriptor: TypedPropertyDescriptor<CommandProcessOutcome> | undefined = isRecord(cause)
+        ? Object.getOwnPropertyDescriptor(cause, commandFailureOutcome)
         : undefined;
-      if (
-        isRecord(outcome) &&
-        (outcome.pid === undefined ||
-          (typeof outcome.pid === "number" &&
-            Number.isSafeInteger(outcome.pid) &&
-            outcome.pid > 0)) &&
-        (outcome.code === null || typeof outcome.code === "number") &&
-        (outcome.inputReleased === undefined || typeof outcome.inputReleased === "boolean") &&
-        (outcome.cleanup === undefined ||
-          outcome.cleanup === "normal" ||
-          outcome.cleanup === "cooperative" ||
-          outcome.cleanup === "forced" ||
-          outcome.cleanup === "uncertain") &&
-        (outcome.termination === "exit" ||
-          outcome.termination === "signal" ||
-          outcome.termination === "timeout" ||
-          outcome.termination === "no-output-timeout")
-      ) {
-        return {
-          pid: outcome.pid,
-          code: outcome.code,
-          cleanup: outcome.cleanup,
-          termination: outcome.termination,
-          inputReleased: outcome.inputReleased,
-        };
+      if (descriptor?.value) {
+        return descriptor.value;
       }
     } catch {
       return undefined;
@@ -130,6 +123,25 @@ export function readCommandProcessFailure(error: unknown): CommandProcessOutcome
 }
 
 export const TIMEOUT_EXIT_CODE = 124;
+
+export function createInterruptedCommandOutcome(params: {
+  reason: Exclude<SpawnResult["termination"], "exit"> | "output-limit";
+  pid: number | undefined;
+  killed: boolean;
+}) {
+  const { reason, pid, killed } = params;
+  return {
+    pid,
+    code: reason === "timeout" || reason === "no-output-timeout" ? TIMEOUT_EXIT_CODE : null,
+    signal: null,
+    killed,
+    killIssuedByAbort: reason === "signal" || reason === "output-limit" || undefined,
+    cleanup: "uncertain" as const,
+    termination: reason === "output-limit" ? ("signal" as const) : reason,
+    noOutputTimedOut: reason === "no-output-timeout",
+    outputLimitExceeded: reason === "output-limit" || undefined,
+  };
+}
 
 export function createSanitizedCommandError(result: {
   code?: unknown;
@@ -161,15 +173,9 @@ export function createSanitizedCommandError(result: {
   });
 }
 
-type CommandFailure = {
+type CommandFailure = Omit<Parameters<typeof createSanitizedCommandError>[0], "code"> & {
   failed: boolean;
-  exitCode?: unknown;
-  signal?: unknown;
   cause?: unknown;
-  timedOut?: boolean;
-  isCanceled?: boolean;
-  isMaxBuffer?: boolean;
-  isTerminated?: boolean;
 };
 
 export function isPlainCommandExitFailure(result: CommandFailure): boolean {

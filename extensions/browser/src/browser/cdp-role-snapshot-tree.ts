@@ -1,10 +1,8 @@
-import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { axValue, type RawAXNode } from "./cdp-ax.js";
 import type { RoleRefMap, RoleSnapshotOptions } from "./pw-role-snapshot.js";
 import { ROLE_SNAPSHOT_MAX_DEPTH } from "./snapshot-depth-limit.js";
 import { INTERACTIVE_ROLES, STRUCTURAL_ROLES } from "./snapshot-roles.js";
 
-/** Role snapshot ref metadata used by agent-facing snapshots. */
 export type CdpRoleRef = RoleRefMap[string] & {
   backendDOMNodeId?: number;
   frameId?: string;
@@ -12,7 +10,6 @@ export type CdpRoleRef = RoleRefMap[string] & {
 
 export type CursorInteractiveInfo = {
   text: string;
-  tagName: string;
   hasOnClick?: boolean;
   hasCursorPointer?: boolean;
   hasTabIndex?: boolean;
@@ -28,7 +25,6 @@ export type RoleTreeNode = {
   backendDOMNodeId?: number;
   children: number[];
   parent?: number;
-  depth: number;
   ref?: string;
   nth?: number;
   url?: string;
@@ -37,6 +33,15 @@ export type RoleTreeNode = {
   iframeLineIndex?: number;
   transparent?: boolean;
 };
+
+function isWrapperNode(raw: RawAXNode, role: string, name: string): boolean {
+  const normalizedRole = role.toLowerCase();
+  return (
+    raw.ignored === true ||
+    ["none", "presentation", "fragment"].includes(normalizedRole) ||
+    (normalizedRole === "generic" && !name)
+  );
+}
 
 export function buildRoleTree(
   nodes: RawAXNode[],
@@ -51,7 +56,6 @@ export function buildRoleTree(
     }
     const role = axValue(raw.role) || "unknown";
     const name = axValue(raw.name);
-    const normalizedRole = role.toLowerCase();
     byId.set(nodeId, tree.length);
     tree.push({
       raw,
@@ -63,15 +67,7 @@ export function buildRoleTree(
           ? Math.floor(raw.backendDOMNodeId)
           : undefined,
       children: [],
-      depth: 0,
-      ...(rootBackendNodeId !== undefined
-        ? {
-            transparent:
-              raw.ignored === true ||
-              ["none", "presentation", "fragment"].includes(normalizedRole) ||
-              (normalizedRole === "generic" && !name),
-          }
-        : {}),
+      ...(rootBackendNodeId !== undefined ? { transparent: isWrapperNode(raw, role, name) } : {}),
     });
   }
 
@@ -82,7 +78,7 @@ export function buildRoleTree(
         continue;
       }
       node.children.push(childIndex);
-      expectDefined(tree[childIndex], "CDP child node index").parent = index;
+      tree[childIndex]!.parent = index;
     }
   }
 
@@ -98,19 +94,6 @@ export function buildRoleTree(
       if (node.parent === undefined) {
         roots.push(index);
       }
-    }
-  }
-  const stack = roots.map((index) => ({ index, depth: 0 }));
-  while (stack.length) {
-    const current = stack.pop();
-    if (!current) {
-      break;
-    }
-    const node = expectDefined(tree[current.index], "CDP traversal node index");
-    node.depth = current.depth;
-    for (let i = node.children.length - 1; i >= 0; i--) {
-      const child = expectDefined(node.children[i], "CDP traversal child index");
-      stack.push({ index: child, depth: current.depth + (node.transparent ? 0 : 1) });
     }
   }
   return { tree, roots: roots.length ? roots : tree.length ? [0] : [] };
@@ -164,43 +147,44 @@ function cursorSuffix(info?: CursorInteractiveInfo): string {
   return parts.length ? ` [${parts.join(", ")}]` : "";
 }
 
-export function renderRoleTree(
+export type RoleRow = { node: RoleTreeNode; indent: string };
+
+export function renderRoleRow({ node, indent }: RoleRow): string {
+  const name = node.name ? ` ${JSON.stringify(node.name)}` : "";
+  const ref = node.ref ? ` [ref=${node.ref}]` : "";
+  const nth = node.nth !== undefined && node.nth > 0 ? ` [nth=${node.nth}]` : "";
+  const value = node.value ? ` value=${JSON.stringify(node.value)}` : "";
+  const url = node.url ? ` [url=${node.url}]` : "";
+  return `${indent}- ${node.role}${name}${ref}${nth}${roleStateSuffix(node.raw)}${value}${url}${cursorSuffix(node.cursorInfo)}`;
+}
+
+export function collectRoleRows(
   tree: RoleTreeNode[],
   index: number,
-  output: string[],
+  output: RoleRow[],
   options: RoleSnapshotOptions,
   state: { truncated: boolean; recordIframePositions?: boolean; flattenInteractive?: boolean },
+  depth = 0,
+  level = 0,
 ): void {
-  const node = tree[index];
-  if (!node) {
+  const node = tree[index]!;
+  if (options.maxDepth !== undefined && depth > options.maxDepth) {
     return;
   }
-  if (options.maxDepth !== undefined && node.depth > options.maxDepth) {
-    return;
-  }
-  const effectiveDepth = Math.max(0, node.depth);
-  if (effectiveDepth > ROLE_SNAPSHOT_MAX_DEPTH) {
+  if (level > ROLE_SNAPSHOT_MAX_DEPTH) {
     state.truncated = true;
     return;
   }
   if (shouldIncludeRoleNode(node, options)) {
-    const indent = "  ".repeat(
-      state.flattenInteractive && options.interactive ? 0 : effectiveDepth,
-    );
-    const name = node.name ? ` ${JSON.stringify(node.name)}` : "";
-    const ref = node.ref ? ` [ref=${node.ref}]` : "";
-    const nth = node.nth !== undefined && node.nth > 0 ? ` [nth=${node.nth}]` : "";
-    const value = node.value ? ` value=${JSON.stringify(node.value)}` : "";
-    const url = node.url ? ` [url=${node.url}]` : "";
+    const indent = "  ".repeat(state.flattenInteractive && options.interactive ? 0 : level);
     if (state.recordIframePositions && node.ref && node.frameId) {
-      // A repeated AX child still expands after its first rendered occurrence.
       node.iframeLineIndex ??= output.length;
     }
-    output.push(
-      `${indent}- ${node.role}${name}${ref}${nth}${roleStateSuffix(node.raw)}${value}${url}${cursorSuffix(node.cursorInfo)}`,
-    );
+    output.push({ node, indent });
   }
+  const childDepth = depth + (isWrapperNode(node.raw, node.role, node.name) ? 0 : 1);
+  const childLevel = level + (node.transparent ? 0 : 1);
   for (const child of node.children) {
-    renderRoleTree(tree, child, output, options, state);
+    collectRoleRows(tree, child, output, options, state, childDepth, childLevel);
   }
 }

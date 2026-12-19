@@ -12,6 +12,8 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { expectDefined } from "../packages/normalization-core/src/expect.js";
+import { writeBenchmarkJson } from "./lib/benchmark-harness.mts";
+import { createBuildSmokeEnv } from "./lib/build-smoke-env.mts";
 import {
   assertCompatibleCliStartupExecutionModes,
   assertCompatibleCliStartupMemoryMetrics,
@@ -19,6 +21,12 @@ import {
   type CliStartupExecutionMode,
   cliStartupMemoryMetric,
 } from "./lib/cli-startup-memory-contract.mts";
+import { collectFailedSamples } from "./lib/cli-startup-sample-contract.mts";
+import {
+  formatMs,
+  parseCliArgs,
+  summarizeNumbers as summarizeGatewayBenchNumbers,
+} from "./lib/gateway-bench-runtime.ts";
 import {
   inspectManagedProcessGroup,
   terminateManagedChild,
@@ -170,7 +178,11 @@ function sampleTransport(): SampleTransport | undefined {
   }
   const fixedEnv: Record<string, string> = {};
   for (const [key, entry] of Object.entries(env)) {
-    if (!/^[A-Z_][A-Z0-9_]*$/u.test(key) || typeof entry !== "string" || entry.includes("\0")) {
+    if (
+      !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(key) ||
+      typeof entry !== "string" ||
+      entry.includes("\0")
+    ) {
       throw new Error("Invalid benchmark transport environment");
     }
     fixedEnv[key] = entry;
@@ -216,7 +228,6 @@ function sampleFilesystem(
   config?: Record<string, unknown> | null,
   hook?: string,
 ): string {
-  // Only the SUT opens these paths. Its replies are never read as paths on the runner.
   const launch = transportedCommand(transport, [
     "--input-type=module",
     "-e",
@@ -425,30 +436,11 @@ const COMMAND_CASES: readonly CommandCase[] = [
 ] as const;
 
 function validateCliArgs(argv: readonly string[] = process.argv.slice(2)): Map<string, string[]> {
-  const flags = new Map<string, string[]>();
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = expectDefined(argv[index], `CLI benchmark argument at index ${index}`);
-    if (VALUE_FLAGS.has(arg)) {
-      if (arg !== "--case" && flags.has(arg)) {
-        throw new Error(`${arg} was provided more than once`);
-      }
-      const value = argv[index + 1];
-      if (!value || value.startsWith("-")) {
-        throw new Error(`${arg} requires a value`);
-      }
-      const values = flags.get(arg) ?? [];
-      values.push(value);
-      flags.set(arg, values);
-      index += 1;
-      continue;
-    }
-    if (BOOLEAN_FLAGS.has(arg)) {
-      flags.set(arg, []);
-      continue;
-    }
-    throw new Error(`Unknown argument: ${arg}`);
-  }
-  return flags;
+  return parseCliArgs(argv, {
+    booleanFlags: BOOLEAN_FLAGS,
+    repeatableValueFlags: new Set(["--case"]),
+    valueFlags: VALUE_FLAGS,
+  });
 }
 
 function parsePositiveInt(raw: string | undefined, fallback: number, label = "value"): number {
@@ -459,8 +451,6 @@ function parseNonNegativeInt(raw: string | undefined, fallback: number, label = 
   return parseIntegerOption(raw, fallback, label, 0);
 }
 
-// This runner is checked out from trusted main beside frozen candidates, whose
-// root dependencies need not include current workspace packages.
 function parseIntegerOption(
   raw: string | undefined,
   fallback: number,
@@ -537,23 +527,14 @@ function resolveCases(options: { presets: string[]; caseIds: string[] }): Comman
 }
 
 function summarizeNumbers(values: number[]) {
-  const sorted = values.toSorted((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  const total = values.reduce((sum, value) => sum + value, 0);
-  return {
-    avg: values.length > 0 ? total / values.length : 0,
-    p50:
-      sorted.length === 0
-        ? 0
-        : sorted.length % 2 === 0
-          ? (expectDefined(sorted[mid - 1], "lower middle CLI benchmark sample") +
-              expectDefined(sorted[mid], "upper middle CLI benchmark sample")) /
-            2
-          : expectDefined(sorted[mid], "middle CLI benchmark sample"),
-    p95: sorted[Math.min(sorted.length - 1, Math.floor(0.95 * sorted.length))] ?? 0,
-    min: values.length > 0 ? Math.min(...values) : 0,
-    max: values.length > 0 ? Math.max(...values) : 0,
+  const { avg, p50, p95, min, max } = summarizeGatewayBenchNumbers(values) ?? {
+    avg: 0,
+    p50: 0,
+    p95: 0,
+    min: 0,
+    max: 0,
   };
+  return { avg, p50, p95, min, max };
 }
 
 function summarizeSamples(samples: Sample[]) {
@@ -571,10 +552,6 @@ function summarizeSamples(samples: Sample[]) {
     maxRssMb: rssValues.length > 0 ? summarizeNumbers(rssValues) : null,
     exitSummary: collectExitSummary(samples),
   };
-}
-
-function formatMs(value: number): string {
-  return `${value.toFixed(1)}ms`;
 }
 
 function formatMb(value: number): string {
@@ -734,8 +711,6 @@ function readSampleMemory(directory: string, entryPid: number | undefined): Samp
     }
     let current: RssObservation = entryObservation;
     const lineage = new Set<number>();
-    // Respawns preserve CLI argv and the preload. Follow the unique invocation
-    // chain, not exit order, RSS magnitude, or platform-specific ready flags.
     while (true) {
       if (lineage.has(current.pid)) {
         throw new Error("cyclic CLI process identity");
@@ -773,7 +748,6 @@ function readSampleMemory(directory: string, entryPid: number | undefined): Samp
 function memoryInvocationEntries(entry: string): string[] {
   const resolvedEntry = realpathSync(entry);
   const entries = [resolvedEntry];
-  // The wrapper's compile-cache handoff can enter dist directly.
   if (path.basename(resolvedEntry) === "openclaw.mjs") {
     for (const name of ["entry.js", "entry.mjs"]) {
       try {
@@ -852,11 +826,7 @@ async function runSample(params: {
   try {
     return await new Promise<Sample>((resolve) => {
       const sampleEnv = {
-        HOME: runRoot,
-        USERPROFILE: runRoot,
-        OPENCLAW_HOME: runRoot,
-        OPENCLAW_STATE_DIR: stateDir,
-        OPENCLAW_CONFIG_PATH: configPath,
+        ...createBuildSmokeEnv(runRoot, {}),
         OPENCLAW_HIDE_BANNER: "1",
         NO_COLOR: "1",
         FORCE_COLOR: "0",
@@ -1156,48 +1126,6 @@ function buildCaseDeltas(primary: SuiteResult, secondary: SuiteResult): CaseDelt
   return deltas;
 }
 
-export function collectFailedSamples(result: SuiteResult): string[] {
-  const failures: string[] = [];
-  for (const commandCase of result.cases) {
-    if (commandCase.samples.length === 0) {
-      failures.push(`${result.entry} ${commandCase.id}: no measured samples`);
-    }
-    for (const [sampleKind, samples] of [
-      ["warmup", commandCase.warmupSamples ?? []],
-      ["sample", commandCase.samples],
-    ] as const) {
-      for (const [sampleIndex, sample] of samples.entries()) {
-        const label = `${result.entry} ${commandCase.id} ${sampleKind} ${sampleIndex + 1}`;
-        const expectedExitCodes = new Set(commandCase.expectedExitCodes ?? [0]);
-        if (sample.timedOut === true) {
-          failures.push(`${label}: timed out`);
-        } else if (sample.signal !== null) {
-          failures.push(`${label}: exited via signal ${sample.signal}`);
-        } else if (!expectedExitCodes.has(sample.exitCode ?? -1)) {
-          failures.push(`${label}: exited with code ${String(sample.exitCode)}`);
-        } else if (sample.maxRssMb === null) {
-          failures.push(
-            `${label}: did not report max RSS${sample.memory?.error ? ` (${sample.memory.error})` : ""}`,
-          );
-        } else if (sample.exitCode !== 0) {
-          const output = `${sample.stdoutTail ?? ""}\n${sample.stderrTail ?? ""}`;
-          const missing = (commandCase.expectedNonzeroOutputIncludes ?? []).filter(
-            (snippet) => !output.includes(snippet),
-          );
-          if (missing.length > 0) {
-            failures.push(
-              `${label}: exited with expected code ${String(
-                sample.exitCode,
-              )} but output did not match expected clean-state markers (${missing.join(", ")})`,
-            );
-          }
-        }
-      }
-    }
-  }
-  return failures;
-}
-
 async function buildSuiteResult(params: {
   entry: string;
   executionMode: CliStartupExecutionMode;
@@ -1304,11 +1232,6 @@ function readBenchmarkReport(filePath: string): BenchmarkReport {
   return JSON.parse(readFileSync(filePath, "utf8")) as BenchmarkReport;
 }
 
-function writeJsonOutput(filePath: string, value: unknown): void {
-  mkdirSync(path.dirname(filePath), { recursive: true });
-  writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
-}
-
 async function main(): Promise<void> {
   const flags = validateCliArgs();
   if (flags.has("--help")) {
@@ -1338,7 +1261,7 @@ async function main(): Promise<void> {
       deltas: buildCaseDeltas(baseline, candidate),
     };
     if (options.output) {
-      writeJsonOutput(options.output, comparison);
+      writeBenchmarkJson(comparison, options.output);
     }
     if (options.json) {
       console.log(JSON.stringify(comparison, null, 2));
@@ -1381,7 +1304,7 @@ async function main(): Promise<void> {
     ];
 
     if (options.output) {
-      writeJsonOutput(options.output, report);
+      writeBenchmarkJson(report, options.output);
     }
 
     if (options.json) {
@@ -1426,6 +1349,8 @@ async function main(): Promise<void> {
     rmSync(tmpDir, { recursive: true, force: true });
   }
 }
+
+export { collectFailedSamples };
 
 export const testing = {
   buildConfigFixture,

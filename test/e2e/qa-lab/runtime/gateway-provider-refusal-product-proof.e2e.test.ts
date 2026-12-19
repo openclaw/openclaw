@@ -1,49 +1,32 @@
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { afterEach, describe, expect, it } from "vitest";
+import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { expect, it } from "vitest";
 import { createQaGatewayChild } from "../../../../extensions/qa-lab/api.js";
-import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
+import { visitQaSqliteTranscriptEvents } from "../../../../src/plugin-sdk/qa-runtime.js";
+import { POSSIBLE_TOOL_SIDE_EFFECTS_NOTE } from "../../../../src/shared/assistant-error-format.js";
+import { resolveOpenClawAgentSqlitePath } from "../../../../src/state/openclaw-agent-db.paths.js";
+import { closeHttpServer } from "../../../helpers/gateway-integration-fixtures.js";
+import { runQaGatewayFixture, stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
+import { listenLoopback, sendChat } from "./gateway-recovery.test-support.js";
 
-const PRIMARY_MODEL = "anthropic/claude-opus-4-8";
-const FALLBACK_MODEL = "anthropic/claude-sonnet-4-6";
 const REFUSAL_EXPLANATION = "Service unavailable. Try again.";
 const REFUSAL_TEXT =
   "The provider refused this request (category: reasoning_extraction). Revise the request and try again.";
-
-type GatewayRun = {
-  runId?: unknown;
-  status?: unknown;
-};
+const REFUSAL_NOTICE = `Your request couldn't be completed: ${REFUSAL_TEXT}`;
 
 type GatewayHistory = {
-  messages?: Array<{ role?: unknown; content?: unknown }>;
+  messages?: Array<{ role?: unknown; content?: unknown; customType?: unknown }>;
 };
-
-const cleanups: Array<() => Promise<void>> = [];
-
-afterEach(async () => {
-  const errors: unknown[] = [];
-  for (const cleanup of cleanups.splice(0).toReversed()) {
-    try {
-      await cleanup();
-    } catch (error) {
-      errors.push(error);
-    }
-  }
-  if (errors.length > 0) {
-    throw new AggregateError(errors, "provider refusal product proof cleanup failed");
-  }
-});
 
 function messageText(content: unknown): string {
   if (typeof content === "string") {
     return content;
   }
-  if (!Array.isArray(content)) {
-    return "";
-  }
-  return content
+  return (Array.isArray(content) ? content : [])
     .flatMap((part) =>
       part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string"
         ? [(part as { text: string }).text]
@@ -52,7 +35,7 @@ function messageText(content: unknown): string {
     .join("\n");
 }
 
-async function startRefusingAnthropicProvider() {
+async function startRefusingAnthropicProvider(withTool: boolean) {
   const requests: unknown[] = [];
   const server = createServer((request, response) => {
     void (async () => {
@@ -62,6 +45,39 @@ async function startRefusingAnthropicProvider() {
       }
       requests.push(JSON.parse(body));
       response.writeHead(200, { "content-type": "text/event-stream" });
+      if (withTool && requests.length === 1) {
+        response.end(
+          [
+            { type: "message_start", message: { id: "msg_write", usage: {} } },
+            {
+              type: "content_block_start",
+              index: 0,
+              content_block: { type: "tool_use", id: "callwrite", name: "write", input: {} },
+            },
+            {
+              type: "content_block_delta",
+              index: 0,
+              delta: {
+                type: "input_json_delta",
+                partial_json: JSON.stringify({
+                  path: "refusal-proof.txt",
+                  content: "Completed fixture tool action.\n",
+                }),
+              },
+            },
+            { type: "content_block_stop", index: 0 },
+            {
+              type: "message_delta",
+              delta: { stop_reason: "tool_use" },
+              usage: { output_tokens: 1 },
+            },
+            { type: "message_stop" },
+          ]
+            .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+            .join(""),
+        );
+        return;
+      }
       response.end(
         [
           { type: "message_start", message: { id: "msg_refusal", usage: {} } },
@@ -86,95 +102,139 @@ async function startRefusingAnthropicProvider() {
       response.writeHead(500).end(error instanceof Error ? error.message : String(error));
     });
   });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const address = server.address();
-  if (!address || typeof address === "string") {
-    throw new Error("refusing Anthropic provider did not bind a loopback port");
-  }
+  const baseUrl = await listenLoopback(server, "refusal provider did not bind a loopback port");
   return {
-    baseUrl: `http://127.0.0.1:${address.port}`,
+    baseUrl,
     requests,
-    stop: async () => {
-      server.closeAllConnections();
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
-      });
-    },
+    stop: () => closeHttpServer(server),
   };
 }
 
-describe("Gateway provider refusal product proof", () => {
-  it("keeps a structured Anthropic refusal terminal across retry and fallback", async () => {
-    const provider = await startRefusingAnthropicProvider();
-    cleanups.push(() => provider.stop());
+it.each([false, true])(
+  "keeps a structured Anthropic refusal terminal (tool effects=%s)",
+  async (withTool) => {
+    const provider = await startRefusingAnthropicProvider(withTool);
+    const refusalText = withTool
+      ? `${REFUSAL_TEXT} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`
+      : REFUSAL_TEXT;
+    const refusalNotice = withTool
+      ? `Your request couldn't be completed: ${refusalText}`
+      : REFUSAL_NOTICE;
     const gatewayOwner = createQaGatewayChild();
-    cleanups.push(() => stopQaGatewayFixture(gatewayOwner));
-    const gateway = await gatewayOwner.start({
-      repoRoot: process.cwd(),
-      command: {
-        executablePath: process.execPath,
-        argsPrefix: ["dist/entry.js"],
-        cwd: process.cwd(),
-        tempParentDir: process.env.TMPDIR ?? tmpdir(),
-        usePackagedPlugins: false,
-      },
-      providerBaseUrl: provider.baseUrl,
-      providerMode: "mock-openai",
-      primaryModel: PRIMARY_MODEL,
-      alternateModel: FALLBACK_MODEL,
-      transportBaseUrl: "http://127.0.0.1",
-      controlUiEnabled: false,
-      runtimeEnvPatch: {
-        OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
-        OPENCLAW_SKIP_CHANNELS: "1",
-        OPENCLAW_TEST_MINIMAL_GATEWAY: "1",
-      },
-      mutateConfig: ({ plugins: _plugins, ...config }) => config,
-    });
+    await runQaGatewayFixture(
+      async () => {
+        const gateway = await gatewayOwner.start({
+          repoRoot: process.cwd(),
+          command: {
+            executablePath: process.execPath,
+            argsPrefix: ["dist/entry.js"],
+            cwd: process.cwd(),
+            tempParentDir: process.env.TMPDIR ?? tmpdir(),
+            usePackagedPlugins: false,
+          },
+          providerBaseUrl: provider.baseUrl,
+          providerMode: "mock-openai",
+          primaryModel: "anthropic/claude-opus-4-8",
+          alternateModel: "anthropic/claude-sonnet-4-6",
+          transportBaseUrl: "http://127.0.0.1",
+          controlUiEnabled: false,
+          runtimeEnvPatch: {
+            OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1",
+            OPENCLAW_SKIP_CHANNELS: "1",
+            OPENCLAW_TEST_MINIMAL_GATEWAY: "1",
+          },
+          mutateConfig: ({ plugins: _plugins, ...config }) => config,
+        });
 
-    const sessionKey = `agent:qa:provider-refusal-${randomUUID()}`;
-    const started = (await gateway.call(
-      "chat.send",
-      {
-        sessionKey,
-        message: "Trigger the deterministic provider refusal.",
-        deliver: false,
-        idempotencyKey: randomUUID(),
-      },
-      { timeoutMs: 30_000 },
-    )) as GatewayRun;
-    expect(started).toMatchObject({ status: "started" });
-    expect(typeof started.runId).toBe("string");
+        const sessionKey = `agent:qa:provider-refusal-${randomUUID()}`;
+        const started = await sendChat(
+          gateway,
+          sessionKey,
+          withTool
+            ? "Write refusal-proof.txt with the fixture content, then trigger the deterministic provider refusal."
+            : "Trigger the deterministic provider refusal.",
+        );
+        expect(started).toMatchObject({ status: "started", runId: expect.any(String) });
 
-    const terminal = (await gateway.call(
-      "agent.wait",
-      { runId: started.runId, timeoutMs: 30_000 },
-      { timeoutMs: 35_000 },
-    )) as GatewayRun;
-    const history = (await gateway.call(
-      "chat.history",
-      { sessionKey, limit: 20 },
-      { timeoutMs: 10_000 },
-    )) as GatewayHistory;
-    const refusal = history.messages?.find(
-      (message) => message.role === "assistant" && messageText(message.content) === REFUSAL_TEXT,
+        const terminal = (await gateway.call(
+          "agent.wait",
+          { runId: started.runId, timeoutMs: 30_000 },
+          { timeoutMs: 35_000 },
+        )) as { status?: unknown; error?: unknown };
+        const history = (await gateway.call(
+          "chat.history",
+          { sessionKey, limit: 20 },
+          { timeoutMs: 10_000 },
+        )) as GatewayHistory;
+        const refusals =
+          history.messages?.filter(
+            (message) =>
+              message.role === "custom" && message.customType === "run-failed-before-reply",
+          ) ?? [];
+        expect(provider.requests).toHaveLength(withTool ? 2 : 1);
+        for (const request of provider.requests) {
+          expect(request).toMatchObject({ model: "claude-opus-4-8" });
+        }
+        if (withTool) {
+          expect(provider.requests[0]).toMatchObject({
+            tools: expect.arrayContaining([expect.objectContaining({ name: "write" })]),
+          });
+          expect(await readFile(path.join(gateway.workspaceDir, "refusal-proof.txt"), "utf8")).toBe(
+            "Completed fixture tool action.\n",
+          );
+          expect(provider.requests[1]).toMatchObject({
+            messages: expect.arrayContaining([
+              expect.objectContaining({
+                role: "user",
+                content: expect.arrayContaining([
+                  expect.objectContaining({ type: "tool_result", tool_use_id: "callwrite" }),
+                ]),
+              }),
+            ]),
+          });
+        }
+        expect(terminal).toMatchObject({ status: "error", error: refusalText });
+        expect(refusals).toHaveLength(1);
+        expect(messageText(refusals[0]?.content)).toBe(refusalNotice);
+        expect(refusals[0]).toMatchObject({
+          display: true,
+          openclawRunError: { runId: started.runId, summary: refusalNotice },
+        });
+        expect(refusals[0]).not.toHaveProperty("details.error");
+        expect(JSON.stringify({ terminal, history })).not.toContain(REFUSAL_EXPLANATION);
+
+        const receipts: Record<string, unknown>[] = [];
+        await gateway.stop({
+          beforeTempCleanup: () =>
+            visitQaSqliteTranscriptEvents(
+              resolveOpenClawAgentSqlitePath({ agentId: "qa", env: gateway.runtimeEnv }),
+              (eventJson) => {
+                const entry: unknown = JSON.parse(eventJson);
+                if (isRecord(entry) && entry.customType === "run-failed-before-reply") {
+                  receipts.push(entry);
+                }
+              },
+            ),
+        });
+        expect(receipts).toEqual([
+          expect.objectContaining({
+            type: "custom_message",
+            customType: "run-failed-before-reply",
+            content: refusalNotice,
+            display: true,
+            excludeFromContext: true,
+            details: {
+              runId: started.runId,
+              error: refusalText,
+              cause: { provider: "anthropic", model: "claude-opus-4-8" },
+            },
+          }),
+        ]);
+        expect(JSON.stringify(receipts)).not.toContain(REFUSAL_EXPLANATION);
+      },
+      () => stopQaGatewayFixture(gatewayOwner),
+      () => provider.stop(),
     );
-    const proof = {
-      requestCount: provider.requests.length,
-      requestModels: provider.requests.map((body) => (body as { model?: unknown }).model),
-      terminalStatus: terminal.status,
-      refusalText: refusal ? messageText(refusal.content) : undefined,
-    };
-    console.log(`[gateway provider-refusal proof] ${JSON.stringify(proof)}`);
-    expect(proof).toMatchObject({
-      requestCount: 1,
-      requestModels: ["claude-opus-4-8"],
-      terminalStatus: "error",
-      refusalText: REFUSAL_TEXT,
-    });
-    expect(JSON.stringify({ terminal, history })).not.toContain(REFUSAL_EXPLANATION);
-  }, 60_000);
-});
+  },
+  60_000,
+);

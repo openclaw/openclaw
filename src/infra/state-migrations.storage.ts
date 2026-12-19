@@ -6,6 +6,7 @@ export function archiveLegacyImportSource(params: {
   label: string;
   changes: string[];
   warnings: string[];
+  deduplicate?: boolean;
 }): void {
   try {
     fs.chmodSync(params.sourcePath, 0o600);
@@ -15,7 +16,6 @@ export function archiveLegacyImportSource(params: {
   }
   try {
     let sourceSha256: string | undefined;
-    // Reuse any identical archive, including a numbered collision from an earlier run.
     for (let index = 1; ; index++) {
       const targetPath =
         index === 1 ? `${params.sourcePath}.migrated` : `${params.sourcePath}.migrated.${index}`;
@@ -31,7 +31,9 @@ export function archiveLegacyImportSource(params: {
         params.changes.push(`Archived ${params.label} legacy source → ${targetPath}`);
         return;
       }
-      // Legacy sources can exceed whole-file allocation limits; hash only collisions.
+      if (params.deduplicate === false) {
+        continue;
+      }
       sourceSha256 ??= sha256FileSync(params.sourcePath);
       if (sourceSha256 === sha256FileSync(targetPath)) {
         fs.rmSync(params.sourcePath, { force: true });

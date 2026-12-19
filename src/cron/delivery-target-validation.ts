@@ -1,10 +1,28 @@
-// Validation helpers for cron delivery targets before jobs enter runtime dispatch.
+export function hasExplicitCronDeliveryTarget(plan: {
+  target?: "owner";
+  channel?: string;
+  to?: string;
+  threadId?: string | number;
+  accountId?: string;
+}): boolean {
+  return Boolean(
+    plan.target ||
+    (plan.channel && plan.channel !== "last") ||
+    plan.to ||
+    plan.threadId != null ||
+    plan.accountId,
+  );
+}
+
 function assertNonBlankStringField(field: string, value: unknown) {
   if (value === undefined || value === null) {
     return;
   }
   if (typeof value !== "string" || !value.trim()) {
-    throw new Error(`${field} must be a non-empty string`);
+    const objectField = field.slice(0, field.lastIndexOf("."));
+    throw new Error(
+      `${field} must be a non-empty string; omit ${objectField} if unused, or supply a valid target. No changes were saved. Retry with corrected arguments; do not report success unless the retry succeeds. If you cannot retry, tell the user the reminder was not saved.`,
+    );
   }
 }
 

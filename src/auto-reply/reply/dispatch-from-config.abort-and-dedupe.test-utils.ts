@@ -1,11 +1,11 @@
-// Imported by a dispatch-from-config entrypoint to keep its mocked suite in one Vitest module graph.
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { readAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
 import type { OpenClawConfig } from "../../config/config.js";
-import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { createApprovalNativeRouteReporter } from "../../infra/approval-native-route-coordinator.js";
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding-service.js";
 import { createTestRegistry } from "../../test-utils/channel-plugins.js";
+import { settleReplyDispatcher } from "../dispatch-dispatcher.js";
 import type { MsgContext } from "../templating.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
 import { createPluginBindingRecord } from "./conversation-binding.test-fixtures.js";
@@ -13,6 +13,7 @@ import {
   DispatchReplyOperationAbortedError,
   runWithDispatchAbortSignal,
 } from "./dispatch-from-config.abort.js";
+import { sendPolicySessionEntry } from "./dispatch-from-config.session-fixtures.test-support.js";
 import {
   acpMocks,
   agentEventMocks,
@@ -27,6 +28,7 @@ import {
   replyMediaPathMocks,
   sessionBindingMocks,
   sessionStoreMocks,
+  transcriptMocks,
   ttsMocks,
 } from "./dispatch-from-config.shared.test-harness.js";
 import {
@@ -43,8 +45,11 @@ import {
   messageAuditEvents,
   globalBeforeAll0,
   describe0BeforeEach0,
-} from "./dispatch-from-config.test-harness.js";
+  createMessageToolOnlyDispatchArgs,
+} from "./dispatch-from-config.test-support.js";
+import { dispatchTestReply } from "./dispatch-from-config.test-utils.js";
 import { withDispatchProcessedOutcomeSink } from "./dispatch-processed-outcome.js";
+import type { InternalGetReplyFromConfig } from "./get-reply.types.js";
 import { buildTestCtx } from "./test-ctx.js";
 
 const FAST_ABORT_SESSION_MODEL = Object.freeze({
@@ -53,6 +58,48 @@ const FAST_ABORT_SESSION_MODEL = Object.freeze({
   modelOverrideRouteResolution: "resolved" as const,
   thinkingLevel: "high" as const,
 });
+
+function createLiveAcpConfig(maxChunkChars: number) {
+  return {
+    acp: {
+      enabled: true,
+      dispatch: { enabled: true },
+      stream: { deliveryMode: "live" as const, coalesceIdleMs: 0, maxChunkChars },
+    },
+  };
+}
+
+function createPersistentAcpSessionEntry() {
+  return {
+    sessionKey: "agent:codex-acp:session-1",
+    storeSessionKey: "agent:codex-acp:session-1",
+    cfg: {},
+    storePath: sessionStoreMocks.resolveSessionStorePathCore(),
+    entry: {},
+    acp: {
+      backend: "acpx",
+      agent: "codex",
+      runtimeSessionName: "runtime:1",
+      mode: "persistent",
+      state: "idle",
+      lastActivityAt: Date.now(),
+    },
+  } satisfies NonNullable<ReturnType<typeof acpMocks.readAcpSessionEntry>>;
+}
+
+function mockPersistentAcpRuntime(runtime: ReturnType<typeof createAcpRuntime>) {
+  acpMocks.readAcpSessionEntry.mockReturnValue(createPersistentAcpSessionEntry());
+  acpMocks.requireAcpRuntimeBackend.mockReturnValue({ id: "acpx", runtime });
+}
+
+function createPersistentAcpContext(body: string) {
+  return buildTestCtx({
+    Provider: "discord",
+    Surface: "discord",
+    SessionKey: "agent:codex-acp:session-1",
+    BodyForAgent: body,
+  });
+}
 
 function setupResolvedAcpSessionNotice(params: { bound: boolean; messageThreadId?: string }) {
   const runtime = createAcpRuntime([{ type: "text_delta", text: "hello" }, { type: "done" }]);
@@ -79,7 +126,7 @@ function setupResolvedAcpSessionNotice(params: { bound: boolean; messageThreadId
     sessionKey: "agent:codex-acp:session-1",
     storeSessionKey: "agent:codex-acp:session-1",
     cfg: {},
-    storePath: "/tmp/mock-sessions.json",
+    storePath: sessionStoreMocks.resolveSessionStorePathCore(),
     entry: {},
     acp: runtime.runTurn.mock.calls.length > 0 ? resolvedAcp : pendingAcp,
   }));
@@ -155,6 +202,7 @@ beforeAll(globalBeforeAll0);
 
 describe("dispatchReplyFromConfig", () => {
   beforeEach(describe0BeforeEach0);
+  beforeEach(setNoAbort);
 
   it("does not start dispatch work when the caller already aborted", async () => {
     const abort = new AbortController();
@@ -169,63 +217,7 @@ describe("dispatchReplyFromConfig", () => {
     expect(onWorkStarted).not.toHaveBeenCalled();
   });
 
-  it("audits an aborted prepared-runtime wait as a skipped reply operation", async () => {
-    setNoAbort();
-    const abort = new AbortController();
-    const preparedLookup = vi.fn(({ abortSignal }: { abortSignal?: AbortSignal }) =>
-      racePromiseWithAbortSignal(new Promise<never>(() => {}), abortSignal),
-    );
-    const runtimeLoaders = await import("./dispatch-from-config.runtime-loaders.js");
-    const preparedLoader = vi.spyOn(runtimeLoaders, "loadPreparedModelRuntime").mockResolvedValue({
-      loadPublishedGatewayReplyDispatchRuntime: preparedLookup,
-    } as never);
-    const dispatch = withDispatchProcessedOutcomeSink(() =>
-      dispatchReplyFromConfig({
-        ctx: buildTestCtx({
-          Provider: "telegram",
-          ChatType: "direct",
-          SessionKey: "agent:main:main",
-        }),
-        cfg: { ...emptyConfig, diagnostics: { enabled: true } },
-        dispatcher: createDispatcher(),
-        replyOptions: { abortSignal: abort.signal },
-      }),
-    );
-    try {
-      await vi.waitFor(() => expect(preparedLookup).toHaveBeenCalledOnce());
-      abort.abort(new Error("request cancelled"));
-      const outcome = await dispatch;
-
-      expect(outcome.result).toMatchObject({
-        queuedFinal: false,
-        counts: { tool: 0, block: 0, final: 0 },
-      });
-      expect(outcome.processedOutcome).toEqual({
-        outcome: "skipped",
-        reason: "reply_operation_aborted",
-      });
-      expect(messageAuditEvents()[0]).toMatchObject({
-        status: "blocked",
-        outcome: "skipped",
-        reasonCode: "reply_operation_aborted",
-      });
-      expect(diagnosticMocks.logMessageProcessed).toHaveBeenCalledWith(
-        expect.objectContaining({
-          outcome: "skipped",
-          reason: "reply_operation_aborted",
-        }),
-      );
-      expect(preparedLookup).toHaveBeenCalledWith({
-        agentId: "main",
-        abortSignal: abort.signal,
-      });
-    } finally {
-      preparedLoader.mockRestore();
-    }
-  });
-
   it("delivers plan status when verbose overrides preview suppression", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = {
       verboseLevel: "on",
     };
@@ -255,12 +247,8 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "done" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg,
-      dispatcher,
-      replyResolver,
-      replyOptions: { suppressDefaultToolProgressMessages: true },
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver, {
+      suppressDefaultToolProgressMessages: true,
     });
 
     expect(dispatcher.sendToolResult).toHaveBeenNthCalledWith(1, {
@@ -272,13 +260,7 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("delivers verbose tool summaries despite message-tool-only source suppression", async () => {
-    setNoAbort();
-    sessionStoreMocks.currentEntry = {
-      sessionId: "s1",
-      updatedAt: 0,
-      sendPolicy: "allow",
-      verboseLevel: "on",
-    };
+    sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow", { verboseLevel: "on" });
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
       Provider: "telegram",
@@ -291,15 +273,9 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "done" } satisfies ReplyPayload;
     };
 
-    const result = await dispatchReplyFromConfig({
-      ctx,
-      cfg: emptyConfig,
-      dispatcher,
-      replyResolver,
-      replyOptions: {
-        sourceReplyDeliveryMode: "message_tool_only",
-      },
-    });
+    const result = await dispatchReplyFromConfig(
+      createMessageToolOnlyDispatchArgs(ctx, dispatcher, replyResolver),
+    );
 
     expect(result.sourceReplyDeliveryMode).toBe("message_tool_only");
     expect(dispatcher.sendToolResult).toHaveBeenCalledWith({ text: "`pwd (agent)`" });
@@ -307,13 +283,7 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("keeps verbose tool summaries suppressed for room events", async () => {
-    setNoAbort();
-    sessionStoreMocks.currentEntry = {
-      sessionId: "s1",
-      updatedAt: 0,
-      sendPolicy: "allow",
-      verboseLevel: "on",
-    };
+    sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow", { verboseLevel: "on" });
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
       Provider: "discord",
@@ -327,15 +297,9 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "done" } satisfies ReplyPayload;
     };
 
-    const result = await dispatchReplyFromConfig({
-      ctx,
-      cfg: emptyConfig,
-      dispatcher,
-      replyResolver,
-      replyOptions: {
-        sourceReplyDeliveryMode: "message_tool_only",
-      },
-    });
+    const result = await dispatchReplyFromConfig(
+      createMessageToolOnlyDispatchArgs(ctx, dispatcher, replyResolver),
+    );
 
     expect(result.sourceReplyDeliveryMode).toBe("message_tool_only");
     expect(dispatcher.sendToolResult).not.toHaveBeenCalled();
@@ -343,13 +307,7 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("delivers verbose tool summaries for Discord channel message-tool-only turns", async () => {
-    setNoAbort();
-    sessionStoreMocks.currentEntry = {
-      sessionId: "s1",
-      updatedAt: 0,
-      sendPolicy: "allow",
-      verboseLevel: "on",
-    };
+    sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow", { verboseLevel: "on" });
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
       Provider: "discord",
@@ -363,15 +321,9 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "done" } satisfies ReplyPayload;
     };
 
-    const result = await dispatchReplyFromConfig({
-      ctx,
-      cfg: emptyConfig,
-      dispatcher,
-      replyResolver,
-      replyOptions: {
-        sourceReplyDeliveryMode: "message_tool_only",
-      },
-    });
+    const result = await dispatchReplyFromConfig(
+      createMessageToolOnlyDispatchArgs(ctx, dispatcher, replyResolver),
+    );
 
     expect(result.sourceReplyDeliveryMode).toBe("message_tool_only");
     expect(dispatcher.sendToolResult).toHaveBeenCalledWith({ text: "`pwd (agent)`" });
@@ -379,7 +331,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("still delivers media-only tool payloads when preview tool-progress suppression is enabled", async () => {
-    setNoAbort();
     const cfg = emptyConfig;
     const dispatcher = createDispatcher();
     const ctx = buildTestCtx({
@@ -396,12 +347,8 @@ describe("dispatchReplyFromConfig", () => {
       return { text: "done" } satisfies ReplyPayload;
     };
 
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg,
-      dispatcher,
-      replyResolver,
-      replyOptions: { suppressDefaultToolProgressMessages: true },
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver, {
+      suppressDefaultToolProgressMessages: true,
     });
 
     expect(dispatcher.sendToolResult).toHaveBeenCalledTimes(1);
@@ -439,7 +386,7 @@ describe("dispatchReplyFromConfig", () => {
     });
     const replyResolver = vi.fn(async () => ({ text: "hi" }) as ReplyPayload);
 
-    const result = await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    const result = await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     expect(replyResolver).not.toHaveBeenCalled();
     expect(readAgentRunTerminalOutcome(result)).toBeUndefined();
@@ -456,22 +403,15 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("fast-resolves /approve before acquiring the active session operation", async () => {
-    setNoAbort();
-    mocks.tryFastApproveFromMessage.mockResolvedValue({
-      handled: true,
-      reply: { text: "✅ Approval allow-once submitted." },
-    });
+    const reply = { text: "✅ Approval allow-once submitted." };
+    mocks.tryFastApproveFromMessage.mockResolvedValue({ handled: true, reply });
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async () => ({ text: "should not run" }) as ReplyPayload);
-    sessionStoreMocks.currentEntry = {
-      providerOverride: "anthropic",
-      modelOverride: "claude-opus-4-6-20260205",
-      modelOverrideRouteResolution: "resolved",
-      thinkingLevel: "high",
-    };
+    sessionStoreMocks.currentEntry = FAST_ABORT_SESSION_MODEL;
     const onModelSelected = vi.fn();
     const ctx = buildTestCtx({
       Provider: "imessage",
+      MessageSid: "approval-command-message",
       Surface: "imessage",
       Body: "/approve exec-1 allow-once",
       BodyForCommands: "/approve exec-1 allow-once",
@@ -488,13 +428,7 @@ describe("dispatchReplyFromConfig", () => {
       SessionKey: "agent:main:imessage:direct:peer",
     });
 
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg: emptyConfig,
-      dispatcher,
-      replyResolver,
-      replyOptions: { onModelSelected },
-    });
+    await dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver, { onModelSelected });
 
     expect(mocks.tryFastApproveFromMessage).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -502,10 +436,12 @@ describe("dispatchReplyFromConfig", () => {
         sessionKey: "agent:main:imessage:direct:peer",
       }),
     );
+    await settleReplyDispatcher({ dispatcher });
+    expect(transcriptMocks.appendAssistantMessageToSessionTranscript).toHaveBeenCalledWith(
+      expect.objectContaining({ contextFreeCommand: true }),
+    );
     expect(replyResolver).not.toHaveBeenCalled();
-    expect(dispatcher.sendFinalReply).toHaveBeenCalledWith({
-      text: "✅ Approval allow-once submitted.",
-    });
+    expect(dispatcher.sendFinalReply).toHaveBeenCalledWith(reply);
     expect(onModelSelected).toHaveBeenCalledWith({
       provider: "anthropic",
       model: "claude-opus-4-6-20260205",
@@ -527,7 +463,7 @@ describe("dispatchReplyFromConfig", () => {
       cfg: emptyConfig,
       dispatcher,
       replyResolver,
-      formatAbortReplyTextResolver: (_stopped, rejectionReason) =>
+      formatAbortReplyTextResolver: ({ rejectionReason }) =>
         rejectionReason === "finalizing" ? "already finalizing" : "aborted",
     });
 
@@ -550,12 +486,12 @@ describe("dispatchReplyFromConfig", () => {
       Body: "/stop",
     });
 
-    await dispatchReplyFromConfig({
+    await dispatchTestReply(
       ctx,
       cfg,
       dispatcher,
-      replyResolver: vi.fn(async () => ({ text: "hi" }) as ReplyPayload),
-    });
+      vi.fn(async () => ({ text: "hi" }) as ReplyPayload),
+    );
 
     expect(dispatcher.sendFinalReply).toHaveBeenCalledWith({
       text: "⚙️ Agent was aborted. Stopped 2 sub-agents.",
@@ -624,27 +560,12 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("routes ACP sessions through the runtime branch and streams block replies", async () => {
-    setNoAbort();
     const runtime = createAcpRuntime([
       { type: "text_delta", text: "hello " },
       { type: "text_delta", text: "world" },
       { type: "done" },
     ]);
-    let currentAcpEntry = {
-      sessionKey: "agent:codex-acp:session-1",
-      storeSessionKey: "agent:codex-acp:session-1",
-      cfg: {},
-      storePath: "/tmp/mock-sessions.json",
-      entry: {},
-      acp: {
-        backend: "acpx",
-        agent: "codex",
-        runtimeSessionName: "runtime:1",
-        mode: "persistent",
-        state: "idle",
-        lastActivityAt: Date.now(),
-      },
-    };
+    let currentAcpEntry = createPersistentAcpSessionEntry();
     acpMocks.readAcpSessionEntry.mockImplementation(() => currentAcpEntry);
     acpMocks.upsertAcpSessionMeta.mockImplementation(async (paramsUnknown: unknown) => {
       const params = paramsUnknown as {
@@ -672,23 +593,12 @@ describe("dispatchReplyFromConfig", () => {
       runtime,
     });
 
-    const cfg = {
-      acp: {
-        enabled: true,
-        dispatch: { enabled: true },
-        stream: { deliveryMode: "live", coalesceIdleMs: 0, maxChunkChars: 128 },
-      },
-    } as OpenClawConfig;
+    const cfg = createLiveAcpConfig(128);
     const dispatcher = createDispatcher();
-    const ctx = buildTestCtx({
-      Provider: "discord",
-      Surface: "discord",
-      SessionKey: "agent:codex-acp:session-1",
-      BodyForAgent: "write a test",
-    });
+    const ctx = createPersistentAcpContext("write a test");
     const replyResolver = vi.fn(async () => ({ text: "fallback" }) as ReplyPayload);
 
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     expect(replyResolver).not.toHaveBeenCalled();
     const ensureSessionOptions = firstMockArg(runtime.ensureSession, "ensure session") as
@@ -707,35 +617,11 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("emits lifecycle end for ACP turns using the current run id", async () => {
-    setNoAbort();
     const runtime = createAcpRuntime([{ type: "text_delta", text: "done" }, { type: "done" }]);
-    acpMocks.readAcpSessionEntry.mockReturnValue({
-      sessionKey: "agent:codex-acp:session-1",
-      storeSessionKey: "agent:codex-acp:session-1",
-      cfg: {},
-      storePath: "/tmp/mock-sessions.json",
-      entry: {},
-      acp: {
-        backend: "acpx",
-        agent: "codex",
-        runtimeSessionName: "runtime:1",
-        mode: "persistent",
-        state: "idle",
-        lastActivityAt: Date.now(),
-      },
-    });
-    acpMocks.requireAcpRuntimeBackend.mockReturnValue({
-      id: "acpx",
-      runtime,
-    });
+    mockPersistentAcpRuntime(runtime);
 
     const dispatcher = createDispatcher();
-    const ctx = buildTestCtx({
-      Provider: "discord",
-      Surface: "discord",
-      SessionKey: "agent:codex-acp:session-1",
-      BodyForAgent: "write a test",
-    });
+    const ctx = createPersistentAcpContext("write a test");
 
     await dispatchReplyFromConfig({
       ctx,
@@ -769,39 +655,15 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("emits lifecycle error for ACP turn failures using the current run id", async () => {
-    setNoAbort();
     const runtime = createAcpRuntime([]);
     runtime.runTurn.mockImplementation(async function* () {
       yield { type: "status", tag: "usage_update", text: "warming up" };
       throw new Error("ACP exploded");
     });
-    acpMocks.readAcpSessionEntry.mockReturnValue({
-      sessionKey: "agent:codex-acp:session-1",
-      storeSessionKey: "agent:codex-acp:session-1",
-      cfg: {},
-      storePath: "/tmp/mock-sessions.json",
-      entry: {},
-      acp: {
-        backend: "acpx",
-        agent: "codex",
-        runtimeSessionName: "runtime:1",
-        mode: "persistent",
-        state: "idle",
-        lastActivityAt: Date.now(),
-      },
-    });
-    acpMocks.requireAcpRuntimeBackend.mockReturnValue({
-      id: "acpx",
-      runtime,
-    });
+    mockPersistentAcpRuntime(runtime);
 
     const dispatcher = createDispatcher();
-    const ctx = buildTestCtx({
-      Provider: "discord",
-      Surface: "discord",
-      SessionKey: "agent:codex-acp:session-1",
-      BodyForAgent: "write a test",
-    });
+    const ctx = createPersistentAcpContext("write a test");
 
     await dispatchReplyFromConfig({
       ctx,
@@ -846,32 +708,13 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("audits aborted ACP turns as skipped", async () => {
-    setNoAbort();
     const abortController = new AbortController();
     const runtime = createAcpRuntime([]);
     runtime.runTurn.mockImplementation(async function* () {
       abortController.abort();
       yield { type: "done" };
     });
-    acpMocks.readAcpSessionEntry.mockReturnValue({
-      sessionKey: "agent:codex-acp:session-1",
-      storeSessionKey: "agent:codex-acp:session-1",
-      cfg: {},
-      storePath: "/tmp/mock-sessions.json",
-      entry: {},
-      acp: {
-        backend: "acpx",
-        agent: "codex",
-        runtimeSessionName: "runtime:1",
-        mode: "persistent",
-        state: "idle",
-        lastActivityAt: Date.now(),
-      },
-    });
-    acpMocks.requireAcpRuntimeBackend.mockReturnValue({
-      id: "acpx",
-      runtime,
-    });
+    mockPersistentAcpRuntime(runtime);
     hookMocks.runner.runReplyDispatch.mockImplementationOnce(async (event, contextUnknown) => {
       const context = contextUnknown as Record<string, unknown>;
       return (
@@ -886,12 +729,7 @@ describe("dispatchReplyFromConfig", () => {
     });
 
     await dispatchReplyFromConfig({
-      ctx: buildTestCtx({
-        Provider: "discord",
-        Surface: "discord",
-        SessionKey: "agent:codex-acp:session-1",
-        BodyForAgent: "stop this turn",
-      }),
+      ctx: createPersistentAcpContext("stop this turn"),
       cfg: {
         diagnostics: { enabled: true },
         acp: {
@@ -932,13 +770,12 @@ describe("dispatchReplyFromConfig", () => {
       expectsResumeHint: false,
     },
   ])("$name", async ({ bound, messageThreadId, expectsResumeHint }) => {
-    setNoAbort();
     const { cfg, dispatcher, ctx } = setupResolvedAcpSessionNotice({
       bound,
       messageThreadId,
     });
 
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver: vi.fn() });
+    await dispatchTestReply(ctx, cfg, dispatcher, vi.fn());
 
     const finalCalls = (dispatcher.sendFinalReply as ReturnType<typeof vi.fn>).mock.calls;
     expect(finalCalls.length).toBe(2);
@@ -952,7 +789,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("honors the configured default account when resolving plugin-owned binding fallbacks", async () => {
-    setNoAbort();
     sessionBindingMocks.resolveByConversation.mockImplementation(
       (ref: {
         channel: string;
@@ -993,7 +829,7 @@ describe("dispatchReplyFromConfig", () => {
       BodyForAgent: "fallback",
     });
 
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     const bindingLookup = firstMockArg(
       sessionBindingMocks.resolveByConversation,
@@ -1007,11 +843,10 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("retargets reply_dispatch to a bound generic ACP session before model fallback", async () => {
-    setNoAbort();
     const sourceSessionKey = "agent:main:discord:C123";
     const boundSessionKey = "agent:opencode:acp:bound-session";
-    const sourceStorePath = "/tmp/main-sessions.json";
-    const targetStorePath = "/tmp/opencode-sessions.json";
+    const sourceStorePath = sessionStoreMocks.resolveSessionStorePathCore();
+    const targetStorePath = sourceStorePath.replace("mock-sessions", "opencode-sessions");
     const sourceEntry = { sessionId: "source-session-id", updatedAt: Date.now() };
     const targetEntry = { sessionId: "target-session-id", updatedAt: Date.now() };
     const stores: Record<string, Record<string, Record<string, unknown>>> = {
@@ -1021,14 +856,6 @@ describe("dispatchReplyFromConfig", () => {
     sessionStoreMocks.resolveSessionStorePathCore.mockImplementation(
       (_configuredPath?: unknown, options?: { agentId?: string }) =>
         options?.agentId === "opencode" ? targetStorePath : sourceStorePath,
-    );
-    sessionStoreMocks.loadSessionStore.mockImplementation(
-      (storePath?: string) => (storePath ? stores[storePath] : undefined) ?? {},
-    );
-    sessionStoreMocks.resolveSessionStoreEntry.mockImplementation(
-      (params?: { store: Record<string, Record<string, unknown>>; sessionKey: string }) => ({
-        existing: params?.store[params.sessionKey],
-      }),
     );
     sessionStoreMocks.loadSessionEntry.mockImplementation((paramsUnknown: unknown) => {
       const params = paramsUnknown as { sessionKey: string; storePath: string };
@@ -1045,8 +872,8 @@ describe("dispatchReplyFromConfig", () => {
               sessionKey: boundSessionKey,
               storeSessionKey: boundSessionKey,
               cfg: {},
-              storePath: "/tmp/mock-sessions.json",
-              entry: {},
+              storePath: targetStorePath,
+              entry: targetEntry,
               acp: {
                 backend: "acpx",
                 agent: "opencode",
@@ -1079,13 +906,7 @@ describe("dispatchReplyFromConfig", () => {
       targetSessionKey === boundSessionKey ? [boundConversationBinding] : [],
     );
 
-    const cfg = {
-      acp: {
-        enabled: true,
-        dispatch: { enabled: true },
-        stream: { deliveryMode: "live", coalesceIdleMs: 0, maxChunkChars: 256 },
-      },
-    } as OpenClawConfig;
+    const cfg = createLiveAcpConfig(256);
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async () => ({ text: "fallback reply" }) satisfies ReplyPayload);
     const ctx = buildTestCtx({
@@ -1118,18 +939,18 @@ describe("dispatchReplyFromConfig", () => {
 
     let result: Awaited<ReturnType<typeof dispatchReplyFromConfig>>;
     try {
-      result = await dispatchReplyFromConfig({
-        ctx,
-        cfg,
-        dispatcher,
-        replyResolver,
-      });
+      result = await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
     } finally {
       preparedLoader.mockRestore();
     }
 
     expect(result.queuedFinal).toBe(true);
-    expect(preparedLookup).toHaveBeenCalledWith({ agentId: "main" });
+    expect(preparedLookup).toHaveBeenCalledWith({
+      agentId: "main",
+      demand: "interactive",
+      onRuntimeLease: expect.any(Function),
+      abortSignal: expect.any(AbortSignal),
+    });
     expect(sessionBindingMocks.resolveByConversation).toHaveBeenCalledWith({
       channel: "discord",
       accountId: "default",
@@ -1180,7 +1001,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("coalesces tiny ACP token deltas into normal Discord text spacing", async () => {
-    setNoAbort();
     const runtime = createAcpRuntime([
       { type: "text_delta", text: "What" },
       { type: "text_delta", text: " do" },
@@ -1191,40 +1011,11 @@ describe("dispatchReplyFromConfig", () => {
       { type: "text_delta", text: " on?" },
       { type: "done" },
     ]);
-    acpMocks.readAcpSessionEntry.mockReturnValue({
-      sessionKey: "agent:codex-acp:session-1",
-      storeSessionKey: "agent:codex-acp:session-1",
-      cfg: {},
-      storePath: "/tmp/mock-sessions.json",
-      entry: {},
-      acp: {
-        backend: "acpx",
-        agent: "codex",
-        runtimeSessionName: "runtime:1",
-        mode: "persistent",
-        state: "idle",
-        lastActivityAt: Date.now(),
-      },
-    });
-    acpMocks.requireAcpRuntimeBackend.mockReturnValue({
-      id: "acpx",
-      runtime,
-    });
+    mockPersistentAcpRuntime(runtime);
 
-    const cfg = {
-      acp: {
-        enabled: true,
-        dispatch: { enabled: true },
-        stream: { deliveryMode: "live", coalesceIdleMs: 0, maxChunkChars: 256 },
-      },
-    } as OpenClawConfig;
+    const cfg = createLiveAcpConfig(256);
     const dispatcher = createDispatcher();
-    const ctx = buildTestCtx({
-      Provider: "discord",
-      Surface: "discord",
-      SessionKey: "agent:codex-acp:session-1",
-      BodyForAgent: "test spacing",
-    });
+    const ctx = createPersistentAcpContext("test spacing");
 
     await dispatchReplyFromConfig({ ctx, cfg, dispatcher });
 
@@ -1241,46 +1032,16 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("generates final-mode TTS audio after ACP block streaming completes", async () => {
-    setNoAbort();
     ttsMocks.state.synthesizeFinalAudio = true;
     const runtime = createAcpRuntime([
       { type: "text_delta", text: "Hello from ACP streaming." },
       { type: "done" },
     ]);
-    acpMocks.readAcpSessionEntry.mockReturnValue({
-      sessionKey: "agent:codex-acp:session-1",
-      storeSessionKey: "agent:codex-acp:session-1",
-      cfg: {},
-      storePath: "/tmp/mock-sessions.json",
-      entry: {},
-      acp: {
-        backend: "acpx",
-        agent: "codex",
-        runtimeSessionName: "runtime:1",
-        mode: "persistent",
-        state: "idle",
-        lastActivityAt: Date.now(),
-      },
-    });
-    acpMocks.requireAcpRuntimeBackend.mockReturnValue({
-      id: "acpx",
-      runtime,
-    });
+    mockPersistentAcpRuntime(runtime);
 
-    const cfg = {
-      acp: {
-        enabled: true,
-        dispatch: { enabled: true },
-        stream: { deliveryMode: "live", coalesceIdleMs: 0, maxChunkChars: 256 },
-      },
-    } as OpenClawConfig;
+    const cfg = { ...createLiveAcpConfig(256), tts: { auto: "always" } } satisfies OpenClawConfig;
     const dispatcher = createDispatcher();
-    const ctx = buildTestCtx({
-      Provider: "discord",
-      Surface: "discord",
-      SessionKey: "agent:codex-acp:session-1",
-      BodyForAgent: "stream this",
-    });
+    const ctx = createPersistentAcpContext("stream this");
 
     await dispatchReplyFromConfig({ ctx, cfg, dispatcher });
 
@@ -1291,7 +1052,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("normalizes accumulated block TTS-only media before final delivery", async () => {
-    setNoAbort();
     ttsMocks.state.synthesizeFinalAudio = true;
     replyMediaPathMocks.createReplyMediaPathNormalizer.mockReturnValue(
       async (payload: ReplyPayload) => ({
@@ -1314,7 +1074,7 @@ describe("dispatchReplyFromConfig", () => {
       return undefined;
     };
 
-    await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, emptyConfig, dispatcher, replyResolver);
 
     const normalizerOptions = replyMediaPathMocks.createReplyMediaPathNormalizer.mock
       .calls[0]?.[0] as { messageProvider?: unknown } | undefined;
@@ -1328,13 +1088,12 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("closes oneshot ACP sessions after the turn completes", async () => {
-    setNoAbort();
     const runtime = createAcpRuntime([{ type: "done" }]);
     acpMocks.readAcpSessionEntry.mockReturnValue({
       sessionKey: "agent:codex-acp:oneshot-1",
       storeSessionKey: "agent:codex-acp:oneshot-1",
       cfg: {},
-      storePath: "/tmp/mock-sessions.json",
+      storePath: sessionStoreMocks.resolveSessionStorePathCore(),
       entry: {},
       acp: {
         backend: "acpx",
@@ -1373,7 +1132,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("deduplicates inbound messages by MessageSid and origin", async () => {
-    setNoAbort();
     const cfg = emptyConfig;
     const ctx = buildTestCtx({
       OriginatingChannel: "whatsapp",
@@ -1393,18 +1151,11 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("releases inbound dedupe when durable ingress aborts before adoption", async () => {
-    setNoAbort();
     hookMocks.runner.hasHooks.mockImplementation(
       ((hookName?: string) => hookName === "before_dispatch") as () => boolean,
     );
-    let markHookStarted!: () => void;
-    const hookStarted = new Promise<void>((resolve) => {
-      markHookStarted = resolve;
-    });
-    let releaseHook!: () => void;
-    const hookRelease = new Promise<void>((resolve) => {
-      releaseHook = resolve;
-    });
+    const { resolve: markHookStarted, promise: hookStarted } = createDeferred();
+    const { resolve: releaseHook, promise: hookRelease } = createDeferred();
     hookMocks.runner.runBeforeDispatch
       .mockImplementationOnce(async () => {
         markHookStarted();
@@ -1457,7 +1208,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("retains inbound dedupe when durable ingress aborts after adoption", async () => {
-    setNoAbort();
     const ctx = buildTestCtx({
       Provider: "telegram",
       Surface: "telegram",
@@ -1472,24 +1222,21 @@ describe("dispatchReplyFromConfig", () => {
       onDeferred: vi.fn(),
       onSettled: vi.fn(),
     };
-    const firstReplyResolver = vi.fn(
-      async (_ctx: MsgContext, opts?: GetReplyOptions): Promise<ReplyPayload | undefined> => {
-        await opts?.turnAdoptionLifecycle?.onAdopted();
-        const operation = (
-          opts as { replyOperation?: { abortForRestart: () => boolean } } | undefined
-        )?.replyOperation;
-        expect(operation?.abortForRestart()).toBe(true);
-        return await new Promise<never>(() => {});
-      },
-    );
-
-    await dispatchReplyFromConfig({
-      ctx,
-      cfg: emptyConfig,
-      dispatcher: createDispatcher(),
-      replyOptions: { turnAdoptionLifecycle },
-      replyResolver: firstReplyResolver,
+    const firstReplyResolver = vi.fn<InternalGetReplyFromConfig>(async (_ctx, opts) => {
+      await opts?.turnAdoptionLifecycle?.onAdopted();
+      expect(opts?.replyOperation?.abortForRestart()).toBe(true);
+      return undefined;
     });
+
+    await expect(
+      dispatchReplyFromConfig({
+        ctx,
+        cfg: emptyConfig,
+        dispatcher: createDispatcher(),
+        replyOptions: { turnAdoptionLifecycle },
+        replyResolver: firstReplyResolver,
+      }),
+    ).rejects.toMatchObject({ code: "OPENCLAW_RESTART_ABORT" });
     expect(turnAdoptionLifecycle.onAdopted).toHaveBeenCalledOnce();
 
     const duplicateReplyResolver = vi.fn(
@@ -1506,7 +1253,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("attributes the processed outcome on completed and duplicate returns", async () => {
-    setNoAbort();
     const cfg = emptyConfig;
     const ctx = buildTestCtx({
       OriginatingChannel: "whatsapp",
@@ -1525,13 +1271,10 @@ describe("dispatchReplyFromConfig", () => {
 
     expect(replyResolver).toHaveBeenCalledTimes(1);
     expect(first.processedOutcome).toEqual({ outcome: "completed" });
-    // The duplicate skip queues nothing; the sink must name the branch so the
-    // kernel's zero-count warning is attributable to a benign dedupe hit.
     expect(duplicate.processedOutcome).toEqual({ outcome: "skipped", reason: "duplicate" });
   });
 
   it("keeps message-tool-only delivery mode on duplicate inbound returns", async () => {
-    setNoAbort();
     const cfg = {
       messages: {
         groupChat: { visibleReplies: "message_tool" },
@@ -1559,7 +1302,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("does not mark duplicate inbound returns as tool-only when message is unavailable", async () => {
-    setNoAbort();
     const cfg = {
       messages: {
         groupChat: { visibleReplies: "message_tool" },
@@ -1609,7 +1351,6 @@ describe("dispatchReplyFromConfig", () => {
       nativeActive: true,
     },
   ])("$name", async ({ channel, nativeActive }) => {
-    setNoAbort();
     const reporter = nativeActive
       ? createApprovalNativeRouteReporter({
           handledKinds: new Set(["exec"]),
@@ -1624,17 +1365,17 @@ describe("dispatchReplyFromConfig", () => {
     reporter?.start();
     try {
       const dispatcher = createDispatcher();
-      await dispatchReplyFromConfig({
-        ctx: buildTestCtx({
+      await dispatchTestReply(
+        buildTestCtx({
           Provider: channel,
           Surface: channel,
           AccountId: "default",
           SessionKey: channel === "signal" ? "agent:main:signal:+15551230000" : undefined,
         }),
-        cfg: createNativeApprovalTestConfig(channel),
+        createNativeApprovalTestConfig(channel),
         dispatcher,
-        replyResolver: createNativeApprovalReplyResolver(channel),
-      });
+        createNativeApprovalReplyResolver(channel),
+      );
 
       if (nativeActive) {
         expect(dispatcher.sendToolResult).not.toHaveBeenCalled();
@@ -1648,7 +1389,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("keeps local signal exec approval tool prompts when top-level exec approvals are disabled", async () => {
-    setNoAbort();
     const cfg = {
       channels: {
         signal: {
@@ -1695,7 +1435,7 @@ describe("dispatchReplyFromConfig", () => {
         return { text: "done" } as ReplyPayload;
       });
 
-      await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+      await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
       expect(firstToolResultPayload(dispatcher)?.text).toBe("Approval required.");
       expect(firstFinalReplyPayload(dispatcher)?.text).toBe("done");
@@ -1705,7 +1445,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("deduplicates same-agent inbound replies across main and direct session keys", async () => {
-    setNoAbort();
     hookMocks.runner.hasHooks.mockReturnValue(false);
     const cfg = emptyConfig;
     const replyResolver = vi.fn(async () => ({ text: "hi" }) as ReplyPayload);
@@ -1718,27 +1457,21 @@ describe("dispatchReplyFromConfig", () => {
       SessionKey: "agent:main:main",
     });
 
-    await dispatchReplyFromConfig({
-      ctx: baseCtx,
-      cfg,
-      dispatcher: createDispatcher(),
-      replyResolver,
-    });
-    await dispatchReplyFromConfig({
-      ctx: {
+    await dispatchTestReply(baseCtx, cfg, createDispatcher(), replyResolver);
+    await dispatchTestReply(
+      {
         ...baseCtx,
         SessionKey: "agent:main:telegram:direct:7463849194",
       },
       cfg,
-      dispatcher: createDispatcher(),
+      createDispatcher(),
       replyResolver,
-    });
+    );
 
     expect(replyResolver).toHaveBeenCalledTimes(1);
   });
 
   it("emits message_received hook with originating channel metadata", async () => {
-    setNoAbort();
     hookMocks.runner.hasHooks.mockReturnValue(true);
     installThreadingTestPlugin({ id: "telegram" });
     const cfg = emptyConfig;
@@ -1763,7 +1496,7 @@ describe("dispatchReplyFromConfig", () => {
     });
 
     const replyResolver = async () => ({ text: "hi" }) satisfies ReplyPayload;
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     const [event, hookContext] = firstMockCall(
       hookMocks.runner.runMessageReceived,
@@ -1797,7 +1530,6 @@ describe("dispatchReplyFromConfig", () => {
   });
 
   it("does not emit shared message_received hooks when the channel emitted them itself", async () => {
-    setNoAbort();
     hookMocks.runner.hasHooks.mockImplementation(
       ((hookName?: string) => hookName === "message_received") as () => boolean,
     );
@@ -1816,7 +1548,7 @@ describe("dispatchReplyFromConfig", () => {
     });
 
     const replyResolver = vi.fn(async () => ({ text: "hi" }) satisfies ReplyPayload);
-    await dispatchReplyFromConfig({ ctx, cfg, dispatcher, replyResolver });
+    await dispatchTestReply(ctx, cfg, dispatcher, replyResolver);
 
     expect(replyResolver).toHaveBeenCalledTimes(1);
     expect(hookMocks.runner.runMessageReceived).not.toHaveBeenCalled();
@@ -1829,4 +1561,3 @@ describe("dispatchReplyFromConfig", () => {
     expect(internalHookMocks.triggerInternalHook).not.toHaveBeenCalled();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

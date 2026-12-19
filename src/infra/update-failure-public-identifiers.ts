@@ -9,7 +9,6 @@ type PublicFailureIdentifiers = Pick<
   "check" | "code" | "pluginId" | "errorName"
 >;
 
-// Fixed labels emitted by the canary, finalizer, package runner, and service verifier.
 const NATIVE_CHECKS = new Set<string>([
   ...UPDATE_RUN_PHASES,
   ...CANARY_CHECKS,
@@ -35,6 +34,8 @@ const NATIVE_CHECKS = new Set<string>([
   "gateway-recovery",
   "node-runtime",
   "managed-service",
+  "managed-service-runtime",
+  "managed-service-ownership",
   "managed-service-preflight",
   "package-install",
   "package-swap",
@@ -59,7 +60,6 @@ function loadPublicPluginIds(): Promise<ReadonlySet<string>> {
     import("../plugins/official-external-plugin-bundled-catalogs.js"),
     import("../plugins/official-external-plugin-catalog-source.js"),
   ]).then(([catalogs, identities]) => {
-    // Installation directories can contain private extensions; only shipped catalogs establish public IDs.
     const ids = new Set<string>();
     for (const entry of catalogs.BUNDLED_OFFICIAL_EXTERNAL_PLUGIN_CATALOG_ENTRIES) {
       const id = identities.resolveOfficialExternalPluginId(entry);
@@ -79,21 +79,17 @@ function loadPublicDoctorCheckIds(): Promise<ReadonlySet<string>> {
   return publicDoctorCheckIds;
 }
 
-/** Capture catalogs before an interactive update can replace their code. */
 export async function preparePublicUpdateFailureIdentifiers(): Promise<void> {
   await Promise.allSettled([loadPublicDoctorCheckIds(), loadPublicPluginIds()]);
 }
 
-/** Only source-defined public identities leave the local diagnostic report. */
 export async function projectPublicUpdateFailureIdentifiers(
   fact: PublicFailureIdentifiers,
 ): Promise<PublicFailureIdentifiers> {
-  // Admission failures use their reason code as the check ID.
   const nativeCheck =
     NATIVE_CHECKS.has(fact.check) ||
     resolvePublicUpdateStepId(fact.check) === fact.check ||
     isPublicUpdateFailureCode(fact.check);
-  // Unavailable metadata cannot establish that an identifier is public.
   const [doctorIds, pluginIds] = await Promise.all([
     nativeCheck ? undefined : loadPublicDoctorCheckIds().catch(() => undefined),
     fact.pluginId ? loadPublicPluginIds().catch(() => undefined) : undefined,

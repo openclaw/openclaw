@@ -1,50 +1,105 @@
-import { stripMemoryAnnotationCarriers } from "../../packages/memory-host-sdk/src/host/curated-annotations.js";
-import {
-  isAutomaticMemoryEntryEligible,
-  type MemoryProviderStatus,
-  type MemorySearchResult,
-} from "../memory-host-sdk/host/types.js";
-import { assertMemoryCallerCurrent } from "./memory-audience.js";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
+import { assertMemoryCallerCurrent, prepareMemoryCallerRead } from "./memory-audience.js";
 import type {
-  MemoryCallerContext,
-  MemoryProviderHandle,
-  MemoryProviderOpenParams,
-  MemoryProviderOpenResult,
-  MemorySearchHit,
-  MemorySearchPage,
   MemoryCitation,
+  MemoryProviderHandle,
   MemoryReference,
-} from "./memory-provider-types.js";
+  MemorySearchPage,
+  MemoryStoreRequest,
+} from "./memory-provider-runtime-types.js";
+import type { MemoryCallerContext } from "./memory-provider-types.js";
 import { getPluginValueInstance, runPluginCleanup } from "./plugin-instance-scope.js";
-import type { MemoryPluginRuntime } from "./registry-contribution-types.js";
 
-/** Recheck both caller and provider lifetime after every asynchronous boundary. */
+const refreshHandoffs = new WeakMap<
+  MemoryProviderHandle,
+  (onStarted: () => void) => Promise<void>
+>();
+
+export function refreshMemoryProviderWithHandoff(
+  provider: MemoryProviderHandle,
+  onStarted: () => void,
+): Promise<void> {
+  const refresh = refreshHandoffs.get(provider);
+  if (!refresh) {
+    throw new Error("memory refresh requires a bound provider handle");
+  }
+  return refresh(onStarted);
+}
+
+const MAX_MEMORY_STORE_TEXT = 64 * 1024;
+const MAX_MEMORY_STORE_EXCERPT = 16 * 1024;
+const MAX_MEMORY_STORE_FIELD = 1000;
+
+function assertOptionalStoreString(value: unknown, field: string, maxChars: number) {
+  if (value === undefined) {
+    return;
+  }
+  if (typeof value !== "string") {
+    throw new Error(`memory store ${field} must be a string`);
+  }
+  if (value.length > maxChars) {
+    throw new Error(`memory store ${field} exceeds ${maxChars} characters`);
+  }
+}
+
+function assertMemoryStoreRequest(request: MemoryStoreRequest) {
+  if (typeof request?.text !== "string" || !request.text.trim()) {
+    throw new Error("memory store requires non-empty text");
+  }
+  if (request.text.length > MAX_MEMORY_STORE_TEXT) {
+    throw new Error(`memory store text exceeds ${MAX_MEMORY_STORE_TEXT} characters`);
+  }
+  if (request.tags !== undefined && !request.tags.every((tag) => typeof tag === "string")) {
+    throw new Error("memory store tags must be strings");
+  }
+  assertOptionalStoreString(request.title, "title", MAX_MEMORY_STORE_TEXT);
+  assertOptionalStoreString(request.excerpt, "excerpt", MAX_MEMORY_STORE_EXCERPT);
+  assertOptionalStoreString(request.kind, "kind", MAX_MEMORY_STORE_FIELD);
+  assertOptionalStoreString(request.subject, "subject", MAX_MEMORY_STORE_FIELD);
+  assertOptionalStoreString(request.attribution, "attribution", MAX_MEMORY_STORE_FIELD);
+}
+
 export function bindMemoryProvider(
   provider: MemoryProviderHandle,
   providerId: string,
   context: MemoryCallerContext,
   runtimeOwner?: object,
+  options?: { readOnly?: boolean },
 ): MemoryProviderHandle {
   let closed = false;
   const instance =
     getPluginValueInstance(provider) ??
     (runtimeOwner ? getPluginValueInstance(runtimeOwner) : undefined);
-  const assertCurrent = () => {
+  const assertCurrent = (admitting: boolean) => {
     if (closed) {
       throw new Error("memory provider handle is closed");
     }
     assertMemoryCallerCurrent(context);
     if (
       instance &&
-      (!instance.acceptingCalls || instance.owner?.revoked || instance.lifecycle.signal.aborted)
+      ((admitting && !instance.acceptingCalls) ||
+        instance.owner?.revoked ||
+        instance.lifecycle.signal.aborted)
     ) {
       throw new Error("memory provider instance is no longer current");
     }
   };
   const invoke = async <T>(run: () => Promise<T>): Promise<T> => {
-    assertCurrent();
+    using phases = observeDiagnosticsTimelinePhases("memory.provider-call.authority");
+    const before = prepareMemoryCallerRead(context);
+    if (before) {
+      await racePromiseWithAbortSignal(before, context.signal);
+    }
+    assertCurrent(true);
+    phases.mark("memory.provider-call.execute");
     const result = await run();
-    assertCurrent();
+    phases.mark("memory.provider-call.revalidate");
+    const after = prepareMemoryCallerRead(context);
+    if (after) {
+      await racePromiseWithAbortSignal(after, context.signal);
+    }
+    assertCurrent(false);
     return result;
   };
   const assertReference = (reference: MemoryReference) => {
@@ -70,6 +125,7 @@ export function bindMemoryProvider(
     ...provider.capabilities,
     sources: Object.freeze([...provider.capabilities.sources]),
     candidates: Object.freeze([...provider.capabilities.candidates]),
+    ...(provider.store ? { store: true } : {}),
   });
   const assertSearchCapabilities = (request: Parameters<MemoryProviderHandle["search"]>[0]) => {
     const unsupportedSource = request.sources?.find(
@@ -87,7 +143,15 @@ export function bindMemoryProvider(
       throw new Error("memory provider does not support the project filter capability");
     }
   };
-  return {
+  const refresh = provider.refresh
+    ? (onStarted?: () => void) =>
+        invoke(() => {
+          const pending = provider.refresh!();
+          onStarted?.();
+          return pending;
+        })
+    : undefined;
+  const bound: MemoryProviderHandle = {
     capabilities,
     search: (request) =>
       invoke(async () => {
@@ -122,161 +186,35 @@ export function bindMemoryProvider(
           },
         }
       : {}),
-    ...(provider.refresh ? { refresh: () => invoke(() => provider.refresh!()) } : {}),
+    ...(refresh ? { refresh: () => refresh() } : {}),
+    ...(provider.store
+      ? {
+          store: (request: MemoryStoreRequest) =>
+            invoke(async () => {
+              if (options?.readOnly) {
+                throw new Error("memory provider lease opened for status is read-only");
+              }
+              assertMemoryStoreRequest(request);
+              const result = await provider.store!(request);
+              if (result.status === "stored") {
+                assertReference(result.reference);
+              } else if (result.status !== "rejected" || typeof result.reason !== "string") {
+                throw new Error("memory provider returned an invalid store result");
+              }
+              return result;
+            }),
+        }
+      : {}),
     async close() {
       if (closed) {
         return;
       }
       closed = true;
-      // Lease release is teardown and must remain possible after caller revocation.
       await runPluginCleanup(provider, () => provider.close());
     },
   };
-}
-
-// Health reaches every operator.read caller; host filesystem layout stays with local status tools.
-function redactLegacyHealthDetails(status: MemoryProviderStatus) {
-  const { workspaceDir: _workspaceDir, dbPath: _dbPath, extraPaths: _extraPaths, ...rest } = status;
-  if (!rest.vector) {
-    return rest;
+  if (refresh) {
+    refreshHandoffs.set(bound, refresh);
   }
-  const { extensionPath: _extensionPath, ...vector } = rest.vector;
-  return { ...rest, vector };
-}
-
-/** Translate the legacy contract without mutating managers or changing their receiver. */
-export async function adaptLegacyMemoryProvider(
-  runtime: MemoryPluginRuntime,
-  providerId: string,
-  params: MemoryProviderOpenParams,
-): Promise<MemoryProviderOpenResult> {
-  const result = await runtime.getMemorySearchManager({
-    cfg: params.cfg,
-    agentId: params.agentId,
-    purpose: params.purpose,
-  });
-  const manager = result.manager;
-  if (!manager) {
-    return { provider: null, error: result.error };
-  }
-  const { context } = params;
-  const session = context.authority.kind === "session" ? context.authority : undefined;
-  const assertCurrent = () => {
-    context.assertCurrent();
-    context.signal?.throwIfAborted();
-  };
-  const authorize = async (hits: MemorySearchResult[]) => {
-    assertCurrent();
-    const authorized = runtime.authorizeSearchHits
-      ? await runtime.authorizeSearchHits({
-          cfg: params.cfg,
-          agentId: params.agentId,
-          requesterSessionKey: session?.sessionKey,
-          // Host and operator callers act for the opened agent without a session, as
-          // `memory.search` v1 and Memory Wiki did; session callers keep requester visibility
-          // plus any recall pass their host granted.
-          sandboxed: session?.sandboxed ?? false,
-          trustedAgentScope: !session,
-          conversationRecall: session?.conversationRecall,
-          hits,
-        })
-      : hits.filter((hit) => hit.source !== "sessions");
-    assertCurrent();
-    return authorized;
-  };
-  const convert = (hit: MemorySearchResult): MemorySearchHit => {
-    const reference = { providerId, id: hit.path, fragment: `L${hit.startLine}-L${hit.endLine}` };
-    const projectKeys = hit.projectKey
-      ?.split(";")
-      .map((key) => key.trim())
-      .filter(Boolean);
-    return {
-      reference,
-      excerpt: stripMemoryAnnotationCarriers(hit.snippet),
-      score: hit.score,
-      source: hit.source,
-      citations: [
-        {
-          label: hit.citation ?? `${hit.path}#L${hit.startLine}-L${hit.endLine}`,
-          reference,
-          startLine: hit.startLine,
-          endLine: hit.endLine,
-        },
-      ],
-      automaticRecall: {
-        // A project annotation without a usable key never matches an active project.
-        eligible:
-          hit.source === "memory" &&
-          isAutomaticMemoryEntryEligible(hit) &&
-          projectKeys?.length !== 0,
-        projectKeys,
-        triggers: hit.triggers,
-        importance: hit.importance,
-      },
-    };
-  };
-  // Automatic recall consumers keep their legacy manager paths, so the adapter enumerates no candidates.
-  const provider: MemoryProviderHandle = {
-    capabilities: {
-      sources: ["memory", "sessions"],
-      pagination: false,
-      candidates: [],
-      projectFilter: true,
-    },
-    async search(request) {
-      if (request.cursor !== undefined) {
-        throw new Error("legacy memory search does not support cursors");
-      }
-      if (typeof manager.search !== "function") {
-        throw new Error("memory runtime manager must implement search");
-      }
-      const { query, cursor: _cursor, activeProjectKeys, ...options } = request;
-      const hits = await manager.search(query, {
-        ...options,
-        activeProjectKeys: activeProjectKeys ? [...activeProjectKeys] : undefined,
-        sessionKey: session?.sessionKey,
-        signal: context.signal,
-      });
-      return { hits: (await authorize(hits)).map(convert), coverage: "complete" };
-    },
-    async get(request) {
-      // readFile is the legacy provider's read authorization boundary, including
-      // virtual paths. Search visibility cannot grant a read or replace that policy.
-      if (typeof manager.readFile !== "function") {
-        throw new Error("memory runtime manager must implement readFile");
-      }
-      const read = await manager.readFile({
-        relPath: request.reference.id,
-        from: request.from,
-        lines: request.lines,
-      });
-      if (read.status === "not_found") {
-        return { status: "not_found" };
-      }
-      return {
-        status: "ok",
-        reference: { providerId, id: read.path },
-        text: read.text,
-        truncated: read.truncated,
-        from: read.from,
-        lines: read.lines,
-        nextFrom: read.nextFrom,
-      };
-    },
-    async health() {
-      const status = manager.status();
-      return {
-        status: status.lastSyncError ? "degraded" : "ready",
-        message: status.lastSyncError,
-        details: { legacy: redactLegacyHealthDetails(status) },
-      };
-    },
-    ...(manager.sync ? { refresh: () => manager.sync!({ reason: "provider-refresh" }) } : {}),
-    async close() {
-      if (params.purpose === "cli" || params.purpose === "status") {
-        await runPluginCleanup(manager, () => manager.close?.());
-      }
-    },
-  };
-  return { provider };
+  return bound;
 }

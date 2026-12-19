@@ -4,38 +4,73 @@ import { resolveRuntimeFacadeModuleLocation } from "../../../plugin-sdk/facade-r
 import type { PluginStateNativeBindingCodec } from "../../../plugin-state/plugin-state-native-binding.types.js";
 import { capturePluginStateNativeBindingStore } from "../../../plugin-state/plugin-state-store.native-binding.js";
 import { validateKey } from "../../../plugin-state/plugin-state-store.validation.js";
+import { warnPluginSdkDeprecation } from "../../../plugins/sdk-deprecation.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { AgentHarnessSessionDeletionMutation } from "../types.js";
 import {
   createNativeSessionBindingLeases,
+  createNativeSessionBindingLeasesV2,
   type NativeSessionBindingLeaseConfig,
   type NativeSessionBindingLeaseOptions,
   type NativeSessionBindingRecord,
   type NativeSessionBindingStateStore,
+  type NativeSessionBindingStateStoreV2,
 } from "./binding-leases.js";
+import { createNativeSessionBindingMemorySettlement } from "./binding-memory-settlement.js";
 import {
   bindNativeSessionDeletionParticipant,
   type NativeSessionDeletionParticipant,
 } from "./deletion-participant.js";
 
-/** Shared binding coordination; backend callbacks retain native ownership and retention policy. */
+/**
+ * @deprecated Use createNativeSessionBindingLifecycleV2. Supported through 2026-12-31. Removal in the first January 2027 stable release.
+ */
 export function createNativeSessionBindingLifecycle<TRecord extends NativeSessionBindingRecord>(
   state: NativeSessionBindingStateStore<TRecord>,
   options: NativeSessionBindingLifecycleOptions<TRecord>,
 ) {
-  const leases = createNativeSessionBindingLeases(state, options);
+  warnPluginSdkDeprecation({
+    family: "native-session-binding",
+    method: "createNativeSessionBindingLifecycle",
+    replacement: "createNativeSessionBindingLifecycleV2",
+    compatibility:
+      "The legacy adapter retains synchronous transaction-local mutation and settlement.",
+  });
+  return createNativeSessionBindingLifecycleOwner({ version: 1, state }, options);
+}
+
+export function createNativeSessionBindingLifecycleV2<TRecord extends NativeSessionBindingRecord>(
+  state: NativeSessionBindingStateStoreV2<TRecord>,
+  options: NativeSessionBindingLifecycleOptions<TRecord> & {
+    workerCodec: PluginStateNativeBindingCodec;
+  },
+) {
+  return createNativeSessionBindingLifecycleOwner({ version: 2, state }, options);
+}
+
+function createNativeSessionBindingLifecycleOwner<TRecord extends NativeSessionBindingRecord>(
+  source:
+    | { version: 1; state: NativeSessionBindingStateStore<TRecord> }
+    | { version: 2; state: NativeSessionBindingStateStoreV2<TRecord> },
+  options: NativeSessionBindingLifecycleOptions<TRecord>,
+) {
+  const { state } = source;
+  const leases =
+    source.version === 1
+      ? createNativeSessionBindingLeases(source.state, options)
+      : createNativeSessionBindingLeasesV2(source.state, options);
   const exclusiveContext = new AsyncLocalStorage<boolean>();
   let activeMutations = 0;
   let pendingExclusiveOperations = 0;
   let exclusiveTail = Promise.resolve();
-  let mutationsDrained: (() => void)[] = [];
+  let mutationsDrained: (() => void) | undefined;
 
   const waitForMutations = async (): Promise<void> => {
     if (activeMutations === 0) {
       return;
     }
     await new Promise<void>((resolve) => {
-      mutationsDrained.push(resolve);
+      mutationsDrained = resolve;
     });
   };
 
@@ -43,8 +78,6 @@ export function createNativeSessionBindingLifecycle<TRecord extends NativeSessio
     if (exclusiveContext.getStore() === true) {
       return await run();
     }
-    // Exclusive native operations require one stable ownership snapshot. Late
-    // callers cannot attach bindings after that operation has begun.
     if (pendingExclusiveOperations > 0) {
       throw new Error(options.errors.mutationBlocked);
     }
@@ -55,10 +88,8 @@ export function createNativeSessionBindingLifecycle<TRecord extends NativeSessio
       activeMutations -= 1;
       if (activeMutations === 0) {
         const drained = mutationsDrained;
-        mutationsDrained = [];
-        for (const resolve of drained) {
-          resolve();
-        }
+        mutationsDrained = undefined;
+        drained?.();
       }
     }
   };
@@ -101,7 +132,7 @@ export function createNativeSessionBindingLifecycle<TRecord extends NativeSessio
       store?.options.pluginId === options.workerCodec
         ? options.workerCodec
         : undefined;
-    const source =
+    const workerSource =
       workerCodec && store
         ? captureOpenClawStateWorkerContext({ env: store.options.env })
         : undefined;
@@ -119,7 +150,12 @@ export function createNativeSessionBindingLifecycle<TRecord extends NativeSessio
       value?: Omit<TRecord, "lease">,
       owner?: ReturnType<typeof leases.owner>,
     ) => {
-      if (!store || !source || !workerCodec || !source.admission.identity.key.startsWith("file:")) {
+      if (
+        !store ||
+        !workerSource ||
+        !workerCodec ||
+        !workerSource.admission.identity.key.startsWith("file:")
+      ) {
         return mutation;
       }
       const custody = new Set<object>();
@@ -144,10 +180,10 @@ export function createNativeSessionBindingLifecycle<TRecord extends NativeSessio
           rollbackChanged: options.errors.rollbackChanged,
           predicate: owner ? { kind: "leased", token: owner.token, value } : { kind: "absent" },
         },
-        source: source.admission.identity,
+        source: workerSource.admission.identity,
         assertCurrent() {
-          source.admission.assertCurrent();
-          source.maintenanceScope?.assertAdmission();
+          workerSource.admission.assertCurrent();
+          workerSource.maintenanceScope?.assertAdmission();
           store.assertCurrent?.();
           deletion.assertCurrent();
           if (owner?.failure || owner?.phase === "closed") {
@@ -177,21 +213,54 @@ export function createNativeSessionBindingLifecycle<TRecord extends NativeSessio
           }
         },
       };
+      if (source.version === 2) {
+        participant.memoryMutation = createNativeSessionBindingMemorySettlement({
+          plan: participant.binding!,
+          context: workerSource,
+          env: store.options.env,
+          readRecord: options.readRecord,
+          participant,
+        });
+      }
       return bindNativeSessionDeletionParticipant(mutation, participant);
     };
-    const deleteIf = state.deleteIf?.bind(state);
-    if (!deleteIf) {
+    if (
+      source.version === 2 &&
+      (!store || !workerSource || !workerSource.admission.identity.key.startsWith("file:"))
+    ) {
+      throw new Error("Native session binding deletion requires a worker-owned plugin-state store");
+    }
+    const legacyState = source.version === 1 ? source.state : undefined;
+    const deleteIf = legacyState?.deleteIf?.bind(legacyState);
+    if (legacyState && !deleteIf) {
       throw new Error(options.errors.conditionalDeletionRequired);
     }
+    const workerMutation: AgentHarnessSessionDeletionMutation = {
+      commit() {
+        throw new Error(
+          "Native session binding deletion must commit through its worker participant",
+        );
+      },
+      rollback() {
+        throw new Error(
+          "Native session binding deletion must roll back through its worker participant",
+        );
+      },
+    };
     return await withMutation(async () => {
       deletion.assertCurrent();
-      if (state.lookup(key) === undefined) {
+      const initial = await state.lookup(key);
+      deletion.assertCurrent();
+      if (initial === undefined) {
+        if (!legacyState) {
+          return await run(undefined, bindParticipant(workerMutation));
+        }
         let active = true;
         try {
           const mutation: AgentHarnessSessionDeletionMutation = {
             commit() {
               deletion.assertCurrent();
-              if (!active || state.lookup(key) !== undefined) {
+              if (!active || legacyState.lookup(key) !== undefined) {
                 throw new Error(options.errors.deletionChanged);
               }
             },
@@ -206,12 +275,16 @@ export function createNativeSessionBindingLifecycle<TRecord extends NativeSessio
         key,
         async () => {
           const owner = leases.owner(key)!;
-          const stored = options.readRecord(state.lookup(key));
+          const stored = options.readRecord(await state.lookup(key));
+          deletion.assertCurrent();
           deletion.assertRecordCurrent(stored);
           if (!stored) {
             throw new Error(options.errors.deletionChanged);
           }
           const { lease: _lease, ...expectedValue } = stored;
+          if (!legacyState) {
+            return await run(stored, bindParticipant(workerMutation, expectedValue, owner));
+          }
           let deleted: TRecord | undefined;
           let active = true;
           const assertActive = () => {
@@ -228,7 +301,7 @@ export function createNativeSessionBindingLifecycle<TRecord extends NativeSessio
                   return;
                 }
                 let removed: TRecord | undefined;
-                const applied = deleteIf(key, (raw) => {
+                const applied = deleteIf!(key, (raw) => {
                   const parsed = options.readRecord(raw);
                   const { lease, ...value } = parsed ?? {};
                   if (
@@ -238,9 +311,6 @@ export function createNativeSessionBindingLifecycle<TRecord extends NativeSessio
                   ) {
                     return false;
                   }
-                  // Renewal can finish while synchronous deletion awaits admission.
-                  // Compare ownership and payload in this transaction, retaining the
-                  // exact removed row for rollback rather than a pre-wait snapshot.
                   removed = raw;
                   return true;
                 });
@@ -248,8 +318,6 @@ export function createNativeSessionBindingLifecycle<TRecord extends NativeSessio
                   throw new Error(options.errors.deletionChanged);
                 }
                 deleted = removed;
-                // The host commits synchronously after removal; heartbeat
-                // renewal must not recreate a row during artifact publication.
                 owner.phase = "deleted";
               },
               rollback() {
@@ -264,7 +332,7 @@ export function createNativeSessionBindingLifecycle<TRecord extends NativeSessio
                     expiresAt: Date.now() + options.lease.staleMs,
                   },
                 };
-                if (!state.registerIfAbsent(key, restored)) {
+                if (!legacyState.registerIfAbsent(key, restored)) {
                   throw new Error(options.errors.rollbackChanged);
                 }
                 deleted = undefined;
@@ -282,7 +350,7 @@ export function createNativeSessionBindingLifecycle<TRecord extends NativeSessio
   };
 
   return {
-    captureLeaseAssertion: leases.captureLeaseAssertion,
+    captureLeaseAssertion: leases.captureLeaseAssertion.bind(leases),
     transact: leases.transact,
     withLease: leases.withLease,
     hasLease: leases.hasLease,
@@ -296,7 +364,6 @@ type NativeSessionBindingLifecycleOptions<TRecord extends NativeSessionBindingRe
   NativeSessionBindingLeaseConfig<TRecord>,
   "errors"
 > & {
-  /** Only bundled, audited codecs qualify for the worker storage participant. */
   workerCodec?: PluginStateNativeBindingCodec;
   errors: NativeSessionBindingLeaseConfig<TRecord>["errors"] & {
     mutationBlocked: string;
@@ -315,4 +382,5 @@ type NativeSessionBindingDeletionOptions<TRecord extends NativeSessionBindingRec
 export type {
   NativeSessionBindingLeaseOptions,
   NativeSessionBindingStateStore,
+  NativeSessionBindingStateStoreV2,
 } from "./binding-leases.js";

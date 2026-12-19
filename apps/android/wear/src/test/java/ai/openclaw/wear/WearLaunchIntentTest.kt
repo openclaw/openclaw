@@ -56,6 +56,26 @@ class WearLaunchIntentTest {
   }
 
   @Test
+  fun assistantLaunchStartsOnVoiceOnce() {
+    for (action in listOf(Intent.ACTION_ASSIST, Intent.ACTION_VOICE_COMMAND)) {
+      val intent = Intent(action)
+
+      assertEquals(WearLaunchTarget.Voice, WearLaunchState.initial(intent).initialTarget)
+      assertEquals(WearLaunchTarget.Chat, WearLaunchState.initial(intent).initialTarget)
+    }
+  }
+
+  @Test
+  fun cancelledReplyOpensChatPickerOnColdAndWarmLaunch() {
+    fun intent() = Intent().putExtra(extraWearLaunchTarget, WearLaunchTarget.ChooseChat.rawValue)
+
+    assertEquals(WearLaunchTarget.ChooseChat, WearLaunchState.initial(intent()).navigationRequest?.target)
+    assertEquals(WearLaunchTarget.ChooseChat, WearLaunchState().next(intent()).navigationRequest?.target)
+    assertEquals(WearHomePage.Voice, wearLaunchPage(WearLaunchTarget.ChooseChat, realtimeActive = true))
+    assertEquals(WearHomePage.Chat, wearLaunchPage(WearLaunchTarget.ChooseChat, realtimeActive = false))
+  }
+
+  @Test
   fun launchTargetsAreConsumedOnce() {
     val intent = Intent().putExtra(extraWearLaunchTarget, WearLaunchTarget.Voice.rawValue)
 

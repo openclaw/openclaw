@@ -1,13 +1,14 @@
-// The journal owns both sides of each preparation rename, including lost acknowledgements.
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { requireDirectorySync, syncDirectory } from "./directory-durability.js";
-import { hasErrnoCode } from "./errors.js";
+import { requireDirectorySync, syncDirectory, syncDirectorySync } from "./directory-durability.js";
+import { ignoreMissingPath } from "./errno.js";
+import { formatErrorMessage } from "./errors.js";
 import {
   packageActivationIdentity,
   resolvePackageActivationHelper,
   resolvePackageActivationControl,
+  resolvePackageActivationJournalPath,
   type PackageActivationJournal,
   type PackageActivationRecord,
 } from "./package-update-activation-journal.js";
@@ -16,10 +17,7 @@ export function packageActivationIdentityOrAbsent(file: string, directory: boole
   try {
     return packageActivationIdentity(file, directory);
   } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return null;
-    }
-    throw error;
+    return ignoreMissingPath(error) ?? null;
   }
 }
 
@@ -53,8 +51,6 @@ export function inspectPackageActivationCustody(anchor: string, record: PackageA
     }
     const source = packageActivationIdentityOrAbsent(entry.source, entry.name !== "helper");
     const target = packageActivationIdentityOrAbsent(destination, entry.name !== "helper");
-    // First use publishes the complete control directory in one rename; its
-    // helper is already resident, unlike every later journal-owned transfer.
     const resident = entry.name === "helper" && entry.source === destination;
     if (
       resident &&
@@ -99,8 +95,6 @@ export async function completePackageActivationCustody(
     return;
   }
   const entries = inspectPackageActivationCustody(anchor, record);
-  // Reconcile a first-use control publication whose rename acknowledgement was
-  // lost before its parents were persisted. Do this before any journal writes.
   const control = resolvePackageActivationControl(anchor);
   for (const directory of new Set([
     control,
@@ -146,8 +140,6 @@ export async function completePackageActivationCustody(
       }
       await fsp.rename(entry.source, entry.destination);
     }
-    // An observed rename is not durable until both directory entries are
-    // synchronized, including when resuming an already-moved transfer.
     for (const directory of new Set([
       path.dirname(entry.source),
       path.dirname(entry.destination),
@@ -181,113 +173,82 @@ export async function completePackageActivationCustody(
   journal.transition(record, "prepared", null, assertCurrent);
 }
 
-export async function supersedePackageActivationCustody(
+export function settlePackageActivationCustody(params: {
+  anchor: string;
+  journal: PackageActivationJournal;
+  record: PackageActivationRecord;
+  settlement: Extract<NonNullable<PackageActivationRecord["intent"]>, { settled: boolean }>;
+  assertCurrent: () => void;
+  assertArchiveCurrent?: () => void;
+  onSettled?: () => void;
+}) {
+  const { anchor, journal, settlement, assertCurrent } = params;
+  const record = journal.transition(
+    params.record,
+    "superseded",
+    { ...settlement, settled: true },
+    assertCurrent,
+  );
+  params.onSettled?.();
+  const warning = archivePackageActivationCustody(
+    anchor,
+    journal,
+    record,
+    params.assertArchiveCurrent ?? assertCurrent,
+  );
+  return {
+    record,
+    warning: `${settlement.detail ?? settlement.kind}. ${warning ?? `Preserved at ${anchor}.superseded-${record.descriptor.operationId}`}`,
+    archiveWarning: warning,
+  };
+}
+
+export function archivePackageActivationCustody(
   anchor: string,
   journal: PackageActivationJournal,
-  initial: PackageActivationRecord,
-  assertion: () => void,
-  settlement:
-    | { kind: "publication-settled-external-change"; detail: string }
-    | {
-        kind:
-          | "superseded-by-manual-install"
-          | "recovery-lease-identity-changed"
-          | "recovery-lease-missing";
-        detail?: string;
-      },
+  record: PackageActivationRecord,
+  assertCurrent: () => void,
 ) {
-  let record = initial;
-  const descriptor = record.descriptor;
-  const live = descriptor.authority.installKey;
-  const replacementIdentity = packageActivationIdentity(live, true);
-  if (
-    settlement.kind === "superseded-by-manual-install" &&
-    [descriptor.previous.identity, descriptor.candidate.identity].includes(replacementIdentity)
-  ) {
-    throw new Error("A recorded package generation still requires its original recovery.");
-  }
-  const retained = `${anchor}.superseded-${descriptor.operationId}`;
-  const assertSupersession = () => {
-    assertion();
-    journal.assertCurrent(record);
-    if (packageActivationIdentity(live, true) !== replacementIdentity) {
-      throw new Error("The installed package changed during recovery settlement.");
-    }
-  };
-  const transfers = [
-    { source: anchor, target: retained, identity: descriptor.anchorIdentity, directory: true },
-    {
-      source: resolvePackageActivationHelper(anchor),
-      target: path.join(retained, "recovery.mjs"),
-      identity: descriptor.helperIdentity,
-      directory: false,
-    },
-  ];
-  const inspectTransfer = (entry: (typeof transfers)[number]) => {
-    assertSupersession();
-    const source = packageActivationIdentityOrAbsent(entry.source, entry.directory);
-    const target = packageActivationIdentityOrAbsent(entry.target, entry.directory);
-    if (source === null && target === entry.identity && record.phase === "superseded") {
-      return true;
-    }
-    if (source !== entry.identity || target !== null) {
-      throw new Error(
-        "Superseded package recovery artifacts changed or collide with the retained copy.",
-      );
-    }
-    return false;
-  };
-  for (const entry of transfers) {
-    inspectTransfer(entry);
-  }
-  if (settlement.kind === "publication-settled-external-change") {
-    // A lost launcher rename acknowledgement must be durable before disarming recovery.
-    assertSupersession();
-    const outcome = await syncDirectory(descriptor.binDir);
-    assertSupersession();
-    requireDirectorySync(outcome, "Package settlement launcher directory");
-  }
-  if (record.phase !== "superseded" || record.intent?.kind !== settlement.kind) {
-    // Disarm even an old sealed helper before moving evidence. No old package
-    // or launcher is restored over the operator's manual installation.
-    record = journal.transition(
-      record,
-      "superseded",
-      {
-        ...settlement,
-        replacementIdentity,
-        settled: false,
-      },
-      assertSupersession,
-    );
-  }
-  for (const entry of transfers) {
-    if (!inspectTransfer(entry)) {
-      await fsp.rename(entry.source, entry.target);
-    }
-    for (const directory of new Set([path.dirname(entry.source), path.dirname(entry.target)])) {
-      assertSupersession();
-      if (!inspectTransfer(entry)) {
-        throw new Error("Superseded package recovery transfer is incomplete.");
+  const retained = `${anchor}.superseded-${record.descriptor.operationId}`;
+  try {
+    journal.archiveSettled(record, assertCurrent);
+    const descriptor = record.descriptor;
+    const stage = path.resolve(descriptor.originalStageRoot, "../../..");
+    if (
+      record.intent?.kind === "recovery-lease-missing" &&
+      record.intent.replacementIdentity === descriptor.previous.identity &&
+      record.publications.length === 0 &&
+      path.dirname(stage) === path.dirname(anchor) &&
+      path.basename(stage).startsWith(".openclaw.update-stage-") &&
+      descriptor.originalStageRoot ===
+        path.join(stage, "lib/node_modules", path.basename(descriptor.authority.installKey)) &&
+      fs.lstatSync(stage, { throwIfNoEntry: false })
+    ) {
+      const stageArchive = path.join(retained, "update-stage");
+      assertCurrent();
+      const candidateSource = descriptor.preparation.find((entry) => entry.name === "candidate")!;
+      if (
+        fs.realpathSync(stage) !== stage ||
+        !fs.lstatSync(stage).isDirectory() ||
+        fs.lstatSync(stageArchive, { throwIfNoEntry: false }) ||
+        packageActivationIdentity(path.dirname(descriptor.originalStageRoot), "parent") !==
+          candidateSource.sourceParentIdentity
+      ) {
+        throw new Error("Recorded package update stage changed before archival.");
       }
-      requireDirectorySync(await syncDirectory(directory), "Superseded package recovery");
+      fs.renameSync(stage, stageArchive);
+      for (const directory of [path.dirname(stage), retained]) {
+        assertCurrent();
+        requireDirectorySync(syncDirectorySync(directory), "Package update stage archive");
+      }
     }
-    assertSupersession();
-    inspectTransfer(entry);
+  } catch (error) {
+    assertCurrent();
+    if (fs.lstatSync(resolvePackageActivationJournalPath(anchor), { throwIfNoEntry: false })) {
+      journal.assertCurrent(record);
+    }
+    return `Closed recovery evidence could not be fully archived at ${retained}: ${formatErrorMessage(error)}`;
   }
-  if (
-    record.intent?.kind !== "superseded-by-manual-install" &&
-    record.intent?.kind !== "recovery-lease-identity-changed" &&
-    record.intent?.kind !== "publication-settled-external-change" &&
-    record.intent?.kind !== "recovery-lease-missing"
-  ) {
-    throw new Error("Package supersession fact is missing.");
-  }
-  record = journal.transition(
-    record,
-    "superseded",
-    { ...record.intent, settled: true },
-    assertSupersession,
-  );
-  return retained;
+  assertCurrent();
+  return undefined;
 }

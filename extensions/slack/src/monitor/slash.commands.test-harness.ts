@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import type { ChatCommandDefinition } from "openclaw/plugin-sdk/command-auth-native";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { NativeCommandSpec } from "openclaw/plugin-sdk/native-command-registry";
@@ -16,13 +17,13 @@ import {
   resetSlackSlashMocks,
 } from "./slash.test-harness.js";
 
-vi.mock("openclaw/plugin-sdk/agent-runtime", async () => {
-  const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/agent-runtime")>(
-    "openclaw/plugin-sdk/agent-runtime",
-  );
+vi.mock("openclaw/plugin-sdk/native-command-registry", async () => {
+  const actual = await vi.importActual<
+    typeof import("openclaw/plugin-sdk/native-command-registry")
+  >("openclaw/plugin-sdk/native-command-registry");
   return {
     ...actual,
-    loadPreparedModelCatalog: vi.fn(async () => []),
+    loadCommandArgMenuModelCatalog: vi.fn(async () => []),
   };
 });
 
@@ -90,7 +91,6 @@ const slashCommandFixtures = vi.hoisted(() => {
           value: `period-${index + 1}`,
           label: `Period ${index + 1}`,
         })),
-        // The emoji straddles Slack's 75-character plain-text limit.
         { value: "emoji-overflow", label: `${"a".repeat(74)}😀 emojioverflow` },
       ],
     }),
@@ -150,8 +150,6 @@ vi.mock("openclaw/plugin-sdk/command-auth-native", async () => {
       (args[0] === "agentstatus"
         ? actual.findCommandByNativeName("status", undefined, args[2])
         : undefined) ??
-      // Plugin discovery can recursively load Slack while this test is importing
-      // its monitor. The built-in command definitions are the behavior under test.
       actual.findCommandByNativeName(args[0], undefined, args[2]),
     listNativeCommandSpecsForConfig: (
       ...args: Parameters<typeof actual.listNativeCommandSpecsForConfig>
@@ -162,7 +160,7 @@ vi.mock("openclaw/plugin-sdk/command-auth-native", async () => {
       }),
       ...slashCommandFixtures.specs,
     ],
-    listSkillCommandsForAgents: () => skillCommandFixtures.commands,
+    prepareSkillCommandsForAgents: async () => skillCommandFixtures.commands,
   };
 });
 
@@ -284,6 +282,7 @@ export function createArgMenusHarness(
 
   const ctx = {
     cfg,
+    buildContext: buildChannelInboundEventContext,
     runtime: {},
     botToken: "bot-token",
     botUserId: "bot",
@@ -466,18 +465,6 @@ export async function runCommandAndResolveActionsBlock(
   const payload = firstCallPayload(respond, "response") as ActionsBlockPayload;
   const blockId = payload.blocks?.find((block) => block.type === "actions")?.block_id;
   return { respond, payload, blockId };
-}
-
-export async function getFirstActionElementFromCommand(handler: (args: unknown) => Promise<void>) {
-  const { respond } = await runCommandHandler(handler);
-  expect(respond).toHaveBeenCalledTimes(1);
-  const payload = firstCallPayload(respond, "response") as { blocks?: Array<{ type: string }> };
-  const actions = findFirstActionsBlock(payload);
-  const element = actions?.elements?.[0];
-  if (!element) {
-    throw new Error("first action element missing");
-  }
-  return element;
 }
 
 export async function getCommandArgMenuValues(handler: (args: unknown) => Promise<void>) {

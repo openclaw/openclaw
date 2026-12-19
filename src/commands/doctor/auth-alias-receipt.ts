@@ -48,7 +48,6 @@ function profiles(raw: unknown): Record<string, unknown> {
   return isRecord(raw) && isRecord(raw.profiles) ? raw.profiles : {};
 }
 
-/** Persist the collision decision before independently committed owners can lose its source. */
 export function recordAuthAliasMigration(params: {
   profileIdMap: ReadonlyMap<string, string>;
   stores: readonly (AuthAliasStoreSnapshot & { migratedStore: unknown })[];
@@ -152,15 +151,11 @@ export function recordAuthAliasMigration(params: {
     ({ db, path }) => {
       const prior = readLegacyMigrationReceiptFromDatabase(db, SOURCE_KEY);
       const previous = prior ? receiptSchema.parse(JSON.parse(prior.reportJson)).mappings : [];
-      // A concurrent or interrupted plan must not replace an earlier committed mapping.
       const records = new Map<string, AliasReceipt["mappings"][number]>(
         params.normalizeCredentialFields ? [] : previous.map((entry) => [digest(entry), entry]),
       );
-      // Preserve each owner's exact preimage and its field-only normalization.
-      // Independent owner commits may settle on either side of this conversion.
       for (const entry of params.normalizeCredentialFields ? previous : []) {
-        const normalized = structuredClone(entry);
-        for (const expected of normalized.credentials) {
+        for (const expected of entry.credentials) {
           const store = params.stores.find(
             (candidate) => candidate.databasePath === expected.databasePath,
           );
@@ -169,34 +164,22 @@ export function recordAuthAliasMigration(params: {
           }
           const before = profiles(store.store);
           const after = profiles(store.migratedStore);
-          const normalizedFingerprint = (
-            id: string,
-            fingerprints: readonly (string | null | undefined)[],
-          ) => {
+          for (const [id, hashKey, canonicalHashKey] of [
+            [entry.from, "beforeSha256", "beforeCanonicalFieldsSha256"],
+            [entry.to, "afterSha256", "afterCanonicalFieldsSha256"],
+          ] as const) {
             const value = before[id];
-            return isRecord(value) &&
+            if (
+              isRecord(value) &&
               after[id] !== undefined &&
-              fingerprints.includes(digest(value)) &&
+              [expected[hashKey], expected[canonicalHashKey]].includes(digest(value)) &&
               digest(normalizeLegacyCredentialFields(value)) === digest(after[id])
-              ? digest(after[id])
-              : undefined;
-          };
-          const beforeCanonicalFieldsSha256 = normalizedFingerprint(entry.from, [
-            expected.beforeSha256,
-            expected.beforeCanonicalFieldsSha256,
-          ]);
-          const afterCanonicalFieldsSha256 = normalizedFingerprint(entry.to, [
-            expected.afterSha256,
-            expected.afterCanonicalFieldsSha256,
-          ]);
-          if (beforeCanonicalFieldsSha256) {
-            expected.beforeCanonicalFieldsSha256 = beforeCanonicalFieldsSha256;
-          }
-          if (afterCanonicalFieldsSha256) {
-            expected.afterCanonicalFieldsSha256 = afterCanonicalFieldsSha256;
+            ) {
+              expected[canonicalHashKey] = digest(after[id]);
+            }
           }
         }
-        records.set(digest(normalized), normalized);
+        records.set(digest(entry), entry);
       }
       for (const entry of mappings) {
         records.set(digest(entry), entry);
@@ -248,7 +231,6 @@ export function runWithAuthAliasMigrationReceipt<T>(
   );
 }
 
-/** Recover only a recorded account, never a same-suffix credential or a newly reused source ID. */
 export function recoverAuthAliasMigration(params: {
   stores: readonly AuthAliasStoreSnapshot[];
   env: NodeJS.ProcessEnv;
@@ -267,8 +249,8 @@ export function recoverAuthAliasMigration(params: {
     const sourcePaths = mapping.sources?.map((source) => source.path) ?? [];
     const archived =
       sourcePaths.length > 0 && sourcePaths.every((source) => !fs.existsSync(source));
+    let matched: boolean;
     if (archived) {
-      // The import owner validates archived bytes, refreshed OAuth identity and ambiguity.
       const archive = params.archivedMappings?.get(mapping.from);
       const recordedSources = report.mappings
         .filter((entry) => entry.from === mapping.from && entry.to === mapping.to)
@@ -283,63 +265,60 @@ export function recoverAuthAliasMigration(params: {
           )
           .map((origin) => origin.databasePath),
       );
-      if (
+      matched =
         archive?.profileId === mapping.to &&
         verifiedStores.size > 0 &&
         [...stores].every(
           ([databasePath, entries]) =>
             entries[mapping.from] === undefined &&
             (entries[mapping.to] === undefined || verifiedStores.has(databasePath)),
-        )
-      ) {
-        const targets = matches.get(mapping.from) ?? new Set<string>();
-        targets.add(mapping.to);
-        matches.set(mapping.from, targets);
-      }
-      continue;
-    }
-    const matched =
-      mapping.credentials.every((expected) => {
-        const entries = stores.get(expected.databasePath);
-        if (!entries) {
-          return false;
-        }
-        const before = entries[mapping.from];
-        const after = entries[mapping.to];
-        return (
-          (before !== undefined &&
-            after === undefined &&
-            [expected.beforeSha256, expected.beforeCanonicalFieldsSha256].includes(
-              digest(before),
-            )) ||
-          (before === undefined &&
-            after !== undefined &&
-            [expected.afterSha256, expected.afterCanonicalFieldsSha256].includes(digest(after))) ||
-          (before === undefined &&
-            after === undefined &&
-            expected.beforeSha256 === null &&
-            mapping.sources !== undefined &&
-            mapping.sources.length > 0 &&
-            mapping.sources.every((source) => {
-              try {
-                return (
-                  createHash("sha256").update(fs.readFileSync(source.path)).digest("hex") ===
-                  source.sha256
-                );
-              } catch (error) {
-                if (isRecord(error) && error.code === "ENOENT") {
-                  return false;
-                }
-                throw error;
-              }
-            }))
         );
-      }) &&
-      [...stores].every(
-        ([databasePath, entries]) =>
-          mapping.credentials.some((entry) => entry.databasePath === databasePath) ||
-          (entries[mapping.from] === undefined && entries[mapping.to] === undefined),
-      );
+    } else {
+      matched =
+        mapping.credentials.every((expected) => {
+          const entries = stores.get(expected.databasePath);
+          if (!entries) {
+            return false;
+          }
+          const before = entries[mapping.from];
+          const after = entries[mapping.to];
+          return (
+            (before !== undefined &&
+              after === undefined &&
+              [expected.beforeSha256, expected.beforeCanonicalFieldsSha256].includes(
+                digest(before),
+              )) ||
+            (before === undefined &&
+              after !== undefined &&
+              [expected.afterSha256, expected.afterCanonicalFieldsSha256].includes(
+                digest(after),
+              )) ||
+            (before === undefined &&
+              after === undefined &&
+              expected.beforeSha256 === null &&
+              mapping.sources !== undefined &&
+              mapping.sources.length > 0 &&
+              mapping.sources.every((source) => {
+                try {
+                  return (
+                    createHash("sha256").update(fs.readFileSync(source.path)).digest("hex") ===
+                    source.sha256
+                  );
+                } catch (error) {
+                  if (isRecord(error) && error.code === "ENOENT") {
+                    return false;
+                  }
+                  throw error;
+                }
+              }))
+          );
+        }) &&
+        [...stores].every(
+          ([databasePath, entries]) =>
+            mapping.credentials.some((entry) => entry.databasePath === databasePath) ||
+            (entries[mapping.from] === undefined && entries[mapping.to] === undefined),
+        );
+    }
     if (matched) {
       const targets = matches.get(mapping.from) ?? new Set<string>();
       targets.add(mapping.to);

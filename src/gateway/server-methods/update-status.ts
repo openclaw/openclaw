@@ -1,11 +1,12 @@
 import { performance } from "node:perf_hooks";
 import {
   validateUpdateHoldParams,
-  validateUpdateHoldResult,
   validateUpdateRunsGetParams,
   validateUpdateRunsListParams,
   validateUpdateStatusParams,
-  validateUpdateStatusResult,
+  type UpdateHoldResult,
+  type UpdateRunRecord as PublicUpdateRunRecord,
+  type UpdateStatusResult,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { areDiagnosticsEnabledForProcess } from "../../infra/diagnostic-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -16,6 +17,7 @@ import {
 import type { RestartSentinelPayload } from "../../infra/restart-sentinel.js";
 import { normalizeUpdateChannel } from "../../infra/update-channels.js";
 import { currentUpdateCheckLifecycle } from "../../infra/update-check-lifecycle.js";
+import { buildUpdateRunDebugReport } from "../../infra/update-run-debug-report.js";
 import {
   getUpdateRunAsync,
   getUpdateRunWithReconciliationAsync,
@@ -37,6 +39,7 @@ import {
 } from "../../process/gateway-work-admission.js";
 import { createStageTimingTracker } from "../../shared/stage-timing.js";
 import { formatControlPlaneActor, resolveControlPlaneActor } from "../control-plane-audit.js";
+import { projectUpdateSchedule } from "../events.js";
 import {
   getLatestUpdateRestartSentinel,
   prepareLatestUpdateRestartSentinel,
@@ -45,10 +48,12 @@ import type { GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
 export const updateStatusHandlers: GatewayRequestHandlers = {
-  "update.status": async ({ params, respond, context }) => {
+  "update.status": async ({ params, respond, context, client }) => {
     if (!assertValidParams(params, validateUpdateStatusParams, "update.status", respond)) {
       return;
     }
+    const warn = (stage: string, error: unknown) =>
+      context?.logGateway?.warn(`update.status ${stage} failed: ${formatErrorMessage(error)}`);
     const lifecycle = currentUpdateCheckLifecycle();
     const startedAt = areDiagnosticsEnabledForProcess() ? performance.now() : undefined;
     const timing =
@@ -77,20 +82,23 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
       try {
         sentinel = manager ? null : await prepareLatestUpdateRestartSentinel(undefined, lifecycle);
       } catch (err) {
-        context?.logGateway?.warn(
-          `update.status sentinel refresh failed: ${formatErrorMessage(err)}`,
-        );
+        warn("sentinel refresh", err);
         sentinel = getLatestUpdateRestartSentinel();
       }
       mark("checkout");
       const config = context?.getRuntimeConfig?.();
-      if ((params.refreshCheckout === true || immutable) && config) {
+      if (!manager && (params.refreshCheckout === true || immutable) && context?.getRuntimeConfig) {
         try {
-          await refreshGatewayUpdateStatus(config);
+          await refreshGatewayUpdateStatus(context.getRuntimeConfig);
         } catch (err) {
-          context?.logGateway?.warn(
-            `update.status checkout refresh failed: ${formatErrorMessage(err)}`,
-          );
+          warn("update discovery", err);
+          if (params.refreshCheckout === true) {
+            respond(false, undefined, {
+              code: "UNAVAILABLE",
+              message: "Could not check the latest update. Try again.",
+            });
+            return;
+          }
         }
       }
       mark("reconciliation");
@@ -99,9 +107,7 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
           await reconcileAbandonedUpdateRunsAsync();
         }
       } catch (error) {
-        context?.logGateway?.warn(
-          `update.status reconciliation failed: ${formatErrorMessage(error)}`,
-        );
+        warn("reconciliation", error);
       }
       mark("history");
       const { activeRun, lastRun } = manager
@@ -118,9 +124,7 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
           : activeRun?.runId === campaignRunId
             ? activeRun
             : await getUpdateRunAsync(campaignRunId).catch((error: unknown) => {
-                context?.logGateway?.warn(
-                  `update.status campaign run lookup failed: ${formatErrorMessage(error)}`,
-                );
+                warn("campaign run lookup", error);
                 return undefined;
               });
       if (lifecycle.isCurrent() && !lifecycle.signal.aborted) {
@@ -135,9 +139,7 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
         try {
           effectiveChannel = await getUpdateEffectiveChannel();
         } catch (err) {
-          context?.logGateway?.warn(
-            `update.status install identity failed: ${formatErrorMessage(err)}`,
-          );
+          warn("install identity", err);
         }
         currentConfig = context?.getRuntimeConfig?.() ?? currentConfig;
         effectiveChannel =
@@ -149,21 +151,14 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
           : undefined
         : getUpdateSchedule();
       mark("response");
-      const result = {
+      const result: UpdateStatusResult = {
         sentinel,
         ...(activeRun ? { activeRun: toPublicUpdateRun(activeRun) } : {}),
         ...(lastRun ? { lastRun: toPublicUpdateRun(lastRun) } : {}),
         updateAvailable: getUpdateAvailable(),
         ...(effectiveChannel ? { effectiveChannel } : {}),
-        ...(schedule ? { schedule } : {}),
+        ...(schedule ? { schedule: projectUpdateSchedule(schedule, client?.connect.caps) } : {}),
       };
-      if (!validateUpdateStatusResult(result)) {
-        respond(false, undefined, {
-          code: "UNAVAILABLE",
-          message: "update status is temporarily unavailable",
-        });
-        return;
-      }
       respond(true, result);
     } finally {
       if (timing && startedAt !== undefined && areDiagnosticsEnabledForProcess()) {
@@ -178,9 +173,7 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
                 stages.map(({ name, durationMs }) => [name, durationMs]),
               ),
             });
-          } catch {
-            // Diagnostics must not replace the response or the original error.
-          }
+          } catch {}
         }
       }
     }
@@ -209,23 +202,21 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
         reason,
       });
     }
-    const result = {
+    const result: UpdateHoldResult = {
       ok,
-      ...(schedule ? { schedule } : {}),
+      ...(schedule ? { schedule: projectUpdateSchedule(schedule, client?.connect.caps) } : {}),
     };
-    if (!validateUpdateHoldResult(result)) {
-      respond(false, undefined, {
-        code: "UNAVAILABLE",
-        message: "update hold status is temporarily unavailable",
-      });
-      return;
-    }
     respond(true, result);
   },
   "update.runs.get": async ({ params, respond, context }) => {
     if (!assertValidParams(params, validateUpdateRunsGetParams, "update.runs.get", respond)) {
       return;
     }
+    const respondRun = (run: PublicUpdateRunRecord | null) =>
+      respond(true, {
+        run,
+        ...(params.debugReport && run ? { debugReport: buildUpdateRunDebugReport(run) } : {}),
+      });
     if (params.runId.startsWith("ocm:")) {
       const manager = await resolveOcmUpdateManager();
       if (!manager) {
@@ -235,11 +226,9 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
         });
         return;
       }
-      respond(true, { run: await manager.status(params.runId) });
+      respondRun(await manager.status(params.runId));
       return;
     }
-    // Lazy handler preparation can outlast an in-process restart. Reacquire
-    // root ownership before reconciliation if the new runtime reopened admission.
     const admission = tryBeginGatewayRootWorkAdmission("ws:update.runs.get");
     if (!admission) {
       if (
@@ -252,10 +241,8 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
         });
         return;
       }
-      // Only committed drain is one-way: a reversible signal could roll back
-      // while this unrooted read awaits the database worker.
       const run = await getUpdateRunAsync(params.runId);
-      respond(true, { run: run ? toPublicUpdateRun(run) : null });
+      respondRun(run ? toPublicUpdateRun(run) : null);
       return;
     }
     try {
@@ -265,7 +252,7 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
       if (reconciliationError) {
         context?.logGateway?.warn(`update.runs.get reconciliation failed: ${reconciliationError}`);
       }
-      respond(true, { run: run ? toPublicUpdateRun(run) : null });
+      respondRun(run ? toPublicUpdateRun(run) : null);
     } finally {
       admission.release();
     }

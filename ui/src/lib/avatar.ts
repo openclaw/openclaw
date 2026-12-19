@@ -14,17 +14,16 @@ export function resolveAgentAvatarUrl(
   agent: { identity?: { avatar?: string; avatarUrl?: string } },
   agentIdentity?: AgentIdentityResult | null,
 ): string | null {
-  const candidates = [
-    normalizeOptionalString(agentIdentity?.avatar),
-    normalizeOptionalString(agent.identity?.avatarUrl),
-    normalizeOptionalString(agent.identity?.avatar),
-  ];
+  const candidates = agentIdentity
+    ? [agentIdentity.avatar]
+    : [agent.identity?.avatarUrl, agent.identity?.avatar];
   return (
-    candidates.find((candidate) => candidate && isRenderableControlUiAvatarUrl(candidate)) ?? null
+    candidates
+      .map(normalizeOptionalString)
+      .find((candidate) => candidate && isRenderableControlUiAvatarUrl(candidate)) ?? null
   );
 }
 
-// Chat-render variant: accept blob URLs produced by authenticated avatar fetches.
 export function resolveChatAvatarRenderUrl(
   candidate: string | null | undefined,
   agent: { identity?: { avatar?: string; avatarUrl?: string } },
@@ -39,16 +38,13 @@ export function resolveChatAvatarRenderUrl(
 
 export function resolveAssistantTextAvatar(value: string | null | undefined): string | null {
   const trimmed = value?.trim();
-  if (!trimmed || trimmed === DEFAULT_ASSISTANT_AVATAR) {
-    return null;
-  }
-  if (trimmed.startsWith("blob:") || isRenderableControlUiAvatarUrl(trimmed)) {
-    return null;
-  }
   if (
+    !trimmed ||
+    trimmed === DEFAULT_ASSISTANT_AVATAR ||
+    trimmed.startsWith("blob:") ||
+    isRenderableControlUiAvatarUrl(trimmed) ||
     trimmed.length > 8 ||
-    /\s/.test(trimmed) ||
-    /[\\/.:]/.test(trimmed) ||
+    /[\s\\/.:]/.test(trimmed) ||
     UNSAFE_ASSISTANT_TEXT_AVATAR_CHARS.test(trimmed)
   ) {
     return null;

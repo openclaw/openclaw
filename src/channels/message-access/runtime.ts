@@ -2,9 +2,10 @@ import {
   normalizeStringEntries,
   uniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
-import { prepareCommandOwnerAuthority } from "../../auto-reply/command-auth.js";
+import { resolveLinkedRoleDmAccess } from "../../gateway/channel-operator-authority.js";
+import { prepareChannelSenderAdmission } from "../../gateway/operator-admission.js";
+import { wrapCurrentPluginInstance } from "../../plugins/plugin-instance-scope.js";
 import { DEFAULT_ACCOUNT_ID } from "../../routing/account-id.js";
-import { prepareUserChannelIdentityAuthority } from "../../state/user-channel-identity-operations.js";
 import { recordChannelIngressResolution } from "./admission-evidence.js";
 import { decideChannelIngress } from "./decision.js";
 import { resolveChannelIngressEffectiveAllowFromLists } from "./effective-allow-from.js";
@@ -126,14 +127,12 @@ function createChannelIngressResolverForOwner(
   };
 }
 
-/** Evaluate policy without admitting a host participant. */
 export function createChannelIngressPolicyResolver(
   base: CreateChannelIngressResolverParams,
 ): ChannelIngressResolver {
   return createChannelIngressResolverForOwner(base);
 }
 
-/** One trusted registry generation supplies the private owner to all ingress operations. */
 export function createHostChannelIngressRuntime(owner: ChannelIngressHostOwner) {
   return Object.freeze({
     createResolver: (base: CreateChannelIngressResolverParams) =>
@@ -155,78 +154,6 @@ export async function resolveStableChannelIngressPolicy(
     ...params,
     identity: defineStableChannelIngressIdentity(params.identity),
   }).message(params);
-}
-
-function projectSenderAccess(params: {
-  ingress: ResolvedChannelMessageIngress["ingress"];
-  isGroup: boolean;
-  effectiveAllowFrom: string[];
-  effectiveGroupAllowFrom: string[];
-  providerMissingFallbackApplied?: boolean;
-}): ChannelIngressSenderAccess {
-  const gate = params.ingress.graph.gates.find(
-    (entry) =>
-      entry.phase === "sender" && entry.kind === (params.isGroup ? "groupSender" : "dmSender"),
-  );
-  const reasonCode =
-    !gate &&
-    params.isGroup &&
-    params.ingress.reasonCode === "route_sender_empty" &&
-    params.effectiveGroupAllowFrom.length === 0
-      ? "group_policy_empty_allowlist"
-      : (gate?.reasonCode ?? params.ingress.reasonCode);
-  const decision =
-    reasonCode === "dm_policy_pairing_required"
-      ? "pairing"
-      : gate?.allowed === true
-        ? "allow"
-        : "block";
-  return {
-    allowed: decision === "allow",
-    decision,
-    reasonCode,
-    ...(gate ? { gate } : {}),
-    effectiveAllowFrom: params.effectiveAllowFrom,
-    effectiveGroupAllowFrom: params.effectiveGroupAllowFrom,
-    providerMissingFallbackApplied: params.providerMissingFallbackApplied ?? false,
-  };
-}
-
-function projectCommandAccess(params: {
-  ingress: ResolvedChannelMessageIngress["ingress"];
-  policy: ChannelIngressPolicyInput;
-}): ChannelIngressCommandAccess {
-  const gate = params.ingress.graph.gates.find(
-    (entry) => entry.phase === "command" && entry.kind === "command",
-  );
-  return {
-    requested: params.policy.command != null,
-    authorized: params.policy.command != null && gate?.allowed === true,
-    shouldBlockControlCommand: gate?.command?.shouldBlockControlCommand === true,
-    reasonCode: gate?.reasonCode ?? params.ingress.reasonCode,
-    ...(gate ? { gate } : {}),
-  };
-}
-
-function projectActivationAccess(params: {
-  ingress: ResolvedChannelMessageIngress["ingress"];
-}): ChannelIngressActivationAccess {
-  const gate = params.ingress.graph.gates.find(
-    (entry) => entry.phase === "activation" && entry.kind === "mention",
-  );
-  return {
-    ran: gate != null,
-    allowed: gate?.allowed === true,
-    shouldSkip: gate?.activation?.shouldSkip === true,
-    reasonCode: gate?.reasonCode ?? params.ingress.reasonCode,
-    ...(gate?.activation?.effectiveWasMentioned !== undefined
-      ? { effectiveWasMentioned: gate.activation.effectiveWasMentioned }
-      : {}),
-    ...(gate?.activation?.shouldBypassMention !== undefined
-      ? { shouldBypassMention: gate.activation.shouldBypassMention }
-      : {}),
-    ...(gate ? { gate } : {}),
-  };
 }
 
 function commandOwnerAllowFrom(params: {
@@ -335,6 +262,29 @@ async function resolveChannelMessageIngressForOwner(
     ...params.policy,
     ...(params.command !== undefined ? { command: params.command } : {}),
   };
+  const primary = subject.identifiers[0];
+  const verifiedPrincipal =
+    primary?.authentication === "verified" && primary.kind === "stable-id" && primary.value
+      ? { channelId, accountId: params.accountId ?? DEFAULT_ACCOUNT_ID, senderId: primary.value }
+      : undefined;
+  const roleConfig =
+    channelId === "discord" &&
+    !isGroup &&
+    params.event.kind === "message" &&
+    params.event.authMode === "inbound" &&
+    (policy.dmPolicy === "pairing" || policy.dmPolicy === "allowlist") &&
+    params.subject.aliases?.participantKind === "user" &&
+    ownerIsCurrent()
+      ? participantGatewayContext?.getRuntimeConfig()
+      : undefined;
+  const roleSender =
+    verifiedPrincipal &&
+    roleConfig &&
+    (await resolveLinkedRoleDmAccess(roleConfig, verifiedPrincipal)) &&
+    ownerIsCurrent() &&
+    participantGatewayContext?.getRuntimeConfig() === roleConfig
+      ? verifiedPrincipal.senderId
+      : undefined;
   const state = await resolveChannelIngressState({
     channelId,
     accountId: params.accountId,
@@ -347,7 +297,7 @@ async function resolveChannelMessageIngressForOwner(
     mentionFacts: params.mentionFacts,
     event: params.event,
     allowlists: {
-      dm: rawAllowFrom,
+      dm: roleSender ? [...rawAllowFrom, roleSender] : rawAllowFrom,
       group: rawEffective.effectiveGroupAllowFrom,
       pairingStore: rawStoreAllowFrom,
       commandOwner: commandOwnerAllowFrom({
@@ -375,16 +325,59 @@ async function resolveChannelMessageIngressForOwner(
     allowlist: state.allowlists.group,
     matchedEntry: matchedAccessGroupEntry,
   });
-  const senderAccess = projectSenderAccess({
-    ingress,
-    isGroup,
+  const providerMissingFallbackApplied = params.providerMissingFallbackApplied;
+  const senderGate = ingress.graph.gates.find(
+    (entry) => entry.phase === "sender" && entry.kind === (isGroup ? "groupSender" : "dmSender"),
+  );
+  const senderReasonCode =
+    !senderGate &&
+    isGroup &&
+    ingress.reasonCode === "route_sender_empty" &&
+    effectiveGroupAllowFrom.length === 0
+      ? "group_policy_empty_allowlist"
+      : (senderGate?.reasonCode ?? ingress.reasonCode);
+  const senderDecision =
+    senderReasonCode === "dm_policy_pairing_required"
+      ? "pairing"
+      : senderGate?.allowed === true
+        ? "allow"
+        : "block";
+  const senderAccess: ChannelIngressSenderAccess = {
+    allowed: senderDecision === "allow",
+    decision: senderDecision,
+    reasonCode: senderReasonCode,
+    ...(senderGate ? { gate: senderGate } : {}),
     effectiveAllowFrom,
     effectiveGroupAllowFrom,
-    providerMissingFallbackApplied: params.providerMissingFallbackApplied,
-  });
+    providerMissingFallbackApplied: providerMissingFallbackApplied ?? false,
+  };
   const routeAccess = projectRouteAccess({ ingress, route: params.route });
-  const commandAccess = projectCommandAccess({ ingress, policy });
-  const activationAccess = projectActivationAccess({ ingress });
+  const commandGate = ingress.graph.gates.find(
+    (entry) => entry.phase === "command" && entry.kind === "command",
+  );
+  const commandAccess: ChannelIngressCommandAccess = {
+    requested: policy.command != null,
+    authorized: policy.command != null && commandGate?.allowed === true,
+    shouldBlockControlCommand: commandGate?.command?.shouldBlockControlCommand === true,
+    reasonCode: commandGate?.reasonCode ?? ingress.reasonCode,
+    ...(commandGate ? { gate: commandGate } : {}),
+  };
+  const activationGate = ingress.graph.gates.find(
+    (entry) => entry.phase === "activation" && entry.kind === "mention",
+  );
+  const activationAccess: ChannelIngressActivationAccess = {
+    ran: activationGate != null,
+    allowed: activationGate?.allowed === true,
+    shouldSkip: activationGate?.activation?.shouldSkip === true,
+    reasonCode: activationGate?.reasonCode ?? ingress.reasonCode,
+    ...(activationGate?.activation?.effectiveWasMentioned !== undefined
+      ? { effectiveWasMentioned: activationGate.activation.effectiveWasMentioned }
+      : {}),
+    ...(activationGate?.activation?.shouldBypassMention !== undefined
+      ? { shouldBypassMention: activationGate.activation.shouldBypassMention }
+      : {}),
+    ...(activationGate ? { gate: activationGate } : {}),
+  };
   const result: ResolvedChannelMessageIngress = {
     state,
     ingress,
@@ -401,27 +394,22 @@ async function resolveChannelMessageIngressForOwner(
     ownerIsCurrent() &&
     ingress.admission === "dispatch"
   ) {
-    const verifiedPrincipal =
-      subject.identifiers[0]?.authentication === "verified" &&
-      subject.identifiers[0]?.kind === "stable-id" &&
-      subject.identifiers[0]?.value
-        ? {
+    const gateway = participantGatewayContext;
+    const sender = verifiedPrincipal
+      ? ({ ...verifiedPrincipal, authentication: "verified" } as const)
+      : subject.identifiers[0]?.authentication === "asserted" && senderId
+        ? ({
             channelId,
             accountId: params.accountId ?? DEFAULT_ACCOUNT_ID,
-            senderId: subject.identifiers[0].value,
-          }
+            senderId,
+            authentication: "asserted",
+          } as const)
         : undefined;
-    const requester =
-      verifiedPrincipal && participantGatewayContext
-        ? await prepareUserChannelIdentityAuthority(verifiedPrincipal)
+    const admitted =
+      sender && gateway
+        ? await prepareChannelSenderAdmission(sender, () => gateway.getRuntimeConfig())
         : undefined;
-    const commandOwnerAuthority =
-      verifiedPrincipal && participantGatewayContext
-        ? await prepareCommandOwnerAuthority(participantGatewayContext.getRuntimeConfig(), {
-            identity: verifiedPrincipal,
-            prepared: requester,
-          })
-        : undefined;
+    const requester = admitted?.requester;
     participantInput = {
       identity: participant
         ? {
@@ -439,17 +427,18 @@ async function resolveChannelMessageIngressForOwner(
             id: senderId!,
           },
       binding: participantBinding,
-      childSessionPublication: params.childSessionPublication,
+      childSessionPublication: wrapCurrentPluginInstance(params.childSessionPublication),
       verifiedPrincipal,
-      requesterProfile:
-        requester && ownerIsCurrent()
-          ? {
-              id: requester.linked.profileId,
-              displayName: requester.linked.displayName,
-              isCurrent: requester.isCurrent,
-            }
-          : undefined,
-      commandOwnerAuthority: ownerIsCurrent() ? commandOwnerAuthority : undefined,
+      requesterProfile: requester
+        ? {
+            id: requester.linked.profileId,
+            displayName: requester.linked.displayName,
+            isCurrent: requester.isCurrent,
+          }
+        : undefined,
+      operatorAuthority: admitted?.operatorAuthority,
+      commandOwnerAuthority: admitted?.commandOwnerAuthority,
+      commandOwnerPrincipal: admitted?.commandOwnerPrincipal,
       promptedAt,
       owner: participantOwner,
       gatewayContext: participantGatewayContext,

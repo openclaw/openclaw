@@ -1,8 +1,8 @@
-// Cron CLI parsing helpers for Telegram topic thread ids and session targets.
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import type { CronJob } from "../../cron/types.js";
 import { CronCliError } from "./cron-cli-error.js";
 
 export function parseCronThreadIdOption(value: unknown): number | undefined {
@@ -20,8 +20,9 @@ export function parseCronThreadIdOption(value: unknown): number | undefined {
   return parsed;
 }
 
-export function normalizeCronSessionTargetOption(value: unknown): string | undefined {
-  // Preserve explicit session ids after `session:` while normalizing the mode prefix.
+export function normalizeCronSessionTargetOption(
+  value: unknown,
+): CronJob["sessionTarget"] | undefined {
   const raw = normalizeOptionalString(value);
   if (!raw) {
     return undefined;

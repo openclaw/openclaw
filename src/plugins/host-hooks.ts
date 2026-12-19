@@ -1,4 +1,3 @@
-/** Public host-hook type contracts exposed to plugin runtimes. */
 import type { OperatorScope } from "../gateway/operator-scopes.js";
 import type { AgentEventPayload, AgentEventStream } from "../infra/agent-events.js";
 import type { ControlUiLinkReaderMetadata } from "../shared/control-ui-link-reader.js";
@@ -26,7 +25,6 @@ export type {
   PluginNextTurnInjectionRecord,
 } from "./host-hook-turn-types.js";
 
-/** Reason passed to plugin cleanup callbacks when host-owned state changes. */
 export type PluginHostCleanupReason = "disable" | "reset" | "delete" | "restart";
 
 type PluginSessionExtensionProjectionContext = {
@@ -35,28 +33,12 @@ type PluginSessionExtensionProjectionContext = {
   state: PluginJsonValue | undefined;
 };
 
-/** Session extension registration owned by a plugin namespace. */
 export type PluginSessionExtensionRegistration = {
   namespace: string;
   description: string;
   project?: (ctx: PluginSessionExtensionProjectionContext) => PluginJsonValue | undefined;
   cleanup?: (ctx: { reason: PluginHostCleanupReason; sessionKey?: string }) => void | Promise<void>;
-  /**
-   * When set, after every successful `patchSessionExtension` the projected
-   * value is mirrored to `SessionEntry[<slotKey>]` so non-plugin readers
-   * can consume the typed slot without reaching into
-   * `pluginExtensions[pluginId][namespace]`.
-   *
-   * The slot is a read-only mirror: writes always go through
-   * `patchSessionExtension`; the host overwrites the slot value on every
-   * subsequent patch.
-   */
   sessionEntrySlotKey?: string;
-  /**
-   * Optional JSON-compatible schema describing the projected slot value.
-   * Purely informational at this layer; clients may use it to validate the
-   * mirrored slot against a contract.
-   */
   sessionEntrySlotSchema?: PluginJsonValue;
 };
 
@@ -95,30 +77,24 @@ type PluginControlUiTabGroup = "control" | "agent";
 
 export type PluginControlUiDescriptor = {
   id: string;
-  /** "tab" adds a sidebar tab; "widget" advertises a trusted dashboard renderer. */
-  surface: "session" | "tool" | "run" | "settings" | "tab" | "widget" | "link-reader";
-  /** Required for link-reader surfaces; passive models rendered by the host, never plugin JS. */
   linkReader?: ControlUiLinkReaderMetadata;
   label: string;
   description?: string;
-  /** Bundled plugins may claim their matching native route as `route:<pluginId>`. */
   placement?: string;
-  /** Optional single-segment Control UI address for a tab; does not register an HTTP route. */
   slug?: string;
   schema?: PluginJsonValue;
   requiredScopes?: OperatorScope[];
-  /** Icon name hint for tab descriptors; unknown names fall back to a generic icon. */
   icon?: string;
-  /**
-   * Gateway HTTP path (e.g. /plugins/<id>/panel) rendered in a sandboxed frame
-   * when the Control UI has no bundled view for this tab.
-   */
   path?: string;
-  /** Sidebar group for tab descriptors; defaults to "control". */
   group?: PluginControlUiTabGroup;
-  /** Sort order among plugin tabs; lower renders first. */
   order?: number;
-};
+} & (
+  | { surface: "inline"; version: number }
+  | {
+      surface: "session" | "tool" | "run" | "settings" | "tab" | "widget" | "link-reader";
+      version?: never;
+    }
+);
 
 export type PluginSessionActionContext = {
   pluginId: string;
@@ -129,6 +105,9 @@ export type PluginSessionActionContext = {
   client?: {
     connId?: string;
     scopes: string[];
+    allowsAgent?: (agentId: string) => boolean;
+    isSharedGateway?: () => boolean;
+    assertCurrent?: () => void;
   };
 };
 
@@ -159,10 +138,6 @@ export type PluginSessionActionRegistration = {
 export type PluginRuntimeLifecycleRegistration = {
   id: string;
   description?: string;
-  /**
-   * Releases this registration's resources after an owned inspection or ephemeral prepared runtime.
-   * Raw loaders do not invoke this callback. Host cleanup notifications stay separate.
-   */
   dispose?: () => void | Promise<void>;
   cleanup?: (ctx: {
     reason: PluginHostCleanupReason;
@@ -175,6 +150,8 @@ export type PluginAgentEventSubscriptionRegistration = {
   id: string;
   description?: string;
   streams?: AgentEventStream[];
+  phases?: string[];
+  payload?: "full" | "metadata";
   handle: (
     event: AgentEventPayload,
     ctx: {
@@ -237,17 +214,12 @@ type PluginSessionAttachmentFile = {
 export type PluginAttachmentChannelHints = {
   parseMode?: "HTML";
   silent?: boolean;
-  /** Require host detection to match this MIME before forcing document delivery. */
   forceDocumentMime?: string;
   threadId?: string | number;
   /** @deprecated Put portable attachment hints directly on `channelHints`. */
   telegram?: {
     parseMode?: "HTML";
     disableNotification?: boolean;
-    /**
-     * Require host-side detection to match this MIME before forcing document delivery.
-     * Mismatched files are rejected before the outbound adapter is called.
-     */
     forceDocumentMime?: string;
   };
   /** @deprecated Use `channelHints.threadId`. */
@@ -284,7 +256,6 @@ type PluginSessionTurnScheduleCommonParams = {
   agentId?: string;
   deliveryMode?: "none" | "announce";
   name?: string;
-  /** Optional cleanup tag. Reserved cron-name delimiters like `:` are rejected. */
   tag?: string;
 };
 
@@ -323,12 +294,6 @@ export function buildPluginAgentTurnPrepareContext(params: {
   const prepend: string[] = [];
   const append: string[] = [];
   params.queuedInjections.forEach((entry) => {
-    if (
-      (entry.placement !== "prepend_context" && entry.placement !== "append_context") ||
-      typeof entry.text !== "string"
-    ) {
-      return;
-    }
     const text = entry.text.trim();
     if (text) {
       (entry.placement === "prepend_context" ? prepend : append).push(text);
@@ -340,7 +305,6 @@ export function buildPluginAgentTurnPrepareContext(params: {
   };
 }
 
-// Shared normalization keeps all host-hook registration surfaces consistent.
 export function normalizeHostHookString(value: unknown): string {
   return typeof value === "string" ? normalizePluginHostHookId(value) : "";
 }

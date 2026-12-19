@@ -8,9 +8,6 @@ export function resolveAttemptDispatchApiKey(params: {
   pluginHarnessOwnsTransport: boolean;
 }): string | undefined {
   if (params.runtimeAuthState) {
-    // Core streaming consumes the provider-prepared runtime credential from
-    // authStorage. A transport-owning harness instead needs the original
-    // resolved profile credential promised by its attempt contract.
     return params.pluginHarnessOwnsTransport ? params.runtimeAuthState.sourceApiKey : undefined;
   }
   return params.apiKeyInfo?.apiKey;
@@ -28,12 +25,10 @@ export function createScopedAuthProfileStore(
       return credential ? [[profileId, credential] as const] : [];
     }),
   );
-  const scopedRuntimeExternalProfileIds = (store.runtimeExternalProfileIds ?? []).filter(
-    (profileId) => scopedProfiles[profileId],
-  );
-  const scopedRuntimePersistedProfileIds = (store.runtimePersistedProfileIds ?? []).filter(
-    (profileId) => scopedProfiles[profileId],
-  );
+  const filterProfiles = (ids?: readonly string[]) =>
+    (ids ?? []).filter((profileId) => scopedProfiles[profileId]);
+  const scopedRuntimeExternalProfileIds = filterProfiles(store.runtimeExternalProfileIds);
+  const scopedRuntimePersistedProfileIds = filterProfiles(store.runtimePersistedProfileIds);
   return Object.keys(scopedProfiles).length > 0
     ? {
         version: store.version,

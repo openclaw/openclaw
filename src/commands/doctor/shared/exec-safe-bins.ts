@@ -7,6 +7,7 @@ import {
   normalizeConfiguredSafeBins,
   normalizeConfiguredTrustedSafeBinDirs,
 } from "../../../infra/exec-safe-bin-config.js";
+import { SAFE_BIN_PROFILES } from "../../../infra/exec-safe-bin-policy.js";
 import {
   listInterpreterLikeSafeBins,
   resolveMergedSafeBinProfileFixtures,
@@ -18,9 +19,7 @@ import {
 import { getTrustedSafeBinDirs, isTrustedSafeBinPath } from "../../../infra/exec-safe-bin-trust.js";
 
 type ExecSafeBinCoverageHit = {
-  /** Config scope that owns the safeBins entry. */
   scopePath: string;
-  /** Normalized binary name from safeBins. */
   bin: string;
   kind: "missingProfile" | "riskySemantics";
   isInterpreter?: boolean;
@@ -32,15 +31,12 @@ type ExecSafeBinScopeRef = {
   safeBins: string[];
   exec: Record<string, unknown>;
   mergedProfiles: Record<string, unknown>;
-  trustedSafeBinDirs: ReadonlySet<string>;
+  trustedSafeBinDirs: string[];
 };
 
 type ExecSafeBinTrustedDirHintHit = {
-  /** Config scope that owns the safeBins entry. */
   scopePath: string;
-  /** Binary name configured in safeBins. */
   bin: string;
-  /** Resolved executable path outside trusted safe-bin directories. */
   resolvedPath: string;
 };
 
@@ -75,30 +71,33 @@ function collectExecSafeBinScopes(cfg: OpenClawConfig): ExecSafeBinScopeRef[] {
       safeBins,
       exec,
       mergedProfiles: resolveMergedSafeBinProfileFixtures({ global: globalExec, local }) ?? {},
-      trustedSafeBinDirs: getTrustedSafeBinDirs({
-        extraDirs: [
-          ...globalTrustedDirs,
-          ...normalizeConfiguredTrustedSafeBinDirs(local?.safeBinTrustedDirs),
-        ],
-      }),
+      trustedSafeBinDirs: [
+        ...globalTrustedDirs,
+        ...normalizeConfiguredTrustedSafeBinDirs(local?.safeBinTrustedDirs),
+      ],
     });
   }
   return scopes;
 }
 
+function inspectSafeBinProfiles(scope: ExecSafeBinScopeRef) {
+  const interpreterBins = new Set(listInterpreterLikeSafeBins(scope.safeBins));
+  const riskyHits = listRiskyConfiguredSafeBins(scope.safeBins);
+  const riskyBins = new Set(riskyHits.map((hit) => hit.bin));
+  const missingBins = scope.safeBins.filter(
+    (bin) =>
+      !scope.mergedProfiles[bin] &&
+      !Object.hasOwn(SAFE_BIN_PROFILES, bin) &&
+      !riskyBins.has(normalizeSafeBinName(bin)),
+  );
+  return { interpreterBins, riskyHits, missingBins };
+}
+
 export function scanExecSafeBinCoverage(cfg: OpenClawConfig): ExecSafeBinCoverageHit[] {
   const hits: ExecSafeBinCoverageHit[] = [];
   for (const scope of collectExecSafeBinScopes(cfg)) {
-    const interpreterBins = new Set(listInterpreterLikeSafeBins(scope.safeBins));
-    const riskyHits = listRiskyConfiguredSafeBins(scope.safeBins);
-    const riskyBins = new Set(riskyHits.map((hit) => hit.bin));
-    for (const bin of scope.safeBins) {
-      if (scope.mergedProfiles[bin]) {
-        continue;
-      }
-      if (riskyBins.has(normalizeSafeBinName(bin))) {
-        continue;
-      }
+    const { interpreterBins, riskyHits, missingBins } = inspectSafeBinProfiles(scope);
+    for (const bin of missingBins) {
       hits.push({
         scopePath: scope.scopePath,
         bin,
@@ -118,20 +117,21 @@ export function scanExecSafeBinCoverage(cfg: OpenClawConfig): ExecSafeBinCoverag
   return hits;
 }
 
-export function scanExecSafeBinTrustedDirHints(
+export async function scanExecSafeBinTrustedDirHints(
   cfg: OpenClawConfig,
-): ExecSafeBinTrustedDirHintHit[] {
+): Promise<ExecSafeBinTrustedDirHintHit[]> {
   const hits: ExecSafeBinTrustedDirHintHit[] = [];
   for (const scope of collectExecSafeBinScopes(cfg)) {
+    const trustedDirs = await getTrustedSafeBinDirs({ extraDirs: scope.trustedSafeBinDirs });
     for (const bin of scope.safeBins) {
-      const resolution = resolveCommandResolutionFromArgv([bin]);
+      const resolution = await resolveCommandResolutionFromArgv([bin]);
       if (!resolution?.execution.resolvedPath) {
         continue;
       }
       if (
-        isTrustedSafeBinPath({
+        await isTrustedSafeBinPath({
           resolvedPath: resolution.execution.resolvedPath,
-          trustedDirs: scope.trustedSafeBinDirs,
+          trustedDirs,
         })
       ) {
         continue;
@@ -146,6 +146,18 @@ export function scanExecSafeBinTrustedDirHints(
   return hits;
 }
 
+function collectLimitedWarnings<T>(
+  hits: T[],
+  format: (hit: T) => string,
+  remainder: string,
+): string[] {
+  const lines = hits.slice(0, 5).map(format);
+  if (hits.length > 5) {
+    lines.push(`- ${hits.length - 5} more ${remainder}`);
+  }
+  return lines;
+}
+
 export function collectExecSafeBinCoverageWarnings(params: {
   hits: ExecSafeBinCoverageHit[];
   doctorFixCommand: string;
@@ -157,35 +169,26 @@ export function collectExecSafeBinCoverageWarnings(params: {
     (hit) => hit.kind === "missingProfile" && !hit.isInterpreter,
   );
   const riskyHits = params.hits.filter((hit) => hit.kind === "riskySemantics");
-  const lines: string[] = [];
-  const appendWarnings = (
-    hits: ExecSafeBinCoverageHit[],
-    format: (hit: ExecSafeBinCoverageHit) => string,
-    remainder: string,
-  ) => {
-    lines.push(...hits.slice(0, 5).map(format));
-    if (hits.length > 5) {
-      lines.push(`- ${hits.length - 5} more ${remainder}`);
-    }
-  };
-  appendWarnings(
-    interpreterHits,
-    (hit) =>
-      `- ${sanitizeForLog(hit.scopePath)}.safeBins includes interpreter/runtime '${sanitizeForLog(hit.bin)}' without profile.`,
-    "interpreter/runtime safeBins entries are missing profiles.",
-  );
-  appendWarnings(
-    customHits,
-    (hit) =>
-      `- ${sanitizeForLog(hit.scopePath)}.safeBins entry '${sanitizeForLog(hit.bin)}' is missing safeBinProfiles.${sanitizeForLog(hit.bin)}.`,
-    "custom safeBins entries are missing profiles.",
-  );
-  appendWarnings(
-    riskyHits,
-    (hit) =>
-      `- ${sanitizeForLog(hit.scopePath)}.safeBins includes '${sanitizeForLog(hit.bin)}': ${sanitizeForLog(hit.warning ?? "prefer explicit allowlist entries or approval-gated runs.")}`,
-    "safeBins entries should not use the low-risk safeBins fast path.",
-  );
+  const lines = [
+    ...collectLimitedWarnings(
+      interpreterHits,
+      (hit) =>
+        `- ${sanitizeForLog(hit.scopePath)}.safeBins includes interpreter/runtime '${sanitizeForLog(hit.bin)}' without profile.`,
+      "interpreter/runtime safeBins entries are missing profiles.",
+    ),
+    ...collectLimitedWarnings(
+      customHits,
+      (hit) =>
+        `- ${sanitizeForLog(hit.scopePath)}.safeBins entry '${sanitizeForLog(hit.bin)}' is missing safeBinProfiles.${sanitizeForLog(hit.bin)}.`,
+      "custom safeBins entries are missing profiles.",
+    ),
+    ...collectLimitedWarnings(
+      riskyHits,
+      (hit) =>
+        `- ${sanitizeForLog(hit.scopePath)}.safeBins includes '${sanitizeForLog(hit.bin)}': ${sanitizeForLog(hit.warning ?? "prefer explicit allowlist entries or approval-gated runs.")}`,
+      "safeBins entries should not use the low-risk safeBins fast path.",
+    ),
+  ];
   if (customHits.length > 0) {
     lines.push(
       `- Run "${params.doctorFixCommand}" to scaffold missing custom safeBinProfiles entries.`,
@@ -200,15 +203,12 @@ export function collectExecSafeBinTrustedDirHintWarnings(
   if (hits.length === 0) {
     return [];
   }
-  const lines = hits
-    .slice(0, 5)
-    .map(
-      (hit) =>
-        `- ${sanitizeForLog(hit.scopePath)}.safeBins entry '${sanitizeForLog(hit.bin)}' resolves to '${sanitizeForLog(hit.resolvedPath)}' outside trusted safe-bin dirs.`,
-    );
-  if (hits.length > 5) {
-    lines.push(`- ${hits.length - 5} more safeBins entries resolve outside trusted safe-bin dirs.`);
-  }
+  const lines = collectLimitedWarnings(
+    hits,
+    (hit) =>
+      `- ${sanitizeForLog(hit.scopePath)}.safeBins entry '${sanitizeForLog(hit.bin)}' resolves to '${sanitizeForLog(hit.resolvedPath)}' outside trusted safe-bin dirs.`,
+    "safeBins entries resolve outside trusted safe-bin dirs.",
+  );
   lines.push(
     "- If intentional, add the binary directory to tools.exec.safeBinTrustedDirs (global or agent scope).",
   );
@@ -225,20 +225,13 @@ export function maybeRepairExecSafeBinProfiles(cfg: OpenClawConfig): {
   const warnings: string[] = [];
 
   for (const scope of collectExecSafeBinScopes(next)) {
-    const interpreterBins = new Set(listInterpreterLikeSafeBins(scope.safeBins));
-    const riskyHits = listRiskyConfiguredSafeBins(scope.safeBins);
-    const riskyBins = new Set(riskyHits.map((hit) => hit.bin));
+    const { interpreterBins, riskyHits, missingBins } = inspectSafeBinProfiles(scope);
     for (const hit of riskyHits) {
       warnings.push(`- ${scope.scopePath}.safeBins includes '${hit.bin}': ${hit.warning}`);
     }
-    const missingBins = scope.safeBins.filter(
-      (bin) => !scope.mergedProfiles[bin] && !riskyBins.has(normalizeSafeBinName(bin)),
-    );
     if (missingBins.length === 0) {
       continue;
     }
-    const profileHolder =
-      asNullableRecord(scope.exec.safeBinProfiles) ?? (scope.exec.safeBinProfiles = {});
     for (const bin of missingBins) {
       if (interpreterBins.has(bin)) {
         warnings.push(
@@ -246,18 +239,17 @@ export function maybeRepairExecSafeBinProfiles(cfg: OpenClawConfig): {
         );
         continue;
       }
+      const profileHolder =
+        asNullableRecord(scope.exec.safeBinProfiles) ?? (scope.exec.safeBinProfiles = {});
       if (profileHolder[bin] !== undefined) {
         continue;
       }
-      profileHolder[bin] = {};
+      profileHolder[bin] = { maxPositional: 0 };
       changes.push(
-        `- ${scope.scopePath}.safeBinProfiles.${bin}: added scaffold profile {} (review and tighten flags/positionals).`,
+        `- ${scope.scopePath}.safeBinProfiles.${bin}: added scaffold profile { maxPositional: 0 } (stdin-only; no positional arguments).`,
       );
     }
   }
 
-  if (changes.length === 0 && warnings.length === 0) {
-    return { config: cfg, changes: [], warnings: [] };
-  }
-  return { config: next, changes, warnings };
+  return { config: changes.length > 0 || warnings.length > 0 ? next : cfg, changes, warnings };
 }

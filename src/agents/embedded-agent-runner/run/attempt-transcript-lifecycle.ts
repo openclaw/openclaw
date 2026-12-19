@@ -1,43 +1,51 @@
-/** Serializes run-owned transcript callbacks and bounds teardown settlement. */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { toErrorObject } from "../../../infra/errors.js";
+import { runWithAsyncStore } from "../../../shared/async-store.js";
+import { createDeferredCore } from "../../../shared/deferred.js";
 import { settlesWithin } from "../../../shared/settle-within.js";
 import { log } from "../logger.js";
 
 const TRANSCRIPT_TEARDOWN_BUDGET_MS = 30_000;
 
-/** Per-attempt transcript write state carried by the owned AsyncLocalStorage. */
-export type LifecycleOwner = {
+type LifecycleOwner = {
+  readonly attempt: symbol;
+  readonly parent: LifecycleOwner | undefined;
   active: boolean;
   nestedTail: Promise<void>;
   pendingOperations: Set<Promise<void>>;
 };
 
+const lifecycleOwners = new AsyncLocalStorage<LifecycleOwner>();
+
 export type EmbeddedAttemptTranscriptLifecycle = {
   withTranscriptWrite<T>(run: () => Promise<T> | T): Promise<T>;
-  beginCleanup(): Promise<void>;
+  beginCleanup(onDrained?: () => void): Promise<void>;
   dispose(): Promise<void>;
 };
 
-export function createEmbeddedAttemptTranscriptLifecycle(
-  params: {
-    runId?: string;
-    sessionId?: string;
-  },
-  deps: {
-    /** Override how the lifecycle owner store is constructed, so tests can hold a reference to the per-attempt AsyncLocalStorage. Defaults to an owned instance. */
-    createLifecycleStore?: () => AsyncLocalStorage<LifecycleOwner>;
-  } = {},
-): EmbeddedAttemptTranscriptLifecycle {
-  let cleanupRequested = false;
+export function createEmbeddedAttemptTranscriptLifecycle(params: {
+  runId?: string;
+  sessionId?: string;
+  onDrained?: () => void | Promise<void>;
+}): EmbeddedAttemptTranscriptLifecycle {
   let disposed = false;
   let lifecycle = Promise.resolve();
   let cleanupDrain: Promise<void> | undefined;
   let disposePromise: Promise<void> | undefined;
   let pendingWrites = 0;
-  const lifecycleOwner = deps.createLifecycleStore?.() ?? new AsyncLocalStorage<LifecycleOwner>();
+  const attempt = Symbol("transcript-attempt");
+  const currentOwner = (): LifecycleOwner | undefined => {
+    for (let owner = lifecycleOwners.getStore(); owner; owner = owner.parent) {
+      if (owner.attempt === attempt) {
+        return owner;
+      }
+    }
+    return undefined;
+  };
 
   const createLifecycleOwner = (): LifecycleOwner => ({
+    attempt,
+    parent: lifecycleOwners.getStore(),
     active: true,
     nestedTail: Promise.resolve(),
     pendingOperations: new Set(),
@@ -64,7 +72,7 @@ export function createEmbeddedAttemptTranscriptLifecycle(
     let value: T | undefined;
     let primaryError: Error | undefined;
     try {
-      value = await lifecycleOwner.run(owner, async () => await run());
+      value = await runWithAsyncStore(lifecycleOwners, owner, async () => await run());
     } catch (error) {
       primaryError = toErrorObject(error, "transcript write failed");
     }
@@ -76,48 +84,41 @@ export function createEmbeddedAttemptTranscriptLifecycle(
     } finally {
       owner.active = false;
     }
-    if (primaryError !== undefined) {
-      if (
-        drainError !== undefined &&
-        drainError !== primaryError &&
-        primaryError.cause === undefined
-      ) {
-        try {
-          primaryError.cause = drainError;
-        } catch {
-          // Frozen callback errors remain primary; drain failure is secondary.
-        }
-      }
-      throw primaryError;
+    if (
+      primaryError !== undefined &&
+      drainError !== undefined &&
+      drainError !== primaryError &&
+      primaryError.cause === undefined
+    ) {
+      try {
+        primaryError.cause = drainError;
+      } catch {}
     }
-    if (drainError !== undefined) {
-      throw drainError;
+    const failure = primaryError ?? drainError;
+    if (failure !== undefined) {
+      throw failure;
     }
     return value as T;
   };
   const serializeLifecycle = async <T>(run: () => Promise<T> | T): Promise<T> => {
-    const inheritedOwner = lifecycleOwner.getStore();
+    const inheritedOwner = currentOwner();
     if (inheritedOwner?.active) {
-      const operation = inheritedOwner.nestedTail.then(async () => {
-        const childOwner = createLifecycleOwner();
-        return await runLifecycleOwner(childOwner, run);
-      });
-      const queueTail = operation.then(
+      const operation = inheritedOwner.nestedTail.then(
+        async () => await runLifecycleOwner(createLifecycleOwner(), run),
+      );
+      inheritedOwner.nestedTail = operation.then(
         () => undefined,
         () => undefined,
       );
       const propagated = operation.then(() => undefined);
       void propagated.catch(() => {});
-      inheritedOwner.nestedTail = queueTail;
       inheritedOwner.pendingOperations.add(propagated);
       return await operation;
     }
 
     const previous = lifecycle;
-    let release!: () => void;
-    lifecycle = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const { promise, resolve: release } = createDeferredCore();
+    lifecycle = promise;
     await previous;
     const owner = createLifecycleOwner();
     try {
@@ -135,28 +136,18 @@ export function createEmbeddedAttemptTranscriptLifecycle(
       );
     }
   };
-  const beginCleanup = async (): Promise<void> => {
-    const currentOwner = lifecycleOwner.getStore();
-    if (currentOwner?.active) {
+  const beginCleanup = async (onDrained?: () => void): Promise<void> => {
+    if (currentOwner()?.active) {
       throw new Error("cannot start attempt cleanup inside a transcript write callback");
     }
-    if (cleanupRequested) {
-      if (cleanupDrain) {
-        await cleanupDrain;
-      }
-      return;
-    }
-    cleanupRequested = true;
-    // Release the owned AsyncLocalStorage only after the serialized drain actually
-    // settles, never when the bounded teardown budget merely expires. Disabling it
-    // early would make a still-running transcript callback lose its store (its
-    // nested writes would be rejected as disposed) and, once that callback finishes,
-    // the queued drain would re-run() the instance with no later disable to release
-    // it. Attaching the release to the drain itself keeps bounded teardown and only
-    // frees context that no admitted callback can still observe. See #141122.
-    cleanupDrain = settleWithinTeardownBudget(
-      serializeLifecycle(() => {
-        lifecycleOwner.disable();
+    cleanupDrain ??= settleWithinTeardownBudget(
+      serializeLifecycle(async () => {
+        currentOwner()!.active = false;
+        try {
+          await params.onDrained?.();
+        } finally {
+          onDrained?.();
+        }
       }),
     );
     await cleanupDrain;
@@ -164,8 +155,8 @@ export function createEmbeddedAttemptTranscriptLifecycle(
 
   return {
     withTranscriptWrite: (run) => {
-      const activeDescendant = lifecycleOwner.getStore()?.active === true;
-      if ((cleanupRequested || disposed) && !activeDescendant) {
+      const activeDescendant = currentOwner()?.active === true;
+      if ((cleanupDrain || disposed) && !activeDescendant) {
         const rejected = Promise.reject(
           new Error(
             disposed
@@ -187,8 +178,7 @@ export function createEmbeddedAttemptTranscriptLifecycle(
     },
     beginCleanup,
     dispose: async () => {
-      const currentOwner = lifecycleOwner.getStore();
-      if (currentOwner?.active) {
+      if (currentOwner()?.active) {
         throw new Error("cannot dispose an attempt from inside a transcript write callback");
       }
       disposePromise ??= (async () => {

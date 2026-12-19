@@ -1,63 +1,48 @@
-/**
- * Shared contracts for before_tool_call policy and execution handling.
- * Kept separate from the facade so implementation modules do not import back
- * through the barrel that re-exports them.
- */
-import type { ToolLoopWarning } from "@openclaw/agent-core";
+import type { WorkerToolAttempt } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import type { ToolLoopDetectionConfig } from "../config/types.tools.js";
 import type { DiagnosticToolTerminalReason } from "../infra/diagnostic-events.js";
 import type { DiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import type {
   PluginApprovalResolution,
   PluginHookBeforeToolCallResult,
-  PluginHookToolRequesterContext,
-} from "../plugins/types.js";
+} from "../plugins/hook-before-tool-call-result.js";
+import type { PluginHookToolRequesterContext } from "../plugins/hook-tool-context.types.js";
+import type { SessionControllerWatchdogAttempt } from "../sessions/session-controller.watchdog.js";
 import type { SkillSnapshot, SkillTelemetrySource, SkillUsagePath } from "../skills/types.js";
-import type { AgentTool } from "./runtime/index.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.js";
-
-export type ToolOutcomeObservation = {
-  toolName: string;
-  argsHash: string;
-  resultHash: string;
-  resultContentSource?: AgentTool["resultContentSource"];
-  /** Monotonic model-call order within the owning embedded run. */
-  toolCallOrdinal?: number;
-  terminalPresentation?: string;
-  presentationOnly?: boolean;
-};
-
-export type ToolOutcomeObserver = (observation: ToolOutcomeObservation) => void;
+import type { ToolOutcomeObserver } from "./tool-outcome-observation.js";
 
 export type HookContext = {
+  awaitSessionDiffBaseline?: () => Promise<void>;
+  watchdogAttempt?: SessionControllerWatchdogAttempt;
+  getRunAbortDeadlineAtMs?: () => number | undefined;
   agentId?: string;
   config?: OpenClawConfig;
-  /** Selected tool registration owner; independent of the hook requesting approval. */
   toolOwnerPluginId?: string;
-  /** Tool execution cwd for host-derived path facts. */
   cwd?: string;
-  /** Host workspace used to resolve relative tool params for diagnostics only. */
+  remoteCwd?: boolean;
   workspaceDir?: string;
   sessionKey?: string;
-  /** Ephemeral session UUID — regenerated on /new and /reset. */
   sessionId?: string;
   runId?: string;
-  /** What initiated this run, used to reject approvals on unattended surfaces. */
   trigger?: string;
-  /** Device-scoped operator session allowed to review approvals initiated by this run. */
   approvalReviewerDeviceId?: string;
   trace?: DiagnosticTraceContext;
   channelId?: string;
-  /** Host-derived message requester for sender-aware tool hooks. */
   requester?: PluginHookToolRequesterContext;
-  /** Originating channel for approval delivery routing; mirrors exec approval turn-source fields. */
   turnSourceChannel?: string;
   turnSourceTo?: string;
   turnSourceAccountId?: string;
   turnSourceThreadId?: string | number;
-  loopDetection?: ToolLoopDetectionConfig;
   onToolOutcome?: ToolOutcomeObserver;
+  reportToolAttempt?: (event: WorkerToolAttempt) => void;
+  admitToolCall?: (request: {
+    toolName: string;
+    params: unknown;
+    toolCallId?: string;
+    attemptId?: string;
+    signal?: AbortSignal;
+  }) => Promise<HookOutcome>;
   allocateToolOutcomeOrdinal?: (toolCallId?: string) => number;
   skillsSnapshot?: SkillSnapshot;
   skillUsagePaths?: SkillUsagePath[];
@@ -97,11 +82,9 @@ export type BeforeToolCallPolicyDiagnosticState = {
 };
 
 export type HookBlockedReason =
-  | "client-voice-confirmation"
   | "plugin-before-tool-call"
   | "plugin-approval"
-  | "plugin-approval-unavailable"
-  | "tool-loop";
+  | "plugin-approval-unavailable";
 
 type HookBlockedOutcome = {
   blocked: true;
@@ -119,8 +102,8 @@ export type HookOutcome =
   | {
       blocked: false;
       params: unknown;
+      assertAdmissionCurrent?: () => void;
       ownerDecision?: true;
       approvalResolution?: PluginApprovalResolution;
       deferredApproval?: DeferredPluginToolApproval;
-      loopWarning?: ToolLoopWarning;
     };

@@ -35,8 +35,6 @@ export async function normalizeEffectiveEntries(params: {
   if (directEntries.length === 0) {
     return accessGroupEntries;
   }
-  // Direct entries need adapter normalization for the current channel/account; access-group
-  // entries stay symbolic until membership facts are resolved.
   const normalized = await params.adapter.normalizeEntries({
     entries: directEntries,
     context: params.context,
@@ -59,11 +57,10 @@ export async function resolveRuntimeAccessGroupMembershipFacts(params: {
   const facts: AccessGroupMembershipFact[] = [];
   for (const name of params.names) {
     const group = params.input.accessGroups?.[name];
-    // Static message.senders groups are expanded during allowlist normalization; runtime
-    // membership hooks only evaluate dynamic/non-sender access-group types.
     if (!group || group.type === "message.senders") {
       continue;
     }
+    const membership = { groupName: name, source: "dynamic" as const };
     try {
       const matched = await params.input.resolveAccessGroupMembership({
         name,
@@ -76,21 +73,15 @@ export async function resolveRuntimeAccessGroupMembershipFacts(params: {
         matched
           ? {
               kind: "matched",
-              groupName: name,
-              source: "dynamic",
+              ...membership,
               matchedEntryIds: [`access-group:${name}`],
             }
-          : {
-              kind: "not-matched",
-              groupName: name,
-              source: "dynamic",
-            },
+          : { kind: "not-matched", ...membership },
       );
     } catch {
       facts.push({
         kind: "failed",
-        groupName: name,
-        source: "dynamic",
+        ...membership,
         reasonCode: "access_group_failed",
         diagnosticId: `access-group:${name}`,
       });

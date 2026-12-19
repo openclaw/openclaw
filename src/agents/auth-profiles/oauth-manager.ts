@@ -1,31 +1,24 @@
-import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
-/**
- * OAuth credential manager.
- * Resolves usable access tokens, refreshes expired credentials under global
- * locks, adopts safer main-store credentials, and mirrors refreshed tokens.
- */
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { normalizeSecretInputString } from "../../config/types.secrets.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage, toErrorObject } from "../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
-import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
-import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { OAUTH_REFRESH_CALL_TIMEOUT_MS, authProfilesLog } from "./constants.js";
 import { observeCanonicalAuthProfileCredentials } from "./credential-observation.js";
-import { hasUsableOAuthCredential } from "./credential-state.js";
+import { hasRefreshableOAuthGrant, hasUsableOAuthCredential } from "./credential-state.js";
+import { resolveEffectiveOAuthCredentialCore } from "./effective-oauth.js";
 import {
-  resolveEffectiveOAuthCredentialCore,
-  type OAuthBootstrapCredentialReader,
-} from "./effective-oauth.js";
-import { isPersistedExternalCliAuthProfile } from "./external-cli-sync.js";
-import { shouldMirrorRefreshedOAuthCredential } from "./oauth-identity.js";
+  isPersistedExternalCliAuthProfile,
+  readExternalCliBootstrapCredential,
+} from "./external-cli-sync.js";
+import type { OAuthRefreshParams } from "./oauth-manager.types.js";
 import { withOAuthProfileLock } from "./oauth-profile-lock.js";
+import { canRefreshOAuthCredential, refreshOAuthCredential } from "./oauth-provider-operations.js";
 import {
   OAuthManagerRefreshError,
   OAuthRefreshFailureError,
   appendOAuthRefreshCleanupErrors,
+  isTransientOAuthRefreshFailure,
   markOAuthRefreshFailureSettled,
 } from "./oauth-refresh-failure.js";
 import {
@@ -42,18 +35,17 @@ import {
   isOAuthRefreshFence,
   isPendingOAuthRefreshFence,
   isSameOAuthRefreshGeneration,
-  readPendingOAuthRefreshClaimId,
-  readOAuthRefreshGenerationDigest,
 } from "./oauth-refresh-marker.js";
 import { beginOAuthRefreshObservation } from "./oauth-refresh-observation.js";
 import {
   failOAuthRefreshPeerClaims,
   fenceOAuthRefreshPeers,
+  mergeOAuthRefreshPeerClaims,
   OAuthRefreshPeerFenceError,
   rollbackOAuthRefreshPeerClaims,
-  settleOAuthRefreshPeerClaims,
   type OAuthRefreshPeerClaim,
 } from "./oauth-refresh-peers.js";
+import { createOAuthRefreshQueue } from "./oauth-refresh-queue.js";
 import {
   isSafeOAuthOwnerRefreshResult,
   isSafeOAuthPostClaimSettlement,
@@ -61,13 +53,21 @@ import {
   isSafeToAdoptMainStoreOAuthIdentity,
 } from "./oauth-shared.js";
 import {
+  adoptNewerMainOAuthCredential,
+  buildValidatedOAuthAccess,
+  OAuthSettlementCredentialValidationError,
+  validateSettlementCredential,
   canReuseOAuthCredentialAfterRefreshFailure,
   loadStoredOAuthRefreshStore,
   markOAuthRefreshClaimFailed,
+  persistOAuthRefreshClaim,
   rollbackOAuthRefreshOwnerClaim,
+  rollbackTransientOAuthRefreshClaim,
+  resolveOAuthAccessBesideStateOwner,
+  settleOAuthRefreshPeerClaimsUnderLock,
   settleOAuthRefreshClaim,
-  updateOAuthStore,
   type OAuthRefreshClaim,
+  type OAuthRefreshFailureSettlement,
   type ResolvedOAuthAccess,
 } from "./oauth-store.js";
 import { resolveSharedAuthStorePath } from "./path-resolve.js";
@@ -75,246 +75,34 @@ import { resolveOAuthRefreshLockPath } from "./paths.js";
 import { withPersonalAuthProfileStore, type PersonalAuthProfileStore } from "./personal-store.js";
 import { resolveAuthProfileDatabasePath } from "./sqlite.js";
 import {
-  ensureAuthProfileStoreWithoutExternalProfiles,
-  updateAuthProfileStoreWithLock,
+  ensureAuthProfileStoreWithoutExternalProfilesAsync,
+  resolvePersistedAuthProfileOwnerAgentDirAsync,
 } from "./store-runtime.js";
-import { resolvePersistedAuthProfileOwnerAgentDir } from "./store.js";
 import type { AuthProfileStore, OAuthCredential, OAuthCredentials } from "./types.js";
-
-type OAuthManagerAdapter = {
-  buildApiKey: (
-    provider: string,
-    credentials: OAuthCredential,
-    context: { cfg?: OpenClawConfig; agentDir?: string },
-  ) => Promise<string>;
-  refreshCredential: (
-    credential: OAuthCredential,
-    context: { cfg?: OpenClawConfig; agentDir?: string },
-  ) => Promise<OAuthCredentials | null>;
-  canRefreshCredential: (
-    credential: OAuthCredential,
-    context: { cfg?: OpenClawConfig; agentDir?: string },
-  ) => Promise<boolean>;
-  readBootstrapCredential: OAuthBootstrapCredentialReader;
-};
+import { runAuthProfileUsage } from "./usage-lifecycle.js";
 
 const oauthRefreshRecoveryBuildFailures = new WeakSet<Error>();
 
-/** Create an OAuth manager bound to provider-specific build/refresh adapters. */
-export function createOAuthManager(adapter: OAuthManagerAdapter) {
-  async function buildValidatedAccess(
-    credential: OAuthCredential,
-    context: {
-      cfg?: OpenClawConfig;
-      agentDir?: string;
-      validateCredential?: (credential: OAuthCredential) => void;
-      personalStore?: PersonalAuthProfileStore;
-    },
-  ): Promise<ResolvedOAuthAccess> {
-    context.validateCredential?.(credential);
-    const apiKey = await adapter.buildApiKey(
-      credential.provider,
-      context.personalStore ? structuredClone(credential) : credential,
-      {
-        cfg: context.cfg,
-        agentDir: context.agentDir,
-      },
-    );
-    const accepted = context.personalStore
-      ? await context.personalStore.accept(credential, (current) =>
-          context.validateCredential?.(current),
-        )
-      : credential;
-    if (context.personalStore) {
-      context.validateCredential?.(accepted);
-    }
-    return { apiKey, credential: accepted };
-  }
+export function createOAuthManager() {
+  const refreshQueue = createOAuthRefreshQueue();
 
-  function adoptNewerMainOAuthCredential(params: {
-    profileId: string;
-    agentDir?: string;
-    credential: OAuthCredential;
-  }): OAuthCredential | null {
-    if (!params.agentDir || isUserModelAuthProfileId(params.profileId)) {
-      return null;
-    }
-    try {
-      const mainStore = ensureAuthProfileStoreWithoutExternalProfiles(undefined, {
-        allowKeychainPrompt: false,
-      });
-      const mainCred = mainStore.profiles[params.profileId];
-      if (mainCred?.type !== "oauth") {
-        return null;
-      }
-      const mainExpires = asDateTimestampMs(mainCred.expires);
-      const localExpires = asDateTimestampMs(params.credential.expires);
-      if (
-        mainCred.provider === params.credential.provider &&
-        hasUsableOAuthCredential(mainCred) &&
-        mainExpires !== undefined &&
-        (localExpires === undefined || mainExpires > localExpires) &&
-        isSafeToAdoptMainStoreOAuthIdentity(params.credential, mainCred)
-      ) {
-        return mainCred;
-      }
-    } catch (err) {
-      authProfilesLog.debug("adoptNewerMainOAuthCredential failed", {
-        profileId: params.profileId,
-        error: formatErrorMessage(err),
-      });
-    }
-    return null;
-  }
-
-  let refreshQueue = new KeyedAsyncQueue();
-
-  class OAuthSettlementCredentialValidationError extends Error {
-    constructor(cause: unknown, cleanupErrors: readonly unknown[] = []) {
-      const error = toErrorObject(cause, "OAuth credential validation failed");
-      super(error.message, { cause: appendOAuthRefreshCleanupErrors(error, cleanupErrors) });
-      this.name = "OAuthSettlementCredentialValidationError";
-    }
-  }
-
-  function validateSettlementCredential(
-    validateCredential: ((credential: OAuthCredential) => void) | undefined,
-    credential: OAuthCredential,
-  ): void {
-    try {
-      validateCredential?.(credential);
-    } catch (error) {
-      throw new OAuthSettlementCredentialValidationError(error);
-    }
-  }
-
-  async function resolveAuthoritativeSharedOAuthCredentialUnderLock(params: {
-    profileId: string;
-    candidate: OAuthCredential;
-    validateCredential?: (credential: OAuthCredential) => void;
-  }): Promise<OAuthCredential | undefined> {
-    let validatedAuthoritative = false;
-    const acceptAuthoritative = (credential: OAuthCredential): boolean => {
-      try {
-        validateSettlementCredential(params.validateCredential, credential);
-        validatedAuthoritative = true;
-        return true;
-      } catch {
-        authProfilesLog.warn(
-          "refused shared OAuth credential during settlement: credential validation failed",
-          {
-            profileId: params.profileId,
-          },
-        );
-        return false;
-      }
-    };
-    const updated = await updateAuthProfileStoreWithLock({
-      agentDir: undefined,
-      profileId: params.profileId,
-      sharedStoreWrite: true,
-      updater: (store) => {
-        const existing = store.profiles[params.profileId];
-        const decision = shouldMirrorRefreshedOAuthCredential({
-          existing,
-          refreshed: params.candidate,
-        });
-        if (!decision.shouldMirror) {
-          if (decision.reason === "identity-mismatch-or-regression") {
-            authProfilesLog.warn(
-              "refused to mirror OAuth credential: identity mismatch or regression",
-              {
-                profileId: params.profileId,
-              },
-            );
-          }
-          if (decision.reason === "incoming-not-fresher" && existing?.type === "oauth") {
-            acceptAuthoritative(existing);
-          }
-          return false;
-        }
-        if (existing?.type === "oauth" && !acceptAuthoritative(existing)) {
-          return false;
-        }
-        store.profiles[params.profileId] = { ...params.candidate };
-        validatedAuthoritative = true;
-        authProfilesLog.debug("mirrored refreshed OAuth credential to main agent store", {
-          profileId: params.profileId,
-          expires: Number.isFinite(params.candidate.expires)
-            ? new Date(params.candidate.expires).toISOString()
-            : undefined,
-        });
-        return true;
-      },
-    });
-    if (updated === null) {
-      throw new Error("Failed to read authoritative shared OAuth credential");
-    }
-    if (!validatedAuthoritative) {
-      return undefined;
-    }
-    const authoritative = updated.profiles[params.profileId];
-    return authoritative?.type === "oauth" ? authoritative : undefined;
-  }
-
-  async function settlePeerClaimsUnderRefreshLock(params: {
-    claim: Extract<OAuthRefreshClaim, { kind: "claimed" }>;
-    claims: readonly OAuthRefreshPeerClaim[];
-    replacement: OAuthCredential;
-    validateCredential?: (credential: OAuthCredential) => void;
-  }): Promise<void> {
-    validateSettlementCredential(params.validateCredential, params.replacement);
-    if (params.claim.personalStore) {
-      return;
-    }
-    const authoritativeSharedCredential =
-      params.claim.authPath === resolveSharedAuthStorePath()
-        ? params.replacement
-        : await resolveAuthoritativeSharedOAuthCredentialUnderLock({
-            profileId: params.claim.profileId,
-            candidate: params.replacement,
-            validateCredential: params.validateCredential,
-          });
-    settleOAuthRefreshPeerClaims({
-      profileId: params.claim.profileId,
-      fence: params.claim.fence,
-      claims: params.claims,
-      authoritativeSharedCredential,
-      replacement: params.replacement,
-    });
-  }
-
-  function mergePeerClaims(
-    existing: readonly OAuthRefreshPeerClaim[],
-    discovered: readonly OAuthRefreshPeerClaim[],
-  ): OAuthRefreshPeerClaim[] {
-    const claims = new Map(existing.map((claim) => [claim.candidate.databasePath, claim]));
-    for (const claim of discovered) {
-      const current = claims.get(claim.candidate.databasePath);
-      claims.set(claim.candidate.databasePath, current?.original ? current : claim);
-    }
-    return [...claims.values()].toSorted((left, right) =>
-      left.candidate.databasePath.localeCompare(right.candidate.databasePath),
+  function canRecover(
+    attempted: OAuthCredential,
+    candidate: AuthProfileStore["profiles"][string] | undefined,
+    forceRefresh?: boolean,
+  ): candidate is OAuthCredential {
+    return (
+      candidate?.type === "oauth" &&
+      isSafeOAuthPostClaimSettlement(attempted, candidate) &&
+      canReuseOAuthCredentialAfterRefreshFailure({ forceRefresh, attempted, candidate })
     );
   }
 
-  async function claimOAuthRefresh(params: {
-    personalStore?: PersonalAuthProfileStore;
-    profileId: string;
-    provider: string;
-    agentDir?: string;
-    cfg?: OpenClawConfig;
-    signal?: AbortSignal;
-    forceRefresh?: boolean;
-    attemptedCredential: OAuthCredential;
-    bootstrapCredential?: OAuthCredential | null;
-    bootstrapBaseCredential?: OAuthCredential;
-    validateCredential?: (credential: OAuthCredential) => void;
-  }): Promise<OAuthRefreshClaim> {
+  async function claimOAuthRefresh(params: OAuthRefreshParams): Promise<OAuthRefreshClaim> {
     const personalProfile = isUserModelAuthProfileId(params.profileId);
     const ownerAgentDir = personalProfile
       ? undefined
-      : resolvePersistedAuthProfileOwnerAgentDir(params);
+      : await resolvePersistedAuthProfileOwnerAgentDirAsync(params);
     const authPath =
       params.personalStore?.databasePath ??
       (ownerAgentDir
@@ -322,14 +110,35 @@ export function createOAuthManager(adapter: OAuthManagerAdapter) {
         : resolveSharedAuthStorePath());
     const globalRefreshLockPath = resolveOAuthRefreshLockPath(params.provider, params.profileId);
     const peerConfig = params.cfg ?? {};
-    const fenceTerminalPeers = (credential: OAuthCredential) =>
-      fenceOAuthRefreshPeers({
-        cfg: peerConfig,
-        ownerDatabasePath: authPath,
-        profileId: params.profileId,
-        generation: credential,
-        fence: credential,
-      });
+    const readOwner = async () => {
+      const store = await loadStoredOAuthRefreshStore(
+        ownerAgentDir,
+        params.profileId,
+        params.personalStore,
+      );
+      const credential = store.profiles[params.profileId];
+      if (credential?.type !== "oauth" || credential.provider !== params.provider) {
+        return { kind: "unavailable" } as const;
+      }
+      if (!isOAuthRefreshFence(credential)) {
+        params.validateCredential?.(credential);
+        return { kind: "loaded", credential } as const;
+      }
+      if (isPendingOAuthRefreshFence(credential)) {
+        return { kind: "observe", ownerAgentDir, generation: credential } as const;
+      }
+      const claims = personalProfile
+        ? []
+        : await fenceOAuthRefreshPeers({
+            cfg: peerConfig,
+            ownerDatabasePath: authPath,
+            profileId: params.profileId,
+            generation: credential,
+            fence: credential,
+          });
+      await failOAuthRefreshPeerClaims({ profileId: params.profileId, fence: credential, claims });
+      return { kind: "unavailable" } as const;
+    };
 
     let observation: ReturnType<typeof beginOAuthRefreshObservation> | undefined;
     let observationTransferred = false;
@@ -339,22 +148,12 @@ export function createOAuthManager(adapter: OAuthManagerAdapter) {
         { provider: params.provider, profileId: params.profileId },
         async () => {
           params.signal?.throwIfAborted();
-          const store = await loadStoredOAuthRefreshStore(
-            ownerAgentDir,
-            params.profileId,
-            params.personalStore,
-          );
-          const cred = store.profiles[params.profileId];
-          if (!cred || cred.type !== "oauth" || cred.provider !== params.provider) {
-            return { kind: "unavailable" };
+          const owner = await readOwner();
+          if (owner.kind !== "loaded") {
+            return owner;
           }
-          const storedFence = isOAuthRefreshFence(cred);
-          if (!storedFence) {
-            params.validateCredential?.(cred);
-          }
-          let credentialToRefresh = cred;
+          const cred = owner.credential;
           if (
-            !storedFence &&
             !personalProfile &&
             isPersistedExternalCliAuthProfile({
               profileId: params.profileId,
@@ -372,67 +171,53 @@ export function createOAuthManager(adapter: OAuthManagerAdapter) {
           }
 
           if (
-            params.forceRefresh &&
             hasUsableOAuthCredential(cred) &&
             canReuseOAuthCredentialAfterRefreshFailure({
-              forceRefresh: true,
+              forceRefresh: params.forceRefresh,
               attempted: params.attemptedCredential,
               candidate: cred,
             })
           ) {
             return { kind: "use", credential: cred };
           }
-          if (!storedFence && !params.forceRefresh && hasUsableOAuthCredential(cred)) {
-            return { kind: "use", credential: cred };
-          }
 
-          if (!storedFence && params.agentDir && !personalProfile) {
+          if (params.agentDir && !personalProfile) {
             try {
               const mainStore = await loadStoredOAuthRefreshStore(undefined);
               const mainCred = mainStore.profiles[params.profileId];
-              if (
-                ownerAgentDir &&
-                mainCred?.type === "oauth" &&
-                isSameOAuthRefreshGeneration({
-                  profileId: params.profileId,
-                  left: cred,
-                  right: mainCred,
-                })
-              ) {
-                // The main store owns copied refresh generations. A stale owner
-                // resolution must fail closed instead of claiming the local copy.
-                return { kind: "unavailable" };
-              }
-              if (
-                mainCred?.type === "oauth" &&
-                mainCred.provider === cred.provider &&
-                hasUsableOAuthCredential(mainCred) &&
-                !params.forceRefresh &&
-                isSafeToAdoptMainStoreOAuthIdentity(cred, mainCred)
-              ) {
-                params.validateCredential?.(mainCred);
-                authProfilesLog.info(
-                  "adopted fresh OAuth credential from main store (under refresh lock)",
-                  {
+              if (mainCred?.type === "oauth" && mainCred.provider === cred.provider) {
+                if (
+                  ownerAgentDir &&
+                  isSameOAuthRefreshGeneration({
                     profileId: params.profileId,
-                    agentDir: params.agentDir,
-                    expires: new Date(mainCred.expires).toISOString(),
-                  },
-                );
-                return { kind: "use", credential: mainCred };
-              } else if (
-                mainCred?.type === "oauth" &&
-                mainCred.provider === cred.provider &&
-                hasUsableOAuthCredential(mainCred) &&
-                !isSafeToAdoptMainStoreOAuthIdentity(cred, mainCred)
-              ) {
-                authProfilesLog.warn(
-                  "refused to adopt fresh main-store OAuth credential: identity mismatch",
-                  {
-                    profileId: params.profileId,
-                    agentDir: params.agentDir,
-                  },
-                );
+                    left: cred,
+                    right: mainCred,
+                  })
+                ) {
+                  return { kind: "unavailable" };
+                }
+                if (hasUsableOAuthCredential(mainCred)) {
+                  if (!isSafeToAdoptMainStoreOAuthIdentity(cred, mainCred)) {
+                    authProfilesLog.warn(
+                      "refused to adopt fresh main-store OAuth credential: identity mismatch",
+                      {
+                        profileId: params.profileId,
+                        agentDir: params.agentDir,
+                      },
+                    );
+                  } else if (!params.forceRefresh) {
+                    params.validateCredential?.(mainCred);
+                    authProfilesLog.info(
+                      "adopted fresh OAuth credential from main store (under refresh lock)",
+                      {
+                        profileId: params.profileId,
+                        agentDir: params.agentDir,
+                        expires: new Date(mainCred.expires).toISOString(),
+                      },
+                    );
+                    return { kind: "use", credential: mainCred };
+                  }
+                }
               }
             } catch (err) {
               authProfilesLog.debug(
@@ -445,6 +230,7 @@ export function createOAuthManager(adapter: OAuthManagerAdapter) {
             }
           }
 
+          let credentialToRefresh = cred;
           const externallyManaged =
             !personalProfile &&
             params.bootstrapCredential &&
@@ -461,10 +247,7 @@ export function createOAuthManager(adapter: OAuthManagerAdapter) {
                   provider: cred.provider,
                 },
               );
-            } else if (
-              storedFence ||
-              !isSafeToAdoptBootstrapOAuthIdentity(cred, externallyManaged)
-            ) {
+            } else if (!isSafeToAdoptBootstrapOAuthIdentity(cred, externallyManaged)) {
               authProfilesLog.warn(
                 "refused external oauth bootstrap credential: fenced or identity mismatch",
                 {
@@ -481,109 +264,50 @@ export function createOAuthManager(adapter: OAuthManagerAdapter) {
             }
           }
 
-          if (storedFence && credentialToRefresh === cred) {
-            if (isPendingOAuthRefreshFence(cred)) {
-              return { kind: "observe", ownerAgentDir, generation: cred };
-            }
-            const peerClaims = personalProfile ? [] : await fenceTerminalPeers(cred);
-            failOAuthRefreshPeerClaims({
-              profileId: params.profileId,
-              fence: cred,
-              claims: peerClaims,
-            });
-            return { kind: "unavailable" };
-          }
-          if (normalizeSecretInputString(credentialToRefresh.refresh) === undefined) {
-            return { kind: "unavailable" };
-          }
           if (
-            !(await adapter.canRefreshCredential(
-              personalProfile ? structuredClone(credentialToRefresh) : credentialToRefresh,
-              {
-                cfg: params.cfg,
-                agentDir: params.agentDir,
-              },
-            ))
+            !hasRefreshableOAuthGrant(credentialToRefresh) ||
+            !(await canRefreshOAuthCredential(credentialToRefresh.provider, params.cfg))
           ) {
             return { kind: "unavailable" };
           }
 
+          const assertPersonalRefreshCurrent =
+            await params.personalStore?.captureRefreshAuthority();
+          params.signal?.throwIfAborted();
+          assertPersonalRefreshCurrent?.();
+          params.cohort.assertNoFailure(authPath, credentialToRefresh);
           const fence = createOAuthRefreshFence({
             profileId: params.profileId,
             credential: credentialToRefresh,
           });
-          const claimId = readPendingOAuthRefreshClaimId(fence);
-          if (!claimId) {
-            throw new Error("OAuth refresh fence is missing its claim identity");
-          }
-          observation = beginOAuthRefreshObservation({
-            databasePath: authPath,
-            profileId: params.profileId,
-            provider: params.provider,
-            claimId,
-            generation: readOAuthRefreshGenerationDigest({
-              profileId: params.profileId,
-              credential: fence,
-            }),
-          });
-          let claimed = false;
-          const updated = await updateOAuthStore({
+          observation = beginOAuthRefreshObservation();
+          const claimed = await persistOAuthRefreshClaim({
             personalStore: params.personalStore,
+            assertAdmission: params.assertRefreshAdmission,
             assertCurrent: () => {
               params.signal?.throwIfAborted();
+              assertPersonalRefreshCurrent?.();
               params.validateCredential?.(credentialToRefresh);
             },
             agentDir: ownerAgentDir,
             profileId: params.profileId,
-            updater: (authoritative) => {
-              const existing = authoritative.profiles[params.profileId];
-              if (!isExactOAuthCredential(existing, cred)) {
-                return false;
-              }
-              authoritative.profiles[params.profileId] = fence;
-              claimed = true;
-              return true;
-            },
+            expected: cred,
+            fence,
           });
-          if (updated === null || !claimed) {
-            const current = (
-              await loadStoredOAuthRefreshStore(
-                ownerAgentDir,
-                params.profileId,
-                params.personalStore,
-              )
-            ).profiles[params.profileId];
-            if (current?.type !== "oauth" || current.provider !== params.provider) {
-              return { kind: "unavailable" };
+          if (!claimed) {
+            const current = await readOwner();
+            if (current.kind !== "loaded") {
+              return current;
             }
-            if (!isOAuthRefreshFence(current)) {
-              params.validateCredential?.(current);
-            }
-            if (isPendingOAuthRefreshFence(current)) {
-              return {
-                kind: "observe",
-                ownerAgentDir,
-                generation: current,
-              };
-            }
-            if (isOAuthRefreshFence(current)) {
-              const peerClaims = personalProfile ? [] : await fenceTerminalPeers(current);
-              failOAuthRefreshPeerClaims({
-                profileId: params.profileId,
-                fence: current,
-                claims: peerClaims,
-              });
-              return { kind: "unavailable" };
-            }
-            return hasUsableOAuthCredential(current)
-              ? { kind: "use", credential: current }
+            return hasUsableOAuthCredential(current.credential)
+              ? { kind: "use", credential: current.credential }
               : { kind: "unavailable" };
           }
           let peerClaims: OAuthRefreshPeerClaim[] = [];
           const peerGeneration =
             !personalProfile && credentialToRefresh === cred ? cred : undefined;
           try {
-            if (!personalProfile && peerGeneration) {
+            if (peerGeneration) {
               peerClaims = await fenceOAuthRefreshPeers({
                 cfg: peerConfig,
                 ownerDatabasePath: authPath,
@@ -591,17 +315,15 @@ export function createOAuthManager(adapter: OAuthManagerAdapter) {
                 generation: peerGeneration,
                 fence,
                 rollbackOnFailure: false,
-                onFence: observation.includeDatabase,
               });
             }
           } catch (error) {
-            observation.beginSettlement();
             if (error instanceof OAuthRefreshPeerFenceError) {
-              peerClaims = mergePeerClaims(peerClaims, error.claims);
+              peerClaims = mergeOAuthRefreshPeerClaims(peerClaims, error.claims);
             }
             const cleanupErrors: unknown[] = [];
             try {
-              rollbackOAuthRefreshPeerClaims({
+              await rollbackOAuthRefreshPeerClaims({
                 profileId: params.profileId,
                 fence,
                 claims: peerClaims,
@@ -634,6 +356,8 @@ export function createOAuthManager(adapter: OAuthManagerAdapter) {
             personalStore: params.personalStore,
             profileId: params.profileId,
             credential: credentialToRefresh,
+            storedCredential: cred,
+            assertPersonalRefreshCurrent,
             fence,
             ownerAgentDir,
             authPath,
@@ -661,27 +385,16 @@ export function createOAuthManager(adapter: OAuthManagerAdapter) {
     }
   }
 
-  async function refreshOAuthTokenWithLock(params: {
-    personalStore?: PersonalAuthProfileStore;
-    profileId: string;
-    provider: string;
-    agentDir?: string;
-    cfg?: OpenClawConfig;
-    signal?: AbortSignal;
-    forceRefresh?: boolean;
-    attemptedCredential: OAuthCredential;
-    attemptedCredentials?: OAuthCredential[];
-    bootstrapCredential?: OAuthCredential | null;
-    bootstrapBaseCredential?: OAuthCredential;
-    validateCredential?: (credential: OAuthCredential) => void;
-  }): Promise<ResolvedOAuthAccess | null> {
+  async function refreshOAuthTokenWithLock(
+    params: OAuthRefreshParams,
+  ): Promise<ResolvedOAuthAccess | null> {
     params.signal?.throwIfAborted();
     const claim = await claimOAuthRefresh(params);
     if (claim.kind === "unavailable") {
       return null;
     }
     if (claim.kind === "observe") {
-      const observed = await observeOAuthRefreshFenceSettlement({
+      return await observeOAuthRefreshFenceSettlement({
         label: `refreshOAuthCredential(${params.provider})`,
         timeoutMs: OAUTH_REFRESH_CALL_TIMEOUT_MS,
         signal: params.signal,
@@ -704,22 +417,54 @@ export function createOAuthManager(adapter: OAuthManagerAdapter) {
           ) {
             return null;
           }
-          return await buildValidatedAccess(credential, params);
+          return await buildValidatedOAuthAccess(credential, params);
         },
       });
-      return observed;
     }
     if (claim.kind === "use") {
-      return await buildValidatedAccess(claim.credential, params);
+      return await buildValidatedOAuthAccess(claim.credential, params);
     }
 
     params.attemptedCredentials?.push(claim.credential);
     const peerConfig = params.cfg ?? {};
     let activePeerClaims = claim.peerClaims;
 
+    const failPeers = async (onFailure: (error: unknown) => void) => {
+      try {
+        await failOAuthRefreshPeerClaims({
+          profileId: params.profileId,
+          fence: claim.fence,
+          claims: activePeerClaims,
+        });
+      } catch (error) {
+        onFailure(error);
+      }
+    };
+
+    const failClaims = async (
+      cleanupErrors: unknown[],
+      settlement?: { credential: OAuthCredential; persisted: boolean },
+    ) => {
+      await failPeers((error) => cleanupErrors.push(error));
+      if (settlement && !settlement.persisted) {
+        return;
+      }
+      try {
+        await markOAuthRefreshClaimFailed({
+          personalStore: params.personalStore,
+          agentDir: claim.ownerAgentDir,
+          profileId: params.profileId,
+          fence: claim.fence,
+          settledCredential: settlement?.credential,
+        });
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    };
+
     const rediscoverPeerClaims = async (generation: OAuthCredential) => {
       try {
-        activePeerClaims = mergePeerClaims(
+        activePeerClaims = mergeOAuthRefreshPeerClaims(
           activePeerClaims,
           await fenceOAuthRefreshPeers({
             cfg: peerConfig,
@@ -728,25 +473,26 @@ export function createOAuthManager(adapter: OAuthManagerAdapter) {
             generation,
             fence: claim.fence,
             rollbackOnFailure: false,
-            onFence: claim.observation.includeDatabase,
           }),
         );
       } catch (error) {
         if (error instanceof OAuthRefreshPeerFenceError) {
-          activePeerClaims = mergePeerClaims(activePeerClaims, error.claims);
+          activePeerClaims = mergeOAuthRefreshPeerClaims(activePeerClaims, error.claims);
         }
         throw error;
       }
     };
 
-    type FailureSettlement = {
-      supersedingOwner: OAuthCredential | null;
-      validationError: OAuthSettlementCredentialValidationError | null;
-      cleanupErrors: unknown[];
-    };
-
-    const failClaim = async (): Promise<FailureSettlement> => {
-      let result: FailureSettlement = {
+    const assertCurrent = () =>
+      validateSettlementCredential(() => {
+        claim.assertPersonalRefreshCurrent?.();
+        params.validateCredential?.(claim.credential);
+      }, claim.credential);
+    const failClaim = async (
+      rediscoverPeers: boolean,
+      retryable: boolean,
+    ): Promise<OAuthRefreshFailureSettlement> => {
+      let result: OAuthRefreshFailureSettlement = {
         supersedingOwner: null,
         validationError: null,
         cleanupErrors: [],
@@ -759,28 +505,25 @@ export function createOAuthManager(adapter: OAuthManagerAdapter) {
             let supersedingOwner: OAuthCredential | null = null;
             let validationError: OAuthSettlementCredentialValidationError | null = null;
             try {
-              const owner = (
-                await loadStoredOAuthRefreshStore(
-                  claim.ownerAgentDir,
-                  params.profileId,
-                  params.personalStore,
-                )
-              ).profiles[params.profileId];
-              supersedingOwner =
-                owner?.type === "oauth" &&
-                !isExactOAuthCredential(owner, claim.fence) &&
-                isSafeOAuthPostClaimSettlement(claim.credential, owner) &&
-                canReuseOAuthCredentialAfterRefreshFailure({
-                  forceRefresh: params.forceRefresh,
-                  attempted: claim.credential,
-                  candidate: owner,
-                })
-                  ? owner
-                  : null;
+              const owner = rediscoverPeers
+                ? (
+                    await loadStoredOAuthRefreshStore(
+                      claim.ownerAgentDir,
+                      params.profileId,
+                      params.personalStore,
+                    )
+                  ).profiles[params.profileId]
+                : undefined;
+              if (retryable) {
+                assertCurrent();
+              }
+              if (canRecover(claim.credential, owner, params.forceRefresh)) {
+                supersedingOwner = owner;
+              }
             } catch (error) {
               cleanupErrors.push(error);
             }
-            if (claim.peerGeneration) {
+            if (rediscoverPeers && claim.peerGeneration) {
               try {
                 await rediscoverPeerClaims(claim.peerGeneration);
               } catch (error) {
@@ -789,7 +532,7 @@ export function createOAuthManager(adapter: OAuthManagerAdapter) {
             }
             if (supersedingOwner && cleanupErrors.length === 0) {
               try {
-                await settlePeerClaimsUnderRefreshLock({
+                await settleOAuthRefreshPeerClaimsUnderLock({
                   claim,
                   claims: activePeerClaims,
                   replacement: supersedingOwner,
@@ -805,25 +548,26 @@ export function createOAuthManager(adapter: OAuthManagerAdapter) {
                 }
               }
             }
-            try {
-              failOAuthRefreshPeerClaims({
-                profileId: params.profileId,
-                fence: claim.fence,
-                claims: activePeerClaims,
-              });
-            } catch (error) {
-              cleanupErrors.push(error);
+            if (retryable && !validationError) {
+              try {
+                cleanupErrors.push(
+                  ...(await rollbackTransientOAuthRefreshClaim(
+                    claim,
+                    activePeerClaims,
+                    assertCurrent,
+                  )),
+                );
+                result = { supersedingOwner: null, validationError, cleanupErrors };
+                return;
+              } catch (error) {
+                if (error instanceof OAuthSettlementCredentialValidationError) {
+                  validationError = error;
+                } else {
+                  cleanupErrors.push(error);
+                }
+              }
             }
-            try {
-              await markOAuthRefreshClaimFailed({
-                personalStore: params.personalStore,
-                agentDir: claim.ownerAgentDir,
-                profileId: params.profileId,
-                fence: claim.fence,
-              });
-            } catch (error) {
-              cleanupErrors.push(error);
-            }
+            await failClaims(cleanupErrors);
             result = { supersedingOwner: null, validationError, cleanupErrors };
           },
         );
@@ -840,18 +584,23 @@ export function createOAuthManager(adapter: OAuthManagerAdapter) {
     const settleFailure = async (failure?: {
       error: unknown;
       externalRefresh?: boolean;
+      rediscoverPeers?: false;
     }): Promise<ResolvedOAuthAccess | null> => {
-      claim.observation.beginSettlement();
       const initiatingError = failure
         ? toErrorObject(failure.error, "OAuth refresh failed")
         : undefined;
-      const { supersedingOwner, validationError, cleanupErrors } = await failClaim();
+      const retryable =
+        failure?.externalRefresh === true && isTransientOAuthRefreshFailure(failure.error);
+      const { supersedingOwner, validationError, cleanupErrors } = await failClaim(
+        failure?.rediscoverPeers !== false,
+        retryable,
+      );
       if (validationError) {
         throw new OAuthSettlementCredentialValidationError(validationError, cleanupErrors);
       }
       if (supersedingOwner) {
         try {
-          return await buildValidatedAccess(supersedingOwner, params);
+          return await buildValidatedOAuthAccess(supersedingOwner, params);
         } catch (error) {
           const combinedFailure =
             initiatingError !== undefined
@@ -869,8 +618,12 @@ export function createOAuthManager(adapter: OAuthManagerAdapter) {
             profileId: params.profileId,
             message: error.message,
             cause: error,
+            retryable,
           });
           markOAuthRefreshFailureSettled(settled, error);
+          if (retryable) {
+            params.cohort.fail(claim.authPath, claim.credential, settled);
+          }
           throw settled;
         }
         throw error;
@@ -881,20 +634,18 @@ export function createOAuthManager(adapter: OAuthManagerAdapter) {
       throw appendOAuthRefreshCleanupErrors(cleanupErrors[0], cleanupErrors.slice(1));
     };
 
-    const settlement = trackAsyncWork(async (): Promise<ResolvedOAuthAccess | null> => {
+    const settlement = runAuthProfileUsage(async (): Promise<ResolvedOAuthAccess | null> => {
       let refreshed: OAuthCredentials | null;
       try {
-        refreshed = await adapter.refreshCredential(
+        refreshed = await refreshOAuthCredential(
           params.personalStore ? structuredClone(claim.credential) : claim.credential,
           {
             cfg: params.cfg,
-            agentDir: params.agentDir,
           },
         );
       } catch (error) {
         return await settleFailure({ error, externalRefresh: true });
       }
-      claim.observation.beginSettlement();
       if (!refreshed) {
         return await settleFailure();
       }
@@ -930,7 +681,7 @@ export function createOAuthManager(adapter: OAuthManagerAdapter) {
               return null;
             }
             try {
-              await settlePeerClaimsUnderRefreshLock({
+              await settleOAuthRefreshPeerClaimsUnderLock({
                 claim,
                 claims: activePeerClaims,
                 replacement: claimSettlement.credential,
@@ -939,45 +690,18 @@ export function createOAuthManager(adapter: OAuthManagerAdapter) {
             } catch (peerSettlementError) {
               if (peerSettlementError instanceof OAuthSettlementCredentialValidationError) {
                 const cleanupErrors: unknown[] = [];
-                try {
-                  failOAuthRefreshPeerClaims({
-                    profileId: params.profileId,
-                    fence: claim.fence,
-                    claims: activePeerClaims,
-                  });
-                } catch (error) {
-                  cleanupErrors.push(error);
-                }
-                if (claimSettlement.persisted) {
-                  try {
-                    await markOAuthRefreshClaimFailed({
-                      personalStore: params.personalStore,
-                      agentDir: claim.ownerAgentDir,
-                      profileId: params.profileId,
-                      fence: claim.fence,
-                      settledCredential: claimSettlement.credential,
-                    });
-                  } catch (error) {
-                    cleanupErrors.push(error);
-                  }
-                }
+                await failClaims(cleanupErrors, claimSettlement);
                 throw new OAuthSettlementCredentialValidationError(
                   peerSettlementError,
                   cleanupErrors,
                 );
               }
-              try {
-                failOAuthRefreshPeerClaims({
-                  profileId: params.profileId,
-                  fence: claim.fence,
-                  claims: activePeerClaims,
-                });
-              } catch (error) {
+              await failPeers((error) => {
                 authProfilesLog.warn("failed to terminally fence an OAuth refresh peer", {
                   profileId: params.profileId,
                   error: formatErrorMessage(error),
                 });
-              }
+              });
               authProfilesLog.warn("OAuth refresh peer settlement degraded", {
                 profileId: params.profileId,
                 error: formatErrorMessage(peerSettlementError),
@@ -994,8 +718,11 @@ export function createOAuthManager(adapter: OAuthManagerAdapter) {
             [params.profileId]: settled.credential,
           });
         }
-        return await buildValidatedAccess(settled.credential, params);
+        return await buildValidatedOAuthAccess(settled.credential, params);
       } catch (error) {
+        if (error instanceof OAuthRefreshPeerFenceError && hasSqliteWorkerOutcomeUnknown(error)) {
+          return await settleFailure({ error, rediscoverPeers: false });
+        }
         if (
           error instanceof OAuthSettlementCredentialValidationError ||
           hasSqliteWorkerOutcomeUnknown(error)
@@ -1005,7 +732,6 @@ export function createOAuthManager(adapter: OAuthManagerAdapter) {
         return await settleFailure({ error });
       }
     });
-    // The caller deadline observes the owner; it never cancels durable settlement.
     void settlement.then(claim.observation.finish, claim.observation.finish);
     return await observeOAuthRefreshSettlement(
       `refreshOAuthCredential(${claim.credential.provider})`,
@@ -1025,13 +751,13 @@ export function createOAuthManager(adapter: OAuthManagerAdapter) {
     signal?: AbortSignal;
     forceRefresh?: boolean;
     validateCredential?: (credential: OAuthCredential) => void;
+    assertRefreshAdmission?: () => void;
   }): Promise<ResolvedOAuthAccess | null> {
     params.signal?.throwIfAborted();
     if (!isUserModelAuthProfileId(params.profileId)) {
       return resolveOwnedOAuthAccess(params);
     }
     const validateCredential = params.validateCredential;
-    // Validators can retain their arguments while the owner awaits provider or worker results.
     const prepared = {
       ...params,
       validateCredential: validateCredential
@@ -1042,7 +768,10 @@ export function createOAuthManager(adapter: OAuthManagerAdapter) {
       resolveOwnedOAuthAccess({ ...prepared, personalStore });
     return prepared.personalStore
       ? resolve(prepared.personalStore)
-      : ((await withPersonalAuthProfileStore(prepared.profileId, resolve)) ?? null);
+      : ((await withPersonalAuthProfileStore(prepared.profileId, async (owner) => {
+          await owner.read();
+          return resolve(owner);
+        })) ?? null);
   }
 
   async function resolveOwnedOAuthAccess(
@@ -1051,16 +780,14 @@ export function createOAuthManager(adapter: OAuthManagerAdapter) {
     params.signal?.throwIfAborted();
     const personalProfile = isUserModelAuthProfileId(params.profileId);
     let credential = params.credential;
-    if (personalProfile) {
-      const owned = (
-        await loadStoredOAuthRefreshStore(params.agentDir, params.profileId, params.personalStore)
-      ).profiles[params.profileId];
+    if (params.personalStore) {
+      const owned = params.personalStore.readCurrentCredential();
       if (owned?.type !== "oauth") {
         return null;
       }
       credential = owned;
     }
-    const newerMainCredential = adoptNewerMainOAuthCredential({
+    const newerMainCredential = await adoptNewerMainOAuthCredential({
       profileId: params.profileId,
       agentDir: params.agentDir,
       credential,
@@ -1077,7 +804,7 @@ export function createOAuthManager(adapter: OAuthManagerAdapter) {
     const adoptedCredential = newerMainCredential ?? credential;
     const bootstrapCredential = personalProfile
       ? null
-      : adapter.readBootstrapCredential({
+      : readExternalCliBootstrapCredential({
           profileId: params.profileId,
           credential: adoptedCredential,
         });
@@ -1093,30 +820,27 @@ export function createOAuthManager(adapter: OAuthManagerAdapter) {
       !isOAuthRefreshFence(adoptedCredential) &&
       hasUsableOAuthCredential(effectiveCredential)
     ) {
-      return await buildValidatedAccess(effectiveCredential, params);
+      return await buildValidatedOAuthAccess(effectiveCredential, params);
+    }
+    const besideStateOwner = await resolveOAuthAccessBesideStateOwner(effectiveCredential, params);
+    if (besideStateOwner) {
+      return besideStateOwner;
     }
 
     try {
-      const queued = trackAsyncWork(() =>
-        refreshQueue.enqueue(`${credential.provider}\u0000${params.profileId}`, () =>
+      const queued = runAuthProfileUsage(() =>
+        refreshQueue.enqueue(credential.provider, params.profileId, (cohort) =>
           refreshOAuthTokenWithLock({
-            personalStore: params.personalStore,
-            profileId: params.profileId,
+            ...params,
+            cohort,
             provider: credential.provider,
-            agentDir: params.agentDir,
-            cfg: params.cfg,
-            signal: params.signal,
-            forceRefresh: params.forceRefresh,
             attemptedCredential: effectiveCredential,
             attemptedCredentials,
             bootstrapCredential,
             bootstrapBaseCredential: adoptedCredential,
-            validateCredential: params.validateCredential,
           }),
         ),
       );
-      // The queue retains admission and claim cleanup after this caller stops observing.
-      // Claimed refreshes transfer to durable settlement before their queue task exits.
       const resolved = await racePromiseWithAbortSignal(queued, params.signal);
       params.signal?.throwIfAborted();
       return resolved;
@@ -1126,75 +850,39 @@ export function createOAuthManager(adapter: OAuthManagerAdapter) {
         throw error;
       }
       let refreshError: unknown = error;
-      let recoveryBuildFailed =
+      const recoveryBuildFailed =
         refreshError instanceof OAuthSettlementCredentialValidationError ||
         (refreshError instanceof Error && oauthRefreshRecoveryBuildFailures.has(refreshError));
-      let refreshedStore = params.store;
-      let recoveryStoreLoaded = false;
-      const buildRecoveryAccess = async (
-        candidate: OAuthCredential,
-      ): Promise<ResolvedOAuthAccess | null> => {
-        try {
-          return await buildValidatedAccess(candidate, params);
-        } catch (cleanupError) {
-          refreshError = appendOAuthRefreshCleanupErrors(refreshError, [cleanupError]);
-          recoveryBuildFailed = true;
-          return null;
-        }
-      };
-      try {
-        refreshedStore = await loadStoredOAuthRefreshStore(
-          params.agentDir,
-          params.profileId,
-          params.personalStore,
-        );
-        recoveryStoreLoaded = true;
-      } catch (cleanupError) {
+      const reloaded = await loadStoredOAuthRefreshStore(
+        params.agentDir,
+        params.profileId,
+        params.personalStore,
+      ).catch((cleanupError: unknown) => {
         refreshError = appendOAuthRefreshCleanupErrors(refreshError, [cleanupError]);
-      }
-      const claimedGeneration = attemptedCredentials.at(-1) ?? effectiveCredential;
+        return undefined;
+      });
+      const refreshedStore = reloaded ?? params.store;
       const refreshed = refreshedStore.profiles[params.profileId];
-      if (recoveryStoreLoaded && !recoveryBuildFailed) {
-        if (
-          refreshed?.type === "oauth" &&
-          isSafeOAuthPostClaimSettlement(claimedGeneration, refreshed) &&
-          canReuseOAuthCredentialAfterRefreshFailure({
-            forceRefresh: params.forceRefresh,
-            attempted: claimedGeneration,
-            candidate: refreshed,
-          })
-        ) {
-          const recovered = await buildRecoveryAccess(refreshed);
-          if (recovered) {
-            return recovered;
-          }
-        }
-      }
-      if (recoveryStoreLoaded && params.agentDir && !personalProfile && !recoveryBuildFailed) {
+      if (reloaded && !recoveryBuildFailed) {
+        const claimedGeneration = attemptedCredentials.at(-1) ?? effectiveCredential;
         try {
-          const mainStore = ensureAuthProfileStoreWithoutExternalProfiles(undefined, {
-            allowKeychainPrompt: false,
-          });
-          const mainCred = mainStore.profiles[params.profileId];
-          if (
-            mainCred?.type === "oauth" &&
-            isSafeOAuthPostClaimSettlement(claimedGeneration, mainCred) &&
-            canReuseOAuthCredentialAfterRefreshFailure({
-              forceRefresh: params.forceRefresh,
-              attempted: claimedGeneration,
-              candidate: mainCred,
-            })
-          ) {
-            params.validateCredential?.(mainCred);
-            refreshedStore.profiles[params.profileId] = { ...mainCred };
-            authProfilesLog.info("inherited fresh OAuth credentials from main agent", {
-              profileId: params.profileId,
-              agentDir: params.agentDir,
-              expires: new Date(mainCred.expires).toISOString(),
+          if (canRecover(claimedGeneration, refreshed, params.forceRefresh)) {
+            return await buildValidatedOAuthAccess(refreshed, params);
+          }
+          if (params.agentDir && !personalProfile) {
+            const mainStore = await ensureAuthProfileStoreWithoutExternalProfilesAsync(undefined, {
+              allowKeychainPrompt: false,
             });
-            const recovered = await buildRecoveryAccess(mainCred);
-            if (recovered) {
-              return recovered;
+            const mainCred = mainStore.profiles[params.profileId];
+            if (canRecover(claimedGeneration, mainCred, params.forceRefresh)) {
+              params.validateCredential?.(mainCred);
+              refreshedStore.profiles[params.profileId] = { ...mainCred };
+              authProfilesLog.info("inherited fresh OAuth credentials from main agent", {
+                profileId: params.profileId,
+                agentDir: params.agentDir,
+                expires: new Date(mainCred.expires).toISOString(),
+              });
+              return await buildValidatedOAuthAccess(mainCred, params);
             }
           }
         } catch (cleanupError) {
@@ -1206,18 +894,16 @@ export function createOAuthManager(adapter: OAuthManagerAdapter) {
         attemptedCredentials: [effectiveCredential, ...attemptedCredentials],
         profileId: params.profileId,
         refreshedStore,
+        retryable:
+          refreshed?.type === "oauth" &&
+          (isPendingOAuthRefreshFence(refreshed) ||
+            (isTransientOAuthRefreshFailure(refreshError) && !isOAuthRefreshFence(refreshed))),
         cause: refreshError,
       });
     }
   }
 
-  function resetRefreshQueuesForTest(): void {
-    refreshQueue = new KeyedAsyncQueue();
-  }
-
   return {
     resolveOAuthAccess,
-    resetRefreshQueuesForTest,
   };
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

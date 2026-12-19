@@ -1,4 +1,3 @@
-/** Shared parsing helpers for commands with set/unset subcommands. */
 import { parseSlashCommandOrNull } from "./commands-slash-parse.js";
 import { parseConfigValue } from "./config-value.js";
 
@@ -7,7 +6,6 @@ export type SetUnsetCommand =
   | { action: "unset"; path: string }
   | { action: "error"; message: string };
 
-/** Parses a slash command whose actions include set/unset plus custom actions. */
 export function parseSlashCommandWithSetUnset<T>(params: {
   raw: string;
   slash: string;
@@ -32,9 +30,5 @@ export function parseSlashCommandWithSetUnset<T>(params: {
     const value = parseConfigValue(args.slice(equalsIndex + 1));
     return value.error ? error(value.error) : { action: "set", path, value: value.value };
   }
-  const knownAction = params.onKnownAction(action, args);
-  if (knownAction) {
-    return knownAction;
-  }
-  return error(params.usageMessage);
+  return params.onKnownAction(action, args) || error(params.usageMessage);
 }

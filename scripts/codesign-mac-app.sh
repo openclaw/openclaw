@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-# Helper imports must not write bytecode caches outside the signing roots.
+
 export PYTHONDONTWRITEBYTECODE=1
 
 APP_BUNDLE="dist/OpenClaw.app"
@@ -69,7 +69,7 @@ if [[ "$#" -gt 0 ]]; then
   exit 1
 fi
 
-# Match scanner paths and expose symlink roots before any validation or signing.
+
 while [[ "$APP_BUNDLE" == */ && "$APP_BUNDLE" != "/" ]]; do
   APP_BUNDLE="${APP_BUNDLE%/}"
 done
@@ -78,12 +78,12 @@ if [ ! -d "$APP_BUNDLE" ]; then
   exit 1
 fi
 
-# A non-following inventory cannot audit a symlink used as the bundle root.
+
 if [[ -L "$APP_BUNDLE" ]]; then
   echo "ERROR: App bundle must not be a symlink: $APP_BUNDLE" >&2
   exit 1
 fi
-# Freeze the physical policy root now; resolving it after a swap could authorize the replacement.
+
 APP_MUTATION_ROOT="$(cd -P -- "$APP_BUNDLE" && pwd -P)"
 
 IDENTITY="$(resolve_mac_signing_identity)"
@@ -121,7 +121,7 @@ case "$TIMESTAMP_MODE" in
   auto)
     identity_name="$IDENTITY"
     if [[ "$IDENTITY" =~ ^[[:xdigit:]]{40}$ ]]; then
-      # A hash selector conceals the certificate class required for notarization timestamps.
+
       identity_name="$(security find-identity -p codesigning -v 2>/dev/null \
         | awk -v hash="$IDENTITY" 'toupper($2) == toupper(hash) { print }')"
     fi
@@ -199,7 +199,7 @@ fi
 
 APP_ENTITLEMENTS="$ENT_TMP_APP"
 
-# The Claude SDK's standalone CLI needs JIT memory but retains library validation.
+
 cat > "$ENT_TMP_JIT" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -209,8 +209,8 @@ cat > "$ENT_TMP_JIT" <<'PLIST'
 </dict></plist>
 PLIST
 
-# Bun executes arbitrary plugin JS and must load its non-Team-signed native addons.
-# Keep this exception on the private runtime; bundled natives are still Team-signed.
+
+
 cat > "$ENT_TMP_BUN" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -274,8 +274,8 @@ codesign_metadata_value() {
     echo "ERROR: Could not read codesign metadata: $target" >&2
     return "$rc"
   }
-  # Executable/Identifier can contain filename newlines. The real CodeDirectory
-  # follows Format and resets any injected fields; Authority starts with the leaf.
+
+
   awk -F= -v key="$key" '
     /^CodeDirectory / { format = previous; value = ""; found = 0 }
     $1 == key && (!found || key != "Authority") {
@@ -299,7 +299,7 @@ team_id_for() {
 verify_native_signatures() {
   local expected
   expected="$(team_id_for "$APP_BUNDLE")"
-  # A Team ID opt-out never permits generic signatures on native candidates.
+
   if [[ "$SKIP_TEAM_ID_CHECK" == "1" ]]; then
     echo "Note: skipping Team ID comparison (SKIP_TEAM_ID_CHECK=1); native format checks remain enabled."
   elif [[ -z "$expected" ]]; then
@@ -335,9 +335,9 @@ assert_no_elevation_cua_driver() {
   fi
 }
 
-# Sign-time twin of verify_elevation_app in mac-elevation-host.sh, which asserts the same identity
-# invariants but requires an already notarized and stapled bundle. Dropping this check defers every
-# elevation identity failure until after an Apple notarization submission has been spent.
+
+
+
 verify_elevation_signature() {
   [[ "$SIGNING_VARIANT" == "elevation-host" ]] || return 0
   assert_no_elevation_cua_driver
@@ -374,20 +374,20 @@ verify_elevation_signature() {
   done < "$NATIVE_INVENTORY"
 }
 
-# Complete the scan before any signing; process substitution hides scanner failures.
+
 assert_no_elevation_cua_driver
 /usr/bin/python3 "$INVENTORY_SCRIPT" "$APP_BUNDLE" > "$NATIVE_INVENTORY"
-# Shared inodes escape path confinement; special files can block recursive xattr.
+
 find "$APP_BUNDLE" \( -type f -links +1 -o ! -type f ! -type d ! -type l \) -print0 > "$ENT_TMP_DIR/unsafe-inputs"
 if [[ -s "$ENT_TMP_DIR/unsafe-inputs" ]]; then
   echo "ERROR: Signing requires a private app copy without hardlinked or special files; copy or rebuild the bundle first." >&2
   exit 1
 fi
 
-# Clear attributes only after input validation, inside the same write boundary as signing.
+
 run_bundle_mutation xattr -cr "$APP_BUNDLE" 2>/dev/null || true
 
-# Sign bundled helper binaries before signing the app bundle.
+
 MAC_CONTROL_CLI="$APP_BUNDLE/Contents/MacOS/openclaw-mac"
 if [ -f "$MAC_CONTROL_CLI" ]; then
   echo "Signing macOS control CLI"; sign_plain_item "$MAC_CONTROL_CLI"
@@ -410,19 +410,21 @@ while IFS= read -r -d '' helper_kind && IFS= read -r -d '' helper_file; do
   codesign --verify --strict "$helper_file"
 done < "$NATIVE_INVENTORY"
 
-# Seal all native payloads before the enclosing app; npm packages can carry
-# standalone executables and addons below arbitrarily nested dependency roots.
+
+
 RUNTIME_ROOT="$APP_BUNDLE/Contents/Resources/runtime"
 while IFS= read -r -d '' runtime_kind && IFS= read -r -d '' runtime_file; do
   [[ "$runtime_kind" == "executable" || "$runtime_kind" == "library" ]] || continue
   [[ "$runtime_file" == "$RUNTIME_ROOT/"* ]] || continue
   runtime_relative="${runtime_file#"$RUNTIME_ROOT"/}"
-  # Only the private Bun runtime hosts arbitrary installed plugin native addons.
+
   if [[ "$runtime_kind" == "executable" && "$runtime_relative" == bin/bun ]]; then
     sign_item "$runtime_file" "$ENT_TMP_BUN"
   elif [[ "$runtime_kind" == "executable" && (
     "$runtime_relative" == */node_modules/@anthropic-ai/claude-agent-sdk-darwin-arm64/claude ||
-    "$runtime_relative" == */node_modules/@anthropic-ai/claude-agent-sdk-darwin-x64/claude
+    "$runtime_relative" == */node_modules/@anthropic-ai/claude-agent-sdk-darwin-x64/claude ||
+    "$runtime_relative" == */node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex-code-mode-host ||
+    "$runtime_relative" == */node_modules/@openai/codex-darwin-x64/vendor/x86_64-apple-darwin/bin/codex-code-mode-host
   ) ]]; then
     sign_item "$runtime_file" "$ENT_TMP_JIT"
   else
@@ -431,15 +433,14 @@ while IFS= read -r -d '' runtime_kind && IFS= read -r -d '' runtime_file; do
   codesign --verify --strict "$runtime_file"
 done < "$NATIVE_INVENTORY"
 
-# Sign Sparkle deeply if present
 SPARKLE="$APP_BUNDLE/Contents/Frameworks/Sparkle.framework"
 if [ -d "$SPARKLE" ]; then
   echo "Signing Sparkle framework and helpers"
   while IFS= read -r -d '' kind && IFS= read -r -d '' f; do
     [[ "$kind" == "executable" || "$kind" == "library" ]] || continue
     [[ "$f" == "$SPARKLE/"* ]] || continue
-    # Known Sparkle entry points are signed explicitly below. codesign treats
-    # bundle main-executable paths as the whole bundle, so don't seal them early.
+
+
     case "${f#"$SPARKLE/Versions/B/"}" in
       Sparkle|Autoupdate|Updater.app/Contents/MacOS/Updater|\
       XPCServices/Downloader.xpc/Contents/MacOS/Downloader|\
@@ -454,7 +455,6 @@ if [ -d "$SPARKLE" ]; then
   sign_plain_item "$SPARKLE"
 fi
 
-# Sign any other embedded frameworks/dylibs
 if [ -d "$APP_BUNDLE/Contents/Frameworks" ]; then
   find "$APP_BUNDLE/Contents/Frameworks" -depth \( -name "*.framework" -o -name "*.dylib" \) ! -path "*Sparkle.framework*" -print0 > "$ENT_TMP_DIR/frameworks"
   while IFS= read -r -d '' f; do
@@ -462,12 +462,12 @@ if [ -d "$APP_BUNDLE/Contents/Frameworks" ]; then
   done < "$ENT_TMP_DIR/frameworks"
 fi
 
-# The bundle seal also signs its main executable. Signing that path separately
-# would seal every resource twice, with the first seal preceding nested code.
+
+
 sign_item "$APP_BUNDLE" "$APP_ENTITLEMENTS"
 
-# Signing can create files. Rebuild after the final seal; the two read-only
-# audits share only this completed post-sign inventory, never the pre-sign scan.
+
+
 /usr/bin/python3 "$INVENTORY_SCRIPT" "$APP_BUNDLE" > "$NATIVE_INVENTORY"
 verify_native_signatures
 verify_elevation_signature

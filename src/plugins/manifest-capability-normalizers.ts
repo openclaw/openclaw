@@ -1,11 +1,21 @@
-import { isRecord } from "../../packages/normalization-core/src/record-coerce.js";
+import type {
+  MediaUnderstandingCapability,
+  MediaUnderstandingProviderMetadata,
+} from "../../packages/media-understanding-common/src/types.js";
+import {
+  isRecord,
+  omitUndefinedFields,
+} from "../../packages/normalization-core/src/record-coerce.js";
 import { normalizeOptionalString } from "../../packages/normalization-core/src/string-coerce.js";
 import {
   normalizeOptionalTrimmedStringList,
   normalizeTrimmedStringList,
 } from "../../packages/normalization-core/src/string-normalization.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
-import { PLUGIN_MANIFEST_CONTRACT_KEYS } from "./manifest-contract-keys.js";
+import {
+  PLUGIN_MANIFEST_CONTRACT_KEYS,
+  TRANSCRIPT_SOURCE_LOCATOR_FIELDS,
+} from "./manifest-contract-keys.js";
 import type {
   DecisionProviderCapabilities,
   PluginManifest,
@@ -14,15 +24,18 @@ import type {
   PluginManifestCapabilityProviderMetadata,
   PluginManifestCapabilityProviderModeConfigSignal,
   PluginManifestCatalog,
+  PluginManifestConfigArgvPath,
   PluginManifestConfigContracts,
   PluginManifestConfigLiteral,
   PluginManifestContracts,
   PluginManifestDangerousConfigFlag,
   PluginManifestDecisionModel,
   PluginManifestMcpServer,
-  PluginManifestMediaUnderstandingCapability,
-  PluginManifestMediaUnderstandingProviderMetadata,
+  PluginManifestOnboardingScope,
+  PluginManifestProviderAuthChoice,
   PluginManifestProviderBaseUrlGuard,
+  PluginManifestProviderEndpoint,
+  PluginManifestRecipe,
   PluginManifestSecretInputContracts,
   PluginManifestSecretInputPath,
   PluginManifestToolMetadata,
@@ -30,7 +43,20 @@ import type {
   PluginManifestTranscriptSource,
 } from "./manifest-types.js";
 
-// Accept only bounded declarative facts; unknown or malformed fields never enter tool guidance.
+export function normalizeProviderAssistantVisibility(
+  value: unknown,
+): PluginManifestProviderAuthChoice["assistantVisibility"] {
+  return value === "visible" || value === "manual-only" || value === "detected-only"
+    ? value
+    : undefined;
+}
+
+export function isPluginManifestOnboardingScope(
+  value: unknown,
+): value is PluginManifestOnboardingScope {
+  return value === "text-inference" || value === "image-generation" || value === "music-generation";
+}
+
 function normalizeDecisionCapabilities(value: unknown): DecisionProviderCapabilities | undefined {
   if (
     !isRecord(value) ||
@@ -46,7 +72,6 @@ function normalizeDecisionCapabilities(value: unknown): DecisionProviderCapabili
   const capabilities: DecisionProviderCapabilities = {
     questionTypes: [...new Set<"boolean" | "choice" | "score">(value.questionTypes)],
   };
-  // Limits are provider facts, not host admission overrides.
   for (const key of [
     "maxQuestions",
     "maxChoiceAlternatives",
@@ -73,7 +98,6 @@ function normalizeDecisionCapabilities(value: unknown): DecisionProviderCapabili
   return capabilities;
 }
 
-/** Normalize provider-owned model descriptors without importing provider code. */
 export function normalizeManifestDecisionModels(
   value: unknown,
   providers: readonly string[] | undefined,
@@ -96,7 +120,37 @@ export function normalizeManifestDecisionModels(
   });
 }
 
-/** Endpoint restrictions constrain a provider alias without changing stored credential identity. */
+export function normalizeManifestProviderEndpoints(
+  value: unknown,
+): PluginManifestProviderEndpoint[] | undefined {
+  return normalizeManifestObjectList(value, (rawEndpoint) => {
+    const endpointClass = normalizeOptionalString(rawEndpoint.endpointClass);
+    if (!endpointClass) {
+      return undefined;
+    }
+    const hosts = normalizeOptionalTrimmedStringList(rawEndpoint.hosts)?.map((host) =>
+      host.toLowerCase(),
+    );
+    const hostSuffixes = normalizeOptionalTrimmedStringList(rawEndpoint.hostSuffixes)?.map((host) =>
+      host.toLowerCase(),
+    );
+    const baseUrls = normalizeOptionalTrimmedStringList(rawEndpoint.baseUrls);
+    if (!hosts && !hostSuffixes && !baseUrls) {
+      return undefined;
+    }
+    return omitUndefinedFields({
+      endpointClass,
+      hosts,
+      hostSuffixes,
+      baseUrls,
+      googleVertexRegion: normalizeOptionalString(rawEndpoint.googleVertexRegion),
+      googleVertexRegionHostSuffix: normalizeOptionalString(
+        rawEndpoint.googleVertexRegionHostSuffix,
+      )?.toLowerCase(),
+    });
+  });
+}
+
 export function normalizeManifestProviderAuthAliases(
   value: unknown,
 ): PluginManifest["providerAuthAliases"] {
@@ -183,7 +237,6 @@ export function normalizeManifestTranscriptSources(
   value: unknown,
   ownedProviders: readonly string[] = [],
 ): Record<string, PluginManifestTranscriptSource> | undefined {
-  const locatorKeys = ["accountId", "guildId", "channelId", "meetingUrl"] as const;
   return normalizeNamedMetadataRecord(value, (entry, id) => {
     if (!ownedProviders.includes(id)) {
       return undefined;
@@ -194,7 +247,7 @@ export function normalizeManifestTranscriptSources(
       isRecord(raw) &&
       Object.entries(raw).every(
         ([key, mode]) =>
-          locatorKeys.some((locator) => locator === key) &&
+          TRANSCRIPT_SOURCE_LOCATOR_FIELDS.some((locator) => locator === key) &&
           (mode === "optional" || mode === "required"),
       )
         ? Object.fromEntries(Object.entries(raw))
@@ -205,20 +258,18 @@ export function normalizeManifestTranscriptSources(
   });
 }
 
-function isMediaUnderstandingCapability(
-  value: string,
-): value is PluginManifestMediaUnderstandingCapability {
+function isMediaUnderstandingCapability(value: string): value is MediaUnderstandingCapability {
   return value === "image" || value === "audio" || value === "video";
 }
 
 function normalizeMediaUnderstandingRecord<T>(
   value: unknown,
   normalizeValue: (value: unknown) => T | undefined,
-): Partial<Record<PluginManifestMediaUnderstandingCapability, T>> | undefined {
+): Partial<Record<MediaUnderstandingCapability, T>> | undefined {
   if (!isRecord(value)) {
     return undefined;
   }
-  const normalized: Partial<Record<PluginManifestMediaUnderstandingCapability, T>> = {};
+  const normalized: Partial<Record<MediaUnderstandingCapability, T>> = {};
   for (const [rawKey, rawValue] of Object.entries(value)) {
     if (!isMediaUnderstandingCapability(rawKey)) {
       continue;
@@ -233,7 +284,7 @@ function normalizeMediaUnderstandingRecord<T>(
 
 function normalizeMediaUnderstandingCapabilities(
   value: unknown,
-): PluginManifestMediaUnderstandingCapability[] | undefined {
+): MediaUnderstandingCapability[] | undefined {
   const values = normalizeTrimmedStringList(value).filter(isMediaUnderstandingCapability);
   return values.length > 0 ? values : undefined;
 }
@@ -245,7 +296,7 @@ function normalizeMediaUnderstandingNativeDocumentInputs(value: unknown): Array<
 
 function normalizeMediaUnderstandingDocumentModels(
   value: unknown,
-): PluginManifestMediaUnderstandingProviderMetadata["documentModels"] | undefined {
+): MediaUnderstandingProviderMetadata["documentModels"] | undefined {
   if (!isRecord(value)) {
     return undefined;
   }
@@ -262,7 +313,7 @@ function normalizeMediaUnderstandingDocumentModels(
 
 export function normalizeMediaUnderstandingProviderMetadata(
   value: unknown,
-): Record<string, PluginManifestMediaUnderstandingProviderMetadata> | undefined {
+): Record<string, MediaUnderstandingProviderMetadata> | undefined {
   return normalizeNamedMetadataRecord(value, (rawMetadata) =>
     optionalManifestFields({
       capabilities: normalizeMediaUnderstandingCapabilities(rawMetadata.capabilities),
@@ -300,21 +351,6 @@ function normalizeProviderBaseUrlGuard(
   };
 }
 
-function normalizeCapabilityProviderAuthSignals(
-  value: unknown,
-): PluginManifestCapabilityProviderAuthSignal[] | undefined {
-  return normalizeManifestObjectList(value, (rawSignal) => {
-    const provider = normalizeOptionalString(rawSignal.provider);
-    if (!provider) {
-      return undefined;
-    }
-    return omitUndefinedManifestFields({
-      provider,
-      providerBaseUrl: normalizeProviderBaseUrlGuard(rawSignal.providerBaseUrl),
-    });
-  });
-}
-
 function normalizeCapabilityProviderModeConfigSignal(
   value: unknown,
 ): PluginManifestCapabilityProviderModeConfigSignal | undefined {
@@ -329,38 +365,47 @@ function normalizeCapabilityProviderModeConfigSignal(
   });
 }
 
-function normalizeCapabilityProviderConfigSignals(
-  value: unknown,
-): PluginManifestCapabilityProviderConfigSignal[] | undefined {
-  return normalizeManifestObjectList(value, (rawSignal) => {
-    const rootPath = normalizeOptionalString(rawSignal.rootPath);
-    if (!rootPath) {
-      return undefined;
-    }
-    const required = normalizeOptionalTrimmedStringList(rawSignal.required);
-    const requiredAny = normalizeOptionalTrimmedStringList(rawSignal.requiredAny);
-    const mode = normalizeCapabilityProviderModeConfigSignal(rawSignal.mode);
-    return required || requiredAny || mode
-      ? omitUndefinedManifestFields({
-          rootPath,
-          overlayPath: normalizeOptionalString(rawSignal.overlayPath),
-          overlayMapPath: normalizeOptionalString(rawSignal.overlayMapPath),
-          required,
-          requiredAny,
-          mode,
-        })
-      : undefined;
-  });
-}
-
 function normalizeCapabilityProviderMetadataEntry(
   rawMetadata: Record<string, unknown>,
 ): PluginManifestCapabilityProviderMetadata | undefined {
   return optionalManifestFields<PluginManifestCapabilityProviderMetadata>({
     aliases: normalizeOptionalTrimmedStringList(rawMetadata.aliases),
     authProviders: normalizeOptionalTrimmedStringList(rawMetadata.authProviders),
-    authSignals: normalizeCapabilityProviderAuthSignals(rawMetadata.authSignals),
-    configSignals: normalizeCapabilityProviderConfigSignals(rawMetadata.configSignals),
+    authSignals: normalizeManifestObjectList<PluginManifestCapabilityProviderAuthSignal>(
+      rawMetadata.authSignals,
+      (rawSignal) => {
+        const provider = normalizeOptionalString(rawSignal.provider);
+        if (!provider) {
+          return undefined;
+        }
+        return omitUndefinedFields({
+          provider,
+          providerBaseUrl: normalizeProviderBaseUrlGuard(rawSignal.providerBaseUrl),
+        });
+      },
+    ),
+    configSignals: normalizeManifestObjectList<PluginManifestCapabilityProviderConfigSignal>(
+      rawMetadata.configSignals,
+      (rawSignal) => {
+        const rootPath = normalizeOptionalString(rawSignal.rootPath);
+        if (!rootPath) {
+          return undefined;
+        }
+        const required = normalizeOptionalTrimmedStringList(rawSignal.required);
+        const requiredAny = normalizeOptionalTrimmedStringList(rawSignal.requiredAny);
+        const mode = normalizeCapabilityProviderModeConfigSignal(rawSignal.mode);
+        return required || requiredAny || mode
+          ? omitUndefinedFields({
+              rootPath,
+              overlayPath: normalizeOptionalString(rawSignal.overlayPath),
+              overlayMapPath: normalizeOptionalString(rawSignal.overlayMapPath),
+              required,
+              requiredAny,
+              mode,
+            })
+          : undefined;
+      },
+    ),
     referenceAudioInputs: rawMetadata.referenceAudioInputs === true ? true : undefined,
   });
 }
@@ -377,12 +422,19 @@ export function normalizePluginToolMetadata(
   return normalizeNamedMetadataRecord(value, (rawMetadata) => {
     const providerMetadata = normalizeCapabilityProviderMetadataEntry(rawMetadata);
     const profiles = normalizeTrimmedStringList(rawMetadata.profiles).filter(isPluginToolProfile);
+    const policyOperations = normalizeOptionalTrimmedStringList(rawMetadata.policyOperations);
+    const readOnlyActions = normalizeOptionalTrimmedStringList(rawMetadata.readOnlyActions);
     const metadata = {
       ...providerMetadata,
       ...(rawMetadata.optional === true ? { optional: true } : {}),
       ...(profiles.length > 0 ? { profiles } : {}),
       ...(rawMetadata.replaySafe === true ? { replaySafe: true } : {}),
       ...(rawMetadata.sideEffecting === true ? { sideEffecting: true } : {}),
+      ...(rawMetadata.loading === "always" || rawMetadata.loading === "deferred"
+        ? { loading: rawMetadata.loading }
+        : {}),
+      ...(policyOperations?.length ? { policyOperations } : {}),
+      ...(readOnlyActions ? { readOnlyActions } : {}),
     } satisfies PluginManifestToolMetadata;
     return Object.keys(metadata).length > 0 ? metadata : undefined;
   });
@@ -396,6 +448,7 @@ export function normalizeManifestCatalog(value: unknown): PluginManifestCatalog 
     featured: typeof value.featured === "boolean" ? value.featured : undefined,
     order:
       typeof value.order === "number" && Number.isFinite(value.order) ? value.order : undefined,
+    sidebar: typeof value.sidebar === "boolean" ? value.sidebar : undefined,
   });
 }
 
@@ -422,48 +475,60 @@ function isManifestConfigLiteral(value: unknown): value is PluginManifestConfigL
   );
 }
 
-function normalizeManifestDangerousConfigFlags(
-  value: unknown,
-): PluginManifestDangerousConfigFlag[] | undefined {
-  return normalizeManifestObjectList(value, (entry) => {
-    const pathValue = normalizeOptionalString(entry.path) ?? "";
-    return pathValue && isManifestConfigLiteral(entry.equals)
-      ? { path: pathValue, equals: entry.equals }
-      : undefined;
-  });
-}
-
-function normalizeManifestSecretInputPaths(
-  value: unknown,
-): PluginManifestSecretInputPath[] | undefined {
-  return normalizeManifestObjectList(value, (entry) => {
-    const pathLocal = normalizeOptionalString(entry.path) ?? "";
-    if (!pathLocal) {
-      return undefined;
-    }
-    const expected = entry.expected === "string" ? entry.expected : undefined;
-    const ownerKind =
-      entry.ownerKind === "capability" || entry.ownerKind === "route" ? entry.ownerKind : undefined;
-    return {
-      path: pathLocal,
-      ...(expected ? { expected } : {}),
-      ...(ownerKind ? { ownerKind } : {}),
-    };
-  });
-}
-
 export function normalizeManifestConfigContracts(
   value: unknown,
 ): PluginManifestConfigContracts | undefined {
   if (!isRecord(value)) {
     return undefined;
   }
+  const argvPaths: PluginManifestConfigArgvPath[] = [];
+  const seenArgvPaths = new Set<string>();
+  for (const entry of Array.isArray(value.argvPaths) ? value.argvPaths : []) {
+    const record = isRecord(entry) ? entry : undefined;
+    const path = normalizeOptionalString(typeof entry === "string" ? entry : record?.path);
+    if (!path || (typeof entry !== "string" && record?.normalization !== "trim-drop-empty")) {
+      continue;
+    }
+    const parts = path.split(".");
+    if (
+      parts.at(-1) !== "args" ||
+      parts.some((part) => !part || part.trim() !== part || isBlockedObjectKey(part)) ||
+      seenArgvPaths.has(path)
+    ) {
+      continue;
+    }
+    seenArgvPaths.add(path);
+    argvPaths.push(typeof entry === "string" ? path : { path, normalization: "trim-drop-empty" });
+  }
   const compatibilityMigrationPaths = normalizeTrimmedStringList(value.compatibilityMigrationPaths);
   const compatibilityRuntimePaths = normalizeTrimmedStringList(value.compatibilityRuntimePaths);
   const rawSecretInputs = isRecord(value.secretInputs) ? value.secretInputs : undefined;
-  const dangerousFlags = normalizeManifestDangerousConfigFlags(value.dangerousFlags);
+  const dangerousFlags = normalizeManifestObjectList<PluginManifestDangerousConfigFlag>(
+    value.dangerousFlags,
+    (entry) => {
+      const pathValue = normalizeOptionalString(entry.path) ?? "";
+      return pathValue && isManifestConfigLiteral(entry.equals)
+        ? { path: pathValue, equals: entry.equals }
+        : undefined;
+    },
+  );
   const secretInputPaths = rawSecretInputs
-    ? normalizeManifestSecretInputPaths(rawSecretInputs.paths)
+    ? normalizeManifestObjectList<PluginManifestSecretInputPath>(rawSecretInputs.paths, (entry) => {
+        const pathLocal = normalizeOptionalString(entry.path) ?? "";
+        if (!pathLocal) {
+          return undefined;
+        }
+        const expected = entry.expected === "string" ? entry.expected : undefined;
+        const ownerKind =
+          entry.ownerKind === "capability" || entry.ownerKind === "route"
+            ? entry.ownerKind
+            : undefined;
+        return {
+          path: pathLocal,
+          ...(expected ? { expected } : {}),
+          ...(ownerKind ? { ownerKind } : {}),
+        };
+      })
     : undefined;
   const secretInputs = secretInputPaths
     ? ({
@@ -474,6 +539,7 @@ export function normalizeManifestConfigContracts(
       } satisfies PluginManifestSecretInputContracts)
     : undefined;
   const configContracts = {
+    ...(argvPaths.length > 0 ? { argvPaths } : {}),
     ...(compatibilityMigrationPaths.length > 0 ? { compatibilityMigrationPaths } : {}),
     ...(compatibilityRuntimePaths.length > 0 ? { compatibilityRuntimePaths } : {}),
     ...(dangerousFlags ? { dangerousFlags } : {}),
@@ -482,17 +548,64 @@ export function normalizeManifestConfigContracts(
   return Object.keys(configContracts).length > 0 ? configContracts : undefined;
 }
 
-/** Only fresh field projections belong here; never mutate the authored manifest. */
-export function omitUndefinedManifestFields<T extends object>(fields: T): T {
-  for (const key in fields) {
-    if (fields[key] === undefined) {
-      delete fields[key];
-    }
+const MAX_RECIPES = 16;
+const MAX_SPEC_LENGTH = 16_384;
+const RECIPE_KIND = /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)+$/;
+const RECIPE_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+function isRecipeSpec(spec: unknown): spec is PluginManifestRecipe["spec"] {
+  if (!isRecord(spec)) {
+    return false;
   }
-  return fields;
+  try {
+    let finite = true;
+    const encoded = JSON.stringify(spec, (_key, item: unknown) => {
+      if (typeof item === "number" && !Number.isFinite(item)) {
+        finite = false;
+      }
+      return item;
+    });
+    return finite && encoded.length <= MAX_SPEC_LENGTH;
+  } catch {
+    return false;
+  }
+}
+
+export function validatePluginManifestRecipes(
+  value: unknown,
+): { ok: true; recipes?: PluginManifestRecipe[] } | { ok: false; error: string } {
+  if (value === undefined) {
+    return { ok: true };
+  }
+  if (!Array.isArray(value) || value.length > MAX_RECIPES) {
+    return { ok: false, error: `must be an array of at most ${MAX_RECIPES} entries` };
+  }
+  const recipes: PluginManifestRecipe[] = [];
+  const seen = new Set<string>();
+  for (const entry of value) {
+    const { kind, version, id, spec } = isRecord(entry) ? entry : {};
+    if (typeof kind !== "string" || kind.length > 64 || !RECIPE_KIND.test(kind)) {
+      return { ok: false, error: "kind must be a dotted lowercase name" };
+    }
+    if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) {
+      return { ok: false, error: "version must be a positive integer" };
+    }
+    if (typeof id !== "string" || !RECIPE_ID.test(id) || seen.has(`${kind} ${id}`)) {
+      return { ok: false, error: "id must be a short lowercase id, unique within its kind" };
+    }
+    if (!isRecipeSpec(spec)) {
+      return {
+        ok: false,
+        error: `spec must be an object of at most ${MAX_SPEC_LENGTH} characters with finite numbers`,
+      };
+    }
+    seen.add(`${kind} ${id}`);
+    recipes.push({ kind, version, id, spec });
+  }
+  return { ok: true, recipes };
 }
 
 export function optionalManifestFields<T extends object>(fields: T): T | undefined {
-  omitUndefinedManifestFields(fields);
+  omitUndefinedFields(fields);
   return Object.keys(fields).length > 0 ? fields : undefined;
 }

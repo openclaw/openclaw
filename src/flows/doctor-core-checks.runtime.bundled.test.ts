@@ -1,4 +1,3 @@
-// Validate authored catalog rows and complete static provider configurations.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,16 +34,30 @@ describe("doctor bundled provider catalog validation", () => {
           continue;
         }
         try {
-          const rawModels = asOptionalRecord(catalog)?.models;
-          const models = normalized?.providers?.[providerId]?.models;
-          if (!Array.isArray(rawModels) || models?.length !== rawModels.length) {
+          const rawCatalog = asOptionalRecord(catalog);
+          const rawModels = rawCatalog?.models;
+          if (!Array.isArray(rawModels)) {
             throw new Error("Manifest catalog normalization dropped a provider or model row");
           }
-          // Runtime catalogs supply their own endpoints; only static catalogs
-          // are converted directly into provider configurations by discovery.
+          const normalizedProvider = normalized?.providers?.[providerId];
+          if (
+            !normalizedProvider &&
+            rawModels.length === 0 &&
+            rawCatalog?.authScope === undefined
+          ) {
+            continue;
+          }
+          const models = normalizedProvider?.models;
+          if (!Array.isArray(models) || models.length !== rawModels.length) {
+            throw new Error("Manifest catalog normalization dropped a provider or model row");
+          }
+          const chatModels = models.filter((model) => model.inference?.chat !== false);
           const discovery = normalized?.discovery?.[providerId];
-          if (discovery !== "runtime" && discovery !== "refreshable") {
-            buildManifestModelProviderConfig({ providerId, catalog });
+          if (chatModels.length > 0 && discovery !== "runtime" && discovery !== "refreshable") {
+            buildManifestModelProviderConfig({
+              providerId,
+              catalog: { ...asOptionalRecord(catalog), models: chatModels },
+            });
           }
         } catch (error) {
           errors.push(`${manifest.id ?? extension.name}/${providerId}: ${String(error)}`);

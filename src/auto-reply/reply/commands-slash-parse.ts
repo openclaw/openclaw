@@ -1,27 +1,35 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 
-/** Matches a whole, case-insensitive command token and preserves its argument text. */
-export function matchSlashCommandToken(raw: string, command: string): string | null {
-  const trimmed = raw.trim();
-  const commandEnd = trimmed.search(/\s/);
-  const token = commandEnd === -1 ? trimmed : trimmed.slice(0, commandEnd);
-  return token.toLowerCase() === command
-    ? commandEnd === -1
-      ? ""
-      : trimmed.slice(commandEnd).trim()
-    : null;
+export function splitCommandAction(trimmed: string, defaultAction = "") {
+  const actionEnd = trimmed.search(/\s/);
+  return {
+    action:
+      (actionEnd === -1 ? trimmed : trimmed.slice(0, actionEnd)).toLowerCase() || defaultAction,
+    args: actionEnd === -1 ? "" : trimmed.slice(actionEnd).trim(),
+  };
 }
 
-/** Parses a normalized send-policy command without importing command runtime state. */
+export function matchSlashCommandToken(raw: string, command: string): string | null {
+  const { action, args } = splitCommandAction(raw.trim());
+  return action === command ? args : null;
+}
+
+export function resolveSlashCommandName(commandBody: string): string | null {
+  const match = commandBody.trim().match(/^\/([^\s:]+)(?::|\s|$)/);
+  return match?.[1]?.toLowerCase() ?? null;
+}
+
+export const SEND_POLICY_COMMAND_PATTERN = /^\/send(?:\s+([a-zA-Z]+))?\s*$/i;
+
 export function parseSendPolicyCommandBody(normalized: string): {
   hasCommand: boolean;
   mode?: "allow" | "deny" | "inherit";
 } {
-  const match = normalized.match(/^\/send(?:\s+([a-zA-Z]+))?\s*$/i);
+  const match = normalized.match(SEND_POLICY_COMMAND_PATTERN);
   if (!match) {
     return { hasCommand: false };
   }
-  const token = normalizeLowercaseStringOrEmpty(match[1]);
+  const token = match[1]?.toLowerCase();
   if (!token) {
     return { hasCommand: true };
   }
@@ -44,21 +52,12 @@ export function parseSlashCommandOrNull(
 ): { action: string; args: string } | null {
   const trimmed = raw.trim();
   const slashLower = normalizeLowercaseStringOrEmpty(slash);
-  if (!normalizeLowercaseStringOrEmpty(trimmed).startsWith(slashLower)) {
+  if (!trimmed.toLowerCase().startsWith(slashLower)) {
     return null;
   }
-  // Longer command names such as `/config-check` belong to their own handler.
   const charAfter = trimmed.charAt(slash.length);
   if (charAfter && !/[\s:]/.test(charAfter)) {
     return null;
   }
-  const rest = trimmed.slice(slash.length).trim();
-  if (!rest) {
-    return { action: defaultAction, args: "" };
-  }
-  const actionEnd = rest.search(/\s/);
-  return {
-    action: (actionEnd === -1 ? rest : rest.slice(0, actionEnd)).toLowerCase(),
-    args: actionEnd === -1 ? "" : rest.slice(actionEnd).trim(),
-  };
+  return splitCommandAction(trimmed.slice(slash.length).trim(), defaultAction);
 }

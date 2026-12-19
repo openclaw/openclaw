@@ -1,3 +1,4 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -11,6 +12,10 @@ import {
   type GetReplyOptions,
   type MsgContext,
 } from "openclaw/plugin-sdk/reply-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { closeOpenClawAgentDatabasesAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { expect, vi, type Mock } from "vitest";
@@ -19,7 +24,6 @@ import {
   resolveFlushTimerForDelay,
 } from "./bot-media-timers.test-support.js";
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
-import { createTelegramBot } from "./bot.js";
 import type { TelegramTransport } from "./fetch.js";
 import * as messageDispatchDedupe from "./message-dispatch-dedupe.js";
 import { setTelegramRuntime } from "./runtime.js";
@@ -27,15 +31,16 @@ import { resetTelegramAccountThrottlersForTest } from "./runtime.test-support.js
 import type { TelegramRuntime } from "./runtime.types.js";
 import {
   createBotApiTransport,
-  createTelegramDeps,
+  configureTelegramModuleMocks,
   photoUpdate,
 } from "./telegram-ingress-coalescing.test-support.js";
 import { createTelegramTransportIngressMonitor } from "./telegram-ingress-drain-factory.js";
 import { openTelegramIngressQueue, telegramQueueEventId } from "./telegram-ingress-spool.js";
+import { writeTelegramSpooledUpdate } from "./telegram-ingress-spool.test-support.js";
 
 export const runtimeErrors: unknown[] = [];
 
-const cfg = {
+const defaultConfig = {
   messages: { inbound: { debounceMs: 0 } },
   channels: { telegram: { dmPolicy: "open", allowFrom: ["*"] } },
 } as OpenClawConfig;
@@ -56,7 +61,6 @@ export async function assertSpoolTombstoned(params: { stateDir: string; updateId
   expect(await queue.listClaims()).toEqual([]);
   expect(await queue.listPending({ limit: "all" })).toEqual([]);
   expect(await queue.listFailed?.({ limit: "all" })).toEqual([]);
-  // Every member tombstones independently, so a replayed update cannot re-enter.
   for (const updateId of params.updateIds) {
     await expect(queue.enqueue(telegramQueueEventId(updateId), {} as never)).resolves.toMatchObject(
       { kind: "completed" },
@@ -73,16 +77,16 @@ export function createDownstreamTurnFixture(
     ) => Promise<{ queuedFinal: boolean; counts: { block: number; final: number; tool: number } }>
   >,
 ) {
+  const emptyTurn = () => ({ queuedFinal: false, counts: { block: 0, final: 0, tool: 0 } });
   function captureNextDownstreamTurn() {
     const dispatched = createDeferred<MsgContext>();
     downstreamTurns.mockImplementationOnce(async (turn) => {
       dispatched.resolve(turn);
-      return { queuedFinal: false, counts: { block: 0, final: 0, tool: 0 } };
+      return emptyTurn();
     });
     return dispatched.promise;
   }
 
-  /** Both members must land in one turn; a second turn is the split this file guards. */
   async function awaitSingleDownstreamTurn(): Promise<MsgContext & Record<string, unknown>> {
     await vi.waitFor(
       () => {
@@ -93,71 +97,28 @@ export function createDownstreamTurnFixture(
     return downstreamTurns.mock.calls[0]?.[0] as MsgContext & Record<string, unknown>;
   }
 
-  async function assertAlbumTurnAndTombstones(params: {
-    stateDir: string;
-    updateIds: number[];
-    monitor: ReturnType<typeof createTelegramTransportIngressMonitor>;
-  }) {
-    await params.monitor.waitForDeferredClaims();
-    const turn = await awaitSingleDownstreamTurn();
-    expect(turn.Body).toContain("Two photo album");
-    expect(turn.media).toMatchObject([
-      { path: "/tmp/photo-1.jpg", kind: "image" },
-      { path: "/tmp/photo-2.jpg", kind: "image" },
-    ]);
-    await assertSpoolTombstoned(params);
-  }
-
-  function holdFirstDownstreamTurn() {
-    const headDispatched = createDeferred<void>();
+  function holdTurns(serial: boolean) {
     const releaseHead = createDeferred<void>();
-    const headFinished = createDeferred<void>();
-    downstreamTurns.mockImplementation(async (_ctx, abortSignal, lifecycle) => {
-      if (downstreamTurns.mock.calls.length === 1) {
-        if (!lifecycle?.deferredHeartbeatIntervalMs) {
-          throw new Error("Expected the deferred turn's heartbeat cadence");
-        }
-        lifecycle.onDeferred?.();
-        const heartbeat = setInterval(
-          () => lifecycle.onDeferredHeartbeat?.(),
-          lifecycle.deferredHeartbeatIntervalMs,
-        );
-        headDispatched.resolve();
-        try {
-          await releaseHead.promise;
-          if (!abortSignal?.aborted) {
-            await lifecycle.onAdopted();
-          }
-        } finally {
-          clearInterval(heartbeat);
-          headFinished.resolve();
-        }
-      }
-      return { queuedFinal: false, counts: { block: 0, final: 0, tool: 0 } };
-    });
-    return { headDispatched, releaseHead, headFinished };
-  }
-
-  function holdDownstreamLane() {
-    const releaseHead = createDeferred<void>();
-    const turnsDeferred = [createDeferred<void>(), createDeferred<void>()];
-    const turnsFinished: Promise<void>[] = [];
-    // Session-lane stand-in: every turn defers, heartbeats, and adopts after the turn ahead.
+    const turnsDeferred = [createDeferred<void>(), createDeferred<void>()] as const;
+    let turnIndex = 0;
     let laneTail: Promise<void> = releaseHead.promise;
     downstreamTurns.mockImplementation(async (_ctx, abortSignal, lifecycle) => {
+      if (!serial && downstreamTurns.mock.calls.length !== 1) {
+        return emptyTurn();
+      }
       if (!lifecycle?.deferredHeartbeatIntervalMs) {
         throw new Error("Expected the deferred turn's heartbeat cadence");
       }
       const ahead = laneTail;
       const finished = createDeferred<void>();
       laneTail = finished.promise;
-      const turnIndex = turnsFinished.push(finished.promise) - 1;
       lifecycle.onDeferred?.();
       const heartbeat = setInterval(
         () => lifecycle.onDeferredHeartbeat?.(),
         lifecycle.deferredHeartbeatIntervalMs,
       );
       turnsDeferred[turnIndex]?.resolve();
+      turnIndex += 1;
       try {
         await ahead;
         if (!abortSignal?.aborted) {
@@ -167,44 +128,48 @@ export function createDownstreamTurnFixture(
         clearInterval(heartbeat);
         finished.resolve();
       }
-      return { queuedFinal: false, counts: { block: 0, final: 0, tool: 0 } };
+      return emptyTurn();
     });
-    return { releaseHead, turnsDeferred, turnsFinished };
+    return { releaseHead, turnsDeferred, headDispatched: turnsDeferred[0] };
   }
 
   return {
     captureNextDownstreamTurn,
     awaitSingleDownstreamTurn,
-    assertAlbumTurnAndTombstones,
-    holdFirstDownstreamTurn,
-    holdDownstreamLane,
+    holdFirstDownstreamTurn: () => holdTurns(false),
+    holdDownstreamLane: () => holdTurns(true),
   };
 }
 
 export function resetTelegramIngressRuntime() {
+  setRuntimeConfigSnapshot(defaultConfig);
   resetInboundDedupe();
   resetPluginStateStoreForTests({ closeDatabase: false });
   resetTelegramAccountThrottlersForTest();
+  const runtime = createPluginRuntimeMock();
   setTelegramRuntime({
     state: {
       openChannelIngressQueue: (
         options?: Omit<Parameters<typeof createChannelIngressQueueForTests>[0], "channelId">,
       ) => createChannelIngressQueueForTests({ ...options, channelId: "telegram" }),
-      // Command-menu locale ledger reads the keyed store during hydration;
-      // an absent store degrades with a warning that breaks watchdog asserts.
       openKeyedStore: ((options) =>
         createPluginStateKeyedStoreForTests(
           "telegram",
           options,
         )) as TelegramRuntime["state"]["openKeyedStore"],
     },
-    channel: { inbound: { ingress: createPluginRuntimeMock().channel.inbound.ingress } },
+    channel: {
+      commands: runtime.channel.commands,
+      inbound: { ingress: runtime.channel.inbound.ingress },
+    },
   } as TelegramRuntime);
 }
 
 export type TelegramIngressMonitorOptions = {
+  config?: OpenClawConfig;
   telegramTransport?: TelegramTransport;
   adoptionStallTimeoutMs?: number;
+  pollIntervalMs?: number;
   onRuntimeError?: (error: unknown) => void;
 };
 
@@ -212,13 +177,17 @@ export async function createIngressMonitor(
   stateDir: string,
   options: TelegramIngressMonitorOptions = {},
 ) {
+  const cfg = options.config ?? defaultConfig;
+  setRuntimeConfigSnapshot(cfg);
   const telegramTransport = options.telegramTransport ?? createBotApiTransport();
   const abortController = new AbortController();
+  configureTelegramModuleMocks(stateDir, cfg);
+  const { createTelegramBot } = await import("./bot.js");
   const bot = await createTelegramBot({
+    buildContext: buildChannelInboundEventContext,
     token: "tok",
     botInfo: telegramBotInfoForTest,
     config: cfg,
-    telegramDeps: createTelegramDeps(stateDir, cfg),
     telegramTransport,
     fetchAbortSignal: abortController.signal,
     mediaAbortSignal: abortController.signal,
@@ -245,9 +214,9 @@ export async function createIngressMonitor(
     ...(options.adoptionStallTimeoutMs === undefined
       ? {}
       : { adoptionStallTimeoutMs: options.adoptionStallTimeoutMs }),
-    pollIntervalMs: 10,
+    pollIntervalMs: options.pollIntervalMs ?? 10,
   });
-  const resources = { monitor, telegramTransport, abortController };
+  const resources = { monitor, telegramTransport, abortController, bot };
   return resources;
 }
 
@@ -269,6 +238,32 @@ export async function admitAlbum(
   await vi.advanceTimersByTimeAsync(40);
 }
 
+export async function expectOnlyPending(
+  queue: ReturnType<typeof openTelegramIngressQueue>,
+  pending: Array<Record<string, unknown>>,
+) {
+  expect(await queue.listClaims()).toEqual([]);
+  expect(await queue.listFailed?.({ limit: "all" })).toEqual([]);
+  expect(await queue.listPending({ limit: "all" })).toMatchObject(pending);
+}
+
+export async function spoolBehindPausedPump(params: {
+  monitor: ReturnType<typeof createTelegramTransportIngressMonitor>;
+  queue: ReturnType<typeof openTelegramIngressQueue>;
+  stateDir: string;
+  first: Parameters<ReturnType<typeof createTelegramTransportIngressMonitor>["admit"]>[0];
+  second: { update_id: number };
+}) {
+  params.monitor.start();
+  await params.monitor.admit(params.first);
+  await params.monitor.waitForIdle();
+  await params.monitor.pause();
+  await writeTelegramSpooledUpdate({ stateDir: params.stateDir, update: params.second });
+  expect(await params.queue.listPending({ limit: "all" })).toMatchObject([
+    { id: telegramQueueEventId(params.second.update_id) },
+  ]);
+}
+
 export type TelegramIngressResources = Awaited<ReturnType<typeof createIngressMonitor>>;
 
 export async function releaseIngressCase(
@@ -283,13 +278,11 @@ export async function releaseIngressCase(
       await telegramTransport.close();
     }),
   );
-  // Shutdown settles claims without waiting for turns still recording their session;
-  // a late write would bind this case's agent database to the next case's state.
   while (activeTurns.size > 0) {
     await Promise.all(activeTurns);
   }
-  // Session maintenance outlives its writer by design; retire it with this case's databases.
   await closeOpenClawAgentDatabasesAsync(stateDir);
+  clearRuntimeConfigSnapshot();
 }
 
 export function useIngressTimers() {
@@ -298,7 +291,6 @@ export function useIngressTimers() {
   });
 }
 
-/** Intercepts durable replay settlement while preserving the real claim and rollback operations. */
 export function interceptReplayGuard(hooks: {
   commit: (count: number, commit: () => Promise<boolean>) => Promise<boolean>;
   forget?: (forget: () => Promise<boolean>) => Promise<boolean>;

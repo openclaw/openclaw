@@ -1,8 +1,3 @@
-/**
- * Encodes terminal key, hex, literal, and paste inputs into PTY byte
- * sequences. The encoder handles xterm modifiers and DECCKM application
- * cursor mode.
- */
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 
 const ESC = "\x1b";
@@ -19,7 +14,6 @@ type Modifiers = {
   shift: boolean;
 };
 
-/** SS3 sequences for DECCKM application cursor key mode (smkx). */
 const DECCKM_SS3_KEYS: Record<string, string> = {
   up: `${ESC}OA`,
   down: `${ESC}OB`,
@@ -29,21 +23,13 @@ const DECCKM_SS3_KEYS: Record<string, string> = {
   end: `${ESC}OF`,
 };
 
-const namedKeyMap = new Map<string, string>([
-  ["enter", CR],
-  ["return", CR],
-  ["tab", TAB],
-  ["escape", ESC],
-  ["esc", ESC],
-  ["space", " "],
-  ["bspace", BACKSPACE],
-  ["backspace", BACKSPACE],
+const modifiableNamedKeys = new Map<string, string>([
   ["up", `${ESC}[A`],
   ["down", `${ESC}[B`],
   ["right", `${ESC}[C`],
   ["left", `${ESC}[D`],
-  ["home", `${ESC}[1~`],
-  ["end", `${ESC}[4~`],
+  ["home", `${ESC}[H`],
+  ["end", `${ESC}[F`],
   ["pageup", `${ESC}[5~`],
   ["pgup", `${ESC}[5~`],
   ["ppage", `${ESC}[5~`],
@@ -55,7 +41,6 @@ const namedKeyMap = new Map<string, string>([
   ["delete", `${ESC}[3~`],
   ["del", `${ESC}[3~`],
   ["dc", `${ESC}[3~`],
-  ["btab", `${ESC}[Z`],
   ["f1", `${ESC}OP`],
   ["f2", `${ESC}OQ`],
   ["f3", `${ESC}OR`],
@@ -68,6 +53,19 @@ const namedKeyMap = new Map<string, string>([
   ["f10", `${ESC}[21~`],
   ["f11", `${ESC}[23~`],
   ["f12", `${ESC}[24~`],
+]);
+
+const namedKeyMap = new Map<string, string>([
+  ...modifiableNamedKeys,
+  ["enter", CR],
+  ["return", CR],
+  ["tab", TAB],
+  ["escape", ESC],
+  ["esc", ESC],
+  ["space", " "],
+  ["bspace", BACKSPACE],
+  ["backspace", BACKSPACE],
+  ["btab", `${ESC}[Z`],
   ["kp/", `${ESC}Oo`],
   ["kp*", `${ESC}Oj`],
   ["kp-", `${ESC}Om`],
@@ -84,38 +82,6 @@ const namedKeyMap = new Map<string, string>([
   ["kp0", `${ESC}Op`],
   ["kp.", `${ESC}On`],
   ["kpenter", `${ESC}OM`],
-]);
-
-const modifiableNamedKeys = new Set([
-  "up",
-  "down",
-  "left",
-  "right",
-  "home",
-  "end",
-  "pageup",
-  "pgup",
-  "ppage",
-  "pagedown",
-  "pgdn",
-  "npage",
-  "insert",
-  "ic",
-  "delete",
-  "del",
-  "dc",
-  "f1",
-  "f2",
-  "f3",
-  "f4",
-  "f5",
-  "f6",
-  "f7",
-  "f8",
-  "f9",
-  "f10",
-  "f11",
-  "f12",
 ]);
 
 type KeyEncodingRequest = {
@@ -148,6 +114,7 @@ export function hasCursorModeSensitiveKeys(request: KeyEncodingRequest): boolean
 export function encodeKeySequence(
   request: KeyEncodingRequest,
   cursorKeyMode?: "normal" | "application",
+  terminalName?: string,
 ): KeyEncodingResult {
   const warnings: string[] = [];
   const hexBytes: number[] = [];
@@ -160,9 +127,8 @@ export function encodeKeySequence(
     hexBytes.push(byte);
   }
   const keys = request.keys
-    ?.map((token) => encodeKeyToken(token, warnings, cursorKeyMode))
+    ?.map((token) => encodeKeyToken(token, warnings, cursorKeyMode, terminalName))
     .join("");
-  // Hex values are already bytes; only text fragments pass through UTF-8 encoding.
   const data = Buffer.concat([
     Buffer.from(request.literal ?? ""),
     Buffer.from(hexBytes),
@@ -182,6 +148,7 @@ function encodeKeyToken(
   raw: string,
   warnings: string[],
   cursorKeyMode?: "normal" | "application",
+  terminalName?: string,
 ): string {
   const token = raw.trim();
   if (!token) {
@@ -203,13 +170,14 @@ function encodeKeyToken(
     return `${ESC}[Z`;
   }
 
-  // DECCKM only changes unmodified cursor keys; modified keys use xterm modifier scheme.
-  if (
-    modifiableNamedKeys.has(baseLower) &&
-    cursorKeyMode === "application" &&
-    !hasAnyModifier(parsed.mods)
-  ) {
-    const ss3Seq = DECCKM_SS3_KEYS[baseLower];
+  if (modifiableNamedKeys.has(baseLower) && !hasAnyModifier(parsed.mods)) {
+    if (
+      (baseLower === "home" || baseLower === "end") &&
+      /^(?:screen|tmux)(?:[.-]|$)/.test(terminalName ?? "")
+    ) {
+      return baseLower === "home" ? `${ESC}[1~` : `${ESC}[4~`;
+    }
+    const ss3Seq = cursorKeyMode === "application" && DECCKM_SS3_KEYS[baseLower];
     if (ss3Seq) {
       return ss3Seq;
     }
@@ -218,7 +186,6 @@ function encodeKeyToken(
   const baseSeq = namedKeyMap.get(baseLower);
   if (baseSeq) {
     if (modifiableNamedKeys.has(baseLower) && hasAnyModifier(parsed.mods)) {
-      // Bare cursor sequences omit the first parameter; xterm modifiers require it.
       const parameter = baseSeq.slice(2, -1) || "1";
       return `${ESC}[${parameter};${xtermModifier(parsed.mods)}${baseSeq.at(-1)}`;
     }

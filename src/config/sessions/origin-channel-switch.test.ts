@@ -1,11 +1,12 @@
-// Session origin must drop the prior channel's identity when a dmScope:"main" session moves
-// across providers, so channel-keyed fields do not reference a now-inactive channel.
 import { describe, expect, it } from "vitest";
 import type { MsgContext } from "../../auto-reply/templating.js";
 import { buildChannelInboundEventContext } from "../../channels/inbound-event/context.js";
+import { deriveSessionTitle } from "../../gateway/session-utils-core.js";
+import { resolveGatewaySessionDisplayName } from "../../gateway/session-utils-display.js";
 import { sessionDeliveryOrigin } from "../../utils/delivery-context.read.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
-import { deriveLastRoutePatch, deriveSessionMetaPatch } from "./metadata.js";
+import { projectLastRoutePatch } from "./metadata-projection.js";
+import { deriveSessionMetaPatch, prepareSessionMetaPatch } from "./metadata.js";
 import type { SessionEntry, SessionOrigin } from "./types.js";
 
 const sessionKey = "agent:user";
@@ -15,15 +16,60 @@ type ProjectedSessionEntry = SessionEntry & { origin?: SessionOrigin };
 function applyOrigin(
   existing: SessionEntry | undefined,
   ctx: Partial<MsgContext>,
+  key = sessionKey,
 ): ProjectedSessionEntry {
   const patch = deriveSessionMetaPatch({
     ctx: ctx as MsgContext,
-    sessionKey,
+    sessionKey: key,
     existing,
   });
   const entry = { ...existing, ...patch } as SessionEntry;
   return { ...entry, origin: sessionDeliveryOrigin(entry) };
 }
+
+it("clears confirmed absent portraits without changing the sender origin or permissions", () => {
+  const ctx = {
+    Provider: "telegram",
+    AccountId: "sample-bot",
+    ChatType: "direct",
+    From: "telegram:1000000001",
+    To: "telegram:1000000001",
+  };
+  const present = applyOrigin(undefined, {
+    ...ctx,
+    ConversationAvatar: "/media/inbound/portrait.png",
+  });
+  const transient = applyOrigin(present, ctx);
+  expect(transient.origin?.avatar).toBe(present.origin?.avatar);
+  const removed = applyOrigin(transient, { ...ctx, ConversationAvatar: "" });
+  expect(removed.origin).toEqual({ ...present.origin, avatar: undefined });
+  expect(removed.delivery).toEqual({ ...present.delivery, origin: removed.origin });
+  expect(present.origin?.avatar).toBe("/media/inbound/portrait.png");
+});
+
+it("drops the old native portrait when a shared main session moves to another peer", () => {
+  const first = applyOrigin(undefined, {
+    Provider: "telegram",
+    Surface: "telegram",
+    ChatType: "direct",
+    AccountId: "sample-bot",
+    From: "telegram:1000000001",
+    To: "telegram:1000000001",
+    ConversationAvatar: "/media/inbound/first-peer.png",
+  });
+  const second = applyOrigin(first, {
+    Provider: "telegram",
+    Surface: "telegram",
+    ChatType: "direct",
+    AccountId: "sample-bot",
+    From: "telegram:1000000002",
+    To: "telegram:1000000002",
+  });
+  expect(second.origin?.avatar).toBeUndefined();
+  expect(second.origin?.from).toBe("telegram:1000000002");
+  expect(second.origin?.nativeDirectUserId).toBeUndefined();
+  expect(first.origin?.avatar).toBe("/media/inbound/first-peer.png");
+});
 
 const slackTurn = {
   Provider: "slack",
@@ -136,7 +182,7 @@ describe("session origin across a channel switch", () => {
   });
 
   it("preserves a fresh rich route when the inbound identity switches providers", () => {
-    const patch = deriveLastRoutePatch({
+    const patch = projectLastRoutePatch({
       sessionKey,
       existing: applyOrigin(undefined, slackTurn),
       route: {
@@ -145,7 +191,7 @@ describe("session origin across a channel switch", () => {
         target: { to: "chat:42", rawTo: "@forty-two", chatType: "group" },
         thread: { id: 456, kind: "topic", source: "turn" },
       },
-      ctx: telegramTurn as MsgContext,
+      metadata: prepareSessionMetaPatch({ ctx: telegramTurn as MsgContext }),
     });
 
     expect(patch.delivery).toMatchObject({
@@ -281,5 +327,41 @@ describe("session origin across a non-delivery turn", () => {
       kind: "external",
       context: { channel: "telegram", to: "telegram:42", accountId: "telegram-bot-1" },
     });
+  });
+
+  it("preserves a learned direct-chat sender label across route-identity fallback turns", () => {
+    const dmKey = "agent:main:whatsapp:direct:+15550001111";
+    const whatsappTurn: Partial<MsgContext> = {
+      Provider: "whatsapp",
+      Surface: "whatsapp",
+      ChatType: "direct",
+      AccountId: "default",
+      From: "+15550001111",
+      To: "+15550009999",
+    };
+    const dmTurn = (existing: SessionEntry | undefined, overrides: Partial<MsgContext>) =>
+      applyOrigin(existing, { ...whatsappTurn, ...overrides }, dmKey);
+    const expectDisplay = (entry: ProjectedSessionEntry, expected: string) => {
+      const display = resolveGatewaySessionDisplayName(dmKey, entry);
+      expect(entry.origin?.label).toBe(expected);
+      expect(display).toBe(expected);
+      expect(deriveSessionTitle(entry, "ok", display)).toBe(expected);
+    };
+    const named = dmTurn(undefined, { ConversationLabel: "Alice", SenderName: "Alice" });
+    expectDisplay(named, "Alice");
+    const fallback = dmTurn(named, { ConversationLabel: "+15550001111" });
+    expectDisplay(fallback, "Alice");
+    const renamed = dmTurn(fallback, { ConversationLabel: "Alicia", SenderName: "Alicia" });
+    expectDisplay(renamed, "Alicia");
+    expect(resolveGatewaySessionDisplayName(dmKey, { ...renamed, label: "VIP Client" })).toBe(
+      "VIP Client",
+    );
+    const switched = applyOrigin(named, {
+      ...whatsappTurn,
+      From: "+15550002222",
+      ConversationLabel: "+15550002222",
+    });
+    expect(switched.origin?.label).toBe("+15550002222");
+    expect(resolveGatewaySessionDisplayName(sessionKey, switched)).toBeUndefined();
   });
 });

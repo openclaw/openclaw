@@ -5,7 +5,7 @@ import {
 } from "openclaw/plugin-sdk/config-mutation";
 import {
   loadCronStore,
-  resolveCronStorePath,
+  resolveCronStorePathAsync,
   saveCronStore,
 } from "openclaw/plugin-sdk/cron-store-runtime";
 import { asObjectRecord } from "openclaw/plugin-sdk/runtime-doctor-migrations";
@@ -15,33 +15,11 @@ import {
   normalizeTelegramChatId,
   normalizeTelegramLookupTarget,
   parseTelegramTarget,
+  replaceTelegramTargetChatId,
 } from "./targets.js";
 
 const writebackLogger = createSubsystemLogger("telegram/target-writeback");
 const TELEGRAM_ADMIN_SCOPE = "operator.admin";
-
-function resolveTargetRewrite(params: {
-  raw: string;
-  resolvedChatId: string;
-}): { sourceTarget: string; resolvedTarget: string } | null {
-  const parsed = parseTelegramTarget(params.raw);
-  if (normalizeTelegramChatId(parsed.chatId) || !normalizeTelegramLookupTarget(parsed.chatId)) {
-    return null;
-  }
-  const { raw, resolvedChatId } = params;
-  const resolvedTarget =
-    parsed.directMessagesTopicId != null
-      ? `${resolvedChatId}:direct-topic:${parsed.directMessagesTopicId}`
-      : parsed.messageThreadId == null
-        ? resolvedChatId
-        : raw.includes(":topic:")
-          ? `${resolvedChatId}:topic:${parsed.messageThreadId}`
-          : `${resolvedChatId}:${parsed.messageThreadId}`;
-  return {
-    sourceTarget: params.raw,
-    resolvedTarget,
-  };
-}
 
 function rewriteTargetIfMatch(params: {
   rawValue: unknown;
@@ -52,10 +30,7 @@ function rewriteTargetIfMatch(params: {
     return null;
   }
   const value = String(params.rawValue).trim();
-  if (!value) {
-    return null;
-  }
-  if (!telegramMessagingTargetsMatch(value, params.sourceTarget)) {
+  if (!value || !telegramMessagingTargetsMatch(value, params.sourceTarget)) {
     return null;
   }
   return params.resolvedTarget;
@@ -107,14 +82,13 @@ export async function maybePersistResolvedTelegramTarget(params: {
   if (!raw) {
     return;
   }
-  const rewrite = resolveTargetRewrite({
-    raw,
-    resolvedChatId: params.resolvedChatId,
-  });
-  if (!rewrite) {
+  const resolvedChatId = params.resolvedChatId;
+  const parsed = parseTelegramTarget(raw);
+  if (normalizeTelegramChatId(parsed.chatId) || !normalizeTelegramLookupTarget(parsed.chatId)) {
     return;
   }
-  const { sourceTarget, resolvedTarget } = rewrite;
+  const sourceTarget = raw;
+  const resolvedTarget = replaceTelegramTargetChatId(raw, resolvedChatId);
   const hasGatewayAdminScope = params.gatewayClientScopes?.includes(TELEGRAM_ADMIN_SCOPE) === true;
   const trustedInternalWriteback =
     params.gatewayClientScopes === undefined && params.trustedInternalWriteback === true;
@@ -151,7 +125,7 @@ export async function maybePersistResolvedTelegramTarget(params: {
   }
 
   try {
-    const storePath = resolveCronStorePath();
+    const storePath = await resolveCronStorePathAsync();
     const store = await loadCronStore(storePath);
     let cronChanged = false;
     for (const job of store.jobs) {

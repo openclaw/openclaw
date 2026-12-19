@@ -3,9 +3,12 @@ import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { hasErrnoCode } from "../infra/errno.js";
+import { registerSignalExitFinalizer } from "../cli/signal-exit-barrier.js";
+import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import type { PluginCaptureReclaimCandidate } from "../infra/fs-safe-copy-worker-contract.js";
 import type { GatewayScheduler, GatewaySchedulerScope } from "../infra/gateway-scheduler.js";
+import { registerProcessExitCleanup } from "../infra/process-exit-cleanup.js";
 import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { createSqliteLifecycleAggregateError } from "../infra/sqlite-lifecycle-errors.js";
 import {
@@ -13,26 +16,28 @@ import {
   SQLITE_STAGING_TOKEN_FILES,
   type SqliteStagingToken,
 } from "../infra/sqlite-staging-token.js";
-import { removeTemporaryArtifacts } from "../infra/temp-artifact-cleanup.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import type { PluginSourceCaptureStorage } from "./plugin-instance-invocation.types.js";
 import {
-  reclaimTokenlessPluginSourceCapture,
-  type TokenlessCaptureSweep,
-} from "./plugin-source-capture-cleanup.js";
-import {
   pluginSourceCaptureMaintenance,
+  pluginSourceCaptureOwnedRoots,
   resolvePluginSourceCaptureStorage,
-  runInPluginSourceCaptureContext,
 } from "./plugin-source-capture-context.js";
 import {
   createPluginNativeCaptureCustody,
+  reclaimLegacyPluginCapture,
   type NativeCaptureMaintenance,
 } from "./plugin-source-capture-native-loads.js";
 import {
   isLegacyPluginSourceCaptureName,
+  mkdtempPluginCaptureSync,
   PLUGIN_SOURCE_CAPTURE_PREFIX,
+  PLUGIN_SOURCE_SNAPSHOT_PREFIX,
+  PLUGIN_SOURCE_SNAPSHOT_STAGING_PREFIX,
   resolvePluginSourceCaptureFallbackPrefix,
+  resolvePluginSourceCaptureFallbackPrefixAsync,
   resolvePluginSourceCapturesDirectory,
 } from "./plugin-source-capture-path.js";
 
@@ -48,31 +53,23 @@ type Instance = {
   root?: string;
   managedRoot?: string;
   token?: SqliteStagingToken;
+  releaseSignalExit?: () => void;
 };
 const {
   instances,
   ownedRoots,
   reclaimInstance,
+  reclaimPluginCaptureSweep,
   isPluginSourceCaptureRetained,
   retainLoadedPluginSourceCapture,
   retainPluginNativeCapturePath,
   sweeps,
-  warningBackoff,
 } = resolveGlobalSingleton(Symbol.for("openclaw.pluginSourceCaptureInstances"), () => {
-  const instanceRoots = new Set<string>();
+  const instanceRoots = pluginSourceCaptureOwnedRoots;
   const nativeCustody = createPluginNativeCaptureCustody(instanceRoots);
-  process.once("exit", () => {
-    // Explicit exits cannot await generation disposal. These native leases belong
-    // only to this exiting process; worker overrides remain with their parent.
+  registerProcessExitCleanup(() => {
     for (const [key, instance] of instances) {
-      try {
-        const root = retireInstance(key, instance);
-        if (root) {
-          removeInstanceSync(root, instance.pendingNative);
-        }
-      } catch (error) {
-        process.stderr.write(`Plugin source capture exit cleanup failed: ${String(error)}\n`);
-      }
+      retireInstanceForExit(key, instance);
     }
   });
   return {
@@ -80,7 +77,6 @@ const {
     ownedRoots: instanceRoots,
     ...nativeCustody,
     sweeps: new Map<string, Promise<void>>(),
-    warningBackoff: new Map<string, { next: number; delay: number }>(),
   };
 });
 
@@ -90,6 +86,17 @@ export {
   retainPluginNativeCapturePath,
 };
 
+function retireInstanceForExit(key: string, instance: Instance): void {
+  try {
+    const root = retireInstance(key, instance);
+    if (root) {
+      removeInstanceSync(root, instance.pendingNative);
+    }
+  } catch (error) {
+    process.stderr.write(`Plugin source capture exit cleanup failed: ${String(error)}\n`);
+  }
+}
+
 function retireInstance(key: string, instance: Instance): string | undefined {
   if (instance.root && retainLoadedPluginSourceCapture(instance.root)) {
     instance.references.clear();
@@ -98,15 +105,10 @@ function retireInstance(key: string, instance: Instance): string | undefined {
   }
   instance.closing = true;
   let removalRoot = instance.root;
-  // Keep the exact native token available if retirement or close needs a retry.
   try {
     instance.token?.(true);
   } catch (error) {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      throw error;
-    }
-    // Enclosing state can disappear before deferred disposal. Missing ownership
-    // permits closing our handle, never deleting residual or replacement files.
+    ignoreMissingPath(error);
     instance.token?.();
     removalRoot = undefined;
   }
@@ -114,7 +116,10 @@ function retireInstance(key: string, instance: Instance): string | undefined {
     ownedRoots.delete(instance.root);
   }
   instance.references.clear();
-  instances.delete(key);
+  if (instances.get(key) === instance) {
+    instances.delete(key);
+  }
+  instance.releaseSignalExit?.();
   scheduleCaptureCleanup(key, instance);
   return removalRoot;
 }
@@ -127,7 +132,6 @@ function removeInstanceSync(root: string, pendingNative: Iterable<string> = []):
   if (retainLoadedPluginSourceCapture(root)) {
     return;
   }
-  // A sharing violation must leave the custody token beside any retained payload.
   fs.rmSync(path.join(root, "captures"), { recursive: true, force: true });
   for (const directory of pendingNative) {
     fs.rmSync(directory, { recursive: true, force: true });
@@ -144,31 +148,26 @@ async function reclaimInstances(
   legacy = false,
   nativeMaintenance?: NativeCaptureMaintenance,
   fallbackPrefix?: string,
-  tokenlessSweep: TokenlessCaptureSweep = {},
+  collect?: (candidate: PluginCaptureReclaimCandidate) => void,
 ): Promise<void> {
   let entries: fs.Dirent[];
   try {
     entries = await fsPromises.readdir(root, { withFileTypes: true });
   } catch (error) {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      throw error;
-    }
+    ignoreMissingPath(error);
     return;
   }
   if (entries.length === 0) {
     return;
   }
   const cutoff = Date.now() - CAPTURE_GRACE_MS;
-  const lstatIfPresent = (file: string) =>
-    fsPromises.lstat(file).catch((error: unknown) => {
-      if (!hasErrnoCode(error, "ENOENT")) {
-        throw error;
-      }
-      return undefined;
-    });
+  const lstatIfPresent = (file: string) => fsPromises.lstat(file).catch(ignoreMissingPath);
   for (const entry of entries) {
+    const snapshotStage =
+      !legacy && !fallbackPrefix && entry.name.startsWith(PLUGIN_SOURCE_SNAPSHOT_STAGING_PREFIX);
     if (
       !entry.isDirectory() ||
+      (entry.name.startsWith(PLUGIN_SOURCE_SNAPSHOT_PREFIX) && !snapshotStage) ||
       (legacy && !isLegacyPluginSourceCaptureName(entry.name)) ||
       (fallbackPrefix && !entry.name.startsWith(fallbackPrefix))
     ) {
@@ -184,7 +183,6 @@ async function reclaimInstances(
         continue;
       }
       const canonical = await fsPromises.realpath(directory);
-      // Opening/closing a second native connection can disturb this process's POSIX locks.
       if (ownedRoots.has(canonical) || retainLoadedPluginSourceCapture(canonical)) {
         continue;
       }
@@ -195,24 +193,37 @@ async function reclaimInstances(
         continue;
       }
       if (!tokenStat) {
-        // A qualified name selects the state; only its token proves released custody.
+        if (snapshotStage) {
+          continue;
+        }
         if (fallbackPrefix || changed > cutoff) {
           continue;
         }
-        // Native payload may already be published; missing custody cannot authorize removal.
         if (nativeStat) {
           continue;
         }
-        await reclaimTokenlessPluginSourceCapture(
-          canonical,
-          stat,
-          legacy,
-          tokenlessSweep,
-          nativeMaintenance?.assertCurrent,
-        );
+        const candidate: PluginCaptureReclaimCandidate = {
+          directory: canonical,
+          identity: { dev: stat.dev, ino: stat.ino, uid: stat.uid },
+          kind: "legacy",
+        };
+        if (collect) {
+          collect(candidate);
+        } else {
+          await nativeMaintenance?.assertCurrent();
+          await reclaimLegacyPluginCapture(candidate);
+        }
         continue;
       }
-      await reclaimInstance(canonical, stat, nativeMaintenance);
+      if (collect) {
+        collect({
+          directory: canonical,
+          identity: { dev: stat.dev, ino: stat.ino, uid: stat.uid },
+          kind: "managed",
+        });
+      } else {
+        await reclaimInstance(canonical, stat, nativeMaintenance);
+      }
     } catch (error) {
       if (!hasErrnoCode(error, "ENOENT") && !isSqliteLockError(error)) {
         recordFailure(error);
@@ -221,7 +232,70 @@ async function reclaimInstances(
   }
 }
 
-/** The caller holds plugin lifecycle or offline maintenance custody and fresh index references. */
+export async function hasPluginNativeCaptureCleanupCandidates(stateDir: string): Promise<boolean> {
+  for (const [root, prefix] of [
+    [resolvePluginSourceCapturesDirectory(stateDir), undefined],
+    [tmpdir(), resolvePluginSourceCaptureFallbackPrefix(stateDir)],
+  ] as const) {
+    let entries: fs.Dirent[];
+    try {
+      entries = await fsPromises.readdir(root, { withFileTypes: true });
+    } catch (error) {
+      ignoreMissingPath(error);
+      continue;
+    }
+    for (const entry of entries) {
+      if (
+        !entry.isDirectory() ||
+        (entry.name.startsWith(PLUGIN_SOURCE_SNAPSHOT_PREFIX) &&
+          (prefix || !entry.name.startsWith(PLUGIN_SOURCE_SNAPSHOT_STAGING_PREFIX))) ||
+        (prefix && !entry.name.startsWith(prefix))
+      ) {
+        continue;
+      }
+      try {
+        if (!ownedRoots.has(await fsPromises.realpath(path.join(root, entry.name)))) {
+          return true;
+        }
+      } catch (error) {
+        ignoreMissingPath(error);
+      }
+    }
+  }
+  return false;
+}
+
+export async function hasPluginNativeCaptureReclaimCandidates(stateDir: string): Promise<boolean> {
+  let found = false;
+  let failure: unknown;
+  const recordFailure = (error: unknown) => {
+    failure ??= error;
+  };
+  const collect = () => {
+    found = true;
+  };
+  await reclaimInstances(
+    path.resolve(resolvePluginSourceCapturesDirectory(stateDir)),
+    recordFailure,
+    false,
+    undefined,
+    undefined,
+    collect,
+  ).catch(recordFailure);
+  await reclaimInstances(
+    tmpdir(),
+    recordFailure,
+    false,
+    undefined,
+    resolvePluginSourceCaptureFallbackPrefix(stateDir),
+    collect,
+  ).catch(recordFailure);
+  if (!found && failure !== undefined) {
+    throw failure instanceof Error ? failure : new Error(formatErrorMessage(failure));
+  }
+  return found;
+}
+
 export async function prunePluginNativeCaptureDirectories(
   stateDir: string,
   retainedPaths: ReadonlySet<string>,
@@ -230,7 +304,6 @@ export async function prunePluginNativeCaptureDirectories(
 ) {
   const removed: string[] = [];
   const warnings: string[] = [];
-  const tokenlessSweep: TokenlessCaptureSweep = {};
   await assertCurrent();
   const recordFailure = (error: unknown) => warnings.push(formatErrorMessage(error));
   const maintenance = { retainedPaths, assertCurrent, removed, ...options };
@@ -239,8 +312,6 @@ export async function prunePluginNativeCaptureDirectories(
     recordFailure,
     false,
     maintenance,
-    undefined,
-    tokenlessSweep,
   ).catch(recordFailure);
   await reclaimInstances(
     tmpdir(),
@@ -248,20 +319,14 @@ export async function prunePluginNativeCaptureDirectories(
     false,
     maintenance,
     resolvePluginSourceCaptureFallbackPrefix(stateDir),
-    tokenlessSweep,
   ).catch(recordFailure);
-  if (tokenlessSweep.unknownReason) {
-    warnings.push(`Tokenless temporary roots preserved: ${tokenlessSweep.unknownReason}`);
-  }
   return { removed, warnings };
 }
 
-/** Coalesce active scans, but throttle diagnostics independently of cleanup retries. */
 function sweepPluginSourceCaptureDirectories(stateDir: string): Promise<void> {
   const root = path.resolve(resolvePluginSourceCapturesDirectory(stateDir));
   let sweep = sweeps.get(root);
   if (!sweep) {
-    const tokenlessSweep: TokenlessCaptureSweep = {};
     let failures = 0;
     let firstFailure: unknown;
     const recordFailure = (error: unknown) => {
@@ -269,15 +334,18 @@ function sweepPluginSourceCaptureDirectories(stateDir: string): Promise<void> {
         firstFailure = error;
       }
     };
-    sweep = reclaimInstances(root, recordFailure, false, undefined, undefined, tokenlessSweep)
+    const candidates: PluginCaptureReclaimCandidate[] = [];
+    const collect = (candidate: PluginCaptureReclaimCandidate) => candidates.push(candidate);
+    sweep = reclaimInstances(root, recordFailure, false, undefined, undefined, collect)
       .catch(recordFailure)
-      .then(() =>
+      .then(async () =>
         reclaimInstances(
           tmpdir(),
           recordFailure,
           false,
           undefined,
-          resolvePluginSourceCaptureFallbackPrefix(stateDir),
+          await resolvePluginSourceCaptureFallbackPrefixAsync(stateDir),
+          collect,
         ),
       )
       .catch(recordFailure)
@@ -288,14 +356,7 @@ function sweepPluginSourceCaptureDirectories(stateDir: string): Promise<void> {
             const directory = await fsPromises.realpath(candidate);
             if (!visited.has(directory)) {
               visited.add(directory);
-              await reclaimInstances(
-                directory,
-                recordFailure,
-                true,
-                undefined,
-                undefined,
-                tokenlessSweep,
-              );
+              await reclaimInstances(directory, recordFailure, true, undefined, undefined, collect);
             }
           } catch (error) {
             if (!hasErrnoCode(error, "ENOENT")) {
@@ -304,31 +365,18 @@ function sweepPluginSourceCaptureDirectories(stateDir: string): Promise<void> {
           }
         }
       })
+      .then(() => reclaimPluginCaptureSweep(candidates))
+      .then((result) => {
+        if (result.failures > 0) {
+          firstFailure ??= result.firstFailure;
+          failures += result.failures;
+        }
+      })
+      .catch(recordFailure)
       .then(() => {
-        if (tokenlessSweep.unknownReason) {
-          warn(`Tokenless temporary roots preserved: ${tokenlessSweep.unknownReason}`);
-        }
         if (failures === 0) {
-          warningBackoff.delete(root);
           return;
         }
-        const now = Date.now();
-        const previous = warningBackoff.get(root);
-        if (previous && now < previous.next) {
-          return;
-        }
-        const delay = Math.min(
-          (previous?.delay ?? CAPTURE_GRACE_MS / 2) * 2,
-          24 * CAPTURE_GRACE_MS,
-        );
-        // Bound diagnostics for processes that inspect many independent profiles.
-        if (!previous && warningBackoff.size >= 32) {
-          const oldest = warningBackoff.keys().next().value;
-          if (oldest !== undefined) {
-            warningBackoff.delete(oldest);
-          }
-        }
-        warningBackoff.set(root, { next: now + delay, delay });
         warn(
           `${failures} cleanup failure(s) in ${root}; will retry. First: ${formatErrorMessage(firstFailure)}`,
         );
@@ -344,14 +392,11 @@ function createCaptureDirectory(instance: Instance, prefix: string, kind = "capt
   if (instance.root) {
     const captures = path.join(instance.root, kind);
     try {
-      return fs.mkdtempSync(path.join(captures, prefix));
+      return mkdtempPluginCaptureSync(path.join(captures, prefix));
     } catch (error) {
-      if (!hasErrnoCode(error, "ENOENT")) {
-        throw error;
-      }
-      // Repair only the payload directory; recreating its parent would lose native custody.
+      ignoreMissingPath(error);
       fs.mkdirSync(captures, { mode: 0o700 });
-      return fs.mkdtempSync(path.join(captures, prefix));
+      return mkdtempPluginCaptureSync(path.join(captures, prefix));
     }
   }
   const prepare = (fallback: boolean): string => {
@@ -359,22 +404,23 @@ function createCaptureDirectory(instance: Instance, prefix: string, kind = "capt
     let token: SqliteStagingToken | undefined;
     try {
       if (fallback) {
-        directory = fs.mkdtempSync(
+        directory = mkdtempPluginCaptureSync(
           path.join(tmpdir(), resolvePluginSourceCaptureFallbackPrefix(stateDir)),
         );
       } else {
         const parent = resolvePluginSourceCapturesDirectory(stateDir);
         fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
-        instance.managedRoot = fs.realpathSync(parent);
+        instance.managedRoot = fs.realpathSync.native(parent);
         const candidate = path.join(instance.managedRoot, randomUUID());
         fs.mkdirSync(candidate, { mode: 0o700 });
         directory = candidate;
       }
-      const canonical = fs.realpathSync(directory);
-      token = acquireSqliteStagingToken(canonical, "create");
+      const canonical = fs.realpathSync.native(directory);
+      // This private root has one token owner. Keep its lock through retirement.
+      token = acquireSqliteStagingToken(canonical, "create", { exclusiveCreate: true });
       const captures = path.join(canonical, kind);
       fs.mkdirSync(captures, { mode: 0o700 });
-      const capture = fs.mkdtempSync(path.join(captures, prefix));
+      const capture = mkdtempPluginCaptureSync(path.join(captures, prefix));
       instance.root = canonical;
       instance.token = token;
       ownedRoots.add(canonical);
@@ -414,8 +460,6 @@ function createCaptureDirectory(instance: Instance, prefix: string, kind = "capt
     if (instance.closing) {
       throw error;
     }
-    // The fallback covers the whole allocation, including the token and first capture.
-    // Fallback instances retain the same custody within their state's qualified namespace.
     warn(error);
     return prepare(true);
   }
@@ -435,13 +479,12 @@ function scheduleCaptureCleanup(key: string, instance: Instance): void {
   if (!scheduler || instance.storage.placement === "temporary") {
     return;
   }
-  // Metadata can retain native custody after its Gateway stops accepting timed work.
   const scope = scheduler.scope();
   instance.cleanupScope = scope;
   scope.signal.addEventListener("abort", () => scheduleCaptureCleanup(key, instance), {
     once: true,
   });
-  runInPluginSourceCaptureContext(() =>
+  runInDetachedAsyncContext(() =>
     scope.schedule({
       id: `plugin-source-captures:${key}`,
       delayMs: CAPTURE_GRACE_MS,
@@ -451,12 +494,21 @@ function scheduleCaptureCleanup(key: string, instance: Instance): void {
   );
 }
 
-/** Artifact custody survives until every producer and metadata owner releases it. */
 export function retainPluginSourceCaptureInstance(
   stateDir?: string,
   placement?: PluginSourceCaptureStorage["placement"],
+  purpose: "source" | "native" = "source",
 ) {
-  const storage = resolvePluginSourceCaptureStorage(stateDir, placement);
+  const updateTmp = process.env.TMPDIR?.trim();
+  const storage = resolvePluginSourceCaptureStorage(
+    stateDir,
+    purpose === "source" &&
+      process.env.OPENCLAW_UPDATE_IN_PROGRESS === "1" &&
+      updateTmp &&
+      path.isAbsolute(updateTmp)
+      ? "temporary"
+      : placement,
+  );
   const key = JSON.stringify([storage.stateDir, storage.placement]);
   const maintenance = pluginSourceCaptureMaintenance.getStore();
   const scheduler = maintenance?.scheduler;
@@ -470,6 +522,10 @@ export function retainPluginSourceCaptureInstance(
   if (!instance) {
     instance = { storage, references: new Set(), pendingNative: new Set() };
     instances.set(key, instance);
+    const created = instance;
+    created.releaseSignalExit = registerSignalExitFinalizer(async () =>
+      retireInstanceForExit(key, created),
+    );
     if (storage.placement === "state") {
       if (maintenance) {
         void maintenance.run(() => sweepPluginSourceCaptureDirectories(storage.stateDir));
@@ -539,7 +595,6 @@ export function retainPluginSourceCaptureInstance(
         await scope?.stop();
       }
       if (retained.references.size === 0) {
-        // A previous scheduler may still own the root's coalesced scan after rebinding.
         await sweeps.get(path.resolve(resolvePluginSourceCapturesDirectory(storage.stateDir)));
       }
       if (root) {
@@ -551,9 +606,7 @@ export function retainPluginSourceCaptureInstance(
           const native = await fsPromises
             .readdir(path.join(root, "native"))
             .catch((error: unknown) => {
-              if (!hasErrnoCode(error, "ENOENT")) {
-                throw error;
-              }
+              ignoreMissingPath(error);
               return [];
             });
           if (native.length === 0) {
@@ -567,19 +620,24 @@ export function retainPluginSourceCaptureInstance(
   };
 }
 
-/** Native snapshots become durable only after their installed-index receipt is published. */
+const loadTemporaryArtifactCleanup = createLazyRuntimeModule(
+  () => import("../infra/temp-artifact-cleanup.js"),
+);
+const prepareTemporaryArtifactCleanup = () => void loadTemporaryArtifactCleanup().catch(() => {});
+
 export function createPluginNativeCaptureRoot(
   stateDir?: string,
   placement?: PluginSourceCaptureStorage["placement"],
 ) {
-  const instance = retainPluginSourceCaptureInstance(stateDir, placement);
+  const instance = retainPluginSourceCaptureInstance(stateDir, placement, "native");
   try {
     const root = instance.createNativeDirectory();
+    prepareTemporaryArtifactCleanup();
     let committed = false;
     let disposed = false;
     return {
       directory: root.directory,
-      commit() {
+      commit(): void {
         if (disposed) {
           throw new Error("Plugin native capture has been disposed");
         }
@@ -596,6 +654,7 @@ export function createPluginNativeCaptureRoot(
         }
       },
       async disposeAsync() {
+        const { removeTemporaryArtifacts } = await loadTemporaryArtifactCleanup();
         if (!disposed) {
           if (!committed && !retainLoadedPluginSourceCapture(root.directory)) {
             await removeTemporaryArtifacts(root.directory, "Plugin native capture");
@@ -611,15 +670,20 @@ export function createPluginNativeCaptureRoot(
   }
 }
 
-/** The producer retains this root until its worker has confirmed exit. */
-export function createPluginSourceCaptureRoot(stateDir: string, prefix: string) {
-  const instance = retainPluginSourceCaptureInstance(stateDir);
+export function createPluginSourceCaptureRoot(
+  stateDir: string,
+  prefix: string,
+  placement?: PluginSourceCaptureStorage["placement"],
+) {
+  const instance = retainPluginSourceCaptureInstance(stateDir, placement);
   try {
     const directory = instance.createDirectory(prefix);
+    prepareTemporaryArtifactCleanup();
     return {
       directory,
       managedRoot: instance.managedRoot,
       release: async () => {
+        const { removeTemporaryArtifacts } = await loadTemporaryArtifactCleanup();
         if (!retainLoadedPluginSourceCapture(directory)) {
           await removeTemporaryArtifacts(directory, "Plugin source worker");
         }

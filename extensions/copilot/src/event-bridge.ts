@@ -1,4 +1,4 @@
-import type { MessageOptions, SessionEvent, SessionEventType } from "@github/copilot-sdk";
+import type { MessageOptions, SessionEvent, SessionEventType } from "@microsoft/copilot-sdk";
 import {
   emitAgentEvent,
   projectAgentToolActivity,
@@ -7,6 +7,10 @@ import type {
   AgentHarnessAttemptResult,
   AgentMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  withToolResultContentSource,
+  type getInternalToolResultContentSource,
+} from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { readNonEmptyStringPreservingWhitespace as readNonEmptyString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -31,9 +35,7 @@ export type { AssistantMessage, AssistantUsageSnapshot } from "./event-bridge-tr
 
 export interface OnAssistantDeltaPayload {
   delta: string;
-  sessionId?: string;
   text: string;
-  usage?: AssistantUsageSnapshot;
 }
 
 export interface SessionLike {
@@ -48,6 +50,9 @@ export interface SessionLike {
     (eventType: string, handler: (event: SessionEvent) => void): () => void;
   };
   rpc?: {
+    remote?: {
+      disable: () => Promise<void>;
+    };
     history?: {
       cancelBackgroundCompaction?: () => Promise<unknown>;
     };
@@ -82,19 +87,15 @@ interface EventBridgeOptions {
 }
 
 interface EventBridgeSnapshot {
-  readonly assistantTexts: readonly string[];
   readonly completedCount: number;
-  readonly lastAssistantEvent: Extract<SessionEvent, { type: "assistant.message" }> | undefined;
   readonly startedCount: number;
   readonly streamError: Error | undefined;
-  readonly toolMetas: ReadonlyArray<AgentHarnessAttemptResult["toolMetas"][number]>;
+  readonly toolMetas: AgentHarnessAttemptResult["toolMetas"];
   readonly usage: AssistantUsageSnapshot | undefined;
 }
 
-type MessageAccumulator = { text: string };
-
 export function attachEventBridge(session: SessionLike, options: EventBridgeOptions) {
-  const messagesById = new Map<string, MessageAccumulator>();
+  const messagesById = new Map<string, string>();
   const reasoningById = new Map<string, string>();
   const durableReasoningById = new Map<string, string>();
   let lastAssistantEvent: Extract<SessionEvent, { type: "assistant.message" }> | undefined;
@@ -109,7 +110,10 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
   const toolMetas: AgentHarnessAttemptResult["toolMetas"] = [];
   const toolMetaIndexByCallId = new Map<string, number>();
   const toolCallsById = new Map<string, { args: unknown; root: boolean }>();
-  const preparedToolCompletions = new Set<string>();
+  const preparedToolCompletions = new Map<
+    string,
+    ReturnType<typeof getInternalToolResultContentSource>
+  >();
   const projectedToolNamesByCallId = new Map<string, string>();
   const userRequestedToolCallIds = new Set<string>();
   let startedCount = 0;
@@ -117,7 +121,6 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
   let activeCompactionCount = 0;
   let observedCompaction = false;
   let deltaQueue = Promise.resolve();
-  let deltaChain = Promise.resolve();
   let agentEventChain = Promise.resolve();
   let compactionChain = Promise.resolve();
   let compactionIdle: ReturnType<typeof createDeferred<void>> | undefined;
@@ -125,7 +128,6 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
   const sessionIdle = createDeferred();
   let firstDeltaError: unknown;
   let detached = false;
-  let unconsumedDurableReasoning = false;
   const unsubscribeFns: Array<() => void> = [];
   const listen = <K extends SessionEventType>(
     eventType: K,
@@ -133,9 +135,18 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
   ) => {
     unsubscribeFns.push(session.on(eventType, handler));
   };
+  const listenRoot = <K extends SessionEventType>(
+    eventType: K,
+    handler: (event: Extract<SessionEvent, { type: K }>) => void,
+  ) =>
+    listen(eventType, (event) => {
+      if (isRootSessionEvent(event)) {
+        handler(event);
+      }
+    });
 
-  listen("user.message", (event) => {
-    if (!isRootSessionEvent(event) || event.ephemeral === true) {
+  listenRoot("user.message", (event) => {
+    if (event.ephemeral === true) {
       return;
     }
     flushPendingAssistantProjection();
@@ -148,8 +159,6 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
       typeof event.data.transformedContent === "string" ? event.data.transformedContent : undefined;
     const openClawMeta = projectSdkUserMetadata(event.data.attachments, source);
     const idempotencyKey = `copilot-sdk:${options.getSdkSessionId() ?? "unknown"}:${event.id}`;
-    // `source` is open-ended provenance, not a visibility enum. Hide the one
-    // documented injected source; unknown sources stay visible without guessing.
     const hidden = event.data.isAutopilotContinuation === true || source === "skill-pdf";
     projection.journal.recordSdkUser({
       eventId: event.id,
@@ -170,56 +179,38 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
     });
   });
 
-  // These native history events have no lossless AgentMessage projection.
   for (const eventType of ["system.message", "skill.invoked", "system.notification"] as const) {
-    listen(eventType, (event) => {
-      if (isRootSessionEvent(event) && event.ephemeral !== true) {
+    listenRoot(eventType, (event) => {
+      if (event.ephemeral !== true) {
         options.transcriptProjection?.journal.markReplayIncomplete();
       }
     });
   }
 
-  listen("assistant.message_delta", (event) => {
-    if (!isRootSessionEvent(event)) {
-      return;
-    }
+  listenRoot("assistant.message_delta", (event) => {
     const messageId = readNonEmptyString(event.data.messageId) ?? "assistant-message";
     const delta = event.data.deltaContent;
     if (!delta) {
       return;
     }
-    const entry = ensureMessageAccumulator(messagesById, messageId);
-    entry.text += delta;
+    const text = (messagesById.get(messageId) ?? "") + delta;
+    messagesById.set(messageId, text);
     const onAssistantDelta = options.onAssistantDelta;
     if (!onAssistantDelta) {
       return;
     }
     const payload: OnAssistantDeltaPayload = {
       delta,
-      sessionId: options.getSdkSessionId(),
-      text: entry.text,
-      usage,
+      text,
     };
     deltaQueue = deltaQueue
-      .then(
-        () => onAssistantDelta(payload),
-        () => onAssistantDelta(payload),
-      )
+      .then(() => onAssistantDelta(payload))
       .catch((error: unknown) => {
         firstDeltaError ??= error;
       });
-    deltaChain = deltaQueue.then(() => {
-      if (firstDeltaError !== undefined) {
-        throw toErrorObject(firstDeltaError, "Non-Error thrown");
-      }
-    });
-    void deltaChain.catch(() => undefined);
   });
 
-  listen("assistant.reasoning_delta", (event) => {
-    if (!isRootSessionEvent(event)) {
-      return;
-    }
+  listenRoot("assistant.reasoning_delta", (event) => {
     const reasoningId = readNonEmptyString(event.data.reasoningId) ?? "assistant-reasoning";
     const delta = event.data.deltaContent;
     if (!delta) {
@@ -228,27 +219,19 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
     reasoningById.set(reasoningId, `${reasoningById.get(reasoningId) ?? ""}${delta}`);
   });
 
-  listen("assistant.reasoning", (event) => {
-    if (!isRootSessionEvent(event) || event.ephemeral === true) {
+  listenRoot("assistant.reasoning", (event) => {
+    if (event.ephemeral === true) {
       return;
     }
     reasoningById.set(event.data.reasoningId, event.data.content);
     durableReasoningById.set(event.data.reasoningId, event.data.content);
-    unconsumedDurableReasoning = true;
   });
 
-  listen("assistant.turn_start", (event) => {
-    if (isRootSessionEvent(event)) {
-      markUnconsumedReasoningIncomplete();
-    }
-  });
+  listenRoot("assistant.turn_start", markUnconsumedReasoningIncomplete);
 
   listen("assistant.message", handleAssistantMessage);
 
-  listen("assistant.usage", (event) => {
-    if (!isRootSessionEvent(event)) {
-      return;
-    }
+  listenRoot("assistant.usage", (event) => {
     usage = normalizeCopilotUsage(event.data);
     const apiCallId = readNonEmptyString(event.data.apiCallId);
     if (apiCallId && usage) {
@@ -259,8 +242,8 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
     }
   });
 
-  listen("tool.user_requested", (event) => {
-    if (isRootSessionEvent(event) && event.ephemeral !== true) {
+  listenRoot("tool.user_requested", (event) => {
+    if (event.ephemeral !== true) {
       userRequestedToolCallIds.add(event.data.toolCallId);
       options.transcriptProjection?.journal.markReplayIncomplete();
     }
@@ -299,7 +282,8 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
     const toolName = toolMetaIndex === undefined ? undefined : toolMetas[toolMetaIndex]?.toolName;
     const args = toolCallsById.get(event.data.toolCallId)?.args;
     toolCallsById.delete(event.data.toolCallId);
-    const completionPrepared = preparedToolCompletions.delete(event.data.toolCallId);
+    const observedSource = preparedToolCompletions.get(event.data.toolCallId);
+    const completionPrepared = preparedToolCompletions.has(event.data.toolCallId);
     if (toolName && isRootSessionEvent(event) && !completionPrepared) {
       enqueueAgentEvent({
         stream: "item",
@@ -328,6 +312,7 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
     const isUserRequested = event.data.isUserRequested === true || wasTrackedUserRequest;
     const projectedToolName = projectedToolNamesByCallId.get(event.data.toolCallId);
     if (isDurableRootCompletion) {
+      preparedToolCompletions.delete(event.data.toolCallId);
       userRequestedToolCallIds.delete(event.data.toolCallId);
       projectedToolNamesByCallId.delete(event.data.toolCallId);
     }
@@ -344,20 +329,23 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
       );
       const resolvedToolName =
         toolName ?? event.data.toolDescription?.name ?? projectedToolName ?? "unknown";
-      const resultContentSource = projection.resultContentSourceByToolName?.get(resolvedToolName);
+      const resultContentSource =
+        projection.resultContentSourceByToolName?.get(resolvedToolName) ?? observedSource;
       projection.journal.recordToolResult({
         eventId: event.id,
         replayIncomplete,
-        message: {
-          role: "toolResult",
-          toolCallId: event.data.toolCallId,
-          toolName: resolvedToolName,
-          content: [{ type: "text", text: sanitizeToolDetailText(resultText) }],
-          ...(hasOwnKeys(details) ? { details } : {}),
-          isError: !event.data.success,
-          timestamp: resolveEventTimestamp(event.timestamp, projection.now),
-          ...(resultContentSource ? { __openclaw: { resultContentSource } } : {}),
-        },
+        message: withToolResultContentSource(
+          {
+            role: "toolResult",
+            toolCallId: event.data.toolCallId,
+            toolName: resolvedToolName,
+            content: [{ type: "text", text: sanitizeToolDetailText(resultText) }],
+            ...(hasOwnKeys(details) ? { details } : {}),
+            isError: !event.data.success,
+            timestamp: resolveEventTimestamp(event.timestamp, projection.now),
+          },
+          resultContentSource,
+        ),
       });
     }
   });
@@ -417,10 +405,7 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
     });
   });
 
-  listen("session.compaction_start", (event) => {
-    if (!isRootSessionEvent(event)) {
-      return;
-    }
+  listenRoot("session.compaction_start", () => {
     observedCompaction = true;
     if (activeCompactionCount === 0) {
       compactionIdle = createDeferred();
@@ -432,12 +417,8 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
   listen("session.compaction_complete", (event) => {
     if (event.data.success) {
       try {
-        // The SDK shares one tool-handler map and omits agent identity from
-        // tool invocations, so any compacted context invalidates the frame.
         options.onContextCompacted?.();
-      } catch {
-        // Context invalidation must not break generic compaction tracking.
-      }
+      } catch {}
     }
     if (!isRootSessionEvent(event)) {
       return;
@@ -457,10 +438,7 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
     }
   });
 
-  listen("session.idle", (event) => {
-    if (!isRootSessionEvent(event)) {
-      return;
-    }
+  listenRoot("session.idle", () => {
     markUnconsumedReasoningIncomplete();
     flushPendingAssistantProjection();
     observedSessionIdle = true;
@@ -512,8 +490,11 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
       compactionIdle?.resolve();
       compactionIdle = undefined;
     },
-    awaitDeltaChain() {
-      return deltaChain;
+    async awaitDeltaChain() {
+      await deltaQueue;
+      if (firstDeltaError !== undefined) {
+        throw toErrorObject(firstDeltaError, "Non-Error thrown");
+      }
     },
     awaitAgentEventChain() {
       return agentEventChain;
@@ -533,20 +514,18 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
     },
     snapshot(): EventBridgeSnapshot {
       return {
-        assistantTexts: finalizeAssistantTexts(messagesById, lastAssistantEvent),
         completedCount,
-        lastAssistantEvent,
         startedCount,
         streamError,
-        toolMetas: toolMetas.map((toolMeta) => Object.assign({}, toolMeta)),
-        usage: usage ? { ...usage } : undefined,
+        toolMetas: [...toolMetas],
+        usage,
       };
     },
     buildAssistantMessage(
       args: Pick<Parameters<typeof buildAssistantMessage>[0], "modelRef" | "now">,
     ) {
       const group = pendingAssistantProjection ?? lastAssistantProjection;
-      return group
+      const message = group
         ? buildAssistantProjectionGroup(
             group,
             args.modelRef,
@@ -563,6 +542,7 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
             usage: resolveAssistantUsage(lastAssistantEvent, usage, usageByApiCallId),
             assistantTexts: finalizeAssistantTexts(messagesById, lastAssistantEvent),
           });
+      return message?.content.length ? message : undefined;
     },
     finalizeAssistantTexts() {
       return finalizeAssistantTexts(messagesById, lastAssistantEvent);
@@ -570,6 +550,7 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
     completeTool(tool: {
       toolCallId: string;
       parentToolCallId?: string;
+      resultContentSource?: ReturnType<typeof getInternalToolResultContentSource>;
       toolName: string;
       args?: unknown;
       result?: unknown;
@@ -580,7 +561,7 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
         return;
       }
       if (!tool.parentToolCallId) {
-        preparedToolCompletions.add(tool.toolCallId);
+        preparedToolCompletions.set(tool.toolCallId, tool.resultContentSource);
       }
       enqueueAgentEvent({
         stream: "item",
@@ -592,12 +573,10 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
         return;
       }
       detached = true;
-      for (const unsubscribe of [...unsubscribeFns].toReversed()) {
+      for (const unsubscribe of unsubscribeFns.toReversed()) {
         try {
           unsubscribe();
-        } catch {
-          // best-effort cleanup only
-        }
+        } catch {}
       }
       unsubscribeFns.length = 0;
     },
@@ -617,20 +596,22 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
     for (const request of event.data.toolRequests ?? []) {
       projectedToolNamesByCallId.set(request.toolCallId, request.name);
     }
-    const entry = ensureMessageAccumulator(messagesById, event.data.messageId);
-    if (typeof event.data.content === "string" && event.data.content.length >= entry.text.length) {
-      entry.text = event.data.content;
-    }
+    const previousText = messagesById.get(event.data.messageId) ?? "";
+    messagesById.set(
+      event.data.messageId,
+      typeof event.data.content === "string" && event.data.content.length >= previousText.length
+        ? event.data.content
+        : previousText,
+    );
     lastAssistantReasoningText =
       event.data.reasoningText ?? ([...reasoningById.values()].join("") || undefined);
     const transcriptReasoningText =
       event.data.reasoningText ?? ([...durableReasoningById.values()].join("") || undefined);
     reasoningById.clear();
     durableReasoningById.clear();
-    unconsumedDurableReasoning = false;
     const chunk: AssistantProjectionChunk = {
       event,
-      assistantTexts: [messagesById.get(event.data.messageId)?.text ?? ""],
+      assistantTexts: [messagesById.get(event.data.messageId) ?? ""],
       ...(lastAssistantReasoningText ? { reasoningText: lastAssistantReasoningText } : {}),
       transcriptAssistantTexts: [event.data.content ?? ""],
       ...(transcriptReasoningText ? { transcriptReasoningText } : {}),
@@ -674,12 +655,11 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
   }
 
   function markUnconsumedReasoningIncomplete(): void {
-    if (unconsumedDurableReasoning) {
+    if (durableReasoningById.size > 0) {
       options.transcriptProjection?.journal.markReplayIncomplete();
     }
     reasoningById.clear();
     durableReasoningById.clear();
-    unconsumedDurableReasoning = false;
   }
 
   function flushPendingAssistantProjectionForToolCall(toolCallId: string): void {
@@ -703,8 +683,6 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
       projection.modelRef,
       (event) => resolveEventTimestamp(event.timestamp, projection.now),
       usageByApiCallId,
-      // Optional assistant.usage must never delay canonical content. Later
-      // unkeyed usage stays attempt metadata; this row uses per-call data only.
       undefined,
       true,
     );
@@ -757,33 +735,17 @@ export function attachEventBridge(session: SessionLike, options: EventBridgeOpti
     }
     const callbacks = compactionChain;
     await callbacks;
-    // Compaction events can arrive while an earlier hook callback settles.
-    // Recheck both queues before teardown so the root observer stays attached.
     if (activeCompactionCount > 0 || compactionChain !== callbacks) {
       await awaitStableCompaction();
     }
   }
 }
 
-function ensureMessageAccumulator(
-  messagesById: Map<string, MessageAccumulator>,
-  messageId: string,
-): MessageAccumulator {
-  let entry = messagesById.get(messageId);
-  if (!entry) {
-    entry = { text: "" };
-    messagesById.set(messageId, entry);
-  }
-  return entry;
-}
-
 function finalizeAssistantTexts(
-  messagesById: Map<string, MessageAccumulator>,
+  messagesById: Map<string, string>,
   event?: Extract<SessionEvent, { type: "assistant.message" }>,
 ): string[] {
-  const texts = [...messagesById.values()]
-    .map((message) => message.text)
-    .filter((text) => text.length > 0);
+  const texts = [...messagesById.values()].filter((text) => text.length > 0);
   if (texts.length > 0) {
     return texts;
   }

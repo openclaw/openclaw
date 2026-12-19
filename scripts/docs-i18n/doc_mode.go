@@ -104,10 +104,9 @@ func parseTaggedDocument(text string) (string, string, error) {
 		return "", "", fmt.Errorf("missing %s", bodyTagEnd)
 	}
 	body := trimTagNewlines(text[bodyStart:bodyEnd])
-	suffix := strings.TrimSpace(text[bodyEnd+len(bodyTagEnd):])
 
 	prefix := strings.TrimSpace(text[:frontStart-len(frontmatterTagStart)])
-	if prefix != "" || suffix != "" {
+	if prefix != "" {
 		return "", "", fmt.Errorf("unexpected text outside tagged sections")
 	}
 
@@ -158,7 +157,7 @@ func classifyDocOutput(outputPath string, sourceHash string, targetLang string) 
 	if strings.EqualFold(strings.TrimSpace(targetLang), "en") {
 		return docOutputReady, nil
 	}
-	// Workflow changes can retire public metadata even when source text is unchanged.
+
 	if extractI18NVersion(frontData, "workflow") != workflowVersion || extractI18NVersion(frontData, "prompt_version") != promptVersion {
 		return docOutputNeedsTranslation, nil
 	}

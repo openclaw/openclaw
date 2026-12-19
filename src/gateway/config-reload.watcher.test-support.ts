@@ -4,7 +4,6 @@ import * as configFileSource from "../config/source-file.js";
 
 type WatcherOptions = Parameters<typeof configFileSource.createConfigFileAdapter>[0];
 
-/** Gateway tests inject source notifications; filesystem lifecycle is proved by adapter tests. */
 export function createWatcherMock() {
   let options: WatcherOptions | undefined;
   let accepted: readonly string[] = [];
@@ -19,9 +18,10 @@ export function createWatcherMock() {
     generation += 1;
   });
   const adapter = {
-    start: vi.fn(() => {
+    start: vi.fn(async () => {
       active = true;
     }),
+    whenSettled: vi.fn(async () => {}),
     observePaths: vi.fn(async (includes: readonly string[]) =>
       reconcile([...accepted, ...includes]),
     ),

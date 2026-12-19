@@ -1,26 +1,22 @@
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
 import { canReloadControlUiDocument } from "../../../app/document-reload-guard.ts";
+import "../../../lib/toast-host.tsx";
 import {
   retryStaleChunkReloadWhenReachable,
   scheduleStaleChunkReload,
 } from "../../../app/stale-chunk-reload.ts";
 import "../../../styles.css";
 import "../../../styles/chat.ts";
-import "./chat-detail-panel.ts";
+import "../../../styles/chat/side-panel.css";
+import "./chat-detail-panel.tsx";
 import { setFileDraft } from "./chat-file-drafts.ts";
 import type { SidebarContent } from "./chat-sidebar-content-types.ts";
+import { createChatSidebarContainer } from "./chat-sidebar.test-support.ts";
 
-const browserMode = "__vitest_browser__" in globalThis;
-let page: (typeof import("vitest/browser"))["page"];
 type FileContent = Extract<SidebarContent, { kind: "file" }>;
 type DetailPanel = HTMLElement & { content: FileContent; updateComplete: Promise<unknown> };
 const files: FileContent[] = [];
-
-beforeAll(async () => {
-  if (browserMode) {
-    ({ page } = await import("vitest/browser"));
-  }
-});
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -34,15 +30,26 @@ afterEach(() => {
 const button = (name: string) => page.getByRole("button", { name, exact: true });
 const textbox = (name: string) => page.getByRole("textbox", { name, exact: true });
 
+async function editFile() {
+  await button("More file actions").click();
+  await page.getByRole("menuitem", { name: "Edit file", exact: true }).click();
+}
+
 async function openFile(content: FileContent) {
   const panel = document.createElement("openclaw-chat-detail-panel") as DetailPanel;
+  Object.assign(panel, { filePresentation: "desktop" });
   panel.content = content;
-  document.body.append(panel);
+  panel.className = "chat-sidebar";
+  const container = createChatSidebarContainer();
+  container.className = "side-panel__panel";
+  container.style.cssText = "display:flex;height:320px;width:min(480px,100%)";
+  container.append(panel);
+  document.body.append(container);
   await panel.updateComplete;
   return panel;
 }
 
-describe.runIf(browserMode)("file draft document reload protection", () => {
+describe("file draft document reload protection", () => {
   it("recovers closed file edits locally while the stale route is inert", async () => {
     document.body.append(document.createElement("openclaw-toast-host"));
     const file: FileContent = {
@@ -55,17 +62,22 @@ describe.runIf(browserMode)("file draft document reload protection", () => {
     };
     files.push(file);
     const panel = await openFile(file);
-    await button("Edit file").click();
+    await editFile();
     const draft = "Unsaved café 雪 🦞\nKeep these bytes.\n";
     await textbox(file.name).fill(draft);
-    panel.remove();
+    panel.parentElement!.remove();
     const route = document.createElement("openclaw-router-outlet");
     route.inert = true;
     document.body.append(route);
 
     expect(canReloadControlUiDocument(true)).toBe(false);
     await expect
-      .element(page.getByText("Save or discard your file edits before reloading.", { exact: true }))
+      .element(
+        page.getByText(
+          "This page can’t reload while you have unsaved file edits. Select Review file drafts.",
+          { exact: true },
+        ),
+      )
       .toBeVisible();
     expect(
       document.querySelector(".app-toast__action"),
@@ -84,9 +96,7 @@ describe.runIf(browserMode)("file draft document reload protection", () => {
     await button(`Copy ${file.name}`).click();
     await expect
       .element(page.getByRole("alert"))
-      .toHaveTextContent(
-        "Could not copy the edits. Select the text or download the draft instead.",
-      );
+      .toHaveTextContent("Couldn’t copy the edits. Select the text or download the draft instead.");
     expect(fallback).toHaveBeenCalledWith("copy");
     expect(canReloadControlUiDocument()).toBe(false);
     clipboard.mockResolvedValue(undefined);
@@ -101,7 +111,6 @@ describe.runIf(browserMode)("file draft document reload protection", () => {
     });
     await button(`Download ${file.name}`).click();
     const blob = createUrl.mock.calls[0]?.[0];
-    expect(blob).toBeInstanceOf(Blob);
     if (!(blob instanceof Blob)) {
       throw new Error("Expected the recovered file bytes");
     }
@@ -177,7 +186,7 @@ describe.runIf(browserMode)("file draft document reload protection", () => {
       await button("Save").click();
       await expect.element(button("Save")).toBeDisabled();
       expect(file.edit?.save).toHaveBeenCalledWith({ content: text, expectedHash: hash });
-      panel.remove();
+      panel.parentElement!.remove();
       expect(canReloadControlUiDocument()).toBe(file === later);
     }
   });
@@ -232,9 +241,9 @@ describe.runIf(browserMode)("file draft document reload protection", () => {
         if (file === second) {
           panel = await openFile(file);
         }
-        await button("Edit file").click();
+        await editFile();
         await textbox(file.name).fill(`Draft for ${file.name}`);
-        panel.remove();
+        panel.parentElement!.remove();
       }
       await expect(attempt()).resolves.toBe(false);
       expect(fetchDocument).not.toHaveBeenCalled();
@@ -242,12 +251,18 @@ describe.runIf(browserMode)("file draft document reload protection", () => {
       if (mode === "manual") {
         await expect
           .element(
-            page.getByText("Save or discard your file edits before reloading.", { exact: true }),
+            page.getByText(
+              "This page can’t reload while you have unsaved file edits. Select Review file drafts.",
+              { exact: true },
+            ),
           )
           .toBeVisible();
       }
 
       for (const file of [first, second]) {
+        if (mode === "manual") {
+          await button("Dismiss").click();
+        }
         panel = await openFile(file);
         await expect.element(textbox(file.name)).toHaveTextContent(`Draft for ${file.name}`);
         await button(settle).click();
@@ -258,7 +273,7 @@ describe.runIf(browserMode)("file draft document reload protection", () => {
             expectedHash: "original-hash",
           });
         }
-        panel.remove();
+        panel.parentElement!.remove();
         await expect(attempt()).resolves.toBe(file === second);
       }
       expect(reload).toHaveBeenCalledOnce();

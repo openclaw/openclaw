@@ -1,34 +1,111 @@
 import { createHash } from "node:crypto";
-import { constants, type BigIntStats } from "node:fs";
+import { constants, lstatSync, type BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { createSubsystemLogger } from "../logging/subsystem.js";
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
+import { ignoreMissingPath } from "./errno.js";
 import { hasErrnoCode } from "./errors.js";
 import { readPackageVersion } from "./package-json.js";
+import { repairPackagePermissions } from "./package-update-activation-paths.js";
+import {
+  formatPackageMetadataDriftWarning,
+  packageStatChanges,
+  packageStatMetadataOnlyDrift,
+  packageStatUnchanged,
+  sweepPackageTreeObservations,
+  type PackageMetadataDriftChange,
+} from "./package-update-integrity-drift.js";
 import * as fileHashing from "./package-update-integrity-hasher.js";
 import { UPDATE_RUNNER_TIMEOUT_MS } from "./update-run-timeouts.js";
 
-// The shared deadline bounds elapsed time. At ~200 bytes per entry, 500,000
-// entries budget ~100 MB for observations and bound directory enumeration.
-// Hashing streams bytes; 8 GiB bounds total input rather than a buffer allocation.
-// Both allow roughly 10x a ~50,000-entry / ~570 MiB installation to grow without
-// making ordinary package size a verification failure, while retaining finite caps.
 const MAX_TREE_BYTES = 8 * 1024 * 1024 * 1024;
 const MAX_TREE_ENTRIES = 500_000;
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 const MAX_LAUNCHER_BYTES = 1024 * 1024;
 const SETTLED_CTIME_MARGIN_MS = 5_000;
 const SETTLED_CTIME_MARGIN_NS = BigInt(SETTLED_CTIME_MARGIN_MS) * 1_000_000n;
-const log = createSubsystemLogger("update/package-integrity");
-let readerSequence = 0;
 
 export type PackageIntegrityFingerprint = { digest: string; identity: string; version: string };
 export type PackageDirectoryIdentity = Pick<PackageIntegrityFingerprint, "identity" | "version">;
 
 type EntryObservation = { fields: Map<string, string>; retained: string; reusable: boolean };
-// Observations live only as long as their in-process fingerprint; journals stay compact.
 const observations = new WeakMap<PackageIntegrityFingerprint, Map<string, EntryObservation>>();
+const fullModeDigests = new WeakMap<PackageIntegrityFingerprint, string>();
+const permissionRepairs = new WeakMap<
+  PackageIntegrityFingerprint,
+  Array<{ file: string; stat: BigIntStats }>
+>();
+const settlementObservations = new WeakMap<
+  PackageIntegrityFingerprint,
+  Array<{ file: string; stat: BigIntStats }>
+>();
+
+export function packageIntegrityMatches(
+  expected: PackageIntegrityFingerprint,
+  actual: PackageIntegrityFingerprint,
+): boolean {
+  return (
+    expected.identity === actual.identity &&
+    expected.version === actual.version &&
+    (expected.digest === actual.digest || expected.digest === fullModeDigests.get(actual))
+  );
+}
+
+export function repairPackageIntegrityPermissions(
+  fingerprint: PackageIntegrityFingerprint,
+  assertCurrent: () => void,
+  onWarning: (message: string) => void,
+): void {
+  if (process.platform === "win32") {
+    return;
+  }
+  const entries = permissionRepairs.get(fingerprint) ?? [];
+  let repaired = 0;
+  const failures: string[] = [];
+  for (const { file, stat } of entries) {
+    assertCurrent();
+    try {
+      repairPackagePermissions(file, stat, Number(stat.mode & 0o7755n));
+      repaired++;
+    } catch (error) {
+      if (!["EACCES", "EPERM", "EROFS"].some((code) => hasErrnoCode(error, code))) {
+        throw error;
+      }
+      failures.push(file);
+    }
+  }
+  permissionRepairs.delete(fingerprint);
+  if (entries.length) {
+    const paths = entries
+      .slice(0, 3)
+      .map(({ file }) => JSON.stringify(file))
+      .join(", ");
+    onWarning(
+      `Repaired permissions on ${repaired} retained package objects: ${paths}. Group/other write permissions and POSIX ACL write masks were cleared; read/execute access was preserved.${
+        failures.length
+          ? ` Could not tighten ${failures.length} objects (${failures
+              .slice(0, 3)
+              .map((file) => JSON.stringify(file))
+              .join(", ")}); package contents still verified.`
+          : ""
+      }`,
+    );
+  }
+}
+
+export function assertPackageIntegritySettlementUnchanged(
+  fingerprint: PackageIntegrityFingerprint,
+) {
+  const entries = settlementObservations.get(fingerprint);
+  if (!entries) {
+    throw new Error("Package settlement tree observations are unavailable.");
+  }
+  for (const { file, stat } of entries) {
+    if (!packageStatUnchanged(stat, lstatSync(file, { bigint: true }))) {
+      throw new Error("Package settlement tree changed after verification.");
+    }
+  }
+}
 
 export class PackageIntegrityMismatchError extends Error {
   constructor(
@@ -86,12 +163,11 @@ export function packageLauncherDifferences(
   options?: { checkMode?: boolean },
 ): string[] {
   const symlink = expected.type === "symlink" && actual.type === "symlink";
-  // A copied launcher must restore the same bytes or link target; npm may
-  // recreate its metadata. Exact-object mutation authority is checked separately.
   return (["type", "mode", "contents"] as const)
     .filter(
       (field) =>
-        (field !== "mode" || options?.checkMode === true) && expected[field] !== actual[field],
+        (field !== "mode" || (!symlink && options?.checkMode === true)) &&
+        expected[field] !== actual[field],
     )
     .map((field) =>
       field === "contents" && symlink
@@ -106,7 +182,6 @@ export class PackageIntegrityTimeoutError extends Error {
   }
 }
 
-/** Resource exhaustion is distinct from a filesystem-integrity failure. */
 export class PackageIntegrityLimitError extends Error {
   constructor(readonly resource: "entry" | "byte") {
     super(`Package rollback verification ${resource} limit exceeded`);
@@ -148,88 +223,48 @@ function metadata(stat: BigIntStats) {
   };
 }
 
-export function packageStatUnchanged(left: BigIntStats, right: BigIntStats): boolean {
-  return (
-    left.ino !== 0n &&
-    left.dev === right.dev &&
-    left.ino === right.ino &&
-    left.mode === right.mode &&
-    left.uid === right.uid &&
-    left.gid === right.gid &&
-    left.nlink === right.nlink &&
-    left.size === right.size &&
-    left.mtimeNs === right.mtimeNs &&
-    left.ctimeNs === right.ctimeNs
+function packageTreeStatMismatchError(
+  relative: string,
+  stat: BigIntStats,
+  current = stat,
+  confirmed?: PackageMetadataDriftChange,
+): PackageIntegrityMismatchError {
+  const entry = JSON.stringify(relative || ".");
+  if (stat.ino === 0n) {
+    return new PackageIntegrityMismatchError(
+      `Package rollback original inode unavailable; entry=${entry}; ino=0`,
+      ["Package rollback original inode unavailable"],
+    );
+  }
+  const { fields, changes } = packageStatChanges(stat, current);
+  return new PackageIntegrityMismatchError(
+    `Package rollback tree changed during verification; entry=${entry}; changes=${changes}${
+      confirmed ? `; ${confirmed} changed` : ""
+    }`,
+    [`Package rollback stat changed: fields=${fields.join(",")}`],
   );
 }
 
-/** Read-only, bounded observations. These do not exclude writers or seal an inode. */
-export function createPackageIntegrityReader(timeoutMs = UPDATE_RUNNER_TIMEOUT_MS) {
-  const startedAtMonotonicMs = performance.now();
+export function createPackageIntegrityReader(
+  timeoutMs = UPDATE_RUNNER_TIMEOUT_MS,
+  { warnings }: { warnings?: string[] } = {},
+) {
+  const now = () => performance.now();
+  const startedAtMonotonicMs = now();
   const budget = Number.isFinite(timeoutMs) ? Math.max(1, timeoutMs) : UPDATE_RUNNER_TIMEOUT_MS;
-  const deadline = Date.now() + budget;
-  const timing = {
-    readerId: `${process.pid}:${++readerSequence}`,
-    timeOriginUnixMs: performance.timeOrigin,
-    startedAtMonotonicMs,
-    budgetMs: budget,
-    deadlineClock: "wall",
-    deadlineAtUnixMs: deadline,
-  };
-  let timeoutObservedAtMonotonicMs: number | undefined;
-  let pendingIo = 0;
-
-  async function trackIo<T>(operation: () => Promise<T>): Promise<T> {
-    pendingIo++;
-    try {
-      return await operation();
-    } finally {
-      pendingIo--;
-    }
-  }
-
-  async function observe<T>(
-    phase: "baseline" | "retained" | "restored" | "transaction",
-    operation: () => Promise<T>,
-  ): Promise<T> {
-    const emit = (event: string, facts?: Record<string, unknown>) => {
-      try {
-        log.debug(event, { ...timing, phase, event, ...facts });
-      } catch {
-        // A diagnostics sink must not replace the package result or primary error.
-      }
-    };
-    emit("reader-started");
-    let outcome = "failed";
-    try {
-      const result = await operation();
-      outcome = "completed";
-      return result;
-    } finally {
-      // Observe the completed scope, including its awaited cleanup, not merely
-      // the timeout notification. Uncancelable OS work can still be pending.
-      const settledAtMonotonicMs = performance.now();
-      emit("reader-settled", {
-        settledAtMonotonicMs,
-        elapsedMs: settledAtMonotonicMs - startedAtMonotonicMs,
-        outcome: timeoutObservedAtMonotonicMs === undefined ? outcome : "timed-out",
-        timeoutObservedAtMonotonicMs,
-        pendingIo,
-      });
-    }
-  }
-
+  const deadlineAtMonotonicMs = startedAtMonotonicMs + budget;
   async function read<T>(operation: () => Promise<T>, closeLate?: (value: T) => Promise<void>) {
     let pending: Promise<T> | undefined;
-    const value = await awaitWithinDeadline(() => (pending = trackIo(operation)), deadline);
+    const value = await awaitWithinDeadline(
+      () => (pending = operation()),
+      deadlineAtMonotonicMs,
+      now,
+    );
     if (value === ABSOLUTE_DEADLINE_EXPIRED) {
-      timeoutObservedAtMonotonicMs ??= performance.now();
-      // An OS read cannot always be canceled. Close late descriptors and never
-      // continue the walk after returning a timeout to the swap owner.
       if (pending && closeLate) {
         void pending
           .then(
-            (late) => trackIo(() => closeLate(late)),
+            (late) => closeLate(late),
             () => {},
           )
           .catch(() => {});
@@ -240,10 +275,8 @@ export function createPackageIntegrityReader(timeoutMs = UPDATE_RUNNER_TIMEOUT_M
   }
 
   async function close(resource: { close: () => Promise<void> }) {
-    const closing = trackIo(() => resource.close()).catch(() => {});
-    if ((await awaitWithinDeadline(() => closing, deadline)) === ABSOLUTE_DEADLINE_EXPIRED) {
-      timeoutObservedAtMonotonicMs ??= performance.now();
-    }
+    const closing = resource.close().catch(() => {});
+    await awaitWithinDeadline(() => closing, deadlineAtMonotonicMs, now);
   }
 
   async function entries(directoryPath: string, limit = MAX_TREE_ENTRIES): Promise<string[]> {
@@ -269,12 +302,7 @@ export function createPackageIntegrityReader(timeoutMs = UPDATE_RUNNER_TIMEOUT_M
     return children.toSorted();
   }
 
-  async function hashFile(
-    file: string,
-    stat: BigIntStats,
-    remainingBytes: number,
-    readBuffer?: Buffer,
-  ) {
+  async function hashFile(file: string, stat: BigIntStats, remainingBytes: number) {
     if (!stat.isFile()) {
       throw new Error("Package rollback verification byte limit exceeded");
     }
@@ -285,15 +313,16 @@ export function createPackageIntegrityReader(timeoutMs = UPDATE_RUNNER_TIMEOUT_M
       () => fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK),
       (late) => late.close(),
     );
+    const stable = (current: BigIntStats) =>
+      packageStatUnchanged(stat, current) || packageStatMetadataOnlyDrift(stat, current);
     try {
-      if (!packageStatUnchanged(stat, await read(() => handle.stat({ bigint: true })))) {
+      if (!stable(await read(() => handle.stat({ bigint: true })))) {
         throw new Error("Package rollback file changed before reading");
       }
       const hash = createHash("sha256");
-      const buffer = readBuffer ?? Buffer.allocUnsafe(64 * 1024);
+      const buffer = Buffer.allocUnsafe(64 * 1024);
       const size = Number(stat.size);
       let position = 0;
-      // The final stat detects growth; an extra EOF read costs one OS call per file.
       while (position < size) {
         const { bytesRead } = await read(() =>
           handle.read(buffer, 0, Math.min(buffer.length, size - position), position),
@@ -304,7 +333,7 @@ export function createPackageIntegrityReader(timeoutMs = UPDATE_RUNNER_TIMEOUT_M
         position += bytesRead;
         hash.update(buffer.subarray(0, bytesRead));
       }
-      if (!packageStatUnchanged(stat, await read(() => handle.stat({ bigint: true })))) {
+      if (!stable(await read(() => handle.stat({ bigint: true })))) {
         throw new Error("Package rollback file changed while reading");
       }
       return { digest: hash.digest("hex"), bytes: position };
@@ -317,11 +346,26 @@ export function createPackageIntegrityReader(timeoutMs = UPDATE_RUNNER_TIMEOUT_M
     root: string,
     originalRoot = root,
     reuse?: PackageIntegrityFingerprint,
+    legacy = false,
+    historicalDevices?: ReadonlyMap<string, string>,
   ): Promise<PackageIntegrityFingerprint> {
+    const digestIdentity = (stat: BigIntStats) => {
+      if (!historicalDevices) {
+        return identity(stat);
+      }
+      const device = historicalDevices.get(String(stat.dev));
+      if (device === undefined) {
+        throw new Error("Package settlement tree has an unqualified device.");
+      }
+      return `${device}:${stat.ino}`;
+    };
     const prior = reuse ? observations.get(reuse) : undefined;
     const digest = createHash("sha256");
+    const fullModeDigest = createHash("sha256");
     const observed: Array<{ file: string; stat: BigIntStats }> = [];
+    const permissive = new Map<string, { file: string; stat: BigIntStats }>();
     const entriesObserved = new Map<string, EntryObservation>();
+    const directoryChildren = new Map<string, string[]>();
     let bytes = 0;
     let remainingEntries = MAX_TREE_ENTRIES - 1;
     let device: bigint | undefined;
@@ -333,8 +377,6 @@ export function createPackageIntegrityReader(timeoutMs = UPDATE_RUNNER_TIMEOUT_M
       reusable: boolean;
     };
     type Outcome = { entry: HashedEntry } | { error: unknown };
-    // DFS post-order: settled entries (reused files, directories, links) wait only
-    // behind earlier hashes, then drain with them.
     const pending: Array<{ entry: HashedEntry } | { outcome: Promise<Outcome> }> = [];
     const hasher = fileHashing.createPackageFileHasher(
       async (file, stat) => (await hashFile(file, stat, Number(stat.size))).digest,
@@ -344,7 +386,12 @@ export function createPackageIntegrityReader(timeoutMs = UPDATE_RUNNER_TIMEOUT_M
     let fileFailed = false;
     const appendEntry = ({ relative, fields, retained, reusable }: HashedEntry) => {
       const retainedEntry = JSON.stringify([relative, retained]);
-      digest.update(retainedEntry);
+      if (!legacy) {
+        digest.update(retainedEntry);
+        fullModeDigest.update(
+          JSON.stringify([relative, [retained[0], fields.get("mode"), ...retained.slice(2)]]),
+        );
+      }
       entriesObserved.set(relative, { fields, retained: retainedEntry, reusable });
     };
     const settled = (entry: HashedEntry) => {
@@ -375,7 +422,6 @@ export function createPackageIntegrityReader(timeoutMs = UPDATE_RUNNER_TIMEOUT_M
         outcomes.push(next);
       }
       pendingFiles -= pending.splice(0, count).filter((item) => "outcome" in item).length;
-      // Journal digests and refusal precedence follow DFS order, not IO completion order.
       for (const outcome of outcomes) {
         if ("error" in outcome) {
           throw outcome.error;
@@ -392,7 +438,10 @@ export function createPackageIntegrityReader(timeoutMs = UPDATE_RUNNER_TIMEOUT_M
       if (fileFailed) {
         await drainFiles();
       }
-      if (stat.ino === 0n || (device !== undefined && device !== stat.dev)) {
+      if (stat.ino === 0n) {
+        throw packageTreeStatMismatchError(relative, stat);
+      }
+      if (device !== undefined && device !== stat.dev) {
         throw new Error("Package rollback filesystem identity is unavailable");
       }
       if (!relative) {
@@ -403,18 +452,20 @@ export function createPackageIntegrityReader(timeoutMs = UPDATE_RUNNER_TIMEOUT_M
         rootIdentity = identity(stat);
       }
       observed.push({ file, stat });
-      // npm's disposable hidden lockfile is a cache, not package content:
-      // https://docs.npmjs.com/cli/v11/configuring-npm/package-lock-json#hidden-lockfiles
-      // Keep the observation so a mid-scan substitution still refuses recovery.
-      if (stat.isFile() && /(?:^|\/)node_modules\/\.package-lock\.json$/u.test(relative)) {
+      if ((stat.isFile() || stat.isDirectory()) && (stat.mode & 0o022n) !== 0n) {
+        permissive.set(identity(stat), { file, stat });
+      }
+      if (
+        !legacy &&
+        stat.isFile() &&
+        /(?:^|\/)node_modules\/\.package-lock\.json$/u.test(relative)
+      ) {
         return;
       }
       const info = metadata(stat);
       const fields = new Map(Object.entries(info));
-      // npm bin repair chmods files; external hardlink removal changes nlink/ctime.
-      // Keep inode, permissions and hashes strict; directory clocks/size also
-      // change when npm replaces its hidden cache. Within-read checks stay strict.
-      const retained = [info["dev:ino"], info.mode, info.uid, info.gid];
+      const mode = stat.isSymbolicLink() ? stat.mode : stat.mode & ~0o077n;
+      const retained = [digestIdentity(stat), String(mode), info.uid, info.gid];
       if (!stat.isDirectory()) {
         retained.push(info.size, info.mtimeNs);
       }
@@ -424,8 +475,6 @@ export function createPackageIntegrityReader(timeoutMs = UPDATE_RUNNER_TIMEOUT_M
           originalRoot,
           path.resolve(path.dirname(path.join(originalRoot, relative)), target),
         );
-        // Reject segment/.. after a non-parent component: a symlink there can
-        // make lexical normalization disagree with filesystem traversal.
         let descended = false;
         for (const segment of target.split(/[\\/]+/)) {
           if (!segment || segment === ".") {
@@ -460,20 +509,14 @@ export function createPackageIntegrityReader(timeoutMs = UPDATE_RUNNER_TIMEOUT_M
         ) {
           fields.set("sha256", previousDigest);
           retained.push("file", previousDigest);
-          // Keep reused entries behind earlier hashes without consuming a hash slot.
           settled({ relative, fields, retained, reusable: true });
           return;
         }
         pendingFiles++;
-        // Userspace cannot set ctime, but coarse filesystem clocks can hide same-tick
-        // writes, so reuse only bytes read well after the last change; admission
-        // precedes the worker or fallback read. Like the final sweep, this observes
-        // rather than excludes writers: a store to an already dirty shared mapping
-        // need not update timestamps.
         const admittedAtNs = BigInt(Date.now()) * 1_000_000n;
         const reusable = stat.ctimeNs + SETTLED_CTIME_MARGIN_NS <= admittedAtNs;
         pending.push({
-          outcome: trackIo(() => hasher.hash(file, stat)).then(
+          outcome: hasher.hash(file, stat).then(
             (fileDigest) => {
               fields.set("sha256", fileDigest);
               retained.push("file", fileDigest);
@@ -491,8 +534,7 @@ export function createPackageIntegrityReader(timeoutMs = UPDATE_RUNNER_TIMEOUT_M
         return;
       } else if (stat.isDirectory()) {
         const children = await entries(file, remainingEntries);
-        // Reserve pending siblings before descending so wide ancestor lists
-        // cannot each retain another full tree budget.
+        directoryChildren.set(relative, children);
         remainingEntries -= children.length;
         for (const child of children) {
           await visit(path.join(file, child), relative ? `${relative}/${child}` : child);
@@ -508,31 +550,68 @@ export function createPackageIntegrityReader(timeoutMs = UPDATE_RUNNER_TIMEOUT_M
         await visit(root, "");
         await drainFiles();
       } catch (error) {
-        // A deadline abandons OS work; all other refusals join admitted hashes
-        // so a later walk error cannot hide an earlier DFS hash failure.
         if (!(error instanceof PackageIntegrityTimeoutError)) {
           await drainFiles();
         }
         throw error;
       }
-      // JSON parsing buffers the manifest, unlike the streamed tree hash. Bound
-      // that allocation separately, including growth after hashing.
       const version = await read(() => readPackageVersion(root, { maxBytes: MAX_MANIFEST_BYTES }));
       if (!version) {
         throw new Error("Package rollback version is unavailable");
       }
-      for (const entry of observed) {
-        if (
-          !packageStatUnchanged(
-            entry.stat,
-            await read(() => fs.lstat(entry.file, { bigint: true })),
-          )
-        ) {
-          throw new Error("Package rollback tree changed during verification");
+      const drifted = await sweepPackageTreeObservations(observed, {
+        acceptMetadataDrift: !legacy,
+        relative: (file) => path.relative(root, file).split(path.sep).join("/"),
+        lstat: (file) => read(() => fs.lstat(file, { bigint: true })),
+        refuse: packageTreeStatMismatchError,
+        recorded: (relative) => entriesObserved.get(relative)?.fields,
+        hash: async (file, stat) => (await hashFile(file, stat, Number(stat.size))).digest,
+        readlink: (file) => read(() => fs.readlink(file)),
+        children: (relative) => directoryChildren.get(relative) ?? [],
+        entries: (directory) => entries(directory),
+      });
+      for (const { current } of drifted) {
+        const repair = permissive.get(identity(current));
+        if (repair) {
+          repair.stat = current;
+        }
+      }
+      if (drifted.length) {
+        warnings?.push(formatPackageMetadataDriftWarning(drifted));
+      }
+      if (legacy) {
+        for (const { file, stat } of observed) {
+          const relative = path.relative(root, file).split(path.sep).join("/");
+          const fields = entriesObserved.get(relative)!.fields;
+          const info = Object.values({ ...metadata(stat), "dev:ino": digestIdentity(stat) });
+          if (!relative) {
+            info.pop();
+          }
+          digest.update(JSON.stringify([relative, info]));
+          const contents = fields.get("sha256");
+          if (contents !== undefined) {
+            const first =
+              stat.nlink > 1n
+                ? observed.find(
+                    ({ stat: other }) => other.dev === stat.dev && other.ino === stat.ino,
+                  )
+                : undefined;
+            const owner = first ? path.relative(root, first.file).split(path.sep).join("/") : null;
+            digest.update(JSON.stringify(["file", owner, contents]));
+          } else if (fields.has("target")) {
+            digest.update(JSON.stringify(["symlink", fields.get("target")]));
+          }
         }
       }
       const fingerprint = { digest: digest.digest("hex"), identity: rootIdentity, version };
       observations.set(fingerprint, entriesObserved);
+      if (!legacy) {
+        fullModeDigests.set(fingerprint, fullModeDigest.digest("hex"));
+        permissionRepairs.set(fingerprint, [...permissive.values()]);
+      }
+      if (historicalDevices) {
+        settlementObservations.set(fingerprint, observed);
+      }
       return fingerprint;
     } finally {
       hasher.close();
@@ -555,8 +634,6 @@ export function createPackageIntegrityReader(timeoutMs = UPDATE_RUNNER_TIMEOUT_M
     if (!packageStatUnchanged(stat, await read(() => fs.lstat(root, { bigint: true })))) {
       throw new Error("Package rollback link changed while reading");
     }
-    // npm owns this pointer, not the external checkout it names. A sibling
-    // rename changes ctime but must preserve the link identity and raw target.
     return { kind: "link", metadata: Object.values(metadata(stat)).slice(0, -1), target };
   }
 
@@ -586,8 +663,6 @@ export function createPackageIntegrityReader(timeoutMs = UPDATE_RUNNER_TIMEOUT_M
       : (await hashFile(file, stat, MAX_LAUNCHER_BYTES)).digest;
     const current = await read(() => fs.lstat(file, { bigint: true }));
     if (symlink && current.isSymbolicLink()) {
-      // npm can relink an equivalent bin while it is observed. Verify the raw
-      // target again without following it, including when it is dangling.
       const target = await read(() => fs.readlink(file));
       if (target !== contents) {
         throw new Error(
@@ -612,10 +687,7 @@ export function createPackageIntegrityReader(timeoutMs = UPDATE_RUNNER_TIMEOUT_M
       await read(() => fs.lstat(file));
       return true;
     } catch (error) {
-      if (hasErrnoCode(error, "ENOENT")) {
-        return false;
-      }
-      throw error;
+      return ignoreMissingPath(error) ?? false;
     }
   }
 
@@ -630,8 +702,6 @@ export function createPackageIntegrityReader(timeoutMs = UPDATE_RUNNER_TIMEOUT_M
     if (!before || !after) {
       throw new Error("Package copy verification requires the source inventory.");
     }
-    // New inodes and timestamps are expected; bytes, links, permissions and
-    // ownership must survive before the copy can become rollback custody.
     const fields = ["mode", "uid", "gid", "sha256", "target"];
     const matches =
       before.size === after.size &&
@@ -649,5 +719,5 @@ export function createPackageIntegrityReader(timeoutMs = UPDATE_RUNNER_TIMEOUT_M
     return copied;
   }
 
-  return { tree, copiedTree, rootEntry, directoryIdentity, launcher, exists, entries, observe };
+  return { tree, copiedTree, rootEntry, directoryIdentity, launcher, exists, entries };
 }

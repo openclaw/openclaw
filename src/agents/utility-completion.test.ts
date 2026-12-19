@@ -34,15 +34,9 @@ beforeEach(() => {
 });
 
 describe("prepareUtilityCompletionForAgent", () => {
-  it.each([
-    { hasAuth: false, modelRef: undefined },
-    { hasAuth: true, modelRef: undefined },
-    { hasAuth: false, modelRef: "anthropic/claude-haiku-4-5" },
-    { hasAuth: true, modelRef: "anthropic/claude-haiku-4-5" },
-  ])(
-    "prepares the automatic route (auth=$hasAuth, observer ref=$modelRef)",
-    async ({ hasAuth, modelRef }) => {
-      vi.mocked(hasAvailableAuthForProvider).mockResolvedValue(hasAuth);
+  it.each([undefined, "anthropic/claude-haiku-4-5"])(
+    "prepares the automatic route (observer ref=%s)",
+    async (modelRef) => {
       const prepared = await prepareUtilityCompletionForAgent({
         cfg: cliPrimary,
         agentId: "main",
@@ -52,10 +46,8 @@ describe("prepareUtilityCompletionForAgent", () => {
       });
 
       expect(prepared).toMatchObject({ provider: "anthropic", model: "claude-haiku-4-5" });
-      expect(prepared.agentHarnessRuntimeOverride).toBe(hasAuth ? undefined : "claude-cli");
-      expect(hasAvailableAuthForProvider).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ provider: "anthropic", modelId: "claude-haiku-4-5" }),
-      );
+      expect(prepared.agentHarnessRuntimeOverride).toBe("claude-cli");
+      expect(hasAvailableAuthForProvider).not.toHaveBeenCalled();
     },
   );
 

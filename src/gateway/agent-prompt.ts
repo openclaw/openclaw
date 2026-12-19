@@ -1,6 +1,4 @@
 import { STREAM_ERROR_FALLBACK_TEXT } from "@openclaw/ai/internal/shared";
-// Gateway agent prompt builder.
-// Converts conversation entries into the latest-message-plus-history prompt.
 import { buildHistoryContext, type HistoryEntry } from "../auto-reply/reply/history.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 
@@ -16,13 +14,8 @@ export function renderConversationToolCall(call: ConversationToolCall): string {
   return `tool_call id=${call.id ?? ""} name=${call.name} arguments=${call.arguments}`;
 }
 
-// Placeholder user text for an image-only turn. The agent command requires a
-// non-empty message even when the real payload is the attached image, so both
-// the /v1/chat/completions and /v1/responses prompt builders substitute this
-// for the active user turn. Keep it shared so the two endpoints stay in sync.
 export const IMAGE_ONLY_USER_MESSAGE = "User sent image(s) with no text.";
 
-/** Normalize content-array bodies and omit provenance-marked stream-error placeholders. */
 function toPromptBody(entry: ConversationEntry): string | null {
   const raw = entry.entry.body;
   const body = typeof raw === "string" ? raw : (extractTextFromChatContent(raw) ?? "");
@@ -33,10 +26,7 @@ function toPromptBody(entry: ConversationEntry): string | null {
     : body;
 }
 
-/** Build the prompt text sent to an agent from ordered conversation entries. */
 export function buildAgentMessageFromConversationEntries(entries: ConversationEntry[]): string {
-  // Prefer the last user/tool entry as "current message" so the agent responds to
-  // the latest user input or tool output, not the assistant's previous message.
   let currentIndex = entries.findLastIndex(
     (entry) => entry?.role === "user" || entry?.role === "tool",
   );
@@ -51,7 +41,6 @@ export function buildAgentMessageFromConversationEntries(entries: ConversationEn
   }
 
   const historyLines: string[] = [];
-  // Both HTTP adapters construct dense entries before selecting the current turn.
   for (let index = 0; index < currentIndex; index += 1) {
     const entry = entries[index]!;
     const body = toPromptBody(entry);
@@ -63,7 +52,6 @@ export function buildAgentMessageFromConversationEntries(entries: ConversationEn
   if (currentBody === null) {
     return "";
   }
-  // A completed tool call still needs its identity when its output is empty.
   if (historyLines.length === 0 && currentConversationEntry.role !== "tool") {
     return currentBody;
   }

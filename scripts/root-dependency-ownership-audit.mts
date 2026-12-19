@@ -1,7 +1,5 @@
 #!/usr/bin/env node
 
-// Audits root package runtime dependencies against source imports and bundled
-// plugin ownership so extension-owned deps can move out of root.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -24,6 +22,10 @@ const DYNAMIC_CONSTANT_IMPORT_PATTERNS = [
   /\b(?:require|[_$A-Za-z][\w$]*require[\w$]*)\.resolve\s*\(\s*([_$A-Za-z][\w$]*)\s*\)/gi,
 ];
 const ROOT_OWNED_EXTENSION_RUNTIME_DEPENDENCIES = new Map([
+  [
+    "@opentelemetry/semantic-conventions",
+    "keep at root; the bundled Mistral runtime in @openclaw/ai imports these constants even though only the diagnostics plugin imports them directly in repository source",
+  ],
   [
     "@homebridge/ciao",
     "keep at root; the Bonjour runtime is shipped with packaged startup surfaces even though the bundled plugin also declares it",
@@ -64,14 +66,6 @@ function readJson(filePath: string): JsonObject {
   return value;
 }
 
-function isScannableSourceFile(fileName: string) {
-  return SCANNED_EXTENSIONS.has(path.extname(fileName));
-}
-
-function shouldSkipDir(dirName: string) {
-  return dirName === "dist" || dirName === "node_modules" || dirName === ".git";
-}
-
 function walkFiles(rootDir: string): string[] {
   if (!fs.existsSync(rootDir)) {
     return [];
@@ -86,13 +80,13 @@ function walkFiles(rootDir: string): string[] {
     for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
       const fullPath = path.join(current, entry.name);
       if (entry.isDirectory()) {
-        if (shouldSkipDir(entry.name)) {
+        if (entry.name === "dist" || entry.name === "node_modules" || entry.name === ".git") {
           continue;
         }
         queue.push(fullPath);
         continue;
       }
-      if (entry.isFile() && isScannableSourceFile(entry.name)) {
+      if (entry.isFile() && SCANNED_EXTENSIONS.has(path.extname(entry.name))) {
         files.push(fullPath);
       }
     }
@@ -109,9 +103,6 @@ function sectionFor(relativePath: string) {
   return section;
 }
 
-/**
- * Collects static and simple constant-backed package specifiers from source text.
- */
 export function collectModuleSpecifiers(source: string): Set<string> {
   const specifiers = new Set<string>();
   for (const pattern of IMPORT_PATTERNS) {
@@ -188,9 +179,6 @@ function collectExtensionDependencyDeclarations(repoRoot: string, rootPackageJso
   return { declarations, internalized };
 }
 
-/**
- * Classifies whether a root dependency is core-owned, shared, or extension-local.
- */
 export function classifyRootDependencyOwnership(record: OwnershipClassificationInput): {
   category: string;
   recommendation: string;
@@ -251,9 +239,6 @@ export function classifyRootDependencyOwnership(record: OwnershipClassificationI
   };
 }
 
-/**
- * Builds dependency ownership records from root package.json and scanned imports.
- */
 export function collectRootDependencyOwnershipAudit(
   params: { repoRoot?: string; scanRoots?: string[] } = {},
 ) {
@@ -330,9 +315,6 @@ export function collectRootDependencyOwnershipAudit(
 
 type AuditRecord = ReturnType<typeof collectRootDependencyOwnershipAudit>[number];
 
-/**
- * Returns actionable errors for dependencies that should not remain root-owned.
- */
 export function collectRootDependencyOwnershipCheckErrors(
   records: OwnershipCheckRecord[],
 ): string[] {

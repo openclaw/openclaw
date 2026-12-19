@@ -52,15 +52,22 @@ export interface ReefIngressMessage {
   autonomy: ReefAutonomy;
 }
 
+export interface ReefRejectionRecovery {
+  assertCurrent(): void;
+  loadState(): Promise<ReefRejectionNoticeState | undefined>;
+  reserve(
+    state: ReefRejectionNoticeState,
+  ): Promise<{ kind: "reserved" } | { kind: "existing"; state: ReefRejectionNoticeState }>;
+  complete(state: ReefRejectionNoticeState): Promise<boolean>;
+}
+
 export interface ReefDeliveryRejection {
+  recovery: ReefRejectionRecovery;
   id: string;
   peer: string;
-  /** Recipient identity pinned when the rejected envelope was composed. */
   recipient: ReefPeerIdentity;
-  /** Normalized text fingerprint pinned when the rejected envelope was composed. */
   textHash?: string;
   category?: string;
-  /** Durable pre-notification reservation recovered after an ambiguous restart. */
   reservedNotice?: ReefRejectionNoticeState;
 }
 

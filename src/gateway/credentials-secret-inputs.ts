@@ -1,11 +1,18 @@
-// Gateway credential secret-input resolver.
-// Resolves SecretRefs before applying Gateway credential precedence rules.
 import {
   cloneConfigWithResolutionFacts,
   resolveConfigSecretRef,
 } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { isSecretResolutionError } from "../secrets/resolve-errors.js";
+import {
+  getDatabaseEngineSelection,
+  withDatabaseEngineSelection,
+} from "../infra/database-engine/context.js";
+import { resolveDatabaseFamilyEngines } from "../infra/database-engine/registry.js";
+import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
+import {
+  isProviderScopedSecretResolutionError,
+  isSecretResolutionError,
+} from "../secrets/resolve-errors.js";
 import { materializeSecretInput } from "../secrets/resolve-secret-input-string.js";
 import {
   GatewaySecretRefUnavailableError,
@@ -42,22 +49,55 @@ async function resolveConfiguredGatewaySecretInput(params: {
     value: configuredValue,
     defaults: params.config.secrets?.defaults,
   });
-  const value = await materializeSecretInput({
-    config: params.config,
-    value: ref ?? configuredValue,
-    env: params.env,
-    normalize: trimToUndefined,
-    onResolveRefError: (error) => {
-      if (isSecretResolutionError(error) && error.code === "SECRET_REF_REDACTED_VALUE") {
-        throw error;
-      }
-      throw new GatewaySecretRefUnavailableError(params.path);
-    },
-  });
+  const materialize = () =>
+    materializeSecretInput({
+      config: params.config,
+      value: ref ?? configuredValue,
+      env: params.env,
+      normalize: trimToUndefined,
+      onResolveRefError: (error) => {
+        if (isSecretResolutionError(error) && error.code === "SECRET_REF_REDACTED_VALUE") {
+          throw error;
+        }
+        const maintenanceError = findStartupMaintenanceRequiredError(error);
+        if (maintenanceError) {
+          throw maintenanceError;
+        }
+        if (
+          isProviderScopedSecretResolutionError(error) ||
+          (isSecretResolutionError(error) && error.code === "SECRET_REF_PROVIDER_ERROR")
+        ) {
+          throw new GatewaySecretRefUnavailableError(params.path, "provider-unavailable");
+        }
+        throw new GatewaySecretRefUnavailableError(params.path);
+      },
+    });
+  const value =
+    ref?.source === "store" &&
+    !getDatabaseEngineSelection() &&
+    resolveDatabaseFamilyEngines(params.config).state === "postgres"
+      ? await withDatabaseEngineSelection(
+          await resolveConfiguredDatabaseEngineSelection(params),
+          materialize,
+        )
+      : await materialize();
   if (!value) {
     throw new Error(`${params.path} resolved to an empty or non-string value.`);
   }
   return value;
+}
+
+async function resolveConfiguredDatabaseEngineSelection(params: {
+  config: OpenClawConfig;
+  path: SupportedGatewaySecretInputPath;
+  env: NodeJS.ProcessEnv;
+}) {
+  const { resolveDatabaseEngineSelection } = await import("../infra/database-engine/config.js");
+  try {
+    return await resolveDatabaseEngineSelection(params.config, params.env);
+  } catch {
+    throw new GatewaySecretRefUnavailableError(params.path, "provider-unavailable");
+  }
 }
 
 function hasConfiguredGatewaySecretRef(
@@ -126,8 +166,6 @@ function canGatewaySecretInputPathWin(params: {
       value: undefined,
     });
   }
-  // Inject one path at a time so normal credential precedence decides whether
-  // that secret ref is on the active auth path without resolving real secrets.
   assignResolvedGatewaySecretInput({
     config: probeConfig,
     path: params.path,
@@ -153,7 +191,6 @@ function canGatewaySecretInputPathWin(params: {
   }
 }
 
-/** Test whether resolving a configured secret-ref path could affect selected credentials. */
 export function gatewaySecretInputPathCanWin(
   params: GatewayCredentialSecretInputOptions & { path: SupportedGatewaySecretInputPath },
 ): boolean {
@@ -169,7 +206,6 @@ export function gatewaySecretInputPathCanWin(
   });
 }
 
-/** Resolve only secret refs that can win, then select Gateway credentials. */
 export async function resolveGatewayCredentialsWithSecretInputs(
   params: GatewayCredentialSecretInputOptions,
 ): Promise<{ token?: string; password?: string }> {
@@ -181,6 +217,10 @@ export async function resolveGatewayCredentialsWithSecretInputs(
   const env = options.env ?? process.env;
   const config = options.config;
   let resolvedConfig = config;
+  const resolvePath = async (path: SupportedGatewaySecretInputPath) => {
+    const value = await resolveConfiguredGatewaySecretInput({ config: resolvedConfig, path, env });
+    assignResolvedGatewaySecretInput({ config: resolvedConfig, path, value });
+  };
   for (const path of ALL_GATEWAY_SECRET_INPUT_PATHS) {
     if (!canGatewaySecretInputPathWin({ options, env, config: resolvedConfig, path })) {
       continue;
@@ -189,18 +229,11 @@ export async function resolveGatewayCredentialsWithSecretInputs(
       resolvedConfig = cloneConfigWithResolutionFacts(config);
     }
     try {
-      const value = await resolveConfiguredGatewaySecretInput({
-        config: resolvedConfig,
-        path,
-        env,
-      });
-      assignResolvedGatewaySecretInput({ config: resolvedConfig, path, value });
+      await resolvePath(path);
     } catch (error) {
       if (isSecretResolutionError(error) && error.code === "SECRET_REF_REDACTED_VALUE") {
         throw error;
       }
-      // Keep scanning candidate paths so unresolved higher-priority refs do not
-      // prevent valid fallback refs from being considered.
     }
   }
   const resolvedPaths = new Set<SupportedGatewaySecretInputPath>();
@@ -218,14 +251,7 @@ export async function resolveGatewayCredentialsWithSecretInputs(
       if (resolvedConfig === config) {
         resolvedConfig = cloneConfigWithResolutionFacts(config);
       }
-      // Resolve refs lazily on demand as a backstop for precedence cases the
-      // optimistic scan skipped, but stop if the same path loops.
-      const value = await resolveConfiguredGatewaySecretInput({
-        config: resolvedConfig,
-        path,
-        env,
-      });
-      assignResolvedGatewaySecretInput({ config: resolvedConfig, path, value });
+      await resolvePath(path);
       resolvedPaths.add(path);
     }
   }

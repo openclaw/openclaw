@@ -1,28 +1,52 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Result } from "@openclaw/normalization-core/result";
+import {
+  personalSessionPinKeys,
+  UI_RAIL_SHORTCUTS_PREFERENCE_KEY,
+} from "../../packages/gateway-protocol/src/schema/ui-navigation-preferences.js";
 import { createSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
+import type { RetainedWorkerTransactionAdmission } from "../infra/sqlite-worker-operation-settlement.js";
 import { executeExistingOpenClawStateRead } from "./openclaw-state-db-readonly.js";
 import type { OpenClawStateDatabaseOptions } from "./openclaw-state-db.js";
-import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-context.js";
 import {
-  executeOpenClawStateWorker,
-  runOpenClawStateWorkerOperation,
-} from "./openclaw-state-worker-store.js";
+  captureOpenClawStateReadWorkerContext,
+  captureOpenClawStateWorkerContext,
+} from "./openclaw-state-worker-context.js";
+import { runOpenClawStateWorkerOperation } from "./openclaw-state-worker-store.js";
 import {
+  afterUserPreferenceOperationSettled,
   beginUserPreferenceMutation,
   captureUserPreferenceRead,
+  readPublishedSidebarOrder,
+  waitForUserPreferenceReadPermits,
 } from "./user-preferences-publication.js";
-import { updatesGitCoauthorPreference } from "./user-preferences.store.js";
+import {
+  updatesGitCoauthorPreference,
+  updatesPersonalSessionPins,
+} from "./user-preferences.store.js";
 import type {
   CanonicalUserPreferences,
+  PreparedUserPreferenceUpdate,
   UserPreferenceCoauthorMutation,
   UserPreferenceError,
 } from "./user-preferences.types.js";
 import { prepareUserPreferenceUpdate } from "./user-preferences.validation.js";
 import { fenceUserProfileMutationAuthority } from "./user-profile-events.js";
 
-/** Read one preference for a canonical profile batch without opening SQLite on the caller. */
+async function readPreferenceValues(
+  context: ReturnType<typeof captureOpenClawStateReadWorkerContext>,
+  profileIds: readonly string[],
+  key: string,
+) {
+  const reply = await executeExistingOpenClawStateRead(
+    { path: context.admission.databasePath, env: context.environment },
+    { type: "userPreferences.values", profileIds, key },
+    { context, current: true },
+  );
+  return reply?.values ?? new Map<string, unknown>();
+}
+
 export async function getUserPreferenceValues(
   profileIds: readonly string[],
   key: string,
@@ -32,28 +56,40 @@ export async function getUserPreferenceValues(
     return { values: new Map(), isCurrent: () => true };
   }
   const ids = [...new Set(profileIds)];
-  const context = captureOpenClawStateWorkerContext(options);
+  const context = captureOpenClawStateReadWorkerContext(options);
   const isCurrent = await captureUserPreferenceRead(context.admission);
-  const reply = await executeExistingOpenClawStateRead(
-    { path: context.admission.databasePath, env: context.environment },
-    { type: "userPreferences.values", profileIds: ids, key },
-    { context, current: true },
-  );
-  if (reply && (!reply.ok || reply.type !== "userPreferences.values")) {
-    throw new Error(reply.ok ? "Unexpected user preference values reply" : reply.message);
-  }
-  return { values: reply?.values ?? new Map(), isCurrent };
+  return { values: await readPreferenceValues(context, ids, key), isCurrent };
 }
 
-export function getCanonicalUserPreferences(
+export function readProfileSidebarOrder(
+  profileId: string,
+  aliases: ReadonlySet<string>,
+  options: OpenClawStateDatabaseOptions = {},
+) {
+  const context = captureOpenClawStateReadWorkerContext(options);
+  return readPublishedSidebarOrder(context.admission, profileId, aliases, async () => {
+    const values = await readPreferenceValues(
+      context,
+      [profileId],
+      UI_RAIL_SHORTCUTS_PREFERENCE_KEY,
+    );
+    const raw = values.get(profileId);
+    return [...personalSessionPinKeys(Array.isArray(raw) ? raw : [])];
+  });
+}
+
+export async function getCanonicalUserPreferences(
   profileId: string,
   keys?: readonly string[],
   options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> = {},
 ): Promise<CanonicalUserPreferences | undefined> {
-  return executeOpenClawStateWorker(captureOpenClawStateWorkerContext(options), {
-    type: "userPreferences.read",
-    input: { profileId, keys },
-  });
+  const context = captureOpenClawStateReadWorkerContext(options);
+  const reply = await executeExistingOpenClawStateRead(
+    { path: context.admission.databasePath, env: context.environment },
+    { type: "userPreferences.read", profileId, keys: keys?.slice() },
+    { context, current: true },
+  );
+  return reply?.preferences;
 }
 
 export async function setCanonicalUserPreferences(
@@ -62,27 +98,39 @@ export async function setCanonicalUserPreferences(
   options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> & {
     assertCurrent?: () => void;
     expectedEntries?: Record<string, unknown>;
+    cronFailure?: PreparedUserPreferenceUpdate["cronFailure"];
+    trustedProxyGitCoauthor?: true;
+    organizationPolicy?: string | null;
   } = {},
-): Promise<Result<{ profileId: string }, UserPreferenceError> | undefined> {
-  const prepared = prepareUserPreferenceUpdate(entries, options.expectedEntries);
+): Promise<
+  Result<{ profileId: string; acknowledgedAtMs?: number }, UserPreferenceError> | undefined
+> {
+  const prepared = prepareUserPreferenceUpdate(entries, options.expectedEntries, options);
   if (!prepared.ok) {
     return prepared;
   }
   const context = captureOpenClawStateWorkerContext(options);
-  const finishMutation = beginUserPreferenceMutation(context.admission);
+  const finishMutation = beginUserPreferenceMutation(context.admission, {
+    profileId,
+    keys: Object.keys(entries),
+  });
+  let retained: RetainedWorkerTransactionAdmission | undefined;
   let publicationSettled: Promise<void> | undefined;
   try {
+    if (updatesPersonalSessionPins(prepared.value)) {
+      await waitForUserPreferenceReadPermits(context.admission);
+    }
     return await runOpenClawStateWorkerOperation(
       context,
       (scope) =>
         scope.execute({
           type: "userPreferences.write",
-          input: { profileId, update: prepared.value },
+          input: { profileId, update: { ...prepared.value, cronFailure: options.cronFailure } },
         }),
       {
         assertCurrent: options.assertCurrent,
         createAdmission: (operation) => {
-          let stage: "transaction" | "commit" | "complete" = "transaction";
+          retained = operation;
           let pending:
             | {
                 facts: UserPreferenceCoauthorMutation;
@@ -93,19 +141,13 @@ export async function setCanonicalUserPreferences(
           const admission = createSqliteWorkerOperationAdmission((request, grant) => {
             context.admission.assertCurrent();
             options.assertCurrent?.();
-            if (
-              stage === "transaction" &&
-              request.stage === "transaction" &&
-              request.facts === undefined
-            ) {
-              stage = "commit";
+            if (request.stage === "transaction") {
               grant();
               return;
             }
-            if (stage !== "commit" || request.stage !== "commit") {
+            if (request.stage !== "commit") {
               throw new Error("Profile preference mutation requires transaction admission");
             }
-            stage = "complete";
             if (request.facts === undefined) {
               grant();
               return;
@@ -139,8 +181,8 @@ export async function setCanonicalUserPreferences(
             let receiptValid = false;
             try {
               const receipt = admission.committed;
-              if (receipt) {
-                if (!pending || !isDeepStrictEqual(receipt.facts, pending.facts)) {
+              if (receipt && pending) {
+                if (!isDeepStrictEqual(receipt.facts, pending.facts)) {
                   throw new Error("Profile preference receipt changed its prepared mutation");
                 }
                 committed = true;
@@ -158,11 +200,14 @@ export async function setCanonicalUserPreferences(
       },
     );
   } finally {
-    // Caller revocation cannot discard a committed preference change or its authority fence.
     try {
       await publicationSettled;
     } finally {
-      finishMutation();
+      if (retained && updatesPersonalSessionPins(prepared.value)) {
+        afterUserPreferenceOperationSettled(retained, finishMutation);
+      } else {
+        finishMutation();
+      }
     }
   }
 }

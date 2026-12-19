@@ -45,17 +45,11 @@ enum GatewayRemoteConfig {
     }
 
     static func resolveTransportResolution(root: [String: Any]) -> TransportResolution {
-        let explicit = self.resolveExplicitTransport(root: root)
-        switch explicit {
-        case .direct:
+        if let explicit = self.resolveExplicitTransport(root: root) {
             return TransportResolution(
-                transport: .direct,
+                transport: explicit,
                 source: .explicit,
-                directURL: self.resolveGatewayUrl(root: root))
-        case .ssh:
-            return TransportResolution(transport: .ssh, source: .explicit, directURL: nil)
-        case nil:
-            break
+                directURL: explicit == .direct ? self.resolveGatewayUrl(root: root) : nil)
         }
 
         if let url = self.resolveGatewayUrl(root: root),
@@ -87,6 +81,13 @@ enum GatewayRemoteConfig {
         let gateway = root["gateway"] as? [String: Any]
         let remote = gateway?["remote"] as? [String: Any]
         return (remote?[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+    }
+
+    static func credentialReferences(in remote: [String: Any]) -> Set<GatewayEndpointStore.Credential> {
+        var references: Set<GatewayEndpointStore.Credential> = []
+        if remote["token"] is [String: Any] { references.insert(.token) }
+        if remote["password"] is [String: Any] { references.insert(.password) }
+        return references
     }
 
     static func resolveTokenValue(root: [String: Any]) -> TokenValue {
@@ -176,10 +177,8 @@ enum GatewayRemoteConfig {
         let ipv6Literal = lower.hasPrefix("[") && lower.hasSuffix("]")
             ? String(lower.dropFirst().dropLast())
             : lower
-        if LoopbackHost.isPrivateIPv6Literal(ipv6Literal) {
-            return true
-        }
-        return LoopbackHost.isPrivateOrTailnetIPv4Literal(lower)
+        return LoopbackHost.isPrivateIPv6Literal(ipv6Literal) ||
+            LoopbackHost.isPrivateOrTailnetIPv4Literal(lower)
     }
 
     static func defaultPort(for url: URL) -> Int? {

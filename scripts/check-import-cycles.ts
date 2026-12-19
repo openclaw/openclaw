@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import * as ts from "typescript/unstable/ast";
+import * as ts from "typescript/ast";
 import {
   collectSourceFiles,
   collectStronglyConnectedComponents,
@@ -39,6 +39,7 @@ function createSourceResolver(files: readonly string[]) {
     if (file.endsWith(".ts")) {
       pathMap.set(`${extensionless}.js`, file);
     } else if (file.endsWith(".tsx")) {
+      pathMap.set(`${extensionless}.js`, file);
       pathMap.set(`${extensionless}.jsx`, file);
     } else if (file.endsWith(".mts")) {
       pathMap.set(`${extensionless}.mjs`, file);
@@ -134,7 +135,6 @@ function main(): number {
   );
   const resolveSource = createSourceResolver(files);
   const graph = new Map<string, string[]>();
-  // Native snapshots reload their root list. Keep only one bounded batch of syntax trees.
   const batchSize = 32;
   for (let offset = 0; offset < files.length; offset += batchSize) {
     const batch = files.slice(offset, offset + batchSize);

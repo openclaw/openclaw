@@ -2,29 +2,21 @@ import { readdir } from "node:fs/promises";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
 import type { DirectoryEntry } from "../../../infra/directory-entries.js";
 import { toErrorObject } from "../../../infra/errors.js";
+import { resolveIdentityPathViaExistingAncestor } from "../../../infra/path-existence.js";
+import { assertNotOpenClawIdKey, omitOpenClawIdKeys } from "../../openclaw-id-key-path.js";
 import type { AgentTool } from "../../runtime/index.js";
+import { bindAgentToolReplaySafety } from "../../tool-replay-safety.js";
 import { toolResultFitsBudget, type ToolResultBudget } from "../../tool-result-limits.js";
-import type { ToolDefinition } from "../extensions/types.js";
+import { assertFileToolNotAborted } from "./file-tool-abort.js";
 import { normalizePositiveLimit } from "./limits.js";
 import { resolveLocalPathToCwd, resolveToCwd } from "./path-utils.js";
-import {
-  formatSessionToolOutput,
-  invalidArgText,
-  reuseTextComponent,
-  shortenPath,
-  str,
-} from "./render-utils.js";
-import type { LsToolDetails, LsToolInput } from "./tool-contracts.js";
+import type { LsToolDetails } from "./tool-contracts.js";
 import { wrapToolDefinition } from "./tool-definition-wrapper.js";
 import { lsSchema } from "./tool-schemas.js";
 import { DEFAULT_MAX_BYTES } from "./truncate.js";
 
 const DEFAULT_LIMIT = 500;
 
-/**
- * Pluggable operations for the ls tool.
- * Override these to delegate directory listing to remote systems (for example SSH).
- */
 export interface LsOperations {
   readDirectory: (
     absolutePath: string,
@@ -40,61 +32,40 @@ const defaultLsOperations: LsOperations = {
     })),
 };
 
-export interface LsToolOptions {
-  /** Custom operations for directory listing. Default: local filesystem */
-  operations?: LsOperations;
-  modelBudget?: ToolResultBudget;
-}
-
-function formatLsCall(
-  args: LsToolInput | undefined,
-  theme: typeof import("../../modes/interactive/theme/theme.js").interactiveAgentTheme,
-): string {
-  const rawPath = str(args?.path);
-  const path = rawPath !== null ? shortenPath(rawPath || ".") : null;
-  const limit = args?.limit;
-  const invalidArg = invalidArgText(theme);
-  let text = `${theme.fg("toolTitle", theme.bold("ls"))} ${path === null ? invalidArg : theme.fg("accent", path)}`;
-  if (limit !== undefined) {
-    text += theme.fg("toolOutput", ` (limit ${limit})`);
-  }
-  if (args?.after !== undefined) {
-    text += theme.fg("toolOutput", ` (after ${JSON.stringify(args.after)})`);
-  }
-  return text;
-}
-
 function formatLsContinuation(after: string): string {
   return `\n\n[More entries. Continue with the same path and after=${JSON.stringify(after)}.]`;
 }
 
-function createLsToolDefinition(
+export function createLsTool(
   cwd: string,
-  options?: LsToolOptions,
-): ToolDefinition<typeof lsSchema, LsToolDetails> {
+  options?: {
+    operations?: LsOperations;
+    modelBudget?: ToolResultBudget;
+  },
+): AgentTool<typeof lsSchema, LsToolDetails> {
   const ops = options?.operations ?? defaultLsOperations;
   const resolvePath = options?.operations ? resolveToCwd : resolveLocalPathToCwd;
-  return {
+  const tool = wrapToolDefinition<typeof lsSchema, LsToolDetails>({
     name: "ls",
     label: "ls",
     description:
       "List directory entries in binary filename order, including dotfiles and links. Names are JSON-quoted; / marks actual directories. Pass the returned after cursor with the same path to continue.",
-    promptSnippet: "List directory contents",
     parameters: lsSchema,
     async execute(_toolCallId, { path, limit, after }, signal, _onUpdate, _ctx) {
-      if (signal?.aborted) {
-        throw new Error("Operation aborted");
-      }
+      assertFileToolNotAborted(signal);
 
       const runListing = async () => {
         try {
           const dirPath = resolvePath(path || ".", cwd);
+          assertNotOpenClawIdKey(dirPath);
+          const directory = options?.operations
+            ? dirPath
+            : await resolveIdentityPathViaExistingAncestor(dirPath);
+          assertNotOpenClawIdKey(directory);
           const effectiveLimit = normalizePositiveLimit(limit, DEFAULT_LIMIT);
           const directoryEntries = await ops.readDirectory(dirPath, signal);
-          if (signal?.aborted) {
-            throw new Error("Operation aborted");
-          }
-          const entries = directoryEntries
+          assertFileToolNotAborted(signal);
+          const entries = omitOpenClawIdKeys(directory, directoryEntries)
             .filter((entry) => after === undefined || entry.name > after)
             .toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
           if (entries.length === 0) {
@@ -120,8 +91,6 @@ function createLsToolDefinition(
             lines.push(line);
             content = candidate;
           }
-          // Complete final pages need no footer. Reserve continuation only after
-          // selection, and advance past only the entries that remain visible.
           while (lines.length > 0) {
             const nextAfter =
               lines.length < entries.length ? entries[lines.length - 1]!.name : undefined;
@@ -148,19 +117,6 @@ function createLsToolDefinition(
         () => new Error("Operation aborted"),
       );
     },
-    renderCall(args, theme, context) {
-      return reuseTextComponent(context.lastComponent, formatLsCall(args, theme));
-    },
-    renderResult(result, optionsLocal, theme, context) {
-      const content = formatSessionToolOutput(result, optionsLocal, theme, context.showImages, 20);
-      return reuseTextComponent(context.lastComponent, content);
-    },
-  };
-}
-
-export function createLsTool(
-  cwd: string,
-  options?: LsToolOptions,
-): AgentTool<typeof lsSchema, LsToolDetails> {
-  return wrapToolDefinition(createLsToolDefinition(cwd, options));
+  });
+  return options?.operations ? tool : bindAgentToolReplaySafety(tool, "bounded-read");
 }

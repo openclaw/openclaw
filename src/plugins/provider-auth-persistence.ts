@@ -46,44 +46,31 @@ type ProviderAuthProtectedProfilesReceipt = {
   rollback: (retainProfileIds?: ReadonlySet<string>) => Promise<void>;
 };
 
-/** Own commit fencing and one-shot compensation for both persistence stages. */
 function createProviderAuthPersistenceReceipt(
   profiles: ProviderAuthProfile[],
   commit: () => Promise<void>,
   rollback: ProviderAuthProtectedProfilesReceipt["rollback"],
 ): ProviderAuthProtectedProfilesReceipt {
-  let outcome: "pending" | "committed" | "rolled-back" | "rollback-failed" = "pending";
-  let rollbackPromise: Promise<void> | undefined;
+  let settlement: Promise<void> | undefined;
   return {
     profiles,
-    commit: async () => {
-      // A concurrent commit cannot release locks while compensation is still running.
-      if (rollbackPromise) {
-        await rollbackPromise.catch(() => undefined);
-      }
-      if (outcome === "rolled-back") {
-        throw new Error("Cannot commit rolled-back provider auth persistence.");
-      }
-      if (outcome === "rollback-failed") {
-        throw new Error("Cannot commit provider auth persistence after rollback failed.");
-      }
-      outcome = "committed";
-      await commit();
-    },
+    commit: () => (settlement ??= Promise.resolve().then(commit)),
     rollback: (retainProfileIds) =>
-      (rollbackPromise ??=
-        outcome === "committed"
-          ? commit()
-          : rollback(retainProfileIds).then(
-              () => {
-                outcome = "rolled-back";
-              },
-              (error: unknown) => {
-                outcome = "rollback-failed";
-                throw error;
-              },
-            )),
+      (settlement ??= Promise.resolve().then(() => rollback(retainProfileIds))),
   };
+}
+
+async function failProviderAuthPersistence(
+  error: unknown,
+  cleanup: () => Promise<void>,
+  message: string,
+): Promise<never> {
+  try {
+    await cleanup();
+  } catch (cause) {
+    throw new ProviderAuthPersistenceError(message, error, { cause });
+  }
+  throw error;
 }
 
 function resolveProfileDigest(profile: ProviderAuthProfile): string {
@@ -100,8 +87,6 @@ function resolveStoreName(profile: ProviderAuthProfile): string {
     throw new Error("Provider auth profile does not request protected secret storage.");
   }
   const namePrefix = storage.namePrefix.trim();
-  // Stable per final profile so relogin replaces one owned entry instead of accumulating
-  // secrets; provider identity prevents different owners from sharing that entry.
   const digest = resolveProfileDigest(profile).slice(0, STORE_NAME_DIGEST_LENGTH).toUpperCase();
   const name = `${namePrefix}_${digest}`;
   if (!isValidEnvSecretRefId(name)) {
@@ -224,16 +209,11 @@ async function materializeProviderAuthProfiles(params: {
     }
     return { profiles, rollback };
   } catch (error) {
-    try {
-      await rollback();
-    } catch (rollbackError) {
-      throw new ProviderAuthPersistenceError(
-        "Provider credential persistence failed and protected-store rollback could not be confirmed.",
-        error,
-        { cause: rollbackError },
-      );
-    }
-    throw error;
+    return await failProviderAuthPersistence(
+      error,
+      rollback,
+      "Provider credential persistence failed and protected-store rollback could not be confirmed.",
+    );
   }
 }
 
@@ -306,7 +286,6 @@ async function releaseProviderAuthLocks(locks: readonly FileLockHandle[]): Promi
   }
 }
 
-/** Stages protected provider credentials while retaining their per-profile writer locks. */
 async function stageProviderAuthProfilesForPersistence(params: {
   profiles: readonly ProviderAuthProfile[];
   config: OpenClawConfig;
@@ -326,16 +305,11 @@ async function stageProviderAuthProfilesForPersistence(params: {
       beforeWrite: params.beforeWrite,
     });
   } catch (error) {
-    try {
-      await releaseProviderAuthLocks(locks);
-    } catch (releaseError) {
-      throw new ProviderAuthPersistenceError(
-        "Provider auth persistence failed and staged state could not be fully released.",
-        error,
-        { cause: releaseError },
-      );
-    }
-    throw error;
+    return await failProviderAuthPersistence(
+      error,
+      () => releaseProviderAuthLocks(locks),
+      "Provider auth persistence failed and staged state could not be fully released.",
+    );
   }
 
   let releasePromise: Promise<void> | undefined;
@@ -386,23 +360,18 @@ async function stageProviderAuthProfileBatchCore(
       validateCurrentCredential: params.validateCurrentCredential,
     });
   } catch (error) {
-    try {
-      await prepared.rollback();
-    } catch (rollbackError) {
-      throw new ProviderAuthPersistenceError(
-        "Provider auth persistence failed and staged state could not be fully released.",
-        error,
-        { cause: rollbackError },
-      );
-    }
-    throw error;
+    return await failProviderAuthPersistence(
+      error,
+      prepared.rollback,
+      "Provider auth persistence failed and staged state could not be fully released.",
+    );
   }
 
   return createProviderAuthPersistenceReceipt(prepared.profiles, prepared.commit, async () => {
     let profileRollbackError: unknown;
-    let rollbackResult: ReturnType<typeof persisted.rollback> | undefined;
+    let rollbackResult: Awaited<ReturnType<typeof persisted.rollback>> | undefined;
     try {
-      rollbackResult = persisted.rollback();
+      rollbackResult = await persisted.rollback();
     } catch (error) {
       profileRollbackError = error;
     }
@@ -430,14 +399,12 @@ async function stageProviderAuthProfileBatchCore(
   });
 }
 
-/** Stages provider auth until its owning config publication commits or rolls back. */
 export async function stageProviderAuthProfileBatch(
   params: PersistProviderAuthProfileBatchParams,
 ): Promise<ProviderAuthPersistenceReceipt> {
   return await stageProviderAuthProfileBatchCore(params);
 }
 
-/** Persists provider auth with no later config-coupled rollback boundary. */
 export async function persistProviderAuthProfileBatch(
   params: PersistProviderAuthProfileBatchParams,
 ): Promise<ProviderAuthProfile[]> {
@@ -446,7 +413,6 @@ export async function persistProviderAuthProfileBatch(
   return staged.profiles;
 }
 
-/** Commits completed login credentials and clears only those profiles' failure state. */
 export async function persistProviderAuthProfilesAfterLogin(
   params: PersistProviderAuthProfileBatchParams,
 ): Promise<ProviderAuthProfile[]> {

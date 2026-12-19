@@ -1,49 +1,68 @@
 import {
-  hasRuntimeContextMarker,
   isRuntimeContextMessage,
   runtimeContextContentToText,
   type Api,
-  type AssistantMessage,
+  type AssistantHistoryMessage,
   type Context,
   type Model,
+  type PreparedSystemPrompt,
 } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   ResponseFunctionCallOutputItemList,
   ResponseInput,
+  ResponseInputAudio,
+  ResponseInputContent,
   ResponseInputItem,
   ResponseInputMessageContentList,
 } from "openai/resources/responses/responses.js";
-import { getAiTransportHost } from "../host.js";
+import { getAiTransportHost, type AiTransportHost } from "../host.js";
 import { isImageWithMediaPayload } from "../media-payload.js";
-import { transformProviderMessages } from "../provider-transcript-transform.js";
+import { preparedRequestSuffix } from "../provider-options.js";
+import {
+  AUDIO_OMISSION,
+  projectProviderMessages,
+  supportsResponsesAudioInput,
+} from "../provider-transcript-transform.js";
+import type { ModelInputContent, ProviderContext, ProviderModel } from "../provider-types.js";
 import {
   describeToolResultMediaPlaceholder,
+  extractToolResultBlockText,
   extractToolResultText,
 } from "../providers/tool-result-text.js";
+import { transformMessages as transformTranscriptMessages } from "../transcript-transform.js";
 import { shortHash } from "../utils/hash.js";
-import { stripSystemPromptCacheBoundary } from "../utils/system-prompt-cache-boundary.js";
+import { prepareSystemPrompt } from "../utils/system-prompt-cache-boundary.js";
+import { parseOpenAIResponsesTextSignature } from "../utils/text-signature.js";
 import {
-  buildOpenAIResponsesCompactionReplayPlan,
   isSafeResponsesReplayItemId,
-  type OpenAIResponsesReplayMode,
-} from "./openai-responses-compaction-replay.js";
-import {
   OPENAI_RESPONSES_REASONING_REPLAY_BLOCK_META_KEY,
   OPENAI_RESPONSES_REASONING_REPLAY_META_KEY,
   OPENAI_RESPONSES_REPLAY_ITEM_ID_MAX_LENGTH,
+  RESPONSES_SYSTEM_PROMPT,
   type OpenAIResponsesReasoningReplayMetadata,
   type ReplayableResponseOutputMessage,
   type ReplayableResponseReasoningItem,
 } from "./openai-responses-contracts.js";
+import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
 import { createResponsesInputReplay } from "./openai-responses-input-replay.js";
-import { resolveReplayableResponsesMessageId } from "./openai-responses-replay.js";
+import {
+  readOpenAIResponsesItemRecoveryAnchor,
+  resolveOpenAIResponsesItemRecovery,
+  type OpenAIResponsesReplayMode,
+} from "./openai-responses-item-recovery.js";
+import {
+  normalizeOpenAIResponsesReasoningReplayItem,
+  replayOpenAIResponsesToolArguments,
+} from "./openai-responses-replay.js";
 import {
   buildProviderReplayContext,
   isProviderReplayContext,
   providerReplayContextMatches,
   type ProviderReplayContext,
 } from "./provider-replay-context.js";
+import { setResponsesInputOrigin } from "./responses-image-input-sanitizer.js";
+import { buildResponsesInputImage } from "./responses-image-payload-sanitizer.js";
 import { sanitizeTransportPayloadText } from "./transport-stream-shared.js";
 
 function resolveResponsesInstructionRole(model: Model): "developer" | "system" {
@@ -67,9 +86,6 @@ export function stripEncryptedReasoningContentFields(value: unknown): unknown {
   }
 
   const source = value as Record<string, unknown>;
-  if (source.type === "compaction") {
-    return value;
-  }
   let changed = false;
   const next: Record<string, unknown> = {};
   for (const [key, child] of Object.entries(source)) {
@@ -100,12 +116,6 @@ function readOpenAIResponsesReasoningReplayBlockMetadata(
   return isOpenAIResponsesReasoningReplayMetadata(value) ? value : null;
 }
 
-function normalizeOpenAIResponsesReasoningReplayItem(
-  item: ReplayableResponseReasoningItem,
-): ReplayableResponseReasoningItem {
-  return Array.isArray(item.summary) ? item : { ...item, summary: [] };
-}
-
 function prepareOpenAIResponsesReasoningItemForReplay(
   item: ReplayableResponseReasoningItem,
   context: ProviderReplayContext,
@@ -115,7 +125,7 @@ function prepareOpenAIResponsesReasoningItemForReplay(
   const hasRawMetadata = Object.hasOwn(item, OPENAI_RESPONSES_REASONING_REPLAY_META_KEY);
   const { [OPENAI_RESPONSES_REASONING_REPLAY_META_KEY]: rawMetadata, ...rest } = item;
   if (!("encrypted_content" in rest)) {
-    return normalizeOpenAIResponsesReasoningReplayItem(rest);
+    return normalizeOpenAIResponsesReasoningReplayItem(rest, context.api);
   }
   const metadata =
     blockMetadata !== undefined
@@ -128,35 +138,26 @@ function prepareOpenAIResponsesReasoningItemForReplay(
     !hasRawMetadata &&
     options?.preserveUnattributedEncryptedContent === true;
   if (preserveUnattributed || (metadata && providerReplayContextMatches(metadata, context))) {
-    return normalizeOpenAIResponsesReasoningReplayItem(rest);
+    return normalizeOpenAIResponsesReasoningReplayItem(rest, context.api);
   }
   return normalizeOpenAIResponsesReasoningReplayItem(
     stripEncryptedReasoningContentFields(rest) as ReplayableResponseReasoningItem,
+    context.api,
   );
-}
-
-function normalizeResponsesReplayItemId(id: string | undefined): string | undefined {
-  if (!id) {
-    return undefined;
-  }
-  if (id.length <= OPENAI_RESPONSES_REPLAY_ITEM_ID_MAX_LENGTH) {
-    return id;
-  }
-  return `msg_${shortHash(id)}`;
 }
 
 export { encodeTextSignatureV1 } from "../utils/text-signature.js";
 
+function responsesAssistantTurnKey(message: AssistantHistoryMessage) {
+  const id = message.turnId || message.responseId;
+  return id ? `${message.provider}:${message.api}:${message.model}:${id}` : undefined;
+}
+
 function orderResponsesAsyncToolResults(source: Context["messages"]): Context["messages"] {
-  const turnKey = (message: AssistantMessage) => {
-    // Early fragments keep this identity when the provider ID arrives at completion.
-    const id = message.turnId || message.responseId;
-    return id ? `${message.provider}:${message.api}:${message.model}:${id}` : undefined;
-  };
   const lastAssistant = new Map<string, number>();
   for (const [index, message] of source.entries()) {
     if (message.role === "assistant") {
-      const key = turnKey(message);
+      const key = responsesAssistantTurnKey(message);
       if (key) {
         lastAssistant.set(key, index);
       }
@@ -167,7 +168,7 @@ function orderResponsesAsyncToolResults(source: Context["messages"]): Context["m
   const ordered: Context["messages"] = [];
   for (const [index, message] of source.entries()) {
     if (message.role === "assistant") {
-      const key = turnKey(message);
+      const key = responsesAssistantTurnKey(message);
       if (key) {
         for (const block of message.content) {
           if (block.type === "toolCall" && block.async) {
@@ -194,37 +195,8 @@ function orderResponsesAsyncToolResults(source: Context["messages"]): Context["m
   return ordered;
 }
 
-function parseOpenAIResponsesTextSignature(
-  signature: string | undefined,
-): { id?: string; phase?: "commentary" | "final_answer" } | undefined {
-  if (!signature) {
-    return undefined;
-  }
-  if (signature.startsWith("{")) {
-    try {
-      const parsed = JSON.parse(signature) as { v?: unknown; id?: unknown; phase?: unknown };
-      if (parsed.v === 1) {
-        const id = typeof parsed.id === "string" ? parsed.id : undefined;
-        const phase =
-          parsed.phase === "commentary" || parsed.phase === "final_answer"
-            ? parsed.phase
-            : undefined;
-        // A reasoning-dropped replay keeps the phase but omits the paired id.
-        if (id !== undefined || phase !== undefined) {
-          return { id, phase };
-        }
-        return undefined;
-      }
-    } catch {
-      // Keep legacy plain-string behavior below.
-    }
-  }
-  return { id: signature };
-}
-
 const responsesInputSource = Symbol("openclaw.responsesInputSource");
 
-/** Source identity survives payload spreads but never enters serialized provider input. */
 export function bindResponsesInputMessage(
   source: Extract<Context["messages"][number], { role: "user" }>,
 ): (input: unknown) => boolean {
@@ -234,6 +206,44 @@ export function bindResponsesInputMessage(
     typeof input === "object" &&
     input !== null &&
     Reflect.get(input, responsesInputSource) === identity;
+}
+
+function isMediaBlock(block: { type: string }) {
+  return block.type === "image" || block.type === "audio";
+}
+
+function appendResponsesUserContent(
+  content: (ResponseInputContent | ResponseInputAudio)[],
+  blocks: ModelInputContent[],
+  images: boolean,
+  audio: boolean,
+) {
+  const hasAudio = audio && blocks.some((part) => part.type === "audio");
+  for (const block of blocks) {
+    if (block.type === "text") {
+      if (block.text || !hasAudio) {
+        content.push({ type: "input_text", text: sanitizeTransportPayloadText(block.text) });
+      }
+    } else if (block.type === "audio") {
+      if (!audio) {
+        content.push({ type: "input_text", text: AUDIO_OMISSION });
+        continue;
+      }
+      const format =
+        block.mimeType === "audio/wav"
+          ? "wav"
+          : block.mimeType === "audio/mpeg"
+            ? "mp3"
+            : undefined;
+      if (!format || !block.data.trim()) {
+        content.push({ type: "input_text", text: "(audio omitted: expected WAV or MP3 audio)" });
+      } else {
+        content.push({ type: "input_audio", input_audio: { data: block.data, format } });
+      }
+    } else if (block.type === "image" && images) {
+      content.push(buildResponsesInputImage(block));
+    }
+  }
 }
 
 export function buildResponsesInputMessage(
@@ -252,14 +262,49 @@ export function buildResponsesInputMessage(
 
 export { createAssistantOutput as createOpenAIResponsesAssistantOutput } from "./assistant-output.js";
 
-type ConvertResponsesMessagesOptions = {
+export type ConvertResponsesMessagesOptions = {
+  providerInput?: ProviderModel["input"];
   includeSystemPrompt?: boolean;
-  replayReasoningItems?: boolean;
   replayResponsesItemIds?: boolean;
   sessionId?: string;
-  authProfileId?: string;
   replayMode?: OpenAIResponsesReplayMode;
+  mutableInput?: boolean;
+  completedReplies?: Map<ResponseInputItem, string>;
+  onItemRecovery?: () => void;
 };
+
+type ResponsesMessageSource = Context["messages"][number] | PreparedSystemPrompt;
+const messageProjections = new WeakMap<ResponsesMessageSource, Map<string, ResponseInput>>();
+
+function publishResponsesProjection(
+  source: ResponsesMessageSource,
+  key: string,
+  output: ResponseInput,
+  immutable: NonNullable<AiTransportHost["immutableData"]>,
+): void {
+  const projections = messageProjections.get(source) ?? new Map<string, ResponseInput>();
+  const oldest = projections.size >= 8 ? projections.keys().next().value : undefined;
+  if (oldest !== undefined) {
+    projections.delete(oldest);
+  }
+  projections.set(key, immutable.freezeJsonSnapshot(output));
+  messageProjections.set(source, projections);
+}
+
+export function cloneResponsesInputForPayloadHook<T>(value: T): T {
+  if (!value || typeof value !== "object") {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    // SAFETY: Copying converter-owned JSON preserves the array shape and every member's type.
+    return value.map(cloneResponsesInputForPayloadHook) as T;
+  }
+  const copy = { ...value };
+  for (const key of Object.keys(copy)) {
+    Reflect.set(copy, key, cloneResponsesInputForPayloadHook(Reflect.get(value, key)));
+  }
+  return copy;
+}
 
 function convertResponsesMessagesWithStyle(
   model: Model,
@@ -270,11 +315,9 @@ function convertResponsesMessagesWithStyle(
 ): ResponseInput {
   const messages: ResponseInput = [];
   const providerStyle = conversionStyle === "provider";
-  const shouldReplayReasoningItems = options?.replayReasoningItems ?? true;
   const shouldReplayResponsesItemIds = options?.replayResponsesItemIds ?? true;
   const replayContext = buildProviderReplayContext(model, {
     sessionId: options?.sessionId,
-    authProfileId: options?.authProfileId,
   });
   const shouldNormalizeSameModelToolCallIds = model.provider === "github-copilot";
   const sanitizeIdPart = (part: string) => {
@@ -317,75 +360,64 @@ function convertResponsesMessagesWithStyle(
     }
     return `${normalizedCallId}|${normalizedItemId}`;
   };
-  const replayPlan = buildOpenAIResponsesCompactionReplayPlan(context.messages, model, {
+  const replayPlan = resolveOpenAIResponsesItemRecovery(context.messages, model, {
     sessionId: options?.sessionId,
-    authProfileId: options?.authProfileId,
     mode: options?.replayMode,
   });
+  if (replayPlan.anchor) {
+    options?.onItemRecovery?.();
+  }
+  const host = getAiTransportHost();
+  const immutable = host.immutableData;
   const transformMessages = (source: Context["messages"]) =>
     providerStyle
-      ? transformProviderMessages(source, model, normalizeToolCallId)
-      : getAiTransportHost().transformTransportMessages(source, model, normalizeToolCallId, {
+      ? transformTranscriptMessages(source, model, normalizeToolCallId, undefined, "raw", immutable)
+      : host.transformTransportMessages(source, model, normalizeToolCallId, {
+          toolArgumentReplay: "raw",
           normalizeSameModelToolCallIds: shouldNormalizeSameModelToolCallIds,
-          preserveUnframedToolResults: replayPlan.preserveUnframedToolResults,
+          preserveUnframedToolResults: preparedRequestSuffix.has(context),
         });
-  // Results are durable when jobs finish, but Responses continuation must replay
-  // every output fragment before adding results to that response's input suffix.
   const transformedMessages = orderResponsesAsyncToolResults(
     transformMessages(replayPlan.messages),
   );
-  const includeSystemPrompt = options?.includeSystemPrompt ?? true;
-  if (includeSystemPrompt && context.systemPrompt) {
-    messages.push(
-      buildResponsesInputMessage(resolveResponsesInstructionRole(model), [
-        {
-          type: "input_text",
-          text: sanitizeTransportPayloadText(stripSystemPromptCacheBoundary(context.systemPrompt)),
-        },
-      ]),
-    );
-  }
-  // The compact endpoint's output is already canonical provider input, not
-  // internal user content to normalize or reinterpret as text/image blocks.
-  if (replayPlan.compactedWindow) {
-    messages.push(...replayPlan.compactedWindow);
-  }
-  let replayMessages = replayPlan.compaction
-    ? [replayPlan.compaction, ...transformedMessages]
-    : transformedMessages;
-  // Responses continuation requires the complete prior input before tool output.
-  // Each carrier stays with its preceding user/checkpoint; moving it past an
-  // appended steering user would rewrite the already admitted request prefix.
-  const isCarrier = (message: (typeof replayMessages)[number]) =>
-    "role" in message && hasRuntimeContextMarker(message);
-  if (replayMessages.some(isCarrier)) {
-    const anchored: typeof replayMessages = [];
-    // A canonical window is already emitted above; its checkpoint anchors an otherwise userless tail.
-    let insertionIndex = replayPlan.compactedWindow ? 0 : undefined;
-    for (const message of replayMessages) {
-      if (isCarrier(message) && insertionIndex !== undefined) {
-        anchored.splice(insertionIndex++, 0, message);
-        continue;
-      }
-      anchored.push(message);
-      if (
-        !isCarrier(message) &&
-        ("role" in message ? message.role === "user" : message.type === "compaction")
-      ) {
-        insertionIndex = anchored.length;
+  const nativeOpenAI = supportsNativeOpenAIResponsesEndpoint(model);
+  const supportsAudio = supportsResponsesAudioInput(model.api, options?.providerInput);
+  const instructionRole = resolveResponsesInstructionRole(model);
+  if ((options?.includeSystemPrompt ?? true) && context.systemPrompt) {
+    const prompt = prepareSystemPrompt(context.systemPrompt, context.preparedSystemPrompt);
+    const owner = options?.mutableInput ? undefined : immutable;
+    let input = owner && messageProjections.get(prompt)?.get(instructionRole);
+    if (!input) {
+      const item = {
+        type: "message" as const,
+        role: instructionRole,
+        content: [{ type: "input_text" as const, text: prompt.instructions }],
+        [RESPONSES_SYSTEM_PROMPT]: true,
+      };
+      input = [item];
+      if (owner) {
+        publishResponsesProjection(prompt, instructionRole, input, owner);
       }
     }
-    replayMessages = anchored;
+    messages.push(...input);
   }
+  const replayMessages = transformedMessages;
   let msgIndex = 0;
-  const appendAssistant = createResponsesInputReplay(model);
-  for (const msg of replayMessages) {
-    if (!("role" in msg)) {
-      messages.push(msg);
-      continue;
-    }
-    if (isRuntimeContextMessage(msg)) {
-      messages.push(
+  let recoveryAnchor = replayPlan.anchor;
+  let pastRecoveryBoundary = false;
+  const recoveredCalls = recoveryAnchor ? new Set<string>() : undefined;
+  const replayCallId = (id: string) =>
+    recoveryAnchor ? `call_${shortHash(`${recoveryAnchor}:${id}`)}` : id;
+  const appendAssistant = createResponsesInputReplay(replayContext);
+  const completed = options?.completedReplies;
+  const convertMessage = (
+    msg: Context["messages"][number],
+    messageIndex: number,
+  ): ResponseInput => {
+    const replayItemIds = shouldReplayResponsesItemIds && !recoveryAnchor;
+    const converted: ResponseInput = [];
+    if (nativeOpenAI && isRuntimeContextMessage(msg)) {
+      converted.push(
         buildResponsesInputMessage(resolveResponsesInstructionRole(model), [
           {
             type: "input_text",
@@ -394,49 +426,43 @@ function convertResponsesMessagesWithStyle(
         ]),
       );
     } else if (msg.role === "user") {
+      const role =
+        msg.operatorMessage &&
+        nativeOpenAI &&
+        (typeof msg.content === "string" || msg.content.every((block) => block.type === "text"))
+          ? resolveResponsesInstructionRole(model)
+          : "user";
+      const content: ResponseInputMessageContentList = [];
       if (typeof msg.content === "string") {
-        messages.push(
-          buildResponsesInputMessage(
-            "user",
-            [{ type: "input_text", text: sanitizeTransportPayloadText(msg.content) }],
-            msg,
-          ),
-        );
+        content.push({ type: "input_text", text: sanitizeTransportPayloadText(msg.content) });
       } else {
-        const content = (
-          msg.content.map((item) =>
-            item.type === "text"
-              ? { type: "input_text", text: sanitizeTransportPayloadText(item.text) }
-              : {
-                  type: "input_image",
-                  detail: "auto",
-                  image_url: `data:${item.mimeType};base64,${item.data}`,
-                },
-          ) as ResponseInputMessageContentList
-        ).filter(
-          (item) => providerStyle || model.input.includes("image") || item.type !== "input_image",
+        appendResponsesUserContent(
+          content,
+          msg.content,
+          providerStyle || model.input.includes("image"),
+          supportsAudio,
         );
-        if (content.length > 0) {
-          messages.push(buildResponsesInputMessage("user", content, msg));
-        } else if (providerStyle) {
-          continue;
-        }
+      }
+      if (content.length > 0) {
+        converted.push(buildResponsesInputMessage(role, content, msg));
       }
     } else if (msg.role === "assistant") {
-      const output: ResponseInput = [];
+      const output = converted;
+      let textFallbackId: string | undefined;
       let textFallbackOrdinal = 0;
-      let previousReplayItemWasReasoning = false;
+      let previousReasoningHasId = false;
+      let seenReplayableReasoning = false;
       const isDifferentModel =
         msg.model !== model.id && msg.provider === model.provider && msg.api === model.api;
       for (const block of msg.content) {
         if (block.type === "thinking") {
+          if (recoveryAnchor) {
+            continue;
+          }
           if (
-            shouldReplayReasoningItems &&
             block.thinkingSignature &&
             (providerStyle || block.thinkingSignature.startsWith("{"))
           ) {
-            // Persisted signatures are provider-owned data. Skip malformed or unrelated
-            // shapes so one corrupt history item cannot prevent the next request.
             let reasoningItem: unknown;
             try {
               reasoningItem = JSON.parse(block.thinkingSignature);
@@ -452,40 +478,58 @@ function convertResponsesMessagesWithStyle(
               readOpenAIResponsesReasoningReplayBlockMetadata(isRecord(block) ? block : {}),
               providerStyle ? { preserveUnattributedEncryptedContent: true } : undefined,
             );
-            if (!shouldReplayResponsesItemIds) {
+            if (replayableReasoningItem.encrypted_content && (nativeOpenAI || !replayItemIds)) {
               delete replayableReasoningItem.id;
-            }
-            if (
-              shouldReplayResponsesItemIds &&
-              !providerStyle &&
-              model.provider === "github-copilot" &&
-              !isSafeResponsesReplayItemId(replayableReasoningItem.id)
+            } else if (
+              !replayItemIds ||
+              (!providerStyle &&
+                model.provider === "github-copilot" &&
+                !isSafeResponsesReplayItemId(replayableReasoningItem.id))
             ) {
               continue;
             }
             output.push(replayableReasoningItem as ResponseInputItem);
-            previousReplayItemWasReasoning = true;
+            const reasoningId: unknown = replayableReasoningItem.id;
+            previousReasoningHasId = typeof reasoningId === "string";
+            seenReplayableReasoning ||=
+              typeof reasoningId === "string" && reasoningId.startsWith("rs_");
           }
         } else if (block.type === "text") {
           const textSignature = parseOpenAIResponsesTextSignature(block.textSignature);
-          let msgId = resolveReplayableResponsesMessageId({
-            replayResponsesItemIds: shouldReplayResponsesItemIds,
-            textSignatureId: textSignature?.id,
-            fallbackId: `msg_${msgIndex}`,
-            fallbackOrdinal: textFallbackOrdinal,
-            previousReplayItemWasReasoning,
-          });
-          if (!textSignature?.id) {
-            textFallbackOrdinal += 1;
+          let msgId: string | undefined;
+          if (replayItemIds) {
+            if (textSignature?.id) {
+              msgId = previousReasoningHasId ? textSignature.id : undefined;
+            } else {
+              if (!textFallbackId) {
+                const sourceTurnKey = responsesAssistantTurnKey(msg);
+                const sourceFragmentId = msg.content.find((item) => item.type === "toolCall")?.id;
+                textFallbackId = sourceTurnKey
+                  ? `msg_${shortHash(JSON.stringify([sourceTurnKey, sourceFragmentId]))}`
+                  : `msg_${messageIndex}`;
+              }
+              msgId =
+                textFallbackOrdinal === 0
+                  ? textFallbackId
+                  : `${textFallbackId}_${textFallbackOrdinal}`;
+              textFallbackOrdinal += 1;
+            }
           }
-          msgId = normalizeResponsesReplayItemId(msgId);
+          if (msgId && msgId.length > OPENAI_RESPONSES_REPLAY_ITEM_ID_MAX_LENGTH) {
+            msgId = `msg_${shortHash(msgId)}`;
+          }
+          const sources = textSignature?.sources;
+          const providerText =
+            sources && block.text.endsWith(sources)
+              ? block.text.slice(0, -sources.length)
+              : block.text;
           const messageItem: ReplayableResponseOutputMessage = {
             type: "message",
             role: "assistant",
             content: [
               {
                 type: "output_text",
-                text: sanitizeTransportPayloadText(block.text),
+                text: sanitizeTransportPayloadText(providerText),
                 annotations: [],
               },
             ],
@@ -494,32 +538,32 @@ function convertResponsesMessagesWithStyle(
             phase: textSignature?.phase,
           };
           output.push(messageItem as ResponseInputItem);
-          previousReplayItemWasReasoning = false;
+          previousReasoningHasId = false;
         } else if (block.type === "toolCall") {
           const separatorIndex = block.id.indexOf("|");
           const callId = separatorIndex === -1 ? block.id : block.id.slice(0, separatorIndex);
           const itemIdRaw = separatorIndex === -1 ? undefined : block.id.slice(separatorIndex + 1);
           const itemId =
-            shouldReplayResponsesItemIds && !(isDifferentModel && itemIdRaw?.startsWith("fc_"))
+            replayItemIds &&
+            (!itemIdRaw?.startsWith("fc_") || (seenReplayableReasoning && !isDifferentModel))
               ? itemIdRaw
               : undefined;
+          const args = replayOpenAIResponsesToolArguments(
+            block,
+            providerStyle,
+            msg.model === model.id && msg.provider === model.provider && msg.api === model.api,
+          );
           output.push({
             type: "function_call",
-            ...(itemId ? { id: itemId } : {}),
-            call_id: callId,
+            ...(itemId && !args.rewritten ? { id: itemId } : {}),
+            call_id: replayCallId(callId),
             name: block.name,
             ...(block.async ? { async: true } : {}),
-            arguments: providerStyle
-              ? JSON.stringify(block.arguments)
-              : typeof block.arguments === "string"
-                ? block.arguments
-                : JSON.stringify(block.arguments ?? {}),
+            arguments: args.value,
           });
-          previousReplayItemWasReasoning = false;
+          previousReasoningHasId = false;
         }
       }
-      // Completed encrypted reasoning is self-contained, including steered async
-      // fragments. After route checks strip ciphertext, bare ids still need a following item.
       while (true) {
         const last = output.at(-1);
         if (
@@ -531,41 +575,133 @@ function convertResponsesMessagesWithStyle(
         }
         output.pop();
       }
-      appendAssistant(messages, output, msg);
-      if (output.length === 0 && providerStyle) {
-        continue;
-      }
+      return output;
     } else if (msg.role === "toolResult") {
       const textResult = extractToolResultText(msg.content);
       const hasText = textResult.trim().length > 0;
       const mediaPlaceholder = describeToolResultMediaPlaceholder(msg.content);
       const hasImages = msg.content.some(isImageWithMediaPayload);
       const separatorIndex = msg.toolCallId.indexOf("|");
-      const callId =
+      const rawCallId =
         separatorIndex === -1 ? msg.toolCallId : msg.toolCallId.slice(0, separatorIndex);
-      messages.push({
+      const callId = preparedRequestSuffix.has(context)
+        ? preparedRequestSuffix.toolCallId(
+            context,
+            rawCallId,
+            normalizeToolCallId(rawCallId, model, model),
+          )
+        : rawCallId;
+      let output: string | ResponseFunctionCallOutputItemList = hasText
+        ? textResult
+        : (mediaPlaceholder ?? "(no output)");
+      if (hasImages && model.input.includes("image")) {
+        const parts: ResponseFunctionCallOutputItemList = [];
+        let hasExplicitText = false;
+        for (const item of msg.content) {
+          if (isImageWithMediaPayload(item)) {
+            parts.push(buildResponsesInputImage(item));
+          } else if (hasText && item.type === "text") {
+            const text = extractToolResultBlockText(item);
+            if (text) {
+              const joinedText = `${hasExplicitText ? "\n" : ""}${text}`;
+              hasExplicitText = true;
+              const previous = parts.at(-1);
+              if (previous?.type === "input_text") {
+                previous.text += joinedText;
+              } else {
+                parts.push({ type: "input_text", text: joinedText });
+              }
+            }
+          }
+        }
+        if (hasText && !hasExplicitText) {
+          parts.unshift({ type: "input_text", text: textResult });
+        } else if (!hasText && mediaPlaceholder === "(see attached media)") {
+          parts.unshift({ type: "input_text", text: mediaPlaceholder });
+        }
+        output = parts;
+      }
+      converted.push({
         type: "function_call_output",
-        call_id: callId,
-        output:
-          hasImages && model.input.includes("image")
-            ? ([
-                ...(hasText
-                  ? [{ type: "input_text", text: textResult }]
-                  : mediaPlaceholder === "(see attached media)"
-                    ? [{ type: "input_text", text: mediaPlaceholder }]
-                    : []),
-                ...msg.content.filter(isImageWithMediaPayload).map((item) => ({
-                  type: "input_image",
-                  detail: "auto",
-                  image_url: `data:${item.mimeType};base64,${item.data}`,
-                })),
-              ] as ResponseFunctionCallOutputItemList)
-            : hasText
-              ? textResult
-              : (mediaPlaceholder ?? "(no output)"),
+        call_id: replayCallId(callId),
+        output,
       });
     }
-    msgIndex += 1;
+    return converted;
+  };
+  const projectionKey = JSON.stringify([
+    conversionStyle,
+    replayContext,
+    shouldReplayResponsesItemIds,
+    nativeOpenAI,
+    instructionRole,
+    model.input.includes("image"),
+  ]);
+  for (const msg of replayMessages) {
+    if (
+      msg.role === "assistant" &&
+      replayPlan.anchor &&
+      readOpenAIResponsesItemRecoveryAnchor(msg.providerReplay) === replayPlan.anchor
+    ) {
+      pastRecoveryBoundary = true;
+    }
+    recoveryAnchor =
+      !pastRecoveryBoundary || (msg.role === "toolResult" && recoveredCalls?.has(msg.toolCallId))
+        ? replayPlan.anchor
+        : undefined;
+    if (recoveryAnchor && msg.role === "assistant") {
+      for (const block of msg.content) {
+        if (block.type === "toolCall") {
+          recoveredCalls?.add(block.id);
+        }
+      }
+    }
+    const projections = messageProjections.get(msg);
+    const reusable =
+      immutable &&
+      !preparedRequestSuffix.has(context) &&
+      (projections ||
+        (immutable.isDeeplyFrozenPlainData(msg) &&
+          (typeof msg.content === "string" || !msg.content.some(isMediaBlock))));
+    const key = recoveryAnchor
+      ? `${projectionKey}:${msgIndex}:${recoveryAnchor}`
+      : `${projectionKey}:${msgIndex}`;
+    let output = reusable ? projections?.get(key) : undefined;
+    if (!output) {
+      output = convertMessage(msg, msgIndex);
+      if (reusable) {
+        publishResponsesProjection(msg, key, output, immutable);
+      }
+    }
+    if (reusable && options?.mutableInput) {
+      output = output.map((item) => {
+        const copy = cloneResponsesInputForPayloadHook(item);
+        setResponsesInputOrigin(copy, item);
+        return copy;
+      });
+    }
+    if (msg.role === "assistant") {
+      if (completed && msg.stopReason === "stop" && msg.endTurn !== false) {
+        const source = JSON.stringify([
+          msg.provider,
+          msg.api,
+          msg.model,
+          msg.turnId,
+          msg.responseId,
+        ]);
+        for (const item of output) {
+          if ("role" in item && item.role === "assistant") {
+            completed.set(item, source);
+          }
+        }
+      }
+      appendAssistant(messages, output, msg);
+    } else {
+      messages.push(...output);
+    }
+    if (output.length > 0 || !providerStyle) {
+      msgIndex += 1;
+    }
   }
   return messages;
 }
@@ -587,19 +723,19 @@ export function convertResponsesMessages(
 
 export function convertProviderResponsesMessages<TApi extends Api>(
   model: Model<TApi>,
-  context: Context,
+  context: ProviderContext,
   allowedToolCallProviders: ReadonlySet<string>,
-  options?: {
-    includeSystemPrompt?: boolean;
-    replayResponsesItemIds?: boolean;
-    sessionId?: string;
-    authProfileId?: string;
-    replayMode?: OpenAIResponsesReplayMode;
-  },
+  options?: ConvertResponsesMessagesOptions,
 ): ResponseInput {
   return convertResponsesMessagesWithStyle(
     model,
-    context,
+    {
+      ...context,
+      messages: projectProviderMessages(context.messages, {
+        ...model,
+        input: options?.providerInput ?? model.input,
+      }),
+    },
     allowedToolCallProviders,
     options,
     "provider",

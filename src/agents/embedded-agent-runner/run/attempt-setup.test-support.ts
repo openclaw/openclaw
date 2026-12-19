@@ -5,6 +5,7 @@ export function createAttemptSetupFixture(
   overrides: Partial<EmbeddedAttemptSetup> = {},
 ): EmbeddedAttemptSetup {
   return {
+    [Symbol.dispose]() {},
     agentCoreThinkingLevel: "off",
     providerThinkingLevel: undefined,
     effectiveCwd: "/tmp/workspace",
@@ -27,6 +28,7 @@ export function createAttemptSetupFixture(
       prepared: true,
     }),
     prepStages: createStageTimingTracker(Date.now),
+    recordPrepWait: () => {},
     proactiveSubagentOrchestration: false,
     ...overrides,
   };

@@ -21,7 +21,6 @@ export type CodexCatalogState = Pick<
   "entries" | "register" | "delete"
 >;
 
-/** Durable metadata never asserts that a native process is still running. */
 export function codexCatalogMetadataPage(page: CodexSessionCatalogPage): CodexSessionCatalogPage {
   return {
     sessions: page.sessions.map(({ status: _status, activeFlags: _flags, ...session }) => ({
@@ -95,7 +94,6 @@ function readStoredCodexCatalogRow(value: unknown): CodexCatalogIndexRow | undef
   }
 }
 
-/** An incomplete cache cannot prove which native rows precede an issued cursor. */
 async function readCodexCatalogSnapshot(state: CodexCatalogState | undefined) {
   const entries = (await state?.entries()) ?? [];
   const rows = new Map<string, CodexCatalogIndexRow>();
@@ -166,7 +164,6 @@ async function readCodexCatalogSnapshot(state: CodexCatalogState | undefined) {
   return { rows: [...rows.values()], complete, overflow, obsolete, cleanupIncomplete };
 }
 
-/** Serializes reconstructible cache writes without blocking resident queries. */
 export class CodexCatalogPersistence {
   private readonly pending = new Map<string, StoredCodexCatalogEntry | undefined>();
   private writing: Promise<void> | undefined;
@@ -200,9 +197,6 @@ export class CodexCatalogPersistence {
   }
 
   put(row: CodexCatalogIndexRow): void {
-    if (!this.state || this.retired) {
-      return;
-    }
     this.queue(this.key(row.threadId), { version: 1, kind: "row", row });
   }
 
@@ -211,17 +205,14 @@ export class CodexCatalogPersistence {
   }
 
   async pruneObsolete(
-    keys: Iterable<string>,
+    keys: ReadonlySet<string>,
     currentRows: Iterable<CodexCatalogIndexRow>,
   ): Promise<void> {
-    const obsolete = new Set(keys);
-    if (!obsolete.size) {
+    if (!keys.size) {
       return;
     }
-    // Keep membership capture and deletion admission in one turn: a yield could
-    // let a fresh row's write be overwritten by this obsolete-key cleanup.
     const currentKeys = new Set(Array.from(currentRows, (row) => this.key(row.threadId)));
-    for (const key of obsolete) {
+    for (const key of keys) {
       if (!currentKeys.has(key)) {
         this.queue(key, undefined);
       }
@@ -253,7 +244,6 @@ export class CodexCatalogPersistence {
   }
 
   private queue(key: string, value: StoredCodexCatalogEntry | undefined): void {
-    // Failure cleanup joins an admitted drain without reopening retired persistence.
     if (
       !this.state ||
       (this.retired && (!this.writing || key !== "complete" || value !== undefined))
@@ -278,7 +268,6 @@ export class CodexCatalogPersistence {
       for (const [key, value] of this.pending) {
         this.pending.delete(key);
         try {
-          // Bound state operations retain authority for already-admitted shutdown work.
           if (value) {
             await this.state!.register(key, value);
           } else {
@@ -291,7 +280,6 @@ export class CodexCatalogPersistence {
         }
       }
     } finally {
-      // New work can arrive before this promise's settlement callbacks run.
       this.writing = undefined;
     }
   }

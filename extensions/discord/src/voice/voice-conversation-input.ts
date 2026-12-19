@@ -5,7 +5,6 @@ import type { DiscordVoiceAudioReceipt, DiscordVoiceSegmentOutcome } from "./rec
 import type { VoiceRealtimeSpeakerTurn } from "./session.js";
 
 const MAX_PENDING_CONVERSATIONS = 8;
-// Encoded packet limits do not bound the decoded audio waiting for authorization.
 const MAX_PENDING_CONVERSATION_AUDIO_BYTES = 1024 * 1024;
 const MAX_CONVERSATION_TEXT_BYTES = 1024 * 1024;
 const MAX_CONVERSATION_SEGMENTS = 1_000;
@@ -27,7 +26,7 @@ class DiscordVoiceConversationInput {
   private pendingAudioBytes = 0;
   private text: string[] = [];
   private textBytes = 0;
-  private segments: Promise<boolean>[] = [];
+  private segments: Promise<void>[] = [];
   private authorizationQueue: Promise<void> = Promise.resolve();
   readonly ready: Promise<void>;
 
@@ -83,7 +82,7 @@ class DiscordVoiceConversationInput {
       }
       this.pendingAudioBytes += pcm.length;
       if (this.params.createTurn) {
-        this.audio.push({ pcm: Buffer.from(pcm), receipt });
+        this.audio.push({ pcm, receipt });
       }
       return;
     }
@@ -137,11 +136,11 @@ class DiscordVoiceConversationInput {
     this.text.push("");
     const completed = result.then(async (outcome) => {
       if (this.state === "retired") {
-        return false;
+        return;
       }
       if (outcome.status === "excluded" || outcome.status === "unavailable") {
         this.retire();
-        return false;
+        return;
       }
       const text = outcome.status === "transcribed" ? outcome.text : "";
       const bytes = Buffer.byteLength(text);
@@ -150,7 +149,7 @@ class DiscordVoiceConversationInput {
           "discord voice: conversation transcript limit exceeded; recording continues, but speak a shorter request for a conversation response.",
         );
         this.retire();
-        return false;
+        return;
       }
       this.textBytes += bytes;
       this.text[index] = text;
@@ -158,9 +157,8 @@ class DiscordVoiceConversationInput {
       if (!allowed) {
         this.retire();
       }
-      return allowed;
     });
-    this.segments.push(Promise.race([completed, this.cancelled.promise.then(() => false)]));
+    this.segments.push(Promise.race([completed, this.cancelled.promise]));
   }
 
   async transcript(): Promise<string | undefined> {
@@ -186,7 +184,6 @@ class DiscordVoiceConversationInput {
     this.segments = [];
     const turn = this.turn;
     this.turn = undefined;
-    // Revoke authority and release waiters before provider teardown can call back or throw.
     this.cancelled.resolve();
     try {
       turn?.close("incomplete-input");

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { ContentBlockSchema, type ContentBlock } from "@modelcontextprotocol/sdk/types.js";
+import type { ContentBlock } from "@modelcontextprotocol/client";
+import { ContentBlockSchema } from "@modelcontextprotocol/core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ImageContent } from "../llm/types.js";
 import { notifyListeners } from "../shared/listeners.js";
@@ -19,7 +20,6 @@ export type McpAppModelContextState = {
 
 type Snapshot = NonNullable<McpAppModelContextState> & { leased?: boolean };
 type UpdateModelContextParams = { content?: unknown; structuredContent?: unknown };
-// The runtime and exact view lease own the lifetime; neither transcript nor config stores App data.
 const contexts = new WeakMap<SessionMcpRuntime, Map<object, Snapshot>>();
 const listeners = new WeakMap<object, Set<(state: McpAppModelContextState) => void>>();
 
@@ -123,7 +123,6 @@ export function updateMcpAppModelContext(
   return { _meta: { "openai/modelContext": { updateId } } };
 }
 
-/** User attachment removal is optimistic only against the exact rendered revision. */
 export function removeMcpAppModelContextItem(
   runtime: SessionMcpRuntime,
   view: object,
@@ -151,17 +150,15 @@ export function removeMcpAppModelContextItem(
   return getMcpAppModelContext(runtime, view);
 }
 
-/** Keep presentation metadata in the host, never in the next-turn model input. */
 function modelContent(block: ContentBlock): ContentBlock {
   const { _meta: _presentation, ...content } = block;
   if (content.type === "resource") {
     const { _meta: _resourcePresentation, ...resource } = content.resource;
-    return { ...content, resource };
+    content.resource = resource;
   }
   return content;
 }
 
-/** Native user input keeps image bytes out of text while preserving resource and structured data. */
 export function projectMcpAppModelContextInput(
   appContexts: Array<{ content?: ContentBlock[]; structuredContent?: Record<string, unknown> }>,
   imageOffset = 0,
@@ -237,19 +234,16 @@ export function leaseMcpAppModelContextForTurn(params: {
       ? { structuredContent: snapshot.structuredContent }
       : {}),
   }));
-  const input = projectMcpAppModelContextInput(modelContext);
   let committed = false;
   return {
-    // Harness adapters consume these as conversation input, including native image blocks.
     modelContext,
-    ...input,
     assertCurrent: () => {
       params.runtime.assertOwnerCurrent?.();
       if (
         params.runtime.mcpAppModelContextRevoked ||
         snapshots.some(([view, snapshot]) => views?.get(view) !== snapshot)
       ) {
-        throw new Error("MCP App context authority changed before input custody");
+        throw new Error("MCP App context changed before input custody. Start a new turn to retry.");
       }
     },
     commit: () => {

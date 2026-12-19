@@ -1,5 +1,3 @@
-// Browser auth hardening tests cover origin, trusted-proxy, signed-device,
-// bootstrap-token, and scope checks for control UI WebSocket clients.
 import { randomUUID } from "node:crypto";
 import { describe, expect, test } from "vitest";
 import type { WebSocket } from "ws";
@@ -55,13 +53,12 @@ async function writeTrustedProxyBrowserAuthConfig(password?: string) {
     },
     ...(password ? { password } : {}),
   };
-  // The harness otherwise replaces file auth with its default token policy.
   testState.gatewayAuth = auth;
   await writeConfigFile({
     gateway: {
       auth,
       trustedProxies: ["127.0.0.1"],
-      publicOrigin: ALLOWED_BROWSER_ORIGIN,
+      publicOrigin: ALLOWED_BROWSER_ORIGIN + ":443",
     },
   });
 }
@@ -179,16 +176,25 @@ describe("gateway auth browser hardening", () => {
     });
   });
 
-  test("accepts trusted-proxy publicOrigin despite an unused redacted password", async () => {
+  test("advertises browser OAuth through a trusted-proxy publicOrigin despite an unused redacted password", async () => {
     await withTrustedProxyBrowserWs(
       ALLOWED_BROWSER_ORIGIN,
       async (ws) => {
         const payload = await connectOk(ws, {
-          client: TEST_OPERATOR_CLIENT,
-          device: null,
+          client: CONTROL_UI_CLIENT,
+          scopes: ["operator.admin"],
           skipDefaultAuth: true,
+          prePairDevice: true,
+          browserOrigin: ALLOWED_BROWSER_ORIGIN,
         });
-        expect(payload.type).toBe("hello-ok");
+        expect(payload).toMatchObject({
+          type: "hello-ok",
+          auth: { scopes: expect.arrayContaining(["operator.admin"]) },
+          features: {
+            methods: expect.arrayContaining(["mcp.authLogin"]),
+            capabilities: expect.arrayContaining(["session-approval-recipients-v1"]),
+          },
+        });
       },
       REDACTED_SENTINEL,
     );
@@ -316,8 +322,6 @@ describe("gateway auth browser hardening", () => {
             authMode?: unknown;
           };
         };
-        // connectReq scopes are evaluated after auth and unbound-scope clearing, so this assertion
-        // verifies the effective low-privilege session view rather than self-declared client scopes.
         const snapshot = payload.snapshot as
           | { configPath?: unknown; stateDir?: unknown; authMode?: unknown }
           | undefined;

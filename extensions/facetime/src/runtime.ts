@@ -4,11 +4,11 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { PluginRuntime, RuntimeLogger } from "openclaw/plugin-sdk/plugin-runtime";
 import { sleep } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeFaceTimeCallEvent } from "./call-events.js";
-import { FaceTimeCallRegistry } from "./call-lifecycle.js";
 import { resolveFaceTimeConfig, validateFaceTimeConfig, type FaceTimeConfig } from "./config.js";
 import { installFaceTimeDriver } from "./driver-setup.js";
 import { resolveFaceTimeHelperEndpoint } from "./helper-endpoint.js";
 import {
+  DIAL_BUNDLES,
   FaceTimeHelperAmbiguousError,
   FaceTimeHelperUnavailableError,
   readHelperResults,
@@ -33,14 +33,13 @@ import { terminateExactCarrierProcesses } from "./runtime-carrier-process.js";
 import {
   reconcilePendingFaceTimeCarrier,
   hasDialHelperConfirmation,
-  OUTBOUND_DIAL_HELPER_BUNDLES,
   OUTBOUND_RECONCILE_ATTEMPTS,
   OUTBOUND_RECONCILE_INTERVAL_MS,
   retainOutboundDialHelperPeers,
   readOutboundCallUUID,
   readOutboundProxyIdentifier,
 } from "./runtime-helper-results.js";
-import type { ActiveFaceTimeCall, FaceTimeRuntimeStatus } from "./runtime-state.js";
+import { FaceTimeCallRegistry, type FaceTimeRuntimeStatus } from "./runtime-state.js";
 import { buildFaceTimeRuntimeStatus } from "./runtime-status.js";
 import { runFaceTimeSetup, type FaceTimeSetupReport } from "./setup.js";
 
@@ -75,9 +74,9 @@ export async function createFaceTimeRuntime(params: {
     throw new Error(`Invalid facetime config: ${validation.errors.join("; ")}`);
   }
 
-  const calls = new FaceTimeCallRegistry<ActiveFaceTimeCall>();
+  const calls = new FaceTimeCallRegistry();
   const pendingDialStore = new PendingFaceTimeDialStore(
-    params.runtime.state.openKeyedStore({
+    params.runtime.state.openKeyedStoreV2({
       namespace: "pending-dial",
       maxEntries: 1,
       overflowPolicy: "reject-new",
@@ -169,7 +168,6 @@ export async function createFaceTimeRuntime(params: {
           persist: persistOutboundCallPending,
           clear: () => clearOutboundCallPending(pending.dialID),
         });
-        // Cancellation is retained intent; discovering a late carrier cannot restore consent.
         if (outboundCallPending === pending && pending.delivery === "cancelling") {
           await cancelPendingOutboundCall();
         }
@@ -207,8 +205,7 @@ export async function createFaceTimeRuntime(params: {
           }
         }),
       );
-    }, OUTBOUND_RECONCILE_DELAY_MS);
-    outboundReconcileTimer.unref?.();
+    }, OUTBOUND_RECONCILE_DELAY_MS).unref();
   };
   const cancelPendingOutboundCall = async (): Promise<
     | {
@@ -241,8 +238,7 @@ export async function createFaceTimeRuntime(params: {
       .finally(scheduleOutboundReconciliation);
     const helperResults = readHelperResults(result);
     const cancelled = helperResults.some((entry) => entry.cancelled === true);
-    const helpersContacted =
-      typeof result.helpersContacted === "number" ? result.helpersContacted : helperResults.length;
+    const helpersContacted = result.helpersContacted ?? helperResults.length;
     const definitivelyAbsent =
       helperResults.length === helpersContacted &&
       hasDialHelperConfirmation(helperResults) &&
@@ -254,7 +250,6 @@ export async function createFaceTimeRuntime(params: {
     callUUID = replyCallUUID ?? callUUID;
     if (outboundCallPending === pending) {
       retainOutboundDialHelperPeers(outboundCarrierPeers, result);
-      // Native events may replace the carrier while cancellation is in flight.
       retainFaceTimeDialCallUUID(pending, replyCallUUID);
       await persistOutboundCallPending();
     }
@@ -273,7 +268,7 @@ export async function createFaceTimeRuntime(params: {
       }
       const outboundIdentity = normalizeFaceTimeOutboundIdentityEvent(message);
       if (outboundIdentity && outboundCallPending?.dialID === outboundIdentity.data.dial_id) {
-        if (OUTBOUND_DIAL_HELPER_BUNDLES.has(peer.bundleIdentifier)) {
+        if (DIAL_BUNDLES.has(peer.bundleIdentifier)) {
           outboundCarrierPeers.set(peer.processId, peer);
         }
         retainFaceTimeDialCallUUID(outboundCallPending, outboundIdentity.data.call_uuid);
@@ -308,13 +303,9 @@ export async function createFaceTimeRuntime(params: {
       if (stopping || calls.size === 0) {
         return;
       }
-      // The helper socket is the only carrier control path. Keep the process tap
-      // and route monitor alive until the helper reconnects or the call ends.
       params.logger.warn(
         "[facetime] carrier helper disconnected during a call; retaining audio safety bridge",
       );
-      // Call events do not identify which helper owns the carrier. Another
-      // app's remaining socket cannot prove control of this call is intact.
       for (const call of calls.values()) {
         void attemptCarrierHangup(call, "helper-disconnected");
       }
@@ -403,7 +394,7 @@ export async function createFaceTimeRuntime(params: {
       const request = resolveFaceTimeDialRequest({
         handle: dialParams.handle,
         mode: dialParams.mode,
-        ownerHandles: config.ownerHandles,
+        allowedCallers: config.allowedCallers,
       });
       const dialID = randomUUID();
       const requestedAt = new Date().toISOString();
@@ -438,8 +429,6 @@ export async function createFaceTimeRuntime(params: {
           if (pending.delivery !== "cancelling") {
             pending.delivery = "accepted";
           }
-          // The helper can emit native identity before its action reply arrives.
-          // A reply without identity must not erase that earlier exact match.
           if (callUUID) {
             retainFaceTimeDialCallUUID(outboundCallPending, callUUID);
           }
@@ -452,8 +441,6 @@ export async function createFaceTimeRuntime(params: {
         if (pending.delivery === "cancelling") {
           throw new Error("outbound FaceTime dial was cancelled before helper acknowledgement");
         }
-        // TelephonyUtilities may accept the dial before assigning a UUID. The
-        // later outgoing status event owns correlation in that normal state.
         return result;
       })();
       outboundDialInFlight = dialPromise;
@@ -463,8 +450,6 @@ export async function createFaceTimeRuntime(params: {
         if (!helperStarted) {
           throw error;
         }
-        // Only local unavailability proves the command was never sent. Native
-        // errors can follow carrier creation, so they still require reconciliation.
         if (error instanceof FaceTimeHelperUnavailableError) {
           if (outboundCallPending === pending && pending.delivery !== "cancelling") {
             await clearOutboundCallPending();
@@ -524,8 +509,6 @@ export async function createFaceTimeRuntime(params: {
             };
           }
         }
-        // The helper emits active status before acknowledging the dial. Let
-        // that async event handler finish registering the call, then re-read.
         for (let attempt = 0; attempt < OUTBOUND_RECONCILE_ATTEMPTS && !call; attempt += 1) {
           call = findCall();
           if (!call && attempt + 1 < OUTBOUND_RECONCILE_ATTEMPTS) {
@@ -550,11 +533,7 @@ export async function createFaceTimeRuntime(params: {
     },
     async setup() {
       const preflight = runPreflight();
-      // Setup overlaps the live loopback with static checks. Observe failures
-      // immediately, then let runFaceTimeSetup surface the same rejection.
       void preflight.catch(() => undefined);
-      // Refresh after preflight because helper injection can finish while the
-      // live loopback runs. A failed preflight is reported by setup itself.
       const runtimeStatus = preflight.then(
         () => readStatus(),
         () => readStatus(),
@@ -581,9 +560,6 @@ export async function createFaceTimeRuntime(params: {
           "Cannot install the FaceTime audio driver during an active or pending call",
         );
       }
-      // Hold this gate across the build and administrator prompt. Dial and
-      // auto-answer consult it before claiming a call, so Core Audio cannot be
-      // restarted underneath a newly managed call.
       driverInstall = {
         phase: "installing",
         startedAt: new Date().toISOString(),
@@ -633,7 +609,6 @@ export async function createFaceTimeRuntime(params: {
       driverInstallAbortController?.abort();
       await driverInstallTask;
       await pendingDialStore.settle();
-      // Join local publication too: the native queue can settle before it forgets the deleted dial.
       await pendingClearSettlement;
       let cleanupError: Error | undefined;
       let pendingCleanupError: Error | undefined;
@@ -662,7 +637,7 @@ export async function createFaceTimeRuntime(params: {
                   outboundCallPending !== shutdownPending ||
                   shutdownPending.ownerEpoch !== pendingEpoch
                 ) {
-                  throw new Error("pending FaceTime dial changed during fail-closed shutdown");
+                  throw new Error("pending FaceTime dial changed during shutdown");
                 }
               },
             });
@@ -686,7 +661,6 @@ export async function createFaceTimeRuntime(params: {
       await helperSupervisor.stop();
       await helper.stop();
       helperStopped = true;
-      // Failed carrier cleanup leaves startup waiting for closure; report that failure.
       if (!cleanupError) {
         while (pendingOperations.size > 0) {
           await Promise.allSettled(pendingOperations);

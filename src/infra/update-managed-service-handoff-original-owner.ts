@@ -17,7 +17,15 @@ export type ManagedHandoffOriginalAdmission = {
   original: ManagedHandoffLease;
 };
 
-/** Validate the unchanged acquisition object, never a decoded or copied row. */
+export function managedHandoffOriginalGeneration({
+  key,
+  owner,
+  payload,
+  updatedAt,
+}: ManagedHandoffLease) {
+  return { key, owner, payload, updatedAt };
+}
+
 export function readManagedHandoffOriginalAdmission(
   original: ManagedHandoffLease,
   admissions: WeakMap<ManagedHandoffLease, ManagedHandoffOriginalAdmission>,
@@ -46,8 +54,6 @@ export function readManagedHandoffOriginalAdmission(
   return receipt;
 }
 
-/** Generic release, rebind and process-death reclamation cannot erase a bound
- * original generation or remove its cancellation protocol. */
 export function hasOriginalUpdateExecutorCustody(
   lease: ManagedHandoffLease,
   action: ManagedHandoffLeaseAction = lease.action,
@@ -63,18 +69,11 @@ export function hasOriginalUpdateExecutorCustody(
   );
 }
 
-/** Query existing native lineage, not a second authority registry. Top-level
- * occupied slots are not child-name aliases and must settle before generation changes. */
 export function readOriginalUpdateDependents(
   lease: ManagedHandoffLease,
   db: HandoffDatabase,
 ): string[] {
-  const original = {
-    key: lease.key,
-    owner: lease.owner,
-    payload: lease.payload,
-    updatedAt: lease.updatedAt,
-  };
+  const original = managedHandoffOriginalGeneration(lease);
   return executeSqliteQuerySync(
     db,
     leaseQueries(db).selectFrom("managed_update_handoffs").select(["install_root", "payload_json"]),

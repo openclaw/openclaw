@@ -1,17 +1,29 @@
 import type { AgentEvent } from "../../../../packages/gateway-protocol/src/schema/agent.js";
 import type { AgentActivityItem } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
-// Leaf contract for the tool-stream lane: the host-state shape and event
-// payload types shared by tool-stream, its status/preamble modules, and the
-// chat state owners. Keep this module import-light so the lane stays acyclic.
+import type { ContextHandoffFact } from "../../../../src/shared/context-handoff-fact.js";
+import type { WidgetInputPreview } from "../../../../src/shared/widget-input-preview.js";
 import type {
   ChatGuardianNotice,
   ChatQueueItem,
   ChatStreamSegment,
+  LiveToolOutput,
 } from "../../lib/chat/chat-types.ts";
 import type { DiffStat } from "../../lib/chat/tool-call-diff.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import type { UiSessionDefaultsHost } from "../../lib/sessions/session-key.ts";
 import type { ChatRunStartupState } from "./chat-run-startup.ts";
+
+export type ChatReasoning = {
+  runId: string;
+  items: ChatReasoningItem[];
+};
+
+type ChatReasoningItem = {
+  itemId: string;
+  text: string;
+  startedAt: number;
+  receipt?: { runId: string; messageId: string; persisted?: true };
+};
 
 export type AgentEventPayload = AgentEvent & {
   sessionKey?: string;
@@ -23,27 +35,28 @@ export type ToolStreamEntry = {
   toolCallId: string;
   parentToolCallId?: string;
   runId: string;
-  sessionKey?: string;
   name: string;
   args?: unknown;
   output?: string;
-  /** Structured result details (e.g. edit diff) captured from the result event. */
+  liveOutput?: LiveToolOutput;
   details?: unknown;
-  /** Monotonic edit counts received while the tool arguments stream. */
   liveDiffStat?: DiffStat;
+  widgetInputPreview?: WidgetInputPreview;
+  widgetLeadingTextSeq?: number;
+  widgetInputClosed?: boolean;
+  widgetInputCompleted?: boolean;
   isError?: boolean;
   exitCode?: number;
-  /** True once a result event landed, even when the output text is empty. */
   resultReceived?: boolean;
+  resultTimestamp?: number;
   startedAt: number;
   receivedAt: number;
-  /** User boundaries observed while this live tool belonged to the active run. */
-  afterBoundaryRunId?: string;
-  boundaryRunId?: string;
+  afterUserSendId?: string;
   message: Record<string, unknown>;
+  messageDirty?: boolean;
 };
 
-export type RunOutputUsage = { outputTokens: number; seq: number };
+export type RunOutputUsage = { outputTokens: number | null; seq: number };
 
 export type ProviderPolicyNotice = {
   runId: string;
@@ -57,11 +70,16 @@ export type CompactionStatus = {
   phase: "active" | "retrying" | "complete";
   runId: string | null;
   itemId?: string;
+  manualOperation?: true;
   startedAt: number | null;
   completedAt: number | null;
 };
 
+/** The switch view the run's request was sent, until a saved reply records it. */
+export type ChatContextHandoff = ContextHandoffFact & { runId: string; sentAt: number };
+
 export type FallbackStatus = {
+  requestedFastMode?: import("../../api/types.ts").FastMode;
   phase?: "active" | "cleared";
   selected: string;
   active: string;
@@ -72,22 +90,24 @@ export type FallbackStatus = {
 };
 
 export type WaitingApprovalStatus = {
-  approvalId: string;
-  toolCallId: string | null;
   runId: string;
+  observedInSnapshot?: true;
 };
 
 export type ToolStreamHost = {
   sessionKey: string;
+  inlineCommandPresentation?: import("./chat-inline-command-presentation.ts").InlineCommandDisclosurePolicy;
+  settings?: { chatInlineCommands?: boolean };
   assistantAgentId?: string | null;
   agentsList?: UiSessionDefaultsHost["agentsList"];
-  hello?: { snapshot?: unknown } | null;
+  hello?: UiSessionDefaultsHost["hello"];
   chatRunId: string | null;
   chatQueue?: readonly ChatQueueItem[];
   chatMessages?: unknown[];
   chatRunUsageById?: Map<string, RunOutputUsage>;
   chatStream: string | null;
   chatStreamStartedAt: number | null;
+  chatReasoning?: ChatReasoning | null;
   chatRunStartup?: ChatRunStartupState | null;
   chatStreamSegments: ChatStreamSegment[];
   toolStreamById: Map<string, ToolStreamEntry>;
@@ -100,14 +120,28 @@ export type ToolStreamHost = {
   compactionClearTimer?: number | null;
   fallbackStatus?: FallbackStatus | null;
   fallbackClearTimer?: number | null;
-  toolStreamSyncTimer: number | null;
+  chatContextHandoff?: ChatContextHandoff | null;
+  toolStreamSyncTimer?: number | null;
+  toolStreamPublishedAt?: number;
+  toolStreamStructureChanged?: boolean;
   knownAgentRunIds?: Set<string>;
   waitingApprovalStatuses?: Map<string, WaitingApprovalStatus>;
   waitingApprovalResolvedIds?: Set<string>;
-  requestUpdate?: () => void;
   sessions: Pick<SessionCapability, "reconcileMutation">;
 };
 
-export type LiveToolStreamState = Partial<
-  Pick<ToolStreamHost, "toolStreamById" | "toolStreamOrder">
+export type LiveToolStreamState = Pick<ToolStreamHost, "toolStreamById" | "toolStreamOrder">;
+
+export type ToolStreamState = Pick<
+  ToolStreamHost,
+  | "toolStreamById"
+  | "toolStreamOrder"
+  | "chatToolMessages"
+  | "chatStreamSegments"
+  | "activityEventSeqById"
+  | "knownAgentRunIds"
+  | "waitingApprovalStatuses"
+  | "toolStreamPublishedAt"
+  | "toolStreamSyncTimer"
+  | "toolStreamStructureChanged"
 >;

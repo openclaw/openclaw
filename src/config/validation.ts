@@ -1,5 +1,7 @@
-// Owns core preparation and sync/async orchestration for config validation.
-import { listChannelIdsForOwnershipMigration } from "../plugins/channel-presence-policy.js";
+import {
+  listChannelIdsForOwnershipMigration,
+  listChannelIdsForOwnershipMigrationAsync,
+} from "../plugins/channel-presence-policy.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import { attachAgentListProjection } from "./agent-list-projection.js";
 import { omitDeferredPluginMigrationConfig } from "./deferred-plugin-migration-config.js";
@@ -12,7 +14,6 @@ import {
   validatePreparedConfigWithPlugins,
   type ValidateConfigWithPluginsParams,
 } from "./validation-plugin-rules.js";
-import type { PreparedPluginSchemaValidations } from "./validation-prepared.js";
 import type {
   PreparedConfigValidationPluginMetadata,
   ValidateConfigWithPluginsResult,
@@ -30,6 +31,8 @@ export type ValidateConfigWithPluginsAsyncParams = Omit<
   ) => Promise<PreparedConfigValidationPluginMetadata>;
 };
 
+class PluginMetadataRequired extends Error {}
+
 export function validateConfigObjectWithPlugins(
   raw: unknown,
   params?: ValidateConfigWithPluginsParams,
@@ -44,7 +47,6 @@ export async function validateConfigObjectWithPluginsAsync(
   return validateConfigObjectWithPluginsAsyncInternal(raw, params, false);
 }
 
-/** Explicit validation prepares source facts without changing ordinary snapshot reads. */
 export async function validateConfigObjectWithStrictFactsAsync(
   raw: unknown,
   params: ValidateConfigWithPluginsAsyncParams,
@@ -62,42 +64,52 @@ async function validateConfigObjectWithPluginsAsyncInternal(
   if (!prepared.ok) {
     return prepared.result;
   }
-  if (validationParams.pluginValidation === "core-only") {
+  if (validationParams.pluginValidation === "core-only" && !prepareStrictValidation) {
     return finishConfigObjectWithPlugins(prepared, validationParams, true);
   }
-  // Raw-reference checks and parsed defaults must describe the same input after the await.
   const pending: PreparedConfigWithPlugins = {
     ok: true,
     migrated: cloneConfigWithResolutionFacts(prepared.migrated),
     parsedConfig: prepared.parsedConfig,
   };
-  const metadata = await loadPluginMetadataSnapshotAsync(pending.parsedConfig);
-  const strictConfig = prepareStrictValidation
-    ? cloneConfigWithResolutionFacts(pending.parsedConfig)
-    : undefined;
-  const schemaValidations: PreparedPluginSchemaValidations | undefined = strictConfig
-    ? new Map()
-    : undefined;
-  const preparedParams = { ...validationParams, pluginMetadataSnapshot: metadata };
-  const result = finishConfigObjectWithPlugins(
-    pending,
-    preparedParams,
-    true,
-    metadata.installedPluginRecordIds,
-    schemaValidations,
-  );
-  if (!result.ok || !strictConfig) {
-    return result;
+  const validate = (metadata?: PreparedConfigValidationPluginMetadata) => {
+    const parsedConfig = cloneConfigWithResolutionFacts(pending.parsedConfig);
+    const strictConfig = prepareStrictValidation
+      ? cloneConfigWithResolutionFacts(parsedConfig)
+      : undefined;
+    const preparedParams = {
+      ...validationParams,
+      pluginMetadataSnapshot: metadata,
+      loadPluginMetadataSnapshot: () => {
+        throw new PluginMetadataRequired();
+      },
+    };
+    const result = finishConfigObjectWithPlugins(
+      { ...pending, parsedConfig },
+      preparedParams,
+      true,
+      metadata?.installedPluginRecordIds,
+    );
+    if (!result.ok || !strictConfig) {
+      return result;
+    }
+    const strict = validatePreparedConfigWithPlugins(pending.migrated, strictConfig, {
+      ...preparedParams,
+      applyDefaults: false,
+      pluginValidation: validationParams.pluginValidation === "core-only" ? "core-only" : "full",
+      semanticValidation: "strict",
+      installedPluginRecordIds: metadata?.installedPluginRecordIds,
+    });
+    return { ...result, strictIssues: strict.ok ? [] : strict.issues };
+  };
+  try {
+    return validate();
+  } catch (error) {
+    if (!(error instanceof PluginMetadataRequired)) {
+      throw error;
+    }
   }
-  const strict = validatePreparedConfigWithPlugins(pending.migrated, strictConfig, {
-    ...preparedParams,
-    applyDefaults: false,
-    pluginValidation: "full",
-    semanticValidation: "strict",
-    installedPluginRecordIds: metadata.installedPluginRecordIds,
-    schemaValidations,
-  });
-  return { ...result, strictIssues: strict.ok ? [] : strict.issues };
+  return validate(await loadPluginMetadataSnapshotAsync(pending.parsedConfig));
 }
 
 export function validateConfigObjectRawWithPlugins(
@@ -140,9 +152,6 @@ function prepareConfigObjectWithPlugins(
   if (!base.ok) {
     return { ok: false, result: { ok: false, issues: base.issues, warnings: [] } };
   }
-  // Validate before cloning so malformed deep values return schema errors. Zod
-  // retains nested z.unknown() references; isolate them before runtime path expansion
-  // and restore the non-enumerable roster projection that structuredClone omits.
   const parsedConfig = attachAgentListProjection(cloneConfigWithResolutionFacts(base.config));
   return { ok: true, migrated, parsedConfig };
 }
@@ -152,13 +161,11 @@ function finishConfigObjectWithPlugins(
   params: ValidateConfigWithPluginsParams | undefined,
   applyDefaults: boolean,
   installedPluginRecordIds?: ReadonlySet<string>,
-  schemaValidations?: PreparedPluginSchemaValidations,
 ): ValidateConfigWithPluginsResult {
   return validatePreparedConfigWithPlugins(migrated, parsedConfig, {
     ...params,
     applyDefaults,
     installedPluginRecordIds,
-    schemaValidations,
     pluginValidation: params?.pluginValidation ?? "full",
     semanticValidation: params?.semanticValidation ?? "runtime",
   });
@@ -181,10 +188,25 @@ export function materializeLegacyAgentOwnershipForActiveChannelsResult(
     ...(manifestRecords ? { manifestRecords } : {}),
   });
   return materializeLegacyDefaultAgentRoles(config, legacyDefaultAgentId, {
+    ...options,
     ambientChannelIds,
     env,
-    homedir: options?.homedir,
-    materializeSessionStore: options?.materializeSessionStore,
-    materializeWorkspace: options?.materializeWorkspace,
+  });
+}
+
+export async function materializeLegacyAgentOwnershipForActiveChannelsResultAsync(
+  ...[config, legacyDefaultAgentId, env, manifestRecords, options]: Parameters<
+    typeof materializeLegacyAgentOwnershipForActiveChannelsResult
+  >
+): Promise<ReturnType<typeof materializeLegacyDefaultAgentRoles>> {
+  const ambientChannelIds = await listChannelIdsForOwnershipMigrationAsync({
+    config,
+    env,
+    ...(manifestRecords ? { manifestRecords } : {}),
+  });
+  return materializeLegacyDefaultAgentRoles(config, legacyDefaultAgentId, {
+    ...options,
+    ambientChannelIds,
+    env,
   });
 }

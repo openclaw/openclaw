@@ -2,7 +2,7 @@ import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { styleHealthChannelLine } from "../../packages/terminal-core/src/health-style.js";
 import { isRich } from "../../packages/terminal-core/src/theme.js";
 import { resolveChannelDefaultAccountId } from "../channels/plugins/helpers.js";
-import { listReadOnlyChannelPluginsForConfig } from "../channels/plugins/read-only.js";
+import { listReadOnlyChannelPluginsForConfigAsync } from "../channels/plugins/read-only.js";
 import { probeGatewayStatus } from "../cli/daemon-cli/probe.js";
 import { DEFAULT_RESTART_HEALTH_TIMEOUT_MS } from "../cli/daemon-cli/restart-health.constants.js";
 import { withProgress } from "../cli/progress.js";
@@ -26,7 +26,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { formatExactDuration } from "../infra/format-time/format-duration-exact.js";
 import { formatDurationCompact } from "../infra/format-time/format-duration.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { buildChannelAccountBindings, resolvePreferredAccountId } from "../routing/bindings.js";
+import { buildChannelAccountBindings } from "../routing/bindings.js";
 import { ExitError, type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import { waitForGatewayDiagnostic } from "./gateway-diagnostic-readiness.js";
 import {
@@ -41,6 +41,7 @@ import {
   formatConfigReloadHealthLine,
   formatContextEngineHealthLine,
   formatDeliveryQueueHealthLine,
+  formatDeliveryQueueHistoryLine,
   formatHealthChannelLines,
 } from "./health-format.js";
 import { logGatewayConnectionDetails } from "./status.gateway-connection.js";
@@ -63,6 +64,7 @@ export async function emitReachableGatewayAuthDiagnostic(params: {
   ignoreEnvUrlOverride?: boolean;
   localPortOverride?: number;
   json?: boolean;
+  signal?: AbortSignal;
 }): Promise<boolean> {
   const directRateLimit = gatewayConnectErrorWasRateLimited(params.error);
   if (!directRateLimit && !isGatewayHealthAuthUnavailableError(params.error)) {
@@ -70,27 +72,29 @@ export async function emitReachableGatewayAuthDiagnostic(params: {
   }
   let rateLimited = directRateLimit;
   if (!directRateLimit) {
-    const details = await buildGatewayProbeConnectionDetails({
-      config: params.config,
-      token: params.token,
-      password: params.password,
-      ignoreEnvUrlOverride: params.ignoreEnvUrlOverride,
-      localPortOverride: params.localPortOverride,
-    });
-    const probe = await probeGatewayStatus({
-      url: details.url,
-      token: params.token,
-      password: params.password,
-      tlsFingerprint: details.tlsFingerprint,
-      preauthHandshakeTimeoutMs: details.preauthHandshakeTimeoutMs,
-      timeoutMs: params.timeoutMs ?? DEFAULT_RESTART_HEALTH_TIMEOUT_MS,
-      config: params.config,
-      json: params.json,
-    });
-    if (!gatewayProbeResultSawGateway(probe)) {
-      return false;
+    try {
+      const details = await buildGatewayProbeConnectionDetails(params);
+      const probe = await probeGatewayStatus({
+        url: details.url,
+        token: params.token,
+        password: params.password,
+        tlsFingerprint: details.tlsFingerprint,
+        preauthHandshakeTimeoutMs: details.preauthHandshakeTimeoutMs,
+        timeoutMs: params.timeoutMs ?? DEFAULT_RESTART_HEALTH_TIMEOUT_MS,
+        config: params.config,
+        json: params.json,
+        signal: params.signal,
+      });
+      if (!gatewayProbeResultSawGateway(probe)) {
+        return false;
+      }
+      rateLimited = gatewayProbeResultWasRateLimited(probe);
+    } catch (error) {
+      if (params.signal?.aborted) {
+        return true;
+      }
+      throw error;
     }
-    rateLimited = gatewayProbeResultWasRateLimited(probe);
   }
   const diagnostic = rateLimited
     ? buildRateLimitedHealthDiagnostic(directRateLimit ? params.error : undefined)
@@ -102,6 +106,19 @@ export async function emitReachableGatewayAuthDiagnostic(params: {
     params.runtime.log(diagnostic.error.message);
   }
   params.runtime.exit(1);
+  return true;
+}
+
+export function emitGatewayHealthErrorJson(error: unknown, runtime: RuntimeEnv): boolean {
+  const payload =
+    formatGatewayAuthErrorJson(error) ??
+    formatGatewayClientRequestErrorJson(error) ??
+    formatGatewayTransportErrorJson(error);
+  if (!payload) {
+    return false;
+  }
+  writeRuntimeJson(runtime, payload);
+  runtime.exit(1);
   return true;
 }
 
@@ -133,11 +150,11 @@ export async function healthCommand(
     password?: string;
     ignoreEnvUrlOverride?: boolean;
     localPortOverride?: number;
+    signal?: AbortSignal;
   },
   runtime: RuntimeEnv,
 ) {
   const cfg = opts.config ?? (await readNonObservingHealthConfig());
-  // Always query the running gateway; do not open a direct Baileys socket here.
   let summary: HealthSummary;
   try {
     const remainingMs = await waitForGatewayDiagnostic({ ...opts, config: cfg }, runtime);
@@ -153,7 +170,10 @@ export async function healthCommand(
       async () =>
         await callGateway<HealthSummary>({
           method: "health",
-          params: opts.verbose ? { probe: true } : undefined,
+          params: {
+            includeSessionMaintenanceWarnings: true,
+            ...(opts.verbose ? { probe: true } : {}),
+          },
           timeoutMs: remainingMs,
           config: cfg,
           token: opts.token,
@@ -161,39 +181,40 @@ export async function healthCommand(
           sharedStateMode: "read-only",
           ignoreEnvUrlOverride: opts.ignoreEnvUrlOverride,
           localPortOverride: opts.localPortOverride,
+          signal: opts.signal,
         }),
     );
   } catch (error) {
+    if (opts.signal?.aborted) {
+      return;
+    }
     if (
       await emitReachableGatewayAuthDiagnostic({
+        ...opts,
         error,
         config: cfg,
         runtime,
-        timeoutMs: opts.timeoutMs,
-        token: opts.token,
-        password: opts.password,
-        ignoreEnvUrlOverride: opts.ignoreEnvUrlOverride,
-        localPortOverride: opts.localPortOverride,
-        json: opts.json,
       })
     ) {
       return;
     }
-    if (opts.json) {
-      const payload =
-        formatGatewayAuthErrorJson(error) ??
-        formatGatewayClientRequestErrorJson(error) ??
-        formatGatewayTransportErrorJson(error);
-      if (payload) {
-        writeRuntimeJson(runtime, payload);
-        runtime.exit(1);
-        return;
-      }
+    if (opts.json && emitGatewayHealthErrorJson(error, runtime)) {
+      return;
     }
     throw error;
   }
+  if (opts.signal?.aborted) {
+    return;
+  }
   if (opts.json) {
     writeRuntimeJson(runtime, summary);
+    return;
+  }
+  for (const warning of summary.sessionMaintenanceWarnings ?? []) {
+    runtime.log(`Session maintenance: ${warning}`);
+  }
+  if (summary.ts === 0) {
+    runtime.log(info("Gateway health diagnostics are still pending."));
   } else {
     const debugEnabled = isDiagnosticFlagEnabled("health", cfg);
     const rich = isRich();
@@ -214,14 +235,9 @@ export async function healthCommand(
     const localAgents = resolveHealthAgentOrder(cfg);
     const defaultAgentId = summary.defaultAgentId ?? localAgents.defaultAgentId;
     const agents = Array.isArray(summary.agents) ? summary.agents : [];
-    const resolvedAgents =
-      agents.length > 0 ? agents : await buildHealthAgentSummaries(cfg, localAgents);
-    const displayAgents =
-      opts.verbose || !defaultAgentId
-        ? resolvedAgents
-        : resolvedAgents.filter((agent) => agent.agentId === defaultAgentId);
+    const collectLocalAgents = agents.length === 0 && localAgents.ordered.length > 0;
     const channelBindings = buildChannelAccountBindings(cfg);
-    const displayPlugins = listReadOnlyChannelPluginsForConfig(cfg, {
+    const displayPlugins = await listReadOnlyChannelPluginsForConfigAsync(cfg, {
       includeSetupFallbackPlugins: false,
     });
     if (debugEnabled) {
@@ -273,6 +289,54 @@ export async function healthCommand(
         runtime.log(`  ${channelId}: ${probes.join(", ") || "(none)"}`);
       }
     }
+    const selfIdAccounts = [];
+    for (const plugin of displayPlugins) {
+      const channelSummary = summary.channels?.[plugin.id];
+      if (channelSummary?.linked !== true || !plugin.status?.logSelfId) {
+        continue;
+      }
+      const boundAccounts = defaultAgentId
+        ? (channelBindings.get(plugin.id)?.get(defaultAgentId) ?? [])
+        : [];
+      const accountIds = plugin.config.listAccountIds(cfg);
+      const defaultAccountId = resolveChannelDefaultAccountId({
+        plugin,
+        cfg,
+        accountIds,
+      });
+      const accountId = boundAccounts[0] ?? defaultAccountId;
+      const accountContext = await resolveHealthAccountContext({
+        plugin,
+        cfg,
+        accountId,
+      });
+      if (
+        accountContext.probeAccount === undefined ||
+        !accountContext.enabled ||
+        accountContext.configured !== true ||
+        accountContext.diagnostics.length > 0
+      ) {
+        continue;
+      }
+      selfIdAccounts.push({
+        channelId: plugin.id,
+        accountId,
+        account: accountContext.probeAccount,
+        logSelfId: plugin.status.logSelfId.bind(plugin.status),
+      });
+    }
+    const resolvedAgents = collectLocalAgents
+      ? await buildHealthAgentSummaries(cfg, localAgents)
+      : agents;
+    const displayDefaultAgentId =
+      collectLocalAgents && defaultAgentId
+        ? (resolvedAgents.find((agent) => agent.agentId === defaultAgentId) ?? resolvedAgents[0])
+            ?.agentId
+        : defaultAgentId;
+    const displayAgents =
+      opts.verbose || !displayDefaultAgentId
+        ? resolvedAgents
+        : resolvedAgents.filter((agent) => agent.agentId === displayDefaultAgentId);
     const accountIdsByChannel = (() => {
       if (opts.verbose) {
         return undefined;
@@ -300,6 +364,7 @@ export async function healthCommand(
       formatEventLoopHealthLine,
       formatContextEngineHealthLine,
       formatDeliveryQueueHealthLine,
+      formatDeliveryQueueHistoryLine,
       formatConfigReloadHealthLine,
     ]) {
       const line = formatLine(summary);
@@ -307,52 +372,17 @@ export async function healthCommand(
         runtime.log(styleHealthChannelLine(line, rich));
       }
     }
-    for (const plugin of displayPlugins) {
-      const channelSummary = summary.channels?.[plugin.id];
-      if (!channelSummary || channelSummary.linked !== true) {
-        continue;
-      }
-      if (!plugin.status?.logSelfId) {
-        continue;
-      }
-      const boundAccounts = defaultAgentId
-        ? (channelBindings.get(plugin.id)?.get(defaultAgentId) ?? [])
-        : [];
-      const accountIds = plugin.config.listAccountIds(cfg);
-      const defaultAccountId = resolveChannelDefaultAccountId({
-        plugin,
-        cfg,
-        accountIds,
-      });
-      const accountId = resolvePreferredAccountId({
-        defaultAccountId,
-        boundAccounts,
-      });
-      const accountContext = await resolveHealthAccountContext({
-        plugin,
-        cfg,
-        accountId,
-      });
-      if (
-        accountContext.probeAccount === undefined ||
-        !accountContext.enabled ||
-        accountContext.configured !== true
-      ) {
-        continue;
-      }
-      if (accountContext.diagnostics.length > 0) {
-        continue;
-      }
+    for (const { channelId, accountId, account, logSelfId } of selfIdAccounts) {
       try {
-        plugin.status.logSelfId({
-          account: accountContext.probeAccount,
+        logSelfId({
+          account,
           cfg,
           runtime,
           includeChannelPrefix: true,
         });
       } catch (error) {
         const details = {
-          channel: plugin.id,
+          channel: channelId,
           accountId,
           error: formatErrorMessage(error),
         };
@@ -388,7 +418,6 @@ export async function healthCommand(
       const label = agentId ? `Session store (${agentId})` : "Session store";
       runtime.log(info(`${label}: ${sessions.path} (${sessions.count} entries)`));
       for (const { key, age } of sessions.recent) {
-        // A remote Gateway owns these ages; the CLI clock may differ.
         runtime.log(
           `- ${key} (${age === null ? "no activity" : `${Math.round(age / 60000)}m ago`})`,
         );
@@ -397,11 +426,6 @@ export async function healthCommand(
   }
 }
 
-/**
- * Runs `healthCommand` inside a host flow (wizard/onboard/doctor). The command's
- * CLI-style `runtime.exit(1)` diagnostic paths surface as a thrown `ExitError`,
- * so the host reports the failure and keeps running instead of dying mid-flow.
- */
 export async function healthCommandNonExiting(
   opts: Parameters<typeof healthCommand>[0],
   runtime: RuntimeEnv,

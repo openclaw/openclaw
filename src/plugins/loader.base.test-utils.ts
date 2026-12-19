@@ -1,16 +1,17 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { applyBootstrapHookOverrides } from "../agents/bootstrap-hooks.js";
+import { resolveBootstrapFilesForRun } from "../agents/bootstrap-files.js";
 import { getRegisteredAgentHarness } from "../agents/harness/registry.js";
-import type { WorkspaceBootstrapFile } from "../agents/workspace.js";
 import { resolveConfigEnvVars } from "../config/env-substitution.js";
 import { applyPluginAutoEnable } from "../config/plugin-auto-enable.js";
 import { getContextEngineRegistration } from "../context-engine/registry.js";
+import { createGatewayRequestContext } from "../gateway/server-request-context.js";
+import { makeContextParams } from "../gateway/server-request-context.test-support.js";
 import {
   clearInternalHooks,
   createInternalHookEvent,
-  getRegisteredEventKeys,
+  hasInternalHookListeners,
   triggerInternalHook,
 } from "../hooks/internal-hooks.js";
 import { withEnv } from "../test-utils/env.js";
@@ -18,7 +19,6 @@ import { clearPluginCommands } from "./command-registry-state.js";
 import { getPluginCommandSpecs } from "./command-specs.js";
 import { setCurrentPluginMetadataSnapshot } from "./current-plugin-metadata.test-support.js";
 import { getGlobalHookRunner, resetGlobalHookRunner } from "./hook-runner-global.js";
-// Imported by loader.test.ts to keep its mocked suite in one Vitest module graph.
 import { refreshPersistedInstalledPluginIndex } from "./installed-plugin-index-store-write.js";
 import {
   clearPluginInteractiveHandlers,
@@ -35,6 +35,8 @@ import {
   writePluginMetadata,
 } from "./loader.test-fixtures.js";
 import {
+  writeSimplePlugin,
+  loadAllowedPlugin,
   cachedBundledTelegramDir,
   channelPluginSource,
   listRegisteredAgentHarnessIdsForTest,
@@ -72,24 +74,16 @@ afterAll(globalAfterAll1);
 describe("loadOpenClawPlugins", () => {
   it("emits loader startup trace timings for normal plugin load and register", () => {
     useNoBundledPlugins();
-    const plugin = writePlugin({
-      id: "trace-plugin",
-      filename: "trace-plugin.cjs",
-      body: `module.exports = { id: "trace-plugin", register() {} };`,
-    });
+    const plugin = writeSimplePlugin("trace-plugin");
     const { details, startupTrace } = createStartupTraceRecorder();
 
-    loadRegistryFromSinglePlugin({
-      plugin,
-      pluginConfig: {
-        allow: ["trace-plugin"],
-      },
-      options: {
-        startupTrace,
-      },
+    loadAllowedPlugin(plugin, {
+      startupTrace,
     });
 
     const metrics = collectStartupTraceMetrics(details, "plugins.gateway-load.plugin.trace-plugin");
+    expect(metrics.configValidationMs).toEqual(expect.any(Number));
+    expect(metrics.artifactPreparationMs).toEqual(expect.any(Number));
     expect(metrics.loadMs).toEqual(expect.any(Number));
     expect(metrics.loadFailedCount).toBe(0);
     expect(metrics.registerMs).toEqual(expect.any(Number));
@@ -129,9 +123,6 @@ describe("loadOpenClawPlugins", () => {
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "env-config-probe",
-      filename: "env-config-probe.cjs",
-      // Schema must permit apiKey, otherwise the empty-schema guard rejects the
-      // config before register() runs and the env substitution is never exercised.
       configSchema: {
         type: "object",
         additionalProperties: false,
@@ -143,7 +134,6 @@ describe("loadOpenClawPlugins", () => {
       "env-config-probe": { config: { apiKey: "${ENV_CONFIG_PROBE_SECRET}" } },
     };
 
-    // Case 1: the referenced variable is present in process.env.
     const processEnvRegistry = withEnv({ ENV_CONFIG_PROBE_SECRET: "process-env-secret" }, () =>
       loadRegistryFromSinglePlugin({
         plugin,
@@ -151,13 +141,10 @@ describe("loadOpenClawPlugins", () => {
         options: { resolveRawConfigEnvVars: true },
       }),
     );
-    // Before the fix, the plugin received the literal "${ENV_CONFIG_PROBE_SECRET}".
     expect(processEnvRegistry.providers.map(({ provider }) => provider.label)).toEqual([
       JSON.stringify({ apiKey: "process-env-secret" }),
     ]);
 
-    // Case 2: the referenced variable lives only in the loader's explicit env,
-    // not in process.env — proving the substitution honors the per-load env.
     expect(process.env.ENV_CONFIG_PROBE_SECRET).toBeUndefined();
     const explicitEnvRegistry = loadRegistryFromSinglePlugin({
       plugin,
@@ -171,7 +158,6 @@ describe("loadOpenClawPlugins", () => {
       JSON.stringify({ apiKey: "explicit-env-secret" }),
     ]);
 
-    // Case 3: config.env.vars participates in the same effective env as config IO.
     const configEnvRegistry = withEnv({ ENV_CONFIG_PROBE_SECRET: undefined }, () =>
       loadOpenClawPlugins({
         cache: false,
@@ -196,8 +182,6 @@ describe("loadOpenClawPlugins", () => {
       JSON.stringify({ apiKey: "config-env-secret" }),
     ]);
 
-    // Case 4: config that already went through read-time substitution must not
-    // be processed again. Escaped placeholders intentionally become literals.
     const resolvedEscapedEntries = resolveConfigEnvVars(
       {
         "env-config-probe": { config: { apiKey: "$${ENV_CONFIG_PROBE_SECRET}" } },
@@ -222,12 +206,10 @@ describe("loadOpenClawPlugins", () => {
     useNoBundledPlugins();
     const loadFailPlugin = writePlugin({
       id: "trace-load-fail",
-      filename: "trace-load-fail.cjs",
       body: `throw new Error("load boom");`,
     });
     const registerFailPlugin = writePlugin({
       id: "trace-register-fail",
-      filename: "trace-register-fail.cjs",
       body: `module.exports = { id: "trace-register-fail", register() { throw new Error("register boom"); } };`,
     });
     const { details, startupTrace } = createStartupTraceRecorder();
@@ -265,7 +247,6 @@ describe("loadOpenClawPlugins", () => {
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "worker-provider-register-fail",
-      filename: "worker-provider-register-fail.cjs",
       registration: `api.registerWorkerProvider({
         id: "failed-worker",
         resolveAllocation: async () => ({ leaseId: "unused", sharedHost: false }),
@@ -279,12 +260,7 @@ describe("loadOpenClawPlugins", () => {
       contracts: { workerProviders: ["failed-worker"] },
     });
 
-    const registry = loadRegistryFromSinglePlugin({
-      plugin,
-      pluginConfig: {
-        allow: ["worker-provider-register-fail"],
-      },
-    });
+    const registry = loadAllowedPlugin(plugin);
 
     expect(registry.workerProviders.size).toBe(0);
     const loaded = registry.plugins.find((entry) => entry.id === "worker-provider-register-fail");
@@ -296,7 +272,6 @@ describe("loadOpenClawPlugins", () => {
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "trusted-policy-success",
-      filename: "trusted-policy-success.cjs",
       registration: `api.registerTrustedToolPolicy({
         id: "declared-policy",
         description: "Declared installed policy",
@@ -307,12 +282,7 @@ describe("loadOpenClawPlugins", () => {
       contracts: { trustedToolPolicies: ["declared-policy"] },
     });
 
-    const registry = loadRegistryFromSinglePlugin({
-      plugin,
-      pluginConfig: {
-        allow: ["trusted-policy-success"],
-      },
-    });
+    const registry = loadAllowedPlugin(plugin);
 
     expect(registry.trustedToolPolicies.map((entry) => [entry.pluginId, entry.policy.id])).toEqual([
       ["trusted-policy-success", "declared-policy"],
@@ -329,7 +299,6 @@ describe("loadOpenClawPlugins", () => {
     useNoBundledPlugins();
     const stablePlugin = writePlugin({
       id: "stable-trusted-policy",
-      filename: "stable-trusted-policy.cjs",
       registration: `api.registerTrustedToolPolicy({
         id: "stable-policy",
         description: "Stable policy must survive later failures",
@@ -341,7 +310,6 @@ describe("loadOpenClawPlugins", () => {
     });
     const failingPlugin = writePlugin({
       id: "later-trusted-policy-register-fail",
-      filename: "later-trusted-policy-register-fail.cjs",
       registration: `api.registerTrustedToolPolicy({
         id: "failed-policy",
         description: "Must be removed after register failure",
@@ -373,10 +341,7 @@ describe("loadOpenClawPlugins", () => {
 
   it("can load scoped plugins from a supplied manifest registry without rereading manifests", () => {
     useNoBundledPlugins();
-    const plugin = writePlugin({
-      id: "supplied-manifest",
-      body: `module.exports = { id: "supplied-manifest", register() {} };`,
-    });
+    const plugin = writeSimplePlugin("supplied-manifest");
     const config = {
       plugins: {
         load: { paths: [plugin.file] },
@@ -398,10 +363,7 @@ describe("loadOpenClawPlugins", () => {
 
   it("loads scoped plugins from the current metadata snapshot without rediscovering manifests", () => {
     useNoBundledPlugins();
-    const plugin = writePlugin({
-      id: "snapshot-manifest",
-      body: `module.exports = { id: "snapshot-manifest", register() {} };`,
-    });
+    const plugin = writeSimplePlugin("snapshot-manifest");
     const config = {
       plugins: {
         load: { paths: [plugin.file] },
@@ -423,14 +385,8 @@ describe("loadOpenClawPlugins", () => {
 
   it("discovers plugin paths supplied only by the activation source", () => {
     useNoBundledPlugins();
-    const snapshotPlugin = writePlugin({
-      id: "snapshot-base",
-      body: `module.exports = { id: "snapshot-base", register() {} };`,
-    });
-    const sourcePlugin = writePlugin({
-      id: "activation-source-only",
-      body: `module.exports = { id: "activation-source-only", register() {} };`,
-    });
+    const snapshotPlugin = writeSimplePlugin("snapshot-base");
+    const sourcePlugin = writeSimplePlugin("activation-source-only");
     const config = {
       plugins: {
         load: { paths: [snapshotPlugin.file] },
@@ -459,10 +415,7 @@ describe("loadOpenClawPlugins", () => {
   it("loads installed plugin packages discovered from persisted install records", async () => {
     useNoBundledPlugins();
     const stateDir = makePluginLoaderTempDir();
-    const plugin = writePlugin({
-      id: "installed-record-plugin",
-      body: `module.exports = { id: "installed-record-plugin", register() {} };`,
-    });
+    const plugin = writeSimplePlugin("installed-record-plugin");
     await refreshPersistedInstalledPluginIndex({
       stateDir,
       reason: "source-changed",
@@ -502,7 +455,6 @@ describe("loadOpenClawPlugins", () => {
       id: "bundled",
       body: `module.exports = { id: "bundled", register() {} };`,
       dir: bundledDir,
-      filename: "bundled.cjs",
     });
     process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = bundledDir;
 
@@ -611,33 +563,6 @@ describe("loadOpenClawPlugins", () => {
       record?.status,
       JSON.stringify({ error: record?.error, diagnostics: registry.diagnostics }, null, 2),
     ).toBe("loaded");
-  });
-
-  it("registers standalone text transforms", () => {
-    useNoBundledPlugins();
-    const plugin = writePlugin({
-      id: "text-shim",
-      filename: "text-shim.cjs",
-      registration: `api.registerTextTransforms({
-        input: [{ from: /red basket/g, to: "blue basket" }],
-        output: [{ from: /blue basket/g, to: "red basket" }],
-      });`,
-    });
-
-    const registry = loadRegistryFromSinglePlugin({
-      plugin,
-      pluginConfig: { allow: ["text-shim"] },
-    });
-
-    expect(registry.textTransforms).toHaveLength(1);
-    const transformRegistration = registry.textTransforms[0];
-    expect(transformRegistration?.pluginId).toBe("text-shim");
-    expect(transformRegistration?.transforms.input).toEqual([
-      { from: /red basket/g, to: "blue basket" },
-    ]);
-    expect(transformRegistration?.transforms.output).toEqual([
-      { from: /blue basket/g, to: "red basket" },
-    ]);
   });
 
   it("loads multiple manifestless standalone files from one configured directory", () => {
@@ -965,14 +890,10 @@ describe("loadOpenClawPlugins", () => {
         useNoBundledPlugins();
         const plugin = writePlugin({
           id: "allowed-config-path",
-          filename: "allowed-config-path.cjs",
           registration: `api.registerGatewayMethod("allowed-config-path.ping", ({ respond }) => respond(true, { ok: true }));`,
         });
 
-        const registry = loadRegistryFromSinglePlugin({
-          plugin,
-          pluginConfig: { allow: ["allowed-config-path"] },
-        });
+        const registry = loadAllowedPlugin(plugin);
 
         const loaded = registry.plugins.find((entry) => entry.id === "allowed-config-path");
         expect(loaded?.status).toBe("loaded");
@@ -991,18 +912,15 @@ describe("loadOpenClawPlugins", () => {
         useNoBundledPlugins();
         const plugin = writePlugin({
           id: "returned-gateway-method",
-          filename: "returned-gateway-method.cjs",
           registration: `api.registerGatewayMethod("returned-gateway-method.status", async () => ({ ok: true, status: "ready" }));`,
         });
 
-        const registry = loadRegistryFromSinglePlugin({
-          plugin,
-          pluginConfig: { allow: ["returned-gateway-method"] },
-        });
+        const registry = loadAllowedPlugin(plugin);
 
         const responses: unknown[] = [];
         await registry.gatewayHandlers["returned-gateway-method.status"]?.({
           params: {},
+          context: {},
           respond: (ok: boolean, payload: unknown, error?: unknown) =>
             responses.push({ ok, payload, error }),
         } as never);
@@ -1018,21 +936,18 @@ describe("loadOpenClawPlugins", () => {
         useNoBundledPlugins();
         const plugin = writePlugin({
           id: "explicit-gateway-method",
-          filename: "explicit-gateway-method.cjs",
           registration: `api.registerGatewayMethod("explicit-gateway-method.status", ({ respond }) => {
             respond(true, { status: "responded" });
             return { status: "returned" };
           });`,
         });
 
-        const registry = loadRegistryFromSinglePlugin({
-          plugin,
-          pluginConfig: { allow: ["explicit-gateway-method"] },
-        });
+        const registry = loadAllowedPlugin(plugin);
 
         const responses: unknown[] = [];
         await registry.gatewayHandlers["explicit-gateway-method.status"]?.({
           params: {},
+          context: {},
           respond: (ok: boolean, payload: unknown, error?: unknown) =>
             responses.push({ ok, payload, error }),
         } as never);
@@ -1043,12 +958,78 @@ describe("loadOpenClawPlugins", () => {
       },
     },
     {
+      label: "reports removed session maps without changing the plugin request context",
+      run: async () => {
+        useNoBundledPlugins();
+        const plugin = writePlugin({
+          id: "removed-session-capabilities",
+          registration: `api.registerGatewayMethod("removed-session-capabilities.probe", ({ context, params }) => {
+            if (params.capability) {
+              if (params.write) context[params.capability] = new Map();
+              return context[params.capability].size;
+            }
+            return context.getRuntimeConfig();
+          });`,
+        });
+        const registry = loadAllowedPlugin(plugin);
+        const handler = registry.gatewayHandlers["removed-session-capabilities.probe"];
+        if (!handler) {
+          throw new Error("missing registered plugin probe");
+        }
+        const config = { agents: { entries: { main: {} } } };
+        const context = createGatewayRequestContext(makeContextParams());
+        context.getRuntimeConfig = function () {
+          expect(this).toBe(context);
+          return config;
+        };
+        const contextKeys = Object.keys(context);
+        const respond = vi.fn();
+        const invoke = (params: Record<string, unknown>) =>
+          handler({
+            req: {
+              type: "req",
+              id: "removed-session-capabilities",
+              method: "removed-session-capabilities.probe",
+              params,
+            },
+            params,
+            client: null,
+            isWebchatConnect: () => false,
+            context,
+            respond,
+          });
+        for (const capability of ["chatAbortControllers", "chatQueuedTurns"]) {
+          for (const write of [false, true]) {
+            respond.mockClear();
+            await invoke({ capability, write });
+            expect(respond).toHaveBeenCalledExactlyOnceWith(
+              false,
+              undefined,
+              expect.objectContaining({
+                code: "INVALID_REQUEST",
+                retryable: false,
+                message: expect.stringContaining("dispatchGatewayMethod"),
+                details: {
+                  code: "PLUGIN_CAPABILITY_REMOVED",
+                  capability: `context.${capability}`,
+                },
+              }),
+              undefined,
+            );
+          }
+        }
+        respond.mockClear();
+        await invoke({});
+        expect(respond).toHaveBeenCalledExactlyOnceWith(true, config, undefined, undefined);
+        expect(Object.keys(context)).toEqual(contextKeys);
+      },
+    },
+    {
       label: "propagates explicit profile-independent gateway method policy",
       run: () => {
         useNoBundledPlugins();
         const plugin = writePlugin({
           id: "profile-independent-gateway-method",
-          filename: "profile-independent-gateway-method.cjs",
           registration: `api.registerGatewayMethod(
             "profile-independent-gateway-method.status",
             ({ respond }) => respond(true, { ok: true }),
@@ -1061,10 +1042,7 @@ describe("loadOpenClawPlugins", () => {
           );`,
         });
 
-        const registry = loadRegistryFromSinglePlugin({
-          plugin,
-          pluginConfig: { allow: ["profile-independent-gateway-method"] },
-        });
+        const registry = loadAllowedPlugin(plugin);
         const descriptors = new Map(
           registry.gatewayMethodDescriptors.map((descriptor) => [descriptor.name, descriptor]),
         );
@@ -1083,7 +1061,6 @@ describe("loadOpenClawPlugins", () => {
         useNoBundledPlugins();
         const plugin = writePlugin({
           id: "reserved-gateway-scope",
-          filename: "reserved-gateway-scope.cjs",
           body: `module.exports = {
     id: "reserved-gateway-scope",
     register(api) {
@@ -1096,10 +1073,7 @@ describe("loadOpenClawPlugins", () => {
   };`,
         });
 
-        const registry = loadRegistryFromSinglePlugin({
-          plugin,
-          pluginConfig: { allow: ["reserved-gateway-scope"] },
-        });
+        const registry = loadAllowedPlugin(plugin);
 
         expect(Object.keys(registry.gatewayHandlers)).toContain(RESERVED_ADMIN_PLUGIN_METHOD);
         expect(registry.gatewayMethodDescriptors[0]?.scope).toBe("operator.admin");
@@ -1115,15 +1089,10 @@ describe("loadOpenClawPlugins", () => {
         useNoBundledPlugins();
         const plugin = writePlugin({
           id: "hidden-core-collision",
-          filename: "hidden-core-collision.cjs",
           registration: `api.registerGatewayMethod("config.openFile", ({ respond }) => respond(true, { ok: true }));`,
         });
 
-        const registry = loadRegistryFromSinglePlugin({
-          plugin,
-          pluginConfig: { allow: ["hidden-core-collision"] },
-          options: { coreGatewayMethodNames: ["config.openFile"] },
-        });
+        const registry = loadAllowedPlugin(plugin, { coreGatewayMethodNames: ["config.openFile"] });
 
         expect(Object.keys(registry.gatewayHandlers)).not.toContain("config.openFile");
         expectDiagnosticContaining({
@@ -1140,7 +1109,6 @@ describe("loadOpenClawPlugins", () => {
         useNoBundledPlugins();
         const plugin = writePlugin({
           id: "async-register",
-          filename: "async-register.cjs",
           body: `module.exports = {
     id: "async-register",
     async register(api) {
@@ -1167,15 +1135,10 @@ describe("loadOpenClawPlugins", () => {
       label: "limits imports to the requested plugin ids",
       run: () => {
         useNoBundledPlugins();
-        const allowed = writePlugin({
-          id: "allowed-scoped-only",
-          filename: "allowed-scoped-only.cjs",
-          body: `module.exports = { id: "allowed-scoped-only", register() {} };`,
-        });
+        const allowed = writeSimplePlugin("allowed-scoped-only");
         const skippedMarker = path.join(makePluginLoaderTempDir(), "skipped-loaded.txt");
         const skipped = writePlugin({
           id: "skipped-scoped-only",
-          filename: "skipped-scoped-only.cjs",
           body: `require("node:fs").writeFileSync(${JSON.stringify(skippedMarker)}, "loaded", "utf-8");
   module.exports = { id: "skipped-scoped-only", register() { throw new Error("skipped plugin should not load"); } };`,
         });
@@ -1205,7 +1168,6 @@ describe("loadOpenClawPlugins", () => {
         );
         const plugin = writePlugin({
           id: "manifest-surfaces-plugin",
-          filename: "manifest-surfaces-plugin.cjs",
           body: `require("node:fs").writeFileSync(${JSON.stringify(importedMarker)}, "loaded", "utf-8");
   module.exports = { id: "manifest-surfaces-plugin", register() { throw new Error("manifest-only snapshot should not register"); } };`,
         });
@@ -1245,7 +1207,6 @@ describe("loadOpenClawPlugins", () => {
         useNoBundledPlugins();
         const memoryPlugin = writePlugin({
           id: "memory-demo",
-          filename: "memory-demo.cjs",
           body: `module.exports = {
     id: "memory-demo",
     kind: "memory",
@@ -1281,7 +1242,6 @@ describe("loadOpenClawPlugins", () => {
 
         const plugin = writePlugin({
           id: "throws-after-import",
-          filename: "throws-after-import.cjs",
           body: `require("node:fs").writeFileSync(${JSON.stringify(importMarker)}, "loaded", "utf-8");
   throw new Error("boom after import");
   module.exports = { id: "throws-after-import", register() {} };`,
@@ -1326,7 +1286,6 @@ describe("loadOpenClawPlugins", () => {
         writePlugin({
           id: "reentrant-snapshot",
           dir: pluginDir,
-          filename: "reentrant-snapshot.cjs",
           configSchema: {
             type: "object",
             additionalProperties: false,
@@ -1348,7 +1307,6 @@ describe("loadOpenClawPlugins", () => {
         expect(reenter.mock.results[0]).toMatchObject({
           type: "throw",
           value: {
-            name: "PluginLoadReentryError",
             message: `plugin load reentry detected for cache key: ${cacheKey}`,
           },
         });
@@ -1380,7 +1338,6 @@ describe("loadOpenClawPlugins", () => {
         writePlugin({
           id: "runtime-registry-reentry",
           dir: pluginDir,
-          filename: "runtime-registry-reentry.cjs",
           registration: `api.logger.info("resolve");`,
         });
 
@@ -1400,16 +1357,8 @@ describe("loadOpenClawPlugins", () => {
       label: "keeps scoped plugin loads in a separate cache entry",
       run: () => {
         useNoBundledPlugins();
-        const allowed = writePlugin({
-          id: "allowed-cache-scope",
-          filename: "allowed-cache-scope.cjs",
-          body: `module.exports = { id: "allowed-cache-scope", register() {} };`,
-        });
-        const extra = writePlugin({
-          id: "extra-cache-scope",
-          filename: "extra-cache-scope.cjs",
-          body: `module.exports = { id: "extra-cache-scope", register() {} };`,
-        });
+        const allowed = writeSimplePlugin("allowed-cache-scope");
+        const extra = writeSimplePlugin("extra-cache-scope");
         const options = {
           config: {
             plugins: {
@@ -1442,19 +1391,14 @@ describe("loadOpenClawPlugins", () => {
       label: "can load a scoped registry without replacing the active global registry",
       run: () => {
         useNoBundledPlugins();
-        const plugin = writePlugin({
-          id: "allowed-nonactivating-scope",
-          filename: "allowed-nonactivating-scope.cjs",
-          body: `module.exports = { id: "allowed-nonactivating-scope", register() {} };`,
-        });
+        const plugin = writeSimplePlugin("allowed-nonactivating-scope");
         const previousRegistry = createEmptyPluginRegistry();
         setActivePluginRegistry(previousRegistry, "existing-registry");
         resetGlobalHookRunner();
 
-        const scoped = loadRegistryFromSinglePlugin({
-          plugin,
-          pluginConfig: { allow: ["allowed-nonactivating-scope"] },
-          options: { activate: false, onlyPluginIds: ["allowed-nonactivating-scope"] },
+        const scoped = loadAllowedPlugin(plugin, {
+          activate: false,
+          onlyPluginIds: ["allowed-nonactivating-scope"],
         });
 
         expect(scoped.plugins.map((entry) => entry.id)).toEqual(["allowed-nonactivating-scope"]);
@@ -1469,11 +1413,7 @@ describe("loadOpenClawPlugins", () => {
 
   it("skips discovery and manifest registry loading entirely when onlyPluginIds is an explicit empty array", async () => {
     useNoBundledPlugins();
-    const allowed = writePlugin({
-      id: "allowed-empty-scope",
-      filename: "allowed-empty-scope.cjs",
-      body: `module.exports = { id: "allowed-empty-scope", register() {} };`,
-    });
+    const allowed = writeSimplePlugin("allowed-empty-scope");
 
     const discovery = await import("./discovery.js");
     const manifestRegistry = await import("./manifest-registry.js");
@@ -1499,7 +1439,6 @@ describe("loadOpenClawPlugins", () => {
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "command-plugin",
-      filename: "command-plugin.cjs",
       registration: `api.registerCommand({
               name: "pair",
               description: "Pair device",
@@ -1515,10 +1454,9 @@ describe("loadOpenClawPlugins", () => {
     clearPluginCommands();
     clearPluginInteractiveHandlers();
 
-    const scoped = loadRegistryFromSinglePlugin({
-      plugin,
-      pluginConfig: { allow: ["command-plugin"] },
-      options: { activate: false, onlyPluginIds: ["command-plugin"] },
+    const scoped = loadAllowedPlugin(plugin, {
+      activate: false,
+      onlyPluginIds: ["command-plugin"],
     });
 
     expect(scoped.plugins.find((entry) => entry.id === "command-plugin")?.status).toBe("loaded");
@@ -1539,11 +1477,7 @@ describe("loadOpenClawPlugins", () => {
       ),
     ).toBeNull();
 
-    const active = loadRegistryFromSinglePlugin({
-      plugin,
-      pluginConfig: { allow: ["command-plugin"] },
-      options: { onlyPluginIds: ["command-plugin"] },
-    });
+    const active = loadAllowedPlugin(plugin, { onlyPluginIds: ["command-plugin"] });
 
     expect(active.plugins.find((entry) => entry.id === "command-plugin")?.status).toBe("loaded");
     expect(getPluginCommandSpecs()).toEqual([
@@ -1575,7 +1509,6 @@ describe("loadOpenClawPlugins", () => {
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "codex-harness",
-      filename: "codex-harness.cjs",
       registration: `api.registerAgentHarness({
         id: "codex",
         label: "Codex",
@@ -1584,11 +1517,7 @@ describe("loadOpenClawPlugins", () => {
       });`,
     });
 
-    loadRegistryFromSinglePlugin({
-      plugin,
-      pluginConfig: { allow: ["codex-harness"] },
-      options: { onlyPluginIds: ["codex-harness"] },
-    });
+    loadAllowedPlugin(plugin, { onlyPluginIds: ["codex-harness"] });
     expect(listRegisteredAgentHarnessIdsForTest()).toEqual(["codex"]);
 
     loadOpenClawPlugins({
@@ -1607,7 +1536,6 @@ describe("loadOpenClawPlugins", () => {
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "reload-rollback",
-      filename: "reload-rollback.cjs",
       registration: `api.registerAgentHarness({
         id: "codex",
         label: "Codex",
@@ -1686,7 +1614,6 @@ describe("loadOpenClawPlugins", () => {
 
     const failingPlugin = writePlugin({
       id: "reload-rollback-failure",
-      filename: "reload-rollback-failure.cjs",
       body: `module.exports = {
         id: "reload-rollback-failure",
         register() { throw new Error("register failed"); },
@@ -1712,18 +1639,13 @@ describe("loadOpenClawPlugins", () => {
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "failing-gateway-method",
-      filename: "failing-gateway-method.cjs",
       registration: `api.registerGatewayMethod("failing-gateway-method.ping", ({ respond }) => {
         respond(true, { ok: true });
       });
       throw new Error("gateway method register failed");`,
     });
 
-    const registry = loadRegistryFromSinglePlugin({
-      plugin,
-      pluginConfig: { allow: ["failing-gateway-method"] },
-      options: { onlyPluginIds: ["failing-gateway-method"] },
-    });
+    const registry = loadAllowedPlugin(plugin, { onlyPluginIds: ["failing-gateway-method"] });
 
     expect(registry.plugins[0]?.status).toBe("error");
     expect(registry.gatewayHandlers["failing-gateway-method.ping"]).toBeUndefined();
@@ -1780,18 +1702,13 @@ describe("loadOpenClawPlugins", () => {
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "bad-harness",
-      filename: "bad-harness.cjs",
       registration: `api.registerAgentHarness({
         id: "broken",
         label: "Broken",
       });`,
     });
 
-    const registry = loadRegistryFromSinglePlugin({
-      plugin,
-      pluginConfig: { allow: ["bad-harness"] },
-      options: { onlyPluginIds: ["bad-harness"] },
-    });
+    const registry = loadAllowedPlugin(plugin, { onlyPluginIds: ["bad-harness"] });
 
     expect(listRegisteredAgentHarnessIdsForTest()).toStrictEqual([]);
     const diagnostic = registry.diagnostics.find(
@@ -1809,22 +1726,20 @@ describe("loadOpenClawPlugins", () => {
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "internal-hook-snapshot",
-      filename: "internal-hook-snapshot.cjs",
       registration: `api.registerHook("gateway:startup", () => {}, { name: "snapshot-hook" });`,
     });
 
     clearInternalHooks();
-    const scoped = loadRegistryFromSinglePlugin({
-      plugin,
-      pluginConfig: { allow: ["internal-hook-snapshot"] },
-      options: { activate: false, onlyPluginIds: ["internal-hook-snapshot"] },
+    const scoped = loadAllowedPlugin(plugin, {
+      activate: false,
+      onlyPluginIds: ["internal-hook-snapshot"],
     });
 
     expect(scoped.plugins.find((entry) => entry.id === "internal-hook-snapshot")?.status).toBe(
       "loaded",
     );
     expect(scoped.hooks.map((entry) => entry.entry.hook.name)).toEqual(["snapshot-hook"]);
-    expect(getRegisteredEventKeys()).toStrictEqual([]);
+    expect(hasInternalHookListeners("gateway", "startup")).toBe(false);
 
     clearInternalHooks();
   });
@@ -1833,7 +1748,6 @@ describe("loadOpenClawPlugins", () => {
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "internal-hook-reload",
-      filename: "internal-hook-reload.cjs",
       registration: `api.registerHook(
         "gateway:startup",
         (event) => {
@@ -1873,7 +1787,6 @@ describe("loadOpenClawPlugins", () => {
       useNoBundledPlugins();
       const plugin = writePlugin({
         id: "internal-hook-lifecycle",
-        filename: "internal-hook-lifecycle.cjs",
         registration: `api.registerHook(
           "gateway:startup",
           (event) => {
@@ -1884,10 +1797,7 @@ describe("loadOpenClawPlugins", () => {
       });
 
       clearInternalHooks();
-      loadRegistryFromSinglePlugin({
-        plugin,
-        pluginConfig: { allow: ["internal-hook-lifecycle"] },
-      });
+      loadAllowedPlugin(plugin);
 
       const activeEvent = createInternalHookEvent("gateway", "startup", "gateway:startup");
       await triggerInternalHook(activeEvent);
@@ -1922,45 +1832,10 @@ describe("loadOpenClawPlugins", () => {
     },
   );
 
-  it("injects plugin config into internal hook event context", async () => {
-    useNoBundledPlugins();
-    const plugin = writePlugin({
-      id: "hook-config-context",
-      filename: "hook-config-context.cjs",
-      registration: `api.registerHook(
-        "gateway:startup",
-        (event) => {
-          event.messages.push(event.context.pluginConfig?.marker);
-        },
-        { name: "hook-config-context" },
-      );`,
-    });
-    updatePluginManifest(plugin, { configSchema: { type: "object" } });
-
-    clearInternalHooks();
-
-    loadRegistryFromSinglePlugin({
-      plugin,
-      pluginConfig: {
-        allow: ["hook-config-context"],
-        entries: { "hook-config-context": { config: { marker: "plugin-config-visible" } } },
-      },
-      options: { onlyPluginIds: ["hook-config-context"] },
-    });
-
-    const event = createInternalHookEvent("gateway", "startup", "gateway:startup");
-    await triggerInternalHook(event);
-    expect(event.messages).toEqual(["plugin-config-visible"]);
-    expect(event.context).toStrictEqual({});
-
-    clearInternalHooks();
-  });
-
   it("preserves plugin hook context mutations for bootstrap hooks", async () => {
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "hook-bootstrap-mutation",
-      filename: "hook-bootstrap-mutation.cjs",
       registration: `api.registerHook(
         "agent:bootstrap",
         (event) => {
@@ -1979,26 +1854,12 @@ describe("loadOpenClawPlugins", () => {
 
     clearInternalHooks();
 
-    loadRegistryFromSinglePlugin({
-      plugin,
-      pluginConfig: {
-        allow: ["hook-bootstrap-mutation"],
-      },
-      options: {
-        onlyPluginIds: ["hook-bootstrap-mutation"],
-      },
+    loadAllowedPlugin(plugin, {
+      onlyPluginIds: ["hook-bootstrap-mutation"],
     });
 
-    const updated = await applyBootstrapHookOverrides({
-      files: [
-        {
-          name: "AGENTS.md",
-          path: "/tmp/base-AGENTS.md",
-          content: "base bootstrap rules",
-          missing: false,
-        } satisfies WorkspaceBootstrapFile,
-      ],
-      workspaceDir: "/tmp",
+    const updated = await resolveBootstrapFilesForRun({
+      workspaceDir: plugin.dir,
       sessionKey: "agent:main:subagent:test-bootstrap",
     });
 
@@ -2014,4 +1875,3 @@ describe("loadOpenClawPlugins", () => {
     clearInternalHooks();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

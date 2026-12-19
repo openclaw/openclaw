@@ -1,4 +1,3 @@
-// Resolves one concrete agent owner for onboarding auth, model, workspace, and session effects.
 import { isDeepStrictEqual } from "node:util";
 import {
   listAgentEntries,
@@ -27,6 +26,20 @@ import { ensureWorkspaceAndSessions } from "./onboard-helpers.js";
 
 export type OnboardingAgentTarget = ReturnType<typeof resolveOnboardingAgentTarget>;
 
+function splitAgentModelDefaults<
+  T extends Pick<AgentEntryConfig, "model" | "utilityModel" | "models" | "modelPolicy">,
+>({ model, utilityModel, models, modelPolicy, ...rest }: T) {
+  return {
+    rest,
+    modelDefaults: {
+      ...(model !== undefined ? { model } : {}),
+      ...(utilityModel !== undefined ? { utilityModel } : {}),
+      ...(models !== undefined ? { models } : {}),
+      ...(modelPolicy !== undefined ? { modelPolicy } : {}),
+    },
+  };
+}
+
 export function resolveOnboardingAgentTarget(config: OpenClawConfig, explicitAgentId?: string) {
   const agentId = normalizeAgentId(
     explicitAgentId ?? tryResolveLegacyCompatibilityAgentId(config) ?? resolveSoleAgentId(config),
@@ -38,12 +51,10 @@ export function resolveOnboardingAgentTarget(config: OpenClawConfig, explicitAge
   };
 }
 
-/** Resolve the configured System Agent as the owner of onboarding effects. */
 export function resolveSystemAgentOnboardingTarget(config: OpenClawConfig): OnboardingAgentTarget {
   return resolveOnboardingAgentTarget(config, config.agents?.defaults?.systemAgent?.agentId);
 }
 
-/** Resolve onboarding setup to its existing or pending first-agent owner. */
 export function resolveOnboardingSetupTarget(
   config: OpenClawConfig,
   pendingAgent?: { name: string; workspaceDir: string },
@@ -111,8 +122,6 @@ export function applyOnboardingWorkspace(
   workspace: string,
 ): OpenClawConfig {
   const entry = resolveMutableAgentEntry(config, target.agentId);
-  // Explicit fleets own workspace at the selected entry even when it inherited
-  // the global default; legacy owners stay global until they author an override.
   if (entry?.workspace !== undefined || (config.agents?.ownership === "explicit" && entry)) {
     return replaceOnboardingAgentEntry(config, config, target, { ...entry, workspace });
   }
@@ -153,15 +162,18 @@ export function applyOnboardingPrimaryModel(
   });
 }
 
-/** Apply a utility selection to its existing agent/default owner without changing primary. */
 export function applyOnboardingUtilityModel(
   config: OpenClawConfig,
   target: OnboardingAgentTarget,
   model: string,
 ): OpenClawConfig {
-  const utilityModel = normalizeAgentModelRefForConfig(model);
+  const primary = normalizeAgentModelRefForConfig(model);
   const entry = resolveMutableAgentEntry(config, target.agentId);
-  if (entry?.utilityModel === undefined && config.agents?.ownership !== "explicit") {
+  const writesDefaults =
+    entry?.utilityModel === undefined && config.agents?.ownership !== "explicit";
+  const existing = writesDefaults ? config.agents?.defaults?.utilityModel : entry?.utilityModel;
+  const utilityModel = typeof existing === "object" ? { ...existing, primary } : primary;
+  if (writesDefaults) {
     return {
       ...config,
       agents: { ...config.agents, defaults: { ...config.agents?.defaults, utilityModel } },
@@ -170,7 +182,6 @@ export function applyOnboardingUtilityModel(
   return replaceOnboardingAgentEntry(config, config, target, { ...entry, utilityModel });
 }
 
-/** Expose one agent's effective model settings through the defaults-based provider contract. */
 export function prepareAgentModelDefaults(
   config: OpenClawConfig,
   target: OnboardingAgentTarget,
@@ -182,16 +193,12 @@ export function prepareAgentModelDefaults(
       ...config.agents,
       defaults: {
         ...config.agents?.defaults,
-        ...(entry?.model !== undefined ? { model: entry.model } : {}),
-        ...(entry?.utilityModel !== undefined ? { utilityModel: entry.utilityModel } : {}),
-        ...(entry?.models !== undefined ? { models: entry.models } : {}),
-        ...(entry?.modelPolicy !== undefined ? { modelPolicy: entry.modelPolicy } : {}),
+        ...splitAgentModelDefaults(entry ?? {}).modelDefaults,
       },
     },
   };
 }
 
-/** Apply a model-default mutation to one agent without flattening it globally. */
 export function applyAgentModelDefaults(
   config: OpenClawConfig,
   target: OnboardingAgentTarget,
@@ -204,7 +211,6 @@ export function applyAgentModelDefaults(
   );
 }
 
-/** Move a defaults-based model mutation onto one agent while preserving its other config changes. */
 export function projectAgentModelDefaults(
   config: OpenClawConfig,
   target: OnboardingAgentTarget,
@@ -238,15 +244,8 @@ export function projectAgentModelDefaults(
   const hasAgentUtilityModel =
     entry?.utilityModel !== undefined ||
     updatedDefaults?.utilityModel !== originalDefaults?.utilityModel;
-  const {
-    model: _model,
-    models: _models,
-    modelPolicy: _modelPolicy,
-    utilityModel: _utilityModel,
-    ...entryRest
-  } = entry ?? {};
   const nextEntry = {
-    ...entryRest,
+    ...splitAgentModelDefaults(entry ?? {}).rest,
     ...(hasAgentModel && updatedDefaults?.model !== undefined
       ? { model: updatedDefaults.model }
       : {}),
@@ -258,13 +257,6 @@ export function projectAgentModelDefaults(
       ? { utilityModel: updatedDefaults.utilityModel }
       : {}),
   };
-  const {
-    model: _updatedModel,
-    models: _updatedModels,
-    modelPolicy: _updatedModelPolicy,
-    utilityModel: _updatedUtilityModel,
-    ...sharedDefaults
-  } = updatedDefaults ?? {};
   const baseConfig = {
     ...config,
     agents: {
@@ -272,17 +264,8 @@ export function projectAgentModelDefaults(
       ...(originalDefaults || updatedDefaults
         ? {
             defaults: {
-              ...sharedDefaults,
-              ...(originalDefaults?.model !== undefined ? { model: originalDefaults.model } : {}),
-              ...(originalDefaults?.utilityModel !== undefined
-                ? { utilityModel: originalDefaults.utilityModel }
-                : {}),
-              ...(originalDefaults?.models !== undefined
-                ? { models: originalDefaults.models }
-                : {}),
-              ...(originalDefaults?.modelPolicy !== undefined
-                ? { modelPolicy: originalDefaults.modelPolicy }
-                : {}),
+              ...splitAgentModelDefaults(updatedDefaults ?? {}).rest,
+              ...splitAgentModelDefaults(originalDefaults ?? {}).modelDefaults,
             },
           }
         : {}),

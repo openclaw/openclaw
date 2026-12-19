@@ -1,9 +1,9 @@
-// Control Ui I18N script supports OpenClaw repository automation.
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { createLlmRuntime, type AssistantMessage, type Model } from "@openclaw/ai";
 import { registerBuiltInApiProviders } from "@openclaw/ai/providers";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
@@ -13,7 +13,10 @@ import { isStrictAffirmativeValue } from "./lib/arg-utils.mts";
 import {
   hashControlUiTranslationText,
   loadControlUiTranslationMemory,
-  materializeControlUiLocaleCatalog,
+  materializePreparedControlUiLocaleCatalog,
+  parseControlUiTranslationMemory,
+  prepareControlUiCatalogSource,
+  type PreparedControlUiCatalogSource,
 } from "./lib/control-ui-i18n-catalog-values.ts";
 import { CONTROL_UI_LOCALE_ENTRIES, controlUiLanguageLabel } from "./lib/control-ui-i18n-config.ts";
 import {
@@ -21,16 +24,19 @@ import {
   createControlUiLocaleSyncPlan,
   extractTranslationPlaceholders,
   flattenTranslations,
-  type GlossaryEntry,
   type LocaleEntry,
   type LocaleMeta,
   type TranslationBatchItem,
+  type TranslationMap,
 } from "./lib/control-ui-i18n-sync-plan.ts";
+import {
+  loadControlUiPluginCatalogs,
+  materializeControlUiPluginTranslations,
+} from "./lib/control-ui-plugin-i18n-catalog.ts";
+import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { escapeRegExp } from "./lib/regexp.mjs";
 import { sleep } from "./lib/sleep.mjs";
 
-// Translation is standalone tooling: Gateway host hooks open operator state
-// and log model identifiers before this script can redact provider failures.
 const translationRuntime = createLlmRuntime();
 registerBuiltInApiProviders(translationRuntime.registry);
 
@@ -82,19 +88,6 @@ const TRANSLATION_PROVIDER_DEFAULTS: Record<TranslationProvider, Omit<Model, "id
 };
 
 const LOCALE_ENTRIES: readonly LocaleEntry[] = CONTROL_UI_LOCALE_ENTRIES;
-
-const DEFAULT_GLOSSARY: readonly GlossaryEntry[] = [
-  { source: "OpenClaw", target: "OpenClaw" },
-  { source: "Gateway", target: "Gateway" },
-  { source: "Control UI", target: "Control UI" },
-  { source: "Skills", target: "Skills" },
-  { source: "Tailscale", target: "Tailscale" },
-  { source: "WhatsApp", target: "WhatsApp" },
-  { source: "Telegram", target: "Telegram" },
-  { source: "Discord", target: "Discord" },
-  { source: "Signal", target: "Signal" },
-  { source: "iMessage", target: "iMessage" },
-];
 
 function usage(): never {
   console.error(
@@ -209,16 +202,12 @@ function cacheKey(segmentId: string, textHash: string, targetLocale: string): st
   );
 }
 
-function glossaryPath(entry: LocaleEntry): string {
-  return path.join(I18N_ASSETS_DIR, `glossary.${entry.locale}.json`);
+function metaPath(entry: LocaleEntry, assetsDir: string): string {
+  return path.join(assetsDir, `${entry.locale}.meta.json`);
 }
 
-function metaPath(entry: LocaleEntry): string {
-  return path.join(I18N_ASSETS_DIR, `${entry.locale}.meta.json`);
-}
-
-function tmPath(entry: LocaleEntry): string {
-  return path.join(I18N_ASSETS_DIR, `${entry.locale}.tm.jsonl`);
+function tmPath(entry: LocaleEntry, assetsDir: string): string {
+  return path.join(assetsDir, `${entry.locale}.tm.jsonl`);
 }
 
 type PlaceholderMismatch = {
@@ -295,38 +284,8 @@ function assertPlaceholderParity(
   );
 }
 
-async function loadGlossary(filePath: string): Promise<GlossaryEntry[]> {
-  if (!existsSync(filePath)) {
-    return [];
-  }
-  const raw = await readFile(filePath, "utf8");
-  const parsed = JSON.parse(raw) as GlossaryEntry[];
-  return Array.isArray(parsed) ? parsed : [];
-}
-
-async function loadMeta(filePath: string): Promise<LocaleMeta | null> {
-  if (!existsSync(filePath)) {
-    return null;
-  }
-  const raw = await readFile(filePath, "utf8");
-  return JSON.parse(raw) as LocaleMeta;
-}
-
-function buildGlossaryPrompt(glossary: readonly GlossaryEntry[]): string {
-  if (glossary.length === 0) {
-    return "";
-  }
+function buildSystemPrompt(targetLocale: string): string {
   return [
-    "Required terminology (use exactly when the source term matches):",
-    ...glossary
-      .filter((entry) => entry.source.trim() && entry.target.trim())
-      .map((entry) => `- ${entry.source} -> ${entry.target}`),
-  ].join("\n");
-}
-
-function buildSystemPrompt(targetLocale: string, glossary: readonly GlossaryEntry[]): string {
-  const glossaryBlock = buildGlossaryPrompt(glossary);
-  const lines = [
     "You are a translation function, not a chat assistant.",
     `Translate UI strings from ${controlUiLanguageLabel(SOURCE_LOCALE)} to ${controlUiLanguageLabel(targetLocale)}.`,
     "",
@@ -343,11 +302,7 @@ function buildSystemPrompt(targetLocale: string, glossary: readonly GlossaryEntr
     "- Use fluent, neutral product UI language.",
     "- Do not add explanations, comments, or extra keys.",
     "- Never return an empty string for a key; if unsure, return the source text unchanged.",
-  ];
-  if (glossaryBlock) {
-    lines.push("", glossaryBlock);
-  }
-  return lines.join("\n");
+  ].join("\n");
 }
 
 function buildBatchPayload(items: readonly TranslationBatchItem[]) {
@@ -506,8 +461,8 @@ class TranslationClient {
   private model: Model | undefined;
   private readonly systemPrompt: string;
 
-  constructor(targetLocale: string, glossary: readonly GlossaryEntry[]) {
-    this.systemPrompt = buildSystemPrompt(targetLocale, glossary);
+  constructor(targetLocale: string) {
+    this.systemPrompt = buildSystemPrompt(targetLocale);
   }
 
   reset() {
@@ -594,8 +549,6 @@ class TranslationProviderError extends Error {
 
 function extractTranslationResult(message: AssistantMessage): string {
   if (message.errorMessage || message.stopReason === "error") {
-    // Provider prose can contain private model names. Only the explicit model
-    // availability code authorizes fallback; all public errors use fixed text.
     throw new TranslationProviderError(
       message.errorCode === "model_not_found"
         ? "model_not_found"
@@ -614,8 +567,6 @@ function extractTranslationResult(message: AssistantMessage): string {
   return text;
 }
 
-// Models intermittently wrap the JSON reply in a Markdown code fence even
-// when told not to; strip it instead of burning a retry on a parse error.
 function parseTranslationReply(raw: string): Record<string, unknown> {
   const trimmed = raw.trim();
   const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n```\s*$/.exec(trimmed);
@@ -727,14 +678,12 @@ type NativeTranslationEntry = {
 export async function translateNativeEntries(
   entries: readonly NativeTranslationEntry[],
   targetLocale: string,
-  glossary: readonly GlossaryEntry[] = [],
   validateTranslation?: TranslationValidator,
 ): Promise<Map<string, string>> {
   if (!hasTranslationProvider()) {
     throw new Error("native app translation requires OPENAI_API_KEY or ANTHROPIC_API_KEY");
   }
   const pending = entries.map((entry) => ({
-    cacheKey: cacheKey(entry.id, hashControlUiTranslationText(entry.source), targetLocale),
     key: entry.id,
     text: entry.source,
     textHash: hashControlUiTranslationText(entry.source),
@@ -742,7 +691,7 @@ export async function translateNativeEntries(
     sourceContext: entry.sourceContext,
   }));
   const batches = buildTranslationBatches(pending);
-  const client = new TranslationClient(targetLocale, glossary);
+  const client = new TranslationClient(targetLocale);
   const translated = new Map<string, string>();
   for (const [batchIndex, batch] of batches.entries()) {
     const result = await translateBatch(client, batch, {
@@ -784,6 +733,15 @@ export function assertNoControlUiFallbacks(
   );
 }
 
+type LocaleCatalog = {
+  id: string;
+  source: PreparedControlUiCatalogSource;
+  sourceHash: string;
+  assetsDir: string;
+  sourcePath: string;
+  authored?: Record<string, TranslationMap>;
+};
+
 async function syncLocale(
   entry: LocaleEntry,
   options: {
@@ -794,33 +752,32 @@ async function syncLocale(
     refreshKeys: ReadonlySet<string>;
   },
   context: LocaleRunContext,
+  catalog: LocaleCatalog,
 ) {
-  const localeLabel = formatLocaleLabel(entry.locale, context);
+  const localeLabel = `${catalog.id}:${formatLocaleLabel(entry.locale, context)}`;
   const localeStartedAt = Date.now();
-  const { loadControlUiSourceCatalog, readControlUiSourceCatalog } =
-    await import("./lib/control-ui-i18n-catalog.ts");
-  const sourceRaw = await readControlUiSourceCatalog();
-  const sourceHash = sha256(sourceRaw);
-  const sourceMap = loadControlUiSourceCatalog();
-  const sourceFlat = flattenTranslations(sourceMap);
-  const tm = loadControlUiTranslationMemory(tmPath(entry));
-  const existingMap = materializeControlUiLocaleCatalog(sourceFlat, tm);
+  const { source, sourceHash, assetsDir } = catalog;
+  const sourceFlat = source.textByKey;
+  const memoryFile = tmPath(entry, assetsDir);
+  const metaFile = metaPath(entry, assetsDir);
+  const currentTm = existsSync(memoryFile) ? await readFile(memoryFile, "utf8") : "";
+  const tm = parseControlUiTranslationMemory(currentTm);
+  const existingMap = materializePreparedControlUiLocaleCatalog(source, tm);
   const existingFlat = flattenTranslations(existingMap);
-  // Placeholder changes invalidate the old translation even when the key stays
-  // stable. Treat it as pending so the locale bot can repair source-only PRs.
   const reusableExistingFlat = filterPlaceholderCompatibleTranslations(sourceFlat, existingFlat);
-  const previousMeta = await loadMeta(metaPath(entry));
-  const glossaryFilePath = glossaryPath(entry);
-  const glossary = await loadGlossary(glossaryFilePath);
+  const currentMeta = existsSync(metaFile) ? await readFile(metaFile, "utf8") : null;
+  const previousMeta: LocaleMeta | null = currentMeta === null ? null : JSON.parse(currentMeta);
   const allowTranslate = options.allowTranslate;
   const plan = createControlUiLocaleSyncPlan({
     allowTranslate,
     cacheKeyFor: (key, textHash) => cacheKey(key, textHash, entry.locale),
     entry,
     existingFlat: reusableExistingFlat,
+    authoredFlat: catalog.authored && flattenTranslations(catalog.authored[entry.locale] ?? {}),
+    sourcePath: catalog.authored ? catalog.sourcePath : `ui/src/i18n/locales/${entry.fileName}`,
     force: options.force,
     refreshKeys: options.refreshKeys,
-    hashText: hashControlUiTranslationText,
+    hashText: source.hashText,
     previousMeta,
     sourceFlat,
     sourceHash,
@@ -830,11 +787,6 @@ async function syncLocale(
     throw new Error("--refresh-key requires a configured translation provider");
   }
 
-  // Writing NEW English fallbacks trips the shipped-fallback CI gate
-  // (test/scripts/control-ui-i18n.test.ts), and post-merge translation is owned
-  // by the control-ui-locale-refresh workflow. An unauthenticated local sync
-  // must fail here instead of silently recording fallback bundles; refreshing
-  // already-recorded fallback copy (force mode) stays allowed.
   if (!allowTranslate && options.write && !options.checkOnly && !isProviderAuthOptional()) {
     if (plan.newFallbackCount > 0) {
       throw new Error(
@@ -852,7 +804,7 @@ async function syncLocale(
     logProgress(
       `${localeLabel}: start keys=${sourceFlat.size} pending=${plan.pending.length} batches=${batchCount} thinking=${resolveThinkingLevel()} timeout=${formatDuration(resolvePromptTimeoutMs())} batch_chars=${resolveBatchCharBudget()}`,
     );
-    const client = new TranslationClient(entry.locale, glossary);
+    const client = new TranslationClient(entry.locale);
     try {
       for (const [batchIndex, batch] of batches.entries()) {
         const translated = await translateBatch(client, batch, {
@@ -877,7 +829,7 @@ async function syncLocale(
         return {
           changed: false,
           fallbackCount: previousMeta?.fallbackKeys.length ?? 0,
-          locale: entry.locale,
+          locale: `${catalog.id}:${entry.locale}`,
           wrote: false,
         } satisfies SyncOutcome;
       }
@@ -891,42 +843,24 @@ async function syncLocale(
     logProgress(`${localeLabel}: no provider configured, using English fallback for pending keys`);
   }
 
-  // Do not infer fallback state from source-text equality alone.
-  // Product names, config keys, and other intentional carry-through strings may
-  // legitimately stay identical to English. Track fallback keys from actual
-  // fallback decisions and previous fallback metadata instead.
-
   const artifacts = plan.render({
-    defaultGlossary: DEFAULT_GLOSSARY,
     generatedAt: new Date().toISOString(),
-    glossary,
     workflow: CONTROL_UI_I18N_WORKFLOW,
   });
   assertPlaceholderParity(sourceFlat, artifacts.nextFlat, entry.locale);
 
   const expectedMeta = artifacts.meta;
-  const expectedGlossary = artifacts.glossary;
   const expectedTm = artifacts.translationMemory;
 
-  const currentMeta = existsSync(metaPath(entry)) ? await readFile(metaPath(entry), "utf8") : "";
-  const currentGlossary = existsSync(glossaryFilePath)
-    ? await readFile(glossaryFilePath, "utf8")
-    : "";
-  const currentTm = existsSync(tmPath(entry)) ? await readFile(tmPath(entry), "utf8") : "";
-
-  const changed =
-    currentMeta !== expectedMeta ||
-    currentGlossary !== expectedGlossary ||
-    currentTm !== expectedTm;
+  const changed = currentMeta !== expectedMeta || currentTm !== expectedTm;
 
   if (changed && !options.checkOnly && options.write) {
-    await mkdir(I18N_ASSETS_DIR, { recursive: true });
-    await writeFile(metaPath(entry), expectedMeta, "utf8");
-    await writeFile(glossaryFilePath, expectedGlossary, "utf8");
-    if (expectedTm) {
-      await writeFile(tmPath(entry), expectedTm, "utf8");
-    } else if (existsSync(tmPath(entry))) {
-      await writeFile(tmPath(entry), "", "utf8");
+    await mkdir(assetsDir, { recursive: true });
+    if (currentMeta !== expectedMeta) {
+      await writeFile(metaFile, expectedMeta, "utf8");
+    }
+    if (currentTm !== expectedTm) {
+      await writeFile(memoryFile, expectedTm, "utf8");
     }
   }
 
@@ -936,7 +870,7 @@ async function syncLocale(
   return {
     changed,
     fallbackCount: artifacts.fallbackCount,
-    locale: entry.locale,
+    locale: `${catalog.id}:${entry.locale}`,
     wrote: !options.checkOnly && options.write && changed,
   } satisfies SyncOutcome;
 }
@@ -944,7 +878,9 @@ async function syncLocale(
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const {
+    flattenControlUiCatalog,
     syncControlUiCatalogFallbackBaseline,
+    verifyControlUiPluginCatalogs,
     verifyControlUiGeneratedCatalogs,
     verifyRuntimeLocaleConfig,
   } = await import("./control-ui-i18n-verify.ts");
@@ -952,6 +888,7 @@ async function main() {
     await verifyControlUiGeneratedCatalogs();
   } else {
     await verifyRuntimeLocaleConfig();
+    await verifyControlUiPluginCatalogs();
   }
   if (args.command === "sync" && args.write && !args.localeFilter) {
     const { syncControlUiRawCopyBaseline } = await import("./lib/control-ui-i18n-raw-copy.ts");
@@ -969,27 +906,107 @@ async function main() {
     throw new Error(`unknown locale: ${args.localeFilter}`);
   }
 
+  const { loadControlUiSourceCatalog, readControlUiSourceCatalog } =
+    await import("./lib/control-ui-i18n-catalog.ts");
+  const plugins = await loadControlUiPluginCatalogs(ROOT);
+  const catalogs: LocaleCatalog[] = [
+    {
+      id: "core",
+      source: prepareControlUiCatalogSource(flattenTranslations(loadControlUiSourceCatalog())),
+      sourceHash: sha256(await readControlUiSourceCatalog()),
+      assetsDir: I18N_ASSETS_DIR,
+      sourcePath: "ui/src/i18n/locales/en.ts",
+    },
+    ...plugins.map((plugin) => ({
+      id: plugin.id,
+      source: prepareControlUiCatalogSource(
+        flattenControlUiCatalog(plugin.source, `${plugin.id}:en`),
+      ),
+      sourceHash: sha256(JSON.stringify(plugin.source)),
+      sourcePath: `${plugin.browserRoot}/i18n/locales/en.ts`,
+      assetsDir: path.join(ROOT, plugin.browserRoot, "i18n/.i18n"),
+      authored: plugin.translations as Record<string, TranslationMap>,
+    })),
+  ];
+  for (const key of args.refreshKeys) {
+    if (!catalogs.some((catalog) => catalog.source.textByKey.has(key))) {
+      throw new Error(`unknown refresh key: ${key}`);
+    }
+  }
+
   const allowTranslate = args.command === "sync" && hasTranslationProvider();
   logProgress(
     `command=${args.command} locales=${entries.length} translation=${allowTranslate ? "enabled" : "disabled"} thinking=${allowTranslate ? resolveThinkingLevel() : "n/a"} timeout=${formatDuration(resolvePromptTimeoutMs())} batch_chars=${resolveBatchCharBudget()}`,
   );
   const outcomes: SyncOutcome[] = [];
-  for (const [index, entry] of entries.entries()) {
-    const outcome = await syncLocale(
-      entry,
-      {
-        allowTranslate,
-        checkOnly: args.command === "check",
-        force: args.force,
-        refreshKeys: args.refreshKeys,
-        write: args.write,
-      },
-      {
-        localeCount: entries.length,
-        localeIndex: index + 1,
-      },
+  for (const catalog of catalogs) {
+    const refreshKeys = new Set(
+      [...args.refreshKeys].filter((key) => catalog.source.textByKey.has(key)),
     );
-    outcomes.push(outcome);
+    if (args.refreshKeys.size > 0 && refreshKeys.size === 0) {
+      continue;
+    }
+    for (const [index, entry] of entries.entries()) {
+      outcomes.push(
+        await syncLocale(
+          entry,
+          {
+            allowTranslate,
+            checkOnly: args.command === "check",
+            force: args.force,
+            refreshKeys,
+            write: args.write,
+          },
+          { localeCount: entries.length, localeIndex: index + 1 },
+          catalog,
+        ),
+      );
+    }
+    if (!catalog.authored || args.localeFilter) {
+      continue;
+    }
+    const result = materializeControlUiPluginTranslations(
+      catalog.source,
+      catalog.authored,
+      new Map(
+        entries.map((entry) => [
+          entry.locale,
+          loadControlUiTranslationMemory(tmPath(entry, catalog.assetsDir)),
+        ]),
+      ),
+    );
+    if (result.missing.length > 0 && (args.command === "check" || args.write)) {
+      throw new Error(`${catalog.id}: missing verified translations: ${result.missing.join(", ")}`);
+    }
+    if (result.added > 0) {
+      if (args.command === "check") {
+        throw new Error(`${catalog.id}: translated.json needs aggregate materialization`);
+      }
+      if (args.write) {
+        await writeFile(
+          path.join(catalog.assetsDir, "../locales/translated.json"),
+          `${JSON.stringify(result.translations, null, 2)}\n`,
+        );
+      }
+    }
+    let manifestChanged = false;
+    if (args.write) {
+      const pluginRoot = path.join(ROOT, "extensions", catalog.id);
+      const manifestPath = path.join(pluginRoot, "openclaw.plugin.json");
+      const before = await readFile(manifestPath, "utf8");
+      execFileSync(
+        process.execPath,
+        ["--import", "tsx", path.join(ROOT, "scripts/build-plugin-control-ui.mts"), pluginRoot],
+        { stdio: "inherit" },
+      );
+      manifestChanged = before !== (await readFile(manifestPath, "utf8"));
+    }
+    outcomes.push({
+      locale: `${catalog.id}:bundle`,
+      changed: result.added > 0 || manifestChanged,
+      fallbackCount: result.missing.length,
+      wrote: args.write && (result.added > 0 || manifestChanged),
+    });
   }
 
   const changed = outcomes.filter((outcome) => outcome.changed);
@@ -1003,8 +1020,6 @@ async function main() {
 
   if (args.command === "sync" && args.write) {
     await syncControlUiCatalogFallbackBaseline({
-      // A scoped matrix worker can observe unsynced sibling locales. The final
-      // aggregate sync still rebuilds and validates the complete catalog.
       allowCatalogDrift: Boolean(args.localeFilter),
       checkOnly: false,
       write: true,
@@ -1030,11 +1045,10 @@ async function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+if (isDirectRunUrl(process.argv[1], import.meta.url)) {
   await main().catch((error: unknown) => {
     console.error(
       formatErrorMessage(error, {
-        // Keep failure reporting independent of Gateway logging configuration.
         redact: (text) => {
           let redacted = text;
           for (const name of [

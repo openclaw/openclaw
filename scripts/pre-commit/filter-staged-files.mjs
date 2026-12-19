@@ -1,16 +1,5 @@
 #!/usr/bin/env node
-// Filters staged file paths for pre-commit lint/format hooks.
 import path from "node:path";
-
-/**
- * Prints selected files as NUL-delimited tokens to stdout.
- *
- * Usage:
- *   node scripts/pre-commit/filter-staged-files.mjs lint -- <files...>
- *   node scripts/pre-commit/filter-staged-files.mjs format -- <files...>
- *
- * Keep this dependency-free: the pre-commit hook runs in many environments.
- */
 
 const mode = process.argv[2];
 const rawArgs = process.argv.slice(3);
@@ -22,18 +11,7 @@ if (mode !== "lint" && mode !== "format") {
 }
 
 const lintExts = new Set([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]);
-const formatExts = new Set([
-  ".ts",
-  ".tsx",
-  ".mts",
-  ".cts",
-  ".js",
-  ".jsx",
-  ".mjs",
-  ".cjs",
-  ".md",
-  ".mdx",
-]);
+const formatExts = new Set([...lintExts, ".md", ".mdx"]);
 const formatIgnoredPathPatterns = [/^extensions\/[^/]+\/src\/host\/.+\/[^/]+\.bundle\.js$/u];
 
 const shouldSelect = (filePath) => {

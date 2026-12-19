@@ -1,7 +1,5 @@
-// Typing indicator keepalive loop with in-flight tick suppression.
 type AsyncTick = () => Promise<void> | void;
 
-/** Creates a cancellable keepalive loop for channel typing indicators. */
 export function createTypingKeepaliveLoop(params: { intervalMs: number; onTick: AsyncTick }) {
   let timer: ReturnType<typeof setInterval> | undefined;
   let tickInFlight = false;
@@ -10,7 +8,6 @@ export function createTypingKeepaliveLoop(params: { intervalMs: number; onTick: 
     if (tickInFlight) {
       return;
     }
-    // Avoid overlapping typing updates when a channel API call stalls past the interval.
     tickInFlight = true;
     try {
       await params.onTick();
@@ -24,7 +21,10 @@ export function createTypingKeepaliveLoop(params: { intervalMs: number; onTick: 
       return;
     }
     timer = setInterval(() => {
-      void tick();
+      tick().catch((err: unknown) => {
+        const reason = err instanceof Error ? err.message : String(err);
+        console.warn(`[typing] keepalive tick failed: ${reason}`);
+      });
     }, params.intervalMs);
     timer.unref?.();
   };
@@ -32,8 +32,6 @@ export function createTypingKeepaliveLoop(params: { intervalMs: number; onTick: 
   const stop = () => {
     clearInterval(timer);
     timer = undefined;
-    // Stopping the timer cannot cancel an admitted provider request. Its
-    // completion releases exclusivity even if the loop restarts meanwhile.
   };
 
   return {

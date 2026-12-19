@@ -1,8 +1,10 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
+import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import {
   createPublicSessionRepresentationCache,
   type PublicSessionRepresentation,
+  type PublicSessionRepresentationKind,
 } from "./control-ui-public-session-cache.js";
 
 const PUBLIC_SESSION_RATE_WINDOW_MS = 60_000;
@@ -18,8 +20,8 @@ type RateWindow = {
   timestamps: number[];
 };
 
-type PublicSessionAdmissionResult =
-  | { kind: "ok"; value: PublicSessionRepresentation | null }
+type PublicSessionAdmissionResult<T> =
+  | { kind: "ok"; value: T }
   | { kind: "rate-limited"; retryAfterSeconds: number }
   | { kind: "unavailable" };
 
@@ -28,13 +30,22 @@ export type ControlUiPublicSessionRequestGate = {
   admitClient(
     clientKey: string,
   ): { kind: "ok" } | { kind: "rate-limited"; retryAfterSeconds: number };
-  run(params: {
+  retainCardAsset(
+    config: OpenClawConfig,
+    sessionKey: string,
+    requestKey: string,
+    bytes: Buffer,
+  ): void;
+  run<T>(params: {
+    kind: PublicSessionRepresentationKind;
     publicationKey: string;
     sessionKey: string;
     requestKey: string;
     config: OpenClawConfig;
-    work: () => Promise<string | null>;
-  }): Promise<PublicSessionAdmissionResult>;
+    work: () => Promise<string | Buffer | null>;
+    cacheMaxAgeMs?: () => number | undefined;
+    consume: (value: PublicSessionRepresentation | null) => T | false | Promise<T | false>;
+  }): Promise<PublicSessionAdmissionResult<T>>;
 };
 
 function admitRateWindow(
@@ -56,8 +67,6 @@ function admitRateWindow(
       }
     }
     if (windows.size >= maxEntries) {
-      // Anonymous identities are attacker-controlled. Evict the oldest bucket
-      // instead of letting map saturation deny every previously unseen viewer.
       pruneMapToMaxSize(windows, maxEntries - 1);
     }
     window = { timestamps: [] };
@@ -72,12 +81,14 @@ function admitRateWindow(
   return undefined;
 }
 
-/** Creates the fixed, process-local abuse boundary for anonymous transcript reads. */
 export function createControlUiPublicSessionRequestGate(): ControlUiPublicSessionRequestGate {
   const clientWindows = new Map<string, RateWindow>();
   const publicationWindows = new Map<string, RateWindow>();
   const activeByPublication = new Map<string, number>();
-  const inFlight = new Map<string, Promise<PublicSessionRepresentation | null | undefined>>();
+  const inFlight = new Map<
+    string,
+    { promise: Promise<PublicSessionRepresentation | null | undefined>; signal?: AbortSignal }
+  >();
   const cache = createPublicSessionRepresentationCache();
   let active = true;
   const configIds = new WeakMap<object, number>();
@@ -103,8 +114,6 @@ export function createControlUiPublicSessionRequestGate(): ControlUiPublicSessio
       } else {
         activeByPublication.delete(publicationKey);
       }
-      // Preserve arrival order within each publication without letting one hot
-      // thread occupy slots that can serve unrelated readers.
       for (let index = 0; index < queued.length;) {
         if (!active || activeReads >= PUBLIC_SESSION_MAX_CONCURRENT_READS) {
           break;
@@ -144,7 +153,19 @@ export function createControlUiPublicSessionRequestGate(): ControlUiPublicSessio
     return created;
   };
 
+  const cacheKey = (
+    config: OpenClawConfig,
+    kind: PublicSessionRepresentationKind,
+    requestKey: string,
+  ) => `${configId(config)}:${kind}:${requestKey}`;
+
   return {
+    retainCardAsset(config, sessionKey, requestKey, body) {
+      const key = cacheKey(config, "card", requestKey);
+      if (active && !cache.get(key)) {
+        cache.begin(key, sessionKey, "card").complete(Buffer.from(body));
+      }
+    },
     dispose() {
       active = false;
       cache.dispose();
@@ -185,46 +206,76 @@ export function createControlUiPublicSessionRequestGate(): ControlUiPublicSessio
         };
       }
 
-      const inFlightKey = `${configId(params.config)}:${params.requestKey}`;
-      const cached = cache.get(inFlightKey, params.config);
-      if (cached) {
-        return { kind: "ok", value: cached };
-      }
-      const existing = inFlight.get(inFlightKey);
-      if (existing) {
-        const value = await existing;
-        return value === undefined ? { kind: "unavailable" } : { kind: "ok", value };
-      }
-      const build = cache.begin(inFlightKey, params.sessionKey, params.config);
-      const pending = (async () => {
-        const release = await acquire(params.publicationKey);
-        if (!release) {
-          build.cancel();
-          return undefined;
+      const inFlightKey = cacheKey(params.config, params.kind, params.requestKey);
+      const signal = getAsyncWorkSignal();
+      const prepare = async (): Promise<PublicSessionRepresentation | null | undefined> => {
+        const cached = cache.get(inFlightKey);
+        if (cached) {
+          return cached;
         }
-        try {
-          if (!build.isCurrent()) {
+        const existing = inFlight.get(inFlightKey);
+        if (existing) {
+          try {
+            return await existing.promise;
+          } catch (error) {
+            if (!existing.signal?.aborted || signal?.aborted) {
+              throw error;
+            }
+            return prepare();
+          }
+        }
+        const pending = (async () => {
+          const release = await acquire(params.publicationKey);
+          if (!release) {
             return undefined;
           }
-          const body = await params.work();
-          if (body === null) {
-            build.cancel();
-            return null;
+          try {
+            for (;;) {
+              if (!active) {
+                return undefined;
+              }
+              signal?.throwIfAborted();
+              const build = cache.begin(inFlightKey, params.sessionKey, params.kind);
+              try {
+                const body = await params.work();
+                if (body === null) {
+                  build.cancel();
+                  return null;
+                }
+                const representation = build.complete(body, params.cacheMaxAgeMs?.());
+                if (representation) {
+                  return representation.isCurrent() ? representation : undefined;
+                }
+              } catch (error) {
+                build.cancel();
+                throw error;
+              }
+            }
+          } finally {
+            release();
           }
-          return build.complete(body);
-        } catch (error) {
-          build.cancel();
-          throw error;
+        })();
+        inFlight.set(inFlightKey, { promise: pending, signal });
+        try {
+          return await pending;
         } finally {
-          release();
+          inFlight.delete(inFlightKey);
         }
-      })();
-      inFlight.set(inFlightKey, pending);
-      try {
-        const value = await pending;
-        return value === undefined ? { kind: "unavailable" } : { kind: "ok", value };
-      } finally {
-        inFlight.delete(inFlightKey);
+      };
+      for (;;) {
+        if (!active) {
+          return { kind: "unavailable" };
+        }
+        signal?.throwIfAborted();
+        const representation = await prepare();
+        if (!active || representation === undefined) {
+          return { kind: "unavailable" };
+        }
+        signal?.throwIfAborted();
+        const value = await params.consume(representation);
+        if (value !== false) {
+          return { kind: "ok", value };
+        }
       }
     },
   };

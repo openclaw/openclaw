@@ -1,35 +1,44 @@
 import type { AgentWaitParams } from "../../../packages/gateway-protocol/src/index.js";
 import type { ConnectParams } from "../../../packages/gateway-protocol/src/schema/frames.js";
+import type { ReplyExpectation } from "../../agents/reply-completion.js";
+import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
+import type { SubagentCompletion } from "../../shared/subagent-completion.js";
 import type { GatewayMethodDispatchResponse } from "../server-in-process-dispatch.types.js";
 import type { AgentRunRequest } from "../server-methods/agent-request-types.js";
 import type { GatewayClient } from "../server-methods/client-types.js";
 
 export type InternalAgentTurnPrincipalOptions = {
-  // Authorization can await; the lifecycle owner must still be current before dispatch.
   assertContextCurrent?: () => void;
   client: GatewayClient;
   isWebchatConnect?: (params: ConnectParams | null | undefined) => boolean;
 };
 
 export type AgentTurnStartOwner = {
-  observe: () => { executionStarted: boolean; expiresAtMs: number } | undefined;
+  observe: () =>
+    | {
+        executionStarted: boolean;
+        startDeadlineAtMs?: number | null;
+      }
+    | undefined;
   abort: () => boolean;
 };
 
-/** A live frozen settle cohort may identify an already accepted legacy source. */
 export type RequesterSettleWakeReplay = {
   sourceSessionKeys: readonly string[];
   assertCurrent: () => void;
 };
 
 export type InternalAgentTurnDispatchOptions = {
-  /** Internal completion delivery owns its hidden input and durable processing receipt. */
+  controllerInput?: SessionControllerInput;
   privateCompletion?: true;
+  replyExpectation?: ReplyExpectation;
   settleWakeReplay?: RequesterSettleWakeReplay;
-  /** Refresh the source before dispatch; accepted turns own their later execution. */
+  subagentCompletions?: readonly SubagentCompletion[];
   prepareDispatchCurrent?: () => Promise<void>;
-  // The source owns admission only; accepted children execute under their own lifetime.
   assertAdmissionCurrent?: () => void;
+  assertCancellationCurrent?: () => void;
+  executionSource?: SessionSourceAssertion;
   cancelOnDeadline?: boolean;
   expectFinal?: boolean;
   onAccepted?: (payload: unknown) => void;

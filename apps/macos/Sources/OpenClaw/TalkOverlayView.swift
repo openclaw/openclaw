@@ -20,7 +20,7 @@ struct TalkOverlayView: View {
                 .padding(.trailing, TalkOverlayController.orbPadding)
                 .contentShape(Circle())
                 .opacity(isPaused ? 0.55 : 1)
-                .background(
+                .overlay(
                     TalkOrbInteractionView(
                         onSingleClick: { self.controller.actions()?.togglePaused() },
                         onDoubleClick: { self.controller.actions()?.stopSpeaking() },
@@ -45,6 +45,12 @@ struct TalkOverlayView: View {
                     .animation(.easeOut(duration: 0.12), value: self.hoveringWindow)
                 }
                 .onHover { self.hoveringWindow = $0 }
+
+            if let message = self.controller.model.failureMessage, !isPaused {
+                TalkFailureCaption(message: message)
+                    .padding(.top, TalkOverlayController.orbPadding + TalkOverlayController.orbSize + 8)
+                    .padding(.trailing, TalkOverlayController.orbPadding)
+            }
         }
         .frame(
             width: TalkOverlayController.overlaySize,
@@ -59,23 +65,36 @@ struct TalkOverlayView: View {
     }
 }
 
+private struct TalkFailureCaption: View {
+    let message: String
+
+    var body: some View {
+        Text(verbatim: self.message)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(Color.white)
+            .multilineTextAlignment(.trailing)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 8))
+            .frame(maxWidth: 220, alignment: .trailing)
+    }
+}
+
 private struct TalkOrbInteractionView: NSViewRepresentable {
     let onSingleClick: () -> Void
     let onDoubleClick: () -> Void
     let onDragStart: () -> Void
 
-    func makeNSView(context: Context) -> NSView {
+    func makeNSView(context: Context) -> OrbInteractionNSView {
         let view = OrbInteractionNSView()
-        view.onSingleClick = self.onSingleClick
-        view.onDoubleClick = self.onDoubleClick
-        view.onDragStart = self.onDragStart
+        self.updateNSView(view, context: context)
         view.wantsLayer = true
         view.layer?.backgroundColor = NSColor.clear.cgColor
         return view
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
-        guard let view = nsView as? OrbInteractionNSView else { return }
+    func updateNSView(_ view: OrbInteractionNSView, context: Context) {
         view.onSingleClick = self.onSingleClick
         view.onDoubleClick = self.onDoubleClick
         view.onDragStart = self.onDragStart

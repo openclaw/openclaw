@@ -68,8 +68,6 @@ it.each([
     return exact;
   }
   try {
-    // Model only OS stat representation. All copying, receipts, hashing and publication are real.
-    // The Node fallback lets the same observations reach the dependency's descriptor fences.
     configureFsSafeNative({ mode: "off" });
     vi.spyOn(fsSync, "lstatSync").mockImplementation((...args) => {
       const stat = lstatSync(...args);
@@ -141,7 +139,7 @@ it.each([
           })
         : publishVerifiedSqliteFile({
             sourcePath,
-            sourceIdentity: await fs.lstat(sourcePath),
+            sourceIdentity: await fs.lstat(sourcePath, { bigint: true }),
             targetPath,
             expectedContent: content,
             beforePublish: async () => {
@@ -203,11 +201,9 @@ it.each([
     const originalOpen = fs.open.bind(fs);
     let observations = 0;
     function settleMetadata(value: BigIntStats) {
-      // Model delayed metadata publication without changing the file identity.
       value.ctimeNs += BigInt(++observations) * 1_000_000_000n;
       value.birthtimeNs = value.ctimeNs;
       if (changeBytes && observations === 2) {
-        // The first hash has read the original bytes; retain size and inode.
         const writer = fsSync.openSync(targetPath, "r+");
         try {
           fsSync.writeSync(writer, Buffer.from("lost"), 0, 4, 100);
@@ -238,15 +234,16 @@ it.each([
         if (mode === "publication") {
           const lstat = fsSync.lstatSync;
           vi.spyOn(fsSync, "lstatSync").mockImplementation((...args) => {
-            if (args[1]?.bigint || String(args[0]) !== targetPath) {
+            if (String(args[0]) !== targetPath) {
               return lstat(...args);
             }
-            const stat =
-              args[1]?.throwIfNoEntry === false
-                ? lstat(args[0], { throwIfNoEntry: false })
-                : lstat(args[0]);
+            const stat = lstat(...args);
             if (stat) {
-              stat.ctimeMs += ++observations * 1_000;
+              const drift = ++observations * 1_000;
+              stat.ctimeMs =
+                typeof stat.ctimeMs === "bigint"
+                  ? stat.ctimeMs + BigInt(drift)
+                  : stat.ctimeMs + drift;
               stat.birthtimeMs = stat.ctimeMs;
             }
             return stat;

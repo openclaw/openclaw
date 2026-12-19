@@ -4,6 +4,13 @@ import type {
   MemorySyncProgressUpdate,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 
+export class MemoryBackgroundRebuildInterruptedError extends Error {
+  constructor() {
+    super("Memory background rebuild interrupted by foreground activity");
+    this.name = "MemoryBackgroundRebuildInterruptedError";
+  }
+}
+
 export function hasTargetedSessionSyncParams(params: MemorySyncParams | undefined): boolean {
   return Boolean(
     params?.sessions?.some((session) => session.sessionId.trim().length > 0) ||
@@ -88,8 +95,6 @@ export class MemoryTargetedSessionSyncQueue {
                 ...(progress ? { progress } : {}),
               });
             } catch (err) {
-              // Merge the failed batch with arrivals queued during sync so the
-              // next trigger can retry every target instead of dropping work.
               for (const archiveFile of pendingArchiveFiles) {
                 this.archiveFiles.add(archiveFile);
               }
@@ -99,17 +104,12 @@ export class MemoryTargetedSessionSyncQueue {
               if (pendingForce) {
                 this.force = true;
               }
-              // Every caller awaiting this queue owner receives the rejection.
-              // Do not retain callbacks that could otherwise fire after their
-              // originating promise has already failed.
               this.progressCallbacks.clear();
               throw err;
             }
           }
         } finally {
           if (this.owner.isClosed()) {
-            // A closed manager cannot drain retained work. Release every
-            // manager-owned target and caller closure with the queue owner.
             this.clear();
           }
           this.pending = null;

@@ -5,6 +5,7 @@ import { createServer, type IncomingMessage } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { zstdDecompressSync } from "node:zlib";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
@@ -18,7 +19,9 @@ import {
 } from "../../../../src/agents/auth-profiles/sqlite.js";
 import { coerceAuthProfileState } from "../../../../src/agents/auth-profiles/state.js";
 import { createAuthProfileStoreRuntime } from "../../../../src/agents/auth-profiles/store.js";
+import { GatewayClientRequestError } from "../../../../src/gateway/client.js";
 import { connectGatewayClient } from "../../../../src/gateway/test-helpers.e2e.js";
+import { readActiveGatewayLockIdentity } from "../../../../src/infra/gateway-lock.js";
 import { openNodeSqliteDatabase } from "../../../../src/infra/node-sqlite.js";
 import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.js";
 import { resolveOpenClawStateSqlitePath } from "../../../../src/state/openclaw-state-db.paths.js";
@@ -37,6 +40,7 @@ export const BACKUP_RESPONSES_PATH = "/quota-backup/responses";
 
 const MODEL = "openai/gpt-5.5";
 export const UTILITY_MODEL_ID = "quota-test-utility";
+export const ORDINARY_RATE_LIMIT_RETRY_AFTER_MS = 30_000;
 const PROFILE_ID = "openai:quota";
 export const ACCOUNT_ID = "quota-test-account";
 export const MARKER = "QUOTA_TURN_OK";
@@ -164,7 +168,7 @@ export async function startQuotaProvider(
     requests.push(recorded);
     return recorded;
   };
-  const usage = () => {
+  const usage = (accountId: RequestRecord["accountId"]) => {
     const usageExhausted =
       primaryExhausted() || phase === "ordinary-rate-limit-with-exhausted-usage";
     const window = (seconds: number, usedPercent = usageExhausted ? 100 : 2) => ({
@@ -174,6 +178,8 @@ export async function startQuotaProvider(
       reset_after_seconds: resetAt - Math.floor(Date.now() / 1000),
     });
     return {
+      account_id: accountId === "quota-alternate-account" ? accountId : ACCOUNT_ID,
+      user_id: "quota-test-user",
       plan_type: "pro",
       rate_limit: {
         allowed: !usageExhausted,
@@ -208,8 +214,13 @@ export async function startQuotaProvider(
     };
   };
   const failure = () => {
-    const headers: Record<string, string> =
-      primaryExhausted() && source === "codex_rate_limits"
+    const ordinaryRateLimit =
+      phase === "ordinary-rate-limit" ||
+      phase === "ordinary-rate-limit-with-capacity" ||
+      phase === "ordinary-rate-limit-with-exhausted-usage";
+    const headers: Record<string, string> = ordinaryRateLimit
+      ? { "retry-after": String(ORDINARY_RATE_LIMIT_RETRY_AFTER_MS / 1000) }
+      : primaryExhausted() && source === "codex_rate_limits"
         ? {
             "x-codex-primary-used-percent": "100",
             "x-codex-primary-window-minutes": "300",
@@ -229,9 +240,7 @@ export async function startQuotaProvider(
               code: "invalid_api_key",
               message: "Invalid authentication token",
             }
-          : phase === "ordinary-rate-limit" ||
-              phase === "ordinary-rate-limit-with-capacity" ||
-              phase === "ordinary-rate-limit-with-exhausted-usage"
+          : ordinaryRateLimit
             ? {
                 type: "rate_limit_error",
                 code: "rate_limit_exceeded",
@@ -252,10 +261,7 @@ export async function startQuotaProvider(
       let body: Record<string, unknown> | undefined;
       try {
         body = asRecord(JSON.parse(request.body ?? "null"));
-      } catch {
-        // An unidentified request cannot consume an inference-specific observer.
-      }
-      // Codex prewarm completes successfully without generating the inference being observed.
+      } catch {}
       if (
         body?.model === observer.model &&
         !(
@@ -350,7 +356,6 @@ export async function startQuotaProvider(
           default_account_id: ACCOUNT_ID,
         });
       } else if (requestPath === "/core-wham/usage" || requestPath === "/backend-api/wham/usage") {
-        // Preserve the native block source only on the original quota failure.
         if (
           requestPath === "/core-wham/usage" &&
           ((source === "codex_rate_limits" && phase === "initial-exhaustion") ||
@@ -360,7 +365,7 @@ export async function startQuotaProvider(
         } else if (phase === "revoked") {
           json(403, { error: { message: "Account deactivated" } });
         } else {
-          const value = usage();
+          const value = usage(recorded.accountId);
           const hold = requestPath === "/core-wham/usage" ? nextUsageHold : undefined;
           if (hold) {
             nextUsageHold = undefined;
@@ -401,8 +406,6 @@ export async function startQuotaProvider(
           json(200, {
             access_token: syntheticAccessToken(),
             refresh_token: "synthetic-rotated-refresh",
-            // Quota recovery should not introduce the CLI's one-day expiry warning.
-            // Expiry scenarios control the original credential with expiresDuringBlock.
             expires_in: 2 * 86_400,
           });
         }
@@ -603,7 +606,6 @@ export async function createQuotaResetFixture(
 ) {
   const tempDirs = useAutoCleanupTempDirTracker((cleanup) => context.onTestFinished(cleanup));
   const root = tempDirs.make("openclaw-quota-reset-");
-  // Native workspace routing requires an HTTPS backend; retain certificate verification.
   const caPath = path.join(root, "provider-ca.pem");
   const keyPath = path.join(root, "provider-key.pem");
   let tls: { key: Buffer; cert: Buffer } | undefined;
@@ -667,6 +669,9 @@ export async function createQuotaResetFixture(
     path.dirname(requireCodex.resolve("@openai/codex/package.json")),
     "bin/codex.js",
   );
+  const noProxy = [process.env.no_proxy ?? process.env.NO_PROXY, "127.0.0.1", "localhost", "::1"]
+    .filter(Boolean)
+    .join(",");
   const gateway = await createOpenClawTestInstance({
     name: `quota-reset-${source}`,
     gatewayCommandPrefix: limitGatewayFileSize
@@ -682,7 +687,14 @@ export async function createQuotaResetFixture(
       : [process.execPath, "--import", preload.href],
     startTimeoutMs: 120_000,
     env: {
+      VITEST: undefined,
+      NODE_ENV: undefined,
+      NO_PROXY: noProxy,
+      no_proxy: noProxy,
       ...(tls ? { NODE_EXTRA_CA_CERTS: caPath, CODEX_CA_CERTIFICATE: caPath } : {}),
+      NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${preload.href}`]
+        .filter(Boolean)
+        .join(" "),
       OPENCLAW_TEST_MINIMAL_GATEWAY: "0",
       OPENCLAW_SKIP_PROVIDERS: undefined,
       OPENCLAW_AGENT_HARNESS_FALLBACK: "none",
@@ -777,7 +789,6 @@ export async function createQuotaResetFixture(
             [MODEL]: { agentRuntime: { id: runtime } },
             ...(includeBackup ? { [BACKUP_MODEL]: { agentRuntime: { id: "openclaw" } } } : {}),
           },
-          // Keep background Activity recaps out of the scenario-controlled provider phases.
           utilityModel: scopedCooldown ? `openai/${UTILITY_MODEL_ID}` : "",
           workspace: "~/workspace",
           skipBootstrap: true,
@@ -794,16 +805,16 @@ export async function createQuotaResetFixture(
     }
     console.error(gateway.logs());
   });
-  // Keep initial credentials outside the CLI's one-day expiry warning window.
   const expires = expiresDuringBlock ? Date.now() + 2 * 86_400_000 : Date.UTC(2036, 0, 1);
   const access = syntheticAccessToken(expires);
   const alternateProfileId = "openai:quota-alternate";
   const alternateAccess = syntheticAccessToken(expires, "quota-alternate-account");
   const { saveAuthProfileStoreWithPreparedOwner } = createAuthProfileStoreRuntime(
-    createExternalAuthRuntime(() => []),
+    createExternalAuthRuntime(
+      () => [],
+      async (_params, run) => run(),
+    ),
   );
-  // Quota recovery uses shared auth, including the external saved-block writer.
-  // Bind the fresh fixture's owner explicitly; an agent-local seed is not equivalent.
   runAuthProfileWriteTransaction(
     undefined,
     (database, owner) =>
@@ -842,6 +853,9 @@ export async function createQuotaResetFixture(
     { env: gateway.env },
   );
   await gateway.startGateway();
+  expect(await readActiveGatewayLockIdentity({ env: gateway.env })).toMatchObject({
+    port: gateway.port,
+  });
   gateway.child?.once("exit", (code, signal) =>
     console.error("Quota fixture Gateway exit", { code, signal }),
   );
@@ -875,10 +889,28 @@ export async function createQuotaResetFixture(
       null,
       2,
     );
+  const readHistory = async (key: string): Promise<ChatHistory> => {
+    const deadline = Date.now() + 60_000;
+    while (true) {
+      try {
+        return await client.request<ChatHistory>("chat.history", { sessionKey: key, limit: 100 });
+      } catch (error) {
+        if (
+          !(error instanceof GatewayClientRequestError) ||
+          error.gatewayCode !== "UNAVAILABLE" ||
+          !error.retryable ||
+          asRecord(error.details)?.method !== "chat.history" ||
+          Date.now() >= deadline
+        ) {
+          throw error;
+        }
+        turns.push({ historyRetry: { sessionKey: key, message: error.message } });
+        await delay(error.retryAfterMs ?? 250);
+      }
+    }
+  };
   const turn = async (key = sessionKey, message = `Return ${MARKER}.`) => {
-    const before = assistantTexts(
-      await client.request<ChatHistory>("chat.history", { sessionKey: key, limit: 100 }),
-    );
+    const before = assistantTexts(await readHistory(key));
     const started = await client.request<{ runId: string; status: string }>("chat.send", {
       sessionKey: key,
       message,
@@ -891,10 +923,7 @@ export async function createQuotaResetFixture(
       { runId: started.runId, timeoutMs: 100_000 },
       { timeoutMs: 105_000 },
     );
-    const history = await client.request<ChatHistory>("chat.history", {
-      sessionKey: key,
-      limit: 100,
-    });
+    const history = await readHistory(key);
     turns.push({ started, terminal, history });
     const after = assistantTexts(history);
     expect(["ok", "error"], JSON.stringify({ terminal, evidence: evidence() })).toContain(

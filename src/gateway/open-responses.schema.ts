@@ -1,12 +1,3 @@
-/**
- * OpenResponses API Zod Schemas
- *
- * Zod schemas for the OpenResponses `/v1/responses` endpoint.
- * This module is isolated from gateway imports to enable future codegen and prevent drift.
- *
- * @see https://www.open-responses.com/
- */
-
 import { z } from "zod";
 import type { toOpenAiResponsesUsage } from "../agents/usage.js";
 
@@ -144,8 +135,6 @@ const ItemParamSchema = z.discriminatedUnion("type", [
 
 export type ItemParam = z.infer<typeof ItemParamSchema>;
 
-// Responses API tool definition uses a flat format (not the Chat Completions
-// wrapped-function format). Fields are at the top level alongside `type`.
 const FunctionToolDefinitionSchema = z
   .object({
     type: z.literal("function"),
@@ -181,8 +170,6 @@ export const CreateResponseBodySchema = z
     instructions: z.string().optional(),
     tools: z.array(FunctionToolDefinitionSchema).optional(),
     tool_choice: ToolChoiceSchema.optional(),
-    // The SDK sends its plain-text default explicitly; structured formats must
-    // stay rejected until the runtime actually enforces their contracts.
     text: z
       .object({
         format: z.object({ type: z.literal("text") }).strict(),
@@ -193,8 +180,6 @@ export const CreateResponseBodySchema = z
     max_output_tokens: z.number().int().positive().optional(),
     max_tool_calls: z.number().int().positive().optional(),
     user: z.string().optional(),
-    // Sampling overrides forwarded to provider (best-effort; some backends like
-    // ChatGPT Codex Responses strip these — see openai-transport-stream.ts).
     temperature: z.number().min(0).max(2).optional(),
     top_p: z.number().min(0).max(1).optional(),
     metadata: z.record(z.string(), z.string()).optional(),
@@ -213,7 +198,7 @@ export const CreateResponseBodySchema = z
 export type CreateResponseBody = z.infer<typeof CreateResponseBodySchema>;
 
 type OutputTextContentPart = Extract<ContentPart, { type: "output_text" }>;
-type OutputStatus = "in_progress" | "completed" | "incomplete";
+type OutputStatus = z.infer<typeof ItemStatusSchema>;
 
 export type OutputItem =
   | (Omit<Extract<ItemParam, { type: "message" }>, "id" | "role" | "content" | "status"> & {
@@ -238,9 +223,8 @@ export type ResponseResource = {
   status: "in_progress" | "completed" | "failed" | "cancelled" | "incomplete";
   model: string;
   output: OutputItem[];
-  usage: Usage;
+  usage?: Usage;
   error?: { code: string; message: string } | undefined;
-  // Provider content filters are failures, not incomplete output.
   incomplete_details?: { reason: "max_output_tokens" } | undefined;
 };
 

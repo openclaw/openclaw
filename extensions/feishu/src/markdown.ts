@@ -1,4 +1,3 @@
-// Feishu-specific Markdown parsing and chunking.
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import { gfmTable } from "micromark-extension-gfm-table";
@@ -27,7 +26,6 @@ export function shouldUseFeishuCard(text: string): boolean {
   return /```[\s\S]*?```/.test(text) || /\|.+\|[\r\n]+\|[-:| ]+\|/.test(text);
 }
 
-/** One parser contract for Feishu message and document Markdown decisions. */
 export function parseFeishuMarkdown(text: string): FeishuMarkdownNode {
   return fromMarkdown(text, {
     extensions: [gfmTable()],
@@ -133,13 +131,6 @@ function collectSoftBreakOffsets(text: string): number[] {
   return offsets.toSorted((left, right) => left - right);
 }
 
-/**
- * Materialize CommonMark soft breaks for Feishu post `md` rendering.
- *
- * The parser identifies only soft breaks, then upgrades them to CommonMark
- * hard breaks. Structural line endings and code, HTML, definitions, setext
- * headings, and existing hard breaks retain their source bytes.
- */
 export function materializeFeishuPostMarkdownSoftBreaks(text: string): string {
   if (!text.includes("\n") && !text.includes("\r")) {
     return text;
@@ -161,7 +152,6 @@ export function materializeFeishuPostMarkdownSoftBreaks(text: string): string {
   return parts.join("");
 }
 
-/** Keep every platform chunk independently valid Markdown, including fences. */
 export function chunkFeishuMarkdown(text: string, limit: number): string[] {
   return chunkMarkdownTextWithMode(text, limit, "length");
 }
@@ -170,10 +160,6 @@ function postContentBytes(messageText: string, mentions?: MentionTarget[]): numb
   return Buffer.byteLength(buildFeishuPostMessageContent({ messageText, mentions }), "utf8");
 }
 
-/**
- * Honor both configured character chunking and Feishu's serialized post envelope.
- * Markdown wrappers and first-chunk mentions count toward the byte budget.
- */
 export type FeishuMarkdownChunkOptions = {
   text: string;
   limit: number;
@@ -194,7 +180,6 @@ export function chunkFeishuPostMarkdown(params: FeishuMarkdownChunkOptions): str
   });
 }
 
-/** Measure the actual transport envelope, including UTF-8, JSON escapes and fence wrappers. */
 export function chunkFeishuMarkdownByEnvelope(
   params: FeishuMarkdownChunkOptions & {
     contentBytes: (text: string, isFirst: boolean) => number;
@@ -244,8 +229,6 @@ export function chunkFeishuMarkdownByEnvelope(
         throw new Error("Feishu Markdown chunk exceeds the 30 KB API limit");
       }
 
-      // Scale by the observed serialized size, then force progress for envelope
-      // overhead or Markdown fence wrappers that do not shrink with source text.
       adaptiveLimit = Math.max(
         1,
         Math.min(

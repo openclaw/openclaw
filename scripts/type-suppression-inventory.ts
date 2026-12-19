@@ -1,10 +1,9 @@
 #!/usr/bin/env node
-// Type Suppression Inventory reports unchecked any casts and expected TypeScript errors.
 
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import * as ts from "typescript/unstable/ast";
+import * as ts from "typescript/ast";
 import {
   REPO_SCAN_ROOTS,
   REPO_SCAN_SKIPPED_DIR_NAMES,
@@ -175,8 +174,6 @@ export function collectTypeSuppressionReport(params: {
         continue;
       }
       const source = fs.readFileSync(absolutePath, "utf8");
-      // Full AST parsing dominates the repository ratchet. This syntax-shaped text
-      // gate keeps false positives cheap; the AST remains the source of truth.
       if (!hasTypeSuppressionTextCandidate(source)) {
         continue;
       }

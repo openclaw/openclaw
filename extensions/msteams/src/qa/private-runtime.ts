@@ -1,4 +1,3 @@
-// Private QA runtime support for the Microsoft Teams live transport adapter.
 import type { ClientOptions, RequestContext } from "@microsoft/teams.common";
 import {
   fetchWithSsrFGuard,
@@ -72,7 +71,6 @@ function createPrivateQaClientOptions(connectorUrl: string, nonce: string): Clie
     interceptors: [
       {
         request: ({ config }) => {
-          // The SDK owns token resolution, middleware and clones; only the transport is private QA.
           config.adapter = request;
           return config;
         },

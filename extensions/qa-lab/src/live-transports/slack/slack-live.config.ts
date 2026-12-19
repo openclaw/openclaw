@@ -10,7 +10,7 @@ import {
 } from "./slack-live.contracts.js";
 
 function validateSlackQaRuntimeEnv(runtimeEnv: SlackQaRuntimeEnv, label: string) {
-  if (!/^[A-Z][A-Z0-9]+$/.test(runtimeEnv.channelId.trim())) {
+  if (!/^[A-Z][A-Z0-9]+$/.test(runtimeEnv.channelId)) {
     throw new Error(`${label} channelId must be a Slack id like C123 or U123.`);
   }
   return runtimeEnv;
@@ -136,8 +136,6 @@ export function buildSlackQaConfig(
   }
   const qaAgentEntries = { ...baseCfg.agents?.entries };
   if (progressOverrides && qaAgentEntries.qa) {
-    // Slack draft edits cannot preserve custom authorship. Remove the
-    // synthetic QA identity so progress scenarios reach the draft path.
     qaAgentEntries.qa = { ...qaAgentEntries.qa };
     delete qaAgentEntries.qa.identity;
   }
@@ -226,13 +224,8 @@ export function buildSlackQaConfig(
                 ? {
                     streaming: {
                       mode: "progress" as const,
-                      // These scenarios assert the portable draft compositor and
-                      // chat.update identity. Native task streams have their own
-                      // transport proof and do not expose that draft contract.
                       nativeTransport: false,
                       progress: {
-                        // The per-run command marker is the tool-line correlation
-                        // key; the product default intentionally hides raw commands.
                         commandText: "raw" as const,
                         label: false,
                         maxLines: 4,

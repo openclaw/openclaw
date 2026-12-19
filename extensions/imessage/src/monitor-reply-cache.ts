@@ -1,7 +1,7 @@
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
-import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveIMessageChatMatch, type IMessageChatContext } from "./chat-context.js";
+import { createPersistenceFailureReporter } from "./persistence-failure.js";
 import { getIMessageRuntime } from "./runtime.js";
 import {
   IMESSAGE_REPLY_CACHE_NAMESPACE,
@@ -15,27 +15,18 @@ import {
 
 export type { IMessageChatContext } from "./chat-context.js";
 
-/** Recency window for the "react to the latest message" fallback. */
 const LATEST_FALLBACK_MS = 10 * 60 * 1000;
-let persistenceFailureLogged = false;
-function reportPersistenceFailure(scope: string, err: unknown): void {
-  if (persistenceFailureLogged) {
-    return;
-  }
-  persistenceFailureLogged = true;
-  logVerbose(`imessage reply-cache: ${scope} disabled after first failure: ${String(err)}`);
-}
+const reportPersistenceFailure = createPersistenceFailureReporter("reply-cache");
 
 type IMessageReplyCacheEntry = IMessageChatContext & {
   accountId: string;
   messageId: string;
   shortId: string;
   timestamp: number;
-  // Edit/unsend require an outbound record; missing persisted provenance is untrusted.
   isFromMe?: boolean;
 };
 
-type IMessageReplyCacheStore = PluginStateKeyedStore<IMessageReplyCacheEntry>;
+type IMessageReplyCacheStore = PluginStateKeyedStore<IMessageReplyCacheEntry, 2>;
 type IMessageReplyCacheCounter = { counter: number };
 
 const imessageReplyCacheByMessageId = new Map<string, IMessageReplyCacheEntry>();
@@ -43,14 +34,14 @@ const imessageShortIdToUuid = new Map<string, string>();
 let imessageShortIdCounter = 0;
 
 function openReplyCacheStore(): IMessageReplyCacheStore {
-  return getIMessageRuntime().state.openKeyedStore<IMessageReplyCacheEntry>({
+  return getIMessageRuntime().state.openKeyedStoreV2<IMessageReplyCacheEntry>({
     namespace: IMESSAGE_REPLY_CACHE_NAMESPACE,
     maxEntries: IMESSAGE_REPLY_CACHE_MAX_ENTRIES,
   });
 }
 
-function openReplyCacheCounterStore(): PluginStateKeyedStore<IMessageReplyCacheCounter> {
-  return getIMessageRuntime().state.openKeyedStore<IMessageReplyCacheCounter>({
+function openReplyCacheCounterStore(): PluginStateKeyedStore<IMessageReplyCacheCounter, 2> {
+  return getIMessageRuntime().state.openKeyedStoreV2<IMessageReplyCacheCounter>({
     namespace: IMESSAGE_REPLY_CACHE_COUNTER_NAMESPACE,
     maxEntries: IMESSAGE_REPLY_CACHE_COUNTER_MAX_ENTRIES,
   });
@@ -95,10 +86,7 @@ async function hydrateFromStoreOnce(): Promise<void> {
       const counter = await openReplyCacheCounterStore().lookup(IMESSAGE_REPLY_CACHE_COUNTER_KEY);
       hydrateCounter(counter);
       const entries = await openReplyCacheStore().entries();
-      // A legacy host callback can finish synchronous hydration while this read waits.
-      if (!hydrated) {
-        hydrateRows(entries.map(({ value }) => value));
-      }
+      hydrateRows(entries.map(({ value }) => value));
     } catch (err) {
       reportPersistenceFailure("read", err);
     } finally {
@@ -106,32 +94,6 @@ async function hydrateFromStoreOnce(): Promise<void> {
     }
   })();
   await hydration;
-}
-
-function hydrateFromStoreOnceSync(): void {
-  if (hydrated) {
-    return;
-  }
-  hydrated = true;
-  try {
-    const state = getIMessageRuntime().state;
-    const counter = state
-      .openSyncKeyedStore<IMessageReplyCacheCounter>({
-        namespace: IMESSAGE_REPLY_CACHE_COUNTER_NAMESPACE,
-        maxEntries: IMESSAGE_REPLY_CACHE_COUNTER_MAX_ENTRIES,
-      })
-      .lookup(IMESSAGE_REPLY_CACHE_COUNTER_KEY);
-    hydrateCounter(counter);
-    const entries = state
-      .openSyncKeyedStore<IMessageReplyCacheEntry>({
-        namespace: IMESSAGE_REPLY_CACHE_NAMESPACE,
-        maxEntries: IMESSAGE_REPLY_CACHE_MAX_ENTRIES,
-      })
-      .entries();
-    hydrateRows(entries.map(({ value }) => value));
-  } catch (err) {
-    reportPersistenceFailure("read", err);
-  }
 }
 
 async function persistReplyCacheEntry(entry: IMessageReplyCacheEntry): Promise<void> {
@@ -178,10 +140,10 @@ function buildReplyCacheEntry(
     messageId,
     shortId,
     timestamp: entry.timestamp,
-    ...(typeof entry.chatGuid === "string" ? { chatGuid: entry.chatGuid } : {}),
-    ...(typeof entry.chatIdentifier === "string" ? { chatIdentifier: entry.chatIdentifier } : {}),
-    ...(typeof entry.chatId === "number" ? { chatId: entry.chatId } : {}),
-    ...(typeof entry.isFromMe === "boolean" ? { isFromMe: entry.isFromMe } : {}),
+    ...(entry.chatGuid !== undefined ? { chatGuid: entry.chatGuid } : {}),
+    ...(entry.chatIdentifier !== undefined ? { chatIdentifier: entry.chatIdentifier } : {}),
+    ...(entry.chatId !== undefined ? { chatId: entry.chatId } : {}),
+    ...(entry.isFromMe !== undefined ? { isFromMe: entry.isFromMe } : {}),
   };
 }
 
@@ -207,31 +169,24 @@ export async function rememberIMessageReplyCache(
 
   const cutoff = Date.now() - IMESSAGE_REPLY_CACHE_TTL_MS;
   const deletedMessageIds: string[] = [];
-  for (const [key, value] of imessageReplyCacheByMessageId) {
-    if (value.timestamp >= cutoff) {
-      break;
+  const pruneUntil = (retain: (key: string, cached: IMessageReplyCacheEntry) => boolean) => {
+    for (const [key, cached] of imessageReplyCacheByMessageId) {
+      if (retain(key, cached)) {
+        break;
+      }
+      imessageReplyCacheByMessageId.delete(key);
+      deletedMessageIds.push(key);
+      if (cached.shortId) {
+        imessageShortIdToUuid.delete(cached.shortId);
+      }
     }
-    imessageReplyCacheByMessageId.delete(key);
-    deletedMessageIds.push(key);
-    if (value.shortId) {
-      imessageShortIdToUuid.delete(value.shortId);
-    }
-  }
-  while (imessageReplyCacheByMessageId.size > IMESSAGE_REPLY_CACHE_MAX_ENTRIES) {
-    const oldest = imessageReplyCacheByMessageId.keys().next().value;
-    if (!oldest) {
-      break;
-    }
-    const oldEntry = imessageReplyCacheByMessageId.get(oldest);
-    imessageReplyCacheByMessageId.delete(oldest);
-    deletedMessageIds.push(oldest);
-    if (oldEntry?.shortId) {
-      imessageShortIdToUuid.delete(oldEntry.shortId);
-    }
-  }
+  };
+  pruneUntil((_key, cached) => cached.timestamp >= cutoff);
+  pruneUntil(
+    (key) => !key || imessageReplyCacheByMessageId.size <= IMESSAGE_REPLY_CACHE_MAX_ENTRIES,
+  );
 
   const counter = imessageShortIdCounter;
-  // Publish memory without yielding, then persist each admitted mutation in order.
   persistence = persistence.then(async () => {
     if (isNewMessage) {
       await persistReplyCacheCounter(counter);
@@ -297,9 +252,7 @@ function buildCrossChatError(
 export async function resolveIMessageMessageId(
   shortOrUuid: string,
   opts?: {
-    requireKnownShortId?: boolean;
     chatContext?: IMessageChatContext;
-    /** Reject inbound, uncached, or provenance-free records for edit/unsend. */
     requireFromMe?: boolean;
   },
 ): Promise<string> {
@@ -311,17 +264,14 @@ export async function resolveIMessageMessageId(
   const inputKind = /^\d+$/.test(trimmed) ? "short" : "uuid";
   const messageId = inputKind === "short" ? imessageShortIdToUuid.get(trimmed) : trimmed;
   if (!messageId) {
-    if (opts?.requireKnownShortId) {
-      if (!hasChatScope(opts.chatContext)) {
-        throw new Error(
-          `iMessage short message id ${describeMessageIdForError(trimmed, "short")} requires a chat scope (chatGuid / chatIdentifier / chatId or a target).`,
-        );
-      }
+    if (!hasChatScope(opts?.chatContext)) {
       throw new Error(
-        `iMessage short message id ${describeMessageIdForError(trimmed, "short")} is no longer available. Use MessageSidFull.`,
+        `iMessage short message id ${describeMessageIdForError(trimmed, "short")} requires a chat scope (chatGuid / chatIdentifier / chatId or a target).`,
       );
     }
-    return trimmed;
+    throw new Error(
+      `iMessage short message id ${describeMessageIdForError(trimmed, "short")} is no longer available. Use MessageSidFull.`,
+    );
   }
 
   const cached = imessageReplyCacheByMessageId.get(messageId);
@@ -339,7 +289,7 @@ export async function resolveIMessageMessageId(
   return messageId;
 }
 
-export async function isKnownFromMeIMessageMessageId(
+async function isKnownFromMeIMessageMessageId(
   messageId: string | undefined,
   ctx: IMessageChatContext & { accountId?: string },
 ): Promise<boolean> {
@@ -361,15 +311,11 @@ export async function isKnownFromMeIMessageTarget(params: {
   chatId?: number;
   chatGuid?: string;
   chatIdentifier?: string;
-  isKnownFromMeMessageId?: (
-    ...args: Parameters<typeof isKnownFromMeIMessageMessageId>
-  ) => boolean | Promise<boolean>;
 }): Promise<boolean> {
   const { accountId, chatId, chatGuid, chatIdentifier } = params;
   const ctx = { accountId, chatId, chatGuid, chatIdentifier };
-  const isKnownFromMe = params.isKnownFromMeMessageId ?? isKnownFromMeIMessageMessageId;
   for (const messageId of params.messageIds) {
-    if (await isKnownFromMe(messageId, ctx)) {
+    if (await isKnownFromMeIMessageMessageId(messageId, ctx)) {
       return true;
     }
   }
@@ -384,7 +330,6 @@ function buildFromMeError(inputId: string, inputKind: "short" | "uuid"): Error {
   );
 }
 
-/** Latest recent entry with a positive same-account conversation match; never guess a chat. */
 export function findLatestIMessageEntryForChat(
   ctx: IMessageChatContext & { accountId?: string },
 ): IMessageReplyCacheEntry | undefined {
@@ -440,12 +385,6 @@ type CurrentMessageChatParams = {
   currentMessageId: string | number;
   chatContext: IMessageChatContext;
 };
-
-/** @deprecated Used only by hosts without asynchronous conversation matching. */
-export function isIMessageCurrentMessageInChat(params: CurrentMessageChatParams): boolean {
-  hydrateFromStoreOnceSync();
-  return isCurrentMessageInChat(params);
-}
 
 export async function isIMessageCurrentMessageInChatAsync(
   params: CurrentMessageChatParams,

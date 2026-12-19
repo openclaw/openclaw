@@ -31,7 +31,6 @@ export type BrowserDashboardResponse = Omit<BrowserDashboardDefinition, "agentId
 export type SessionBrowserAuthority = NonNullable<
   Parameters<GatewayRequestHandlers[string]>[0]["sessionAccessAuthority"]
 >;
-/** One isolated context belongs to one exact session incarnation and board instance. */
 export type SessionBrowserDashboard = {
   definition: BrowserDashboardDefinition;
   session: SessionBrowserAuthority["target"];
@@ -40,6 +39,5 @@ export type SessionBrowserDashboard = {
   signal: AbortSignal;
   assertCurrent: () => void;
   assertDefinitionCurrent: () => Promise<void>;
-  definitionChanged: () => void;
   close: () => Promise<void>;
 };

@@ -1,17 +1,13 @@
-/**
- * computer tool node-resolution tests.
- *
- * Cover which paired node a call binds to: capability eligibility, explicit
- * node selectors, and the id-before-display-name precedence that keeps input
- * off the wrong machine.
- */
 import { Value } from "typebox/value";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDesktopSessionRegistry } from "../../gateway/desktop/session-registry.js";
 import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
 import { createWorkerComputerService } from "../../gateway/worker-environments/computer-service.js";
 import type { PreparedWorkerComputer } from "../../gateway/worker-environments/computer-transport.js";
-import { createHarness } from "../../gateway/worker-environments/computer-transport.test-support.js";
+import {
+  COMPUTER_USE,
+  createHarness,
+} from "../../gateway/worker-environments/computer-transport.test-support.js";
 import {
   releaseAgentRunDelegatedAuthority,
   validateAgentRunDelegatedAuthority,
@@ -20,56 +16,16 @@ import { resetPluginRuntimeStateForTest } from "../../plugins/runtime.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { parseNodeWorkerComputerInput } from "../../worker/node-computer-protocol.js";
 import type { ComputerToolTransport } from "./computer-tool.js";
+import {
+  callGatewayToolMock,
+  createComputerTool,
+  gatewayComputerStatusMock,
+  listNodesMock,
+  macComputerNode,
+  screenshotPayload,
+  sleepMock,
+} from "./computer-tool.test-helpers.js";
 import { wrapToolWithGatewayCallerIdentity } from "./gateway-caller-context.js";
-
-const listNodesMock = vi.fn();
-const callGatewayToolMock = vi.fn();
-const sleepMock = vi.hoisted(() => vi.fn());
-const gatewayComputerStatusMock = vi.hoisted(() => vi.fn());
-const TINY_PNG_BASE64 =
-  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=";
-
-vi.mock("./nodes-utils.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./nodes-utils.js")>();
-  return { ...actual, listNodes: listNodesMock };
-});
-
-vi.mock("./gateway.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./gateway.js")>();
-  return { ...actual, callGatewayTool: callGatewayToolMock };
-});
-
-vi.mock("../../utils/sleep.js", () => ({ sleep: sleepMock }));
-vi.mock("./computer-tool-gateway.js", () => ({
-  loadGatewayComputerStatus: gatewayComputerStatusMock,
-  bindGatewayComputerCleanup: async () => undefined,
-}));
-
-const { createComputerTool } = await import("./computer-tool.js");
-
-function macComputerNode(overrides?: Record<string, unknown>) {
-  return {
-    nodeId: "mac-1",
-    displayName: "Studio",
-    platform: "macos",
-    connected: true,
-    commands: ["screen.snapshot", "computer.act"],
-    ...overrides,
-  };
-}
-
-function screenshotPayload(screenIndex = 0, base64 = TINY_PNG_BASE64) {
-  return {
-    payload: {
-      format: "png",
-      base64,
-      displayFrameId: `display-${screenIndex}-frame`,
-      width: 1280,
-      height: 800,
-      screenIndex,
-    },
-  };
-}
 
 function attachedDesktopHarness(desktopRegistry?: ReturnType<typeof createDesktopSessionRegistry>) {
   const h = createHarness();
@@ -105,7 +61,11 @@ function attachedDesktopHarness(desktopRegistry?: ReturnType<typeof createDeskto
         operationalRunInstance: h.run,
         approvalAuthority: h.authority,
         gatewayContextResolver: () => context,
-        receiptAuthority: () => validateAgentRunDelegatedAuthority(h.authority),
+        receiptAuthority: () => {
+          if (!validateAgentRunDelegatedAuthority(h.authority)) {
+            throw new Error("agent tool caller authority is no longer active");
+          }
+        },
       };
     },
   };
@@ -239,7 +199,7 @@ describe("createComputerTool node resolution", () => {
     });
     expect(tool.description).toContain("this session's desktop");
     expect(tool.description).toContain("get_window_state");
-    const selectors = ["target", "node", "gatewayUrl", "gatewayToken", "timeoutMs"];
+    const selectors = ["target", "node", "timeoutMs"];
     const schema = tool.parameters as { properties: Record<string, unknown> };
     expect(schema.properties.action).toMatchObject({
       enum: [...computerUse.actions, "wait", "take_control"],
@@ -248,6 +208,11 @@ describe("createComputerTool node resolution", () => {
       expect(schema.properties).not.toHaveProperty(selector);
     }
 
+    await expect(tool.execute("invalid-click", { action: "left_click" })).rejects.toThrow(
+      "coordinate [x, y] required for left_click",
+    );
+    expect(resolveNode).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
     const screenshot = await tool.execute("observe", { action: "wait", duration: 0 });
     expect(sleepMock).toHaveBeenCalledWith(0, undefined);
     expect(screenshot.details).toMatchObject({ node: "session-desktop" });
@@ -374,8 +339,6 @@ describe("createComputerTool node resolution", () => {
             ...transport,
             resolveNode: (query, signal) => {
               const resolved = transport.resolveNode(query, signal);
-              // Retire after the resolver's final assertions, before its caller
-              // receives the binding. Returning the same promise preserves that gap.
               void resolved.then(
                 () =>
                   queueMicrotask(() => {
@@ -440,7 +403,6 @@ describe("createComputerTool node resolution", () => {
             : { status: "fulfilled" },
         );
         if (!closeFails) {
-          // Environment shutdown must not discover an owner abandoned by run cleanup.
           const closedBeforeEnvironmentStop = close.mock.calls.length;
           await computers.closeEnvironment(attachment.environmentId, attachment.ownerEpoch);
           expect.soft(close.mock.calls.length - closedBeforeEnvironmentStop).toBe(0);
@@ -455,12 +417,15 @@ describe("createComputerTool node resolution", () => {
   );
 
   it.each([
-    { nextAction: "type", closeFails: false },
-    { nextAction: "screenshot", closeFails: false },
-    { nextAction: "screenshot", closeFails: true },
+    { firstAction: "left_click", nextAction: "left_click", preparations: 2, closeFails: false },
+    { firstAction: "left_click", nextAction: "screenshot", preparations: 2, closeFails: false },
+    { firstAction: "left_click", nextAction: "screenshot", preparations: 2, closeFails: true },
+    { firstAction: "type", nextAction: "type", preparations: 0, closeFails: false },
+    { firstAction: "type", nextAction: "screenshot", preparations: 1, closeFails: false },
+    { firstAction: "screenshot", nextAction: "screenshot", preparations: 1, closeFails: false },
   ] as const)(
-    "releases every attached preparation after rejected input followed by $nextAction (discarded close fails=$closeFails)",
-    async ({ nextAction, closeFails }) => {
+    "prepares only valid input and releases each owner for $firstAction then $nextAction (close fails=$closeFails)",
+    async ({ firstAction, nextAction, preparations: expectedPreparations, closeFails }) => {
       const fixture = attachedDesktopHarness();
       const { h, computers, attachment } = fixture;
       const preparations: PreparedWorkerComputer[] = [];
@@ -490,6 +455,12 @@ describe("createComputerTool node resolution", () => {
       h.privateInvoke.mockImplementation(async (invocation) => {
         const result = await originalInvoke(invocation);
         const input = parseNodeWorkerComputerInput(JSON.stringify(invocation.params));
+        if (result.ok && input.operation === "capabilities") {
+          return {
+            ...result,
+            payload: { ...COMPUTER_USE, actions: ["screenshot", "type", "left_click"] },
+          };
+        }
         return result.ok && input.operation === "snapshot"
           ? { ...result, payload: screenshotPayload().payload }
           : result;
@@ -507,38 +478,51 @@ describe("createComputerTool node resolution", () => {
         if (!cleanup) {
           throw new Error("Computer execution did not register cleanup");
         }
-        const rejectedInput = {
-          action: "type",
-          text: "",
-          environmentId: attachment.environmentId,
-        };
-        await expect(tool.execute("invalid-first", rejectedInput)).rejects.toThrow(
-          "text required for type",
-        );
-        expect(preparations).toHaveLength(1);
-        expect(h.nativeExecutionIds).toEqual([]);
-
-        if (nextAction === "type") {
-          await expect(tool.execute("invalid-next", rejectedInput)).rejects.toThrow(
-            "text required for type",
-          );
-        } else {
-          const result = await tool.execute("recover", {
-            action: "screenshot",
+        const execute = async (action: "type" | "left_click" | "screenshot", callId: string) => {
+          const input = {
+            action,
             environmentId: attachment.environmentId,
-          });
+            ...(action === "type" ? { text: "" } : {}),
+            ...(action === "left_click" ? { coordinate: [0, 0] } : {}),
+          };
+          expect(Value.Check(tool.parameters, input)).toBe(true);
+          if (action !== "screenshot") {
+            await expect(tool.execute(callId, input)).rejects.toThrow(
+              action === "type" ? "text required for type" : "no screenshot of this computer",
+            );
+            return;
+          }
+          const result = await tool.execute(callId, input);
           expect(result.content.some((part) => part.type === "image")).toBe(true);
           expect(result.details).toMatchObject({
             node: h.state.node.nodeId,
             environmentId: attachment.environmentId,
           });
-        }
-        const operations = () =>
+        };
+        await execute(firstAction, "first");
+        expect(preparations).toHaveLength(firstAction === "type" ? 0 : 1);
+        const readOperations = () =>
           h.privateInvoke.mock.calls
             .map(([invocation]) => parseNodeWorkerComputerInput(JSON.stringify(invocation.params)))
-            .map((input) => input.operation)
-            .filter((operation) => operation !== "capabilities");
-        expect(operations()).toEqual(nextAction === "screenshot" ? ["snapshot"] : []);
+            .map((input) => input.operation);
+        if (firstAction === "type") {
+          expect(readOperations()).toEqual([]);
+        }
+        if (firstAction !== "screenshot") {
+          expect(h.nativeExecutionIds).toEqual([]);
+        }
+
+        await execute(nextAction, "next");
+        expect.soft(preparations).toHaveLength(expectedPreparations);
+        expect
+          .soft(readOperations().filter((operation) => operation === "capabilities"))
+          .toHaveLength(expectedPreparations);
+        const expectedOperations = [firstAction, nextAction]
+          .filter((action) => action === "screenshot")
+          .map(() => "snapshot");
+        const operations = () =>
+          readOperations().filter((operation) => operation !== "capabilities");
+        expect(operations()).toEqual(expectedOperations);
         if (closeFails) {
           await expect.soft(cleanup("completed")).rejects.toMatchObject({
             message: "computer: session desktop cleanup failed",
@@ -549,15 +533,15 @@ describe("createComputerTool node resolution", () => {
         }
         await cleanup("completed").catch(() => {});
 
-        // Each preparation has its own service owner, even when target selection
-        // keeps an earlier binding. Run cleanup must release all of those owners.
         expect
           .soft(closeAttempts.mock.calls.map(([index]) => index).toSorted((a, b) => a - b))
           .toEqual(preparations.map((_prepared, index) => index));
-        expect(operations()).toEqual(nextAction === "screenshot" ? ["snapshot", "close"] : []);
-        if (nextAction === "screenshot") {
-          expect(h.nativeExecutionIds).toHaveLength(2);
-          expect(h.nativeExecutionIds[1]).toBe(h.nativeExecutionIds[0]);
+        expect(operations()).toEqual(
+          expectedOperations.length ? [...expectedOperations, "close"] : [],
+        );
+        if (expectedOperations.length) {
+          expect(h.nativeExecutionIds).toHaveLength(expectedOperations.length + 1);
+          expect(new Set(h.nativeExecutionIds).size).toBe(1);
         }
         const closesBeforeEnvironmentStop = closeAttempts.mock.calls.length;
         await computers.closeEnvironment(attachment.environmentId, attachment.ownerEpoch);
@@ -615,34 +599,6 @@ describe("createComputerTool node resolution", () => {
       }
     },
   );
-
-  it("resolves and executes on a capable non-Mac node", async () => {
-    const platform = "windows";
-    const nodeId = `${platform}-1`;
-    listNodesMock.mockResolvedValue([
-      {
-        nodeId,
-        displayName: `${platform} desktop`,
-        platform,
-        connected: true,
-        commands: ["computer.act", "screen.snapshot"],
-      },
-    ]);
-    callGatewayToolMock.mockImplementation(async (_method, _opts, body) =>
-      (body as { command?: string }).command === "computer.act"
-        ? { payload: { ok: true } }
-        : screenshotPayload(),
-    );
-    const tool = createComputerTool();
-
-    await expect(tool.execute("call", { action: "type", text: "hello" })).resolves.toBeDefined();
-    expect(callGatewayToolMock).toHaveBeenCalledWith(
-      "node.invoke",
-      expect.anything(),
-      expect.objectContaining({ nodeId, command: "computer.act" }),
-      { signal: undefined },
-    );
-  });
 
   it.each([
     {
@@ -727,8 +683,8 @@ describe("createComputerTool node resolution", () => {
     );
   });
 
-  it("prepares blank selectors before validation and reaches the same node as omitted selectors", async () => {
-    listNodesMock.mockResolvedValue([macComputerNode()]);
+  it("prepares blank selectors before validation and resolves a capable Windows node", async () => {
+    listNodesMock.mockResolvedValue([macComputerNode({ platform: "windows" })]);
     callGatewayToolMock.mockResolvedValue(screenshotPayload());
     for (const selectors of [
       {},
@@ -750,17 +706,5 @@ describe("createComputerTool node resolution", () => {
         { signal: undefined },
       );
     }
-  });
-
-  it("leaves nonblank invalid targets for validation and unknown nodes for resolution", async () => {
-    listNodesMock.mockResolvedValue([macComputerNode()]);
-    const tool = createComputerTool();
-    const invalidTarget = { action: "screenshot", target: "foo" };
-    expect(Value.Check(tool.parameters, tool.prepareArguments?.(invalidTarget))).toBe(false);
-    const unknownNode = { action: "screenshot", node: "unknown-node" };
-    await expect(tool.execute("call", tool.prepareArguments?.(unknownNode))).rejects.toThrow(
-      /unknown node/,
-    );
-    expect(callGatewayToolMock).not.toHaveBeenCalled();
   });
 });

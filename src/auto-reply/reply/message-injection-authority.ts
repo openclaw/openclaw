@@ -1,6 +1,5 @@
-import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 
 const injectionQueues = resolveGlobalSingleton(
@@ -18,7 +17,6 @@ const questionAssertionFrame = resolveGlobalSingleton(
   () => ({ active: false }),
 );
 
-/** Released adapters may wrap the callback; scope only its synchronous question assertion. */
 export function withQuestionInputAssertion(assertCurrent: () => void): void {
   const previous = questionAssertionFrame.active;
   questionAssertionFrame.active = true;
@@ -29,7 +27,6 @@ export function withQuestionInputAssertion(assertCurrent: () => void): void {
   }
 }
 
-/** Queue predicates remain final; question grants retain the original policy/source assertion. */
 export function createLegacyMessageInjectionAuthority(
   assertCurrent: () => void,
   assertQueueCurrent: () => void,
@@ -44,7 +41,6 @@ export function createLegacyMessageInjectionAuthority(
   });
 }
 
-/** Bind final enqueue custody to this exact host-owned preparation. */
 export function bindMessageInjectionAdmission(
   prepare: () => Promise<void>,
   admission: MessageInjectionAdmission,
@@ -58,14 +54,7 @@ export async function withMessageInjectionAdmission<T>(
 ): Promise<T> {
   let consumed = false;
   const consumeSync = () => {
-    if (consumed) {
-      throw new Error("Message injection admission already consumed its input");
-    }
     const result = consume();
-    if (isPromiseLike(result)) {
-      void Promise.resolve(result).catch(() => {});
-      throw new Error("Message injection admission consumers must remain synchronous");
-    }
     consumed = true;
     return result;
   };
@@ -77,11 +66,7 @@ export async function withMessageInjectionAdmission<T>(
     return consumeSync();
   }
   try {
-    const result = await admission(consumeSync);
-    if (!consumed) {
-      throw new Error("Message injection admission did not consume its input");
-    }
-    return result;
+    return await admission(consumeSync);
   } catch (cause) {
     if (consumed) {
       throw new MessageInjectionAcceptedUnconfirmedError({ cause });
@@ -90,54 +75,109 @@ export async function withMessageInjectionAdmission<T>(
   }
 }
 
-/** Order preparation on the captured backend; release before awaiting delivery. */
-export function enqueueMessageInjection<T>(
-  backend: object,
-  run: (release: () => void) => Promise<T>,
-): Promise<T> {
+export function enqueueMessageInjection<T>(backend: object, run: () => Promise<T>): Promise<T> {
   let queue = injectionQueues.get(backend);
   if (!queue) {
     queue = new KeyedAsyncQueue();
     injectionQueues.set(backend, queue);
   }
-  const result = createDeferredCore<T>();
-  void queue
-    .enqueue(
-      "input",
-      () =>
-        new Promise<void>((release) => {
-          void run(release).then(result.resolve, result.reject).finally(release);
-        }),
-    )
-    .catch(result.reject);
-  return result.promise;
+  return queue.enqueue("input", run);
 }
 
-/** A refused owner assertion is terminal for this input, not permission to redispatch it. */
 export class MessageInjectionAuthorityError extends Error {
   constructor(options?: ErrorOptions) {
-    super("Message injection authority is no longer current", options);
+    super("The message input is no longer available. Start a new turn to retry.", options);
     this.name = "MessageInjectionAuthorityError";
   }
 }
 
-/** The caller remains valid, but this target can no longer receive its input. */
+export class MessageInjectionRequesterMismatchError extends Error {
+  override name = "MessageInjectionRequesterMismatchError";
+
+  constructor() {
+    super("Steering requires the active turn's authenticated requester");
+  }
+}
+
+export class MessageInjectionPolicyMismatchError extends Error {
+  override name = "MessageInjectionPolicyMismatchError";
+
+  constructor(
+    readonly reason: "execution-settings-changed" | "tool_authority_mismatch",
+    message = "Current caller policy does not match the active execution",
+  ) {
+    super(message);
+  }
+}
+
+export type ReplyMessageInjectionOutcome =
+  | { status: "indeterminate"; errorMessage: string }
+  | { status: "accepted" }
+  | { status: "failed"; error: Error }
+  | {
+      status: "rejected";
+      reason: ReplyMessageInjectionRejectionReason;
+      runtimeReason?: MessageInjectionRuntimeReason;
+      errorMessage?: string;
+    };
+
+export type ReplyMessageInjectionRejectionReason =
+  | "no_active_run"
+  | "not_running"
+  | "stale_run"
+  | "injection_unavailable"
+  | "guarded_injection_unsupported"
+  | "requester_origin_mismatch"
+  | "collaborative_steering_disabled"
+  | ReplyBackendQueueMessageMismatch
+  | "runtime_rejected";
+
+export type ReplyBackendQueueMessageMismatch =
+  | "transcript_commit_wait_unsupported"
+  | "input_visibility_mismatch"
+  | "tool_authority_mismatch"
+  | "audio_input_unsupported"
+  | "image_input_unsupported"
+  | "source_reply_delivery_mode_mismatch"
+  | "reply_expectation_mismatch"
+  | "task_suggestion_delivery_mode_mismatch";
+
+export type MessageInjectionRuntimeReason =
+  | "transcript_commit_timeout"
+  | "tool_boundary_timeout"
+  | "session_ended"
+  | "session_handoff"
+  | "steering_closed"
+  | "source_cancelled"
+  | "compaction_in_progress"
+  | "compaction_state_unavailable"
+  | "availability_check_failed"
+  | "turn_not_steerable"
+  | "injection_unsupported";
+
 export class MessageInjectionTargetUnavailableError extends Error {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    readonly runtimeReason?: MessageInjectionRuntimeReason,
+  ) {
     super(message);
     this.name = "MessageInjectionTargetUnavailableError";
   }
 }
 
-/** The delivery owner removed the exact queued input before provider submission. */
+export class MessageInjectionClosedError extends MessageInjectionTargetUnavailableError {
+  constructor() {
+    super("active session is finalizing", "steering_closed");
+  }
+}
+
 export class MessageInjectionWithdrawnError extends MessageInjectionTargetUnavailableError {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, runtimeReason?: MessageInjectionRuntimeReason) {
+    super(message, runtimeReason);
     this.name = "MessageInjectionWithdrawnError";
   }
 }
 
-/** Enqueued input retains custody even when admission cleanup or notification fails. */
 export class MessageInjectionAcceptedUnconfirmedError extends Error {
   constructor(options?: ErrorOptions) {
     super("Message injection was accepted but its completion is unconfirmed", options);
@@ -145,7 +185,6 @@ export class MessageInjectionAcceptedUnconfirmedError extends Error {
   }
 }
 
-/** One injection stays revoked even if its source later appears current again. */
 export function createMessageInjectionAuthority(canInject: () => boolean): () => void {
   let revoked: MessageInjectionAuthorityError | undefined;
   return () => {
@@ -155,6 +194,9 @@ export function createMessageInjectionAuthority(canInject: () => boolean): () =>
           return;
         }
       } catch (cause) {
+        if (isOperatorAuthorityUnavailable(cause)) {
+          throw cause;
+        }
         revoked = new MessageInjectionAuthorityError({ cause });
       }
       revoked ??= new MessageInjectionAuthorityError();

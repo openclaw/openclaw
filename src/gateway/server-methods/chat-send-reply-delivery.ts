@@ -1,17 +1,17 @@
 import type { ReplyDeliveryState } from "../../agents/reply-completion.js";
+import { warnLegacyAgentRunStart } from "../../auto-reply/agent-run-start.js";
 import type { PreparedReplyTranscriptStart } from "../../auto-reply/get-reply-options.types.js";
 import type { SessionTranscriptWatermark } from "../../config/sessions/session-accessor.sqlite-transcript-watermark-read.js";
 import { readSessionTranscriptWatermark } from "../../config/sessions/session-accessor.sqlite-transcript-watermark.js";
-import type { SessionTranscriptAnchorFacts } from "../../config/sessions/session-transcript-anchor-read.kernel.js";
+import type { SessionTranscriptAnchorFacts } from "../../config/sessions/session-transcript-anchor-read.types.js";
 import { isSameOpenClawAgentDatabasePath } from "../../state/openclaw-agent-db.paths.js";
 
-/** Match prepared evidence to the current session without querying its transcript. */
 export function resolveChatReplyTranscriptStart(
   session: Pick<PreparedReplyTranscriptStart, "agentId" | "sessionKey"> & {
     backingSessionId?: string;
   },
   current: { entry?: { sessionId?: string }; storePath: string },
-  prepared?: PreparedReplyTranscriptStart | null,
+  prepared: PreparedReplyTranscriptStart | null,
 ) {
   const scope = {
     agentId: session.agentId,
@@ -24,15 +24,12 @@ export function resolveChatReplyTranscriptStart(
     (prepared.agentId !== scope.agentId ||
       prepared.sessionId !== scope.sessionId ||
       prepared.sessionKey !== scope.sessionKey ||
-      !isSameOpenClawAgentDatabasePath(prepared.storePath, scope.storePath))
+      (prepared.storePath !== scope.storePath &&
+        !isSameOpenClawAgentDatabasePath(prepared.storePath, scope.storePath)))
   ) {
     return undefined;
   }
-  // Released SDK callbacks may omit prepared facts; bundled producers supply them.
-  const watermark =
-    prepared === undefined && scope.sessionId
-      ? readSessionTranscriptWatermark({ ...scope, sessionId: scope.sessionId })
-      : (prepared ?? { generation: null, maxSeq: null });
+  const watermark = prepared ?? { generation: null, maxSeq: null };
   return {
     sessionId: scope.sessionId,
     generation: watermark.generation,
@@ -40,7 +37,29 @@ export function resolveChatReplyTranscriptStart(
   };
 }
 
-/** Decide receipt coverage from one current anchor snapshot and the observed transcript bounds. */
+export function resolveLegacyChatReplyTranscriptStart(
+  session: Parameters<typeof resolveChatReplyTranscriptStart>[0],
+  current: Parameters<typeof resolveChatReplyTranscriptStart>[1],
+) {
+  warnLegacyAgentRunStart();
+  const sessionId = current.entry?.sessionId ?? session.backingSessionId;
+  const prepared = sessionId
+    ? {
+        agentId: session.agentId,
+        sessionId,
+        sessionKey: session.sessionKey,
+        storePath: current.storePath,
+        ...readSessionTranscriptWatermark({
+          agentId: session.agentId,
+          sessionId,
+          sessionKey: session.sessionKey,
+          storePath: current.storePath,
+        }),
+      }
+    : null;
+  return resolveChatReplyTranscriptStart(session, current, prepared);
+}
+
 export function resolveChatReplyDeliveryFromAnchors(params: {
   facts: SessionTranscriptAnchorFacts;
   admissionId: string;

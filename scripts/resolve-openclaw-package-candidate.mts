@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Normalizes package-acceptance inputs into the tarball shape consumed by Docker E2E.
 import { Buffer } from "node:buffer";
 import { spawn } from "node:child_process";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
@@ -22,7 +21,6 @@ import { resolveTimerTimeoutMs } from "../packages/normalization-core/src/number
 import { isRecord as isJsonRecord } from "../packages/normalization-core/src/record-coerce.ts";
 import { booleanFlag, parseFlagArgs, stringFlag } from "./lib/arg-utils.mts";
 import { appendBoundedTail, formatBoundedTail } from "./lib/bounded-output-tail.mjs";
-import { toErrorObject } from "./lib/error-format.mts";
 import { terminateManagedChild } from "./lib/managed-child-process.mts";
 import { resolveNpmJsonEntries } from "./lib/npm-json-output.mts";
 import {
@@ -287,7 +285,15 @@ export function resolveNpmPackageCandidatePackRunner(
     env: params.env,
     execPath: params.execPath,
     existsSync: params.existsSync,
-    npmArgs: ["pack", packageSpec, "--ignore-scripts", "--json", "--pack-destination", outputDir],
+    npmArgs: [
+      "pack",
+      packageSpec,
+      "--ignore-scripts",
+      "--min-release-age-exclude=openclaw",
+      "--json",
+      "--pack-destination",
+      outputDir,
+    ],
     platform: params.platform,
   });
 }
@@ -350,7 +356,7 @@ function run(command: string, args: readonly string[], options: RunOptions = {})
     }
     child.on("error", (error: Error) => {
       ACTIVE_CHILD_KILLERS.delete(killChild);
-      reject(toErrorObject(error, "Non-Error rejection"));
+      reject(error);
     });
     child.on("close", (status: number | null, signal: ChildSignal) => {
       if (timeout) {
@@ -435,16 +441,12 @@ async function finishTimedOutProcessTree(
   }
 }
 
-function childHasExited(child: ProcessTreeChild) {
-  return child.exitCode !== null || child.signalCode !== null;
-}
-
 function processTreeIsAlive(child: ProcessTreeChild, useProcessGroup: boolean) {
-  if (!child || typeof child.pid !== "number") {
+  if (typeof child.pid !== "number") {
     return false;
   }
   if (!useProcessGroup) {
-    return !childHasExited(child);
+    return child.exitCode === null && child.signalCode === null;
   }
   try {
     process.kill(-child.pid, 0);
@@ -599,18 +601,8 @@ async function revParseTrustedInputRef(ref: string) {
   throw new Error(`package_ref does not resolve to a commit: ${ref}`);
 }
 
-async function resolveTrustedRepoRef(ref: string) {
-  if (!ref || ref.trim() === "" || ref.startsWith("-")) {
-    throw new Error(
-      `package_ref must be a branch, tag, or full commit SHA; got: ${ref || "<empty>"}`,
-    );
-  }
-
-  await run("git", ["fetch", "--no-tags", "origin", "+refs/heads/*:refs/remotes/origin/*"]);
-  await run("git", ["fetch", "--tags", "origin", "+refs/tags/*:refs/tags/*"]);
-
-  const selectedSha = await revParseTrustedInputRef(ref);
-  const isMainAncestor = await run("git", [
+async function isMainAncestor(selectedSha: string) {
+  return await run("git", [
     "merge-base",
     "--is-ancestor",
     selectedSha,
@@ -619,7 +611,26 @@ async function resolveTrustedRepoRef(ref: string) {
     () => true,
     () => false,
   );
-  if (isMainAncestor) {
+}
+
+async function resolveTrustedRepoRef(ref: string) {
+  if (!ref || ref.trim() === "" || ref.startsWith("-")) {
+    throw new Error(
+      `package_ref must be a branch, tag, or full commit SHA; got: ${ref || "<empty>"}`,
+    );
+  }
+
+  await run("git", ["fetch", "--no-tags", "origin", "+refs/heads/*:refs/remotes/origin/*"]);
+  if (/^[a-f0-9]{40}$/iu.test(ref)) {
+    const pinnedSha = await revParseTrustedInputRef(ref).catch(() => "");
+    if (pinnedSha === ref.toLowerCase() && (await isMainAncestor(pinnedSha))) {
+      return { selectedSha: pinnedSha, trustedReason: "main-ancestor" };
+    }
+  }
+  await run("git", ["fetch", "--tags", "origin", "+refs/tags/*:refs/tags/*"]);
+
+  const selectedSha = await revParseTrustedInputRef(ref);
+  if (await isMainAncestor(selectedSha)) {
     return { selectedSha, trustedReason: "main-ancestor" };
   }
 
@@ -780,7 +791,7 @@ function parseIpv4(address: string): Ipv4Octets | null {
   if (octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)) {
     return null;
   }
-  return [octets[0], octets[1], octets[2], octets[3]];
+  return octets;
 }
 
 function ipv4ToInt(octets: Ipv4Octets) {
@@ -1042,7 +1053,6 @@ export async function loadTrustedPackageSource(
     throw new Error("source=trusted-url requires --trusted-source-id");
   }
   const absolutePolicyPath = path.resolve(ROOT_DIR, policyPath);
-  const sourceId = id;
   let policy: unknown;
   try {
     policy = JSON.parse(await fs.readFile(absolutePolicyPath, "utf8"));
@@ -1058,10 +1068,10 @@ export async function loadTrustedPackageSource(
   if (!isJsonRecord(sources)) {
     throw new Error(`Trusted package source policy must define sources: ${policyPath}`);
   }
-  if (!Object.hasOwn(sources, sourceId)) {
-    throw new Error(`Unknown trusted package source: ${sourceId}`);
+  if (!Object.hasOwn(sources, id)) {
+    throw new Error(`Unknown trusted package source: ${id}`);
   }
-  return normalizeTrustedPackageSource(sourceId, sources[sourceId]);
+  return normalizeTrustedPackageSource(id, sources[id]);
 }
 
 function validateTrustedPackageDownloadUrl(
@@ -1193,7 +1203,6 @@ function createPinnedLookup(hostname: string, addresses: string[]): LookupFuncti
       ? records.filter((record) => record.family === opts.family)
       : records;
     const usable = filtered.length > 0 ? filtered : records;
-    // Keep custom lookup delivery asynchronous so HTTPS owns immediate socket errors.
     if (opts.all) {
       process.nextTick(() => {
         cb(null, usable);
@@ -1408,7 +1417,7 @@ async function appendGithubOutputs(file: string, outputs: Record<string, unknown
 
 async function resolveCandidate(options: PackageCandidateOptions) {
   const outputDir = path.resolve(ROOT_DIR, options.outputDir);
-  const target = path.join(outputDir, options.outputName || DEFAULT_OUTPUT_NAME);
+  const target = path.join(outputDir, options.outputName);
   await fs.mkdir(outputDir, { recursive: true });
   await fs.rm(target, { force: true });
   let packageRef = "";
@@ -1444,7 +1453,7 @@ async function resolveCandidate(options: PackageCandidateOptions) {
         "--output-dir",
         outputDir,
         "--output-name",
-        options.outputName || DEFAULT_OUTPUT_NAME,
+        options.outputName,
       ]);
     } else if (options.source === "npm") {
       const npmPackRunner = resolveNpmPackageCandidatePackRunner(options.packageSpec, outputDir, {
@@ -1457,11 +1466,7 @@ async function resolveCandidate(options: PackageCandidateOptions) {
         shell: npmPackRunner.shell,
         windowsVerbatimArguments: npmPackRunner.windowsVerbatimArguments,
       });
-      await moveNewestPackedTarball(
-        outputDir,
-        packOutput,
-        options.outputName || DEFAULT_OUTPUT_NAME,
-      );
+      await moveNewestPackedTarball(outputDir, packOutput, options.outputName);
     } else if (options.source === "url" || options.source === "trusted-url") {
       if (!options.packageUrl) {
         throw new Error(`${options.source} requires --package-url`);
@@ -1594,7 +1599,7 @@ async function resolveCandidate(options: PackageCandidateOptions) {
   const metadata = {
     name: pkg.name,
     packageRef,
-    packageSpec: options.packageSpec || "",
+    packageSpec: options.packageSpec,
     packageSourceSha,
     packageTrustedReason,
     pluginRegistryManifestSha256: pluginRegistryIdentity?.manifestSha256 ?? "",

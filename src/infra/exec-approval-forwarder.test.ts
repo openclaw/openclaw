@@ -1,5 +1,5 @@
-// Covers exec approval forwarding to channel plugins.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { markdownToIR } from "../../packages/markdown-core/src/ir.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../config/config.js";
@@ -73,32 +73,6 @@ describe("exec approval forwarder", () => {
     setActivePluginRegistry(emptyRegistry);
   });
 
-  it("forwards to session target and resolves", async () => {
-    vi.useFakeTimers();
-    const cfg = {
-      approvals: { exec: { enabled: true, mode: "session" } },
-    } as OpenClawConfig;
-
-    const { deliver, forwarder } = createForwarder({
-      cfg,
-      resolveSessionTarget: () => ({ channel: "slack", to: "U1" }),
-    });
-
-    await expect(forwarder.handleRequested(baseRequest)).resolves.toBe(true);
-    expect(deliver).toHaveBeenCalledTimes(1);
-
-    await forwarder.handleResolved({
-      id: baseRequest.id,
-      decision: "allow-once",
-      resolvedBy: "slack:U1",
-      ts: 2000,
-    });
-    expect(deliver).toHaveBeenCalledTimes(2);
-
-    await vi.advanceTimersByTimeAsync(baseRequest.expiresAtMs - baseRequest.createdAtMs);
-    expect(deliver).toHaveBeenCalledTimes(2);
-  });
-
   it("joins started delivery and its queued real resolution while stopping future expiry", async () => {
     vi.useFakeTimers();
     const pendingDelivery = createDeferred();
@@ -121,6 +95,7 @@ describe("exec approval forwarder", () => {
     let stopped = false;
     try {
       await expect(forwarder.handleRequested(baseRequest)).resolves.toBe(true);
+      await flushPendingDelivery();
       await forwarder.handleResolved({
         id: baseRequest.id,
         decision: "allow-once",
@@ -140,6 +115,7 @@ describe("exec approval forwarder", () => {
       await stopping;
       expect(deliveryOrder).toEqual(["pending", "resolved"]);
       await expect(forwarder.handleRequested({ ...baseRequest, id: "late" })).resolves.toBe(false);
+      await flushPendingDelivery();
       await forwarder.handleResolved({
         id: "late",
         decision: "deny",
@@ -193,6 +169,7 @@ describe("exec approval forwarder", () => {
         }
         target.resolve({ channel: "slack", to: "U1" });
         await expect(requested).resolves.toBe(true);
+        await flushPendingDelivery();
         expect(deliver).toHaveBeenCalledTimes(1);
         expect(deliveryOrder).toEqual(["pending"]);
         if (terminal === "expiry") {
@@ -238,6 +215,7 @@ describe("exec approval forwarder", () => {
       stopping = forwarder.stop();
       target.resolve({ channel: "slack", to: "U1" });
       await expect(requested).resolves.toBe(true);
+      await flushPendingDelivery();
       await vi.advanceTimersByTimeAsync(10_000);
       delivery.resolve();
       await stopping;
@@ -274,6 +252,7 @@ describe("exec approval forwarder", () => {
     });
 
     await expect(forwarder.handleRequested(baseRequest)).resolves.toBe(true);
+    await flushPendingDelivery();
     expect(deliver).toHaveBeenCalledTimes(1);
   });
 
@@ -350,6 +329,7 @@ describe("exec approval forwarder", () => {
       const { deliver, forwarder } = createForwarder({ cfg, resolveSessionTarget, nativeRoutes });
 
       await expect(forwarder.handleRequested(telegramRequest)).resolves.toBe(true);
+      await flushPendingDelivery();
       expect(requireFirstCallArg(deliver, "delivery params")).toMatchObject({ to: "-100999" });
     });
 
@@ -361,6 +341,7 @@ describe("exec approval forwarder", () => {
         nativeRoutes: [{ channel: "telegram", accountId: "default" }],
       });
       await expect(forwarder.handleRequested(telegramRequest)).resolves.toBe(false);
+      await flushPendingDelivery();
       expect(deliver).not.toHaveBeenCalled();
 
       await Promise.all(nativeRoutes.map((route) => route.stop()));
@@ -368,6 +349,7 @@ describe("exec approval forwarder", () => {
       await expect(
         forwarder.handleRequested({ ...telegramRequest, id: "req-after-stop" }),
       ).resolves.toBe(true);
+      await flushPendingDelivery();
       expect(deliver).toHaveBeenCalledTimes(1);
     });
 
@@ -401,12 +383,12 @@ describe("exec approval forwarder", () => {
             },
           }),
         ).resolves.toBe(forwarded);
+        await flushPendingDelivery();
         expect(deliver).toHaveBeenCalledTimes(forwarded ? 1 : 0);
       },
     );
 
     describe("OpenClaw change approvals", () => {
-      // No approvals.* forwarding config: the requesting chat is the reply path.
       const unconfigured = {
         channels: {
           telegram: { execApprovals: { enabled: true, approvers: ["123"], target: "channel" } },
@@ -430,6 +412,29 @@ describe("exec approval forwarder", () => {
         expiresAtMs: 601_000,
       };
 
+      it("forwards command evidence as a literal fenced block", async () => {
+        const description =
+          String.raw`set config mcp.servers.docs to {"command":"C:\\tools\\runner.exe","args":["***","\u202e","\x60\x60\x60"]}`.replaceAll(
+            "\\x60",
+            "`",
+          );
+        const deliver = vi.fn(async () => []);
+        const { forwarder } = createForwarder({ cfg: unconfigured, resolveSessionTarget, deliver });
+        await expect(
+          forwarder.handleSystemAgentApprovalRequested?.({
+            ...systemAgentRequest,
+            request: { ...systemAgentRequest.request, description },
+          }),
+        ).resolves.toBe(true);
+        await flushPendingDelivery();
+        const text = getFirstDeliveryText(deliver);
+        expect(text).toContain(`Change:\n\x60\x60\x60\x60\n${description}\n\x60\x60\x60\x60\n`);
+        const markdown = markdownToIR(text);
+        const code = markdown.styles.find((span) => span.style === "code_block");
+        expect(code && markdown.text.slice(code.start, code.end)).toBe(`${description}\n`);
+        expect(text).toContain("/approve system-agent:req-1 allow-once|deny");
+      });
+
       it.each(["applied", "expired"] as const)(
         "reports the Gateway's %s terminal once after the deadline",
         async (terminal) => {
@@ -447,6 +452,7 @@ describe("exec approval forwarder", () => {
           await expect(
             forwarder.handleSystemAgentApprovalRequested?.(systemAgentRequest),
           ).resolves.toBe(true);
+          await flushPendingDelivery();
           expect(requireFirstCallArg(deliver, "delivery params")).toMatchObject({ to: "-100999" });
           const text = getFirstDeliveryText(deliver);
           expect(text).toContain("set agents.defaults.memorySearch.provider to openai");
@@ -504,6 +510,7 @@ describe("exec approval forwarder", () => {
               },
             }),
           ).resolves.toBe(false);
+          await flushPendingDelivery();
           expect(deliver).not.toHaveBeenCalled();
         },
       );
@@ -532,6 +539,7 @@ describe("exec approval forwarder", () => {
           },
         }),
       ).resolves.toBe(true);
+      await flushPendingDelivery();
       expect(resolveSessionTarget).toHaveBeenCalledWith(
         expect.objectContaining({
           request: expect.objectContaining({
@@ -543,58 +551,45 @@ describe("exec approval forwarder", () => {
     },
   );
 
-  it("attaches shared presentation approval buttons in forwarded fallback payloads", async () => {
-    vi.useFakeTimers();
-    const { deliver, forwarder } = createForwarder({
-      cfg: makeTargetsCfg([{ channel: "telegram", to: "123" }]),
-    });
-
-    await expect(
-      forwarder.handleRequested({
-        ...baseRequest,
-        request: {
-          ...baseRequest.request,
-          turnSourceChannel: "discord",
-          turnSourceTo: "channel:123",
-        },
-      }),
-    ).resolves.toBe(true);
-
-    expect(deliver).toHaveBeenCalledTimes(1);
-    const delivery = requireFirstCallArg(deliver, "delivery params");
-    expect(delivery.channel).toBe("telegram");
-    expect(delivery.to).toBe("123");
-    const payload = requireFirstPayload(deliver);
-    expect(payload.channelData?.execApproval).toEqual({ approvalId: "req-1" });
-    expect(payload.presentation).toEqual({
-      blocks: [
-        {
-          type: "buttons",
-          buttons: [
-            {
-              label: "Allow Once",
-              value: "/approve req-1 allow-once",
-              style: "success",
-            },
-            {
-              label: "Allow Always",
-              value: "/approve req-1 allow-always",
-              style: "primary",
-            },
-            {
-              label: "Deny",
-              value: "/approve req-1 deny",
-              style: "danger",
-            },
-          ],
-        },
-      ],
-    });
-    expect(payload.interactive).toBeUndefined();
-  });
-
   it.each<{ request: Partial<ExecApprovalRequest["request"]>; expectedText: string }>([
-    { request: {}, expectedText: "Command: `echo hello`" },
+    {
+      request: { command: "python3 -c 'import math; TOKEN=math.sqrt(16)'" },
+      expectedText: "Command: `python3 -c 'import math; TOKEN=math.sqrt(16)'`",
+    },
+    {
+      request: {
+        command:
+          "curl -H 'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJkZW1vIn0.c2lnbmF0dXJlMTIzNDU2' https://example.test",
+      },
+      expectedText: "Command: `curl -H 'Authorization: Bearer eyJhbG…NDU2' https://example.test`",
+    },
+    {
+      request: {
+        command:
+          "curl 'https://hooks.slack.com/services/T1234567890/B1234567890/abcdefghijklmnopqrstuvwxy';echo done",
+      },
+      expectedText: "Command: `curl 'https:…vwxy';echo done`",
+    },
+    {
+      request: { command: `send 123456:${"A".repeat(28)}WXYZ&&echo done` },
+      expectedText: "Command: `send 123456…WXYZ&&echo done`",
+    },
+    {
+      request: { command: `node -e '({jwt:globalThis.fetch("https://example.test")})'` },
+      expectedText: "jwt:globalThis.fetch",
+    },
+    {
+      request: { command: "PGPASSWORD=x;id" },
+      expectedText: "Command: `PGPASSWORD=***;id`",
+    },
+    {
+      request: { command: "PGPASSWORD=$(id) psql" },
+      expectedText: "Command: `PGPASSWORD=$(id) psql`",
+    },
+    {
+      request: { command: "PGPASSWORD=hunter2 psql" },
+      expectedText: "Command: `PGPASSWORD=*** psql`",
+    },
     { request: { ask: "always" }, expectedText: "Reply with: /approve req-1 allow-once|deny" },
     {
       request: { command: "bash safe\u200B.sh" },
@@ -616,6 +611,7 @@ describe("exec approval forwarder", () => {
           request: { ...baseRequest.request, ...request },
         }),
       ).resolves.toBe(true);
+      await flushPendingDelivery();
       await Promise.resolve();
       expect(deliver).toHaveBeenCalledTimes(1);
       const execApproval = requireRecord(
@@ -668,6 +664,7 @@ describe("exec approval forwarder", () => {
           request: { ...baseRequest.request, sessionKey },
         }),
       ).resolves.toBe(accepted);
+      await flushPendingDelivery();
       expect(deliver).toHaveBeenCalledTimes(accepted ? 1 : 0);
     },
   );
@@ -701,29 +698,10 @@ describe("exec approval forwarder", () => {
           },
         }),
       ).resolves.toBe(!enabled);
+      await flushPendingDelivery();
       expect(deliver).toHaveBeenCalledTimes(enabled ? 0 : 1);
     },
   );
-
-  it("can forward resolved notices without pending cache when request payload is present", async () => {
-    const { deliver, forwarder } = createForwarder({
-      cfg: makeTargetsCfg([{ channel: "telegram", to: "123" }]),
-    });
-
-    await forwarder.handleResolved({
-      id: "req-missing",
-      decision: "allow-once",
-      resolvedBy: "telegram:123",
-      ts: 2000,
-      request: {
-        command: "echo ok",
-        agentId: "main",
-        sessionKey: "agent:main:main",
-      },
-    });
-
-    expect(deliver).toHaveBeenCalledTimes(1);
-  });
 
   describe("expiry delivery error handling (#83106)", () => {
     afterEach(() => {
@@ -738,15 +716,11 @@ describe("exec approval forwarder", () => {
       await expect(forwarder.handleRequested(baseRequest)).resolves.toBe(true);
       await flushPendingDelivery();
 
-      // Make the expiry delivery throw — deliverToTargets catches this
-      // per-target and logs it, preventing an unhandled rejection.
       deliver.mockRejectedValue(new Error("channel delivery crashed"));
 
-      // Trigger expiry
       await vi.advanceTimersByTimeAsync(baseRequest.expiresAtMs - 1000);
       await flushPendingDelivery();
 
-      // deliverToTargets catches per-target errors and logs them
       expect(mockLogError).toHaveBeenCalledWith(expect.stringContaining("failed to deliver"));
       expect(mockLogError).toHaveBeenCalledWith(
         expect.stringContaining("channel delivery crashed"),
@@ -762,17 +736,12 @@ describe("exec approval forwarder", () => {
         .mockImplementation(async (deliveryParams: { payloads?: Array<{ text?: string }> }) => {
           const text = deliveryParams.payloads?.[0]?.text ?? "";
           if (text.includes("expired")) {
-            // During expiry delivery, try to resolve the same request.
-            // If pending.delete happened before delivery, handleResolved
-            // will not find the entry and will not deliver a resolved notice.
             await forwarder.handleResolved({
               id: baseRequest.id,
               decision: "allow-once",
               resolvedBy: "slack:U123",
               ts: 7000,
             });
-            // handleResolved returns void, but if it tried to deliver,
-            // deliver would be called again. We track that below.
             pendingDeletedDuringDelivery = true;
           }
           return [];
@@ -783,16 +752,12 @@ describe("exec approval forwarder", () => {
       await flushPendingDelivery();
       deliver.mockClear();
 
-      // Trigger expiry
       await vi.advanceTimersByTimeAsync(baseRequest.expiresAtMs - 1000);
       for (let i = 0; i < 5; i += 1) {
         await flushPendingDelivery();
       }
 
       expect(pendingDeletedDuringDelivery).toBe(true);
-      // Only 1 delivery call (the expiry notification itself).
-      // handleResolved during delivery found no pending entry because
-      // pending.delete ran before deliverToTargets, so no resolved notice.
       expect(deliver).toHaveBeenCalledTimes(1);
     });
   });

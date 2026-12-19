@@ -1,16 +1,21 @@
-/** Live launchd diagnostics and narrowly scoped Doctor repair for auxiliary jobs. */
 import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
-import { resolveGatewayLaunchAgentLabel, resolveNodeLaunchAgentLabel } from "./constants.js";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import {
+  DURABLE_PROCESS_LAUNCHD_LABEL_PREFIX,
+  resolveGatewayLaunchAgentLabel,
+  isNodeLaunchAgentLabel,
+} from "./constants.js";
+import { parseLaunchctlJob } from "./launchctl-job.js";
 import {
   execLaunchctl,
   formatLaunchctlResultDetail,
   isLaunchctlNotLoaded,
 } from "./launchd-exec.js";
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
-import { parseLaunchctlJob, resolveLaunchAgentGuiDomain } from "./launchd-runtime.js";
+import { resolveLaunchAgentGuiDomain } from "./launchd-runtime.js";
 
 type GatewayAction = "restart" | "start" | "stop";
 export type ForeignLaunchdJob = {
@@ -52,11 +57,12 @@ function hasShellExecutionEnvironment(environment: string): boolean {
 function isCandidate(label: string, env: NodeJS.ProcessEnv): boolean {
   return (
     /^ai\.openclaw\.[A-Za-z0-9._-]+$/.test(label) &&
+    !isNodeLaunchAgentLabel(label) &&
+    !label.startsWith(DURABLE_PROCESS_LAUNCHD_LABEL_PREFIX) &&
     !new Set([
       resolveGatewayLaunchAgentLabel(),
       resolveGatewayLaunchAgentLabel(env.OPENCLAW_PROFILE),
       resolveLaunchAgentLabel(env),
-      resolveNodeLaunchAgentLabel(),
     ]).has(label)
   );
 }
@@ -103,7 +109,6 @@ function lifecycleInvocation(
 const SCRIPT_HELPER_NAME = /(?:openclaw_|OPENCLAW_)[A-Za-z0-9_]*/;
 const SCRIPT_LITERAL_EXEC = String.raw`/(?:[A-Za-z0-9_.-]+/)*openclaw(?:\.mjs)?`;
 const SCRIPT_HELPER_REF = String.raw`\$(?:${SCRIPT_HELPER_NAME.source}|\{${SCRIPT_HELPER_NAME.source}\})`;
-// JavaScript's $ can stop before a final Unicode separator; require the raw end.
 const SCRIPT_LINE_END = String.raw`$(?![\s\S])`;
 const SCRIPT_EXECUTABLE = new RegExp(`^${SCRIPT_LITERAL_EXEC}${SCRIPT_LINE_END}`);
 const SCRIPT_ASSIGNMENT = new RegExp(
@@ -113,10 +118,6 @@ const SCRIPT_INVOCATION = new RegExp(
   String.raw`^[ \t]*(?:exec[ \t]+)?(${SCRIPT_LITERAL_EXEC}|${SCRIPT_HELPER_REF}|"${SCRIPT_HELPER_REF}")[ \t]+gateway[ \t]+(restart|start|stop)((?:[ \t]+[A-Za-z0-9_.=/:-]+)*)[ \t]*${SCRIPT_LINE_END}`,
 );
 
-// Verify literal, straight-line prefixes ending in a Gateway lifecycle call to
-// an absolute OpenClaw path; inspectJob also excludes shell-altering job environments.
-// Other syntax is report-only. This checks metadata, not binary executability,
-// interpreter availability or quarantine, and never dequotes or expands shell words.
 function scriptActions(script: string): GatewayAction[] {
   if (script.includes("\r") || script.includes("<<") || script.includes("\\\n")) {
     return [];
@@ -166,8 +167,6 @@ async function readShellScript(args: string[]): Promise<string | undefined> {
     if (!arg.startsWith("-")) {
       return await readOwnedText(arg);
     }
-    // Recognize only executing options, and only before the command file.
-    // Everything after that file is positional data, even a literal '-c'.
     if (/^-[elux]*c[elux]*$/.test(arg)) {
       return args[index + 1];
     }
@@ -187,7 +186,6 @@ function hasShellShebang(script: string): boolean {
   if (interpreter === "/usr/bin/env") {
     return options.length === 1 && SHELLS.has(options[0] ?? "");
   }
-  // Preserve the same executing-option boundary as explicit shell launches.
   return (
     path.isAbsolute(interpreter) &&
     SHELLS.has(path.basename(interpreter)) &&
@@ -239,9 +237,7 @@ async function inspectJob(
   const rawPath = field("path");
   const plistPath = rawPath?.startsWith("/") ? rawPath : undefined;
   const args = job.arguments ?? [];
-  const environment = job.environment;
-  // launchd also injects the `inherited environment` and `default environment`
-  // blocks into the process; a shell reads BASH_ENV/SHELLOPTS from any of them.
+  const environment = job.environment ?? "";
   const environmentBlocks = job.environmentBlocks;
   const plist = plistPath ? await readOwnedText(plistPath) : undefined;
   const hasServiceMarker =
@@ -264,8 +260,6 @@ async function inspectJob(
   const direct = path.isAbsolute(program) ? lifecycleInvocation(command) : undefined;
   const programName = path.basename(program);
   const isShell = SHELLS.has(programName);
-  // A CLI basename can also name an owned shell launcher. Check that header
-  // before accepting direct argv when the job carries shell-altering environment.
   const programScript =
     !isShell &&
     (shellEnvironmentDiagnostic ||
@@ -273,7 +267,6 @@ async function inspectJob(
       ? await readOwnedText(program)
       : undefined;
   let isShellScript = programScript !== undefined && hasShellShebang(programScript);
-  // env executes its selected program directly, including an owned shell launcher.
   if (shellEnvironmentDiagnostic && direct && direct.program !== program) {
     const selectedScript = await readOwnedText(direct.program);
     isShellScript ||= selectedScript !== undefined && hasShellShebang(selectedScript);
@@ -294,7 +287,7 @@ async function inspectJob(
   return {
     label,
     program: sanitizeForLog(program),
-    keepAlive: /(?:^|\s|\|)keepalive(?:\s|\||$)/.test(field("properties") ?? ""),
+    keepAlive: job.propertyTokens?.includes("keepalive") ?? false,
     gatewayActions: actions,
     safeToRemove: actions.length > 0 && (field("type") === "Submitted" || Boolean(plist)),
     ...(plistPath ? { plistPath } : {}),
@@ -343,11 +336,11 @@ export function formatForeignLaunchdJobs(jobs: ForeignLaunchdJob[]): string {
   return jobs
     .map((job) =>
       [
-        `${job.label}: program=${job.program}, keepalive=${job.keepAlive}, Gateway lifecycle=${job.gatewayActions.join("|") || "not verified"}`,
+        terminalText`${job.label}: program=${job.program}, keepalive=${job.keepAlive}, Gateway lifecycle=${job.gatewayActions.join("|") || "not verified"}`,
         job.safeToRemove
           ? "  Removable with openclaw doctor --fix."
           : "  Report only; left unchanged.",
-        ...(job.diagnostic ? [`  ${job.diagnostic}`] : []),
+        ...(job.diagnostic ? [terminalText`  ${job.diagnostic}`] : []),
       ].join("\n"),
     )
     .join("\n");
@@ -360,7 +353,6 @@ export async function repairForeignLaunchdJob(
   if (process.platform !== "darwin" || !isCandidate(job.label, env)) {
     return { removed: false, detail: "Protected or unrelated launchd label; left unchanged." };
   }
-  // Fresh native inspection, not a caller-supplied removal flag, owns authority.
   const current = await inspectJob(job.label, env);
   if (!current?.safeToRemove) {
     return {
@@ -370,7 +362,6 @@ export async function repairForeignLaunchdJob(
   }
   const target = `${resolveLaunchAgentGuiDomain()}/${current.label}`;
   if (current.plistPath) {
-    // Keep operator files intact, but prevent a plist-backed job returning at login.
     const disabled = await execLaunchctl(["disable", target], INSPECTION_TIMEOUT_MS);
     if (disabled.code !== 0) {
       return {

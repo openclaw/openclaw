@@ -1,4 +1,3 @@
-/** Custom Clack multi-select prompt for Codex migration skill/plugin choices. */
 import { styleText } from "node:util";
 import { MultiSelectPrompt, settings, wrapTextWithPrefix } from "@clack/core";
 import {
@@ -20,7 +19,6 @@ import {
   reconcileInteractiveMigrationSkillToggleValues,
 } from "./selection.js";
 
-/** Options for the migration selection prompt, including testable IO streams. */
 type MigrationSelectionOption = Pick<Option<string>, "value" | "label" | "hint">;
 type MigrationSkillSelectionPromptOptions = Pick<
   MultiSelectOptions<string>,
@@ -52,7 +50,6 @@ function formatOption(
   }
 }
 
-/** Prompts for migration selection values and reconciles all/none/recommended shortcuts. */
 export function promptMigrationSkillSelectionValues(
   opts: MigrationSkillSelectionPromptOptions,
 ): Promise<string[] | symbol | undefined> {
@@ -84,19 +81,18 @@ export function promptMigrationSkillSelectionValues(
       };
 
       switch (this.state) {
-        case "submit": {
-          const selected = this.options
-            .filter((option) => value.includes(option.value))
-            .map((option) => formatOption(option, "submitted"))
-            .join(styleText("dim", ", "));
-          const label = selected || styleText("dim", "none");
-          return `${header}${wrapTextWithPrefix(opts.output, label, withGuide ? `${styleText("gray", S_BAR)}  ` : "")}`;
-        }
+        case "submit":
         case "cancel": {
           const selected = this.options
             .filter((option) => value.includes(option.value))
-            .map((option) => formatOption(option, "cancelled"))
+            .map((option) =>
+              formatOption(option, this.state === "submit" ? "submitted" : "cancelled"),
+            )
             .join(styleText("dim", ", "));
+          if (this.state === "submit") {
+            const label = selected || styleText("dim", "none");
+            return `${header}${wrapTextWithPrefix(opts.output, label, withGuide ? `${styleText("gray", S_BAR)}  ` : "")}`;
+          }
           if (selected.trim() === "") {
             return `${header}${styleText("gray", S_BAR)}`;
           }
@@ -129,9 +125,6 @@ export function promptMigrationSkillSelectionValues(
       return;
     }
     const activatedValue = prompt.options[prompt.cursor]?.value;
-    // Space on the "Accept recommended" sentinel snaps the visual selection
-    // back to the recommended set so the user can see what would be submitted
-    // by Enter. The sentinel itself is never persisted in the value list.
     if (activatedValue === MIGRATION_SELECTION_ACCEPT) {
       prompt.value = [...(opts.initialValues ?? [])];
       lastSpaceDeselectedValue = undefined;
@@ -158,27 +151,21 @@ export function promptMigrationSkillSelectionValues(
   prompt.on("key", (key, info) => {
     if (info.name === "return") {
       const activatedValue = prompt.options[prompt.cursor]?.value;
-      // Enter on "Accept recommended" submits with the picker's initialValues
-      // (the recommended set) regardless of any toggles the user made.
       if (activatedValue === MIGRATION_SELECTION_ACCEPT) {
         prompt.value = [...(opts.initialValues ?? [])];
-        lastSpaceDeselectedValue = undefined;
-        lastSelectedValues = [...(prompt.value ?? [])];
-        return;
+      } else {
+        prompt.value = reconcileInteractiveMigrationEnterValues(
+          prompt.value ?? [],
+          activatedValue,
+          opts.selectableValues,
+          {
+            preserveDeselectedActivatedValue:
+              activatedValue !== undefined &&
+              activatedValue === lastSpaceDeselectedValue &&
+              !(prompt.value ?? []).includes(activatedValue),
+          },
+        );
       }
-      prompt.value = reconcileInteractiveMigrationEnterValues(
-        prompt.value ?? [],
-        activatedValue,
-        opts.selectableValues,
-        {
-          preserveDeselectedActivatedValue:
-            activatedValue !== undefined &&
-            activatedValue === lastSpaceDeselectedValue &&
-            !(prompt.value ?? []).includes(activatedValue),
-        },
-      );
-      // Enter can submit the active row without a Space event; keep the local
-      // selection cache aligned for subsequent shortcut reconciliation.
       lastSpaceDeselectedValue = undefined;
       lastSelectedValues = [...(prompt.value ?? [])];
       return;

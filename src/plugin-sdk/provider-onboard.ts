@@ -1,14 +1,11 @@
-// Keep provider onboarding helpers dependency-light so bundled provider plugins
-// do not pull heavyweight runtime graphs at activation time.
-
 import {
   findNormalizedProviderKey,
   normalizeProviderId,
 } from "@openclaw/model-catalog-core/provider-id";
-import { isRecord } from "../../packages/normalization-core/src/record-coerce.js";
 import { resolvePrimaryStringValue } from "../../packages/normalization-core/src/string-coerce.js";
-import { normalizeConfiguredProviderCatalogModelId } from "../agents/model-ref-shared.js";
+import { normalizeConfiguredProviderCatalogModelId } from "../agents/model-selection-normalize.js";
 import {
+  modelForConfigWrite,
   normalizeAgentModelMapForConfig,
   normalizeAgentModelRefForConfig,
 } from "../config/model-input.js";
@@ -19,14 +16,34 @@ import type {
   ModelProviderConfig,
 } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { mapArrayIfChanged } from "../shared/map-array-if-changed.js";
 
 export type { OpenClawConfig, ModelApi, ModelDefinitionConfig, ModelProviderConfig };
+
+export function applyAgentDefaultMediaModel(
+  cfg: OpenClawConfig,
+  kind: "image" | "video",
+  primary: string,
+): OpenClawConfig {
+  if (cfg.agents?.defaults?.mediaModels?.[kind]) {
+    return cfg;
+  }
+  return {
+    ...cfg,
+    agents: {
+      ...cfg.agents,
+      defaults: {
+        ...cfg.agents?.defaults,
+        mediaModels: { ...cfg.agents?.defaults?.mediaModels, [kind]: { primary } },
+      },
+    },
+  };
+}
 export {
   resolveAgentModelFallbackValues,
   resolveAgentModelPrimaryValue,
 } from "../config/model-input.js";
 
-/** Alias registration accepted by provider onboarding presets. */
 export type AgentModelAliasEntry =
   | string
   | {
@@ -39,10 +56,8 @@ const LEGACY_OPENCODE_ZEN_DEFAULT_MODELS = new Set([
   "opencode-zen/claude-opus-4-5",
 ]);
 
-/** Current OpenCode Zen default model ref used by onboarding and repair flows. */
 export const OPENCODE_ZEN_DEFAULT_MODEL = "opencode/claude-opus-5";
 
-/** Pair of preset appliers exposed by provider setup modules. */
 export type ProviderOnboardPresetAppliers<TArgs extends unknown[]> = {
   applyProviderConfig: (cfg: OpenClawConfig, ...args: TArgs) => OpenClawConfig;
   applyConfig: (cfg: OpenClawConfig, ...args: TArgs) => OpenClawConfig;
@@ -58,18 +73,7 @@ function resolveConnectionModels(
   cfg: OpenClawConfig,
   models: ProviderPresetModels,
 ): ModelDefinitionConfig[] {
-  return cfg.models?.mode === "replace" ? structuredClone(resolvePresetModels(models)) : [];
-}
-
-function extractAgentDefaultModelFallbacks(model: unknown): string[] | undefined {
-  if (!model || typeof model !== "object") {
-    return undefined;
-  }
-  if (!("fallbacks" in model)) {
-    return undefined;
-  }
-  const fallbacks = (model as { fallbacks?: unknown }).fallbacks;
-  return Array.isArray(fallbacks) ? fallbacks.map((value) => String(value)) : undefined;
+  return cfg.models?.mode === "replace" ? resolvePresetModels(models) : [];
 }
 
 function completeProviderPreset(
@@ -105,7 +109,6 @@ function normalizeProviderModelsForConfig(
     const existingIndex = seenById.get(normalized.id);
     if (existingIndex !== undefined) {
       mutated = true;
-      // Later entries fill gaps only; earlier user/provider settings keep precedence.
       next[existingIndex] = { ...normalized, ...next[existingIndex] };
       continue;
     }
@@ -126,7 +129,7 @@ function normalizeModelProvidersForConfig(
   let mutated = false;
   const nextProviders: Record<string, ModelProviderConfig> = {};
   for (const [providerId, providerConfig] of Object.entries(providers)) {
-    const models = Array.isArray(providerConfig.models)
+    const models = providerConfig.models
       ? normalizeProviderModelsForConfig(providerId, providerConfig.models)
       : providerConfig.models;
     if (models !== providerConfig.models) {
@@ -144,19 +147,15 @@ function resolveProviderModelMergeState(
   cfg: OpenClawConfig,
   providerId: string,
 ): ProviderModelMergeState {
-  const providers = { ...cfg.models?.providers } as Record<string, ModelProviderConfig>;
+  const providers: Record<string, ModelProviderConfig> = { ...cfg.models?.providers };
   const existingProviderKey = Object.hasOwn(providers, providerId)
     ? providerId
     : findNormalizedProviderKey(providers, providerId);
   const existingProvider =
-    existingProviderKey !== undefined
-      ? (providers[existingProviderKey] as ModelProviderConfig | undefined)
-      : undefined;
-  const existingModels: ModelDefinitionConfig[] = Array.isArray(existingProvider?.models)
+    existingProviderKey !== undefined ? providers[existingProviderKey] : undefined;
+  const existingModels: ModelDefinitionConfig[] = existingProvider?.models
     ? normalizeProviderModelsForConfig(providerId, existingProvider.models)
     : [];
-  // Collapse case/alias variants into the canonical provider key before writing,
-  // otherwise onboarding can leave two provider blocks for the same backend.
   const normalizedProviderId = normalizeProviderId(providerId);
   for (const key of Object.keys(providers)) {
     if (key !== providerId && normalizeProviderId(key) === normalizedProviderId) {
@@ -223,7 +222,6 @@ function createProviderPresetAppliers<TArgs extends unknown[], TParams extends o
   };
 }
 
-/** Merge provider alias entries into the agent default model map without clobbering existing aliases. */
 export function withAgentModelAliases(
   existing: Record<string, AgentModelEntryConfig> | undefined,
   aliases: readonly AgentModelAliasEntry[],
@@ -240,7 +238,6 @@ export function withAgentModelAliases(
   return next;
 }
 
-/** Build alias-only onboarding appliers without mutating provider catalog config. */
 export function createAliasOnlyPresetAppliers(params: {
   modelRef: string;
   alias: string;
@@ -273,8 +270,6 @@ function mergeOnboardProviderRequest(
     return patch;
   }
   const merged = { ...existing, ...patch };
-  // Keep operator transport policy, but never resurrect nested credentials
-  // that the onboarding owner intentionally omitted from its patch.
   if (!patch || !("auth" in patch)) {
     delete merged.auth;
   }
@@ -289,7 +284,7 @@ function mergeOnboardProviderConfigs(
   patchProviders: Record<string, ModelProviderConfig>,
 ): Record<string, ModelProviderConfig> {
   const merged: Record<string, ModelProviderConfig> = { ...existingProviders };
-  for (const [providerId, providerConfig] of Object.entries(patchProviders)) {
+  for (const [providerId, patchProvider] of Object.entries(patchProviders)) {
     const normalizedProviderId = normalizeProviderId(providerId);
     const patchProviderKey = Object.hasOwn(patchProviders, normalizedProviderId)
       ? normalizedProviderId
@@ -297,18 +292,21 @@ function mergeOnboardProviderConfigs(
     if (providerId !== patchProviderKey) {
       continue;
     }
+    const models =
+      patchProvider.models &&
+      mapArrayIfChanged(patchProvider.models, (model) => modelForConfigWrite(providerId, model));
+    const providerConfig =
+      models === patchProvider.models ? patchProvider : { ...patchProvider, models };
     const existingProviderKey = findNormalizedProviderKey(existingProviders ?? {}, providerId);
     const existingProvider =
       existingProviders?.[providerId] ??
       (existingProviderKey ? existingProviders?.[existingProviderKey] : undefined);
     for (const key of Object.keys(existingProviders ?? {})) {
-      // The patch owns the canonical key; retaining its old case variant would
-      // leave two runtime candidates with conflicting auth and endpoint state.
       if (key !== providerId && normalizeProviderId(key) === normalizedProviderId) {
         delete merged[key];
       }
     }
-    if (!isRecord(existingProvider) || !isRecord(providerConfig)) {
+    if (!existingProvider) {
       merged[providerId] = providerConfig;
       continue;
     }
@@ -334,7 +332,6 @@ function mergeOnboardProviderConfigs(
   return merged;
 }
 
-/** Write onboarding-auth model aliases and provider configs into the canonical config sections. */
 export function applyOnboardAuthAgentModelsAndProviders(
   cfg: OpenClawConfig,
   params: {
@@ -364,15 +361,14 @@ export function applyOnboardAuthAgentModelsAndProviders(
   };
 }
 
-/** Set the agent default primary model while preserving normalized fallbacks and provider models. */
 export function applyAgentDefaultModelPrimary(
   cfg: OpenClawConfig,
   primary: string,
 ): OpenClawConfig {
   const defaults = cfg.agents?.defaults;
-  const existingFallbacks = extractAgentDefaultModelFallbacks(cfg.agents?.defaults?.model);
-  const normalizedFallbacks = existingFallbacks?.map((fallback) =>
-    normalizeAgentModelRefForConfig(fallback),
+  const model = defaults?.model;
+  const normalizedFallbacks = (typeof model === "string" ? undefined : model?.fallbacks)?.map(
+    normalizeAgentModelRefForConfig,
   );
   const normalizedModels =
     defaults?.models === undefined ? undefined : normalizeAgentModelMapForConfig(defaults.models);
@@ -401,7 +397,6 @@ export function applyAgentDefaultModelPrimary(
   };
 }
 
-/** Move configs without a primary default onto the current OpenCode Zen model. */
 export function applyOpencodeZenModelDefault(cfg: OpenClawConfig): {
   next: OpenClawConfig;
   changed: boolean;
@@ -420,7 +415,6 @@ export function applyOpencodeZenModelDefault(cfg: OpenClawConfig): {
   };
 }
 
-/** Merge a provider config and seed required default models when the provider has no matching model yet. */
 export function applyProviderConfigWithDefaultModels(
   cfg: OpenClawConfig,
   params: {
@@ -451,7 +445,6 @@ export function applyProviderConfigWithDefaultModels(
   });
 }
 
-/** Single-model wrapper around `applyProviderConfigWithDefaultModels`. */
 export function applyProviderConfigWithDefaultModel(
   cfg: OpenClawConfig,
   params: {
@@ -470,7 +463,6 @@ export function applyProviderConfigWithDefaultModel(
   });
 }
 
-/** Apply a single-model provider preset and set the primary model only when the user has none. */
 export function applyProviderConfigWithDefaultModelPreset(
   cfg: OpenClawConfig,
   params: {
@@ -489,7 +481,6 @@ export function applyProviderConfigWithDefaultModelPreset(
   });
 }
 
-/** Build setup appliers for presets that resolve to one default provider model. */
 export function createDefaultModelPresetAppliers<TArgs extends unknown[]>(params: {
   resolveParams: (
     cfg: OpenClawConfig,
@@ -506,7 +497,6 @@ export function createDefaultModelPresetAppliers<TArgs extends unknown[]>(params
   });
 }
 
-/** Apply a multi-model provider preset and set the primary model only when the user has none. */
 export function applyProviderConfigWithDefaultModelsPreset(
   cfg: OpenClawConfig,
   params: {
@@ -527,7 +517,6 @@ export function applyProviderConfigWithDefaultModelsPreset(
   return completeProviderPreset(cfg, next, params.primaryModelRef);
 }
 
-/** Build setup appliers for presets that resolve to multiple default provider models. */
 export function createDefaultModelsPresetAppliers<TArgs extends unknown[]>(params: {
   resolveParams: (
     cfg: OpenClawConfig,
@@ -544,7 +533,6 @@ export function createDefaultModelsPresetAppliers<TArgs extends unknown[]>(param
   });
 }
 
-/** Build connection-only setup appliers while retaining the default-model merge rule in replace mode. */
 export function createDefaultModelsConnectionPresetAppliers<TArgs extends unknown[]>(
   params: Parameters<typeof createDefaultModelsPresetAppliers<TArgs>>[0],
 ): ProviderOnboardPresetAppliers<TArgs> {
@@ -558,7 +546,6 @@ export function createDefaultModelsConnectionPresetAppliers<TArgs extends unknow
   });
 }
 
-/** Merge a provider config with a catalog while preserving existing model entries first. */
 export function applyProviderConfigWithModelCatalog(
   cfg: OpenClawConfig,
   params: {
@@ -587,7 +574,6 @@ export function applyProviderConfigWithModelCatalog(
   });
 }
 
-/** Apply a catalog-backed provider preset and set the primary model only when the user has none. */
 export function applyProviderConfigWithModelCatalogPreset(
   cfg: OpenClawConfig,
   params: {
@@ -607,7 +593,6 @@ export function applyProviderConfigWithModelCatalogPreset(
   return completeProviderPreset(cfg, next, params.primaryModelRef);
 }
 
-/** Build setup appliers for presets that resolve to a provider model catalog. */
 export function createModelCatalogPresetAppliers<TArgs extends unknown[]>(params: {
   resolveParams: (
     cfg: OpenClawConfig,
@@ -624,7 +609,6 @@ export function createModelCatalogPresetAppliers<TArgs extends unknown[]>(params
   });
 }
 
-/** Apply connection facts and aliases, seeding the supplied catalog only in explicit replace mode. */
 export function applyProviderConnectionConfig(
   cfg: OpenClawConfig,
   params: Parameters<typeof applyProviderConfigWithModelCatalogPreset>[1],
@@ -635,12 +619,10 @@ export function applyProviderConnectionConfig(
   });
 }
 
-/** Build registered setup appliers without changing the catalog-seeding public helper contract. */
 export function createProviderConnectionPresetAppliers<TArgs extends unknown[]>(
   params: Parameters<typeof createModelCatalogPresetAppliers<TArgs>>[0],
 ): ProviderOnboardPresetAppliers<TArgs> {
   return createProviderPresetAppliers({ ...params, applyPreset: applyProviderConnectionConfig });
 }
 
-/** Ensure static per-model config includes a provider model ref after onboarding. */
 export { ensureStaticModelAllowlistEntry as ensureModelAllowlistEntry } from "../agents/model-allowlist-entry.js";

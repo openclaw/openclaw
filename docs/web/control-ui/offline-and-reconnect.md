@@ -1,4 +1,5 @@
 ---
+doc-schema-version: 1
 summary: "What the Control UI keeps when the Gateway connection drops, and how it recovers"
 read_when:
   - The Control UI shows Reconnecting or drops messages
@@ -9,393 +10,362 @@ sidebarTitle: "Offline and reconnect"
 
 What survives a dropped connection, and how the Control UI recovers when it returns.
 
-Agent names and avatars keep their last loaded values when an identity refresh
-fails. Reads for the same agent share one request across the sidebar and chat,
-including failures: subsequent reads back off from 500 ms to 5 seconds and honor
-longer Gateway retry hints. Reconnecting clears the retry wait so identity reads
-can resume on the new connection.
+<a id="connection-loss-and-reconnect" />
+
+## Connection status
+
+A dropped Gateway connection does not sign you out. The dashboard stays visible
+and retries automatically.
+
+- The sidebar avatar has a connection dot: green when healthy, amber during
+  recovery or suspension, red when disconnected or a refresh is required.
+- The sidebar footer explains the interruption and briefly shows **Connected**
+  after recovery. With the sidebar collapsed, a flag beside the avatar appears
+  for four seconds on status changes. On mobile, status replaces the header
+  breadcrumb and badges the menu button.
+- On desktop, a cached conversation shows a centered indicator below the pane
+  header, for example **Reconnecting… · Saved conversation**.
+- The status counts queued messages and session changes, and offers **Retry**
+  when an immediate attempt is available. Hover or focus it for the redacted
+  connection error and WebSocket close code. **Retry now** is also in the
+  account menu.
+- The first connection has a two-second grace period before status appears. A
+  closed connection shows status immediately.
+
+Sign-in failures use the sign-in flow, and a required dashboard refresh uses its
+reload flow; **Retry** does not replace either. On first open without usable
+cached state, the UI shows an animated OpenClaw mark while it connects. The
+login gate appears only after the connection fails or the Gateway rejects
+authentication (bad token or password, missing trusted identity, revoked
+pairing).
+
+### Retry timing
+
+| Behavior                     | Timing                                                             |
+| ---------------------------- | ------------------------------------------------------------------ |
+| First automatic retry        | 800–960 ms                                                         |
+| Sustained retry interval     | 12.5–15 s; a longer Gateway retry hint wins                        |
+| Gateway startup retry hints  | 100–2000 ms                                                        |
+| Requests refused at startup  | Wait doubles up to 8 s (or a longer server hint), then load        |
+| Dead-link check, idle        | After two heartbeat intervals of silence (60 s by default)         |
+| Dead-link check, pending ask | About 5 s after a request if nothing has arrived since             |
+| Probe window                 | 10 s or three times the last probe round trip, whichever is longer |
+| First reply                  | 60 s from the earliest unanswered request on this connection       |
+
+Any event or reply on this connection ends the silence check. The browser sends
+one confirmation halfway through the probe window and reconnects after another
+full window of silence. The window cannot exceed the longer of 10 seconds and
+two heartbeat intervals.
+
+Incoming data does not confirm delivery. Only a matching reply, error, or
+acceptance clears a request's first-reply deadline. Other traffic, later sends,
+and local timeouts do not restart it. The browser still waits for a final result
+after acceptance. For long operations such as downloads or workspace restores,
+older Gateways use only the silence check. Ordinary chat sends still use the
+60-second limit.
+
+If the Gateway takes at least five seconds to acknowledge a send and the visible
+chat stays quiet, the chat checks the run status sooner than usual. If the run
+has finished, the chat loads the saved reply without resending your message.
+
+The browser does not automatically replay a one-time approval command sent
+during another turn. Its reply deadline is 60 seconds, or five minutes on an
+older Gateway, including when you attach audio. If the command times out, check
+the conversation before trying again.
+
+Hidden tabs do not probe. Returning to a suspended tab or regaining network
+connectivity can recover a stale connection, but does not retry one that needs a
+page reload, corrected credentials, or a new pairing request. A visible tab that is
+reconnecting also checks same-origin reachability, so it recovers even when the
+OS never reports an offline or online change.
+
+When the open conversation has a message ready to send or a reply in progress,
+the browser gives it priority on reconnect. Automatic catalog and background
+list refreshes can wait for that turn to finish, for up to two minutes across
+reconnects. You can still open a picker, refresh a list, approve a request, or
+stop the run without waiting for those refreshes.
+
+Apart from the queues described below, reconnecting never replays requests.
+Reads retry; plugin installs, setup answers, and Usage exports must be repeated
+by hand.
+
+### Incompatible protocol after an update
+
+If an update or rollback leaves a tab on an incompatible protocol, the tab
+reloads the document served by the same Gateway. It reloads once per server
+build and at most once every 60 seconds. If the reloaded page still cannot
+connect, it shows the compatibility error and **Refresh**. Reopen the Gateway's
+dashboard, or update and restart the Gateway so its UI matches its protocol. A
+separately hosted UI must be updated at its own host.
 
 ## Busy initial connection
 
-If a WebSocket upgrade fails but the same-origin Gateway still answers its
-`/healthz` liveness check, the sign-in screen shows **Gateway busy, retrying…**
-with a countdown to the next automatic attempt. No click or credential change is
-needed when capacity becomes available. This can happen when many visitors share
-one venue IP and exhaust the [preauth connection budget](/gateway/security/rate-limiting#unauthenticated-websocket-connections).
-
-The check sends no Gateway token and does not follow redirects. Unreachable or
-unverified endpoints keep **Gateway unreachable** guidance; cross-origin Gateway
-connections are not checked. Authentication and pairing rejections retain their
-specific recovery instructions.
+If the WebSocket upgrade fails but the same-origin Gateway still answers
+`/healthz`, the sign-in screen shows **Gateway busy, retrying…** with a
+countdown. No action is needed. This can happen when many visitors share one IP
+and exhaust the
+[preauth connection budget](/gateway/security/rate-limiting#unauthenticated-websocket-connections).
+Unreachable Gateways show **Gateway unreachable** guidance; cross-origin
+Gateways are not checked.
 
 ## Warm reload
 
 After a successful sign-in, the browser can reopen its cached shell, sidebar,
-conversation, and drafts while the Gateway is unreachable. Token and device-token
-sign-ins retain their credential checks. Trusted-proxy, Tailscale, and password
-sign-ins also support warm reload when the Gateway supplies a stable recovery
-identity. A one-time bootstrap credential is never retained for offline admission;
-a successful pairing can use the reusable device grant already issued and stored
-by the browser client.
+conversation, and drafts while the Gateway is unreachable. This works for token
+and device-token sign-ins, and for trusted-proxy, Tailscale, and password
+sign-ins when the Gateway supplies a stable recovery identity. One-time bootstrap
+credentials are never kept for offline use, and no password or new bearer
+credential is saved.
 
-The retained identity is for local display and storage, not permission to call
-the Gateway. Reading, drafting, and queuing input remain available offline;
-sending and synchronization wait for the Gateway to revalidate the account.
-No password or new bearer credential is saved for this feature. Anyone with
-access to the browser profile can access its locally retained data.
+- You can read, draft, and queue input offline. Sending and synchronization wait
+  until the Gateway revalidates the account.
+- Cached data never authorizes Gateway actions. Agent pickers, sharing menus,
+  **Stop**, and child-session navigation wait for live data.
+- Cached transcripts, roster data, drafts, and queued input are separated by
+  Gateway and account. Switching accounts cannot send the previous account's
+  input.
+- Authentication or pairing rejection, **Forget this browser**, and credential
+  replacement retire cached access. A proxy sign-out outside OpenClaw takes
+  effect when the Gateway is reachable again.
+- Anyone with access to the browser profile can read its cached data. Clearing
+  site data removes it, including drafts and sign-in state.
 
-Ordinary network failures keep the admitted local shell visible while retries
-continue. Authentication or pairing rejection retires cached admission instead
-of silently restoring it after a later network error. **Forget this browser**
-and explicit credential replacement also retire admission. A proxy sign-out
-performed outside OpenClaw cannot be observed while disconnected; the Gateway's
-next authentication result applies when contact resumes.
+| Cached item          | Limit                                                                     |
+| -------------------- | ------------------------------------------------------------------------- |
+| Boot and roster      | 30-day expiry                                                             |
+| Transcript           | 80 most recent rows per conversation; older history loads as you scroll   |
+| Inline thumbnails    | 32 thumbnails, 8 MiB total, 256 KiB each; no animated or full-size images |
+| Link and image facts | 8 links and 8 images per row                                              |
 
-Transcripts, roster data, text drafts, and queued input are separated by Gateway
-and account. Switching accounts cannot send or overwrite the previous account's
-input. Retiring offline access does not discard unsent drafts or queued work;
-that work remains under its original storage owner. Live state replaces cached
-roster data on connect, and chat resumes from its saved transcript cursor. The
-first chat request waits up to 300 ms for stored history before falling back to
-a live read. Agent switches and stale asynchronous reads retain their own
-identity checks. Agent pickers and the agent directory wait for a live roster;
-stored agent lists cannot establish the current role’s discovery permissions. Short
-conversation links use cached routing defaults and session rows before agent
-discovery; the Gateway revalidates the established session after connecting.
+Sessions that are deleted are removed from the cache. If browser storage is
+unavailable, the connection screen appears as usual.
 
-Boot and roster records retain the existing 30-day expiry, and transcripts keep
-their bounded cache limits. Clearing site data removes local recovery data.
-If browser storage is unavailable or no usable record exists, the connection
-screen appears as usual.
+## Queued session changes
 
-Approval, question, and focus documents do not read or publish the workspace’s
-warm state. An independent sign-in attempt cannot delete another tab’s valid
-admission merely because its credentials differ or its pairing link is rejected.
-Retirement remains scoped to the admitted owner; an actual account replacement,
-**Forget this browser**, or clearing site data still retires the affected admission.
+While the same connection recovers, these session changes apply immediately and
+queue for the Gateway:
 
-### Upgrading existing browser data
+- rename, icon, color, or existing category
+- archive, unarchive, and delete (confirmation dialogs still appear)
+- message reactions
 
-The account-scoped transcript cache replaces older unscoped derived snapshots;
-those old transcripts are discarded rather than attributed to the next account.
-A connected visit fills the new cache. Existing unowned drafts and queued input
-are preserved for explicit recovery and review, not automatically assigned or
-sent. Existing attachment stores and storage limits remain unchanged. An older
-UI cannot read the new account-qualified outbox keys; rolling back does not
-convert that retained input back into an unowned queue.
+The status count includes them. Later changes to the same field replace earlier
+queued ones. They send in order after reconnect with the same credentials. The
+Gateway still checks permissions; rejected changes roll back and show an error.
 
-## Offline page reload
+The queue is memory-only. Closing or reloading the tab loses it, so the browser
+asks before leaving. Switching Gateway or account, or signing out, discards it
+and shows how many changes were lost.
 
-Production builds prepare a generic offline shell and the critical Chat and New
-Session interface files, plus the signed-out fallback, through the service worker.
-Static asset preparation can use the browser’s existing same-origin proxy sign-in;
-only integrity-matched build bytes with cacheable responses are admitted. After preparation
-completes, a browser that explicitly reports itself offline can reload those
-routes from the current build cache. Interrupted preparation resumes on the
-existing startup/resume checks when the browser returns online, reusing verified
-downloads instead of starting over. Preparation is bounded so a stalled download
-cannot hold a UI update indefinitely. The existing warm-reload credential and
-account checks still decide whether cached conversations may appear. No
-Gateway-rendered private HTML, API responses, or authorization tickets are
-added to this shell cache.
+These actions need a live connection: creating categories, moving sessions
+between projects or workspaces, shared pins, sharing or visibility, approvals,
+settings, model changes, terminal actions, and archiving a nested subtree.
+Personal sidebar pins work offline.
 
-Online navigations still go directly to the network so reverse-proxy HTTP
-authentication dialogs work normally. If the browser reports itself online
-despite a broken connection, navigation keeps that network behavior. An open
-tab remains the most reliable way to keep working through intermittent service.
-Unvisited views and uncached external resources may still need a connection.
+## Chat messages while offline
+
+Sending waits during the first connection and account recovery; the draft stays
+in the composer. After that, ordinary text and attachment messages queue in a
+per-tab browser outbox and send automatically after reconnect.
+
+A message queued offline in an open chat can send before history loads when the
+browser saved its conversation and position. A Gateway that supports this check
+accepts the message only while the conversation is idle. Otherwise the browser
+checks the conversation first. Messages without a saved position wait for
+history.
+
+| State                     | Meaning                                                                                    |
+| ------------------------- | ------------------------------------------------------------------------------------------ |
+| **Waiting for reconnect** | Not yet acknowledged; resends with its original `runId` and `idempotencyKey`               |
+| **Needs review**          | Its conversation is unknown, or an earlier send could not be verified; **Retry** to decide |
+| **Not sent**              | The Gateway rejected it; use **Retry** or **Discard**                                      |
+
+- If the chat resets while **Retry** is waiting, or the browser can't confirm
+  it's still the same conversation, the message stays **Not sent**. Your draft
+  stays in the composer. Check the current chat before choosing **Retry** again.
+- **Retry** on a message with an unknown conversation binds it to the
+  conversation you are viewing. If an older Gateway could not verify an earlier
+  send, **Retry** keeps the original ID.
+- If the Gateway confirms a stop before it accepted a message, only an explicit
+  **Retry** sends it again, with its original ID, conversation, and branch.
+
+- The Gateway recognizes a recorded submission in the same session, so a resend
+  does not start a second turn. Reusing a key with different content is rejected.
+- **Discard** removes only this browser's copy. It does not cancel work the
+  Gateway already accepted.
+- Queued messages keep their original conversation and agent. Edit, reorder, or
+  remove them in the queue above the composer. Messages the Gateway already
+  holds can be removed but not edited.
+- **Stop** can queue a stop for a specific run. A session-wide stop is not
+  queued.
+- If `/steer` or `/redirect` fails to start, the draft is restored when the
+  composer is empty.
+- **Notifications → System** lists local submissions that failed or need
+  recovery. **Review** opens the conversation.
+
+Attachments are stored in IndexedDB. The outbox holds up to 25 MiB of
+attachments per message and 250 MiB per browser origin. Gateway limits still
+apply. A message is sent only when all of its attachments are readable.
+Incognito chats use a smaller in-tab outbox.
+
+After a graceful Gateway restart, running conversations resume and accepted
+queued messages follow in order. After a crash, queued input becomes a cancelled
+send with its text intact so you can resend it.
+
+### Saved input from older versions
+
+Older saved drafts and queued messages appear as **Unsent** or **Draft** rows
+above the composer. Open the intended conversation with an empty composer,
+choose **Restore**, and confirm. **Delete** removes the saved copy. Recovered
+messages stay paused; check for earlier delivery before **Retry**. Do not clear
+site data while saved input still needs recovery. If a storage error persists,
+reload without clearing site data.
+
+## Settings and panels during a disconnect
+
+Model Providers, Plugins, Devices, Skills, Profile, Channels, Cloud Workers,
+GitHub connection editors, Session Storage, and plugin Settings panels keep
+their loaded data and unsaved edits through a temporary disconnect. Reconnect
+refreshes the data without discarding edits. These edits are not persisted;
+reloading or closing the tab can lose them, including entered credentials.
+
+Configuration form edits resume autosave after reconnect only if the
+configuration revision is unchanged. Otherwise autosave pauses for you to
+review. Raw configuration edits stay manual-save-only.
+
+Inline visualizations keep their frame and local state through a reconnect to
+the same Gateway and account. Slow widgets show a notice after 10 seconds and
+fail after 30 seconds.
+
+If a conversation no longer exists after reconnect, for example an incognito
+conversation after a Gateway restart, the page shows **Session not found**.
 
 ## Gateway updates and suspended tabs
 
-An open tab checks the active UI build when it returns to the foreground, comes back online,
-or is restored from browser history. If an update finished while the tab was suspended, it
-can recover without receiving the original update notification or opening a new tab.
+An open tab checks the UI build when it returns to the foreground, comes back
+online, or is restored from history. After an update, tabs reload automatically
+and keep the current route and saved drafts.
 
-Automatic build-recovery reloads spread their first page check over up to two seconds
-and reload only once per target build. Reloads wait for the page to be reachable
-and respect unsaved-work protection.
-The current route and stored drafts survive the reload. If browser storage is unavailable
-or reload protection blocks recovery, reload the tab after saving your work;
-do not clear site data while drafts or queued messages still need recovery.
+Unsaved work blocks automatic reloads:
 
-Unsaved file edits block automatic and in-app reloads, even after you close their
-previews or switch conversations. Reopen each edited file and save or discard its
-changes, then retry the reload. If a server update makes the editor unavailable,
-choose **Review file drafts** in the reload notification. You can copy or download
-each retained draft without connecting to the Gateway, explicitly discard resolved
-drafts, then try **Refresh** again. **Keep drafts** leaves them protected in this tab.
-Each draft shows the session title, session key, and pane position captured when
-the file was opened, so matching filenames remain distinguishable. Newer edits
-remain protected if they change while you review an older draft.
-File edits stay in memory in the current page;
-an explicit browser reload or closing the browser tab discards them.
+- **Unsaved file edits**: save or discard each file. If the editor is
+  unavailable after an update, choose **Review file drafts** to copy or download
+  them, or **Keep drafts** to stay protected.
+- **Open queued-message edit**: choose **Review edit**, save or cancel, then
+  **Refresh for full capabilities**.
+- **Side chat comments**: wait while the composer shows **Saving…**.
 
-## Visualizations during a connection loss
+During startup, slow downloads show **Control UI is still loading**. If the app
+cannot start, it retries up to three times, then offers **Try again**. If a view
+fails to download during an outage, the page retries when the Gateway is
+reachable. Text typed on a failed loading screen stays editable so you can copy
+it before **Reload**.
 
-Already-rendered inline visualizations keep their iframe and local interaction
-state when the same Gateway connection temporarily drops. They do not need to
-download their contents again just to remain visible. On reconnect, the client
-revalidates the document; changed content or a changed account, Gateway, or
-authorization scope replaces the old view. Server-dependent widget actions
-remain unavailable until their current authority is established.
+## Offline page reload
 
-Slow widget loads show a waiting notice after 10 seconds without immediately
-canceling the work. Their 30-second hard deadline and paced transient retries
-allow recovery without repeatedly presenting terminal errors. Definitive access
-failures and script errors still show actionable feedback. External widget
-resources are not made available offline by retaining the iframe, and a full
-page reload does not persist a widget’s unsaved local interaction state.
+Production builds install a service worker that caches the app shell, the Chat
+and New Session views, and the signed-out fallback. After that, reloading a
+built-in route can open from cache when the Gateway is unreachable. Navigation
+tries the network first and falls back after 10 seconds; HTTP authentication
+responses are not replaced.
 
-## Connection loss and reconnect
+When the browser is online and idle, the service worker also downloads the rest
+of the built-in interface so offline menus work. It skips this download on
+Save-Data and slow-2g or 2g connections. Non-English language catalogs, the
+Mermaid renderer, and plugin assets are not included. API, download,
+authentication, and `/plugins/` paths always need the network. Keeping a tab open
+is the most reliable way to work through outages.
 
-Once a session is established, a dropped Gateway connection does not log you out. The dashboard
-stays visible, and one connection status in its sidebar footer explains whether the Gateway is
-suspending, suspended, restarting, reconnecting, or finishing recovery. Planned transitions and
-automatic reconnect use a calm presentation; authentication and other failures that need your
-attention keep their explanation and recovery action. The same status appears in the macOS app's
-embedded dashboard. Connection status does not replace the Gateway name in the account menu.
+## Fresh visits during Gateway downtime
 
-The client retries ordinary connection loss automatically with randomized backoff: the first
-retry waits 800–960 ms, and sustained failures spread retries across 12.5–15 seconds.
-Server retry hints remain minimum waits and can extend beyond that normal cap, with up to
-20% additional spread. The connection watchdog allows two advertised heartbeat
-intervals of silence before reconnecting. An individual request timeout does not
-reset a socket that is still receiving traffic. Reconnecting does not replay
-arbitrary requests; read owners retry their reads, and write owners reconcile
-uncertain outcomes. Gateway startup hints keep their separate bounded timing
-(100–2000 ms), with up to 20% additional spread across reconnecting tabs.
-If the browser provides no reason for the disconnect, the connection tooltip explains that
-the connection was interrupted and whether automatic reconnection is underway. It retains
-the WebSocket close code for troubleshooting; specific Gateway errors keep their explanation.
-Open the account menu and use **Retry now** to request an immediate attempt when offered.
-Sign-in failures use the sign-in flow, and a required dashboard refresh uses its reload flow;
-retrying the connection does not replace either action. Live updates and realtime/session actions pause until the connection
-returns. Chat remains editable without a pre-queue helper. The conversation-specific outbox
-summary appears only after a message is queued, alongside the actual queued message.
+A stopped Gateway cannot serve a page. A browser that already has the
+[cached shell](#offline-page-reload) still works; a first visit, cleared cache,
+or unavailable storage needs a server that is still running.
 
-Ordinary text and attachment sends require successful admission to the current tab's
-Gateway/session-scoped browser outbox. Eligible messages resume automatically after connection
-and account recovery, but an active run, an open queued-message edit, or uncertain previous
-delivery can keep them waiting. **Inbox → System** shows local submissions that failed or
-need delivery review, with **Review** opening their conversation and its existing recovery
-controls. Ordinary queued messages stay in the chat queue; they do not raise Inbox attention.
-The account and connection indicators describe identity and connectivity, not message delivery.
-The composer count covers only its conversation and does not promise automatic sending.
-Draft text and saved messages awaiting destination recovery are separate.
+If you already run a reverse proxy, it can serve a holding page while the Gateway
+is down. A proxy on the same host covers Gateway restarts but not a host reboot.
 
-While a connected chat finishes account recovery, Send stays unavailable and
-explains that recovery is pending. Your draft stays in the composer. Once recovery
-finishes, ordinary messages can enter the queue even if chat history is still loading.
-Stop and approval controls keep their existing availability.
+### Example: an existing Caddy proxy
 
-These Inbox entries are a read-only view of the current account’s browser-tab/Gateway outbox,
-not a new server-side or cross-device inbox. They show available conversation labels, not message text,
-attachment names, or private error details. Review does not retry or discard anything, and
-entries cannot be dismissed independently of their pending copy. Local review remains available
-while disconnected; server-dependent Inbox actions remain unavailable. Return from Settings
-to the workspace to open Inbox.
-If storage fails, the composer keeps the unsent input and shows recovery guidance.
+Merge this into your existing Caddy site. Keep your authentication before `vars`
+in the same `route`, and keep your upstream address, identity headers, and
+`reverse_proxy` options. See [trusted proxy auth](/gateway/trusted-proxy-auth).
 
-Controls that need a live connection stay unavailable while offline. **Stop** can queue an exact
-local run ID for replay. A session-only stop is not replayed because newer work may start in that
-session before the connection returns.
+```caddy
+route {
+    # Keep your existing authentication directives here.
+    vars openclaw_gateway_proxy true
+    reverse_proxy 127.0.0.1:18789 {
+        # Keep your existing proxy options and identity headers here.
+    }
+}
 
-Queued messages follow the order shown in the queue, including moves made while
-attachment bytes are loading after reconnect. A message already being sent keeps its place.
-If another pane is editing a message, finish or cancel that edit before moving
-messages across it. A successful retry clears that edit-conflict notice.
-Opening a queued-message editor after the other pane releases its edit clears the earlier
-edit-conflict notice.
+handle_errors 502 503 504 {
+    @gatewayProxy vars openclaw_gateway_proxy true
+    handle @gatewayProxy {
+        header {
+            Cache-Control "no-store"
+            Retry-After "5"
+        }
+        @uiNavigation {
+            method GET HEAD
+            path / /dashboard /dashboard/* /chat /chat/*
+            header Sec-Fetch-Mode navigate
+            header Sec-Fetch-Dest document
+        }
+        handle @uiNavigation {
+            header Content-Type "text/html; charset=utf-8"
+            respond `<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenClaw temporarily unavailable</title>
+<h1>OpenClaw is temporarily unavailable</h1>
+<p>The Gateway is not responding. It may be restarting or offline.</p>
+<p><a href="">Try again</a> in a few seconds.</p>
+</html>` 503
+        }
+        handle {
+            header Content-Type "application/json"
+            respond `{"error":{"type":"service_unavailable","message":"Gateway temporarily unavailable"}}` 503
+        }
+    }
+    respond "{err.status_text}" {err.status_code}
+}
+```
 
-Editing an unsent queued message remains safe if the connection drops mid-edit.
-Confirming text with an input method keeps the queued-message editor open;
-press Enter again after composition finishes to save the edit.
-Open queued-message edits stay available when you switch conversations, even after
-visiting enough chats to replace older cached views. Finish or cancel the edit to
-release that retained conversation.
-An open queued-message edit also blocks automatic UI reloads after a Gateway update.
-Use **Review edit** in the reload notice to return to its conversation and split,
-even after switching to another page.
-Save or cancel the edit, then use **Refresh for full capabilities** to continue.
-Explicit browser reloads do not preserve an unsaved queued-message correction.
-If another pane changes or removes that message, the edit stays open: copy your
-correction, cancel the edit, and review the queue before trying again. A full queue
-asks you to wait or remove a message. If browser storage prevents saving an edit,
-keep the tab open and copy the correction before freeing storage. A successful
-save clears the previous error.
+The marker limits this response to failures after authentication. Caddy's
+[`handle_errors`](https://caddyserver.com/docs/caddyfile/directives/handle_errors)
+handles proxy transport failures only, so Gateway `401`, `403`, and `503`
+responses pass through unchanged. Other requests get JSON `503` with
+`Retry-After: 5` and `Cache-Control: no-store`.
 
-Page and sidebar refreshes that fail because the Gateway is suspending, restarting, starting,
-or unreachable show no inline error: the footer connection indicator owns that state. Each panel
-keeps its last data and refreshes automatically once the Gateway accepts work again.
-Agent pickers and the agent directory clear their roster while reconnecting and
-wait for a fresh authorized list, including when the same user's role has changed.
-Established conversation names remain visible in the browser tab and chat headings,
-including split views, while reconnecting to the same Gateway and account. Other refresh
-failures remain visible inline with their message and are retried automatically when the Gateway
-becomes available again. These refresh callouts have no manual **Retry** button.
+If you use `gateway.controlUi.basePath`, prefix each UI path with it. For
+`/openclaw`, include both `/openclaw` and `/openclaw/` for the root page. Do not
+match API, health, download, or plugin endpoints.
 
-When an Agent identity save is interrupted, its editor leaves the saving state on
-reconnect. If the same agent remains selected, the draft stays available to review
-and save again; a late result from the interrupted request cannot clear a newer edit.
+Validate, then test against a disposable Gateway that is stopped:
 
-After reconnect, an open conversation link is checked against the Gateway. If the
-Gateway confirms that the conversation no longer exists, such as an incognito
-conversation after a Gateway restart, the page shows **Session not found** with
-actions to open Main or browse sessions. A connection failure or a conversation
-missing from the current sidebar page does not count as deletion.
+```bash
+caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+curl -i https://openclaw.example.com/ \
+  -H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-Dest: document'
+curl -i https://openclaw.example.com/healthz
+curl -I https://openclaw.example.com/ \
+  -H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-Dest: document'
+```
 
-Opening a view for the first time can fail if its interface files cannot be downloaded.
-Check the connection, then use **Reload**. The same error can occur after an update;
-it does not by itself mean a new version was installed. If unsaved work blocks the
-reload, follow the displayed save or cancel guidance, then try again.
+Expect HTML `503`, JSON `503`, and a bodyless `503`. Unauthenticated requests
+must still follow your proxy's sign-in policy. A retry hint does not make it safe
+to replay writes whose outcome is unknown.
 
-A delayed history refresh preserves any newer run and its live output. A fresh idle
-response can clear a stale busy indicator after the run finishes.
+## Reloading a session link
 
-Transient history and live-subscription reads retry with backoff while their
-conversation and connection remain current. The bottom-left connection indicator
-shows **Restoring…** while an open conversation recovers. No extra recovery notice
-appears above the chat; the cached transcript and draft remain available.
-Each history attempt has a 30-second deadline within the existing 60-second
-consumer recovery window. Subscription acquisition retries only after its
-previous observer has been safely reconciled. If recovery remains unsuccessful,
-one history notice offers **Retry**, which reloads the conversation and restores
-its live subscription, including approval updates. Permission and other terminal
-failures remain visible rather than being silently retried.
+Authenticated app documents include the presentation config from
+`control-ui-config.json`, so the first render shows the configured assistant
+identity before the WebSocket connects. These documents are private and
+`no-store`. Reconnects refresh the Gateway's config.
 
-When the Gateway confirms that it holds the same pending input, the Control UI clears the
-uncertain-delivery warning without sending the message again. The browser keeps its retry
-payload until consumption or cancellation is confirmed. If delivery is still unknown,
-the review warning remains.
-If the Gateway is holding that input for a later turn, it appears in the queue
-above the composer. Removing that row withdraws the exact queued message without
-stopping the active turn. Once cancellation is confirmed, the removed prompt and
-its attachments disappear from the queue and conversation, including after a
-reconnect or reload. Server-held messages cannot be edited or reordered.
-If the message has already started, Remove leaves the active run alone; use Stop
-to interrupt it.
-Stopping a turn or an unsuccessful send can still leave a cancelled prompt with
-recovery guidance; those actions do not remove the prompt.
-Incognito chats keep their existing cancellation behavior: Remove cancels queued
-work, but the cancelled-message notice remains until the private session ends.
+<a id="temporary-disconnections" />
 
-If automatic restart recovery is interrupted or cancelled before the agent resumes,
-the **System · restart recovery** notice shows that outcome and asks you to send a
-message to continue. It does not mean the agent resumed. Messages forwarded from
-other sessions keep their own delivery status next to each message.
-
-Once the Gateway confirms that a message is in the transcript, reconnecting retires its temporary browser copy even when the original message is outside the latest history page. Loading older history shows the saved message in its original position without adding a second copy.
-
-Retiring a delivered attachment does not discard the run's completion. If the browser misses
-that completion, a queue recovery read that confirms the same session and run have finished
-clears the stale running indicator and resumes queued input.
-
-Queued attachments use binary Blobs in the browser's IndexedDB; the outbox keeps only delivery
-metadata and payload references in session storage. Attachment bytes stay with the queued input;
-the captured queue metadata owns its destination, even when configured main-session defaults change. All attachments
-must be stored before the message is admitted, and all must be readable before sending. Failed admission leaves the draft
-unsent. Missing or unreadable queued payloads leave a visible row with recovery guidance; the
-browser never sends just the remaining attachments. Binary outbox storage requires browser
-storage access. On plain HTTP, each page load uses a fresh payload owner because Web Locks are
-unavailable; reloads and duplicated tabs copy payloads before sending and leave the old bounded
-payload for browser-storage cleanup. Gateway attachment limits still apply.
-
-The outbox retains up to 25 MiB of attachments per message and 250 MiB across this browser origin,
-subject to the browser's own quota. Queued payloads have no age-based expiry. Delivery or discard
-releases them; closing a tab or interrupting a tab copy or cleanup can leave orphaned payloads
-within that bound. If capacity remains
-full after sending or discarding your queues, save any needed drafts before clearing this site's
-browser storage. That also clears browser-local drafts and sign-in state. Outbox queues belong to
-the browser tab; they are distinct from restart-recoverable composer drafts. Incognito sessions
-keep their existing tab-only inline outbox and its smaller browser storage limit; they never
-store queued attachment Blobs in IndexedDB.
-
-Duplicating a tab copies the same submission IDs. Once opened, the duplicate claims its own
-payload copies and marks those submissions **Delivery unconfirmed**. Check the conversation
-before retrying. A duplicate first opened after the source discarded or delivered a message may
-instead report missing attachments. Independent tabs do not share newly authored outbox messages.
-
-After connecting, chat waits for account-scoped recovery before accepting or sending ordinary
-messages. During this brief check, submitted text and attachments stay in the composer. Offline
-queues resume once recovery is ready, unless the session still owns an unresolved initial turn;
-resolve that turn with its **Retry** or **Check delivery** action first.
-If the initial message is waiting for recovery, its chat shows a loading placeholder
-until the message can be restored, rather than the empty new-chat welcome screen.
-Recovery notices appear below the composer and clear when the blocking condition resolves.
-
-If a sent message times out before its acknowledgement, the browser keeps it as
-**Delivery unconfirmed**, not **Not sent**. It checks delivery receipts automatically
-while the connection is available, without sending the message again. Timed-out
-receipt reads retry with backoff; they do not release later queued messages ahead
-of the uncertain input or overwrite a newer draft.
-
-If the connection drops before a send is acknowledged, reconnect checks the transcript and
-the session's active or last run ID for delivery proof. A matching run confirms receipt even
-before its transcript row appears. Without proof, an attempted message stays in the conversation
-with an amber **Delivery unconfirmed** footer, **Retry**, and **Discard**. Check the conversation and retry only
-if the message did not arrive. Discard removes the pending copy from this browser's outbox; it does not
-undo or cancel work the Gateway already accepted. Later queued messages stay paused until the earlier
-unconfirmed message is resolved or discarded, and the queue explains that blockage. Discarding the
-earlier message lets the next queued message proceed when the session is ready. Unconfirmed local
-commands keep their retry/discard queue controls.
-
-An ordinary message rejected by the Gateway stays in the conversation with a **Not sent**
-footer. Use **Retry** to try again or **Discard** to remove its pending browser copy.
-Discard stays effective after reloading the tab; it does not cancel Gateway work or
-remove messages already in the conversation history.
-
-If the Gateway reports that a `/steer` or `/redirect` message failed to start, the Control UI
-restores the submitted draft when the composer is still empty. It preserves newer text, replies,
-and attachments. If you switched conversations, recovery stays with the original conversation.
-If you moved Home between the page and its dock while the command was pending, recovery
-follows the current Home composer and preserves any newer draft entered there.
-
-Queued messages and drafts keep the conversation and agent selected when they were created.
-Switching agents, opening a split pane, or reloading does not move them to another destination.
-When split panes show the same conversation, returning to an older pane after visiting other
-conversations does not replace a newer saved draft. Text, selected recipients, quoted replies,
-Goal mode, and attachments follow the same draft revision. A selected reply survives reload
-with its preview and original message target, even before you enter text. Canceling the reply
-clears that selection without discarding the text. Sending transfers the reply to the submitted
-message; a failed admission restores it only if you have not started a newer draft. Switching quickly between split panes keeps
-the last selected conversation active, including when narrowing the window.
-A literal `global` conversation keeps its captured agent; an agent's main conversation stays
-separate unless the Gateway is configured with global session scope.
-
-Older browser state may have combined several destinations into one bucket. The Control UI uses
-metadata version 4 (`openclaw.control.chatComposer.v4:`), migrating version 1, 2, and 3 records
-directly when their destination is still identifiable. It verifies the new metadata before
-removing an older source, retaining complete sources when storage or recovery capacity blocks
-migration. This metadata change does not change the IndexedDB schema or durable-draft keys. Saved
-input awaiting review appears as compact **Unsent** or **Draft** rows directly above the composer.
-Open the intended non-Incognito conversation with an empty composer and queue, choose **Restore**,
-and confirm the displayed conversation. **Delete** asks before removing a saved copy. Recovered queued messages stay paused: check for
-previous delivery before using **Retry**. Recovered attachment drafts return to the composer
-without sending. Reconnect, a replacement session, or enabling Incognito while confirmation is
-open cancels the transfer; confirm again in the intended conversation. Older attachment drafts
-whose destination is known stay cleared when that destination has a newer clear. Ambiguous saved
-data remains available for review. Queued Blob references and original submission IDs survive
-both automatic migration and explicit destination recovery. Credential-bound messages are shown
-only under their original Gateway credential scope, including when an older bucket contains
-messages from several scopes. Moving a message into or out of recovery does not delete its bytes;
-cleanup follows verified delivery or discard and accounts for retained recovery messages too.
-When the original conversation's loaded history proves a saved queued submission was delivered,
-its recovery copy is removed automatically. Proof requires the exact submission ID on a durable
-user message in the same conversation and, when recorded, the same physical session. Matching
-text or a local display copy is not proof. Any draft or other unconfirmed input in the row stays
-available; recovery never sends a message automatically.
-If the destination changes, a newer draft appears, or storage fails, recovery keeps the source
-available rather than overwriting newer input. Do not clear browser site data
-while you still have saved messages or attachment drafts to recover.
-
-If the browser closes its draft database connection, the next storage operation
-opens a fresh connection automatically. Recovery storage errors appear above the composer;
-they do not mean that messages have lost their destinations or that browser storage is full. Reload to retry if
-the error persists, keeping site data intact.
-
-First opens and reloads without usable warm state show a small animated OpenClaw mark while the Gateway resolves the initial
-connection, including when authentication comes from a trusted proxy or Tailscale instead of a
-browser-stored credential. The login gate appears only after the initial connection fails or the
-Gateway actively rejects authentication (bad token/password, missing trusted identity, revoked
-pairing). Transient connection failures retry automatically; authentication failures explain
-what needs your input.
+During a disconnect, loaded data and page-local drafts stay in memory but may be stale. Reconnecting never replays Gateway actions.

@@ -1,14 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { completeWorkerLaunchDescriptor } from "../worker/launch-descriptor.js";
+import { DEFAULT_CONTEXT_TOKENS } from "../agents/defaults.js";
+import type { ModelProviderConfig } from "../config/types.models.js";
+import { parseWorkerLaunchDescriptor } from "../worker/launch-descriptor.js";
 import { assertNativeInferenceAssignment } from "../worker/native-inference-startup.js";
+import { nodeWorkerLaunchSecrets } from "./node-worker-child-secrets.js";
 import {
-  nodeWorkerNativeInferenceSecretsForDescriptor,
-  projectNodeWorkerNativeInference,
-  snapshotNodeWorkerNativeInference,
+  projectNodeWorkerNativeInference as project,
+  snapshotNodeWorkerNativeInference as capture,
 } from "./node-worker-native-inference.js";
 import {
   TEST_WORKER_ENDPOINT,
@@ -33,116 +34,84 @@ function model(id: string, headers?: Record<string, string>) {
   };
 }
 
-function config(models = [model("model-1"), model("model-2", { "x-model": modelHeader })]) {
-  return {
-    models: {
-      providers: {
-        "provider-1": {
-          apiKey: credential,
-          api: "openai-completions",
-          baseUrl: "https://model.example.test/v1",
-          headers: { "x-provider": providerHeader },
-          models,
-        },
-      },
-    },
-  } as OpenClawConfig;
+function snapshot(overrides: Partial<ModelProviderConfig> = {}, platform?: NodeJS.Platform) {
+  const provider: ModelProviderConfig = {
+    apiKey: credential,
+    api: "openai-completions",
+    baseUrl: "https://model.example.test/v1",
+    headers: { "x-provider": providerHeader },
+    models: [model("model-1"), model("model-2", { "x-model": modelHeader })],
+    ...overrides,
+  };
+  return capture({ models: { providers: { "provider-1": provider } } }, {}, platform);
 }
 
-function descriptor(workspace: string, modelId = "model-1") {
+function descriptor(modelId = "model-1", workspace = tempDirs.make("node-native-")) {
   const input = testWorkerLaunchInput(workspace, "native-turn");
   input.descriptor.assignment.inference = "runtime-local";
   input.descriptor.assignment.modelRef = { provider: "provider-1", model: modelId };
-  return completeWorkerLaunchDescriptor(input.descriptor, TEST_WORKER_ENDPOINT);
+  return parseWorkerLaunchDescriptor({
+    ...input.descriptor,
+    connectionEndpoint: TEST_WORKER_ENDPOINT,
+  });
 }
 
-describe("node worker inference config projection", () => {
-  it("uses every compatible top-level node model without a second allowlist", () => {
-    const workspace = tempDirs.make("node-native-models-");
-    const snapshot = snapshotNodeWorkerNativeInference(config(), {})!;
-    const startup = projectNodeWorkerNativeInference(snapshot, descriptor(workspace));
+it.each<[string, Partial<ModelProviderConfig>]>([
+  ["default provider API", { api: undefined }],
+  ["empty provider headers", { headers: {}, models: [model("model-1")] }],
+])("supports %s", async (_name, overrides) => {
+  const startup = project((await snapshot(overrides))!, descriptor());
+  expect(startup.config.models[0]?.api).toBe("openai-completions");
+});
 
-    expect(startup.config.models.map(({ id }) => id)).toEqual(["model-1", "model-2"]);
-    expect(startup.config.workspace).toBe(fs.realpathSync(workspace));
-    expect(startup.credentials).toEqual({
-      "provider-1/model-1": credential,
-      "provider-1/model-2": credential,
-    });
-    expect(startup.config.models[0]?.headers).toEqual({ "x-provider": providerHeader });
-    expect(startup.config.models[1]?.headers).toEqual({
-      "x-provider": providerHeader,
-      "x-model": modelHeader,
-    });
+it("can launch models without a declared context window alongside sized models", async () => {
+  const captured = await snapshot({
+    models: [
+      { ...model("unknown"), contextWindow: undefined },
+      { ...model("large"), contextWindow: undefined, contextTokens: 300_000 },
+      model("small"),
+    ],
   });
+  const startup = project(captured!, descriptor("unknown"));
+  expect(startup.config.models.map(({ id, contextWindow }) => [id, contextWindow])).toEqual([
+    ["unknown", DEFAULT_CONTEXT_TOKENS],
+    ["large", 300_000],
+    ["small", 8192],
+  ]);
+});
 
-  it("uses the canonical custom-provider API default", () => {
-    const workspace = tempDirs.make("node-native-default-api-");
-    const defaulted = config([model("model-1")]);
-    delete defaulted.models!.providers!["provider-1"]!.api;
-    const snapshot = snapshotNodeWorkerNativeInference(defaulted, {})!;
-    const startup = projectNodeWorkerNativeInference(snapshot, descriptor(workspace));
-    expect(startup.config.models[0]?.api).toBe("openai-completions");
-  });
+it("rejects a selected model that is absent from the node config", async () => {
+  const captured = await snapshot();
+  expect(() => project(captured!, descriptor("missing"))).toThrow(
+    "Configure it under models.providers with a usable credential in the node openclaw.json",
+  );
+});
 
-  it("accepts an empty provider header map", () => {
-    const source = config([model("model-1")]);
-    source.models!.providers!["provider-1"]!.headers = {};
-    expect(snapshotNodeWorkerNativeInference(source, {})).toBeDefined();
-  });
+it("captures credentials and header bytes for child diagnostics", async () => {
+  const assignment = descriptor();
+  expect(new Set(nodeWorkerLaunchSecrets(assignment, await snapshot()))).toEqual(
+    new Set([assignment.admission.credential, credential, providerHeader, modelHeader]),
+  );
+});
 
-  it("rejects a selected model that is absent from the node config", () => {
-    const workspace = tempDirs.make("node-native-missing-model-");
-    const snapshot = snapshotNodeWorkerNativeInference(config(), {})!;
-    expect(() =>
-      projectNodeWorkerNativeInference(snapshot, descriptor(workspace, "missing")),
-    ).toThrow(
-      "Configure it under models.providers with a usable credential in the node openclaw.json",
-    );
-  });
+it.each<[Partial<ModelProviderConfig>, NodeJS.Platform?]>([
+  [{ apiKey: undefined }],
+  [{ models: [{ ...model("audio-model"), input: ["audio" as never] }] }],
+  [{ api: "azure-openai-responses" }],
+  [{ api: "google-vertex", apiKey: "gcp-vertex-credentials" }],
+  [{}, "win32"],
+])("does not advertise unsupported inference: %j, %s", async (overrides, platform) => {
+  expect(await snapshot(overrides, platform)).toBeUndefined();
+});
 
-  it("captures credentials and header bytes for child diagnostics", () => {
-    const snapshot = snapshotNodeWorkerNativeInference(config(), {})!;
-    const assignment = descriptor(tempDirs.make("node-native-secrets-"));
-    expect(new Set(nodeWorkerNativeInferenceSecretsForDescriptor(snapshot, assignment))).toEqual(
-      new Set([credential, providerHeader, modelHeader]),
-    );
-  });
-
-  it("ignores providers without usable credentials or worker-compatible models", () => {
-    const missingCredential = config();
-    delete missingCredential.models!.providers!["provider-1"]!.apiKey;
-    expect(snapshotNodeWorkerNativeInference(missingCredential, {})).toBeUndefined();
-
-    const unsupported = config();
-    unsupported.models!.providers!["provider-1"]!.models = [
-      { ...model("audio-model"), input: ["audio" as never] },
-    ];
-    expect(snapshotNodeWorkerNativeInference(unsupported, {})).toBeUndefined();
-
-    const ambientAzure = config();
-    ambientAzure.models!.providers!["provider-1"]!.api = "azure-openai-responses";
-    expect(snapshotNodeWorkerNativeInference(ambientAzure, {})).toBeUndefined();
-
-    const ambientVertex = config();
-    ambientVertex.models!.providers!["provider-1"]!.api = "google-vertex";
-    ambientVertex.models!.providers!["provider-1"]!.apiKey = "gcp-vertex-credentials";
-    expect(snapshotNodeWorkerNativeInference(ambientVertex, {})).toBeUndefined();
-  });
-
-  it("does not advertise worker-local inference on Windows", () => {
-    expect(snapshotNodeWorkerNativeInference(config(), {}, "win32")).toBeUndefined();
-  });
-
-  it("canonicalizes the exact assigned workspace instead of granting a parent tree", () => {
-    const root = tempDirs.make("node-native-workspace-");
-    const workspace = path.join(root, "workspace");
-    fs.mkdirSync(workspace);
-    const link = path.join(root, "workspace-link");
-    fs.symlinkSync(workspace, link, "junction");
-    const snapshot = snapshotNodeWorkerNativeInference(config(), {})!;
-    const assignment = descriptor(link);
-    const startup = projectNodeWorkerNativeInference(snapshot, assignment);
-    expect(startup.config.workspace).toBe(fs.realpathSync(workspace));
-    expect(() => assertNativeInferenceAssignment(startup, assignment)).not.toThrow();
-  });
+it("canonicalizes the exact assigned workspace instead of granting a parent tree", async () => {
+  const root = tempDirs.make("node-native-workspace-");
+  const workspace = path.join(root, "workspace");
+  fs.mkdirSync(workspace);
+  const link = path.join(root, "workspace-link");
+  fs.symlinkSync(workspace, link, "junction");
+  const assignment = descriptor("model-1", link);
+  const startup = project((await snapshot())!, assignment);
+  expect(startup.config.workspace).toBe(fs.realpathSync(workspace));
+  expect(() => assertNativeInferenceAssignment(startup, assignment)).not.toThrow();
 });

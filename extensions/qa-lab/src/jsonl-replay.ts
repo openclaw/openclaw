@@ -1,55 +1,17 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import type { RuntimeId } from "./runtime-id.js";
-import {
-  runRuntimeParityScenario,
-  type RuntimeParityCell,
-  type RuntimeParityResult,
-  type RuntimeParityScenarioExecution,
-} from "./runtime-parity.js";
 import { extractQaContentText } from "./runtime-transcript.js";
 
-export type JsonlReplayInput = {
-  directory: string;
-  runtimePair: ["openclaw", "codex"];
-  providerMode: "mock-openai" | "live-frontier";
-};
+export const JSONL_REPLAY_NOT_RUN =
+  "No runtime replay was run. The report only lists transcripts and user turns.";
 
-type JsonlReplayTurn = {
-  turn: number;
-  lineNumber: number;
-  userText: string;
-  transcriptPrefix: string;
-};
-
-type JsonlReplayCellRunner = (params: {
-  runtime: RuntimeId;
-  transcriptPath: string;
-  turn: JsonlReplayTurn;
-  turns: readonly JsonlReplayTurn[];
-  providerMode: JsonlReplayInput["providerMode"];
-}) => Promise<RuntimeParityScenarioExecution>;
-
-type JsonlReplayResult = {
+type JsonlReplayInventory = {
+  status: "not-executed";
   transcripts: Array<{
     transcriptPath: string;
     userTurnCount: number;
-    cells: { openclaw: RuntimeParityCell[]; codex: RuntimeParityCell[] };
-    drift: Array<RuntimeParityResult["drift"]>;
-    firstDriftAtTurn?: number;
   }>;
-};
-
-type JsonlReplayOptions = {
-  runCell?: JsonlReplayCellRunner;
-};
-
-type JsonlReplayMarkdownReport = {
-  generatedAt: string;
-  providerMode: JsonlReplayInput["providerMode"];
-  runtimePair: JsonlReplayInput["runtimePair"];
-  transcripts: JsonlReplayResult["transcripts"];
 };
 
 function extractTextContent(content: unknown): string {
@@ -61,10 +23,9 @@ function extractTextContent(content: unknown): string {
   });
 }
 
-function extractJsonlReplayUserTurns(transcriptBytes: string): JsonlReplayTurn[] {
-  const turns: JsonlReplayTurn[] = [];
-  const acceptedLines: string[] = [];
-  for (const [lineIndex, rawLine] of transcriptBytes.split(/\r?\n/u).entries()) {
+function countJsonlReplayUserTurns(transcriptBytes: string): number {
+  let turns = 0;
+  for (const rawLine of transcriptBytes.split(/\r?\n/u)) {
     const trimmed = rawLine.trim();
     if (!trimmed) {
       continue;
@@ -78,7 +39,6 @@ function extractJsonlReplayUserTurns(transcriptBytes: string): JsonlReplayTurn[]
     if (!isRecord(parsed)) {
       continue;
     }
-    acceptedLines.push(trimmed);
     const message = isRecord(parsed.message) ? parsed.message : parsed;
     if (normalizeOptionalString(message.role)?.toLowerCase() !== "user") {
       continue;
@@ -87,12 +47,7 @@ function extractJsonlReplayUserTurns(transcriptBytes: string): JsonlReplayTurn[]
     if (!userText) {
       continue;
     }
-    turns.push({
-      turn: turns.length + 1,
-      lineNumber: lineIndex + 1,
-      userText,
-      transcriptPrefix: `${acceptedLines.join("\n")}\n`,
-    });
+    turns++;
   }
   return turns;
 }
@@ -113,111 +68,36 @@ async function listJsonlFiles(directory: string): Promise<string[]> {
   return files;
 }
 
-function defaultRunCell(): Promise<RuntimeParityScenarioExecution> {
-  throw new Error(
-    "jsonl replay requires a runtime cell runner; CLI/suite wiring should provide the Phase 1 runtime parity runner",
-  );
-}
-
-function assertSupportedRuntimePair(runtimePair: JsonlReplayInput["runtimePair"]) {
-  if (runtimePair[0] !== "openclaw" || runtimePair[1] !== "codex") {
-    throw new Error(`unsupported jsonl replay runtime pair: ${runtimePair.join(",")}`);
-  }
-}
-
-export function createMockJsonlReplayCellRunner(): JsonlReplayCellRunner {
-  return async ({ runtime, turn }) => ({
-    status: "pass",
-    cell: {
-      runtime,
-      transcriptBytes: turn.transcriptPrefix,
-      toolCalls: [],
-      finalText: `Replayed curated turn ${turn.turn}.`,
-      usage: {
-        inputTokens: Math.max(1, Math.ceil(turn.transcriptPrefix.length / 4)),
-        outputTokens: 8,
-        totalTokens: Math.max(1, Math.ceil(turn.transcriptPrefix.length / 4)) + 8,
-      },
-      wallClockMs: 1,
-      bootStateLines: [],
-    },
-  });
-}
-
-export async function runJsonlReplay(
-  input: JsonlReplayInput,
-  options: JsonlReplayOptions = {},
-): Promise<JsonlReplayResult> {
-  assertSupportedRuntimePair(input.runtimePair);
-  const directory = path.resolve(input.directory);
-  const transcriptPaths = await listJsonlFiles(directory);
-  const runCell = options.runCell ?? defaultRunCell;
-  const transcripts: JsonlReplayResult["transcripts"] = [];
-
+export async function inspectJsonlReplayFixtures(directory: string): Promise<JsonlReplayInventory> {
+  const transcriptPaths = await listJsonlFiles(path.resolve(directory));
+  const transcripts: JsonlReplayInventory["transcripts"] = [];
   for (const transcriptPath of transcriptPaths) {
     const transcriptBytes = await fs.readFile(transcriptPath, "utf8");
-    const turns = extractJsonlReplayUserTurns(transcriptBytes);
-    const cells: { openclaw: RuntimeParityCell[]; codex: RuntimeParityCell[] } = {
-      openclaw: [],
-      codex: [],
-    };
-    const drift: Array<RuntimeParityResult["drift"]> = [];
-    let firstDriftAtTurn: number | undefined;
-
-    for (const turn of turns) {
-      const parity = await runRuntimeParityScenario({
-        scenarioId: `${path.basename(transcriptPath)}#turn-${turn.turn}`,
-        runCell: async (runtime) =>
-          runCell({
-            runtime,
-            transcriptPath,
-            turn,
-            turns,
-            providerMode: input.providerMode,
-          }),
-      });
-      cells.openclaw.push(parity.cells.openclaw);
-      cells.codex.push(parity.cells.codex);
-      drift.push(parity.drift);
-      if (firstDriftAtTurn === undefined && parity.drift !== "none") {
-        firstDriftAtTurn = turn.turn;
-      }
-    }
-
-    transcripts.push({
-      transcriptPath,
-      userTurnCount: turns.length,
-      cells,
-      drift,
-      ...(firstDriftAtTurn !== undefined ? { firstDriftAtTurn } : {}),
-    });
+    transcripts.push({ transcriptPath, userTurnCount: countJsonlReplayUserTurns(transcriptBytes) });
   }
-
-  return { transcripts };
+  return { status: "not-executed", transcripts };
 }
 
-export function renderJsonlReplayMarkdownReport(report: JsonlReplayMarkdownReport): string {
+export function renderJsonlReplayMarkdownReport(report: {
+  generatedAt: string;
+  transcripts: JsonlReplayInventory["transcripts"];
+}): string {
   const totalTurns = report.transcripts.reduce((sum, entry) => sum + entry.userTurnCount, 0);
-  const driftedTranscripts = report.transcripts.filter(
-    (entry) => entry.firstDriftAtTurn !== undefined,
-  );
   const lines = [
-    `# OpenClaw JSONL Replay Report - ${report.runtimePair[0]} vs ${report.runtimePair[1]}`,
+    "# OpenClaw JSONL Replay Report",
+    "",
+    JSONL_REPLAY_NOT_RUN,
     "",
     `- Generated at: ${report.generatedAt}`,
-    `- Provider mode: ${report.providerMode}`,
     `- Transcripts: ${report.transcripts.length}`,
     `- User turns: ${totalTurns}`,
-    `- Drifted transcripts: ${driftedTranscripts.length}`,
     "",
-    "| Transcript | User turns | First drift turn | Drift sequence |",
-    "| --- | ---: | ---: | --- |",
+    "| Transcript | User turns |",
+    "| --- | ---: |",
   ];
 
   for (const transcript of report.transcripts) {
-    lines.push(
-      `| ${path.basename(transcript.transcriptPath)} | ${transcript.userTurnCount} | ${transcript.firstDriftAtTurn ?? ""} | ${transcript.drift.join(", ")} |`,
-    );
+    lines.push(`| ${path.basename(transcript.transcriptPath)} | ${transcript.userTurnCount} |`);
   }
 
   return `${lines.join("\n").trimEnd()}\n`;

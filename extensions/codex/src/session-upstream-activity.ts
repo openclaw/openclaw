@@ -127,7 +127,7 @@ function normalizeUserMessageTexts(item: CodexTurn["items"][number]): string[] {
 async function checkCodexUpstreamActivity(
   probes: SessionUpstreamProbe[],
   control: CodexUpstreamControl,
-  resolveThreadId: (probe: SessionUpstreamProbe) => string,
+  resolveThreadId: (probe: SessionUpstreamProbe) => Promise<string>,
 ): Promise<SessionUpstreamActivity[]> {
   return await control.withPinnedConnection(async (pinned) => {
     const activities: SessionUpstreamActivity[] = [];
@@ -141,7 +141,7 @@ async function checkCodexUpstreamActivity(
         continue;
       }
       try {
-        const threadId = resolveThreadId(probe);
+        const threadId = await resolveThreadId(probe);
         const page = await pinned
           .listTurnPage({
             threadId,
@@ -156,8 +156,6 @@ async function checkCodexUpstreamActivity(
             throw error;
           });
         if (!page?.data.length && readMarker(probe)) {
-          // Both missing and rolled-back threads can lack readable turns.
-          // Only the exact native metadata read establishes that the thread is gone.
           try {
             await pinned.readThread(threadId, false);
           } catch (error) {
@@ -171,9 +169,7 @@ async function checkCodexUpstreamActivity(
         if (activity) {
           activities.push(activity);
         }
-      } catch {
-        // One transient probe failure must not suppress healthy sessions in the same batch.
-      }
+      } catch {}
     }
     return activities;
   });
@@ -185,10 +181,14 @@ export function createChecker(params: {
   control: CodexSessionCatalogControlFactory;
   getRuntimeConfig: () => OpenClawConfig | undefined;
 }): NonNullable<SessionCatalogProvider["checkUpstreamActivity"]> {
-  const resolveThreadId = (probe: SessionUpstreamProbe) => {
+  const resolveThreadId = async (probe: SessionUpstreamProbe) => {
     const config = params.getRuntimeConfig();
-    const entry = params.api.runtime.agent.session.getSessionEntry({
+    const storePath = params.api.runtime.agent.session.resolveStorePath(config?.session?.store, {
       agentId: probe.agentId,
+    });
+    const entry = await params.api.runtime.agent.session.getSessionEntryAsync({
+      agentId: probe.agentId,
+      storePath,
       sessionKey: probe.sessionKey,
       readConsistency: "latest",
     });
@@ -196,7 +196,7 @@ export function createChecker(params: {
     if (!sessionId) {
       return probe.threadId;
     }
-    const binding = params.bindingStore.read(
+    const binding = await params.bindingStore.readAsync(
       sessionBindingIdentity({ sessionId, sessionKey: probe.sessionKey, config }),
     );
     return binding?.connectionScope === "supervision" &&

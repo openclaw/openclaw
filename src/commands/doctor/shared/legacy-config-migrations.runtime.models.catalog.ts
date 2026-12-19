@@ -10,7 +10,6 @@ import {
 } from "../../../agents/model-compat-catalog.js";
 import { getRecord, type LegacyConfigRule } from "../../../config/legacy.shared.js";
 import { isModelThinkingFormat } from "../../../config/types.models.js";
-// Doctor intentionally reads shipped catalogs only; remote rows must not influence migrations.
 import { planManifestModelCatalogRows } from "../../../model-catalog/manifest-planner.js";
 import { listOpenClawPluginManifestMetadata } from "../../../plugins/manifest-metadata-scan.js";
 import { resolveProviderModelRoutes } from "../../../plugins/provider-model-routes.js";
@@ -50,15 +49,12 @@ export function* providerModelEntries(providers: unknown) {
 }
 
 function normalizedCatalogModelKey(provider: string, modelId: string): string {
-  // Keep doctor identity aligned with runtime catalog lookup and merge keys,
-  // which intentionally treat provider/model ids case-insensitively.
   const normalizedProvider = normalizeProviderId(provider);
   const normalizedId = modelId.trim().toLowerCase();
   const providerPrefix = `${normalizedProvider}/`;
   return `${normalizedProvider}::${normalizedId.startsWith(providerPrefix) ? normalizedId.slice(providerPrefix.length) : normalizedId}`;
 }
 
-// Manifest metadata is process-stable; plugin installs/reloads restart the owning process.
 const modelCompatCatalogRowsByProvider = new Map<string, readonly NormalizedModelCatalogRow[]>();
 let modelCompatCatalogPlugins:
   | Array<{ id: string; modelCatalog: ModelCatalog; providers: string[] }>
@@ -108,7 +104,6 @@ function buildConfiguredProviderCatalogRows(
   return rows;
 }
 
-/** Resolves one catalog identity and whether its configured route remains provider-owned. */
 export function resolveConfiguredModelCatalogOwnership(params: {
   providerId: string;
   provider: Record<string, unknown>;
@@ -207,6 +202,7 @@ export const MODEL_COMPAT_CATALOG_RULES: LegacyConfigRule[] = [
     message:
       "Catalog-known model compat differs from the provider catalog and was preserved for review. Use a distinct custom route when the endpoint really has different capabilities.",
     match: (value) => hasModelCompatOverrides(value, "divergent"),
+    reviewOnly: true,
   },
 ];
 
@@ -239,7 +235,7 @@ export function migrateModelCompatCatalogOwnership(
   }
 }
 
-export function resolveStaleContextWindowFix(params: {
+function resolveStaleContextWindowFix(params: {
   providerId: string;
   modelId: string;
   contextWindow: number;
@@ -255,27 +251,36 @@ export function resolveStaleContextWindowFix(params: {
   return fix && params.contextWindow === fix.stale ? fix : undefined;
 }
 
-export function hasStaleContextWindowValue(providers: unknown): boolean {
-  for (const { providerId, model } of providerModelEntries(providers)) {
+export function* staleModelContextWindows(providers: unknown) {
+  for (const entry of providerModelEntries(providers)) {
+    const { providerId, model } = entry;
     const modelId = typeof model.id === "string" ? model.id : undefined;
     const contextWindow = model.contextWindow;
     if (!modelId || typeof contextWindow !== "number" || !Number.isFinite(contextWindow)) {
       continue;
     }
-    if (resolveStaleContextWindowFix({ providerId, modelId, contextWindow })) {
-      return true;
+    const fix = resolveStaleContextWindowFix({ providerId, modelId, contextWindow });
+    if (fix) {
+      yield { ...entry, modelId, contextWindow, fix };
     }
   }
-  return false;
+}
+
+export function hasStaleContextWindowValue(providers: unknown): boolean {
+  return !staleModelContextWindows(providers).next().done;
+}
+
+export function* invalidModelThinkingFormats(providers: unknown) {
+  for (const entry of providerModelEntries(providers)) {
+    const { model } = entry;
+    const compat = getRecord(model.compat);
+    const thinkingFormat = compat?.thinkingFormat;
+    if (compat && typeof thinkingFormat === "string" && !isModelThinkingFormat(thinkingFormat)) {
+      yield { ...entry, compat, thinkingFormat };
+    }
+  }
 }
 
 export function hasInvalidThinkingFormat(providers: unknown): boolean {
-  for (const { model } of providerModelEntries(providers)) {
-    const compat = getRecord(model.compat);
-    const thinkingFormat = compat?.thinkingFormat;
-    if (typeof thinkingFormat === "string" && !isModelThinkingFormat(thinkingFormat)) {
-      return true;
-    }
-  }
-  return false;
+  return !invalidModelThinkingFormats(providers).next().done;
 }

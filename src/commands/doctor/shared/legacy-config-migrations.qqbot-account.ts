@@ -1,4 +1,3 @@
-// Account and credential migrations for the Tencent QQBot 2.0 cutover.
 import { getRecord } from "../../../config/legacy.shared.js";
 import { isBlockedObjectKey } from "../../../infra/prototype-keys.js";
 
@@ -17,9 +16,6 @@ export function shouldCreateEnvironmentOnlyQQBotConfig(raw: Record<string, unkno
 }
 
 export function listQQBotConfigEntries(qqbot: Record<string, unknown>) {
-  // The legacy default account merged channels.qqbot with accounts.default.
-  // Snapshot the root before migration so account overrides are evaluated
-  // against the policy users actually had before the root entry is rewritten.
   const rootSnapshot = structuredClone(qqbot);
   const entries: Array<{
     entry: Record<string, unknown>;
@@ -52,8 +48,6 @@ export function migrateDefaultAccount(qqbot: Record<string, unknown>, changes: s
   const normalizedDefaultAccount = configuredDefaultAccount.toLowerCase();
   const defaultAccount = getRecord(accounts?.default);
   if (configuredDefaultAccount && normalizedDefaultAccount !== "default") {
-    // The bundled plugin lowercased defaultAccount before lookup. Preserve that
-    // exact selection rule so case-colliding account credentials cannot switch.
     const selectedAccountId = normalizedDefaultAccount;
     const selectedAccount = getRecord(accounts?.[selectedAccountId]);
     if (!selectedAccount) {
@@ -64,8 +58,6 @@ export function migrateDefaultAccount(qqbot: Record<string, unknown>, changes: s
       return;
     }
     if (qqbot.appId || hasEnvironmentValue("QQBOT_APP_ID") || defaultAccount) {
-      // Tencent cannot select a named account while retaining a distinct root
-      // default account. Leave the selector for the host schema to fail closed.
       return;
     }
     const reorderedAccounts: Record<string, unknown> = {
@@ -76,9 +68,6 @@ export function migrateDefaultAccount(qqbot: Record<string, unknown>, changes: s
         reorderedAccounts[accountId] = account;
       }
     }
-    // Integer-index keys enumerate before ordinary keys regardless of insertion
-    // order. Keep defaultAccount so host validation fails closed instead of
-    // silently switching Tencent 2.0 to a different account.
     if (Object.keys(reorderedAccounts)[0] !== selectedAccountId) {
       return;
     }
@@ -98,8 +87,6 @@ export function migrateDefaultAccount(qqbot: Record<string, unknown>, changes: s
     }
     return;
   }
-  // The bundled plugin overlaid accounts.default on the root account. Tencent
-  // 2.0 reads the default account only from the root, so flatten before runtime.
   for (const [key, value] of Object.entries(defaultAccount)) {
     if (key !== "accounts" && !isBlockedObjectKey(key)) {
       qqbot[key] = value;
@@ -139,21 +126,17 @@ function allocateFileProviderAlias(params: {
   filePath: string;
   aliasSuffix?: string;
 }): string | undefined {
-  let secrets = getRecord(params.raw.secrets);
-  if (!secrets) {
-    if (params.raw.secrets !== undefined) {
-      return undefined;
+  let providers = params.raw;
+  for (const key of ["secrets", "providers"]) {
+    let child = getRecord(providers[key]);
+    if (!child) {
+      if (providers[key] !== undefined) {
+        return undefined;
+      }
+      child = {};
+      providers[key] = child;
     }
-    secrets = {};
-    params.raw.secrets = secrets;
-  }
-  let providers = getRecord(secrets.providers);
-  if (!providers) {
-    if (secrets.providers !== undefined) {
-      return undefined;
-    }
-    providers = {};
-    secrets.providers = providers;
+    providers = child;
   }
   const suffix = params.aliasSuffix ? `-${normalizeProviderAliasSegment(params.aliasSuffix)}` : "";
   const base = `qqbot${suffix}-client-secret`.slice(0, 60).replace(/-+$/g, "");

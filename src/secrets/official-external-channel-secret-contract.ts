@@ -1,4 +1,3 @@
-/** Host fallback secret contracts for external channels without contract artifacts. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -80,8 +79,6 @@ export function loadOfficialExternalChannelSecretContractApi(
           !normalizeOptionalString(channel[field.activationField]) &&
           activationEnvValue
         ) {
-          // External discovery may enumerate accounts before its resolver reads
-          // env fallbacks. Materialize only into the ephemeral runtime config.
           channel[field.activationField] = activationEnvValue;
         }
         const { accounts: _accounts, ...defaultAccount } = channel;
@@ -93,33 +90,46 @@ export function loadOfficialExternalChannelSecretContractApi(
               ),
           ),
         );
-        collectSecretInputAssignment({
-          value: channel[field.field],
-          path: `channels.${contract.channelId}.${field.field}`,
-          expected: "string",
-          defaults,
-          context,
-          active:
-            isEnabledFlag(channel) &&
-            hasActivationValue({
-              record: channel,
-              activationField: field.activationField,
-              activationEnv: field.activationEnv,
-              env: context.env,
-              allowEnv: true,
-            }),
-          inactiveReason: `external channel is disabled or ${field.activationField ?? "its credential surface"} is not configured.`,
-          owner: createChannelAccountSecretOwner(
-            contract.channelId,
-            "default",
-            channel,
-            defaultAccount,
-            defaultAccount,
-          ),
-          apply: (value) => {
-            channel[field.field] = value;
-          },
-        });
+        const collectAccount = (
+          accountId: string,
+          account: Record<string, unknown>,
+          root: boolean,
+          ownerContract: unknown,
+        ) => {
+          const accountPath = root
+            ? `channels.${contract.channelId}`
+            : appendConfigPathSegment(`channels.${contract.channelId}.accounts`, accountId);
+          collectSecretInputAssignment({
+            value: account[field.field],
+            path: `${accountPath}.${field.field}`,
+            expected: "string",
+            defaults,
+            context,
+            active:
+              (root
+                ? isEnabledFlag(channel)
+                : isChannelAccountEffectivelyEnabled(channel, account)) &&
+              hasActivationValue({
+                record: account,
+                activationField: field.activationField,
+                activationEnv: field.activationEnv,
+                env: context.env,
+                allowEnv: root,
+              }),
+            inactiveReason: `external channel${root ? "" : " account"} is disabled or ${field.activationField ?? "its credential surface"} is not configured.`,
+            owner: createChannelAccountSecretOwner(
+              contract.channelId,
+              accountId,
+              channel,
+              root ? defaultAccount : account,
+              ownerContract,
+            ),
+            apply: (value) => {
+              account[field.field] = value;
+            },
+          });
+        };
+        collectAccount("default", channel, true, defaultAccount);
         const accounts = isRecord(channel.accounts) ? channel.accounts : undefined;
         if (!accounts) {
           continue;
@@ -129,33 +139,7 @@ export function loadOfficialExternalChannelSecretContractApi(
           if (!account || !Object.hasOwn(account, field.field)) {
             continue;
           }
-          collectSecretInputAssignment({
-            value: account[field.field],
-            path: `${appendConfigPathSegment(`channels.${contract.channelId}.accounts`, accountId)}.${field.field}`,
-            expected: "string",
-            defaults,
-            context,
-            active:
-              isChannelAccountEffectivelyEnabled(channel, account) &&
-              hasActivationValue({
-                record: account,
-                activationField: field.activationField,
-                activationEnv: field.activationEnv,
-                env: context.env,
-                allowEnv: false,
-              }),
-            inactiveReason: `external channel account is disabled or ${field.activationField ?? "its credential surface"} is not configured.`,
-            owner: createChannelAccountSecretOwner(
-              contract.channelId,
-              accountId,
-              channel,
-              account,
-              { channel: sharedChannel, account },
-            ),
-            apply: (value) => {
-              account[field.field] = value;
-            },
-          });
+          collectAccount(accountId, account, false, { channel: sharedChannel, account });
         }
       }
     },

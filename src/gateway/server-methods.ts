@@ -1,9 +1,9 @@
+import { performance } from "node:perf_hooks";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
-import {
-  captureExternalSessionCommitGuard,
-  composeSessionSourceAssertion,
-} from "../config/sessions/session-source-authority.js";
+import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
+import { withDiagnosticsTimelineObserver } from "../infra/diagnostics-timeline.js";
+import { startDiffReadTiming } from "../infra/diff-read-timing.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
 import {
@@ -11,12 +11,17 @@ import {
   getPluginRuntimeGatewayNodeAuthorities,
   withPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
+import type { PluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.types.js";
 import {
   tryBeginGatewayPreparedRestartRootWorkAdmission,
   tryBeginGatewayRootWorkAdmission,
 } from "../process/gateway-work-admission.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { AgentDatabaseAdmissionError } from "../state/agent-database-admission.js";
+import {
+  withArtifactPreservingStateReads,
+  withLiveStateReads,
+} from "../state/artifact-preserving-state-reads.js";
 import { formatControlPlaneActor, resolveControlPlaneActor } from "./control-plane-audit.js";
 import {
   consumeControlPlaneWriteBudget,
@@ -26,6 +31,7 @@ import {
 import { errorShapeFromError } from "./error-shape.js";
 import { createExpectedProfileBinding } from "./expected-profile.js";
 import { ADMIN_SCOPE } from "./method-scopes.js";
+import type { GatewayMethodRegistryView, GatewayMethodServices } from "./methods/descriptor.js";
 import {
   createCoreGatewayMethodDescriptors,
   createGatewayMethodDescriptorsFromHandlers,
@@ -41,19 +47,18 @@ import {
   coreGatewayHandlers,
   gatewayRouterUploadPolicyError,
 } from "./server-methods/core-handlers.js";
-import { isGatewayClientProfilePending } from "./server-methods/gateway-client-identity.js";
 import { prepareGatewayRequestHandler } from "./server-methods/lazy-core-handlers.js";
 import { authorizeGatewayRequestPreDispatch } from "./server-methods/request-authorization.js";
 import { isTargetedNonSafeGatewayRestartRequest } from "./server-methods/restart-request.js";
 import {
   bindGatewayRequestHandlerMutationAuthority,
-  captureGatewayRequestOperatorGuard,
   readGatewayRequestMutationAuthority,
   withSessionMutationCommitGuard,
 } from "./server-methods/session-mutation-guards.js";
 import type {
   GatewayRequestHandler,
   GatewayRequestHandlers,
+  GatewayRequestHandlerOptions,
   GatewayRequestOptions,
 } from "./server-methods/types.js";
 import type { GatewayRequestEntry } from "./server-request-entry.js";
@@ -67,8 +72,8 @@ import { GatewayRpcDiagnostics } from "./server/ws-connection/request-diagnostic
 import type { GatewaySessionAccessAuthority } from "./session-access-authority.js";
 import { sessionLog } from "./session-log.js";
 import { retainSessionListForegroundWork } from "./session-projection-work.js";
+import { resolveSessionRuntimeAuthorityRequest } from "./session-runtime-authority.js";
 import { SessionMutationAuthorizationChangedError } from "./session-sharing.js";
-import { resolveRuntimeSessionParticipantRequest } from "./session-tool-participant.js";
 import { dispatchSharedRead } from "./shared-read-responses.js";
 import {
   startSlowRequestDiagnostics,
@@ -78,19 +83,16 @@ import { classifyGatewayStaleInstall } from "./stale-install.js";
 
 export { coreGatewayHandlers };
 
-/** Builds the per-request method registry from core, plugin, and explicit extra handlers. */
 export function createRequestGatewayMethodRegistry(
   extraHandlers?: GatewayRequestHandlers,
+  methodServices?: GatewayMethodServices,
 ): GatewayMethodRegistry {
-  // Attached gateway methods must not be shadowed by agent-scoped registry loads.
   const gatewayPluginRegistry = getActivePluginRegistry();
   const gatewayPluginHandlers = gatewayPluginRegistry?.gatewayHandlers ?? {};
   const pluginMethodNames = new Set(Object.keys(gatewayPluginHandlers));
   const coreDescriptorHandlers = { ...coreGatewayHandlers };
   const auxHandlers: Array<[string, GatewayRequestHandler]> = [];
   for (const [method, extraHandler] of Object.entries(extraHandlers ?? {})) {
-    // Tests and local harnesses can override classified core methods, but plugin-provided
-    // methods win so a loaded plugin cannot be shadowed by a caller-local extra handler.
     if (pluginMethodNames.has(method)) {
       continue;
     }
@@ -111,6 +113,7 @@ export function createRequestGatewayMethodRegistry(
       }),
     ],
     gatewayPluginRegistry ?? undefined,
+    methodServices,
   );
 }
 
@@ -118,13 +121,14 @@ type GatewayRequestEnvelopeOptions<T> = Pick<
   GatewayRequestOptions,
   "context" | "isWebchatConnect" | "signal" | "hasCurrentClientAuthority"
 > & {
-  methodRegistry: GatewayMethodRegistry;
+  parentHttpRequestAuthority?: PluginRuntimeGatewayRequestScope["parentHttpRequestAuthority"];
+  methodRegistry: GatewayMethodRegistryView;
   requestParams?: unknown;
+  sessionSendCompletionOwner?: PluginRuntimeGatewayRequestScope["sessionSendCompletionOwner"];
   admission?: "continuation";
   reject: (error: ReturnType<typeof errorShape>) => T | Promise<T>;
 };
 
-/** Runs admitted Gateway work inside the shared root and plugin request scopes. */
 export async function runWithGatewayRequestEnvelope<T>(
   method: string,
   client: GatewayRequestOptions["client"],
@@ -133,6 +137,18 @@ export async function runWithGatewayRequestEnvelope<T>(
 ): Promise<T> {
   const rejectRateLimitedControlPlaneWrite = (): ReturnType<typeof errorShape> | undefined => {
     if (!options.methodRegistry.isControlPlaneWrite(method)) {
+      return undefined;
+    }
+    const params = options.requestParams;
+    if (
+      params &&
+      typeof params === "object" &&
+      "action" in params &&
+      ((method === "openclawId.reset" &&
+        (params.action === "status" || params.action === "preview")) ||
+        (method === "openclawId.membership" &&
+          (params.action === "list" || params.action === "prepare")))
+    ) {
       return undefined;
     }
     const budget = consumeControlPlaneWriteBudget({ client, method });
@@ -161,7 +177,6 @@ export async function runWithGatewayRequestEnvelope<T>(
     ? rejectRateLimitedControlPlaneWrite()
     : undefined;
   if (preAdmissionRateLimitError) {
-    // Preparation must stay protected even before it owns the root admission that it closes.
     return await options.reject(preAdmissionRateLimitError);
   }
   const rootWorkAdmission =
@@ -173,8 +188,6 @@ export async function runWithGatewayRequestEnvelope<T>(
           ? tryBeginGatewayPreparedRestartRootWorkAdmission()
           : null));
   if (!rootWorkAdmission) {
-    // Completion frames arrive on separate socket chains. Their exact pending owner
-    // may settle them without admitting a new root, including rootless shutdown cleanup.
     const continuation = runGatewayPendingWorkContinuation({
       method,
       client,
@@ -208,28 +221,35 @@ export async function runWithGatewayRequestEnvelope<T>(
     const postAdmissionRateLimitError = isSuspendPrepare
       ? undefined
       : rejectRateLimitedControlPlaneWrite();
-    // A closed admission must reject first so refused writes do not exhaust the controller's
-    // budget and strand it behind rate limiting after suspension resumes.
     if (postAdmissionRateLimitError) {
       return await options.reject(postAdmissionRateLimitError);
     }
     const releaseForegroundWork = retainSessionListForegroundWork();
+    let interactiveStateRead =
+      client?.internal?.authenticatedControlUi === true &&
+      !client.internal.agentRuntimeIdentity &&
+      !client.internal.syntheticClient &&
+      (method === "themes.list" || method === "users.prefs.get" || method === "agents.list");
     try {
+      const parentScope = getPluginRuntimeGatewayRequestScope();
       const pluginRegistry =
         (options.methodRegistry.pluginRegistry as PluginRegistry | undefined) ??
-        getPluginRuntimeGatewayRequestScope()?.pluginRegistry ??
+        parentScope?.pluginRegistry ??
         getActivePluginRegistry() ??
         undefined;
       return await withPluginRuntimeGatewayRequestScope(
         {
           context: options.context,
-          // Detached turn admission needs the live instance resolver, not a captured request context.
           resolveGatewayContext: options.context.resolveGatewayContext,
           client,
+          parentHttpRequestAuthority: options.parentHttpRequestAuthority,
+          sessionSendCompletionOwner: options.sessionSendCompletionOwner,
+          ...(interactiveStateRead
+            ? { canUseInteractiveStateReadCapacity: () => interactiveStateRead }
+            : {}),
           signal: options.signal,
           hasCurrentClientAuthority: options.hasCurrentClientAuthority,
           isWebchatConnect: options.isWebchatConnect,
-          // Only an owner-bound in-process stream may retain admitted Full authority.
           ...(client?.internal?.nodeInvokeStream ? getPluginRuntimeGatewayNodeAuthorities() : {}),
           ...(pluginRegistry ? { pluginRegistry } : {}),
         },
@@ -245,6 +265,7 @@ export async function runWithGatewayRequestEnvelope<T>(
       }
       throw error;
     } finally {
+      interactiveStateRead = false;
       releaseForegroundWork();
     }
   }
@@ -258,21 +279,53 @@ export async function runWithGatewayRequestEnvelope<T>(
   }
 }
 
-/** Authorizes and dispatches one gateway JSON-RPC-style request. */
 export async function handleGatewayRequest(
   opts: GatewayRequestOptions & {
+    parentHttpRequestAuthority?: PluginRuntimeGatewayRequestScope["parentHttpRequestAuthority"];
+    sessionSendCompletionOwner?: PluginRuntimeGatewayRequestScope["sessionSendCompletionOwner"];
     extraHandlers?: GatewayRequestHandlers;
     admission?: "continuation";
     requestEntry?: GatewayRequestEntry;
+    preparationSignal?: AbortSignal;
+    onHandlerStart?: () => void;
   },
   diagnostics?: GatewayRpcDiagnostics,
 ): Promise<void> {
   const { req, client, isWebchatConnect, context, signal, hasCurrentClientAuthority } = opts;
-  // Keep the caller's current registry, including methods published after global registration.
+  using workboardDiagnostics =
+    req.method === "workboard.cards.list"
+      ? startSlowRequestDiagnostics<string>(
+          context.logGateway,
+          "slow workboard cards list",
+          req.method,
+          "setup",
+          undefined,
+          [
+            "sessionAuthority.profiles",
+            "sessionAuthority.targets",
+            "sessionAuthority.policy",
+            "sessionFacts.inventory",
+            "sessionFacts.storageReadiness",
+            "sessionFacts.discovery",
+            "sessionFacts.rows",
+            "sessionFacts.publication",
+            "sessionFacts.selection",
+          ],
+        )
+      : undefined;
   const methodRegistry =
     opts.methodRegistry?.getHandler(req.method) !== undefined
       ? opts.methodRegistry
-      : createRequestGatewayMethodRegistry(opts.extraHandlers);
+      : createRequestGatewayMethodRegistry(
+          opts.extraHandlers,
+          opts.methodRegistry?.methodServices ??
+            context.getGatewayMethodRegistry?.()?.methodServices,
+        );
+  using diffTiming =
+    req.method === "sessions.diff"
+      ? startDiffReadTiming("sessions.diff", diagnostics?.startedAt)
+      : undefined;
+  const diffAdmissionStarted = diffTiming ? (diagnostics?.startedAt ?? performance.now()) : 0;
   const observation = methodRegistry.isObservation(req.method);
   let observationResponded = false;
   let respondCancelled = opts.respond;
@@ -290,8 +343,7 @@ export async function handleGatewayRequest(
             "setup",
           )
         : undefined;
-    const runtimeParticipant = resolveRuntimeSessionParticipantRequest(opts);
-    if (runtimeParticipant === null) {
+    if (!resolveSessionRuntimeAuthorityRequest(opts)) {
       return;
     }
     const profileBinding =
@@ -303,19 +355,11 @@ export async function handleGatewayRequest(
             client,
             readGatewayRequestMutationAuthority(opts).assertPreparationCurrent,
           ));
-    // WS publication already owns the shared guard, including policy-close responses.
     const profileRespond =
       profileBinding && !opts.expectedProfileBinding
         ? profileBinding.guardResponse(opts.respond)
         : opts.respond;
-    const respondUnobserved: GatewayRequestOptions["respond"] = runtimeParticipant
-      ? (ok, ...response) => {
-          if (ok) {
-            runtimeParticipant.assertCurrent();
-          }
-          profileRespond(ok, ...response);
-        }
-      : profileRespond;
+    const respondUnobserved = profileRespond;
     respondCancelled = respondUnobserved;
     const respond: GatewayRequestOptions["respond"] = observation
       ? (...response) => {
@@ -324,48 +368,40 @@ export async function handleGatewayRequest(
           observationResponded = true;
         }
       : respondUnobserved;
-    const sessionMutationCommitGuard =
-      profileBinding || runtimeParticipant
-        ? composeSessionSourceAssertion([
-            profileBinding?.assertCurrent,
-            runtimeParticipant?.assertCurrent,
-            captureExternalSessionCommitGuard(opts.sessionMutationCommitGuard),
-          ])
-        : opts.sessionMutationCommitGuard;
     const entry = opts.requestEntry ?? context.requestEntryLifetime?.enter(opts);
     const releaseForegroundWork = retainSessionListForegroundWork();
     let sessionAccessAuthority: GatewaySessionAccessAuthority | undefined;
+    let releaseSessionMutation: (() => void) | undefined;
     try {
       entry?.assertOpen();
       const requestMutationAuthority = readGatewayRequestMutationAuthority(opts);
-      // Post-hello hydration may supply the first profile. Once selected, the same
-      // caller must survive every awaited row read and authorization retry.
-      let capturedOperatorGuard = isGatewayClientProfilePending(client)
-        ? undefined
-        : captureGatewayRequestOperatorGuard(opts);
-      const assertOperatorCurrent = () =>
-        (capturedOperatorGuard ??= captureGatewayRequestOperatorGuard(opts))();
-      const requestFacts = { method: req.method, requestParams: req.params, client, context };
+      const requestFacts = {
+        method: req.method,
+        requestParams: req.params,
+        expectedSessionMutationTarget: opts.expectedSessionMutationTarget,
+        client,
+        context,
+        signal,
+        preparationSignal: opts.preparationSignal,
+      };
       const authorization = await authorizeGatewayRequestPreDispatch({
         ...requestFacts,
         methodRegistry,
         expectedProfileBinding: profileBinding,
         hasCurrentClientAuthority,
-        markSessionSubscribePhase: subscribeDiagnostics?.mark,
+        markSessionSubscribePhase: subscribeDiagnostics?.mark ?? workboardDiagnostics?.mark,
         assertInvocationCurrent: () => {
-          runtimeParticipant?.assertCurrent();
           profileBinding?.assertCurrent();
-          assertOperatorCurrent();
           requestMutationAuthority.assertCurrent();
         },
         assertPreparationCurrent: () => {
-          runtimeParticipant?.assertCurrent();
           profileBinding?.assertCurrent();
-          assertOperatorCurrent();
           requestMutationAuthority.assertPreparationCurrent();
         },
       });
       sessionAccessAuthority = authorization.sessionAccessAuthority;
+      workboardDiagnostics?.mark("admission");
+      releaseSessionMutation = authorization.sessionMutationAuthorization?.release;
       entry?.assertOpen();
       if (authorization.error) {
         respond(false, undefined, authorization.error);
@@ -377,8 +413,6 @@ export async function handleGatewayRequest(
         respond(false, undefined, error);
         return;
       }
-      // Every session mutation owner uses these pre-commit assertions. Compose the
-      // host lifetime here so individual handlers cannot lose it across an await.
       async function withSessionTurnAuthority<T>(
         target: { sessionKey: string; agentId?: string; sessionId: string },
         consume: (sessionEntry: InternalSessionEntry) => T,
@@ -392,14 +426,11 @@ export async function handleGatewayRequest(
           methodRegistry,
           expectedProfileBinding: profileBinding,
           hasCurrentClientAuthority,
+          admitted: true,
           assertInvocationCurrent: () => {
-            runtimeParticipant?.assertCurrent();
-            assertOperatorCurrent();
             requestMutationAuthority.assertCurrent();
           },
           assertPreparationCurrent: () => {
-            runtimeParticipant?.assertCurrent();
-            assertOperatorCurrent();
             requestMutationAuthority.assertPreparationCurrent();
           },
           consumeSessionTurn: {
@@ -421,18 +452,9 @@ export async function handleGatewayRequest(
       }
       const sessionMutationAuthorization = withSessionMutationCommitGuard(
         authorization.sessionMutationAuthorization,
-        composeSessionSourceAssertion([
-          runtimeParticipant?.assertCurrent,
-          assertOperatorCurrent,
-          requestMutationAuthority.assertCurrent,
-        ]),
+        composeSessionSourceAssertion([requestMutationAuthority.assertCurrent]),
         profileBinding?.assertCurrent,
-        requestMutationAuthority.assertAdmittedInputCurrent
-          ? () => {
-              assertOperatorCurrent();
-              requestMutationAuthority.assertAdmittedInputCurrent?.();
-            }
-          : undefined,
+        requestMutationAuthority.assertAdmittedInputCurrent,
       );
       const respondAuthorized: GatewayRequestOptions["respond"] =
         authorization.sessionScope === "operator.sessions.read"
@@ -452,73 +474,115 @@ export async function handleGatewayRequest(
       const invokeHandler = async () => {
         retainRoot?.();
         subscribeDiagnostics?.mark("handlerPreparation");
+        workboardDiagnostics?.mark("handlerPreparation");
         chatSendPhase?.mark("preparation");
         const preparedHandler = await prepareGatewayRequestHandler(handler, entry, opts);
-        // Lazy preparation may yield across a hot config change. Keep the router fence
-        // unless the canonical owner reconciles accepted input before new admission.
         const uploadError = gatewayRouterUploadPolicyError(requestFacts, methodRegistry);
         if (uploadError) {
           respond(false, undefined, uploadError);
           return;
         }
-        const handlerOptions = bindGatewayRequestHandlerMutationAuthority(
-          opts,
-          {
-            req,
-            params: (req.params ?? {}) as Record<string, unknown>,
-            client,
-            isWebchatConnect,
-            respond: respondAuthorized,
-            acceptsSerializedJson: opts.acceptsSerializedJson,
-            context,
-            signal,
-            ...(hasCurrentClientAuthority ? { hasCurrentClientAuthority } : {}),
-            sessionMutationCommitGuard,
-            sessionMutationAuthorization,
-            withSessionTurnAuthority,
-            markSessionSubscribePhase: subscribeDiagnostics?.mark,
-            ...(authorization.sessionAccessAuthority
-              ? { sessionAccessAuthority: authorization.sessionAccessAuthority }
-              : {}),
-          },
-          profileBinding,
-          authorization.sessionScope,
-        );
+        const handlerOptions: GatewayRequestHandlerOptions =
+          bindGatewayRequestHandlerMutationAuthority(
+            opts,
+            {
+              req,
+              params: (req.params ?? {}) as Record<string, unknown>,
+              client,
+              isWebchatConnect,
+              respond: respondAuthorized,
+              acceptsSerializedJson: opts.acceptsSerializedJson,
+              acceptsDeflatedSegments: opts.acceptsDeflatedSegments,
+              context,
+              signal,
+              ...(hasCurrentClientAuthority ? { hasCurrentClientAuthority } : {}),
+              sessionMutationCommitGuard: opts.sessionMutationCommitGuard,
+              sessionMutationAuthorization,
+              withSessionTurnAuthority,
+              markSessionSubscribePhase: subscribeDiagnostics?.mark,
+              diffTiming,
+              ...(authorization.sessionAccessAuthority
+                ? { sessionAccessAuthority: authorization.sessionAccessAuthority }
+                : {}),
+            },
+            profileBinding,
+            authorization.sessionScope,
+            profileBinding?.assertCurrent,
+          );
+        handlerOptions.copySessionCatalogToGateway = async (source) => {
+          if (!sessionMutationAuthorization) {
+            throw new Error("Session mutation authority is unavailable");
+          }
+          const assertCurrent = () => {
+            handlerOptions.sessionMutationCommitGuard?.();
+            sessionMutationAuthorization.assertCurrent();
+            signal?.throwIfAborted();
+            source.assertCurrent();
+          };
+          assertCurrent();
+          const {
+            createSessionCatalogGatewayCopyHandler,
+            resolveSessionCatalogGatewayConversation,
+          } = await import("./server-methods/session-catalog-gateway-copy.js");
+          assertCurrent();
+          if (source.resolveOnly) {
+            const result = await resolveSessionCatalogGatewayConversation({
+              provider: source.provider,
+              request: source.request,
+              client,
+              context,
+              assertCurrent,
+            });
+            if (result.ok) {
+              handlerOptions.respond(true, result.destination);
+            } else {
+              handlerOptions.respond(false, undefined, result.error);
+            }
+            return;
+          }
+          await createSessionCatalogGatewayCopyHandler(source.provider)({
+            ...handlerOptions,
+            params: source.request,
+            sessionMutationCommitGuard: assertCurrent,
+          });
+        };
         bindChatSendDiagnostics(handlerOptions, chatSendDiagnostics);
-        sessionMutationCommitGuard?.();
-        assertOperatorCurrent();
+        handlerOptions.sessionMutationCommitGuard?.();
         authorization.sessionAccessAuthority?.assertCurrent();
         entry?.assertOpen();
         observationSignal?.throwIfAborted();
         if (signal?.aborted) {
           return;
         }
-        // No await between the final fence, ownership handoff, and actual invocation.
-        // Long polls and shutdown initiators must never remain preparation leases.
         entry?.release();
         profileBinding?.markInvoked();
         const sharing = opts.acceptsSerializedJson
           ? methodRegistry.getReadSharing?.(req.method)
           : undefined;
         chatSendPhase?.finish();
+        workboardDiagnostics?.mark("handler");
+        if (diffTiming) {
+          diffTiming.durations.admission = performance.now() - diffAdmissionStarted;
+        }
         return GatewayRpcDiagnostics.runHandler(
-          () =>
-            sharing
-              ? dispatchSharedRead(preparedHandler, handlerOptions, sharing, () => {
-                  runtimeParticipant?.assertCurrent();
-                  profileBinding?.assertCurrent();
-                  assertOperatorCurrent();
-                  requestMutationAuthority.assertCurrent();
-                  authorization.sessionAccessAuthority?.assertCurrent();
-                  sessionMutationAuthorization?.assertCurrent();
-                  signal?.throwIfAborted();
-                })
-              : preparedHandler(handlerOptions),
+          req.method,
+          () => {
+            if (sharing) {
+              return dispatchSharedRead(preparedHandler, handlerOptions, sharing, () => {
+                profileBinding?.assertCurrent();
+                requestMutationAuthority.assertCurrent();
+                authorization.sessionAccessAuthority?.assertCurrent();
+                sessionMutationAuthorization?.assertCurrent();
+                signal?.throwIfAborted();
+              });
+            }
+            opts.onHandlerStart?.();
+            return preparedHandler(handlerOptions);
+          },
           diagnostics,
         );
       };
       if (req.method === "question.get" || req.method === "question.resolve") {
-        // Draining admission consults the pending owner before handler entry.
         requestMutationAuthority.assertCurrent();
         profileBinding?.assertCurrent();
       }
@@ -527,6 +591,8 @@ export async function handleGatewayRequest(
         isWebchatConnect,
         signal,
         hasCurrentClientAuthority,
+        parentHttpRequestAuthority: opts.parentHttpRequestAuthority,
+        sessionSendCompletionOwner: opts.sessionSendCompletionOwner,
         methodRegistry,
         requestParams: req.params,
         admission: opts.admission,
@@ -542,25 +608,36 @@ export async function handleGatewayRequest(
       }
       respond(false, undefined, error.error);
     } finally {
+      workboardDiagnostics?.mark("cleanup");
+      releaseSessionMutation?.();
       sessionAccessAuthority?.release();
       releaseForegroundWork();
-      // Transport/import owners retain failures through their response and logging paths.
       if (!opts.requestEntry) {
         entry?.release();
       }
     }
   };
+  const dispatchLive = (retainRoot?: () => void) => withLiveStateReads(() => dispatch(retainRoot));
+  const dispatchObserved = workboardDiagnostics
+    ? (retainRoot?: () => void) =>
+        withDiagnosticsTimelineObserver(workboardDiagnostics.observeSpan, () =>
+          dispatchLive(retainRoot),
+        )
+    : dispatchLive;
   if (!observation) {
-    return await dispatch();
+    return await dispatchObserved();
   }
   await runWithGatewayObservationScope(
     req.method,
-    dispatch,
+    req.method === "sessions.github.readiness"
+      ? (retainRoot) => withArtifactPreservingStateReads(() => dispatchObserved(retainRoot))
+      : dispatchObserved,
     [signal, client?.connectionSignal],
     (error) => {
       if (!observationResponded && !client?.connectionSignal?.aborted) {
         respondCancelled(false, undefined, error);
       }
     },
+    req.method === "sessions.branches.list" ? 10_000 : undefined,
   );
 }

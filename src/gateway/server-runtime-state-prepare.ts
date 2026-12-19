@@ -4,19 +4,25 @@ import { listLoadedChannelPluginsForRegistry } from "../channels/plugins/registr
 import type { ChannelId } from "../channels/plugins/types.public.js";
 import { createDefaultDeps } from "../cli/deps.js";
 import { getRuntimeConfig } from "../config/io.js";
+import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { isTruthyEnvValue } from "../infra/env.js";
+import { loadOrCreateProcessDeviceIdentityAsync } from "../infra/device-identity-async.js";
+import { readDevicePairingNodeSnapshot } from "../infra/device-pairing-store-readonly.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { loadGatewayTlsServerRuntime } from "../infra/tls/gateway.js";
 import type { createSubsystemLogger } from "../logging/subsystem.js";
 import { runtimeForLogger } from "../logging/subsystem.js";
 import type { createPluginRegistryOwner } from "../plugins/runtime.js";
 import { isGatewayDraining } from "../process/command-queue.js";
+import {
+  getActiveGatewayRootWorkCount,
+  getGatewayRestartDrainSignal,
+} from "../process/gateway-work-admission.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
-  canIsolateAgentDatabase,
+  failsAgentDatabaseReadiness,
   listAgentDatabaseAdmissionRefusals,
 } from "../state/agent-database-admission.js";
 import { openClawStateDatabaseCache } from "../state/openclaw-state-db-cache.js";
@@ -24,16 +30,28 @@ import { resolveDatabasePath } from "../state/openclaw-state-db.paths.js";
 import { createGatewayAuthRateLimiter } from "./auth-rate-limit.js";
 import { resolveGatewayAuth } from "./auth.js";
 import { createDesktopSessionRegistry } from "./desktop/session-registry.js";
+import { publishHooksTokenEnvKey } from "./hooks.js";
+import {
+  isGatewayMethodAvailable,
+  STARTUP_UNAVAILABLE_GATEWAY_METHODS,
+} from "./methods/core-method-policy.js";
 import { isLoopbackHost } from "./net.js";
 import { createNodeReapprovalCoordinator } from "./node-reapproval-coordinator.js";
+import { openclawIdAttentionIntent } from "./notification-intent.js";
+import {
+  resolveOpenClawIdOwnerAccount,
+  resolveOpenClawIdOwnerProfile,
+} from "./openclaw-id/owner-account.js";
+import { createOpenClawIdService } from "./openclaw-id/service.js";
 import { GatewayOperatorAccessUnavailableError } from "./operator-access-policy.js";
 import { createGatewayConnectionState } from "./server-connection-state.js";
 import { createGatewayControlUiRootLifecycle } from "./server-control-ui-root.js";
 import type { GatewayInstanceRuntime } from "./server-instance-runtime.types.js";
 import type { GatewayServerLiveState } from "./server-live-state.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
-import type { GatewayPluginReloadStatus } from "./server-plugin-runtime-generation.js";
+import type { GatewayPluginReloadStatus } from "./server-plugin-reload-status.types.js";
 import { SharedGatewaySessionGenerationState } from "./server-shared-auth-generation.js";
+import { isChannelStartupSuppressedByEnvironment } from "./server-sidecar-startup-mode.js";
 import type { prepareGatewayServerBootstrap } from "./server-startup-bootstrap.js";
 import { createGatewayTransportBridge } from "./server-transport-bridge.js";
 import { createWizardSessionTracker } from "./server-wizard-sessions.js";
@@ -49,6 +67,18 @@ type GatewayLogger = ReturnType<typeof createSubsystemLogger>;
 type ChannelRuntime = ReturnType<
   (typeof import("../plugins/runtime/runtime-channel.js"))["createRuntimeChannel"]
 >;
+
+const runDefaultSetupWizard: GatewayRequestContext["wizardRunner"] = async (...args) => {
+  const { runSetupWizard } = await import("../wizard/setup.js");
+  return runSetupWizard(...args);
+};
+
+const runDefaultChannelSetupWizard: GatewayRequestContext["channelWizardRunner"] = async (
+  ...args
+) => {
+  const { runChannelsSetupWizard } = await import("../commands/channels/add-wizard.js");
+  return runChannelsSetupWizard(...args);
+};
 
 export async function prepareGatewayKernelState(params: {
   bootstrap: GatewayBootstrap;
@@ -95,8 +125,6 @@ export async function prepareGatewayKernelState(params: {
   });
   const listGatewayStartupChannelPlugins = (registry = pluginRuntime.registry) =>
     listLoadedChannelPluginsForRegistry(registry);
-  // Policy can enable an already-approved node without restarting the Gateway.
-  // These owners allocate streams only when an authorized observation starts.
   const desktopSessionRegistry = createDesktopSessionRegistry();
   const nodeDesktopStreamBroker = (
     await startupTrace.measure(
@@ -123,6 +151,10 @@ export async function prepareGatewayKernelState(params: {
     getPluginRegistry: () => pluginRuntime.registry,
     hostDesktopService,
   });
+  await startupTrace.measure("device-identity", () =>
+    loadOrCreateProcessDeviceIdentityAsync().catch(() => {}),
+  );
+  await startupTrace.measure("device-pairing", () => readDevicePairingNodeSnapshot());
   const workerEnvironmentRuntime = workerEnvironmentStartup
     ? await startupTrace.measure("worker-environments.runtime-imports", async () => {
         const workerModule = await import("./server-worker-environment-startup.js");
@@ -151,7 +183,6 @@ export async function prepareGatewayKernelState(params: {
     handleWorkerBootstrapArtifactTransferRequest,
     handleNodeWorkspaceTransferRequest,
   } = workerEnvironmentRuntime;
-  // Assigned once approval managers exist; placement dispatch must not run before then.
   const workerDispatchAuthority = {
     revoke: (_params: { sessionId: string; sessionKeys: readonly string[] }): void => {
       throw new Error("Worker dispatch authority revocation is not ready");
@@ -174,6 +205,7 @@ export async function prepareGatewayKernelState(params: {
     workerEnvironmentStartup && workerPlacementModule
       ? workerPlacementModule.createGatewayGitHubPublicationRuntime({
           placements: workerEnvironmentStartup.placementStore,
+          ...(workerEnvironmentService ? { environments: workerEnvironmentService } : {}),
           getCommittedRuntimeConfig,
           warn: (message) => log.warn(message),
         })
@@ -187,29 +219,36 @@ export async function prepareGatewayKernelState(params: {
           workerPlacementModule.createGatewayWorkerPlacementRuntime({
             scheduler,
             placements: workerEnvironmentStartup.placementStore,
+            hasDesktopSession: desktopSessionRegistry.hasSession,
+            initialPlacements: await workerEnvironmentStartup.placementStore.listAsync(),
             getCommittedRuntimeConfig,
             environments: workerEnvironmentService,
             gatewayNamespace: nodeWorkerGatewayNamespace,
             nodeWorkerBundleRetention,
             getSessionChangeContext: () => pluginGatewayContext.current,
-            persistAbandonedPartial: async ({ sessionId, sessionKey, agentId, runId }) => {
-              // Placement runtime starts before chat state exists; moves invoke this only after startup.
-              const text = connectionState.chatRunState.resolveBuffer(runId, { final: true }).text;
-              if (!text.trim()) {
+            persistAbandonedPartial: async (request) => {
+              const partial = connectionState.chatRunState.resolveBuffer(request.runId, {
+                final: true,
+              });
+              const text = partial.displayText ?? partial.text;
+              if (!text.trim() && !request.missingToolResultText) {
                 return;
               }
-              const { captureAbortedPartial, persistAbortedPartials } =
+              const transcript =
                 await import("./server-methods/chat-transcript-persistence.runtime.js");
-              await persistAbortedPartials({
+              await transcript.persistAbortedPartials({
                 context: { logGateway: log },
+                missingToolResultText: request.missingToolResultText,
                 snapshots: [
-                  captureAbortedPartial({
-                    sessionKey,
-                    sessionId,
-                    agentId,
-                    runId,
+                  transcript.captureAbortedPartial({
+                    ...request,
                     text,
                     abortOrigin: "placement-abandon",
+                    session: await transcript.prepareChatAbortSessionSnapshot({
+                      cfg: getCommittedRuntimeConfig(),
+                      key: request.sessionKey,
+                      agentId: request.agentId,
+                    }),
                   }),
                 ],
               });
@@ -234,18 +273,21 @@ export async function prepareGatewayKernelState(params: {
     ? { ...workerPlacement, runtimeInstall }
     : undefined;
   if (workerPlacementRuntime && workerEnvironmentService) {
-    const { createDevicePlacementDemandReader } =
+    const { createDevicePlacementDemandReader, createDevicePlacementDemandReaderAsync } =
       await import("./worker-environments/device-placement-demand.js");
+    const demandSources = {
+      resolveGatewayContext: resolvePluginGatewayContext,
+      placements: workerPlacementRuntime.placements,
+      environments: workerEnvironmentService,
+    };
     Object.assign(workerPlacementRuntime.dispatchService, {
-      getAdmittedDeviceSessionCounts: createDevicePlacementDemandReader({
-        resolveGatewayContext: resolvePluginGatewayContext,
-        placements: workerPlacementRuntime.placements,
-        environments: workerEnvironmentService,
-      }),
+      getAdmittedDeviceSessionCounts: createDevicePlacementDemandReader(demandSources),
+      getAdmittedDeviceSessionCountsAsync: createDevicePlacementDemandReaderAsync(demandSources),
     });
     bindNodeWorkspaceBindingResolver?.(workerPlacementRuntime.resolveNodeWorkspaceBinding);
     workerEnvironmentRuntime.bindWorkerSessionDispatch?.(
       workerPlacementRuntime.dispatchService.dispatch,
+      workerPlacementRuntime.dispatchService.waitForInitialPlacement,
     );
   }
   const bindDeviceNodeRuntime = bindDeviceNodeControl
@@ -271,17 +313,18 @@ export async function prepareGatewayKernelState(params: {
     }
     return methods;
   };
-  const listActiveGatewayMethods = (nextBaseGatewayMethods: string[]) =>
-    uniqueStrings([...nextBaseGatewayMethods, ...listStartupChannelGatewayMethods()]).filter(
-      (method) =>
-        (workerPlacementControlAvailable || method !== "sessions.dispatch") &&
-        (workerPlacementControlAvailable ||
-          (method !== "sessions.reclaim" && method !== "sessions.move")) &&
-        (workerEnvironmentService ||
-          (method !== "desktop.launch" &&
-            method !== "worker.desktop.observe" &&
-            method !== "worker.desktop.launch")),
-    );
+  const methodServices = {
+    workerEnvironmentService: Boolean(workerEnvironmentService),
+    workerPlacementDispatchService: Boolean(workerPlacementControlAvailable),
+  };
+  const listActiveGatewayMethods = (
+    nextBaseGatewayMethods: string[],
+    registry = pluginRuntime.registry,
+  ) =>
+    uniqueStrings([
+      ...nextBaseGatewayMethods,
+      ...listStartupChannelGatewayMethods(registry),
+    ]).filter((method) => isGatewayMethodAvailable(method, methodServices));
   const runtimeConfig = await startupTrace.measure("runtime.config", async () => {
     const { resolveGatewayRuntimeConfig } = await import("./server-runtime-config.js");
     return resolveGatewayRuntimeConfig({
@@ -350,6 +393,7 @@ export async function prepareGatewayKernelState(params: {
     required: null,
   });
   const initialHooksConfig = runtimeConfig.hooksConfig;
+  publishHooksTokenEnvKey(initialHooksConfig);
   const initialHookClientIpConfig = resolveHookClientIpConfig(cfgAtStart);
 
   const rateLimitConfig = cfgAtStart.gateway?.auth?.rateLimit;
@@ -357,7 +401,6 @@ export async function prepareGatewayKernelState(params: {
     scheduler,
     id: "auth/main",
   });
-  // Browser-origin attempts are throttled even when local CLI clients are exempt.
   const browserAuthRateLimiter = createGatewayAuthRateLimiter(
     {
       ...rateLimitConfig,
@@ -381,12 +424,6 @@ export async function prepareGatewayKernelState(params: {
   );
   const terminalLaunchPolicy = createTerminalLaunchPolicy(cfgAtStart);
 
-  const { runDefaultChannelSetupWizard, runDefaultSetupWizard } = await startupTrace.measure(
-    "gateway.wizard-imports",
-    () => import("./server-methods/wizard.js"),
-  );
-  const wizardRunner = opts.wizardRunner ?? runDefaultSetupWizard;
-  const channelWizardRunner = opts.channelWizardRunner ?? runDefaultChannelSetupWizard;
   const { wizardSessions, findRunningWizard, purgeWizardSession } = createWizardSessionTracker();
   const systemAgentSessions: GatewayRequestContext["systemAgentSessions"] = new Map();
 
@@ -397,19 +434,23 @@ export async function prepareGatewayKernelState(params: {
     loadGatewayTlsServerRuntime(cfgAtStart.gateway?.tls, log.child("tls")),
   );
   const serverStartedAt = Date.now();
-  const readinessEventLoopHealth = createGatewayEventLoopHealthMonitor({ scheduler });
+  const readinessEventLoopHealth = createGatewayEventLoopHealthMonitor({
+    scheduler,
+    isIdle: () => getActiveGatewayRootWorkCount({ excludeCurrent: true }) === 0,
+  });
   const startupState = {
     sidecarsReady: minimalTestGateway,
     pendingReason: "startup-sidecars",
     dispatchReady: false,
   };
+  const unavailableGatewayMethods = new Set<string>(
+    minimalTestGateway ? [] : STARTUP_UNAVAILABLE_GATEWAY_METHODS,
+  );
   const lifecycle = { closePreludeStarted: false };
   const startupAccountStarts = createDeferredCore();
   const gatewayInstanceRuntimeRef: { current: GatewayInstanceRuntime | undefined } = {
     current: undefined,
   };
-  // Internal principals belong to this server generation and become usable only after bind.
-  // Closing flips this first so delayed recovery/channel work cannot enter a retired context.
 
   const { createChannelManager } = await startupTrace.measure(
     "gateway.channel-manager-import",
@@ -430,44 +471,49 @@ export async function prepareGatewayKernelState(params: {
     ...(opts.tryRecoverChannelAutostartSuppression
       ? { tryRecoverAutostartSuppression: opts.tryRecoverChannelAutostartSuppression }
       : {}),
-    isClosing: () => lifecycle.closePreludeStarted,
+    // Active-work drain precedes closePrelude; no channel may recreate its daemon then.
+    isClosing: () => lifecycle.closePreludeStarted || getGatewayRestartDrainSignal().aborted,
   });
   channelManager.setAutostartSuppression(opts.channelAutostartSuppression ?? null);
   const sidecarStartup = opts.sidecarStartup ?? "start";
   const isGatewayStartupPending = () =>
-    !startupState.sidecarsReady && !lifecycle.closePreludeStarted;
+    (!startupState.dispatchReady ||
+      !startupState.sidecarsReady ||
+      unavailableGatewayMethods.size > 0) &&
+    !lifecycle.closePreludeStarted;
   const startupCheckerDeps = {
     startedAt: serverStartedAt,
     getStartupPending: isGatewayStartupPending,
     getStartupPendingReason: () => startupState.pendingReason,
     getGatewayDraining: () => lifecycle.closePreludeStarted || isGatewayDraining(),
   };
-  const getStartup = createStartupChecker(startupCheckerDeps, listAgentDatabaseAdmissionRefusals);
+  const getStartup = createStartupChecker(
+    { ...startupCheckerDeps, gatewayBootId: bootId },
+    listAgentDatabaseAdmissionRefusals,
+  );
   const getReadiness = createReadinessChecker({
     channelManager,
     ...startupCheckerDeps,
     getEventLoopHealth: readinessEventLoopHealth.snapshot,
     getStateDatabaseFailure: () =>
       openClawStateDatabaseCache.getOpenClawStateDatabaseRecordedFailure(resolveDatabasePath()),
-    allowPendingAgentDatabases: !opts.updateCanary,
     getAgentDatabaseAdmissionRefusals: () => {
       const cfg = getRuntimeConfig();
-      return listAgentDatabaseAdmissionRefusals().filter(
-        (refusal) => !canIsolateAgentDatabase(cfg, refusal.agentId),
+      return listAgentDatabaseAdmissionRefusals().filter((refusal) =>
+        failsAgentDatabaseReadiness(cfg, refusal),
       );
     },
     getPluginReloadStatus: params.getPluginReloadStatus,
-    shouldSkipChannelReadiness: () =>
-      isTruthyEnvValue(process.env.OPENCLAW_SKIP_CHANNELS) ||
-      isTruthyEnvValue(process.env.OPENCLAW_SKIP_PROVIDERS),
+    isChatSendAvailable: () => !unavailableGatewayMethods.has("chat.send"),
+    shouldSkipChannelReadiness: isChannelStartupSuppressedByEnvironment,
   });
   const watchNodeRequestHandler: {
     current?: (req: IncomingMessage, res: ServerResponse) => Promise<boolean>;
   } = {};
-  // Preserve the operator-visible startup log order even though transport binds later.
   log.info("starting HTTP server...");
   const connectionState = await startupTrace.measure("runtime.state", () =>
     createGatewayConnectionState({
+      resolveGatewayContext: resolvePluginGatewayContext,
       scheduler,
       bootId,
       cfg: cfgAtStart,
@@ -475,6 +521,38 @@ export async function prepareGatewayKernelState(params: {
     }),
   );
   const transportBridge = createGatewayTransportBridge();
+  const openclawIdService = createOpenClawIdService({
+    v2: opts.openClawIdAuthority,
+    memberRolePresets: bootstrap.memberRolePresets,
+    resetScheduler: () => resolvePluginGatewayContext()?.cron,
+    scheduledWorkImpact: (lineage) =>
+      resolvePluginGatewayContext()?.cron.openClawIdResetImpact?.(lineage) ?? null,
+    getConfig: () => getRuntimeConfig().gateway?.openclawId,
+    getStateDir: () => resolveStateDir(),
+    getGatewayServer: () => transportBridge.current()?.httpServer,
+    log: log.child("openclaw-id"),
+    onOwnerAttention: async (item, isCurrent) => {
+      const ownerAccountId = resolveOpenClawIdOwnerAccount();
+      try {
+        const owner = await resolveOpenClawIdOwnerProfile();
+        const intent = openclawIdAttentionIntent({
+          item,
+          ownerProfileId: owner?.profileId,
+          isOwnerCurrent: () => resolveOpenClawIdOwnerAccount() === ownerAccountId,
+          isCurrent,
+        });
+        if (item.kind === "kit-used") {
+          return await connectionState.deliverConfirmedNotification(intent);
+        }
+        connectionState.deliverNotification(intent);
+        return true;
+      } catch (error) {
+        log.warn(`openclaw-id: owner alert skipped: ${String(error)}`);
+        return false;
+      }
+    },
+  });
+  void openclawIdService.loadTokenBindings();
   const presencePublisher = createPresencePublisher({
     scheduler,
     broadcast: connectionState.broadcast,
@@ -508,7 +586,18 @@ export async function prepareGatewayKernelState(params: {
       runtimeStateRef.current?.hookClientIpConfig ?? initialHookClientIpConfig,
     pluginRegistry: pluginRuntime.registry,
     getPluginRouteRegistry: () => pluginRuntime.registry,
+    isRequestRuntimeReady: () => startupState.dispatchReady,
     isStartupPluginRuntimeReady: () => startupState.sidecarsReady,
+    isChannelAutostartSuppressed: () =>
+      channelManager.getAutostartSuppression() !== null &&
+      Object.values(channelManager.getRuntimeSnapshot().channelAccounts).some((accounts) =>
+        Object.values(accounts ?? {}).some(
+          (account) =>
+            account.enabled !== false &&
+            account.configured !== false &&
+            account.lifecycle !== "ready",
+        ),
+      ),
     getGatewayRequestContext: resolvePluginGatewayContext,
     deps,
     log,
@@ -545,10 +634,11 @@ export async function prepareGatewayKernelState(params: {
     desktopSessionRegistry,
     nodeDesktopStreamBroker,
     hostDesktopService,
+    openclawIdService,
     gatewayComputerService,
     channelLogs,
     channelRuntimeEnvs,
-    listStartupChannelGatewayMethods,
+    methodServices,
     listActiveGatewayMethods,
     bindHost,
     controlUiRootLifecycle,
@@ -566,8 +656,8 @@ export async function prepareGatewayKernelState(params: {
     browserAuthRateLimiter,
     nodeReapprovalCoordinator,
     terminalLaunchPolicy,
-    wizardRunner,
-    channelWizardRunner,
+    wizardRunner: opts.wizardRunner ?? runDefaultSetupWizard,
+    channelWizardRunner: opts.channelWizardRunner ?? runDefaultChannelSetupWizard,
     wizardSessions,
     findRunningWizard,
     purgeWizardSession,
@@ -578,6 +668,8 @@ export async function prepareGatewayKernelState(params: {
     gatewayTls,
     readinessEventLoopHealth,
     startupState,
+    unavailableGatewayMethods,
+    getReadiness,
     lifecycle,
     releaseStartupAccountStarts: startupAccountStarts.resolve,
     gatewayInstanceRuntimeRef,

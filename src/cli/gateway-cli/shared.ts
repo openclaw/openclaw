@@ -1,4 +1,3 @@
-// Shared gateway CLI helpers for supervised-service stop guidance.
 import {
   resolveGatewayLaunchAgentLabel,
   resolveGatewaySystemdServiceName,
@@ -8,7 +7,22 @@ import { resolveGatewayService } from "../../daemon/service.js";
 import { defaultRuntime } from "../../runtime.js";
 import { formatCliCommand } from "../command-format.js";
 
-function renderGatewayServiceStopHints(): string[] {
+export async function maybeExplainGatewayServiceStop() {
+  const service = resolveGatewayService();
+  let loaded: boolean | null;
+  try {
+    loaded = await service.isLoaded({ env: process.env });
+  } catch {
+    loaded = null;
+  }
+  if (loaded === false) {
+    return;
+  }
+  defaultRuntime.error(
+    loaded
+      ? `Gateway service appears ${service.loadedText}. Stop it first.`
+      : "Gateway service status unknown; if supervised, stop it first.",
+  );
   const env = process.env;
   const profile = env.OPENCLAW_PROFILE;
   const hints = [`Tip: ${formatCliCommand("openclaw gateway stop")}`];
@@ -25,27 +39,7 @@ function renderGatewayServiceStopHints(): string[] {
     default:
       break;
   }
-  return hints;
-}
-
-export async function maybeExplainGatewayServiceStop() {
-  // Direct `gateway run` should not race a managed service on the same port.
-  const service = resolveGatewayService();
-  let loaded: boolean | null;
-  try {
-    loaded = await service.isLoaded({ env: process.env });
-  } catch {
-    loaded = null;
-  }
-  if (loaded === false) {
-    return;
-  }
-  defaultRuntime.error(
-    loaded
-      ? `Gateway service appears ${service.loadedText}. Stop it first.`
-      : "Gateway service status unknown; if supervised, stop it first.",
-  );
-  for (const hint of renderGatewayServiceStopHints()) {
+  for (const hint of hints) {
     defaultRuntime.error(hint);
   }
 }

@@ -4,7 +4,6 @@ import { normalizeVoiceWakeTriggers } from "../server-utils.js";
 import { respondUnavailableOnThrow } from "./response.js";
 import type { GatewayRequestHandlers } from "./types.js";
 
-/** Gateway request handlers for reading and updating voice wake triggers. */
 export const voicewakeHandlers: GatewayRequestHandlers = {
   "voicewake.get": async ({ respond }) => {
     await respondUnavailableOnThrow(respond, async () => {
@@ -23,8 +22,6 @@ export const voicewakeHandlers: GatewayRequestHandlers = {
     }
     await respondUnavailableOnThrow(respond, async () => {
       const triggers = normalizeVoiceWakeTriggers(params.triggers);
-      // Persist the normalized trigger list before broadcasting so connected
-      // nodes and future gateway starts observe the same wake phrases.
       const cfg = await setVoiceWakeTriggers(triggers);
       context.broadcastVoiceWakeChanged(cfg.triggers);
       respond(true, { triggers: cfg.triggers });

@@ -1,10 +1,31 @@
-import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import {
+  normalizeOptionalString,
+  readStringValue,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-runtime";
+import { formatMatrixMessageText, resolveMatrixReplacementContent } from "../media-text.js";
+import { formatPollAsText, isPollStartType, parsePollStart } from "../poll-types.js";
 import type { MatrixClient } from "../sdk.js";
 import { setBoundedMap } from "./bounded-cache.js";
-import {
-  summarizeMatrixMessageContextEvent,
-  truncateMatrixContextBody,
-} from "./context-summary.js";
+import type { MatrixRawEvent } from "./types.js";
+
+function summarizeMatrixMessageContextEvent(event: MatrixRawEvent): string | undefined {
+  if (isPollStartType(event.type)) {
+    const pollSummary = parsePollStart(event.content);
+    if (pollSummary) {
+      return formatPollAsText(pollSummary);
+    }
+  }
+
+  const content = resolveMatrixReplacementContent(event) ?? event.content;
+  return formatMatrixMessageText({
+    body: readStringValue(content.body),
+    filename: readStringValue(content.filename),
+    msgtype: normalizeOptionalString(content.msgtype),
+  });
+}
+
+const MAX_CONTEXT_BODY_LENGTH = 500;
 
 type MatrixEventContext = {
   summary?: string;
@@ -26,7 +47,6 @@ export function createMatrixEventContextResolver(params: {
     const cacheKey = `${input.roomId}:${input.eventId}`;
     const cached = cache.get(cacheKey);
     if (cached) {
-      // Replies use LRU; thread roots retain their original FIFO lifetime.
       if (!isThread) {
         cache.delete(cacheKey);
         cache.set(cacheKey, cached);
@@ -42,8 +62,6 @@ export function createMatrixEventContextResolver(params: {
         );
         return null;
       });
-    // Thread senders also prove mention-policy ownership; mismatched roots cannot supply it.
-    // Failed lookups stay uncached so later references retry the homeserver.
     if (
       !event ||
       (isThread &&
@@ -55,7 +73,13 @@ export function createMatrixEventContextResolver(params: {
     const context: MatrixEventContext = {};
     if (isThread || !event.unsigned?.redacted_because) {
       const body = summarizeMatrixMessageContextEvent(event);
-      let summary = body ? truncateMatrixContextBody(body) : undefined;
+      let summary = body
+        ? truncateWithMarker(body, MAX_CONTEXT_BODY_LENGTH, {
+            marker: "...",
+            reserve: 3,
+            trimEnd: false,
+          })
+        : undefined;
       if (isThread && !summary) {
         const msgtype = normalizeOptionalString(event.content.msgtype);
         const eventType = normalizeOptionalString(event.type);

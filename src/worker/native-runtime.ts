@@ -69,17 +69,11 @@ async function assertWorkspace(workspace: Workspace): Promise<void> {
   }
 }
 
-/**
- * Owns provider I/O in the dedicated runtime process. In particular, do not import
- * src/llm/stream: that facade installs Gateway transport policy and auth state.
- */
 export async function createNativeRuntime(
   config: NativeRuntimeConfig,
   credentials: Readonly<Record<string, string>>,
 ): Promise<NativeRuntime> {
   const parsed = NativeRuntimeConfigSchema.parse(config);
-  // The embedded loop can import the Gateway facade. Keep its process policy
-  // out of this runtime's provider requests without resetting anyone else's host.
   const runtime = createNodeLlmRuntime(undefined, {
     buildModelFetch: buildNativeRuntimeFetch,
     requiresManagedTransport: () => true,
@@ -89,7 +83,6 @@ export async function createNativeRuntime(
   const protocolSecrets = new Set<string>();
   const addProtocolSecret = (value: string) => {
     protocolSecrets.add(value);
-    // HTTP Headers removes surrounding whitespace; guard that effective value too.
     const normalized = value.trim();
     if (normalized) {
       protocolSecrets.add(normalized);
@@ -111,8 +104,6 @@ export async function createNativeRuntime(
     const headers = Object.fromEntries(
       Object.entries(configuredHeaders ?? {}).map(([name, value]) => [name.toLowerCase(), value]),
     );
-    // The OpenAI SDK otherwise adds ambient organization/project headers. Empty
-    // explicit values suppress that fallback without reading those env variables.
     if (entry.api === "openai-completions" || entry.api === "openai-responses") {
       headers["openai-organization"] ??= "";
       headers["openai-project"] ??= "";
@@ -129,13 +120,11 @@ export async function createNativeRuntime(
       Object.freeze(model.thinkingLevelMap);
     }
     Object.freeze(model);
-    models.set(ref, { model, credential, headers: Object.freeze(headers) });
+    models.set(ref, { model, credential, headers });
     for (const [name, value] of Object.entries(headers)) {
       if (!value) {
         continue;
       }
-      // Canonical provider headers are secret-bearing inputs. Model headers are
-      // conservatively guarded too because startup has no second classification surface.
       addProtocolSecret(value);
       if (isCredentialFieldName(name)) {
         const token = /^(?:Bearer|Basic)\s+(\S+)$/iu.exec(value.trim())?.[1];
@@ -157,6 +146,10 @@ export async function createNativeRuntime(
     dev: directory.dev,
     ino: directory.ino,
   };
+  const protocolSpellings = [...protocolSecrets].flatMap((secret) => [
+    secret,
+    JSON.stringify(secret).slice(1, -1),
+  ]);
 
   const hasCredentialPrefix = (value: unknown): boolean => {
     if (typeof value === "string") {
@@ -217,8 +210,6 @@ export async function createNativeRuntime(
       assertOpen();
       const controller = new AbortController();
       activeTurns.add(controller);
-      // A per-admission identifier prevents provider connection/cache state from
-      // being shared across Gateway sessions or repeated external identifiers.
       const sessionId = randomUUID();
       const assertActive = () => {
         assertOpen();
@@ -234,11 +225,8 @@ export async function createNativeRuntime(
         await assertWorkspace(workspace);
         await assertWorkspace(assignedWorkspace);
         assertActive();
-        // Do not spread caller options: agent-loop options also contain config,
-        // callbacks and provider-specific overrides outside SimpleStreamOptions.
         const localOptions: SimpleStreamOptions = {
           temperature: options?.temperature,
-          // The startup registry owns the output budget, not Gateway model metadata.
           maxTokens: registered.model.maxTokens,
           reasoning: options?.reasoning,
           thinkingBudgets: options?.thinkingBudgets,
@@ -246,6 +234,7 @@ export async function createNativeRuntime(
           stop: options?.stop,
           serviceTier: options?.serviceTier,
           cacheRetention: options?.cacheRetention,
+          promptCacheTtl: options?.promptCacheTtl,
           timeoutMs: options?.timeoutMs,
           maxRetryDelayMs: options?.maxRetryDelayMs,
           onActiveResponse: options?.onActiveResponse,
@@ -273,20 +262,11 @@ export async function createNativeRuntime(
           assertProtocolSafe: (value) => {
             assertActive();
             const serialized = JSON.stringify(value);
-            if (
-              [...protocolSecrets].some(
-                (secret) =>
-                  serialized.includes(secret) ||
-                  serialized.includes(JSON.stringify(secret).slice(1, -1)),
-              )
-            ) {
+            if (protocolSpellings.some((secret) => serialized.includes(secret))) {
               throw new Error("Native credential appeared in a protocol payload");
             }
           },
         });
-        assertActive();
-        await assertWorkspace(workspace);
-        await assertWorkspace(assignedWorkspace);
         assertActive();
         return result;
       } finally {
@@ -310,6 +290,7 @@ export async function createNativeRuntime(
       }
       models.clear();
       protocolSecrets.clear();
+      protocolSpellings.length = 0;
       runtime.registry.clearApiProviders();
     },
   };

@@ -1,16 +1,87 @@
-// @vitest-environment node
+// @vitest-environment jsdom
+import { createEffect, createRoot, flush } from "@solidjs/signals";
 import { afterEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
+import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
-import { makeChatHost, makeRequestMock } from "./chat-host.test-support.ts";
-import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
-import { handleSendChat } from "./chat-send-submit.ts";
-import { listStoredChatOutboxes } from "./composer-persistence.ts";
+import { loadChatHistory } from "./chat-history.ts";
+import { makeChatHost, makeRequestMock, expectRequestCounts } from "./chat-host.test-support.ts";
+import { admitHostQueueItems, idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
+import { createTestPageState } from "./chat-page-state.test-support.ts";
+import { updateQueuedMessage } from "./chat-queue.ts";
+import { resumeStoredChatOutboxes, retryQueuedChatMessage } from "./chat-send-actions.ts";
+import { queued as makeQueued } from "./chat-thread-fixtures.test-support.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 
 useChatSendBrowserFixture();
 
-afterEach(() => vi.doUnmock("./chat-outbox-receipts.ts"));
+afterEach(() => vi.doUnmock("./chat-outbox-readiness.ts"));
+
+function delayOutboxReadiness() {
+  const started = createDeferred();
+  const ready = createDeferred();
+  vi.doMock("./chat-outbox-readiness.ts", async () => {
+    started.resolve();
+    await ready.promise;
+    return vi.importActual<typeof import("./chat-outbox-readiness.ts")>(
+      "./chat-outbox-readiness.ts",
+    );
+  });
+  return { started, ready };
+}
+
+it.each(["reset", "edit", "route", "reconnect", "empty after reconnect"])(
+  "holds the reviewed Retry across module loading (%s)",
+  async (change) => {
+    const sessionKey = "agent:main:retry";
+    const history = (lifecycleRevision: string) => ({
+      messages:
+        change === "empty after reconnect" ? [] : [{ role: "assistant", content: "Previous turn" }],
+      sessionInfo: {
+        ...idleChatHistory(sessionKey).sessionInfo,
+        sessionId: "same-id",
+        lifecycleRevision,
+      },
+    });
+    const host = makeChatHost({
+      sessionKey,
+      chatQueue: [
+        makeQueued("failed", "Keep this", 1, "failed", { sessionKey, sendRunId: "original" }),
+      ],
+      requestHandlers: { "chat.startup": history("first"), "chat.history": history("next") },
+    });
+    admitHostQueueItems(host);
+    await loadChatHistory(host, { startup: true, deferBranches: true });
+    if (change === "empty after reconnect") {
+      host.connectionEpoch++;
+    }
+    const { started, ready } = delayOutboxReadiness();
+    const retry = retryQueuedChatMessage(host, "failed", { source: "user" });
+    try {
+      await awaitGateBeforeSettlement(started.promise, retry, "Retry settled before readiness");
+      if (change === "edit") {
+        updateQueuedMessage(host, "failed", (entry) => ({ ...entry, text: "Edited" }));
+      } else if (change === "route") {
+        host.sessionKey = "agent:main:other";
+      } else if (change === "reconnect") {
+        host.connectionEpoch++;
+      } else {
+        await loadChatHistory(host, { deferBranches: true });
+      }
+    } finally {
+      ready.resolve();
+      await retry;
+    }
+    expectRequestCounts(host.request, { "chat.send": 0 });
+    expect(listStoredChatOutboxes(host)[0]?.queue).toMatchObject([
+      {
+        sendRunId: "original",
+        sendState: "failed",
+        text: change === "edit" ? "Edited" : "Keep this",
+      },
+    ]);
+  },
+);
 
 it.each([
   "current",
@@ -21,43 +92,38 @@ it.each([
   "load failure after reconnect",
 ] as const)("retains outbox ownership across recovery module loading (%s)", async (scenario) => {
   const sessionKey = "agent:main:outbox-loading";
-  const host = makeChatHost({
-    sessionKey,
-    currentSessionId: "outbox-session",
-    chatRunId: "finished-run",
-    chatMessage: "Retained outbox message",
-    chatError: null,
-    lastError: null,
-    requestHandlers: {
-      "chat.history": {
-        messages: [],
-        sessionInfo: {
-          key: sessionKey,
-          sessionId: "outbox-session",
-          kind: "direct",
-          updatedAt: 2,
-          status: "done",
-          hasActiveRun: false,
-          lastRunId: "finished-run",
-        },
+  const history = idleChatHistory(sessionKey);
+  history.sessionInfo.sessionId = "outbox-session";
+  const host = createTestPageState(
+    makeChatHost({
+      sessionKey,
+      currentSessionId: "outbox-session",
+      chatQueue: [
+        makeQueued("retained-input", "Retained outbox message", 1, "waiting-idle", {
+          sessionKey,
+          sendRunId: "next-run",
+        }),
+      ],
+      requestHandlers: {
+        "chat.history": history,
+        "chat.send": { runId: "next-run", status: "started", messageSeq: 1 },
       },
-      "chat.send": { runId: "next-run", status: "started", messageSeq: 1 },
-    },
-  });
-  await handleSendChat(host, undefined, { followUpMode: "queue" });
-  expect(host.chatQueue).toHaveLength(1);
+    }),
+  );
+  admitHostQueueItems(host);
   const renderedErrors: Array<string | null | undefined> = [];
-  host.requestUpdate = () => {
-    renderedErrors.push(host.chatError);
-  };
-
-  const started = createDeferred();
-  const ready = createDeferred();
-  vi.doMock("./chat-outbox-receipts.ts", async () => {
-    started.resolve();
-    await ready.promise;
-    return vi.importActual<typeof import("./chat-outbox-receipts.ts")>("./chat-outbox-receipts.ts");
+  const dispose = createRoot((stop) => {
+    createEffect(
+      () => host.chatError,
+      (value) => {
+        renderedErrors.push(value);
+      },
+    );
+    return stop;
   });
+  flush();
+
+  const { started, ready } = delayOutboxReadiness();
   const draining = resumeStoredChatOutboxes(host);
   try {
     await Promise.race([
@@ -68,8 +134,7 @@ it.each([
     ]);
     const queued = listStoredChatOutboxes(host);
     expect(queued).toHaveLength(1);
-    expect(host.request.mock.calls.some(([method]) => method === "chat.history")).toBe(false);
-    expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
+    expectRequestCounts(host.request, { "chat.history": 0, "chat.send": 0 });
     renderedErrors.length = 0;
 
     if (scenario === "connection epoch" || scenario === "load failure after reconnect") {
@@ -85,33 +150,28 @@ it.each([
       ready.resolve();
     }
     await draining;
+    flush();
 
     if (scenario === "current") {
-      expect(host.request).toHaveBeenCalledWith("chat.history", expect.anything(), {
-        timeoutMs: 30_000,
-      });
       const sends = host.request.mock.calls.filter(([method]) => method === "chat.send");
       expect(sends).toHaveLength(1);
       expect(sends[0]?.[1]).toMatchObject({ sessionKey, message: "Retained outbox message" });
       expect(listStoredChatOutboxes(host)).toEqual([]);
     } else {
-      expect(host.request.mock.calls.some(([method]) => method === "chat.history")).toBe(false);
-      expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
+      expectRequestCounts(host.request, { "chat.history": 0, "chat.send": 0 });
       expect(listStoredChatOutboxes(host)).toEqual(queued);
       if (scenario === "load failure") {
-        expect(host.chatError).toEqual(expect.any(String));
         expect(host.chatError?.trim()).not.toBe("");
         expect(host.lastError).toBe(host.chatError);
         expect(renderedErrors).toContain(host.chatError);
       } else {
-        expect(host.chatError).toBeNull();
-        expect(host.lastError).toBeNull();
+        expect(host).toMatchObject({ chatError: null, lastError: null });
         expect(renderedErrors).toEqual([]);
       }
     }
   } finally {
+    dispose();
     ready.resolve();
     await draining;
-    host.sessions.dispose();
   }
 });

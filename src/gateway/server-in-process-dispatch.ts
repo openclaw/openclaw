@@ -9,6 +9,7 @@ import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import type { PreparedQuestionCallerRead } from "../agents/harness/host-private-capabilities.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { registerDiagnosticToolExecutionDeadline } from "../infra/diagnostic-tool-execution-liveness.js";
+import type { PluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.types.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { resolveSafeTimeoutDelayMs } from "../utils/timer-delay.js";
 import type { GatewayMethodRegistry } from "./methods/registry.js";
@@ -19,13 +20,14 @@ import type { GatewayRequestOptions } from "./server-methods/types.js";
 export type { GatewayMethodDispatchResponse } from "./server-in-process-dispatch.types.js";
 
 type InProcessGatewayDispatchOptions = {
+  sessionSendCompletionOwner?: PluginRuntimeGatewayRequestScope["sessionSendCompletionOwner"];
+  parentHttpRequestAuthority?: PluginRuntimeGatewayRequestScope["parentHttpRequestAuthority"];
   client: GatewayRequestOptions["client"];
   context: GatewayRequestOptions["context"];
   expectFinal?: boolean;
   isWebchatConnect?: GatewayRequestOptions["isWebchatConnect"];
   methodRegistry?: GatewayMethodRegistry;
   onAccepted?: (payload: unknown) => void;
-  /** Observes handler settlement separately from the non-cancelling response deadline. */
   onExecution?: (execution: Promise<void>) => void;
   onSignalAbort?: () => Promise<void> | void;
   requestIdPrefix?: string;
@@ -33,6 +35,7 @@ type InProcessGatewayDispatchOptions = {
   assertPreparationCurrent?: () => void;
   questionCallerRead?: PreparedQuestionCallerRead;
   sessionMutationCommitGuard?: () => void;
+  expectedSessionMutationTarget?: GatewayRequestOptions["expectedSessionMutationTarget"];
   assertCreatedInputSourceCurrent?: () => void;
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -61,17 +64,20 @@ export function unwrapGatewayMethodDispatchResponse(
   return response.payload;
 }
 
-function resolveDispatchDeadlineMs(timeoutMs?: number): number | undefined {
+type DispatchDeadline = {
+  readonly diagnosticDeadlineMs: number;
+  readonly monotonicDeadlineMs: number;
+};
+
+function resolveDispatchDeadline(timeoutMs?: number): DispatchDeadline | undefined {
   if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs)) {
     return undefined;
   }
-  return Date.now() + resolveSafeTimeoutDelayMs(timeoutMs);
-}
-
-function resolveRemainingDispatchTimeoutMs(deadlineMs?: number): number | undefined {
-  return deadlineMs === undefined
-    ? undefined
-    : resolveSafeTimeoutDelayMs(deadlineMs - Date.now(), { minMs: 0 });
+  const safeTimeoutMs = resolveSafeTimeoutDelayMs(timeoutMs);
+  return {
+    diagnosticDeadlineMs: Date.now() + safeTimeoutMs,
+    monotonicDeadlineMs: performance.now() + safeTimeoutMs,
+  };
 }
 
 function resolveDispatchAbortError(method: string, signal: AbortSignal): Error {
@@ -80,7 +86,6 @@ function resolveDispatchAbortError(method: string, signal: AbortSignal): Error {
     : createAbortError(`gateway request aborted for ${method}`, { cause: signal.reason });
 }
 
-/** Reject before a cancelled in-process request can invoke method work. */
 export function throwIfGatewayDispatchAborted(method: string, signal?: AbortSignal): void {
   if (signal?.aborted) {
     throw resolveDispatchAbortError(method, signal);
@@ -90,7 +95,7 @@ export function throwIfGatewayDispatchAborted(method: string, signal?: AbortSign
 async function waitForDispatch<T>(
   method: string,
   promise: Promise<T>,
-  deadlineMs?: number,
+  deadline?: DispatchDeadline,
   signal?: AbortSignal,
   onSignalAbort?: () => Promise<void> | void,
   onTimeout?: () => void,
@@ -98,17 +103,19 @@ async function waitForDispatch<T>(
 ): Promise<T> {
   let releaseDeadline: (() => void) | undefined;
   try {
-    if (signal?.aborted) {
-      throw resolveDispatchAbortError(method, signal);
-    }
-    const remainingTimeoutMs = resolveRemainingDispatchTimeoutMs(deadlineMs);
+    const remainingTimeoutMs =
+      deadline === undefined
+        ? undefined
+        : resolveSafeTimeoutDelayMs(deadline.monotonicDeadlineMs - performance.now(), { minMs: 0 });
     if (remainingTimeoutMs === undefined && !signal) {
       return await promise;
     }
     releaseDeadline =
-      deadlineMs === undefined ? undefined : registerDiagnosticToolExecutionDeadline(deadlineMs);
+      deadline === undefined
+        ? undefined
+        : registerDiagnosticToolExecutionDeadline(deadline.diagnosticDeadlineMs);
     const abortError = (aborted: AbortSignal) => resolveDispatchAbortError(method, aborted);
-    return await (remainingTimeoutMs === undefined
+    return await (remainingTimeoutMs === undefined || signal?.aborted
       ? racePromiseWithAbortSignal(promise, signal, abortError)
       : raceWithTimeout(
           promise,
@@ -143,7 +150,6 @@ async function waitForDispatch<T>(
   }
 }
 
-/** Applies the same non-cancelling deadline used by in-process Gateway dispatch. */
 export async function waitForGatewayDispatch<T>(
   method: string,
   promise: Promise<T>,
@@ -155,7 +161,7 @@ export async function waitForGatewayDispatch<T>(
   return await waitForDispatch(
     method,
     promise,
-    resolveDispatchDeadlineMs(timeoutMs),
+    resolveDispatchDeadline(timeoutMs),
     signal,
     onSignalAbort,
     onTimeout,
@@ -163,7 +169,6 @@ export async function waitForGatewayDispatch<T>(
   );
 }
 
-/** Dispatches one request through the ordinary Gateway router without opening a transport. */
 export async function dispatchGatewayRequestInProcessRaw(
   method: string,
   params: unknown,
@@ -175,7 +180,7 @@ export async function dispatchGatewayRequestInProcessRaw(
   const first = createDeferredCore<GatewayMethodDispatchResponse>();
   let final: Deferred<GatewayMethodDispatchResponse> | null = null;
   let postFirstResponseError: Error | undefined;
-  const deadlineMs = resolveDispatchDeadlineMs(options.timeoutMs);
+  const deadline = resolveDispatchDeadline(options.timeoutMs);
   const req = {
     type: "req" as const,
     id: `${options.requestIdPrefix ?? "in-process"}-${randomUUID()}`,
@@ -198,6 +203,8 @@ export async function dispatchGatewayRequestInProcessRaw(
               req,
               requestEntry: entry,
               client: options.client,
+              parentHttpRequestAuthority: options.parentHttpRequestAuthority,
+              sessionSendCompletionOwner: options.sessionSendCompletionOwner,
               isWebchatConnect: options.isWebchatConnect ?? (() => false),
               respond: (ok, payload, error, meta) => {
                 const response = { ok, payload, error, ...(meta ? { meta } : {}) };
@@ -215,6 +222,7 @@ export async function dispatchGatewayRequestInProcessRaw(
               methodRegistry: options.methodRegistry,
               prepareDispatchCurrent: options.prepareDispatchCurrent,
               sessionMutationCommitGuard: options.sessionMutationCommitGuard,
+              expectedSessionMutationTarget: options.expectedSessionMutationTarget,
               ...(options.hasCurrentClientAuthority
                 ? { hasCurrentClientAuthority: options.hasCurrentClientAuthority }
                 : {}),
@@ -247,15 +255,17 @@ export async function dispatchGatewayRequestInProcessRaw(
     throw error;
   }
 
-  firstResponse = await waitForDispatch(
-    method,
-    first.promise,
-    deadlineMs,
-    options.signal,
-    options.onSignalAbort,
-    undefined,
-    options.timeoutMs,
-  );
+  const waitForResponse = (response: Promise<GatewayMethodDispatchResponse>) =>
+    waitForDispatch(
+      method,
+      response,
+      deadline,
+      options.signal,
+      options.onSignalAbort,
+      undefined,
+      options.timeoutMs,
+    );
+  firstResponse = await waitForResponse(first.promise);
   const firstPayload = firstResponse.payload as { status?: unknown } | undefined;
   if (!firstResponse.ok || options.expectFinal !== true || firstPayload?.status !== "accepted") {
     return firstResponse;
@@ -268,15 +278,7 @@ export async function dispatchGatewayRequestInProcessRaw(
     return finalResponse;
   }
   final = createDeferredCore<GatewayMethodDispatchResponse>();
-  return await waitForDispatch(
-    method,
-    final.promise,
-    deadlineMs,
-    options.signal,
-    options.onSignalAbort,
-    undefined,
-    options.timeoutMs,
-  );
+  return await waitForResponse(final.promise);
 }
 
 export async function dispatchGatewayRequestInProcess<T>(

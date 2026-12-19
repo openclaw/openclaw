@@ -6,7 +6,6 @@ import { availableParallelism, cpus } from "node:os";
 import { createHistogram, performance } from "node:perf_hooks";
 import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getTrackedWorkerLifecycleSnapshot } from "../src/infra/worker-cpu.js";
 import {
@@ -164,27 +163,18 @@ function parseOptions(): Options {
   return parsed;
 }
 
-/** Always join cleanup, preserving both failures instead of letting teardown replace the result. */
 async function withJoinedCleanup<Value, Cleanup>(
   measure: () => Promise<Value>,
   cleanup: () => Promise<Cleanup>,
 ) {
-  const [measured] = await Promise.allSettled([Promise.resolve().then(measure)]);
-  const [cleaned] = await Promise.allSettled([Promise.resolve().then(cleanup)]);
-  if (measured.status === "rejected") {
-    if (cleaned.status === "rejected") {
-      throw new AggregateError(
-        [measured.reason, cleaned.reason],
-        `${toErrorObject(measured.reason, "Measurement failed").message}; additionally cleanup failed: ${toErrorObject(cleaned.reason, "Cleanup failed").message}`,
-        { cause: measured.reason },
-      );
-    }
-    throw measured.reason;
+  let value: Value;
+  let cleaned: Cleanup;
+  try {
+    value = await measure();
+  } finally {
+    cleaned = await cleanup();
   }
-  if (cleaned.status === "rejected") {
-    throw cleaned.reason;
-  }
-  return { value: measured.value, cleanup: cleaned.value };
+  return { value, cleanup: cleaned };
 }
 
 function cpuDelta(start: NodeJS.CpuUsage) {
@@ -231,7 +221,6 @@ async function runPhase(
   concurrency: number,
   exchanges: number,
 ) {
-  // Microsecond resolution and fixed storage; no per-task timing array grows with --tasks.
   const latency = createHistogram({ lowest: 1, highest: 3_600_000_000, figures: 3 });
   const threads = new Set<number>();
   const receipts = { inputs: 0, executions: 0, requests: 0, responses: 0 };
@@ -248,7 +237,6 @@ async function runPhase(
         inputBytes: options.payloadBytes,
         timeoutMs: taskTimeoutMs,
         transferList: options.transfer === "move" ? transferInput : undefined,
-        // Explicit consumption requires the interactive channel's consumeInput receipt.
         onInputConsumed: exchanges > 0 ? () => receipts.inputs++ : undefined,
         onExecutionSettled: () => receipts.executions++,
         onRequest:
@@ -362,7 +350,6 @@ async function measureEmptyService(pool: Pool, options: Options) {
     }),
   );
   const results = Promise.all(tasks.map((task) => task.result));
-  // A startup/task failure must reject the barrier too, rather than hanging the benchmark.
   void results.catch(allWaiting.reject);
   const measured = await withJoinedCleanup(
     async () => {
@@ -485,13 +472,11 @@ async function main() {
     return;
   }
   const source = sourceIdentity();
-  // Node defers process-level Worker events; include the source loader in the baseline.
   await setImmediate();
   const scenarios: Scenario[] =
     options.scenario === "all" ? ["roundtrip", "saturated", "host-exchange"] : [options.scenario];
   const samples = [];
   for (let run = 1; run <= options.runs; run++) {
-    // Alternate order to expose startup/JIT/order bias instead of always favoring one transport.
     const transports: Transport[] =
       options.transport === "both"
         ? run % 2 === 1

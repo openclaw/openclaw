@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { materializeErrorStack } from "openclaw/plugin-sdk/error-runtime";
 import { createLazyRuntimeMethodBinder } from "openclaw/plugin-sdk/lazy-runtime";
 import { verifyInstalledCuaDriverArtifacts } from "./driver-artifacts.js";
 
@@ -18,11 +19,15 @@ type CuaDriverSdk = Pick<
   | "createTrustedSession"
 >;
 
-export type CuaToolResult = import("@trycua/cua-driver").ToolResult;
+export type CuaToolResult = import("@trycua/cua-driver").ToolResult & {
+  structuredContent?: Record<string, unknown>;
+};
 
-// These numeric values are part of the pinned SDK contract. Keeping
-// them local avoids loading the native library while OpenClaw is only
-// registering the bundled plugin.
+export type CuaSessionState = Pick<
+  import("@trycua/cua-driver").SessionStateOutput,
+  "captureScope" | "effectiveScope" | "desktopUnlocked"
+>;
+
 export const ClickButton = {
   Left: 0 as DriverClickButton,
   Right: 1 as DriverClickButton,
@@ -41,8 +46,28 @@ export type ScrollDirection = (typeof ScrollDirection)[keyof typeof ScrollDirect
 export type CuaDriverSession = Pick<DirectCuaDriverSession, keyof DirectCuaDriverSession> & {
   readonly generation: string;
   prepareAvailability?(): Promise<void>;
+  prepareExecution?(signal?: AbortSignal, assertAuthority?: () => void): Promise<void>;
   resetAvailabilityCache(): void;
 };
+
+function isExpiredSessionError(sdk: CuaDriverSdk, error: unknown): boolean {
+  return (
+    sdk.DriverError.Tool.instanceOf(error) &&
+    error.inner.errorCode === "permission_denied" &&
+    error.inner.message === "Permission denied: authorization context expired"
+  );
+}
+
+function driverToolError(sdk: CuaDriverSdk, error: unknown): unknown {
+  if (!sdk.DriverError.Tool.instanceOf(error)) {
+    return error;
+  }
+  const { tool, message, errorCode } = error.inner;
+  return new Error(
+    `CUA_DRIVER_TOOL_ERROR: ${tool}: ${message}${errorCode ? ` (${errorCode})` : ""}`,
+    { cause: error },
+  );
+}
 
 function asyncOptions(signal?: AbortSignal) {
   return signal ? { signal } : undefined;
@@ -59,8 +84,6 @@ class DirectCuaDriverSession {
 
   constructor(private readonly sdk: CuaDriverSdk) {
     const unrestricted = sdk.SessionPermissionMode.Unrestricted;
-    // This is an OpenClaw-owned ceiling, not plugin configuration or tool input.
-    // The model cannot select a session or widen this authorization after start.
     const authorization = {
       allowedModes: [unrestricted],
       compatibilityMode: unrestricted,
@@ -68,8 +91,6 @@ class DirectCuaDriverSession {
       maxSessionTtlSeconds: 3_600n,
       maxIdleTtlSeconds: 300n,
     };
-    // Never use CuaDriver.create(): configured creation fixes the authorization
-    // ceiling before the lifecycle session is admitted.
     this.runtime = sdk.CuaDriver.createConfigured({
       claudeCodeCompatibility: false,
       authorization,
@@ -80,8 +101,6 @@ class DirectCuaDriverSession {
       idleTtlSeconds: authorization.maxIdleTtlSeconds,
       publicSession: this.publicSession,
     });
-    // CUA 0.20 moves modality from session state to each action. Keep one
-    // lifecycle/authority owner and make the desktop target explicit per call.
     this.desktopTarget = sdk.ActionTarget.Desktop.new({ displayId: "primary" });
   }
 
@@ -89,23 +108,15 @@ class DirectCuaDriverSession {
     if (this.disposed) {
       throw new Error("COMPUTER_DRIVER_UNAVAILABLE: cua-computer is stopping");
     }
-    if (!this.startPromise) {
-      const start = this.session
-        .startSession({ session: this.publicSession }, asyncOptions(signal))
-        .then(() => {
-          this.started = true;
-        });
-      this.startPromise = start;
-      try {
-        await start;
-      } catch (error) {
-        if (this.startPromise === start) {
-          this.startPromise = undefined;
-        }
+    this.startPromise ??= this.session
+      .startSession({ session: this.publicSession }, asyncOptions(signal))
+      .then(() => {
+        this.started = true;
+      })
+      .catch((error: unknown) => {
+        this.startPromise = undefined;
         throw error;
-      }
-      return;
-    }
+      });
     await this.startPromise;
   }
 
@@ -134,11 +145,9 @@ class DirectCuaDriverSession {
       this.session.getCursorPosition({ session: this.publicSession }, asyncOptions(signal)),
     );
   }
-  async getSessionState(signal?: AbortSignal) {
-    await this.ensureSessionStarted(signal);
-    return await this.session.getSessionState(
-      { session: this.publicSession },
-      asyncOptions(signal),
+  async getSessionState(signal?: AbortSignal): Promise<CuaSessionState> {
+    return await this.invoke(signal, () =>
+      this.session.getSessionState({ session: this.publicSession }, asyncOptions(signal)),
     );
   }
   async getDesktopState(signal?: AbortSignal) {
@@ -152,8 +161,6 @@ class DirectCuaDriverSession {
     signal?: AbortSignal,
   ): Promise<CuaToolResult> {
     return await this.invoke(signal, async () => {
-      // Typed clicks return ActionResult and throw tool refusals; other SDK
-      // actions still use the shared ToolResult envelope.
       try {
         const action = await this.session.click(
           {
@@ -225,17 +232,17 @@ class DirectCuaDriverSession {
       return;
     }
     this.disposed = true;
-    let failure: unknown;
-    try {
-      await this.startPromise;
-    } catch (error) {
-      failure = error;
-    }
+    let failure: unknown = await this.startPromise?.catch((error: unknown) => error);
     if (this.started) {
       try {
         await this.session.endSession({ session: this.publicSession });
       } catch (error) {
-        failure ??= error;
+        if (
+          !isExpiredSessionError(this.sdk, error) &&
+          !this.sdk.DriverError.Shutdown.instanceOf(error)
+        ) {
+          failure ??= error;
+        }
       }
     }
     try {
@@ -280,8 +287,9 @@ function unavailableError(failure: unknown): Error {
 }
 
 class LazyCuaDriverSession implements CuaDriverSession {
-  // The execution owns this generation before and after its lazy runtime loads.
-  readonly generation = randomUUID();
+  generation = randomUUID();
+  private loadedSdk: CuaDriverSdk | undefined;
+  private preparePromise: Promise<void> | undefined;
   private runtime: DirectCuaDriverSession | undefined;
   private loadPromise: Promise<DirectCuaDriverSession> | undefined;
   private loadFailure: unknown;
@@ -299,22 +307,20 @@ class LazyCuaDriverSession implements CuaDriverSession {
     }
     const loadPromise = this.loadSdk()
       .then((sdk) => {
+        this.loadedSdk = sdk;
         this.runtime = new DirectCuaDriverSession(sdk);
         return this.runtime;
       })
       .catch((error: unknown) => {
+        materializeErrorStack(error);
         this.loadFailure = error;
         this.hasLoadFailure = true;
         throw error;
       })
       .finally(() => {
-        if (this.loadPromise === loadPromise) {
-          this.loadPromise = undefined;
-        }
+        this.loadPromise = undefined;
       });
     this.loadPromise = loadPromise;
-    // Availability is synchronous, so the first probe starts the ESM import
-    // and reports unavailable until a later probe observes the loaded SDK.
     void loadPromise.catch(() => {});
     return undefined;
   }
@@ -342,8 +348,6 @@ class LazyCuaDriverSession implements CuaDriverSession {
 
   async prepareAvailability(): Promise<void> {
     this.resolveRuntime();
-    // Loading failure remains an unavailable capability with its original
-    // diagnostic; an optional driver must not prevent the node from starting.
     await this.loadPromise?.catch(() => {});
   }
 
@@ -352,6 +356,45 @@ class LazyCuaDriverSession implements CuaDriverSession {
       this.loadFailure = undefined;
       this.hasLoadFailure = false;
     }
+  }
+
+  async prepareExecution(signal?: AbortSignal, assertAuthority?: () => void): Promise<void> {
+    const assertActive = () => {
+      signal?.throwIfAborted();
+      assertAuthority?.();
+      if (this.disposed) {
+        throw unavailableError(new Error("cua-computer is stopping"));
+      }
+    };
+    assertActive();
+    this.preparePromise ??= (async () => {
+      const runtime = await this.requireRuntime();
+      assertActive();
+      try {
+        await runtime.getSessionState(signal);
+      } catch (error) {
+        const sdk = this.loadedSdk;
+        if (!sdk || !isExpiredSessionError(sdk, error)) {
+          throw sdk ? driverToolError(sdk, error) : error;
+        }
+        assertActive();
+        try {
+          await runtime.dispose();
+        } finally {
+          this.runtime = undefined;
+          this.generation = randomUUID();
+        }
+        assertActive();
+        this.runtime = new DirectCuaDriverSession(sdk);
+        await this.runtime.getSessionState(signal).catch((replacementError: unknown) => {
+          throw driverToolError(sdk, replacementError);
+        });
+      }
+    })().finally(() => {
+      this.preparePromise = undefined;
+    });
+    await this.preparePromise;
+    assertActive();
   }
 
   private readonly bindRuntime = createLazyRuntimeMethodBinder(() => this.requireRuntime());
@@ -374,9 +417,8 @@ class LazyCuaDriverSession implements CuaDriverSession {
     this.disposed = true;
     try {
       await this.loadPromise;
-    } catch {
-      // A failed load has no native resources to release.
-    }
+    } catch {}
+    await this.preparePromise?.catch(() => {});
     await this.runtime?.dispose();
   }
 }

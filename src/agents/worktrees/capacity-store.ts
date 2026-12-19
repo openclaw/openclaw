@@ -16,6 +16,7 @@ export async function reserveWorktreeCapacity(params: {
   leaseSet: WorktreeLeaseSet;
   request: WorktreeCapacityRequest;
   predicates?: readonly WorktreeRegistryPredicate[];
+  signal?: AbortSignal;
   assertCurrent: () => void;
 }): Promise<WorktreeCapacityResult> {
   return await runWithOpenClawStateLeasesWorker(
@@ -26,11 +27,14 @@ export async function reserveWorktreeCapacity(params: {
         type: "worktrees.reserveCapacity",
         input: { ...params.request, leases, predicates: params.predicates },
       }),
-    { assertCurrent: params.assertCurrent, beforeCommit: params.assertCurrent },
+    {
+      assertCurrent: params.assertCurrent,
+      beforeCommit: params.assertCurrent,
+      signal: params.signal,
+    },
   );
 }
 
-/** Exact-token release outlives caller cancellation, after the allocation owner joined native work. */
 export async function releaseWorktreeCapacity(params: {
   context: OpenClawStateWorkerContext;
   key: string;
@@ -54,6 +58,7 @@ export async function releaseWorktreeCapacity(params: {
     cleanupContext,
     params.assertCurrent,
     identity,
+    params.context.maintenanceScope,
   );
   if (!store) {
     throw new Error("Managed worktree reservation cleanup lost its original database");

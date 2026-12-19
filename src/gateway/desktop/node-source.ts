@@ -19,7 +19,6 @@ type NodeDesktopSession = {
   active: Set<ActiveNodeDesktopStream>;
 };
 
-/** Combines node command policy, ticket redemption, and desktop session ownership. */
 export function createNodeDesktopService(params: {
   getConfig: () => OpenClawConfig;
   nodeRegistry: NodeRegistry;
@@ -169,8 +168,6 @@ export function createNodeDesktopService(params: {
             timeoutMs: 0,
             onProgress: () => {},
             signal,
-            // Pairing resolution yields before dispatch. Recheck this exact desktop
-            // owner and live command policy at the transport's final admission edge.
             isDispatchAuthorized: () =>
               !active.stopped &&
               sessions.get(request.nodeId) === session &&
@@ -193,7 +190,6 @@ export function createNodeDesktopService(params: {
               "VNC password is required to observe this node",
             );
           }
-          registerSecretValueForRedaction(password);
           preauth = { auth: attached.auth, credentials: { password } };
         } else {
           const username = request.credentials?.username?.trim() ?? "";
@@ -204,10 +200,10 @@ export function createNodeDesktopService(params: {
               "macOS account credentials are required to observe this node",
             );
           }
-          registerSecretValueForRedaction(password);
           preauth = { auth: attached.auth, credentials: { username, password } };
         }
 
+        registerSecretValueForRedaction(preauth.credentials.password);
         const attachment = active.publish();
         if (!attachment) {
           throw new Error("node desktop session was superseded before publication");

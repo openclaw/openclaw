@@ -20,6 +20,7 @@ import {
   type WorkerNodeCarrierRuntime,
 } from "./node-carrier-binding.js";
 import { raceNodeWorkerOperation } from "./node-worker-abort.js";
+import { parseNodeWorkerResponse } from "./node-worker-response.js";
 import type { WorkerDesktopObserveResult } from "./service-contract.js";
 import type { WorkerEnvironmentRecord, WorkerEnvironmentStore } from "./store.js";
 
@@ -76,18 +77,15 @@ function requireLaunchReady(
       result.error?.message?.trim() || "worker node desktop stream closed before attachment",
     );
   }
-  let payload: unknown;
-  try {
-    payload = result.payloadJSON ? JSON.parse(result.payloadJSON) : undefined;
-  } catch {
-    throw new Error("Worker environment node desktop launcher returned malformed JSON");
-  }
+  const payload = parseNodeWorkerResponse(
+    result.payloadJSON || "null",
+    "Worker environment node desktop launcher",
+  );
   if (!isDeepStrictEqual(payload, { status: "ready" })) {
     throw new Error("Worker environment node desktop launcher returned an invalid result");
   }
 }
 
-/** Carries one durable worker environment's desktop over its private node connection. */
 export function createWorkerNodeDesktopCarrier(options: WorkerNodeDesktopCarrierOptions) {
   let runtime: WorkerNodeCarrierRuntime | undefined;
   const ownedEnvironmentIds = new Set<string>();
@@ -99,8 +97,6 @@ export function createWorkerNodeDesktopCarrier(options: WorkerNodeDesktopCarrier
     capturedRuntime: WorkerNodeCarrierRuntime,
     node: NodeWorkerSupervisorNodeProof,
   ): boolean =>
-    // A broker ticket proves the node connection only. The durable environment row remains
-    // the authority for whether that connection may still act for this desktop owner.
     runtime === capturedRuntime &&
     isBindingCurrent(options.store, binding) &&
     capturedRuntime.transport.isCurrent(node, false);
@@ -194,7 +190,6 @@ export function createWorkerNodeDesktopCarrier(options: WorkerNodeDesktopCarrier
       }
     };
     assertRequesterCurrent();
-    // Publish ownership before discovery can yield so drain/destroy can abort this attempt.
     activeStreams.add(active);
     ownedEnvironmentIds.add(binding.environmentId);
     try {
@@ -295,13 +290,12 @@ export function createWorkerNodeDesktopCarrier(options: WorkerNodeDesktopCarrier
     app: WorkerDesktopApp;
   }): Promise<void> => {
     const binding = snapshotNodeDesktopBinding(request.record);
-    const advertisedApp = binding.desktop.apps?.find((app) => app.id === request.app.id);
-    if (!advertisedApp || !isDeepStrictEqual(advertisedApp, request.app)) {
+    const app = binding.desktop.apps?.find((candidate) => candidate.id === request.app.id);
+    if (!app || !isDeepStrictEqual(app, request.app)) {
       return Promise.reject(
         new Error("Worker environment node desktop app descriptor is not current"),
       );
     }
-    const app = structuredClone(advertisedApp);
     const key = `${binding.environmentId}\0${app.id}`;
     const previous = activeLaunches.get(key);
     if (
@@ -348,7 +342,6 @@ export function createWorkerNodeDesktopCarrier(options: WorkerNodeDesktopCarrier
       controller,
       operation,
     };
-    // Stateful launch is visible to teardown before node discovery or dispatch begins.
     activeLaunches.set(key, entry);
     ownedEnvironmentIds.add(binding.environmentId);
     void operation

@@ -4,19 +4,20 @@ import type { VitestWorkerRun } from "../../scripts/lib/vitest-worker-run.mts";
 import { createDeferredCore } from "../../src/shared/deferred.ts";
 import { createBoundedChildOutput } from "./bounded-child-output.ts";
 
-/** Capture fixture diagnostics without losing the managed cancellation outcome. */
 export async function runVitestShutdownCommand({
   maxBytes = 2 * 1024 * 1024,
   signal,
   workerRun,
+  nodeArgs = [],
   ...options
 }: Pick<
   Parameters<typeof runManagedCommand>[0],
-  "args" | "cwd" | "env" | "timeoutMs" | "onReady" | "signal"
+  "args" | "cwd" | "env" | "timeoutMs" | "onReady" | "onSignal" | "signal"
 > & {
   bin?: string;
   maxBytes?: number;
   workerRun?: VitestWorkerRun;
+  nodeArgs?: string[];
 }) {
   const stdout = createBoundedChildOutput(maxBytes);
   const stderr = createBoundedChildOutput(maxBytes);
@@ -28,15 +29,21 @@ export async function runVitestShutdownCommand({
     const code = await runManagedCommand({
       ...options,
       bin: options.bin ?? process.execPath,
-      args: workerRun
-        ? [
-            fileURLToPath(
-              new URL("../../scripts/lib/vitest-worker-bootstrap.mts", import.meta.url),
-            ),
-            workerRun.descriptor.directory,
-            ...(options.args ?? []),
-          ]
-        : options.args,
+      args: [
+        ...nodeArgs,
+        ...(workerRun
+          ? [
+              fileURLToPath(
+                new URL("../../scripts/lib/vitest-worker-bootstrap.mts", import.meta.url),
+              ),
+              workerRun.descriptor.directory,
+              ...(workerRun.descriptor.preset && workerRun.descriptor.preset !== "full"
+                ? [`--worker-preset=${workerRun.descriptor.preset}`]
+                : []),
+              ...(options.args ?? []),
+            ]
+          : (options.args ?? [])),
+      ],
       shell: false,
       stdio: workerRun ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"],
       requireProcessTreeExit: process.platform !== "win32",
@@ -69,7 +76,6 @@ export async function runVitestShutdownCommand({
     await borrowerCompletion;
     return { code, stdout: stdout.text(), stderr: stderr.text() };
   } catch (cause) {
-    // Cleanup failures remain primary; overflowing output must not conceal live writers.
     const aborted = cause instanceof Error && "code" in cause && cause.code === "ABORT_ERR";
     const failure = aborted && overflow ? overflow : cause;
     const error = Object.assign(failure instanceof Error ? failure : new Error(String(failure)), {
@@ -77,7 +83,11 @@ export async function runVitestShutdownCommand({
       stderr: stderr.text(),
     });
     if (borrowerCompletion) {
-      workerCompletion?.reject(error);
+      if (aborted || (cause instanceof Error && "code" in cause && cause.code === "ETIMEDOUT")) {
+        workerCompletion?.resolve(1);
+      } else {
+        workerCompletion?.reject(error);
+      }
       await Promise.allSettled([borrowerCompletion]);
     }
     throw error;

@@ -1,6 +1,6 @@
-// Looks up installed plugin index records by normalized scope.
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { compileSafeRegex } from "../security/safe-regex.js";
+import { normalizeLowercaseStringSet } from "../shared/normalized-string-set.js";
 import { normalizePluginId } from "./config-state.js";
 import { hasMissingConfigPathActivationMetadata } from "./installed-plugin-index-config-path-scope.js";
 import { getInstalledPluginIndexFacts } from "./installed-plugin-index-facts.js";
@@ -17,6 +17,7 @@ const PROVIDER_CONTRIBUTION_CONTRACTS = [
   "realtimeTranscriptionProviders",
   "realtimeVoiceProviders",
   "mediaUnderstandingProviders",
+  "transcriptSourceProviders",
   "meetingNotesSourceProviders",
   "imageGenerationProviders",
   "videoGenerationProviders",
@@ -34,7 +35,6 @@ type ModelSupportOwner = {
   patterns: readonly RegExp[];
 };
 
-/** A private ownership index shares normalization and duplicate handling across scope kinds. */
 function createOwnerLookup() {
   const owners = new Map<string, Set<string>>();
   const resolve = (id: string) => owners.get(normalizeOptionalLowercaseString(id) ?? "");
@@ -124,7 +124,6 @@ export function createInstalledPluginIndexScopeLookup(
   };
   const lookup: InstalledPluginIndexScopeLookup = {
     addAgentHarnessOwners: agentHarnessOwners.add,
-    addChannelContributionOwners: channelContributionOwners.add,
     addDirectChannelOwners: directChannelOwners.add,
     addDirectProviderOwners: installedPluginOwners.add,
     addProviderContributionOwners: providerContributionOwners.add,
@@ -138,11 +137,7 @@ export function createInstalledPluginIndexScopeLookup(
       }
     },
     canResolveDirectProviderIds: (providerIds, scopePluginIds) => {
-      const normalizedScope = new Set(
-        [...scopePluginIds]
-          .map((pluginId) => normalizeOptionalLowercaseString(pluginId))
-          .filter((pluginId): pluginId is string => Boolean(pluginId)),
-      );
+      const normalizedScope = normalizeLowercaseStringSet(scopePluginIds);
       return providerIds.every((providerId) => {
         const normalized = normalizeOptionalLowercaseString(providerId);
         return Boolean(
@@ -164,7 +159,6 @@ export function createInstalledPluginIndexScopeLookup(
     normalizePluginId: normalizeInstalledPluginId,
   };
   if (facts) {
-    // Callers own their method object; immutable maps remain private to these closures.
     facts.scopeLookup = { ...lookup };
   }
   return lookup;

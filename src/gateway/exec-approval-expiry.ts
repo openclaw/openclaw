@@ -18,7 +18,6 @@ import type {
   OperatorApprovalStoreGuard,
 } from "./operator-approval-store.types.js";
 
-/** The existing pending entry owns its deadline and any definite-refusal retry. */
 export abstract class ExecApprovalExpiry<TPayload> extends ExecApprovalLifecycle<TPayload> {
   protected abstract override readonly options: Pick<
     ExecApprovalManagerOptions<TPayload>,
@@ -35,6 +34,21 @@ export abstract class ExecApprovalExpiry<TPayload> extends ExecApprovalLifecycle
     assertResolverCurrent?: () => void,
     callerGuard?: OperatorApprovalStoreGuard,
   ): Promise<ExecApprovalForceDenyResult<TPayload>>;
+
+  awaitDecision(recordId: string): Promise<ExecApprovalDecision | null> | null {
+    this.assertNotRetired();
+    const snapshot = this.getLocalSnapshot(recordId);
+    if (!snapshot) {
+      return null;
+    }
+    if (snapshot.resolvedAtMs === undefined && snapshot.expiresAtMs <= Date.now()) {
+      void this.expireDue(recordId).catch((error: unknown) => {
+        this.reportError(error, { approvalId: recordId, operation: "expire" });
+      });
+    }
+    const entry = this.pending.get(recordId);
+    return entry ? this.observeEntry(entry, entry.promise) : null;
+  }
 
   protected override scheduleExpiry(entry: PendingEntry<TPayload>, delayMs?: number): void {
     if (
@@ -93,8 +107,6 @@ export abstract class ExecApprovalExpiry<TPayload> extends ExecApprovalLifecycle
       if (!persistence && !isExecApprovalMutationRefused(error)) {
         this.settleLocalStorageFailure(recordId);
       }
-      // Only canonical pre-execution refusals can replay the timeout CAS. Cleanup
-      // aggregates and lost replies retain their existing outcome-unknown recovery.
       if (
         persistence &&
         (isSqliteWorkerError(error, "overloaded") || isSqliteWorkerError(error, "unavailable"))

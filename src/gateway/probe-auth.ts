@@ -1,7 +1,6 @@
-// Gateway probe auth resolver.
-// Adapts gateway credential precedence for local/remote reachability checks.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { findStartupMaintenanceRequiredError } from "../infra/startup-maintenance-required.js";
 import {
   describeSecretResolutionOperatorDiagnostic,
   describeSecretResolutionOperatorRecovery,
@@ -41,8 +40,6 @@ export function resolveGatewayProbeCredentialConfig(params: {
     return params.cfg;
   }
 
-  // A probe may only use credentials owned by its target surface. Otherwise a
-  // healthy result can both target the wrong Gateway and disclose its peer's secret.
   const credentialsWithoutAuth = { ...credentials };
   delete credentialsWithoutAuth.token;
   delete credentialsWithoutAuth.password;
@@ -68,7 +65,6 @@ function resolveGatewayProbeWarning(error: unknown): string | undefined {
   return `${error.path} SecretRef is unresolved in this command path; checking without configured auth credentials.`;
 }
 
-/** Resolves synchronous probe auth, throwing when configured secrets cannot be read. */
 export function resolveGatewayProbeAuth(
   params: Omit<GatewayProbeCredentialParams, "explicitAuth" | "localPrecedence">,
 ): { token?: string; password?: string } {
@@ -100,8 +96,6 @@ async function resolveGatewayProbeAuthResolutionWithSecretInputs(
     !hasExplicitProbeAuth(explicitAuth) &&
     !normalizeOptionalString(params.urlOverride)
   ) {
-    // Remote and SecretRef-owned local probes must share their target's
-    // credential owner so ambient auth cannot mask the configured secret.
     const resolved = await resolveGatewayProbeSurfaceAuth({
       config,
       env: params.env,
@@ -109,7 +103,6 @@ async function resolveGatewayProbeAuthResolutionWithSecretInputs(
     });
     const warning = resolved.diagnostics?.join("\n");
     if (warning) {
-      // Keep a resolved sibling config credential, never ambient fallback.
       return {
         auth:
           resolved.source === "config"
@@ -130,14 +123,12 @@ async function resolveGatewayProbeAuthResolutionWithSecretInputs(
     urlOverride: params.urlOverride,
     urlOverrideSource: params.urlOverrideSource,
     modeOverride: params.mode,
-    // Active SecretRefs must not be bypassed by ambient plaintext credentials.
     localPrecedence: activeLocalRef ? "config-first" : params.localPrecedence,
     remoteTokenFallback: "remote-only",
   });
   return { auth };
 }
 
-/** Resolves probe auth without throwing for unavailable SecretRefs, returning a warning. */
 export async function resolveGatewayProbeAuthSafeWithSecretInputs(
   params: GatewayProbeCredentialParams,
 ): Promise<{
@@ -177,6 +168,10 @@ export async function resolveGatewayProbeAuthSafeWithSecretInputs(
         warningCode: error.code,
       };
     }
+    const maintenanceError = findStartupMaintenanceRequiredError(error);
+    if (maintenanceError) {
+      return { auth: {}, warning: maintenanceError.message };
+    }
     return {
       auth: {},
       warning: resolveGatewayProbeWarning(error),
@@ -184,7 +179,6 @@ export async function resolveGatewayProbeAuthSafeWithSecretInputs(
   }
 }
 
-/** Synchronous safe probe auth wrapper for config-only credential paths. */
 export function resolveGatewayProbeAuthSafe(
   params: Omit<GatewayProbeCredentialParams, "localPrecedence">,
 ): {

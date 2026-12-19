@@ -1,4 +1,19 @@
+import type { Command } from "commander";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
+
+type QaCliActionHandler = Parameters<Command["action"]>[0];
+
+export function qaCliAction(action: QaCliActionHandler): QaCliActionHandler {
+  return async function (this: Command, ...args) {
+    try {
+      await action.apply(this, args);
+    } catch (error) {
+      const { formatErrorMessage } = await import("openclaw/plugin-sdk/error-runtime");
+      process.stderr.write(`${formatErrorMessage(error)}\n`);
+      process.exitCode = 1;
+    }
+  };
+}
 
 export function invalidQaCliArgument(message: string): Error & { code: string; exitCode: number } {
   return Object.assign(new Error(message), {

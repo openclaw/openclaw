@@ -2,7 +2,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Command } from "commander";
 import { runCommandWithRuntime, theme } from "openclaw/plugin-sdk/cli-runtime";
-import { getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
+import { captureRuntimeConfigAsyncReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { defaultRuntime, info } from "openclaw/plugin-sdk/runtime-env";
 import {
   resolveBrowserConfig,
@@ -36,9 +36,8 @@ import {
 } from "../browser/extension-setup.js";
 import { runBrowserCliCommand, type BrowserParentOpts } from "./browser-cli-shared.js";
 
-/** Resolve safe v2 metadata, with an explicit gated legacy credential escape hatch. */
 async function buildCdpEndpoint(legacyBearer: boolean) {
-  const cfg = getRuntimeConfig();
+  const cfg = await captureRuntimeConfigAsyncReader()();
   const resolved = resolveBrowserConfig(cfg.browser, cfg);
   const token = await ensureExtensionRelayToken();
   const profileName = resolveFirstExtensionProfileName(resolved);
@@ -77,7 +76,6 @@ export function registerBrowserExtensionCommands(
   parentOpts: (cmd: Command) => BrowserParentOpts,
   pluginRoot?: string,
 ) {
-  // extensions/browser/dist/cli/ -> extensions/browser/
   const defaultPluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
   const resolvedPluginRoot = pluginRoot ?? defaultPluginRoot;
   const bundledDir = path.join(pluginRoot || defaultPluginRoot, "chrome-extension");
@@ -90,7 +88,6 @@ export function registerBrowserExtensionCommands(
     .allowUnknownOption(true)
     .allowExcessArguments(true)
     .action(async () => {
-      // The entry owns binary framing and origin validation. Never print CLI diagnostics here.
       try {
         const entry = await resolveNativeHostPath(resolvedPluginRoot);
         await import(pathToFileURL(entry).href);
@@ -119,7 +116,7 @@ export function registerBrowserExtensionCommands(
             nativeHostExecutable: opts.nativeHostExecutable,
             bundledDir,
             pluginRoot: resolvedPluginRoot,
-            cfg: getRuntimeConfig(),
+            cfg: await captureRuntimeConfigAsyncReader()(),
             profile: opts.browserProfile ?? parentOpts(command).browserProfile,
             waitMs: normalizeExtensionInstallWaitMs(opts.waitMs),
           });
@@ -357,7 +354,7 @@ export function registerBrowserExtensionCommands(
     .action(async (opts, command) => {
       await runBrowserCliCommand(async () => {
         const json = opts.json === true || parentOpts(command).json === true;
-        const cfg = getRuntimeConfig();
+        const cfg = await captureRuntimeConfigAsyncReader()();
         const localGateway = opts.localGateway === true;
         if (localGateway && opts.gatewayUrl !== undefined) {
           throw new Error("--local-gateway cannot be combined with --gateway-url");

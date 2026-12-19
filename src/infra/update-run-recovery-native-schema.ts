@@ -20,12 +20,9 @@ const linuxIdentity = z.strictObject({
   scope: z.enum(["user", "system"]),
   unitName: text,
 });
-/** Canonical daemon-selected identity; never a command, credential or authority. */
 const RecoveryNativeIdentitySchema = z.discriminatedUnion("platform", [
   z.strictObject({ ...binding, platform: z.literal("win32"), taskName: text }),
   z.strictObject({ ...binding, platform: z.literal("darwin"), domain: text, label: text }),
-  // Scope and the daemon-observed user-manager UID are identity, not defaults
-  // derived from the updater process or enable policy. System scope has no UID.
   z.discriminatedUnion("scope", [
     linuxIdentity.extend({ scope: z.literal("user"), uid: revision }),
     linuxIdentity.extend({ scope: z.literal("system") }),
@@ -50,8 +47,6 @@ const effect = z.strictObject({
   before: RecoveryNativeFactsSchema,
   after: RecoveryNativeFactsSchema,
   state: z.enum(["intent", "observed", "not-applied", "reconciled"]),
-  // A later native stop is not an observation of the suppression's running target.
-  // Retain that target and any earlier exact observation instead of rewriting them.
   reconciledStop: z.strictObject({ facts: RecoveryNativeFactsSchema, revision }).optional(),
   intentRevision: revision,
   observedRevision: revision.optional(),
@@ -80,12 +75,9 @@ export const RecoveryNativeManagerSchema = z
             : entry.observedRevision === undefined ||
               entry.observedRevision <= entry.intentRevision) ||
         (entry.reconciledStop !== undefined &&
-          entry.state !== "reconciled" &&
-          entry.state !== "observed") ||
-        (entry.reconciledStop !== undefined &&
-          entry.reconciledStop.revision <= (entry.observedRevision ?? entry.intentRevision)) ||
-        (entry.reconciledStop !== undefined &&
-          (manager.identity.platform !== "linux" ||
+          ((entry.state !== "reconciled" && entry.state !== "observed") ||
+            entry.reconciledStop.revision <= (entry.observedRevision ?? entry.intentRevision) ||
+            manager.identity.platform !== "linux" ||
             entry.action !== "suppress" ||
             !entry.before.exists ||
             !entry.before.loaded ||
@@ -113,7 +105,6 @@ type UpdateRecoveryNativeIdentity = z.infer<typeof RecoveryNativeIdentitySchema>
 type UpdateRecoveryNativeFacts = z.infer<typeof RecoveryNativeFactsSchema>;
 type UpdateRecoveryNativeAction = z.infer<typeof RecoveryNativeActionSchema>;
 
-/** Native stop may unload or remain loaded, but cannot change enable policy or load a job. */
 function validNativeTransition(
   action: UpdateRecoveryNativeAction,
   before: UpdateRecoveryNativeFacts,
@@ -122,8 +113,6 @@ function validNativeTransition(
   platform: UpdateRecoveryNativeIdentity["platform"],
 ): boolean {
   if (action === "enable-for-start") {
-    // Windows /Run and launchd bootstrap refuse disabled jobs. This is not
-    // restored policy: only the captured running-but-disabled job may borrow enablement.
     return (
       (platform === "win32" || platform === "darwin") &&
       original.exists &&
@@ -140,8 +129,6 @@ function validNativeTransition(
     if (!before.exists || !original.exists) {
       return isDeepStrictEqual(after, original);
     }
-    // Restore the enable policy separately from load/start. In particular,
-    // re-enabling a stopped Windows task does not prove a service restart.
     return (
       isDeepStrictEqual(after, { ...before, enabled: original.enabled }) ||
       isDeepStrictEqual(after, { ...before, loaded: original.loaded, stopped: original.stopped })
@@ -155,8 +142,6 @@ function validNativeTransition(
     : after.stopped && after.enabled === before.enabled && (!after.loaded || before.loaded);
 }
 
-/** A rejected, settled native dispatch preserves its target as history but its
- * fresh before observation is the current fact. It is never a boot receipt. */
 export function currentUpdateRecoveryNativeFacts(
   manager: z.infer<typeof RecoveryNativeManagerSchema>,
 ): UpdateRecoveryNativeFacts {
@@ -167,9 +152,6 @@ export function currentUpdateRecoveryNativeFacts(
   );
 }
 
-/** Only a captured, enabled running service stopped before package activation
- * may use preparation recovery. Suppression, borrowed enablement, unknown
- * dispatches and unrelated native histories require their ordinary owners. */
 export function isRecoverablePreparationNative(
   manager: z.infer<typeof RecoveryNativeManagerSchema>,
 ): boolean {

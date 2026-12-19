@@ -26,7 +26,7 @@ afterEach(async () => {
   resetPluginLoaderTestStateForTest();
 });
 
-it.each(["manifest", "config", "install record", "entry policy"] as const)(
+it.each(["manifest", "config"] as const)(
   "retains callable registrations when only %s object key ordering changes",
   async (input) => {
     useNoBundledPlugins();
@@ -34,10 +34,13 @@ it.each(["manifest", "config", "install record", "entry policy"] as const)(
       id: "semantic-retention",
       configSchema: { type: "object" },
       body: `module.exports = { id: 'semantic-retention', register(api) {
-        api.registerGatewayMethod('semantic-retention.probe', ({respond}) => respond(true, 'available'));
+        api.registerGatewayMethod('semantic-retention.probe', ({respond, assertHandlerCurrent}) => {
+          assertHandlerCurrent();
+          respond(true, 'available');
+        });
       } };`,
     });
-    const policy = { enabled: true, hooks: { allowPromptInjection: false } };
+    const policy = { enabled: true, hooks: { allowPromptModification: false } };
     const settings = { outer: { first: "one", second: "two" }, order: ["one", "two"] };
     const install = { source: "path" as const, sourcePath: plugin.dir, installPath: plugin.dir };
     const options: PluginLoadOptions = {
@@ -72,20 +75,13 @@ it.each(["manifest", "config", "install record", "entry policy"] as const)(
           return { ...metadata, source, id };
         }),
       },
-      ...(input === "install record"
-        ? {
-            installRecords: {
-              [plugin.id]: { installPath: plugin.dir, sourcePath: plugin.dir, source: "path" },
-            },
-          }
-        : {}),
       config: {
         ...options.config,
         plugins: {
           ...options.config?.plugins,
           entries: {
             [plugin.id]: {
-              ...(input === "entry policy" ? { hooks: policy.hooks, enabled: true } : policy),
+              ...policy,
               config:
                 input === "config"
                   ? { order: settings.order, outer: { second: "two", first: "one" } }
@@ -95,7 +91,6 @@ it.each(["manifest", "config", "install record", "entry policy"] as const)(
         },
       },
     };
-    // Gateway replacement first plans without modules, then registers the candidate.
     for (const loadModules of [false, true]) {
       const next = loadOpenClawPlugins({ ...reordered, loadModules });
       registries.push(next);
@@ -114,7 +109,6 @@ it.each(["manifest", "config", "install record", "entry policy"] as const)(
       });
       expect(respond).toHaveBeenCalledWith(true, "available", undefined, undefined);
     }
-    // An ordered setting or real manifest value still invalidates registration.
     const changed = loadOpenClawPlugins({
       ...reordered,
       loadModules: false,
@@ -179,7 +173,6 @@ it("retains an untracked plugin across Control UI rebuilds, not declaration chan
     );
   };
   const load = (loadModules = true, previousRegistry = registries.at(-1)) => {
-    // Each reload reads fresh disk metadata, as the Gateway's plugin operation does.
     const cache = createPluginCache();
     caches.push(cache);
     const registry = withPluginCache(cache, () =>
@@ -218,13 +211,11 @@ it("retains an untracked plugin across Control UI rebuilds, not declaration chan
   const handler = initial.gatewayHandlers["ui-retention.probe"];
   assert(record && handler);
   writeManifest("build-b");
-  // Gateway replacement plans without modules, then registers against the same published registry.
   for (const loadModules of [false, true]) {
     const next = load(loadModules, initial);
     expect.soft(next.plugins.find((entry) => entry.id === plugin.id)).toBe(record);
     expect.soft(next.gatewayHandlers["ui-retention.probe"]).toBe(handler);
   }
-  // Declaration presence decides whether the browser catalog serves the record at all.
   let current = record;
   for (const build of [undefined, "build-c"]) {
     writeManifest(build);

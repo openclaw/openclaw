@@ -1,4 +1,3 @@
-/** Pure, non-resolving credential availability checks shared by status and route selection. */
 import { hasNonEmptyString as hasSecret } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
@@ -19,9 +18,34 @@ import {
 } from "../model-auth-markers.js";
 import { hasUsableOAuthCredential, resolveTokenExpiryState } from "./credential-state.js";
 import { isOAuthRefreshFence } from "./oauth-refresh-marker.js";
-import type { AuthProfileCredential } from "./types.js";
+import type { AuthProfileCredential, AuthProfileStore } from "./types.js";
 
 type ReadOnlyCredentialAvailability = boolean | undefined;
+
+export function resolveAuthStoreReadOnlyValidUntil(store: AuthProfileStore, now: number): number {
+  let validUntil = Infinity;
+  const consider = (deadline?: number) => {
+    if (deadline !== undefined && deadline > now && deadline < validUntil) {
+      validUntil = deadline;
+    }
+  };
+  for (const profile of Object.values(store.profiles)) {
+    if (profile.type === "token") {
+      consider(profile.expires);
+    } else if (profile.type === "oauth") {
+      consider(profile.refreshExpiresAt);
+    }
+  }
+  for (const stats of Object.values(store.usageStats ?? {})) {
+    consider(stats.blockedUntil);
+    consider(stats.cooldownUntil);
+    consider(stats.disabledUntil);
+    for (const limit of stats.otherModelCooldowns ?? []) {
+      consider(limit.at);
+    }
+  }
+  return validUntil;
+}
 
 export function hasMalformedSecretInputSyntax(value: unknown): boolean {
   if (typeof value !== "string") {
@@ -80,10 +104,7 @@ function resolveSecretInputReadOnlyAvailability(
   if (ref) {
     return resolveSecretRefReadOnlyAvailability(ref, cfg, env);
   }
-  if (!hasSecret(value)) {
-    return false;
-  }
-  if (hasMalformedSecretInputSyntax(value)) {
+  if (!hasSecret(value) || hasMalformedSecretInputSyntax(value)) {
     return false;
   }
   return isKnownEnvApiKeyMarker(value)
@@ -118,8 +139,6 @@ export function resolveStoredCredentialReadOnlyAvailability(params: {
   if (isOAuthRefreshFence(credential)) {
     return false;
   }
-  // Refresh material is runnable only when the caller owns a refresh path.
-  // Ref-only OAuth may hydrate from the runtime snapshot, so it stays unknown.
   if (hasSecret(credential.refresh)) {
     return params.canRefreshOAuth ? true : undefined;
   }

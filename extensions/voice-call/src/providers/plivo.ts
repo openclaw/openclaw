@@ -4,7 +4,6 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { PlivoConfig, WebhookSecurityConfig } from "../config.js";
-import { getHeader } from "../http-headers.js";
 import type {
   GetCallStatusInput,
   GetCallStatusResult,
@@ -22,34 +21,18 @@ import type {
 } from "../types.js";
 import { escapeXml } from "../voice-mapping.js";
 import { reconstructWebhookUrl, verifyPlivoWebhook } from "../webhook-security.js";
-import type { VoiceCallProvider } from "./base.js";
+import { assertVoiceCallProviderSetting, type VoiceCallProvider } from "./base.js";
 import { createCarrierApi } from "./shared/carrier-api.js";
 
 interface PlivoProviderOptions {
-  /** Override public URL origin for signature verification */
   publicUrl?: string;
-  /** Skip webhook signature verification (development only) */
   skipVerification?: boolean;
-  /** Outbound ring timeout in seconds */
   ringTimeoutSec?: number;
-  /** Webhook security options (forwarded headers/allowlist) */
   webhookSecurity?: WebhookSecurityConfig;
 }
 
 type PendingSpeak = { text: string; locale?: string; listenAfterPlayback?: boolean };
 type PendingListen = { language?: string };
-
-function createPlivoRequestDedupeKey(ctx: WebhookContext): string {
-  const nonceV3 = getHeader(ctx.headers, "x-plivo-signature-v3-nonce");
-  if (nonceV3) {
-    return `plivo:v3:${nonceV3}`;
-  }
-  const nonceV2 = getHeader(ctx.headers, "x-plivo-signature-v2-nonce");
-  if (nonceV2) {
-    return `plivo:v2:${nonceV2}`;
-  }
-  return `plivo:fallback:${crypto.createHash("sha256").update(ctx.rawBody).digest("hex")}`;
-}
 
 export class PlivoProvider implements VoiceCallProvider {
   readonly name = "plivo" as const;
@@ -58,20 +41,14 @@ export class PlivoProvider implements VoiceCallProvider {
   private readonly options: PlivoProviderOptions;
   private readonly api: ReturnType<typeof createCarrierApi>;
 
-  // Best-effort mapping between create-call request UUID and call UUID.
   private requestUuidToCallUuid = new Map<string, string>();
 
-  // Used for transfer URLs and GetInput action URLs.
   private callIdToWebhookUrl = new Map<string, string>();
   private callUuidToWebhookUrl = new Map<string, string>();
 
   private pendingSpeakByCallId = new Map<string, PendingSpeak>();
   private pendingListenByCallId = new Map<string, PendingListen>();
 
-  /**
-   * Release all process-local metadata owned by one Plivo call.
-   * Terminal webhooks can be replayed, so this must stay idempotent.
-   */
   private releaseCallState(params: {
     callId?: string;
     providerCallId?: string;
@@ -105,12 +82,8 @@ export class PlivoProvider implements VoiceCallProvider {
   }
 
   constructor(config: PlivoConfig, options: PlivoProviderOptions = {}) {
-    if (!config.authId) {
-      throw new Error("Plivo Auth ID is required");
-    }
-    if (!config.authToken) {
-      throw new Error("Plivo Auth Token is required");
-    }
+    assertVoiceCallProviderSetting(config.authId, "Plivo Auth ID is required");
+    assertVoiceCallProviderSetting(config.authToken, "Plivo Auth Token is required");
 
     this.authToken = config.authToken;
     this.options = options;
@@ -119,15 +92,6 @@ export class PlivoProvider implements VoiceCallProvider {
       `https://api.plivo.com/v1/Account/${config.authId}`,
       `Basic ${Buffer.from(`${config.authId}:${config.authToken}`).toString("base64")}`,
     );
-  }
-
-  private async apiRequest<T = unknown>(params: {
-    method: "GET" | "POST" | "DELETE";
-    endpoint: string;
-    body?: Record<string, unknown>;
-    allowNotFound?: boolean;
-  }): Promise<T> {
-    return this.api.request<T>(params.endpoint, params.body, params);
   }
 
   verifyWebhook(ctx: WebhookContext): WebhookVerificationResult {
@@ -144,13 +108,7 @@ export class PlivoProvider implements VoiceCallProvider {
       console.warn(`[plivo] Webhook verification failed: ${result.reason}`);
     }
 
-    return {
-      ok: result.ok,
-      reason: result.reason,
-      isReplay: result.isReplay,
-      verifiedRequestKey: result.verifiedRequestKey,
-      releaseReplay: result.releaseReplay,
-    };
+    return result;
   }
 
   parseWebhookEvent(
@@ -161,7 +119,6 @@ export class PlivoProvider implements VoiceCallProvider {
 
     const parsed = new URLSearchParams(ctx.rawBody);
 
-    // Keep providerCallId mapping for later call control.
     const callUuid = parsed.get("CallUUID") || undefined;
     if (callUuid) {
       const webhookBase = this.baseWebhookUrlFromCtx(ctx);
@@ -174,44 +131,28 @@ export class PlivoProvider implements VoiceCallProvider {
     let event: NormalizedEvent | null = null;
     let providerResponseBody: string;
 
-    // Special flows that exist only to return Plivo XML (no events).
-    if (flow === "xml-speak") {
-      const pending = callId ? this.pendingSpeakByCallId.get(callId) : undefined;
+    if (flow === "xml-speak" || flow === "xml-listen") {
+      const speaks = flow === "xml-speak";
+      const pendingSpeak = speaks && callId ? this.pendingSpeakByCallId.get(callId) : undefined;
+      const pendingListen = !speaks && callId ? this.pendingListenByCallId.get(callId) : undefined;
+      const language = speaks ? pendingSpeak?.locale : pendingListen?.language;
       if (callId) {
-        this.pendingSpeakByCallId.delete(callId);
+        (speaks ? this.pendingSpeakByCallId : this.pendingListenByCallId).delete(callId);
       }
-
       const actionUrl =
-        pending?.listenAfterPlayback && callId ? this.buildActionUrl(ctx, callId) : null;
-      providerResponseBody = pending
-        ? actionUrl
-          ? PlivoProvider.xmlGetInputSpeech({
-              text: pending.text,
-              language: pending.locale,
-              actionUrl,
-            })
-          : PlivoProvider.xmlKeepAlive(
-              `  <Speak language="${escapeXml(pending.locale || "en-US")}">${escapeXml(pending.text)}</Speak>\n`,
-            )
-        : PlivoProvider.xmlKeepAlive();
-    } else if (flow === "xml-listen") {
-      const pending = callId ? this.pendingListenByCallId.get(callId) : undefined;
-      if (callId) {
-        this.pendingListenByCallId.delete(callId);
-      }
-
-      const actionUrl = this.buildActionUrl(ctx, callId);
-
+        !speaks || (pendingSpeak?.listenAfterPlayback && callId)
+          ? this.buildActionUrl(ctx, callId)
+          : null;
       providerResponseBody =
         actionUrl && callId
-          ? PlivoProvider.xmlGetInputSpeech({
-              actionUrl,
-              language: pending?.language,
-            })
-          : PlivoProvider.xmlKeepAlive();
+          ? PlivoProvider.xmlGetInputSpeech({ text: pendingSpeak?.text, language, actionUrl })
+          : pendingSpeak
+            ? PlivoProvider.xmlKeepAlive(
+                `  <Speak language="${escapeXml(language || "en-US")}">${escapeXml(pendingSpeak.text)}</Speak>\n`,
+              )
+            : PlivoProvider.xmlKeepAlive();
     } else {
-      const dedupeKey = options?.verifiedRequestKey ?? createPlivoRequestDedupeKey(ctx);
-      event = this.normalizeEvent(parsed, callId, dedupeKey);
+      event = this.normalizeEvent(parsed, callId, options?.verifiedRequestKey);
       providerResponseBody =
         flow === "answer" || flow === "getinput"
           ? PlivoProvider.xmlKeepAlive()
@@ -299,8 +240,6 @@ export class PlivoProvider implements VoiceCallProvider {
       return event;
     }
 
-    // Plivo will call our answer_url when the call is answered; if we don't have
-    // a CallStatus for some reason, treat it as answered so the call can proceed.
     if (params.get("Event") === "StartApp" && callUuid) {
       return { ...baseEvent, type: "call.answered" };
     }
@@ -321,19 +260,14 @@ export class PlivoProvider implements VoiceCallProvider {
 
     this.callIdToWebhookUrl.set(input.callId, input.webhookUrl);
 
-    const result = await this.apiRequest<PlivoCreateCallResponse>({
-      method: "POST",
-      endpoint: "/Call/",
-      body: {
-        from: PlivoProvider.normalizeNumber(input.from),
-        to: PlivoProvider.normalizeNumber(input.to),
-        answer_url: answerUrl.toString(),
-        answer_method: "POST",
-        hangup_url: hangupUrl.toString(),
-        hangup_method: "POST",
-        // Plivo's API uses `hangup_on_ring` for outbound ring timeout.
-        hangup_on_ring: this.options.ringTimeoutSec ?? 30,
-      },
+    const result = await this.api.request<PlivoCreateCallResponse>("/Call/", {
+      from: PlivoProvider.normalizeNumber(input.from),
+      to: PlivoProvider.normalizeNumber(input.to),
+      answer_url: answerUrl.toString(),
+      answer_method: "POST",
+      hangup_url: hangupUrl.toString(),
+      hangup_method: "POST",
+      hangup_on_ring: this.options.ringTimeoutSec ?? 30,
     });
 
     const requestUuid = Array.isArray(result.request_uuid)
@@ -348,16 +282,13 @@ export class PlivoProvider implements VoiceCallProvider {
 
   async hangupCall(input: HangupCallInput): Promise<void> {
     const callUuid = this.requestUuidToCallUuid.get(input.providerCallId);
-    await this.apiRequest({
+    await this.api.request(`/Call/${callUuid || input.providerCallId}/`, undefined, {
       method: "DELETE",
-      endpoint: `/Call/${callUuid || input.providerCallId}/`,
       allowNotFound: true,
     });
-    // Without a resolved call UUID, also try canceling the outbound request.
     if (!callUuid) {
-      await this.apiRequest({
+      await this.api.request(`/Request/${input.providerCallId}/`, undefined, {
         method: "DELETE",
-        endpoint: `/Request/${input.providerCallId}/`,
         allowNotFound: true,
       });
     }
@@ -399,14 +330,10 @@ export class PlivoProvider implements VoiceCallProvider {
     transferUrl.searchParams.set("flow", params.flow);
     transferUrl.searchParams.set("callId", params.callId);
 
-    await this.apiRequest({
-      method: "POST",
-      endpoint: `/Call/${params.callUuid}/`,
-      body: {
-        legs: "aleg",
-        aleg_url: transferUrl.toString(),
-        aleg_method: "POST",
-      },
+    await this.api.request(`/Call/${params.callUuid}/`, {
+      legs: "aleg",
+      aleg_url: transferUrl.toString(),
+      aleg_method: "POST",
     });
   }
 
@@ -432,9 +359,7 @@ export class PlivoProvider implements VoiceCallProvider {
     await this.transferCallLeg({ ...context, flow: "xml-listen" });
   }
 
-  async stopListening(_input: StopListeningInput): Promise<void> {
-    // GetInput ends automatically when speech ends.
-  }
+  async stopListening(_input: StopListeningInput): Promise<void> {}
 
   async getCallStatus(input: GetCallStatusInput): Promise<GetCallStatusResult> {
     const terminalStatuses = new Set([

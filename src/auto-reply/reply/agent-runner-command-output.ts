@@ -2,14 +2,10 @@ import { asFiniteNumber as readFiniteNumberValue } from "@openclaw/normalization
 import { asOptionalRecord as readRecordValue } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import type { EmbeddedAgentEvent } from "../../agents/embedded-agent-subscribe.shared-types.js";
+import { stripOpenClawMcpToolPrefix } from "../../agents/tool-display-call.js";
 import { inferToolMetaFromArgsCore, isShellToolDisplayName } from "../../agents/tool-display.js";
 import type { GetReplyOptions } from "../types.js";
 
-/**
- * CLI backends report a tool result as its raw content: a string, or the text
- * blocks the harness streamed. Structured runners send a record instead, so the
- * command projection has to read both or every CLI command result is dropped.
- */
 function readToolResultText(value: unknown): string | undefined {
   const direct = readStringValue(value);
   if (direct !== undefined) {
@@ -54,10 +50,6 @@ export function buildCommandOutputFromToolResultEvent(
   const cwd = evt.data.cwd;
   const errorStatus =
     evt.data.isError === true ? "failed" : evt.data.isError === false ? "completed" : undefined;
-  // A bare result carries no outcome of its own: runners that report one send a
-  // separate command_output event, and synthesizing here would duplicate it.
-  // A CLI result is different because its content *is* the outcome, which
-  // readToolResultText surfaces as output above.
   const hasConcreteCommandResult =
     output !== undefined ||
     explicitStatus !== undefined ||
@@ -69,12 +61,12 @@ export function buildCommandOutputFromToolResultEvent(
   if (!hasConcreteCommandResult) {
     return undefined;
   }
-  // Keep the line describing the command, not its output: without a title the
-  // terminal line would replace the request with whatever the tool printed.
   const args = evt.data.args;
   const title =
     evt.data.title ??
-    (args ? inferToolMetaFromArgsCore(name, args, { detailMode: "explain" }) : undefined);
+    (args
+      ? inferToolMetaFromArgsCore(stripOpenClawMcpToolPrefix(name), args, { detailMode: "explain" })
+      : undefined);
   return {
     itemId: evt.data.itemId,
     phase: "end",

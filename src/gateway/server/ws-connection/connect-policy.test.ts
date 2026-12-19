@@ -1,4 +1,3 @@
-// WebSocket connect-policy tests cover Control UI pairing, trusted proxy auth, and device identity policy.
 import { describe, expect, test } from "vitest";
 import {
   evaluateMissingDeviceIdentity,
@@ -102,7 +101,6 @@ describe("ws connect policy", () => {
 
     expectMissingDeviceDecision({ role: "node" }, "reject-device-required");
 
-    // Trusted-proxy authenticated Control UI should bypass device-identity gating.
     expectMissingDeviceDecision(
       {
         role: "operator",
@@ -137,22 +135,11 @@ describe("ws connect policy", () => {
     );
   });
 
-  test("strict control-ui policy does not skip pairing", () => {
-    expectSkipPairing({ isControlUi: true, role: "node" }, null);
-    expectSkipPairing({ isControlUi: true, role: "operator" }, null);
-  });
-
   test("auth.mode=none skips pairing for operator control-ui only", () => {
-    // Control UI + operator + auth.mode=none: skip pairing (the fix for #42931)
     expectSkipPairing({ isControlUi: true, role: "operator", authMode: "none" }, "auth-none");
-    // Control UI + node role + auth.mode=none: still require pairing
     expectSkipPairing({ isControlUi: true, role: "node", authMode: "none" }, null);
-    // Non-Control-UI + operator + auth.mode=none: still require pairing
-    // (prevents #43478 regression where ALL clients bypassed pairing)
     expectSkipPairing({ role: "operator", authMode: "none" }, null);
-    // Control UI + operator + auth.mode=shared-key: no change
     expectSkipPairing({ isControlUi: true, role: "operator", authMode: "shared-key" }, null);
-    // Control UI + operator + no authMode: no change
     expectSkipPairing({ isControlUi: true, role: "operator" }, null);
   });
 

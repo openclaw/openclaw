@@ -20,7 +20,12 @@ type QaGatewayRpcRequestOptions = {
 };
 
 type QaGatewayRpcClient = {
-  readonly evidenceIdentity: { protocol: number; version: string } | null;
+  readonly evidenceIdentity: {
+    protocol: number;
+    version: string;
+    buildId?: string;
+    bootSequence?: number;
+  } | null;
   request(method: string, rpcParams?: unknown, opts?: QaGatewayRpcRequestOptions): Promise<unknown>;
   stop(): Promise<void>;
 };
@@ -31,7 +36,6 @@ const QA_GATEWAY_RPC_TIMEOUT_MS = 20_000;
 
 function createQaGatewayConnectionGate() {
   const { promise, resolve, reject } = createDeferred<void>();
-  // A terminal reconnect error can arrive without an active request waiter.
   void promise.catch(() => {});
   return { connected: false, promise, reject, resolve };
 }
@@ -62,13 +66,17 @@ async function waitForQaGatewayConnection(
 export async function startQaGatewayRpcClient(params: {
   wsUrl: string;
   token: string;
+  password?: string;
   logs: () => string;
   deviceIdentity?: QaGatewayClientOptions["deviceIdentity"];
   scopes?: QaGatewayClientOptions["scopes"];
+  onEvent?: QaGatewayClientOptions["onEvent"];
 }): Promise<QaGatewayRpcClient> {
   const wrapError = (error: unknown) => formatQaGatewayRpcError(error, params.logs);
   let stopped = false;
   let connection = createQaGatewayConnectionGate();
+  let lastBoot: string | undefined;
+  let bootSequence: number | undefined = 0;
   let evidenceIdentity: QaGatewayRpcClient["evidenceIdentity"] = null;
   const assertNotStopped = () => {
     if (stopped) {
@@ -78,17 +86,28 @@ export async function startQaGatewayRpcClient(params: {
 
   const client = new GatewayClient({
     url: params.wsUrl,
-    token: params.token,
+    ...(params.password !== undefined ? { password: params.password } : { token: params.token }),
     requestTimeoutMs: QA_GATEWAY_RPC_TIMEOUT_MS,
     clientName: "gateway-client",
     deviceIdentity: params.deviceIdentity ?? null,
-    // Ephemeral observers must not persist hello tokens into shared client state.
     ...(params.deviceIdentity ? { sharedStateMode: "read-only" as const } : {}),
     mode: "backend",
+    ...(params.onEvent ? { caps: ["chat-queue-status"], onEvent: params.onEvent } : {}),
     scopes: params.scopes ?? ["operator.admin"],
     onHelloOk: (hello: QaGatewayHello) => {
-      // Retain only target-observed protocol/version, never hello auth or tokens.
-      evidenceIdentity = { protocol: hello.protocol, version: hello.server.version };
+      const { bootId, version, buildId } = hello.server;
+      if (!bootId) {
+        bootSequence = undefined;
+      } else if (lastBoot && lastBoot !== bootId && bootSequence !== undefined) {
+        bootSequence++;
+      }
+      lastBoot = bootId;
+      evidenceIdentity = {
+        protocol: hello.protocol,
+        version,
+        ...(buildId ? { buildId } : {}),
+        ...(bootSequence !== undefined ? { bootSequence } : {}),
+      };
       connection.connected = true;
       connection.resolve();
     },
@@ -137,35 +156,16 @@ export async function startQaGatewayRpcClient(params: {
           startedAt + (opts?.timeoutMs ?? QA_GATEWAY_RPC_TIMEOUT_MS),
           opts?.deadlineMs ?? Infinity,
         );
-        while (true) {
-          const requestConnection = connection;
-          await waitForQaGatewayConnection(requestConnection, expiresAt);
-          assertNotStopped();
-          const remainingMs = expiresAt - Date.now();
-          if (remainingMs <= 0) {
-            throw qaGatewayDeadlineError();
-          }
-          let requestSent = false;
-          try {
-            return await client.request(method, rpcParams ?? {}, {
-              expectFinal: opts?.expectFinal,
-              onSent: () => {
-                requestSent = true;
-              },
-              timeoutMs: remainingMs,
-            });
-          } catch (error) {
-            if (requestSent || formatErrorMessage(error) !== "gateway not connected") {
-              throw error;
-            }
-            assertNotStopped();
-            // A close can race between gate resolution and request dispatch. No frame was sent,
-            // so waiting for the next hello and retrying is safe even for non-idempotent methods.
-            if (connection === requestConnection && connection.connected) {
-              connection = createQaGatewayConnectionGate();
-            }
-          }
+        await waitForQaGatewayConnection(connection, expiresAt);
+        assertNotStopped();
+        const remainingMs = expiresAt - Date.now();
+        if (remainingMs <= 0) {
+          throw qaGatewayDeadlineError();
         }
+        return await client.request(method, rpcParams ?? {}, {
+          expectFinal: opts?.expectFinal,
+          timeoutMs: remainingMs,
+        });
       } catch (error) {
         throw wrapError(error);
       }

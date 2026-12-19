@@ -1,4 +1,3 @@
-// Coordinates queue-media filesystem staging with durable SQLite ownership.
 import type { DeliveryQueueStateContext } from "../delivery-queue-sqlite.js";
 import { executeDeliveryQueueOperation } from "../delivery-queue-worker-store.js";
 import { generateSecureUuid } from "../secure-random.js";
@@ -13,14 +12,12 @@ export async function createDeliveryQueueMediaRetention(
   context?: DeliveryQueueStateContext,
 ): Promise<string> {
   const prepared = { id: generateSecureUuid(), enqueuedAt: Date.now() };
-  const preparedArtifacts = [...artifacts];
   return executeDeliveryQueueOperation(context, stateDir, {
     type: "deliveryQueue.createMediaRetention",
-    input: { artifacts: preparedArtifacts, entryKind, prepared },
+    input: { artifacts: [...artifacts], entryKind, prepared },
   });
 }
 
-/** Release a stage or recovery lease after its owner settles. */
 export async function cancelDeliveryQueueMediaRetention(
   id: string | undefined,
   stateDir?: string,
@@ -35,7 +32,6 @@ export async function cancelDeliveryQueueMediaRetention(
   });
 }
 
-/** Captures staging expiry and all media custody on the same connection. */
 export async function loadDeliveryQueueMediaRetentionSnapshot(
   params: { expireBeforeMs: number; stateDir?: string },
   context?: DeliveryQueueStateContext,

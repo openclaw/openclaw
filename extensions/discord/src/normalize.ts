@@ -1,9 +1,7 @@
-import { resolveAllowlistMatchByCandidates } from "openclaw/plugin-sdk/allow-from";
 import type { ChannelThreadingToolContext } from "openclaw/plugin-sdk/channel-contract";
 import { parseDiscordTarget } from "./target-parsing.js";
 
 export function normalizeDiscordMessagingTarget(raw: string): string | undefined {
-  // Default bare IDs to channels so routing is stable across tool actions.
   const target = parseDiscordTarget(raw, { defaultKind: "channel" });
   return target?.normalized;
 }
@@ -22,12 +20,6 @@ export function matchesDiscordToolContextTarget(params: {
   );
 }
 
-/**
- * Normalize a Discord outbound target for delivery. Bare numeric IDs are
- * prefixed with "channel:" to avoid the ambiguous-target error in
- * parseDiscordTarget, unless the ID is explicitly configured as an allowed DM
- * sender. All other formats pass through unchanged.
- */
 export function normalizeDiscordOutboundTarget(
   to?: string,
   allowFrom?: readonly string[],
@@ -42,10 +34,8 @@ export function normalizeDiscordOutboundTarget(
     };
   }
   if (/^\d+$/.test(trimmed)) {
-    if (allowFromContainsDiscordUserId(allowFrom, trimmed)) {
-      return { ok: true, to: `user:${trimmed}` };
-    }
-    return { ok: true, to: `channel:${trimmed}` };
+    const kind = allowFromContainsDiscordUserId(allowFrom, trimmed) ? "user" : "channel";
+    return { ok: true, to: `${kind}:${trimmed}` };
   }
   return { ok: true, to: trimmed };
 }
@@ -58,25 +48,15 @@ export function allowFromContainsDiscordUserId(
   if (!normalizedUserId) {
     return false;
   }
-  const normalizedAllowFrom = (allowFrom ?? [])
-    .map(normalizeAllowFromDiscordUserId)
-    .filter((entry): entry is string => Boolean(entry));
-  return resolveAllowlistMatchByCandidates({
-    allowList: normalizedAllowFrom,
-    candidates: [{ value: normalizedUserId, source: "id" }],
-  }).allowed;
+  return (allowFrom ?? []).map(normalizeAllowFromDiscordUserId).includes(normalizedUserId);
 }
 
 function normalizeAllowFromDiscordUserId(entry: string): string | undefined {
   const trimmed = entry.trim().toLowerCase();
-  if (!trimmed || trimmed === "*") {
-    return undefined;
-  }
   const mentionMatch = /^<@!?(\d+)>$/.exec(trimmed);
   if (mentionMatch) {
     return mentionMatch[1];
   }
-  // Accept both current and legacy allowFrom forms for Discord user IDs.
   return /^(?:(?:discord:)?user:|discord:)?(\d+)$/.exec(trimmed)?.[1];
 }
 

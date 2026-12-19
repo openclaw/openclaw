@@ -1,7 +1,7 @@
-import { registerListener } from "../../../src/shared/listeners.js";
+import { listen } from "../lib/reactive/listener.ts";
 import { webKitHostWindow } from "./native-webkit-bridge.ts";
 
-export type NativeNotificationsPermission = "granted" | "denied" | "notDetermined";
+type NativeNotificationsPermission = "granted" | "denied" | "notDetermined";
 
 type NativeNotificationTestOutcome =
   | { state: "pending" }
@@ -23,7 +23,6 @@ type NativeNotificationsWindow = Window & {
   __OPENCLAW_NATIVE_NOTIFICATIONS__?: unknown;
 };
 
-// Wire contract with the Mac app's dashboard bridge (DashboardWindowController+Notifications.swift).
 const NATIVE_NOTIFICATIONS_STATUS_EVENT = "openclaw:native-notifications-status";
 
 export type NativeNotificationsCapability = NonNullable<
@@ -69,50 +68,70 @@ export function createNativeNotificationsCapability() {
     permission: "unknown" as const,
     test: null,
   };
-  const listeners = new Set<(snapshot: NativeNotificationsSnapshot) => void>();
+  let render: ((snapshot: NativeNotificationsSnapshot) => void) | undefined;
+  let testCompletion: PromiseWithResolvers<NativeNotificationsSnapshot | undefined> | undefined;
+  let testAcknowledged = false;
 
   const publish = (next: NativeNotificationsSnapshot) => {
     snapshot = next;
-    for (const listener of listeners) {
-      listener(snapshot);
-    }
+    render?.(snapshot);
   };
   const handleStatus = (event: Event) => {
     const next = snapshotFrom((event as CustomEvent<unknown>).detail);
     if (next) {
       publish(next);
+      if (next.test?.state === "pending") {
+        testAcknowledged = true;
+      } else if (next.test && testAcknowledged) {
+        const completion = testCompletion;
+        testCompletion = undefined;
+        testAcknowledged = false;
+        completion?.resolve(next);
+      }
     }
   };
-  // Permission may change in System Settings while the app is backgrounded.
   const refreshStatus = () => postMessage({ type: "status" });
 
-  window.addEventListener(NATIVE_NOTIFICATIONS_STATUS_EVENT, handleStatus);
-  window.addEventListener("focus", refreshStatus);
+  const stops = [
+    listen(window, NATIVE_NOTIFICATIONS_STATUS_EVENT, handleStatus),
+    listen(window, "focus", refreshStatus),
+  ];
   refreshStatus();
 
   return {
     get snapshot() {
       return snapshot;
     },
-    subscribe: (listener: (snapshot: NativeNotificationsSnapshot) => void) =>
-      registerListener(listeners, listener),
+    subscribe(listener: (snapshot: NativeNotificationsSnapshot) => void) {
+      render = listener;
+      return () => {
+        render = undefined;
+      };
+    },
     requestPermission(this: void) {
       postMessage({ type: "request-permission" });
     },
     sendTest(this: void) {
-      if (snapshot.test?.state === "pending") {
-        return;
+      if (testCompletion) {
+        return testCompletion.promise;
       }
+      if (snapshot.test?.state === "pending") {
+        return undefined;
+      }
+      testCompletion = Promise.withResolvers();
+      testAcknowledged = false;
       publish({ ...snapshot, test: { state: "pending" } });
       postMessage({ type: "send-test" });
+      return testCompletion.promise;
     },
     backgroundSessionCompleted(this: void, completion: NativeBackgroundSessionCompletion) {
       postMessage({ type: "background-session-completed", ...completion });
     },
     dispose(this: void) {
-      window.removeEventListener(NATIVE_NOTIFICATIONS_STATUS_EVENT, handleStatus);
-      window.removeEventListener("focus", refreshStatus);
-      listeners.clear();
+      stops.forEach((stop) => stop());
+      render = undefined;
+      testCompletion?.resolve(undefined);
+      testCompletion = undefined;
     },
   };
 }

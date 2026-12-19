@@ -111,7 +111,6 @@ type PlacementRecordBase<TurnClaim extends PersistedTurnClaim | null> =
     createdAtMs: number;
     updatedAtMs: number;
     stateChangedAtMs: number;
-    /** Process-local UI projection; deliberately absent from SQLite. */
     workspaceResultConflict?: WorkerWorkspaceResultConflict;
   };
 
@@ -201,9 +200,7 @@ export function reportPlacementTransition(
   try {
     sessionChanges.emit({ agentId: placement.agentId, sessionKey: placement.sessionKey });
     observer?.(placement);
-  } catch {
-    // Reporting cannot overturn the durable placement transition.
-  }
+  } catch {}
 }
 
 export function projectWorkerSessionTurnClaim(
@@ -224,6 +221,21 @@ export function projectWorkerSessionTurnClaim(
           environmentId: record.environmentId,
           ownerEpoch: claim.ownerEpoch,
         },
+      }
+    : undefined;
+}
+
+export function projectPlacementTurnClaim(
+  record: Extract<WorkerSessionPlacementRecord, { state: "active" | "draining" }>,
+): WorkerSessionTurnClaim | undefined {
+  const claim = record.turnClaim;
+  return claim
+    ? {
+        sessionId: record.sessionId,
+        claimId: claim.claimId,
+        runId: claim.runId,
+        placementGeneration: claim.generation,
+        owner: placementTurnOwner(record),
       }
     : undefined;
 }

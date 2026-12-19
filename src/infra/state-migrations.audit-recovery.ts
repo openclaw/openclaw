@@ -6,6 +6,7 @@ import { syncDirectoryIfSupported } from "./directory-durability.js";
 import { writeFileWindowFully } from "./file-descriptor.js";
 import { FsSafeError, root as createFsSafeRoot } from "./fs-safe.js";
 import {
+  legacyAuditFileIdentitiesMatch,
   legacyAuditRawCheckpointsMatch,
   legacyAuditSourceGenerationKey,
   openLegacyAuditRawCheckpointStore,
@@ -44,8 +45,7 @@ function auditRecoveryJournalTargetsSnapshot(
   journal: Pick<ParsedAuditRecoveryRestoreJournal, "target">,
 ): boolean {
   return (
-    snapshot.dev === journal.target.dev &&
-    snapshot.ino === journal.target.ino &&
+    legacyAuditFileIdentitiesMatch(snapshot, journal.target) &&
     snapshot.rawBytes.length >= journal.target.size
   );
 }
@@ -75,10 +75,14 @@ export async function readLegacyAuditSourceSnapshot(
   root: AuditMigrationRoot,
   relativePath: string,
 ): Promise<LegacyAuditSourceSnapshot> {
-  const { buffer: rawBytes, stat } = await root.read(relativePath, { maxBytes: Infinity });
+  const {
+    buffer: rawBytes,
+    stat,
+    exactIdentity,
+  } = await root.read(relativePath, { maxBytes: Infinity });
   return {
-    dev: stat.dev,
-    ino: stat.ino,
+    dev: String(exactIdentity.dev),
+    ino: String(exactIdentity.ino),
     mtimeMs: stat.mtimeMs,
     size: rawBytes.length,
     raw: rawBytes.toString("utf8"),
@@ -112,7 +116,8 @@ export async function readLegacyAuditSourcePrefixSnapshotForBackup(
       throw new Error("legacy audit source was truncated while backup was reading it");
     }
     const after = await opened.handle.stat();
-    if (before.dev !== after.dev || before.ino !== after.ino || after.size < before.size) {
+    const afterExact = fs.fstatSync(opened.handle.fd, { bigint: true });
+    if (exact.dev !== afterExact.dev || exact.ino !== afterExact.ino || after.size < before.size) {
       throw new Error("legacy audit source changed other than by append during backup");
     }
     if (identity && linkedPeer) {
@@ -125,8 +130,8 @@ export async function readLegacyAuditSourcePrefixSnapshotForBackup(
       }
     }
     const checkpoint = {
-      dev: before.dev,
-      ino: before.ino,
+      dev: String(exact.dev),
+      ino: String(exact.ino),
       mtimeMs: before.mtimeMs,
       size: before.size,
     };
@@ -202,10 +207,6 @@ function createAuditRecoveryScrubPattern(): Buffer {
 }
 
 function buildScrubbedAuditRecoveryContent(rawBytes: Buffer, scrubPattern: Buffer): Buffer {
-  // The readable sanitized sibling owns migrated history. This same-inode file
-  // is only an append landing pad for predecessor writers, so blank the complete
-  // fixed-size prefix and checkpoint it with zero records. Leading whitespace is
-  // valid before any late JSONL row and preserves an open O_APPEND offset.
   return Buffer.alloc(rawBytes.length, scrubPattern);
 }
 
@@ -260,18 +261,13 @@ async function advanceAuditRecoveryWrite(params: {
   desiredContent: Buffer;
   handle: Awaited<ReturnType<AuditMigrationRoot["openWritable"]>>["handle"];
 }): Promise<AuditRecoveryProgress> {
-  let progress = params.progress;
-  if (progress.pendingEnd > progress.committedBytes) {
-    progress = await reconcileAuditRecoveryPendingWrite(params);
-  }
+  let progress = { ...params.progress };
   while (progress.committedBytes < progress.extentBytes) {
     const end = Math.min(
       progress.committedBytes + AUDIT_RECOVERY_WRITE_CHUNK_BYTES,
       progress.extentBytes,
     );
-    // Commit intent before target bytes. A crash can leave any prefix of this
-    // range changed; pendingEnd lets recovery finish it without guessing.
-    progress = { ...progress, pendingEnd: end };
+    progress.pendingEnd = end;
     await writeAuditRecoveryProgress({ ...params, progress });
     progress = await reconcileAuditRecoveryPendingWrite({ ...params, progress });
   }
@@ -384,8 +380,6 @@ export async function restoreInterruptedAuditRecoveryArchive(params: {
       completedCheckpoint.size === journal.sourceRaw.length &&
       auditRecoveryCheckpointPrefixMatches(currentSnapshot, completedCheckpoint)
     ) {
-      // Checkpoint commit won the crash race; the restore journal is stale and
-      // must not roll the already-checkpointed sanitized inode backward.
       await finalizeLegacyAuditRecoveryArchive(params);
       return true;
     }
@@ -396,8 +390,10 @@ export async function restoreInterruptedAuditRecoveryArchive(params: {
       });
       const verification = await readLegacyAuditSourceSnapshot(params.root, params.relativePath);
       if (
-        writable.stat.dev !== verification.dev ||
-        writable.stat.ino !== verification.ino ||
+        !legacyAuditFileIdentitiesMatch(
+          { dev: String(writable.exactIdentity.dev), ino: String(writable.exactIdentity.ino) },
+          verification,
+        ) ||
         !auditRecoveryJournalTargetsSnapshot(verification, journal) ||
         !auditRecoveryStateMatchesJournal({
           current: verification.rawBytes,
@@ -507,7 +503,14 @@ export async function scrubLegacyAuditRecoveryArchive(params: {
   }
   try {
     await using opened = writable;
-    if (!legacyAuditRawCheckpointsMatch(params.expectedSnapshot, opened.stat)) {
+    if (
+      !legacyAuditRawCheckpointsMatch(params.expectedSnapshot, {
+        dev: String(opened.exactIdentity.dev),
+        ino: String(opened.exactIdentity.ino),
+        mtimeMs: opened.stat.mtimeMs,
+        size: opened.stat.size,
+      })
+    ) {
       params.warnings.push(
         `Skipped scrubbing changed ${params.label} legacy recovery archive; rerun openclaw doctor --fix`,
       );
@@ -582,9 +585,10 @@ export async function recordLegacyAuditRawCheckpoint(params: {
     let checkpoint: LegacyAuditRawCheckpoint;
     try {
       const stat = await opened.handle.stat();
+      const exact = fs.fstatSync(opened.handle.fd, { bigint: true });
       checkpoint = {
-        dev: stat.dev,
-        ino: stat.ino,
+        dev: String(exact.dev),
+        ino: String(exact.ino),
         mtimeMs: stat.mtimeMs,
         size: stat.size,
         phase: params.phase,

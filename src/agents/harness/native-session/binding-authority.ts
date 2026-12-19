@@ -1,4 +1,3 @@
-import type { ReplyToolAuthorityPreparation } from "../../../auto-reply/reply/reply-run-registry.contracts.js";
 import { loadSessionEntryReadOnly } from "../../../config/sessions/session-accessor.js";
 import {
   captureNativeSessionEntryCurrentRead,
@@ -13,9 +12,11 @@ import {
   withSessionEntryReadOnlyInWorker,
   withSessionEntriesFromStoresInWorker,
 } from "../../../config/sessions/session-entry-read-runtime.js";
-import type {
-  PreparedSessionSourceAuthority,
-  SessionSourceAssertion,
+import {
+  composeSessionSourceAssertion,
+  type PreparedSessionSourceAuthority,
+  type PreparedSessionSourceAssertion,
+  type SessionSourceAssertion,
 } from "../../../config/sessions/session-source-authority.js";
 import {
   assertSessionStoreReadCandidate,
@@ -29,7 +30,9 @@ import {
 } from "../../../config/sessions/store-entry.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import { readDatabasePathIdentitySync } from "../../../infra/sqlite-worker-identity.js";
+import { warnPluginSdkDeprecation } from "../../../plugins/sdk-deprecation.js";
 import { isIncognitoSessionKey } from "../../../routing/session-key.js";
+import type { ReplyToolAuthorityPreparation } from "../../../sessions/session-controller.contracts.js";
 import {
   capturePreparedToolAuthorityReads,
   type PreparedToolAuthorityRead,
@@ -50,7 +53,6 @@ export type NativeSessionBindingLineage = {
   createSupersededError: (sessionId: string) => Error;
 };
 
-/** A fresh lineage read owns custody only through the synchronous effect admission. */
 export type NativeSessionBindingWithCurrent = <T>(consume: () => T) => Promise<T>;
 type NativePreparedPolicy = ReplyToolAuthorityPreparation & {
   onRefused?: (error: unknown) => "discarded";
@@ -60,11 +62,48 @@ type CapturedNativePolicy = {
   reads: PreparedToolAuthorityRead[];
   assertCompatibility?: () => void;
 };
+
+async function captureNativePolicies(
+  preparations: readonly NativePreparedPolicy[],
+  assertCurrent?: () => void,
+): Promise<CapturedNativePolicy[]> {
+  const policies: CapturedNativePolicy[] = [];
+  for (const preparation of preparations) {
+    assertCurrent?.();
+    try {
+      policies.push({ preparation, ...(await capturePreparedToolAuthorityReads(preparation)) });
+    } catch (error) {
+      if (preparation.onRefused?.(error) !== "discarded") {
+        throw error;
+      }
+    }
+  }
+  return policies;
+}
+
+function assertLegacyNativePolicies(policies: readonly CapturedNativePolicy[]): void {
+  const survivors: CapturedNativePolicy[] = [];
+  for (const policy of policies) {
+    try {
+      policy.preparation.assertCurrent();
+      survivors.push(policy);
+    } catch (error) {
+      if (policy.preparation.onRefused?.(error) !== "discarded") {
+        throw error;
+      }
+    }
+  }
+  for (const policy of survivors) {
+    assertLegacyPreparedToolAuthority(policy.preparation, policy.reads);
+  }
+  for (const policy of survivors) {
+    policy.preparation.assertCurrent();
+  }
+}
+
 export type NativeSessionBindingAuthority = {
   readonly lineage: readonly NativeSessionBindingLineage[];
-  /** Cancellation and lifecycle only; durable authority is acquired through withCurrent. */
   assertCurrent: () => void;
-  /** For shipped synchronous capabilities that cannot await worker admission. */
   assertLegacyCurrent: SessionSourceAssertion;
   withCurrent: NativeSessionBindingWithCurrent;
   withPreparedCurrent?: <T>(
@@ -76,6 +115,84 @@ export type NativeSessionBindingAuthority = {
     sessionEntryCurrent?: SessionEntriesCurrentCheck;
   }>;
 };
+
+export type PreparedNativeSessionBindingAuthority = NativeSessionBindingAuthority & {
+  readonly prepared: {
+    source: PreparedSessionSourceAssertion;
+    entryChecks: readonly SessionEntryCurrentCheck[];
+  };
+  withLiveness(assertCurrent: () => void): PreparedNativeSessionBindingAuthority;
+};
+
+export function createNativeSessionBindingScope(
+  assertCurrent: () => void,
+): PreparedNativeSessionBindingAuthority {
+  return createPreparedNativeSessionBindingAuthority({
+    lineage: [],
+    source: composeSessionSourceAssertion([]),
+    entryChecks: [],
+    assertCurrent,
+  });
+}
+
+export function createPreparedNativeSessionBindingAuthority(params: {
+  lineage: readonly NativeSessionBindingLineage[];
+  source: PreparedSessionSourceAssertion;
+  entryChecks: readonly SessionEntryCurrentCheck[];
+  assertCurrent: () => void;
+}): PreparedNativeSessionBindingAuthority {
+  const { lineage, source, entryChecks, assertCurrent } = params;
+  const assertLegacyCurrent = composeSessionSourceAssertion([source], (assertSource) => {
+    assertCurrent();
+    assertSource();
+  });
+  return {
+    lineage,
+    prepared: { source, entryChecks },
+    assertCurrent: assertLegacyCurrent,
+    assertLegacyCurrent,
+    withLiveness: (next) =>
+      createPreparedNativeSessionBindingAuthority({ ...params, assertCurrent: next }),
+    async withCurrent(consume) {
+      assertLegacyCurrent();
+      return consume();
+    },
+    async withPreparedCurrent(consume, preparations) {
+      assertCurrent();
+      const policies = await captureNativePolicies(preparations);
+      if (policies.some((policy) => policy.assertCompatibility)) {
+        return withSessionEntriesFromStoresInWorker([], () => {
+          assertLegacyNativePolicies(policies);
+          assertLegacyCurrent();
+          return consume();
+        });
+      }
+      return readNativeSessionBindingEntries(
+        [],
+        () => {
+          assertLegacyCurrent();
+          return consume();
+        },
+        policies,
+      );
+    },
+    async prepareMutation() {
+      assertLegacyCurrent();
+      return {
+        assertCurrent: assertLegacyCurrent,
+        sessionEntryCurrent: entryChecks.length
+          ? {
+              sources: entryChecks.map((check) => check.source),
+              assertCurrent: (entries) => {
+                assertCurrent();
+                entryChecks.forEach((check, index) => check.assertCurrent(entries[index]));
+              },
+            }
+          : undefined,
+      };
+    },
+  };
+}
 
 export function readNativeSessionBindingEntries<T>(
   reads: readonly NativeSessionBindingRead[],
@@ -89,11 +206,9 @@ export function readNativeSessionBindingEntries<T>(
     left.sessionKey === right.sessionKey &&
     left.storePath === right.storePath &&
     left.env === right.env;
-  // Share row observations, not lineage assertions or their lifecycle guards.
   const unique = reads.filter(
     (read, index) => reads.findIndex((candidate) => sameRead(candidate, read)) === index,
   );
-  // Pin process-owned incarnations before any durable read yields.
   const native = new Map(
     unique
       .filter((read) => isIncognitoSessionKey(read.sessionKey))
@@ -156,7 +271,6 @@ export function readNativeSessionBindingEntries<T>(
           }
         }
       }
-      // Refusal callbacks can revoke earlier survivors; recheck them before the effect.
       for (const assertPolicyCurrent of finalPolicyChecks) {
         assertPolicyCurrent();
       }
@@ -171,7 +285,20 @@ export function readNativeSessionBindingEntries<T>(
   );
 }
 
+/** @deprecated Use createPreparedNativeSessionBindingAuthority with retained lineage or createNativeSessionBindingScope; removed in the first January 2027 stable release, after the final compatibility day 2026-12-31. */
 export function createNativeSessionBindingAuthority(
+  lineage: readonly NativeSessionBindingLineage[],
+  assertCurrent: () => void,
+): NativeSessionBindingAuthority {
+  warnPluginSdkDeprecation({
+    family: "native-session-binding",
+    method: "createNativeSessionBindingAuthority",
+    replacement: "createPreparedNativeSessionBindingAuthority or createNativeSessionBindingScope",
+  });
+  return createNativeSessionBindingAuthorityInternal(lineage, assertCurrent);
+}
+
+export function createNativeSessionBindingAuthorityInternal(
   lineage: readonly NativeSessionBindingLineage[],
   assertCurrent: () => void,
 ): NativeSessionBindingAuthority {
@@ -246,45 +373,13 @@ export function createNativeSessionBindingAuthority(
           }
         };
       });
-      const policies: CapturedNativePolicy[] = [];
-      for (const preparation of preparations) {
-        assertCurrent();
-        try {
-          policies.push({
-            preparation,
-            ...(await capturePreparedToolAuthorityReads(preparation)),
-          });
-        } catch (error) {
-          if (preparation.onRefused?.(error) !== "discarded") {
-            throw error;
-          }
-        }
-      }
+      const policies = await captureNativePolicies(preparations, assertCurrent);
       for (const check of sources) {
         check();
       }
       if (policies.some((policy) => policy.assertCompatibility)) {
-        // Released synchronous policies may read this same database. Keep their
-        // complete final check outside worker grants, with no await before the effect.
         return withSessionEntriesFromStoresInWorker([], () => {
-          const survivors: CapturedNativePolicy[] = [];
-          for (const policy of policies) {
-            try {
-              policy.preparation.assertCurrent();
-              survivors.push(policy);
-            } catch (error) {
-              if (policy.preparation.onRefused?.(error) !== "discarded") {
-                throw error;
-              }
-            }
-          }
-          // A late compatibility refusal rejects the whole undispatched batch.
-          for (const policy of survivors) {
-            assertLegacyPreparedToolAuthority(policy.preparation, policy.reads);
-          }
-          for (const policy of survivors) {
-            policy.preparation.assertCurrent();
-          }
+          assertLegacyNativePolicies(policies);
           for (const check of sources) {
             check();
           }
@@ -382,6 +477,7 @@ export function createNativeSessionBindingAuthority(
         sessionEntryCurrent: restriction,
         sessionSource: {
           assertCurrent: assertMutationCurrent,
+          assertPreparedCurrent: assertCurrent,
           checks: sourceChecks,
           nativeSource: nativeChecks.length > 0,
         },
@@ -390,6 +486,7 @@ export function createNativeSessionBindingAuthority(
     assertLegacyCurrent,
   } satisfies NativeSessionBindingAuthority;
   Object.assign(authority.assertLegacyCurrent, {
+    nativeSource: lineage.some(({ read }) => isIncognitoSessionKey(read.sessionKey)),
     prepareSessionSource: async () => (await authority.prepareMutation()).sessionSource,
   });
   return authority;
@@ -409,15 +506,42 @@ function readNativeBindingLineage(
   return { sessionId: entry.sessionId, previousSessionId };
 }
 
-/** Batch every owner into one retained read rather than nesting writer admissions. */
-export function combineNativeSessionBindingAuthority(
-  ...authorities: readonly (NativeSessionBindingAuthority | undefined)[]
-): NativeSessionBindingAuthority {
+export function combinePreparedNativeSessionBindingAuthority(
+  ...authorities: readonly (PreparedNativeSessionBindingAuthority | undefined)[]
+): PreparedNativeSessionBindingAuthority {
   const present = [...new Set(authorities.filter((authority) => authority !== undefined))];
   if (present.length === 1) {
     return present[0]!;
   }
-  return createNativeSessionBindingAuthority(
+  return createPreparedNativeSessionBindingAuthority({
+    lineage: present.flatMap(({ lineage }) => lineage),
+    source: composeSessionSourceAssertion(present.map(({ prepared }) => prepared.source)),
+    entryChecks: present.flatMap(({ prepared }) => prepared.entryChecks),
+    assertCurrent: () => {
+      for (const authority of present) {
+        authority.assertCurrent();
+      }
+    },
+  });
+}
+
+/** @deprecated Use combinePreparedNativeSessionBindingAuthority; removed in the first January 2027 stable release, after the final compatibility day 2026-12-31. */
+export function combineNativeSessionBindingAuthority(
+  ...authorities: readonly (NativeSessionBindingAuthority | undefined)[]
+): NativeSessionBindingAuthority {
+  warnPluginSdkDeprecation({
+    family: "native-session-binding",
+    method: "combineNativeSessionBindingAuthority",
+    replacement: "combinePreparedNativeSessionBindingAuthority",
+  });
+  return combineNativeSessionBindingAuthorityInternal(...authorities);
+}
+
+export function combineNativeSessionBindingAuthorityInternal(
+  ...authorities: readonly (NativeSessionBindingAuthority | undefined)[]
+): NativeSessionBindingAuthority {
+  const present = [...new Set(authorities.filter((authority) => authority !== undefined))];
+  return createNativeSessionBindingAuthorityInternal(
     present.flatMap(({ lineage }) => lineage),
     () => {
       for (const authority of present) {

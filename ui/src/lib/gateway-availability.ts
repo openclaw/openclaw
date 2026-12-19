@@ -16,20 +16,10 @@ export function isAgentDatabaseInspectionPendingError(error: unknown): boolean {
   );
 }
 
-/** Replayable reads back off while respecting the server's minimum wait. */
 export function resolveGatewayReadRetryDelayMs(error: unknown, attempt = 0): number {
   const backoff = Math.min(500 * 2 ** Math.min(attempt, 4), 5_000);
   const hint = error instanceof GatewayProtocolRequestError ? error.retryAfterMs : undefined;
   return typeof hint === "number" && Number.isFinite(hint) ? Math.max(hint, backoff) : backoff;
-}
-
-function isGatewayUnavailableError(error: unknown): boolean {
-  return (
-    (error instanceof GatewayProtocolRequestError &&
-      (isGatewaySuspendUnavailableError(error) || isGatewayRestartUnavailableError(error))) ||
-    isRetryableGatewayStartupUnavailableError(error) ||
-    isAgentDatabaseInspectionPendingError(error)
-  );
 }
 
 export function isGatewayAvailable(
@@ -50,7 +40,10 @@ export function isAwaitingGatewayFailure(
     | undefined,
 ): boolean {
   return (
-    isGatewayUnavailableError(error) ||
+    (error instanceof GatewayProtocolRequestError &&
+      (isGatewaySuspendUnavailableError(error) || isGatewayRestartUnavailableError(error))) ||
+    isRetryableGatewayStartupUnavailableError(error) ||
+    isAgentDatabaseInspectionPendingError(error) ||
     (!(error instanceof GatewayProtocolRequestError) &&
       snapshot != null &&
       !isGatewayAvailable(snapshot))

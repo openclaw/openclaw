@@ -1,4 +1,6 @@
 import { ErrorCodes, type ErrorShape } from "../../../packages/gateway-protocol/src/index.js";
+import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { registerChatAbortController } from "../chat-abort.js";
 import { errorShapeFromError } from "../error-shape.js";
@@ -14,23 +16,34 @@ import {
 } from "./agent-run-user-turn.js";
 import type { AgentTurnContext, AgentTurnPrincipal } from "./types.js";
 
-/** Keep owner-provided policy failures intact across every preaccept preparation phase. */
 export function resolveAgentRunAdmissionError(
   code: Parameters<typeof errorShapeFromError>[0],
   error: unknown,
 ): ErrorShape {
   return error instanceof SessionMutationAuthorizationChangedError
     ? error.error
-    : errorShapeFromError(code, error);
+    : error instanceof PreparedModelRuntimePublicationSupersededError
+      ? errorShapeFromError(ErrorCodes.UNAVAILABLE, error, {
+          message: "Model runtime changed before this turn started. Retry the request.",
+          retryable: true,
+          retryAfterMs: 0,
+        })
+      : errorShapeFromError(code, error);
 }
 
-/** Join rejected input and preaccept cleanup without losing either failure. */
 export async function releaseFailedAgentRunAdmission(
   userTurn: PreparedAgentRunUserTurn,
   error: unknown,
   cleanupPreaccept: () => Promise<void>,
+  signal: AbortSignal,
+  accepted: boolean,
 ): Promise<never> {
-  const failure = await releasePreparedAgentRunUserTurnAfterFailure(userTurn, error, "interrupted");
+  const failure = await releasePreparedAgentRunUserTurnAfterFailure(
+    userTurn,
+    error,
+    signal,
+    accepted,
+  );
   try {
     await cleanupPreaccept();
   } catch (cleanupError) {
@@ -43,14 +56,13 @@ export async function releaseFailedAgentRunAdmission(
   throw failure;
 }
 
-/** Revalidate the same prepared admission after each asynchronous preparation step. */
 export function createAgentRunAdmissionRevalidator(options: {
   source: {
     context: AgentTurnContext;
     getOwnedAgentDedupeKeys: () => readonly string[];
     admissionAgentId: () => string | undefined;
     runId: string;
-    assertGatewayWorkAdmissionAllowed: () => void;
+    assertGatewayWorkAdmissionAllowed: () => SessionEntry | undefined;
     client: AgentTurnPrincipal | null;
     cfg: OpenClawConfig;
     resolvedSessionKey?: string;
@@ -77,14 +89,13 @@ export function createAgentRunAdmissionRevalidator(options: {
         keys: params.getOwnedAgentDedupeKeys(),
         agentId: params.admissionAgentId(),
         runId: params.runId,
-        stopReason: activeRunAbort.entry?.abortStopReason ?? "rpc",
+        stopReason: activeRunAbort.entry?.adapter.abortStopReason ?? "rpc",
       });
     }
   };
   return (userTurn?: PreparedAgentRunUserTurn): true | Promise<undefined> => {
-    const disposition = parentResume ? "cancelled" : "interrupted";
     try {
-      params.assertGatewayWorkAdmissionAllowed();
+      const sessionEntry = params.assertGatewayWorkAdmissionAllowed();
       if (parentResume) {
         if (params.client?.internal?.syntheticClient !== true) {
           throw new Error("Task resume requires trusted in-process admission.");
@@ -94,12 +105,17 @@ export function createAgentRunAdmissionRevalidator(options: {
           resume: parentResume,
           sessionKey: params.resolvedSessionKey,
           sessionId: params.getAdmittedSessionId(),
+          sessionLifecycleRevision: sessionEntry?.lifecycleRevision,
         });
       }
     } catch (err) {
       return (async () => {
         const failure = userTurn
-          ? await releasePreparedAgentRunUserTurnAfterFailure(userTurn, err, disposition)
+          ? await releasePreparedAgentRunUserTurnAfterFailure(
+              userTurn,
+              err,
+              activeRunAbort.controller.signal,
+            )
           : err;
         if (failure === err) {
           publishAborted();
@@ -113,9 +129,14 @@ export function createAgentRunAdmissionRevalidator(options: {
     return (async () => {
       try {
         if (userTurn) {
-          await releasePreparedAgentRunUserTurn(userTurn, disposition);
+          await releasePreparedAgentRunUserTurn(
+            userTurn,
+            "cancelled",
+            activeRunAbort.controller.signal,
+            undefined,
+            false,
+          );
         }
-        // Abort replay must not publish before pending input has durably settled.
         publishAborted();
         params.assertGatewayWorkAdmissionAllowed();
       } catch (error) {

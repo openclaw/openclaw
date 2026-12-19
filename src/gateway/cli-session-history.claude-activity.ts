@@ -5,8 +5,8 @@ import {
   decodeClaudeCliProjectEntry,
   parseClaudeCliHistoryEntry,
   resolveClaudeCliPromptTextCandidates,
-  type ClaudeCliProjectEntry,
 } from "./cli-session-history.claude.js";
+import type { ClaudeCliProjectEntry } from "./cli-session-history.claude.types.js";
 
 export type ClaudeCliHistoryLineClassification = {
   humanTurn: boolean;
@@ -45,7 +45,7 @@ function classifyClaudeCliHistoryEntry(params: {
     new Map(),
     { reseedMode: "preserve" },
   );
-  if (parsed?.role !== "user") {
+  if (parsed?.role !== "user" || parsed.display === false) {
     return { humanTurn: false };
   }
   const occurredAt = parseDateStringTimestampMs(entry.timestamp);
@@ -56,7 +56,6 @@ function classifyClaudeCliHistoryEntry(params: {
   };
 }
 
-/** Classifies one native JSONL row through the same filters used by history import. */
 export function classifyClaudeCliHistoryLine(params: {
   line: string;
   cliSessionId: string;
@@ -71,7 +70,6 @@ export function classifyClaudeCliHistoryLine(params: {
   return classifyClaudeCliHistoryEntry({ ...params, entry });
 }
 
-/** Applies native history filters to an already-decoded catalog user message. */
 export function classifyClaudeCliHistoryMessage(params: {
   content: unknown;
   timestamp?: unknown;

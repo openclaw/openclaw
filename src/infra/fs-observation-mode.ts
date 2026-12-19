@@ -1,4 +1,5 @@
-/** Preserve operator polling overrides while letting fs-safe choose the native backend. */
+export const FS_RECONCILE_MS = 5 * 60_000;
+
 export function resolveFsObservationMode(env: NodeJS.ProcessEnv = process.env): "auto" | "poll" {
   const value = env.CHOKIDAR_USEPOLLING?.toLowerCase();
   return value && value !== "false" && value !== "0" ? "poll" : "auto";

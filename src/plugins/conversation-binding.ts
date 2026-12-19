@@ -4,12 +4,21 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 import { getChannelPlugin, normalizeChannelId } from "../channels/plugins/index.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import {
+  expectedCurrentSessionBinding,
+  type CurrentSessionBindingExpectation,
+} from "../infra/outbound/session-binding-native-selection.js";
 import { buildChannelAccountKey } from "../infra/outbound/session-binding-normalization.js";
 import {
   getSessionBindingService,
   type ConversationRef,
   type SessionBindingScope,
 } from "../infra/outbound/session-binding-service.js";
+import type {
+  SessionBindingBindInput,
+  SessionBindingRecord,
+  SessionBindingUnbindInput,
+} from "../infra/outbound/session-binding.types.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { isPluginOwnedBindingMetadata } from "./conversation-binding-metadata.js";
 import {
@@ -39,8 +48,6 @@ import { getActivePluginRegistry } from "./runtime.js";
 const log = createSubsystemLogger("plugins/binding");
 
 const PLUGIN_BINDING_CUSTOM_ID_PREFIX = "pluginbind";
-// Runtime plugin conversation bindings are approval-driven and distinct from
-// configured channel bindings compiled from config.
 type PluginBindingApprovalDecision = PluginConversationBindingResolutionDecision;
 
 type PluginBindingConversation = PluginConversationBindingResolvedEvent["request"]["conversation"];
@@ -202,9 +209,9 @@ function withConversationBindingContext(
   };
 }
 
-function resolvePluginConversationBindingState(conversation: PluginBindingConversation) {
+async function resolvePluginConversationBindingState(conversation: PluginBindingConversation) {
   const ref = toConversationRef(conversation);
-  const record = getSessionBindingService().resolveByConversation(ref);
+  const record = await getSessionBindingService().resolveByConversationAsync(ref);
   const binding = toPluginConversationBinding(record);
   return {
     ref,
@@ -213,11 +220,11 @@ function resolvePluginConversationBindingState(conversation: PluginBindingConver
   };
 }
 
-function resolveOwnedPluginConversationBinding(params: {
+async function resolveOwnedPluginConversationBinding(params: {
   pluginRoot: string;
   conversation: PluginBindingConversation;
-}): PluginConversationBinding | null {
-  const state = resolvePluginConversationBindingState(params.conversation);
+}): Promise<PluginConversationBinding | null> {
+  const state = await resolvePluginConversationBindingState(params.conversation);
   if (!state.binding || state.binding.pluginRoot !== params.pluginRoot) {
     return null;
   }
@@ -232,6 +239,7 @@ export async function bindConversationNow(params: {
   detachHint?: string;
   data?: Record<string, unknown>;
   bindingAttemptId?: string;
+  expectedBinding?: SessionBindingRecord | null;
   assertCurrent?: () => void;
 }): Promise<PluginConversationBinding> {
   const assertCurrent = params.assertCurrent;
@@ -244,7 +252,8 @@ export async function bindConversationNow(params: {
       accountId: ref.accountId,
       conversationId: ref.conversationId,
     });
-  const record = await getSessionBindingService().bind({
+  const bindingInput: SessionBindingBindInput & CurrentSessionBindingExpectation = {
+    [expectedCurrentSessionBinding]: params.expectedBinding,
     targetSessionKey,
     targetKind: "session",
     conversation: ref,
@@ -260,7 +269,8 @@ export async function bindConversationNow(params: {
       data: normalizeBindingData(params.data),
       bindingAttemptId: normalizeOptionalString(params.bindingAttemptId),
     },
-  });
+  };
+  const record = await getSessionBindingService().bind(bindingInput);
   const binding = toPluginConversationBinding(record);
   if (!binding) {
     throw new Error("plugin binding was created without plugin metadata");
@@ -310,7 +320,6 @@ export function buildPluginBindingErrorText(binding: PluginConversationBinding):
 
 function buildPluginBindingFallbackNoticeKey(bindingId: string, scope: SessionBindingScope) {
   const normalized = bindingId.trim();
-  // Adapter binding IDs are local to their channel/account, just like mutations.
   return normalized ? JSON.stringify([buildChannelAccountKey(scope), normalized]) : normalized;
 }
 
@@ -387,7 +396,7 @@ export function parsePluginBindingApprovalCustomId(
 }
 
 function pluginBindingOwnershipConflict(
-  state: ReturnType<typeof resolvePluginConversationBindingState>,
+  state: Awaited<ReturnType<typeof resolvePluginConversationBindingState>>,
   pluginRoot: string,
 ): string | undefined {
   if (state.record && !state.binding) {
@@ -422,7 +431,8 @@ export async function requestPluginConversationBinding(params: {
     };
     assertBindingCurrent();
     const conversation = normalizeConversation(requestParams.conversation);
-    let state = resolvePluginConversationBindingState(conversation);
+    let state = await resolvePluginConversationBindingState(conversation);
+    assertBindingCurrent();
     const initialConflict = pluginBindingOwnershipConflict(state, requestParams.pluginRoot);
     if (initialConflict) {
       return { status: "error", message: initialConflict };
@@ -436,7 +446,8 @@ export async function requestPluginConversationBinding(params: {
         });
     assertBindingCurrent();
     if (!state.binding) {
-      state = resolvePluginConversationBindingState(conversation);
+      state = await resolvePluginConversationBindingState(conversation);
+      assertBindingCurrent();
       const conflict = pluginBindingOwnershipConflict(state, requestParams.pluginRoot);
       if (conflict) {
         return { status: "error", message: conflict };
@@ -449,7 +460,8 @@ export async function requestPluginConversationBinding(params: {
         summary: requestParams.binding?.summary,
         detachHint: requestParams.binding?.detachHint,
         data: requestParams.binding?.data,
-        ...(assertCallerCurrent ? { assertCurrent: assertBindingCurrent } : {}),
+        expectedBinding: state.record,
+        ...(assertCallerCurrent ? { assertCurrent: assertCallerCurrent } : {}),
       });
       logPluginBindingLifecycleEvent({
         event: state.binding ? "auto-refresh" : "auto-approved",
@@ -460,7 +472,6 @@ export async function requestPluginConversationBinding(params: {
     }
 
     const request: PendingPluginBindingRequest = {
-      // Keep approval ids compact so Telegram callback_data stays under its 64-byte limit.
       id: crypto.randomBytes(9).toString("base64url"),
       pluginId: requestParams.pluginId,
       pluginName: requestParams.pluginName,
@@ -500,15 +511,18 @@ export async function detachPluginConversationBinding(params: {
   pluginRoot: string;
   conversation: PluginBindingConversation;
 }): Promise<{ removed: boolean }> {
-  const binding = resolveOwnedPluginConversationBinding(params);
-  if (!binding) {
+  const state = await resolvePluginConversationBindingState(params.conversation);
+  const binding = state.binding;
+  if (!binding || binding.pluginRoot !== params.pluginRoot) {
     return { removed: false };
   }
-  await getSessionBindingService().unbind({
+  const unbindInput: SessionBindingUnbindInput & CurrentSessionBindingExpectation = {
+    [expectedCurrentSessionBinding]: state.record,
     bindingId: binding.bindingId,
     reason: "plugin-detach",
     scope: binding,
-  });
+  };
+  await getSessionBindingService().unbind(unbindInput);
   logPluginBindingLifecycleEvent({
     event: "detached",
     identity: binding,
@@ -551,17 +565,17 @@ export async function resolvePluginConversationBindingApproval(params: {
         approvedAt: Date.now(),
       });
       assertCurrent();
-      const conflict = pluginBindingOwnershipConflict(
-        resolvePluginConversationBindingState(request.conversation),
-        request.pluginRoot,
-      );
-      if (conflict) {
-        throw new Error(conflict);
-      }
+    }
+    const state = await resolvePluginConversationBindingState(request.conversation);
+    assertCurrent();
+    const conflict = pluginBindingOwnershipConflict(state, request.pluginRoot);
+    if (conflict) {
+      throw new Error(conflict);
     }
     const binding = await bindConversationNow({
       identity: request,
       conversation: request.conversation,
+      expectedBinding: state.record,
       summary: request.summary,
       detachHint: request.detachHint,
       data: request.data,
@@ -590,7 +604,6 @@ export async function resolvePluginConversationBindingApproval(params: {
 function dispatchPluginConversationBindingResolved(
   params: PluginConversationBindingResolvedEvent & { request: PendingPluginBindingRequest },
 ): void {
-  // Keep platform interaction acks fast even if the plugin does slow post-bind work.
   queueMicrotask(() => {
     void notifyPluginConversationBindingResolved(params).catch((error: unknown) => {
       log.warn(`plugin binding resolved dispatch failed: ${String(error)}`);

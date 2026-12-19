@@ -17,6 +17,7 @@ export type UserProfileAvatarInspection = {
   profile: UserProfile | undefined;
   hasAvatar: boolean;
   avatar?: Omit<UserProfileAvatar, "bytes"> & { byteLength: number };
+  githubAvatarUrl?: string;
   emails: string[];
 };
 
@@ -31,10 +32,6 @@ export type UserProfileAvatarReadCommand =
       profileId: string;
       expected: UserProfileAvatarRepresentation;
     };
-
-export type UserProfileAvatarReadReply =
-  | { type: "userProfiles.avatar.inspect"; inspection: UserProfileAvatarInspection }
-  | { type: "userProfiles.avatar.read"; avatar: UserProfileAvatar | undefined };
 
 export type UserProfileAvatarAdmission = { kind: "profile-avatar"; before: ProfileDisplayRow };
 

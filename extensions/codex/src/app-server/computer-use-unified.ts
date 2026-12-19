@@ -1,13 +1,12 @@
-/** Materializes the desktop-owned unified MCP template for an isolated Computer Use home. */
 import { constants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { asOptionalRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { ensureCodexComputerUseSharedPluginCache } from "./computer-use-cache.js";
 import type { ResolvedCodexComputerUseConfig } from "./config.js";
 import type { MacOSDesktopCodexAppPathCandidate } from "./desktop-app-paths.js";
-import { readCodexDesktopArtifactTreeFingerprint } from "./desktop-generation-fingerprint.js";
+import { readMacOSDesktopGenerationFingerprint } from "./desktop-generation-fingerprint.js";
 
 export const UNIFIED_COMPUTER_USE_PLUGIN = "unified-computer-use";
 const UNIFIED_SERVER = "cua_repl";
@@ -20,12 +19,12 @@ export type CodexUnifiedComputerUseRuntime = {
   mcp: Record<string, unknown>;
 };
 
-/** The selected desktop distribution owns both the plugin and its executable dependencies. */
 export async function resolveCodexUnifiedComputerUseRuntime(
   candidate: MacOSDesktopCodexAppPathCandidate,
   codexHome: string,
   requestedPluginName?: string,
   requestedServerName?: string,
+  desktopFingerprint?: string,
 ): Promise<CodexUnifiedComputerUseRuntime | undefined> {
   const pluginName = requestedPluginName ?? "computer-use";
   const serverName = requestedServerName ?? pluginName;
@@ -96,7 +95,8 @@ export async function resolveCodexUnifiedComputerUseRuntime(
   }
   return {
     pluginRoot,
-    sourceFingerprint: await readCodexDesktopArtifactTreeFingerprint(pluginRoot),
+    sourceFingerprint:
+      desktopFingerprint ?? (await readMacOSDesktopGenerationFingerprint([candidate])),
     manifest,
     mcp: {
       ...template,
@@ -108,7 +108,6 @@ export async function resolveCodexUnifiedComputerUseRuntime(
           args: [launcher],
           enabled: true,
           env_vars: [],
-          // Do not import the desktop user's cache, browser sessions, or environment overrides.
           env: {
             CODEX_HOME: codexHome,
             CUA_REPL_NODE_REPL_PATH: nodeRepl,
@@ -130,7 +129,6 @@ export async function publishCodexUnifiedComputerUsePlugin(
   target: string,
   runtime: CodexUnifiedComputerUseRuntime,
 ): Promise<void> {
-  // The signed desktop template can be read-only; the managed home owns its generated copy.
   const templatePath = path.join(runtime.pluginRoot, ".mcp.json");
   await fs.cp(runtime.pluginRoot, target, {
     recursive: true,
@@ -153,7 +151,6 @@ export async function codexUnifiedComputerUsePluginMatches(
   );
 }
 
-/** Preserve custom identities and legacy desktops; the legacy default follows its replacement. */
 export async function resolveManagedCodexComputerUseConfig(
   config: ResolvedCodexComputerUseConfig,
   marketplacePath: string | undefined,
@@ -190,16 +187,10 @@ export async function resolveManagedCodexComputerUseConfig(
   return { ...config, pluginName: UNIFIED_COMPUTER_USE_PLUGIN, mcpServerName: UNIFIED_SERVER };
 }
 
-/** A native plugin disable veto must survive an automatic identity replacement. */
 export function isLegacyCodexComputerUsePluginDisabled(config: unknown): boolean {
-  const plugin =
-    isRecord(config) && isRecord(config.plugins)
-      ? config.plugins["computer-use@openai-bundled"]
-      : undefined;
-  return isRecord(plugin) && plugin.enabled === false;
+  return readLegacyComputerUsePlugin(config)?.enabled === false;
 }
 
-/** Renaming a server must not discard an operator's legacy server or tool restrictions. */
 export function hasLegacyCodexComputerUseMcpPolicy(config: unknown): boolean {
   if (!isRecord(config)) {
     return false;
@@ -207,12 +198,13 @@ export function hasLegacyCodexComputerUseMcpPolicy(config: unknown): boolean {
   if (isRecord(config.mcp_servers) && Object.hasOwn(config.mcp_servers, "computer-use")) {
     return true;
   }
-  const plugin = isRecord(config.plugins)
-    ? config.plugins["computer-use@openai-bundled"]
-    : undefined;
-  return (
-    isRecord(plugin) && isRecord(plugin.mcp_servers) && Object.keys(plugin.mcp_servers).length > 0
-  );
+  const servers = readLegacyComputerUsePlugin(config)?.mcp_servers;
+  return isRecord(servers) && Object.keys(servers).length > 0;
+}
+
+function readLegacyComputerUsePlugin(config: unknown): Record<string, unknown> | undefined {
+  const plugins = asOptionalRecord(asOptionalRecord(config)?.plugins);
+  return asOptionalRecord(plugins?.["computer-use@openai-bundled"]);
 }
 
 async function readObject(file: string): Promise<Record<string, unknown> | undefined> {
@@ -224,7 +216,6 @@ async function readObject(file: string): Promise<Record<string, unknown> | undef
   }
 }
 
-/** Publish the cache from the same prepared source that native plugin/install consumes. */
 export async function reconcileManagedCodexComputerUseCache(params: {
   codexHome: string;
   config: ResolvedCodexComputerUseConfig;
@@ -236,8 +227,6 @@ export async function reconcileManagedCodexComputerUseCache(params: {
   forceRefresh?: boolean;
   previousCacheBinding?: string;
 }): Promise<string | undefined> {
-  // Startup has no effective native policy snapshot. Readiness reconciles the
-  // replacement cache only after checking the disable and tool-policy vetoes.
   const config = params.config;
   params.assertCurrent();
   const bundledMarketplacePath = params.managedMarketplacePath ?? params.bundledMarketplacePath;

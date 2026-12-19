@@ -15,7 +15,6 @@ import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import { telegramCaptionDeliveryMetadata } from "./caption.js";
-import { renderTelegramHtmlText } from "./format.js";
 import { buildInlineKeyboard } from "./inline-keyboard.js";
 import { planTelegramMediaBatches } from "./outbound-media-batches.js";
 import {
@@ -23,12 +22,10 @@ import {
   resolveTelegramOutboundMediaSenders,
 } from "./outbound-media.js";
 import { recordOutboundMessageForPromptContext } from "./outbound-message-context.js";
-import type { TelegramOutboundPromptContextMessage as TelegramMessageLike } from "./outbound-message-context.js";
 import { buildTelegramThreadReplyParams } from "./reply-parameters.js";
 import { resolveTelegramRichMessages, resolveTelegramTableMode } from "./rich-messages-config.js";
 import { isTelegramEmptyContentError } from "./rich-plain-fallback.js";
 import {
-  logTelegramOutboundSendOk,
   resolveAcceptedReplyToMessageId,
   resolveTelegramMessageIdOrThrow,
   sendLogger,
@@ -39,12 +36,13 @@ import {
   isTelegramPhotoLimitError,
   isTelegramVoiceMessagesForbiddenError,
 } from "./send-error-predicates.js";
-import { createTelegramTextSender } from "./send-message-text.js";
+import { createTelegramTextSender, type TelegramDeliveryReporter } from "./send-message-text.js";
 import type { TelegramSendOpts, TelegramSendResult } from "./send-message-types.js";
 import {
   buildTelegramProviderDeliveryResult,
   prepareTelegramOutbound,
   reportTelegramProviderDelivery,
+  resolveTelegramMessageEffectParams,
 } from "./send-outbound.js";
 import { createTelegramPreparedSender, type TelegramPreparedSendPart } from "./send-prepared.js";
 import { recordSentMessage } from "./sent-message-cache.js";
@@ -60,8 +58,16 @@ export async function sendMessageTelegram(
 ): Promise<TelegramSendResult> {
   return withTelegramApiContext(opts, async (apiContext): Promise<TelegramSendResult> => {
     const { cfg, account, api, ownerAgentId } = apiContext;
+    const recordActivity = () =>
+      recordChannelActivity({
+        channel: "telegram",
+        accountId: account.accountId,
+        direction: "outbound",
+      });
     const botUserId = resolveTelegramBotUserIdFromToken(opts.token || account.token);
     const {
+      requestedTo,
+      requestedThreadId,
       chatId,
       threadSpec,
       threadParams: preparedThreadParams,
@@ -75,39 +81,31 @@ export async function sendMessageTelegram(
         directMessagesTopicId: opts.directMessagesTopicId,
         replyToMessageId: opts.replyToMessageId,
         replyQuoteText: opts.quoteText,
+        replyQuotePosition: opts.quotePosition,
+        replyQuoteEntities: opts.quoteEntities,
         useReplyIdAsQuoteSource: true,
       },
-      request: { kind: "nonIdempotent" },
     });
     const deliveryResults: TelegramSendResult[] = [];
     let finalMediaBatch = true;
-    const reportDelivery = async (
-      messageId: string | number,
-      deliveredChatId: string | number,
-      message: TelegramMessageLike,
-      meta?: TelegramSendResult["meta"],
-      kind?: "text" | "media",
-      onPrepared?: (delivery: TelegramSendResult) => void,
-    ): Promise<TelegramSendResult> => {
-      return await reportTelegramProviderDelivery({
-        message,
-        messageId,
-        fallbackChatId: deliveredChatId,
+    const reportDelivery: TelegramDeliveryReporter = (params) =>
+      reportTelegramProviderDelivery({
+        ...params,
+        fallbackChatId: chatId,
+        requestedTo,
+        requestedThreadId,
         successfulSendThread: threadSpec,
-        ...(meta ? { meta } : {}),
-        ...(kind ? { kind } : {}),
         onPrepared: (delivery) => {
           deliveryResults.push({
             ...delivery,
             receipt:
               delivery.receipt ??
-              createMessageReceiptFromOutboundResults({ results: [delivery], kind }),
+              createMessageReceiptFromOutboundResults({ results: [delivery], kind: params.kind }),
           });
-          onPrepared?.(delivery);
+          params.onPrepared?.(delivery);
         },
         onDeliveryResult: opts.onDeliveryResult,
       });
-    };
     const recordDeliveredPromptContext = async (
       params: Omit<
         Parameters<typeof recordOutboundMessageForPromptContext>[0],
@@ -129,8 +127,6 @@ export async function sendMessageTelegram(
         promptContextProjection: projection,
       });
       if (projection && !recorded) {
-        // A delivered-but-uncached part must prevent later parts from claiming
-        // complete transcript coverage.
         plan?.cursor.invalidate();
       }
     };
@@ -157,8 +153,6 @@ export async function sendMessageTelegram(
       return threadParamsWithoutReply;
     };
     const textMode = opts.textMode ?? "markdown";
-    // Caller-authored HTML keeps legacy parse_mode HTML semantics (literal
-    // newlines, 4096 chunking) even on rich accounts; blocks are markdown-only.
     const richMessagesParams = {
       cfg,
       accountId: account.accountId,
@@ -167,10 +161,6 @@ export async function sendMessageTelegram(
     };
     const useRichMessages = resolveTelegramRichMessages(richMessagesParams);
     const tableMode = opts.tableMode ?? resolveTelegramTableMode(richMessagesParams);
-    const renderHtmlText = (value: string) =>
-      renderTelegramHtmlText(value, { textMode, tableMode });
-    const linkPreviewEnabled = account.config.linkPreview ?? true;
-    const linkPreviewOptions = linkPreviewEnabled ? undefined : { is_disabled: true };
 
     const sender = createTelegramPreparedSender({
       api,
@@ -185,6 +175,9 @@ export async function sendMessageTelegram(
         opts.assertPlatformSendAuthorized?.();
       },
     });
+    const messageEffectParams = resolveTelegramMessageEffectParams(chatId, opts.messageEffectId);
+    const pendingMessageEffectParams = () =>
+      sender.parts.length === 0 ? messageEffectParams : undefined;
     const buildMediaReceipt = () => {
       const deliveries = new Map(deliveryResults.map((delivery) => [delivery.messageId, delivery]));
       const results = sender.parts.map((part) => {
@@ -195,6 +188,8 @@ export async function sendMessageTelegram(
             message: part.result,
             messageId,
             fallbackChatId: chatId,
+            requestedTo,
+            requestedThreadId,
             successfulSendThread: threadSpec,
             kind: "media",
           });
@@ -211,14 +206,16 @@ export async function sendMessageTelegram(
         };
       });
       const receipt = createMessageReceiptFromOutboundResults({ results, kind: "media" });
-      receipt.parts = receipt.parts.map((part, index) => ({ ...part, index }));
+      receipt.parts.forEach((part, index) => {
+        part.index = index;
+      });
       const replyToId = receipt.parts.find((part) => part.replyToId)?.replyToId;
       if (replyToId) {
         receipt.replyToId = replyToId;
       }
       return receipt;
     };
-    const { sendChunkedText } = createTelegramTextSender({
+    const sendChunkedText = createTelegramTextSender({
       cfg,
       ownerAgentId,
       account,
@@ -230,11 +227,10 @@ export async function sendMessageTelegram(
       recordDeliveredPromptContext,
       singleUseReplyTo,
       buildThreadParams,
+      pendingMessageEffectParams,
       sender,
       textMode,
       tableMode,
-      renderHtmlText,
-      linkPreviewOptions,
       useRichMessages,
     });
 
@@ -260,9 +256,8 @@ export async function sendMessageTelegram(
           sendLogger.warn(
             `Photo dimensions (${width}x${height}) are not valid for Telegram photos. Sending as document instead.`,
           );
-          return false;
         }
-        return true;
+        return isValidPhoto;
       } catch (err) {
         sendLogger.warn(
           `Failed to validate photo dimensions: ${formatErrorMessage(err)}. Sending as document instead.`,
@@ -314,15 +309,10 @@ export async function sendMessageTelegram(
       const batchReplyMarkup = first.index === 0 ? replyMarkup : undefined;
       finalMediaBatch = first.index + batch.length === mediaUrls.length;
       const { htmlCaption, plainCaption, followUpText } = mediaPlan;
-      // If text exceeds Telegram's caption limit, send media without caption
-      // then send text as a separate follow-up message.
-      const needsSeparateText = Boolean(followUpText);
-      // When splitting, put reply_markup only on the follow-up text (the "main" content),
-      // not on the media message.
       const mediaThreadParams = buildThreadParams(!singleUseReplyTo || sender.parts.length === 0);
       const baseMediaParams = {
         ...mediaThreadParams,
-        ...(!needsSeparateText && batchReplyMarkup ? { reply_markup: batchReplyMarkup } : {}),
+        ...(!followUpText && batchReplyMarkup ? { reply_markup: batchReplyMarkup } : {}),
       };
       const videoDimensions =
         mediaPlan.deliveryKind === "video" && !mediaPlan.isVideoNote
@@ -331,14 +321,13 @@ export async function sendMessageTelegram(
       const mediaParams = {
         ...(htmlCaption ? { caption: htmlCaption, parse_mode: "HTML" as const } : {}),
         ...baseMediaParams,
+        ...pendingMessageEffectParams(),
         ...(opts.silent === true ? { disable_notification: true } : {}),
         ...(videoDimensions
           ? { width: videoDimensions.width, height: videoDimensions.height }
           : {}),
       };
       let mediaParts: [TelegramPreparedSendPart, ...TelegramPreparedSendPart[]];
-      let operation = mediaSender.operation;
-      let deliveryKind = mediaSender.label;
       try {
         if (batch.length > 1) {
           try {
@@ -348,14 +337,10 @@ export async function sendMessageTelegram(
               plainCaption: htmlCaption ? plainCaption : undefined,
             });
             mediaParts = album.parts;
-            operation = "sendMediaGroup";
           } catch (error) {
             if (!isTelegramPhotoLimitError(error)) {
               throw error;
             }
-            // A definite photo-limit rejection accepts no album. Reuse singleton
-            // delivery so Telegram can identify which photo requires a document.
-            // The album's long caption follows every fallback attachment.
             first.mediaPlan.followUpText = undefined;
             batch.reduce((_previous, item) => item).mediaPlan.followUpText = followUpText;
             let result = await sendMediaBatch([first]);
@@ -372,8 +357,6 @@ export async function sendMessageTelegram(
             plainCaption: htmlCaption ? plainCaption : undefined,
           });
           mediaParts = [delivery];
-          operation = delivery.sender.operation;
-          deliveryKind = delivery.sender.label;
         }
       } catch (error) {
         if (
@@ -388,11 +371,7 @@ export async function sendMessageTelegram(
           const textResult = await sendChunkedText(text, "voice fallback text send", {
             replyToAlreadyUsed: singleUseReplyTo && sender.parts.length > 0,
           });
-          recordChannelActivity({
-            channel: "telegram",
-            accountId: account.accountId,
-            direction: "outbound",
-          });
+          recordActivity();
           return textResult;
         }
         opts.promptContextProjectionPlan?.cursor.invalidate();
@@ -428,7 +407,6 @@ export async function sendMessageTelegram(
         mediaParts,
         async (part) => {
           const deliveredCaption = part.plainText || undefined;
-          const acceptedParams = toAcceptedThreadScopedParams(part.acceptedParams);
           const resolvedChatId = String(part.result.chat?.id ?? chatId);
           const meta = {
             ...(deliveredCaption ? { telegramDeliveredText: deliveredCaption } : {}),
@@ -439,50 +417,33 @@ export async function sendMessageTelegram(
             accountId: account.accountId,
             agentId: ownerAgentId,
           });
-          await reportDelivery(
-            part.messageId,
-            resolvedChatId,
-            part.result,
+          await reportDelivery({
+            messageId: part.messageId,
+            fallbackChatId: resolvedChatId,
+            message: part.result,
             meta,
-            "media",
-            (delivery) => {
+            kind: "media",
+            onPrepared: (delivery) => {
               mediaDeliveryResult = delivery;
             },
-          );
+          });
           const lastPart = part.result === lastMedia.result;
-          if (!needsSeparateText || !lastPart) {
+          if (!followUpText || !lastPart) {
             await recordMediaPromptPart(part, lastPart);
           }
-          logTelegramOutboundSendOk({
-            accountId: account.accountId,
-            chatId: resolvedChatId,
-            messageId: String(part.messageId),
-            operation,
-            deliveryKind,
-            messageThreadId: acceptedParams?.message_thread_id,
-            replyToMessageId: opts.replyToMessageId,
-            silent: opts.silent,
-          });
         },
         {
           partialDeliveryResult: () => ({
             receipt: buildMediaReceipt(),
-            visibleReplySent: true,
           }),
         },
       );
       const mediaMessageId = resolveTelegramMessageIdOrThrow(lastMedia.result, "media send");
       const resolvedChatId = String(lastMedia.result.chat?.id ?? chatId);
       const acceptedMediaParams = toAcceptedThreadScopedParams(lastMedia.acceptedParams);
-      recordChannelActivity({
-        channel: "telegram",
-        accountId: account.accountId,
-        direction: "outbound",
-      });
+      recordActivity();
 
-      // If text was too long for a caption, send it as a separate follow-up message.
-      // Use HTML conversion so markdown renders like captions.
-      if (needsSeparateText && followUpText) {
+      if (followUpText) {
         let textResult: TelegramSendResult;
         try {
           textResult = await sendChunkedText(followUpText, "text follow-up send", {
@@ -536,7 +497,6 @@ export async function sendMessageTelegram(
         if (mediaReplyToId) {
           receipt.replyToId = mediaReplyToId;
         }
-        // Text receipts restart indices; a single follow-up has no nested reply metadata.
         receipt.parts = receipt.parts.map((part, index) => ({
           ...part,
           index,
@@ -569,8 +529,6 @@ export async function sendMessageTelegram(
         for await (const batch of planTelegramMediaBatches({
           mediaUrls,
           prepare: prepareMedia,
-          // Telegram albums cannot carry inline controls. Preserve the first
-          // attachment's keyboard through the existing singleton path.
           canGroup: (item) => !replyMarkup && item.mediaSender.label === "photo",
         })) {
           const result = await sendMediaBatch(batch);
@@ -589,7 +547,6 @@ export async function sendMessageTelegram(
         opts.promptContextProjectionPlan?.cursor.invalidate();
         return sender.fail(error, 0, {
           receipt: buildMediaReceipt(),
-          visibleReplySent: true,
         });
       }
     }
@@ -598,11 +555,7 @@ export async function sendMessageTelegram(
       throw new Error("Message must be non-empty for Telegram sends");
     }
     const textResult = await sendChunkedText(text, "text send");
-    recordChannelActivity({
-      channel: "telegram",
-      accountId: account.accountId,
-      direction: "outbound",
-    });
+    recordActivity();
     return textResult;
   });
 }

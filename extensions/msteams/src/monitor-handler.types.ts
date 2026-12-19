@@ -7,6 +7,9 @@ import type { MSTeamsApp } from "./sdk.js";
 
 export type MSTeamsMessageHandlerDeps = {
   cfg: OpenClawConfig;
+  accountPolicyCfg?: OpenClawConfig;
+  accountId: string;
+  readConfig?: () => OpenClawConfig;
   runtime: RuntimeEnv;
   appId: string;
   app: MSTeamsApp;

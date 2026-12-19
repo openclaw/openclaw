@@ -9,47 +9,67 @@ import {
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
 } from "./kysely-sync.js";
+import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
+import { isSqliteLockError } from "./sqlite-error-diagnostics.js";
 import { assertSqliteSchemaContains } from "./sqlite-schema-contract.js";
 import { extractSqliteTableSchema } from "./sqlite-schema-sql.js";
+import { inspectUpdateRepairDriverAdmission } from "./update-repair-driver-admission.js";
 import {
-  inspectUpdateRepairDriverAdmission,
-  isStaleIdentitylessUpdateRun,
-  recordedUpdateRunDrivers,
-} from "./update-run-activity.js";
+  admitUpdateResultInTransaction,
+  claimUpdateResultInTransaction,
+} from "./update-result-claim.js";
+import type { UpdateResultPayload } from "./update-result-payload.js";
+import { isStaleIdentitylessUpdateRun, recordedUpdateRunDrivers } from "./update-run-activity.js";
 import { runUpdateRunAdmission } from "./update-run-admission.js";
 import { encodeRun, type UpdateRunLedgerOptions as LedgerOptions } from "./update-run-codec.js";
 import {
   inspectUpdateRunDriver,
-  readUpdateRunDriver,
+  readRecordedUpdateRunDriver,
+  type RecordedUpdateRunDriver,
   sameUpdateRunDriver,
+  toUpdateRunDriver,
   type UpdateRunDriver,
 } from "./update-run-driver.js";
-import type { UpdateRunPatch as RunPatch } from "./update-run-mutation.types.js";
+import type {
+  UpdateRunPatch as RunPatch,
+  UpdateRunStepInput,
+} from "./update-run-mutation.types.js";
+import {
+  selectUpdateOwedSteps,
+  UPDATE_OWED_STEP_HISTORY,
+  updateOwedStepRow,
+  updateRunOwesSteps,
+  type UpdateOwedStep,
+  type UpdateOwedStepId,
+} from "./update-run-owed-step.js";
 import {
   decodeRun,
   hasStoredUpdateRecovery,
   readUpdateRunRecord as readRun,
 } from "./update-run-read.kernel.js";
+import { listUpdateRuns } from "./update-run-reader.js";
 import {
   finishUpdateRunRecord,
   isAbandonedUpdateRun,
   isUnacknowledgedPackageOwnerRefusal,
+  type CreateUpdateRunInput,
   type UpdateRunRecord,
   type UpdateRunPhase,
   type UpdateRunStep,
 } from "./update-run-record.js";
-import { isUpdateRecoveryPending } from "./update-run-recovery-schema.js";
-import { readRecoveries } from "./update-run-recovery-store.js";
+import { upsertStep } from "./update-run-step-upsert.js";
 import { recordUpdateRunVerificationRecord } from "./update-run-verification.js";
 import {
   applyUpdateRunPhase,
   applyUpdateRunStep,
+  isRequiredUpdateRunStep,
   mutateRun,
   mutateRunInTransaction,
   persistRun,
+  UPDATE_RUN_BOOKKEEPING_TIMEOUT_MS,
   updateRunLedgerSchema as schema,
-  upsertStep,
 } from "./update-run-write.js";
+import { readWindowsUserSid } from "./windows-user-sid.js";
 
 export {
   findActiveUpdateRun,
@@ -70,31 +90,25 @@ export { finishUpdateRun, recordUpdateRunDiagnostics } from "./update-run-write.
 
 type LedgerDatabase = Pick<DB, "update_runs">;
 export function createUpdateRun(
-  input: RunPatch & {
-    runId?: string;
-    trigger: UpdateRunRecord["trigger"];
-    supersedeStaleIdentityless?: boolean;
-    /** Preview history must not repair canonical task data. */
-    preview?: boolean;
-    /** Record an already completed repair without publishing a transient running row. */
-    settlement?: { reason: string; detail: string };
-  },
+  input: CreateUpdateRunInput,
   options: LedgerOptions = {},
+  assertCurrent?: (stage: "transaction" | "commit") => void,
 ): UpdateRunRecord {
   const now = Date.now();
+  const createdAtMs = input.accepted?.startedAtMs ?? now;
   const initial: UpdateRunRecord = {
     runId: input.runId ?? randomUUID(),
-    createdAtMs: now,
+    createdAtMs,
     updatedAtMs: now,
     trigger: input.trigger,
     phase: "requested",
     status: "running",
     reason: null,
-    origin: input.origin ?? {},
+    origin: { ...input.origin, windowsUserSid: readWindowsUserSid() },
     target: input.target ?? {},
     before: input.before ?? {},
-    after: {},
-    steps: [{ step: "requested", status: "in_progress", startedAtMs: now }],
+    after: input.after ?? {},
+    steps: [{ step: "requested", status: "in_progress", startedAtMs: createdAtMs }],
     verification: {},
     repair: [],
     confirmedAtMs: null,
@@ -109,6 +123,9 @@ export function createUpdateRun(
       detail: input.settlement.detail,
     });
     finishUpdateRunRecord(initial, { status: "succeeded", reason: input.settlement.reason });
+  }
+  if (input.accepted) {
+    finishUpdateRunRecord(initial, { status: "succeeded" });
   }
   const row = encodeRun(initial, options);
   return runUpdateRunAdmission(
@@ -131,8 +148,6 @@ export function createUpdateRun(
           ? persistRun(db, recordRecovery(existing), options)
           : existing;
       }
-      // Only an explicit new CLI invocation may supersede the single legacy run.
-      // Selection, activity recheck, terminalization, and admission share this transaction.
       if (input.supersedeStaleIdentityless && !input.runId && input.trigger === "cli") {
         const active = executeSqliteQuerySync(
           db,
@@ -163,16 +178,22 @@ export function createUpdateRun(
         db,
         getNodeSqliteKysely<LedgerDatabase>(db).insertInto("update_runs").values(admittedRow),
       );
+      if (input.reportResult && !input.preview && !input.settlement) {
+        admitUpdateResultInTransaction(db, admittedRow.run_id);
+      }
       return decodeRun(admittedRow);
     },
     options,
     !input.preview,
+    assertCurrent,
   );
 }
 
-/** Adoption is explicit: reading or reserving an existing run does not make this process its driver. */
-export function adoptUpdateRun(runId: string, options: LedgerOptions = {}): UpdateRunRecord {
-  const driver = readUpdateRunDriver();
+export function adoptUpdateRun(
+  runId: string,
+  options: LedgerOptions & { managedHandoffParent?: UpdateRunDriver } = {},
+): UpdateRunRecord {
+  const driver = readRecordedUpdateRunDriver();
   let identityUnavailable = false;
   const adopted = mutateRun(
     runId,
@@ -182,7 +203,6 @@ export function adoptUpdateRun(runId: string, options: LedgerOptions = {}): Upda
       }
       if (!driver) {
         if (!record.steps.some((step) => step.step === "driver:identity-unavailable")) {
-          // Retain known parents, but their death cannot prove this adopter exited.
           upsertStep(record, {
             step: "driver:identity-unavailable",
             status: "completed",
@@ -192,8 +212,17 @@ export function adoptUpdateRun(runId: string, options: LedgerOptions = {}): Upda
         }
         return;
       }
-      const previousDrivers: UpdateRunDriver[] = [];
-      for (const previous of recordedUpdateRunDrivers(record)) {
+      if (options.managedHandoffParent) {
+        record.origin.managedHandoff = {
+          parent: options.managedHandoffParent,
+          helper: toUpdateRunDriver(driver),
+        };
+      }
+      const previousDrivers: RecordedUpdateRunDriver[] = [];
+      for (const previous of [
+        ...(record.origin.driver ? [record.origin.driver] : []),
+        ...(record.origin.previousDrivers ?? []),
+      ]) {
         if (
           !sameUpdateRunDriver(previous, driver) &&
           !previousDrivers.some((retained) => sameUpdateRunDriver(retained, previous)) &&
@@ -238,7 +267,6 @@ export function adoptUpdateRun(runId: string, options: LedgerOptions = {}): Upda
   return adopted;
 }
 
-/** Retained orchestrators can renew their children; pruned identities cannot. */
 export function heartbeatUpdateRun(
   runId: string,
   driver: UpdateRunDriver | undefined,
@@ -261,7 +289,6 @@ export function heartbeatUpdateRun(
   );
 }
 
-/** Record successful repair without changing the failed outcome; report only new acknowledgment. */
 export function acknowledgeAbandonedUpdateRun(runId: string, options: LedgerOptions = {}): boolean {
   let acknowledged = false;
   mutateRun(
@@ -301,10 +328,74 @@ export function recordUpdateRunPhase(
 
 export function recordUpdateRunStep(
   runId: string,
-  step: UpdateRunStep & { reason?: string },
+  step: UpdateRunStepInput,
   options: LedgerOptions = {},
-): UpdateRunRecord {
-  return mutateRun(runId, (record) => applyUpdateRunStep(record, step), options);
+): UpdateRunRecord | undefined {
+  const required = isRequiredUpdateRunStep(step);
+  const current = required
+    ? options
+    : {
+        ...options,
+        busyTimeoutMs: Math.min(
+          options.busyTimeoutMs ?? UPDATE_RUN_BOOKKEEPING_TIMEOUT_MS,
+          UPDATE_RUN_BOOKKEEPING_TIMEOUT_MS,
+        ),
+      };
+  try {
+    return mutateRun(runId, (record) => applyUpdateRunStep(record, step), current);
+  } catch (error) {
+    if (required || !isSqliteLockError(error)) {
+      throw error;
+    }
+    console.warn(
+      "[update] History database is locked; bookkeeping was not recorded. The update will continue.",
+    );
+    return undefined;
+  }
+}
+
+export function readOwedUpdateSteps(options: LedgerOptions = {}): UpdateOwedStep[] {
+  return selectUpdateOwedSteps(listUpdateRuns({ limit: UPDATE_OWED_STEP_HISTORY }, options));
+}
+
+export function recordUpdateRunOwedStep(
+  runId: string,
+  id: UpdateOwedStepId,
+  reason: string,
+  options: LedgerOptions = {},
+): boolean {
+  let recorded = false;
+  mutateRun(
+    runId,
+    (record) => {
+      if (updateRunOwesSteps(record)) {
+        upsertStep(record, updateOwedStepRow(id, reason));
+        recorded = true;
+      }
+    },
+    options,
+  );
+  return recorded;
+}
+
+export function settleUpdateRunOwedStep(
+  runId: string,
+  id: string,
+  options: LedgerOptions = {},
+): boolean {
+  let settled = false;
+  mutateRun(
+    runId,
+    (record) => {
+      const row = updateOwedStepRow(id);
+      if (record.steps.some((step) => step.step === row.step && step.status === "skipped")) {
+        upsertStep(record, row);
+        settled = true;
+      }
+    },
+    options,
+  );
+  return settled;
 }
 
 export function recordUpdateRunRepairContinuation(
@@ -340,7 +431,6 @@ export function recordUpdateRunRepairContinuation(
   );
 }
 
-/** A terminal process diagnostic adds evidence without reopening the recorded outcome. */
 export function recordUpdateRunDiagnostic(
   runId: string,
   detail: string,
@@ -356,7 +446,6 @@ export function recordUpdateRunDiagnostic(
   );
 }
 
-/** Correct the shipped refusal classification only after its install target was satisfied. */
 export function reconcilePackageOwnerRefusal(
   expected: UpdateRunRecord,
   options: LedgerOptions = {},
@@ -378,9 +467,7 @@ export function reconcilePackageOwnerRefusal(
           db,
           query.select("run_id").where("status", "=", "running").limit(1),
         ) ||
-        readRecoveries(db).some(
-          (entry) => entry.runId === expected.runId || isUpdateRecoveryPending(entry),
-        )
+        hasStoredUpdateRecovery(db, expected.runId)
       ) {
         return false;
       }
@@ -410,7 +497,27 @@ export function reconcilePackageOwnerRefusal(
   );
 }
 
-/** Close only this local preview, excluding recovery in the same stable-schema transaction. */
+function finishInterruptedRunInTransaction(
+  db: EngineConnection,
+  expected: UpdateRunRecord,
+  status: "skipped" | "failed",
+  options: LedgerOptions,
+): UpdateRunRecord | undefined {
+  if (hasStoredUpdateRecovery(db, expected.runId)) {
+    return undefined;
+  }
+  return mutateRunInTransaction(
+    db,
+    expected.runId,
+    (record) => {
+      if (isDeepStrictEqual(record, expected)) {
+        finishUpdateRunRecord(record, { status, reason: "interrupted" });
+      }
+    },
+    options,
+  );
+}
+
 export function finishInterruptedUpdatePreview(
   expected: UpdateRunRecord,
   options: LedgerOptions,
@@ -419,35 +526,17 @@ export function finishInterruptedUpdatePreview(
     throw new Error("Preview interruption requires an active admission");
   }
   runExistingOpenClawStateWriteTransaction(
-    ({ db }) => {
-      if (
-        readRecoveries(db).some(
-          (entry) => entry.runId === expected.runId || isUpdateRecoveryPending(entry),
-        )
-      ) {
-        return;
-      }
-      mutateRunInTransaction(
-        db,
-        expected.runId,
-        (record) => {
-          if (isDeepStrictEqual(record, expected)) {
-            finishUpdateRunRecord(record, { status: "skipped", reason: "interrupted" });
-          }
-        },
-        options,
-      );
-    },
+    ({ db }) => finishInterruptedRunInTransaction(db, expected, "skipped", options),
     options,
     { schemaSql: schema, operationLabel: "update.preview.interrupted" },
   );
 }
 
-/** Caller holds fresh local admission and a live executor; retained recovery stays refused. */
 export function finishInterruptedUpdateBeforeActivation(
   expected: UpdateRunRecord,
   assertCurrent: () => void,
   options: LedgerOptions,
+  reportUpdateResult?: (payload: UpdateResultPayload) => void,
 ): void {
   if (
     expected.status !== "running" ||
@@ -461,43 +550,34 @@ export function finishInterruptedUpdateBeforeActivation(
     errorMessage: "Interrupted update schema is unavailable.",
   });
   assertCurrent();
+  let updateResult: UpdateResultPayload | undefined;
   runExistingOpenClawStateWriteTransaction(
     ({ db, path: pathname }) => {
       assertCurrent();
-      // Older targets can omit recovery storage and predate STRICT metadata.
-      // The existing writer validates metadata ownership/version; present recovery
-      // storage must still match its canonical shape before excluding recovery.
-      const recoveryObject = executeSqliteQueryTakeFirstSync(
-        db,
-        getNodeSqliteKysely<{ "main.sqlite_schema": { name: string } }>(db)
-          .selectFrom("main.sqlite_schema")
-          .select("name")
-          .where("name", "=", recoveryTable),
-      );
-      if (recoveryObject) {
-        assertSqliteSchemaContains(db, pathname, recoverySchema);
-      }
-      if (
-        !readRecoveries(db).some(
-          (entry) => entry.runId === expected.runId || isUpdateRecoveryPending(entry),
-        )
-      ) {
-        mutateRunInTransaction(
+      if (!isPostgresSqlConnection(db)) {
+        const recoveryObject = executeSqliteQueryTakeFirstSync(
           db,
-          expected.runId,
-          (record) => {
-            if (isDeepStrictEqual(record, expected)) {
-              finishUpdateRunRecord(record, { status: "failed", reason: "interrupted" });
-            }
-          },
-          options,
+          getNodeSqliteKysely<{ "main.sqlite_schema": { name: string } }>(db)
+            .selectFrom("main.sqlite_schema")
+            .select("name")
+            .where("name", "=", recoveryTable),
         );
+        if (recoveryObject) {
+          assertSqliteSchemaContains(db, pathname, recoverySchema);
+        }
+      }
+      const finished = finishInterruptedRunInTransaction(db, expected, "failed", options);
+      if (finished && reportUpdateResult) {
+        updateResult = claimUpdateResultInTransaction(db, finished);
       }
       assertCurrent();
     },
     options,
     { schemaSql: schema, operationLabel: "update.interrupted" },
   );
+  if (updateResult) {
+    reportUpdateResult?.(updateResult);
+  }
 }
 
 export function recordUpdateRunVerification(

@@ -22,12 +22,28 @@ function normalizeSessionEntryArchiveReason(
     : undefined;
 }
 
-function normalizeOptionalTimestamp(value: unknown): number | undefined {
+export function normalizeOptionalTimestamp(value: unknown): number | undefined {
   return value === undefined ? undefined : (asNonNegativeFiniteNumber(value) ?? 0);
 }
 
-/** Removes retired and projected fields before a session entry is persisted or returned. */
-export function projectCanonicalSessionEntryShape(value: Record<string, unknown>): SessionEntry {
+export function projectCanonicalSessionEntryShape(
+  value: Partial<
+    Record<
+      | keyof SessionEntry
+      | "sessionFile"
+      | "transcriptPath"
+      | "conversationLink"
+      | "mainRestartRecovery"
+      | "skillLibraryAuthoringPresentation"
+      | "resumeAfterRestart"
+      | "titleRefinement"
+      | "owner"
+      | "participants"
+      | "participantCount",
+      unknown
+    >
+  >,
+): SessionEntry {
   assertSupportedSessionStoreEntry(value);
   if (hasLegacySessionEntryState(value)) {
     throw new SessionStoreMigrationRequiredError(
@@ -38,18 +54,71 @@ export function projectCanonicalSessionEntryShape(value: Record<string, unknown>
     sessionFile: _retiredSessionFile,
     transcriptPath: _retiredTranscriptPath,
     conversationLink: _retiredConversationLink,
+    titleRefinement: _retiredTitleRefinement,
     owner: _projectedOwner,
     participants: _projectedParticipants,
     participantCount: _projectedParticipantCount,
     ...canonicalValue
   } = value;
-  const setOptionalField = (key: keyof SessionEntry, normalized: unknown) => {
+  const recovery = canonicalValue.mainRestartRecovery;
+  if (
+    isRecord(recovery) &&
+    typeof recovery.cycleId === "string" &&
+    recovery.cycleId.length > 0 &&
+    !recovery.tombstone
+  ) {
+    canonicalValue.mainRestartRecovery = { cycleId: recovery.cycleId };
+  } else {
+    delete canonicalValue.mainRestartRecovery;
+  }
+  for (const key of Object.keys(canonicalValue)) {
+    if (
+      key === "pendingExecNotifications" ||
+      key === "pendingDeliveryNotice" ||
+      key === "subagentRecovery" ||
+      key.startsWith("restartRecovery")
+    ) {
+      Reflect.deleteProperty(canonicalValue, key);
+    }
+  }
+  const setOptionalField = (key: keyof typeof canonicalValue, normalized: unknown) => {
     if (normalized) {
       canonicalValue[key] = normalized;
     } else {
       delete canonicalValue[key];
     }
   };
+  setOptionalField(
+    "clientCapabilities",
+    Array.isArray(canonicalValue.clientCapabilities)
+      ? [
+          ...new Set(
+            canonicalValue.clientCapabilities.filter(
+              (cap): cap is string => typeof cap === "string",
+            ),
+          ),
+        ].toSorted()
+      : undefined,
+  );
+  const presentation = canonicalValue.skillLibraryAuthoringPresentation;
+  setOptionalField(
+    "skillLibraryAuthoringPresentation",
+    isRecord(presentation) &&
+      typeof presentation.sessionId === "string" &&
+      presentation.sessionId === canonicalValue.sessionId &&
+      (typeof presentation.lifecycleRevision === "string" ||
+        presentation.lifecycleRevision === null) &&
+      presentation.lifecycleRevision === (canonicalValue.lifecycleRevision ?? null) &&
+      (presentation.defaultTarget === "workspace" || presentation.defaultTarget === "personal") &&
+      typeof presentation.multipleProfiles === "boolean"
+      ? {
+          sessionId: presentation.sessionId,
+          lifecycleRevision: presentation.lifecycleRevision,
+          defaultTarget: presentation.defaultTarget,
+          multipleProfiles: presentation.multipleProfiles,
+        }
+      : undefined,
+  );
   const icon =
     typeof canonicalValue.icon === "string" ? normalizeSessionIconValue(canonicalValue.icon) : null;
   setOptionalField("icon", icon);
@@ -63,14 +132,14 @@ export function projectCanonicalSessionEntryShape(value: Record<string, unknown>
     normalizePendingFinalDelivery(canonicalValue.pendingFinalDelivery),
   );
   setOptionalField(
-    "pendingDeliveryNotice",
-    normalizePendingDeliveryNotice(canonicalValue.pendingDeliveryNotice),
-  );
-  setOptionalField(
     "pendingTranscriptRepair",
     normalizePendingTranscriptRepair(canonicalValue.pendingTranscriptRepair),
   );
   setOptionalField("fallbackNotice", normalizeFallbackNotice(canonicalValue.fallbackNotice));
+  setOptionalField(
+    "ultrafastFallbackNotice",
+    normalizeUltrafastFallbackNotice(canonicalValue.ultrafastFallbackNotice),
+  );
   setOptionalField("memoryFlush", normalizeMemoryFlush(canonicalValue.memoryFlush));
   const archiveReason = normalizeSessionEntryArchiveReason(canonicalValue.archiveReason);
   if (canonicalValue.archivedAt !== undefined) {
@@ -79,9 +148,6 @@ export function projectCanonicalSessionEntryShape(value: Record<string, unknown>
     delete canonicalValue.archivedBy;
     delete canonicalValue.archiveReason;
   }
-  // An archived entry never carries a snooze: automatic archival (cap, age,
-  // stale-dashboard) writes archive facts without the patch path, and a later
-  // restore must not resurface a still-hidden session.
   if (
     canonicalValue.archivedAt !== undefined ||
     typeof canonicalValue.snoozedUntil !== "number" ||
@@ -94,7 +160,6 @@ export function projectCanonicalSessionEntryShape(value: Record<string, unknown>
   return canonicalValue as unknown as SessionEntry;
 }
 
-/** Removes the runtime-only skill catalog without mutating the live session snapshot. */
 export function stripRuntimeOnlySessionSkillsFields(entry: SessionEntry): SessionEntry {
   const snapshot = entry.skillsSnapshot;
   if (snapshot?.resolvedSkills === undefined && snapshot?.discoverySkills === undefined) {
@@ -119,11 +184,13 @@ export function normalizePendingFinalDelivery(
     return undefined;
   }
   const intentId = normalizeOptionalString(value.intentId);
+  const sourceRunId = normalizeOptionalString(value.sourceRunId);
   const deliveries = normalizePendingFinalDeliveries(value.deliveries);
   const base = {
     createdAt,
     ...(isRecord(value.context) ? { context: value.context } : {}),
     ...(intentId ? { intentId } : {}),
+    ...(sourceRunId ? { sourceRunId } : {}),
     ...(deliveries ? { deliveries } : {}),
   };
   if (value.kind === "transport-only") {
@@ -143,31 +210,32 @@ function normalizePendingFinalDeliveries(
     value.flatMap((item) => {
       const id = isRecord(item) ? normalizeOptionalString(item.id) : undefined;
       const state = isRecord(item) ? item.state : undefined;
+      const receipt = isRecord(item) && isRecord(item.receipt) ? item.receipt : undefined;
+      const platformMessageId = normalizeOptionalString(receipt?.platformMessageId);
+      const resultCount = receipt?.resultCount;
       return id &&
         (state === "prepared" ||
           state === "queued" ||
           state === "delivered" ||
           state === "suppressed" ||
           state === "unknown")
-        ? [{ id, state }]
+        ? [
+            {
+              id,
+              state,
+              ...(platformMessageId && Number.isSafeInteger(resultCount) && Number(resultCount) > 0
+                ? {
+                    receipt: {
+                      platformMessageId,
+                      resultCount: Number(resultCount),
+                    },
+                  }
+                : {}),
+            },
+          ]
         : [];
     });
   return deliveries.length > 0 ? deliveries : undefined;
-}
-
-function normalizePendingDeliveryNotice(
-  value: unknown,
-): SessionEntry["pendingDeliveryNotice"] | undefined {
-  if (!isRecord(value) || !isRecord(value.context)) {
-    return undefined;
-  }
-  const createdAt = normalizeOptionalTimestamp(value.createdAt);
-  const intentId = normalizeOptionalString(value.intentId);
-  return createdAt !== undefined &&
-    intentId &&
-    (value.state === "owed" || value.state === "unresolved" || value.state === "acknowledged")
-    ? { createdAt, context: value.context, intentId, state: value.state }
-    : undefined;
 }
 
 function normalizePendingTranscriptRepair(
@@ -223,6 +291,18 @@ export function normalizeFallbackNotice(
     : undefined;
 }
 
+function normalizeUltrafastFallbackNotice(
+  value: unknown,
+): SessionEntry["ultrafastFallbackNotice"] | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const model = normalizeOptionalString(value.model);
+  return model && (value.speed === "fast" || value.speed === "standard")
+    ? { model, speed: value.speed }
+    : undefined;
+}
+
 export function normalizeMemoryFlush(value: unknown): SessionEntry["memoryFlush"] | undefined {
   if (!isRecord(value)) {
     return undefined;
@@ -242,7 +322,7 @@ export function normalizeMemoryFlush(value: unknown): SessionEntry["memoryFlush"
   };
 }
 
-function normalizeCount(value: unknown): number | undefined {
+export function normalizeCount(value: unknown): number | undefined {
   const number = asNonNegativeFiniteNumber(value);
   return number === undefined ? undefined : Math.floor(number);
 }

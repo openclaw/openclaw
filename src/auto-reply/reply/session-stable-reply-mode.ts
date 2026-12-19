@@ -9,12 +9,13 @@ import {
   isSubagentEnvelopeSession,
   resolveSubagentCapabilityStore,
 } from "../../agents/subagents/spawn/subagent-capabilities.js";
+import { withPreparedSessionCapabilityRead } from "../../agents/subagents/spawn/subagent-session-store.js";
 import { isToolAllowedByPolicies } from "../../agents/tool-policy-match.js";
 import { mergeAlsoAllowPolicy, resolveToolProfilePolicy } from "../../agents/tool-policy.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import type { SessionEntry } from "../../config/sessions.js";
-import { resolveGroupSessionKey } from "../../config/sessions/group.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import {
   deliveryContextFromSession,
   sessionDeliveryChannel,
@@ -27,8 +28,7 @@ import { resolveVisibleRepliesPolicy } from "./dispatch-from-config.harness-defa
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import { resolveSourceReplyDeliveryMode } from "./source-reply-delivery-mode.js";
 
-/** Synthetic and chat turns must share messageToolPolicyHash to reuse CLI sessions (#121485). */
-export function resolveSessionStableReplyMode(params: {
+export async function resolveSessionStableReplyMode(params: {
   cfg: OpenClawConfig;
   ctx: FinalizedMsgContext;
   sessionEntry?: SessionEntry;
@@ -36,12 +36,10 @@ export function resolveSessionStableReplyMode(params: {
   sessionKey?: string;
   sessionStore?: Record<string, SessionEntry>;
   turnModelOverride?: string;
-}): SourceReplyDeliveryMode {
+  metadataSnapshot?: PluginMetadataSnapshot;
+}): Promise<SourceReplyDeliveryMode> {
   const { cfg, ctx, sessionEntry } = params;
-  const chatType =
-    normalizeChatType(ctx.ChatType) ?? normalizeChatType(sessionEntry?.chatType) ?? undefined;
-  // A targetless internal turn uses the session's established reply policy;
-  // changing that policy on a wake would invalidate its reusable CLI binding.
+  const chatType = normalizeChatType(ctx.ChatType) ?? normalizeChatType(sessionEntry?.chatType);
   const stableReplyContext = {
     CommandAuthorized: false,
     ChatType: chatType,
@@ -52,7 +50,7 @@ export function resolveSessionStableReplyMode(params: {
     Surface: normalizeOptionalString(ctx.Surface) ?? sessionDeliveryChannel(sessionEntry),
     ExplicitDeliverRoute: ctx.ExplicitDeliverRoute,
   };
-  const { harnessDefaultVisibleReplies } = resolveVisibleRepliesPolicy({
+  const { harnessDefaultVisibleReplies } = await resolveVisibleRepliesPolicy({
     cfg,
     chatType,
     ctx,
@@ -61,6 +59,7 @@ export function resolveSessionStableReplyMode(params: {
     sessionKey: params.sessionKey,
     sessionStore: params.sessionStore,
     turnModelOverride: params.turnModelOverride,
+    metadataSnapshot: params.metadataSnapshot,
   });
   const candidateMode = resolveSourceReplyDeliveryMode({
     cfg,
@@ -70,12 +69,13 @@ export function resolveSessionStableReplyMode(params: {
   if (candidateMode !== "message_tool_only") {
     return candidateMode;
   }
-  // Match dispatch's availability downgrade without letting sender-specific
-  // permissions change the policy shared by all turns in this session.
-  return resolveStableMessageToolAvailability(params) ? candidateMode : "automatic";
+  return (await withPreparedSessionCapabilityRead(() =>
+    resolveStableMessageToolAvailability(params),
+  ))
+    ? candidateMode
+    : "automatic";
 }
 
-/** Shared by dispatch and synthetic turns; sender denials apply only to the individual turn. */
 export function resolveStableMessageToolAvailability(params: {
   cfg: OpenClawConfig;
   ctx: FinalizedMsgContext;
@@ -84,27 +84,22 @@ export function resolveStableMessageToolAvailability(params: {
   sessionKey?: string;
 }): boolean {
   const { cfg, ctx, sessionEntry } = params;
-  // Bare command/wake contexts need the same persisted group/account facts as live dispatch.
   const groupPolicy = resolveGroupToolPolicy({
     config: cfg,
     sessionKey: params.sessionKey,
     messageProvider: resolveOriginMessageProvider({
-      originatingChannel:
-        ctx.OriginatingChannel ?? (sessionEntry ? sessionDeliveryChannel(sessionEntry) : undefined),
+      originatingChannel: ctx.OriginatingChannel ?? sessionDeliveryChannel(sessionEntry),
       provider:
         normalizeOptionalString(ctx.Provider ?? ctx.Surface) ??
-        (sessionEntry ? sessionDeliveryOrigin(sessionEntry)?.provider : undefined),
+        sessionDeliveryOrigin(sessionEntry)?.provider,
     }),
-    groupId: resolveGroupSessionKey(ctx)?.id ?? sessionEntry?.groupId,
     groupChannel:
       normalizeOptionalString(ctx.GroupChannel) ??
       normalizeOptionalString(ctx.GroupSubject) ??
       normalizeOptionalString(sessionEntry?.groupChannel) ??
       normalizeOptionalString(sessionEntry?.subject),
     groupSpace: normalizeOptionalString(ctx.GroupSpace),
-    accountId:
-      ctx.AccountId ??
-      (sessionEntry ? deliveryContextFromSession(sessionEntry)?.accountId : undefined),
+    accountId: ctx.AccountId ?? deliveryContextFromSession(sessionEntry)?.accountId,
   });
   return resolveReplyMessageToolAvailability({
     ...params,
@@ -113,7 +108,6 @@ export function resolveStableMessageToolAvailability(params: {
   });
 }
 
-/** Applies the same profile, account, group, and delegation layers to every reply turn. */
 export function resolveReplyMessageToolAvailability(params: {
   cfg: OpenClawConfig;
   sessionAgentId: string;
@@ -137,14 +131,13 @@ export function resolveReplyMessageToolAvailability(params: {
     agentId: params.sessionAgentId,
   });
   const profileAlsoAllowed = params.prefersMessageToolDelivery ? ["message"] : [];
-  const profilePolicy = mergeAlsoAllowPolicy(resolveToolProfilePolicy(profile), [
-    ...(profileAlsoAllow ?? []),
-    ...profileAlsoAllowed,
-  ]);
-  const providerProfilePolicy = mergeAlsoAllowPolicy(resolveToolProfilePolicy(providerProfile), [
-    ...(providerProfileAlsoAllow ?? []),
-    ...profileAlsoAllowed,
-  ]);
+  const resolveProfile = (profileId: string | undefined, alsoAllow?: string[]) =>
+    mergeAlsoAllowPolicy(resolveToolProfilePolicy(profileId), [
+      ...(alsoAllow ?? []),
+      ...profileAlsoAllowed,
+    ]);
+  const profilePolicy = resolveProfile(profile, profileAlsoAllow);
+  const providerProfilePolicy = resolveProfile(providerProfile, providerProfileAlsoAllow);
   const subagentStore = resolveSubagentCapabilityStore(params.sessionKey, { cfg });
   const subagentPolicy =
     params.sessionKey && isSubagentEnvelopeSession(params.sessionKey, { cfg, store: subagentStore })

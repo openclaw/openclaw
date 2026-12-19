@@ -1,4 +1,3 @@
-/** Client-scoped Codex auth and account observers. */
 import { embeddedAgentLog, formatErrorMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { defineCodexBuildState } from "../build-state.js";
 import { refreshCodexAppServerAuthTokens } from "./auth-bridge.js";
@@ -6,12 +5,20 @@ import { fingerprintTokenAuthProfileCacheKey } from "./auth-cache-key.js";
 import type { CodexAppServerAuthRuntimeContext as ClientRuntimeContext } from "./auth-profile.js";
 import type { CodexAppServerAuthHandoff } from "./auth-types.js";
 import {
+  initializeCodexClientForkSettings,
+  forgetCodexClientForkSettings,
+} from "./client-fork-settings.js";
+import * as threadClosure from "./client-thread-closure.js";
+import {
   createThreadOwnerToken,
+  isThreadBackgroundOnly,
+  waitForThreadBackgroundCleanup,
   releaseThreadProtection,
   forgetThreadOwnership,
   hasSiblingThreadWork,
   hasThreadOwnership,
   invalidateThreadOwnership,
+  isEphemeralThreadPolicy,
   revertRetainedThreadInstructions,
   type RetainedLiveThread,
   type CodexEphemeralThreadPolicy,
@@ -22,32 +29,33 @@ import {
 } from "./client-thread-owner.js";
 import {
   prepareCodexWorkspaceReferenceState,
-  readCodexWorkspaceSessionMeta,
   type CodexClientWorkspaceState,
 } from "./client-workspace-state.js";
 import type { CodexAppServerClient } from "./client.js";
-import { isJsonObject, type CodexServiceTier, type JsonObject } from "./protocol.js";
+import { isJsonObject, type CodexServiceTier } from "./protocol.js";
 import { mergeCodexRateLimitsUpdate } from "./rate-limit-cache.js";
 import { withTimeout } from "./timeout.js";
 
 type ThreadRelease = CodexAppServerLiveThreadOwnership["release"];
+
+function defaultThreadRelease(client: CodexAppServerClient): ThreadRelease {
+  return async (threadId, assertCurrent, withCurrent) => {
+    await unsubscribeCodexAppServerLiveThread(client, threadId, 5_000, assertCurrent, withCurrent);
+  };
+}
 
 type ClientRuntime = ThreadOwnershipState &
   CodexClientWorkspaceState & {
     context: ClientRuntimeContext;
     authHandoff?: CodexAppServerAuthHandoff;
     evictionTimer?: ReturnType<typeof setTimeout>;
+    onThreadOwnershipChange?: () => void;
   };
 
-/** Match Codex's native grace window without retaining inactive conversations indefinitely. */
 const CODEX_APP_SERVER_LIVE_THREAD_IDLE_TIMEOUT_MS = 30 * 60_000;
-/** Native-child parents are active ownership, so only otherwise-idle threads count against this cap. */
 const CODEX_APP_SERVER_LIVE_THREAD_MAX_IDLE = 64;
-/** Return a deterministic error before Codex cancels its ten-second external-auth request. */
 const CODEX_EXTERNAL_AUTH_REFRESH_TIMEOUT_MS = 9_000;
 
-// The shared app-server client is build-scoped. Its retained and claimed owners
-// must follow the same physical client across duplicate plugin module copies.
 const { configuredClients, physicalThreadReleases, claimedThreadReleaseTokens } =
   defineCodexBuildState("openclaw.codexAppServerClientRuntime", () => ({
     configuredClients: new WeakMap<CodexAppServerClient, ClientRuntime>(),
@@ -55,7 +63,6 @@ const { configuredClients, physicalThreadReleases, claimedThreadReleaseTokens } 
     claimedThreadReleaseTokens: new WeakMap<ThreadRelease, ThreadOwnerToken>(),
   }))();
 
-/** Only an initialized, still-open physical client can own retained native subscriptions. */
 export function isCodexAppServerClientRuntimeLive(client: CodexAppServerClient): boolean {
   const runtime = configuredClients.get(client);
   return runtime !== undefined && !runtime.closed;
@@ -71,7 +78,6 @@ export function recordCodexAppServerAuthHandoff(
   }
 }
 
-/** Reference history is only trusted while this native subscription stays warm. */
 export function forgetCodexWorkspaceReferences(
   client: CodexAppServerClient,
   threadId: string,
@@ -79,7 +85,6 @@ export function forgetCodexWorkspaceReferences(
   configuredClients.get(client)?.workspaceReferences.delete(threadId);
 }
 
-/** Record accepted input without clearing a compaction observed during turn/start. */
 export function prepareCodexWorkspaceReferences(
   client: CodexAppServerClient,
   threadId: string,
@@ -88,57 +93,45 @@ export function prepareCodexWorkspaceReferences(
   return prepareCodexWorkspaceReferenceState(configuredClients.get(client), threadId, reference);
 }
 
-/** Immutable declarations are data owned by this physical client, never retained executors. */
-export async function readCodexClientSessionMeta(
+export function withCodexClientWorkspace<T>(
   client: CodexAppServerClient,
-  sessionsRoot: string,
-  boundRolloutPath: string | undefined,
-  threadId: string,
-): Promise<JsonObject> {
-  return readCodexWorkspaceSessionMeta(
-    client,
-    configuredClients.get(client),
-    sessionsRoot,
-    boundRolloutPath,
-    threadId,
-    CODEX_APP_SERVER_LIVE_THREAD_MAX_IDLE,
-  );
+  read: (state: CodexClientWorkspaceState | undefined, maxCachedSessions: number) => Promise<T>,
+): Promise<T> {
+  return read(configuredClients.get(client), CODEX_APP_SERVER_LIVE_THREAD_MAX_IDLE);
 }
 
-/** Installs one auth-refresh handler and one rate-limit observer per physical client. */
 export function ensureCodexAppServerClientRuntime(
   client: CodexAppServerClient,
   context: ClientRuntimeContext,
+  onThreadOwnershipChange?: () => void,
 ): void {
   const existing = configuredClients.get(client);
   if (existing) {
     if (existing.closed) {
       return;
     }
-    // A live Codex process owns its original profile/store for its entire lifetime;
-    // later leases may refresh config but must never redirect account-token refresh.
     existing.context = { ...existing.context, config: context.config };
     return;
   }
   const runtime: ClientRuntime = {
     context,
+    onThreadOwnershipChange,
     closed: false,
     retainedThreads: new Map(),
     claimedThreads: new Map(),
     releasingThreads: new Map(),
     protectedThreads: new Map(),
     sessionMetadata: new Map(),
+    modelContextScans: new Map(),
     workspaceReferences: new Map(),
   };
   configuredClients.set(client, runtime);
+  threadClosure.ensureCodexAppServerThreadClosureTracking(client);
+  initializeCodexClientForkSettings(client);
   client.addCloseHandler(() => {
-    // Pending releases may settle after close; their continuations must never
-    // resurrect subscriptions or eviction timers on a dead physical client.
     runtime.closed = true;
-    if (runtime.evictionTimer) {
-      clearTimeout(runtime.evictionTimer);
-      runtime.evictionTimer = undefined;
-    }
+    clearTimeout(runtime.evictionTimer);
+    runtime.evictionTimer = undefined;
     for (const threadId of new Set([
       ...runtime.retainedThreads.keys(),
       ...runtime.claimedThreads.keys(),
@@ -148,7 +141,10 @@ export function ensureCodexAppServerClientRuntime(
     }
     runtime.protectedThreads.clear();
     runtime.sessionMetadata.clear();
+    runtime.modelContextScans.clear();
     runtime.workspaceReferences.clear();
+    forgetCodexClientForkSettings(client);
+    updateThreadOwnership(client, runtime);
   });
   client.addRequestHandler(async (request) => {
     if (request.method !== "account/chatgptAuthTokens/refresh") {
@@ -189,8 +185,6 @@ export function ensureCodexAppServerClientRuntime(
       };
       return { ...tokens };
     } catch (error) {
-      // Failed refresh leaves Codex holding its old account. Detach the cached
-      // process before another acquisition; existing leases can finish safely.
       runtime.context.onAuthRefreshFailure?.();
       throw error;
     }
@@ -204,7 +198,6 @@ export function ensureCodexAppServerClientRuntime(
       typeof notification.params.threadId === "string"
     ) {
       const threadId = notification.params.threadId;
-      // Observe manual and automatic compaction even without an active turn projector.
       const previous = runtime.workspaceReferences.get(threadId);
       if (previous) {
         runtime.workspaceReferences.set(threadId, { ...previous, needsReintroduction: true });
@@ -221,28 +214,26 @@ export function ensureCodexAppServerClientRuntime(
     ) {
       const threadId = (notification.params as { threadId?: unknown } | undefined)?.threadId;
       if (typeof threadId === "string") {
-        // Codex already removed server-side ownership; unsubscribing again can
-        // race a replacement, so only discard this exact local ownership.
         invalidateThreadOwnership(runtime, threadId);
         runtime.sessionMetadata.delete(threadId);
+        forgetCodexClientForkSettings(client, threadId);
         runtime.workspaceReferences.delete(threadId);
-        scheduleRetainedThreadEviction(client, runtime);
+        updateThreadOwnership(client, runtime);
       }
     }
   });
 }
 
-function scheduleRetainedThreadEviction(
-  client: CodexAppServerClient,
-  runtime: ClientRuntime,
-): void {
-  if (runtime.evictionTimer) {
-    clearTimeout(runtime.evictionTimer);
-    runtime.evictionTimer = undefined;
+function updateThreadOwnership(client: CodexAppServerClient, runtime: ClientRuntime): void {
+  clearTimeout(runtime.evictionTimer);
+  runtime.evictionTimer = undefined;
+  for (const listener of runtime.threadOwnershipListeners ?? []) {
+    listener();
   }
   if (runtime.closed) {
     return;
   }
+  runtime.onThreadOwnershipChange?.();
   let expiresAt = Number.POSITIVE_INFINITY;
   for (const [threadId, thread] of runtime.retainedThreads) {
     if (!runtime.protectedThreads.has(threadId)) {
@@ -256,14 +247,12 @@ function scheduleRetainedThreadEviction(
     () => {
       runtime.evictionTimer = undefined;
       void evictExpiredRetainedThreads(client, runtime).catch((error: unknown) => {
-        // The subscription owner already chose safe shared-client retirement;
-        // force-closing here would abort unrelated still-leased conversations.
         embeddedAgentLog.warn("codex retained thread expiry failed", {
           reason: formatErrorMessage(error),
         });
       });
     },
-    Math.max(0, expiresAt - Date.now()),
+    Math.max(0, Math.floor(expiresAt - performance.now())),
   );
   runtime.evictionTimer.unref?.();
 }
@@ -285,32 +274,20 @@ async function releaseRetainedThread(
   if (!retained) {
     return false;
   }
-  const olderThreadIds = new Set<string>();
-  for (const candidateThreadId of runtime.retainedThreads.keys()) {
-    if (candidateThreadId === threadId) {
-      break;
-    }
-    olderThreadIds.add(candidateThreadId);
-  }
   runtime.retainedThreads.delete(threadId);
-  scheduleRetainedThreadEviction(client, runtime);
-  // Keep release ownership addressable until unsubscribe settles. Unrelated
-  // conversations must stay reusable while only this thread transitions.
   const transition: ThreadReleaseTransition = {
     retainedOwnerToken: retained.ownerToken,
     completion: Promise.resolve().then(() => {
       assertCurrent?.();
-      return withCurrent
-        ? retained.release(threadId, assertCurrent, withCurrent)
-        : assertCurrent
-          ? retained.release(threadId, assertCurrent)
-          : retained.release(threadId);
+      return retained.release(threadId, assertCurrent, withCurrent);
     }),
   };
   runtime.releasingThreads.set(threadId, transition);
+  updateThreadOwnership(client, runtime);
   try {
     await transition.completion;
     runtime.workspaceReferences.delete(threadId);
+    forgetCodexClientForkSettings(client, threadId);
     retained.ownerToken?.invalidate();
     return true;
   } catch (error) {
@@ -321,28 +298,17 @@ async function releaseRetainedThread(
       !runtime.retainedThreads.has(threadId) &&
       !runtime.claimedThreads.has(threadId)
     ) {
-      // A failed unsubscribe leaves the native subscription alive. Restore its
-      // exact callback and LRU position; renewing TTL prevents a zero-delay retry spin.
-      if (retained.ephemeralPolicy === undefined) {
-        retained.expiresAt = Date.now() + CODEX_APP_SERVER_LIVE_THREAD_IDLE_TIMEOUT_MS;
-      }
-      const newerThreads = [...runtime.retainedThreads.entries()].filter(
-        ([candidateThreadId]) => !olderThreadIds.has(candidateThreadId),
-      );
-      for (const [candidateThreadId] of newerThreads) {
-        runtime.retainedThreads.delete(candidateThreadId);
+      if (!isEphemeralThreadPolicy(retained.ephemeralPolicy)) {
+        retained.expiresAt = performance.now() + CODEX_APP_SERVER_LIVE_THREAD_IDLE_TIMEOUT_MS;
       }
       runtime.retainedThreads.set(threadId, retained);
-      for (const [candidateThreadId, newerThread] of newerThreads) {
-        runtime.retainedThreads.set(candidateThreadId, newerThread);
-      }
     }
     throw error;
   } finally {
     if (runtime.releasingThreads.get(threadId) === transition) {
       runtime.releasingThreads.delete(threadId);
     }
-    scheduleRetainedThreadEviction(client, runtime);
+    updateThreadOwnership(client, runtime);
   }
 }
 
@@ -350,13 +316,13 @@ async function evictExpiredRetainedThreads(
   client: CodexAppServerClient,
   runtime: ClientRuntime,
 ): Promise<void> {
-  const now = Date.now();
+  const now = performance.now();
   for (const [threadId, thread] of runtime.retainedThreads) {
     if (thread.expiresAt <= now && !runtime.protectedThreads.has(threadId)) {
       await releaseRetainedThread(client, runtime, threadId);
     }
   }
-  scheduleRetainedThreadEviction(client, runtime);
+  updateThreadOwnership(client, runtime);
 }
 
 async function evictExcessIdleThreads(
@@ -366,7 +332,7 @@ async function evictExcessIdleThreads(
   const idleThreads = () =>
     [...runtime.retainedThreads].filter(
       ([threadId, thread]) =>
-        thread.ephemeralPolicy === undefined && !runtime.protectedThreads.has(threadId),
+        !isEphemeralThreadPolicy(thread.ephemeralPolicy) && !runtime.protectedThreads.has(threadId),
     );
   let idleThreadIds = idleThreads();
   while (idleThreadIds.length > CODEX_APP_SERVER_LIVE_THREAD_MAX_IDLE) {
@@ -375,15 +341,10 @@ async function evictExcessIdleThreads(
   }
 }
 
-/** Retain separately owned Codex subscriptions; completing B must never cold-restart A. */
 export async function retainCodexAppServerLiveThread(
   client: CodexAppServerClient,
   threadId: string,
-  releaseThread?: (
-    threadId: string,
-    assertCurrent?: () => void,
-    withCurrent?: (write: () => void) => Promise<void>,
-  ) => Promise<void>,
+  releaseThread?: ThreadRelease,
   configFingerprint?: string,
   serviceTier?: CodexServiceTier | null,
   ephemeralPolicy?: CodexEphemeralThreadPolicy,
@@ -395,58 +356,40 @@ export async function retainCodexAppServerLiveThread(
   const claimed = runtime.claimedThreads.get(threadId);
   const ownerToken = releaseThread ? claimedThreadReleaseTokens.get(releaseThread) : undefined;
   if (claimed !== ownerToken || ownerToken?.invalidated) {
-    // Only the active generation's branded ownership handle may republish it;
-    // manual resume or another turn must never steal an in-flight subscription.
     return false;
   }
   const pendingRelease = runtime.releasingThreads.get(threadId);
   if (pendingRelease) {
     await pendingRelease.completion;
-    // The pending operation released this subscription. Publishing it again
-    // without a subsequent thread/resume would invent native ownership.
     return false;
   }
   const previousOwner = runtime.retainedThreads.get(threadId)?.ownerToken;
+  threadClosure.clearCodexAppServerThreadClosed(client, threadId);
   runtime.retainedThreads.delete(threadId);
   const retained: RetainedLiveThread = {
     ownerToken,
     configFingerprint,
     ephemeralPolicy,
     serviceTier,
-    // Ephemeral history has no disk resume source. Preserve its existing client lifetime,
-    // rather than subjecting it to the persistent registry's idle eviction.
-    expiresAt:
-      ephemeralPolicy === undefined
-        ? Date.now() + CODEX_APP_SERVER_LIVE_THREAD_IDLE_TIMEOUT_MS
-        : Number.POSITIVE_INFINITY,
+    expiresAt: isEphemeralThreadPolicy(ephemeralPolicy)
+      ? Number.POSITIVE_INFINITY
+      : performance.now() + CODEX_APP_SERVER_LIVE_THREAD_IDLE_TIMEOUT_MS,
     release:
       (releaseThread ? (physicalThreadReleases.get(releaseThread) ?? releaseThread) : undefined) ??
-      (async (releasedThreadId, assertCurrent, withCurrent) => {
-        await unsubscribeCodexAppServerLiveThread(
-          client,
-          releasedThreadId,
-          5_000,
-          assertCurrent,
-          withCurrent,
-        );
-      }),
+      defaultThreadRelease(client),
   };
   runtime.retainedThreads.set(threadId, retained);
   if (previousOwner !== ownerToken) {
     previousOwner?.invalidate();
   }
 
-  // Map insertion order is the LRU. Active turns are claimed out of this map,
-  // and detached native-child parents are pinned until their final child settles.
   try {
     await evictExcessIdleThreads(client, runtime);
   } catch (error) {
-    // Capacity eviction can retire the physical client. Never leave the new
-    // thread published when its caller must instead release active ownership.
     if (runtime.retainedThreads.get(threadId) === retained) {
       runtime.retainedThreads.delete(threadId);
     }
-    scheduleRetainedThreadEviction(client, runtime);
+    updateThreadOwnership(client, runtime);
     embeddedAgentLog.warn("codex retained thread capacity eviction failed", {
       threadId,
       reason: formatErrorMessage(error),
@@ -456,16 +399,20 @@ export async function retainCodexAppServerLiveThread(
   if (runtime.closed) {
     return false;
   }
-  // A turn owns its claimed subscription until its idle replacement actually
-  // survives capacity eviction; a failed publish must remain fail-closed.
   if (claimed !== undefined && runtime.claimedThreads.get(threadId) === claimed) {
     runtime.claimedThreads.delete(threadId);
   }
-  scheduleRetainedThreadEviction(client, runtime);
+  updateThreadOwnership(client, runtime);
   return true;
 }
 
-/** Transfer one idle subscription to its next turn or compaction without touching sibling threads. */
+export function readCodexLiveThreadEphemeralPolicy(
+  client: CodexAppServerClient,
+  threadId: string,
+): Readonly<CodexEphemeralThreadPolicy> | undefined {
+  return configuredClients.get(client)?.retainedThreads.get(threadId)?.ephemeralPolicy;
+}
+
 export async function consumeCodexAppServerLiveThread(
   client: CodexAppServerClient,
   threadId: string,
@@ -490,7 +437,6 @@ export async function consumeCodexAppServerLiveThread(
   return claimCodexAppServerThreadOwnership(client, runtime, threadId, retained);
 }
 
-/** Claims an auto-subscription; invalidation ends the handle after replacement or release. */
 export async function claimCodexAppServerLiveThread(
   client: CodexAppServerClient,
   threadId: string,
@@ -502,26 +448,12 @@ export async function claimCodexAppServerLiveThread(
   }
   const pendingRelease = runtime.releasingThreads.get(threadId);
   if (pendingRelease) {
-    // A pending unsubscribe can invalidate the observed subscription; it must
-    // never be resurrected after its physical connection acknowledges release.
     await pendingRelease.completion;
     return undefined;
   }
   const retained = runtime.retainedThreads.get(threadId) ?? {
-    expiresAt: Date.now() + CODEX_APP_SERVER_LIVE_THREAD_IDLE_TIMEOUT_MS,
-    release: async (
-      releasedThreadId: string,
-      assertCurrent?: () => void,
-      withCurrent?: (write: () => void) => Promise<void>,
-    ) => {
-      await unsubscribeCodexAppServerLiveThread(
-        client,
-        releasedThreadId,
-        5_000,
-        assertCurrent,
-        withCurrent,
-      );
-    },
+    expiresAt: performance.now() + CODEX_APP_SERVER_LIVE_THREAD_IDLE_TIMEOUT_MS,
+    release: defaultThreadRelease(client),
   };
   return claimCodexAppServerThreadOwnership(client, runtime, threadId, retained, onInvalidated);
 }
@@ -536,10 +468,11 @@ function claimCodexAppServerThreadOwnership(
   const previousClaim = runtime.claimedThreads.get(threadId);
   runtime.retainedThreads.delete(threadId);
   const claimed = createThreadOwnerToken(threadId, onInvalidated);
+  claimed.configFingerprint = retained.configFingerprint;
   runtime.claimedThreads.set(threadId, claimed);
   previousClaim?.invalidate();
   retained.ownerToken?.invalidate();
-  scheduleRetainedThreadEviction(client, runtime);
+  updateThreadOwnership(client, runtime);
   const assertCurrent = () => {
     if (claimed.invalidated || runtime.closed || runtime.claimedThreads.get(threadId) !== claimed) {
       throw new Error(`Codex thread subscription ownership changed: ${threadId}`);
@@ -550,15 +483,11 @@ function claimCodexAppServerThreadOwnership(
     assertReleaseCurrent?: () => void,
     withCurrent?: (write: () => void) => Promise<void>,
   ): Promise<void> => {
-    // Codex subscriptions have no generation identifier. An obsolete owner
-    // must be rejected before it can unsubscribe a replacement's live turn.
     if (releasedThreadId !== threadId || claimed.invalidated) {
       assertReleaseCurrent?.();
       return;
     }
     if (runtime.claimedThreads.get(threadId) !== claimed) {
-      // A completed turn may release only the idle record it published. A new
-      // claim, replacement retention, or eviction ends that release authority.
       if (runtime.retainedThreads.get(threadId)?.ownerToken === claimed) {
         await releaseRetainedThread(client, runtime, threadId, assertReleaseCurrent, withCurrent);
       } else {
@@ -571,8 +500,6 @@ function claimCodexAppServerThreadOwnership(
       return;
     }
     if (runtime.protectedThreads.has(threadId)) {
-      // Concrete native work still needs this connection's notifications. Keep
-      // exact cleanup custody, without publishing a reusable warm subscription.
       claimed.releaseAfterProtection = () =>
         release(releasedThreadId, assertReleaseCurrent, withCurrent);
       return;
@@ -582,8 +509,6 @@ function claimCodexAppServerThreadOwnership(
       await pendingRelease.completion;
       return;
     }
-    // Publish the transition before invoking the physical callback so a new
-    // retain/claim cannot slip in while Codex acknowledges unsubscribe.
     const transition: ThreadReleaseTransition = {
       completion: Promise.resolve().then(async () => {
         if (runtime.closed || runtime.claimedThreads.get(threadId) !== claimed) {
@@ -591,11 +516,7 @@ function claimCodexAppServerThreadOwnership(
           return;
         }
         assertReleaseCurrent?.();
-        await (withCurrent
-          ? retained.release(releasedThreadId, assertReleaseCurrent, withCurrent)
-          : assertReleaseCurrent
-            ? retained.release(releasedThreadId, assertReleaseCurrent)
-            : retained.release(releasedThreadId));
+        await retained.release(releasedThreadId, assertReleaseCurrent, withCurrent);
       }),
     };
     runtime.releasingThreads.set(threadId, transition);
@@ -604,16 +525,16 @@ function claimCodexAppServerThreadOwnership(
       if (runtime.claimedThreads.get(threadId) === claimed) {
         runtime.claimedThreads.delete(threadId);
         runtime.workspaceReferences.delete(threadId);
+        forgetCodexClientForkSettings(client, threadId);
         claimed.invalidate();
       }
     } finally {
       if (runtime.releasingThreads.get(threadId) === transition) {
         runtime.releasingThreads.delete(threadId);
       }
+      updateThreadOwnership(client, runtime);
     }
   };
-  // Compaction and bound turns transfer this callback back into idle storage;
-  // the successor must inherit its raw release, never the obsolete token guard.
   physicalThreadReleases.set(release, retained.release);
   claimedThreadReleaseTokens.set(release, claimed);
   return {
@@ -625,24 +546,24 @@ function claimCodexAppServerThreadOwnership(
     forget: () => {
       if (forgetThreadOwnership(runtime, threadId, claimed)) {
         runtime.workspaceReferences.delete(threadId);
-        scheduleRetainedThreadEviction(client, runtime);
+        forgetCodexClientForkSettings(client, threadId);
+        updateThreadOwnership(client, runtime);
       }
     },
   };
 }
 
-/** Standalone incognito compaction retains its separately owned subscription. */
 export function revertCodexAppServerLiveThreadInstructions(
   client: CodexAppServerClient,
   threadId: string,
 ): void {
-  const runtime = configuredClients.get(client);
-  if (runtime && !runtime.closed) {
-    revertRetainedThreadInstructions(runtime, threadId);
-  }
+  revertRetainedThreadInstructions(configuredClients.get(client), threadId);
 }
 
-/** Distinguish active claimed ownership from an already-evicted idle subscription. */
+export function hasCodexAppServerThreadOwnership(client: CodexAppServerClient): boolean {
+  return hasThreadOwnership(configuredClients.get(client));
+}
+
 export function hasCodexAppServerLiveThread(
   client: CodexAppServerClient,
   threadId: string,
@@ -658,6 +579,22 @@ export function isCodexAppServerLiveThreadClaimed(
   return runtime !== undefined && !runtime.closed && runtime.claimedThreads.has(threadId);
 }
 
+export function isCodexAppServerLiveThreadBackgroundOnly(
+  client: CodexAppServerClient,
+  threadId: string,
+  configFingerprint?: string,
+): boolean {
+  return isThreadBackgroundOnly(configuredClients.get(client), threadId, configFingerprint);
+}
+
+export function isCodexAppServerLiveThreadProtected(
+  client: CodexAppServerClient,
+  threadId: string,
+): boolean {
+  const runtime = configuredClients.get(client);
+  return runtime !== undefined && !runtime.closed && runtime.protectedThreads.has(threadId);
+}
+
 export function hasCodexAppServerSiblingThreadWork(
   client: CodexAppServerClient,
   threadId: string,
@@ -665,7 +602,6 @@ export function hasCodexAppServerSiblingThreadWork(
   return hasSiblingThreadWork(configuredClients.get(client), threadId);
 }
 
-/** Release the exact physical subscription and finish only its observed ownership generation. */
 export async function unsubscribeCodexAppServerLiveThread(
   client: CodexAppServerClient,
   threadId: string,
@@ -696,27 +632,24 @@ export async function unsubscribeCodexAppServerLiveThread(
       { threadId },
       { timeoutMs, assertCurrent, ...(withCurrent ? { withCurrent } : {}) },
     );
-    // Revalidate before successful release removes its own claim below.
     assertCurrent?.();
     runtime?.workspaceReferences.delete(threadId);
+    forgetCodexClientForkSettings(client, threadId);
   });
   const ownsTransition = runtime !== undefined && transition === undefined;
   if (transition) {
-    // Idle/claimed owners may invoke this helper from inside their own
-    // transition; join its one RPC slot instead of joining ourselves.
     transition.physicalRelease = physicalRelease;
   } else if (runtime) {
     transition = { completion: physicalRelease, physicalRelease };
     runtime.releasingThreads.set(threadId, transition);
+    updateThreadOwnership(client, runtime);
   }
   try {
     await physicalRelease;
-    // Direct cleanup also owns idle entries; a successful RPC ends only the
-    // retained or claimed generation observed before it began.
     if (retained !== undefined && runtime?.retainedThreads.get(threadId) === retained) {
       runtime.retainedThreads.delete(threadId);
       retained.ownerToken?.invalidate();
-      scheduleRetainedThreadEviction(client, runtime);
+      updateThreadOwnership(client, runtime);
     }
     if (claimed !== undefined && runtime?.claimedThreads.get(threadId) === claimed) {
       runtime.claimedThreads.delete(threadId);
@@ -725,11 +658,19 @@ export async function unsubscribeCodexAppServerLiveThread(
   } finally {
     if (ownsTransition && runtime.releasingThreads.get(threadId) === transition) {
       runtime.releasingThreads.delete(threadId);
+      updateThreadOwnership(client, runtime);
     }
   }
 }
 
-/** Reset/end owns the exact thread; failed generation retirement must never release its successor. */
+export function waitForCodexAppServerThreadBackgroundCleanup(
+  client: CodexAppServerClient,
+  threadId: string,
+  signal: AbortSignal,
+): Promise<void> {
+  return waitForThreadBackgroundCleanup(configuredClients.get(client), threadId, signal);
+}
+
 export async function releaseCodexAppServerLiveThread(
   client: CodexAppServerClient,
   threadId: string,
@@ -742,7 +683,6 @@ export async function releaseCodexAppServerLiveThread(
     : false;
 }
 
-/** Native child work pins its parent's subscription even after the foreground parent turn ends. */
 export function protectCodexAppServerLiveThread(
   client: CodexAppServerClient,
   threadId: string,
@@ -752,7 +692,7 @@ export function protectCodexAppServerLiveThread(
     return () => undefined;
   }
   runtime.protectedThreads.set(threadId, (runtime.protectedThreads.get(threadId) ?? 0) + 1);
-  scheduleRetainedThreadEviction(client, runtime);
+  updateThreadOwnership(client, runtime);
   let protectedThread = true;
   return () => {
     if (!protectedThread) {
@@ -765,16 +705,14 @@ export function protectCodexAppServerLiveThread(
     if (releaseThreadProtection(runtime, threadId)) {
       const retained = runtime.retainedThreads.get(threadId);
       if (retained) {
-        // A detached child is live activity, not parent idleness. Its terminal
-        // delivery starts the parent's normal warm-session retention window.
-        if (retained.ephemeralPolicy === undefined) {
-          retained.expiresAt = Date.now() + CODEX_APP_SERVER_LIVE_THREAD_IDLE_TIMEOUT_MS;
+        if (!isEphemeralThreadPolicy(retained.ephemeralPolicy)) {
+          retained.expiresAt = performance.now() + CODEX_APP_SERVER_LIVE_THREAD_IDLE_TIMEOUT_MS;
         }
         runtime.retainedThreads.delete(threadId);
         runtime.retainedThreads.set(threadId, retained);
       }
     }
-    scheduleRetainedThreadEviction(client, runtime);
+    updateThreadOwnership(client, runtime);
     void evictExcessIdleThreads(client, runtime).catch((error: unknown) => {
       embeddedAgentLog.warn("codex retained thread unpin eviction failed", {
         threadId,

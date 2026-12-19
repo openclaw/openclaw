@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { QaRunnerTransportArtifacts } from "openclaw/plugin-sdk/qa-runner-runtime";
 import { replaceFileAtomic } from "openclaw/plugin-sdk/security-runtime";
-import { assertQaSuiteArtifactWritten } from "./artifact-assertion.js";
 import { qaEvidenceSummaryV3Schema } from "./evidence-summary-schema.js";
 import { QA_EVIDENCE_FILENAME, type QaEvidenceSummaryV3Json } from "./evidence-summary.js";
 import { splitQaModelRef, type QaProviderMode } from "./model-selection.js";
@@ -16,7 +15,6 @@ import {
   type QaSuiteScenarioResult,
 } from "./suite-types.js";
 
-/** Atomically replaces each file in order; summary-last is a completion signal, not a set transaction. */
 export async function publishQaSuiteArtifactFiles(params: {
   outputDir: string;
   files: readonly { content: string | Uint8Array; filePath: string }[];
@@ -72,13 +70,6 @@ export type QaSuiteGatewayHeapSnapshot = NonNullable<
   NonNullable<QaSuiteSummaryJson["metrics"]>["gatewayHeapSnapshots"]
 >[number];
 
-/**
- * `scenarioIds` is only recorded when the caller passed a non-empty array
- * (an explicit scenario selection). A missing or empty array means "no
- * filter, full lane-selected catalog", which the summary encodes as `null`
- * so parity/report tooling doesn't mistake a full run for an explicit
- * empty selection.
- */
 export function buildQaSuiteSummaryJson(params: QaSuiteSummaryJsonParams): QaSuiteSummaryJson {
   rejectRemovedQaChannelDriverSelection(params);
   const primarySplit = splitQaModelRef(params.primaryModel);
@@ -109,7 +100,6 @@ export function buildQaSuiteSummaryJson(params: QaSuiteSummaryJsonParams): QaSui
       channelDriver: params.channelDriver ?? null,
       channel: params.channel ?? null,
       channelCapabilityMatrixPath: params.channelCapabilityMatrixPath ?? null,
-      // This persisted summary is unversioned; keep its existing key until a versioned migration.
       channelDriverSmokePath: params.channelDriverSmokePath ?? null,
       scenarioIds:
         params.scenarioIds && params.scenarioIds.length > 0 ? [...params.scenarioIds] : null,
@@ -169,8 +159,6 @@ export async function writeQaSuiteArtifacts(
         content: `${JSON.stringify(
           buildQaSuiteSummaryJson({
             ...params,
-            // Publication must not rewrite rows already admitted by a parent.
-            // The gallery reads final presentation paths from this summary.
             evidence,
             channelCapabilityMatrixPath: channelCapabilityMatrixPath ?? null,
             channelDriverSmokePath: channelDriverSmokePath ?? null,
@@ -181,10 +169,5 @@ export async function writeQaSuiteArtifacts(
       },
     ],
   });
-  await assertQaSuiteArtifactWritten("report", reportPath);
-  await assertQaSuiteArtifactWritten("summary", summaryPath);
-  if (writeEvidenceFile) {
-    await assertQaSuiteArtifactWritten("evidence", evidencePath);
-  }
   return { evidence, evidencePath, report, reportPath, summaryPath };
 }

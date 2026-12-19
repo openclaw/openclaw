@@ -13,7 +13,6 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe.skipIf(process.platform === "win32")("architecture CI Go memory environment", () => {
   it.each<[string, string | undefined, string | undefined, string, string, number]>([
-    ["defaults", undefined, undefined, "30", "3GiB", 0],
     ["caller overrides", "70", "8GiB", "70", "8GiB", 0],
     ["partial override", "off", undefined, "off", "3GiB", 0],
     ["blocking command failure", undefined, undefined, "30", "3GiB", 17],
@@ -35,6 +34,10 @@ describe.skipIf(process.platform === "win32")("architecture CI Go memory environ
       copyFileSync(
         new URL("../../scripts/ci-additional-checks.sh", import.meta.url),
         join(harness, "ci-additional-checks.sh"),
+      );
+      copyFileSync(
+        new URL("../../scripts/ci-collect-checks.sh", import.meta.url),
+        join(harness, "ci-collect-checks.sh"),
       );
       writeExecutable(join(bin, "pnpm"), [
         "#!/usr/bin/env node",

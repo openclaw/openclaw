@@ -2,9 +2,11 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, resolve } from "node:path";
 import {
+  buildOutboundMediaLoadOptions,
   canonicalizeBase64,
   estimateBase64DecodedBytes,
   extensionForMime,
+  type OutboundMediaAccess,
 } from "openclaw/plugin-sdk/media-runtime";
 import { getFeishuRuntime } from "./runtime.js";
 
@@ -14,9 +16,24 @@ type DocxUploadInput = {
   image?: string;
   maxBytes: number;
   localRoots?: readonly string[];
+  mediaAccess?: OutboundMediaAccess;
   fileName?: string;
   remoteReadTimeoutMs?: number;
 };
+
+export function resolveDocToolLocalRoots(ctx: {
+  workspaceDir?: string;
+  fsPolicy?: { workspaceOnly: boolean };
+}): string[] | undefined {
+  if (ctx.fsPolicy?.workspaceOnly !== true) {
+    return undefined;
+  }
+  const workspaceDir = ctx.workspaceDir?.trim();
+  if (!workspaceDir) {
+    return [];
+  }
+  return [resolve(workspaceDir)];
+}
 
 function decodeBase64Image(params: {
   payload: string;
@@ -111,6 +128,7 @@ export async function resolveDocxUploadInput(
     const fetched = await getFeishuRuntime().channel.media.readRemoteMediaBuffer({
       url: input.url,
       maxBytes: input.maxBytes,
+      ssrfPolicy: buildOutboundMediaLoadOptions({ mediaAccess: input.mediaAccess }).ssrfPolicy,
       ...(input.remoteReadTimeoutMs !== undefined
         ? {
             responseHeaderTimeoutMs: input.remoteReadTimeoutMs,
@@ -126,12 +144,7 @@ export async function resolveDocxUploadInput(
     };
   }
   if (input.filePath) {
-    return await resolveLocalUpload(
-      input.filePath,
-      input.maxBytes,
-      input.localRoots,
-      input.fileName,
-    );
+    return resolveLocalUpload(input.filePath, input.maxBytes, input.localRoots, input.fileName);
   }
 
   const image = input.image;
@@ -143,7 +156,7 @@ export async function resolveDocxUploadInput(
   }
   const localPath = resolveImageLocalPath(image);
   if (localPath) {
-    return await resolveLocalUpload(localPath, input.maxBytes, input.localRoots, input.fileName);
+    return resolveLocalUpload(localPath, input.maxBytes, input.localRoots, input.fileName);
   }
 
   const buffer = decodeBase64Image({

@@ -1,11 +1,11 @@
+import { listen } from "../lib/reactive/listener.ts";
 import type { ApplicationGateway } from "./gateway.ts";
+import { hasOperatorReadAccess } from "./operator-access.ts";
 
 const REPORT_INTERVAL_MS = 30_000;
 const INPUT_EVENTS = ["keydown", "pointerdown", "pointermove", "wheel", "touchstart"] as const;
-// Document lifetime, not socket lifetime: tab recovery must not look like a new visit.
 const visitedDocuments = new WeakSet<Document>();
 
-/** Reports interaction without sampling input content or treating liveness as activity. */
 export function startGatewayPresenceActivity(
   gateway: Pick<ApplicationGateway, "snapshot" | "subscribe">,
   documentTarget: Document,
@@ -20,18 +20,17 @@ export function startGatewayPresenceActivity(
       pending ||
       !client ||
       phase !== "connected" ||
+      !hasOperatorReadAccess(gateway.snapshot.hello?.auth ?? null) ||
       documentTarget.visibilityState !== "visible"
     ) {
       return;
     }
-    const now = Date.now();
-    if (now >= lastReportedAt && now - lastReportedAt < REPORT_INTERVAL_MS) {
+    const now = performance.now();
+    if (now - lastReportedAt < REPORT_INTERVAL_MS) {
       return;
     }
     lastReportedAt = now;
     pending = true;
-    // Presence is advisory. Drop a failed sample; retries or trailing timers would
-    // manufacture a later interaction. New input may report again after settlement.
     const settled = () => {
       pending = false;
     };
@@ -41,7 +40,6 @@ export function startGatewayPresenceActivity(
     if (gateway.snapshot.phase !== "connected" || visitedDocuments.has(documentTarget)) {
       return;
     }
-    // A hidden initial connection consumes the visit too; becoming visible is not input.
     visitedDocuments.add(documentTarget);
     report();
   };
@@ -50,16 +48,13 @@ export function startGatewayPresenceActivity(
       report();
     }
   };
-  for (const event of INPUT_EVENTS) {
-    documentTarget.addEventListener(event, onInput, { capture: true, passive: true });
-  }
-  const unsubscribe = gateway.subscribe(onReady);
+  const stops = INPUT_EVENTS.map((event) =>
+    listen(documentTarget, event, onInput, { capture: true, passive: true }),
+  );
+  stops.push(gateway.subscribe(onReady));
   onReady();
   return () => {
     disposed = true;
-    unsubscribe();
-    for (const event of INPUT_EVENTS) {
-      documentTarget.removeEventListener(event, onInput, true);
-    }
+    stops.forEach((stop) => stop());
   };
 }

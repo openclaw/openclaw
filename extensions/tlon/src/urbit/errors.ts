@@ -1,46 +1,27 @@
-type UrbitErrorCode = "invalid_url" | "http_error" | "auth_failed" | "missing_cookie";
+import { redactUrbitErrorText } from "./redact.js";
 
-class UrbitError extends Error {
-  readonly code: UrbitErrorCode;
-
-  constructor(code: UrbitErrorCode, message: string, options?: { cause?: unknown }) {
-    super(message, options);
-    this.name = "UrbitError";
-    this.code = code;
-  }
-}
-
-export class UrbitUrlError extends UrbitError {
-  constructor(message: string, options?: { cause?: unknown }) {
-    super("invalid_url", message, options);
+export class UrbitUrlError extends Error {
+  constructor(message: string) {
+    super(message);
     this.name = "UrbitUrlError";
   }
 }
 
-export class UrbitHttpError extends UrbitError {
+export class UrbitHttpError extends Error {
   readonly status: number;
-  readonly operation: string;
-  readonly bodyText?: string;
 
-  constructor(params: { operation: string; status: number; bodyText?: string; cause?: unknown }) {
-    const suffix = params.bodyText ? ` - ${params.bodyText}` : "";
-    super("http_error", `${params.operation} failed: ${params.status}${suffix}`, {
-      cause: params.cause,
-    });
+  constructor(params: { operation: string; status: number; bodyText?: string }) {
+    const bodyText = params.bodyText ? redactUrbitErrorText(params.bodyText) : undefined;
+    const suffix = bodyText ? ` - ${bodyText}` : "";
+    super(`${params.operation} failed: ${params.status}${suffix}`);
     this.name = "UrbitHttpError";
     this.status = params.status;
-    this.operation = params.operation;
-    this.bodyText = params.bodyText;
   }
 }
 
-export class UrbitAuthError extends UrbitError {
-  constructor(
-    code: "auth_failed" | "missing_cookie",
-    message: string,
-    options?: { cause?: unknown },
-  ) {
-    super(code, message, options);
+export class UrbitAuthError extends Error {
+  constructor(message: string) {
+    super(message);
     this.name = "UrbitAuthError";
   }
 }

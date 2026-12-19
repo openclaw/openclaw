@@ -3,33 +3,24 @@ import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ProviderRuntimeModel } from "./provider-runtime-model.types.js";
 
-type ProviderReplaySanitizeMode = "full" | "images-only";
-
-type ProviderReplayToolCallIdMode = "strict" | "strict9";
-
 export type ProviderReasoningOutputMode = "native" | "tagged";
 
-/**
- * Provider-owned replay/compaction transcript policy.
- *
- * These values are consumed by shared history replay and compaction logic.
- * Return only the fields the provider wants to override; core fills the rest
- * with its default policy.
- */
 export type ProviderReplayPolicy = {
-  sanitizeMode?: ProviderReplaySanitizeMode;
+  sanitizeMode?: "full" | "images-only";
   sanitizeToolCallIds?: boolean;
-  toolCallIdMode?: ProviderReplayToolCallIdMode;
+  toolCallIdMode?: "strict" | "strict9";
   duplicateToolCallIdStyle?: "openai";
   preserveNativeAnthropicToolUseIds?: boolean;
   preserveSignatures?: boolean;
-  /** Keep per-turn runtime context in place to preserve signed thinking prefixes. */
+  preserveSignedThinkingBeforeCompaction?: boolean;
+  /** @deprecated Ignored. Runtime context always stays in history. */
   appendOnlyRuntimeContext?: boolean;
-  /** Append system-authority updates instead of rewriting the stable prompt prefix. */
+  /** @deprecated Ignored. Transports choose prompt-update roles. */
   inHistorySystemUpdates?: boolean;
   sanitizeThoughtSignatures?: {
     allowBase64Only?: boolean;
     includeCamelCase?: boolean;
+    keepEncryptedReasoningDetails?: boolean;
   };
   dropThinkingBlocks?: boolean;
   dropReasoningFromHistory?: boolean;
@@ -38,14 +29,9 @@ export type ProviderReplayPolicy = {
   validateGeminiTurns?: boolean;
   validateAnthropicTurns?: boolean;
   allowSyntheticToolResults?: boolean;
+  supportsTurnInstructionReferences?: boolean;
 };
 
-/**
- * Provider-owned replay/compaction policy input.
- *
- * Use this when transcript replay rules depend on provider/model transport
- * behavior and should stay with the provider plugin instead of core tables.
- */
 export type ProviderReplayPolicyContext = {
   config?: OpenClawConfig;
   agentDir?: string;
@@ -55,7 +41,7 @@ export type ProviderReplayPolicyContext = {
   modelId?: string;
   modelApi?: string | null;
   model?: ProviderRuntimeModel;
-  /** Host-resolved model, endpoint, and authentication eligibility. */
+  /** @deprecated No longer supplied. Transports choose prompt-update roles. */
   inHistorySystemUpdates?: boolean;
 };
 
@@ -64,13 +50,13 @@ export type ProviderReplaySessionEntry = {
   data?: unknown;
 };
 
+/** @deprecated Use ProviderReplaySessionStateV2; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export type ProviderReplaySessionState = {
   getCustomEntries(): ProviderReplaySessionEntry[];
-  /** @deprecated Use ProviderReplaySessionStateV2.appendCustomEntryAsync; removed at the next Plugin SDK major. */
+  /** @deprecated Use ProviderReplaySessionStateV2.appendCustomEntryAsync; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
   appendCustomEntry(customType: string, data: unknown): void;
 };
 
-/** Worker-backed host state. The legacy synchronous adapter remains available for its deprecation window. */
 export type ProviderReplaySessionStateV2 = ProviderReplaySessionState & {
   appendCustomEntryAsync(customType: string, data: unknown): Promise<string>;
 };
@@ -80,6 +66,7 @@ export type ProviderReplaySessionStateV2 = ProviderReplaySessionState & {
  *
  * Runs after core applies generic transcript cleanup so plugins can make
  * provider-specific replay rewrites without owning the whole compaction flow.
+ * @deprecated Use ProviderSanitizeReplayHistoryContextV2; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release.
  */
 export type ProviderSanitizeReplayHistoryContext = ProviderReplayPolicyContext & {
   sessionId: string;
@@ -88,30 +75,17 @@ export type ProviderSanitizeReplayHistoryContext = ProviderReplayPolicyContext &
   sessionState?: ProviderReplaySessionState;
 };
 
-/** Replay input with required worker-backed persistence when session state is present. */
 export type ProviderSanitizeReplayHistoryContextV2 = Omit<
   ProviderSanitizeReplayHistoryContext,
   "sessionState"
 > & { sessionState?: ProviderReplaySessionStateV2 };
 
-/**
- * Provider-owned final replay-turn validation input.
- *
- * Use this for providers that require strict turn ordering or additional
- * replay-time transcript validation beyond generic sanitation.
- */
 export type ProviderValidateReplayTurnsContext = ProviderReplayPolicyContext & {
   sessionId?: string;
   messages: AgentMessage[];
   sessionState?: ProviderReplaySessionState;
 };
 
-/**
- * Provider-owned tool-schema normalization input.
- *
- * Runs before tool registration for replay/compaction/inference so providers
- * can rewrite schema keywords that their transport family does not support.
- */
 export type ProviderNormalizeToolSchemasContext = ProviderReplayPolicyContext & {
   tools: AnyAgentTool[];
 };
@@ -122,10 +96,4 @@ export type ProviderToolSchemaDiagnostic = {
   violations: string[];
 };
 
-/**
- * Provider-owned reasoning output mode input.
- *
- * Use this when a provider requires a specific reasoning-output contract, such
- * as text tags instead of native structured reasoning fields.
- */
 export type ProviderReasoningOutputModeContext = ProviderReplayPolicyContext;

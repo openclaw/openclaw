@@ -3,7 +3,7 @@ import { SESSION_PLACEMENT_STATES } from "../../../packages/gateway-protocol/src
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
 import { createGatewayHarness, createSessionsHarness, mountSidebar } from "./app-sidebar.ts";
-import "../components/app-sidebar.ts";
+import "../components/app-sidebar.tsx";
 export const owner = {
   type: "human",
   id: "nora",
@@ -111,6 +111,7 @@ function fixtures(): GatewaySessionRow[] {
     add("pr-" + state);
   }
   add("crowded", {
+    agentStatus: { note: "Needs a decision", attention: "key", expiresAt: Date.now() + 600000 },
     incognito: true,
     hasActiveRun: true,
     status: "running",
@@ -193,9 +194,6 @@ export async function settled(sidebar: Awaited<ReturnType<typeof mountSidebar>>[
   await vi.dynamicImportSettled();
   await sidebar.updateComplete;
   await Promise.all(
-    [...sidebar.querySelectorAll("openclaw-session-owner-chip")].map((x) => x.updateComplete),
-  );
-  await Promise.all(
     [...sidebar.querySelectorAll("openclaw-viewer-avatar")].map((x) => x.updateComplete),
   );
   await new Promise<void>((resolve) => {
@@ -230,7 +228,7 @@ export async function mount(width: number) {
     harness.sessions.setPullRequestSummary(key("pr-" + state), { numbers: [123, 456], state });
   }
   harness.sessions.setPullRequestSummary(key("crowded"), { numbers: [123], state: "open" });
-  const approvals = ["approval", "crowded"].map((id) => ({
+  const approvals = ["approval"].map((id) => ({
     id: "stress-approval-" + id,
     kind: "exec" as const,
     request: { command: "echo fixture", sessionKey: key(id) },
@@ -286,8 +284,6 @@ export function geometry(sidebar: HTMLElement) {
         rings: [...row.querySelectorAll<HTMLElement>(".session-glyph__ring")].map((r) => {
           const box = r.getBoundingClientRect();
           const diameter = Number.parseFloat(getComputedStyle(r).width);
-          // Rotation expands a square bounding box, not the visible circular ring.
-          // Measure the circle around that unchanged center at every animation phase.
           return {
             rect: new DOMRect(
               box.x + (box.width - diameter) / 2,

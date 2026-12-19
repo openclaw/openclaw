@@ -1,13 +1,14 @@
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { ApplicationPlacementStartup } from "../app/session-placement-startup.ts";
 import { t } from "../i18n/index.ts";
+import { registerSessionOrganizationEnglish } from "../i18n/locales/en-session-organization.ts";
 import {
   pauseSessionPlacementRecovery,
   readSessionPlacementRecovery,
 } from "../lib/sessions/session-placement-recovery.ts";
 
-// Lazy action owners load these helpers before confirmation. Pause stays synchronous
-// without pulling the recovery schema validators into the initial page bundle.
+registerSessionOrganizationEnglish();
+
 const recoveryAccess = { readSessionPlacementRecovery, pauseSessionPlacementRecovery };
 
 export async function requestCloudWorkerStop(
@@ -19,7 +20,6 @@ export async function requestCloudWorkerStop(
   await client.request(
     "sessions.reclaim",
     { key: session.key, ...(session.agentId ? { agentId: session.agentId } : {}) },
-    // Provider-owned capture and teardown determine the deadline; connection loss still rejects.
     { timeoutMs: null },
   );
 }

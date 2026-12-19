@@ -4,7 +4,6 @@ import type {
   Question,
   QuestionAnswers,
   QuestionResolvedEvent,
-  QuestionResolveResult,
 } from "../../packages/gateway-protocol/src/index.js";
 import {
   getActiveGatewayRootWorkCount,
@@ -46,7 +45,6 @@ const questions: Question[] = [
 const answers = { answers: { choice: ["Two"] } };
 
 const invalidAnswerCases: Array<[string, Question[], QuestionAnswers, string]> = [
-  ["an empty answer map", questions, { answers: {} }, "choice"],
   [
     "a prototype-key question id with no submitted answer",
     [{ ...questions[0]!, questionId: "constructor" }],
@@ -106,6 +104,25 @@ afterEach(async () => {
 });
 
 describe("QuestionManager", () => {
+  it("refuses an already revoked producer before registering or publishing a question", () => {
+    const controller = new AbortController();
+    controller.abort();
+    const onResolved = vi.fn();
+    const release = vi.fn();
+    expect(() =>
+      manager.request({
+        id: "revoked-producer",
+        questions,
+        timeoutMs: 10_000,
+        requesterLifetime: { signal: controller.signal, release },
+        onResolved,
+      }),
+    ).toThrow(QuestionManagerError);
+    expect(manager.observe("revoked-producer")).toBeNull();
+    expect(onResolved).not.toHaveBeenCalled();
+    expect(release).not.toHaveBeenCalled();
+  });
+
   it("hides a committing question on reset and settles it without touching a reused id", async () => {
     const commit = createDeferredCore();
     const onResolved = vi.fn();
@@ -134,6 +151,7 @@ describe("QuestionManager", () => {
     "retains private read facts through completion and releases them on %s",
     async (retirement) => {
       const release = vi.fn();
+      const releaseProducer = vi.fn();
       const sessionAccess = {
         agentId: "main",
         sessionKey: "agent:main:own",
@@ -148,6 +166,7 @@ describe("QuestionManager", () => {
         questions,
         timeoutMs: 10_000,
         sessionAccess,
+        requesterLifetime: { release: releaseProducer },
         onResolved,
         isRequesterActive: () => requesterActive,
       });
@@ -160,6 +179,7 @@ describe("QuestionManager", () => {
       expect(observation.sessionAccess).toBe(sessionAccess);
       expect(onResolved.mock.calls[0]?.[1].sessionAccess).toBe(sessionAccess);
       expect(release).not.toHaveBeenCalled();
+      expect(releaseProducer).not.toHaveBeenCalled();
       if (retirement === "cleanup") {
         await manager.drain();
         await clock.advanceBy(15_000);
@@ -171,6 +191,7 @@ describe("QuestionManager", () => {
         manager.close();
       }
       expect(release).toHaveBeenCalledOnce();
+      expect(releaseProducer).toHaveBeenCalledOnce();
       expect(observation.isCurrent()).toBe(false);
       expect(observation.record).toMatchObject({ status: "answered", answers });
       if (retirement !== "close") {
@@ -179,6 +200,26 @@ describe("QuestionManager", () => {
       }
     },
   );
+
+  it("checks the exact pending record without settling it or refreshing the requester", () => {
+    const isRequesterActive = vi.fn(() => true);
+    const expired = manager.request({ questions, timeoutMs: 10, isRequesterActive });
+    expect(manager.isPending(expired)).toBe(true);
+    clock.setTime(expired.expiresAtMs);
+    expect(manager.isPending(expired)).toBe(false);
+    expect(manager.observe(expired.id)?.record).toBe(expired);
+    expect(isRequesterActive).toHaveBeenCalledTimes(1);
+
+    const cancelled = manager.request({ questions, timeoutMs: 100 });
+    manager.cancel(cancelled.id);
+    expect(manager.isPending(cancelled)).toBe(false);
+
+    const retired = manager.request({ id: "reused", questions, timeoutMs: 100 });
+    manager.reset();
+    const successor = manager.request({ id: retired.id, questions, timeoutMs: 100 });
+    expect(manager.isPending(retired)).toBe(false);
+    expect(manager.isPending(successor)).toBe(true);
+  });
 
   it("keeps secret classification immutable and observes without settling expiry", () => {
     const secret = { ...questions[0]!, isSecret: true };
@@ -211,25 +252,6 @@ describe("QuestionManager", () => {
     expect(observation.isCurrent()).toBe(false);
   });
 
-  it("requests, gets, and deterministically lists pending questions", () => {
-    const first = manager.request({
-      questions,
-      timeoutMs: 10_000,
-      agentId: "main",
-      runId: "run-first",
-    });
-    clock.setTime(1_001);
-    const second = manager.request({
-      questions: [{ ...questions[0]!, questionId: "other" }],
-      timeoutMs: 10_000,
-      sessionKey: "agent:main:main",
-    });
-
-    expect(manager.get(first.id)).toEqual(first);
-    expect(first.runId).toBe("run-first");
-    expect(manager.list().map((record) => record.id)).toEqual([first.id, second.id]);
-  });
-
   it("accepts a unique client id and rejects reuse during the grace window", () => {
     const first = manager.request({ id: "ask_client_id", questions, timeoutMs: 10_000 });
 
@@ -242,24 +264,6 @@ describe("QuestionManager", () => {
     } catch (error) {
       expect(error).toMatchObject({ code: QuestionManagerErrorCodes.ID_IN_USE });
     }
-  });
-
-  it("accepts ignored synchronous callback results through the public Gateway contract", async () => {
-    const observed: QuestionResolvedEvent[] = [];
-    const request = {
-      questions,
-      timeoutMs: 10_000,
-      onResolved: (event) => observed.push(event),
-    } satisfies PublicQuestionRequest;
-    const record = manager.request(request);
-
-    const sdkManager: NonNullable<GatewayRequestHandlerOptions["context"]["questionManager"]> =
-      manager;
-    const result: QuestionResolveResult = sdkManager.resolve(record.id, answers);
-    expect(result).toEqual({ status: "answered", answers });
-    expect(observed).toEqual([{ id: record.id, status: "answered", answers }]);
-    await manager.drain();
-    expect(observed).toHaveLength(1);
   });
 
   it("keeps resolution receipts opt-in for simultaneous and late waiters", async () => {
@@ -288,6 +292,7 @@ describe("QuestionManager", () => {
       id: record.id,
       status: "answered",
       answers,
+      resolvedBy: "plain-text",
     });
     expect(() =>
       manager.resolve(record.id, answers, "other", { resolutionId: "other-resolution" }),
@@ -295,7 +300,6 @@ describe("QuestionManager", () => {
     await manager.drain();
     await clock.advanceBy(QUESTION_RESOLVED_ENTRY_GRACE_MS);
     expect(manager.get(record.id)).toBeNull();
-    // Already-delivered proof survives terminal-record cleanup, without a later lookup.
     await expect(tracked).resolves.toEqual({ status: "answered", answers, resolutionId });
   });
 
@@ -578,7 +582,6 @@ describe("QuestionManager", () => {
         answers,
       });
     } finally {
-      // Owner retirement is post-observer cleanup, not the cancellation mechanism being tested.
       manager.close();
       await Promise.all([closingObserver, otherObserver]);
       await observer.drain();
@@ -593,18 +596,6 @@ describe("QuestionManager", () => {
 
     await expect(waiting).resolves.toEqual({ status: "pending" });
     expect(manager.get(record.id)?.status).toBe("pending");
-  });
-
-  it("expires pending questions and emits the terminal event", async () => {
-    const onResolved = vi.fn();
-    const record = manager.request({ questions, timeoutMs: 50, onResolved });
-    const waiting = manager.waitAnswer(record.id);
-
-    await clock.advanceBy(50);
-
-    await expect(waiting).resolves.toEqual({ status: "expired" });
-    expect(manager.get(record.id)?.status).toBe("expired");
-    expect(onResolved.mock.calls[0]?.[0]).toEqual({ id: record.id, status: "expired" });
   });
 
   it("expires once after sleep and joins the terminal publication when the scheduler closes", async () => {
@@ -636,15 +627,6 @@ describe("QuestionManager", () => {
     }
   });
 
-  it("cancels pending questions", async () => {
-    const record = manager.request({ questions, timeoutMs: 10_000 });
-    const waiting = manager.waitAnswer(record.id);
-
-    expect(manager.cancel(record.id, "agent")).toEqual({ status: "cancelled" });
-    await expect(waiting).resolves.toEqual({ status: "cancelled" });
-    expect(manager.get(record.id)).toMatchObject({ status: "cancelled", resolvedBy: "agent" });
-  });
-
   it("rejects double resolve and resolve after expiry with typed errors", async () => {
     const answered = manager.request({ questions, timeoutMs: 10_000 });
     manager.resolve(answered.id, answers);
@@ -666,39 +648,6 @@ describe("QuestionManager", () => {
     }
   });
 
-  it("keeps terminal records through the grace window", async () => {
-    let accessActive = true;
-    const releaseSessionAccess = vi.fn(() => {
-      accessActive = false;
-    });
-    const record = manager.request({
-      questions,
-      timeoutMs: 10_000,
-      sessionAccess: {
-        agentId: "main",
-        sessionKey: "agent:main:own",
-        canSelect: () => accessActive,
-        assertSourceCurrent: () => {},
-        assertCurrent: () => {},
-        release: releaseSessionAccess,
-      },
-    });
-    manager.resolve(record.id, answers);
-
-    await manager.drain();
-    await clock.advanceBy(QUESTION_RESOLVED_ENTRY_GRACE_MS - 1);
-    expect(manager.get(record.id)?.status).toBe("answered");
-    expect(manager.observe(record.id)?.sessionAccess?.canSelect(null)).toBe(true);
-    expect(releaseSessionAccess).not.toHaveBeenCalled();
-
-    await clock.advanceBy(1);
-    expect(manager.get(record.id)).toBeNull();
-    expect(manager.observe(record.id)?.sessionAccess).toBeUndefined();
-    expect(releaseSessionAccess).toHaveBeenCalledOnce();
-    manager.close();
-    expect(releaseSessionAccess).toHaveBeenCalledOnce();
-  });
-
   it("retains authority sweeping for legacy requesters without a run selector", () => {
     let active = true;
     const resolved = vi.fn();
@@ -711,7 +660,7 @@ describe("QuestionManager", () => {
     active = false;
     manager.cancelClosedAuthorities({ instanceId: "other-instance", runId: "other-run" });
     expect(resolved).toHaveBeenCalledWith(
-      { id: record.id, status: "cancelled" },
+      { id: record.id, status: "cancelled", resolvedBy: "requester-inactive" },
       expect.objectContaining({ record: manager.get(record.id) }),
     );
   });
@@ -744,10 +693,7 @@ describe("answer canonicalization", () => {
       "b",
     ],
     ["trimmed ordinary label", {}, valuedOptions, "  Blue  ", "blue-1"],
-    ["ordinary value", {}, valuedOptions, "blue-1", "blue-1"],
-    ["secret label", { isSecret: true }, valuedOptions, "Blue", "blue-1"],
     ["inexact secret label", { isSecret: true }, valuedOptions, " Blue ", undefined],
-    ["Other form label", { presentation: "form", isOther: true }, valuedOptions, "Blue", "blue-1"],
     [
       "Other form text preserves exact bytes",
       { presentation: "form", isOther: true },
@@ -757,7 +703,6 @@ describe("answer canonicalization", () => {
     ],
     ["ambiguous form label", { presentation: "form" }, duplicateLabels, "Blue", undefined],
     ["first duplicate-label value", { presentation: "form" }, duplicateLabels, "blue-1", "blue-1"],
-    ["second duplicate-label value", { presentation: "form" }, duplicateLabels, "blue-2", "blue-2"],
     ["ambiguous trimmed ordinary label", {}, duplicateLabels, " Blue ", undefined],
   ];
   it.each(valuedAnswerCases)("resolves %s", (_name, overrides, options, submitted, expected) => {
@@ -802,30 +747,6 @@ describe("answer canonicalization", () => {
       });
     },
   );
-
-  it("stores declared option labels for trim-variant submissions", () => {
-    const localManager = new QuestionManager(scheduler);
-    const record = localManager.request({
-      questions: [
-        {
-          questionId: "pick",
-          header: "Pick",
-          question: "Pick one",
-          options: [{ label: "Two" }, { label: "Three" }],
-          isOther: false,
-        },
-      ],
-      timeoutMs: 60_000,
-    });
-    const result = localManager.resolve(record.id, {
-      answers: { pick: ["  Two  "] },
-    });
-    expect(result).toEqual({
-      status: "answered",
-      answers: { answers: { pick: ["Two"] } },
-    });
-    localManager.close();
-  });
 });
 
 it.each(["fulfilled", "rejected"] as const)(

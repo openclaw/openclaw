@@ -1,8 +1,3 @@
-/**
- * Subagent run timeout math.
- *
- * Separates timer-safe delays from duration/deadline values because setTimeout has stricter bounds.
- */
 import { asDateTimestampMs, asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { resolveAgentTimeoutMs } from "../../timeout.js";
@@ -77,4 +72,24 @@ export function resolveSubagentWaitTimeoutMs(cfg: OpenClawConfig, runTimeoutSeco
     cfg,
     overrideSeconds: runTimeoutSeconds ?? 0,
   });
+}
+
+export function shouldPreservePublishedExplicitRunTimeout(entry: SubagentRunRecord): boolean {
+  if (
+    entry.execution.outcome?.status !== "timeout" ||
+    typeof entry.execution.endedAt !== "number"
+  ) {
+    return false;
+  }
+  const deadlineMs = resolveSubagentRunDeadlineMs(entry);
+  if (deadlineMs === undefined || entry.execution.endedAt < deadlineMs) {
+    return false;
+  }
+  return (
+    entry.cleanupHandled === true ||
+    typeof entry.cleanupCompletedAt === "number" ||
+    typeof entry.endedHookEmittedAt === "number" ||
+    entry.delivery?.status === "delivered" ||
+    typeof entry.delivery?.announcedAt === "number"
+  );
 }

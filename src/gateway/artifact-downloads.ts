@@ -1,11 +1,15 @@
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { normalizeMimeType, sliceMimeSniffBuffer } from "@openclaw/media-core/mime";
+import { pipeline } from "node:stream/promises";
+import { normalizeMimeType } from "@openclaw/media-core/mime";
 import { ARTIFACT_DOWNLOAD_PATH } from "../../packages/gateway-protocol/src/artifact-download.js";
-import { isAnimatedWebpBuffer, isStillPngBuffer } from "../media/image-ops.js";
+import { createHttpRequestAbortSignal } from "../infra/http-request-lifecycle.js";
+import { ScratchFileExpiredError } from "../infra/scratch-expiry.js";
+import { normalizeChatImageRenditionWidth } from "../shared/chat-image-renditions.js";
 import {
   assertArtifactDownloadGrantCurrent,
-  getArtifactDownloadGrant,
+  resolveArtifactDownloadGrant,
+  retainArtifactDownloadStream,
 } from "./artifact-download-grants.js";
 import type { ArtifactDownloadResponse } from "./artifact-download-projection.js";
 import { buildAssistantMediaContentDisposition } from "./assistant-media-content-disposition.js";
@@ -13,12 +17,15 @@ import { respondNotFound } from "./control-ui-http-utils.js";
 import { resolveByteResponse, writeByteHeaders } from "./http-byte-range.js";
 import { sendMethodNotAllowed } from "./http-common.js";
 import {
+  getRemoteControlUiIngressContext,
+  assertRemoteControlUiIngressCurrent,
+} from "./ingress-attribution.js";
+import {
   encodeImageThumbnail,
   resolveManagedImageThumbnail,
 } from "./managed-image-thumbnail-cache.js";
 import type { GatewayClient } from "./server-methods/types.js";
 
-/** The RPC chooses and authorizes the resource; HTTP never accepts a replacement query. */
 export async function handleArtifactDownloadHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -36,56 +43,67 @@ export async function handleArtifactDownloadHttpRequest(
     sendMethodNotAllowed(res, "GET, HEAD");
     return true;
   }
-  const [connection, ticket, extra] = pathname.slice(ARTIFACT_DOWNLOAD_PATH.length).split("/");
-  const client = [...opts.clients].find(
-    (candidate) => candidate.connId && encodeURIComponent(candidate.connId) === connection,
+  const selected = resolveArtifactDownloadGrant(
+    opts.clients,
+    pathname.slice(ARTIFACT_DOWNLOAD_PATH.length),
   );
-  const grant =
-    client && ticket && extra === undefined ? getArtifactDownloadGrant(client, ticket) : undefined;
-  if (!client || !grant || !ticket) {
+  if (!selected || selected.grant.source.kind !== "bytes") {
     respondNotFound(res);
     return true;
   }
-  const assertCurrent = () =>
+  const { client, grant, ticket } = selected;
+  const grantSource = selected.grant.source;
+  let assertGrantCurrent = () =>
     assertArtifactDownloadGrantCurrent(opts.clients, client, ticket, grant);
+  const assertCurrent = () => {
+    const ingress = getRemoteControlUiIngressContext(req);
+    assertRemoteControlUiIngressCurrent(ingress);
+    if (
+      ingress &&
+      client.internal?.remoteIngressPrincipal?.assertCurrent !==
+        ingress.resolvePrincipal().assertCurrent
+    ) {
+      throw new Error("Artifact download belongs to another ingress grant");
+    }
+    assertGrantCurrent();
+  };
+  const requestAbort = createHttpRequestAbortSignal(req, res);
+  using _ = { [Symbol.dispose]: requestAbort.cleanup };
   let prepared: ArtifactDownloadResponse | undefined;
-  const thumbnail = grant.image && url.searchParams.get("variant") === "thumbnail";
+  const thumbnail = grantSource.image && url.searchParams.get("variant") === "thumbnail";
   try {
     assertCurrent();
-    prepared = await grant.read({
-      expectedDigest: grant.digest,
-      method: thumbnail ? "GET" : req.method,
-      headers: thumbnail
-        ? {}
-        : {
-            range: req.headers.range,
-            "if-range": req.headers["if-range"],
-            "if-none-match": req.headers["if-none-match"],
-          },
-    });
+    prepared = await grantSource.read(
+      {
+        expectedDigest: grantSource.digest,
+        method: thumbnail ? "GET" : req.method,
+        headers: thumbnail
+          ? {}
+          : {
+              range: req.headers.range,
+              "if-range": req.headers["if-range"],
+              "if-none-match": req.headers["if-none-match"],
+            },
+      },
+      requestAbort.signal,
+    );
     assertCurrent();
-    if (thumbnail && prepared?.body) {
-      let bytes = prepared.body;
-      const source = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      const sourceType = await import("file-type")
-        .then(({ fileTypeFromBuffer }) => fileTypeFromBuffer(sliceMimeSniffBuffer(source)))
-        .catch(() => undefined);
-      // Rastermill has no frame count, and bounded MIME sniffing can miss APNG.
-      // Preserve containers whose still-image status we cannot establish.
-      const still =
-        (sourceType?.mime === "image/png" && isStillPngBuffer(source)) ||
-        sourceType?.mime === "image/jpeg" ||
-        (sourceType?.mime === "image/webp" && !isAnimatedWebpBuffer(source));
-      const cacheKey = createHash("sha256").update(bytes).digest("hex");
-      const encoded = still
-        ? await resolveManagedImageThumbnail(cacheKey, () => encodeImageThumbnail(bytes)).catch(
-            () => undefined,
-          )
-        : undefined;
-      if (encoded && encoded.byteLength < bytes.byteLength) {
-        bytes = new Uint8Array(encoded);
-        prepared.artifact = { ...prepared.artifact, mimeType: "image/png" };
+    if (thumbnail) {
+      if (!prepared?.body || prepared.stream) {
+        throw new Error("Artifact image preview bytes are unavailable");
       }
+      const source = prepared.body;
+      const width = normalizeChatImageRenditionWidth(url.searchParams.get("width"));
+      const cacheKey = `${createHash("sha256").update(source).digest("hex")}\0${width}`;
+      const image = await resolveManagedImageThumbnail(cacheKey, () =>
+        encodeImageThumbnail(source, width),
+      );
+      const bytes = new Uint8Array(image.data);
+      prepared.artifact = {
+        ...prepared.artifact,
+        mimeType: image.mimeType,
+        title: `${prepared.artifact.title}-preview${image.extension}`,
+      };
       const response = resolveByteResponse({
         file: { size: bytes.byteLength },
         method: req.method,
@@ -102,9 +120,17 @@ export async function handleArtifactDownloadHttpRequest(
             : bytes;
       assertCurrent();
     }
-  } catch {
-    respondNotFound(res);
-    return true;
+  } catch (error) {
+    if (error instanceof ScratchFileExpiredError) {
+      assertCurrent();
+      res.writeHead(410, {
+        "content-type": "text/plain; charset=utf-8",
+        "cache-control": "no-store",
+      });
+      res.end(error.message);
+      return true;
+    }
+    prepared = undefined;
   }
   if (!prepared) {
     respondNotFound(res);
@@ -117,13 +143,37 @@ export async function handleArtifactDownloadHttpRequest(
       ? mime
       : "application/octet-stream";
   res.setHeader("content-type", contentType);
-  // Transcript content can contain active HTML or SVG. Never grant it the Gateway origin.
   res.setHeader("content-disposition", buildAssistantMediaContentDisposition(artifact.title));
   res.setHeader("content-security-policy", "default-src 'none'; sandbox");
   res.setHeader("x-content-type-options", "nosniff");
   res.setHeader("referrer-policy", "no-referrer");
   res.setHeader("cache-control", "private, no-store");
   writeByteHeaders(res, response);
-  res.end(body);
+  if (prepared.stream) {
+    const stream = prepared.stream;
+    let retained: ReturnType<typeof retainArtifactDownloadStream> | undefined;
+    try {
+      retained = retainArtifactDownloadStream(opts.clients, client, ticket, grant);
+      assertGrantCurrent = retained.assertCurrent;
+      await pipeline(
+        async function* (options) {
+          const signal = AbortSignal.any([options!.signal!, requestAbort.signal]);
+          for await (const chunk of stream(signal)) {
+            signal.throwIfAborted();
+            assertCurrent();
+            yield chunk;
+          }
+        },
+        res,
+        { signal: client.connectionSignal },
+      );
+    } catch {
+      res.destroy();
+    } finally {
+      retained?.release();
+    }
+  } else {
+    res.end(body);
+  }
   return true;
 }

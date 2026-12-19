@@ -10,6 +10,7 @@ import type {
 } from "openclaw/plugin-sdk/config-contracts";
 import { resolveOpenProviderRuntimeGroupPolicy } from "openclaw/plugin-sdk/runtime-group-policy";
 import { mergeDiscordAccountConfig, resolveDefaultDiscordAccountId } from "../accounts.js";
+import { isDiscordThreadChannelType } from "../channel-type.js";
 import { createDiscordRuntimeAccountContext } from "../client.js";
 import {
   hasConfiguredDiscordChannels,
@@ -22,10 +23,9 @@ import {
 import * as discordMessagingActionRuntime from "../send.js";
 import { resolveDiscordTargetChannelId } from "../send.shared.js";
 import type { DiscordReactOpts } from "../send.types.js";
-import { parseDiscordTarget, resolveDiscordChannelId } from "../targets.js";
+import { parseDiscordTarget, resolveDiscordChannelId } from "../target-parsing.js";
 import {
   filterDiscordActiveThreadList,
-  isDiscordThreadChannel,
   readDiscordChannelStringField,
   readDiscordChannelType,
   type DiscordReadAncestor,
@@ -43,6 +43,7 @@ export type DiscordMessagingActionOptions = {
   mediaAccess?: ChannelMessageActionContext["mediaAccess"];
   mediaLocalRoots?: readonly string[];
   mediaReadFile?: (filePath: string) => Promise<Buffer>;
+  callerSignal?: AbortSignal;
   conversationReadOrigin?: ConversationReadInvocationOrigin;
   readContext?: {
     requesterAccountId?: string | null;
@@ -61,6 +62,7 @@ export type DiscordMessagingActionContext = {
   accountConfig: DiscordAccountConfig;
   options?: DiscordMessagingActionOptions;
   accountId?: string;
+  resolvedAccountId: string;
   resolveChannelId: () => string;
   assertReadTargetAllowed: (params: {
     guildId?: string;
@@ -106,13 +108,11 @@ function resolveDiscordActionGuildEntry(params: {
   if (!params.guilds) {
     return null;
   }
-  if (guildId && params.guilds[guildId]) {
-    return { ...params.guilds[guildId], id: guildId };
-  }
   if (guildId) {
-    const byConfiguredId = Object.values(params.guilds).find((guild) => guild?.id === guildId);
-    if (byConfiguredId) {
-      return { ...byConfiguredId, id: guildId };
+    const guild =
+      params.guilds[guildId] || Object.values(params.guilds).find((entry) => entry?.id === guildId);
+    if (guild) {
+      return { ...guild, id: guildId };
     }
   }
   const guildSlug = params.guildName ? normalizeDiscordSlug(params.guildName) : "";
@@ -139,8 +139,6 @@ async function resolveDiscordReadAncestry(params: {
   const ancestors: DiscordReadAncestor[] = [];
   const visited = new Set([params.channelId]);
   let parentId = params.parentId;
-  // Discord hierarchy is bounded at thread -> channel -> category. Preserve
-  // that bound so malformed metadata cannot expand authorization-time I/O.
   for (let depth = 0; parentId && depth < 2; depth++) {
     if (visited.has(parentId)) {
       return { ancestors, complete: false };
@@ -183,7 +181,7 @@ async function buildDiscordReadTarget(params: {
     ...(params.guildId ? { guildId: params.guildId } : {}),
     ...(channelName ? { channelName } : {}),
     ...(channelType !== undefined ? { channelType } : {}),
-    ...(isDiscordThreadChannel(params.channelInfo) ? { scope: "thread" as const } : {}),
+    ...(isDiscordThreadChannelType(channelType) ? { scope: "thread" as const } : {}),
   };
   const ancestry = await resolveDiscordReadAncestry({
     channelId: params.channelId,
@@ -224,6 +222,17 @@ function isDiscordReadAncestryAllowed(params: {
   );
 }
 
+function isDiscordGuildReadTargetVisible(
+  guildInfo: DiscordGuildEntryResolved | null,
+  target: DiscordReadTargetContext,
+): boolean {
+  if (!isDiscordReadAncestryAllowed({ guildInfo, target })) {
+    return false;
+  }
+  const channelConfig = resolveDiscordChannelConfigWithFallback({ ...target, guildInfo });
+  return !channelConfig?.matchSource || channelConfig.allowed;
+}
+
 function isDiscordReadTargetAllowedInGuild(params: {
   groupPolicy: "open" | "disabled" | "allowlist";
   guildInfo: DiscordGuildEntryResolved | null;
@@ -233,49 +242,29 @@ function isDiscordReadTargetAllowedInGuild(params: {
     if (hasExplicitlyDisabledDiscordChannels(params.guildInfo?.channels)) {
       return false;
     }
-    return isDiscordReadTargetExplicitlyAllowedById(params);
-  }
-  if (!isDiscordReadAncestryAllowed(params)) {
-    return false;
-  }
-  const channelConfig = resolveDiscordChannelConfigWithFallback({
-    ...params.target,
-    guildInfo: params.guildInfo,
-  });
-  if (channelConfig?.allowed === false) {
-    return false;
-  }
-  return isDiscordGroupAllowedByPolicy({
-    groupPolicy: params.groupPolicy,
-    guildAllowlisted: Boolean(params.guildInfo),
-    channelAllowlistConfigured: hasConfiguredDiscordChannels(params.guildInfo?.channels),
-    channelAllowed: true,
-  });
-}
-
-function isDiscordReadTargetExplicitlyAllowedById(params: {
-  groupPolicy: "open" | "disabled" | "allowlist";
-  guildInfo: DiscordGuildEntryResolved | null;
-  target: DiscordReadTargetContext;
-}): boolean {
-  const channelEntry = params.guildInfo?.channels?.[params.target.channelId];
-  if (!channelEntry || channelEntry.enabled === false) {
-    return false;
+    const channelEntry = params.guildInfo?.channels?.[params.target.channelId];
+    if (!channelEntry || channelEntry.enabled === false) {
+      return false;
+    }
+  } else {
+    if (!isDiscordReadAncestryAllowed(params)) {
+      return false;
+    }
+    const channelConfig = resolveDiscordChannelConfigWithFallback({
+      ...params.target,
+      guildInfo: params.guildInfo,
+    });
+    if (channelConfig?.allowed === false) {
+      return false;
+    }
   }
   return isDiscordGroupAllowedByPolicy({
     groupPolicy: params.groupPolicy,
     guildAllowlisted: Boolean(params.guildInfo),
-    channelAllowlistConfigured: true,
+    channelAllowlistConfigured:
+      !params.target.metadataKnown || hasConfiguredDiscordChannels(params.guildInfo?.channels),
     channelAllowed: true,
   });
-}
-
-function hasExplicitlyDisabledDiscordChannelConfig(
-  guilds: Record<string, DiscordGuildEntryResolved | undefined> | undefined,
-): boolean {
-  return Object.values(guilds ?? {}).some((guild) =>
-    hasExplicitlyDisabledDiscordChannels(guild?.channels),
-  );
 }
 
 function hasExplicitlyDisabledDiscordChannels(
@@ -292,7 +281,6 @@ export function createDiscordMessagingActionContext(params: {
   options?: DiscordMessagingActionOptions;
 }): DiscordMessagingActionContext {
   const accountId = readStringParam(params.input, "accountId");
-  const cfgOptions = { cfg: params.cfg };
   const accountConfig = mergeDiscordAccountConfig(
     params.cfg,
     accountId ?? resolveDefaultDiscordAccountId(params.cfg),
@@ -308,7 +296,14 @@ export function createDiscordMessagingActionContext(params: {
   const directDmEnabled =
     accountConfig.dm?.enabled !== false && (accountConfig.dmPolicy ?? "pairing") !== "disabled";
   const withOpts = (extra?: Record<string, unknown>) =>
-    createDiscordActionOptions({ cfg: params.cfg, accountId, extra });
+    createDiscordActionOptions({
+      cfg: params.cfg,
+      accountId,
+      extra: {
+        ...(params.options?.callerSignal ? { callerSignal: params.options.callerSignal } : {}),
+        ...extra,
+      },
+    });
   const resolvedReactionAccountId = accountId ?? resolveDefaultDiscordAccountId(params.cfg);
   const isCurrentReadTarget = (channelId: string): boolean => {
     const requesterAccountId = currentReadContext?.requesterAccountId?.trim();
@@ -327,16 +322,15 @@ export function createDiscordMessagingActionContext(params: {
       return false;
     }
   };
-  const reactionRuntimeOptions = resolvedReactionAccountId
-    ? createDiscordRuntimeAccountContext({
-        cfg: params.cfg,
-        accountId: resolvedReactionAccountId,
-      })
-    : cfgOptions;
+  const reactionRuntimeOptions = createDiscordRuntimeAccountContext({
+    cfg: params.cfg,
+    accountId: resolvedReactionAccountId,
+  });
   const guildNameById = new Map<string, string | null>();
   const resolveGuildName = async (guildId: string): Promise<string | null> => {
-    if (guildNameById.has(guildId)) {
-      return guildNameById.get(guildId) ?? null;
+    const cached = guildNameById.get(guildId);
+    if (cached !== undefined) {
+      return cached;
     }
     try {
       const guildInfo = await discordMessagingActionRuntime.fetchGuildInfoDiscord(
@@ -369,10 +363,7 @@ export function createDiscordMessagingActionContext(params: {
       guildName: guildName ?? undefined,
       includeWildcard: false,
     });
-    if (named) {
-      return named;
-    }
-    return resolveDiscordActionGuildEntry({ guilds, guildId });
+    return named ?? resolveDiscordActionGuildEntry({ guilds, guildId });
   };
   const resolveReadTargetContext = async (channelId: string): Promise<DiscordReadTargetContext> => {
     const fallback: DiscordReadTargetContext = {
@@ -420,13 +411,13 @@ export function createDiscordMessagingActionContext(params: {
           channelSlug: target.channelSlug,
         }));
     if (!target.metadataKnown) {
-      // Without provider metadata, the target might be a guild channel, DM, or
-      // group DM. Every plausible scope must allow it before provider content reads.
       return (
         groupPolicy !== "disabled" &&
         directDmEnabled &&
         groupDmEnabled &&
-        !hasExplicitlyDisabledDiscordChannelConfig(guilds)
+        !Object.values(guilds ?? {}).some((guild) =>
+          hasExplicitlyDisabledDiscordChannels(guild?.channels),
+        )
       );
     }
     if (!target.guildId) {
@@ -438,14 +429,7 @@ export function createDiscordMessagingActionContext(params: {
       }
       return directDmEnabled && groupDmEnabled;
     }
-    if (groupPolicy === "disabled") {
-      return false;
-    }
-    if (!isDiscordReadAncestryAllowed({ guildInfo, target })) {
-      return false;
-    }
-    const channelConfig = resolveDiscordChannelConfigWithFallback({ ...target, guildInfo });
-    return !channelConfig?.matchSource || channelConfig.allowed;
+    return groupPolicy !== "disabled" && isDiscordGuildReadTargetVisible(guildInfo, target);
   };
   return {
     action: params.action,
@@ -455,6 +439,7 @@ export function createDiscordMessagingActionContext(params: {
     accountConfig,
     options: params.options,
     accountId,
+    resolvedAccountId: normalizeAccountId(resolvedReactionAccountId),
     resolveChannelId: () =>
       resolveDiscordChannelId(
         readStringParam(params.input, "channelId", {
@@ -475,43 +460,26 @@ export function createDiscordMessagingActionContext(params: {
         throw new Error("Discord read target channel is not allowed.");
       }
       const targetGuildId = guildId || target.guildId;
-      if (targetGuildId) {
-        const guildInfo = await resolveReadGuildEntry(targetGuildId);
-        if (
-          (directOperator && isExpandedReadTargetEnabled(guildInfo, target, false)) ||
-          (currentConversation && isExpandedReadTargetEnabled(guildInfo, target, true))
-        ) {
-          return;
-        }
-        if (
-          !isDiscordReadTargetAllowedInGuild({
-            groupPolicy,
-            guildInfo,
-            target,
-          })
-        ) {
-          throw new Error("Discord read target channel is not allowed.");
-        }
-        return;
-      }
-      // Known non-guild targets must never borrow a guild wildcard or channel
-      // allowlist. Unknown metadata may use only the helper's fail-closed,
-      // stable-ID path while every plausible non-guild scope remains enabled.
-      const allowed =
+      const guildInfo = targetGuildId ? await resolveReadGuildEntry(targetGuildId) : null;
+      const allowedWithoutGuild =
+        !targetGuildId &&
         !target.metadataKnown &&
-        Object.values(guilds ?? {}).some((guildInfo) =>
+        Object.values(guilds ?? {}).some((candidateGuildInfo) =>
           isDiscordReadTargetAllowedInGuild({
             groupPolicy,
-            guildInfo: guildInfo ?? null,
+            guildInfo: candidateGuildInfo ?? null,
             target,
           }),
         );
       if (
-        (directOperator && isExpandedReadTargetEnabled(null, target, false)) ||
-        (currentConversation && isExpandedReadTargetEnabled(null, target, true))
+        (directOperator && isExpandedReadTargetEnabled(guildInfo, target, false)) ||
+        (currentConversation && isExpandedReadTargetEnabled(guildInfo, target, true))
       ) {
         return;
       }
+      const allowed = targetGuildId
+        ? isDiscordReadTargetAllowedInGuild({ groupPolicy, guildInfo, target })
+        : allowedWithoutGuild;
       if (!allowed) {
         throw new Error("Discord read target channel is not allowed.");
       }
@@ -591,11 +559,7 @@ export function createDiscordMessagingActionContext(params: {
           fallbackSlug: channelId,
           loadChannel: async (parentId) => channelById.get(parentId),
         });
-        if (!isDiscordReadAncestryAllowed({ guildInfo, target })) {
-          continue;
-        }
-        const channelConfig = resolveDiscordChannelConfigWithFallback({ ...target, guildInfo });
-        if (!channelConfig?.matchSource || channelConfig.allowed) {
+        if (isDiscordGuildReadTargetVisible(guildInfo, target)) {
           visibleChannels.push(channel);
         }
       }
@@ -621,7 +585,6 @@ export function createDiscordMessagingActionContext(params: {
             }
           }
         }
-        // Resolving a user through the send path can create a DM before read policy runs.
         return resolveDiscordChannelId(target);
       }
       try {
@@ -631,6 +594,7 @@ export function createDiscordMessagingActionContext(params: {
           await resolveDiscordTargetChannelId(target, {
             cfg: params.cfg,
             accountId: resolvedReactionAccountId,
+            ...(params.options?.callerSignal ? { callerSignal: params.options.callerSignal } : {}),
           })
         ).channelId;
       }
@@ -638,7 +602,8 @@ export function createDiscordMessagingActionContext(params: {
     withOpts,
     withReactionRuntimeOptions: (extra) =>
       ({
-        ...(reactionRuntimeOptions ?? cfgOptions),
+        ...reactionRuntimeOptions,
+        ...(params.options?.callerSignal ? { callerSignal: params.options.callerSignal } : {}),
         ...extra,
       }) as DiscordReactOpts & NonNullable<typeof extra>,
     normalizeMessage: (message: unknown) => {

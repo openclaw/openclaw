@@ -2,8 +2,10 @@ import {
   createOperationalRunInstanceRef,
   getAdmittedRunDelegatedAuthority,
   prepareAgentRunAdmission,
+  resolveAdmittedRunActiveAssertion,
   type AdmittedRunContext,
   type AdmittedRunOperatorAuthority,
+  type ExecutionGrant,
   type PreparedAgentRunAdmission,
 } from "../../agents/admitted-run-context.js";
 import type { ExecutionIdentityAdmissionFacts } from "../../audit/execution-identity-admission.js";
@@ -12,35 +14,39 @@ import {
   recordChannelAdmissionDecision,
   type ChannelAdmissionEvidence,
 } from "../../channels/message-access/admission-evidence.js";
-import { admitChildSessionPublication } from "../../channels/message-access/child-session-publication.js";
+import {
+  admitChildSessionPublication,
+  prepareChildSessionPublication,
+} from "../../channels/message-access/child-session-publication.js";
+import { ChannelRunAuthorizationError } from "../../channels/message-access/run-authorization-error.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   readGatewayLocalUserIngressFacts,
   type GatewayLocalUserIngress,
 } from "../../gateway/local-user-ingress.js";
+import { admitUnlinkedChannelRequester } from "../requester-profile.js";
 
-/** Adapt reply ingress to admission; authenticated Gateway attach has no plugin-channel decision. */
 function consumeChannelRunAdmission(
   evidence: ChannelAdmissionEvidence | undefined,
   gatewayLocalUserIngress?: GatewayLocalUserIngress,
 ): {
   ingressState: ExecutionIdentityAdmissionFacts["ingress"]["state"];
-  facts: Pick<ExecutionIdentityAdmissionFacts, "invoker" | "assurance"> &
+  facts: Pick<ExecutionIdentityAdmissionFacts, "invoker" | "assurance" | "representedSubject"> &
     Partial<Pick<ExecutionIdentityAdmissionFacts, "ingress">>;
   onAdmitted: (context: AdmittedRunContext) => void;
 } {
   const gatewayFacts = readGatewayLocalUserIngressFacts(gatewayLocalUserIngress);
   if (gatewayFacts) {
-    return Object.freeze({
+    return {
       ingressState: gatewayFacts.ingress.state,
       facts: gatewayFacts,
       onAdmitted: () => undefined,
-    });
+    };
   }
   const admission = consumeChannelAdmissionEvidence(evidence);
-  return Object.freeze({
+  return {
     ingressState: admission.ingressState,
-    facts: Object.freeze({
+    facts: {
       invoker: admission.invoker,
       ...(admission.assuranceRef
         ? {
@@ -48,14 +54,12 @@ function consumeChannelRunAdmission(
               {
                 kind: "channel-admission" as const,
                 rawEvidenceRef: admission.assuranceRef,
-                // Core verified the registered record/epoch/scope handoff; the
-                // native plugin remains the remote participant-fact producer.
                 strength: "boundary-verified" as const,
               },
             ],
           }
         : {}),
-    }),
+    },
     onAdmitted: (context) => {
       const token = context.executionIdentityToken;
       if (token && admission.decisionCoverage && admission.identifierAuthentication) {
@@ -69,10 +73,9 @@ function consumeChannelRunAdmission(
         });
       }
     },
-  });
+  };
 }
 
-/** Defer evidence consumption until the selected runtime actually admits the run. */
 export function prepareChannelRunAdmission(params: {
   cfg: OpenClawConfig;
   sourceContext?: object;
@@ -84,6 +87,7 @@ export function prepareChannelRunAdmission(params: {
   gatewayLocalUserIngress?: GatewayLocalUserIngress;
   assertSourceCurrent?: () => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
+  executionGrant?: ExecutionGrant;
   onAdmitted?: (context: AdmittedRunContext) => void;
 }): PreparedAgentRunAdmission {
   const operationalRunInstance = createOperationalRunInstanceRef(params.runId);
@@ -95,14 +99,20 @@ export function prepareChannelRunAdmission(params: {
       return;
     }
     params.assertSourceCurrent?.();
-    params.operatorAuthority?.assertCurrent();
   };
   return Object.freeze({
     operationalRunInstance,
+    executionGrant: params.executionGrant,
     assertSourceCurrent,
+    assertCurrent: () => {
+      if (closed) {
+        throw new Error("prepared execution context is already closed");
+      }
+      prepared?.assertCurrent();
+    },
     readOperatorAuthority: () => {
       if (closed && params.operatorAuthority) {
-        throw new Error("prepared operator authority is no longer active");
+        throw new Error("prepared execution context is already closed");
       }
       assertSourceCurrent();
       return params.operatorAuthority;
@@ -121,6 +131,7 @@ export function prepareChannelRunAdmission(params: {
           assertSourceCurrent: params.assertSourceCurrent,
           operationalRunInstance,
           operatorAuthority: params.operatorAuthority,
+          executionGrant: params.executionGrant,
           facts: {
             runId: params.runId,
             agentId: params.agentId,
@@ -131,18 +142,39 @@ export function prepareChannelRunAdmission(params: {
             },
             ...channelAdmission.facts,
           },
-          onAdmitted: (context) => {
+          onAdmitted: async (context) => {
+            if (params.sourceContext) {
+              await prepareChildSessionPublication(params.sourceContext);
+            }
             channelAdmission.onAdmitted(context);
             if (params.sourceContext) {
-              admitChildSessionPublication(
-                params.sourceContext,
-                context.operationalRunInstance,
-                () => {
-                  if (!getAdmittedRunDelegatedAuthority(context)) {
-                    throw new Error("Public ingress run is no longer active.");
-                  }
-                },
-              );
+              try {
+                admitChildSessionPublication(
+                  params.sourceContext,
+                  context.operationalRunInstance,
+                  () => {
+                    if (!getAdmittedRunDelegatedAuthority(context)) {
+                      throw new Error("Public ingress run is no longer active.");
+                    }
+                  },
+                );
+              } catch (error) {
+                throw new ChannelRunAuthorizationError(error);
+              }
+            }
+            if (
+              params.sourceContext &&
+              params.ingressKind === "channel" &&
+              !params.operatorAuthority
+            ) {
+              const assertRunCurrent = resolveAdmittedRunActiveAssertion(context);
+              if (assertRunCurrent) {
+                admitUnlinkedChannelRequester(
+                  params.sourceContext,
+                  context.operationalRunInstance,
+                  assertRunCurrent,
+                );
+              }
             }
             params.onAdmitted?.(context);
           },

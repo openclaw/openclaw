@@ -1,5 +1,6 @@
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/retry-runtime";
+import { rethrowIncognitoSessionError } from "openclaw/plugin-sdk/session-store-runtime";
 import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   readMemoryResultFromSessionRecord,
@@ -42,8 +43,6 @@ async function readTerminalMemorySearchResult(
   source: ActiveMemoryTranscriptSource,
   toolsAllow: readonly string[],
 ): Promise<TerminalMemorySearchResult | undefined> {
-  // memory_get consumes a path discovered by another tool; it is not an
-  // independent fallback that should delay terminal unavailability.
   const recallPathNames = new Set(
     toolsAllow
       .map((toolName) => normalizeLowercaseStringOrEmpty(toolName))
@@ -103,7 +102,11 @@ export function watchTerminalMemorySearchResult(params: {
 }): TerminalMemorySearchWatch {
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, params.abortSignal]);
-  const { promise, resolve: resolveWatch } = createDeferred<TerminalMemorySearchResult>();
+  const {
+    promise,
+    resolve: resolveWatch,
+    reject: rejectWatch,
+  } = createDeferred<TerminalMemorySearchResult>();
   const stop = () => controller.abort();
   const poll = async () => {
     while (!signal.aborted) {
@@ -112,7 +115,6 @@ export function watchTerminalMemorySearchResult(params: {
           params.getTranscriptSources(),
           params.toolsAllow,
         );
-        // Execution can settle while this transcript read is still in flight.
         if (signal.aborted) {
           return;
         }
@@ -121,15 +123,15 @@ export function watchTerminalMemorySearchResult(params: {
           resolveWatch(result);
           return;
         }
-      } catch {
-        // Transcript polling is opportunistic; normal timeout handling remains authoritative.
+      } catch (error) {
+        rethrowIncognitoSessionError(error);
       }
       await sleepWithAbort(TERMINAL_MEMORY_SEARCH_POLL_INTERVAL_MS, signal, { ref: false }).catch(
         () => undefined,
       );
     }
   };
-  void poll();
+  void poll().catch(rejectWatch);
   return {
     promise,
     stop,

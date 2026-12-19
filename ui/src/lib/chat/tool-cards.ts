@@ -1,16 +1,15 @@
 import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
-import { isHttpUrl } from "@openclaw/net-policy/url-protocol";
 import { safeParseJson, safeParseJsonRecord } from "@openclaw/normalization-core";
 import {
   asNullableObjectRecord as readRecord,
   asNullableRecord,
-  isRecord,
 } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalString,
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { readNodePermissionRequest } from "../../../../packages/gateway-protocol/src/node-permissions.js";
 import { unwrapToolCallForDisplay } from "../../../../src/agents/tool-display-call.js";
 import {
   extractCanvasFromDetails,
@@ -24,14 +23,50 @@ import {
   resolveToolUseId,
 } from "../../../../src/chat/tool-content.js";
 import { readBrowserTabTarget } from "../../components/browser/browser-target.ts";
-import { redactToolPayloadText } from "../browser-redact.ts";
 import type { ToolCard, ToolCardOutcome, ToolOutputMetadata } from "./chat-types.ts";
+import { getMessageDerivations } from "./message-derivations.ts";
 import { isToolResultMessage } from "./message-normalizer.ts";
-import { readLiveDiffStat } from "./tool-call-diff.ts";
 import { readPreparedActivity } from "./tool-call-grouping.ts";
+import { readLiveDiffStat, readLiveToolOutput } from "./tool-live-output.ts";
 
 export type ToolPreview = NonNullable<ToolCard["preview"]>;
 export type CanvasToolPreview = Extract<ToolPreview, { kind: "canvas" }>;
+export type { ToolCardOutput } from "./tool-live-output.ts";
+
+const projectedStopNames = Symbol("projectedStopNames");
+type ProjectedToolMessage = Record<string, unknown> & {
+  [projectedStopNames]?: ReadonlyMap<string, string>;
+};
+
+export function withProjectedStopName(
+  message: ProjectedToolMessage,
+  callId: string,
+  name: string,
+): Record<string, unknown> {
+  const names = new Map(message[projectedStopNames]);
+  names.set(callId, name);
+  return { ...message, [projectedStopNames]: names };
+}
+
+function readToolStreamResult(message: Record<string, unknown>) {
+  return readRecord(
+    Array.isArray(message.content)
+      ? message.content.find((item) => isToolResultContentType(readRecord(item)?.type))
+      : undefined,
+  );
+}
+
+export function readToolStreamCanvasPreview(
+  message: Record<string, unknown> | undefined,
+): CanvasToolPreview | undefined {
+  if (!message) {
+    return undefined;
+  }
+  const result = readToolStreamResult(message);
+  return result
+    ? extractToolCanvasPreview(result.details ?? message.details, extractToolText(result))
+    : undefined;
+}
 
 function resolveTranscriptMessageId(message: Record<string, unknown>): string | undefined {
   return (
@@ -58,9 +93,7 @@ function normalizeContent(content: unknown): Array<Record<string, unknown>> {
   if (!Array.isArray(content)) {
     return [];
   }
-  return content.filter(
-    (entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === "object",
-  );
+  return content.filter((entry): entry is Record<string, unknown> => readRecord(entry) !== null);
 }
 
 function coerceArgs(value: unknown): unknown {
@@ -82,10 +115,7 @@ function extractToolText(item: Record<string, unknown>): string | undefined {
   }
   if (Array.isArray(item.content)) {
     const parts = item.content.flatMap((entry) => {
-      if (!entry || typeof entry !== "object") {
-        return [];
-      }
-      const text = (entry as { text?: unknown }).text;
+      const text = readRecord(entry)?.text;
       return typeof text === "string" ? [text] : [];
     });
     if (parts.length > 0) {
@@ -125,7 +155,6 @@ export function isToolCardError(card: ToolCard): boolean {
   if (card.activity) {
     return card.activity.status === "failed";
   }
-  // Progress can contain error-shaped text; only a result may imply failure.
   const canInferFailure = card.live !== true || card.completed === true;
   return card.isError ?? (canInferFailure && isToolErrorOutput(card.outputText));
 }
@@ -137,28 +166,27 @@ export function resolveToolCardOutcome(
   if (isToolCardSkipped(card)) {
     return "skipped";
   }
-  // A response receipt without a native outcome must not become a success
-  // merely because history grouped it into a completed tool row.
   if (card.toolOutput?.outcome === "unknown") {
     return isToolCardError(card) ? "failed" : "unknown";
   }
+  if (card.activity?.unpairedCall) {
+    return runActive === true && card.live === true && card.completed !== true
+      ? "running"
+      : "unrecorded";
+  }
   if (card.activity) {
-    switch (card.activity.status) {
-      case "failed":
-      case "blocked":
-        return card.activity.status;
-      case "completed":
-        return "succeeded";
-      case "running":
-        return runActive === true && card.live === true ? "running" : "unknown";
-      default:
-        return card.activity.phase !== "end" &&
-          runActive === true &&
-          card.live === true &&
-          card.completed !== true
-          ? "running"
-          : "unknown";
+    const { status, phase } = card.activity;
+    if (status === "failed" || status === "blocked") {
+      return status;
     }
+    if (status === "completed") {
+      return "succeeded";
+    }
+    return runActive === true &&
+      card.live === true &&
+      (status === "running" || (phase !== "end" && card.completed !== true))
+      ? "running"
+      : "unknown";
   }
   if (isToolCardError(card)) {
     return "failed";
@@ -169,7 +197,31 @@ export function resolveToolCardOutcome(
   if (card.completed === true || (card.live !== true && card.outputText !== undefined)) {
     return "succeeded";
   }
-  return "unknown";
+  return "unrecorded";
+}
+
+export function isRoutineWidgetReceipt(card: ToolCard): boolean {
+  const call = unwrapToolCallForDisplay(card);
+  return (
+    call.name.trim().toLowerCase() === "show_widget" &&
+    (card.preview?.surface === "assistant_message" ||
+      (card.outputText === undefined &&
+        asNullableRecord(asNullableRecord(call.args)?.presentation)?.target !== "node_panel")) &&
+    !readNodePermissionRequest(asNullableRecord(card.details)?.permissionMissing) &&
+    !isToolCardError(card) &&
+    card.activity?.status !== "failed" &&
+    card.activity?.status !== "blocked"
+  );
+}
+
+export function projectToolCardActivityOutcome(
+  outcome: ToolCardOutcome,
+): Pick<NonNullable<ToolCard["activity"]>, "status" | "unpairedCall"> {
+  return outcome === "unrecorded"
+    ? { unpairedCall: true }
+    : {
+        status: outcome === "succeeded" ? "completed" : outcome === "unknown" ? undefined : outcome,
+      };
 }
 
 export function extractToolPreview(outputText: string | undefined): CanvasToolPreview | undefined {
@@ -179,36 +231,31 @@ export function extractToolPreview(outputText: string | undefined): CanvasToolPr
     : undefined;
 }
 
+function extractToolCanvasPreview(
+  details: unknown,
+  text: string | undefined,
+): CanvasToolPreview | undefined {
+  const preview = extractCanvasFromDetails(details);
+  return preview?.surface === "assistant_message"
+    ? { ...preview, surface: "assistant_message" }
+    : extractToolPreview(text);
+}
+
 function extractToolPresentation(
   details: unknown,
   text: string | undefined,
   browserToolName: string,
 ): Pick<ToolCard, "preview" | "browserTab"> {
-  const preview = extractCanvasFromDetails(details);
-  const canvas =
-    preview?.surface === "assistant_message"
-      ? { ...preview, surface: "assistant_message" }
-      : extractToolPreview(text);
+  const canvas = extractToolCanvasPreview(details, text);
   if (canvas) {
-    return { preview: { ...canvas, surface: "assistant_message" } };
+    return { preview: canvas };
   }
   const tab = asNullableRecord(asNullableRecord(details)?.browserTab);
   const target = readBrowserTabTarget(tab);
   if (browserToolName !== "browser" || !tab || !target) {
     return {};
   }
-  const url = typeof tab.url === "string" ? truncateUtf16Safe(tab.url, 2_048) : "";
-  return {
-    browserTab: target,
-    preview: isHttpUrl(url)
-      ? {
-          kind: "browser-tab",
-          ...target,
-          url,
-          ...(typeof tab.title === "string" ? { title: truncateUtf16Safe(tab.title, 512) } : {}),
-        }
-      : undefined,
-  };
+  return { browserTab: target };
 }
 
 function resolveToolCallId(
@@ -241,14 +288,9 @@ function serializeToolInput(args: unknown): string | undefined {
   if (typeof args === "string") {
     return args;
   }
-  try {
-    return JSON.stringify(args, null, 2);
-  } catch {
-    return typeof args === "bigint" ? String(args) : Object.prototype.toString.call(args);
-  }
+  return JSON.stringify(args, null, 2);
 }
 
-/** Rendering only: extraction and result retrieval retain the original card. */
 export function resolveToolCardDisplay(card: ToolCard): ToolCard {
   const call = unwrapToolCallForDisplay(card);
   return call === card ? card : { ...card, ...call, inputText: serializeToolInput(call.args) };
@@ -290,63 +332,12 @@ export function formatCollapsedToolPreviewText(value: string | undefined): strin
   return truncateUtf16Safe(normalized, 120);
 }
 
-const TOOL_ARGUMENT_PREVIEW_KEYS = [
-  "message",
-  "prompt",
-  "task",
-  "query",
-  "text",
-  "description",
-] as const;
-
-/** First meaningful user-authored line for compact generic tool rows. */
-export function resolveCollapsedToolArgumentPreview(args: unknown): string | undefined {
-  if (!isRecord(args)) {
-    return undefined;
-  }
-  const record = args;
-  for (const key of TOOL_ARGUMENT_PREVIEW_KEYS) {
-    const value = record[key];
-    if (typeof value !== "string") {
-      continue;
-    }
-    const firstContent = value.search(/\S/);
-    let firstLine: string | undefined;
-    if (firstContent >= 0) {
-      const start =
-        Math.max(value.lastIndexOf("\r", firstContent), value.lastIndexOf("\n", firstContent)) + 1;
-      const lineEnd = /[\r\n]/g;
-      lineEnd.lastIndex = firstContent;
-      firstLine = value.slice(start, lineEnd.exec(value)?.index ?? value.length);
-    }
-    const preview = formatCollapsedToolPreviewText(
-      firstLine ? redactToolPayloadText(firstLine) : undefined,
-    );
-    if (preview) {
-      return preview;
-    }
-  }
-  return undefined;
-}
-
 let nextPreviewRevision = 0;
 
-export function isToolCallContentBlock(item: {
-  type?: unknown;
-  name?: unknown;
-  arguments?: unknown;
-  args?: unknown;
-  input?: unknown;
-}): boolean {
-  return (
-    isToolCallContentType(item.type) ||
-    (typeof item.name === "string" &&
-      (item.arguments != null || item.args != null || item.input != null))
-  );
-}
-
 function extractToolCards(message: unknown): ToolCard[] {
-  const m = message as Record<string, unknown>;
+  const m = message as ProjectedToolMessage;
+  const catalogMetadata = asNullableRecord(m["__openclaw"]);
+  const catalogSource = catalogMetadata?.catalogSource === true;
   const role = typeof m.role === "string" ? m.role.toLowerCase() : "";
   const isStandaloneToolMessage =
     isToolResultMessage(message) ||
@@ -357,15 +348,61 @@ function extractToolCards(message: unknown): ToolCard[] {
   const content = normalizeContent(m.content);
   const messageIsError = readToolErrorFlag(m);
   const isLiveToolStream = m["__openclawToolStreamLive"] === true;
+  const liveOutput = isLiveToolStream
+    ? readLiveToolOutput(m["__openclawToolStreamLiveOutput"])
+    : undefined;
   const liveDiffStat = readLiveDiffStat(m["__openclawToolStreamDiffStat"]);
   const cards: ToolCard[] = [];
   const fallbackMatchedCards = new WeakSet<ToolCard>();
   const transcriptMessageId = resolveTranscriptMessageId(m);
   const messageRunId = readSessionMessageIdentity(m)?.runId ?? readNonBlankString(m.runId);
+  const readResult = (
+    item: Record<string, unknown>,
+    browserToolName: string,
+    standalone = false,
+  ) => {
+    const text = extractToolText(item);
+    const details = item.details ?? m.details;
+    const metadata = asNullableRecord(item["__openclaw"]);
+    const isError =
+      readToolErrorFlag(item) ?? messageIsError ?? (catalogSource ? false : undefined);
+    const recordedResult = !catalogSource && text ? safeParseJsonRecord(text.trim()) : undefined;
+    const bridgeDispatchStarted = catalogSource
+      ? undefined
+      : (asNullableRecord(details)?.bridgeDispatchStarted ?? recordedResult?.bridgeDispatchStarted);
+    const exitCode = readToolExitCode(item, details, recordedResult, standalone ? undefined : m);
+    const collectionErrors = item.subagentCollectionErrors ?? m.subagentCollectionErrors;
+    return {
+      outputText: text,
+      ...(typeof collectionErrors === "number" && collectionErrors > 0
+        ? { subagentCollectionErrors: collectionErrors }
+        : {}),
+      ...(catalogSource && metadata?.catalogTruncated === true ? { catalogTruncated: true } : {}),
+      resultMessageId: catalogSource
+        ? undefined
+        : !standalone && metadata && Object.hasOwn(metadata, "id")
+          ? readNonBlankString(metadata.id)
+          : transcriptMessageId,
+      outputTruncated:
+        (metadata && Object.hasOwn(metadata, "truncated")
+          ? metadata
+          : asNullableRecord(m["__openclaw"])
+        )?.truncated === true,
+      toolOutput: readToolOutputMetadata(item) ?? readToolOutputMetadata(m),
+      ...(details !== undefined ? { details } : {}),
+      ...(isError !== undefined ? { isError } : {}),
+      ...(exitCode !== undefined ? { exitCode } : {}),
+      ...(typeof bridgeDispatchStarted === "boolean" ? { bridgeDispatchStarted } : {}),
+      ...(catalogSource ? {} : extractToolPresentation(details, text, browserToolName)),
+    };
+  };
 
   for (let index = 0; index < content.length; index++) {
     const item = content[index] ?? {};
-    const isCall = isToolCallContentBlock(item);
+    const isCall =
+      isToolCallContentType(item.type) ||
+      (typeof item.name === "string" &&
+        (item.arguments != null || item.args != null || item.input != null));
     if (!isCall && !isToolResultContentType(item.type)) {
       continue;
     }
@@ -398,6 +435,7 @@ function extractToolCards(message: unknown): ToolCard[] {
             }
           : {}),
         ...(liveDiffStat ? { liveDiffStat } : {}),
+        ...(liveOutput ? { liveOutput } : {}),
       });
       continue;
     }
@@ -406,64 +444,28 @@ function extractToolCards(message: unknown): ToolCard[] {
       cards.find((card) => card.id === identity.id) ??
       cards.find(
         (card) =>
-          // Same-name fallback belongs to legacy blocks missing an explicit identity.
           (!callId || !card.callId) &&
           card.name === name &&
           card.outputText === undefined &&
           !fallbackMatchedCards.has(card),
       );
-    const text = extractToolText(item);
-    const resultMetadata = asNullableRecord(item["__openclaw"]);
-    const resultMessageId =
-      resultMetadata && Object.hasOwn(resultMetadata, "id")
-        ? readNonBlankString(resultMetadata.id)
-        : transcriptMessageId;
-    const toolOutput = readToolOutputMetadata(item) ?? readToolOutputMetadata(m);
-    const outputTruncated =
-      (resultMetadata && Object.hasOwn(resultMetadata, "truncated")
-        ? resultMetadata
-        : asNullableRecord(m["__openclaw"])
-      )?.truncated === true;
-    // Browser previews trigger I/O. Nested content cannot override its tool
-    // envelope, and a paired result cannot override the authoritative call.
     const envelopeName = isStandaloneToolMessage ? resolveToolName({}, m) : undefined;
     const browserToolName =
       envelopeName && envelopeName !== "browser"
         ? envelopeName
         : (existing?.name ?? envelopeName ?? name);
-    const presentation = extractToolPresentation(details, text, browserToolName);
-    const isError = readToolErrorFlag(item) ?? messageIsError;
-    const exitCode = readToolExitCode(
-      item,
-      details,
-      text ? safeParseJsonRecord(text.trim()) : undefined,
-      m,
-    );
-    const result = {
-      outputText: text,
-      resultMessageId,
-      outputTruncated,
-      toolOutput,
-      ...(details !== undefined ? { details } : {}),
-      ...(isError !== undefined ? { isError } : {}),
-      ...(exitCode !== undefined ? { exitCode } : {}),
-      ...presentation,
-    };
+    const result = readResult(item, browserToolName);
     if (existing) {
       fallbackMatchedCards.add(existing);
       existing.callId ??= callId;
       existing.runId ??= runId;
       existing.parentToolCallId ??= parentToolCallId;
-      // Live tool-stream messages emit a toolresult block for partial
-      // `update` output too; completion there is owned by the stream's
-      // terminal markers (set at card creation), not block presence —
-      // otherwise a running tool flips to "succeeded" mid-execution.
       if (!isLiveToolStream) {
         existing.completed = true;
       }
       Object.assign(existing, result, {
-        preview: presentation.preview,
-        browserTab: presentation.browserTab,
+        preview: result.preview,
+        browserTab: result.browserTab,
       });
       continue;
     }
@@ -479,28 +481,15 @@ function extractToolCards(message: unknown): ToolCard[] {
       (typeof m.toolName === "string" && m.toolName) ||
       (typeof m.tool_name === "string" && m.tool_name) ||
       "tool";
-    const text = extractToolText(m);
     const callId = resolveToolCallId({}, m);
-    const exitCode = readToolExitCode(
-      m,
-      m.details,
-      text ? safeParseJsonRecord(text.trim()) : undefined,
-    );
     cards.push({
       id: callId ?? `${resolveToolName({}, m)}:0`,
       ...(callId ? { callId } : {}),
       ...(messageRunId ? { runId: messageRunId } : {}),
       name,
       completed: isToolResultMessage(message) || role === "tool" || role === "function",
-      outputText: text,
-      resultMessageId: transcriptMessageId,
-      outputTruncated: asNullableRecord(m["__openclaw"])?.truncated === true,
-      toolOutput: readToolOutputMetadata(m),
-      ...(m.details !== undefined ? { details: m.details } : {}),
       messageId: transcriptMessageId,
-      ...(messageIsError !== undefined ? { isError: messageIsError } : {}),
-      ...(exitCode !== undefined ? { exitCode } : {}),
-      ...extractToolPresentation(m.details, text, name),
+      ...readResult(m, name, true),
     });
   }
 
@@ -511,6 +500,13 @@ function extractToolCards(message: unknown): ToolCard[] {
   );
   let revision: number | undefined;
   for (const [index, card] of cards.entries()) {
+    const stopName = card.callId ? m[projectedStopNames]?.get(card.callId) : undefined;
+    if (stopName) {
+      card.recordedStopName = stopName;
+    }
+    if (catalogSource && catalogMetadata?.catalogTruncated === true) {
+      card.catalogTruncated = true;
+    }
     const activity = card.callId ? activityByCall.get(card.callId) : undefined;
     if (activity) {
       card.activity = activity;
@@ -524,25 +520,22 @@ function extractToolCards(message: unknown): ToolCard[] {
   return cards;
 }
 
-const toolCardsByMessage = new WeakMap<object, ToolCard[]>();
-
 export function extractToolCardsCached(message: unknown): ToolCard[] {
   if (!message || typeof message !== "object") {
     return extractToolCards(message);
   }
-  const cached = toolCardsByMessage.get(message);
+  const facts = getMessageDerivations(message);
+  const cached = facts.toolCards;
   if (cached) {
     return cached;
   }
   const cards = extractToolCards(message);
-  toolCardsByMessage.set(message, cards);
+  facts.toolCards = cards;
   return cards;
 }
 
 const toolCardsByBlock = new WeakMap<object, WeakMap<object, ToolCard[]>>();
 
-// Messages and blocks are immutable snapshots, including live stream updates.
-// Key block projections by their source identities, never a temporary envelope.
 export function extractToolBlockCardsCached(
   message: Record<string, unknown>,
   block: Record<string, unknown>,
@@ -552,7 +545,7 @@ export function extractToolBlockCardsCached(
   if (cached) {
     return cached;
   }
-  const cards = extractToolCards({ ...message, content: [block] });
+  const cards = extractToolCards({ ...message, activity: undefined, content: [block] });
   if (!byBlock) {
     byBlock = new WeakMap();
     toolCardsByBlock.set(message, byBlock);

@@ -1,36 +1,53 @@
-import { resolveSkillsPrompt } from "../../skills/loading/workspace-skill-prompt.js";
 import { resolveSessionSkillExecutionWorkspace } from "../../skills/loading/workspace-skill-roots.js";
-import { resolveEmbeddedRunSkillEntries } from "../../skills/runtime/embedded-run-entries.js";
 import { resolveReusableWorkspaceSkillSnapshot } from "../../skills/runtime/session-snapshot.js";
-import type { SkillUsagePath } from "../../skills/types.js";
+import type { SkillSnapshot, SkillUsagePath } from "../../skills/types.js";
 import { resolveAgentWorkspaceDir } from "../agent-scope-config.js";
 import {
-  mapSandboxSkillEntriesForPrompt,
-  resolveSandboxSkillRuntimeInputs,
-} from "../embedded-agent-runner/sandbox-skills.js";
-import { ensureSandboxWorkspaceForSession } from "../sandbox.js";
-import type { RunCliAgentParams } from "./types.js";
+  findSkillUsageMatch,
+  recordSkillUsed,
+} from "../agent-tools.before-tool-call.diagnostics.js";
+import { resolveRuntimeSkillsPrompt } from "../embedded-agent-runner/skills-prompt.js";
+import { ensureSandboxWorkspaceForSession } from "../sandbox/context.js";
+import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
+
+export function recordCliMcpSkillRead(
+  context: PreparedCliRunContext,
+  call: { args: unknown; result?: unknown; correlationId?: string },
+): void {
+  const toolName = "read";
+  const match = findSkillUsageMatch({
+    toolName,
+    toolParams: call.args,
+    ctx: { cwd: context.cwd ?? context.workspaceDir, ...context.mcpSkillReadContext },
+  });
+  if (match) {
+    recordSkillUsed({
+      ctx: context.params,
+      match,
+      toolName,
+      toolCallId: call.correlationId,
+      result: call.result,
+    });
+  }
+}
 
 export async function resolveCliSkillsPrompt(params: {
-  assertCurrent: () => void;
   agentId: string;
   config: RunCliAgentParams["config"];
   sessionKey: string;
   run: Pick<RunCliAgentParams, "skillsSnapshot" | "sessionEntry">;
   workspaceDir: string;
   executionWorkspaceDir: string;
-}): Promise<{ prompt: string; usagePaths?: SkillUsagePath[] }> {
-  params.assertCurrent();
+}): Promise<{ prompt: string; usagePaths?: SkillUsagePath[]; skillsSnapshot?: SkillSnapshot }> {
   const agentWorkspaceDir = resolveAgentWorkspaceDir(params.config ?? {}, params.agentId);
   const executionWorkspace = resolveSessionSkillExecutionWorkspace(
-    params.run.sessionEntry?.worktree?.canonicalWorkspaceDir,
+    params.run.sessionEntry,
     params.executionWorkspaceDir,
   );
   const skillsSnapshot =
     params.run.skillsSnapshot ??
     (
       await resolveReusableWorkspaceSkillSnapshot({
-        assertCurrent: params.assertCurrent,
         workspaceDir: agentWorkspaceDir,
         ...executionWorkspace,
         config: params.config ?? {},
@@ -38,7 +55,6 @@ export async function resolveCliSkillsPrompt(params: {
         watch: false,
       })
     ).snapshot;
-  params.assertCurrent();
   const sandboxWorkspace = await ensureSandboxWorkspaceForSession({
     skillsSnapshot,
     config: params.config,
@@ -46,47 +62,12 @@ export async function resolveCliSkillsPrompt(params: {
     sessionKey: params.sessionKey,
     workspaceDir: params.workspaceDir,
   });
-  params.assertCurrent();
-  const {
-    skillsEligibility,
-    skillUsagePaths,
-    skillsPromptWorkspaceDir,
-    skillsSnapshot: skillsSnapshotForRun,
-    skillsWorkspaceDir,
-    workspaceOnly,
-  } = resolveSandboxSkillRuntimeInputs({
+  return resolveRuntimeSkillsPrompt({
     sandbox: sandboxWorkspace ? { ...sandboxWorkspace, enabled: true } : undefined,
     skillsAnchorWorkspace: sandboxWorkspace?.workspaceDir ?? agentWorkspaceDir,
     skillsSnapshot,
+    ...executionWorkspace,
+    config: params.config,
+    agentId: params.agentId,
   });
-  const { shouldLoadSkillEntries, skillEntries, loadSkillEntries, preserveEntryOrder } =
-    await resolveEmbeddedRunSkillEntries({
-      assertCurrent: params.assertCurrent,
-      workspaceDir: skillsWorkspaceDir,
-      ...(sandboxWorkspace ? {} : executionWorkspace),
-      config: params.config,
-      agentId: params.agentId,
-      eligibility: skillsEligibility,
-      skillsSnapshot: skillsSnapshotForRun,
-      workspaceOnly,
-    });
-  const promptSkillEntries = mapSandboxSkillEntriesForPrompt({
-    entries: shouldLoadSkillEntries ? skillEntries : undefined,
-    skillsWorkspaceDir,
-    skillsPromptWorkspaceDir,
-  });
-  return {
-    ...(sandboxWorkspace ? { usagePaths: skillUsagePaths } : {}),
-    prompt: await resolveSkillsPrompt({
-      assertCurrent: params.assertCurrent,
-      skillsSnapshot: skillsSnapshotForRun,
-      entries: promptSkillEntries,
-      ...(sandboxWorkspace ? {} : { loadEntries: loadSkillEntries }),
-      workspaceDir: skillsPromptWorkspaceDir,
-      config: params.config,
-      agentId: params.agentId,
-      eligibility: skillsEligibility,
-      preserveEntryOrder,
-    }),
-  };
 }

@@ -4,7 +4,6 @@ import type { SubagentRunMutationOptions } from "../src/agents/subagents/registr
 import type { SubagentRunRecord } from "../src/agents/subagents/registry/subagent-registry.types.js";
 import type { callGateway } from "../src/gateway/call.js";
 
-/** Install before the worker imports the registry; keep these bindings across its samples. */
 export async function installBenchmarkRegistryRuntime(mode: "memory" | "durable") {
   const handles: Array<{ restore(): void }> = [];
   const replaceModule = (specifier: string, namedExports: object) => {
@@ -42,10 +41,6 @@ export async function installBenchmarkRegistryRuntime(mode: "memory" | "durable"
     const persistence =
       await import("../src/agents/subagents/registry/subagent-registry-persistence.js");
     if (mode === "memory") {
-      const { bindSubagentRunRecord } =
-        await import("../src/agents/subagents/registry/subagent-registry.store.codec.js");
-      const { subagentRunRowVersion } =
-        await import("../src/agents/subagents/registry/subagent-registry.store.row.js");
       const mutate = async <P extends SubagentRunMutation<unknown>>(
         runIds: readonly string[],
         plan: (rows: ReadonlyMap<string, SubagentRunRecord>) => P,
@@ -61,7 +56,7 @@ export async function installBenchmarkRegistryRuntime(mode: "memory" | "durable"
               options.onPublished?.(postimages, value);
             }
           },
-          commit: async (planned, _versions, authority) => {
+          commit: async (planned, authority) => {
             authority.assertCurrent();
             if (planned.terminalEvents?.length) {
               throw new Error("Memory benchmark attempted durable terminal signals");
@@ -71,13 +66,7 @@ export async function installBenchmarkRegistryRuntime(mode: "memory" | "durable"
                 ([runId, row]) => [runId, row ? structuredClone(row) : null] as const,
               ),
             );
-            const versions = new Map(
-              [...postimages].map(
-                ([runId, row]) =>
-                  [runId, row ? subagentRunRowVersion(bindSubagentRunRecord(row)) : null] as const,
-              ),
-            );
-            return { value: planned.value, postimages, versions };
+            return { value: planned.value, postimages };
           },
         });
       };
@@ -87,8 +76,8 @@ export async function installBenchmarkRegistryRuntime(mode: "memory" | "durable"
       } satisfies typeof persistence);
     }
 
-    const gatewayRuntime = await import("../src/gateway/server-recovery-runtime-context.js");
-    replaceModule("../src/gateway/server-recovery-runtime-context.ts", {
+    const gatewayRuntime = await import("../src/gateway/server-lifecycle-runtime-context.js");
+    replaceModule("../src/gateway/server-lifecycle-runtime-context.ts", {
       ...gatewayRuntime,
       bindGatewayLifecycleRequest: () => request,
     } satisfies typeof gatewayRuntime);
@@ -100,7 +89,6 @@ export async function installBenchmarkRegistryRuntime(mode: "memory" | "durable"
       completeSubagentRunAttempt: async (context, params) =>
         completion.completeSubagentRunAttempt(context, {
           ...params,
-          // These synthetic runs have no child session or transcript to update.
           suppressSessionEffects: true,
           completionSnapshot: { resultText: null, capturedAt: params.endedAt ?? Date.now() },
         }),

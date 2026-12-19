@@ -1,7 +1,7 @@
-import path from "node:path";
-import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
-import { isPathInside } from "../infra/path-guards.js";
-import { normalizePluginsConfigWithResolverCore } from "../plugins/config-normalization-shared.js";
+import {
+  normalizePluginsConfigWithResolverCore,
+  omitRetiredDreamingConfig,
+} from "../plugins/config-normalization-shared.js";
 import {
   normalizePluginId,
   isExplicitPluginDisableMarker,
@@ -10,7 +10,10 @@ import {
   resolveMemorySlotDecision,
 } from "../plugins/config-state.js";
 import { isPluginEnabledByDefaultForPlatform } from "../plugins/default-enablement.js";
-import { findUninspectedPluginDiagnostic } from "../plugins/discovery-availability.js";
+import {
+  createBlockedPluginDiagnosticLookup,
+  findUninspectedPluginDiagnostic,
+} from "../plugins/discovery-availability.js";
 import { resolveManifestCommandAliasOwnerInRegistry } from "../plugins/manifest-command-aliases.js";
 import type { PluginManifestRegistry } from "../plugins/manifest-registry.js";
 import {
@@ -24,25 +27,16 @@ import {
 import { createPluginManifestIdNormalizer } from "../plugins/plugin-manifest-id-normalizer.js";
 import { normalizePluginPolicyId } from "../plugins/plugin-policy-id.js";
 import { hasKind } from "../plugins/slots.js";
-import { isRecord, resolveUserPath } from "../utils.js";
+import { isRecord } from "../utils.js";
 import { GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA } from "./bundled-channel-config-metadata.generated.js";
 import { shouldSuppressMissingCodexPluginDiagnostics } from "./codex-plugin-diagnostics.js";
 import type { ConfigValidationIssue, OpenClawConfig } from "./types.js";
+import { mapJsonSchemaIssueToConfigIssue } from "./validation-issues.js";
 import {
   validatePreparedPluginSchemaValue,
   type PreparedPluginSchemaValidations,
 } from "./validation-prepared.js";
 
-const BLOCKED_PLUGIN_CANDIDATE_PREFIX = "blocked plugin candidate:";
-
-export function formatChannelConfigIssueMessage(message: string, pluginId?: string): string {
-  const safePluginId = pluginId ? sanitizeForLog(pluginId).trim() : "";
-  return safePluginId
-    ? `invalid config for plugin ${safePluginId}: ${message}`
-    : `invalid config: ${message}`;
-}
-
-/** Deferred channel settings remain authored inputs until their owning plugin can validate them. */
 export function resolveDeferredChannelConfigWarning(params: {
   channelId: string;
   schemaPluginId: string | undefined;
@@ -63,9 +57,6 @@ export function resolveDeferredChannelConfigWarning(params: {
 }
 
 function formatRemovedPluginConfigWarning(pluginId: string): string {
-  if (pluginId === "skill-workshop") {
-    return "plugin removed: skill-workshop (stale plugin config ignored; Skill Workshop is built into OpenClaw skills now. Use skills.workshop settings and openclaw skills workshop commands, then remove this plugins config entry)";
-  }
   return `plugin removed: ${pluginId} (stale config entry ignored; remove it from plugins config)`;
 }
 
@@ -77,10 +68,12 @@ function formatMissingOfficialExternalPluginWarning(
   if (!catalogEntry) {
     return null;
   }
-  const installSpec = resolveOfficialExternalPluginInstallSources(catalogEntry)[0]?.spec;
-  if (!installSpec) {
+  const installSource = resolveOfficialExternalPluginInstallSources(catalogEntry)[0];
+  if (!installSource) {
     return null;
   }
+  const installSpec =
+    installSource.source === "npm" ? `npm:${installSource.spec}` : installSource.spec;
   if (pluginId === "memory-lancedb" && opts?.selectedMissingMemorySlot) {
     return `plugin not installed: ${pluginId} — gateway will run without persistent memory until installed; install the official external plugin with: openclaw plugins install ${installSpec}`;
   }
@@ -92,8 +85,8 @@ export function validateExplicitPluginConfig(params: {
   config: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
   applyDefaults: boolean;
-  schemaValidations?: PreparedPluginSchemaValidations;
   registry: PluginManifestRegistry;
+  schemaValidations: PreparedPluginSchemaValidations;
   deferredPluginIds?: ReadonlySet<string>;
   ensureCompatPluginIds: () => ReadonlySet<string>;
   ensureOverriddenPluginIds: () => Set<string>;
@@ -112,7 +105,6 @@ export function validateExplicitPluginConfig(params: {
     issues,
     warnings,
   } = params;
-  // An unavailable configured path may override any discovered plugin's schema.
   if (findUninspectedPluginDiagnostic(registry.diagnostics)) {
     return;
   }
@@ -125,74 +117,11 @@ export function validateExplicitPluginConfig(params: {
     resolveConfigPluginId,
   );
   const hasKnownPlugin = (id: string) => knownIds.has(resolveConfigPluginId(id));
-  const blockedPluginDiagnostics = new Map<string, { message: string; source?: string }>();
-  const blockedPluginDiagnosticsWithSource: Array<{ message: string; source: string }> = [];
-  const normalizeBlockedDiagnosticPath = (value: string | undefined): string => {
-    const trimmed = value?.trim();
-    if (!trimmed) {
-      return "";
-    }
-    try {
-      return path.resolve(resolveUserPath(trimmed, env ?? process.env));
-    } catch {
-      return path.resolve(trimmed);
-    }
-  };
-  for (const diag of registry.diagnostics) {
-    if (!diag.message.startsWith(BLOCKED_PLUGIN_CANDIDATE_PREFIX)) {
-      continue;
-    }
-    if (!diag.pluginId && diag.source) {
-      blockedPluginDiagnosticsWithSource.push({ message: diag.message, source: diag.source });
-    }
-    if (diag.pluginId) {
-      const normalizedPluginId = normalizePluginId(diag.pluginId);
-      for (const key of [diag.pluginId, normalizedPluginId]) {
-        if (key && !blockedPluginDiagnostics.has(key)) {
-          blockedPluginDiagnostics.set(key, {
-            message: diag.message,
-            ...(diag.source ? { source: diag.source } : {}),
-          });
-        }
-      }
-    }
-  }
-  const blockedDiagnosticSourceMatchesPluginId = (
-    diagnostic: { message: string; source: string },
-    pluginId: string,
-  ): boolean => {
-    const normalizedPluginId = normalizePluginId(pluginId);
-    if (!normalizedPluginId) {
-      return false;
-    }
-    const sourcePath = normalizeBlockedDiagnosticPath(diagnostic.source);
-    if (!sourcePath) {
-      return false;
-    }
-    if (
-      normalizePluginId(path.basename(sourcePath)) === normalizedPluginId ||
-      normalizePluginId(path.basename(path.dirname(sourcePath))) === normalizedPluginId
-    ) {
-      return true;
-    }
-    for (const loadPath of config.plugins?.load?.paths ?? []) {
-      const resolvedLoadPath = normalizeBlockedDiagnosticPath(loadPath);
-      if (
-        resolvedLoadPath &&
-        normalizePluginId(path.basename(resolvedLoadPath)) === normalizedPluginId &&
-        (isPathInside(resolvedLoadPath, sourcePath) || isPathInside(sourcePath, resolvedLoadPath))
-      ) {
-        return true;
-      }
-    }
-    return false;
-  };
-  const findBlockedPluginDiagnostic = (pluginId: string) =>
-    blockedPluginDiagnostics.get(pluginId) ??
-    blockedPluginDiagnostics.get(normalizePluginId(pluginId)) ??
-    blockedPluginDiagnosticsWithSource.find((diagnostic) =>
-      blockedDiagnosticSourceMatchesPluginId(diagnostic, pluginId),
-    );
+  const findBlockedPluginDiagnostic = createBlockedPluginDiagnosticLookup({
+    diagnostics: registry.diagnostics,
+    config,
+    env,
+  });
   const missingOfficialPluginWarningIds = new Set<string>();
   const deferredPluginWarningIds = new Set<string>();
   const noteDeferredPlugin = (pluginId: string, issuePath: string): boolean => {
@@ -274,7 +203,6 @@ export function validateExplicitPluginConfig(params: {
       authoredEntryIds.set(resolvePolicyId(id), id);
     }
   }
-  // Normalized entries gain optional keys, so inspect the original disable marker shape.
   const hasIntentionalDisableMarker = (pluginId: string) =>
     isExplicitPluginDisableMarker(entries?.[pluginId]) && !isRetiredPluginId(pluginId);
   for (const [pluginId, entry] of Object.entries(entries ?? {})) {
@@ -283,7 +211,6 @@ export function validateExplicitPluginConfig(params: {
       !hasIntentionalDisableMarker(pluginId) &&
       !isNativeSessionCatalogOptOutOnly(pluginId, entry)
     ) {
-      // Keep gateway startup resilient when plugins are removed/renamed across upgrades.
       pushMissingPluginIssue(`plugins.entries.${pluginId}`, pluginId, { warnOnly: true });
     }
   }
@@ -315,7 +242,6 @@ export function validateExplicitPluginConfig(params: {
     }
   }
 
-  // The default memory slot is inferred; only a user-configured slot should block startup.
   const pluginSlots = pluginsConfig?.slots;
   const hasExplicitMemorySlot = pluginSlots !== undefined && Object.hasOwn(pluginSlots, "memory");
   const memorySlot = normalizedPlugins.slots.memory;
@@ -363,18 +289,35 @@ export function validateExplicitPluginConfig(params: {
     let reason = activationState.reason;
     if (enabled) {
       const memoryDecision = resolveMemorySlotDecision({
+        origin: record.origin,
         id: pluginId,
         kind: record.kind,
         slot: memorySlot,
         selectedId: selectedMemoryPluginId,
       });
-      if (!memoryDecision.enabled) {
+      if (
+        !memoryDecision.enabled &&
+        !(entry?.memoryBackend === true && typeof memorySlot === "string")
+      ) {
         enabled = false;
         reason = memoryDecision.reason;
       }
       if (memoryDecision.selected && hasKind(record.kind, "memory")) {
         selectedMemoryPluginId = pluginId;
       }
+    }
+    if (
+      entry?.memoryBackend === true &&
+      (!hasKind(record.kind, "memory") || typeof memorySlot !== "string" || memorySlot === pluginId)
+    ) {
+      warnings.push({
+        path: `plugins.entries.${entryId}.memoryBackend`,
+        message: !hasKind(record.kind, "memory")
+          ? `memoryBackend has no effect: ${pluginId} is not a memory plugin`
+          : memorySlot === pluginId
+            ? `memoryBackend has no effect: ${pluginId} owns plugins.slots.memory`
+            : 'memoryBackend has no effect while plugins.slots.memory is "none"',
+      });
     }
     if (enabled || entryHasConfig) {
       if (record.configSchema) {
@@ -383,21 +326,21 @@ export function validateExplicitPluginConfig(params: {
             origin: record.origin,
             schema: record.configSchema,
             cacheKey: record.schemaCacheKey ?? record.manifestPath ?? pluginId,
-            value: entry?.config ?? {},
-            applyDefaults: true, // Always apply defaults for AJV schema validation;
-            // writeConfigFile persists persistCandidate, not validated.config (#61841)
+            value: omitRetiredDreamingConfig(record, entry?.config ?? {}),
+            applyDefaults: true,
           },
           params.schemaValidations,
         );
         if (!result.ok) {
           for (const error of result.errors) {
-            const base = `plugins.entries.${entryId}.config`;
-            issues.push({
-              path: !error.path || error.path === "<root>" ? base : `${base}.${error.path}`,
-              message: `invalid config: ${error.message}`,
-              allowedValues: error.allowedValues,
-              allowedValuesHiddenCount: error.allowedValuesHiddenCount,
-            });
+            issues.push(
+              mapJsonSchemaIssueToConfigIssue(
+                error,
+                ["plugins", "entries", entryId, "config"],
+                entry?.config,
+                `invalid config: ${error.message}`,
+              ),
+            );
           }
         } else if (entryHasConfig || (applyDefaults && enabled)) {
           let nextValue = result.value as Record<string, unknown>;
@@ -414,8 +357,6 @@ export function validateExplicitPluginConfig(params: {
             Object.hasOwn(nextValue.sessionCatalog, "enabled") &&
             !Object.hasOwn(authoredCatalog ?? {}, "enabled")
           ) {
-            // Plugin-local defaults remain intact. Root runtime config must not
-            // mistake a schema default for an authored discovery preference.
             const sessionCatalog = { ...nextValue.sessionCatalog };
             delete sessionCatalog.enabled;
             nextValue = { ...nextValue, sessionCatalog };

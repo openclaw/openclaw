@@ -7,7 +7,11 @@ import type {
   ResponseFrame,
 } from "../../../packages/gateway-protocol/src/schema/frames.js";
 import { reserveTestPortListener } from "../../../src/test-utils/port-claims.js";
-import { writeOpenAiResponsesSse } from "../../../test/helpers/openai-responses-sse.ts";
+import {
+  writeOpenAiResponsesSse,
+  writeOpenAiResponsesText,
+} from "../../../test/helpers/openai-responses-sse.ts";
+import { createOpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
 
@@ -19,7 +23,53 @@ export const backgroundWorkFixture = {
   output: "Background process ready: retained output from the loopback fixture.",
   processName: "Background proof process",
   draft: "Keep this unsent parent instruction through both panels and reload.",
+  nextPrompt: "The stopped request is finished. Reply to this new instruction only.",
+  nextReply: "This reply belongs to the new instruction.",
 };
+
+export async function createBackgroundWorkInstance(port: number, notifyOnExit = false) {
+  const instance = await createOpenClawTestInstance({
+    name: "background-work",
+    env: { OPENCLAW_TEST_MINIMAL_GATEWAY: undefined, VITEST: undefined },
+    config: {
+      update: { checkOnStart: false },
+      gateway: { controlUi: { enabled: true } },
+      cron: { enabled: false },
+      tools: {
+        profile: "full",
+        codeMode: false,
+        toolSearch: false,
+        exec: { host: "gateway", mode: "full", notifyOnExit },
+      },
+      agents: {
+        ownership: "explicit",
+        defaults: {
+          workspace: "${OPENCLAW_WORKSPACE_DIR}",
+          model: "background-fixture/parent",
+          modelPolicy: { allow: ["background-fixture/*"] },
+        },
+        entries: { main: { identity: { name: "Background work fixture" } } },
+      },
+      models: {
+        catalogRefresh: { enabled: false },
+        providers: {
+          "background-fixture": {
+            api: "openai-responses",
+            apiKey: "synthetic-background-fixture-key",
+            baseUrl: "http://127.0.0.1:" + port + "/v1",
+            models: [
+              { id: "parent", name: "Fixture parent" },
+              { id: "child", name: "Fixture child" },
+            ],
+          },
+        },
+      },
+      plugins: { allow: [] },
+    },
+  });
+  instance.env.OPENCLAW_WORKSPACE_DIR = instance.state.path("public-workspace");
+  return instance;
+}
 
 function toolEvents(name: string, args: Record<string, unknown>) {
   const item = {
@@ -61,11 +111,11 @@ function beginPendingResponse(response: ServerResponse) {
   response.flushHeaders();
 }
 
-/** Only the model provider is scripted. Gateway, exec, subagent, history and Stop are real. */
-export async function startBackgroundWorkProvider() {
+export async function startBackgroundWorkProvider(options: { ordinaryExec?: boolean } = {}) {
   const childStarted = createDeferred();
   const childClosed = createDeferred();
   const parentPending = createDeferred();
+  const parentClosed = createDeferred();
   const processConnected = createDeferred();
   const processClosed = createDeferred();
   const failure = createDeferred<never>();
@@ -89,7 +139,7 @@ export async function startBackgroundWorkProvider() {
             response.writeHead(200, { "content-type": "text/plain" });
             response.write(backgroundWorkFixture.output + "\n");
             processConnected.resolve();
-            return; // The real exec process owns this open socket until Stop.
+            return;
           }
           if (request.method !== "POST" || request.url !== "/v1/responses") {
             request.resume();
@@ -119,18 +169,27 @@ export async function startBackgroundWorkProvider() {
             expect(body.tools).toEqual(
               expect.arrayContaining([expect.objectContaining({ name: "exec" })]),
             );
-            // No timer or daemon: a live HTTP response keeps Node alive; killing its process closes it.
             const script = `require("node:http").get("http://127.0.0.1:${port}/process",r=>r.pipe(process.stdout)).on("error",()=>process.exit(1))`;
             writeOpenAiResponsesSse(
               response,
               toolEvents("exec", {
                 command: `node -e '${script}'`,
                 title: backgroundWorkFixture.processName,
-                background: true,
+                ...(options.ordinaryExec ? { yieldMs: 10 } : { background: true }),
                 timeoutSeconds: 0,
                 host: "gateway",
               }),
             );
+            return;
+          }
+          if (options.ordinaryExec && step >= 3) {
+            expect(step, "a stopped request must not create an extra model turn").toBe(3);
+            expect(JSON.stringify(body.input)).toContain(backgroundWorkFixture.nextPrompt);
+            writeOpenAiResponsesText(response, {
+              text: backgroundWorkFixture.nextReply,
+              messageId: "new-instruction",
+              responseId: "new-instruction-response",
+            });
             return;
           }
           expect(body.input?.some((item) => item.type === "function_call_output")).toBe(true);
@@ -154,6 +213,7 @@ export async function startBackgroundWorkProvider() {
           }
           expect(step, "parent must stay pending after spawning its worker").toBe(2);
           parentResponse = response;
+          response.once("close", () => parentClosed.resolve());
           beginPendingResponse(response);
           parentPending.resolve();
         })();
@@ -176,10 +236,15 @@ export async function startBackgroundWorkProvider() {
     childStarted: childStarted.promise,
     childClosed: childClosed.promise,
     parentPending: parentPending.promise,
+    parentClosed: parentClosed.promise,
     processConnected: processConnected.promise,
     processClosed: processClosed.promise,
     processIsOpen: () => processResponse?.destroyed === false,
     parentIsPending: () => parentResponse?.destroyed === false,
+    parentRequests: () => parentRequests,
+    releaseProcess() {
+      processResponse?.end();
+    },
     writeChildProgress() {
       if (!childResponse || childResponse.destroyed) {
         throw new Error("Child provider is not pending");
@@ -231,14 +296,17 @@ export async function startBackgroundWorkProvider() {
 
 export type BackgroundWorkRpc = { request: RequestFrame; response: ResponseFrame };
 
-/** Passive observation, not routing/interception. Authentication frames are never retained. */
 export function observeBackgroundWorkRpc(page: Page, signal: AbortSignal) {
   const pending = new Map<string, RequestFrame>();
   const completed: BackgroundWorkRpc[] = [];
   const changed = new Set<() => void>();
   const methods = new Set([
+    "chat.startup",
     "chat.send",
+    "chat.steerNow",
     "chat.history",
+    "chat.startup",
+    "sessions.messages.subscribe",
     "sessions.list",
     "chat.abort",
     "sessions.abort",
@@ -270,6 +338,14 @@ export function observeBackgroundWorkRpc(page: Page, signal: AbortSignal) {
   });
   return {
     completed,
+    diagnostics: () => ({
+      pending: [...pending.values()].map(({ method }) => method),
+      completed: completed.slice(-16).map(({ request, response }) => ({
+        method: request.method,
+        ok: response.ok,
+        errorCode: response.error?.code,
+      })),
+    }),
     async waitFor(matches: (rpc: BackgroundWorkRpc) => boolean, after = 0) {
       const found = createDeferred<BackgroundWorkRpc>();
       const check = () => {

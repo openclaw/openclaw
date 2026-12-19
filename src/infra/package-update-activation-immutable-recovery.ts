@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { quoteCliArg } from "../cli/quote-cli-arg.js";
+import { formatCliCommand } from "../cli/command-format.js";
 import { sha256Hex } from "./crypto-digest.js";
 import { requireDirectorySync, syncDirectorySync } from "./directory-durability.js";
 import { resolveOpenClawPackageRoot } from "./openclaw-root.js";
@@ -24,6 +24,7 @@ import { isPathInside } from "./path-guards.js";
 import { prepareSqliteRollbackRecovery } from "./sqlite-rollback-recovery.js";
 import {
   sealImmutableGeneration,
+  assertImmutableGenerationControlVersion,
   verifyImmutableGeneration,
 } from "./update-immutable-generation.js";
 import type {
@@ -32,8 +33,13 @@ import type {
 } from "./update-immutable-install-schema.js";
 import { directoryIdentity } from "./update-immutable-layout.js";
 
-/** Cold CLI recovery stays outside the control record's read-worker dependency graph. */
 export function readImmutableInstallRecordForRecovery(root: string) {
+  const stat = fsSync.lstatSync(root, { throwIfNoEntry: false });
+  if (process.platform === "win32" || !stat?.isDirectory() || stat.uid !== 0) {
+    throw new Error(
+      `${root} is not an immutable installation (a root-owned release directory), so \`openclaw update recover\` does not apply. Run \`${formatCliCommand("openclaw update status")}\` for the next step.`,
+    );
+  }
   const { control, journal, assertIdentity, assertFileSafe, validate, read } =
     captureImmutableControl(root);
   return prepareSqliteRollbackRecovery({
@@ -67,8 +73,6 @@ function helperIdentity(file: string): string {
 }
 
 function helperSource(runtime: string, copy: string, root: string): string {
-  // This launcher contains no recovery policy; the retained product owner admits
-  // the independent journal and obtains fresh native authority on every run.
   return `import fs from "node:fs";
 const runtime = ${JSON.stringify(runtime)};
 const entry = ${JSON.stringify(path.join(copy, "openclaw.mjs"))};
@@ -96,7 +100,6 @@ try {
 `;
 }
 
-/** Absolute in-tree links must move with the copy instead of borrowing the source. */
 async function relocateAbsoluteLinks(
   source: string,
   copy: string,
@@ -144,6 +147,7 @@ export async function prepareImmutableRecoveryRuntime(params: {
     throw new Error("Run immutable activation from its sealed current or prepared generation.");
   }
   const sourceFacts = await verifyImmutableGeneration(source, generation.sha);
+  await assertImmutableGenerationControlVersion(source, descriptor.version);
   assertCurrent();
   if (
     sourceFacts.identity !== generation.identity ||
@@ -205,6 +209,7 @@ export async function prepareImmutableRecoveryRuntime(params: {
     }
   }
   const facts = await verifyImmutableGeneration(destination, generation.sha);
+  await assertImmutableGenerationControlVersion(destination, descriptor.version);
   assertOwner();
   if (facts.buildDigest !== generation.buildDigest) {
     throw new Error("Existing immutable recovery runtime differs; it was preserved.");
@@ -286,15 +291,9 @@ export async function verifyImmutableRecoveryRuntime(params: {
   };
   assertHelper();
   const facts = await verifyImmutableGeneration(reference.path, reference.sha);
+  await assertImmutableGenerationControlVersion(reference.path, descriptor.version);
   assertHelper();
   if (facts.identity !== reference.identity || facts.buildDigest !== reference.buildDigest) {
     throw new Error("Immutable recovery runtime no longer matches its recorded artifact.");
   }
-}
-
-export function resolveImmutableRecoveryCommand(
-  reference: ImmutableRecoveryRuntimeReference,
-  descriptor: ImmutableInstallDescriptor,
-): string {
-  return `${quoteCliArg(descriptor.runtime.path)} ${quoteCliArg(reference.helperPath)}`;
 }

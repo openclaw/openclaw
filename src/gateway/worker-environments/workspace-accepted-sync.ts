@@ -9,7 +9,7 @@ import {
   parseAcceptedWorkspaceSettlement,
   type AcceptedWorkspaceSettlementOutcome,
 } from "./workspace-accepted-publication.js";
-import type { WorkspaceHashMemo, WorkspaceReconcileMetrics } from "./workspace-hash-memo.js";
+import type { WorkspaceHashMemo } from "./workspace-hash-memo.js";
 import { serializeWorkspaceManifest } from "./workspace-manifest-worker.js";
 import type { WorkerWorkspaceManifest } from "./workspace-manifest.js";
 import { changedPaths, manifestNodes } from "./workspace-reconcile.js";
@@ -67,7 +67,6 @@ export function createAcceptedWorkspacePublisher(params: {
   remoteManifest: WorkerWorkspaceManifest;
   initialRemoteRef: string;
   hashMemo: WorkspaceHashMemo;
-  metrics: WorkspaceReconcileMetrics;
 }) {
   let expectedRemoteRef = params.initialRemoteRef;
   const publish = async (accepted: {
@@ -105,7 +104,6 @@ export function createAcceptedWorkspacePublisher(params: {
         baseCommit: accepted.manifest.baseCommit,
         priorManifestDigests: accepted.manifest.baseCommit ? [acceptedDigest] : [],
         hashMemo: params.hashMemo,
-        metrics: params.metrics,
       });
       if (verifiedRef !== accepted.manifestRef) {
         throw new Error(
@@ -114,9 +112,6 @@ export function createAcceptedWorkspacePublisher(params: {
       }
     };
 
-    // Git-ignored and derived worker scratch paths are intentionally outside the
-    // accepted manifest (for example dependency caches) and remain worker-local.
-    // Only accepted manifest members may be mirrored from the gateway.
     const changed = changedPaths(params.remoteManifest, accepted.manifest);
     if (changed.size === 0) {
       await verifyAcceptedWorkspace();
@@ -150,12 +145,8 @@ export function createAcceptedWorkspacePublisher(params: {
           throw workspaceSyncError(settled);
         }
         return parseAcceptedWorkspaceSettlement(settled.stdout);
-      } catch (observationFailure) {
-        throw new AcceptedWorkspacePublicationIndeterminateError(
-          operation,
-          publicationFailure,
-          observationFailure,
-        );
+      } catch {
+        throw new AcceptedWorkspacePublicationIndeterminateError(operation, publicationFailure);
       }
     };
     const requirePublicationCommand = async (
@@ -184,12 +175,8 @@ export function createAcceptedWorkspacePublisher(params: {
       if (outcome !== "applied") {
         throw commitFailure;
       }
-      await requirePublicationCommand("commit", async (observationFailure) => {
-        throw new AcceptedWorkspacePublicationIndeterminateError(
-          "commit",
-          commitFailure,
-          observationFailure,
-        );
+      await requirePublicationCommand("commit", async () => {
+        throw new AcceptedWorkspacePublicationIndeterminateError("commit", commitFailure);
       });
     };
     let transactionBegun = false;
@@ -255,8 +242,6 @@ export function createAcceptedWorkspacePublisher(params: {
       await verifyAcceptedWorkspace();
       await requirePublicationCommand("commit", finishIndeterminateCommit);
     } catch (error) {
-      // Transport or settlement timeouts are observation evidence, never authority
-      // for an inverse operation; recovery owns restoring both sides.
       if (error instanceof AcceptedWorkspacePublicationIndeterminateError) {
         throw error;
       }

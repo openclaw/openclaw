@@ -90,11 +90,10 @@ list the ops agent's sessions first. Call `sessions_send` with:
 - **Changes before delivery:** the Gateway rechecks the current send policy after
   asynchronous preparation and immediately before accepting the target input.
   Withdrawing a destination blocks sends that have not been accepted; it does
-  not retract already accepted input or its owed reply.
-- **Replies, not history:** the reply belongs to the authorized sent turn.
+  not retract already accepted input.
+- **Replies, not history:** the reply belongs to the authorized sent turn and comes
+  back only inline, within `timeoutSeconds`; a later reply is not delivered.
   `send` does not grant list, history, search, status, or session-control access.
-  `watch: true` additionally requires normal status visibility; send-only access
-  cannot subscribe to otherwise hidden session state.
 
 <Warning>
 Send-only access is permission to ask the target agent to act. It does not prevent
@@ -102,6 +101,43 @@ a privileged target from disclosing data in its reply or executing an untrusted
 request. Keep target tools and instructions appropriate for incoming requests;
 use separate Gateways for strong isolation. See [Security trust model](/gateway/security/trust-model).
 </Warning>
+
+### Requests from a narrower session
+
+When a session in **Read only**, **Guarded**, or **Workspace** sends to a session
+with broader permissions, the target answers that request as its own turn under
+the sender's mode:
+
+- The send still succeeds. The target sees a short note that says which session
+  asked and that tools are limited to what the sender's mode allows.
+- On the built-in runtime the target keeps its tool list and system prompt; each
+  call is checked against the sender's mode. A **Guarded** sender's request runs with Guarded rules: it can
+  edit files in the workspace root and asks for approval before commands run. A
+  **Workspace** sender's request runs with the same Guarded rules, because a
+  Workspace turn without a sandbox would drop the command tool from the list.
+- A **Read only** sender's request may call only `read`, `ls`, web search and
+  fetch, memory reads, session list and history, skill reads, and tool search,
+  and its file reads stay inside the workspace root. Other calls return the usual
+  "not allowed" result.
+- When the target runs through an agent runtime plugin, every narrower sender's
+  request uses that same tool set. A CLI backend target runs the request with
+  that exact tool set and no native tools, so its tool list differs for that
+  turn; a CLI backend that cannot limit its tools to an exact set refuses the
+  request and the turn reports the error.
+- An ACP target's OpenClaw tools are held to that same set. The ACP agent's own
+  native tools follow that agent's settings, as they do for any ACP session; see
+  [Permission modes](/gateway/permission-modes).
+- `mode: "steer"` arrives as a separate queued turn instead of joining the
+  target's running turn, and reports `targetDisposition: "queued"` (see
+  [Session tools](/concepts/session-tool)). While that turn runs, messages from the user or from
+  broader sessions wait and run next with their own permissions.
+- `mode: "notify"` stays passive: the notice reaches the target's next turn as
+  context labeled with the session it came from. It does not limit that turn's
+  tools.
+- A run interrupted by a Gateway restart resumes under the same mode.
+- The user's own messages to the target, sends from Full access sessions or
+  sessions with no mode, sends to the sender's own child sessions, and a child's
+  reports to the session that receives its completion are unchanged.
 
 ## `tools.sessions`
 
@@ -117,6 +153,8 @@ is on by default. Use `agent`, `tree`, or `self` to narrow visibility.
     sessions: {
       // "self" | "tree" | "agent" | "all"
       visibility: "all",
+      // Opt in to sessions_send targets in threads/topics (default false)
+      allowThreadTargets: false,
     },
   },
 }
@@ -125,7 +163,7 @@ is on by default. Use `agent`, `tree`, or `self` to narrow visibility.
 <AccordionGroup>
   <Accordion title="Visibility scopes">
     - `self`: only the current session key.
-    - `tree`: current session + sessions spawned by the current session (subagents). When the caller is the canonical main session, it includes every same-agent session for list, history, search, send, and status.
+    - `tree`: current session + sessions spawned by the current session (subagents). When the caller is the primary main session, it includes every same-agent session for list, history, search, send, and status.
     - `agent`: any session belonging to the current agent id (can include other users if you run per-sender sessions under the same agent id).
     - `all`: any session. Cross-agent targeting is governed by `tools.agentToAgent`, which is on by default.
     - `self` has no main-session visibility exception. Incognito denial remains absolute. Narrowing visibility to `agent`, `tree`, or `self` blocks ordinary cross-agent access unless a per-agent `tools.agentToAgent.send` rule permits a send-only exception. `tree` also permits owned native/ACP children across agent boundaries. `agent` does not include that child exception, so keep explicit `tree` if your workflow relies on it.
@@ -144,7 +182,7 @@ A per-peer `session.dmScope` separates DM context but does not restrict session
 tools. For narrower access, explicitly choose `agent`, `tree`, or `self`, or
 restrict agent pairs with `tools.agentToAgent.allow`. Set
 `tools.agentToAgent.enabled: false` to block ordinary cross-agent access; requester-owned native subagent and ACP child sessions stay reachable under `tree` or `all`. `tree` retains the
-canonical main-session exception; `self` restricts even main to its current session.
+primary main-session exception; `self` restricts even main to its current session.
 
 ## `tools.sessions_spawn`
 
@@ -173,7 +211,7 @@ Controls inline attachment support for `sessions_spawn`.
     - Sandboxed children receive only their session-owned attachments read-only at `/openclaw/attachments/<uuid>/`. Attachment-bearing agent-scoped sessions use a dedicated runtime so sibling guests cannot inherit the projection. Shared-scope sandboxes and backends without read-only resource projection reject attachment-bearing spawns before staging.
     - Unsandboxed children receive the absolute Gateway-owned path and can read it through workspace-scoped file/media tools.
     - ACP attachments are image-only and forwarded inline to the ACP runtime after the same file count, per-file byte, and total byte limits pass.
-    - Attachment content is automatically redacted from transcript persistence.
+    - Inline attachment bytes are omitted from transcript persistence; this is binary-payload handling, not secret masking.
     - Base64 inputs are validated with strict alphabet/padding checks and a pre-decode size guard.
     - Subagent attachment file permissions are `0700` for directories and `0600` for files.
     - Subagent cleanup follows the `cleanup` policy: `delete` always removes attachments; `keep` retains them only when `retainOnSessionKeep: true`.
@@ -190,7 +228,7 @@ Controls inline attachment support for `sessions_spawn`.
     defaults: {
       subagents: {
         allowAgents: ["research"],
-        model: "minimax/MiniMax-M2.7",
+        model: "minimax/MiniMax-M3",
         maxConcurrent: 8,
         runTimeoutSeconds: 900,
         announceTimeoutMs: 120000,
@@ -204,10 +242,10 @@ Controls inline attachment support for `sessions_spawn`.
 - `model`: default model for spawned sub-agents. If omitted, sub-agents inherit the caller's model.
 - `allowAgents`: default allowlist of configured target agent ids for `sessions_spawn` when the requester agent does not set its own `subagents.allowAgents` (`["*"]` = any configured target; default: same agent only). Stale entries whose agent config was deleted are rejected by `sessions_spawn` and omitted from `agents_list`; run `openclaw doctor --fix` to clean them up.
 - `maxConcurrent`: max concurrent ordinary sub-agent runs per immediate spawning/controller session. Default: `8`; independent sessions do not share this budget. Swarm collector children use `tools.swarm.maxConcurrent` instead. Codex-native subagents use Codex's separate scheduler and limits.
-- `maxChildrenPerAgent`: separate admission limit on active children per session. Default: `5`; raising `maxConcurrent` does not raise this limit.
+- `maxChildrenPerAgent` limits active children per parent session (default `5`, range `1–100`). ACP spawns subject to sub-agent policy also check this limit. Raising `maxConcurrent` does not raise this admission limit.
 - `runTimeoutSeconds`: timeout (seconds) for `sessions_spawn` when the caller does not pass its own override. Default: `0` (no timeout); the `900` shown above is a common opt-in value, not the built-in default.
 - `announceTimeoutMs`: per-call timeout (milliseconds) for gateway `agent` announce delivery attempts. Default: `120000`. Transient retries can make the total announce wait longer than one configured timeout.
-- `archiveAfterMinutes`: minutes after a sub-agent session completes before it is auto-archived. Default: `60`; `0` disables auto-archive.
+- `archiveAfterMinutes`: retention in minutes for completed swarm collector results and fallback cleanup for one-shot runs with `cleanup: "delete"`. Default: `60`; `0` disables the deadline. See [Sub-agent auto-archive](/tools/subagents/thread-bound-sessions#auto-archive).
 - Per-subagent tool policy: `tools.subagents.tools.allow` / `tools.subagents.tools.deny`.
 
 ## `tools.swarm`

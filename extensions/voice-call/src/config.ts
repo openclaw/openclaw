@@ -5,13 +5,13 @@ import {
   buildSecretInputSchema,
   hasConfiguredSecretInput,
   normalizeResolvedSecretInputString,
-  type SecretInput,
 } from "openclaw/plugin-sdk/secret-input";
 import {
   canonicalizeMainSessionAlias,
   type SessionScope,
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { resolveSpeechProviderApiKey } from "openclaw/plugin-sdk/speech-core";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeWebhookPath } from "openclaw/plugin-sdk/webhook-ingress";
 import { z } from "zod";
 import { TtsConfigSchema } from "../api.js";
@@ -38,8 +38,8 @@ const TelnyxConfigSchema = z
   .object({
     apiKey: z.string().min(1).optional(),
     connectionId: z.string().min(1).optional(),
-    /** Public key for webhook signature verification */
     publicKey: z.string().min(1).optional(),
+    noiseSuppression: z.boolean().optional(),
   })
   .strict();
 export type TelnyxConfig = z.infer<typeof TelnyxConfigSchema>;
@@ -48,8 +48,8 @@ const TwilioConfigSchema = z
   .object({
     accountSid: z.string().min(1).optional(),
     authToken: SecretInputSchema.optional(),
-    /** Twilio processing Region (for example, ie1) */
     region: z.enum(TWILIO_REGIONS).optional(),
+    record: z.boolean().optional(),
   })
   .strict();
 
@@ -66,7 +66,6 @@ export type VoiceCallTtsConfig = z.infer<typeof TtsConfigSchema>;
 const VoiceCallNumberRouteConfigSchema = z
   .object({
     inboundGreeting: z.string().optional(),
-    /** TTS override for inbound calls to this number. Deep-merges with global voice-call TTS. */
     tts: TtsConfigSchema,
     agentId: z.string().min(1).optional(),
     responseModel: z.string().optional(),
@@ -86,28 +85,16 @@ const VoiceCallServeConfigSchema = z
 const VoiceCallTunnelConfigSchema = z
   .object({
     provider: z.enum(["none", "ngrok", "tailscale-serve", "tailscale-funnel"]).default("none"),
-    /** ngrok auth token (optional, enables longer sessions and more features) */
     ngrokAuthToken: z.string().min(1).optional(),
-    /** ngrok custom domain (paid feature, e.g., "myapp.ngrok.io") */
     ngrokDomain: z.string().min(1).optional(),
-    /** Trust loopback forwarding for ngrok URL reconstruction; signatures remain mandatory. */
     allowNgrokFreeTierLoopbackBypass: z.boolean().default(false),
   })
   .strict();
 
 const VoiceCallWebhookSecurityConfigSchema = z
   .object({
-    /** Only these hosts are accepted from forwarding headers. */
     allowedHosts: z.array(z.string().min(1)).default([]),
-    /**
-     * Trust X-Forwarded-* headers without a hostname allowlist.
-     * WARNING: Only enable if you trust your proxy configuration.
-     */
     trustForwardingHeaders: z.boolean().default(false),
-    /**
-     * Trusted proxy IP addresses. Forwarded headers are only trusted when
-     * the remote IP matches one of these addresses.
-     */
     trustedProxyIPs: z.array(z.string().min(1)).default([]),
   })
   .strict();
@@ -121,7 +108,6 @@ const VoiceCallSessionScopeSchema = z.enum(["per-phone", "per-call", "main"]);
 const OutboundConfigSchema = z
   .object({
     defaultMode: CallModeSchema.default("notify"),
-    /** Seconds to wait after TTS before auto-hangup in notify mode */
     notifyHangupDelaySec: z.number().int().nonnegative().default(3),
   })
   .strict();
@@ -138,7 +124,6 @@ const RealtimeToolSchema = z
     }),
   })
   .strict();
-type RealtimeToolConfig = z.infer<typeof RealtimeToolSchema>;
 
 const VoiceCallProvidersConfigSchema = z
   .record(z.string(), z.record(z.string(), z.unknown()))
@@ -151,31 +136,22 @@ const VoiceCallRealtimeFastContextSourceSchema = z.enum(["memory", "sessions"]);
 
 const VoiceCallRealtimeFastContextConfigSchema = z
   .object({
-    /** Enable bounded memory/session lookup before the full consult agent. */
     enabled: z.boolean().default(false),
-    /** Hard deadline for the fast context lookup. */
     timeoutMs: z.number().int().positive().default(800),
-    /** Maximum memory/session hits to inject into the realtime tool result. */
     maxResults: z.number().int().positive().default(3),
-    /** Indexed sources used by the fast context lookup. */
     sources: z
       .array(VoiceCallRealtimeFastContextSourceSchema)
       .min(1)
       .default(["memory", "sessions"]),
-    /** Fall back to the full agent consult when fast context has no answer. */
     fallbackToConsult: z.boolean().default(false),
   })
   .strict();
 const VoiceCallRealtimeAgentContextConfigSchema = z
   .object({
-    /** Include configured identity and selected profile files alongside the always-on agent context. */
     enabled: z.boolean().default(false),
-    /** Maximum number of characters in the generated profile-file block. */
     maxChars: z.number().int().positive().default(6000),
     includeIdentity: z.boolean().default(true),
-    /** Include selected workspace files such as SOUL.md and IDENTITY.md. */
     includeWorkspaceFiles: z.boolean().default(true),
-    /** Workspace-relative files to include, bounded by maxChars. */
     files: z.array(z.string().min(1)).default(["SOUL.md", "IDENTITY.md", "USER.md"]),
   })
   .strict();
@@ -195,72 +171,54 @@ const VoiceCallRealtimeConsultThinkingLevelSchema = z.enum([
 const VoiceCallRealtimeConfigSchema = z
   .object({
     enabled: z.boolean().default(false),
-    /** Provider id from registered realtime voice providers. */
     provider: z.string().min(1).optional(),
-    /** Optional override for the local WebSocket route path. */
     streamPath: z.string().min(1).optional(),
-    /** End an active realtime call after this much speech inactivity. */
     idleHangupMs: z.number().int().positive().optional(),
-    /** System instructions passed to the realtime provider. */
     instructions: z.string().default(DEFAULT_VOICE_CALL_REALTIME_INSTRUCTIONS),
-    /** Tool policy for the shared OpenClaw agent consult tool. */
     toolPolicy: VoiceCallRealtimeToolPolicySchema.default("safe-read-only"),
-    /** Guidance for when the realtime model should call the OpenClaw agent consult tool. */
     consultPolicy: VoiceCallRealtimeConsultPolicySchema.default("auto"),
-    /** Optional thinking level override for the regular agent behind realtime consults. */
     consultThinkingLevel: VoiceCallRealtimeConsultThinkingLevelSchema.optional(),
-    /** Optional fast mode override for the regular agent behind realtime consults. */
     consultFastMode: z.boolean().optional(),
     tools: z.array(RealtimeToolSchema).default([]),
-    /** Low-latency memory/session context for the consult tool. */
     fastContext: VoiceCallRealtimeFastContextConfigSchema.default(
       VoiceCallRealtimeFastContextConfigSchema.parse({}),
     ),
-    /** Bounded agent persona/context injection for the fast realtime voice path. */
     agentContext: VoiceCallRealtimeAgentContextConfigSchema.default(
       VoiceCallRealtimeAgentContextConfigSchema.parse({}),
     ),
-    /** Provider-owned raw config blobs keyed by provider id. */
-    providers: VoiceCallProvidersConfigSchema,
+    providers: z
+      .record(
+        z.string(),
+        z
+          .object({
+            inputTranscriptionModel: z
+              .string()
+              .optional()
+              .describe(
+                "Input transcription model or deployment name. Omit to keep the provider default.",
+              ),
+          })
+          .catchall(z.unknown()),
+      )
+      .default({}),
   })
-  .strict()
-  .default({
-    enabled: false,
-    instructions: DEFAULT_VOICE_CALL_REALTIME_INSTRUCTIONS,
-    toolPolicy: "safe-read-only",
-    consultPolicy: "auto",
-    tools: [],
-    // Keep outer defaults' arrays independent of the inner object defaults.
-    fastContext: VoiceCallRealtimeFastContextConfigSchema.parse({}),
-    agentContext: VoiceCallRealtimeAgentContextConfigSchema.parse({}),
-    providers: {},
-  });
+  .strict();
 export type VoiceCallRealtimeConfig = z.infer<typeof VoiceCallRealtimeConfigSchema>;
 
 const VoiceCallStreamingConfigSchema = z
   .object({
-    /** Enable Twilio Media Streams for real-time transcription. */
     enabled: z.boolean().default(false),
-    /** Provider id from registered realtime transcription providers. */
     provider: z.string().min(1).optional(),
     streamPath: z.string().min(1).default("/voice/stream"),
-    /** Provider-owned raw config blobs keyed by provider id. */
     providers: VoiceCallProvidersConfigSchema,
-    /**
-     * Close unauthenticated media stream sockets if no valid `start` frame arrives in time.
-     * Protects against pre-auth idle connection hold attacks.
-     */
     preStartTimeoutMs: z.number().int().positive().default(5000),
-    /** Maximum number of concurrently pending (pre-start) media stream sockets. */
     maxPendingConnections: z.number().int().positive().default(32),
-    /** Maximum pending media stream sockets per source IP. */
     maxPendingConnectionsPerIp: z.number().int().positive().default(4),
-    /** Hard cap for all open media stream sockets (pending + active). */
     maxConnections: z.number().int().positive().default(128),
   })
   .strict();
 
-export const VoiceCallConfigSchema = z
+const VoiceCallConfigSchema = z
   .object({
     enabled: z.boolean().default(false),
 
@@ -274,7 +232,6 @@ export const VoiceCallConfigSchema = z
 
     fromNumber: E164Schema.optional(),
 
-    /** Default outbound target. */
     toNumber: E164Schema.optional(),
 
     inboundPolicy: InboundPolicySchema.default("disabled"),
@@ -283,7 +240,6 @@ export const VoiceCallConfigSchema = z
 
     inboundGreeting: z.string().optional(),
 
-    /** Per-dialed-number overrides for inbound calls. Keys are E.164 numbers. */
     numbers: z.record(E164Schema, VoiceCallNumberRouteConfigSchema).default({}),
 
     outbound: OutboundConfigSchema.default(OutboundConfigSchema.parse({})),
@@ -293,17 +249,10 @@ export const VoiceCallConfigSchema = z
     callbacks: CallCallbacksConfigSchema,
     voicemail: CallVoicemailConfigSchema,
 
-    /** Maximum call duration in seconds */
     maxDurationSeconds: z.number().int().positive().default(300),
 
-    /**
-     * Maximum age of a call in seconds before it is automatically reaped.
-     * Catches calls stuck before answer (for example, local mock calls that
-     * never receive provider webhooks). Set to 0 to disable.
-     */
     staleCallReaperSeconds: z.number().int().nonnegative().default(120),
 
-    /** Silence timeout for end-of-speech detection (ms) */
     silenceTimeoutMs: z.number().int().positive().default(800),
 
     transcriptTimeoutMs: z.number().int().positive().default(180000),
@@ -325,23 +274,18 @@ export const VoiceCallConfigSchema = z
 
     streaming: VoiceCallStreamingConfigSchema.default(VoiceCallStreamingConfigSchema.parse({})),
 
-    realtime: VoiceCallRealtimeConfigSchema,
+    realtime: VoiceCallRealtimeConfigSchema.default(VoiceCallRealtimeConfigSchema.parse({})),
 
-    /** Session memory scope for voice conversations. */
     sessionScope: VoiceCallSessionScopeSchema.default("per-phone"),
 
-    /** Public webhook URL override (if set, bypasses tunnel auto-detection) */
     publicUrl: z.string().url().optional(),
 
-    /** Skip webhook signature verification (development only, NOT for production) */
     skipSignatureVerification: z.boolean().default(false),
 
-    /** TTS override (deep-merges with core tts) */
     tts: TtsConfigSchema,
 
     store: z.string().optional(),
 
-    /** Response/session owner. Required when multiple agents have no legacy owner. */
     agentId: z.string().min(1).optional(),
 
     responseModel: z.string().optional(),
@@ -357,21 +301,7 @@ export const VoiceCallConfigSchema = z
   });
 
 export type VoiceCallConfig = z.infer<typeof VoiceCallConfigSchema>;
-type VoiceCallEffectiveConfigResult = {
-  config: VoiceCallConfig;
-  numberRouteKey?: string;
-};
-type DeepPartial<T> = T extends SecretInput
-  ? T
-  : T extends Array<infer U>
-    ? DeepPartial<U>[]
-    : T extends object
-      ? { [K in keyof T]?: DeepPartial<T[K]> }
-      : T;
-type VoiceCallConfigInput = DeepPartial<VoiceCallConfig>;
 const TWILIO_AUTH_TOKEN_PATH = "plugins.entries.voice-call.config.twilio.authToken";
-
-const DEFAULT_VOICE_CALL_CONFIG = VoiceCallConfigSchema.parse({});
 
 function defaultRealtimeStreamPathForServePath(servePath: string): string {
   const normalized = normalizeWebhookPath(servePath);
@@ -426,17 +356,6 @@ export function resolveVoiceCallStreamExposurePaths(
   return exposurePaths;
 }
 
-function normalizeVoiceCallTtsConfig(
-  defaults: VoiceCallTtsConfig,
-  overrides: DeepPartial<NonNullable<VoiceCallTtsConfig>> | undefined,
-): VoiceCallTtsConfig {
-  if (!defaults && !overrides) {
-    return undefined;
-  }
-
-  return TtsConfigSchema.parse(mergeDeep(defaults ?? {}, overrides ?? {}));
-}
-
 function resolveVoiceCallNumberRouteKey(
   config: Pick<VoiceCallConfig, "numbers">,
   phone: string | undefined,
@@ -453,7 +372,6 @@ function resolveVoiceCallNumberRouteKey(
   return Object.keys(routes).find((routeKey) => normalizePhoneNumber(routeKey) === normalizedPhone);
 }
 
-/** Resolve inbound-only number routing from a persisted call record. */
 export function resolveVoiceCallNumberRouteKeyForCall(call: {
   direction?: "inbound" | "outbound";
   to?: string;
@@ -472,7 +390,7 @@ export function resolveVoiceCallNumberRouteKeyForCall(call: {
 export function resolveVoiceCallEffectiveConfig(
   config: VoiceCallConfig,
   phoneOrRouteKey: string | undefined,
-): VoiceCallEffectiveConfigResult {
+) {
   const numberRouteKey = resolveVoiceCallNumberRouteKey(config, phoneOrRouteKey);
   if (!numberRouteKey) {
     return { config };
@@ -483,34 +401,26 @@ export function resolveVoiceCallEffectiveConfig(
     return { config };
   }
 
+  const defaultTts = config.tts;
+  const routeTts = route.tts;
   return {
     numberRouteKey,
     config: {
       ...config,
       ...route,
-      tts: normalizeVoiceCallTtsConfig(config.tts, route.tts),
+      tts:
+        !defaultTts && !routeTts
+          ? undefined
+          : TtsConfigSchema.parse(mergeDeep(defaultTts ?? {}, routeTts ?? {})),
     },
   };
 }
 
-function sanitizeVoiceCallProviderConfigs(
-  value: Record<string, Record<string, unknown> | undefined> | undefined,
-): Record<string, Record<string, unknown>> {
-  return Object.fromEntries(
-    Object.entries(value ?? {}).filter(
-      (entry): entry is [string, Record<string, unknown>] => entry[1] !== undefined,
-    ),
-  );
-}
-
-function sanitizeVoiceCallNumberRoutes(
-  value: Record<string, unknown> | undefined,
-): VoiceCallConfig["numbers"] {
-  return Object.fromEntries(
-    Object.entries(value ?? {})
-      .filter(([, route]) => route !== undefined)
-      .map(([key, route]) => [key, VoiceCallNumberRouteConfigSchema.parse(route)]),
-  );
+function definedConfigEntries(value: unknown): unknown {
+  const entries = asOptionalRecord(value);
+  return entries
+    ? Object.fromEntries(Object.entries(entries).filter(([, entry]) => entry !== undefined))
+    : value;
 }
 
 export function resolveTwilioAuthToken(
@@ -522,72 +432,33 @@ export function resolveTwilioAuthToken(
   });
 }
 
-export function normalizeVoiceCallConfig(config: VoiceCallConfigInput): VoiceCallConfig {
-  const defaults = structuredClone(DEFAULT_VOICE_CALL_CONFIG);
-  const serve = { ...defaults.serve, ...config.serve };
-  const streamingProvider = config.streaming?.provider;
-  const streamingProviders = sanitizeVoiceCallProviderConfigs(
-    config.streaming?.providers ?? defaults.streaming.providers,
-  );
-  const realtimeProvider = config.realtime?.provider ?? defaults.realtime.provider;
-  const realtimeProviders = sanitizeVoiceCallProviderConfigs(
-    config.realtime?.providers ?? defaults.realtime.providers,
-  );
-  const realtimeFastContext = {
-    ...defaults.realtime.fastContext,
-    ...config.realtime?.fastContext,
-    sources: config.realtime?.fastContext?.sources ?? defaults.realtime.fastContext.sources,
-  };
-  const realtimeAgentContext = {
-    ...defaults.realtime.agentContext,
-    ...config.realtime?.agentContext,
-    files: config.realtime?.agentContext?.files ?? defaults.realtime.agentContext.files,
-  };
-  return {
-    ...defaults,
+export function normalizeVoiceCallConfig(value: unknown): VoiceCallConfig {
+  const config = asOptionalRecord(value);
+  if (!config) {
+    return VoiceCallConfigSchema.parse(value);
+  }
+  const streaming = asOptionalRecord(config.streaming);
+  const realtime = asOptionalRecord(config.realtime);
+  const normalized = VoiceCallConfigSchema.parse({
     ...config,
-    allowFrom: config.allowFrom ?? defaults.allowFrom,
-    numbers: sanitizeVoiceCallNumberRoutes(config.numbers ?? defaults.numbers),
-    outbound: { ...defaults.outbound, ...config.outbound },
-    reports: CallReportsConfigSchema.parse(config.reports),
-    live: CallLiveConfigSchema.parse(config.live),
-    callbacks: CallCallbacksConfigSchema.parse(config.callbacks),
-    voicemail: CallVoicemailConfigSchema.parse(config.voicemail),
-    serve,
-    tailscale: { ...defaults.tailscale, ...config.tailscale },
-    tunnel: { ...defaults.tunnel, ...config.tunnel },
-    webhookSecurity: {
-      ...defaults.webhookSecurity,
-      ...config.webhookSecurity,
-      allowedHosts: config.webhookSecurity?.allowedHosts ?? defaults.webhookSecurity.allowedHosts,
-      trustedProxyIPs:
-        config.webhookSecurity?.trustedProxyIPs ?? defaults.webhookSecurity.trustedProxyIPs,
-    },
-    streaming: {
-      ...defaults.streaming,
-      ...config.streaming,
-      provider: streamingProvider,
-      providers: streamingProviders,
-    },
-    realtime: {
-      ...defaults.realtime,
-      ...config.realtime,
-      provider: realtimeProvider,
-      streamPath:
-        config.realtime?.streamPath ??
-        defaultRealtimeStreamPathForServePath(serve.path ?? defaults.serve.path),
-      tools:
-        (config.realtime?.tools as RealtimeToolConfig[] | undefined) ?? defaults.realtime.tools,
-      consultThinkingLevel: VoiceCallRealtimeConsultThinkingLevelSchema.optional().parse(
-        config.realtime?.consultThinkingLevel ?? defaults.realtime.consultThinkingLevel,
-      ),
-      consultFastMode: config.realtime?.consultFastMode ?? defaults.realtime.consultFastMode,
-      fastContext: realtimeFastContext,
-      agentContext: realtimeAgentContext,
-      providers: realtimeProviders,
-    },
-    tts: normalizeVoiceCallTtsConfig(defaults.tts, config.tts),
-  };
+    numbers: definedConfigEntries(config.numbers),
+    webhookSecurity: config.webhookSecurity === undefined ? {} : config.webhookSecurity,
+    streaming:
+      config.streaming === undefined || streaming
+        ? { ...streaming, providers: definedConfigEntries(streaming?.providers) }
+        : config.streaming,
+    realtime:
+      config.realtime === undefined || realtime
+        ? {
+            ...realtime,
+            fastContext: realtime?.fastContext === undefined ? {} : realtime.fastContext,
+            agentContext: realtime?.agentContext === undefined ? {} : realtime.agentContext,
+            providers: definedConfigEntries(realtime?.providers),
+          }
+        : config.realtime,
+  });
+  normalized.realtime.streamPath ??= defaultRealtimeStreamPathForServePath(normalized.serve.path);
+  return normalized;
 }
 
 export type VoiceCallCoreSessionConfig = { mainKey?: string; scope?: SessionScope };
@@ -601,14 +472,36 @@ export function resolveVoiceCallSessionKey(params: {
 }): string {
   const explicit = params.explicitSessionKey?.trim();
   if (explicit || params.config.sessionScope === "main") {
-    return resolveVoiceCallAgentSessionKey({
-      config: params.config,
-      sessionKey: explicit || "main",
-      coreSession: params.coreSession,
+    const sessionKey = (explicit || "main").trim();
+    if (!sessionKey) {
+      throw new Error("Voice Call session key cannot be empty");
+    }
+    const lower = sessionKey.toLowerCase();
+    const agentId = normalizeAgentId(params.config.agentId);
+    if (lower === "global" || lower === "unknown") {
+      return lower;
+    }
+    const parsedInput = parseAgentSessionKey(sessionKey);
+    let normalizedScopedKey: string;
+    if (
+      parsedInput &&
+      normalizeAgentId(parsedInput.agentId) === parsedInput.agentId &&
+      parsedInput.agentId === agentId
+    ) {
+      normalizedScopedKey = `agent:${parsedInput.agentId}:${parsedInput.rest}`;
+    } else {
+      const wrappedInput = parseAgentSessionKey(`agent:${agentId}:${sessionKey}`);
+      if (!wrappedInput) {
+        throw new Error("Voice Call session key could not be normalized");
+      }
+      normalizedScopedKey = `agent:${agentId}:${wrappedInput.rest}`;
+    }
+    return canonicalizeMainSessionAlias({
+      cfg: { session: params.coreSession },
+      agentId,
+      sessionKey: normalizedScopedKey,
     });
   }
-  // Startup migration promotes unambiguous shipped `voice:*` rows;
-  // generate only canonical keys here so new history never needs repair.
   const prefix = `agent:${normalizeAgentId(params.config.agentId)}:voice`;
   if (params.config.sessionScope === "per-call") {
     return `${prefix}:call:${params.callId}`.toLowerCase();
@@ -619,47 +512,11 @@ export function resolveVoiceCallSessionKey(params: {
   ).toLowerCase();
 }
 
-/** Resolve persisted or integration-provided keys into the configured agent namespace. */
-function resolveVoiceCallAgentSessionKey(params: {
-  config: Pick<VoiceCallConfig, "agentId">;
-  sessionKey: string;
-  coreSession?: VoiceCallCoreSessionConfig;
-}): string {
-  const sessionKey = params.sessionKey.trim();
-  if (!sessionKey) {
-    throw new Error("Voice Call session key cannot be empty");
-  }
-  const lower = sessionKey.toLowerCase();
-  const agentId = normalizeAgentId(params.config.agentId);
-  if (lower === "global" || lower === "unknown") {
-    return lower;
-  }
-  const parsedInput = parseAgentSessionKey(sessionKey);
-  let normalizedScopedKey: string;
-  if (
-    parsedInput &&
-    normalizeAgentId(parsedInput.agentId) === parsedInput.agentId &&
-    parsedInput.agentId === agentId
-  ) {
-    normalizedScopedKey = `agent:${parsedInput.agentId}:${parsedInput.rest}`;
-  } else {
-    // Voice Call's configured agent owns both the store and runtime. Foreign or
-    // malformed agent-shaped input is an opaque integration key, not a route.
-    const wrappedInput = parseAgentSessionKey(`agent:${agentId}:${sessionKey}`);
-    if (!wrappedInput) {
-      throw new Error("Voice Call session key could not be normalized");
-    }
-    normalizedScopedKey = `agent:${agentId}:${wrappedInput.rest}`;
-  }
-  return canonicalizeMainSessionAlias({
-    cfg: { session: params.coreSession },
-    agentId,
-    sessionKey: normalizedScopedKey,
-  });
-}
-
-export function resolveVoiceCallConfig(config: VoiceCallConfigInput): VoiceCallConfig {
-  const resolved = normalizeVoiceCallConfig(config);
+export function resolveVoiceCallConfig(config: VoiceCallConfig): VoiceCallConfig {
+  const resolved = {
+    ...config,
+    tunnel: { ...config.tunnel },
+  };
 
   if (resolved.provider === "telnyx") {
     resolved.telnyx = resolved.telnyx ?? {};
@@ -689,23 +546,15 @@ export function resolveVoiceCallConfig(config: VoiceCallConfigInput): VoiceCallC
       resolved.plivo.authToken ?? resolveSpeechProviderApiKey(process.env.PLIVO_AUTH_TOKEN);
   }
 
-  resolved.tunnel.allowNgrokFreeTierLoopbackBypass =
-    resolved.tunnel.allowNgrokFreeTierLoopbackBypass ?? false;
   resolved.tunnel.ngrokAuthToken =
     resolved.tunnel.ngrokAuthToken ?? resolveSpeechProviderApiKey(process.env.NGROK_AUTHTOKEN);
   resolved.tunnel.ngrokDomain =
     resolved.tunnel.ngrokDomain ?? resolveSpeechProviderApiKey(process.env.NGROK_DOMAIN);
 
-  resolved.webhookSecurity.trustForwardingHeaders =
-    resolved.webhookSecurity.trustForwardingHeaders ?? false;
-
   return resolved;
 }
 
-export function validateProviderConfig(config: VoiceCallConfig): {
-  valid: boolean;
-  errors: string[];
-} {
+export function validateProviderConfig(config: VoiceCallConfig) {
   const errors: string[] = [];
 
   if (!config.enabled) {

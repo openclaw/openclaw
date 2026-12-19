@@ -5,7 +5,7 @@ import type { PluginRuntime } from "./types.js";
 export const subscribeRuntimeSessionChanges: PluginRuntime["gateway"]["subscribeSessionChanges"] = (
   listener,
 ) =>
-  sessionChanges.subscribeFacts((change) => {
+  sessionChanges.subscribeProjection((change) => {
     if (!("sessionKey" in change)) {
       return;
     }

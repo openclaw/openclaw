@@ -1,3 +1,4 @@
+import { assertProviderAuthAuthority } from "../plugins/provider-auth-authority.js";
 import { swapSecretSentinelsInText } from "../secrets/sentinel.js";
 import {
   attachModelProviderRequestTransport,
@@ -88,8 +89,7 @@ function unwrapRequestTransportSentinelsForProviderEgress(
 export function unwrapModelHeaderSentinelsForProviderEgress<
   T extends { headers?: Record<string, unknown> },
 >(model: T, boundary: string): T {
-  // Plugin transports read both visible headers and the symbol-attached request
-  // overrides; both can carry sentinels minted by protectPreparedProviderRuntimeAuth.
+  assertProviderAuthAuthority(model);
   const headers = model.headers
     ? unwrapHeaderSentinelsForProviderEgress(model.headers, boundary)
     : model.headers;

@@ -1,20 +1,22 @@
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import type { CodexAppInventoryCache, CodexAppInventoryRequest } from "./app-inventory-cache.js";
+import type { CodexAppInventoryCache } from "./app-inventory-cache.js";
 import {
   CODEX_PLUGINS_MARKETPLACE_NAME,
   CODEX_PLUGINS_WORKSPACE_MARKETPLACE_NAME,
   type ResolvedCodexPluginPolicy,
 } from "./config.js";
 import {
+  createCodexAppInventoryRequest,
   findCodexMarketplacePluginSummary,
   isOpenAiCuratedMarketplaceName,
   listCodexPluginMetadata,
   pluginReadParams,
-  type CodexPluginMarketplaceRef,
+  requestInstalledCodexPlugins,
+  type CodexPluginInventory,
   type CodexPluginRuntimeRequest,
 } from "./plugin-inventory.js";
 import type { CodexPluginMetadataCache } from "./plugin-metadata-cache.js";
-import type { CodexAppServerRequestResult, v2 } from "./protocol.js";
+import type { v2 } from "./protocol.js";
 import { CodexAppServerRpcError } from "./rpc-error.js";
 
 type CodexPluginActivationReason =
@@ -32,25 +34,24 @@ type CodexPluginActivationDiagnostic = {
 };
 
 export type CodexPluginActivationResult = {
-  identity: ResolvedCodexPluginPolicy;
   ok: boolean;
   reason: CodexPluginActivationReason;
   installAttempted: boolean;
-  marketplace?: CodexPluginMarketplaceRef;
   installResponse?: v2.PluginInstallResponse;
   diagnostics: CodexPluginActivationDiagnostic[];
 };
 
 type EnsureCodexPluginActivationParams = {
   identity: ResolvedCodexPluginPolicy;
+  inventoryPlugin?: CodexPluginInventory["records"][number];
   request: CodexPluginRuntimeRequest;
   appCache?: CodexAppInventoryCache;
   appCacheKey?: string;
   appInventoryCacheKey?: string;
+  threadId?: string;
   configCwd?: string;
   metadataCache?: CodexPluginMetadataCache;
   installEvenIfActive?: boolean;
-  /** Thread setup batches app refresh once after all plugin activations. */
   deferAppInventoryRefresh?: boolean;
   targetAppIds?: readonly string[];
 };
@@ -59,12 +60,11 @@ type CodexPluginRuntimeRefreshResult = {
   diagnostics: CodexPluginActivationDiagnostic[];
 };
 
-/** Activates legacy curated plugins without granting install authority to other marketplaces. */
 export async function ensureCodexPluginActivation(
   params: EnsureCodexPluginActivationParams,
 ): Promise<CodexPluginActivationResult> {
   if (params.identity.marketplaceName === CODEX_PLUGINS_WORKSPACE_MARKETPLACE_NAME) {
-    return activationFailure(params.identity, "disabled", {
+    return activationFailure("disabled", {
       message:
         "workspace-directory plugins must be installed and enabled outside OpenClaw before use.",
     });
@@ -73,35 +73,46 @@ export async function ensureCodexPluginActivation(
     const target = params.identity.pluginName.endsWith(`@${params.identity.marketplaceName}`)
       ? params.identity.pluginName
       : `${params.identity.pluginName}@${params.identity.marketplaceName}`;
-    return activationFailure(params.identity, "disabled", {
+    return activationFailure("disabled", {
       message:
         `${params.identity.marketplaceName} plugins must be installed and enabled by an owner ` +
         `before use. Run /codex plugins install ${target}.`,
     });
   }
 
-  const listed = await listCodexPluginMetadata(params, CODEX_PLUGINS_MARKETPLACE_NAME);
-  const resolved = findCodexMarketplacePluginSummary(
-    listed,
-    params.identity.marketplaceName,
-    params.identity.pluginName,
-  );
+  const { inventoryPlugin, identity } = params;
+  let resolved =
+    inventoryPlugin?.searchMarketplace && !inventoryPlugin.summary.installed
+      ? { marketplace: inventoryPlugin.searchMarketplace, summary: inventoryPlugin.summary }
+      : undefined;
   if (!resolved) {
-    const hasCuratedMarketplace = listed.marketplaces.some((marketplace) =>
-      isOpenAiCuratedMarketplaceName(marketplace.name),
+    const listed = inventoryPlugin
+      ? await requestInstalledCodexPlugins(
+          params.request,
+          params.configCwd ? { cwds: [params.configCwd] } : {},
+        )
+      : await listCodexPluginMetadata(params);
+    resolved = findCodexMarketplacePluginSummary(
+      listed,
+      identity.marketplaceName,
+      identity.pluginName,
     );
-    if (!hasCuratedMarketplace) {
-      return activationFailure(params.identity, "marketplace_missing", {
-        message: `Codex marketplace ${CODEX_PLUGINS_MARKETPLACE_NAME} was not found.`,
+    if (!resolved) {
+      if (
+        !listed.marketplaces.some((marketplace) => isOpenAiCuratedMarketplaceName(marketplace.name))
+      ) {
+        return activationFailure("marketplace_missing", {
+          message: `Codex marketplace ${CODEX_PLUGINS_MARKETPLACE_NAME} was not found.`,
+        });
+      }
+      return activationFailure("plugin_missing", {
+        message: `${identity.pluginName} was not found in ${CODEX_PLUGINS_MARKETPLACE_NAME}.`,
       });
     }
-    return activationFailure(params.identity, "plugin_missing", {
-      message: `${params.identity.pluginName} was not found in ${CODEX_PLUGINS_MARKETPLACE_NAME}.`,
-    });
   }
 
   if (resolved.marketplace.remoteMarketplaceName && !resolved.summary.remotePluginId) {
-    return activationFailure(params.identity, "plugin_missing", {
+    return activationFailure("plugin_missing", {
       message: `${params.identity.pluginName} detail unavailable: Codex did not return a remote plugin id.`,
     });
   }
@@ -110,18 +121,16 @@ export async function ensureCodexPluginActivation(
     resolved.summary.availability === "DISABLED_BY_ADMIN" ||
     resolved.summary.installPolicy === "NOT_AVAILABLE"
   ) {
-    return activationFailure(params.identity, "disabled", {
+    return activationFailure("disabled", {
       message: `${params.identity.pluginName} was disabled or made unavailable by its marketplace administrator.`,
     });
   }
 
   if (resolved.summary.installed && resolved.summary.enabled && !params.installEvenIfActive) {
     return {
-      identity: params.identity,
       ok: true,
       reason: "already_active",
       installAttempted: false,
-      marketplace: resolved.marketplace,
       diagnostics: [],
     };
   }
@@ -148,14 +157,10 @@ export async function ensureCodexPluginActivation(
     ) {
       throw error;
     }
-    // The catalog can be stale by install time. Isolate only Codex's exact
-    // terminal remote-install contract; unrelated RPC failures abort the turn.
     return {
-      identity: params.identity,
       ok: false,
       reason: "install_failed",
       installAttempted: true,
-      marketplace: resolved.marketplace,
       diagnostics: [
         {
           message: `Codex plugin install failed: ${coerceErrorMessage(error)}`,
@@ -176,7 +181,6 @@ export async function ensureCodexPluginActivation(
   }
   const authRequired = installResponse.appsNeedingAuth.length > 0;
   return {
-    identity: params.identity,
     ok: !authRequired && !refreshFailed,
     reason: refreshFailed
       ? "refresh_failed"
@@ -186,7 +190,6 @@ export async function ensureCodexPluginActivation(
           ? "already_active"
           : "installed",
     installAttempted: true,
-    marketplace: resolved.marketplace,
     installResponse,
     diagnostics: [
       ...refreshDiagnostics,
@@ -202,6 +205,7 @@ export async function refreshCodexPluginRuntimeState(params: {
   appCache?: CodexAppInventoryCache;
   appCacheKey?: string;
   appInventoryCacheKey?: string;
+  threadId?: string;
   configCwd?: string;
   metadataCache?: CodexPluginMetadataCache;
   deferAppInventoryRefresh?: boolean;
@@ -211,7 +215,9 @@ export async function refreshCodexPluginRuntimeState(params: {
   if (params.appCacheKey) {
     params.metadataCache?.invalidate(params.appCacheKey);
   }
-  await listCodexPluginMetadata(params, CODEX_PLUGINS_MARKETPLACE_NAME, { forceRefetch: true });
+  if (!params.deferAppInventoryRefresh) {
+    await listCodexPluginMetadata(params, { forceRefetch: true });
+  }
 
   if (params.appCache && params.appCacheKey) {
     try {
@@ -230,42 +236,31 @@ export async function refreshCodexPluginRuntimeState(params: {
   return { diagnostics };
 }
 
-/** Refreshes hosted app tools without reloading unrelated active threads. */
 export async function refreshCodexAppRuntimeState(params: {
   request: CodexPluginRuntimeRequest;
   appCache: CodexAppInventoryCache;
   appCacheKey: string;
+  threadId?: string;
   targetAppIds?: readonly string[];
   deferAppInventoryRefresh?: boolean;
 }): Promise<void> {
-  // Retire pre-refresh reads before any await. A failed refresh must leave the
-  // previous snapshot stale, and a targeted refresh may only revalidate its apps.
-  params.appCache.invalidate(
-    params.appCacheKey,
-    "Codex plugin app inventory refresh requested",
-    undefined,
-    params.targetAppIds,
-  );
+  params.appCache.invalidate(params.appCacheKey);
   if (params.deferAppInventoryRefresh) {
     return;
   }
-  const request: CodexAppInventoryRequest = async (method, requestParams) =>
-    (await params.request(method, requestParams)) as CodexAppServerRequestResult<typeof method>;
   await params.appCache.refreshNow({
     key: params.appCacheKey,
-    request,
+    request: createCodexAppInventoryRequest(params),
     forceRefetch: true,
     targetAppIds: params.targetAppIds,
   });
 }
 
 function activationFailure(
-  identity: ResolvedCodexPluginPolicy,
   reason: CodexPluginActivationReason,
   diagnostic: CodexPluginActivationDiagnostic,
 ): CodexPluginActivationResult {
   return {
-    identity,
     ok: false,
     reason,
     installAttempted: false,

@@ -10,8 +10,6 @@ import type {
   ChannelIngressQueueDeadLetterRecord,
 } from "./ingress-queue.types.js";
 
-// Failed rows need to distinguish a retained JSON null payload from the "null"
-// scrub marker written by older versions. Invalid JSON cannot collide with enqueue output.
 export const FAILED_NULL_PAYLOAD_SENTINEL = "OPENCLAW_CHANNEL_INGRESS_FAILED_NULL_V1";
 
 type ParseJsonResult = { ok: true; value: unknown } | { ok: false };
@@ -28,6 +26,15 @@ export function parseFailedPayload(value: string): ParseJsonResult {
   return value === FAILED_NULL_PAYLOAD_SENTINEL ? { ok: true, value: null } : parseJson(value);
 }
 
+function recordIdentity(row: ChannelIngressRow) {
+  return {
+    id: row.event_id,
+    channelId: row.channel_id,
+    accountId: row.account_id,
+    queueName: row.queue_name,
+  };
+}
+
 export function baseRecord<TPayload, TMetadata>(
   row: ChannelIngressRow,
 ): ChannelIngressQueueRecord<TPayload, TMetadata> | null {
@@ -37,10 +44,7 @@ export function baseRecord<TPayload, TMetadata>(
   }
   const metaResult = row.metadata_json === null ? null : parseJson(row.metadata_json);
   return {
-    id: row.event_id,
-    channelId: row.channel_id,
-    accountId: row.account_id,
-    queueName: row.queue_name,
+    ...recordIdentity(row),
     // SAFETY: The channel codec owns payload validation; the queue preserves its opaque JSON.
     payload: payloadResult.value as TPayload,
     ...(metaResult === null || !metaResult.ok
@@ -60,10 +64,6 @@ export function baseRecord<TPayload, TMetadata>(
 
 type ChannelIngressClaimColumns = ChannelIngressQueueClaim<unknown>["claim"];
 
-// A claimant writes token/owner/claimed_at in one UPDATE, and complete/release/
-// refresh all match on claim_token. A claimed row missing any of the three has
-// no reachable owner and could never be released; reject it instead of minting
-// sentinel claim identity that release/liveness checks silently fail against.
 export function decodeClaimColumns(row: ChannelIngressRow): ChannelIngressClaimColumns | null {
   if (!row.claim_token || !row.claim_owner || row.claimed_at === null) {
     return null;
@@ -76,10 +76,7 @@ export function claimedRecord<TPayload, TMetadata>(
 ): ChannelIngressQueueClaim<TPayload, TMetadata> | null {
   const claim = decodeClaimColumns(row);
   const base = claim === null ? null : baseRecord<TPayload, TMetadata>(row);
-  if (claim === null || base === null) {
-    return null;
-  }
-  return { ...base, claim };
+  return claim && base ? { ...base, claim } : null;
 }
 
 export function corruptClaimRecord(
@@ -87,10 +84,7 @@ export function corruptClaimRecord(
   claim: ChannelIngressClaimColumns,
 ): ChannelIngressQueueCorruptClaim {
   return {
-    id: row.event_id,
-    channelId: row.channel_id,
-    accountId: row.account_id,
-    queueName: row.queue_name,
+    ...recordIdentity(row),
     ...(row.lane_key === null ? {} : { laneKey: row.lane_key }),
     reason: "corrupt_payload",
     claim,
@@ -103,10 +97,7 @@ export function completedRecord<TCompletedMetadata>(
   const metaResult =
     row.completed_metadata_json === null ? null : parseJson(row.completed_metadata_json);
   return {
-    id: row.event_id,
-    channelId: row.channel_id,
-    accountId: row.account_id,
-    queueName: row.queue_name,
+    ...recordIdentity(row),
     completedAt: row.completed_at ?? row.updated_at,
     ...(metaResult === null || !metaResult.ok
       ? {}
@@ -123,10 +114,7 @@ export function failedRecord<TPayload, TMetadata>(
   const payloadResult = parseFailedPayload(row.payload_json);
   const metadataResult = row.metadata_json === null ? null : parseJson(row.metadata_json);
   return {
-    id: row.event_id,
-    channelId: row.channel_id,
-    accountId: row.account_id,
-    queueName: row.queue_name,
+    ...recordIdentity(row),
     ...(payloadResult.ok && row.payload_json !== "null"
       ? {
           // SAFETY: Retained payloads keep the same channel-owned codec contract after failure.
@@ -152,7 +140,6 @@ export function failedRecord<TPayload, TMetadata>(
 
 export const CHANNEL_INGRESS_CORRUPT_REPAIR_LIMIT = 100;
 
-/** Resolve host policy only for the rows the original bounded scan would visit. */
 export function selectChannelIngressClaim(
   snapshot: ChannelIngressClaimSnapshot,
   request: ChannelIngressClaimRequest,

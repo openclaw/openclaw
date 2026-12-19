@@ -1,14 +1,11 @@
 import { resolveRealpathOrAbsolute } from "../infra/boundary-path.js";
 
-/** Boot-stable quarantine state for configured plugins whose payload failed verification. */
-
 export const PLUGIN_AVAILABILITY_POLICY = {
   state: "configured-unavailable",
   severity: "warning",
   repairCommand: "openclaw doctor --fix",
 } as const;
 
-/** Availability findings share one disposition across startup and Doctor lint. */
 export function describePluginAvailabilityFailure(pluginId: string, detail: string) {
   return {
     source: pluginId,
@@ -30,10 +27,10 @@ export type PluginVerificationFailureReason =
   | "missing-openclaw-peer-link";
 
 type PluginVerificationDiagnostic = {
-  kind: "plugin-verification";
-  reason: PluginVerificationFailureReason;
-  detail: string;
-  installPath?: string;
+  readonly kind: "plugin-verification";
+  readonly reason: PluginVerificationFailureReason;
+  readonly detail: string;
+  readonly installPath?: string;
 };
 
 type PublicPluginVerificationDiagnostic = Pick<
@@ -42,35 +39,25 @@ type PublicPluginVerificationDiagnostic = Pick<
 >;
 
 export type DegradedPlugin = {
-  pluginId: string;
-  state: typeof PLUGIN_AVAILABILITY_POLICY.state;
-  diagnostic: PluginVerificationDiagnostic;
+  readonly pluginId: string;
+  readonly state: typeof PLUGIN_AVAILABILITY_POLICY.state;
+  readonly diagnostic: PluginVerificationDiagnostic;
 };
 
-type PluginVerificationFailure = {
+export type PluginVerificationFailure = {
   pluginId: string;
   installPath?: string;
   reason: PluginVerificationFailureReason;
   detail: string;
 };
 
-let activeDegradedPlugins: DegradedPlugin[] = [];
+let activeDegradedPlugins: readonly DegradedPlugin[] = [];
 
-function cloneDegradedPlugin(plugin: DegradedPlugin): DegradedPlugin {
-  return {
-    ...plugin,
-    diagnostic: { ...plugin.diagnostic },
-  };
-}
-
-/** Converts verified ownership failures into the quarantine state used for this boot. */
 export function buildDegradedPluginsFromVerificationFailures(
   failures: readonly PluginVerificationFailure[],
 ): DegradedPlugin[] {
   const degraded = new Map<string, DegradedPlugin>();
   for (const failure of failures) {
-    // One owner produces one quarantine record even when several payload files
-    // fail verification; startup already emits every finding before this fold.
     if (degraded.has(failure.pluginId)) {
       continue;
     }
@@ -88,26 +75,22 @@ export function buildDegradedPluginsFromVerificationFailures(
   return [...degraded.values()];
 }
 
-/** Replaces the process-local quarantine snapshot established before Gateway plugin loading. */
 export function setActiveDegradedPlugins(plugins: readonly DegradedPlugin[]): void {
-  activeDegradedPlugins = plugins.map(cloneDegradedPlugin);
+  activeDegradedPlugins = [...plugins];
 }
 
-export function listActiveDegradedPlugins(): DegradedPlugin[] {
-  return activeDegradedPlugins.map(cloneDegradedPlugin);
+export function listActiveDegradedPlugins(): readonly DegradedPlugin[] {
+  return activeDegradedPlugins;
 }
 
 export function findActiveDegradedPlugin(pluginId: string): DegradedPlugin | undefined {
-  const plugin = activeDegradedPlugins.find((entry) => entry.pluginId === pluginId);
-  return plugin ? cloneDegradedPlugin(plugin) : undefined;
+  return activeDegradedPlugins.find((entry) => entry.pluginId === pluginId);
 }
 
-/** Drops a verification failure that belongs to a different selected plugin root. */
 export function clearActiveDegradedPlugin(pluginId: string): void {
   activeDegradedPlugins = activeDegradedPlugins.filter((entry) => entry.pluginId !== pluginId);
 }
 
-/** Matches an install-record path and discovered root across symlink/path aliases. */
 export function pluginInstallPathMatchesRoot(
   installPath: string | undefined,
   rootDir: string,
@@ -118,12 +101,10 @@ export function pluginInstallPathMatchesRoot(
   return resolveRealpathOrAbsolute(installPath) === resolveRealpathOrAbsolute(rootDir);
 }
 
-/** Matches install-record and discovered roots across symlink/path aliases. */
 export function degradedPluginMatchesRoot(plugin: DegradedPlugin, rootDir: string): boolean {
   return pluginInstallPathMatchesRoot(plugin.diagnostic.installPath, rootDir);
 }
 
-/** Removes the known private install root before diagnostics leave the Gateway process. */
 export function toPublicPluginVerificationDiagnostic(
   diagnostic: PluginVerificationDiagnostic,
 ): PublicPluginVerificationDiagnostic {

@@ -1,4 +1,5 @@
-import { runSqlitePinnedReadSnapshotSync } from "../../infra/sqlite-pinned-read-snapshot.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
+import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import {
   requestSqliteWorkerOperationAdmission,
   takeSqliteWorkerOperationAdmissionAttachment,
@@ -10,6 +11,10 @@ import type {
   WorkerOperationContext,
   WorkerOperationHandlers,
 } from "../../state/worker-operation-registry.js";
+import {
+  hasChannelIngressPruneCandidates,
+  pruneChannelIngressInDatabase,
+} from "./ingress-queue-prune.kernel.js";
 import * as kernel from "./ingress-queue.kernel.js";
 import type { ChannelIngressListInput } from "./ingress-queue.types.js";
 
@@ -59,7 +64,6 @@ function write<Input, Result>(apply: Mutation<Input, Result>, claim = false) {
           admitTransaction();
           return transitionClock?.[0] ?? Date.now();
         });
-        // A changed claim snapshot returns without entering its transition.
         if (!admitted) {
           admitTransaction();
         }
@@ -71,13 +75,17 @@ function write<Input, Result>(apply: Mutation<Input, Result>, claim = false) {
   };
 }
 
+const prune = write(pruneChannelIngressInDatabase);
+
 export const channelIngressOperations = {
   "channelIngress.list": (
     input: ChannelIngressListInput & { readOnly: boolean },
     { open, stateOptions },
   ) => {
-    const read = ({ db }: Pick<OpenClawStateDatabase, "db">) =>
-      runSqlitePinnedReadSnapshotSync(db, () => kernel.listChannelIngressRowsInDatabase(db, input));
+    const read = ({ db }: Pick<OpenClawStateDatabase, "db">) => {
+      const select = () => kernel.listChannelIngressRowsInDatabase(db, input);
+      return input.status === "pending" ? runSqliteReadSnapshotSync(db, select) : select();
+    };
     return input.readOnly
       ? (withExistingOpenClawStateDatabaseArtifactPreservingReadOnly(read, stateOptions()) ?? [])
       : read(open());
@@ -87,15 +95,15 @@ export const channelIngressOperations = {
     { open },
   ) => {
     const { db } = open();
-    return runSqlitePinnedReadSnapshotSync(db, () =>
-      kernel.readChannelIngressClaimSnapshotInDatabase(db, input),
-    );
+    const read = () => kernel.readChannelIngressClaimSnapshotInDatabase(db, input);
+    return input.candidateIds?.length ? runSqliteReadSnapshotSync(db, read) : read();
   },
   "channelIngress.staleClaims": (
     input: Parameters<typeof kernel.listStaleChannelIngressClaimsInDatabase>[1],
     { open },
   ) => kernel.listStaleChannelIngressClaimsInDatabase(open().db, input),
   "channelIngress.enqueue": write(kernel.enqueueChannelIngressInDatabase),
+  "channelIngress.enqueueAndClaim": write(kernel.enqueueChannelIngressInDatabase, true),
   "channelIngress.claim": write(kernel.claimChannelIngressInDatabase, true),
   "channelIngress.claimNext": write(kernel.claimNextChannelIngressInDatabase, true),
   "channelIngress.recover": write(kernel.recoverChannelIngressClaimInDatabase),
@@ -105,6 +113,18 @@ export const channelIngressOperations = {
   "channelIngress.fail": write(kernel.failChannelIngressInDatabase),
   "channelIngress.delete": write(kernel.deleteChannelIngressInDatabase),
   "channelIngress.resubmit": write(kernel.resubmitChannelIngressInDatabase),
-  "channelIngress.prune": write(kernel.pruneChannelIngressInDatabase),
+  "channelIngress.prune": (input: Parameters<typeof prune>[0], context: WorkerOperationContext) => {
+    const { db } = context.open();
+    if (
+      !isPostgresSqlConnection(db) &&
+      !runSqliteReadSnapshotSync(db, () => hasChannelIngressPruneCandidates(db, input))
+    ) {
+      requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: undefined });
+      requestSqliteWorkerOperationAdmission({ stage: "commit", facts: undefined });
+      return 0;
+    }
+    // The snapshot proves only a no-op. Re-evaluate every deletion under the write lock.
+    return prune(input, context);
+  },
   "channelIngress.purge": write(kernel.purgeChannelIngressInDatabase),
 } satisfies WorkerOperationHandlers;

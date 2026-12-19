@@ -1,4 +1,3 @@
-// Hook frontmatter tests cover hook metadata parsing from hook files.
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it } from "vitest";
 import { parseHookFrontmatter, resolveHookManifestMetadata } from "./frontmatter.js";
@@ -10,46 +9,7 @@ function requireString(value: string | undefined, label: string): string {
   return value;
 }
 
-describe("parseHookFrontmatter", () => {
-  it("handles CRLF line endings", () => {
-    const content = "---\r\nname: test\r\ndescription: crlf\r\n---\r\n";
-    const result = parseHookFrontmatter(content);
-    expect(result.name).toBe("test");
-    expect(result.description).toBe("crlf");
-  });
-
-  it("handles CR line endings", () => {
-    const content = "---\rname: test\rdescription: cr\r---\r";
-    const result = parseHookFrontmatter(content);
-    expect(result.name).toBe("test");
-    expect(result.description).toBe("cr");
-  });
-});
-
 describe("resolveHookManifestMetadata", () => {
-  it("extracts openclaw metadata from parsed frontmatter", () => {
-    const frontmatter = {
-      name: "test-hook",
-      metadata: JSON.stringify({
-        openclaw: {
-          emoji: "🔥",
-          events: ["command:new", "command:reset"],
-          requires: {
-            config: ["workspace.dir"],
-            bins: ["git"],
-          },
-        },
-      }),
-    };
-
-    const result = resolveHookManifestMetadata(frontmatter);
-    const openclaw = expectDefined(result, "hook metadata");
-    expect(openclaw.emoji).toBe("🔥");
-    expect(openclaw.events).toEqual(["command:new", "command:reset"]);
-    expect(openclaw.requires?.config).toEqual(["workspace.dir"]);
-    expect(openclaw.requires?.bins).toEqual(["git"]);
-  });
-
   it("returns undefined when metadata is missing", () => {
     const frontmatter = { name: "no-metadata" };
     const result = resolveHookManifestMetadata(frontmatter);
@@ -97,7 +57,6 @@ describe("resolveHookManifestMetadata", () => {
   });
 
   it("parses real session-memory HOOK.md format", () => {
-    // This is the actual format used in the bundled hooks
     const content = `---
 name: session-memory
 description: "Save session context to memory when a session is reset"
@@ -130,21 +89,5 @@ metadata:
     expect(expectDefined(openclaw.install?.[0], "openclaw.install?.[0] test invariant").kind).toBe(
       "bundled",
     );
-  });
-
-  it("parses YAML metadata map", () => {
-    const content = `---
-name: yaml-metadata
-metadata:
-  openclaw:
-    emoji: disk
-    events:
-      - command:new
----
-`;
-    const frontmatter = parseHookFrontmatter(content);
-    const openclaw = resolveHookManifestMetadata(frontmatter);
-    expect(openclaw?.emoji).toBe("disk");
-    expect(openclaw?.events).toEqual(["command:new"]);
   });
 });

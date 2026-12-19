@@ -107,8 +107,6 @@ export function renderChatView(state: UiState): string {
     if (selectedThread) {
       return message.threadId === selectedThread;
     }
-    // External thread ids have no sidebar record, even when the conversation
-    // also owns navigable threads, so keep their messages in the root view.
     return !message.threadId || !selectedConversationThreadIds.has(message.threadId);
   });
 
@@ -210,9 +208,9 @@ export function renderChatView(state: UiState): string {
 
 function messageAvatar(m: QaBusMessage): { emoji: string; bg: string; role: string } {
   if (m.direction === "outbound") {
-    return { emoji: "\uD83E\uDD80", bg: "#7c6cff", role: "Claw" }; // 🦀
+    return { emoji: "\uD83E\uDD80", bg: "#7c6cff", role: "Claw" };
   }
-  return { emoji: "\uD83E\uDD9E", bg: "#d97706", role: "Clawfather" }; // 🦞
+  return { emoji: "\uD83E\uDD9E", bg: "#d97706", role: "Clawfather" };
 }
 
 function renderMessage(m: QaBusMessage): string {
@@ -392,22 +390,21 @@ function renderInspector(state: UiState, scenario: SeedScenario): string {
           }
         </div>
 
-        ${
-          scenario.docsRefs?.length
-            ? `<div class="inspector-section">
-                <div class="inspector-section-title">Docs</div>
-                <div class="ref-list">${scenario.docsRefs.map((r) => `<span class="ref-tag">${esc(r)}</span>`).join("")}</div>
+        ${(
+          [
+            ["Docs", scenario.docsRefs],
+            ["Code", scenario.codeRefs],
+          ] as const
+        )
+          .map(([title, refs]) =>
+            refs?.length
+              ? `<div class="inspector-section">
+                <div class="inspector-section-title">${title}</div>
+                <div class="ref-list">${refs.map((ref) => `<span class="ref-tag">${esc(ref)}</span>`).join("")}</div>
               </div>`
-            : ""
-        }
-        ${
-          scenario.codeRefs?.length
-            ? `<div class="inspector-section">
-                <div class="inspector-section-title">Code</div>
-                <div class="ref-list">${scenario.codeRefs.map((r) => `<span class="ref-tag">${esc(r)}</span>`).join("")}</div>
-              </div>`
-            : ""
-        }
+              : "",
+          )
+          .join("\n        ")}
       </div>
       ${renderInspectorLiveTranscript(state)}
     </div>`;

@@ -1,4 +1,3 @@
-/** Formats /help and /commands output for text and native command-list surfaces. */
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
@@ -8,6 +7,7 @@ import { getChannelPlugin } from "../channels/plugins/index.js";
 import { isCommandFlagEnabled } from "../config/commands.flags.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { listPluginCommands } from "../plugins/commands.js";
+import { groupPluginRecords as groupRecords } from "../plugins/record-groups.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
 import type { SkillCommandSpec } from "../skills/types.js";
 import {
@@ -24,9 +24,7 @@ const COMMAND_CATEGORIES = [
   ["media", "Media"],
   ["tools", "Tools"],
 ] as const;
-type DisplayCategory = (typeof COMMAND_CATEGORIES)[number][0];
 
-/** Builds the compact slash-command help text shown by `/help`. */
 export function buildHelpMessage(cfg?: OpenClawConfig): string {
   const optionParts = [
     "/think <level|default>",
@@ -35,11 +33,10 @@ export function buildHelpMessage(cfg?: OpenClawConfig): string {
     "/verbose on|off|full",
     "/trace on|off|raw",
   ];
-  if (isCommandFlagEnabled(cfg, "config")) {
-    optionParts.push("/config");
-  }
-  if (isCommandFlagEnabled(cfg, "debug")) {
-    optionParts.push("/debug");
+  for (const key of ["config", "debug"] as const) {
+    if (isCommandFlagEnabled(cfg, key)) {
+      optionParts.push(`/${key}`);
+    }
   }
   return [
     "ℹ️ Help",
@@ -62,14 +59,12 @@ export function buildHelpMessage(cfg?: OpenClawConfig): string {
 
 const COMMANDS_PER_PAGE = 8;
 
-/** Options for rendering `/commands` output for a specific channel surface. */
 export type CommandsMessageOptions = {
   page?: number;
   surface?: string;
   forcePaginatedList?: boolean;
 };
 
-/** Rendered `/commands` text plus pagination metadata for channel-native lists. */
 export type CommandsMessageResult = {
   text: string;
   totalPages: number;
@@ -97,7 +92,6 @@ function formatCommandEntry(command: ChatCommandDefinition): string {
   return `${primary}${aliasLabel}${scopeLabel} - ${command.description}`;
 }
 
-/** Builds `/commands` text, returning only the rendered message body. */
 export function buildCommandsMessage(
   cfg?: OpenClawConfig,
   skillCommands?: SkillCommandSpec[],
@@ -106,7 +100,6 @@ export function buildCommandsMessage(
   return buildCommandsMessagePaginated(cfg, skillCommands, options).text;
 }
 
-/** Builds `/commands` text and pagination metadata for surfaces with native list controls. */
 export function buildCommandsMessagePaginated(
   cfg?: OpenClawConfig,
   skillCommands?: SkillCommandSpec[],
@@ -114,7 +107,6 @@ export function buildCommandsMessagePaginated(
 ): CommandsMessageResult {
   const page = Math.max(1, options?.page ?? 1);
   const surface = normalizeOptionalLowercaseString(options?.surface);
-  // Surfaces with native command-list UI need page metadata; plain text surfaces get one full list.
   const prefersPaginatedList =
     options?.forcePaginatedList === true ||
     Boolean(surface && getChannelPlugin(surface)?.commands?.buildCommandsListChannelData);
@@ -123,13 +115,9 @@ export function buildCommandsMessagePaginated(
     ? listChatCommandsForConfig(cfg, { skillCommands })
     : listChatCommands({ skillCommands });
   const pluginCommands = listPluginCommands();
-  const grouped = new Map<DisplayCategory, ChatCommandDefinition[]>();
-  for (const command of commands) {
-    const category = command.category === "docks" ? "tools" : (command.category ?? "tools");
-    const list = grouped.get(category) ?? [];
-    list.push(command);
-    grouped.set(category, list);
-  }
+  const grouped = groupRecords(commands, (command) =>
+    command.category === "docks" ? "tools" : (command.category ?? "tools"),
+  );
   const items: Array<{ label: string; text: string }> = [];
 
   for (const [category, label] of COMMAND_CATEGORIES) {
@@ -140,7 +128,6 @@ export function buildCommandsMessagePaginated(
 
   for (const command of pluginCommands) {
     const pluginLabel = command.pluginId ? ` (${command.pluginId})` : "";
-    // Preserve the canonical spelling without auto-linking only its prefix or guessing an alias.
     const commandName = command.name.includes("-") ? `\`/${command.name}\`` : `/${command.name}`;
     items.push({
       label: "Plugins",
@@ -157,14 +144,12 @@ export function buildCommandsMessagePaginated(
     ? items.slice(startIndex, startIndex + COMMANDS_PER_PAGE)
     : items;
   const itemLines: string[] = [];
-  let currentLabel: string | null = null;
-  for (const item of pageItems) {
-    if (item.label !== currentLabel) {
+  for (const [index, item] of pageItems.entries()) {
+    if (item.label !== pageItems[index - 1]?.label) {
       if (itemLines.length > 0) {
         itemLines.push("");
       }
       itemLines.push(item.label);
-      currentLabel = item.label;
     }
     itemLines.push(`  ${item.text}`);
   }

@@ -50,9 +50,6 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         StatusMenuAppearance.pin(self.menu)
 
         let renderer = StatusMenuRenderer(menu: self.menu, state: self.state, approvalQueue: self.approvals)
-        renderer.onInstallUpdate = { [weak self] in
-            self?.updater.checkForUpdates(nil)
-        }
         self.renderer = renderer
 
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -106,7 +103,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
                 self.observeVoiceChanges()
             }
         }
-        self.hotkey.setEnabled(voiceWakeSupported && enabled)
+        self.hotkey.setEnabled(enabled)
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -224,8 +221,8 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         let connection: StatusMenuDescriptor.Connection = if self.state.connectionMode == .unconfigured {
             .unconfigured
         } else {
-            switch self.controlChannel.state {
-            case .connected: .connected
+            switch self.controlChannel.gatewayStatus {
+            case .connected: self.controlChannel.state == .connected ? .connected : .dashboardOnly
             case .connecting: .connecting
             case .disconnected: .disconnected
             case .degraded: .degraded
@@ -234,8 +231,11 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         let snapshot = StatusMenuDescriptor.Snapshot(
             isPaused: self.state.isPaused,
             connection: connection,
+            showsTokenHelp: ControlChannel.protectedTokenFailure(
+                self.controlChannel.state,
+                in: self.state.connectionMode,
+                healthSummary: HealthStore.shared.degradedSummary) != nil,
             quickChatEnabled: self.state.quickChatEnabled,
-            voiceWakeSupported: voiceWakeSupported,
             debugEnabled: self.state.debugPaneEnabled,
             updateReady: self.updater.isAvailable && self.updater.updateStatus.isUpdateReady,
             hasUsage: self.summaries.hasUsage,
@@ -244,7 +244,19 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             sessionError: self.sessions.errorText,
             mainSessionKey: self.activityStore.mainSessionKey,
             approvals: self.approvals.requests,
-            gateways: DashboardGatewayMenuModel.items(from: self.dashboard.gatewayEntries))
+            gateways: DashboardGatewayMenuModel.items(from: self.dashboard.gatewayEntries),
+            removal: MacOpenClawIDFeature.isEnabled ? MacOpenClawIDDeviceStore.shared.lastRemoval() : nil,
+            openClawIDAvailable: MacOpenClawIDFeature.isEnabled && MacOpenClawIDConfiguration.current() != nil,
+            openClawIDSignInEnded: MacOpenClawIDFeature.isEnabled && MacOpenClawIDDeviceStore.shared.load()
+                .map(MacOpenClawIDDeviceStore.shared.needsSignIn) == true)
+        if self.updater.isAvailable {
+            self.renderer?.onInstallUpdate = { [weak self] in
+                guard let self, self.updater.isAvailable else { return }
+                self.updater.checkForUpdates(nil)
+            }
+        } else {
+            self.renderer?.onInstallUpdate = nil
+        }
         self.renderer?.isSleeping = statusMenuGatewayIsSleeping(state: self.state)
         self.renderer?.reconcile(StatusMenuDescriptor.build(from: snapshot))
     }
@@ -256,7 +268,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             _ = self.state.connectionMode
             _ = self.state.hostsLocalGatewayWithRemotePrimary
             _ = self.gatewayManager.status
-            _ = self.controlChannel.state
+            _ = self.controlChannel.gatewayStatus
             _ = self.state.voiceWakeMeterActive
             _ = self.state.quickChatEnabled
             _ = self.state.canvasEnabled
@@ -309,7 +321,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
                 if modeChanged, self.state.connectionMode == mode,
                    AppLaunchRuntimePlan.current.allowsAutomaticPresentation
                 {
-                    CLIInstallPrompter.shared.checkAndPromptIfNeeded(reason: "connection-mode")
+                    CLIInstallPrompter.shared.checkAndPromptIfNeeded()
                 }
             }
             if modeChanged {
@@ -323,7 +335,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         button.appearsDisabled = false
         button.toolTip = self.state.voiceWakeMeterActive
             ? String(localized: "OpenClaw - Voice Wake live meter active")
-            : String(localized: "OpenClaw")
+            : nil
     }
 
     private func scheduleDebugMenuOpen() {
@@ -341,9 +353,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         }
         if flag("OPENCLAW_DEBUG_OPEN_MENU", "--debug-open-menu") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-                guard let self, let button = self.statusItem?.button else { return }
-                self.statusItem?.menu = self.menu
-                button.performClick(nil)
+                self?.presentMenu()
             }
         }
         if flag("OPENCLAW_DEBUG_PROBE_RIGHTCLICK", "--debug-probe-rightclick") {
@@ -377,7 +387,7 @@ private func statusMenuGatewayIsSleeping(state: AppState) -> Bool {
     case .unconfigured:
         true
     case .remote:
-        ControlChannel.shared.state != .connected
+        ControlChannel.shared.gatewayStatus != .connected
     case .local:
         switch GatewayProcessManager.shared.status {
         case .running, .starting, .attachedExisting:
@@ -404,7 +414,7 @@ private struct StatusMenuIconView: View {
             sendCelebrationTick: self.state.sendCelebrationTick,
             gatewayStatus: self.state.connectionMode == .local ? GatewayProcessManager.shared.status : .stopped,
             connectionMode: self.state.connectionMode,
-            controlChannelState: ControlChannel.shared.state,
+            controlChannelState: ControlChannel.shared.gatewayStatus,
             animationsEnabled: self.state.iconAnimationsEnabled && !sleeping,
             iconState: self.effectiveIconState,
             voiceWakeMeterActive: self.state.voiceWakeMeterActive)

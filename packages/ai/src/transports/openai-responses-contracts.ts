@@ -1,13 +1,9 @@
-import {
-  PROVIDER_POST_DISPATCH_AMBIGUITY_ERROR_CODE,
-  type Api,
-  type ProviderReplayState,
-} from "@openclaw/llm-core/types";
+import { PROVIDER_POST_DISPATCH_AMBIGUITY_ERROR_CODE, type Api } from "@openclaw/llm-core/types";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type {
   FunctionTool,
+  Response as OpenAIResponse,
   ResponseCreateParamsStreaming,
-  ResponseCompactionItem,
   ResponseInput,
   ResponseOutputMessage,
   ResponseReasoningItem,
@@ -18,7 +14,6 @@ import type {
   OpenAIReasoningEffort,
 } from "../providers/openai-reasoning-effort.js";
 import type { OpenAIRequestReasoningEffort } from "../providers/openai-request-reasoning.js";
-import type { OpenAIResponsesCompactedWindow } from "./openai-responses-compaction-window.js";
 import { isResponsesServiceTierRejection } from "./openai-responses-service-tier.js";
 
 export const DEFAULT_AZURE_OPENAI_API_VERSION = "preview";
@@ -29,9 +24,16 @@ export const RESPONSE_FAILED_NO_DETAILS_MESSAGE = "Unknown error (no error detai
 export const OPENAI_RESPONSES_REASONING_REPLAY_META_KEY = "__openclaw_replay";
 export const OPENAI_RESPONSES_REASONING_REPLAY_BLOCK_META_KEY = "openclawReasoningReplay";
 export const OPENAI_RESPONSES_REPLAY_ITEM_ID_MAX_LENGTH = 64;
-export const OPENAI_RESPONSES_COMPACTION_REPLAY_TYPE = "openai-responses-compaction";
-export const OPENAI_RESPONSES_RETAINED_COMPACTION_REPLAY_TYPE =
-  "openai-responses-retained-compaction";
+
+export function isSafeResponsesReplayItemId(id: unknown): id is string {
+  return (
+    typeof id === "string" &&
+    id.length > 0 &&
+    id.length <= OPENAI_RESPONSES_REPLAY_ITEM_ID_MAX_LENGTH
+  );
+}
+
+export const RESPONSES_SYSTEM_PROMPT = Symbol("responsesSystemPrompt");
 export const OPENAI_RESPONSES_APIS: ReadonlySet<Api> = new Set([
   "openai-responses",
   "azure-openai-responses",
@@ -40,6 +42,18 @@ export const OPENAI_RESPONSES_APIS: ReadonlySet<Api> = new Set([
   "openclaw-openai-chatgpt-responses-transport",
   "openclaw-azure-openai-responses-transport",
 ]);
+export const OPENAI_RESPONSES_TOOL_CALL_PROVIDERS: ReadonlySet<string> = new Set([
+  "openai",
+  "opencode",
+  "azure-openai-responses",
+  "github-copilot",
+]);
+
+export function isResponsesTerminalEventType(value: unknown): boolean {
+  return (
+    value === "response.completed" || value === "response.incomplete" || value === "response.failed"
+  );
+}
 
 export class OpenAIResponsesWebSocketPreDispatchError extends Error {
   constructor(cause: unknown) {
@@ -97,10 +111,6 @@ function readWebSocketServerError(value: unknown) {
   };
 }
 
-// A continuation reference the server refuses to honor: the response expired or never
-// existed (`previous_response_not_found`), or the organization cannot reference stored
-// responses at all (Zero Data Retention rejects the `previous_response_id` parameter).
-// Both reject before any output is accepted, so the turn resends full history instead.
 export function isPreviousResponseRejection(error: { code?: unknown; param?: unknown }): boolean {
   return (
     error.code === "previous_response_not_found" ||
@@ -126,6 +136,7 @@ export function parseOpenAIResponsesWebSocketServerError(cause: unknown) {
     isResponsesServiceTierRejection(details) ||
     details.code === "websocket_connection_limit_reached" ||
     details.code === "invalid_encrypted_content" ||
+    details.code === "item_conflict" ||
     details.code === "thinking_signature_invalid"
       ? OpenAIResponsesWebSocketSafeRetryError
       : OpenAIResponsesWebSocketServerError;
@@ -133,7 +144,6 @@ export function parseOpenAIResponsesWebSocketServerError(cause: unknown) {
 }
 
 export type ReplayableResponseOutputMessage = Omit<ResponseOutputMessage, "id"> & { id?: string };
-export type ReplayableResponseCompactionItem = Omit<ResponseCompactionItem, "id"> & { id?: string };
 export type OpenAIResponsesReasoningReplayMetadata = {
   v: 1;
   source: "openai-responses";
@@ -148,18 +158,11 @@ export type ReplayableResponseReasoningItem = Omit<ResponseReasoningItem, "id"> 
   id?: string;
   [OPENAI_RESPONSES_REASONING_REPLAY_META_KEY]?: OpenAIResponsesReasoningReplayMetadata;
 };
-export type OpenAIResponsesCompactionReplayState = ProviderReplayState & {
-  compactedWindow?: OpenAIResponsesCompactedWindow;
-} & (
-    | { type: typeof OPENAI_RESPONSES_COMPACTION_REPLAY_TYPE; baseUrlHash: string }
-    | {
-        type: typeof OPENAI_RESPONSES_RETAINED_COMPACTION_REPLAY_TYPE;
-        baseUrlHash: string;
-        replayIndex?: never;
-      }
-  );
 
 export type OpenAIResponsesOptions = BaseOpenAIStreamOptions & {
+  persistentReasoning?: import("./openai-responses-continuation.js").PersistentResponsesTurn;
+  missingCompactedDeadline?: import("./openai-responses-input-replay.js").CompactedDeadlineEvidence;
+  takeCompactedInput?: import("./openai-responses-params-internal.js").TakeCompactedInput;
   reasoning?: OpenAIRequestReasoningEffort;
   reasoningEffort?: OpenAIReasoningEffort;
   reasoningSummary?: "auto" | "detailed" | "concise" | null;
@@ -171,11 +174,7 @@ export type OpenAIResponsesOptions = BaseOpenAIStreamOptions & {
 const PROMPT_OBSERVER = Symbol("openaiResponsesPromptObserver");
 export type ResponsesPromptObservation = {
   egress: "responses-sdk" | "responses-websocket" | "native-codex-websocket" | "native-codex-sse";
-  payloadVariant:
-    | "initial"
-    | "reasoning-stripped"
-    | "compaction-stripped"
-    | "continuation-rejected";
+  payloadVariant: "initial" | "reasoning-stripped" | "items-reanchored" | "continuation-rejected";
   promptSource: "instructions" | "input.developer" | "input.system" | "missing";
   expectedChars: number;
   observedChars: number;
@@ -200,7 +199,15 @@ export const responsesPromptObserver = {
 
 const SERVICE_TIER_OBSERVER = Symbol("openaiResponsesServiceTierObserver");
 export type ResponsesServiceTierObservation =
-  | { requestedTier: string; responseTier: string; rejected?: false }
+  | {
+      requestedTier: string;
+      responseTier: string;
+      rejected?: false;
+      responseId?: string;
+      responseModel?: string;
+      inputTokens?: number;
+      cachedTokens?: number;
+    }
   | { requestedTier: string; rejected: true };
 type ResponsesServiceTierObserver = (observation: ResponsesServiceTierObservation) => void;
 
@@ -222,7 +229,12 @@ export const responsesServiceTierObserver = {
     const observer = options && responsesServiceTierObserver.get(options);
     observer?.({ requestedTier, rejected: true });
   },
-  observe(options: object | undefined, requestedTier: unknown, responseTier: unknown): void {
+  observe(
+    options: object | undefined,
+    requestedTier: unknown,
+    responseTier: unknown,
+    response?: Pick<OpenAIResponse, "id" | "model" | "usage">,
+  ): void {
     const observer = options && responsesServiceTierObserver.get(options);
     if (
       observer &&
@@ -231,7 +243,16 @@ export const responsesServiceTierObserver = {
       typeof responseTier === "string" &&
       /^[a-z0-9_-]{1,64}$/i.test(responseTier)
     ) {
-      observer({ requestedTier, responseTier });
+      observer({
+        requestedTier,
+        responseTier,
+        ...(response && {
+          responseId: response.id,
+          responseModel: response.model,
+          inputTokens: response.usage?.input_tokens,
+          cachedTokens: response.usage?.input_tokens_details?.cached_tokens,
+        }),
+      });
     }
   },
 };
@@ -243,7 +264,7 @@ export type OpenAIResponsesRequestParams = {
   instructions?: string;
   prompt_cache_key?: string;
   prompt_cache_retention?: "24h";
-  prompt_cache_options?: { ttl: "30m" };
+  prompt_cache_options?: { ttl?: "30m" | "12h"; prewarm?: boolean };
   metadata?: Record<string, string>;
   previous_response_id?: string;
   store?: boolean;

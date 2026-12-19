@@ -1,25 +1,25 @@
-import type { DatabaseSync } from "node:sqlite";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { assertTransactionUsable } from "../../infra/sqlite-transaction.js";
 import type { SqliteWorkerBackend } from "../../infra/sqlite-worker-contract.js";
-import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
+import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import {
-  getOpenClawAgentDatabaseIfOpen,
-  runOpenClawAgentWriteTransaction,
-} from "../../state/openclaw-agent-db.js";
-import type { AgentDatabaseAdmissionRestriction } from "../../state/openclaw-agent-execution-domain.js";
-import { ensureSessionGoalOperationsSchema } from "../../state/openclaw-agent-goal-operations-schema.js";
+  applySessionGoalOperation,
+  createSessionGoalOperationResult,
+} from "./goals-operation-policy.js";
 import {
-  mutateSessionGoalInDatabase,
+  SessionGoalOperationError,
+  type SessionGoalManagementCommit,
   type SessionGoalManagementInput,
-} from "./goals-operations.js";
+} from "./goals-operations.types.js";
 import type { SessionEntryReplacementPublication } from "./session-accessor.sqlite-entry-cache.types.js";
-import { prepareSessionEntryReplacementPublication } from "./session-accessor.sqlite-replacement-state.js";
+import { readSessionEntryRow, writeSessionEntry } from "./session-accessor.sqlite-entry-store.js";
+import { prepareSessionEntryReplacementPublication } from "./session-accessor.sqlite-replacement-publication.js";
 import {
-  readRefusedSessionSource,
+  bindSessionWorkerBackend,
   transferSessionEntryWorkerCandidate,
+  type SessionWorkerDatabaseBinding,
 } from "./session-entry-patch.worker.js";
 import type { SessionSourcePredicate } from "./session-source-authority.js";
+import { readSessionSourceValidation } from "./session-source-predicate.worker.js";
+import { mergeSessionEntry } from "./types.js";
 
 export type SessionGoalManagementResult = Omit<
   ReturnType<typeof mutateSessionGoalInDatabase>,
@@ -30,7 +30,10 @@ export type SessionGoalManagementCandidate = {
   publication?: SessionEntryReplacementPublication;
 } & (
   | { result: SessionGoalManagementResult; refusedSource?: never }
-  | { result?: never; refusedSource: NonNullable<ReturnType<typeof readRefusedSessionSource>> }
+  | {
+      result?: never;
+      refusedSource: NonNullable<ReturnType<typeof readSessionSourceValidation>["refusedSource"]>;
+    }
 );
 
 export type SessionGoalManagementOperations = {
@@ -40,55 +43,34 @@ export type SessionGoalManagementOperations = {
   };
 };
 
-/** Lend the existing executor connection; keep this private command outside the released SDK union. */
 export function bindSqliteWorkerBackend(
   input: { agentId: string },
-  bound: {
-    database: DatabaseSync;
-    databasePath: string;
-    admit(stage: "transaction" | "commit", restriction?: AgentDatabaseAdmissionRestriction): void;
-  },
+  bound: SessionWorkerDatabaseBinding,
 ): SqliteWorkerBackend<SessionGoalManagementOperations> {
-  const options = {
-    agentId: input.agentId,
-    path: bound.databasePath,
-    env: getSqliteWorkerStateContext().environment,
-  };
-  const database = getOpenClawAgentDatabaseIfOpen(options);
-  if (!database || database.db !== bound.database) {
-    throw new Error("Goal management lost its canonical database owner");
-  }
-  ensureSessionGoalOperationsSchema(database.db);
-  const admit = (stage: "transaction" | "commit", publication?: unknown) => {
-    bound.admit(stage, (request, dispatch) => {
-      if (!isRecord(request.facts)) {
-        throw new Error("Goal admission omitted its database identity");
-      }
-      dispatch({ ...request, facts: { ...request.facts, publication } });
-    });
-  };
-  return {
-    execute({ input: request }) {
-      return runOpenClawAgentWriteTransaction(
-        (current) => {
-          if (current.db !== bound.database) {
-            throw new Error("Goal transaction lost its canonical database owner");
+  return bindSessionWorkerBackend<SessionGoalManagementOperations>(
+    input,
+    bound,
+    "Goal",
+    ({ admit, writeTransaction }) => {
+      return ({ input: request }) => {
+        return writeTransaction("session.goal.mutate", "Goal transaction", (current) => {
+          const validation = readSessionSourceValidation(current, request.sources);
+          const { refusedSource } = validation;
+          if (refusedSource) {
+            const refused: SessionGoalManagementCandidate = {
+              kind: "session-goal-management",
+              refusedSource,
+            };
+            transferSessionEntryWorkerCandidate(current, admit, refused);
+            throw new Error("Goal source refusal was not rejected");
           }
-          admit("transaction");
-          const assertSources = () => {
-            const refusedSource = readRefusedSessionSource(current, request.sources);
-            if (refusedSource) {
-              const refused: SessionGoalManagementCandidate = {
-                kind: "session-goal-management",
-                refusedSource,
-              };
-              transferSessionEntryWorkerCandidate(current, admit, refused);
-              throw new Error("Goal source refusal was not rejected");
-            }
-          };
-          assertSources();
+          if (validation.conversationMatches.length) {
+            admit("transaction", {
+              kind: "session-entry-patch-validated",
+              sourceValidation: validation,
+            });
+          }
           const { previous, ...result } = mutateSessionGoalInDatabase(current, request);
-          assertSources();
           const candidate: SessionGoalManagementCandidate = {
             kind: "session-goal-management",
             result,
@@ -107,17 +89,34 @@ export function bindSqliteWorkerBackend(
                 : undefined,
           };
           return transferSessionEntryWorkerCandidate(current, admit, candidate);
-        },
-        options,
-        { operationLabel: "session.goal.mutate" },
-      );
+        });
+      };
     },
-    assertSettled() {
-      assertTransactionUsable(database.db);
-      if (database.db.isTransaction) {
-        throw new Error("Goal transaction did not settle");
-      }
-    },
-    close() {},
-  };
+    "Goal management",
+  );
+}
+
+function mutateSessionGoalInDatabase(
+  database: OpenClawAgentDatabase,
+  input: SessionGoalManagementInput,
+): SessionGoalManagementCommit {
+  const fresh = readSessionEntryRow(database, input.sessionKey);
+  if (!fresh || fresh.entry.sessionId !== input.expectedSessionId) {
+    throw new SessionGoalOperationError(
+      "session-rebound",
+      "Session changed; refresh before changing its Goal.",
+    );
+  }
+  const { goal, changed } = applySessionGoalOperation(fresh.entry, input.operation, Date.now());
+  const result = createSessionGoalOperationResult(input.expectedSessionId, input.operation, goal);
+  if (!changed) {
+    return { result };
+  }
+  const sessionEntry = writeSessionEntry(
+    database,
+    input.sessionKey,
+    mergeSessionEntry(fresh.entry, { goal }),
+    { canonicalPreviousEntry: fresh.entry },
+  );
+  return { result, sessionEntry, previous: fresh.entry };
 }

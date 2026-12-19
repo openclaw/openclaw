@@ -1,12 +1,8 @@
-/**
- * Activates and injects OpenAI/Codex native web-search tools when config,
- * model API, and auth state allow it.
- */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isRecord } from "../utils.js";
 import { externalCliDiscoveryForProviderAuth } from "./auth-profiles/external-cli-discovery.js";
 import { listProfilesForProvider } from "./auth-profiles/profile-list.js";
-import { ensureAuthProfileStore } from "./auth-profiles/store-runtime.js";
+import { ensureAuthProfileStoreAsync } from "./auth-profiles/store-runtime.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { resolveCodexNativeWebSearchConfig } from "./codex-native-web-search.shared.js";
 import {
@@ -16,7 +12,6 @@ import {
 
 export type NativeWebSearchToolPolicyParams = WebSearchToolPolicyParams;
 
-/** Returns whether a model API can accept the native Codex web_search tool. */
 export function isCodexNativeSearchEligibleModel(params: {
   modelProvider?: string;
   modelApi?: string;
@@ -31,21 +26,18 @@ function hasCodexNativeWebSearchTool(tools: unknown): boolean {
   return tools.some((tool) => isRecord(tool) && tool.type === "web_search");
 }
 
-/** Checks whether OpenAI/Codex auth is available for native web search. */
-export function hasAvailableCodexAuth(params: {
+export async function hasAvailableCodexAuth(params: {
   config?: OpenClawConfig;
   agentDir?: string;
   authStore?: AuthProfileStore;
-}): boolean {
+}): Promise<boolean> {
   if (params.authStore) {
     return listProfilesForProvider(params.authStore, "openai").length > 0;
   }
   if (
     Object.values(params.config?.auth?.profiles ?? {}).some(
       (profile) =>
-        isRecord(profile) &&
-        profile.provider === "openai" &&
-        (profile.mode === "oauth" || profile.mode === "token"),
+        profile.provider === "openai" && (profile.mode === "oauth" || profile.mode === "token"),
     )
   ) {
     return true;
@@ -53,7 +45,7 @@ export function hasAvailableCodexAuth(params: {
 
   if (params.agentDir) {
     try {
-      const store = ensureAuthProfileStore(params.agentDir, {
+      const store = await ensureAuthProfileStoreAsync(params.agentDir, {
         externalCli: externalCliDiscoveryForProviderAuth({
           cfg: params.config,
           provider: "openai",
@@ -62,14 +54,11 @@ export function hasAvailableCodexAuth(params: {
       if (listProfilesForProvider(store, "openai").length > 0) {
         return true;
       }
-    } catch {
-      // Fall back to config-based detection below.
-    }
+    } catch {}
   }
   return false;
 }
 
-/** Resolves whether native search is active or why managed search should remain. */
 export function resolveCodexNativeSearchActivation(
   params: Omit<
     WebSearchToolPolicyParams,
@@ -85,10 +74,6 @@ export function resolveCodexNativeSearchActivation(
     params.webSearchEnabled !== false && params.config?.tools?.web?.search?.enabled !== false;
   const codexConfig = resolveCodexNativeWebSearchConfig(params.config);
   const nativeEligible = isCodexNativeSearchEligibleModel(params);
-  const hasRequiredAuth =
-    params.modelApi !== "openai-chatgpt-responses" ||
-    params.modelProvider !== "openai" ||
-    hasAvailableCodexAuth(params);
   const searchProvider = params.config?.tools?.web?.search?.provider?.trim().toLowerCase();
   const managedProviderSelected = Boolean(
     searchProvider && searchProvider !== "auto" && searchProvider !== "openai",
@@ -101,18 +86,12 @@ export function resolveCodexNativeSearchActivation(
         ? ("managed_provider_selected" as const)
         : !nativeEligible
           ? ("model_not_eligible" as const)
-          : !hasRequiredAuth
-            ? ("codex_auth_missing" as const)
-            : !isNativeWebSearchAllowedByToolPolicy(params)
-              ? ("tool_policy_denied" as const)
-              : undefined;
+          : !isNativeWebSearchAllowedByToolPolicy(params)
+            ? ("tool_policy_denied" as const)
+            : undefined;
 
   return {
-    globalWebSearchEnabled,
     codexNativeEnabled: codexConfig.enabled,
-    codexMode: codexConfig.mode,
-    nativeEligible,
-    hasRequiredAuth,
     state: inactiveReason ? ("managed_only" as const) : ("native_active" as const),
     ...(inactiveReason ? { inactiveReason } : {}),
   };
@@ -124,7 +103,6 @@ export function isNativeWebSearchAllowedByToolPolicy(
   return resolveWebSearchToolPolicy(params).allowed;
 }
 
-/** Builds the OpenAI Responses `web_search` tool payload from config. */
 function buildCodexNativeWebSearchTool(
   config: OpenClawConfig | undefined,
 ): Record<string, unknown> {
@@ -154,7 +132,6 @@ function buildCodexNativeWebSearchTool(
   return tool;
 }
 
-/** Injects a native Codex web-search tool into a mutable provider payload. */
 export function patchCodexNativeWebSearchPayload(params: {
   payload: unknown;
   config?: OpenClawConfig;

@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Verifies extension packages compile through their package-local TypeScript boundary.
 import type { ChildProcess } from "node:child_process";
 import type { EventEmitter } from "node:events";
 import {
@@ -107,9 +106,6 @@ function parseMode(argv: string[]): BoundaryMode {
   return mode;
 }
 
-/**
- * Reserve at least two CPU slots per compiler, including explicit CI requests.
- */
 export function resolveCompileConcurrency(
   env: NodeJS.ProcessEnv = process.env,
   availableParallelism = os.availableParallelism(),
@@ -173,14 +169,14 @@ export function formatBoundaryCheckSuccessSummary(params: BoundarySummaryParams 
   if (Number.isInteger(params.canaryCount)) {
     lines.push(`canary plugins: ${params.canaryCount}`);
   }
-  if (isPositiveFinite(params.prepElapsedMs)) {
-    lines.push(`prep elapsed: ${params.prepElapsedMs}ms`);
-  }
-  if (isPositiveFinite(params.compileElapsedMs)) {
-    lines.push(`compile elapsed: ${params.compileElapsedMs}ms`);
-  }
-  if (isPositiveFinite(params.canaryElapsedMs)) {
-    lines.push(`canary elapsed: ${params.canaryElapsedMs}ms`);
+  for (const [phase, elapsed] of [
+    ["prep", params.prepElapsedMs],
+    ["compile", params.compileElapsedMs],
+    ["canary", params.canaryElapsedMs],
+  ] as const) {
+    if (isPositiveFinite(elapsed)) {
+      lines.push(`${phase} elapsed: ${elapsed}ms`);
+    }
   }
   if (Number.isFinite(params.elapsedMs)) {
     lines.push(`elapsed: ${params.elapsedMs}ms`);
@@ -283,7 +279,6 @@ export async function runNodeStepAsync(
       requireProcessTreeExit: process.platform !== "win32",
       onSignal(signal) {
         receivedSignal = signal;
-        // Boundary cancellation historically stops compiler groups immediately.
         if (activeChild) {
           terminateManagedChild(activeChild, "SIGKILL");
         }
@@ -341,7 +336,6 @@ export async function runNodeStepAsync(
             ? error.message
             : String(error),
     };
-    // Preserve cleanup identity and cause for the checkout ownership boundary.
     original.message = formatStepFailure(label, detail);
     const failure = attachStepFailureMetadata(original, label, detail);
     params.onFailure?.(failure);
@@ -371,7 +365,6 @@ export async function runNodeStepsWithConcurrency(steps: BoundaryStep[], concurr
         });
         step.onSuccess?.(result);
       } catch (error) {
-        // Keep the mapper fulfilled so pMap waits for active process-group cleanup.
         firstFailure ??= error;
         failures.push(error);
         abortController.abort();
@@ -381,8 +374,6 @@ export async function runNodeStepsWithConcurrency(steps: BoundaryStep[], concurr
   );
   if (firstFailure) {
     const primary = toErrorObject(firstFailure, "Non-Error thrown");
-    // Retain every cleanup failure so the owner cannot release on only the
-    // first compiler error while a later sibling still has unjoined work.
     throw failures.length > 1
       ? new AggregateError(failures, primary.message, { cause: primary })
       : primary;
@@ -491,12 +482,40 @@ async function runCompileCheck(extensionIds: string[], selectedPreparation: bool
     recordPath: string;
     config: string;
     args: string[];
-    startedAt: number;
     inputReceipt: string;
   }[] = [];
-  // Source bytes are a cold-cache scheduling hint, never a coverage selector.
-  // Include the package's implementation even when its config starts at public barrels.
-  const orderedExtensions = projects
+  const staleProjects = projects.flatMap(({ extensionId, config }) => {
+    const inputReceipt = resolveBoundaryInputReceiptPath(extensionId);
+    const args = [
+      compilerWorker,
+      JSON.stringify({
+        configFile: config,
+        inputReceipt: portableRelativePath(repoRoot, inputReceipt),
+        emit: false,
+      }),
+    ];
+    const recordPath = resolveBoundaryTsStampPath(extensionId);
+    mkdirSync(dirname(inputReceipt), { recursive: true });
+    if (
+      before.matchesReceipt(
+        readArtifactRecord(recordPath),
+        config,
+        args,
+        [portableRelativePath(repoRoot, inputReceipt)],
+        inputReceipt,
+      )
+    ) {
+      skippedCompileCount += 1;
+      if (verboseFreshLogs) {
+        process.stdout.write(
+          `[${skippedCompileCount}/${extensionIds.length}] ${extensionId} (fresh; skipping)\n`,
+        );
+      }
+      return [];
+    }
+    return [{ extensionId, config, inputReceipt, args, recordPath }];
+  });
+  const orderedExtensions = staleProjects
     .map((project) =>
       Object.assign(project, {
         sourceBytes: collectFilesSync(join(repoRoot, "extensions", project.extensionId), {
@@ -505,51 +524,21 @@ async function runCompileCheck(extensionIds: string[], selectedPreparation: bool
       }),
     )
     .toSorted((left, right) => right.sourceBytes - left.sourceBytes);
-  const steps = orderedExtensions
-    .map(({ extensionId, config }, index) => {
-      const inputReceipt = resolveBoundaryInputReceiptPath(extensionId);
-      const args = [
-        compilerWorker,
-        JSON.stringify({
-          configFile: config,
-          inputReceipt: portableRelativePath(repoRoot, inputReceipt),
-          emit: false,
-        }),
-      ];
-      before.signature(config, args, []);
-      const recordPath = resolveBoundaryTsStampPath(extensionId);
-      mkdirSync(dirname(inputReceipt), { recursive: true });
-      if (
-        before.matchesReceipt(
-          readArtifactRecord(recordPath),
-          config,
-          args,
-          [portableRelativePath(repoRoot, inputReceipt)],
-          inputReceipt,
-        )
-      ) {
-        skippedCompileCount += 1;
-        if (verboseFreshLogs) {
-          process.stdout.write(
-            `[${index + 1}/${extensionIds.length}] ${extensionId} (fresh; skipping)\n`,
-          );
-        }
-        return null;
-      }
+  const steps = orderedExtensions.map(
+    ({ extensionId, config, inputReceipt, args, recordPath }, index) => {
+      const stepNumber = skippedCompileCount + index + 1;
       rmSync(recordPath, { force: true });
       rmSync(inputReceipt, { force: true });
-      let startedAt = 0;
       return {
         label: extensionId,
         onStart() {
-          startedAt = Date.now();
-          process.stdout.write(`[${index + 1}/${extensionIds.length}] ${extensionId}\n`);
+          process.stdout.write(`[${stepNumber}/${extensionIds.length}] ${extensionId}\n`);
         },
         onSuccess(result) {
           process.stdout.write(
-            `[${index + 1}/${extensionIds.length}] ${extensionId} (${result.elapsedMs}ms)\n`,
+            `[${stepNumber}/${extensionIds.length}] ${extensionId} (${result.elapsedMs}ms)\n`,
           );
-          completed.push({ recordPath, config, args, startedAt, inputReceipt });
+          completed.push({ recordPath, config, args, inputReceipt });
           compileTimings.push({
             extensionId,
             elapsedMs: result.elapsedMs,
@@ -559,8 +548,8 @@ async function runCompileCheck(extensionIds: string[], selectedPreparation: bool
         env: compilerEnv,
         timeoutMs: 120_000,
       } satisfies BoundaryStep;
-    })
-    .filter((step) => step !== null);
+    },
+  );
   if (!verboseFreshLogs && skippedCompileCount > 0) {
     process.stdout.write(
       formatSkippedCompileProgress({
@@ -572,16 +561,12 @@ async function runCompileCheck(extensionIds: string[], selectedPreparation: bool
   if (steps.length > 0) {
     await runNodeStepsWithConcurrency(steps, concurrency);
     const after = new BoundaryInputSnapshot(repoRoot, metadataInputs);
+    after.prepareConfigs(completed.map((unit) => unit.config));
     const records = completed.map((unit) =>
       Object.assign(unit, {
-        record: after.record(
-          unit.config,
-          unit.args,
-          unit.inputReceipt,
-          [portableRelativePath(repoRoot, unit.inputReceipt)],
-          before,
-          unit.startedAt,
-        ),
+        record: after.record(unit.config, unit.args, unit.inputReceipt, [
+          portableRelativePath(repoRoot, unit.inputReceipt),
+        ]),
       }),
     );
     for (const unit of records) {
@@ -680,52 +665,43 @@ async function runBoundaryCheck(argv: string[]) {
   const startedAt = Date.now();
   const mode = parseMode(argv);
   const optInExtensionIds = collectOptInExtensionIds();
-  // Opt-in already requires the same base config, so one package covers that boundary.
   const canaryExtensionIds = optInExtensionIds.slice(-1);
   const shouldRunCanary = mode === "all" || mode === "canary";
   const teardownCanaryCleanup = installCanaryArtifactCleanup(optInExtensionIds);
-  let prepElapsedMs: number | undefined;
-  let compileCount = 0;
-  let skippedCompileCount = 0;
-  let compileElapsedMs: number | undefined;
-  let compileTimings: CompileTiming[] = [];
-  let canaryElapsedMs: number | undefined;
+  const summary: BoundarySummaryParams & SlowCompileParams = {
+    mode,
+    compileCount: 0,
+    skippedCompileCount: 0,
+    canaryCount: shouldRunCanary ? canaryExtensionIds.length : 0,
+  };
 
   try {
     cleanupCanaryArtifactsForExtensions(optInExtensionIds);
     if (mode === "all" || mode === "compile") {
       const selection = resolveExtensionBoundarySelection(repoRoot, optInExtensionIds);
-      const summary = formatBoundarySelection(selection);
-      process.stdout.write(summary);
+      const selectionSummary = formatBoundarySelection(selection);
+      process.stdout.write(selectionSummary);
       if (process.env.GITHUB_STEP_SUMMARY) {
-        appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
+        appendFileSync(process.env.GITHUB_STEP_SUMMARY, selectionSummary);
       }
-      ({ prepElapsedMs, compileCount, skippedCompileCount, compileElapsedMs, compileTimings } =
+      Object.assign(
+        summary,
         await runCompileCheck(
           selection.selected.map((row) => row.package),
-          selection.mode === "affected",
-        ));
+          selection.mode === "affected" && selection.selected.length < optInExtensionIds.length,
+        ),
+      );
     }
     if (shouldRunCanary) {
-      ({ canaryElapsedMs } = await runCanaryCheck(canaryExtensionIds));
+      Object.assign(summary, await runCanaryCheck(canaryExtensionIds));
     }
     process.stdout.write(
       formatBoundaryCheckSuccessSummary({
-        mode,
-        compileCount,
-        skippedCompileCount,
-        canaryCount: shouldRunCanary ? canaryExtensionIds.length : 0,
-        prepElapsedMs,
-        compileElapsedMs,
-        canaryElapsedMs,
+        ...summary,
         elapsedMs: Date.now() - startedAt,
       }),
     );
-    process.stdout.write(
-      formatSlowCompileSummary({
-        compileTimings,
-      }),
-    );
+    process.stdout.write(formatSlowCompileSummary(summary));
   } finally {
     teardownCanaryCleanup();
     cleanupCanaryArtifactsForExtensions(optInExtensionIds);

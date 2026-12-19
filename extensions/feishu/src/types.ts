@@ -1,4 +1,4 @@
-// Feishu type declarations define plugin contracts.
+import type { ChannelCommandSource } from "openclaw/plugin-sdk/channel-inbound";
 import type { MessageReceipt } from "openclaw/plugin-sdk/channel-outbound";
 import type { BaseProbeResult } from "openclaw/plugin-sdk/core";
 import type {
@@ -27,15 +27,8 @@ export type FeishuConfig = Omit<z.infer<typeof FeishuConfigSchema>, "accounts"> 
 
 export type FeishuDomain = "feishu" | "lark" | (z.infer<typeof FeishuDomainSchema> & {});
 
-export type FeishuDefaultAccountSelectionSource =
-  | "explicit-default"
-  | "mapped-default"
-  | "fallback";
-type FeishuAccountSelectionSource = "explicit" | FeishuDefaultAccountSelectionSource;
-
 export type ResolvedFeishuAccount = {
   accountId: string;
-  selectionSource: FeishuAccountSelectionSource;
   enabled: boolean;
   configured: boolean;
   name?: string;
@@ -44,7 +37,6 @@ export type ResolvedFeishuAccount = {
   encryptKey?: string;
   verificationToken?: string;
   domain: FeishuDomain;
-  /** Merged config (top-level defaults + account-specific overrides) */
   config: FeishuConfig;
 };
 
@@ -67,8 +59,8 @@ export type FeishuMessageContext = {
   parentId?: string;
   threadId?: string;
   content: string;
+  commandSource?: ChannelCommandSource;
   contentType: string;
-  /** Mention forward targets (excluding the bot itself) */
   mentionTargets?: MentionTarget[];
 };
 
@@ -100,9 +92,7 @@ export type FeishuMessageInfo = {
   content: string;
   contentType: string;
   createTime?: number;
-  /** Root message ID for replies inside Feishu topics. */
   rootId?: string;
-  /** Feishu thread ID (omt_xxx) — present when the message belongs to a topic thread. */
   threadId?: string;
 };
 

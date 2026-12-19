@@ -11,10 +11,10 @@ import {
 } from "./types.tools.js";
 
 export type GroupToolPolicySender = {
-  /** Skip sender-specific overlays for trusted non-ingress executions. */
   senderPolicyMode?: "always" | "never";
   messageProvider?: string | null;
   senderId?: string | null;
+  senderAliases?: readonly string[];
   senderName?: string | null;
   senderUsername?: string | null;
   senderE164?: string | null;
@@ -114,7 +114,6 @@ function resolveCompiledToolsBySenderPolicy(
   }
 
   const compiled = { buckets, wildcard };
-  // Config is loaded once and treated as immutable; cache compiled sender policy by object identity.
   compiledToolsBySenderCache.set(toolsBySender, compiled);
   return compiled;
 }
@@ -136,20 +135,20 @@ function matchToolsBySenderPolicy(
   compiled: CompiledSenderPolicy,
   params: GroupToolPolicySender,
 ): GroupToolPolicyConfig | undefined {
-  const senderIdCandidates = normalizeSenderIdCandidates(params.senderId);
+  const senderIdCandidates = [params.senderId, ...(params.senderAliases ?? [])].flatMap(
+    normalizeSenderIdCandidates,
+  );
   const channel = normalizeSenderPolicyChannel(params.messageProvider);
-  if (channel) {
+  for (const type of ["channel", "id"] as const) {
+    if (type === "channel" && !channel) {
+      continue;
+    }
     for (const senderIdCandidate of senderIdCandidates) {
-      const match = compiled.buckets.channel.get(`${channel}:${senderIdCandidate}`);
+      const key = type === "channel" ? `${channel}:${senderIdCandidate}` : senderIdCandidate;
+      const match = compiled.buckets[type].get(key);
       if (match) {
         return match;
       }
-    }
-  }
-  for (const senderIdCandidate of senderIdCandidates) {
-    const match = compiled.buckets.id.get(senderIdCandidate);
-    if (match) {
-      return match;
     }
   }
   for (const [type, value] of [

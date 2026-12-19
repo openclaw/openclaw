@@ -8,7 +8,6 @@ import {
   getNodeSqliteKysely,
 } from "./kysely-sync.js";
 import { openNodeSqliteDatabase } from "./node-sqlite.js";
-import { setSqliteBusyTimeout } from "./sqlite-busy-timeout.js";
 import { readSqlitePageCacheResidency } from "./sqlite-page-cache-residency.js";
 import type { SqliteReadOnlyOperationContext } from "./sqlite-readonly-operation-types.js";
 
@@ -42,7 +41,6 @@ function readIo() {
   };
 }
 
-/** Keyset reads finish before yielding; no SQLite snapshot survives the returned row. */
 function* recentSessions(db: DatabaseSync, since: number) {
   const query = getNodeSqliteKysely<DB>(db);
   const recent = query
@@ -54,7 +52,6 @@ function* recentSessions(db: DatabaseSync, since: number) {
     .limit(1);
   let cursor: { updated_at: number; session_key: string } | undefined;
   for (let visited = 0; visited < 4096; visited++) {
-    // Separate index seeks avoid rescanning earlier keys when many sessions share a timestamp.
     const sameTimestamp = cursor
       ? executeSqliteQueryTakeFirstSync(
           db,
@@ -77,6 +74,18 @@ function* recentSessions(db: DatabaseSync, since: number) {
   }
 }
 
+function sessionEntryProjection(query: ReturnType<typeof getNodeSqliteKysely<DB>>) {
+  return query.selectFrom("session_nodes").select((eb) =>
+    eb
+      .case()
+      .when(eb.fn<number>("octet_length", ["entry_json"]), "<=", MAX_PROJECTION_BYTES)
+      .then(eb.ref("entry_json"))
+      .else(null)
+      .end()
+      .as("entry"),
+  );
+}
+
 function* agentHotPages(
   db: DatabaseSync,
   now: number,
@@ -85,69 +94,34 @@ function* agentHotPages(
   for (const row of recentSessions(db, now - RECENT_MS)) {
     executeSqliteQuerySync(
       db,
-      query
-        .selectFrom("session_nodes")
-        .select((eb) =>
-          eb
-            .case()
-            .when(eb.fn<number>("octet_length", ["entry_json"]), "<=", MAX_PROJECTION_BYTES)
-            .then(eb.ref("entry_json"))
-            .else(null)
-            .end()
-            .as("entry"),
-        )
-        .where("session_key", "=", row.session_key),
+      sessionEntryProjection(query).where("session_key", "=", row.session_key),
     );
-    executeSqliteQuerySync(
-      db,
-      query
+    for (const column of ["active_position", "event_seq", "message_position"] as const) {
+      const recent = query
         .selectFrom("session_transcript_active_events")
-        .select("active_position")
-        .where("session_id", "=", row.current_session_id)
-        .orderBy("active_position", "desc")
-        .limit(256),
-    );
-    executeSqliteQuerySync(
-      db,
-      query
-        .selectFrom("session_transcript_active_events")
-        .select("event_seq")
-        .where("session_id", "=", row.current_session_id)
-        .orderBy("event_seq", "desc")
-        .limit(256),
-    );
-    executeSqliteQuerySync(
-      db,
-      query
-        .selectFrom("session_transcript_active_events")
-        .select("message_position")
-        .where("session_id", "=", row.current_session_id)
-        .where("message_position", "is not", null)
-        .orderBy("message_position", "desc")
-        .limit(256),
-    );
-    executeSqliteQuerySync(
-      db,
-      query
+        .select(column)
+        .where("session_id", "=", row.current_session_id);
+      executeSqliteQuerySync(
+        db,
+        (column === "message_position" ? recent.where(column, "is not", null) : recent)
+          .orderBy(column, "desc")
+          .limit(256),
+      );
+    }
+    for (const messagesOnly of [false, true]) {
+      const recent = query
         .selectFrom("transcript_event_identities")
         .select("seq")
-        .where("session_id", "=", row.current_session_id)
-        .orderBy("seq", "desc")
-        .limit(256),
-    );
-    executeSqliteQuerySync(
-      db,
-      query
-        .selectFrom("transcript_event_identities")
-        .select("seq")
-        .where("session_id", "=", row.current_session_id)
-        .where("event_type", "=", "message")
-        .orderBy("seq", "desc")
-        .limit(256),
-    );
+        .where("session_id", "=", row.current_session_id);
+      executeSqliteQuerySync(
+        db,
+        (messagesOnly ? recent.where("event_type", "=", "message") : recent)
+          .orderBy("seq", "desc")
+          .limit(256),
+      );
+    }
     yield;
   }
-  // Finish the metadata pass before spending its remaining budget on recent payload pages.
   for (const row of recentSessions(db, now - PAYLOAD_RECENT_MS)) {
     const { rows: tail } = executeSqliteQuerySync(
       db,
@@ -159,7 +133,6 @@ function* agentHotPages(
         .orderBy("message_position", "desc")
         .limit(MAX_PAYLOAD_MESSAGES),
     );
-    // Empty selections also consume I/O; admit payload reads only after pacing this lookup.
     yield;
     for (let offset = 0; offset < tail.length; offset += PAYLOAD_BATCH_MESSAGES) {
       const sequences = tail
@@ -169,22 +142,16 @@ function* agentHotPages(
         db,
         query
           .selectFrom("transcript_events")
-          .select((eb) => [
-            eb
-              .case()
-              .when(eb.fn<number>("octet_length", ["event_json"]), "<=", MAX_PAYLOAD_BYTES)
-              .then(eb.ref("event_json"))
-              .else(null)
-              .end()
-              .as("json"),
-            eb
-              .case()
-              .when(eb.fn<number>("octet_length", ["event_zstd"]), "<=", MAX_PAYLOAD_BYTES)
-              .then(eb.ref("event_zstd"))
-              .else(null)
-              .end()
-              .as("compressed"),
-          ])
+          .select((eb) => {
+            const bounded = <Column extends "event_json" | "event_zstd">(column: Column) =>
+              eb
+                .case()
+                .when(eb.fn<number>("octet_length", [column]), "<=", MAX_PAYLOAD_BYTES)
+                .then(eb.ref(column))
+                .else(null)
+                .end();
+            return [bounded("event_json").as("json"), bounded("event_zstd").as("compressed")];
+          })
           .where("session_id", "=", row.current_session_id)
           .where("seq", "in", sequences),
       );
@@ -240,25 +207,24 @@ function* warm(
     progress.readBytes = io.readBytes - initial.readBytes;
     progress.diskBytes = io.diskBytes - initial.diskBytes;
     progress.elapsedMs = performance.now() - started;
-    return { ...progress };
+    return progress;
   };
   try {
+    if (
+      input.kind === "state" &&
+      progress.residency &&
+      progress.residency.sizeBytes > input.maxBytes
+    ) {
+      progress.complete = true;
+      progress.limited = true;
+      yield { ...update() };
+      return;
+    }
     if (input.kind === "agent") {
-      db = openNodeSqliteDatabase(pathname, { readOnly: true });
-      setSqliteBusyTimeout(db, 0);
+      db = openNodeSqliteDatabase(pathname, { readOnly: true, timeout: 0 });
       db.exec("PRAGMA cache_size = -1024; PRAGMA mmap_size = 0;"); // sqlite-allow-raw -- Bound the private cache and account for pread bytes.
       const query = getNodeSqliteKysely<DB>(db);
-      const hotQuery = query
-        .selectFrom("session_nodes")
-        .select((eb) =>
-          eb
-            .case()
-            .when(eb.fn<number>("octet_length", ["entry_json"]), "<=", MAX_PROJECTION_BYTES)
-            .then(eb.ref("entry_json"))
-            .else(null)
-            .end()
-            .as("entry"),
-        )
+      const hotQuery = sessionEntryProjection(query)
         .where("updated_at", ">=", input.now - RECENT_MS)
         .orderBy("updated_at", "desc")
         .limit(8);
@@ -271,9 +237,10 @@ function* warm(
       };
       progress.queryBeforeMs = measureQuery();
     }
-    yield update();
+    yield { ...update() };
     if ((progress.residency?.residentRatio ?? 1) < 0.8 || (progress.queryBeforeMs ?? 0) > 10) {
       const pages = db ? agentHotPages(db, input.now) : sharedPages(pathname);
+      let reportedBytes = Math.max(progress.readBytes, progress.diskBytes);
       try {
         for (const chunk of pages) {
           if (chunk) {
@@ -281,11 +248,15 @@ function* warm(
             progress.payloadMessages += chunk.payloadMessages;
           }
           update();
-          if (Math.max(progress.readBytes, progress.diskBytes) >= input.maxBytes) {
+          const bytes = Math.max(progress.readBytes, progress.diskBytes);
+          if (bytes >= input.maxBytes) {
             progress.limited = true;
             break;
           }
-          yield update();
+          if (bytes - reportedBytes >= CHUNK_BYTES) {
+            reportedBytes = bytes;
+            yield { ...progress };
+          }
         }
       } finally {
         pages.return();
@@ -294,7 +265,7 @@ function* warm(
       progress.residencyAfter = readSqlitePageCacheResidency(pathname);
     }
     progress.complete = true;
-    yield update();
+    yield { ...update() };
   } finally {
     db?.close();
   }

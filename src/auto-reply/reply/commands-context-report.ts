@@ -1,4 +1,6 @@
+import { formatCompactTokenCount } from "@openclaw/normalization-core";
 import { estimateTokensFromChars } from "@openclaw/normalization-core/cjk-chars";
+import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { resolveSessionAgentIds } from "../../agents/agent-scope.js";
 import {
@@ -6,21 +8,48 @@ import {
   buildBootstrapInjectionStats,
 } from "../../agents/bootstrap-budget.js";
 import { createRealConversationClassifier } from "../../agents/compaction-real-conversation.js";
+import { resolveModelContextTokenProjection } from "../../agents/context.js";
 import {
   resolveBootstrapMaxChars,
   resolveBootstrapTotalMaxChars,
 } from "../../agents/embedded-agent-helpers/bootstrap.js";
 import { estimateMessageChars } from "../../agents/embedded-agent-runner/tool-result-char-estimator.js";
+import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
+import { selectModelCatalogRuntimeEntry } from "../../agents/model-catalog-view.js";
+import { resolveModelContextWindowProfile } from "../../agents/model-context-window.js";
+import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
+import { readModelProfileReport } from "../../agents/system-prompt-profile-report.js";
 import { buildSystemPromptReport } from "../../agents/system-prompt-report.js";
+import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
+import {
+  resolveProjectedSessionContextBudgetStatus,
+  resolveProjectedSessionContextTokens,
+} from "../../config/sessions/context-token-provenance.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
+import { formatInjectedWorkspaceFileLabel } from "../../config/sessions/session-system-prompt-report.js";
 import {
   resolveFreshSessionTotalTokens,
   type SessionEntry,
   type SessionSystemPromptReport,
 } from "../../config/sessions/types.js";
-import { readSessionMessagesWithSourceAsync } from "../../gateway/session-transcript-readers.js";
+import type { SessionTranscriptReadScope } from "../../gateway/session-transcript-read.types.js";
+import {
+  readSessionMessagesAsync,
+  readSessionMessagesWithSourceAsync,
+} from "../../gateway/session-transcript-readers.js";
 import { iterateSessionTranscriptSourcePages } from "../../gateway/session-transcript-source-pages.js";
+import type { SessionCostSummary } from "../../infra/session-cost-usage.types.js";
+import {
+  buildContextBudgetCategories,
+  type ContextCategory,
+} from "../../shared/context-budget-categories.js";
+import {
+  formatPromptCacheHitRate,
+  latestRunCacheHitRate,
+  promptCacheHitRate,
+} from "../../shared/prompt-cache-hit-rate.js";
+import { formatUsd } from "../../utils/usage-format.js";
 import type { ReplyPayload } from "../types.js";
 import type { HandleCommandsParams } from "./commands-types.js";
 import { renderContextTreemapPng } from "./context-treemap.js";
@@ -32,28 +61,153 @@ function formatCharsAndTokens(chars: number): string {
   return `${formatInt(chars)} chars (~${formatInt(estimateTokensFromChars(chars))} tok)`;
 }
 
-function parseContextArgs(commandBodyNormalized: string): string {
-  if (commandBodyNormalized.startsWith("/context ")) {
-    return commandBodyNormalized.slice(8).trim();
+function formatListTop(entries: Array<{ name: string; value: number }>, noun = "tools"): string[] {
+  const top = entries.toSorted((a, b) => b.value - a.value).slice(0, 30);
+  const omitted = entries.length - top.length;
+  return [
+    ...top.map((entry) => `- ${entry.name}: ${formatCharsAndTokens(entry.value)}`),
+    ...(omitted ? [`… (+${omitted} more ${noun})`] : []),
+  ];
+}
+
+const CONTEXT_BUDGET_LABELS: Record<ContextCategory["id"], { swatch: string; label: string }> = {
+  messages: { swatch: "🟦", label: "Messages & other" },
+  files: { swatch: "🟧", label: "Workspace files" },
+  tools: { swatch: "🟩", label: "Tool schemas" },
+  skills: { swatch: "🟨", label: "Skills catalog" },
+  system: { swatch: "🟪", label: "System instructions" },
+};
+const CONTEXT_BUDGET_BAR_CELLS = 20;
+const LATEST_RUN_MAX_MESSAGES = 200;
+const LATEST_RUN_MAX_BYTES = 1024 * 1024;
+const formatBudgetTokens = (tokens: number) =>
+  formatCompactTokenCount(tokens, { trimTrailingZero: true });
+
+function formatModelProfile(report: SessionSystemPromptReport, detailed: boolean): string[] {
+  if (report.source !== "run") {
+    return [];
   }
-  return "";
+  const profile = report.modelProfile;
+  if (profile?.status !== "resolved") {
+    return [`Model profile: ${profile?.status ?? "unavailable"} (no selection recorded)`];
+  }
+  const lines = [`Model profile (admitted): ${profile.profileId} · ${profile.selectionSource}`];
+  if (detailed) {
+    if (profile.ancestry.length) {
+      const ancestry = profile.ancestry.map((entry) => entry.profileId).join(" → ");
+      lines.push(`Profile ancestry: ${ancestry}`);
+    }
+    for (const origin of profile.origins) {
+      const kind = origin.inherited ? `${origin.kind}, inherited` : origin.kind;
+      lines.push(`Profile origin: ${origin.field} ← ${origin.profileId} (${kind})`);
+    }
+    for (const diagnostic of profile.diagnostics) {
+      lines.push(`Profile diagnostic: ${diagnostic.profileId}: ${diagnostic.reason}`);
+    }
+    if (profile.truncated) {
+      lines.push("Profile metadata truncated.");
+    }
+  }
+  return lines;
 }
 
-function formatListTop(
-  entries: Array<{ name: string; value: number }>,
-  cap: number,
-): { lines: string[]; omitted: number } {
-  const sorted = entries.toSorted((a, b) => b.value - a.value);
-  const top = sorted.slice(0, cap);
-  const omitted = Math.max(0, sorted.length - top.length);
-  const lines = top.map((e) => `- ${e.name}: ${formatCharsAndTokens(e.value)}`);
-  return { lines, omitted };
+function formatContextBudget(params: {
+  report: SessionSystemPromptReport;
+  used: number | null;
+  limit: number | null;
+  entry?: SessionEntry;
+  recentMessages?: readonly unknown[];
+  sessionUsage?: SessionCostSummary | null;
+}): string {
+  const { report, limit } = params;
+  const used = params.used || null;
+  const categories = buildContextBudgetCategories(report, used ?? -1);
+  const known = categories.reduce((sum, category) => sum + (category.tokens ?? 0), 0);
+  const header = [
+    "🧠 Prompt budget",
+    `${used == null ? "?" : formatBudgetTokens(used)} / ${limit ? formatBudgetTokens(limit) : "?"}`,
+    ...(used != null && limit ? [`${Math.min(100, Math.round((used / limit) * 100))}%`] : []),
+  ].join(" · ");
+
+  const lines = [header];
+  if (limit && known > 0) {
+    const shown = categories.filter((category) => (category.tokens ?? 0) > 0);
+    const filled = Math.min(
+      CONTEXT_BUDGET_BAR_CELLS,
+      Math.max(shown.length, Math.round((known / limit) * CONTEXT_BUDGET_BAR_CELLS)),
+    );
+    const exact = shown.map(
+      (category) => ((category.tokens ?? 0) / known) * (filled - shown.length),
+    );
+    const cells = exact.map((value) => 1 + Math.floor(value));
+    for (let spare = filled - cells.reduce((sum, value) => sum + value, 0); spare > 0; spare -= 1) {
+      const next = exact.reduce(
+        (best, value, index) =>
+          value + 1 - cells[index]! > exact[best]! + 1 - cells[best]! ? index : best,
+        0,
+      );
+      cells[next]! += 1;
+    }
+    lines.push(
+      shown
+        .map((category, index) => CONTEXT_BUDGET_LABELS[category.id].swatch.repeat(cells[index]!))
+        .join("") + "⬜".repeat(CONTEXT_BUDGET_BAR_CELLS - filled),
+    );
+  }
+  lines.push("");
+  for (const category of categories) {
+    const { swatch, label } = CONTEXT_BUDGET_LABELS[category.id];
+    const value =
+      category.tokens === null
+        ? category.id === "messages"
+          ? "unknown"
+          : "unverified"
+        : `~${formatBudgetTokens(category.tokens)}`;
+    lines.push(`${swatch} ${label} · ${value}`);
+  }
+
+  const entry = params.entry;
+  const latestRate = latestRunCacheHitRate(params.recentMessages);
+  const latestRun = [
+    latestRate === null ? null : `${formatPromptCacheHitRate(latestRate)} cache`,
+    formatUsd(entry?.estimatedCostUsd),
+  ].filter(Boolean);
+  const total = params.sessionUsage;
+  const partial = total ? total.staleSince !== undefined || total.missingCostEntries > 0 : false;
+  const totalRate = total && total.staleSince === undefined ? promptCacheHitRate(total) : null;
+  const sessionTotal = total
+    ? [
+        totalRate === null ? null : `${formatPromptCacheHitRate(totalRate)} cache`,
+        total.totalCost === 0 && total.missingCostEntries > 0
+          ? "unpriced"
+          : `${partial ? "≥ " : ""}${formatUsd(total.totalCost)}`,
+      ].filter(Boolean)
+    : [];
+  if (latestRun.length || sessionTotal.length) {
+    lines.push("");
+    if (latestRun.length) {
+      lines.push(`Latest run: ${latestRun.join(" · ")}`);
+    }
+    if (sessionTotal.length) {
+      lines.push(`Session total: ${sessionTotal.join(" · ")}`);
+    }
+  }
+  if (report.source === "estimate") {
+    lines.push("", "Estimated: no run has been recorded for this session yet.");
+  } else if (report.modelProfile) {
+    lines.push(...formatModelProfile(report, false));
+  }
+  lines.push("", "More: /context list · /context detail · /context map · /context json");
+  return lines.join("\n");
 }
 
-function resolveRunContextReport(params: HandleCommandsParams): SessionSystemPromptReport | null {
-  const targetSessionEntry = params.sessionStore?.[params.sessionKey] ?? params.sessionEntry;
-  const existing = targetSessionEntry?.systemPromptReport;
-  return existing?.source === "run" ? existing : null;
+function resolveRunContextReport(
+  entry: SessionEntry | undefined,
+): SessionSystemPromptReport | null {
+  const report = entry?.systemPromptReport;
+  return report?.source === "run"
+    ? { ...report, modelProfile: readModelProfileReport(report) }
+    : null;
 }
 
 function resolveContextReportAgentId(params: HandleCommandsParams): string {
@@ -64,16 +218,16 @@ function resolveContextReportAgentId(params: HandleCommandsParams): string {
   }).sessionAgentId;
 }
 
-async function* readContextTranscriptPages(
+function resolveContextTranscriptScope(
   params: HandleCommandsParams,
   targetSessionEntry: SessionEntry | undefined,
-): AsyncGenerator<AgentMessage[]> {
+): SessionTranscriptReadScope | null {
   const sessionId = targetSessionEntry?.sessionId?.trim();
   if (!sessionId) {
-    return;
+    return null;
   }
   const agentId = resolveContextReportAgentId(params);
-  for await (const page of iterateSessionTranscriptSourcePages(readSessionMessagesWithSourceAsync, {
+  return {
     agentId,
     sessionId,
     sessionKey: params.sessionKey,
@@ -82,9 +236,37 @@ async function* readContextTranscriptPages(
       sessionKey: params.sessionKey,
       storePath: params.storePath,
     }),
-  })) {
+  };
+}
+
+async function* readContextTranscriptPages(
+  params: HandleCommandsParams,
+  targetSessionEntry: SessionEntry | undefined,
+): AsyncGenerator<AgentMessage[]> {
+  const scope = resolveContextTranscriptScope(params, targetSessionEntry);
+  if (!scope) {
+    return;
+  }
+  for await (const page of iterateSessionTranscriptSourcePages(
+    readSessionMessagesWithSourceAsync,
+    scope,
+  )) {
     yield page.messages as AgentMessage[];
   }
+}
+
+async function readLatestRunMessages(
+  params: HandleCommandsParams,
+  targetSessionEntry: SessionEntry | undefined,
+): Promise<unknown[]> {
+  const scope = resolveContextTranscriptScope(params, targetSessionEntry);
+  return scope
+    ? await readSessionMessagesAsync(scope, {
+        mode: "recent",
+        maxMessages: LATEST_RUN_MAX_MESSAGES,
+        maxBytes: LATEST_RUN_MAX_BYTES,
+      })
+    : [];
 }
 
 async function buildTranscriptCompactabilityLines(
@@ -92,7 +274,7 @@ async function buildTranscriptCompactabilityLines(
   targetSessionEntry: SessionEntry | undefined,
 ): Promise<string[]> {
   if (!targetSessionEntry?.sessionId?.trim()) {
-    return ["Compactable transcript: unavailable (no active transcript session)"];
+    return ["Compactable chat history: unavailable (no active session)"];
   }
 
   const isRealConversation = createRealConversationClassifier();
@@ -105,11 +287,11 @@ async function buildTranscriptCompactabilityLines(
     }
   }
   if (!totalMessages) {
-    return ["Compactable transcript: unavailable (no transcript messages found)"];
+    return ["Compactable chat history: unavailable (no messages found)"];
   }
 
   return [
-    `Compactable transcript: ${formatInt(realConversationMessages)} real conversation message(s) / ${formatInt(totalMessages)} transcript message(s)`,
+    `Compactable chat history: ${formatInt(realConversationMessages)} real conversation message(s) / ${formatInt(totalMessages)} history entries`,
     ...(realConversationMessages === 0
       ? [
           "Compaction note: prompt/cache usage may be high even when there are no compactable conversation messages.",
@@ -118,15 +300,10 @@ async function buildTranscriptCompactabilityLines(
   ];
 }
 
-async function resolveContextReport(
+async function estimateContextReport(
   params: HandleCommandsParams,
+  targetSessionEntry: SessionEntry | undefined,
 ): Promise<SessionSystemPromptReport> {
-  const runReport = resolveRunContextReport(params);
-  if (runReport) {
-    return runReport;
-  }
-
-  const targetSessionEntry = params.sessionStore?.[params.sessionKey] ?? params.sessionEntry;
   const sessionAgentId = resolveContextReportAgentId(params);
   const bootstrapMaxChars = resolveBootstrapMaxChars(params.cfg, sessionAgentId);
   const bootstrapTotalMaxChars = resolveBootstrapTotalMaxChars(params.cfg, sessionAgentId);
@@ -153,12 +330,77 @@ async function resolveContextReport(
   });
 }
 
+async function resolveReportContextTokens(
+  params: HandleCommandsParams,
+  targetSessionEntry: SessionEntry | undefined,
+  model: string,
+): Promise<number | null> {
+  const agentId = resolveContextReportAgentId(params);
+  const runtime = resolveEffectiveAgentRuntime({
+    cfg: params.cfg,
+    agentId,
+    sessionKey: params.sessionKey,
+    sessionEntry: targetSessionEntry,
+    provider: params.provider,
+    modelId: model,
+  });
+  const { getPreparedModelCatalogSnapshot } =
+    await import("../../agents/prepared-model-catalog.js");
+  const catalog = getPreparedModelCatalogSnapshot({
+    config: params.cfg,
+    agentId,
+    agentDir: params.agentDir,
+    workspaceDir: params.workspaceDir,
+  });
+  const entry = findModelInCatalog(catalog?.entries ?? [], params.provider, model);
+  const modelEntry = entry
+    ? selectModelCatalogRuntimeEntry({
+        entry,
+        routeVariants: catalog?.routeVariants ?? [],
+        runtimeId: runtime,
+        allowApiFallback: false,
+      }).entry
+    : catalog
+      ? undefined
+      : findModelInCatalog(
+          (params.thinkingCatalog ?? []).filter((candidate) =>
+            candidate.nativeRuntime
+              ? candidate.nativeRuntime === runtime
+              : ["openclaw", "auto", candidate.provider].includes(runtime),
+          ),
+          params.provider,
+          model,
+        );
+  const modelContext = resolveModelContextTokenProjection({
+    cfg: params.cfg,
+    provider: params.provider,
+    model,
+    modelContextTokens: modelEntry?.contextTokens,
+    modelContextWindow: resolveModelContextWindowProfile({
+      catalogEntry: modelEntry,
+      selected: targetSessionEntry?.contextWindow,
+    }).contextTokens,
+    allowCacheLookup: false,
+  });
+  return (
+    resolveProjectedSessionContextTokens({
+      entry: targetSessionEntry,
+      provider: params.provider,
+      model,
+      agentHarnessId: runtime,
+      resolvedContextTokens: modelContext.contextTokens,
+      authoredContextTokens: modelContext.authoredContextTokens,
+    }) ?? null
+  );
+}
+
 export async function buildContextReply(params: HandleCommandsParams): Promise<ReplyPayload> {
   const targetSessionEntry = params.sessionStore?.[params.sessionKey] ?? params.sessionEntry;
-  const args = parseContextArgs(params.command.commandBodyNormalized);
+  const commandBody = params.command.commandBodyNormalized;
+  const args = commandBody.startsWith("/context ") ? commandBody.slice(8).trim() : "";
   const sub = normalizeLowercaseStringOrEmpty(args.split(/\s+/).find(Boolean));
 
-  if (!sub || sub === "help") {
+  if (sub === "help") {
     return {
       text: [
         "🧠 /context",
@@ -166,8 +408,9 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
         "What counts as context (high-level), plus a breakdown mode.",
         "",
         "Try:",
+        "- /context        (prompt budget: where the context window is going)",
         "- /context list   (short breakdown)",
-        "- /context detail (per-file + per-tool + per-skill + system prompt size + compactable transcript counts)",
+        "- /context detail (per-file + per-tool + per-skill + system prompt size + compactable chat history counts)",
         "- /context map    (WinDirStat-style treemap image)",
         "- /context json   (same, machine-readable)",
         "",
@@ -176,18 +419,26 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
     };
   }
 
+  // The recorded run can outlive its model configuration. Only estimates and
+  // current window sizing require a model that is still available.
+  const runReport = resolveRunContextReport(targetSessionEntry);
+  const model = params.model;
+  if (!model && !runReport) {
+    return { text: NO_MODEL_CONFIGURED_MESSAGE };
+  }
   const cachedContextUsageTokens = resolveFreshSessionTotalTokens(targetSessionEntry);
   const session = {
     totalTokens: cachedContextUsageTokens ?? null,
     totalTokensFresh: targetSessionEntry ? cachedContextUsageTokens !== undefined : null,
     inputTokens: targetSessionEntry?.inputTokens ?? null,
     outputTokens: targetSessionEntry?.outputTokens ?? null,
-    contextTokens: params.contextTokens ?? null,
+    contextTokens: model
+      ? await resolveReportContextTokens(params, targetSessionEntry, model)
+      : null,
   } as const;
 
   if (sub === "map") {
-    const report = resolveRunContextReport(params);
-    if (!report) {
+    if (!runReport) {
       return {
         text: [
           "Context treemap unavailable.",
@@ -222,14 +473,11 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
       { name: "Tool results", value: totals.toolResults },
       { name: "Summaries", value: totals.summaries },
       { name: "Other", value: totals.other },
-      // Runtime context and hook prompt additions reach only the model, never
-      // the transcript; without these leaves the map undercounts model-visible
-      // context. The persisted turn prompt is already counted above.
-      { name: "Runtime context", value: report.currentTurn?.runtimeContextChars ?? 0 },
-      { name: "Model-only prompt", value: report.currentTurn?.modelOnlyPromptChars ?? 0 },
+      { name: "Runtime context", value: runReport.currentTurn?.runtimeContextChars ?? 0 },
+      { name: "Model-only prompt", value: runReport.currentTurn?.modelOnlyPromptChars ?? 0 },
     ].filter((leaf) => leaf.value > 0);
     const treemap = await renderContextTreemapPng({
-      report,
+      report: runReport,
       session: {
         cachedContextTokens: cachedContextUsageTokens ?? null,
         contextWindowTokens: session.contextTokens,
@@ -244,7 +492,35 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
     };
   }
 
-  const report = await resolveContextReport(params);
+  const report = runReport ?? (await estimateContextReport(params, targetSessionEntry));
+
+  if (!sub) {
+    const { loadCurrentSessionCostSummary } = await import("./commands-session-cost.runtime.js");
+    return {
+      text: formatContextBudget({
+        report,
+        used: cachedContextUsageTokens ?? null,
+        limit:
+          asPositiveFiniteNumber(
+            resolveProjectedSessionContextBudgetStatus({
+              entry: targetSessionEntry,
+              provider: params.provider,
+              model,
+              contextTokens: session.contextTokens ?? undefined,
+            })?.promptBudgetBeforeReserve,
+          ) ?? session.contextTokens,
+        entry: targetSessionEntry,
+        recentMessages: await readLatestRunMessages(params, targetSessionEntry),
+        sessionUsage: await loadCurrentSessionCostSummary({
+          cfg: params.cfg,
+          sessionKey: params.sessionKey,
+          agentId: params.agentId,
+          sessionEntry: targetSessionEntry,
+          storePath: params.storePath,
+        }),
+      }),
+    };
+  }
 
   if (sub === "json") {
     return { text: JSON.stringify({ report, session }, null, 2) };
@@ -260,21 +536,21 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
   }
 
   const fileLines = report.injectedWorkspaceFiles.map((f) => {
-    const nativeUnverified = f.injectionStatus === "native_unverified";
-    const status = nativeUnverified
-      ? "NATIVE/UNVERIFIED"
-      : f.missing
-        ? "MISSING"
-        : f.truncated
-          ? "TRUNCATED"
-          : "OK";
+    const label = formatInjectedWorkspaceFileLabel(f, report.injectedWorkspaceFiles);
+    if (f.injectionStatus === "overridden") {
+      return `- ${label}: Codex used AGENTS.override.md instead`;
+    }
+    if (f.injectionStatus === "native_unverified") {
+      return `- ${label}: ⚠ OpenClaw couldn’t confirm how much of this file Codex loaded. If instructions seem missing, check the file in your project folder.`;
+    }
+    const status = f.missing ? "MISSING" : f.truncated ? "TRUNCATED" : "OK";
     const raw = f.missing ? "0" : formatCharsAndTokens(f.rawChars);
-    const injected = nativeUnverified
-      ? "unknown"
-      : f.missing
-        ? "0"
-        : formatCharsAndTokens(f.injectedChars);
-    return `- ${f.name}: ${status} | raw${nativeUnverified ? "(local)" : ""} ${raw} | injected ${injected}`;
+    const injected = f.missing ? "0" : formatCharsAndTokens(f.injectedChars);
+    const budget = f.profileBudget;
+    const profileLimit = budget
+      ? ` | profile limit ${formatInt(Math.min(budget.maxChars, budget.remainingChars))} chars`
+      : "";
+    return `- ${label}: ${status} | raw ${raw} | injected ${injected}${profileLimit}`;
   });
 
   const sandboxLine = `Sandbox: mode=${report.sandbox?.mode ?? "unknown"} sandboxed=${report.sandbox?.sandboxed ?? false}`;
@@ -283,36 +559,31 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
   const skillNames = [...new Set(report.skills.entries.map((s) => s.name))];
   const toolNames = report.tools.entries.map((t) => t.name);
   const formatNameList = (names: string[], cap: number) =>
-    names.length <= cap
-      ? names.join(", ")
-      : `${names.slice(0, cap).join(", ")}, … (+${names.length - cap} more)`;
+    names.length === 0
+      ? "(none)"
+      : names.length <= cap
+        ? names.join(", ")
+        : `${names.slice(0, cap).join(", ")}, … (+${names.length - cap} more)`;
   const skillsLine = `Skills list (system prompt text): ${formatCharsAndTokens(report.skills.promptChars)} (${skillNames.length} skills)`;
-  const skillsNamesLine = skillNames.length
-    ? `Skills: ${formatNameList(skillNames, 20)}`
-    : "Skills: (none)";
-  const toolsNamesLine = toolNames.length
-    ? `Tools: ${formatNameList(toolNames, 30)}`
-    : "Tools: (none)";
-  const systemPromptLine = `System prompt (${report.source}): ${formatCharsAndTokens(report.systemPrompt.chars)} (Project Context ${formatCharsAndTokens(report.systemPrompt.projectContextChars)})`;
+  const skillsNamesLine = `Skills: ${formatNameList(skillNames, 20)}`;
+  const toolsNamesLine = `Tools: ${formatNameList(toolNames, 30)}`;
+  const estimatedChars = report.systemPrompt.estimatedChars;
+  const systemPromptLine = `System prompt (${report.source}): ${formatCharsAndTokens(report.systemPrompt.chars)} (Project Context ${formatCharsAndTokens(report.systemPrompt.projectContextChars)}${estimatedChars ? `; estimated ${formatCharsAndTokens(estimatedChars)}` : ""})`;
   const workspaceLabel = report.workspaceDir ?? params.workspaceDir;
   const sessionAgentId = resolveContextReportAgentId(params);
   const bootstrapMaxChars =
-    typeof report.bootstrapMaxChars === "number" &&
-    Number.isFinite(report.bootstrapMaxChars) &&
-    report.bootstrapMaxChars > 0
-      ? report.bootstrapMaxChars
-      : resolveBootstrapMaxChars(params.cfg, sessionAgentId);
+    asPositiveFiniteNumber(report.bootstrapMaxChars) ??
+    resolveBootstrapMaxChars(params.cfg, sessionAgentId);
   const bootstrapTotalMaxChars =
-    typeof report.bootstrapTotalMaxChars === "number" &&
-    Number.isFinite(report.bootstrapTotalMaxChars) &&
-    report.bootstrapTotalMaxChars > 0
-      ? report.bootstrapTotalMaxChars
-      : resolveBootstrapTotalMaxChars(params.cfg, sessionAgentId);
+    asPositiveFiniteNumber(report.bootstrapTotalMaxChars) ??
+    resolveBootstrapTotalMaxChars(params.cfg, sessionAgentId);
   const bootstrapMaxLabel = `${formatInt(bootstrapMaxChars)} chars`;
   const bootstrapTotalLabel = `${formatInt(bootstrapTotalMaxChars)} chars`;
   const bootstrapAnalysis = analyzeBootstrapBudget({
-    files: report.injectedWorkspaceFiles.filter(
-      (file) => file.injectionStatus !== "native_unverified",
+    files: report.injectedWorkspaceFiles.flatMap((file) =>
+      file.injectionStatus === "native_unverified" || file.injectionStatus === "overridden"
+        ? []
+        : file,
     ),
     bootstrapMaxChars,
     bootstrapTotalMaxChars,
@@ -328,37 +599,32 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
     perFile > 0 ? `${perFile} file(s) exceeded max/file` : null,
     total > 0 ? `${total} file(s) hit max/total` : null,
   ].filter(Boolean);
+  const profileLimited = truncatedBootstrapFiles.some((file) => file.profileBudget);
+  const warningLabel = profileLimited
+    ? "Bootstrap context reached a workspace budget"
+    : "Bootstrap context is over configured limits";
   const bootstrapWarningLines =
     truncatedBootstrapFiles.length > 0
       ? [
-          `⚠ Bootstrap context is over configured limits: ${truncatedBootstrapFiles.length} file(s) truncated (${formatInt(bootstrapAnalysis.totals.rawChars)} raw chars -> ${formatInt(bootstrapAnalysis.totals.injectedChars)} injected chars).`,
+          `⚠ ${warningLabel}: ${truncatedBootstrapFiles.length} file(s) truncated (${formatInt(bootstrapAnalysis.totals.rawChars)} raw chars -> ${formatInt(bootstrapAnalysis.totals.injectedChars)} injected chars).`,
           ...(truncationCauseParts.length ? [`Causes: ${truncationCauseParts.join("; ")}.`] : []),
-          "Tip: increase this agent's `agents.entries.*.bootstrapMaxChars` / `agents.entries.*.bootstrapTotalMaxChars` override, or the matching `agents.defaults.*` fallback, if this truncation is not intentional.",
+          profileLimited
+            ? "Setting either `bootstrapMaxChars` or `bootstrapTotalMaxChars` explicitly replaces the profile workspace budget."
+            : "Tip: increase this agent's `agents.entries.*.bootstrapMaxChars` / `agents.entries.*.bootstrapTotalMaxChars` override, or the matching `agents.defaults.*` fallback, if this truncation is not intentional.",
         ]
       : [];
-  const hasNativeUnverifiedFiles = report.injectedWorkspaceFiles.some(
-    (file) => file.injectionStatus === "native_unverified",
-  );
-  const nativeUnverifiedWarningLines = hasNativeUnverifiedFiles
-    ? [
-        "⚠ Native Codex project instructions are unverified: Codex applies one aggregate root-to-CWD byte budget, and app-server does not report exact per-file retained bytes, so later AGENTS.md files can be partial.",
-        "Keep earlier/root files concise and read the relevant scoped file directly if guidance appears missing.",
-      ]
-    : [];
-
   const contextWindowLabel = session.contextTokens != null ? formatInt(session.contextTokens) : "?";
-  const totalsLine =
-    cachedContextUsageTokens != null
-      ? `Session tokens (cached): ${formatInt(cachedContextUsageTokens)} total / ctx=${contextWindowLabel}`
-      : `Session tokens (cached): unknown / ctx=${contextWindowLabel}`;
-  const sharedContextLines = [
+  const totalsLine = `Session tokens (cached): ${cachedContextUsageTokens != null ? `${formatInt(cachedContextUsageTokens)} total` : "unknown"} / ctx=${contextWindowLabel}`;
+  const detailed = sub === "detail" || sub === "deep";
+  const lines = [
+    detailed ? "🧠 Context breakdown (detailed)" : "🧠 Context breakdown",
     `Workspace: ${workspaceLabel}`,
     `Bootstrap max/file: ${bootstrapMaxLabel}`,
     `Bootstrap max/total: ${bootstrapTotalLabel}`,
     sandboxLine,
     systemPromptLine,
+    ...formatModelProfile(report, detailed),
     ...(bootstrapWarningLines.length ? ["", ...bootstrapWarningLines] : []),
-    ...(nativeUnverifiedWarningLines.length ? ["", ...nativeUnverifiedWarningLines] : []),
     "",
     "Injected workspace files:",
     ...fileLines,
@@ -367,18 +633,16 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
     skillsNamesLine,
   ];
 
-  if (sub === "detail" || sub === "deep") {
+  if (detailed) {
     const perSkill = formatListTop(
       report.skills.entries.map((s) => ({ name: s.name, value: s.blockChars })),
-      30,
+      "skills",
     );
     const perToolSchema = formatListTop(
       report.tools.entries.map((t) => ({ name: t.name, value: t.schemaChars })),
-      30,
     );
     const perToolSummary = formatListTop(
       report.tools.entries.map((t) => ({ name: t.name, value: t.summaryChars })),
-      30,
     );
     const toolPropsLines = report.tools.entries
       .filter((t) => t.propertiesCount != null)
@@ -386,8 +650,6 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
       .slice(0, 30)
       .map((t) => `- ${t.name}: ${t.propertiesCount} params`);
 
-    // `systemPrompt.chars` already includes injected files, skills, and tool-list text.
-    // Add only tool schemas here so the tracked estimate stays disjoint.
     const currentTurnChars = report.currentTurn
       ? report.currentTurn.promptChars + report.currentTurn.runtimeContextChars
       : 0;
@@ -413,50 +675,35 @@ export async function buildContextReply(params: HandleCommandsParams): Promise<R
       targetSessionEntry,
     );
 
-    return {
-      text: [
-        "🧠 Context breakdown (detailed)",
-        ...sharedContextLines,
-        ...(perSkill.lines.length ? ["Top skills (prompt entry size):", ...perSkill.lines] : []),
-        ...(perSkill.omitted ? [`… (+${perSkill.omitted} more skills)`] : []),
-        "",
-        toolListLine,
-        toolSchemaLine,
-        toolsNamesLine,
-        "Top tools (schema size):",
-        ...perToolSchema.lines,
-        ...(perToolSchema.omitted ? [`… (+${perToolSchema.omitted} more tools)`] : []),
-        "",
-        "Top tools (summary text size):",
-        ...perToolSummary.lines,
-        ...(perToolSummary.omitted ? [`… (+${perToolSummary.omitted} more tools)`] : []),
-        ...(toolPropsLines.length ? ["", "Tools (param count):", ...toolPropsLines] : []),
-        "",
-        trackedPromptLine,
-        actualContextLine,
-        ...(overheadLine ? [overheadLine] : []),
-        ...transcriptCompactabilityLines,
-        "",
-        totalsLine,
-        "",
-        "Inline shortcut: a command token inside normal text (e.g. “hey /status”) that runs immediately (allowlisted senders only) and is stripped before the model sees the remaining message.",
-      ]
-        .filter(Boolean)
-        .join("\n"),
-    };
-  }
-
-  return {
-    text: [
-      "🧠 Context breakdown",
-      ...sharedContextLines,
+    lines.push(
+      ...(perSkill.length ? ["Top skills (prompt entry size):", ...perSkill] : []),
+      "",
       toolListLine,
       toolSchemaLine,
       toolsNamesLine,
+      "Top tools (schema size):",
+      ...perToolSchema,
       "",
-      totalsLine,
+      "Top tools (summary text size):",
+      ...perToolSummary,
+      ...(toolPropsLines.length ? ["", "Tools (param count):", ...toolPropsLines] : []),
       "",
-      "Inline shortcut: a command token inside normal text (e.g. “hey /status”) that runs immediately (allowlisted senders only) and is stripped before the model sees the remaining message.",
-    ].join("\n"),
+      trackedPromptLine,
+      actualContextLine,
+      ...(overheadLine ? [overheadLine] : []),
+      ...transcriptCompactabilityLines,
+    );
+  } else {
+    lines.push(toolListLine, toolSchemaLine, toolsNamesLine);
+  }
+
+  lines.push(
+    "",
+    totalsLine,
+    "",
+    "Inline shortcut: a command token inside normal text (e.g. “hey /status”) that runs immediately (allowlisted senders only) and is stripped before the model sees the remaining message.",
+  );
+  return {
+    text: (detailed ? lines.filter(Boolean) : lines).join("\n"),
   };
 }

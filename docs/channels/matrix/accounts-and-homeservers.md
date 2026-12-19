@@ -89,7 +89,7 @@ Mapping updates read the existing account data before writing. If that read fail
 
 - When OpenClaw promotes a single-account config to multi-account during repair or setup, it preserves the existing named account if one exists or `defaultAccount` already points at one. Only Matrix auth/bootstrap keys move into the promoted account; shared delivery-policy keys stay at the top level.
 
-See [Configuration reference](/gateway/config-channels#multi-account-all-channels) for the shared multi-account pattern.
+See the [shared account schema](/gateway/config-channels/shared-policies#multi-account-all-channels) for the keys and inheritance rules every channel shares.
 
 ## Private/LAN homeservers
 
@@ -149,7 +149,10 @@ Matrix accepts these target forms anywhere OpenClaw asks for a room or user targ
 - Rooms: `!room:server`, `room:!room:server`, or `matrix:room:!room:server` (room version 12+ room IDs have no `:server` suffix — `!room`, `room:!room`, `matrix:room:!room` — and are accepted the same way)
 - Aliases: `#alias:server`, `channel:#alias:server`, or `matrix:channel:#alias:server`
 
-Matrix room IDs are case-sensitive. Use the exact room ID casing from Matrix when configuring explicit delivery targets, cron jobs, bindings, or allowlists. OpenClaw keeps internal session keys canonical for storage, so those lowercase keys are not a reliable source for Matrix delivery IDs.
+Matrix room IDs are case-sensitive. Use the exact room ID casing from Matrix when configuring explicit delivery targets, cron jobs, bindings, or allowlists. OpenClaw normalizes internal session keys to lowercase for storage, so those lowercase keys are not a reliable source for Matrix delivery IDs.
+
+After a room rename, subsequent agent turns use the updated room name without a Gateway restart.
+Room-ID-based routing and access policy remain unchanged.
 
 Config-backed peer and group listings use the selected account's allowlists and
 configured rooms without loading stored Matrix credentials.

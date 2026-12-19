@@ -1,4 +1,3 @@
-/** Deterministic lookup helpers for plugin-registered cloud-worker providers. */
 import { normalizeCapabilityProviderId } from "./provider-registry-shared.js";
 import type { PluginRegistry } from "./registry-types.js";
 import type { WorkerProvider } from "./types.js";
@@ -6,7 +5,6 @@ import type { WorkerProvider } from "./types.js";
 type WorkerProviderRegistryView = Pick<PluginRegistry, "workerProviders">;
 type WorkerProviderValidation = { ok: true; id: string } | { ok: false; message: string };
 
-/** Validates the provider methods, normalized id, and manifest ownership contract. */
 export function validateWorkerProviderContract(
   provider: WorkerProvider,
   declaredIds: readonly string[],
@@ -17,7 +15,19 @@ export function validateWorkerProviderContract(
   if (missingMethod) {
     return { ok: false, message: `worker provider registration missing method: ${missingMethod}` };
   }
-  for (const method of ["renew", "maintain", "prepareProvision", "listMachineOptions"] as const) {
+  for (const method of [
+    "renew",
+    "maintain",
+    "prepareProvision",
+    "resolveNodeRuntimeTarget",
+    "listMachineOptions",
+    "runSetupCommand",
+    "refreshPreparedProject",
+    "resolvePreparedRepositorySnapshot",
+    "listPreparedRepositorySnapshots",
+    "resumeNode",
+    "setRetainedState",
+  ] as const) {
     if (provider[method] !== undefined && typeof provider[method] !== "function") {
       return { ok: false, message: `worker provider registration ${method} must be a function` };
     }
@@ -29,6 +39,15 @@ export function validateWorkerProviderContract(
     return {
       ok: false,
       message: "worker provider registration provisionBeforeInstallation must be a boolean",
+    };
+  }
+  if (
+    provider.supportsResourceReceipts !== undefined &&
+    (typeof provider.supportsResourceReceipts !== "boolean" || !provider.supportsResourceReceipts)
+  ) {
+    return {
+      ok: false,
+      message: "worker provider registration supportsResourceReceipts must be true",
     };
   }
   const executionModes = provider.supportedExecutionModes;
@@ -64,7 +83,6 @@ export function validateWorkerProviderContract(
     ? { ok: true, id }
     : { ok: false, message: `plugin must declare contracts.workerProviders for provider: ${id}` };
 }
-/** Resolves one provider by its normalized manifest capability id. */
 export function resolveWorkerProvider(
   registry: WorkerProviderRegistryView,
   providerId: string,

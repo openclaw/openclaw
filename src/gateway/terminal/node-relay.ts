@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { NODE_DUPLEX_INVOKE_IDLE_TIMEOUT_MS } from "../../infra/node-commands.js";
 import { BoundedBuffer } from "../../shared/bounded-buffer.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -19,14 +20,10 @@ function parseExit(result: NodeInvokeResult): TerminalBackendExit {
     const raw =
       result.payloadJSON ??
       (result.payload === undefined ? undefined : JSON.stringify(result.payload));
-    if (!raw) {
+    const record = raw ? asOptionalRecord(JSON.parse(raw)) : undefined;
+    if (!record) {
       return { exitCode: 0 };
     }
-    const value = JSON.parse(raw) as unknown;
-    if (!value || typeof value !== "object" || Array.isArray(value)) {
-      return { exitCode: 0 };
-    }
-    const record = value as Record<string, unknown>;
     return {
       ...(typeof record.exitCode === "number" ? { exitCode: record.exitCode } : {}),
       ...(typeof record.signal === "number" ? { signal: record.signal } : {}),
@@ -76,7 +73,6 @@ export async function createNodeRelayBackend(params: {
         if (dataCallback) {
           dataCallback(chunk);
         } else {
-          // Registration should be immediate, but bound this gap; repaint recovers after drops.
           pendingData.push(chunk);
         }
       },
@@ -93,8 +89,6 @@ export async function createNodeRelayBackend(params: {
       }
       return exit;
     });
-  // Pairing-generation validation is asynchronous. Open only after the exact
-  // admitted connection is dispatch-ready; a pre-dispatch failure wins instead.
   const activeInvokeId = await Promise.race([
     dispatchReady.promise,
     result.then((exit) => {
@@ -106,7 +100,6 @@ export async function createNodeRelayBackend(params: {
     write(data) {
       for (let offset = 0; offset < data.length;) {
         const head = data.slice(offset, offset + DATA_INPUT_CHUNK_BYTES);
-        // Slice the original string because UTF-8 encoding normalizes lone surrogates.
         const chunk = head.slice(0, truncateUtf8Prefix(head, DATA_INPUT_CHUNK_BYTES).length);
         send({ kind: "data", data: chunk });
         offset += chunk.length;
@@ -115,8 +108,6 @@ export async function createNodeRelayBackend(params: {
     resize(cols, rows) {
       send({ kind: "resize", cols, rows });
     },
-    // Node host pauses its PTY around each awaited progress write; this relay
-    // has no local PTY or transport-level pause operation to control.
     pause() {},
     resume() {},
     kill() {

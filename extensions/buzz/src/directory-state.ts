@@ -11,8 +11,6 @@ import { buildBuzzTarget, parseBuzzTarget } from "./target.js";
 export const BUZZ_PROFILE_KIND = 0;
 export const BUZZ_ROOM_METADATA_KIND = 39_000;
 export const BUZZ_PROFILE_QUERY_CHUNK_SIZE = 200;
-// Ten live profile subscriptions is the normal process-local ceiling. The bus
-// lowers it near the relay subscription limit; omitted profiles keep stable IDs.
 const DEFAULT_BUZZ_DIRECTORY_PROFILE_LIMIT = 2_000;
 
 const HEX_PUBLIC_KEY_PATTERN = /^[0-9a-f]{64}$/u;
@@ -120,11 +118,7 @@ export class BuzzDirectoryState {
     this.#publicKey = params.publicKey.trim().toLowerCase();
     this.#fallbackProfileName = params.fallbackProfileName.trim() || "OpenClaw";
     this.#configuredRoomIds = new Set(params.channelIds.map(parseBuzzTarget));
-    const requestedProfileLimit = params.profileLimit ?? DEFAULT_BUZZ_DIRECTORY_PROFILE_LIMIT;
-    this.#profileLimit =
-      Number.isFinite(requestedProfileLimit) && requestedProfileLimit >= 0
-        ? Math.floor(requestedProfileLimit)
-        : DEFAULT_BUZZ_DIRECTORY_PROFILE_LIMIT;
+    this.#profileLimit = params.profileLimit ?? DEFAULT_BUZZ_DIRECTORY_PROFILE_LIMIT;
     if (this.#profileLimit > 0) {
       this.#profilePublicKeys.add(this.#publicKey);
     }

@@ -1,8 +1,8 @@
-// Register native mocks before migration modules load.
 // oxfmt-ignore
 import {
   closeCredentialReader,
   nativeCredentialReaderStart,
+  credentialReaderRequest,
   credentialStorage,
   createCodexFixture,
   createConfigRuntime,
@@ -24,7 +24,7 @@ import {
 import type { MigrationProviderContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
   updateAuthProfileStoreWithLock,
-  upsertAuthProfile,
+  upsertAuthProfileAsync,
   type OAuthCredential,
 } from "openclaw/plugin-sdk/provider-auth";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -45,8 +45,18 @@ function importContext(
   return makeContext({ ...fixture, source: fixture.codexHome, includeSecrets: true, ...options });
 }
 
+function readCredentials(credentialKind?: "api_key" | "oauth") {
+  return readCodexCliCredentialsAsync({
+    codexHome: fixture.codexHome,
+    credentialKind,
+    allowKeychainPrompt: true,
+  });
+}
+
 async function writeAuth(auth: Record<string, unknown>) {
-  await writeFile(path.join(fixture.codexHome, "auth.json"), JSON.stringify(auth));
+  const contents = JSON.stringify(auth);
+  await writeFile(path.join(fixture.codexHome, "auth.json"), contents);
+  return contents;
 }
 
 async function createOAuthImport(accountId: string, email = "codex@example.test") {
@@ -54,14 +64,7 @@ async function createOAuthImport(accountId: string, email = "codex@example.test"
     "https://api.openai.com/auth": { chatgpt_account_id: accountId, chatgpt_plan_type: "plus" },
     "https://api.openai.com/profile": { email },
   });
-  await writeAuth({
-    auth_mode: "chatgpt",
-    tokens: {
-      access_token: accessToken,
-      refresh_token: "fixture-refresh",
-      account_id: accountId,
-    },
-  });
+  await writeOAuth(accessToken, accountId, "fixture-refresh");
   const configState: MigrationProviderContext["config"] = {
     agents: { defaults: { workspace: fixture.workspaceDir } },
   };
@@ -97,17 +100,15 @@ function nativeToken(accountId = "native-account", userId = "native-user", exp =
   });
 }
 
-async function writeOAuth(
+function writeOAuth(
   access = nativeToken(),
   accountId = "native-account",
   refresh = "native-refresh",
 ) {
-  const auth = JSON.stringify({
+  return writeAuth({
     auth_mode: "chatgpt",
     tokens: { access_token: access, refresh_token: refresh, account_id: accountId },
   });
-  await writeFile(path.join(fixture.codexHome, "auth.json"), auth);
-  return auth;
 }
 
 function legacyConfig(): MigrationProviderContext["config"] {
@@ -283,15 +284,7 @@ describe("Codex migration credential inspection and persistence", () => {
       });
       credentialStorage.requiredMode = mode;
 
-      expect(
-        (
-          await readCodexCliCredentialsAsync({
-            codexHome: fixture.codexHome,
-            credentialKind: "api_key",
-            allowKeychainPrompt: true,
-          })
-        )?.apiKey,
-      ).toBeUndefined();
+      expect((await readCredentials("api_key"))?.apiKey).toBeUndefined();
     },
   );
 
@@ -305,16 +298,65 @@ describe("Codex migration credential inspection and persistence", () => {
       });
       credentialStorage.accountType = "chatgpt";
       credentialStorage.accountReadFails = accountReadFails;
-      const credentials = await readCodexCliCredentialsAsync({
-        codexHome: fixture.codexHome,
-        allowKeychainPrompt: true,
-      });
+      const credentials = await readCredentials();
 
       expect(credentials?.apiKey).toBeUndefined();
       expect(credentials?.oauth).toMatchObject({ access, refresh: "fixture-legacy-refresh" });
       expect(nativeCredentialReaderStart).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("imports OAuth after a startup account update invalidates the first read", async () => {
+    const access = nativeToken();
+    await writeOAuth(access);
+    credentialReaderRequest.mockImplementationOnce(() => {
+      credentialStorage.revision++;
+    });
+    const ctx = authContext();
+
+    const plan = await provider.plan(ctx);
+    expect(findItem(plan.items, "auth:openai").status).toBe("planned");
+    const result = await provider.apply(ctx, plan);
+
+    expect(findItem(result.items, "auth:openai").status).toBe("migrated");
+    expect(loadTargetAuthStore(fixture).profiles["openai:account-native-account"]).toMatchObject({
+      access,
+      refresh: "native-refresh",
+    });
+  });
+
+  it("discards credentials when account updates invalidate both reads", async () => {
+    await writeOAuth();
+    credentialReaderRequest.mockImplementation((method) => {
+      if (method === "config/read") {
+        credentialStorage.revision++;
+      }
+    });
+
+    const credentials = await readCredentials();
+
+    expect(credentials).toBeUndefined();
+    expect(
+      credentialReaderRequest.mock.calls.filter(([method]) => method === "config/read"),
+    ).toHaveLength(2);
+    expect(closeCredentialReader).toHaveBeenCalledOnce();
+  });
+
+  it("rereads credentials instead of accepting a displaced same-route snapshot", async () => {
+    await writeAuth({ auth_mode: "apikey", OPENAI_API_KEY: "fixture-old-key" });
+    credentialReaderRequest.mockImplementation(async (method) => {
+      if (method === "account/read" && credentialStorage.revision === 0) {
+        await writeAuth({ auth_mode: "apikey", OPENAI_API_KEY: "fixture-current-key" });
+        credentialStorage.revision++;
+      }
+    });
+
+    const credentials = await readCredentials("api_key");
+
+    expect(credentials).toEqual({
+      apiKey: { type: "api_key", provider: "openai", key: "fixture-current-key" },
+    });
+  });
 
   it("imports auth into the selected agent directory under the effective OpenClaw home", async () => {
     const effectiveHome = path.join(fixture.root, "openclaw-home");
@@ -408,14 +450,7 @@ describe("Codex migration credential inspection and persistence", () => {
       profileId: "openai:account-acct_planned",
       sourceProfileId: "openai:account-acct_planned",
     });
-    await writeAuth({
-      auth_mode: "chatgpt",
-      tokens: {
-        access_token: changedAccessToken,
-        refresh_token: "refresh-changed-token",
-        account_id: "acct_changed",
-      },
-    });
+    await writeOAuth(changedAccessToken, "acct_changed", "refresh-changed-token");
 
     const result = await provider.apply(ctx, plan);
 
@@ -432,7 +467,7 @@ describe("Codex migration credential inspection and persistence", () => {
   it("does not collapse Codex OAuth accounts that share an email", async () => {
     const sharedEmail = "shared@example.com";
     const { accessToken, ctx } = await createOAuthImport("acct_new", sharedEmail);
-    upsertAuthProfile({
+    await upsertAuthProfileAsync({
       agentDir: targetAgentDir(fixture),
       profileId: "openai:account-acct_old",
       credential: {
@@ -494,7 +529,7 @@ describe("Codex migration auth identity and inherited profiles", () => {
       ...oauthProfile(jwt("previous-user"), "previous-refresh", 2_000_000_000_000),
       accountId: "shared-workspace",
     };
-    upsertAuthProfile({
+    await upsertAuthProfileAsync({
       profileId: "openai:account-shared-workspace",
       credential: existing,
       agentDir: targetAgentDir(fixture),
@@ -645,7 +680,7 @@ describe("Codex migration auth identity and inherited profiles", () => {
       details: { profileId: "openai:default" },
     });
     const managed = oauthProfile("managed-access", "managed-refresh");
-    upsertAuthProfile({
+    await upsertAuthProfileAsync({
       profileId: "openai:managed",
       credential: managed,
       agentDir: targetAgentDir(fixture),
@@ -688,7 +723,7 @@ describe("Codex migration auth identity and inherited profiles", () => {
         details: { profileId: "openai:default" },
       });
       const inherited = oauthProfile(nativeToken(accountId, userId), "shared-refresh", expires);
-      upsertAuthProfile({ profileId: "openai:default", credential: inherited });
+      await upsertAuthProfileAsync({ profileId: "openai:default", credential: inherited });
 
       const result = await provider.apply(ctx, plan);
 

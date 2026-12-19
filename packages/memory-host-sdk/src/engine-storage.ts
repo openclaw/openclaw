@@ -1,4 +1,3 @@
-// Real workspace contract for memory engine storage/index helpers.
 export type { MemoryWorkspaceFiles, MemoryWorkspaceWatchRequest } from "./host/workspace-files.js";
 
 export {
@@ -34,6 +33,7 @@ export {
 export {
   formatMemoryIndexRebuildGuidance,
   isAutomaticMemoryEntryEligible,
+  readMemorySearchManagerStatus,
   resolveMemoryIndexIdentityDiagnostic,
   resolveMemoryIndexIdentityReason,
   resolveMemoryIndexSearchDiagnostic,
@@ -45,14 +45,16 @@ export {
   type MemorySearchDeadlineControl,
   type MemorySearchDeadlineControlOptions,
 } from "./host/search-deadline-control.js";
+export type { MemoryCliSearchParams, MemorySearchManager } from "./host/search-manager.types.js";
 export type {
+  MemoryCliSearchResult,
+  MemoryCliSearchOutcome,
   MemoryEmbeddingProbeResult,
   MemoryEntryProvenance,
   MemoryExtraPath,
   MemoryIndexIdentityDiagnostic,
   MemoryIndexIdentityState,
   MemoryProviderStatus,
-  MemorySearchManager,
   MemorySearchRuntimeDebug,
   MemorySearchResult,
   MemorySessionSyncTarget,
@@ -74,7 +76,6 @@ export {
   MEMORY_INDEX_STATE_TABLE,
   MEMORY_INDEX_VECTOR_TABLE,
 } from "./host/memory-schema.js";
-export { loadSqliteVecExtension, loadSqliteVecExtensionFromPath } from "./host/sqlite-vec.js";
 export {
   readCuratedProjectMemoryCandidates,
   readCuratedMemoryTriggerCandidates,

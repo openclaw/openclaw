@@ -144,7 +144,6 @@ describe("ExecApprovalManager timeout expiry publication", () => {
     const decisionSettled = vi.fn();
     void decision.then(decisionSettled, () => undefined);
     void observation.catch(() => undefined);
-    // Completion can re-arm a pending deadline; only its latest host wake is live.
     const deadlines = () => [
       ...new Map(
         timers.filter(({ delayMs }) => delayMs !== 15_000).map((wake) => [wake.atMs, wake]),
@@ -321,14 +320,13 @@ describe("ExecApprovalManager timeout expiry publication", () => {
         await rename(replacement, databaseOptions.path);
         expect((await stat(databaseOptions.path)).ino).not.toBe(original.ino);
       }
-      // A wall-clock rollback leaves a legitimate same-owner verdict possible.
       clock.mockReturnValue(record.createdAtMs + 500);
       let observed: operatorApprovalStore.OperatorApprovalRecord | undefined;
       if (operation === "reconcile") {
         const committed = await operatorApprovalStore.resolveOperatorApproval({
           id: record.id,
           decision: "allow-once",
-          resolver: { kind: "device", id: "fixture" },
+          resolver: { kind: "device", id: "control-ui" },
           expectedKind: "exec",
           runtimeEpoch: manager.runtimeEpoch,
           databaseOptions,
@@ -342,10 +340,10 @@ describe("ExecApprovalManager timeout expiry publication", () => {
       }
       const transition =
         operation === "reconcile"
-          ? manager.reconcileDurableLookup({
-              outcome: "found",
-              record: expectDefined(observed, "observed terminal"),
-            })
+          ? manager.reconcileDurableLookup(
+              { outcome: "found", record: expectDefined(observed, "observed terminal") },
+              "Control UI",
+            )
           : operation === "resolve"
             ? manager.resolve(record.id, "allow-once")
             : manager.forceDenyDetailed(
@@ -383,6 +381,13 @@ describe("ExecApprovalManager timeout expiry publication", () => {
         ).toHaveLength(0);
       } else {
         expect(outcome.ok).toBe(true);
+        if (operation === "reconcile") {
+          expect("value" in outcome ? outcome.value : undefined).toBe(observed);
+          expect(manager.getLiveSnapshot(record.id)).toMatchObject({
+            decision: "allow-once",
+            resolvedBy: "Control UI",
+          });
+        }
         const expectedDecision = operation === "cancel" ? null : "allow-once";
         await expect(fixture.decision).resolves.toBe(expectedDecision);
         await fixture.observation;

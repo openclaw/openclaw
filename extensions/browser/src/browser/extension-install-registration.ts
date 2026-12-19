@@ -1,8 +1,10 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { lstatIfExists } from "openclaw/plugin-sdk/path-existence-runtime";
 import { replaceFileAtomic } from "openclaw/plugin-sdk/security-runtime";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { shellEscape as shellQuote } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
 import { hasExactKeys } from "../../chrome-extension/modules/strict-json.js";
 import {
@@ -23,13 +25,13 @@ import {
   ensurePrivateDirectory,
   generateChromeExtensionIdForPath,
   inspectInstalledCopy,
-  pathInfo,
   stableChromeExtensionDir,
 } from "./extension-install-layout.js";
 import { readPrivateNativeHostFile } from "./extension-native-host-file.js";
 import {
   BROWSER_NATIVE_HOST_DESCRIPTION as NATIVE_HOST_DESCRIPTION,
   BROWSER_NATIVE_HOST_NAME,
+  NATIVE_HOST_MANIFEST_KEYS,
 } from "./extension-native-host.constants.js";
 import { isValidProfileName } from "./profiles.js";
 
@@ -37,10 +39,6 @@ const OWNED_LAUNCHER_MARKER = "# OpenClaw native messaging bootstrap v1";
 
 function nativeMessagingRoot(): string {
   return path.join(resolveInstallStateDir(), "browser", "native-messaging");
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", `'"'"'`)}'`;
 }
 
 export async function resolveNativeHostPath(pluginRoot: string): Promise<string> {
@@ -56,7 +54,7 @@ export async function resolveNativeHostPath(pluginRoot: string): Promise<string>
     cursor = parent;
   }
   for (const candidate of candidates) {
-    if (await pathInfo(candidate)) {
+    if (await lstatIfExists(candidate, "ENOENT")) {
       return await fs.realpath(candidate);
     }
   }
@@ -73,8 +71,6 @@ function versionedLauncherPath(basePath: string, content: string): string {
 }
 
 function expectedExtensionIds(extensionIds: string[]): string[] {
-  // The Store ID also authorizes trusted unpacked builds that preserve it;
-  // it never proves that an arbitrary extension path is OpenClaw-owned.
   return [...new Set([...extensionIds, FOUNDATION_CHROME_WEB_STORE_EXTENSION_ID])].toSorted();
 }
 
@@ -132,7 +128,6 @@ function parseOwnedLauncher(params: {
   if (stateDir === undefined || nodePath === undefined || nativeHostPath === undefined) {
     return undefined;
   }
-  // Decode only shellQuote's words after the entire ownership grammar matches.
   const decode = (value: string) => value.slice(1, -1).replaceAll(`'"'"'`, "'");
   const browserProfile = savedProfile === undefined ? undefined : decode(savedProfile);
   if (browserProfile !== undefined && !isValidProfileName(browserProfile)) {
@@ -149,7 +144,6 @@ function parseOwnedLauncher(params: {
 }
 
 async function assertNativeHostTarget(target: string, accessMode: number): Promise<void> {
-  // Registered targets must not depend on Chrome's working directory.
   if (!path.isAbsolute(target)) {
     throw new Error("native host target must be an absolute path");
   }
@@ -214,7 +208,7 @@ export async function inspectRegistration(
 ): Promise<NativeHostRegistrationStatus> {
   const manifestPath = path.join(root.nativeManifestDir, `${BROWSER_NATIVE_HOST_NAME}.json`);
   const registration = { product: root.product, browser: root.label, manifestPath };
-  if (!(await pathInfo(manifestPath))) {
+  if (!(await lstatIfExists(manifestPath, "ENOENT"))) {
     return {
       ...registration,
       extensionIds: [],
@@ -260,7 +254,7 @@ export async function inspectRegistration(
       ? expectedOriginsForExtensionIds(expectedPathExtensionIds)
       : null;
     if (
-      !hasExactKeys(manifest, ["name", "description", "path", "type", "allowed_origins"]) ||
+      !hasExactKeys(manifest, NATIVE_HOST_MANIFEST_KEYS) ||
       manifest.description !== NATIVE_HOST_DESCRIPTION ||
       manifest.type !== "stdio" ||
       !validOrigins ||
@@ -274,8 +268,6 @@ export async function inspectRegistration(
       ` '--launcher' ${shellQuote(expectedLauncher)}`,
       () => ` '--launcher' ${shellQuote(baseLauncher)}`,
     );
-    // Existing fixed launchers migrate on install. Versioned launchers are immutable;
-    // the manifest rename is the single publication point for a matching pair.
     if (
       expectedLauncher !== baseLauncher &&
       versionedLauncherPath(baseLauncher, canonicalContent) !== expectedLauncher
@@ -291,8 +283,6 @@ export async function inspectRegistration(
     if (!parsedLauncher) {
       throw new Error("native host launcher and manifest origins do not match");
     }
-    // Recover selection only from the verified manifest/launcher pair. A supported
-    // bundle relocation changes readiness, not ownership or saved selection.
     let issue: string | undefined;
     if (
       expectedPathExtensionIds !== undefined &&
@@ -377,7 +367,6 @@ export async function installRegistration(params: {
     manifestPath,
     pluginRoot: params.pluginRoot,
     extensionIds,
-    // Relocation replaces package targets, never the registered profile/config selection.
     launchContext:
       params.requireCurrentLaunchContext || params.expectedNativeHostPath !== undefined
         ? existing.launchContext
@@ -391,7 +380,7 @@ export async function installRegistration(params: {
     ? { path: existing.launcherPath, content: await fs.readFile(existing.launcherPath, "utf8") }
     : null;
   let createdLauncher = false;
-  if (await pathInfo(launcherPath)) {
+  if (await lstatIfExists(launcherPath, "ENOENT")) {
     await assertOwnedPath(launcherPath, "file");
     const existingLauncher = await fs.readFile(launcherPath, "utf8");
     if (existingLauncher !== launcher.content) {
@@ -443,8 +432,6 @@ export async function installRegistration(params: {
           : undefined,
     });
   } catch (error) {
-    // Remove only this attempt's unreferenced candidate. An ambiguous publication
-    // leaves it intact; the selected manifest remains the dependency authority.
     const observedManifest = await fs
       .readFile(manifestPath, "utf8")
       .catch((readError: unknown) =>
@@ -468,7 +455,6 @@ export async function installRegistration(params: {
   return await inspectRegistration(root, extensionIds);
 }
 
-/** Inspect or refresh existing registrations without reading personal browser profiles. */
 export async function repairChromeExtensionNativeHosts(params: {
   bundledDir: string;
   pluginRoot: string;
@@ -537,8 +523,6 @@ export async function repairChromeExtensionNativeHosts(params: {
         }
       } catch (error) {
         warnings.push(`${root.label} native host repair failed: ${String(error)}`);
-        // Manifest publication owns the cutover. A failed publication keeps its
-        // prior immutable launcher and dependency available for the next repair.
         retained.add(fromNativeHostPath);
         registration = await inspectRegistration(root);
       }
@@ -569,14 +553,12 @@ export async function repairChromeExtensionNativeHosts(params: {
   };
 }
 
-/** Remove only registrations and launchers that carry OpenClaw ownership. */
 export async function uninstallChromeExtensionNativeHosts(
   params: {
     pluginRoot?: string;
     nativeHostExecutable?: string;
     browserProfile?: string;
     removeStore?: boolean;
-    signal?: AbortSignal;
   } = {},
 ): Promise<{ removed: string[]; refused: string[]; manualRequired: boolean }> {
   if (process.platform === "win32") {
@@ -595,16 +577,12 @@ export async function uninstallChromeExtensionNativeHosts(
     if (status.state === "missing") {
       continue;
     }
-    if (status.state !== "owned") {
-      refused.push(status.manifestPath);
-      continue;
-    }
     const launcherPath = status.launcherPath;
-    if (!launcherPath) {
+    if (status.state !== "owned" || !launcherPath) {
       refused.push(status.manifestPath);
       continue;
     }
-    const launcher = await pathInfo(launcherPath);
+    const launcher = await lstatIfExists(launcherPath, "ENOENT");
     if (launcher) {
       await assertOwnedPath(launcherPath, "file");
       if (!(await fs.readFile(launcherPath, "utf8")).includes(OWNED_LAUNCHER_MARKER)) {

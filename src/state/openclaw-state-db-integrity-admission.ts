@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { registerNodeSqliteDisposeCallback } from "../infra/kysely-sync-cache-state.js";
-import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
+import { revokeSqliteDatabaseAdmissions } from "../infra/sqlite-database-admission.js";
 import { stageSqliteTransactionState } from "../infra/sqlite-post-commit.js";
 import { registerSqliteSchemaMutationListener } from "../infra/sqlite-schema-facts.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -9,7 +9,11 @@ import { readTrackedStateDatabaseIdentity } from "./openclaw-state-db-handle.js"
 
 const bindings = resolveGlobalSingleton(
   Symbol.for("openclaw.stateIntegrityBindings"),
-  () => new WeakMap<DatabaseSync, { revision: SharedArrayBuffer; release(): void }>(),
+  () =>
+    new WeakMap<
+      DatabaseSync,
+      { revision: SharedArrayBuffer; lifetimeRevision: SharedArrayBuffer; release(): void }
+    >(),
 );
 
 export type OpenClawStateIntegrityPolicy = "verify" | "require-proof";
@@ -25,15 +29,15 @@ function invalidate(revision: BigInt64Array): void {
   }
 }
 
-/** Corruption observed in an isolate revokes the exact host proof borrowed by its native handle. */
 export function invalidateOpenClawStateRuntimeIntegrity(database: DatabaseSync): void {
+  revokeSqliteDatabaseAdmissions(database);
   const bound = bindings.get(database);
   if (bound) {
     invalidate(new BigInt64Array(bound.revision));
+    invalidate(new BigInt64Array(bound.lifetimeRevision));
   }
 }
 
-/** Native bindings revoke borrowed proof; the host generation alone owns its lifetime. */
 function bind(database: DatabaseSync, admission: OpenClawStateIntegrityAdmission): void {
   if (bindings.get(database)?.revision === admission.revision) {
     return;
@@ -44,21 +48,23 @@ function bind(database: DatabaseSync, admission: OpenClawStateIntegrityAdmission
   const release = () => {
     unobserve();
     unregister();
-    // Failed rollback can close before its corruption reaches the owner; retain the receipt until GC.
   };
   const unregister = registerNodeSqliteDisposeCallback(database, (reason) => {
     if (reason === "replace") {
       invalidate(revision);
+      invalidate(new BigInt64Array(admission.lifetime.revision));
     }
     release();
   });
-  bindings.set(database, { revision: admission.revision, release });
+  bindings.set(database, {
+    revision: admission.revision,
+    lifetimeRevision: admission.lifetime.revision,
+    release,
+  });
 }
 
-/** Reuse only completed integrity proof; shape and mutable metadata retain their admission owners. */
 export function assertOpenClawStateRuntimeIntegrity(
   database: DatabaseSync,
-  pathname: string,
   schema: { schemaVersion: number; userVersion: number },
   admission?: OpenClawStateIntegrityAdmission,
   policy: OpenClawStateIntegrityPolicy = "verify",
@@ -74,7 +80,6 @@ export function assertOpenClawStateRuntimeIntegrity(
     if (policy === "require-proof") {
       throw new Error("Shared-state reader requires current worker integrity proof");
     }
-    assertSqliteIntegrity(database, pathname);
     return undefined;
   }
   bind(database, admission);
@@ -94,7 +99,6 @@ export function assertOpenClawStateRuntimeIntegrity(
   if (policy === "require-proof") {
     throw new Error("Shared-state reader requires current worker integrity proof");
   }
-  assertSqliteIntegrity(database, pathname);
   const publish = () => {
     if (Atomics.load(revision, 0) === admission.epoch) {
       Atomics.store(proof, 0, metadata);
@@ -102,7 +106,7 @@ export function assertOpenClawStateRuntimeIntegrity(
   };
   return () => {
     if (database.isTransaction) {
-      stageSqliteTransactionState(database, { stage() {}, rollback() {}, commit: publish });
+      stageSqliteTransactionState(database, { commit: publish });
     } else {
       publish();
     }

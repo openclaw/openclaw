@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Adoption pins the external Node path in this shebang; this launcher never updates current.
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -40,7 +39,6 @@ function admitActivation(root, generation) {
   ) {
     throw new Error("immutable activation control requires rollback-journal recovery");
   }
-  // Boot admission never replays a hot journal or creates a control database.
   const db = new DatabaseSync(journal, { readOnly: true });
   const readAdmission = () => {
     db.exec("BEGIN");
@@ -69,7 +67,7 @@ function admitActivation(root, generation) {
       return;
     }
     if (
-      descriptor.version !== 2 ||
+      ![2, 3].includes(descriptor.version) ||
       descriptor.activationEnabled !== true ||
       !recordObject(descriptor.current) ||
       !/^[a-f0-9]{40}$/.test(descriptor.current.sha ?? "") ||
@@ -83,6 +81,16 @@ function admitActivation(root, generation) {
       throw new Error(
         "immutable activation descriptor does not authorize this physical generation",
       );
+    }
+    if (descriptor.version === 3) {
+      const manifestPath = path.join(generation, "package.json");
+      if (fs.statSync(manifestPath).size > 1048576) {
+        throw new Error("immutable bridge manifest exceeds its admission budget");
+      }
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      if (manifest?.openclaw?.immutableInstallDescriptorVersion !== 3) {
+        throw new Error("immutable generation cannot read version-3 control");
+      }
     }
     const row = db
       .prepare(
@@ -200,7 +208,6 @@ try {
     throw new Error("the pinned Node executable does not support execve");
   }
   admitActivation(root, generation);
-  // Both cwd and argv use the selected physical tree, including subsequent lazy imports.
   process.chdir(generation);
   process.execve(
     process.execPath,

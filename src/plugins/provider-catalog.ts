@@ -3,7 +3,6 @@ import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog
 import type {
   ModelCatalogCost,
   ModelCatalogModel,
-  ModelCatalogTieredCost,
   NormalizedModelCatalogRow,
 } from "@openclaw/model-catalog-core/model-catalog-types";
 import {
@@ -18,7 +17,6 @@ import {
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../config/types.models.js";
 import type { ProviderCatalogContext, ProviderCatalogResult, ProviderPlugin } from "./types.js";
 
-/** Finds a provider catalog template entry by normalized provider and template id. */
 export function findCatalogTemplate(params: {
   entries: ReadonlyArray<{ provider: string; id: string }>;
   providerId: string;
@@ -36,7 +34,6 @@ export function findCatalogTemplate(params: {
   return selected;
 }
 
-/** Selects one complete auth result in caller-defined order, including unresolved secret markers. */
 export function resolveFirstProviderCatalogAuth(
   resolveProviderApiKey: ProviderCatalogContext["resolveProviderApiKey"],
   providerIds: readonly string[],
@@ -50,7 +47,6 @@ export function resolveFirstProviderCatalogAuth(
   return undefined;
 }
 
-/** Builds a provider catalog result for providers that share one API key. */
 export async function buildSingleProviderApiKeyCatalog(params: {
   ctx: ProviderCatalogContext;
   providerId: string;
@@ -86,7 +82,6 @@ function countRawManifestCatalogModels(catalog: unknown): number | undefined {
   return Array.isArray(models) ? models.length : undefined;
 }
 
-/** Reads a provider's normalized manifest default as a fully qualified model ref. */
 export function readManifestProviderDefaultModelRef(
   manifest: unknown,
   providerId: string,
@@ -101,45 +96,32 @@ export function readManifestProviderDefaultModelRef(
   return defaultModel ? buildModelCatalogRef(providerId, defaultModel) : undefined;
 }
 
-function cloneManifestCatalogTieredCost(
-  tier: ModelCatalogTieredCost,
-): NonNullable<ModelDefinitionConfig["cost"]["tieredPricing"]>[number] {
-  return {
-    input: tier.input,
-    output: tier.output,
-    cacheRead: tier.cacheRead,
-    cacheWrite: tier.cacheWrite,
-    range: tier.range.length === 1 ? [tier.range[0]] : [tier.range[0], tier.range[1]],
-  };
-}
-
 function cloneManifestCatalogCost(cost: ModelCatalogCost): ModelDefinitionConfig["cost"] {
   return {
     input: cost.input ?? 0,
     output: cost.output ?? 0,
     cacheRead: cost.cacheRead ?? 0,
     cacheWrite: cost.cacheWrite ?? 0,
-    ...(cost.tieredPricing
-      ? { tieredPricing: cost.tieredPricing.map(cloneManifestCatalogTieredCost) }
-      : {}),
+    ...(cost.tieredPricing ? { tieredPricing: cost.tieredPricing } : {}),
   };
 }
 
 function buildManifestCatalogModelInput(
   model: ModelCatalogModel,
-  filterDocument = false,
+  allowEmptyInput = false,
 ): ModelDefinitionConfig["input"] {
-  if (!filterDocument && model.input?.includes("document")) {
+  const input = model.input?.filter((item) => item !== "document");
+  if (!allowEmptyInput && input?.length === 0) {
     throw new Error(
       `Manifest modelCatalog row ${model.id} uses unsupported runtime input document`,
     );
   }
-  return model.input?.filter((item): item is "text" | "image" => item !== "document") ?? ["text"];
+  return input ?? ["text"];
 }
 
 function buildManifestCatalogModel(
   model: ModelCatalogModel,
-  options: { providerId?: string; filterDocument?: boolean } = {},
+  options: { providerId?: string; allowEmptyInput?: boolean } = {},
 ): ModelDefinitionConfig & Pick<ModelCatalogModel, "contextWindows" | "contextWindowDefault"> {
   if (model.contextWindow === undefined) {
     throw new Error(`Manifest modelCatalog row ${model.id} is missing contextWindow`);
@@ -156,7 +138,7 @@ function buildManifestCatalogModel(
     ...(model.api ? { api: model.api } : {}),
     ...(model.baseUrl ? { baseUrl: model.baseUrl } : {}),
     reasoning: model.reasoning ?? false,
-    input: buildManifestCatalogModelInput(model, options.filterDocument),
+    input: buildManifestCatalogModelInput(model, options.allowEmptyInput),
     cost: cloneManifestCatalogCost(model.cost ?? {}),
     contextWindow: model.contextWindow,
     ...(model.contextWindows
@@ -164,6 +146,8 @@ function buildManifestCatalogModel(
       : {}),
     ...(model.contextWindowDefault ? { contextWindowDefault: model.contextWindowDefault } : {}),
     ...(model.contextTokens !== undefined ? { contextTokens: model.contextTokens } : {}),
+    ...(model.parameterCount !== undefined ? { parameterCount: model.parameterCount } : {}),
+    ...(model.family ? { family: model.family } : {}),
     maxTokens: model.maxTokens,
     ...(model.thinkingLevelMap ? { thinkingLevelMap: { ...model.thinkingLevelMap } } : {}),
     ...(model.headers ? { headers: { ...model.headers } } : {}),
@@ -176,14 +160,29 @@ function buildManifestCatalogModel(
   };
 }
 
-/**
- * Converts a plugin manifest modelCatalog provider into runtime provider config.
- */
+export function applyProviderManifestModelDefaults(
+  provider: ModelProviderConfig,
+  defaults: ProviderCatalogContext["manifestModelDefaults"],
+): ModelProviderConfig {
+  if (!defaults?.models.length) {
+    return provider;
+  }
+  let changed = false;
+  const models = provider.models.map((model) => {
+    const source = defaults.models.find((row) => row.id === model.id);
+    if (!source) {
+      return model;
+    }
+    changed = true;
+    return { ...model, compat: { ...model.compat, ...source.compat } };
+  });
+  return changed ? { ...provider, models } : provider;
+}
+
 export function buildManifestModelProviderConfig(params: {
-  /** Provider id that owns the manifest catalog rows. */
   providerId: string;
-  /** Raw manifest modelCatalog provider block to normalize into runtime config. */
   catalog: unknown;
+  manifestModelDefaults?: ProviderCatalogContext["manifestModelDefaults"];
 }): ModelProviderConfig {
   const catalog = normalizeModelCatalog(
     { providers: { [params.providerId]: params.catalog } },
@@ -199,17 +198,22 @@ export function buildManifestModelProviderConfig(params: {
   if (rawModelCount !== undefined && rawModelCount !== catalog.models.length) {
     throw new Error(`Invalid modelCatalog.providers.${params.providerId}.models`);
   }
-  return {
-    baseUrl: catalog.baseUrl,
-    ...(catalog.api ? { api: catalog.api } : {}),
-    ...(catalog.headers ? { headers: { ...catalog.headers } } : {}),
-    models: catalog.models.map((model) =>
-      buildManifestCatalogModel(model, { providerId: params.providerId }),
-    ),
-  };
+  return applyProviderManifestModelDefaults(
+    {
+      baseUrl: catalog.baseUrl,
+      ...(catalog.api ? { api: catalog.api } : {}),
+      ...(catalog.headers ? { headers: { ...catalog.headers } } : {}),
+      models: catalog.models.map((model) =>
+        buildManifestCatalogModel(
+          catalog.family && !model.family ? { ...model, family: catalog.family } : model,
+          { providerId: params.providerId },
+        ),
+      ),
+    },
+    params.manifestModelDefaults,
+  );
 }
 
-/** Builds runtime provider config from planner-normalized manifest rows. */
 export function buildEffectiveManifestProviderConfig(
   rows: readonly NormalizedModelCatalogRow[],
 ): ModelProviderConfig | undefined {
@@ -220,7 +224,7 @@ export function buildEffectiveManifestProviderConfig(
   const models = rows.flatMap((row) =>
     !row.contextWindow || !row.maxTokens
       ? []
-      : [buildManifestCatalogModel(row, { filterDocument: true })],
+      : [buildManifestCatalogModel(row, { allowEmptyInput: true })],
   );
   return models.length > 0 ? { baseUrl: firstRow.baseUrl, api: firstRow.api, models } : undefined;
 }
@@ -239,7 +243,6 @@ export type ManifestProviderCatalogEntry = {
   buildProvider: () => ModelProviderConfig;
 };
 
-/** Projects an ordered family of manifest catalogs into static provider and model surfaces. */
 export function buildManifestProviderCatalogFamily(params: {
   surfaces: readonly ManifestProviderCatalogSurface[];
   docsPath?: string;
@@ -266,7 +269,9 @@ export function buildManifestProviderCatalogFamily(params: {
     auth: [],
     staticCatalog: {
       order: "simple",
-      run: async () => ({ provider: buildProvider() }),
+      run: async (ctx) => ({
+        provider: applyProviderManifestModelDefaults(buildProvider(), ctx.manifestModelDefaults),
+      }),
     },
   }));
 
@@ -285,6 +290,8 @@ export function buildManifestProviderCatalogFamily(params: {
           reasoning: entry.reasoning,
           input: [...entry.input],
           contextWindow: entry.contextWindow,
+          ...(entry.parameterCount !== undefined ? { parameterCount: entry.parameterCount } : {}),
+          ...(entry.family ? { family: entry.family } : {}),
         })),
       ),
   };

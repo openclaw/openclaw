@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import type { DatabaseSync } from "node:sqlite";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import type { EngineConnection } from "../../infra/sql-connection.js";
 import {
   createSqliteAuditRecordKernel,
   prepareSqliteAuditRecord,
@@ -8,7 +8,6 @@ import {
 } from "../../infra/sqlite-audit-record.kernel.js";
 import type { DB as OpenClawStateKyselyDatabase } from "../../state/openclaw-state-db.generated.js";
 import type { CronQuarantinedJob, QuarantinedCronConfigJob } from "../types-shared.js";
-import { cronStoreKey } from "./key.js";
 
 type CronQuarantineDatabase = Pick<OpenClawStateKyselyDatabase, "diagnostic_events">;
 
@@ -18,7 +17,7 @@ export type CronQuarantineRegistration = {
 };
 
 function cronQuarantineScope(storePath: string): string {
-  return `cron.quarantine:${cronStoreKey(storePath)}`;
+  return `cron.quarantine:${storePath}`;
 }
 
 function cronQuarantineEntryKey(entry: QuarantinedCronConfigJob): string {
@@ -39,7 +38,7 @@ export function prepareCronQuarantineRegistration(params: {
   entries: readonly (QuarantinedCronConfigJob | CronQuarantinedJob)[];
   nowMs: number;
 }): CronQuarantineRegistration {
-  const storeKey = cronStoreKey(params.storePath);
+  const storeKey = params.storePath;
   const scope = cronQuarantineScope(storeKey);
   const records = params.entries.map((entry) => {
     const quarantinedAtMs = "quarantinedAtMs" in entry ? entry.quarantinedAtMs : params.nowMs;
@@ -52,9 +51,8 @@ export function prepareCronQuarantineRegistration(params: {
   return { storeKey, records };
 }
 
-/** The caller owns the complete synchronous transaction, including other Cron changes. */
 export function registerCronQuarantineInDatabase(
-  database: DatabaseSync,
+  database: EngineConnection,
   input: CronQuarantineRegistration,
 ): void {
   if (input.records.length === 0) {
@@ -62,14 +60,12 @@ export function registerCronQuarantineInDatabase(
   }
   createSqliteAuditRecordKernel<CronQuarantinedJob>(database, {
     scope: cronQuarantineScope(input.storeKey),
-    // Quarantine contains recoverable operator jobs, not disposable audit history.
     maxEntries: Number.MAX_SAFE_INTEGER,
   }).registerLegacyMany(input.records);
 }
 
-/** Deletes quarantine rows inside the caller-owned SQLite transaction. */
 export function deleteCronQuarantinedJobsFromDatabase(params: {
-  database: DatabaseSync;
+  database: EngineConnection;
   storePath: string;
   entries: readonly (QuarantinedCronConfigJob | CronQuarantinedJob)[];
 }): void {
@@ -89,7 +85,7 @@ export function deleteCronQuarantinedJobsFromDatabase(params: {
 }
 
 export function readCronQuarantinedJobsInDatabase(
-  database: DatabaseSync,
+  database: EngineConnection,
   storeKey: string,
 ): CronQuarantinedJob[] {
   return executeSqliteQuerySync(

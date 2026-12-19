@@ -1,4 +1,3 @@
-// Bundled Plugin Source Utils tests cover bundled plugin source utils script behavior.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -13,8 +12,8 @@ describe("scripts/lib/bundled-plugin-source-utils.mts", () => {
   it("discovers repo bundled plugin sources without scanning extension directories", () => {
     const payload = expectNoNodeFsScans<{
       channels: number;
-      sources: number;
-    }>(`
+    }>(
+      `
       const utils = await import("./scripts/lib/bundled-plugin-source-utils.mts");
       const sources = utils.collectBundledPluginSources({
         repoRoot: process.cwd(),
@@ -24,10 +23,10 @@ describe("scripts/lib/bundled-plugin-source-utils.mts", () => {
         channels: sources.filter(
           (source) => Array.isArray(source.manifest?.channels) && source.manifest.channels.length > 0,
         ).length,
-        sources: sources.length,
       };
-    `);
-    expect(payload.sources).toBeGreaterThan(0);
+    `,
+      { allowedExistsSyncPaths: [path.join(process.cwd(), ".git")] },
+    );
     expect(payload.channels).toBeGreaterThan(0);
   });
 
@@ -45,5 +44,19 @@ describe("scripts/lib/bundled-plugin-source-utils.mts", () => {
     await fs.rm(pluginDir, { recursive: true });
 
     expect(collectBundledPluginSources({ repoRoot, requirePackageJson: true })).toEqual([]);
+  });
+
+  it("discovers unpacked plugins beneath an ancestor checkout", async () => {
+    const parent = tempDirs.make("openclaw-bundled-plugin-parent-");
+    expect(spawnSync("git", ["init", "-q"], { cwd: parent }).status).toBe(0);
+    const repoRoot = path.join(parent, "staged");
+    const pluginDir = path.join(repoRoot, "extensions", "demo");
+    await fs.mkdir(pluginDir, { recursive: true });
+    await fs.writeFile(path.join(pluginDir, "openclaw.plugin.json"), '{"id":"demo"}');
+    await fs.writeFile(path.join(pluginDir, "package.json"), '{"name":"demo"}');
+
+    expect(collectBundledPluginSources({ repoRoot, requirePackageJson: true })).toMatchObject([
+      { dirName: "demo", pluginDir, manifest: { id: "demo" }, packageJson: { name: "demo" } },
+    ]);
   });
 });

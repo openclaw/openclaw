@@ -23,11 +23,9 @@ export function getTelegramTokenHelpLines(): string[] {
     t("wizard.telegram.tokenHelpOpenBotFather"),
     t("wizard.telegram.tokenHelpNewBot"),
     t("wizard.telegram.tokenHelpCopyToken"),
-    // Telegram's documented BotFather Mini App deep link (core.telegram.org/bots/features);
-    // web-based alternative to the /newbot chat flow, also works on web.telegram.org.
     t("wizard.telegram.tokenHelpWebApp", { url: "https://t.me/BotFather?startapp" }),
     t("wizard.telegram.tokenEnvTip"),
-    t("wizard.channels.docs", { link: formatDocsLink("/telegram") }),
+    t("wizard.channels.docs", { link: formatDocsLink("/channels/telegram") }),
     t("wizard.telegram.website", { url: "https://openclaw.ai" }),
   ];
 }
@@ -39,7 +37,7 @@ export function getTelegramUserIdHelpLines(): string[] {
     }),
     t("wizard.telegram.userIdHelpGetUpdates"),
     t("wizard.telegram.userIdHelpThirdParty"),
-    t("wizard.channels.docs", { link: formatDocsLink("/telegram") }),
+    t("wizard.channels.docs", { link: formatDocsLink("/channels/telegram") }),
     t("wizard.telegram.website", { url: "https://openclaw.ai" }),
   ];
 }
@@ -70,16 +68,24 @@ export async function promptTelegramAllowFromForAccount(params: {
     parseId: parseTelegramAllowFromId,
     invalidWithoutTokenNote: t("wizard.telegram.allowFromInvalid"),
     resolveEntries: async ({ entries }) =>
-      entries.map((entry) => {
-        const id = parseTelegramAllowFromId(entry);
-        return { input: entry, resolved: Boolean(id), id };
+      entries.map((input) => {
+        const id = parseTelegramAllowFromId(input);
+        return { input, resolved: Boolean(id), id };
       }),
   });
+  return applyTelegramAllowFrom(params.cfg, accountId, unique);
+}
+
+export function applyTelegramAllowFrom(
+  cfg: OpenClawConfig,
+  accountId: string,
+  allowFrom: string[],
+) {
   return patchChannelConfigForAccount({
-    cfg: params.cfg,
+    cfg,
     channel,
     accountId,
-    patch: { dmPolicy: "allowlist", allowFrom: unique },
+    patch: { dmPolicy: "allowlist", allowFrom },
     setupSurface: telegramSetupAdapter,
   });
 }

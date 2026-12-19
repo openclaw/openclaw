@@ -1,5 +1,13 @@
 import type { CuaLastFrame } from "./frame.js";
 
+export const CLICK_ACTIONS = {
+  left_click: { button: "left", count: 1 },
+  right_click: { button: "right", count: 1 },
+  middle_click: { button: "middle", count: 1 },
+  double_click: { button: "left", count: 2 },
+  triple_click: { button: "left", count: 3 },
+} as const;
+
 const MODIFIER_ALIASES = new Map<string, string>([
   ["ctrl", "ctrl"],
   ["control", "ctrl"],
@@ -41,10 +49,6 @@ const KEY_ALIASES = new Map<string, string>([
   ["right", "right"],
   ["capslock", "capslock"],
   ["numlock", "numlock"],
-  // Punctuation aliases are intentionally absent: they resolve to characters
-  // whose shift/AltGr state is layout-dependent and dropped by cua-driver, the
-  // same reason single punctuation chars are rejected below. Route them to the
-  // `type` action instead.
 ]);
 
 for (let index = 1; index <= 12; index += 1) {
@@ -57,8 +61,6 @@ function unsupportedKey(message: string): Error {
 
 function modifierAlias(value: string, platform: NodeJS.Platform): string | undefined {
   const normalized = MODIFIER_ALIASES.get(value.toLowerCase());
-  // CUA's macOS backend silently ignores meta; Linux requires that spelling.
-  // Resolve against the provider's platform for both chords and pointer input.
   return platform === "darwin" && normalized === "meta" ? "cmd" : normalized;
 }
 
@@ -77,20 +79,12 @@ export function normalizeModifiers(value: string | undefined, platform: NodeJS.P
   return value?.trim() ? normalizeModifierList(value.split("+"), platform) : [];
 }
 
-function normalizeKey(value: string, platform: NodeJS.Platform): string {
-  const raw = value.trim();
-  if (!raw) {
-    throw unsupportedKey("key chord contains an empty key");
-  }
+function normalizeKey(raw: string, platform: NodeJS.Platform): string {
   const lowered = raw.toLowerCase();
   const named = modifierAlias(lowered, platform) ?? KEY_ALIASES.get(lowered);
   if (named) {
     return named;
   }
-  // CUA Driver's key contract carries a base key, not the layout-specific
-  // shift/AltGr state required for arbitrary characters. ASCII letters remain
-  // valid chord keys (for example ctrl+c); send digits and punctuation through
-  // `type` rather than risk a layout-dependent misfire.
   if (/^[a-z]$/i.test(raw)) {
     return lowered;
   }

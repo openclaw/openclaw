@@ -1,4 +1,3 @@
-// Manages exec approval policy, allowlist entries, and host targeting.
 import {
   resolveExecApprovalsDisplayPath,
   resolveExecApprovalsSocketPath,
@@ -10,7 +9,11 @@ import type {
   ExecApprovalsSnapshot,
 } from "./exec-approvals-core.js";
 import { resolveExecApprovalsFromFileInternal } from "./exec-approvals-resolver.js";
-import { ensureExecApprovalsSnapshot, loadExecApprovals } from "./exec-approvals-store.js";
+import { readExecApprovalsSocket } from "./exec-approvals-socket.js";
+import {
+  ensureExecApprovalsSnapshot,
+  loadExecApprovalsReadOnlyAsync,
+} from "./exec-approvals-store.js";
 import { expandHomePrefix } from "./home-dir.js";
 
 export * from "./exec-approvals-analysis.js";
@@ -22,7 +25,7 @@ export type { AllowAlwaysPattern, ExecAllowlistEntry } from "./exec-approvals.ty
 export type { ExecApprovalsDefaultOverrides } from "./exec-approvals-contracts.js";
 export {
   DEFAULT_EXEC_APPROVAL_ASK_FALLBACK,
-  mergeExecApprovalsSocketDefaults,
+  getLegacyExecApprovalsAgentError,
   normalizeExecApprovalsInternal as normalizeExecApprovals,
   resolveExecApprovalsDisplayPath,
 } from "./exec-approvals-config.js";
@@ -31,7 +34,9 @@ export {
   ensureExecApprovalsSnapshot,
   loadExecApprovals,
   loadExecApprovalsReadOnly,
+  loadExecApprovalsReadOnlyAsync,
   readExecApprovalsSnapshot,
+  readExecApprovalsSnapshotAsync,
   restoreExecApprovalsSnapshotLocked,
   updateExecApprovals,
   withAgentExecApprovalsRemoved,
@@ -42,7 +47,6 @@ export function redactExecApprovals(
 ): Omit<ExecApprovalsSnapshot, "raw"> {
   const { raw: _raw, ...rest } = snapshot;
   const socketPath = snapshot.file.socket?.path?.trim();
-  // Socket connection material is runtime-only; presentation boundaries need only its path.
   return {
     ...rest,
     file: {
@@ -79,7 +83,7 @@ export async function resolveExecApprovalsLocked(
 ): Promise<ExecApprovalsResolved> {
   const filePath = resolveExecApprovalsDisplayPath();
   if (!overrides?.requireSocket) {
-    const file = loadExecApprovals();
+    const file = await loadExecApprovalsReadOnlyAsync();
     const resolved = shapeResolvedExecApprovals({
       file,
       filePath,
@@ -90,7 +94,7 @@ export async function resolveExecApprovalsLocked(
     if (
       (resolved.agent.security === "full" || resolved.agent.security === "deny") &&
       resolved.agent.ask === "off" &&
-      !file.socket?.token?.trim()
+      !(await readExecApprovalsSocket())?.socket_token?.trim()
     ) {
       return resolved;
     }
@@ -124,8 +128,5 @@ export {
   resolveDurableExecApprovalRequirement,
 } from "./exec-approvals-allow-always.js";
 export type { AllowAlwaysPersistenceDecision } from "./exec-approvals-contracts.js";
-export {
-  commitExecAuthorizationLocked,
-  recordAllowlistMatchesUse,
-} from "./exec-approvals-authorization.js";
+export { commitExecAuthorizationLocked } from "./exec-approvals-authorization.js";
 export type { ExecApprovalUsageAuthorization } from "./exec-approvals-authorization.js";

@@ -18,10 +18,6 @@ import type {
 
 type HandlerFn = NonNullable<ReturnType<Extension["handlers"]["get"]>>[number];
 
-/**
- * Create a runtime with throwing stubs for action methods.
- * Runner.bindCore() replaces these with real implementations.
- */
 export function createExtensionRuntime(): ExtensionRuntime {
   const notInitialized = () => {
     throw new Error(
@@ -48,7 +44,6 @@ export function createExtensionRuntime(): ExtensionRuntime {
     getActiveTools: notInitialized,
     getAllTools: notInitialized,
     setActiveTools: notInitialized,
-    // registerTool() is valid during extension load; refresh is only needed post-bind.
     refreshTools: () => {},
     getCommands: notInitialized,
     setModel: () => Promise.reject(new Error("Extension runtime not initialized")),
@@ -62,8 +57,6 @@ export function createExtensionRuntime(): ExtensionRuntime {
         message ??
         "This extension ctx is stale after session replacement or reload. Do not use a captured api or command ctx after ctx.newSession(), ctx.fork(), ctx.switchSession(), or ctx.reload(). For newSession, fork, and switchSession, move post-replacement work into withSession and use the ctx passed to withSession. For reload, do not use the old ctx after await ctx.reload().";
     },
-    // Pre-bind: queue registrations so bindCore() can flush them once the
-    // model registry is available. bindCore() replaces both with direct calls.
     registerProvider: (name, config, extensionPath = "<unknown>") => {
       runtime.pendingProviderRegistrations.push({ name, config, extensionPath });
     },
@@ -77,11 +70,6 @@ export function createExtensionRuntime(): ExtensionRuntime {
   return runtime;
 }
 
-/**
- * Create the ExtensionAPI for an extension.
- * Registration methods write to the extension object.
- * Action methods delegate to the shared runtime.
- */
 function createExtensionAPI(
   extension: Extension,
   runtime: ExtensionRuntime,
@@ -92,8 +80,17 @@ function createExtensionAPI(
     runtime.assertActive();
     return runtime;
   };
+  const persist = async <T>(action: (owner: ExtensionRuntime) => Promise<T> | undefined) => {
+    const owner = activeRuntime();
+    const pending = action(owner);
+    if (!pending) {
+      throw new Error("Extension host must bind worker persistence with bindCoreAsync");
+    }
+    const result = await pending;
+    owner.assertActive();
+    return result;
+  };
   return {
-    // Registration methods - write to extension
     on(event: string, handler: HandlerFn): void {
       runtime.assertActive();
       const list = extension.handlers.get(event) ?? [];
@@ -146,7 +143,6 @@ function createExtensionAPI(
       extension.messageRenderers.set(customType, renderer as MessageRenderer);
     },
 
-    // Flag access - checks extension registered it, reads from runtime
     getFlag(name: string): boolean | string | undefined {
       runtime.assertActive();
       if (!extension.flags.has(name)) {
@@ -161,45 +157,23 @@ function createExtensionAPI(
     sendUserMessage: (content, options) => {
       activeRuntime().sendUserMessage(content, options);
     },
-    // Retained synchronous adapters for third-party extensions until the next SDK major.
     appendEntry: (customType, data) => {
       warnSessionPersistenceDeprecation("ExtensionAPI.appendEntry", "appendEntryAsync");
       activeRuntime().appendEntry(customType, data);
     },
-    appendEntryAsync: async (customType, data) => {
-      const owner = activeRuntime();
-      if (!owner.appendEntryAsync) {
-        throw new Error("Extension host must bind worker persistence with bindCoreAsync");
-      }
-      const id = await owner.appendEntryAsync(customType, data);
-      owner.assertActive();
-      return id;
-    },
+    appendEntryAsync: (customType, data) =>
+      persist((owner) => owner.appendEntryAsync?.(customType, data)),
     setSessionName: (name) => {
       warnSessionPersistenceDeprecation("ExtensionAPI.setSessionName", "setSessionNameAsync");
       activeRuntime().setSessionName(name);
     },
-    setSessionNameAsync: async (name) => {
-      const owner = activeRuntime();
-      if (!owner.setSessionNameAsync) {
-        throw new Error("Extension host must bind worker persistence with bindCoreAsync");
-      }
-      await owner.setSessionNameAsync(name);
-      owner.assertActive();
-    },
+    setSessionNameAsync: (name) => persist((owner) => owner.setSessionNameAsync?.(name)),
     getSessionName: () => activeRuntime().getSessionName(),
     setLabel: (entryId, label) => {
       warnSessionPersistenceDeprecation("ExtensionAPI.setLabel", "setLabelAsync");
       activeRuntime().setLabel(entryId, label);
     },
-    setLabelAsync: async (entryId, label) => {
-      const owner = activeRuntime();
-      if (!owner.setLabelAsync) {
-        throw new Error("Extension host must bind worker persistence with bindCoreAsync");
-      }
-      await owner.setLabelAsync(entryId, label);
-      owner.assertActive();
-    },
+    setLabelAsync: (entryId, label) => persist((owner) => owner.setLabelAsync?.(entryId, label)),
     exec(command: string, args: string[], options?: ExecOptions) {
       runtime.assertActive();
       return execCommand(command, args, options?.cwd ?? cwd, options);

@@ -1,5 +1,13 @@
+import { chatInputOwnerForContext } from "../../app/chat-input-owner.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { readDeletedSessionStartup } from "../../app/deleted-session-startup.ts";
+import { hasModalSurface } from "../../components/overlay-registry.ts";
+import {
+  focusComposerInput,
+  readComposerEditor,
+  selectComposerInput,
+} from "../../lib/composer-input.ts";
+import { listen } from "../../lib/reactive/listener.ts";
 import {
   SESSION_NAVIGATION_INTENT_EVENT,
   type SessionNavigationIntent,
@@ -8,8 +16,13 @@ import {
   areUiSessionKeysEquivalent,
   isUiGlobalSessionKey,
 } from "../../lib/sessions/session-key.ts";
-import { clearPaneSessionHandoff, clearPaneSessionHandoffs } from "./chat-pane-shared.ts";
-import type { ChatPaneElement } from "./route-draft-focus-handoff.ts";
+import { chatPanesWithin } from "./chat-pane-elements.ts";
+import type { ChatPaneElement } from "./chat-pane-elements.ts";
+import {
+  clearPaneSessionHandoff,
+  clearPaneSessionHandoffs,
+  focusChatComposerFromKeydown,
+} from "./chat-pane-shared.ts";
 import type { ChatSplitLayout, ChatSplitPane } from "./split-layout-types.ts";
 import { findPane, visiblePanesOf } from "./split-layout.ts";
 
@@ -18,7 +31,6 @@ export const QUEUED_EDIT_RETENTION_CHANGE_EVENT = "openclaw:queued-edit-retentio
 const RETAINED_SESSIONS_PER_PANE = 3;
 const SESSION_NAVIGATION_PREVIEW_TIMEOUT_MS = 5_000;
 
-type RetentionHost = HTMLElement & { requestUpdate(): unknown };
 type RetentionBindings = {
   context: () => ApplicationContext | undefined;
   presented: () => boolean;
@@ -30,17 +42,27 @@ type RetentionBindings = {
 };
 
 export class ChatPageRetainedSessions {
+  private render?: () => void;
   private readonly sessionsByPane = new Map<string, Map<string, number>>();
   private readonly unbound = new Set<string>();
   private pendingAtFocus = new WeakSet<AbortController>();
   private preview: (SessionNavigationIntent & { href: string; paneId: string }) | null = null;
   private previewFrame: number | undefined;
   private previewTimer: number | undefined;
+  private finishTyping?: () => (() => void) | undefined;
+  private stopEvents: (() => void)[] = [];
 
   constructor(
-    private readonly host: RetentionHost,
+    private readonly host: HTMLElement,
     private readonly bindings: RetentionBindings,
   ) {}
+
+  subscribe(listener: () => void): () => void {
+    this.render = listener;
+    return () => {
+      this.render = undefined;
+    };
+  }
 
   get unboundPaneIds(): ReadonlySet<string> {
     return this.unbound;
@@ -86,26 +108,26 @@ export class ChatPageRetainedSessions {
   }
 
   connect(): void {
-    this.host.addEventListener(QUEUED_EDIT_RETENTION_CHANGE_EVENT, this.refreshRetention);
-    window.addEventListener("popstate", this.cancelPreview);
-    window.addEventListener(SESSION_NAVIGATION_INTENT_EVENT, this.handleNavigationIntent);
+    this.stopEvents = [
+      listen(this.host, QUEUED_EDIT_RETENTION_CHANGE_EVENT, this.refreshRetention),
+      listen(window, "popstate", this.cancelPreview),
+      listen(window, SESSION_NAVIGATION_INTENT_EVENT, this.handleNavigationIntent),
+    ];
   }
 
   disconnect(): void {
-    // Pane disconnects stage their scoped composer packages for a later chat
-    // remount. Only an explicit pane/session close is terminal.
     this.sessionsByPane.clear();
     this.unbound.clear();
     this.pendingAtFocus = new WeakSet();
-    this.host.removeEventListener(QUEUED_EDIT_RETENTION_CHANGE_EVENT, this.refreshRetention);
-    window.removeEventListener("popstate", this.cancelPreview);
-    window.removeEventListener(SESSION_NAVIGATION_INTENT_EVENT, this.handleNavigationIntent);
+    this.stopEvents.splice(0).forEach((stop) => stop());
     this.cancelPreview();
   }
 
-  private readonly refreshRetention = () => {
-    this.host.requestUpdate();
-  };
+  private publish(): void {
+    this.render?.();
+  }
+
+  private readonly refreshRetention = () => this.publish();
 
   suspend(): void {
     this.cancelPreview();
@@ -113,8 +135,101 @@ export class ChatPageRetainedSessions {
 
   settleRoute(): void {
     if (this.preview) {
+      const apply = this.finishTyping?.();
+      this.finishTyping = undefined;
       this.cancelPreview();
+      apply?.();
     }
+  }
+
+  private captureTyping(paneId: string, key: string) {
+    const pane = this.findPane(paneId, key);
+    const input = pane?.composerElement;
+    if (!pane || !input) {
+      return undefined;
+    }
+    const ownsInput = () => {
+      const context = this.bindings.context();
+      return (
+        this.bindings.presented() &&
+        this.bindings.layout().activePaneId === paneId &&
+        (!context || chatInputOwnerForContext(context).current === "page") &&
+        pane.composerElement === input &&
+        input.isConnected &&
+        !input.disabled &&
+        !input.readOnly
+      );
+    };
+    let field: HTMLTextAreaElement | undefined;
+    let edited = false;
+    const { value, selectionStart: start, selectionEnd: end } = input;
+    const stop = listen(
+      document,
+      "keydown",
+      (event) => {
+        if (event.key.length !== 1 || !ownsInput()) {
+          return;
+        }
+        if (!field) {
+          field = document.createElement("textarea");
+          field.tabIndex = -1;
+          field.ariaLabel = input.ariaLabel ?? input.placeholder;
+          field.style.cssText = "position:fixed;opacity:0;pointer-events:none";
+          if (input.maxLength >= 0) {
+            field.maxLength = Math.max(0, input.maxLength - value.length + end - start);
+          }
+          this.host.append(field);
+          listen(
+            field,
+            "input",
+            () => {
+              edited = true;
+            },
+            { once: true },
+          );
+        }
+        focusChatComposerFromKeydown(this.host, event, field);
+      },
+      true,
+    );
+    return () => {
+      stop();
+      const draft = field;
+      if (!draft) {
+        return undefined;
+      }
+      const focused = document.activeElement === draft;
+      draft.remove();
+      return () => {
+        if (
+          !edited ||
+          this.preview ||
+          !ownsInput() ||
+          !pane.presented ||
+          (pane.routeFace ?? "chat") !== "chat" ||
+          input.value !== value ||
+          this.findPane(paneId, key) !== pane
+        ) {
+          return;
+        }
+        const editor = readComposerEditor(input);
+        if (editor) {
+          editor.replace(draft.value, start, end);
+        } else {
+          input.setRangeText(draft.value, start, end, "end");
+          input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+        }
+        if (focused && document.activeElement === document.body && !hasModalSurface(document)) {
+          focusComposerInput(input, { preventScroll: true });
+          selectComposerInput(
+            input,
+            start + draft.selectionStart,
+            start + draft.selectionEnd,
+            draft.selectionDirection,
+          );
+        }
+      };
+    };
   }
 
   retain(panes: readonly ChatSplitPane[]): ReadonlyMap<string, readonly (string | undefined)[]> {
@@ -133,14 +248,33 @@ export class ChatPageRetainedSessions {
     return new Map(bound.map((pane) => [pane.id, this.retainPane(pane)]));
   }
 
+  retainProvisional(
+    panes: readonly ChatSplitPane[],
+  ): ReadonlyMap<string, readonly (string | undefined)[]> {
+    return new Map(
+      panes.map((pane) => {
+        const slots: (string | undefined)[] = Array.from(
+          { length: RETAINED_SESSIONS_PER_PANE },
+          () => undefined,
+        );
+        for (const [key, slot] of this.sessionsByPane.get(pane.id) ?? []) {
+          slots[slot] = key;
+        }
+        if (!slots.some((key) => key && areUiSessionKeysEquivalent(key, pane.sessionKey))) {
+          const emptySlot = slots.indexOf(undefined);
+          slots[emptySlot < 0 ? slots.length : emptySlot] = pane.sessionKey;
+        }
+        return [pane.id, slots];
+      }),
+    );
+  }
+
   private retainPane(pane: ChatSplitPane): (string | undefined)[] {
     let retained = this.sessionsByPane.get(pane.id);
     if (!retained) {
       retained = new Map();
       this.sessionsByPane.set(pane.id, retained);
     }
-    // Map order owns eviction recency; fixed slots keep surviving panes from
-    // disconnecting when Lit removes or moves a sibling.
     const slots: (string | undefined)[] = Array.from(
       { length: RETAINED_SESSIONS_PER_PANE },
       () => undefined,
@@ -165,8 +299,6 @@ export class ChatPageRetainedSessions {
           retained.delete(evictedKey);
           slot = evictedSlot;
         } else {
-          // Unsaved corrections keep custody; ordinary navigation can use an
-          // overflow slot until an edit resolves rather than discarding work.
           slot = slots.length;
         }
       }
@@ -185,7 +317,6 @@ export class ChatPageRetainedSessions {
       retained.delete(key);
       slots[retainedSlot] = undefined;
     }
-    // Only trim empty tail slots: moving survivors would remount their panes.
     while (slots.length > RETAINED_SESSIONS_PER_PANE && slots.at(-1) === undefined) {
       slots.pop();
     }
@@ -193,9 +324,7 @@ export class ChatPageRetainedSessions {
   }
 
   discardPane(paneId: string): void {
-    // Retire every mounted presentation before clearing its handoff so a delayed
-    // disconnect cannot restage attachments under a later reused logical pane id.
-    for (const pane of this.host.querySelectorAll<ChatPaneElement>("openclaw-chat-pane")) {
+    for (const pane of chatPanesWithin(this.host)) {
       if (pane.paneId === paneId) {
         pane.discardStagedAttachments?.();
       }
@@ -217,7 +346,7 @@ export class ChatPageRetainedSessions {
   ): void => {
     const context = this.bindings.context();
     if (context && readDeletedSessionStartup(context, sessionKey)) {
-      this.host.requestUpdate();
+      this.publish();
       return;
     }
     const deletedPane = this.findPane(paneId, sessionKey);
@@ -243,12 +372,12 @@ export class ChatPageRetainedSessions {
     if (selectedSessionKey && areUiSessionKeysEquivalent(selectedSessionKey, sessionKey)) {
       this.bindings.selectReplacement(paneId, sessionKey, replacementSessionKey);
     } else {
-      this.host.requestUpdate();
+      this.publish();
     }
   };
 
   findPane(paneId: string, sessionKey: string): ChatPaneElement | undefined {
-    return [...this.host.querySelectorAll<ChatPaneElement>("openclaw-chat-pane")].find(
+    return chatPanesWithin(this.host).find(
       (pane) =>
         pane.paneId === paneId && areUiSessionKeysEquivalent(pane.sessionKey ?? "", sessionKey),
     );
@@ -258,9 +387,6 @@ export class ChatPageRetainedSessions {
     if (!(event instanceof CustomEvent)) {
       return;
     }
-    // A committed preview can still be waiting for route data after history
-    // advances. New navigation retires it even when this page no longer owns
-    // the URL and cannot preview the replacement itself.
     this.cancelPreview();
     if (!this.bindings.presented()) {
       return;
@@ -291,14 +417,12 @@ export class ChatPageRetainedSessions {
     if (
       !activePane ||
       !retainedKey ||
-      this.findPane(activePane.id, retainedKey)?.routeFace !== intent.face ||
+      (this.findPane(activePane.id, retainedKey)?.routeFace ?? "chat") !== intent.face ||
       areUiSessionKeysEquivalent(activePane.sessionKey, retainedKey)
     ) {
       return;
     }
     this.present(activePane.id, retainedKey, true);
-    // The route remains authoritative for semantic/global ownership. Both
-    // presentations stay inert until it settles; only visual ownership moves.
     const preview = {
       ...intent,
       href: window.location.href,
@@ -306,6 +430,9 @@ export class ChatPageRetainedSessions {
       sessionKey: retainedKey,
     };
     this.preview = preview;
+    if (preview.face === "chat") {
+      this.finishTyping = this.captureTyping(activePane.id, retainedKey);
+    }
     this.previewFrame = requestAnimationFrame(() => {
       if (this.preview !== preview) {
         return;
@@ -314,7 +441,7 @@ export class ChatPageRetainedSessions {
         this.previewFrame = undefined;
         if (
           this.preview === preview &&
-          (window.location.href !== preview.href || !preview.commit())
+          (!this.host.isConnected || window.location.href !== preview.href || !preview.commit())
         ) {
           this.cancelPreview();
         }
@@ -331,7 +458,7 @@ export class ChatPageRetainedSessions {
     const visible = visiblePanesOf(this.bindings.layout(), this.bindings.narrow()).some(
       (pane) => pane.id === paneId,
     );
-    for (const pane of this.host.querySelectorAll<ChatPaneElement>("openclaw-chat-pane")) {
+    for (const pane of chatPanesWithin(this.host)) {
       if (pane.paneId !== paneId) {
         continue;
       }
@@ -349,7 +476,9 @@ export class ChatPageRetainedSessions {
     }
   }
 
-  private clearPreviewWork(): void {
+  private readonly cancelPreview = () => {
+    const layout = this.bindings.layout();
+    const paneId = this.preview?.paneId ?? layout.activePaneId;
     if (this.previewFrame !== undefined) {
       cancelAnimationFrame(this.previewFrame);
       this.previewFrame = undefined;
@@ -358,15 +487,9 @@ export class ChatPageRetainedSessions {
       window.clearTimeout(this.previewTimer);
       this.previewTimer = undefined;
     }
-  }
-
-  private readonly cancelPreview = () => {
-    const layout = this.bindings.layout();
-    const paneId = this.preview?.paneId ?? layout.activePaneId;
-    this.clearPreviewWork();
     this.preview = null;
-    // A commit can focus another split. Restore the pane whose presentation
-    // this preview changed using its current authoritative selection.
+    this.finishTyping?.();
+    this.finishTyping = undefined;
     const pane = findPane(layout, paneId)?.pane;
     if (pane) {
       this.present(pane.id, pane.sessionKey);

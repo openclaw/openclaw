@@ -15,15 +15,12 @@ function writeResponse(response) {
   process.stdout.write(`${JSON.stringify(response)}\n`);
 }
 
-function parseRequest(input) {
+function parseRequestIds(input) {
   const parsed = JSON.parse(input);
   if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.ids)) {
     throw new Error("invalid exec SecretRef request");
   }
-  return {
-    protocolVersion: 1,
-    ids: parsed.ids.filter((id) => typeof id === "string" && id.length > 0),
-  };
+  return parsed.ids.filter((id) => typeof id === "string" && id.length > 0);
 }
 
 function normalizeVaultAddress() {
@@ -142,9 +139,7 @@ async function readVaultErrorPayload(response) {
   if (Number.isFinite(contentLength) && contentLength > VAULT_ERROR_BODY_MAX_BYTES) {
     try {
       await response.body?.cancel();
-    } catch {
-      // The fetch timeout still owns a stuck or failed cancellation.
-    }
+    } catch {}
     return undefined;
   }
   const reader = response.body?.getReader();
@@ -164,9 +159,7 @@ async function readVaultErrorPayload(response) {
     if (bytesRead > VAULT_ERROR_BODY_MAX_BYTES) {
       try {
         await reader.cancel();
-      } catch {
-        // The fetch timeout still owns a stuck or failed cancellation.
-      }
+      } catch {}
       return undefined;
     }
     text += decoder.decode(value, { stream: true });
@@ -300,8 +293,6 @@ async function classifyVaultClientToken(baseUrl, vaultToken) {
   if (response.status === 401 || isInvalidVaultTokenPayload(payload)) {
     return "invalid";
   }
-  // Token introspection is advisory. Preserve the concrete per-id ACL failures
-  // when this probe is denied, unavailable, or otherwise inconclusive.
   return "unknown";
 }
 
@@ -362,8 +353,6 @@ async function resolveFromVault(ids) {
   if (ids.length === 0) {
     return response;
   }
-  // Address and authentication are provider-wide. Let those failures terminate the
-  // subprocess so OpenClaw fans one provider diagnostic out to every affected owner.
   const baseUrl = normalizeVaultAddress();
   const vaultToken = await resolveVaultClientToken(baseUrl);
   const results = await Promise.all(
@@ -382,8 +371,6 @@ async function resolveFromVault(ids) {
   );
   const providerFailures = results.filter((result) => result.providerFailure);
   const firstProviderFailure = providerFailures[0];
-  // A batch-wide outage is provider-scoped only when every requested read failed that way.
-  // Mixed results retain their values and per-id failures instead of misclassifying all owners.
   if (firstProviderFailure && providerFailures.length === results.length) {
     throw firstProviderFailure.error;
   }
@@ -406,8 +393,8 @@ async function resolveFromVault(ids) {
 
 async function main() {
   const input = await consumeText(process.stdin.setEncoding("utf8"));
-  const request = parseRequest(input);
-  writeResponse(await resolveFromVault(request.ids));
+  const ids = parseRequestIds(input);
+  writeResponse(await resolveFromVault(ids));
 }
 
 /** @param {unknown} error */

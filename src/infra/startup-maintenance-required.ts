@@ -13,10 +13,6 @@ const maintenanceReasons = {
   "legacy-session-store": "session store migration",
 } as const;
 
-export function isStartupMaintenanceKind(value: unknown): value is keyof typeof maintenanceReasons {
-  return typeof value === "string" && Object.hasOwn(maintenanceReasons, value);
-}
-
 export class StartupMaintenanceRequiredError extends Error {
   readonly code = GATEWAY_STARTUP_MAINTENANCE_REQUIRED_REASON;
 
@@ -41,6 +37,5 @@ export function findStartupMaintenanceRequiredError(
     (candidate): candidate is StartupMaintenanceRequiredError =>
       candidate instanceof StartupMaintenanceRequiredError,
   );
-  // A repairable failure must not hide a database this build cannot open.
   return failures.find((failure) => failure.kind === "newer-schema") ?? failures[0];
 }

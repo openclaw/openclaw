@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { formatErrorMessage, toStringifiedError } from "openclaw/plugin-sdk/error-runtime";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
   QaBusEditMessageInput,
@@ -70,7 +70,6 @@ export async function waitForQaTransportAccountReady(
               .join(", ")}`
           : `no ${params.channel} accounts reported`;
 
-      // Connected sockets can still be unauthenticated or identity-blocked.
       if (
         account?.running === true &&
         account.connected === true &&
@@ -93,7 +92,7 @@ export async function waitForQaTransportAccountReady(
     [
       `timed out after ${timeoutMs}ms waiting for ${params.channel} ready`,
       `last status: ${lastAccountStatus}`,
-      ...(lastProbeError ? [`last probe error: ${lastProbeError}`] : []),
+      ...(lastProbeError ? [`last check error: ${lastProbeError}`] : []),
     ].join("; "),
   );
 }
@@ -258,6 +257,22 @@ export async function sendQaTransportNativeCommand(
   });
 }
 
+export function createQaPollingErrorState(isStopped: () => boolean) {
+  let failure: Error | undefined;
+  return {
+    capture: (error: unknown) => {
+      if (!isStopped()) {
+        failure = toStringifiedError(error);
+      }
+    },
+    assertHealthy() {
+      if (failure) {
+        throw failure;
+      }
+    },
+  };
+}
+
 export function createQaTransportStateMethods(params: {
   accountId: string;
   state: QaTransportState;
@@ -418,7 +433,6 @@ export async function waitForQaTransportOutboundSequence(params: {
           ({ message }) =>
             message.accountId === params.accountId && message.direction === "outbound",
         );
-      // Failures belong to the account, even when a different conversation has a matching final.
       for (const { kind, message } of ownedEvents) {
         const failureReply =
           kind === "deleted" || message.deleted ? undefined : extractQaFailureReplyText(message);

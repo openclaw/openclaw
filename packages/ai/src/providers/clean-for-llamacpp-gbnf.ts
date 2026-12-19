@@ -1,33 +1,19 @@
 import { isRecord as isSchemaRecord } from "@openclaw/normalization-core/record-coerce";
-import { SCHEMA_MAP_KEYS } from "./tool-schema-refs.js";
+import { SCHEMA_MAP_KEYS, SCHEMA_NESTED_KEYS } from "./schema-walk.js";
+import { inheritToolSchemaTruncation, truncateToolSchemaDepth } from "./tool-schema-depth.js";
 
-/** llama.cpp rejects grammar repetitions whose expanded rule count reaches 2000. */
 export const LLAMACPP_GBNF_MAX_REPETITION_THRESHOLD = 2000;
 
-const SCHEMA_CHILD_KEYS = new Set([
-  "additionalItems",
-  "additionalProperties",
-  "allOf",
-  "anyOf",
-  "contains",
-  "else",
-  "if",
-  "items",
-  "not",
-  "oneOf",
-  "prefixItems",
-  "propertyNames",
-  "then",
-  "unevaluatedItems",
-  "unevaluatedProperties",
-]);
+export function cleanSchemaForLlamacppGbnf(schema: unknown, toolName?: string): unknown {
+  const bounded = truncateToolSchemaDepth(schema, toolName);
+  return inheritToolSchemaTruncation(bounded, cleanSchema(bounded));
+}
 
-/** Removes JSON Schema constraints that llama.cpp cannot compile into GBNF. */
-export function cleanSchemaForLlamacppGbnf(schema: unknown): unknown {
+function cleanSchema(schema: unknown): unknown {
   if (Array.isArray(schema)) {
     let changed = false;
     const entries = schema.map((entry) => {
-      const next = cleanSchemaForLlamacppGbnf(entry);
+      const next = cleanSchema(entry);
       changed ||= next !== entry;
       return next;
     });
@@ -58,7 +44,7 @@ export function cleanSchemaForLlamacppGbnf(schema: unknown): unknown {
       let mapChanged = false;
       next = Object.fromEntries(
         Object.entries(value).map(([childKey, childValue]) => {
-          const cleanedChild = cleanSchemaForLlamacppGbnf(childValue);
+          const cleanedChild = cleanSchema(childValue);
           mapChanged ||= cleanedChild !== childValue;
           return [childKey, cleanedChild];
         }),
@@ -66,8 +52,8 @@ export function cleanSchemaForLlamacppGbnf(schema: unknown): unknown {
       if (!mapChanged) {
         next = value;
       }
-    } else if (SCHEMA_CHILD_KEYS.has(key)) {
-      next = cleanSchemaForLlamacppGbnf(value);
+    } else if (key !== "contentSchema" && SCHEMA_NESTED_KEYS.has(key)) {
+      next = cleanSchema(value);
     }
     cleaned[key] = next;
     changed ||= next !== value;
@@ -99,15 +85,14 @@ function collectSchemaViolations(node: unknown, path: string, violations: string
       for (const [childKey, childValue] of Object.entries(value)) {
         collectSchemaViolations(childValue, `${path}.${key}.${childKey}`, violations);
       }
-    } else if (SCHEMA_CHILD_KEYS.has(key)) {
+    } else if (key !== "contentSchema" && SCHEMA_NESTED_KEYS.has(key)) {
       collectSchemaViolations(value, `${path}.${key}`, violations);
     }
   }
 }
 
-/** Reports schema paths that llama.cpp cannot compile into GBNF. */
 export function findLlamacppGbnfSchemaViolations(schema: unknown, path: string): string[] {
   const violations: string[] = [];
-  collectSchemaViolations(schema, path, violations);
+  collectSchemaViolations(truncateToolSchemaDepth(schema), path, violations);
   return violations;
 }

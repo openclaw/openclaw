@@ -8,7 +8,6 @@ import type {
   OpenClawStateReadOutcome,
 } from "./openclaw-state-read.types.js";
 
-// These awaited fixtures observe Promise settlement; they do not prove blocked-host progress.
 export function observeAsyncFixture<T>(run: () => Promise<T>): RetainedOperation<T> {
   const completion = createRetainedOperation<T>(() => undefined);
   try {
@@ -19,7 +18,6 @@ export function observeAsyncFixture<T>(run: () => Promise<T>): RetainedOperation
   return completion.operation;
 }
 
-// Preparation owns no resource beyond the separately cleaned prepared location.
 export function retainFixturePreparation<T>(preparation: RetainedOperation<T>) {
   const close = createRetainedOperation<void>(() => {
     if (preparation.read().status !== "pending") {
@@ -40,24 +38,23 @@ export function createReadWorkerFixture(
   ) => Promise<OpenClawStateReadOutcome>,
   close: () => Promise<void>,
 ) {
-  const progress = new Set<() => void>();
   return {
     captureOpenClawStateReadSource: () => ({
       createTransport: () => ({
-        startRead: (source: OpenClawStateReadLocation, authority: OpenClawStateReadAuthority) =>
-          observeAsyncFixture(() => read(source, authority)),
-        startValidateFresh: () => observeAsyncFixture(async () => {}),
-        startClose: () => observeAsyncFixture(close),
+        startRead: async (
+          source: OpenClawStateReadLocation,
+          authority: OpenClawStateReadAuthority,
+        ) => {
+          authority.assertCurrent();
+          return await read(source, authority);
+        },
+        startValidateFresh: async (
+          _context: OpenClawStateReadLocation["context"],
+          authority: OpenClawStateReadAuthority,
+        ) => authority.assertCurrent(),
+        startClose: close,
       }),
-      own(service: () => void) {
-        progress.add(service);
-        return () => progress.delete(service);
-      },
-      service() {
-        for (const service of Array.from(progress)) {
-          service();
-        }
-      },
+      own: () => () => {},
     }),
   };
 }

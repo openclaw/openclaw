@@ -23,24 +23,7 @@ import type {
   RedactedIngressMatch,
 } from "./types.js";
 
-function decisiveDecision(params: {
-  admission: ChannelIngressDecision["admission"];
-  decision: ChannelIngressDecision["decision"];
-  gate: AccessGraphGate;
-  gates: AccessGraphGate[];
-}): ChannelIngressDecision {
-  return {
-    admission: params.admission,
-    decision: params.decision,
-    decisiveGateId: params.gate.id,
-    reasonCode: params.gate.reasonCode,
-    graph: { gates: params.gates },
-  };
-}
-
 function routeGates(state: NormalizedIngressState): AccessGraphGate[] {
-  // Route gates run first because a matched route can block dispatch before sender,
-  // command, or mention policy needs to evaluate.
   return state.routeFacts.map((route) => ({
     id: route.id,
     phase: "route",
@@ -53,8 +36,6 @@ function routeGates(state: NormalizedIngressState): AccessGraphGate[] {
 }
 
 function routeSenderEmptyGate(state: NormalizedIngressState): AccessGraphGate | null {
-  // deny-when-empty route sender policy means the route matched but has no sender list to
-  // authorize against, so it becomes an explicit route block.
   const route = state.routeFacts.find(
     (fact) =>
       fact.senderPolicy === "deny-when-empty" &&
@@ -95,8 +76,6 @@ function commandGate(params: {
     };
   }
   const useAccessGroups = command.useAccessGroups ?? true;
-  // Command authorization combines owner and group allowlists after authentication policy so
-  // command control cannot be granted by identifiers the current policy rejects.
   const owner = applyIdentifierAuthenticationPolicy(
     params.state.allowlists.commandOwner,
     params.policy,
@@ -171,16 +150,7 @@ function eventGate(params: {
   if (authMode === "none" || authMode === "route-only") {
     return eventResult(true, "event_authorized");
   }
-  if (authMode === "command") {
-    // Command-auth events, such as button or slash command callbacks, inherit the command gate
-    // result instead of re-checking the sender allowlist.
-    return eventResult(
-      params.commandGate.allowed,
-      params.commandGate.allowed ? "event_authorized" : "event_unauthorized",
-    );
-  }
   if (authMode === "origin-subject") {
-    // Origin-subject mode is used for callbacks tied to a prior message/user identity.
     if (!params.state.event.hasOriginSubject) {
       return eventResult(false, "origin_subject_missing");
     }
@@ -201,10 +171,8 @@ function eventGate(params: {
       },
     };
   }
-  return eventResult(
-    params.senderGate.allowed,
-    params.senderGate.allowed ? "event_authorized" : "event_unauthorized",
-  );
+  const gate = authMode === "command" ? params.commandGate : params.senderGate;
+  return eventResult(gate.allowed, gate.allowed ? "event_authorized" : "event_unauthorized");
 }
 
 function activationGate(params: {
@@ -258,7 +226,6 @@ function activationGate(params: {
     },
   });
   if (!activation || !mentionFacts) {
-    // Without activation policy or mention facts, sender/event authorization is enough.
     return activationResult({
       shouldSkip: false,
       effectiveWasMentioned:
@@ -289,17 +256,26 @@ export function decideChannelIngress(
   policy: ChannelIngressPolicyInput,
 ): ChannelIngressDecision {
   const gates: AccessGraphGate[] = routeGates(state);
+  const decide = (
+    gate: AccessGraphGate,
+    admission: ChannelIngressDecision["admission"],
+    decision: ChannelIngressDecision["decision"],
+  ): ChannelIngressDecision => ({
+    admission,
+    decision,
+    decisiveGateId: gate.id,
+    reasonCode: gate.reasonCode,
+    graph: { gates },
+  });
   const emptyRouteSenderGate = routeSenderEmptyGate(state);
   if (emptyRouteSenderGate) {
     gates.push(emptyRouteSenderGate);
   }
   const routeBlock = gates.find((entry) => entry.effect === "block-dispatch");
   if (routeBlock) {
-    return decisiveDecision({ admission: "drop", decision: "block", gate: routeBlock, gates });
+    return decide(routeBlock, "drop", "block");
   }
 
-  // Some channels want mention gating before sender checks so unmentioned room chatter can
-  // short-circuit without exposing sender allowlist diagnostics.
   const activationBeforeSender =
     policy.activation?.order === "before-sender" && !policy.activation.allowTextCommands
       ? activationGate({
@@ -311,12 +287,7 @@ export function decideChannelIngress(
   if (activationBeforeSender) {
     gates.push(activationBeforeSender);
     if (activationBeforeSender.effect === "skip") {
-      return decisiveDecision({
-        admission: "skip",
-        decision: "allow",
-        gate: activationBeforeSender,
-        gates,
-      });
+      return decide(activationBeforeSender, "skip", "allow");
     }
   }
 
@@ -324,7 +295,6 @@ export function decideChannelIngress(
     state.conversationKind === "direct"
       ? senderGateForDirect({ state, policy })
       : senderGateForGroup({ state, policy });
-  // Event auth mode can relax or tighten how sender gates affect non-message events.
   const eventModeSender = applyEventAuthModeToSenderGate({ state, senderGate: sender });
   gates.push(eventModeSender);
   if (!eventModeSender.allowed) {
@@ -332,19 +302,19 @@ export function decideChannelIngress(
       eventModeSender.reasonCode === "dm_policy_pairing_required" ? "pairing-required" : "drop";
     const decision =
       eventModeSender.reasonCode === "dm_policy_pairing_required" ? "pairing" : "block";
-    return decisiveDecision({ admission, decision, gate: eventModeSender, gates });
+    return decide(eventModeSender, admission, decision);
   }
 
   const command = commandGate({ state, policy });
   gates.push(command);
   if (command.effect === "block-command") {
-    return decisiveDecision({ admission: "drop", decision: "block", gate: command, gates });
+    return decide(command, "drop", "block");
   }
 
   const event = eventGate({ state, policy, senderGate: eventModeSender, commandGate: command });
   gates.push(event);
   if (!event.allowed) {
-    return decisiveDecision({ admission: "drop", decision: "block", gate: event, gates });
+    return decide(event, "drop", "block");
   }
 
   const activation =
@@ -353,7 +323,7 @@ export function decideChannelIngress(
     gates.push(activation);
   }
   if (activation.effect === "skip") {
-    return decisiveDecision({ admission: "skip", decision: "allow", gate: activation, gates });
+    return decide(activation, "skip", "allow");
   }
-  return decisiveDecision({ admission: "dispatch", decision: "allow", gate: activation, gates });
+  return decide(activation, "dispatch", "allow");
 }

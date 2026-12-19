@@ -9,16 +9,25 @@ import {
   validateWorkerInferenceStartParams,
   type WorkerInferenceStartParams,
 } from "../../packages/gateway-protocol/src/schema/worker-inference.js";
+import type { WorkerTurnAdmissionParams } from "../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import { createOperationalRunInstanceRef } from "../agents/admitted-run-context.js";
+import {
+  MISSING_REPLY_NOTICE_TEXT,
+  MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
+} from "../agents/reply-completion.js";
 import * as boundaryFileRead from "../infra/boundary-file-read.js";
 import { prepareSkillBundle } from "../skills/library/bundle.js";
 import { parseWorkerLaunchDescriptor, type WorkerLaunchDescriptor } from "./launch-descriptor.js";
 import { runWorkerDescriptor } from "./worker.runtime.js";
 
 type WorkerPromptFixture = {
-  setup: () => Promise<{
+  setup: (options?: {
+    inferencePlans: Array<"safe-tool" | "empty-terminal" | "silent-text" | "text">;
+    replyExpectation?: "optional" | "result-required";
+  }) => Promise<{
     gateway: {
       inferenceRequests: WorkerInferenceStartParams[];
+      turnAdmissionRequests: WorkerTurnAdmissionParams[];
       liveEventRequests: WorkerLiveEventParams[];
       transcriptRequests: WorkerTranscriptCommitParams[];
       acceptedTranscriptRequests: WorkerTranscriptCommitParams[];
@@ -31,8 +40,105 @@ type WorkerPromptFixture = {
 };
 
 export function registerWorkerPromptTests({ setup, modelRef: MODEL_REF }: WorkerPromptFixture) {
+  it.each([
+    [
+      undefined,
+      "Your turn ended without a final reply.",
+      "If already answered, answer exactly NO_REPLY.",
+    ],
+    ["result-required", "produce the required result now", "NO_REPLY is not allowed"],
+  ] as const)(
+    "finalizes worker tool outcomes for the admitted %s reply expectation",
+    async (replyExpectation, instruction, silence) => {
+      const { gateway, launch } = await setup({
+        inferencePlans: ["safe-tool", "empty-terminal", "text"],
+        ...(replyExpectation ? { replyExpectation } : {}),
+      });
+      await expect(runWorkerDescriptor(launch)).resolves.toMatchObject({ status: "completed" });
+      const finalizationPrompt = JSON.stringify(gateway.inferenceRequests[2]?.context.messages);
+      expect(finalizationPrompt).toContain(instruction);
+      expect(finalizationPrompt).toContain(silence);
+    },
+  );
+
+  it.each([
+    [undefined, ["safe-tool", "silent-text"], "completed", 2],
+    ["result-required", ["safe-tool", "silent-text", "text"], "completed", 3],
+    ["result-required", ["safe-tool", "silent-text", "silent-text"], "failed", 3],
+    ["result-required", ["safe-tool", "silent-text", "empty-terminal"], "failed", 3],
+    [undefined, ["silent-text", "text"], "completed", 1],
+    ["result-required", ["silent-text", "text"], "failed", 1],
+    ["optional", ["safe-tool", "empty-terminal", "text"], "completed", 2],
+  ] as const)(
+    "applies the admitted %s reply expectation to NO_REPLY after settled tools (%j)",
+    async (replyExpectation, plans, status, requests) => {
+      const { gateway, launch } = await setup({
+        inferencePlans: [...plans],
+        ...(replyExpectation ? { replyExpectation } : {}),
+      });
+      const result = await runWorkerDescriptor(launch, { terminalEvidence: true });
+      expect(result.status).toBe(status);
+      expect(gateway.inferenceRequests).toHaveLength(requests);
+      if (status === "failed") {
+        const finishing = gateway.liveEventRequests.at(-1)?.event;
+        const error =
+          finishing?.kind === "lifecycle" && finishing.payload.phase === "finishing"
+            ? finishing.payload.error
+            : undefined;
+        expect([MISSING_REPLY_NOTICE_TEXT, MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT]).toContain(error);
+        expect(result).toHaveProperty(
+          "missingAnswer",
+          error === MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT
+            ? "missing-after-side-effects"
+            : "missing",
+        );
+      }
+    },
+  );
+
+  it("finalizes worker tool outcomes after an empty model response", async () => {
+    const { gateway, launch } = await setup({
+      inferencePlans: ["safe-tool", "empty-terminal", "text"],
+    });
+    await expect(runWorkerDescriptor(launch)).resolves.toMatchObject({ status: "completed" });
+    const messages = gateway.acceptedTranscriptRequests.flatMap((request) => request.messages);
+    expect(messages.find((message) => message.role === "toolResult")).toMatchObject({
+      isError: false,
+    });
+    expect(messages.at(-1)).toMatchObject({
+      role: "assistant",
+      content: [{ type: "text", text: "worker reply" }],
+    });
+    expect(gateway.inferenceRequests).toHaveLength(3);
+    expect(gateway.inferenceRequests[2]?.context.tools ?? []).toEqual([]);
+    expect(messages.filter((message) => message.role === "toolResult")).toHaveLength(1);
+    expect(
+      gateway.liveEventRequests.findLast(({ event }) => event.kind === "assistant"),
+    ).toMatchObject({ event: { payload: { text: "worker reply" } } });
+  });
+
+  it("finalizes worker tool outcomes with a failure after one empty continuation", async () => {
+    const { gateway, launch } = await setup({
+      inferencePlans: ["safe-tool", "empty-terminal", "empty-terminal"],
+    });
+    await expect(runWorkerDescriptor(launch)).resolves.toMatchObject({ status: "failed" });
+    expect(gateway.inferenceRequests).toHaveLength(3);
+    expect(gateway.liveEventRequests.at(-1)).toMatchObject({
+      event: { kind: "lifecycle", payload: { phase: "finishing", error: expect.any(String) } },
+    });
+  });
+
+  it("fails visibly when a worker turn ends empty without a follow-up", async () => {
+    const { gateway, launch } = await setup({ inferencePlans: ["empty-terminal"] });
+    await expect(runWorkerDescriptor(launch)).resolves.toMatchObject({ status: "failed" });
+    expect(gateway.inferenceRequests).toHaveLength(1);
+    expect(gateway.liveEventRequests.at(-1)).toMatchObject({
+      event: { kind: "lifecycle", payload: { phase: "finishing", error: expect.any(String) } },
+    });
+  });
+
   it.each([false, true])(
-    "runs and replays an embedded turn through remote inference (system updates: %s)",
+    "replays an embedded turn without legacy system-update policy (legacy flag: %s)",
     async (inHistorySystemUpdates) => {
       const { gateway, workspaceDir, launch } = await setup();
       await writeFile(path.join(workspaceDir, "AGENTS.md"), "ambient-worker-context", "utf8");
@@ -60,38 +166,45 @@ export function registerWorkerPromptTests({ setup, modelRef: MODEL_REF }: Worker
 
       expect(result.status).toBe("completed");
       expect(gateway.inferenceRequests).toHaveLength(1);
+      expect(gateway.turnAdmissionRequests).toHaveLength(1);
+      expect(gateway.turnAdmissionRequests[0]?.systemPrompt).toBe(
+        gateway.inferenceRequests[0]?.context.systemPrompt,
+      );
+      expect(gateway.applicationOrder.indexOf("admission")).toBeLessThan(
+        gateway.applicationOrder.indexOf("inference"),
+      );
       expect(gateway.inferenceRequests[0]?.modelRef).toEqual(MODEL_REF);
       expect(gateway.inferenceRequests[0]?.context.systemPrompt).toContain(
         "worker-bootstrap-marker",
       );
       const firstCarrier = gateway.inferenceRequests[0]!.context.messages[1];
-      expect(firstCarrier).toMatchObject(
-        inHistorySystemUpdates
-          ? { role: "user", operatorMessage: { turnScoped: true } }
-          : { role: "user", runtimeContext: {} },
-      );
+      expect(firstCarrier).toMatchObject({ role: "user", runtimeContext: {} });
       expect(firstCarrier).not.toHaveProperty("runtimeContextCarrier");
-      expect(firstCarrier?.content).toContain("Active exec sessions:\\nnone");
-      if (!inHistorySystemUpdates) {
-        expect(firstCarrier).not.toHaveProperty("operatorMessage");
-        const inferenceRequest = gateway.inferenceRequests[0]!;
-        expect(
-          validateWorkerInferenceStartParams({
-            ...inferenceRequest,
-            context: {
-              ...inferenceRequest.context,
-              messages: [
-                {
-                  role: "user",
-                  content: "legacy facts",
-                  timestamp: 1,
-                  runtimeContextCarrier: true,
-                },
-              ],
-            },
-          }),
-        ).toBe(false);
-      }
+      expect(firstCarrier?.content).toContain("Active exec sessions at turn start (snapshot):");
+      expect(firstCarrier?.content).toContain(
+        "Scope: exec-tool process sessions only; persistent automations and other background work are not included.",
+      );
+      expect(firstCarrier?.content).toContain(
+        "No active exec-tool sessions in this scope at turn start.",
+      );
+      expect(firstCarrier).not.toHaveProperty("operatorMessage");
+      const inferenceRequest = gateway.inferenceRequests[0]!;
+      expect(
+        validateWorkerInferenceStartParams({
+          ...inferenceRequest,
+          context: {
+            ...inferenceRequest.context,
+            messages: [
+              {
+                role: "user",
+                content: "legacy facts",
+                timestamp: 1,
+                runtimeContextCarrier: true,
+              },
+            ],
+          },
+        }),
+      ).toBe(false);
       expect(gateway.inferenceRequests[0]!.context.messages[0]).not.toHaveProperty(
         "operatorMessage",
       );
@@ -133,10 +246,8 @@ export function registerWorkerPromptTests({ setup, modelRef: MODEL_REF }: Worker
       expect(gateway.transcriptRequests.flatMap((request) => request.messages)[1]).toMatchObject({
         role: "custom",
         display: false,
-        customType: inHistorySystemUpdates ? "openclaw.system-update" : "openclaw.runtime-context",
-        details: inHistorySystemUpdates
-          ? { kind: "runtime-context", turnScoped: true }
-          : { source: "openclaw-runtime-context", runtimeContextCarrier: true },
+        customType: "openclaw.runtime-context",
+        details: { source: "openclaw-runtime-context", runtimeContextCarrier: true },
       });
       const lastTranscript = gateway.transcriptRequests.at(-1);
       expect(result).toMatchObject({
@@ -168,21 +279,14 @@ export function registerWorkerPromptTests({ setup, modelRef: MODEL_REF }: Worker
       );
       expect(gateway.inferenceRequests[1]!.context.systemPrompt).toBe(firstPrompt);
       const retained = gateway.inferenceRequests[1]!.context.messages[1];
-      // The session entry owns the replay timestamp, independently of prompt creation.
       expect(retained).toEqual({
         ...firstCarrier,
         timestamp: next.assignment.initialMessages[1]?.timestamp,
       });
       const currentCarrier = gateway.inferenceRequests[1]!.context.messages.at(-1);
-      expect(currentCarrier).toMatchObject(
-        inHistorySystemUpdates
-          ? { role: "user", operatorMessage: { turnScoped: true } }
-          : { role: "user", runtimeContext: {} },
-      );
+      expect(currentCarrier).toMatchObject({ role: "user", runtimeContext: {} });
       expect(currentCarrier).not.toHaveProperty("runtimeContextCarrier");
-      if (!inHistorySystemUpdates) {
-        expect(currentCarrier).not.toHaveProperty("operatorMessage");
-      }
+      expect(currentCarrier).not.toHaveProperty("operatorMessage");
     },
   );
 

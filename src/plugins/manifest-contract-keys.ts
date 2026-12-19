@@ -1,16 +1,14 @@
-// Parsing, catalog overlays, and capability consent account for the same families.
 export const PLUGIN_MANIFEST_CONTRACT_KEYS = [
-  /** Executor ids implemented by the plugin's code-mode-executor-api artifact. */
   "codeModeExecutors",
-  "embeddedExtensionFactories",
   "agentToolResultMiddleware",
   "trustedToolPolicies",
-  /** Provider ids whose runtime-only auth hooks let overlays load only the owning plugin. */
   "externalAuthProviders",
   "decisionProviders",
   "embeddingProviders",
   "speechProviders",
   "realtimeTranscriptionProviders",
+  "selectDictationOnInstall",
+  "downloadDictationModelOnInstall",
   "realtimeVoiceProviders",
   "mediaUnderstandingProviders",
   "transcriptSourceProviders",
@@ -22,10 +20,24 @@ export const PLUGIN_MANIFEST_CONTRACT_KEYS = [
   "webFetchProviders",
   "webSearchProviders",
   "workerProviders",
+  "workerProfileSuggestions",
   "storageProviders",
-  /** Provider ids whose plugin owns usage auth and snapshot hooks. */
   "usageProviders",
   "migrationProviders",
   "gatewayMethodDispatch",
+  "commandRuntimeCapabilities",
+  "sessionScheduledTurns",
+  "subagentProfiles",
+  "repositoryIntegrations",
+  "conversationAccess",
   "tools",
+] as const;
+
+export const CONVERSATION_ACCESS_SURFACE_ENTRY = "conversationAccess: read";
+
+export const TRANSCRIPT_SOURCE_LOCATOR_FIELDS = [
+  "accountId",
+  "guildId",
+  "channelId",
+  "meetingUrl",
 ] as const;

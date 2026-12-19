@@ -1,4 +1,3 @@
-import type { DatabaseSync } from "node:sqlite";
 import {
   normalizeWorkboardSessionsBoardSpec,
   type WorkboardCard,
@@ -6,14 +5,21 @@ import {
   type WorkboardExecution,
 } from "@openclaw/workboard-contract";
 import {
+  runEngineStoreReadSnapshot,
+  type DatabaseEngineInput,
+} from "openclaw/plugin-sdk/database-engine-worker-runtime";
+import {
+  assertTransactionUsable,
   executeSqliteQueryTakeFirstSync,
   executeSqliteQuerySync,
   getNodeSqliteKysely,
   iterateSqliteQuerySync,
-  runSqliteDeferredTransactionSync,
   runSqliteImmediateTransactionSync,
+  type SqliteWorkerTransactionOptions,
+  type SynchronousSqliteCallback,
   sqliteStringSet,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import { definedFields } from "../record-fields.js";
 import type {
   PersistedWorkboardAttachment,
   PersistedWorkboardBoard,
@@ -24,12 +30,13 @@ import type {
   WorkboardCardStatsAggregate,
   WorkboardKeyedStore,
   WorkboardOwnerClaimResult,
+  WorkboardOwnerSlot,
   WorkboardPersistence,
   WorkboardSubscriptionStore,
 } from "./persistence-types.js";
 import {
   blobToBase64,
-  definedFields,
+  findCardIdsByPrefix,
   jsonValue,
   loadCardChildRows,
   numberValue,
@@ -42,7 +49,8 @@ import {
   type Row,
   type WorkboardCardDatabase,
 } from "./sqlite-store-records.js";
-import { createWorkboardDatabase } from "./sqlite-store-schema.js";
+import { createWorkboardDatabase, type WorkboardSqlConnection } from "./sqlite-store-schema.js";
+import { readSessionLinkedCardIds } from "./sqlite-store-session-links.js";
 import { WorkboardSqliteSessionsBoardStore } from "./sqlite-store-sessions-board.js";
 import { bindNull, insertCard, prepareWorkboardUpsert } from "./sqlite-store-write.js";
 import {
@@ -58,12 +66,23 @@ type SyncStore<T> = {
 export type WorkboardSqliteKernel = {
   [K in keyof WorkboardPersistence]: SyncStore<WorkboardPersistence[K]>;
 } & {
-  dataVersion(this: void): number;
+  assertSettled(this: void): void;
   close(this: void): void;
+  withWriteTransaction<T, CommitResult = void>(
+    operation: SynchronousSqliteCallback<T>,
+    options?: SqliteWorkerTransactionOptions<CommitResult>,
+  ): T;
 };
 
+function keyedEntries<T>(rows: Iterable<Row>, read: (row: Row) => T) {
+  return Array.from(rows, (row) => ({
+    key: requiredString(row, "id"),
+    value: read(row),
+  }));
+}
+
 class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly db: WorkboardSqlConnection) {}
 
   private matchesUpdatedAt(key: string, expectedUpdatedAt: number): boolean {
     const current = executeSqliteQueryTakeFirstSync(
@@ -76,26 +95,14 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
     return current !== undefined && numberValue(current, "updated_at") === expectedUpdatedAt;
   }
 
-  private validatePayload(key: string, value: PersistedWorkboardCard): void {
-    if (value.version !== 1 || value.card.id !== key) {
-      throw new Error("invalid workboard card payload");
-    }
-  }
-
-  register(key: string, value: PersistedWorkboardCard): void {
-    this.validatePayload(key, value);
+  register(_key: string, value: PersistedWorkboardCard): void {
     runSqliteImmediateTransactionSync(this.db, () => insertCard(this.db, value.card));
   }
 
   registerIfAbsent(key: string, value: PersistedWorkboardCard): boolean {
-    this.validatePayload(key, value);
-    return runSqliteImmediateTransactionSync(this.db, () => {
-      if (this.db.prepare("SELECT 1 FROM workboard_cards WHERE id = ?").get(key)) {
-        return false;
-      }
-      insertCard(this.db, value.card);
-      return true;
-    });
+    return runSqliteImmediateTransactionSync(this.db, () =>
+      insertCard(this.db, value.card, { mode: "absent", key }),
+    );
   }
 
   registerIfUpdatedAt(
@@ -103,24 +110,17 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
     value: PersistedWorkboardCard,
     expectedUpdatedAt: number,
   ): boolean {
-    this.validatePayload(key, value);
-    return runSqliteImmediateTransactionSync(this.db, () => {
-      if (!this.matchesUpdatedAt(key, expectedUpdatedAt)) {
-        return false;
-      }
-      insertCard(this.db, value.card);
-      return true;
-    });
+    return runSqliteImmediateTransactionSync(this.db, () =>
+      insertCard(this.db, value.card, { mode: "updated", key, updatedAt: expectedUpdatedAt }),
+    );
   }
 
   claimIfOwnerAvailable(
     key: string,
     value: PersistedWorkboardCard,
     expectedUpdatedAt: number,
-    ownerId: string,
-    now: number,
+    { ownerId, now, limit }: WorkboardOwnerSlot,
   ): WorkboardOwnerClaimResult {
-    this.validatePayload(key, value);
     return runSqliteImmediateTransactionSync(this.db, () => {
       const query = getNodeSqliteKysely<WorkboardCardDatabase>(this.db);
       const current = executeSqliteQueryTakeFirstSync(
@@ -134,8 +134,6 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
       if (!current) {
         return "conflict";
       }
-      // Child records cannot occupy an owner slot. Keep lease and owner decisions
-      // with the shared policy, after SQLite excludes archived and inactive cards.
       const candidates = query
         .selectFrom("workboard_cards")
         .select(["status", "agent_id", "claim_json", "execution_id", "execution_status"])
@@ -148,6 +146,7 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
             eb.and([eb("claim_json", "is not", null), eb("status", "!=", "done")]),
           ]),
         );
+      let ownerActive = 0;
       for (const row of iterateSqliteQuerySync(this.db, candidates)) {
         const card = {
           // SAFETY: insertCard persists WorkboardCard.status; this keeps readCard's required-string boundary.
@@ -162,13 +161,14 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
               }
             : undefined,
         };
-        if (workboardCardConsumesOwnerSlot(card, now) && workboardCardSlotOwner(card) === ownerId) {
+        if (
+          workboardCardConsumesOwnerSlot(card, now) &&
+          workboardCardSlotOwner(card) === ownerId &&
+          ++ownerActive >= limit
+        ) {
           return "owner_busy";
         }
       }
-      // Validate the target's stored tree before replacing it, without decoding
-      // unrelated cards as an incidental prerequisite for claiming this one.
-      readCard(this.db, current);
       insertCard(this.db, value.card);
       return "updated";
     });
@@ -241,7 +241,6 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
               .where("agent_id", "=", scope.agentId)
               .where("status", "=", "done")
               .where("id", "!=", scope.cardId)
-              // Match the stable updated-time sort after the normal card order.
               .orderBy("updated_at", "desc")
               .orderBy("position", "asc")
               .orderBy("created_at", "asc")
@@ -255,9 +254,10 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
   }
 
   entries(scope?: WorkboardCardReadScope): Array<{ key: string; value: PersistedWorkboardCard }> {
-    // Selection and hydration must agree if another connection changes a parent or sibling.
-    return scope?.kind === "worker-context"
-      ? runSqliteDeferredTransactionSync(this.db, () => this.readEntries(scope))
+    return scope?.kind === "worker-context" ||
+      scope?.kind === "session-links" ||
+      (scope?.kind === "page" && scope.sessionKey !== undefined)
+      ? runEngineStoreReadSnapshot(this.db, () => this.readEntries(scope))
       : this.readEntries(scope);
   }
 
@@ -269,10 +269,44 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
       .selectAll()
       .orderBy("created_at", "asc")
       .orderBy("id", "asc");
-    if (scope?.kind === "board") {
+    if (scope?.kind === "page") {
+      if (scope.boardId !== undefined) {
+        query = query.where("board_id", "=", scope.boardId);
+      }
+      if (scope.sessionKey !== undefined) {
+        const ids = readSessionLinkedCardIds(this.db, {
+          kind: "session-links",
+          sessionKey: scope.sessionKey,
+          boardId: scope.boardId,
+        });
+        if (ids.length === 0) {
+          return [];
+        }
+        query = query.where("id", "in", sqliteStringSet(ids));
+      }
+      const after = scope.after;
+      if (after) {
+        query = query.where((eb) =>
+          eb.or([
+            eb("position", ">", after.position),
+            eb.and([eb("position", "=", after.position), eb("created_at", ">", after.createdAt)]),
+            eb.and([
+              eb("position", "=", after.position),
+              eb("created_at", "=", after.createdAt),
+              eb("id", ">", after.id),
+            ]),
+          ]),
+        );
+      }
+      query = query
+        .clearOrderBy()
+        .orderBy("position", "asc")
+        .orderBy("created_at", "asc")
+        .orderBy("id", "asc")
+        .limit(scope.limit);
+    } else if (scope?.kind === "board") {
       query = query.where("board_id", "=", scope.boardId);
     } else if (scope?.kind === "session") {
-      // Empty direct keys decode as absent; execution keys require an execution record.
       query = query.where((eb) =>
         eb.or([
           eb("session_key", "=", scope.sessionKey),
@@ -283,6 +317,12 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
           ]),
         ]),
       );
+    } else if (scope?.kind === "session-links") {
+      const ids = readSessionLinkedCardIds(this.db, scope);
+      if (ids.length === 0) {
+        return [];
+      }
+      query = query.where("id", "in", sqliteStringSet(ids));
     } else if (scope?.kind === "worker-context") {
       const ids = this.workerContextCardIds(scope);
       if (ids.length === 0) {
@@ -294,7 +334,6 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
     if (scope !== undefined && rows.length === 0) {
       return [];
     }
-    // One query per child table for the selected cards instead of one per table per card.
     const preloaded = loadCardChildRows(
       this.db,
       scope === undefined ? undefined : rows.map((row) => requiredString(row, "id")),
@@ -303,6 +342,10 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
       key: requiredString(row, "id"),
       value: { version: 1, card: readCard(this.db, row, preloaded) },
     }));
+  }
+
+  findCardIdsByPrefix(prefix: string): string[] {
+    return findCardIdsByPrefix(this.db, prefix);
   }
 
   listCardStatuses(ids: readonly string[]): Array<{ id: string; status: string }> {
@@ -446,16 +489,13 @@ function readBoard(row: Row): PersistedWorkboardBoard {
 class WorkboardSqliteBoardStore implements SyncStore<WorkboardKeyedStore<PersistedWorkboardBoard>> {
   private readonly rowsQuery;
 
-  constructor(private readonly db: DatabaseSync) {
+  constructor(private readonly db: WorkboardSqlConnection) {
     this.rowsQuery = getNodeSqliteKysely<{ workboard_boards: Row }>(db)
       .selectFrom("workboard_boards")
       .selectAll();
   }
 
   register(key: string, value: PersistedWorkboardBoard): void {
-    if (value.version !== 1 || value.board.id !== key) {
-      throw new Error("invalid workboard board payload");
-    }
     const board = value.board;
     const write = prepareWorkboardUpsert(
       this.db,
@@ -498,7 +538,6 @@ class WorkboardSqliteBoardStore implements SyncStore<WorkboardKeyedStore<Persist
           throw new Error("board kind cannot be changed after creation.");
         }
       }
-      // Existing session specs are changed only by sessionsBoard.update, never an appearance upsert.
       write();
     });
   }
@@ -519,12 +558,9 @@ class WorkboardSqliteBoardStore implements SyncStore<WorkboardKeyedStore<Persist
   }
 
   entries(): Array<{ key: string; value: PersistedWorkboardBoard }> {
-    return Array.from(
+    return keyedEntries(
       iterateSqliteQuerySync(this.db, this.rowsQuery.orderBy("id", "asc")),
-      (row) => ({
-        key: requiredString(row, "id"),
-        value: readBoard(row),
-      }),
+      readBoard,
     );
   }
 }
@@ -561,16 +597,13 @@ function readSubscription(row: Row): PersistedWorkboardNotificationSubscription 
 class WorkboardSqliteSubscriptionStore implements SyncStore<WorkboardSubscriptionStore> {
   private readonly rowsQuery;
 
-  constructor(private readonly db: DatabaseSync) {
+  constructor(private readonly db: WorkboardSqlConnection) {
     this.rowsQuery = getNodeSqliteKysely<{ workboard_notification_subscriptions: Row }>(db)
       .selectFrom("workboard_notification_subscriptions")
       .selectAll();
   }
 
-  register(key: string, value: PersistedWorkboardNotificationSubscription): void {
-    if (value.version !== 1 || value.subscription.id !== key) {
-      throw new Error("invalid workboard notification subscription payload");
-    }
+  register(_key: string, value: PersistedWorkboardNotificationSubscription): void {
     const subscription = value.subscription;
     prepareWorkboardUpsert(this.db, "workboard_notification_subscriptions", {
       id: () => subscription.id,
@@ -611,12 +644,9 @@ class WorkboardSqliteSubscriptionStore implements SyncStore<WorkboardSubscriptio
     if (options.cardId) {
       query = query.where("card_id", "=", options.cardId);
     }
-    return Array.from(
+    return keyedEntries(
       iterateSqliteQuerySync(this.db, query.orderBy("created_at", "asc").orderBy("id", "asc")),
-      (row) => ({
-        key: requiredString(row, "id"),
-        value: readSubscription(row),
-      }),
+      readSubscription,
     );
   }
 }
@@ -634,7 +664,7 @@ class WorkboardSqliteAttachmentStore implements SyncStore<
 > {
   private readonly rowsQuery;
 
-  constructor(private readonly db: DatabaseSync) {
+  constructor(private readonly db: WorkboardSqlConnection) {
     this.rowsQuery = getNodeSqliteKysely<{
       workboard_card_attachments: Row;
       workboard_attachment_blobs: Row;
@@ -645,10 +675,7 @@ class WorkboardSqliteAttachmentStore implements SyncStore<
       .select("b.content");
   }
 
-  register(key: string, value: PersistedWorkboardAttachment): void {
-    if (value.version !== 1 || value.attachment.id !== key) {
-      throw new Error("invalid workboard attachment payload");
-    }
+  register(_key: string, value: PersistedWorkboardAttachment): void {
     const attachment = value.attachment;
     this.db
       .prepare(
@@ -675,16 +702,12 @@ class WorkboardSqliteAttachmentStore implements SyncStore<
   }
 
   entries(): Array<{ key: string; value: PersistedWorkboardAttachment }> {
-    // Decode each BLOB before advancing so the list never retains a second full raw payload copy.
-    return Array.from(
+    return keyedEntries(
       iterateSqliteQuerySync(
         this.db,
         this.rowsQuery.orderBy("a.created_at", "asc").orderBy("a.id", "asc"),
       ),
-      (row) => ({
-        key: requiredString(row, "id"),
-        value: readPersistedAttachment(row),
-      }),
+      readPersistedAttachment,
     );
   }
 }
@@ -692,8 +715,9 @@ class WorkboardSqliteAttachmentStore implements SyncStore<
 export function createWorkboardSqliteKernel(
   dbPath: string,
   retainClose?: (close: () => void) => void,
+  postgresInput?: DatabaseEngineInput,
 ): WorkboardSqliteKernel {
-  const { db, close } = createWorkboardDatabase(dbPath, retainClose);
+  const { db, close } = createWorkboardDatabase(dbPath, retainClose, postgresInput);
   const boards = new WorkboardSqliteBoardStore(db);
   return {
     cards: new WorkboardSqliteCardStore(db),
@@ -701,10 +725,17 @@ export function createWorkboardSqliteKernel(
     sessionsBoard: new WorkboardSqliteSessionsBoardStore(db, boards),
     subscriptions: new WorkboardSqliteSubscriptionStore(db),
     attachments: new WorkboardSqliteAttachmentStore(db),
-    // This connection-local primitive changes only after another connection commits.
-    dataVersion: () =>
-      // SAFETY: PRAGMA data_version always returns one row on an open connection.
-      requiredNumber(db.prepare("PRAGMA data_version").get() as Row, "data_version"),
+    assertSettled() {
+      assertTransactionUsable(db);
+      if (!db.isOpen) {
+        throw new Error("Workboard database is closed");
+      }
+      if (db.isTransaction) {
+        throw new Error("Workboard database left an unsettled transaction");
+      }
+    },
     close,
+    withWriteTransaction: (operation, options) =>
+      runSqliteImmediateTransactionSync(db, operation, options),
   };
 }

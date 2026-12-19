@@ -1,10 +1,12 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { isPidDefinitelyDead } from "../../shared/pid-alive.js";
+import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
 import { runCommandWithTimeout, runExec } from "../exec.js";
 import { runWithSpawnBroker } from "./context.js";
 import { createSpawnBrokerHost, type SpawnBrokerHost } from "./host.js";
+import { supportsSpawnBrokerCommandTransport } from "./pipe.js";
 
-describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
+describe.skipIf(!supportsSpawnBrokerCommandTransport())(
   "independent broker execution deadline",
   () => {
     let host: SpawnBrokerHost;
@@ -15,10 +17,7 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
     afterAll(async () => {
       await host.close();
     });
-    afterEach(() => {
-      vi.useRealTimers();
-      vi.restoreAllMocks();
-    });
+    afterEach(restoreTimersAndMocks);
 
     it.each(["exec", "runner"] as const)(
       "stops %s execution without processing the Gateway watchdog",
@@ -30,7 +29,6 @@ describe.skipIf(process.platform === "win32" || Boolean(process.versions.bun))(
           return remote;
         });
         const controller = new AbortController();
-        // Keep native IPC live while withholding every Gateway timeout callback.
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         const args = ["-e", "process.stdout.write('running');setInterval(()=>{},1000)"];
         const options = { timeoutMs: 200, signal: controller.signal };

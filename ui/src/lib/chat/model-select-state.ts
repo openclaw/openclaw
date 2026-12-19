@@ -1,13 +1,15 @@
+import { normalizeAgentModelRefForConfig } from "../../../../src/config/model-input.js";
 import type {
   FastMode,
   GatewaySessionRow,
+  ModelAuthStatusResult,
   ModelCatalogEntry,
   ModelCatalogResult,
   SessionsListResult,
 } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
 import { registerModelControlsEnglish } from "../../i18n/locales/en-model-controls.ts";
-import { resolveModelRuntimeEntry, type ModelRuntimeEntry } from "../model-runtime-choice.ts";
+import { resolveModelRuntimeEntry } from "../model-runtime-choice.ts";
 import {
   buildCatalogDisplayLookup,
   buildChatModelOptionFromLookup,
@@ -21,12 +23,14 @@ import {
 registerModelControlsEnglish();
 
 type ChatModelSelectStateInput = {
-  activeSession?: GatewaySessionRow;
+  activeSession?: Pick<GatewaySessionRow, "model" | "modelProvider" | "modelOverrideSource">;
   agentDefaultModel?: string;
   chatModelCatalog: ModelCatalogEntry[];
   modelOverrides: Readonly<Record<string, string | null | undefined>>;
   sessionKey: string;
-  sessionsResult: SessionsListResult | null;
+  sessionsResult: {
+    defaults: Partial<Pick<SessionsListResult["defaults"], "model" | "modelProvider">>;
+  } | null;
   modelSelectionPolicy?: ModelCatalogResult["modelSelectionPolicy"];
   catalogRetired?: boolean;
   catalogInitialized?: boolean;
@@ -42,48 +46,36 @@ type ChatModelSelectOption = {
 export type ChatFastModeSelectValue = "" | "on" | "off" | "auto" | "ultrafast";
 
 export type ChatFastModeSelectState = {
-  /** Fast output is effectively enabled (explicitly or via auto/inherited default). */
   active: boolean;
   currentOverride: ChatFastModeSelectValue;
+  persistedOverride: ChatFastModeSelectValue;
+  selectionUnavailable?: boolean;
+  fastUnavailable?: boolean;
   disabled: boolean;
-  /** Resolved speed label, separate from the saved preference. */
   label: string;
   hint?: string;
-  /** Value the toggle commits when clicked. */
   nextValue: ChatFastModeSelectValue;
   supported: boolean;
-  /** True: offered; false: model-restricted; undefined: capability not confirmed. */
   ultrafastSupported?: boolean;
 };
+
+export type ChatFastModePresentation = Pick<
+  ChatFastModeSelectState,
+  "active" | "currentOverride" | "label" | "supported"
+>;
 
 export type ChatFastModeTarget = Pick<
   GatewaySessionRow,
   "effectiveFastMode" | "fastMode" | "model" | "modelProvider" | "agentRuntime"
 >;
 
-type ChatFastModeSelectStateInput = {
-  activeRunId: string | null;
-  catalog: ModelCatalogEntry[];
-  connected: boolean;
-  currentModelOverride: string;
-  fastModeTarget?: ChatFastModeTarget;
-  gatewayAvailable: boolean;
-  loading: boolean;
-  sending: boolean;
-  sessionsResult: SessionsListResult | null;
-  stream: string | null;
-};
-
-// Preserve existing controls only when the selected request's applicability is unknown.
-const FAST_MODE_PROVIDER_IDS = new Set(["anthropic", "minimax", "minimax-portal", "openai", "xai"]);
+const FAST_MODE_PROVIDER_IDS = new Set(["anthropic", "openai", "xai"]);
 
 export function isChatFastModeProviderSupported(provider: string | null | undefined): boolean {
   return FAST_MODE_PROVIDER_IDS.has(normalizeChatModelProviderId(provider ?? ""));
 }
 
 function resolveModelOverrideSource(state: ChatModelSelectStateInput) {
-  // A local selection is newer than the row that still reports the previous
-  // provenance, so it owns the answer until the refreshed row lands.
   if (Object.hasOwn(state.modelOverrides, state.sessionKey)) {
     return state.modelOverrides[state.sessionKey] == null ? null : "user";
   }
@@ -91,7 +83,7 @@ function resolveModelOverrideSource(state: ChatModelSelectStateInput) {
 }
 
 export function resolveChatModelOverrideValue(state: ChatModelSelectStateInput): string {
-  const catalog = state.chatModelCatalog ?? [];
+  const catalog = state.chatModelCatalog;
 
   const sharedOverrides = state.modelOverrides;
   if (Object.hasOwn(sharedOverrides, state.sessionKey)) {
@@ -112,7 +104,7 @@ function resolveDefaultModelValue(state: ChatModelSelectStateInput): string {
   const agentDefault = resolvePreferredServerChatModelValue(
     state.agentDefaultModel,
     undefined,
-    state.chatModelCatalog ?? [],
+    state.chatModelCatalog,
   );
   if (agentDefault) {
     return agentDefault;
@@ -120,7 +112,7 @@ function resolveDefaultModelValue(state: ChatModelSelectStateInput): string {
   return resolvePreferredServerChatModelValue(
     state.sessionsResult?.defaults?.model,
     state.sessionsResult?.defaults?.modelProvider,
-    state.chatModelCatalog ?? [],
+    state.chatModelCatalog,
   );
 }
 
@@ -198,24 +190,29 @@ export function resolveChatModelUnavailableReason(
   model: string | null | undefined,
   provider: string | null | undefined,
   catalog: ModelCatalogEntry[],
+  agentRuntime?: string,
 ): ModelCatalogEntry["unavailableReason"] {
   const value = resolvePreferredServerChatModelValue(model, provider, catalog);
   const key = normalizeChatModelAvailabilityKey(value);
-  const matches = catalog.filter((entry) => catalogModelAvailabilityKey(entry) === key);
-  if (
-    !matches.length ||
-    matches.some((entry) => entry.available !== false || !entry.unavailableReason)
-  ) {
-    return undefined;
+  let reason: ModelCatalogEntry["unavailableReason"];
+  for (const catalogEntry of catalog) {
+    const entry =
+      catalogModelAvailabilityKey(catalogEntry) === key
+        ? resolveModelRuntimeEntry(catalogEntry, agentRuntime)
+        : undefined;
+    if (!entry) {
+      continue;
+    }
+    if (entry.available !== false || !entry.unavailableReason) {
+      return undefined;
+    }
+    if (!reason || entry.unavailableReason === "cooldown") {
+      reason = entry.unavailableReason;
+    } else if (reason !== "cooldown" && entry.unavailableReason === "auth-failed") {
+      reason = "auth-failed";
+    }
   }
-  // Any recovering route can still serve the selection. Do not let an alias's
-  // permanent auth failure turn a transient catalog snapshot into a send gate.
-  if (matches.some((entry) => entry.unavailableReason === "cooldown")) {
-    return "cooldown";
-  }
-  return matches.some((entry) => entry.unavailableReason === "auth-failed")
-    ? "auth-failed"
-    : "missing-auth";
+  return reason;
 }
 
 export function hasChatModelCatalogSelection(
@@ -231,8 +228,42 @@ export function hasChatModelCatalogSelection(
   );
 }
 
+function hasConfiguredChatModelRoute(
+  entry: Pick<ModelCatalogEntry, "available" | "unavailableReason">,
+): boolean {
+  return (
+    entry.available !== false ||
+    entry.unavailableReason === "auth-failed" ||
+    entry.unavailableReason === "cooldown"
+  );
+}
+
+export function hasNoConnectedChatModel(
+  catalog: readonly ModelCatalogEntry[],
+  auth: ModelAuthStatusResult | null | undefined,
+): boolean {
+  return Boolean(
+    catalog.length > 0 &&
+    auth &&
+    auth.ts > 0 &&
+    !auth.unavailable &&
+    auth.providers.every(
+      (provider) =>
+        provider.status === "missing" &&
+        provider.profiles.length === 0 &&
+        !provider.apiKey &&
+        !provider.nativeAuth,
+    ) &&
+    !catalog.some(
+      (entry) =>
+        hasConfiguredChatModelRoute(entry) ||
+        entry.runtimeChoices?.some(hasConfiguredChatModelRoute),
+    ),
+  );
+}
+
 export function chatModelUnavailableMessage(
-  reason: ModelRuntimeEntry["unavailableReason"],
+  reason: ModelCatalogEntry["unavailableReason"],
   inference?: "worker",
 ): string | undefined {
   if (inference === "worker" && (reason === "missing-auth" || reason === "auth-failed")) {
@@ -249,29 +280,53 @@ export function chatModelUnavailableMessage(
     : undefined;
 }
 
-export function resolveChatModelSelectState(state: ChatModelSelectStateInput) {
-  const catalog = state.chatModelCatalog ?? [];
+export function prepareChatModelSelectCatalog(catalog: ModelCatalogEntry[]) {
   const availableKeys = new Set(
     catalog.filter((entry) => entry.available !== false).map(catalogModelAvailabilityKey),
   );
-  // Catalog members already have a qualified identity. Prepare one retained inventory
-  // so unavailable aliases cannot disambiguate labels for their selectable sibling.
   const pickerCatalog = catalog.filter(
     (entry) => entry.available !== false || !availableKeys.has(catalogModelAvailabilityKey(entry)),
   );
   const displayLookup = buildCatalogDisplayLookup(pickerCatalog);
-  const options = buildChatModelOptions(pickerCatalog, displayLookup);
-  const currentOverride = resolveCatalogChatModelValue(
-    resolveChatModelOverrideValue(state),
-    options,
-  );
-  const defaultModel = resolveCatalogChatModelValue(resolveDefaultModelValue(state), options);
+  return { displayLookup, options: buildChatModelOptions(pickerCatalog, displayLookup) };
+}
+
+export function resolveChatModelSelectValues(
+  state: ChatModelSelectStateInput,
+  preparedOptions?: ChatModelSelectOption[],
+) {
+  let options = preparedOptions;
+  const currentOverride = resolveChatModelOverrideValue(state);
+  const defaultModel = resolveDefaultModelValue(state);
+  if (!options) {
+    const currentKey = normalizeChatModelAvailabilityKey(currentOverride);
+    const defaultKey = normalizeChatModelAvailabilityKey(defaultModel);
+    const candidates = state.chatModelCatalog.filter((entry) => {
+      const key = catalogModelAvailabilityKey(entry);
+      return key === currentKey || key === defaultKey;
+    });
+    options = prepareChatModelSelectCatalog(candidates).options;
+  }
+  return {
+    currentOverride: resolveCatalogChatModelValue(currentOverride, options),
+    defaultModel: resolveCatalogChatModelValue(defaultModel, options),
+  };
+}
+
+export function resolveChatModelSelectState(
+  state: ChatModelSelectStateInput,
+  { displayLookup, options } = prepareChatModelSelectCatalog(state.chatModelCatalog),
+) {
+  const { currentOverride, defaultModel } = resolveChatModelSelectValues(state, options);
   const defaultLabel = formatCatalogChatModelDisplayFromLookup(defaultModel, displayLookup);
 
   return {
     currentOverride,
     defaultModel,
-    defaultLabel: defaultModel ? `Default (${defaultLabel})` : "Default model",
+    brandedLabel: displayLookup.get(
+      normalizeAgentModelRefForConfig(currentOverride || defaultModel),
+    )?.brandedLabel,
+    defaultLabel: defaultModel ? `Default (${defaultLabel})` : t("chat.modelControls.defaultModel"),
     modelOverrideSource: resolveModelOverrideSource(state),
     options,
   };
@@ -280,6 +335,9 @@ export function resolveChatModelSelectState(state: ChatModelSelectStateInput) {
 export function normalizeChatFastModeInput(raw: string): FastMode | undefined {
   if (raw === "auto" || raw === "ultrafast") {
     return raw;
+  }
+  if (raw === "ultra") {
+    return "ultrafast";
   }
   if (raw === "on") {
     return true;
@@ -359,12 +417,11 @@ function resolveFastModeProvider(
   if (idProviders.size === 1) {
     return [...idProviders][0] ?? null;
   }
-  // An ambiguous catalog match must not be replaced by a stale session/default provider.
   return hasCatalogMatch ? null : (sessionProvider ?? defaultProvider);
 }
 
 function isChatStandardOnlySpeed(
-  entry: Pick<ModelRuntimeEntry, "supportsFastMode" | "serviceTiers"> | undefined,
+  entry: Pick<ModelCatalogEntry, "supportsFastMode" | "serviceTiers"> | undefined,
   canRecoverRejectedTier: boolean,
 ): boolean {
   return (
@@ -377,9 +434,19 @@ function isChatStandardOnlySpeed(
   );
 }
 
-export function resolveChatFastModeSelectState(
-  input: ChatFastModeSelectStateInput,
-): ChatFastModeSelectState {
+export function resolveChatFastModeSelectState(input: {
+  catalog: ModelCatalogEntry[];
+  connected: boolean;
+  currentModelOverride: string;
+  fastModeTarget?: Omit<ChatFastModeTarget, "agentRuntime"> & {
+    agentRuntime?: Pick<NonNullable<ChatFastModeTarget["agentRuntime"]>, "id">;
+  };
+  gatewayAvailable: boolean;
+  loading: boolean;
+  sessionsResult: {
+    defaults: Partial<Pick<SessionsListResult["defaults"], "model" | "modelProvider">>;
+  } | null;
+}): ChatFastModeSelectState {
   const activeRow = input.fastModeTarget;
   const activeProvider = normalizeChatModelProviderId(activeRow?.modelProvider ?? "") || null;
   const defaultProvider =
@@ -401,14 +468,13 @@ export function resolveChatFastModeSelectState(
   const isOpenAI = effectiveProvider === "openai";
   const savedMode = activeRow?.effectiveFastMode ?? activeRow?.fastMode;
   const selectedValue = normalizeChatModelAvailabilityKey(
-    normalizeChatModelOverrideValue(
-      input.currentModelOverride ||
-        buildQualifiedChatModelValue(
-          activeRow?.model ?? input.sessionsResult?.defaults?.model ?? "",
+    input.currentModelOverride
+      ? normalizeChatModelOverrideValue(input.currentModelOverride, input.catalog)
+      : resolvePreferredServerChatModelValue(
+          activeRow?.model ?? input.sessionsResult?.defaults?.model,
           effectiveProvider,
+          input.catalog,
         ),
-      input.catalog,
-    ),
   );
   const selectedEntries = input.catalog
     .filter((entry) => catalogModelAvailabilityKey(entry) === selectedValue)
@@ -421,36 +487,46 @@ export function resolveChatFastModeSelectState(
   );
   const selectedSupport = applicability.size === 1 ? [...applicability][0] : undefined;
   const requestSupported = selectedSupport ?? isChatFastModeProviderSupported(effectiveProvider);
+  const everySelected = (
+    predicate: (selected: (typeof selectedEntries)[number]) => boolean | undefined,
+  ) => selectedEntries.length > 0 && selectedEntries.every(predicate);
   const ultrafastOffered =
     requestSupported &&
-    selectedEntries.length > 0 &&
-    selectedEntries.every(
+    everySelected(
       ({ runtime }) => runtime?.available === true && runtime.serviceTiers?.includes("ultrafast"),
     );
-  // The transport owns recovery support; provider and runtime names do not identify the endpoint.
-  const canRecoverRejectedTier =
-    selectedEntries.length > 0 &&
-    selectedEntries.every(({ runtime }) => runtime?.supportsServiceTierRecovery === true);
-  const standardOnly =
-    selectedEntries.length > 0 &&
-    selectedEntries.every(({ runtime }) =>
-      isChatStandardOnlySpeed(runtime, canRecoverRejectedTier),
-    );
-  const ultrafastUnavailable =
-    selectedEntries.length > 0 &&
-    selectedEntries.every(
+  const canRecoverRejectedTier = everySelected(
+    ({ runtime }) => runtime?.supportsServiceTierRecovery === true,
+  );
+  const standardOnly = everySelected(({ runtime }) =>
+    isChatStandardOnlySpeed(runtime, canRecoverRejectedTier),
+  );
+  const fastUnavailable =
+    isOpenAI &&
+    canRecoverRejectedTier &&
+    everySelected(
       ({ runtime }) =>
-        runtime?.serviceTiers !== undefined && !runtime.serviceTiers.includes("ultrafast"),
+        runtime?.serviceTiers !== undefined && !runtime.serviceTiers.includes("priority"),
     );
-  const effectiveMode = standardOnly
-    ? false
-    : savedMode === "ultrafast" &&
-        canRecoverRejectedTier &&
-        ultrafastUnavailable &&
-        requestSupported
-      ? true
-      : savedMode;
-  // Capability changes the effective choice without rewriting the saved session preference.
+  const ultrafastUnavailable = everySelected(
+    ({ runtime }) =>
+      runtime?.serviceTiers !== undefined && !runtime.serviceTiers.includes("ultrafast"),
+  );
+  if (isOpenAI && canRecoverRejectedTier && savedMode === "ultrafast" && ultrafastUnavailable) {
+    return {
+      active: false,
+      currentOverride: "",
+      persistedOverride: configuredOverride,
+      selectionUnavailable: true,
+      disabled: !input.connected || input.loading || !input.gatewayAvailable,
+      label: t("chat.modelControls.ultrafastUnavailable"),
+      nextValue: requestSupported && !standardOnly ? "off" : "",
+      supported: true,
+      ultrafastSupported: false,
+    };
+  }
+  const effectiveMode =
+    standardOnly || (fastUnavailable && savedMode !== "ultrafast") ? false : savedMode;
   const currentOverride =
     isOpenAI || standardOnly
       ? effectiveMode === true
@@ -459,50 +535,36 @@ export function resolveChatFastModeSelectState(
           ? effectiveMode
           : "off"
       : configuredOverride;
-  const supported = standardOnly || requestSupported || Boolean(configuredOverride);
-  // A saved Ultrafast setting remains Ultrafast even when access is unavailable.
-  const active =
-    effectiveMode === true || effectiveMode === "auto" || effectiveMode === "ultrafast";
+  const supported = requestSupported && !standardOnly;
+  const runningMode = requestSupported ? effectiveMode : false;
+  const active = runningMode === true || runningMode === "auto" || runningMode === "ultrafast";
   const label =
-    effectiveMode === "auto"
+    runningMode === "auto"
       ? "Auto"
-      : effectiveMode === "ultrafast"
+      : runningMode === "ultrafast"
         ? "Ultrafast"
         : active
           ? "Fast"
           : isOpenAI || currentOverride === "off"
             ? "Standard"
             : "Default";
-  // A legacy override on a provider without a wire mapping stays visible so it
-  // can be cleared, but the toggle must not write a new no-op fast override.
-  // For mapped providers an active toggle always writes an explicit off: the
-  // inherited baseline is unknowable while an override exists, and clearing
-  // could land on a fast default, turning the click into a visible no-op.
-  // /fast default remains the way back to the inherited setting.
   const nextValue: ChatFastModeSelectValue = standardOnly
     ? "off"
     : !requestSupported
       ? ""
-      : active
+      : active || fastUnavailable
         ? "off"
         : "on";
-  const requestedTier =
-    effectiveMode === "ultrafast" ? "ultrafast" : active ? "priority" : undefined;
+  const requestedTier = runningMode === "ultrafast" ? "ultrafast" : active ? "priority" : undefined;
   const observation = selectedEntries
-    .map(({ runtime }) => runtime?.serviceTierObservation)
-    .find((value) => value && value.requestedTier === requestedTier);
+    .flatMap(({ runtime }) => runtime?.serviceTierObservations ?? [])
+    .find((value) => value.requestedTier === requestedTier);
   return {
     active,
     currentOverride,
-    disabled:
-      standardOnly ||
-      !supported ||
-      !input.connected ||
-      input.loading ||
-      input.sending ||
-      Boolean(input.activeRunId) ||
-      input.stream !== null ||
-      !input.gatewayAvailable,
+    fastUnavailable,
+    persistedOverride: configuredOverride,
+    disabled: !supported || !input.connected || input.loading || !input.gatewayAvailable,
     label,
     hint: observation
       ? observation.responseTier

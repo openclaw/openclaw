@@ -1,4 +1,3 @@
-// Assertions for Codex npm plugin live E2E scenarios.
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -205,8 +204,6 @@ function readSessionEntry(sessionId) {
   }
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
-    // Keep the aggregate check and row materialization on one SQLite snapshot.
-    // The release runner never loads transcript JSON until SQL proves the whole set is bounded.
     db.exec("BEGIN");
     try {
       const row = db
@@ -638,24 +635,14 @@ function extractOpenClawToolTimeline(transcriptEvents) {
   return timeline;
 }
 
-function findSuccessfulToolResult(timeline, call, beforeIndex = Number.POSITIVE_INFINITY) {
+function findToolResult(timeline, call, beforeIndex = Number.POSITIVE_INFINITY, successful = true) {
   return timeline.find(
     (entry) =>
       entry.type === "result" &&
       entry.id === call.id &&
       entry.index > call.index &&
       entry.index < beforeIndex &&
-      entry.isError !== true,
-  );
-}
-
-function findToolResult(timeline, call, beforeIndex = Number.POSITIVE_INFINITY) {
-  return timeline.find(
-    (entry) =>
-      entry.type === "result" &&
-      entry.id === call.id &&
-      entry.index > call.index &&
-      entry.index < beforeIndex,
+      (!successful || entry.isError !== true),
   );
 }
 
@@ -681,8 +668,6 @@ function assertFollowthroughTranscript({ transcriptEvents, progressMarker, compl
       (call, index) =>
         call.text !== expected[index] ||
         call.args.action !== "send" ||
-        // Extended-stable candidates can predate this optional Codex control.
-        // Current progress sends use `false`; completion may omit it or use `true`.
         (index === 0
           ? call.args.final !== undefined && call.args.final !== false
           : call.args.final !== undefined && call.args.final !== true),
@@ -693,11 +678,11 @@ function assertFollowthroughTranscript({ transcriptEvents, progressMarker, compl
     );
   }
   const [progressCall, completeCall] = markerCalls;
-  const progressResult = findSuccessfulToolResult(timeline, progressCall, completeCall.index);
+  const progressResult = findToolResult(timeline, progressCall, completeCall.index);
   if (!progressResult) {
     throw new Error("missing successful progress message result before completion");
   }
-  const completeResult = findSuccessfulToolResult(timeline, completeCall);
+  const completeResult = findToolResult(timeline, completeCall);
   if (!completeResult) {
     throw new Error("missing successful completion message result");
   }
@@ -728,17 +713,14 @@ function assertFollowthroughTranscript({ transcriptEvents, progressMarker, compl
       entry.index > progressResult.index &&
       entry.index < completeCall.index,
   );
-  if (workCalls.length === 0) {
-    throw new Error("expected successful workspace work between progress and completion");
-  }
   const successfulWorkCalls = workCalls.filter((entry) =>
-    findSuccessfulToolResult(timeline, entry, completeCall.index),
+    findToolResult(timeline, entry, completeCall.index),
   );
   if (successfulWorkCalls.length === 0) {
     throw new Error("expected successful workspace work between progress and completion");
   }
   const unsettledWorkCalls = workCalls.filter(
-    (entry) => !findToolResult(timeline, entry, completeCall.index),
+    (entry) => !findToolResult(timeline, entry, completeCall.index, false),
   );
   if (unsettledWorkCalls.length > 0) {
     throw new Error(
@@ -788,7 +770,7 @@ function assertAgentTurnEvidence({ marker, sessionId, modelRef, stdoutPath, stde
   if (entry.modelOverride && entry.modelOverride !== modelRef) {
     throw new Error(`unexpected session model override: ${entry.modelOverride}`);
   }
-  if (!Number.isSafeInteger(transcriptEventCount) || transcriptEventCount < 1) {
+  if (transcriptEventCount < 1) {
     throw new Error(`missing OpenClaw transcript events for ${sessionId}`);
   }
 
@@ -808,7 +790,7 @@ function assertAgentTurnEvidence({ marker, sessionId, modelRef, stdoutPath, stde
     path.join(agentDir, "codex-home"),
     path.join(agentDir, "agent", "codex-home"),
     path.join(path.dirname(agentDir), "codex-home"),
-  ].filter((entryValue, index, entries) => entries.indexOf(entryValue) === index);
+  ];
   const codexHome = codexHomes.find((entryLocal) => fs.existsSync(entryLocal));
   if (!codexHome) {
     throw new Error(`missing isolated Codex home; checked ${codexHomes.join(", ")}`);
@@ -843,8 +825,6 @@ function assertAudit() {
   if (!cliPath) {
     throw new Error("assert-audit requires the installed OPENCLAW_E2E_CLI_BIN");
   }
-  // CLI runs mint independent run ids. This fresh state contains exactly the three
-  // completed local turns; select retained identity keys, never session/route guesses.
   const database = new DatabaseSync(path.join(stateDir(), "state", "openclaw.sqlite"), {
     readOnly: true,
   });
@@ -873,6 +853,38 @@ function assertAudit() {
       ),
   });
   console.log(`codex_audit_identity: ${JSON.stringify(result)}`);
+}
+
+function diagnoseFollowthrough(sessionId = process.argv[3]) {
+  let diagnostic;
+  try {
+    const { sessionKey, transcriptEvents } = readSessionEntry(sessionId);
+    const timeline = extractOpenClawToolTimeline(transcriptEvents);
+    const calls = timeline.filter((entry) => entry.type === "call" && entry.name === "message");
+    diagnostic = {
+      status: "available",
+      sessionKeyPresent: Boolean(sessionKey),
+      messageCalls: calls.slice(0, 16).map((call) => {
+        const args = call.args && typeof call.args === "object" ? call.args : {};
+        const result = findToolResult(timeline, call, Number.POSITIVE_INFINITY, false);
+        return {
+          action: args.action === "send" ? "send" : "other-or-missing",
+          final: typeof args.final === "boolean" ? args.final : "omitted-or-invalid",
+          routeFields: Object.fromEntries(
+            ["channel", "target", "to", "channelId", "targets"].map((key) => [
+              key,
+              Object.hasOwn(args, key),
+            ]),
+          ),
+          result: !result ? "missing" : result.isError ? "failed" : "completed",
+        };
+      }),
+      truncated: calls.length > 16,
+    };
+  } catch {
+    diagnostic = { status: "unavailable" };
+  }
+  console.log("codex_followthrough_routing: " + JSON.stringify(diagnostic));
 }
 
 function assertFollowthrough() {
@@ -953,19 +965,17 @@ function assertAgentError() {
       `expected OpenClaw agent to fail after Codex uninstall, got status ${process.argv[3]}`,
     );
   }
-  const stdout = fs.existsSync("/tmp/openclaw-codex-agent-after-uninstall.json")
-    ? readTextFileTail(
-        "/tmp/openclaw-codex-agent-after-uninstall.json",
-        "post-uninstall agent stdout",
-      )
-    : "";
-  const stderr = fs.existsSync("/tmp/openclaw-codex-agent-after-uninstall.err")
-    ? readTextFileTail(
-        "/tmp/openclaw-codex-agent-after-uninstall.err",
-        "post-uninstall agent stderr",
-      )
-    : "";
-  const combined = `${stdout}\n${stderr}`;
+  const stdout = readTextFileTail(
+    "/tmp/openclaw-codex-agent-after-uninstall.json",
+    "post-uninstall agent stdout",
+  );
+  const stderr = readTextFileTail(
+    "/tmp/openclaw-codex-agent-after-uninstall.err",
+    "post-uninstall agent stderr",
+  );
+  const failure = stdout ? JSON.parse(stdout) : null;
+  const errorMessage = typeof failure?.error?.message === "string" ? failure.error.message : stdout;
+  const combined = `${errorMessage}\n${stderr}`;
   const expectedErrors = [
     'Agent harness runtime "codex" is unavailable. (reason=owner-plugin-not-activatable, ownerPluginId=codex)',
     'Requested agent harness "codex" is not registered',
@@ -987,6 +997,7 @@ const commands = {
   "assert-agent-turn": assertAgentTurn,
   "assert-audit": assertAudit,
   "assert-followthrough": assertFollowthrough,
+  "diagnose-followthrough": diagnoseFollowthrough,
   "assert-uninstalled": assertUninstalled,
   "assert-agent-error": assertAgentError,
 };

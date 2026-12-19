@@ -1,16 +1,9 @@
-/**
- * Browser screenshot description helpers built on the shared media image
- * understanding contract. No browser-specific model registry lives here.
- */
-
 import { readFile } from "node:fs/promises";
 import type { RunMediaUnderstandingFileParams } from "openclaw/plugin-sdk/media-understanding-runtime";
 
-/** Default prompt for turning browser screenshots into text-only page context. */
 const DEFAULT_BROWSER_SCREENSHOT_DESCRIPTION_PROMPT =
   "Describe what is visible in this browser screenshot. Capture page layout, headings, primary content blocks, visible text, and notable interactive elements so a text-only assistant can reason about the page.";
 
-/** Input context for browser screenshot image understanding. */
 type BrowserScreenshotDescriptionContext = Pick<
   RunMediaUnderstandingFileParams,
   "cfg" | "filePath" | "agentDir" | "workspaceDir" | "agentId"
@@ -58,7 +51,6 @@ async function resolveImageUnderstandingFilePath(
   return saved.path;
 }
 
-/** Produces a text description for a browser screenshot, or null when no text was produced. */
 export async function describeBrowserScreenshot(ctx: BrowserScreenshotDescriptionContext) {
   const filePath = await resolveImageUnderstandingFilePath(ctx);
   const agentId = ctx.agentDir
@@ -91,11 +83,9 @@ export async function describeBrowserScreenshot(ctx: BrowserScreenshotDescriptio
   };
 }
 
-/** Neutralizes model-generated MEDIA directives before feeding text back to tools. */
 export function neutralizeMediaDirectives(text: string): string {
   if (!text || !/media:/i.test(text)) {
     return text;
   }
-  // Only LF separates reply lines; multiline anchors also split CR and Unicode separators.
   return text.replace(/(^|\n)([^\S\n]*)(MEDIA:)/gi, "$1$2[neutralized] $3");
 }

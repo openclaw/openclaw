@@ -7,8 +7,8 @@ import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-co
 import type { OpenClawConfig } from "openclaw/plugin-sdk/core";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
+  resolveAllowlistProviderRuntimeGroupPolicy,
   resolveDefaultGroupPolicy,
-  resolveOpenProviderRuntimeGroupPolicy,
 } from "openclaw/plugin-sdk/runtime-group-policy";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { normalizeFeishuChatType, resolveFeishuChatType } from "./chat-type.js";
@@ -46,14 +46,7 @@ function normalizeFeishuAllowlist(entries: Array<string | number> | undefined): 
   return (entries ?? []).map((entry) => normalizeFeishuAllowEntry(String(entry))).filter(Boolean);
 }
 
-function readContextFields(ctx: FeishuReadContext): {
-  accountId?: string;
-  currentChannelId?: string;
-  currentProvider?: string;
-  requesterAccountId?: string;
-  requesterSenderId?: string;
-  directOperator: boolean;
-} {
+function readContextFields(ctx: FeishuReadContext) {
   if (isActionContext(ctx)) {
     return {
       accountId: normalizeOptionalString(ctx.accountId),
@@ -89,7 +82,7 @@ function isCurrentChat(params: {
 }
 
 function resolveFeishuReadGroupPolicy(cfg: OpenClawConfig, account: ResolvedFeishuAccount) {
-  return resolveOpenProviderRuntimeGroupPolicy({
+  return resolveAllowlistProviderRuntimeGroupPolicy({
     providerConfigPresent: cfg.channels?.feishu !== undefined,
     groupPolicy: account.config.groupPolicy,
     defaultGroupPolicy: resolveDefaultGroupPolicy(cfg),
@@ -132,16 +125,10 @@ export function isFeishuGroupReadEnabled(
   account: ResolvedFeishuAccount,
   chatId: string,
 ): boolean {
-  if (resolveFeishuReadGroupPolicy(cfg, account) === "disabled") {
-    return false;
-  }
-  return resolveFeishuGroupConfig({ cfg: account.config, groupId: chatId })?.enabled !== false;
+  return isFeishuGroupReadAllowed(cfg, account, chatId, true);
 }
 
 export function canEnumerateAllFeishuPeers(account: ResolvedFeishuAccount): boolean {
-  // Feishu's canonical schema has no disabled DM mode; channel/account enabled owns shutdown.
-  // Account overrides merge field-by-field, so only an allowFrom wildcard proves
-  // universal non-current access under every supported ingress policy.
   return compileAllowlist(normalizeFeishuAllowlist(account.config.allowFrom)).wildcard;
 }
 
@@ -208,25 +195,20 @@ export async function readFeishuChatInfoWithAuthorization<
 ): Promise<T> {
   let chat: T;
   try {
-    // Hide lookup failures only when type is needed, avoiding an existence oracle.
     chat = await readChatInfo(params.preliminary.chatId);
   } catch (error) {
     if (params.preliminary.decision === "needs-metadata") {
       assertFeishuChatReadAllowed({
-        cfg: params.cfg,
-        account: params.account,
+        ...params,
         chatId: params.preliminary.chatId,
-        ctx: params.ctx,
       });
     }
     throw error;
   }
   assertFeishuChatReadAllowed({
-    cfg: params.cfg,
-    account: params.account,
+    ...params,
     chatId: params.preliminary.chatId,
     chatType: resolveFeishuChatType(chat),
-    ctx: params.ctx,
   });
   return chat;
 }

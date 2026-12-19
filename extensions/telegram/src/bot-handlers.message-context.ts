@@ -1,15 +1,16 @@
 import type { Message } from "grammy/types";
+import { resolveDefaultModelForAgent } from "openclaw/plugin-sdk/agent-runtime";
 import { formatMediaPlaceholderText } from "openclaw/plugin-sdk/channel-inbound";
-import { resolveStoredModelOverride } from "openclaw/plugin-sdk/command-auth-native";
+import { resolveStoredModelOverrideAsync } from "openclaw/plugin-sdk/command-auth-native";
 import type { OpenClawConfig, TelegramAccountConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import {
-  getSessionEntry,
-  readAmbientTranscriptWatermark,
+  getSessionEntryAsync,
+  readAmbientTranscriptWatermarkAsync,
   resolveAmbientTranscriptWatermarkKey,
+  resolveStorePath,
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { asFiniteNumber } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveDefaultModelForAgent } from "./bot-handlers.agent.runtime.js";
 import type { RegisterTelegramHandlerParams } from "./bot-handlers.types.js";
 import type { TelegramMediaRef } from "./bot-message-context.js";
 import type {
@@ -17,6 +18,7 @@ import type {
   TelegramMessageContextOptions,
   TelegramPromptContextEntry,
 } from "./bot-message-context.types.js";
+import { projectTelegramCommandText } from "./bot/body-helpers.js";
 import {
   buildSenderName,
   getTelegramTextParts,
@@ -36,6 +38,7 @@ import {
 } from "./group-history-window.js";
 import { isTelegramHistoryNodeAllowed, readTelegramHistoryWindow } from "./history-policy.js";
 import {
+  normalizeMessageNode,
   resolveProviderObservedTelegramThreadSpec,
   type TelegramCachedMessageNode,
   type TelegramReplyChainEntry,
@@ -48,10 +51,11 @@ import {
   buildTelegramConversationContext,
   buildTelegramReplyChain,
   createTelegramMessageCache,
+  TelegramMessageMediaChangedError,
 } from "./message-cache.js";
 import { resolveCompleteTelegramPromptContextProjectionIds } from "./prompt-context-projection.js";
 
-export type TelegramPromptContextMessageSelection = ReadonlyMap<string, "include" | "exclude">;
+export type TelegramPromptContextMessageSelection = ReadonlyMap<string, Message | "exclude">;
 
 export type ResolveTelegramSessionStateParams = {
   chatId: number | string;
@@ -87,14 +91,8 @@ export function promptContextBoundaryOptions(
 export function latestPromptContextMinTimestampMs(
   ...timestamps: Array<number | undefined>
 ): number | undefined {
-  let latest: number | undefined;
-  for (const timestampMs of timestamps) {
-    const normalized = asFiniteNumber(timestampMs);
-    if (normalized !== undefined) {
-      latest = latest === undefined ? normalized : Math.max(latest, normalized);
-    }
-  }
-  return latest;
+  const finite = timestamps.map(asFiniteNumber).filter((timestamp) => timestamp !== undefined);
+  return finite.length > 0 ? Math.max(...finite) : undefined;
 }
 
 export const latestPromptContextAmbientWatermark = (
@@ -153,51 +151,41 @@ export function formatTelegramAmbientTranscriptBody(
 export function createTelegramMessageSessionRuntime({
   accountId,
   resolveTelegramGroupConfig,
-  telegramDeps,
-}: Pick<
-  RegisterTelegramHandlerParams,
-  "accountId" | "resolveTelegramGroupConfig" | "telegramDeps"
->) {
-  const loadSessionEntry = telegramDeps.getSessionEntry ?? getSessionEntry;
+}: Pick<RegisterTelegramHandlerParams, "accountId" | "resolveTelegramGroupConfig">) {
+  const loadSessionEntry = getSessionEntryAsync;
   const resolveTelegramSessionState = async (params: ResolveTelegramSessionStateParams) => {
     const dmThreadId = params.threadSpec.scope === "dm" ? params.threadSpec.id : undefined;
-    const topicThreadId = params.threadSpec.id;
     const { topicConfig } = resolveTelegramGroupConfig(
       params.chatId,
-      topicThreadId,
+      params.threadSpec.id,
       params.runtimeCfg,
     );
     const { route, bindingMode } = await resolveTelegramConversationRoute({
+      ...params,
       cfg: params.runtimeCfg,
       accountId,
-      chatId: params.chatId,
-      isGroup: params.isGroup,
-      threadSpec: params.threadSpec,
-      senderId: params.senderId,
       topicAgentId: topicConfig?.agentId,
     });
     const sessionKey = resolveTelegramTargetSession({
+      ...params,
       cfg: params.runtimeCfg,
       route,
-      chatId: params.chatId,
-      isGroup: params.isGroup,
-      senderId: params.senderId,
+      bindingMode,
       dmThreadId,
-      botHasTopicsEnabled: params.botHasTopicsEnabled,
     });
-    const storePath = telegramDeps.resolveStorePath(params.runtimeCfg.session?.store, {
+    const storePath = resolveStorePath(params.runtimeCfg.session?.store, {
       agentId: route.agentId,
     });
-    const entry = loadSessionEntry({ storePath, sessionKey });
-    const storedOverride = resolveStoredModelOverride({
+    const entry = await loadSessionEntry({ agentId: route.agentId, storePath, sessionKey });
+    const storedOverride = await resolveStoredModelOverrideAsync({
       sessionEntry: entry,
       loadSessionEntry: (parentSessionKey) =>
-        loadSessionEntry({ storePath, sessionKey: parentSessionKey }),
+        loadSessionEntry({ agentId: route.agentId, storePath, sessionKey: parentSessionKey }),
       sessionKey,
       defaultProvider: resolveDefaultModelForAgent({
         cfg: params.runtimeCfg,
         agentId: route.agentId,
-      }).provider,
+      })?.provider,
     });
     const provider = entry?.modelProvider?.trim();
     const model = entry?.model?.trim();
@@ -205,6 +193,7 @@ export function createTelegramMessageSessionRuntime({
     return {
       agentId: route.agentId,
       bindingMode,
+      ...(bindingMode.kind === "runtime-bound" ? { route } : {}),
       sessionEntry: entry,
       sessionKey,
       storePath,
@@ -220,21 +209,19 @@ export function createTelegramMessageSessionRuntime({
     };
   };
 
-  const resolvePromptContextAmbientWatermark = (
+  const resolvePromptContextAmbientWatermark = async (
     params: ResolvePromptContextAmbientWatermarkParams,
-  ): TelegramAmbientTranscriptWatermark | undefined => {
+  ): Promise<TelegramAmbientTranscriptWatermark | undefined> => {
     if (!params.isGroup) {
       return undefined;
     }
-    const key = (
-      telegramDeps.resolveAmbientTranscriptWatermarkKey ?? resolveAmbientTranscriptWatermarkKey
-    )({
+    const key = resolveAmbientTranscriptWatermarkKey({
       channel: "telegram",
       accountId,
       conversationId: String(params.chatId),
       ...(params.resolvedThreadId !== undefined ? { threadId: params.resolvedThreadId } : {}),
     });
-    return (telegramDeps.readAmbientTranscriptWatermark ?? readAmbientTranscriptWatermark)({
+    return await readAmbientTranscriptWatermarkAsync({
       storePath: params.storePath,
       sessionKey: params.sessionKey,
       key,
@@ -250,14 +237,12 @@ export function createTelegramMessageContextRuntime({
   ownerAgentId,
   opts,
   telegramCfg,
-  telegramDeps,
 }: Pick<RegisterTelegramHandlerParams, "cfg" | "accountId" | "ownerAgentId" | "telegramCfg"> & {
   opts: Pick<RegisterTelegramHandlerParams["opts"], "botInfo">;
-  telegramDeps: Pick<RegisterTelegramHandlerParams["telegramDeps"], "resolveStorePath">;
 }) {
   const messageCache = createTelegramMessageCache({
     scope: resolveTelegramMessageCacheScope(
-      telegramDeps.resolveStorePath(cfg.session?.store, {
+      resolveStorePath(cfg.session?.store, {
         agentId: ownerAgentId,
       }),
     ),
@@ -267,7 +252,6 @@ export function createTelegramMessageContextRuntime({
     ctx: TelegramContext,
   ): string | undefined => {
     const botInfo = ctx.me ?? opts.botInfo;
-    // Business replies keep the account user in `from`; Telegram authenticates the bot separately.
     const isAuthenticatedSelf =
       botInfo?.id != null &&
       (node.senderId === String(botInfo.id) ||
@@ -285,29 +269,38 @@ export function createTelegramMessageContextRuntime({
     msg: Message,
     providerObservedThread?: TelegramThreadSpec,
     botUserId?: number,
+    editUpdateId?: number,
   ) =>
     messageCache.record({
       accountId,
       chatId: msg.chat.id,
       msg,
+      editUpdateId,
       historyEligible: true,
       ...(botUserId !== undefined ? { botUserId } : {}),
       ...(providerObservedThread ? { providerObservedThread } : {}),
       ...(providerObservedThread?.id != null ? { threadId: providerObservedThread.id } : {}),
     });
 
-  const recordMessageResolvedMedia = (params: {
+  const recordMessageResolvedMedia = async (params: {
     msg: Message;
     media: TelegramResolvedMedia;
     botUserId?: number;
-  }) =>
-    messageCache.recordResolvedMedia({
-      accountId,
-      chatId: params.msg.chat.id,
-      messageId: String(params.msg.message_id),
-      media: params.media,
-      ...(params.botUserId !== undefined ? { botUserId: params.botUserId } : {}),
-    });
+  }) => {
+    try {
+      await messageCache.recordResolvedMedia({
+        accountId,
+        chatId: params.msg.chat.id,
+        messageId: String(params.msg.message_id),
+        media: params.media,
+        ...(params.botUserId !== undefined ? { botUserId: params.botUserId } : {}),
+      });
+    } catch (error) {
+      if (!(error instanceof TelegramMessageMediaChangedError)) {
+        throw error;
+      }
+    }
+  };
 
   const recordReplyMessageResolvedMedia = async (params: {
     chatId: string | number;
@@ -315,38 +308,35 @@ export function createTelegramMessageContextRuntime({
     media: TelegramResolvedMedia;
     botUserId?: number;
   }) => {
-    const cachedNode = await messageCache.get({
-      accountId,
-      chatId: params.chatId,
-      messageId: params.messageId,
-    });
-    if (!cachedNode) {
-      return;
-    }
-    await messageCache.recordResolvedMedia({
+    const mediaParams = {
       accountId,
       chatId: params.chatId,
       messageId: params.messageId,
       media: params.media,
       ...(params.botUserId !== undefined ? { botUserId: params.botUserId } : {}),
-    });
+    };
+    if (await messageCache.get(mediaParams)) {
+      await messageCache.recordResolvedMedia(mediaParams);
+    }
   };
 
-  // `MessageReactionUpdated` carries no `message_thread_id`, so the reaction handler
-  // recovers the originating topic from the same bounded cache that records inbound
-  // and outbound messages. `undefined` means "thread unknown", never "General": the
-  // caller must not substitute a topic id.
   const resolveCachedMessageThreadSpec = async (params: {
     chatId: number | string;
     messageId: number | string;
-  }): Promise<TelegramThreadSpec | undefined> => {
+  }): Promise<{ threadSpec: TelegramThreadSpec; isTopicMessage: boolean } | undefined> => {
     const node = await messageCache.get({
       accountId,
       chatId: params.chatId,
       messageId: String(params.messageId),
     });
-    return resolveProviderObservedTelegramThreadSpec(node);
+    const threadSpec = resolveProviderObservedTelegramThreadSpec(node);
+    return threadSpec
+      ? { threadSpec, isTopicMessage: node?.sourceMessage?.is_topic_message === true }
+      : undefined;
   };
+
+  const getCachedMessage = (chatId: number | string, messageId: string) =>
+    messageCache.get({ accountId, chatId, messageId });
 
   const buildReplyChainForMessage = (msg: Message) =>
     buildTelegramReplyChain({ cache: messageCache, accountId, chatId: msg.chat.id, msg });
@@ -358,6 +348,7 @@ export function createTelegramMessageContextRuntime({
   ): TelegramReplyChainEntry => {
     const {
       sourceMessage: _sourceMessage,
+      editUpdateId: _editUpdateId,
       resolvedMedia: _resolvedMedia,
       promptContextProjectionMarker: _promptContextProjectionMarker,
       threadBinding: _threadBinding,
@@ -376,26 +367,6 @@ export function createTelegramMessageContextRuntime({
     };
   };
 
-  const toPromptContextMessage = (
-    node: TelegramCachedMessageNode,
-    ctx: TelegramContext,
-    flags?: { replyTarget?: boolean },
-    media?: TelegramMediaRef,
-  ) => ({
-    message_id: node.messageId,
-    thread_id: node.threadId,
-    sender: resolvePromptSender(node, ctx),
-    sender_id: node.senderId,
-    sender_username: node.senderUsername,
-    timestamp_ms: node.timestamp,
-    body: node.body,
-    media_type: media?.contentType ?? media?.kind ?? node.mediaType,
-    media_path: media?.path,
-    media_ref: media?.path ? undefined : node.mediaRef,
-    reply_to_id: node.replyToId,
-    is_reply_target: flags?.replyTarget === true ? true : undefined,
-  });
-
   const buildPromptContextForMessage = async (
     ctx: TelegramContext,
     msg: Message,
@@ -406,8 +377,14 @@ export function createTelegramMessageContextRuntime({
     mediaByMessageId?: ReadonlyMap<string, TelegramMediaRef>,
     selectedMessageIds?: TelegramPromptContextMessageSelection,
   ): Promise<TelegramPromptContextEntry[]> => {
-    const body = getTelegramTextParts(msg).text.trim();
+    const textParts = getTelegramTextParts(msg);
+    const body = projectTelegramCommandText({
+      ...textParts,
+      commandSource: options?.preparedCommandSource ?? textParts.commandSource,
+    }).trim();
     if (
+      !msg.forward_origin &&
+      !options?.bufferedMessages?.some((message) => message.forward_origin) &&
       /^\/(?:new|reset)(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(body) &&
       !/^\/reset(?:@[A-Za-z0-9_]+)?\s+soft(?:\s|$)/i.test(body)
     ) {
@@ -441,11 +418,8 @@ export function createTelegramMessageContextRuntime({
       botUserId: ctx.me?.id ?? opts.botInfo?.id,
     };
     const conversationContext = await buildTelegramConversationContext({
-      cache: messageCache,
+      ...historyScope,
       messageId,
-      accountId,
-      chatId: msg.chat.id,
-      ...(Number.isFinite(threadId) ? { threadId } : {}),
       replyChainNodes,
       recentLimit: isGroup ? 0 : dmHistoryLimit,
       replyTargetWindowSize: isGroup ? 0 : dmHistoryLimit > 0 ? 2 : 0,
@@ -500,15 +474,35 @@ export function createTelegramMessageContextRuntime({
     }
     const cacheEntries = Array.from(conversationContextById.values())
       .toSorted((left, right) => Number(left.node.messageId) - Number(right.node.messageId))
-      .map((entry) => ({
-        node: entry.node,
-        message: toPromptContextMessage(
-          entry.node,
-          ctx,
-          { replyTarget: entry.isReplyTarget },
-          entry.node.messageId ? mediaByMessageId?.get(entry.node.messageId) : undefined,
-        ),
-      }));
+      .map(({ node, isReplyTarget }) => {
+        const media = node.messageId ? mediaByMessageId?.get(node.messageId) : undefined;
+        const selected = node.messageId
+          ? (selectedMessageIds?.get(node.messageId) ??
+            options?.bufferedMessages?.find(
+              (message) => String(message.message_id) === node.messageId,
+            ))
+          : undefined;
+        return {
+          node,
+          message: {
+            message_id: node.messageId,
+            thread_id: node.threadId,
+            sender: resolvePromptSender(node, ctx),
+            sender_id: node.senderId,
+            sender_username: node.senderUsername,
+            timestamp_ms: node.timestamp,
+            body:
+              selected && selected !== "exclude"
+                ? normalizeMessageNode(selected, {}).body
+                : node.body,
+            media_type: media?.contentType ?? media?.kind ?? node.mediaType,
+            media_path: media?.path,
+            media_ref: media?.path ? undefined : node.mediaRef,
+            reply_to_id: node.replyToId,
+            is_reply_target: isReplyTarget === true ? true : undefined,
+          },
+        };
+      });
     const completeProjectionIds = resolveCompleteTelegramPromptContextProjectionIds(
       cacheEntries.map((entry) => entry.node.promptContextProjectionMarker),
     );
@@ -537,6 +531,7 @@ export function createTelegramMessageContextRuntime({
     recordMessageResolvedMedia,
     recordReplyMessageResolvedMedia,
     resolveCachedMessageThreadSpec,
+    getCachedMessage,
     buildReplyChainForMessage,
     toReplyChainEntry,
     buildPromptContextForMessage,

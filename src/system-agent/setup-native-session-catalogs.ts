@@ -28,8 +28,6 @@ export function requiresSetupNativeSessionCatalogConsent(params: {
   if (params.catalogs.length === 0) {
     return false;
   }
-  // A fresh writer records false before any plugin runs. Legacy missing or mixed
-  // preferences remain untouched. Doctor and baseline setup metadata do not establish consent.
   return params.catalogs.every(({ pluginId }) => {
     const enabled = readNativeSessionCatalogPreference(params.config, pluginId);
     return (
@@ -66,13 +64,9 @@ export function listSetupNativeSessionCatalogs(
     }
   }
   return [...catalogs.values()]
-    .map(({ pluginId, label, description }) => {
-      const option: SetupNativeSessionCatalogOption = { pluginId, label };
-      if (description) {
-        option.detail = description;
-      }
-      return option;
-    })
+    .map(({ pluginId, label, description }) =>
+      Object.assign({ pluginId, label }, description ? { detail: description } : {}),
+    )
     .toSorted(
       (a, b) => a.label.localeCompare(b.label, "en") || a.pluginId.localeCompare(b.pluginId, "en"),
     );
@@ -81,11 +75,13 @@ export function listSetupNativeSessionCatalogs(
 export function applySetupNativeSessionCatalogPreference(
   params: CatalogOptions & {
     enabled: boolean;
+    onlyUnset?: boolean;
   },
 ): OpenClawConfig {
   return applyNativeSessionCatalogPreference(
     params.config,
     listSetupNativeSessionCatalogs(params).map(({ pluginId }) => pluginId),
     params.enabled,
+    params.onlyUnset,
   );
 }

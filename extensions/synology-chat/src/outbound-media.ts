@@ -1,4 +1,3 @@
-// Synology Chat plugin module stages immutable outbound bytes for NAS attachment pickup.
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
@@ -7,6 +6,8 @@ import { resolveExpiresAtMsFromDurationMs } from "openclaw/plugin-sdk/number-run
 import {
   buildHostedOutboundMediaResponseHeaders,
   createHostedOutboundMediaStore,
+  resolveHostedOutboundMediaRequest,
+  resolveOutboundMediaAccess,
   type HostedOutboundMediaChunkRecord,
   type HostedOutboundMediaEntry,
   type HostedOutboundMediaMetaRecord,
@@ -120,8 +121,6 @@ function holdServingLeaseUntilResponseDone(
     res.off("close", release);
     releaseServingSlot();
   };
-  // `res.end()` only queues the body. Keep the account slot until the socket
-  // finishes or closes so slow readers cannot bypass the response concurrency cap.
   const timeout = setTimeout(() => {
     if (!res.headersSent) {
       res.statusCode = 504;
@@ -130,8 +129,7 @@ function holdServingLeaseUntilResponseDone(
       res.destroy();
     }
     release();
-  }, SYNOLOGY_OUTBOUND_MEDIA_SERVE_TIMEOUT_MS);
-  timeout.unref?.();
+  }, SYNOLOGY_OUTBOUND_MEDIA_SERVE_TIMEOUT_MS).unref();
   res.once("finish", release);
   res.once("close", release);
   return { isActive: () => !released, release };
@@ -205,40 +203,6 @@ function getHostedMediaStore(accountId: string): HostedOutboundMediaStore {
   return created;
 }
 
-function createCleanup(store: HostedOutboundMediaStore, id: string): () => Promise<void> {
-  let cleanup: Promise<void> | undefined;
-  return async () => {
-    const activeCleanup = cleanup ?? store.delete(id);
-    cleanup = activeCleanup;
-    try {
-      await activeCleanup;
-    } catch (error) {
-      if (cleanup === activeCleanup) {
-        cleanup = undefined;
-      }
-      throw error;
-    }
-  };
-}
-
-function normalizeMediaAccess(params: {
-  mediaAccess?: OutboundMediaLoadOptions["mediaAccess"];
-  mediaLocalRoots?: readonly string[];
-  mediaReadFile?: (filePath: string) => Promise<Buffer>;
-}): OutboundMediaLoadOptions["mediaAccess"] {
-  const localRoots = params.mediaAccess?.localRoots ?? params.mediaLocalRoots;
-  const readFile = params.mediaAccess?.readFile ?? params.mediaReadFile;
-  const workspaceDir = params.mediaAccess?.workspaceDir;
-  if (!localRoots && !readFile && !workspaceDir) {
-    return undefined;
-  }
-  return {
-    ...(localRoots ? { localRoots } : {}),
-    ...(readFile ? { readFile } : {}),
-    ...(workspaceDir ? { workspaceDir } : {}),
-  };
-}
-
 function skipAsciiWhitespace(buffer: Buffer, start: number): number {
   let cursor = start;
   while (cursor < buffer.length) {
@@ -271,13 +235,8 @@ function readUnicodeCodePoint(
   return littleEndian ? buffer.readUInt32LE(offset) : buffer.readUInt32BE(offset);
 }
 
-function containsEncodedMarkupStart(
-  buffer: Buffer,
-  width: 2 | 4,
-  littleEndian: boolean,
-  offset = 0,
-): boolean {
-  for (let cursor = offset; cursor + width * 2 <= buffer.length; cursor += width) {
+function containsEncodedMarkupStart(buffer: Buffer, width: 2 | 4, littleEndian: boolean): boolean {
+  for (let cursor = 0; cursor + width * 2 <= buffer.length; cursor += width) {
     if (
       readUnicodeCodePoint(buffer, cursor, width, littleEndian) === 0x3c &&
       isAsciiMarkupStart(readUnicodeCodePoint(buffer, cursor + width, width, littleEndian))
@@ -321,8 +280,6 @@ function decodeTextForActiveContentSniffing(buffer: Buffer): Buffer {
     return Buffer.from(new TextDecoder("utf-16be").decode(buffer.subarray(2)));
   }
 
-  // Only consider code-unit-aligned openers, preferring UTF-32 before UTF-16.
-  // The decoded root-document check keeps embedded markup in source text passive.
   for (const width of [4, 2] as const) {
     for (const littleEndian of [true, false]) {
       if (containsEncodedMarkupStart(buffer, width, littleEndian)) {
@@ -355,11 +312,9 @@ function startsWithAsciiIgnoreCase(buffer: Buffer, start: number, expected: stri
 
 function skipRootHtmlComment(buffer: Buffer, start: number): number | undefined {
   let cursor = start + 4;
-  // HTML closes an empty `<!-->` comment abruptly at the first `>`.
   if (buffer[cursor] === 0x3e) {
     return cursor + 1;
   }
-  // The comment-start-dash state likewise closes `<!--->` at `>`.
   if (buffer[cursor] === 0x2d && buffer[cursor + 1] === 0x3e) {
     return cursor + 2;
   }
@@ -371,7 +326,6 @@ function skipRootHtmlComment(buffer: Buffer, start: number): number | undefined 
     if (buffer[cursor + 2] === 0x3e) {
       return cursor + 3;
     }
-    // HTML also recovers `--!>` as an incorrectly closed comment.
     if (buffer[cursor + 2] === 0x21 && buffer[cursor + 3] === 0x3e) {
       return cursor + 4;
     }
@@ -386,9 +340,6 @@ function sniffActiveTextContent(buffer: Buffer): string | undefined {
     decoded.length >= 3 && decoded[0] === 0xef && decoded[1] === 0xbb && decoded[2] === 0xbf
       ? 3
       : 0;
-  // A payload is treated as an active document only when markup is its root,
-  // after optional whitespace/comments. This avoids rejecting passive source
-  // and prose files merely because they contain a literal tag later on.
   while (cursor < decoded.length) {
     cursor = skipAsciiWhitespace(decoded, cursor);
     if (decoded[cursor] === 0x3c && decoded[cursor + 1] === 0x3f) {
@@ -413,9 +364,6 @@ function sniffActiveTextContent(buffer: Buffer): string | undefined {
     ) {
       return "image/svg+xml";
     }
-    // A declaration or closing tag is still a markup-document root even when
-    // it is malformed or precedes a later executable element. Reject every
-    // remaining root-level opener instead of trying to parse HTML recovery.
     if (decoded[cursor] === 0x3c) {
       return "text/html";
     }
@@ -448,8 +396,6 @@ export async function prepareSynologyHostedMedia(params: {
   mediaReadFile?: (filePath: string) => Promise<Buffer>;
 }) {
   const route = resolveSynologyHostedMediaRoute(params.account);
-  // Capture limits after synchronizing the runtime; old work settles against
-  // the same counter owner that admitted it, even after runtime replacement.
   const store = getHostedMediaStore(params.account.accountId);
   const { preparationLimiter } = hostedMediaLimits;
   if (!preparationLimiter.tryAcquire(params.account.accountId)) {
@@ -458,14 +404,13 @@ export async function prepareSynologyHostedMedia(params: {
     );
   }
   try {
-    await store.cleanupExpired();
     const stagedUrl = new URL(
       await store.prepareUrl({
         mediaUrl: params.mediaUrl,
         routePath: route.localRoutePath,
         publicBaseUrl: route.publicBaseUrl,
         maxBytes: SYNOLOGY_OUTBOUND_MEDIA_MAX_BYTES,
-        mediaAccess: normalizeMediaAccess(params),
+        mediaAccess: resolveOutboundMediaAccess(params),
         requestInit: { signal: AbortSignal.timeout(SYNOLOGY_OUTBOUND_MEDIA_PREPARE_TIMEOUT_MS) },
         validateBeforePersist: (media) => {
           const activeContentType = detectActiveContentType(media);
@@ -482,7 +427,7 @@ export async function prepareSynologyHostedMedia(params: {
     if (!SYNOLOGY_OUTBOUND_MEDIA_ID_RE.test(id) || !token) {
       throw new Error("Synology Chat attachment capability could not be prepared.");
     }
-    const cleanup = createCleanup(store, id);
+    const cleanup = () => store.delete(id);
     const tokenParam = `${SYNOLOGY_HOSTED_MEDIA_TOKEN_PARAM_PREFIX}_${id}`;
     const querySeparator = route.publicSearch ? "&" : "?";
     return {
@@ -499,41 +444,15 @@ export async function tryHandleSynologyHostedMediaRequest(
   res: ServerResponse,
   account: ResolvedSynologyChatAccount,
 ): Promise<boolean> {
-  let url: URL;
-  try {
-    url = new URL(req.url ?? "/", "http://localhost");
-  } catch {
-    return false;
+  const candidate = resolveHostedOutboundMediaRequest(
+    req,
+    res,
+    SYNOLOGY_HOSTED_MEDIA_TOKEN_PARAM_PREFIX,
+  );
+  if (typeof candidate === "boolean") {
+    return candidate;
   }
-  const tokenCandidates = [...url.searchParams.entries()]
-    .filter(([key]) => key.startsWith(`${SYNOLOGY_HOSTED_MEDIA_TOKEN_PARAM_PREFIX}_`))
-    .map(([key, token]) => ({
-      id: key.slice(SYNOLOGY_HOSTED_MEDIA_TOKEN_PARAM_PREFIX.length + 1),
-      token,
-    }))
-    .filter((candidate) => SYNOLOGY_OUTBOUND_MEDIA_ID_RE.test(candidate.id));
-  if (tokenCandidates.length === 0) {
-    return false;
-  }
-  if (tokenCandidates.length !== 1) {
-    res.statusCode = 400;
-    res.end("Bad Request");
-    return true;
-  }
-  const method = req.method ?? "GET";
-  if (method !== "GET" && method !== "HEAD") {
-    res.statusCode = 405;
-    res.setHeader("Allow", "GET, HEAD");
-    res.end("Method Not Allowed");
-    return true;
-  }
-
-  const candidate = tokenCandidates[0];
-  if (!candidate) {
-    return false;
-  }
-  // Runtime replacement resets the process-local limiter state. Resolve the
-  // matching store first so the lease acquired below belongs to that runtime.
+  const { url, method } = candidate;
   const store = getHostedMediaStore(account.accountId);
   const { servingLimiter, servedByteWindows } = hostedMediaLimits;
   if (!servingLimiter.tryAcquire(account.accountId)) {
@@ -565,8 +484,6 @@ export async function tryHandleSynologyHostedMediaRequest(
       return true;
     }
     if (method === "GET") {
-      // Authenticate and reserve from metadata before reading stored chunks.
-      // Rejected over-budget requests must not force SQLite payload reads.
       rollbackServedBytes = reserveServedBytes(
         servedByteWindows,
         account.accountId,
@@ -598,8 +515,6 @@ export async function tryHandleSynologyHostedMediaRequest(
     res.statusCode = 200;
     res.setHeader("Accept-Ranges", "none");
     responseOwnsServingLease = true;
-    // An authenticated GET consumes its bandwidth budget even if the client
-    // disconnects mid-stream; otherwise retries can bypass the served-byte cap.
     rollbackServedBytes = undefined;
     if (entry) {
       try {

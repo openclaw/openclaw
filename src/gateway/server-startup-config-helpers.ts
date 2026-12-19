@@ -1,4 +1,3 @@
-// Shared validation, auth-surface, and config-load helpers for Gateway startup.
 import { isDeepStrictEqual } from "node:util";
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import {
@@ -14,6 +13,7 @@ import {
   type ReadConfigFileSnapshotWithPluginMetadataResult,
   readConfigFileSnapshotWithPluginMetadata,
 } from "../config/io.js";
+import { logConfigWarningsOnce } from "../config/io.warnings.js";
 import { renderConfigValidationIssueLines } from "../config/issue-location.js";
 import { isNixMode, resolveIsConfigReadOnly } from "../config/paths.js";
 import { applyPluginAutoEnable } from "../config/plugin-auto-enable.js";
@@ -26,6 +26,7 @@ import {
 import { applyConfigOverrides } from "../config/runtime-overrides.js";
 import type { GatewayAuthConfig, GatewayTailscaleConfig } from "../config/types.gateway.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
+import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import {
   GATEWAY_AUTH_SURFACE_PATHS,
@@ -55,7 +56,6 @@ export type GatewayStartupConfigSnapshotLoadResult = {
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
 };
 
-/** Throw a formatted startup error when the loaded config snapshot is invalid. */
 function assertValidGatewayStartupConfigSnapshot(
   snapshot: ConfigFileSnapshot,
   options: { includeDoctorHint?: boolean } = {},
@@ -84,7 +84,6 @@ function assertValidGatewayStartupConfigSnapshot(
   });
 }
 
-/** Load and validate the config snapshot, applying runtime-only plugin auto-enable changes. */
 export async function loadGatewayStartupConfigSnapshot(params: {
   minimalTestGateway: boolean;
   ambientEnvTriggers: AmbientEnvTriggerPolicy;
@@ -112,20 +111,29 @@ export async function loadGatewayStartupConfigSnapshot(params: {
   if (configSnapshot.exists) {
     assertValidGatewayStartupConfigSnapshot(configSnapshot, { includeDoctorHint: true });
   }
+  logConfigWarningsOnce({
+    configPath: configSnapshot.path,
+    warnings: configSnapshot.warnings,
+    logger: params.log,
+  });
 
   const autoEnable = params.minimalTestGateway
     ? { config: configSnapshot.config, changes: [] as string[] }
-    : await measure("config.snapshot.auto-enable", () =>
-        applyPluginAutoEnable({
-          config: configSnapshot.sourceConfig,
-          env: process.env,
-          ambientEnvTriggers: params.ambientEnvTriggers,
-          ...(pluginMetadataSnapshot?.manifestRegistry
-            ? { manifestRegistry: pluginMetadataSnapshot.manifestRegistry }
-            : {}),
-          discovery: pluginMetadataSnapshot?.discovery,
-        }),
-      );
+    : await measure("config.snapshot.auto-enable", () => {
+        const applyAutoEnable = () =>
+          applyPluginAutoEnable({
+            config: configSnapshot.sourceConfig,
+            env: process.env,
+            ambientEnvTriggers: params.ambientEnvTriggers,
+            ...(pluginMetadataSnapshot?.manifestRegistry
+              ? { manifestRegistry: pluginMetadataSnapshot.manifestRegistry }
+              : {}),
+            discovery: pluginMetadataSnapshot?.discovery,
+          });
+        return pluginMetadataSnapshot
+          ? withPluginMetadataSnapshotScope(pluginMetadataSnapshot, applyAutoEnable)
+          : applyAutoEnable();
+      });
   if (autoEnable.changes.length === 0) {
     return {
       snapshot: configSnapshot,
@@ -227,7 +235,6 @@ export function applyGatewayAuthOverridesForStartupPreflight(
   return next;
 }
 
-/** Prepare the effective Gateway startup config after auth, overrides, and secrets activation. */
 export async function prepareGatewayStartupConfig(params: {
   configSnapshot: ConfigFileSnapshot;
   authOverride?: GatewayAuthConfig;
@@ -270,8 +277,6 @@ export async function prepareGatewayStartupConfig(params: {
     { omitErrorMessage: true },
   );
   const activateStartupSecrets = async (config: OpenClawConfig) => {
-    // Reuse the preflight snapshot only if generated startup auth did not
-    // change the secret-relevant source config.
     if (
       preflightPrepared &&
       isDeepStrictEqual(

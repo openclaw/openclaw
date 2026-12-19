@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
+import { canAccess, canAccessSync } from "openclaw/plugin-sdk/path-existence-runtime";
 import { runExec } from "openclaw/plugin-sdk/process-runtime";
 import { tryReadSecretFileSync } from "openclaw/plugin-sdk/secret-file-runtime";
 import { asRecord, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -24,18 +25,9 @@ type OpClientOptions = {
   warn?: (message: string) => void;
 };
 
-function isExecutable(filePath: string): boolean {
-  try {
-    fsSync.accessSync(filePath, fsSync.constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function resolveOpBinary(configuredPath: string | undefined): string | undefined {
   if (configuredPath) {
-    return isExecutable(configuredPath) ? configuredPath : undefined;
+    return canAccessSync(configuredPath, fsSync.constants.X_OK) ? configuredPath : undefined;
   }
   const executable = process.platform === "win32" ? "op.exe" : "op";
   for (const directory of (process.env.PATH ?? "").split(path.delimiter)) {
@@ -43,7 +35,7 @@ function resolveOpBinary(configuredPath: string | undefined): string | undefined
       continue;
     }
     const candidate = path.resolve(directory, executable);
-    if (isExecutable(candidate)) {
+    if (canAccessSync(candidate, fsSync.constants.X_OK)) {
       return candidate;
     }
   }
@@ -139,12 +131,7 @@ export class OpClient {
   }
 
   async tokenFilePresent(): Promise<boolean> {
-    try {
-      await fs.access(this.tokenFile, fsSync.constants.R_OK);
-      return true;
-    } catch {
-      return false;
-    }
+    return canAccess(this.tokenFile, fsSync.constants.R_OK);
   }
 
   private async readToken(): Promise<string> {
@@ -175,14 +162,15 @@ export class OpClient {
     return contents;
   }
 
-  async getItem(params: { item: string; vault: string; field: string }): Promise<ResolvedSecret> {
+  async getItem(
+    params: { item: string; vault: string; field: string },
+    signal?: AbortSignal,
+  ): Promise<ResolvedSecret> {
     if (!this.opBin) {
       throw new OnePasswordError("OP_NOT_FOUND", "1Password CLI executable was not found");
     }
     let trustedOpBin: string;
     try {
-      // Config rejects relative opBin overrides, and resolveOpBinary expands PATH discovery to
-      // an absolute candidate, so every value reaching this boundary is an explicit path.
       const resolved = await resolveTrustedOnePasswordCli({ configuredPath: this.opBin });
       if (!resolved) {
         throw new OnePasswordError("OP_NOT_FOUND", "1Password CLI executable was not found");
@@ -215,16 +203,13 @@ export class OpClient {
         env: {
           OP_SERVICE_ACCOUNT_TOKEN: token,
           HOME: this.home,
-          // Force the pure service-account path. Without both overrides, op
-          // 2.35 on macOS still reads the 1Password desktop app's settings and
-          // can block on a per-PID App Data Protection dialog until a human
-          // answers, hanging the broker for timeoutMs on Mac gateway hosts.
           OP_LOAD_DESKTOP_APP_SETTINGS: "false",
           OP_BIOMETRIC_UNLOCK_ENABLED: "false",
         },
         timeoutMs: this.timeoutMs,
         maxBuffer: MAX_STDOUT_BYTES,
         logOutput: false,
+        signal,
       });
       return parseField(result.stdout, params.field, params.item);
     } catch (error) {

@@ -1,40 +1,68 @@
 import { randomBytes } from "node:crypto";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { createAsyncLock, sanitizeUntrustedFileName } from "@openclaw/fs-safe/advanced";
 import { normalizeMimeType } from "@openclaw/media-core/mime";
 import { buildOutboundMediaLoadOptions, type OutboundMediaAccess } from "../media/load-options.js";
 import type { PluginStateKeyedStore } from "./plugin-state-runtime.js";
 import { loadWebMedia } from "./web-media.js";
 
-/** Media loading policy used before plugin media is handed to channel delivery. */
+export {
+  resolveOutboundMediaAccess,
+  resolveOutboundMediaAccessForConfig,
+} from "../media/load-options.js";
+
 export type OutboundMediaLoadOptions = {
-  /** Maximum allowed media payload size before the load is rejected. */
   maxBytes?: number;
-  /** Whether callers may load remote URLs, local files, or both. */
   mediaAccess?: OutboundMediaAccess;
-  /** Approved local roots for file/path media; `"any"` disables root restriction. */
   mediaLocalRoots?: readonly string[] | "any";
-  /** Optional local file reader used by tests or plugin-specific filesystem adapters. */
   mediaReadFile?: (filePath: string) => Promise<Buffer>;
-  /** Workspace root used when resolving relative local media paths. */
   workspaceDir?: string;
-  /** Explicit proxy URL forwarded to shared outbound media loading policy. */
   proxyUrl?: string;
-  /** Fetch implementation for remote media loads. */
   fetchImpl?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
-  /** Extra fetch options merged into remote media requests. */
   requestInit?: RequestInit;
-  /** Whether shared media loading may optimize image payloads. */
   optimizeImages?: boolean;
-  /** Allows explicit proxy DNS behavior to be trusted by the media fetch guard. */
   trustExplicitProxyDns?: boolean;
 };
 
-/** Load outbound media from a remote URL or approved local path using the shared web-media policy. */
 export async function loadOutboundMediaFromUrl(
   mediaUrl: string,
   options: OutboundMediaLoadOptions = {},
 ) {
   return await loadWebMedia(mediaUrl, buildOutboundMediaLoadOptions(options));
+}
+
+export function resolveHostedOutboundMediaRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  tokenParamPrefix: string,
+): { url: URL; id: string; token: string; method: "GET" | "HEAD" } | boolean {
+  let url: URL;
+  try {
+    url = new URL(req.url ?? "/", "http://localhost");
+  } catch {
+    return false;
+  }
+  const prefix = `${tokenParamPrefix}_`;
+  const [candidate, ...extra] = [...url.searchParams.entries()]
+    .filter(([key]) => key.startsWith(prefix))
+    .map(([key, token]) => ({ id: key.slice(prefix.length), token }))
+    .filter(({ id }) => /^[a-f0-9]{24}$/.test(id));
+  if (!candidate) {
+    return false;
+  }
+  if (extra.length > 0) {
+    res.statusCode = 400;
+    res.end("Bad Request");
+    return true;
+  }
+  const method = req.method ?? "GET";
+  if (method !== "GET" && method !== "HEAD") {
+    res.statusCode = 405;
+    res.setHeader("Allow", "GET, HEAD");
+    res.end("Method Not Allowed");
+    return true;
+  }
+  return { url, ...candidate, method };
 }
 
 export type HostedOutboundMediaMetadata = {
@@ -62,10 +90,6 @@ export type HostedOutboundMediaChunkRecord = {
   dataBase64: string;
 };
 
-/**
- * Capacity handling for hosted media.
- * `"evict-oldest"` is the compatibility default; `"reject-new"` preserves live issued URLs.
- */
 export type HostedOutboundMediaOverflowPolicy = "evict-oldest" | "reject-new";
 
 export type HostedOutboundMediaStore = {
@@ -74,11 +98,9 @@ export type HostedOutboundMediaStore = {
     routePath: string;
     publicBaseUrl: string;
     maxBytes: number;
-    /** Host-authorized local media access forwarded to the shared outbound loader. */
     mediaAccess?: OutboundMediaAccess;
     proxyUrl?: string;
     requestInit?: RequestInit;
-    /** Validate the exact loaded bytes before capability creation or persistence. */
     validateBeforePersist?: (media: {
       buffer: Buffer;
       contentType?: string;
@@ -102,15 +124,9 @@ export type CreateHostedOutboundMediaStoreOptions = {
   rawChunkBytes?: number;
   maxEntries?: number;
   maxChunkRows?: number;
-  /** Aggregate live payload budget. Omit only when the backing owner enforces an equivalent cap. */
   maxTotalBytes?: number;
   chunkRowsPerEntryBudget?: number;
-  /** Physical retention after logical URL expiry, used to finish already-admitted readers. */
   postExpiryRetentionMs?: number;
-  /**
-   * Capacity action before storing a new entry. Defaults to `"evict-oldest"`.
-   * With `"reject-new"`, configure both backing stores to reject overflow too.
-   */
   overflowPolicy?: HostedOutboundMediaOverflowPolicy;
 };
 
@@ -173,15 +189,12 @@ async function deleteHostedOutboundMediaRows(
   knownChunkCount?: number,
 ): Promise<void> {
   const metaKey = buildHostedOutboundMediaMetaKey(id);
-  const meta = await metadataStore.lookup(metaKey);
-  const chunkCount = meta?.chunkCount ?? knownChunkCount;
+  const chunkCount = knownChunkCount ?? (await metadataStore.lookup(metaKey))?.chunkCount;
   if (chunkCount != null) {
     for (let index = 0; index < chunkCount; index += 1) {
       await chunkStore.delete(buildHostedOutboundMediaChunkKey(id, index));
     }
   }
-  // Metadata owns chunk cardinality. Delete it last so a failed cleanup can
-  // retry remaining rows instead of orphaning capacity with no recovery fact.
   await metadataStore.delete(metaKey);
 }
 
@@ -235,8 +248,6 @@ export function createHostedOutboundMediaStore(
   const deferredDeletes = new Set<string>();
 
   async function deleteEntry(id: string): Promise<boolean> {
-    // Deletion revokes the bearer capability immediately, even when an admitted
-    // reader keeps the physical rows alive until its stream closes.
     deferredDeletes.add(id);
     if ((activeReaders.get(id) ?? 0) > 0) {
       return false;
@@ -298,15 +309,8 @@ export function createHostedOutboundMediaStore(
     meta: HostedOutboundMediaMetaRecord;
     close: () => Promise<void>;
   } | null> {
-    // Register before the first await so deletion observes pending SQLite readers
-    // without serializing concurrent capability authentication.
     activeReaders.set(id, (activeReaders.get(id) ?? 0) + 1);
-    let closed = false;
     const close = async () => {
-      if (closed) {
-        return;
-      }
-      closed = true;
       const remaining = (activeReaders.get(id) ?? 1) - 1;
       if (remaining > 0) {
         activeReaders.set(id, remaining);
@@ -392,8 +396,6 @@ export function createHostedOutboundMediaStore(
         break;
       }
       const id = row.value.id;
-      // Capacity eviction is speculative until a candidate has no admitted
-      // readers. Skip active capabilities instead of revoking them on failure.
       if ((activeReaders.get(id) ?? 0) > 0) {
         continue;
       }
@@ -429,8 +431,6 @@ export function createHostedOutboundMediaStore(
           `hosted outbound media exceeds SQLite chunk row limit (${chunkCount}/${maxChunkRows})`,
         );
       }
-      // Capacity check and writes stay serialized per helper instance. Cross-process
-      // callers rely on reject-new backing stores so a race cannot evict live URLs.
       return await withCapacityMutation(async () => {
         await pruneForCapacity(chunkCount, media.buffer.byteLength);
         try {
@@ -507,7 +507,6 @@ export function createHostedOutboundMediaStore(
           | undefined;
         const lookupBatchSize = 10_000;
         for (let index = 0; index < meta.chunkCount; index += 1) {
-          // Public store adapters can predate lookupMany; retain their point-read contract.
           if (options.chunkStore.lookupMany && index % lookupBatchSize === 0) {
             chunkBatch = await options.chunkStore.lookupMany(
               Array.from(
@@ -548,8 +547,6 @@ export function createHostedOutboundMediaStore(
       }
     },
     async delete(id) {
-      // Mark the capability before entering the async mutation queue so readers
-      // cannot slip in after revocation starts but before SQLite deletion runs.
       deferredDeletes.add(id);
       await withCapacityMutation(async () => await deleteEntry(id));
     },
@@ -569,7 +566,6 @@ function encodeHostedOutboundMediaFileName(fileName: string): string {
   );
 }
 
-/** Build download-only response headers for immutable hosted outbound media. */
 export function buildHostedOutboundMediaResponseHeaders(
   metadata: Pick<HostedOutboundMediaMetadata, "byteLength" | "contentType" | "fileName">,
   options: { fallbackFileName?: string } = {},

@@ -38,10 +38,17 @@ export type TranscriptEventAppendResult =
   | { appended: false }
   | { appended: true; effectiveParentId?: string | null };
 
-export type CacheTtlProjectionPrefix = {
-  anchorIds: string[];
-  entries: Record<string, unknown>[];
+export type TranscriptEventReadOptions = {
+  beforeEventSeq?: number;
+  afterEventSeq?: number;
+  projection?: "reset-boundary";
+  maxEventBytes?: number;
 };
+
+export type CacheTtlProjectionPrefix = Readonly<{
+  anchorIds: readonly string[];
+  entries: readonly Readonly<Record<string, unknown>>[];
+}>;
 
 export type SessionTranscriptBoundedActiveContext = {
   activeLeafEntryId: string | null;
@@ -52,11 +59,13 @@ export type SessionTranscriptBoundedActiveContext = {
   persistedSuffixStartSeq: number;
   boundaryCount: number;
   events: TranscriptEvent[];
-  cacheTtlProjectionPrefixes?: CacheTtlProjectionPrefix[];
+  cacheTtlProjectionPrefixes?: readonly CacheTtlProjectionPrefix[];
   serializedBytes: number;
   totalEvents: number;
   transcriptMutationAt: number | null;
   truncated: boolean;
+  omittedAfterBoundary?: true;
+  completeActivePath?: true;
 };
 
 export type CanonicalSessionValidationResult = {
@@ -66,17 +75,14 @@ export type CanonicalSessionValidationResult = {
   oversizedRows: number;
 };
 
-/** Worker operation facts; no Worker object or plan payload is retained. */
 export type SqliteSessionReclamationDiagnostics = {
   kind?:
     | "archive-publish-prepare"
     | "archive-publish-record"
-    | "deletion-plan"
     | "entry"
     | "lifecycle-artifacts"
     | "lifecycle-projection-plan"
     | "lifecycle-projection-commit"
-    | "lifecycle-projection-count"
     | "history-eviction"
     | "historical-generation"
     | "maintenance-plan"
@@ -86,14 +92,15 @@ export type SqliteSessionReclamationDiagnostics = {
     | "maintenance-pages"
     | "cold-batch"
     | "cold-maintain"
+    | "cold-detach"
+    | "cold-sweep"
     | "cold-restore";
   workerThreadId?: number;
 };
 
-/** One validated request owns this record until its observed release event. */
 export type SqliteSessionReclamationAdmissionDiagnostics = {
   admissionId: number;
-  releaseCause?: "worker-release" | "worker-exit";
+  releaseCause?: "preliminary-release" | "worker-release" | "worker-exit";
 };
 
 export type SqliteSessionDatabaseAdmissionDiagnostics = {
@@ -101,7 +108,6 @@ export type SqliteSessionDatabaseAdmissionDiagnostics = {
   admissionMs?: number;
 };
 
-/** One cleanup attempt owns these numeric observations; no row or transcript is retained. */
 export type SqliteSessionArtifactPreparationDiagnostics =
   SqliteSessionDatabaseAdmissionDiagnostics & {
     nodeInventoryMs?: number;
@@ -118,8 +124,8 @@ export type SqliteSessionArtifactPreparationDiagnostics =
     completed?: boolean;
   };
 
-/** One pruning attempt retains only aggregate stage observations. */
 export type SqliteSessionArchivePruningDiagnostics = {
+  highWaterBytes?: number;
   trigger: "initial" | "after-eviction" | "final";
   checkpointCalls?: number;
   checkpointIncomplete?: number;
@@ -148,19 +154,15 @@ export type SqliteSessionArchivePruningDiagnostics = {
 export type SqliteSessionWriteDiagnostics = SqliteSessionReclamationDiagnostics & {
   artifactPreparation?: SqliteSessionArtifactPreparationDiagnostics;
   reclamationAdmission?: SqliteSessionReclamationAdmissionDiagnostics;
+  caller?: Error;
 };
 
 export type SessionTranscriptInstance = SessionEntrySummary & {
   agentId: string;
-  /** Stable transcript identity, including rotated history for one logical session key. */
   sessionId: string;
-  /** True when this transcript instance was owned by an ACP runtime. */
   acpOwned: boolean;
-  /** True when exclusion-sensitive session ownership was captured for this transcript id. */
   provenanceKnown: boolean;
-  /** Activity timestamp for this transcript instance, not the current logical session row. */
   updatedAtMs: number;
-  /** Recorded source facts; coarse historical trust classes cannot identify an exact hook source. */
   sourceMetadata: {
     createdAt: number;
     channel: string | null;
@@ -171,16 +173,14 @@ export type SessionTranscriptInstance = SessionEntrySummary & {
 };
 
 export type SessionTranscriptInstanceListOptions = {
-  /** Include empty and internal windows when inspecting recorded source metadata. */
   includeAllWindows?: boolean;
   sessionId?: string;
+  sessionIds?: readonly string[];
 };
 
 export type TranscriptEventAppendOptions = {
   appendIntent?: "active-branch";
-  /** Synchronous authority check run inside the append transaction. */
   beforeCommitInTransaction?: () => void;
-  /** Reject the append when the transcript changed since the caller loaded it. */
   expectedMutationAt?: number | null;
 };
 
@@ -208,7 +208,6 @@ export type {
   ExactSessionEntry,
   LatestTranscriptAssistantText,
   SessionAccessScope,
-  SessionEntryPatchContext,
   SessionEntryPatchOptions,
   SessionEntryReplacementSnapshot,
   SessionEntryReplacementUpdate,

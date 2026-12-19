@@ -1,4 +1,4 @@
-import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 
 const CODEX_APP_SERVER_PARSE_LOG_MAX = 500;
 
@@ -15,6 +15,6 @@ export function redactCodexAppServerLinePreview(value: string): string {
       "$1$2$3<redacted>$4",
     );
   return redacted.length > CODEX_APP_SERVER_PARSE_LOG_MAX
-    ? `${truncateUtf16Safe(redacted, CODEX_APP_SERVER_PARSE_LOG_MAX)}...`
+    ? `...${sliceUtf16Safe(redacted, -CODEX_APP_SERVER_PARSE_LOG_MAX)}`
     : redacted;
 }

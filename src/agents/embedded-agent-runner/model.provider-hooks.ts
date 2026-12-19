@@ -15,6 +15,7 @@ import {
   runProviderDynamicModel,
   shouldPreferProviderRuntimeResolvedModel,
 } from "../../plugins/provider-runtime.js";
+import { resolveVendorModelFacts } from "../bundled-model-identity-facts.js";
 import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
 import { canonicalizeOpenAIModelId } from "../openai-routing.js";
 import { inheritModelProviderRequestRouteFacts } from "../provider-request-config.js";
@@ -48,7 +49,6 @@ export function resolveRuntimeHooks(params?: {
   if (params?.runtimeHooks) {
     return params.runtimeHooks;
   }
-  // Bind provider hooks only when model resolution requests them.
   targetProviderRuntimeHooks ??= {
     resolveToolSearchMode: (context) => {
       const metadataSnapshot = getCurrentPluginMetadataSnapshot({
@@ -70,8 +70,6 @@ export function resolveRuntimeHooks(params?: {
     runProviderDynamicModel,
     shouldPreferProviderRuntimeResolvedModel,
     normalizeProviderResolvedModelWithPlugin,
-    // Target-provider resolution keeps owner hooks, but avoids broad
-    // cross-provider hooks that can load unrelated bundled provider runtimes.
     applyProviderResolvedTransportWithPlugin: () => undefined,
     normalizeProviderTransportWithPlugin: () => undefined,
   };
@@ -85,19 +83,20 @@ export function resolveRuntimeHooks(params?: {
   });
 }
 
-function canonicalizeLegacyResolvedModel(params: { provider: string; model: Model }): Model {
-  const canonicalModelId = canonicalizeOpenAIModelId(params.provider, params.model.id);
-  if (canonicalModelId === params.model.id) {
-    return params.model;
+function withVendorModelFacts<T extends Model & ProviderRuntimeModel>(model: T): T {
+  if (
+    typeof model.id !== "string" ||
+    model.compat?.requiresReasoningContentOnAssistantMessages !== undefined
+  ) {
+    return model;
   }
-  return {
-    ...params.model,
-    id: canonicalModelId,
-    name:
-      canonicalizeOpenAIModelId(params.provider, params.model.name) === canonicalModelId
-        ? canonicalModelId
-        : params.model.name,
-  };
+  const replay = resolveVendorModelFacts(model)?.requiresReasoningContentOnAssistantMessages;
+  return replay === undefined
+    ? model
+    : {
+        ...model,
+        compat: { ...model.compat, requiresReasoningContentOnAssistantMessages: replay },
+      };
 }
 
 export function normalizeResolvedModel(params: {
@@ -113,19 +112,17 @@ export function normalizeResolvedModel(params: {
       return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
     }
     const record = cost as Partial<Model["cost"]>;
-    const input = asFiniteNumber(record.input) ?? 0;
-    const output = asFiniteNumber(record.output) ?? 0;
-    const cacheRead = asFiniteNumber(record.cacheRead) ?? 0;
-    const cacheWrite = asFiniteNumber(record.cacheWrite) ?? 0;
-    if (
-      input === record.input &&
-      output === record.output &&
-      cacheRead === record.cacheRead &&
-      cacheWrite === record.cacheWrite
-    ) {
-      return record as Model["cost"];
-    }
-    return { ...cost, input, output, cacheRead, cacheWrite };
+    const normalized = {
+      input: asFiniteNumber(record.input) ?? 0,
+      output: asFiniteNumber(record.output) ?? 0,
+      cacheRead: asFiniteNumber(record.cacheRead) ?? 0,
+      cacheWrite: asFiniteNumber(record.cacheWrite) ?? 0,
+    };
+    return (["input", "output", "cacheRead", "cacheWrite"] as const).every(
+      (key) => normalized[key] === record[key],
+    )
+      ? (record as Model["cost"])
+      : { ...cost, ...normalized };
   };
 
   const normalizedInputModel = {
@@ -152,14 +149,13 @@ export function normalizeResolvedModel(params: {
   };
   const pluginNormalized = runtimeHooks.normalizeProviderResolvedModelWithPlugin({
     ...hookParams,
-    context: { ...modelContext },
+    context: { ...modelContext, phase: "configured" },
   }) as Model | undefined;
   const pluginModel = pluginNormalized ?? normalizedInputModel;
   let transportNormalized = runtimeHooks.applyProviderResolvedTransportWithPlugin?.({
     ...hookParams,
     context: {
       ...modelContext,
-      // Provider normalizers can update the model in place.
       modelId: normalizedInputModel.id,
       model: pluginModel as never,
     },
@@ -181,10 +177,9 @@ export function normalizeResolvedModel(params: {
       transportNormalized = { ...pluginModel, api, baseUrl };
     }
   }
-  const normalizedModel = normalizeModelCompat(transportNormalized ?? pluginModel) as Model &
-    ProviderRuntimeModel;
-  // Rebuilding provider hooks may drop the host-prepared timeout. Restore it
-  // only when the final model does not declare a provider-owned override.
+  const normalizedModel = withVendorModelFacts(
+    normalizeModelCompat(transportNormalized ?? pluginModel) as Model & ProviderRuntimeModel,
+  );
   const modelWithProviderTimeout =
     normalizedModel.requestTimeoutMs === undefined &&
     normalizedInputModel.requestTimeoutMs !== undefined
@@ -208,13 +203,29 @@ export function normalizeResolvedModel(params: {
     )
       ? "tools"
       : undefined);
-  // Capture the final route's preference once; tool construction must not reload provider policy.
-  const modelWithToolSearch = { ...modelWithProviderTimeout, toolSearchMode };
+  const modelWithToolSearch = {
+    ...modelWithProviderTimeout,
+    // Resolve this after transport hooks. A stale reasoning flag must not disable
+    // required thinking in session clamping or the checkpoint request.
+    reasoning:
+      modelWithProviderTimeout.reasoning ||
+      modelWithProviderTimeout.compat?.thinkingRequired === true,
+    toolSearchMode,
+    ...(providerConfig?.remote ? { remote: true as const } : {}),
+  };
+  const canonicalModelId = canonicalizeOpenAIModelId(params.provider, modelWithToolSearch.id);
   return inheritModelProviderRequestRouteFacts(
     params.model,
-    canonicalizeLegacyResolvedModel({
-      provider: params.provider,
-      model: modelWithToolSearch,
-    }),
+    canonicalModelId === modelWithToolSearch.id
+      ? modelWithToolSearch
+      : {
+          ...modelWithToolSearch,
+          id: canonicalModelId,
+          name:
+            canonicalizeOpenAIModelId(params.provider, modelWithToolSearch.name) ===
+            canonicalModelId
+              ? canonicalModelId
+              : modelWithToolSearch.name,
+        },
   );
 }

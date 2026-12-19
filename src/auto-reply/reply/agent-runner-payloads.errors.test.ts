@@ -11,8 +11,6 @@ import { normalizeReplyPayload } from "./normalize-reply.js";
 
 function buildTestReplyPayloads({ payloads }: { payloads: ReplyPayload[] }) {
   return buildReplyPayloads({
-    isHeartbeat: false,
-    didLogHeartbeatStrip: false,
     blockStreamingEnabled: false,
     blockReplyPipeline: null,
     replyToMode: "off",
@@ -53,7 +51,6 @@ describe("tool failure reply delivery", () => {
         isError: true,
       }),
     ]);
-    // Both channel text cleanup and Control UI display must retain the warning.
     expect(sanitizeAssistantVisibleText(delivered[0]?.text ?? "")).toBe(delivered[0]?.text);
     expect(stripAssistantInternalScaffolding(delivered[0]?.text ?? "")).toBe(delivered[0]?.text);
     expect(

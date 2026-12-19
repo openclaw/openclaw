@@ -21,13 +21,15 @@ export type ControlUiMockPresenceUser = {
   watchedSessions?: string[];
 };
 
-// Serialized into the browser with explicit runtime dependencies.
+export type ControlUiMockPresenceScenario = {
+  presenceUsers?: ControlUiMockPresenceUser[];
+  emitPresenceOnConnect?: boolean;
+};
+
 export function createControlUiMockPresence(
-  scenario: { presenceUsers: ControlUiMockPresenceUser[] },
+  scenario: ControlUiMockPresenceScenario & { presenceUsers: ControlUiMockPresenceUser[] },
   isRecord: (value: unknown) => value is Record<string, unknown>,
 ) {
-  /** Presence slice of the connect snapshot. The self-flagged entry adopts the
-   * connecting client's instanceId so presence surfaces resolve "you". */
   function snapshot(connectParams: unknown): { presence?: unknown[] } {
     if (scenario.presenceUsers.length === 0) {
       return {};
@@ -54,9 +56,9 @@ export function createControlUiMockPresence(
         user: {
           id: user.id,
           ...(user.identity ? { identity: user.identity } : {}),
-          name: user.name ?? null,
-          email: user.email ?? null,
-          avatarUrl: user.avatarUrl ?? null,
+          name: user.name ?? undefined,
+          email: user.email ?? undefined,
+          avatarUrl: user.avatarUrl ?? undefined,
         },
         watchedSessions: user.watchedSessions ?? [],
       })),
@@ -66,6 +68,42 @@ export function createControlUiMockPresence(
   const self = scenario.presenceUsers.find((user) => user.self);
   return {
     snapshot,
+    afterHello(frame: unknown, publish: (payload: { presence: unknown[] }) => void) {
+      if (
+        scenario.emitPresenceOnConnect !== false &&
+        isRecord(frame) &&
+        frame.type === "res" &&
+        frame.ok &&
+        isRecord(frame.payload) &&
+        frame.payload.type === "hello-ok" &&
+        isRecord(frame.payload.snapshot) &&
+        Array.isArray(frame.payload.snapshot.presence)
+      ) {
+        const roster = frame.payload.snapshot.presence;
+        window.queueMicrotask(() => publish({ presence: roster }));
+      }
+    },
+    eventFrame(
+      client: { hasCapability: (capability: string) => boolean },
+      event: string,
+      payload: unknown,
+      seq: number,
+    ) {
+      const wirePayload =
+        event === "presence" &&
+        client.hasCapability("presence-deltas") &&
+        isRecord(payload) &&
+        Array.isArray(payload.presence) &&
+        !("version" in payload)
+          ? {
+              reset: true,
+              version: seq,
+              presence: payload.presence,
+              keys: payload.presence.map((_, index) => `mock-presence-${index}`),
+            }
+          : payload;
+      return { event, payload: wirePayload, seq, type: "event" };
+    },
     actor: { type: "human" as const, id: self?.id ?? "profile-1", label: self?.name ?? "You" },
   };
 }

@@ -2,16 +2,14 @@ import type {
   WorkboardAttachment,
   WorkboardBoardMetadata,
   WorkboardCard,
+  WorkboardCardCursor,
   WorkboardNotificationSubscription,
   WorkboardSessionPlacement,
   WorkboardSessionsBoard,
   WorkboardSessionsBoardSpec,
 } from "@openclaw/workboard-contract";
+import type { SessionReferenceEdits } from "./sessions-board-references.js";
 
-/**
- * Guard the first accepted write (including CAS retries), then allow its settlement.
- * Independently authorized effects need separate scopes; settled scopes cannot be reused.
- */
 export type WorkboardWriteAuthority = <T>(
   assertCurrent: () => void,
   run: () => Promise<T>,
@@ -47,13 +45,16 @@ export type WorkboardKeyedStore<T = PersistedWorkboardCard> = {
 
 export type WorkboardSessionPlacementWrite = WorkboardSessionPlacement & {
   source: "operator";
-  /** Undefined requires an absent row; otherwise compare the last observed revision. */
   expectedUpdatedAt?: number;
 };
 
 export type WorkboardSessionsBoardStore = {
   get(boardId: string): Promise<WorkboardSessionsBoard>;
-  update(boardId: string, patch: unknown): Promise<WorkboardSessionsBoard>;
+  update(
+    boardId: string,
+    patch: unknown,
+    referenceEdits?: SessionReferenceEdits,
+  ): Promise<WorkboardSessionsBoard>;
   listPlacements(boardId: string): Promise<WorkboardSessionPlacement[]>;
   repairPlacements(): Promise<{ placements: number; boards: number }>;
   writePlacement(
@@ -90,11 +91,21 @@ export type WorkboardCardStatsAggregate = {
   oldestReadyAt: number | undefined;
 };
 
+export type WorkboardOwnerSlot = { ownerId: string; now: number; limit: number };
+
 export type WorkboardOwnerClaimResult = "updated" | "conflict" | "owner_busy";
 
 export type WorkboardCardReadScope =
+  | {
+      kind: "page";
+      boardId?: string;
+      sessionKey?: string;
+      after?: WorkboardCardCursor;
+      limit: number;
+    }
   | { kind: "board"; boardId: string }
   | { kind: "session"; sessionKey: string }
+  | { kind: "session-links"; sessionKey: string; boardId?: string }
   | {
       kind: "worker-context";
       cardId: string;
@@ -118,9 +129,9 @@ export type WorkboardCardStore = Omit<WorkboardKeyedStore, "entries"> & {
     key: string,
     value: PersistedWorkboardCard,
     expectedUpdatedAt: number,
-    ownerId: string,
-    now: number,
+    ownerSlot: WorkboardOwnerSlot,
   ): Promise<WorkboardOwnerClaimResult>;
+  findCardIdsByPrefix(prefix: string): Promise<string[]>;
   listCardStatuses(ids: readonly string[]): Promise<Array<{ id: string; status: string }>>;
   listBoardAggregates(): Promise<WorkboardBoardCardAggregate[]>;
   listStatsAggregates(boardId?: string): Promise<WorkboardCardStatsAggregate[]>;

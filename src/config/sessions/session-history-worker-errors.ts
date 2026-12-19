@@ -1,17 +1,17 @@
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
-import { SqliteJsonlReadBudgetExceededError } from "../../infra/sqlite-jsonl-budget.js";
+import { SqliteJsonlReadBudgetExceededError } from "../../infra/sqlite-jsonl-budget-error.js";
 import {
   encodeOpenClawStateWorkerError,
   hydrateOpenClawStateWorkerError,
   retainOpenClawStateWorkerErrorPayload,
 } from "../../state/openclaw-state-worker-error.js";
-import { SessionTranscriptColdError } from "./session-cold-storage-state.js";
 import type { SessionHistoryDelta } from "./session-history-types.js";
+import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import {
   SessionTranscriptProjectionUnavailableError,
   SessionTranscriptStorageUnavailableError,
 } from "./session-transcript-projection-error.js";
-import { SessionTranscriptReadFenceError } from "./session-transcript-read-fence.js";
+import { SessionTranscriptReadFenceError } from "./session-transcript-read-fence-error.js";
 import type { SessionTranscriptWorkerReadError } from "./session-transcript-worker-error.types.js";
 import type {
   SessionTranscriptWorkerError,
@@ -20,7 +20,6 @@ import type {
   SessionTranscriptWorkerValues,
 } from "./session-transcript-worker.types.js";
 
-/** A later display reset may leave this failed visibility lookup unconsumed. */
 export class SessionHistoryDeltaPreparationError extends Error {
   constructor(
     readonly partial: SessionHistoryDelta,
@@ -65,7 +64,6 @@ export function encodeSessionTranscriptRequestError(
     request.kind === "history-page" &&
     request.request.kind === "delta"
   ) {
-    // Auxiliary readers may need retirement before the host consumes partial visibility facts.
     return { kind: "delta-visibility", partial: error.partial };
   }
   if (
@@ -98,7 +96,6 @@ export function unwrapSessionTranscriptWorkerReply<
   throw decodeSessionTranscriptWorkerReadError(reply.error);
 }
 
-/** Decode a positively identified domain failure without classifying transport rejections. */
 export function decodeSessionTranscriptWorkerReadError(
   failure: SessionTranscriptWorkerReadError,
 ): Error {
@@ -125,7 +122,6 @@ export function decodeSessionTranscriptWorkerReadError(
   return new SessionTranscriptReadFenceError(failure.message);
 }
 
-/** Keep read and cleanup failures together through the worker error graph. */
 export function sessionHistoryCleanupError(
   error: unknown,
   cleanupError: unknown,

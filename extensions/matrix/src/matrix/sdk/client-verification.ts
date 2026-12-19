@@ -153,7 +153,6 @@ export abstract class MatrixClientVerification extends MatrixClientCore {
     }
 
     await this.ensureStartedForCryptoControlPlane();
-    await this.ensureCryptoSupportInitialized();
     const crypto = this.client.getCrypto() as MatrixCryptoBootstrapApi | undefined;
     if (crypto) {
       await trustMatrixOwnIdentity(crypto);
@@ -200,17 +199,14 @@ export abstract class MatrixClientVerification extends MatrixClientCore {
     trusted: boolean | null;
     matchesDecryptionKey: boolean | null;
   }> {
-    let serverVersion = fallbackVersion;
-    let trusted: boolean | null = null;
-    let matchesDecryptionKey: boolean | null = null;
     const info = await crypto.getKeyBackupInfo().catch(() => null);
-    serverVersion = normalizeNullableString(info?.version) ?? serverVersion;
-    if (info) {
-      const trustInfo = await crypto.isKeyBackupTrusted(info).catch(() => null);
-      trusted = trustInfo?.trusted ?? null;
-      matchesDecryptionKey = trustInfo?.matchesDecryptionKey ?? null;
-    }
-    return { serverVersion, trusted, matchesDecryptionKey };
+    const serverVersion = normalizeNullableString(info?.version) ?? fallbackVersion;
+    const trustInfo = info ? await crypto.isKeyBackupTrusted(info).catch(() => null) : null;
+    return {
+      serverVersion,
+      trusted: trustInfo?.trusted ?? null,
+      matchesDecryptionKey: trustInfo?.matchesDecryptionKey ?? null,
+    };
   }
 
   protected async resolveDefaultSecretStorageKeyId(
@@ -240,15 +236,6 @@ export abstract class MatrixClientVerification extends MatrixClientCore {
       "MatrixClientLite",
       "No room key backup version found on server, creating one via secret storage bootstrap",
     );
-    // matrix-js-sdk 41.3.0 can log transient PerSessionKeyBackupDownloader
-    // diagnostics while setupNewKeyBackup creates the first backup, including
-    // "Got current backup version from server: undefined" and
-    // "Unsupported algorithm undefined". This is an expected upstream
-    // matrix-js-sdk race: resetKeyBackup emits key-backup cache events before
-    // its async checkKeyBackupAndEnable pass has populated active backup state.
-    // Keep the explicit server re-check below and do not hide the SDK logs; if
-    // this needs fixing in code, upstream a minimal Matrix SDK repro instead of
-    // patching here.
     await this.recoveryKeyStore.bootstrapSecretStorageWithRecoveryKey(crypto, {
       setupNewKeyBackup: true,
     });

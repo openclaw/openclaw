@@ -1,4 +1,3 @@
-// Legacy cron `notify: true` migration to explicit webhook/completion delivery.
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalLowercaseString,
@@ -29,8 +28,7 @@ export function migrateLegacyNotifyFallback(params: {
 
     const jobName =
       normalizeOptionalString(raw.name) ?? normalizeOptionalString(raw.id) ?? "<unnamed>";
-    const notify = raw.notify === true;
-    if (!notify) {
+    if (raw.notify !== true) {
       delete raw.notify;
       changed = true;
       continue;
@@ -39,17 +37,17 @@ export function migrateLegacyNotifyFallback(params: {
     const delivery = asNullableRecord(raw.delivery);
     const mode = normalizeOptionalLowercaseString(delivery?.mode);
     const to = normalizeOptionalString(delivery?.to);
+    const validWebhookTo = to ? normalizeHttpWebhookUrl(to) : undefined;
     const hasLegacyChatDelivery =
       mode === undefined &&
       delivery !== null &&
       (normalizeOptionalString(delivery.channel) !== undefined ||
         normalizeOptionalString(delivery.accountId) !== undefined ||
         "threadId" in delivery ||
-        (to !== undefined && !normalizeHttpWebhookUrl(to)));
+        (to !== undefined && !validWebhookTo));
     const completionDestination = asNullableRecord(delivery?.completionDestination);
     const completionMode = normalizeOptionalLowercaseString(completionDestination?.mode);
     const completionTo = normalizeOptionalString(completionDestination?.to);
-    const validWebhookTo = to ? normalizeHttpWebhookUrl(to) : undefined;
     const validCompletionTo = completionTo ? normalizeHttpWebhookUrl(completionTo) : undefined;
 
     if (
@@ -62,7 +60,6 @@ export function migrateLegacyNotifyFallback(params: {
     }
 
     if (configuredLegacyWebhook && !legacyWebhook) {
-      // Keep the marker so doctor can retry after the operator fixes the target.
       warnings.push(
         `Automation "${jobName}" still uses legacy notify fallback, but cron.webhook is not a valid HTTP(S) URL so doctor cannot migrate it automatically.`,
       );
@@ -88,7 +85,6 @@ export function migrateLegacyNotifyFallback(params: {
         },
       };
     }
-    // Without a configured target, the top-level marker cannot affect delivery.
     delete raw.notify;
     changed = true;
   }

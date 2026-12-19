@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { sqlitePrimaryResultCode } from "../infra/sqlite-error-diagnostics.js";
 import { collectSqliteSchemaIssues } from "../infra/sqlite-schema-contract.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -11,7 +11,6 @@ const settledReadOpenFailures = resolveGlobalSingleton(
   () => new WeakSet<object>(),
 );
 
-/** Only the native open owner can classify an unreadable store after successful cleanup. */
 export function recordOpenClawAgentDatabaseReadOpenFailure(error: unknown): void {
   if (error !== null && typeof error === "object" && sqlitePrimaryResultCode(error) !== undefined) {
     settledReadOpenFailures.add(error);
@@ -22,8 +21,13 @@ export function isOpenClawAgentDatabaseReadOpenFailure(error: unknown): boolean 
   return error !== null && typeof error === "object" && settledReadOpenFailures.has(error);
 }
 
-/** Record schema-owner facts after a failed query or admission, never infer them from error prose. */
-export function classifyOpenClawAgentDatabaseReadError(db: DatabaseSync, error: unknown): unknown {
+export function classifyOpenClawAgentDatabaseReadError(
+  db: EngineConnection,
+  error: unknown,
+): unknown {
+  if (isPostgresSqlConnection(db)) {
+    return error;
+  }
   try {
     const missingTables = collectSqliteSchemaIssues(
       db,

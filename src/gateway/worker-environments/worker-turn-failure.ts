@@ -1,13 +1,18 @@
+import { logWarn } from "../../logger.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { WORKER_ADMISSION_DEADLINE_MS } from "../../worker/worker-connection-contract.js";
+import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
 import { reportPlacementTransition } from "./placement-record.js";
 import type {
   WorkerSessionPlacementRecord,
   WorkerSessionPlacementStore,
   WorkerSessionTurnClaim,
 } from "./placement-store.js";
+import { matchesWorkerPlacementTarget } from "./placement-target.js";
+import { findPendingWorkerWorkspaceResult } from "./placement-workspace-result.js";
 import type { WorkerEnvironmentService } from "./service.js";
 import { boundedWorkerError } from "./worker-error.js";
-import { releaseClaimIfOwned } from "./worker-turn-admission.js";
+import { releaseClaimIfOwned, type WorkerTurnAdmissionOptions } from "./worker-turn-admission.js";
 import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";
 
 export type WorkerTurnEnvironmentService = Pick<
@@ -16,6 +21,7 @@ export type WorkerTurnEnvironmentService = Pick<
   | "acquireTurnCredential"
   | "destroy"
   | "get"
+  | "inspectTurnLease"
   | "startTunnel"
   | "stopTunnel"
 > &
@@ -23,6 +29,7 @@ export type WorkerTurnEnvironmentService = Pick<
     Pick<
       WorkerEnvironmentService,
       | "resolveSshIdentity"
+      | "resolveExecMemoryBoundary"
       | "supportsNodePortal"
       | "prepareComputer"
       | "readRuntimeRefresh"
@@ -31,6 +38,8 @@ export type WorkerTurnEnvironmentService = Pick<
   >;
 
 export type ActiveWorkerPlacement = Extract<WorkerSessionPlacementRecord, { state: "active" }>;
+export type WorkerTurnPartialIdentity = Pick<WorkerSessionTurnClaim, "sessionId" | "runId"> &
+  Pick<ActiveWorkerPlacement, "sessionKey" | "agentId"> & { missingToolResultText?: string };
 
 export class WorkerTurnExecutionError extends Error {}
 
@@ -38,9 +47,68 @@ export class WorkerWorkspaceReconciliationError extends Error {
   override name = "WorkerWorkspaceReconciliationError";
 }
 
-// Journal-terminal launches get a short cleanup grace before failure is surfaced.
-// This never limits a live launch or a turn still holding its claim.
 const TERMINAL_WORKER_CLEANUP_GRACE_MS = 30_000;
+
+export async function prepareWorkerTurnFailure(
+  options: WorkerTurnAdmissionOptions & { environments: WorkerTurnEnvironmentService },
+  placement: ActiveWorkerPlacement,
+  claim: WorkerTurnPartialIdentity & WorkerSessionTurnClaim,
+  error: unknown,
+  assertCurrent: () => void,
+  abortSignal: AbortSignal | undefined,
+  persistAbandonedPartial?: (claim: WorkerTurnPartialIdentity) => Promise<void>,
+) {
+  const { placements } = options;
+  const nodeLoss = error instanceof WorkerNodeLostError ? error : undefined;
+  let partialWritten = false;
+  try {
+    if (persistAbandonedPartial && placements.validateTurnClaim(claim)) {
+      await persistAbandonedPartial({ ...claim, missingToolResultText: nodeLoss?.message });
+      partialWritten = true;
+    }
+  } catch (persistenceError) {
+    logWarn(
+      `Cloud worker partial reply could not be saved: ${boundedWorkerError(persistenceError)}`,
+    );
+  }
+  const pendingWorkspaceResult = await findPendingWorkerWorkspaceResult(placements, claim);
+  if (pendingWorkspaceResult) {
+    if (claim.owner.kind === "local") {
+      await placements.failWorkspaceResultAndReleaseTurn(pendingWorkspaceResult, error);
+    } else {
+      await placements.handoffWorkspaceResultRecovery(claim);
+    }
+    if (!nodeLoss || !partialWritten) {
+      await options.reconcileActivePlacement(placement.environmentId);
+      throw error;
+    }
+  }
+  if (nodeLoss && partialWritten) {
+    try {
+      if (!pendingWorkspaceResult) {
+        assertCurrent();
+        await options.environments.stopTunnel(placement.environmentId, placement.activeOwnerEpoch);
+        await placements.closeWorkerTurnToolState(claim);
+        await placements.retainInterruptedTurnWorkspace(claim, assertCurrent);
+      }
+      const signal = AbortSignal.any([
+        AbortSignal.timeout(WORKER_ADMISSION_DEADLINE_MS),
+        ...(abortSignal ? [abortSignal] : []),
+      ]);
+      await options.waitForAdmissionNode({ placement, signal, assertCurrent });
+      await options.reconcileActivePlacement(placement.environmentId);
+      const current = await placements.getAsync(placement.sessionId);
+      assertCurrent();
+      nodeLoss.canContinue =
+        matchesWorkerPlacementTarget(current, placement) && current?.turnClaim === null;
+    } catch (recoveryError) {
+      nodeLoss.cause ??= recoveryError;
+    }
+    if (nodeLoss.canContinue || pendingWorkspaceResult) {
+      throw error;
+    }
+  }
+}
 
 export async function failHandedOffTurn(params: {
   environments: WorkerTurnEnvironmentService;
@@ -67,7 +135,7 @@ export async function failHandedOffTurn(params: {
     if (error instanceof AcceptedWorkspacePublicationIndeterminateError) {
       throw error;
     }
-    const current = params.placements.get(params.placement.sessionId);
+    const current = await params.placements.getAsync(params.placement.sessionId);
     const exactDrainOwner =
       current?.state === "draining" &&
       current.generation === params.placement.generation + 1 &&
@@ -75,12 +143,8 @@ export async function failHandedOffTurn(params: {
       current.activeOwnerEpoch === params.placement.activeOwnerEpoch &&
       params.placements.validateTurnClaim(params.turnClaim);
     if (exactDrainOwner) {
-      // Another lifecycle owner already closed admission for this exact turn.
-      // Release its claim without stealing that owner's reconciliation or teardown.
       await releaseClaimIfOwned(params.placements, params.turnClaim);
     }
-    // A different drain owner may belong to a replacement placement. Never
-    // tear down an environment after losing the exact source-generation CAS.
     return;
   }
   if (drained.state !== "draining") {
@@ -98,7 +162,6 @@ export async function failHandedOffTurn(params: {
       current.turnClaim === null
     );
   };
-  // Cleanup and diagnostic recovery join the same write, including an unknown outcome.
   let recordingFailure: Promise<string | undefined> | undefined;
   const recordFailure = (assertCurrent?: () => void): Promise<string | undefined> => {
     if (recordingFailure) {
@@ -147,7 +210,6 @@ export async function failHandedOffTurn(params: {
       if (error instanceof AcceptedWorkspacePublicationIndeterminateError) {
         throw error;
       }
-      // Leave the durable draining or reconciling row for startup reconciliation.
       return undefined;
     }
   };
@@ -174,7 +236,6 @@ export async function failHandedOffTurn(params: {
     ],
     ["environment destroy", () => params.environments.destroy(draining.environmentId)],
   ] as const) {
-    // Recovery or replacement may have closed this drain while cleanup awaited.
     if (!isCurrentDrain()) {
       await recordingFailure;
       return;

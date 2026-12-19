@@ -1,4 +1,4 @@
-// Live cache-behavior checks for embedded-agent direct provider runs.
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -7,19 +7,24 @@ import { expectDefined } from "@openclaw/normalization-core";
 import type { AssistantMessage, Message, Tool } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { OpenClawConfig } from "../config/config.js";
+import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { disposeOpenClawAgentDatabaseByPath } from "../state/openclaw-agent-db-disposal.js";
 import { captureEnv, setTestEnvValue, withEnvAsync } from "../test-utils/env.js";
 import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
 import {
+  buildEmbeddedCachePrompt,
   buildEmbeddedRunnerConfig,
   normalizeLiveUsage,
+  runEmbeddedReleasePrefixScenario,
 } from "./embedded-agent-runner.cache.test-support.js";
 import { runEmbeddedAgent } from "./embedded-agent-runner.js";
 import { compactEmbeddedAgentSessionOnDemand } from "./embedded-agent-runner/compact.runtime.js";
 import type { beginPromptCacheObservation } from "./embedded-agent-runner/prompt-cache-observability.js";
 import { extractEmbeddedAssistantText } from "./embedded-agent-utils.js";
 import {
-  buildAssistantHistoryTurn as buildTypedAssistantHistoryTurn,
+  resolveLiveCacheModel,
+  buildAssistantHistoryTurn as makeAssistantHistoryTurn,
   buildStableCachePrefix,
   completeSimpleWithLiveTimeout,
   computeCacheHitRate,
@@ -29,6 +34,8 @@ import {
   resolveLiveDirectModel,
   withLiveCacheHeartbeat,
 } from "./live-cache-test-support.js";
+import { createSingleUserPromptMessage, useLiveTestRuntimeConfig } from "./live-test-helpers.js";
+import type { NormalizedUsage } from "./usage.js";
 
 const describeCacheLive = LIVE_CACHE_TEST_ENABLED ? describe : describe.skip;
 
@@ -51,10 +58,9 @@ const LIVE_TEST_PNG_URL = new URL(
 );
 
 type CacheRun = {
-  hitRate: number;
+  hitRate: number | undefined;
   suffix: string;
-  text: string;
-  usage: AssistantMessage["usage"];
+  usage: NormalizedUsage;
 };
 type CacheTraceEvent = {
   runId?: string;
@@ -65,6 +71,10 @@ type CacheTraceEvent = {
     snapshot?: ReturnType<typeof beginPromptCacheObservation>["snapshot"];
     previousCacheRead?: number;
     cacheRead?: number;
+    input?: number;
+    cacheWrite?: number;
+    requestGapMs?: number;
+    providerPrefix?: string;
     changes?: Array<{ code?: string; detail?: string }>;
   };
 };
@@ -81,13 +91,6 @@ let previousCacheTraceEnv: ReturnType<typeof captureEnv> | undefined;
 
 type UserContent = Extract<Message, { role: "user" }>["content"];
 
-function makeAssistantHistoryTurn(
-  text: string,
-  model?: Awaited<ReturnType<typeof resolveLiveDirectModel>>["model"],
-): Message {
-  return buildTypedAssistantHistoryTurn(text, model);
-}
-
 function makeUserHistoryTurn(content: UserContent): Message {
   return {
     role: "user",
@@ -97,8 +100,6 @@ function makeUserHistoryTurn(content: UserContent): Message {
 }
 
 function makeImageUserTurn(text: string): Message {
-  // Image cache tests use a small repo fixture so payload bytes are stable across
-  // runs and do not require external downloads.
   if (!liveTestPngBase64) {
     throw new Error("live test PNG not loaded");
   }
@@ -125,8 +126,6 @@ function buildRunnerSessionPaths(sessionId: string) {
 }
 
 async function readCacheTraceEvents(sessionId: string): Promise<CacheTraceEvent[]> {
-  // Trace events are JSONL so live assertions can inspect cache state transitions
-  // after the provider call completes.
   if (!liveCacheTraceFile) {
     throw new Error("live cache trace file not initialized");
   }
@@ -155,19 +154,6 @@ async function expectCacheTraceStages(
   }
 }
 
-function buildEmbeddedCachePrompt(suffix: string, sections = 48): string {
-  const lines = [
-    `Reply with exactly CACHE-OK ${suffix}.`,
-    "Do not add any extra words or punctuation.",
-  ];
-  for (let index = 0; index < sections; index += 1) {
-    lines.push(
-      `Embedded cache section ${index + 1}: deterministic prose about prompt stability, session affinity, request shaping, transport continuity, and cache reuse across identical stable prefixes.`,
-    );
-  }
-  return lines.join("\n");
-}
-
 function buildNoisyStructuredPromptVariant(text: string): string {
   return `\r\n${text
     .split("\n")
@@ -184,6 +170,34 @@ function extractRunPayloadText(payloads: Array<{ text?: string } | undefined> | 
   );
 }
 
+function cacheRunFromUsage(suffix: string, usage: NormalizedUsage | undefined): CacheRun {
+  const reported = usage?.usageReport?.state === "unavailable" ? undefined : usage;
+  const cacheRead =
+    reported?.cacheTelemetry?.state === "unavailable" ? undefined : reported?.cacheRead;
+  return {
+    suffix,
+    usage: { ...reported, cacheRead },
+    hitRate:
+      cacheRead === undefined || reported?.input === undefined
+        ? undefined
+        : computeCacheHitRate(reported),
+  };
+}
+
+function logCacheRun(label: string, { suffix, usage, hitRate }: CacheRun) {
+  const write = usage.cacheWrite === undefined ? "" : ` cacheWrite=${usage.cacheWrite}`;
+  logLiveCache(
+    `${label} suffix=${suffix} cacheRead=${usage.cacheRead ?? "unknown"}${write} input=${usage.input ?? "unknown"} rate=${hitRate?.toFixed(3) ?? "unknown"}`,
+  );
+}
+
+function expectMeasuredFollowup(label: string, run: CacheRun) {
+  const context = `${label} first follow-up`;
+  logCacheRun(context, run);
+  expect(run.usage.cacheRead, `${context}: missing cache read count`).toBeDefined();
+  expect(run.hitRate, `${context}: missing input count for hit rate`).toBeDefined();
+}
+
 async function runEmbeddedCacheProbe(params: {
   apiKey: string;
   cacheRetention: "none" | "short" | "long";
@@ -194,51 +208,118 @@ async function runEmbeddedCacheProbe(params: {
   suffix: string;
   transport?: "sse" | "websocket";
   promptSections?: number;
+  config?: OpenClawConfig;
+  toolLoop?: boolean;
 }): Promise<CacheRun> {
   const sessionPaths = buildRunnerSessionPaths(params.sessionId);
   const runId = `${params.sessionId}-${params.suffix}-${params.transport ?? "default"}`;
+  const prompt = params.toolLoop
+    ? `Call cache_probe with step 1, then after its result call cache_probe with step 2. Only after both results: Reply with exactly CACHE-OK ${params.suffix}. Do not summarize the records.`
+    : buildEmbeddedCachePrompt(params.suffix, params.promptSections);
   await fs.mkdir(sessionPaths.workspaceDir, { recursive: true });
-  const config = buildEmbeddedRunnerConfig({
-    agentDir: sessionPaths.agentDir,
-    apiKey: params.apiKey,
-    cacheRetention: params.cacheRetention,
-    model: params.model,
-    transport: params.transport,
-  });
-  // Full-runner probes own a real admission through settlement, just like production callers.
+  const config =
+    params.config ??
+    buildEmbeddedRunnerConfig({
+      agentDir: sessionPaths.agentDir,
+      apiKey: params.apiKey,
+      cacheRetention: params.cacheRetention,
+      model: params.model,
+      transport: params.transport,
+    });
+  using _ = useLiveTestRuntimeConfig(config);
   const preparedRunAdmission = prepareSystemAgentRunAdmission(config, runId, "main", "live-cache");
+  const recorder = createUserTurnTranscriptRecorder({
+    target: {
+      ...sessionPaths.sessionTarget,
+      sessionEntry: undefined,
+      cwd: sessionPaths.workspaceDir,
+      config,
+    },
+    input: { text: prompt, timestamp: Date.now(), idempotencyKey: `${runId}:user` },
+  });
   try {
     const result = await withLiveCacheHeartbeat(
       runEmbeddedAgent({
         preparedRunAdmission,
+        userTurnTranscriptRecorder: recorder,
         sessionId: params.sessionId,
+        sessionKey: sessionPaths.sessionTarget.sessionKey,
         sessionTarget: sessionPaths.sessionTarget,
         workspaceDir: sessionPaths.workspaceDir,
         agentDir: sessionPaths.agentDir,
         config,
-        prompt: buildEmbeddedCachePrompt(params.suffix, params.promptSections),
+        prompt,
+        transcriptPrompt: prompt,
         provider: params.model.provider,
         model: params.model.id,
         timeoutMs: params.providerTag === "openai" ? OPENAI_TIMEOUT_MS : ANTHROPIC_TIMEOUT_MS,
         runId,
         extraSystemPrompt: params.prefix,
-        disableTools: true,
+        disableTools: !params.toolLoop,
+        ...(params.toolLoop
+          ? { toolsAllow: ["cache_probe"], codeModeOverride: false as const }
+          : {}),
         cleanupBundleMcpOnRunEnd: true,
+        ...(params.config ? { thinkLevel: "off", streamParams: { maxTokens: 128 } } : {}),
       }),
       `${params.providerTag} embedded cache probe ${params.suffix}${params.transport ? ` (${params.transport})` : ""}`,
     );
+    if (result.meta.error) {
+      const { kind, message } = result.meta.error;
+      const historySegment = message.match(
+        /message (\d+) \((user|assistant|toolResult|system)\) differs/,
+      );
+      throw new Error(
+        `Embedded cache probe ${params.suffix} failed: ${JSON.stringify({
+          kind,
+          stopReason: result.meta.stopReason,
+          providerStarted: result.meta.providerStarted,
+          aborted: result.meta.aborted,
+          replayInvalid: result.meta.replayInvalid,
+          segment: historySegment
+            ? `history[${historySegment[1]}] (${historySegment[2]})`
+            : undefined,
+          detailDigest: createHash("sha256").update(message).digest("hex"),
+        })}`,
+      );
+    }
     const text = extractRunPayloadText(result.payloads);
-    expect(text.toLowerCase()).toContain(params.suffix.toLowerCase());
-    const usage = normalizeLiveUsage(result.meta.agentMeta?.usage);
-    return {
-      suffix: params.suffix,
-      text,
-      usage,
-      hitRate: computeCacheHitRate(usage),
-    };
+    expect(text.toLowerCase().includes(params.suffix.toLowerCase()), "expected reply marker").toBe(
+      true,
+    );
+    return cacheRunFromUsage(params.suffix, result.meta.agentMeta?.usage);
   } finally {
     preparedRunAdmission.close();
   }
+}
+
+async function runReleasePrefixScenario(
+  fixture: LiveResolvedModel,
+  provider: "openai" | "anthropic",
+): Promise<void> {
+  const sessionId = `live-cache-release-prefix-${provider}`;
+  await runEmbeddedReleasePrefixScenario({
+    ...fixture,
+    provider,
+    sessionId,
+    ...buildRunnerSessionPaths(sessionId),
+    readTraceEvents: () => readCacheTraceEvents(sessionId),
+    probe: async (config, suffix) => {
+      const run = await runEmbeddedCacheProbe({
+        ...fixture,
+        config,
+        cacheRetention: "short",
+        prefix: "Preserve prior instructions and answer only the latest requested marker.",
+        providerTag: provider,
+        sessionId,
+        suffix,
+        transport: "sse",
+        promptSections: 0,
+        toolLoop: provider === "openai",
+      });
+      return normalizeLiveUsage(run.usage);
+    },
+  });
 }
 
 async function compactLiveCacheSession(params: {
@@ -260,7 +341,6 @@ async function compactLiveCacheSession(params: {
         agentDir: sessionPaths.agentDir,
         apiKey: params.apiKey,
         cacheRetention: params.cacheRetention,
-        compactionModel: "live-compaction",
         model: params.model,
         modelAlias: "live-compaction",
       }),
@@ -303,47 +383,12 @@ async function runToolOnlyTurn(params: {
   systemPrompt: string;
   tool: Tool;
 }) {
-  let prompt = `Call the tool \`${params.tool.name}\` with {}. IMPORTANT: respond ONLY with the tool call and no other text.`;
-  let response = await completeSimpleWithLiveTimeout(
-    params.model,
-    {
-      systemPrompt: params.systemPrompt,
-      messages: [
-        {
-          role: "user",
-          content: prompt,
-          timestamp: Date.now(),
-        },
-      ],
-      tools: [params.tool],
-    },
-    {
-      apiKey: params.apiKey,
-      cacheRetention: params.cacheRetention,
-      sessionId: params.sessionId,
-      maxTokens: 128,
-      temperature: 0,
-      ...(params.providerTag === "openai" ? { reasoning: "none" as unknown as never } : {}),
-    },
-    `${params.providerTag} tool-only turn`,
-    params.providerTag === "openai" ? OPENAI_TIMEOUT_MS : ANTHROPIC_TIMEOUT_MS,
-  );
-
-  let toolCall = extractFirstToolCall(response);
-  let text = extractEmbeddedAssistantText(response);
-  for (let attempt = 0; attempt < 2 && (!toolCall || text.length > 0); attempt += 1) {
-    prompt = `Return only a tool call for \`${params.tool.name}\` with {}. No text.`;
-    response = await completeSimpleWithLiveTimeout(
+  const complete = (prompt: string, label: string) =>
+    completeSimpleWithLiveTimeout(
       params.model,
       {
         systemPrompt: params.systemPrompt,
-        messages: [
-          {
-            role: "user",
-            content: prompt,
-            timestamp: Date.now(),
-          },
-        ],
+        messages: createSingleUserPromptMessage(prompt),
         tools: [params.tool],
       },
       {
@@ -354,9 +399,18 @@ async function runToolOnlyTurn(params: {
         temperature: 0,
         ...(params.providerTag === "openai" ? { reasoning: "none" as unknown as never } : {}),
       },
-      `${params.providerTag} tool-only retry ${attempt + 1}`,
+      label,
       params.providerTag === "openai" ? OPENAI_TIMEOUT_MS : ANTHROPIC_TIMEOUT_MS,
     );
+
+  let prompt = `Call the tool \`${params.tool.name}\` with {}. IMPORTANT: respond ONLY with the tool call and no other text.`;
+  let response = await complete(prompt, `${params.providerTag} tool-only turn`);
+
+  let toolCall = extractFirstToolCall(response);
+  let text = extractEmbeddedAssistantText(response);
+  for (let attempt = 0; attempt < 2 && (!toolCall || text.length > 0); attempt += 1) {
+    prompt = `Return only a tool call for \`${params.tool.name}\` with {}. No text.`;
+    response = await complete(prompt, `${params.providerTag} tool-only retry ${attempt + 1}`);
     toolCall = extractFirstToolCall(response);
     text = extractEmbeddedAssistantText(response);
   }
@@ -374,219 +428,42 @@ async function runToolOnlyTurn(params: {
   };
 }
 
-async function runOpenAiToolCacheProbe(params: {
-  apiKey: string;
-  model: Awaited<ReturnType<typeof resolveLiveDirectModel>>["model"];
-  sessionId: string;
-  suffix: string;
-}): Promise<CacheRun> {
-  const toolTurn = await runToolOnlyTurn({
-    apiKey: params.apiKey,
-    cacheRetention: "short",
-    model: params.model,
-    providerTag: "openai",
-    sessionId: params.sessionId,
-    systemPrompt: OPENAI_PREFIX,
-    tool: NOOP_TOOL,
-  });
-  const response = await completeSimpleWithLiveTimeout(
-    params.model,
-    {
-      systemPrompt: OPENAI_PREFIX,
-      messages: [
-        {
-          role: "user",
-          content: toolTurn.prompt,
-          timestamp: Date.now(),
-        },
-        toolTurn.response,
-        buildToolResultMessage(toolTurn.toolCall.id, NOOP_TOOL.name, "ok"),
-        makeAssistantHistoryTurn("TOOL HISTORY ACKNOWLEDGED", params.model),
-        makeUserHistoryTurn("Keep the tool output stable in history."),
-        makeAssistantHistoryTurn("TOOL HISTORY PRESERVED", params.model),
-        {
-          role: "user",
-          content: `Reply with exactly CACHE-OK ${params.suffix}.`,
-          timestamp: Date.now(),
-        },
-      ],
-      tools: [NOOP_TOOL],
-    },
-    {
-      apiKey: params.apiKey,
-      cacheRetention: "short",
-      sessionId: params.sessionId,
-      maxTokens: 64,
-      temperature: 0,
-      reasoning: "none" as unknown as never,
-    },
-    `openai cache probe ${params.suffix}`,
-    OPENAI_TIMEOUT_MS,
-  );
-  const text = extractEmbeddedAssistantText(response);
-  expect(text.toLowerCase()).toContain(params.suffix.toLowerCase());
-  return {
-    suffix: params.suffix,
-    text,
-    usage: response.usage,
-    hitRate: computeCacheHitRate(response.usage),
-  };
-}
-
-async function runOpenAiCacheProbe(params: {
-  apiKey: string;
-  model: Awaited<ReturnType<typeof resolveLiveDirectModel>>["model"];
-  sessionId: string;
-  suffix: string;
-}): Promise<CacheRun> {
-  const response = await completeSimpleWithLiveTimeout(
-    params.model,
-    {
-      systemPrompt: OPENAI_PREFIX,
-      messages: [
-        {
-          role: "user",
-          content: `Reply with exactly CACHE-OK ${params.suffix}.`,
-          timestamp: Date.now(),
-        },
-      ],
-    },
-    {
-      apiKey: params.apiKey,
-      cacheRetention: "short",
-      sessionId: params.sessionId,
-      maxTokens: 32,
-      temperature: 0,
-    },
-    `openai cache probe ${params.suffix}`,
-    OPENAI_TIMEOUT_MS,
-  );
-  const text = extractEmbeddedAssistantText(response);
-  expect(text.toLowerCase()).toContain(params.suffix.toLowerCase());
-  return {
-    suffix: params.suffix,
-    text,
-    usage: response.usage,
-    hitRate: computeCacheHitRate(response.usage),
-  };
-}
-
-async function runOpenAiImageCacheProbe(params: {
-  apiKey: string;
-  model: Awaited<ReturnType<typeof resolveLiveDirectModel>>["model"];
-  sessionId: string;
-  suffix: string;
-}): Promise<CacheRun> {
-  const response = await completeSimpleWithLiveTimeout(
-    params.model,
-    {
-      systemPrompt: OPENAI_PREFIX,
-      messages: [
-        makeImageUserTurn(
-          "An image is attached. Ignore image semantics but keep the bytes in history.",
-        ),
-        makeAssistantHistoryTurn("IMAGE HISTORY ACKNOWLEDGED", params.model),
-        makeUserHistoryTurn("Keep the earlier image turn stable in context."),
-        makeAssistantHistoryTurn("IMAGE HISTORY PRESERVED", params.model),
-        makeUserHistoryTurn(`Reply with exactly CACHE-OK ${params.suffix}.`),
-      ],
-    },
-    {
-      apiKey: params.apiKey,
-      cacheRetention: "short",
-      sessionId: params.sessionId,
-      maxTokens: 64,
-      temperature: 0,
-      reasoning: "none" as unknown as never,
-    },
-    `openai image cache probe ${params.suffix}`,
-    OPENAI_TIMEOUT_MS,
-  );
-  const text = extractEmbeddedAssistantText(response);
-  expect(text.toLowerCase()).toContain(params.suffix.toLowerCase());
-  return {
-    suffix: params.suffix,
-    text,
-    usage: response.usage,
-    hitRate: computeCacheHitRate(response.usage),
-  };
-}
-
-async function runAnthropicCacheProbe(params: {
-  apiKey: string;
-  model: Awaited<ReturnType<typeof resolveLiveDirectModel>>["model"];
-  sessionId: string;
-  suffix: string;
+type DirectCacheProbeParams = LiveResolvedModel & {
+  providerTag: "anthropic" | "openai";
   cacheRetention: "none" | "short" | "long";
-}): Promise<CacheRun> {
-  const response = await completeSimpleWithLiveTimeout(
-    params.model,
-    {
-      systemPrompt: ANTHROPIC_PREFIX,
-      messages: [
-        {
-          role: "user",
-          content: `Reply with exactly CACHE-OK ${params.suffix}.`,
-          timestamp: Date.now(),
-        },
-      ],
-    },
-    {
-      apiKey: params.apiKey,
-      cacheRetention: params.cacheRetention,
-      sessionId: params.sessionId,
-      maxTokens: 32,
-      temperature: 0,
-    },
-    `anthropic cache probe ${params.suffix} (${params.cacheRetention})`,
-    ANTHROPIC_TIMEOUT_MS,
-  );
-  const text = extractEmbeddedAssistantText(response);
-  expect(text.toLowerCase()).toContain(params.suffix.toLowerCase());
-  return {
-    suffix: params.suffix,
-    text,
-    usage: response.usage,
-    hitRate: computeCacheHitRate(response.usage),
-  };
-}
-
-async function runAnthropicToolCacheProbe(params: {
-  apiKey: string;
-  model: Awaited<ReturnType<typeof resolveLiveDirectModel>>["model"];
   sessionId: string;
   suffix: string;
-  cacheRetention: "none" | "short" | "long";
-}): Promise<CacheRun> {
+};
+
+function cacheRunFromResponse(response: AssistantMessage, suffix: string): CacheRun {
+  const text = extractEmbeddedAssistantText(response);
+  expect(text.toLowerCase()).toContain(suffix.toLowerCase());
+  return cacheRunFromUsage(suffix, response.usage);
+}
+
+async function runToolCacheProbe(params: DirectCacheProbeParams): Promise<CacheRun> {
+  const prefix = params.providerTag === "openai" ? OPENAI_PREFIX : ANTHROPIC_PREFIX;
   const toolTurn = await runToolOnlyTurn({
     apiKey: params.apiKey,
     cacheRetention: params.cacheRetention,
     model: params.model,
-    providerTag: "anthropic",
+    providerTag: params.providerTag,
     sessionId: params.sessionId,
-    systemPrompt: ANTHROPIC_PREFIX,
+    systemPrompt: prefix,
     tool: NOOP_TOOL,
   });
   const response = await completeSimpleWithLiveTimeout(
     params.model,
     {
-      systemPrompt: ANTHROPIC_PREFIX,
+      systemPrompt: prefix,
       messages: [
-        {
-          role: "user",
-          content: toolTurn.prompt,
-          timestamp: Date.now(),
-        },
+        makeUserHistoryTurn(toolTurn.prompt),
         toolTurn.response,
         buildToolResultMessage(toolTurn.toolCall.id, NOOP_TOOL.name, "ok"),
         makeAssistantHistoryTurn("TOOL HISTORY ACKNOWLEDGED", params.model),
         makeUserHistoryTurn("Keep the tool output stable in history."),
         makeAssistantHistoryTurn("TOOL HISTORY PRESERVED", params.model),
-        {
-          role: "user",
-          content: `Reply with exactly CACHE-OK ${params.suffix}.`,
-          timestamp: Date.now(),
-        },
+        makeUserHistoryTurn(`Reply with exactly CACHE-OK ${params.suffix}.`),
       ],
       tools: [NOOP_TOOL],
     },
@@ -596,31 +473,39 @@ async function runAnthropicToolCacheProbe(params: {
       sessionId: params.sessionId,
       maxTokens: 64,
       temperature: 0,
+      ...(params.providerTag === "openai" ? { reasoning: "none" as unknown as never } : {}),
     },
-    `anthropic cache probe ${params.suffix} (${params.cacheRetention})`,
-    ANTHROPIC_TIMEOUT_MS,
+    `${params.providerTag} cache probe ${params.suffix}${params.providerTag === "anthropic" ? ` (${params.cacheRetention})` : ""}`,
+    params.providerTag === "openai" ? OPENAI_TIMEOUT_MS : ANTHROPIC_TIMEOUT_MS,
   );
-  const text = extractEmbeddedAssistantText(response);
-  expect(text.toLowerCase()).toContain(params.suffix.toLowerCase());
-  return {
-    suffix: params.suffix,
-    text,
-    usage: response.usage,
-    hitRate: computeCacheHitRate(response.usage),
-  };
+  return cacheRunFromResponse(response, params.suffix);
 }
 
-async function runAnthropicImageCacheProbe(params: {
-  apiKey: string;
-  model: Awaited<ReturnType<typeof resolveLiveDirectModel>>["model"];
-  sessionId: string;
-  suffix: string;
-  cacheRetention: "none" | "short" | "long";
-}): Promise<CacheRun> {
+async function runTextCacheProbe(params: DirectCacheProbeParams): Promise<CacheRun> {
   const response = await completeSimpleWithLiveTimeout(
     params.model,
     {
-      systemPrompt: ANTHROPIC_PREFIX,
+      systemPrompt: params.providerTag === "openai" ? OPENAI_PREFIX : ANTHROPIC_PREFIX,
+      messages: createSingleUserPromptMessage(`Reply with exactly CACHE-OK ${params.suffix}.`),
+    },
+    {
+      apiKey: params.apiKey,
+      cacheRetention: params.cacheRetention,
+      sessionId: params.sessionId,
+      maxTokens: 32,
+      temperature: 0,
+    },
+    `${params.providerTag} cache probe ${params.suffix}${params.providerTag === "anthropic" ? ` (${params.cacheRetention})` : ""}`,
+    params.providerTag === "openai" ? OPENAI_TIMEOUT_MS : ANTHROPIC_TIMEOUT_MS,
+  );
+  return cacheRunFromResponse(response, params.suffix);
+}
+
+async function runImageCacheProbe(params: DirectCacheProbeParams): Promise<CacheRun> {
+  const response = await completeSimpleWithLiveTimeout(
+    params.model,
+    {
+      systemPrompt: params.providerTag === "openai" ? OPENAI_PREFIX : ANTHROPIC_PREFIX,
       messages: [
         makeImageUserTurn(
           "An image is attached. Ignore image semantics but keep the bytes in history.",
@@ -637,35 +522,25 @@ async function runAnthropicImageCacheProbe(params: {
       sessionId: params.sessionId,
       maxTokens: 64,
       temperature: 0,
+      ...(params.providerTag === "openai" ? { reasoning: "none" as unknown as never } : {}),
     },
-    `anthropic image cache probe ${params.suffix} (${params.cacheRetention})`,
-    ANTHROPIC_TIMEOUT_MS,
+    `${params.providerTag} image cache probe ${params.suffix}${params.providerTag === "anthropic" ? ` (${params.cacheRetention})` : ""}`,
+    params.providerTag === "openai" ? OPENAI_TIMEOUT_MS : ANTHROPIC_TIMEOUT_MS,
   );
-  const text = extractEmbeddedAssistantText(response);
-  expect(text.toLowerCase()).toContain(params.suffix.toLowerCase());
-  return {
-    suffix: params.suffix,
-    text,
-    usage: response.usage,
-    hitRate: computeCacheHitRate(response.usage),
-  };
+  return cacheRunFromResponse(response, params.suffix);
 }
 
 describeCacheLive("embedded agent runner prompt caching (live)", () => {
   beforeAll(async () => {
-    // Live runs build the real plugin runtime on a shared, often busy host; the
-    // default 120 s publication budget is sized for CI, not for this proof.
     await import("./prepared-model-runtime.js");
     (
       (globalThis as Record<PropertyKey, unknown>)[
         Symbol.for("openclaw.preparedModelRuntimeTestApi")
       ] as { setModelRuntimeBuildTimeoutMsForTest(timeoutMs: number): void }
     ).setModelRuntimeBuildTimeoutMsForTest(10 * 60_000);
-    // Database disposal must use the registered path even when the temporary root is a symlink.
     const rootDir = await fs.realpath(
       await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-live-cache-")),
     );
-    // Auth/catalog and transcript state share this database and must agree on its agent owner.
     const agentDir = path.join(rootDir, "agents", "main", "agent");
     liveRunnerPaths = {
       rootDir,
@@ -705,51 +580,36 @@ describeCacheLive("embedded agent runner prompt caching (live)", () => {
     let fixture: Awaited<ReturnType<typeof resolveLiveDirectModel>>;
 
     beforeAll(async () => {
-      fixture = await resolveLiveDirectModel({
-        provider: "openai",
-        api: "openai-responses",
-        envVar: "OPENCLAW_LIVE_OPENAI_CACHE_MODEL",
-        preferredModelIds: ["gpt-5.6-luna", "gpt-5.5", "gpt-5.4-mini", "gpt-5.4"],
-      });
+      fixture = await resolveLiveCacheModel("openai");
       logLiveCache(`openai model=${fixture.model.provider}/${fixture.model.id}`);
     }, 120_000);
 
     it(
       "hits the expected OpenAI cache plateau on repeated stable prefixes",
       async () => {
-        const warmup = await runOpenAiCacheProbe({
+        const warmup = await runTextCacheProbe({
+          providerTag: "openai",
+          cacheRetention: "short",
           ...fixture,
           sessionId: OPENAI_SESSION_ID,
           suffix: "warmup",
         });
-        logLiveCache(
-          `openai warmup cacheRead=${warmup.usage.cacheRead} input=${warmup.usage.input} rate=${warmup.hitRate.toFixed(3)}`,
-        );
+        logCacheRun("openai stable-prefix warmup", warmup);
 
-        const hitRuns = [
-          await runOpenAiCacheProbe({
-            ...fixture,
-            sessionId: OPENAI_SESSION_ID,
-            suffix: "hit-a",
-          }),
-          await runOpenAiCacheProbe({
-            ...fixture,
-            sessionId: OPENAI_SESSION_ID,
-            suffix: "hit-b",
-          }),
-        ];
-
-        const bestHit = hitRuns.reduce((best, candidate) =>
-          (candidate.usage.cacheRead ?? 0) > (best.usage.cacheRead ?? 0) ? candidate : best,
-        );
-        logLiveCache(
-          `openai stable-prefix plateau suffix=${bestHit.suffix} cacheRead=${bestHit.usage.cacheRead} input=${bestHit.usage.input} rate=${bestHit.hitRate.toFixed(3)}`,
-        );
-
-        expect(bestHit.usage.cacheRead ?? 0).toBeGreaterThanOrEqual(
+        const first = await runTextCacheProbe({
+          providerTag: "openai",
+          cacheRetention: "short",
+          ...fixture,
+          sessionId: OPENAI_SESSION_ID,
+          suffix: "hit-a",
+        });
+        expectMeasuredFollowup("openai stable-prefix", first);
+        expect(first.usage.cacheRead, first.suffix).toBeGreaterThanOrEqual(
           OPENAI_STABLE_PREFIX_MIN_CACHE_READ,
         );
-        expect(bestHit.hitRate).toBeGreaterThanOrEqual(OPENAI_STABLE_PREFIX_MIN_HIT_RATE);
+        expect(first.hitRate, first.suffix).toBeGreaterThanOrEqual(
+          OPENAI_STABLE_PREFIX_MIN_HIT_RATE,
+        );
       },
       6 * 60_000,
     );
@@ -757,32 +617,27 @@ describeCacheLive("embedded agent runner prompt caching (live)", () => {
     it(
       "keeps the expected OpenAI cache plateau across tool-call followup turns",
       async () => {
-        const warmup = await runOpenAiToolCacheProbe({
+        const warmup = await runToolCacheProbe({
+          providerTag: "openai",
+          cacheRetention: "short",
           ...fixture,
           sessionId: `${OPENAI_SESSION_ID}-tool`,
           suffix: "tool-warmup",
         });
-        logLiveCache(
-          `openai tool warmup cacheRead=${warmup.usage.cacheRead} input=${warmup.usage.input} rate=${warmup.hitRate.toFixed(3)}`,
-        );
+        logCacheRun("openai tool warmup", warmup);
 
-        const hitA = await runOpenAiToolCacheProbe({
+        const first = await runToolCacheProbe({
+          providerTag: "openai",
+          cacheRetention: "short",
           ...fixture,
           sessionId: `${OPENAI_SESSION_ID}-tool`,
           suffix: "tool-hit-a",
         });
-        const hitB = await runOpenAiToolCacheProbe({
-          ...fixture,
-          sessionId: `${OPENAI_SESSION_ID}-tool`,
-          suffix: "tool-hit-b",
-        });
-        const bestHit = (hitA.usage.cacheRead ?? 0) >= (hitB.usage.cacheRead ?? 0) ? hitA : hitB;
-        logLiveCache(
-          `openai tool plateau suffix=${bestHit.suffix} cacheRead=${bestHit.usage.cacheRead} input=${bestHit.usage.input} rate=${bestHit.hitRate.toFixed(3)}`,
+        expectMeasuredFollowup("openai tool", first);
+        expect(first.usage.cacheRead, first.suffix).toBeGreaterThanOrEqual(
+          OPENAI_TOOL_MIN_CACHE_READ,
         );
-
-        expect(bestHit.usage.cacheRead ?? 0).toBeGreaterThanOrEqual(OPENAI_TOOL_MIN_CACHE_READ);
-        expect(bestHit.hitRate).toBeGreaterThanOrEqual(OPENAI_TOOL_MIN_HIT_RATE);
+        expect(first.hitRate, first.suffix).toBeGreaterThanOrEqual(OPENAI_TOOL_MIN_HIT_RATE);
       },
       8 * 60_000,
     );
@@ -790,77 +645,34 @@ describeCacheLive("embedded agent runner prompt caching (live)", () => {
     it(
       "keeps the expected OpenAI cache plateau across image-heavy followup turns",
       async () => {
-        const warmup = await runOpenAiImageCacheProbe({
+        const warmup = await runImageCacheProbe({
+          providerTag: "openai",
+          cacheRetention: "short",
           ...fixture,
           sessionId: `${OPENAI_SESSION_ID}-image`,
           suffix: "image-warmup",
         });
-        logLiveCache(
-          `openai image warmup cacheRead=${warmup.usage.cacheRead} input=${warmup.usage.input} rate=${warmup.hitRate.toFixed(3)}`,
-        );
+        logCacheRun("openai image warmup", warmup);
 
-        const hitA = await runOpenAiImageCacheProbe({
+        const first = await runImageCacheProbe({
+          providerTag: "openai",
+          cacheRetention: "short",
           ...fixture,
           sessionId: `${OPENAI_SESSION_ID}-image`,
           suffix: "image-hit-a",
         });
-        const hitB = await runOpenAiImageCacheProbe({
-          ...fixture,
-          sessionId: `${OPENAI_SESSION_ID}-image`,
-          suffix: "image-hit-b",
-        });
-        const bestHit = (hitA.usage.cacheRead ?? 0) >= (hitB.usage.cacheRead ?? 0) ? hitA : hitB;
-        logLiveCache(
-          `openai image plateau suffix=${bestHit.suffix} cacheRead=${bestHit.usage.cacheRead} input=${bestHit.usage.input} rate=${bestHit.hitRate.toFixed(3)}`,
+        expectMeasuredFollowup("openai image", first);
+        expect(first.usage.cacheRead, first.suffix).toBeGreaterThanOrEqual(
+          OPENAI_IMAGE_MIN_CACHE_READ,
         );
-
-        expect(bestHit.usage.cacheRead ?? 0).toBeGreaterThanOrEqual(OPENAI_IMAGE_MIN_CACHE_READ);
-        expect(bestHit.hitRate).toBeGreaterThanOrEqual(OPENAI_IMAGE_MIN_HIT_RATE);
+        expect(first.hitRate, first.suffix).toBeGreaterThanOrEqual(OPENAI_IMAGE_MIN_HIT_RATE);
       },
       6 * 60_000,
     );
 
     it(
-      "keeps high OpenAI cache-read rates across repeated embedded-runner turns",
-      async () => {
-        const sessionId = `${OPENAI_SESSION_ID}-embedded`;
-        const warmup = await runEmbeddedCacheProbe({
-          ...fixture,
-          cacheRetention: "short",
-          prefix: OPENAI_PREFIX,
-          providerTag: "openai",
-          sessionId,
-          suffix: "embedded-warmup",
-        });
-        logLiveCache(
-          `openai embedded warmup cacheRead=${warmup.usage.cacheRead} input=${warmup.usage.input} rate=${warmup.hitRate.toFixed(3)}`,
-        );
-
-        const hitA = await runEmbeddedCacheProbe({
-          ...fixture,
-          cacheRetention: "short",
-          prefix: OPENAI_PREFIX,
-          providerTag: "openai",
-          sessionId,
-          suffix: "embedded-hit-a",
-        });
-        const hitB = await runEmbeddedCacheProbe({
-          ...fixture,
-          cacheRetention: "short",
-          prefix: OPENAI_PREFIX,
-          providerTag: "openai",
-          sessionId,
-          suffix: "embedded-hit-b",
-        });
-        const bestHit = (hitA.usage.cacheRead ?? 0) >= (hitB.usage.cacheRead ?? 0) ? hitA : hitB;
-        logLiveCache(
-          `openai embedded best-hit suffix=${bestHit.suffix} cacheRead=${bestHit.usage.cacheRead} input=${bestHit.usage.input} rate=${bestHit.hitRate.toFixed(3)}`,
-        );
-
-        expect(bestHit.usage.cacheRead ?? 0).toBeGreaterThan(1_024);
-        expect(bestHit.hitRate).toBeGreaterThanOrEqual(0.4);
-        await expectCacheTraceStages(sessionId, ["cache:state", "cache:result"]);
-      },
+      "passes the release prompt-prefix gate across instruction refresh, hooks and reopen",
+      () => runReleasePrefixScenario(fixture, "openai"),
       8 * 60_000,
     );
 
@@ -877,11 +689,9 @@ describeCacheLive("embedded agent runner prompt caching (live)", () => {
           suffix: "ws-warmup",
           transport: "websocket",
         });
-        logLiveCache(
-          `openai transport warmup cacheRead=${warmup.usage.cacheRead} input=${warmup.usage.input} rate=${warmup.hitRate.toFixed(3)}`,
-        );
+        logCacheRun("openai transport-flip warmup", warmup);
 
-        const hitA = await runEmbeddedCacheProbe({
+        const first = await runEmbeddedCacheProbe({
           ...fixture,
           cacheRetention: "short",
           prefix: OPENAI_PREFIX,
@@ -890,22 +700,9 @@ describeCacheLive("embedded agent runner prompt caching (live)", () => {
           suffix: "sse-hit-a",
           transport: "sse",
         });
-        const hitB = await runEmbeddedCacheProbe({
-          ...fixture,
-          cacheRetention: "short",
-          prefix: OPENAI_PREFIX,
-          providerTag: "openai",
-          sessionId,
-          suffix: "sse-hit-b",
-          transport: "sse",
-        });
-        const bestHit = (hitA.usage.cacheRead ?? 0) >= (hitB.usage.cacheRead ?? 0) ? hitA : hitB;
-        logLiveCache(
-          `openai transport-flip best-hit suffix=${bestHit.suffix} cacheRead=${bestHit.usage.cacheRead} input=${bestHit.usage.input} rate=${bestHit.hitRate.toFixed(3)}`,
-        );
-
-        expect(bestHit.usage.cacheRead ?? 0).toBeGreaterThan(1_024);
-        expect(bestHit.hitRate).toBeGreaterThanOrEqual(0.35);
+        expectMeasuredFollowup("openai transport-flip", first);
+        expect(first.usage.cacheRead, first.suffix).toBeGreaterThan(1_024);
+        expect(first.hitRate, first.suffix).toBeGreaterThanOrEqual(0.35);
         await expectCacheTraceStages(sessionId, ["cache:state", "cache:result"]);
       },
       8 * 60_000,
@@ -934,7 +731,7 @@ describeCacheLive("embedded agent runner prompt caching (live)", () => {
           promptSections: LARGE_CACHE_PROMPT_SECTIONS,
         });
         logLiveCache(
-          `openai large prompt sections=${LARGE_CACHE_PROMPT_SECTIONS} warmup=${warmup.usage.cacheWrite} hit=${hit.usage.cacheRead} input=${hit.usage.input} rate=${hit.hitRate.toFixed(3)}`,
+          `openai large prompt sections=${LARGE_CACHE_PROMPT_SECTIONS} warmup=${warmup.usage.cacheWrite} hit=${hit.usage.cacheRead} input=${hit.usage.input} rate=${hit.hitRate?.toFixed(3) ?? "unknown"}`,
         );
 
         expect(warmup.usage.cacheWrite ?? 0).toBeGreaterThan(0);
@@ -957,12 +754,10 @@ describeCacheLive("embedded agent runner prompt caching (live)", () => {
           sessionId,
           suffix: "structured-warmup",
         });
-        logLiveCache(
-          `openai structured warmup cacheRead=${warmup.usage.cacheRead} input=${warmup.usage.input} rate=${warmup.hitRate.toFixed(3)}`,
-        );
+        logCacheRun("openai structured warmup", warmup);
 
         const noisyPrefix = buildNoisyStructuredPromptVariant(OPENAI_PREFIX);
-        const hitA = await runEmbeddedCacheProbe({
+        const first = await runEmbeddedCacheProbe({
           ...fixture,
           cacheRetention: "short",
           prefix: noisyPrefix,
@@ -970,21 +765,9 @@ describeCacheLive("embedded agent runner prompt caching (live)", () => {
           sessionId,
           suffix: "structured-hit-a",
         });
-        const hitB = await runEmbeddedCacheProbe({
-          ...fixture,
-          cacheRetention: "short",
-          prefix: noisyPrefix,
-          providerTag: "openai",
-          sessionId,
-          suffix: "structured-hit-b",
-        });
-        const bestHit = (hitA.usage.cacheRead ?? 0) >= (hitB.usage.cacheRead ?? 0) ? hitA : hitB;
-        logLiveCache(
-          `openai structured best-hit suffix=${bestHit.suffix} cacheRead=${bestHit.usage.cacheRead} input=${bestHit.usage.input} rate=${bestHit.hitRate.toFixed(3)}`,
-        );
-
-        expect(bestHit.usage.cacheRead ?? 0).toBeGreaterThan(1_024);
-        expect(bestHit.hitRate).toBeGreaterThanOrEqual(0.35);
+        expectMeasuredFollowup("openai structured", first);
+        expect(first.usage.cacheRead, first.suffix).toBeGreaterThan(1_024);
+        expect(first.hitRate, first.suffix).toBeGreaterThanOrEqual(0.35);
         await expectCacheTraceStages(sessionId, ["cache:state", "cache:result"]);
       },
       8 * 60_000,
@@ -995,53 +778,33 @@ describeCacheLive("embedded agent runner prompt caching (live)", () => {
     let fixture: Awaited<ReturnType<typeof resolveLiveDirectModel>>;
 
     beforeAll(async () => {
-      fixture = await resolveLiveDirectModel({
-        provider: "anthropic",
-        api: "anthropic-messages",
-        envVar: "OPENCLAW_LIVE_ANTHROPIC_CACHE_MODEL",
-        preferredModelIds: ["claude-sonnet-5", "claude-haiku-4-5"],
-      });
+      fixture = await resolveLiveCacheModel("anthropic");
       logLiveCache(`anthropic model=${fixture.model.provider}/${fixture.model.id}`);
     }, 120_000);
 
     it(
       "writes cache on warmup and reads it back on repeated stable prefixes",
       async () => {
-        const warmup = await runAnthropicCacheProbe({
+        const warmup = await runTextCacheProbe({
+          providerTag: "anthropic",
           ...fixture,
           sessionId: ANTHROPIC_SESSION_ID,
           suffix: "warmup",
           cacheRetention: "short",
         });
-        logLiveCache(
-          `anthropic warmup cacheWrite=${warmup.usage.cacheWrite} cacheRead=${warmup.usage.cacheRead} input=${warmup.usage.input} rate=${warmup.hitRate.toFixed(3)}`,
-        );
-        expect(warmup.usage.cacheWrite ?? 0).toBeGreaterThan(0);
+        logCacheRun("anthropic stable-prefix warmup", warmup);
+        expect(warmup.usage.cacheWrite).toBeGreaterThan(0);
 
-        const hitRuns = [
-          await runAnthropicCacheProbe({
-            ...fixture,
-            sessionId: ANTHROPIC_SESSION_ID,
-            suffix: "hit-a",
-            cacheRetention: "short",
-          }),
-          await runAnthropicCacheProbe({
-            ...fixture,
-            sessionId: ANTHROPIC_SESSION_ID,
-            suffix: "hit-b",
-            cacheRetention: "short",
-          }),
-        ];
-
-        const bestHit = hitRuns.reduce((best, candidate) =>
-          (candidate.usage.cacheRead ?? 0) > (best.usage.cacheRead ?? 0) ? candidate : best,
-        );
-        logLiveCache(
-          `anthropic best-hit suffix=${bestHit.suffix} cacheWrite=${bestHit.usage.cacheWrite} cacheRead=${bestHit.usage.cacheRead} input=${bestHit.usage.input} rate=${bestHit.hitRate.toFixed(3)}`,
-        );
-
-        expect(bestHit.usage.cacheRead ?? 0).toBeGreaterThan(1_024);
-        expect(bestHit.hitRate).toBeGreaterThanOrEqual(0.7);
+        const first = await runTextCacheProbe({
+          providerTag: "anthropic",
+          ...fixture,
+          sessionId: ANTHROPIC_SESSION_ID,
+          suffix: "hit-a",
+          cacheRetention: "short",
+        });
+        expectMeasuredFollowup("anthropic stable-prefix", first);
+        expect(first.usage.cacheRead, first.suffix).toBeGreaterThan(1_024);
+        expect(first.hitRate, first.suffix).toBeGreaterThanOrEqual(0.7);
       },
       6 * 60_000,
     );
@@ -1049,36 +812,26 @@ describeCacheLive("embedded agent runner prompt caching (live)", () => {
     it(
       "keeps high cache-read rates across tool-call followup turns",
       async () => {
-        const warmup = await runAnthropicToolCacheProbe({
+        const warmup = await runToolCacheProbe({
+          providerTag: "anthropic",
           ...fixture,
           sessionId: `${ANTHROPIC_SESSION_ID}-tool`,
           suffix: "tool-warmup",
           cacheRetention: "short",
         });
-        logLiveCache(
-          `anthropic tool warmup cacheWrite=${warmup.usage.cacheWrite} cacheRead=${warmup.usage.cacheRead} input=${warmup.usage.input} rate=${warmup.hitRate.toFixed(3)}`,
-        );
-        expect(warmup.usage.cacheWrite ?? 0).toBeGreaterThan(0);
+        logCacheRun("anthropic tool warmup", warmup);
+        expect(warmup.usage.cacheWrite).toBeGreaterThan(0);
 
-        const hitA = await runAnthropicToolCacheProbe({
+        const first = await runToolCacheProbe({
+          providerTag: "anthropic",
           ...fixture,
           sessionId: `${ANTHROPIC_SESSION_ID}-tool`,
           suffix: "tool-hit-a",
           cacheRetention: "short",
         });
-        const hitB = await runAnthropicToolCacheProbe({
-          ...fixture,
-          sessionId: `${ANTHROPIC_SESSION_ID}-tool`,
-          suffix: "tool-hit-b",
-          cacheRetention: "short",
-        });
-        const bestHit = (hitA.usage.cacheRead ?? 0) >= (hitB.usage.cacheRead ?? 0) ? hitA : hitB;
-        logLiveCache(
-          `anthropic tool best-hit suffix=${bestHit.suffix} cacheWrite=${bestHit.usage.cacheWrite} cacheRead=${bestHit.usage.cacheRead} input=${bestHit.usage.input} rate=${bestHit.hitRate.toFixed(3)}`,
-        );
-
-        expect(bestHit.usage.cacheRead ?? 0).toBeGreaterThan(1_024);
-        expect(bestHit.hitRate).toBeGreaterThanOrEqual(0.7);
+        expectMeasuredFollowup("anthropic tool", first);
+        expect(first.usage.cacheRead, first.suffix).toBeGreaterThan(1_024);
+        expect(first.hitRate, first.suffix).toBeGreaterThanOrEqual(0.7);
       },
       8 * 60_000,
     );
@@ -1086,35 +839,25 @@ describeCacheLive("embedded agent runner prompt caching (live)", () => {
     it(
       "keeps high cache-read rates across image-heavy followup turns",
       async () => {
-        const warmup = await runAnthropicImageCacheProbe({
+        const warmup = await runImageCacheProbe({
+          providerTag: "anthropic",
           ...fixture,
           sessionId: `${ANTHROPIC_SESSION_ID}-image`,
           suffix: "image-warmup",
           cacheRetention: "short",
         });
-        logLiveCache(
-          `anthropic image warmup cacheWrite=${warmup.usage.cacheWrite} cacheRead=${warmup.usage.cacheRead} input=${warmup.usage.input} rate=${warmup.hitRate.toFixed(3)}`,
-        );
+        logCacheRun("anthropic image warmup", warmup);
 
-        const hitA = await runAnthropicImageCacheProbe({
+        const first = await runImageCacheProbe({
+          providerTag: "anthropic",
           ...fixture,
           sessionId: `${ANTHROPIC_SESSION_ID}-image`,
           suffix: "image-hit-a",
           cacheRetention: "short",
         });
-        const hitB = await runAnthropicImageCacheProbe({
-          ...fixture,
-          sessionId: `${ANTHROPIC_SESSION_ID}-image`,
-          suffix: "image-hit-b",
-          cacheRetention: "short",
-        });
-        const bestHit = (hitA.usage.cacheRead ?? 0) >= (hitB.usage.cacheRead ?? 0) ? hitA : hitB;
-        logLiveCache(
-          `anthropic image best-hit suffix=${bestHit.suffix} cacheWrite=${bestHit.usage.cacheWrite} cacheRead=${bestHit.usage.cacheRead} input=${bestHit.usage.input} rate=${bestHit.hitRate.toFixed(3)}`,
-        );
-
-        expect(bestHit.usage.cacheRead ?? 0).toBeGreaterThan(1_024);
-        expect(bestHit.hitRate).toBeGreaterThanOrEqual(0.6);
+        expectMeasuredFollowup("anthropic image", first);
+        expect(first.usage.cacheRead, first.suffix).toBeGreaterThan(1_024);
+        expect(first.hitRate, first.suffix).toBeGreaterThanOrEqual(0.6);
       },
       6 * 60_000,
     );
@@ -1122,7 +865,8 @@ describeCacheLive("embedded agent runner prompt caching (live)", () => {
     it(
       "does not report meaningful cache activity when retention is disabled",
       async () => {
-        const disabled = await runAnthropicCacheProbe({
+        const disabled = await runTextCacheProbe({
+          providerTag: "anthropic",
           ...fixture,
           sessionId: `${ANTHROPIC_SESSION_ID}-disabled`,
           suffix: "no-cache",
@@ -1139,47 +883,8 @@ describeCacheLive("embedded agent runner prompt caching (live)", () => {
     );
 
     it(
-      "keeps high Anthropic cache-read rates across repeated embedded-runner turns",
-      async () => {
-        const sessionId = `${ANTHROPIC_SESSION_ID}-embedded`;
-        const warmup = await runEmbeddedCacheProbe({
-          ...fixture,
-          cacheRetention: "short",
-          prefix: ANTHROPIC_PREFIX,
-          providerTag: "anthropic",
-          sessionId,
-          suffix: "embedded-warmup",
-        });
-        logLiveCache(
-          `anthropic embedded warmup cacheWrite=${warmup.usage.cacheWrite} cacheRead=${warmup.usage.cacheRead} input=${warmup.usage.input} rate=${warmup.hitRate.toFixed(3)}`,
-        );
-        expect(warmup.usage.cacheWrite ?? 0).toBeGreaterThan(0);
-
-        const hitA = await runEmbeddedCacheProbe({
-          ...fixture,
-          cacheRetention: "short",
-          prefix: ANTHROPIC_PREFIX,
-          providerTag: "anthropic",
-          sessionId,
-          suffix: "embedded-hit-a",
-        });
-        const hitB = await runEmbeddedCacheProbe({
-          ...fixture,
-          cacheRetention: "short",
-          prefix: ANTHROPIC_PREFIX,
-          providerTag: "anthropic",
-          sessionId,
-          suffix: "embedded-hit-b",
-        });
-        const bestHit = (hitA.usage.cacheRead ?? 0) >= (hitB.usage.cacheRead ?? 0) ? hitA : hitB;
-        logLiveCache(
-          `anthropic embedded best-hit suffix=${bestHit.suffix} cacheWrite=${bestHit.usage.cacheWrite} cacheRead=${bestHit.usage.cacheRead} input=${bestHit.usage.input} rate=${bestHit.hitRate.toFixed(3)}`,
-        );
-
-        expect(bestHit.usage.cacheRead ?? 0).toBeGreaterThan(1_024);
-        expect(bestHit.hitRate).toBeGreaterThanOrEqual(0.4);
-        await expectCacheTraceStages(sessionId, ["cache:state", "cache:result"]);
-      },
+      "passes the release prompt-prefix gate across instruction refresh, hooks and reopen",
+      () => runReleasePrefixScenario(fixture, "anthropic"),
       8 * 60_000,
     );
 
@@ -1289,8 +994,6 @@ describeCacheLive("embedded agent runner prompt caching (live)", () => {
         const sessionId = `${ANTHROPIC_SESSION_ID}-compaction`;
         const { workspaceDir } = buildRunnerSessionPaths(sessionId);
         await fs.mkdir(workspaceDir, { recursive: true });
-        // Extra system context sits after the cache boundary. Workspace context must
-        // make the marked prefix exceed Haiku 4.5's 4,096-token cache minimum.
         await fs.writeFile(
           path.join(workspaceDir, "AGENTS.md"),
           buildStableCachePrefix("anthropic-compaction", 96),
@@ -1335,12 +1038,10 @@ describeCacheLive("embedded agent runner prompt caching (live)", () => {
           suffix: "compact-hit",
         });
         logLiveCache(
-          `anthropic compaction followup cacheWrite=${followup.usage.cacheWrite} cacheRead=${followup.usage.cacheRead} input=${followup.usage.input} rate=${followup.hitRate.toFixed(3)}`,
+          `anthropic compaction followup cacheWrite=${followup.usage.cacheWrite} cacheRead=${followup.usage.cacheRead} input=${followup.usage.input} rate=${followup.hitRate?.toFixed(3) ?? "unknown"}`,
         );
 
         expect(followup.usage.cacheRead ?? 0).toBeGreaterThan(1_024);
-        // Only previously written prefixes can hit; compacted history must be written again.
-        // Compare the marked stable prefix and policy, not the whole prompt's cache-hit fraction.
         const cacheEvents = await readCacheTraceEvents(sessionId);
         const cacheRunIds = ["compact-prime-a", "compact-prime-b", "compact-hit"].map(
           (suffix) => `${sessionId}-${suffix}-default`,
@@ -1359,7 +1060,6 @@ describeCacheLive("embedded agent runner prompt caching (live)", () => {
           systemPromptDigest: expect.stringMatching(/\S/),
           toolDigest: expect.stringMatching(/\S/),
           toolCount: 0,
-          toolNames: [],
         });
         for (const [index, snapshot] of cacheSnapshots.entries()) {
           expect(snapshot, `cache:state for ${cacheRunIds[index]}`).toEqual(primedCachePolicy);
@@ -1381,13 +1081,11 @@ describeCacheLive("embedded agent runner prompt caching (live)", () => {
           sessionId,
           suffix: "structured-warmup",
         });
-        logLiveCache(
-          `anthropic structured warmup cacheWrite=${warmup.usage.cacheWrite} cacheRead=${warmup.usage.cacheRead} input=${warmup.usage.input} rate=${warmup.hitRate.toFixed(3)}`,
-        );
-        expect(warmup.usage.cacheWrite ?? 0).toBeGreaterThan(0);
+        logCacheRun("anthropic structured warmup", warmup);
+        expect(warmup.usage.cacheWrite).toBeGreaterThan(0);
 
         const noisyPrefix = buildNoisyStructuredPromptVariant(ANTHROPIC_PREFIX);
-        const hitA = await runEmbeddedCacheProbe({
+        const first = await runEmbeddedCacheProbe({
           ...fixture,
           cacheRetention: "short",
           prefix: noisyPrefix,
@@ -1395,21 +1093,9 @@ describeCacheLive("embedded agent runner prompt caching (live)", () => {
           sessionId,
           suffix: "structured-hit-a",
         });
-        const hitB = await runEmbeddedCacheProbe({
-          ...fixture,
-          cacheRetention: "short",
-          prefix: noisyPrefix,
-          providerTag: "anthropic",
-          sessionId,
-          suffix: "structured-hit-b",
-        });
-        const bestHit = (hitA.usage.cacheRead ?? 0) >= (hitB.usage.cacheRead ?? 0) ? hitA : hitB;
-        logLiveCache(
-          `anthropic structured best-hit suffix=${bestHit.suffix} cacheWrite=${bestHit.usage.cacheWrite} cacheRead=${bestHit.usage.cacheRead} input=${bestHit.usage.input} rate=${bestHit.hitRate.toFixed(3)}`,
-        );
-
-        expect(bestHit.usage.cacheRead ?? 0).toBeGreaterThan(1_024);
-        expect(bestHit.hitRate).toBeGreaterThanOrEqual(0.35);
+        expectMeasuredFollowup("anthropic structured", first);
+        expect(first.usage.cacheRead, first.suffix).toBeGreaterThan(1_024);
+        expect(first.hitRate, first.suffix).toBeGreaterThanOrEqual(0.35);
         await expectCacheTraceStages(sessionId, ["cache:state", "cache:result"]);
       },
       8 * 60_000,
@@ -1438,7 +1124,7 @@ describeCacheLive("embedded agent runner prompt caching (live)", () => {
           promptSections: LARGE_CACHE_PROMPT_SECTIONS,
         });
         logLiveCache(
-          `anthropic large prompt sections=${LARGE_CACHE_PROMPT_SECTIONS} warmup=${warmup.usage.cacheWrite} hit=${hit.usage.cacheRead} input=${hit.usage.input} rate=${hit.hitRate.toFixed(3)}`,
+          `anthropic large prompt sections=${LARGE_CACHE_PROMPT_SECTIONS} warmup=${warmup.usage.cacheWrite} hit=${hit.usage.cacheRead} input=${hit.usage.input} rate=${hit.hitRate?.toFixed(3) ?? "unknown"}`,
         );
 
         expect(warmup.usage.cacheWrite ?? 0).toBeGreaterThan(0);
@@ -1450,4 +1136,3 @@ describeCacheLive("embedded agent runner prompt caching (live)", () => {
     );
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

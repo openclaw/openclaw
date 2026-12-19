@@ -9,18 +9,41 @@ import {
   pruneEmptyConfigForm,
   setPathValue,
 } from "./config-form-utils.ts";
+import { configSettingId, configSettingSection } from "./config-setting-id.ts";
+
+describe("configSettingId", () => {
+  it("uses the config path, which is unique for every setting", () => {
+    expect(configSettingId(["gateway", "publicOrigin"])).toBe("gateway.publicOrigin");
+    expect(configSettingSection("gateway.publicOrigin")).toBe("gateway");
+    expect(configSettingId(["mcp", "servers", "123", "enabled"])).toBe("mcp.servers.123.enabled");
+    expect(configSettingSection('env["A.B"]')).toBe("env");
+  });
+
+  it("names no section root, list item or block anchor", () => {
+    expect(configSettingId(["gateway"])).toBeUndefined();
+    expect(configSettingId(["hooks", "mappings", 0, "match"])).toBeUndefined();
+    expect(configSettingSection("config-section-gateway")).toBeNull();
+    expect(configSettingSection(null)).toBeNull();
+  });
+});
 
 describe("hintForPath", () => {
-  it("localizes the matched wildcard while preserving direct precedence and metadata", async () => {
+  it("localizes the first matching wildcard across interleaved lengths with direct precedence", async () => {
     const wildcard = {
       label: "Plugin Enabled",
       help: "Enable this plugin",
       advanced: true,
       order: 7,
     };
+    const path = ["plugins", "entries", "demo", "enabled"];
     const direct = { label: "Specific plugin", sensitive: true };
+    const parent = { label: "Plugin" };
+    const nested = { label: "Display label" };
     const hints = {
+      "plugins.*": parent,
       "plugins.entries.*.enabled": wildcard,
+      "plugins.entries.*.display.label": nested,
+      "plugins.*.*.enabled": { label: "Later overlapping hint" },
       "plugins.entries.specific.enabled": direct,
     };
     const key = configHintTranslationKey("plugins.entries.*.enabled", "label", wildcard.label);
@@ -31,34 +54,33 @@ describe("hintForPath", () => {
     });
     await i18n.setLocale("tr");
     try {
-      expect(localizedHintForPath(["plugins", "entries", "demo", "enabled"], hints)).toEqual({
+      expect(localizedHintForPath(path, hints)).toEqual({
         ...wildcard,
         label: "Eklenti etkin",
       });
       expect(localizedHintForPath(["plugins", "entries", "specific", "enabled"], hints)).toEqual(
         direct,
       );
-      expect(hintForPath(["plugins", "entries", "demo", "enabled"], hints)).toBe(wildcard);
+      expect(hintForPath(path, hints)).toBe(wildcard);
+      expect(hintForPath(["plugins", "entries", 0, "enabled"], hints)).toBe(wildcard);
+      expect(hintForPath(["plugins", "demo"], hints)).toBe(parent);
+      expect(hintForPath(["plugins", "entries", "demo", "display", "label"], hints)).toBe(nested);
       expect(localizedHintForPath(["missing"], hints)).toBeUndefined();
       expect(
-        localizedHintForPath(["plugins", "entries", "demo", "enabled"], {
+        localizedHintForPath(path, {
           "plugins.entries.*.enabled": { label: "Enable this plugin now" },
         })?.label,
       ).toBe("Enable this plugin now");
     } finally {
       await i18n.setLocale("en");
     }
-    expect(localizedHintForPath(["plugins", "entries", "demo", "enabled"], hints)).toEqual(
-      wildcard,
-    );
+    expect(localizedHintForPath(path, hints)).toEqual(wildcard);
   });
 
   it("does not rescan wildcard hints for each path lookup", () => {
     let catalogScans = 0;
     const hints = new Proxy(
-      {
-        "plugins.entries.*.enabled": { label: "Plugin Enabled" },
-      },
+      { "plugins.entries.*.enabled": { label: "Plugin Enabled" } },
       {
         ownKeys(target) {
           catalogScans += 1;
@@ -125,53 +147,66 @@ describe("pruneEmptyConfigForm", () => {
   });
 
   it("does not reindex arrays containing redacted sentinels", () => {
-    const form = {
-      channels: {
-        slack: {
-          tokens: ["__OPENCLAW_REDACTED__", "second-token"],
-        },
-      },
-    };
-    const originalForm = structuredClone(form);
-
-    expect(pruneEmptyConfigForm(form, originalForm)).toEqual(form);
+    const form = { tokens: ["__OPENCLAW_REDACTED__", "second-token"] };
+    expect(pruneEmptyConfigForm(form, structuredClone(form))).toEqual(form);
   });
 
   it("leaves the form unchanged without an authored original", () => {
-    const form = {
-      gateway: {
-        remote: {
-          token: "__OPENCLAW_REDACTED__",
-        },
-      },
-    };
+    const form = { token: "__OPENCLAW_REDACTED__" };
     expect(pruneEmptyConfigForm(form, null)).toBe(form);
   });
 });
+describe("config path mutations", () => {
+  it("edits and removes array entries without disturbing siblings or creating missing parents", () => {
+    const form = { agents: { worker: { allowlist: [{ pattern: "old" }, { pattern: "keep" }] } } };
+    setPathValue(form, ["agents", "worker", "allowlist", 0, "pattern"], "edited");
+    expect(form.agents.worker.allowlist).toEqual([{ pattern: "edited" }, { pattern: "keep" }]);
+    removePathValue(form, ["agents", "worker", "allowlist", 0]);
+    expect(form.agents.worker.allowlist).toEqual([{ pattern: "keep" }]);
+    setPathValue(form, ["agents", "worker", "allowlist", 1, "pattern"], "added");
+    removePathValue(form, ["missing", "allowlist", 0]);
+    expect(form).toEqual({
+      agents: { worker: { allowlist: [{ pattern: "keep" }, { pattern: "added" }] } },
+    });
+  });
+});
+
 describe("prototype pollution prevention", () => {
-  it("setPathValue rejects __proto__ in path", () => {
+  it("setPathValue creates own __proto__ data without changing prototypes", () => {
     const obj: Record<string, unknown> = {};
     setPathValue(obj, ["__proto__", "polluted"], true);
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
     expect(Object.getPrototypeOf(obj)).toBe(Object.prototype);
+    expect(Object.getOwnPropertyDescriptor(obj, "__proto__")?.value).toEqual({ polluted: true });
   });
 
-  it("setPathValue rejects constructor in path", () => {
+  it("setPathValue never follows the inherited constructor", () => {
     const obj: Record<string, unknown> = {};
     setPathValue(obj, ["constructor", "prototype", "polluted"], true);
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(obj).toEqual({ constructor: { prototype: { polluted: true } } });
   });
 
-  it("setPathValue rejects prototype in path", () => {
+  it("setPathValue supports an own prototype key", () => {
     const obj: Record<string, unknown> = {};
     setPathValue(obj, ["prototype", "bad"], true);
-    expect(obj).toStrictEqual({});
+    expect(obj).toStrictEqual({ prototype: { bad: true } });
+    expect(Object.getPrototypeOf(obj)).toBe(Object.prototype);
   });
 
-  it("removePathValue rejects __proto__ in path", () => {
+  it("removePathValue never follows inherited __proto__", () => {
     const obj = { safe: 1 } as Record<string, unknown>;
     removePathValue(obj, ["__proto__", "toString"]);
     expect("toString" in {}).toBe(true);
+  });
+
+  it.each(["constructor", "prototype", "__proto__"])("removes only own %s values", (key) => {
+    const obj = { [key]: { value: "remove", keep: "retained" } };
+    removePathValue(obj, [key, "value"]);
+    expect(obj).toEqual({ [key]: { keep: "retained" } });
+    removePathValue(obj, [key]);
+    expect(Object.keys(obj)).toEqual([]);
+    expect(Object.getPrototypeOf(obj)).toBe(Object.prototype);
   });
 
   it("setPathValue allows normal keys", () => {

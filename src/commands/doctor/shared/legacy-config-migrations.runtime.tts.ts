@@ -2,6 +2,7 @@ import {
   ensureRecord,
   getRecord,
   type LegacyConfigMigrationSpec,
+  type LegacyConfigRule,
 } from "../../../config/legacy.shared.js";
 import { mergeMissing } from "../../../config/merge-missing.js";
 import { isBlockedObjectKey } from "../../../infra/prototype-keys.js";
@@ -33,13 +34,56 @@ function hasLegacyTtsEnabled(value: unknown): boolean {
   return typeof getRecord(value)?.enabled === "boolean";
 }
 
-function hasLegacyTtsSpeakerSelection(value: unknown): boolean {
+function hasSpeakerAlias(config: Record<string, unknown>) {
+  return ["voice", "voiceName", "voiceId"].some((key) => Object.hasOwn(config, key));
+}
+
+function hasLegacyTtsSpeakerSelection(
+  value: unknown,
+  review?: ReadonlySet<Record<string, unknown>>,
+): boolean {
   for (const [config] of visitLegacyTtsSpeakerConfigs(value, "")) {
-    if (["voice", "voiceName", "voiceId"].some((key) => Object.hasOwn(config, key))) {
+    if (!review?.has(config) && hasSpeakerAlias(config)) {
       return true;
     }
   }
   return false;
+}
+
+function layeredGlobalSpeakers(raw: Record<string, unknown>) {
+  const review = new Set<Record<string, unknown>>();
+  const globals = getRecord(getRecord(raw.tts)?.providers);
+  const entries = getRecord(getRecord(raw.plugins)?.entries);
+  if (!globals || !entries) {
+    return review;
+  }
+  const layered = new Set<string>();
+  const providerKey = (key: string) =>
+    isLegacyEdgeProviderId(key) ? "microsoft" : key.trim().toLowerCase();
+  for (const id of ["voice-call", "@openclaw/voice-call"]) {
+    const config = getRecord(getRecord(entries[id])?.config);
+    for (const scope of [config, ...Object.values(getRecord(config?.numbers) ?? {})]) {
+      const local = getRecord(getRecord(scope)?.tts);
+      for (const [key, override] of Object.entries(getRecord(local?.providers) ?? {})) {
+        const record = getRecord(override);
+        if (
+          record &&
+          (hasSpeakerAlias(record) ||
+            Object.hasOwn(record, "speakerVoice") ||
+            Object.hasOwn(record, "speakerVoiceId"))
+        ) {
+          layered.add(providerKey(key));
+        }
+      }
+    }
+  }
+  for (const [key, value] of Object.entries(globals)) {
+    const config = getRecord(value);
+    if (config && hasSpeakerAlias(config) && layered.has(providerKey(key))) {
+      review.add(config);
+    }
+  }
+  return review;
 }
 
 type LegacyTtsMatcher = (value: unknown) => boolean;
@@ -51,6 +95,23 @@ function hasLegacyTtsInLocations(raw: Record<string, unknown>, matcher: LegacyTt
     }
   }
   return false;
+}
+
+function ttsLocationRules(
+  matcher: LegacyTtsMatcher,
+  messages: Partial<Record<"tts" | "agents" | "channels" | "plugins", string>>,
+): LegacyConfigRule[] {
+  return Object.entries(messages).map(([scope, message]) => ({
+    path: scope === "plugins" ? ["plugins", "entries"] : [scope],
+    message,
+    match: (value) =>
+      scope === "tts"
+        ? matcher(value)
+        : hasLegacyTtsInLocations(
+            { [scope]: scope === "plugins" ? { entries: value } : value },
+            matcher,
+          ),
+  }));
 }
 
 function mergeLegacyTtsProviderConfig(
@@ -154,7 +215,6 @@ function* visitLegacyTtsSpeakerConfigs(
   }
 }
 
-// Keep previews lazy while sharing the repair walk and its supported-path exclusions.
 function* visitKnownTtsConfigLocations(
   raw: Record<string, unknown>,
 ): Generator<[Record<string, unknown> | null, string]> {
@@ -217,8 +277,6 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_TTS: LegacyConfigMigrationSpec[] =
         changes.push("Removed messages.tts (invalid value).");
         return;
       }
-      // Root tts has no realtime block; realtime speaker voice is owned by
-      // talk.realtime.speakerVoice, so route the legacy alias there first.
       const legacyRealtime = getRecord(legacy.realtime);
       if (legacyRealtime) {
         const legacyVoice = legacyRealtime.speakerVoice ?? legacyRealtime.voice;
@@ -243,23 +301,12 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_TTS: LegacyConfigMigrationSpec[] =
   },
   {
     id: "tts.providers-generic-shape",
-    legacyRules: [
-      {
-        path: ["tts"],
-        message:
-          'tts legacy provider aliases/keys are legacy; use provider: "microsoft" and tts.providers.<provider>. Run "openclaw doctor --fix".',
-        match: hasLegacyTtsProviderKeys,
-      },
-      {
-        path: ["plugins", "entries"],
-        message:
-          'plugins.entries.voice-call.config.tts legacy provider aliases/keys are legacy; use provider: "microsoft" and plugins.entries.voice-call.config.tts.providers.<provider>. Run "openclaw doctor --fix".',
-        match: (value) =>
-          hasLegacyTtsInLocations({ plugins: { entries: value } }, hasLegacyTtsProviderKeys),
-      },
-    ],
+    legacyRules: ttsLocationRules(hasLegacyTtsProviderKeys, {
+      tts: 'tts legacy provider aliases/keys are legacy; use provider: "microsoft" and tts.providers.<provider>. Run "openclaw doctor --fix".',
+      plugins:
+        'plugins.entries.voice-call.config.tts legacy provider aliases/keys are legacy; use provider: "microsoft" and plugins.entries.voice-call.config.tts.providers.<provider>. Run "openclaw doctor --fix".',
+    }),
     apply: (raw, changes) => {
-      // Provider aliases have a narrower migration scope than speaker keys and enabled.
       for (const [tts, pathLabel] of visitKnownTtsConfigLocations({
         tts: raw.tts,
         plugins: raw.plugins,
@@ -273,34 +320,35 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_TTS: LegacyConfigMigrationSpec[] =
     legacyRules: [
       {
         path: ["tts"],
+        match: (value, raw) => hasLegacyTtsSpeakerSelection(value, layeredGlobalSpeakers(raw)),
         message:
           'tts speaker selection fields voice/voiceName/voiceId are legacy; use speakerVoice or speakerVoiceId. Run "openclaw doctor --fix".',
-        match: hasLegacyTtsSpeakerSelection,
       },
       {
-        path: ["agents"],
+        path: ["tts"],
+        match: (_value, raw) => layeredGlobalSpeakers(raw).size > 0,
+        reviewOnly: true,
         message:
+          "Compare global and Voice Call speakers together before renaming layered fields. Check streaming and native playback.",
+      },
+      ...ttsLocationRules(hasLegacyTtsSpeakerSelection, {
+        agents:
           'agents.entries.*.tts speaker selection fields voice/voiceName/voiceId are legacy; use speakerVoice or speakerVoiceId. Run "openclaw doctor --fix".',
-        match: (value) => hasLegacyTtsInLocations({ agents: value }, hasLegacyTtsSpeakerSelection),
-      },
-      {
-        path: ["channels"],
-        message:
+        channels:
           'supported channel TTS speaker selection fields voice/voiceName/voiceId are legacy; use speakerVoice or speakerVoiceId. Run "openclaw doctor --fix".',
-        match: (value) =>
-          hasLegacyTtsInLocations({ channels: value }, hasLegacyTtsSpeakerSelection),
-      },
-      {
-        path: ["plugins", "entries"],
-        message:
-          'plugins.entries.voice-call.config.tts speaker selection fields voice/voiceName/voiceId are legacy; use speakerVoice or speakerVoiceId. Run "openclaw doctor --fix".',
-        match: (value) =>
-          hasLegacyTtsInLocations({ plugins: { entries: value } }, hasLegacyTtsSpeakerSelection),
-      },
+      }),
     ],
     apply: (raw, changes) => {
-      for (const [tts, pathLabel] of visitKnownTtsConfigLocations(raw)) {
+      const review = layeredGlobalSpeakers(raw);
+      for (const [tts, pathLabel] of visitKnownTtsConfigLocations({
+        tts: raw.tts,
+        agents: raw.agents,
+        channels: raw.channels,
+      })) {
         for (const [config, path] of visitLegacyTtsSpeakerConfigs(tts, pathLabel)) {
+          if (review.has(config)) {
+            continue;
+          }
           for (const [legacyKey, canonicalKey] of [
             ["voice", "speakerVoice"],
             ["voiceName", "speakerVoice"],
@@ -314,32 +362,15 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_TTS: LegacyConfigMigrationSpec[] =
   },
   {
     id: "tts.enabled-auto-mode",
-    legacyRules: [
-      {
-        path: ["tts"],
-        message: 'tts.enabled is legacy; use tts.auto. Run "openclaw doctor --fix".',
-        match: hasLegacyTtsEnabled,
-      },
-      {
-        path: ["agents"],
-        message:
-          'agents.entries.*.tts.enabled is legacy; use agents.entries.*.tts.auto. Run "openclaw doctor --fix".',
-        match: (value) => hasLegacyTtsInLocations({ agents: value }, hasLegacyTtsEnabled),
-      },
-      {
-        path: ["channels"],
-        message:
-          'supported channel TTS enabled fields are legacy; use the same TTS block auto field. Run "openclaw doctor --fix".',
-        match: (value) => hasLegacyTtsInLocations({ channels: value }, hasLegacyTtsEnabled),
-      },
-      {
-        path: ["plugins", "entries"],
-        message:
-          'plugins.entries.voice-call.config.tts.enabled is legacy; use plugins.entries.voice-call.config.tts.auto. Run "openclaw doctor --fix".',
-        match: (value) =>
-          hasLegacyTtsInLocations({ plugins: { entries: value } }, hasLegacyTtsEnabled),
-      },
-    ],
+    legacyRules: ttsLocationRules(hasLegacyTtsEnabled, {
+      tts: 'tts.enabled is legacy; use tts.auto. Run "openclaw doctor --fix".',
+      agents:
+        'agents.entries.*.tts.enabled is legacy; use agents.entries.*.tts.auto. Run "openclaw doctor --fix".',
+      channels:
+        'supported channel TTS enabled fields are legacy; use the same TTS block auto field. Run "openclaw doctor --fix".',
+      plugins:
+        'plugins.entries.voice-call.config.tts.enabled is legacy; use plugins.entries.voice-call.config.tts.auto. Run "openclaw doctor --fix".',
+    }),
     apply: (raw, changes) => {
       for (const [tts, pathLabel] of visitKnownTtsConfigLocations(raw)) {
         migrateLegacyTtsEnabled(tts, pathLabel, changes);

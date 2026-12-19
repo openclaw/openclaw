@@ -29,23 +29,21 @@ import {
   readChannelAllowFromStore,
   upsertChannelPairingRequest,
 } from "openclaw/plugin-sdk/conversation-runtime";
-import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
+import { createDedupeCache } from "openclaw/plugin-sdk/dedupe-runtime";
 import { channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import { redactIdentifier } from "openclaw/plugin-sdk/logging-core";
 import { isInboundPathAllowed, kindFromMime } from "openclaw/plugin-sdk/media-runtime";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
-import type { HistoryEntry } from "openclaw/plugin-sdk/reply-history";
 import { resolveTextChunkLimit, type GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { resolveInboundLastRouteSessionKey } from "openclaw/plugin-sdk/routing";
 import {
   createRuntimeConfigReader,
-  getRuntimeConfig,
+  captureRuntimeConfigAsyncReader,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import {
   createNonExitingRuntime,
   danger,
   logVerbose,
-  shouldLogVerbose,
   sleepWithAbort,
   warn,
 } from "openclaw/plugin-sdk/runtime-env";
@@ -56,21 +54,18 @@ import {
 } from "openclaw/plugin-sdk/runtime-group-policy";
 import { resolvePinnedMainDmOwnerFromAllowlist } from "openclaw/plugin-sdk/security-runtime";
 import {
-  getSessionEntry,
+  getSessionEntryAsync,
   readSessionUpdatedAtAsync,
   resolveSendPolicy,
   resolveStorePath,
 } from "openclaw/plugin-sdk/session-store-runtime";
 import { normalizeStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { sliceUtf16Safe, truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { waitForTransportReady } from "openclaw/plugin-sdk/transport-ready-runtime";
 import { resolveIMessageAccount } from "../accounts.js";
-import { iMessageApprovalControlBindings } from "../approval-control-binding-window.js";
 import type { IMessageApprovalGatewayRuntime } from "../approval-gateway-types.js";
 import { maybeResolveIMessageApprovalPollVote } from "../approval-polls.js";
 import { pollPendingIMessageApprovalReactions } from "../approval-reaction-poller.js";
-import { maybeResolveIMessageApprovalReaction } from "../approval-reactions.js";
-import { buildIMessageApprovalConversationKeyForInbound } from "../approval-target-keys.js";
+import { handleIMessageApprovalReaction } from "../approval-reactions.js";
 import { resolveIMessageDirectChatService } from "../chat-context.js";
 import { resolveIMessageStartupRowidWatermark } from "../chat-db.js";
 import { markIMessageChatRead, sendIMessageTyping } from "../chat.js";
@@ -81,11 +76,8 @@ import {
   resolveIMessageAttachmentRoots,
   resolveIMessageRemoteAttachmentRoots,
 } from "../media-contract.js";
-import { imessageRpcSupportsMethod, probeIMessage, probeIMessagePrivateApi } from "../probe.js";
-import {
-  hasIMessageQuestionReactionTarget,
-  maybeResolveIMessageQuestionReaction,
-} from "../question-reactions.js";
+import { imessageRpcSupportsMethod } from "../private-api-status.js";
+import { probeIMessage, probeIMessagePrivateApi } from "../probe.js";
 import { resolveIMessageRemoteHost } from "../remote-host.js";
 import { sendMessageIMessage } from "../send.js";
 import { normalizeIMessageHandle } from "../targets.js";
@@ -96,12 +88,12 @@ import { combineIMessagePayloads } from "./coalesce.js";
 import { repairIMessageConversationAnchor } from "./conversation-repair.js";
 import { createIMessageEchoCachingSend, deliverIMessageReply } from "./deliver.js";
 import { resolveIMessageDmHistoryContext, resolveIMessageDmHistoryLimit } from "./dm-history.js";
-import { createIMessageThrottledDropDiagnosticCache } from "./drop-diagnostic-cache.js";
 import { createSentMessageCache } from "./echo-cache.js";
 import {
   warnGroupAllowlistDropPerChatOnce,
   warnGroupAllowlistMisconfigOnce,
 } from "./group-allowlist-warnings.js";
+import { createIMessageGroupHistory } from "./group-history.js";
 import {
   IMESSAGE_RECOVERY_MAX_AGE_MS,
   IMESSAGE_RECOVERY_MAX_ROWS,
@@ -112,27 +104,26 @@ import {
   buildIMessageInboundContext,
   mergeIMessageGroupAllowFromWithLegacyChatTargets,
   rememberIMessageSkippedFromMeForSelfChatDedupe,
-  resolveIMessageReactionContext,
   resolveIMessageInboundDecision,
 } from "./inbound-processing.js";
 import { createIMessageDurableIngress, type IMessageIngressLifecycle } from "./ingress.js";
 import { createLoopRateLimiter } from "./loop-rate-limiter.js";
-import { stageIMessageAttachments } from "./media-staging.js";
+import { createIMessageAttachmentMediaFact, stageIMessageAttachments } from "./media-staging.js";
 import { createPollCommentFolder } from "./poll-comment.js";
 import { renderIMessagePollBody } from "./poll-render.js";
+import { resolveIMessageReactionContext } from "./reaction-context.js";
 import { enqueueIMessageReactionSystemEvent } from "./reaction-system-event.js";
 import {
   advanceIMessageRecoveryCursor,
   loadIMessageRecoveryCursor,
   resolveIMessageRecoveryCursorDbIdentity,
 } from "./recovery-cursor.js";
-import { createSelfChatCache } from "./self-chat-cache.js";
+import { SelfChatCache } from "./self-chat-cache.js";
 import type { IMessagePayload, MonitorIMessageOpts } from "./types.js";
 import { sanitizeIMessageWatchErrorPayload } from "./watch-error-log.js";
 
 const WATCH_SUBSCRIBE_MAX_ATTEMPTS = 3;
 const WATCH_SUBSCRIBE_RETRY_DELAY_MS = 1_000;
-// Host-private context installed through the generic channel runtime registry.
 const CHANNEL_APPROVAL_GATEWAY_RUNTIME_CONTEXT_CAPABILITY = "approval.gateway";
 const APPROVAL_REACTION_POLL_INTERVAL_MS = 2_000;
 const APPROVAL_REACTION_DISCOVERY_INTERVAL_MS = 60_000;
@@ -199,7 +190,7 @@ const IMESSAGE_THROTTLED_DIAGNOSTIC_DROP_REASONS = new Set(["from me", "no menti
 export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promise<void> {
   const { scheduler } = opts;
   const runtime = opts.runtime ?? createNonExitingRuntime();
-  const cfg = opts.config ?? getRuntimeConfig();
+  const cfg = opts.config ?? (await captureRuntimeConfigAsyncReader()());
   const readConfig = createRuntimeConfigReader(cfg);
   const accountInfo = resolveIMessageAccount({
     cfg,
@@ -221,17 +212,15 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
   const historyLimit = resolvePromptHistoryLimit(
     imessageCfg.historyLimit ?? cfg.messages?.groupChat?.historyLimit,
   );
-  const groupHistories = new Map<string, HistoryEntry[]>();
+  const groupHistory = createIMessageGroupHistory();
+  const groupHistories = groupHistory.histories;
   const sentMessageCache = createSentMessageCache();
-  const selfChatCache = createSelfChatCache();
+  const selfChatCache = new SelfChatCache();
   const loopRateLimiter = createLoopRateLimiter();
   const textLimit = resolveTextChunkLimit(cfg, "imessage", accountInfo.accountId);
   const allowFrom = normalizeStringEntries(imessageCfg.allowFrom);
   const configuredGroupAllowFrom = imessageCfg.groupAllowFrom;
-  const groupAllowFrom = normalizeStringEntries(
-    configuredGroupAllowFrom ??
-      (imessageCfg.allowFrom && imessageCfg.allowFrom.length > 0 ? imessageCfg.allowFrom : []),
-  );
+  const groupAllowFrom = normalizeStringEntries(configuredGroupAllowFrom ?? imessageCfg.allowFrom);
   const allowLegacyConversationAllowFromForGroup = configuredGroupAllowFrom == null;
   const defaultGroupPolicy = resolveDefaultGroupPolicy(cfg);
   const { groupPolicy, providerMissingFallbackApplied } = resolveOpenProviderRuntimeGroupPolicy({
@@ -245,8 +234,6 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     accountId: accountInfo.accountId,
     log: (message) => runtime.log?.(warn(message)),
   });
-  // Mirror the runtime gate's effective sender allowlist so the startup
-  // warning fires only for configs where every group message actually drops.
   const effectiveGroupAllowFrom = mergeIMessageGroupAllowFromWithLegacyChatTargets({
     groupAllowFrom,
     allowFrom,
@@ -290,26 +277,22 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
   const logTypingError = (action: "start" | "stop", target: string, error: unknown) =>
     logTypingFailure({ log: logVerbose, channel: "imessage", action, target, error });
   let staleBacklogSuppressed = 0;
-  const loggedThrottledDropDiagnostics = createIMessageThrottledDropDiagnosticCache();
+  const loggedThrottledDropDiagnostics = createDedupeCache({ maxSize: 512, ttlMs: 0 });
 
-  // Capture local MAX(ROWID) before probing: it caps replay and separates recovery
-  // from fresh-rowid Push backlog. Remote bridges lack this boundary and use the live age fence.
   const watchSourceDbPath = resolveIMessageChatDbLookupPath({ cliPath, dbPath, remoteHost });
   const recoveryBoundaryRowid = watchSourceDbPath
     ? await resolveIMessageStartupRowidWatermark(watchSourceDbPath)
     : null;
-  // Scope the cursor to the resolved database so a dbPath/remoteHost change
-  // starts from the new DB's watermark instead of a stale high-water (#99638).
   const recoveryCursorDbIdentity = resolveIMessageRecoveryCursorDbIdentity({
     cliPath,
     dbPath,
     remoteHost,
   });
-  const recoveryCursorRowid = await loadIMessageRecoveryCursor(
-    accountInfo.accountId,
-    recoveryCursorDbIdentity,
-    { migrateLegacyCatchup: !catchupCfg.enabled, watermarkRowid: recoveryBoundaryRowid },
-  );
+  const recoveryCursorRowid = catchupCfg.enabled
+    ? null
+    : await loadIMessageRecoveryCursor(accountInfo.accountId, recoveryCursorDbIdentity, {
+        watermarkRowid: recoveryBoundaryRowid,
+      });
   const reconciledWatchSinceRowid = catchupCfg.enabled
     ? null
     : recoveryCursorRowid !== null
@@ -317,21 +300,11 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
         ? Math.max(recoveryCursorRowid, recoveryBoundaryRowid - IMESSAGE_RECOVERY_MAX_ROWS)
         : recoveryCursorRowid
       : recoveryBoundaryRowid;
-  // imsg reserves cursor 0 for a subscribe-time MAX(ROWID) self-fence. Use the
-  // exclusive cursor before SQLite's first generated ROWID instead.
   const watchSinceRowid = reconciledWatchSinceRowid === 0 ? -1 : reconciledWatchSinceRowid;
 
   let latestAdvancedRecoveryCursorRowid = recoveryCursorRowid ?? -1;
   const durableRecoveryCursorRowids = new Set<number>();
   const failedRecoveryCursorRowids = new Set<number>();
-
-  function minSetValue(values: ReadonlySet<number>): number | null {
-    let min: number | null = null;
-    for (const value of values) {
-      min = min === null ? value : Math.min(min, value);
-    }
-    return min;
-  }
 
   async function advanceRecoveryCursorAfterDurableEnqueue(rowid: number): Promise<void> {
     if (catchupCfg.enabled) {
@@ -339,10 +312,10 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     }
     failedRecoveryCursorRowids.delete(rowid);
     durableRecoveryCursorRowids.add(rowid);
-    const maxDurableRowid = Math.max(...durableRecoveryCursorRowids);
-    const holdFloor = minSetValue(failedRecoveryCursorRowids);
-    const nextCursorRowid =
-      holdFloor !== null && maxDurableRowid >= holdFloor ? holdFloor - 1 : maxDurableRowid;
+    let nextCursorRowid = Math.max(...durableRecoveryCursorRowids);
+    for (const failedRowid of failedRecoveryCursorRowids) {
+      nextCursorRowid = Math.min(nextCursorRowid, failedRowid - 1);
+    }
 
     if (nextCursorRowid >= 0 && nextCursorRowid > latestAdvancedRecoveryCursorRowid) {
       await advanceIMessageRecoveryCursor(
@@ -391,13 +364,10 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
       if (resolveIMessageReactionContext(msg, (msg.text ?? "").trim())) {
         return false;
       }
-      // From-me messages are cached, not processed — never debounce.
       if (msg.is_from_me === true) {
         return false;
       }
 
-      // General same-sender inbound debounce: text-only, no control commands,
-      // no media. Off by default unless messages.inbound is configured.
       return shouldDebounceTextInbound({
         text: msg.text,
         cfg,
@@ -418,31 +388,25 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
           }
           try {
             if (admissionLifecycle.abortSignal.aborted) {
+              groupHistory.release(entries);
               await abandon();
               return;
             }
-            const combined =
-              entries.length === 1
-                ? expectDefined(entries[0], "single iMessage dispatch entry").message
-                : combineIMessagePayloads(entries.map((entry) => entry.message));
-            if (entries.length > 1 && shouldLogVerbose()) {
-              const text = combined.text ?? "";
-              const preview = sliceUtf16Safe(text, 0, 50);
-              const ellipsis = text.length > 50 ? "..." : "";
-              logVerbose(
-                `[imessage] merged ${entries.length} debounced messages: "${preview}${ellipsis}"`,
-              );
-            }
+            const combined = combineIMessagePayloads(entries.map((entry) => entry.message));
             await handleMessageNow(combined, admissionLifecycle);
+            groupHistory.release(entries, true);
             await settle();
           } catch (err) {
+            groupHistory.release(entries);
             await abandon();
             runtime.error?.(`imessage: inbound dispatch failed: ${String(err)}`);
           }
         },
       });
     },
-    onError: (err) => {
+    onCancel: groupHistory.release,
+    onError: (err, entries) => {
+      groupHistory.release(entries);
       runtime.error?.(`imessage debounce flush failed: ${String(err)}`);
     },
   });
@@ -495,28 +459,29 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
       }
       return;
     }
+    await advanceLiveCatchupCursor(cursor, "live");
+  }
+
+  async function advanceLiveCatchupCursor(
+    cursor: { lastSeenMs: number; lastSeenRowid: number },
+    source: "live" | "pending live",
+  ): Promise<void> {
     try {
       await advanceIMessageCatchupCursor(accountInfo.accountId, cursor, catchupCfg);
     } catch (err) {
-      runtime.error?.(`imessage catchup: failed to advance live cursor: ${String(err)}`);
+      runtime.error?.(`imessage catchup: failed to advance ${source} cursor: ${String(err)}`);
     }
   }
 
   async function flushPendingLiveCatchupCursorAdvances(): Promise<void> {
     for (const cursor of pendingLiveCatchupCursorAdvances.splice(0)) {
-      try {
-        await advanceIMessageCatchupCursor(accountInfo.accountId, cursor, catchupCfg);
-      } catch (err) {
-        runtime.error?.(`imessage catchup: failed to advance pending live cursor: ${String(err)}`);
-      }
+      await advanceLiveCatchupCursor(cursor, "pending live");
     }
   }
 
   const pollCommentFolder = createPollCommentFolder();
 
   function resolveIMessageInboundBodyText(message: IMessagePayload) {
-    // Native poll balloons carry only a 0xFFFD placeholder in `text`; render the
-    // decoded poll (question/options/votes) so the agent sees the actual poll.
     const pollBody = message.poll
       ? renderIMessagePollBody(message.poll, message.sender, {
           preferOptionId: Boolean(remoteHost),
@@ -525,9 +490,6 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     const messageText = (pollBody ?? message.text ?? "").trim();
     const attachments = includeAttachments ? (message.attachments ?? []) : [];
     const effectiveAttachmentRoots = remoteHost ? remoteAttachmentRoots : attachmentRoots;
-    // Apple rich-link previews are opaque plugin payloads; the useful URL stays
-    // in message text. Treating them as media creates phantom attachments and
-    // incorrectly bypasses text-only inbound debounce.
     const mediaCandidates = attachments.filter(
       (entry) => !isIMessagePluginPayloadAttachment(entry),
     );
@@ -535,8 +497,8 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
       const contentType = attachment.mime_type?.trim() || undefined;
       return { contentType, kind: kindFromMime(contentType) ?? "unknown" };
     });
-    const rawMediaAttachments = mediaCandidates.map((attachment, index) => {
-      const fact = mediaFacts[index] ?? { kind: "unknown" as const };
+    const rawMediaAttachments = mediaCandidates.map((attachment) => {
+      const fact = createIMessageAttachmentMediaFact(attachment);
       const attachmentPath = attachment.original_path?.trim();
       if (!attachmentPath || attachment.missing) {
         return fact;
@@ -560,15 +522,9 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
   }
 
   async function handleMessageNow(
-    rawMessage: IMessagePayload,
+    message: IMessagePayload,
     ingressLifecycle?: IMessageIngressLifecycle,
   ) {
-    const message = await repairMessageConversationAnchor(rawMessage);
-    if (!message) {
-      return;
-    }
-
-    // Fold only the near-simultaneous caption; later replies remain ordinary discussion.
     const pollFoldAtMs = message.created_at ? Date.parse(message.created_at) : Number.NaN;
     if (message.poll) {
       pollCommentFolder.rememberPoll(message.guid, pollFoldAtMs, message.sender);
@@ -591,16 +547,6 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
       effectiveAttachmentRoots,
     } = resolveIMessageInboundBodyText(message);
 
-    const storeAllowFrom = await readChannelAllowFromStore(
-      "imessage",
-      process.env,
-      accountInfo.accountId,
-    ).catch(() => []);
-    const isQuestionReaction = hasIMessageQuestionReactionTarget({
-      accountId: accountInfo.accountId,
-      message,
-      bodyText,
-    });
     const decision = await resolveIMessageInboundDecision({
       cfg,
       accountId: accountInfo.accountId,
@@ -614,13 +560,13 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
       allowLegacyConversationAllowFromForGroup,
       groupPolicy,
       dmPolicy,
-      storeAllowFrom,
+      readStoreAllowFrom: () =>
+        readChannelAllowFromStore("imessage", process.env, accountInfo.accountId),
       historyLimit,
       groupHistories,
       echoCache: sentMessageCache,
       selfChatCache,
-      reactionNotifications: isQuestionReaction ? "all" : imessageCfg.reactionNotifications,
-      logVerbose,
+      reactionNotifications: imessageCfg.reactionNotifications,
     });
 
     const chatId = message.chat_id ?? undefined;
@@ -629,8 +575,6 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     const rateLimitKey = `${accountInfo.accountId}:${conversationKey}`;
 
     if (decision.kind === "drop") {
-      // Count reflected agent content, not ordinary own-send or self-chat dedupe
-      // rows: counting those benign drops mutes legitimate conversation bursts.
       const isLoopDrop =
         decision.reason === "echo" || decision.reason === "reflected assistant content";
       if (isLoopDrop) {
@@ -668,7 +612,6 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
       return;
     }
 
-    // Catch amplification that escaped the primary guards, with a visible per-chat warning.
     if (decision.kind === "dispatch" && loopRateLimiter.isRateLimited(rateLimitKey)) {
       if (!loggedThrottledDropDiagnostics.check(`${rateLimitKey}:rate-limited`)) {
         const conversationKind = chatId != null ? "group" : "dm";
@@ -683,10 +626,6 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     }
 
     if (decision.kind === "pairing") {
-      const sender = (message.sender ?? "").trim();
-      if (!sender) {
-        return;
-      }
       await createChannelPairingChallengeIssuer({
         channel: "imessage",
         accountId: accountInfo.accountId,
@@ -708,7 +647,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
           logVerbose(`imessage pairing request sender=${decision.senderId}`);
         },
         sendPairingReply: async (text) => {
-          await sendMessageIMessage(sender, text, {
+          await sendMessageIMessage(senderForKey, text, {
             config: cfg,
             client: getActiveClient(),
             maxBytes: mediaMaxBytes,
@@ -724,19 +663,7 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     }
 
     if (decision.kind === "reaction") {
-      if (
-        await maybeResolveIMessageQuestionReaction({
-          cfg,
-          accountId: accountInfo.accountId,
-          message,
-          bodyText,
-          senderId: decision.senderNormalized,
-          logDebug: logVerbose,
-        })
-      ) {
-        return;
-      }
-      enqueueIMessageReactionSystemEvent({ decision, runtime, logVerbose });
+      enqueueIMessageReactionSystemEvent({ decision, runtime });
       return;
     }
 
@@ -756,21 +683,18 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     const storePath = resolveStorePath(cfg.session?.store, {
       agentId: decision.route.agentId,
     });
-    // A stall invalidates capabilities; re-probing here restores typing/read after recovery.
     const privateApiStatus = await probeIMessagePrivateApi(cliPath, probeTimeoutMs);
     const supportsTyping = imessageRpcSupportsMethod(privateApiStatus, "typing");
     const supportsRead = imessageRpcSupportsMethod(privateApiStatus, "read");
-    if (privateApiStatus.available) {
-      if (!supportsTyping || !supportsRead) {
-        warnIfImsgUpgradeNeeded.fireOnce(privateApiStatus.rpcMethods, runtime);
-      }
+    if (privateApiStatus.available && (!supportsTyping || !supportsRead)) {
+      warnIfImsgUpgradeNeeded.fireOnce(privateApiStatus.rpcMethods, runtime);
     }
     const configuredTypingMode =
       resolveAgentConfig(cfg, decision.route.agentId)?.typingMode ??
       cfg.agents?.defaults?.typingMode;
     const sendPolicy = resolveSendPolicy({
       cfg,
-      entry: getSessionEntry({ storePath, sessionKey: decision.route.sessionKey }),
+      entry: await getSessionEntryAsync({ storePath, sessionKey: decision.route.sessionKey }),
       sessionKey: decision.route.sessionKey,
       channel: "imessage",
       chatType: decision.isGroup ? "group" : "direct",
@@ -787,10 +711,6 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
       : undefined;
     let stopEarlyDirectTyping: (() => void) | undefined;
     if (earlyDirectTypingTarget) {
-      // Start channel-native feedback before the expensive history/context/model
-      // path. Use a short-lived client so a slow typing RPC cannot block the
-      // monitor client's watch stream. Stop is sequenced after start so fast
-      // command replies cannot leave a late true after typing:false.
       const earlyDirectTypingStarted = sendTyping(earlyDirectTypingTarget, true).then(
         () => true,
         (err: unknown) => {
@@ -824,7 +744,6 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
       : await stageIMessageAttachments(mediaCandidates, {
           maxBytes: mediaMaxBytes,
           allowedRoots: effectiveAttachmentRoots,
-          deps: { logVerbose },
         });
     const mediaAttachments = staged.attachments;
     const unavailableCount = staged.unavailableCount;
@@ -850,33 +769,33 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
         })
       : 0;
     const dmHistory =
-      !decision.isGroup && dmHistoryLimit > 0 && !previousTimestamp
+      dmHistoryLimit > 0 && !previousTimestamp
         ? await resolveIMessageDmHistoryContext({
             client: getActiveClient(),
             message,
             senderNormalized: decision.senderNormalized,
             limit: dmHistoryLimit,
             envelopeOptions: resolveEnvelopeFormatOptions(cfg),
-            logVerbose,
           })
         : undefined;
     // SAFETY: Gateway startup supplies the full plugin channel runtime; the surface type is the minimal external view.
-    const pluginChannelRuntime = opts.channelRuntime as PluginRuntime["channel"] | undefined;
-    const { ctxPayload, chatTarget, imessageTo } = await buildIMessageInboundContext({
-      cfg,
-      accountService: imessageCfg.service,
-      decision: contextDecision,
-      message,
-      previousTimestamp,
-      remoteHost,
-      historyLimit,
-      groupHistories,
-      dmHistory,
-      buildContext: pluginChannelRuntime?.inbound.buildContext,
-      media: {
-        facts: mediaAttachments,
-      },
-    });
+    const pluginChannelRuntime = opts.channelRuntime as PluginRuntime["channel"];
+    const { ctxPayload, chatTarget, imessageTo, historyRows, capturedHistory } =
+      await buildIMessageInboundContext({
+        cfg,
+        accountService: imessageCfg.service,
+        decision: contextDecision,
+        message,
+        previousTimestamp,
+        remoteHost,
+        historyLimit,
+        groupHistories,
+        dmHistory,
+        buildContext: pluginChannelRuntime.inbound.buildContext,
+        media: {
+          facts: mediaAttachments,
+        },
+      });
 
     const updateTarget = chatTarget || imessageTo;
     const pinnedMainDmOwner = resolvePinnedMainDmOwnerFromAllowlist({
@@ -884,24 +803,13 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
       allowFrom,
       normalizeEntry: normalizeIMessageHandle,
     });
-    if (shouldLogVerbose()) {
-      const preview = truncateUtf16Safe(ctxPayload.Body ?? "", 200).replace(/\n/g, "\\n");
-      logVerbose(
-        `imessage inbound: chatId=${chatId ?? "unknown"} from=${ctxPayload.From} len=${
-          (ctxPayload.Body ?? "").length
-        } preview="${preview}"`,
-      );
-    }
 
     const sendReadReceipts = imessageCfg.sendReadReceipts !== false;
     const typingTarget = ctxPayload.To;
-    // The read RPC has no service argument, so preserve the inbound direct
-    // conversation through its exact chat GUID instead of a bare handle.
     const readTarget =
       !decision.isGroup && decision.chatGuid ? `chat_guid:${decision.chatGuid}` : typingTarget;
 
     if (supportsRead && sendReadReceipts && readTarget) {
-      // Detached, short-lived RPC keeps slow read receipts off the dispatch/watch path.
       void markIMessageChatRead(readTarget, {
         cfg,
         accountId: accountInfo.accountId,
@@ -927,9 +835,6 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
               stop: async () => {
                 await sendTyping(typingTarget, false, getActiveClient());
               },
-              // Keep the native typing bubble alive through long tool chains.
-              // The dispatcher idle path below still owns teardown on final,
-              // error, abort, or monitor shutdown.
               keepaliveIntervalMs: IMESSAGE_TYPING_KEEPALIVE_INTERVAL_MS,
               maxDurationMs: IMESSAGE_TYPING_KEEPALIVE_MAX_DURATION_MS,
               onStartError: (err) => logTypingError("start", typingTarget, err),
@@ -938,10 +843,6 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
           : undefined,
     });
 
-    const dispatcherOptions = {
-      ...replyPipeline,
-      humanDelay: resolveHumanDelayConfig(cfg, decision.route.agentId),
-    };
     const delivery: ChannelInboundTurnPlan["delivery"] = {
       durable: ctxPayload.To
         ? {
@@ -986,16 +887,12 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     };
     const directToolTypingOptions = shouldUseDirectToolTypingOptions
       ? ({
-          // Native typing stays active even while text progress is hidden or source-suppressed.
           suppressDefaultToolProgressMessages: true,
           allowToolLifecycleWhenProgressHidden: true,
           allowProgressCallbacksWhenSourceDeliverySuppressed: true,
           onTypingController: (typing: IMessageTypingController) => {
             directTypingController = typing;
           },
-          // Keep the channel-owned progress lane present even when private-API
-          // typing is unavailable. Fast-mode notices are then consumed here
-          // instead of falling back to a durable iMessage bubble.
           onToolResult: startDirectToolTyping,
           ...(supportsTyping ? { onToolStart: startDirectToolTyping } : {}),
         } as const)
@@ -1028,7 +925,6 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
             sessionKey: decision.route.sessionKey,
           },
           ctxPayload,
-          // Forward the owning runtime's bound dispatcher into the turn plan; never invoked here.
           dispatchReplyFromConfig: pluginChannelRuntime?.reply?.dispatchReplyFromConfig,
           record: {
             updateLastRoute:
@@ -1062,14 +958,25 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
             isGroup: decision.isGroup,
             historyKey: decision.historyKey,
             historyMap: groupHistories,
+            capturedEntries: capturedHistory,
             limit: historyLimit,
           },
           delivery,
           dispatcherOptions: {
-            ...dispatcherOptions,
+            ...replyPipeline,
+            humanDelay: resolveHumanDelayConfig(cfg, decision.route.agentId),
             onSettled: () => stopEarlyDirectTyping?.(),
           },
           replyOptions: {
+            pendingGroupHistory:
+              decision.historyKey && historyRows?.length && ctxPayload.InboundHistory
+                ? groupHistory.pending(
+                    decision.historyKey,
+                    historyRows,
+                    ctxPayload.InboundHistory,
+                    historyLimit,
+                  )
+                : undefined,
             ...(ingressLifecycle ? bindIngressLifecycleToReplyOptions(ingressLifecycle) : {}),
             disableBlockStreaming:
               typeof configuredBlockStreaming === "boolean" ? !configuredBlockStreaming : undefined,
@@ -1120,39 +1027,21 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     ) {
       return true;
     }
-    return await maybeResolveIMessageApprovalReaction({
+    const result = await handleIMessageApprovalReaction({
       cfg,
       accountId: accountInfo.accountId,
       message,
       bodyText: resolveIMessageInboundBodyText(message).bodyText,
       gatewayRuntime: approvalGatewayRuntime,
-      logVerboseMessage: logVerbose,
     });
-  };
-
-  const resolveApprovalControlConversation = (message: IMessagePayload) => {
-    const sender = normalizeIMessageHandle((message.sender ?? "").trim());
-    const destination = normalizeIMessageHandle((message.destination_caller_id ?? "").trim());
-    const receivedSenderIsLocalFallback =
-      message.is_from_me !== true && Boolean(sender) && sender === destination;
-    const actorHandle =
-      (receivedSenderIsLocalFallback ? "" : sender) ||
-      (message.is_from_me === true ? destination : "");
-    return actorHandle
-      ? buildIMessageApprovalConversationKeyForInbound({
-          chatGuid: message.chat_guid,
-          chatIdentifier: message.chat_identifier,
-          chatId: message.chat_id,
-          isGroup: message.is_group,
-          actorHandle,
-        })
-      : null;
+    return result.handled;
   };
 
   const ingress = createIMessageDurableIngress({
+    groupHistory,
     accountId: accountInfo.accountId,
     runtime,
-    dispatchPriority: async (message, lifecycle, receivedAt, provenance) => {
+    dispatchPriority: async (message, _lifecycle, receivedAt, provenance) => {
       const bodyText = (message.text ?? "").trim();
       const isApprovalCommand = /^\/approve(?:@[^\s]+)?(?:\s|$)/i.test(bodyText);
       const isCandidate =
@@ -1170,46 +1059,21 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
         return { kind: "completed" };
       }
       if (isApprovalCommand) {
-        // Resolve approval commands through the ordinary authenticated command
-        // pipeline, but ahead of the chat lane containing the run they release.
         await handleMessageNow(repairedMessage);
         return { kind: "completed" };
       }
-      const conversation = resolveApprovalControlConversation(repairedMessage);
-      while (true) {
-        if (await maybeHandleApprovalControl(repairedMessage)) {
-          return { kind: "completed" };
-        }
-        if (!conversation) {
-          return undefined;
-        }
-        const waited = await iMessageApprovalControlBindings.wait({
-          accountId: accountInfo.accountId,
-          conversation,
-          abortSignal: lifecycle.abortSignal,
-        });
-        if (!waited) {
-          // The binding may have completed between the ownership check and
-          // window lookup. Close that check-then-wait race before queueing.
-          return (await maybeHandleApprovalControl(repairedMessage))
-            ? { kind: "completed" }
-            : undefined;
-        }
-      }
+      return (await maybeHandleApprovalControl(repairedMessage))
+        ? { kind: "completed" }
+        : undefined;
     },
     dispatch: async (message, ingressLifecycle, receivedAt, provenance) => {
-      // Recovery rows get the wider age fence; explicit catchup uses its own age window.
       if (suppressStaleIngress(message, receivedAt, provenance)) {
-        // Complete the claim so restart or catchup cannot reinterpret a suppressed live row.
         return { kind: "completed" };
       }
       const repairedMessage = await repairMessageConversationAnchor(message);
       if (!repairedMessage) {
         return { kind: "completed" };
       }
-      // A candidate can arrive during the narrow send-to-binding window. If it
-      // initially proved unowned and waited in the chat lane, recheck before
-      // rendering it as ordinary inbound content.
       if (await maybeHandleApprovalControl(repairedMessage)) {
         return { kind: "completed" };
       }
@@ -1217,7 +1081,6 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
         message: repairedMessage,
         ingressLifecycle,
       });
-      // Debounce owns the claim until its eventual flush adopts or abandons.
       return { kind: "deferred" };
     },
     onDurableEnqueue: async (facts) => {
@@ -1254,9 +1117,6 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     },
   });
 
-  if (opts.abortSignal?.aborted) {
-    return;
-  }
   const abort = opts.abortSignal;
 
   for (let attempt = 1; attempt <= WATCH_SUBSCRIBE_MAX_ATTEMPTS; attempt++) {
@@ -1290,8 +1150,6 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
         client: attemptClient,
         getSubscriptionId: () => attemptSubscriptionId,
       });
-      // The pre-probe durable cursor replays startup/downtime rows. Without a cursor,
-      // imsg self-fences at subscribe-time MAX(ROWID) and tails only new rows.
       const result = await attemptClient.request<{ subscription?: number }>(
         "watch.subscribe",
         {
@@ -1336,8 +1194,6 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
         lastError: String(err),
       });
       runtime.log?.(warn(failure));
-      // Tear down the failed client before waiting so a slow subscribe attempt
-      // cannot keep emitting notifications into the next retry window.
       attemptDetachAbortHandler();
       attemptDetachAbortHandler = () => {};
       await attemptClient?.stop();
@@ -1366,7 +1222,6 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
   }
   ingress.start();
 
-  // The lazy native approval adapter requires a live account runtime context.
   const approvalContextLease = opts.channelRuntime
     ? registerChannelRuntimeContext({
         channelRuntime: opts.channelRuntime,
@@ -1396,16 +1251,12 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
         accountId: accountInfo.accountId,
         allowRecentChatDiscovery,
         gatewayRuntime: approvalGatewayRuntime,
-        logVerboseMessage: logVerbose,
       }).catch((err: unknown) => {
         logVerbose(`imessage: approval reaction poll failed: ${String(err)}`);
       });
     },
   });
 
-  // Legacy opt-in catchup remains the compatibility path for users who
-  // explicitly enabled it, including remote SSH setups where the gateway
-  // cannot read chat.db for the always-on local startup cursor.
   if (catchupCfg.enabled && !abort?.aborted) {
     startupCatchupInProgress = true;
     try {
@@ -1460,4 +1311,3 @@ export async function monitorIMessageProvider(opts: MonitorIMessageOpts): Promis
     await ingress.stop();
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

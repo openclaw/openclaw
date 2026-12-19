@@ -7,7 +7,7 @@ import type {
 } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { FsSafeError, root as fsRoot } from "openclaw/plugin-sdk/security-runtime";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { createWikiPageFilename, extractHumanNotesBlock } from "./markdown.js";
+import { createWikiPageFilename, decodeWikiPageUtf8, extractHumanNotesBlock } from "./markdown.js";
 
 export type MemoryWikiImportedSourceGroup = "bridge" | "unsafe-local";
 
@@ -227,17 +227,16 @@ async function readImportedSourcePageForNotes(
   pagePath: string,
 ): Promise<string> {
   try {
-    return await vault.readText(pagePath, {
-      maxBytes: MAX_MEMORY_WIKI_NOTES_RECOVERY_BYTES,
-    });
+    return decodeWikiPageUtf8(
+      await vault.readBytes(pagePath, { maxBytes: MAX_MEMORY_WIKI_NOTES_RECOVERY_BYTES }),
+      pagePath,
+    );
   } catch (error) {
     if (!(error instanceof FsSafeError && error.code === "too-large")) {
       throw error;
     }
   }
 
-  // Pin the same safe file while reading only its source header and trailing
-  // Notes; large generated source content must not prevent safe pruning.
   const opened = await vault.open(pagePath);
   try {
     const headerBytes = Math.min(MAX_MEMORY_WIKI_SOURCE_PAGE_HEADER_BYTES, opened.stat.size);
@@ -245,20 +244,18 @@ async function readImportedSourcePageForNotes(
     if ((await readFileWindowFully(opened.handle, headerBuffer, 0)) !== headerBytes) {
       throw new Error("Memory Wiki source page changed during bounded Notes recovery");
     }
-    const header = headerBuffer.toString("utf8");
+    const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+    const header = decoder.decode(headerBuffer, { stream: true });
 
     const contentFence = /(?:^|\r?\n)## Content\r?\n(`+)[^\r\n]*(?=\r?\n|$)/u.exec(header);
     if (!contentFence) {
       throw new Error("Memory Wiki source content fence is missing from the recovery header");
     }
     const fence = contentFence[1];
-    // Scan from the pinned descriptor so the first complete producer-owned
-    // boundary wins; a similar fence inside later human Notes cannot qualify.
     const notesBoundary = new RegExp(
       `\\r?\\n${fence}\\r?\\n(?:[\\t ]*\\r?\\n)*## Notes\\r?\\n<!-- openclaw:human:start -->(?=\\r?\\n|$)`,
       "u",
     );
-    const decoder = new TextDecoder();
     let pending = "";
     let notes = "";
     let notesBytes = 0;
@@ -326,8 +323,6 @@ export async function pruneImportedSourceEntries(params: {
     if (entry.group !== params.group || params.activeKeys.has(syncKey)) {
       continue;
     }
-    // Pruning is the first vault mutation when every active source was unchanged.
-    // Activate here so no-change polls keep using the process snapshot.
     await params.prepareWrite?.();
     try {
       vault ??= await fsRoot(params.vaultRoot);
@@ -339,8 +334,6 @@ export async function pruneImportedSourceEntries(params: {
       removedCount += 1;
       continue;
     }
-    // Recover durable Notes before removing an imported source page. The root
-    // handle applies containment and no-follow checks to each operation.
     let pageContent: string | undefined;
     try {
       pageContent = await readImportedSourcePageForNotes(vault, entry.pagePath);
@@ -358,7 +351,6 @@ export async function pruneImportedSourceEntries(params: {
         path.join(".salvage", createWikiPageFilename(`${salvageStem}.${contentHash}`, ".notes.md")),
       ];
       let notesSalvaged = false;
-      // Content-addressed retries preserve prior recoveries without growing on failed removes.
       for (const salvagePath of salvagePaths) {
         try {
           await vault.create(salvagePath, notesBlock, { mkdir: true });

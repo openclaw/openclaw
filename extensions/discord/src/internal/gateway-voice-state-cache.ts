@@ -1,11 +1,7 @@
 import {
   GatewayDispatchEvents,
-  type APIBaseVoiceState,
   type APIVoiceState,
   type GatewayDispatchPayload,
-  type GatewayGuildCreateDispatchData,
-  type GatewayGuildDeleteDispatchData,
-  type GatewayVoiceStateUpdateDispatchData,
 } from "discord-api-types/v10";
 import type { DiscordGatewayVoiceStateTransition } from "./plugin-contract.js";
 
@@ -26,7 +22,7 @@ export class DiscordGatewayVoiceStateCache {
     const result: APIVoiceState[] = [];
     for (const state of states.values()) {
       if (state.channel_id === channelId) {
-        result.push({ ...state });
+        result.push(state);
       }
     }
     return result;
@@ -38,21 +34,16 @@ export class DiscordGatewayVoiceStateCache {
       return null;
     }
     this.transitionsByState.delete(state);
-    return {
-      current: { ...transition.current },
-      ...(transition.previous ? { previous: { ...transition.previous } } : {}),
-    };
+    return transition;
   }
 
   apply(payload: GatewayDispatchPayload): void {
     if (payload.t === GatewayDispatchEvents.Ready) {
-      // READY starts a fresh session. Its following GUILD_CREATE events rebuild
-      // the authoritative voice roster; retaining the old session leaks stale users.
       this.clear();
       return;
     }
     if (payload.t === GatewayDispatchEvents.GuildCreate) {
-      const guild = payload.d as GatewayGuildCreateDispatchData;
+      const guild = payload.d;
       if (guild.unavailable) {
         this.statesByGuild.delete(guild.id);
         return;
@@ -61,7 +52,7 @@ export class DiscordGatewayVoiceStateCache {
       const membersByUserId = new Map(
         (guild.members ?? []).map((member) => [member.user.id, member] as const),
       );
-      for (const state of guild.voice_states as APIBaseVoiceState[]) {
+      for (const state of guild.voice_states) {
         if (state.channel_id) {
           const member = state.member ?? membersByUserId.get(state.user_id);
           states.set(state.user_id, {
@@ -75,15 +66,13 @@ export class DiscordGatewayVoiceStateCache {
       return;
     }
     if (payload.t === GatewayDispatchEvents.VoiceStateUpdate) {
-      const state = payload.d as GatewayVoiceStateUpdateDispatchData;
+      const state = payload.d;
       const guildId = state.guild_id?.trim();
       if (!guildId) {
         return;
       }
       const states = this.statesByGuild.get(guildId) ?? new Map<string, APIVoiceState>();
       const previous = states.get(state.user_id);
-      // Discord may omit member metadata from a later state update. Keep the
-      // snapshot identity so participant labels and human/bot policy stay stable.
       const current = {
         ...state,
         ...(state.member ? {} : previous?.member ? { member: previous.member } : {}),
@@ -91,7 +80,7 @@ export class DiscordGatewayVoiceStateCache {
       };
       this.transitionsByState.set(state, {
         current,
-        ...(previous ? { previous: { ...previous } } : {}),
+        ...(previous ? { previous } : {}),
       });
       if (state.channel_id) {
         states.set(state.user_id, current);
@@ -102,7 +91,7 @@ export class DiscordGatewayVoiceStateCache {
       return;
     }
     if (payload.t === GatewayDispatchEvents.GuildDelete) {
-      const guild = payload.d as GatewayGuildDeleteDispatchData;
+      const guild = payload.d;
       this.statesByGuild.delete(guild.id);
     }
   }

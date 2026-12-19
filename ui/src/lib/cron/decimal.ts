@@ -1,4 +1,8 @@
-import { MAX_DATE_TIMESTAMP_MS } from "@openclaw/normalization-core/number-coercion";
+import {
+  MAX_DATE_TIMESTAMP_MS,
+  parseStrictFiniteNumber,
+} from "@openclaw/normalization-core/number-coercion";
+import { toNumber } from "../format.ts";
 
 const CRON_POSITIVE_DECIMAL_RE = /^(?:\d+(?:\.\d*)?|\.\d+)$/u;
 
@@ -15,7 +19,6 @@ export function parseCronDurationMs(
   allowNumberSyntax = false,
 ): number | undefined {
   let trimmed = value.trim();
-  // Stagger accepts Number syntax; plain decimal text must keep its exact digits.
   if (allowNumberSyntax && !CRON_POSITIVE_DECIMAL_RE.test(trimmed)) {
     trimmed = String(Number(trimmed));
   }
@@ -25,8 +28,6 @@ export function parseCronDurationMs(
   const [wholePart, fractionalPart = ""] = trimmed.split(".");
   const wholeDigits = (wholePart || "0").replace(/^0+/u, "") || "0";
   const fractionalDigits = fractionalPart.replace(/0+$/u, "");
-  // Days contain 2^10 milliseconds, the largest base-10 scale any supported
-  // unit can cancel after trailing decimal zeroes are removed.
   if (wholeDigits.length > String(MAX_DATE_TIMESTAMP_MS).length || fractionalDigits.length > 10) {
     return undefined;
   }
@@ -41,4 +42,17 @@ export function parseCronDurationMs(
   return milliseconds > 0n && milliseconds <= BigInt(MAX_DATE_TIMESTAMP_MS)
     ? Number(milliseconds)
     : undefined;
+}
+
+export function parseFailureAlertCooldownMs(value: string): number | undefined {
+  const raw = value.trim();
+  const seconds = toNumber(raw, Number.NaN);
+  if (!raw || !Number.isFinite(seconds) || seconds < 0) {
+    return undefined;
+  }
+  const decimal =
+    seconds === 0 || parseStrictFiniteNumber(raw) === undefined ? String(seconds) : raw;
+  const [coefficient, exponent = "0"] = decimal.split(/[eE]/u);
+  const ms = Number(`${coefficient}e${Number(exponent) + 3}`);
+  return Number.isFinite(ms) && ms >= 0 ? Math.floor(ms) : undefined;
 }

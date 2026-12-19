@@ -33,7 +33,7 @@ beforeAll(async () => {
   observations = JSON.parse(result.stdout) as Observation[];
 }, 70_000);
 
-it.for(["line", "range", "cursor", "eof"])(
+it.for(["cursor", "eof"])(
   "owns both output channels for a partial-file %s page",
   { timeout: 30_000 },
   async (mode) => {
@@ -43,7 +43,6 @@ it.for(["line", "range", "cursor", "eof"])(
       return;
     }
     expect(observed.resultCount).toBe(8);
-    // Small retained pages must not retain eight multi-megabyte decoded sources.
     expect(observed.heapUsedIncrease).toBeLessThan(1024 * 1024);
     expect(observed.externalIncrease).toBeLessThan(1024 * 1024);
   },

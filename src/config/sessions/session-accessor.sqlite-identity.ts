@@ -1,4 +1,5 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
 import { deferSqlitePostCommitPublication } from "../../infra/sqlite-post-commit.js";
 import {
   emitSessionIdentityMutation,
@@ -10,10 +11,15 @@ import {
   bindPreparedSessionEntryPublication,
   type PreparedSessionEntryChanges,
 } from "./session-accessor.sqlite-entry-cache-publication.js";
+import type { retainSessionEntryWorkerPublication } from "./session-accessor.sqlite-entry-worker-publication.js";
 import type {
   ProjectedLifecycleMutation,
   SessionEntryRemovalPlan,
 } from "./session-accessor.sqlite-lifecycle-types.js";
+import {
+  captureSessionEntryPublicationSource,
+  sealSessionEntryPublicationSource,
+} from "./session-entry-publication-source.js";
 import type { SessionEntry } from "./types.js";
 
 type SessionIdentityDatabase = Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">;
@@ -133,7 +139,6 @@ export function publishCommittedSessionIdentity(
     const previousTarget = toSessionIdentityTarget(previousEntry, [sessionKey]);
     if (currentEntry) {
       const currentTarget = toSessionIdentityTarget(currentEntry, [sessionKey]);
-      // Same-ID resets replace lifecycle ownership while retaining transcript identity.
       const kind =
         previousTarget.sessionId !== currentTarget.sessionId
           ? "replace"
@@ -168,17 +173,37 @@ export function publishCommittedSessionIdentity(
   }
 }
 
+export function createSessionIdentityResultPublisher(scope: { agentId: string }) {
+  return <Result>(
+    candidate: { result: Result },
+    published: ReturnType<ReturnType<typeof retainSessionEntryWorkerPublication>["settle"]>,
+    identity: string,
+  ) => {
+    if (published) {
+      const { previous, current, prepared } = published;
+      publishCommittedSessionIdentity(scope.agentId, identity, previous, current, prepared);
+    }
+    return candidate.result;
+  };
+}
+
 export function prepareSessionIdentityPublication(
   database: SessionIdentityDatabase,
   agentId: string,
   previous: ReadonlyMap<string, SessionEntry>,
   current: ReadonlyMap<string, SessionEntry>,
 ): () => void {
-  const { identity } = readOpenClawAgentDatabaseIdentity(database);
-  const publish = () => publishCommittedSessionIdentity(agentId, identity, previous, current);
-  // Savepoint success is not COMMIT; identity observers can cancel live work.
+  const identity = readOpenClawAgentDatabaseIdentity(database);
+  const prepared = {
+    source: captureSessionEntryPublicationSource(database.db, { ...identity }),
+    entries: current,
+  };
+  const publish = () => {
+    sealSessionEntryPublicationSource(prepared.source);
+    publishCommittedSessionIdentity(agentId, identity.identity, previous, current, prepared);
+  };
   return () => {
-    if (!deferSqlitePostCommitPublication(database.db, publish)) {
+    if (!deferSqlitePostCommitPublication(sqlPublicationAnchor(database.db), publish)) {
       publish();
     }
   };

@@ -1,7 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
-import { importSqliteSessionRowsBatch } from "../config/sessions/session-accessor.sqlite-import.js";
+import {
+  importSqliteSessionRowsBatch,
+  restoreColdSessionTranscriptsForImport,
+} from "../config/sessions/session-accessor.sqlite-import.js";
 import type { SessionStoreTarget as ResolvedSessionStoreTarget } from "../config/sessions/targets.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { prepareLegacyAcpMigrationSource } from "../infra/legacy-acp-migration-source.js";
@@ -20,11 +23,12 @@ import {
   readSessionSqliteMigrationManifest,
   updateMigrationManifestTarget,
   type ActiveSessionSqliteMigrationRun,
+  type SessionSqliteMigrationTargetManifest,
 } from "../infra/session-sqlite-migration-manifest.js";
 import {
   countTranscriptEventsForPath,
   createTranscriptEventReader,
-  readOnlySqliteValidationSnapshot,
+  readSessionImportValidationSnapshot,
   readTranscriptFingerprint,
   resolveTargetSqlitePath,
   type ReadOnlySqliteValidationSnapshot,
@@ -42,11 +46,13 @@ export async function importLegacySessionRecords(
   {
     target,
     env,
+    assertCurrent,
     expectedIndexIdentity,
     recoveryInventory,
   }: {
     target: SessionStoreTarget;
     env: NodeJS.ProcessEnv;
+    assertCurrent?: () => void;
     expectedIndexIdentity?: MigrationArtifactIdentity;
     recoveryInventory?: ReturnType<typeof collectRecoveryInventory>;
   },
@@ -58,38 +64,78 @@ export async function importLegacySessionRecords(
     return;
   }
   try {
-    const requireEmptyStore = Boolean(
+    const recoveryHistoryUnverified = Boolean(
       recoveryInventory?.report.artifacts.some((artifact) =>
         ["unreadable-manifest", "manifest-directory-alias"].includes(artifact.reason),
       ),
     );
-    const assertRestoredIndexCurrent = requireEmptyStore
-      ? undefined
-      : prepareRestoredSessionIndex({ target, env, expectedIndexIdentity, recoveryInventory });
-    // The exceptional empty-store admission and every row must share one transaction.
-    const batchSize = requireEmptyStore ? records.length : SESSION_IMPORT_BATCH_SIZE;
-    const importedTranscriptSources = new Set<string>();
-    const existingSnapshot = readOnlySqliteValidationSnapshot(target);
-    for (let offset = 0; offset < records.length; offset += batchSize) {
-      const pending = records.slice(offset, offset + batchSize).flatMap((record) => {
-        const prepared = prepareLegacySessionImport(
+    let assertRestoredIndexCurrent: (() => void) | undefined;
+    try {
+      if (!recoveryHistoryUnverified) {
+        assertRestoredIndexCurrent = prepareRestoredSessionIndex({
           target,
-          record,
-          report,
-          importedTranscriptSources,
-          existingSnapshot.ok ? existingSnapshot.snapshot : undefined,
           env,
-        );
-        return prepared ? [{ ...prepared, params: { ...prepared.params, env }, record }] : [];
+          expectedIndexIdentity,
+          recoveryInventory,
+        });
+      }
+    } catch (error) {
+      report.issues.push({
+        code: "legacy_import_deferred",
+        message: `${formatErrorMessage(error)}. Originals retained; preserve the files and receipts, restore verified recovery evidence, then rerun openclaw doctor --fix.`,
+      });
+      return;
+    }
+    const importedTranscriptSources = new Set<string>();
+    const existingSnapshot = readSessionImportValidationSnapshot(target, env);
+    if (!existingSnapshot.ok) {
+      report.issues.push({
+        code: "legacy_import_deferred",
+        message: `Cannot verify the destination for ${target.storePath}: ${formatErrorMessage(existingSnapshot.error)}. Originals retained; repair the named destination before retrying openclaw doctor --fix.`,
+      });
+      return;
+    }
+    for (let offset = 0; offset < records.length; offset += SESSION_IMPORT_BATCH_SIZE) {
+      assertCurrent?.();
+      const batch = records.slice(offset, offset + SESSION_IMPORT_BATCH_SIZE);
+      const assertSourceCurrent = () => {
+        assertCurrent?.();
+        assertRestoredIndexCurrent?.();
+      };
+      await restoreColdSessionTranscriptsForImport({
+        agentId: target.agentId,
+        assertCurrent: assertSourceCurrent,
+        env,
+        sessionIds: batch.map((record) => record.entry.sessionId),
+        storePath: target.sqlitePath ?? target.storePath,
+      });
+      const pending = batch.flatMap((record) => {
+        record.preserveCurrentSession ||=
+          recoveryHistoryUnverified || Boolean(assertRestoredIndexCurrent);
+        try {
+          const prepared = prepareLegacySessionImport(
+            target,
+            record,
+            report,
+            importedTranscriptSources,
+            existingSnapshot.snapshot,
+            env,
+            recoveryHistoryUnverified,
+          );
+          return prepared ? [{ ...prepared, params: { ...prepared.params, env }, record }] : [];
+        } catch (error) {
+          report.issues.push({
+            code: "legacy_import_deferred",
+            sessionKey: record.sessionKey,
+            message: `${record.transcriptPath ?? target.storePath}: ${formatErrorMessage(error)}. Original retained; verify this source against a backup and rerun openclaw doctor --fix.`,
+          });
+          return [];
+        }
       });
       const imported = await importSqliteSessionRowsBatch(
         pending.map((entry, index) => ({
           ...entry.params,
-          requireEmptyStore,
-          historicalOnly: entry.params.historicalOnly || Boolean(assertRestoredIndexCurrent),
-          ...(index === 0 && assertRestoredIndexCurrent
-            ? { beforePersistentApply: assertRestoredIndexCurrent }
-            : {}),
+          ...(index === 0 ? { beforePersistentApply: assertSourceCurrent } : {}),
         })),
       );
       for (const [index, result] of imported.entries()) {
@@ -108,24 +154,21 @@ export async function importLegacySessionRecords(
       await setImmediate();
     }
   } catch (error) {
-    const failures = [error];
+    let failure = error;
     report.issues.push({ code: "sqlite_import_failed", message: formatErrorMessage(error) });
     if (activeRun) {
       activeRun.manifest.failedAt = new Date().toISOString();
       try {
         updateMigrationManifestTarget(activeRun, report, report.issues);
       } catch (recordError) {
-        failures.push(recordError);
+        failure = new AggregateError(
+          [error, recordError],
+          `${formatErrorMessage(error)}; could not record session SQLite migration failure: ${formatErrorMessage(recordError)}`,
+          { cause: error },
+        );
       }
     }
-    if (failures.length > 1) {
-      throw new AggregateError(
-        failures,
-        `${formatErrorMessage(error)}; could not record session SQLite migration failure: ${formatErrorMessage(failures[1])}`,
-        { cause: error },
-      );
-    }
-    throw error;
+    throw failure;
   }
 }
 
@@ -139,6 +182,15 @@ function prepareRestoredSessionIndex(
   const storePath = canonicalMigrationFilePath(target.storePath);
   const sqlitePath = resolveTargetSqlitePath(target, params.env);
   const evidence = new Map<string, MigrationArtifactIdentity>();
+  const completedMoves = new Map<SessionSqliteMigrationTargetManifest, Set<string>>();
+  const hasCompletedMove = (owner: SessionSqliteMigrationTargetManifest, key: string) => {
+    let keys = completedMoves.get(owner);
+    if (!keys) {
+      keys = new Set(owner.completedMoves.map(migrationMoveKey));
+      completedMoves.set(owner, keys);
+    }
+    return keys.has(key);
+  };
   let hasSelectedOwner = false;
   for (const refs of recoveryInventory.references.values()) {
     for (const ref of refs) {
@@ -147,16 +199,12 @@ function prepareRestoredSessionIndex(
         ref.move.sourcePath !== storePath ||
         (!ref.consumedByRestore &&
           !ref.run.manifest.restore?.restoredFiles.includes(storePath) &&
-          !ref.target.completedMoves.some(
-            (move) => migrationMoveKey(move) === migrationMoveKey(ref.move),
-          ))
+          !hasCompletedMove(ref.target, migrationMoveKey(ref.move)))
       ) {
         continue;
       }
       const artifact = ref.move.artifact;
       if (!artifact) {
-        // Pre-artifact receipts identify paths, not the file now occupying them.
-        // A distinct surviving archive proves a new index; otherwise preserve current nodes.
         assertSafeSessionSqliteMigrationMove(ref.move, ref.target);
         if (statMigrationPath(ref.move.archivePath)) {
           const archiveIdentity = readMigrationArtifactIdentity(ref.move.archivePath);
@@ -169,7 +217,6 @@ function prepareRestoredSessionIndex(
           evidence.set(ref.move.archivePath, archiveIdentity);
         }
       }
-      // A newly created legacy index is a different source, even at the same path.
       if (
         artifact &&
         (artifact.identity.dev !== expectedIndexIdentity.dev ||
@@ -177,8 +224,6 @@ function prepareRestoredSessionIndex(
       ) {
         continue;
       }
-      // Shared originals have several owners; explicit restore admission also covers
-      // custom stores outside automatic cleanup discovery.
       const selectedOwner = filterRestoreManifestTargets(ref.run.manifest, [
         { agentId: target.agentId, storePath, sqlitePath },
       ]).includes(ref.target);
@@ -211,8 +256,6 @@ function prepareRestoredSessionIndex(
   if (!hasSelectedOwner) {
     throw new Error(`Restored session index evidence cannot be verified: ${storePath}`);
   }
-  // A per-file restore can succeed during a partial or failed run. It proves provenance,
-  // not permission to replace the current node; the import transaction preserves that owner.
   const assertCurrent = () => {
     for (const filePath of [storePath, sqlitePath, ...evidence.keys()]) {
       if (hasSymbolicLinkInDirectoryPath(path.dirname(filePath))) {
@@ -234,8 +277,9 @@ function prepareLegacySessionImport(
   record: LegacySessionRecord,
   report: DoctorSessionSqliteTargetReport,
   importedTranscriptSources: Set<string>,
-  existingSnapshot: ReadOnlySqliteValidationSnapshot | undefined,
+  existingSnapshot: ReadOnlySqliteValidationSnapshot,
   env: NodeJS.ProcessEnv,
+  recoveryHistoryUnverified: boolean,
 ) {
   if (
     record.historical &&
@@ -264,24 +308,37 @@ function prepareLegacySessionImport(
       : undefined;
   record.sourceFingerprint = transcriptFingerprint;
   const result = countTranscriptEventsForPath(record.transcriptPath);
+  const currentOwner = existingSnapshot.sessionKeysBySessionId.get(record.entry.sessionId);
+  if (record.preserveCurrentSession && currentOwner && currentOwner !== record.sessionKey) {
+    throw new Error(
+      `Historical transcript ${record.entry.sessionId} already belongs to ${currentOwner}`,
+    );
+  }
+  if (
+    recoveryHistoryUnverified &&
+    result.status === "malformed" &&
+    (existingSnapshot.transcriptEventCountsBySessionId.get(record.entry.sessionId) ?? 0) > 0
+  ) {
+    throw new Error(result.message);
+  }
   const transcriptMtimeMs = readLegacyTranscriptMtimeMs(record);
-  const acpEntry = !record.historical
-    ? normalizePersistedSessionEntryShape(record.entry, { sessionKey: record.sessionKey })
-    : undefined;
+  const normalizedEntry = normalizePersistedSessionEntryShape(record.entry, {
+    sessionKey: record.sessionKey,
+  });
   const params = {
-    historicalOnly: Boolean(record.historical),
+    historicalOnly: Boolean(record.historical || record.preserveCurrentSession),
     allowMalformedRowRepair: true,
     repairLegacyTranscript: true,
     agentId: target.agentId,
-    entry: record.entry,
-    ...(acpEntry?.acp
+    entry: { ...(normalizedEntry ?? record.entry), sessionId: record.entry.sessionId },
+    ...(!record.historical && normalizedEntry?.acp
       ? {
           legacyAcpMigrationSource: prepareLegacyAcpMigrationSource({
             sourcePath: target.storePath,
             sourceSessionKey: record.sessionKey,
-            sessionId: acpEntry.sessionId,
-            lifecycleRevision: acpEntry.lifecycleRevision,
-            meta: acpEntry.acp,
+            sessionId: normalizedEntry.sessionId,
+            lifecycleRevision: normalizedEntry.lifecycleRevision,
+            meta: normalizedEntry.acp,
           }),
         }
       : {}),
@@ -291,7 +348,10 @@ function prepareLegacySessionImport(
   };
   let recovery: LegacySessionRecord["recovery"];
   if (result.status === "missing") {
-    if (markAlreadyMigratedTranscript(record, report, existingSnapshot)) {
+    if (existingSnapshot.sessionIdsBySessionKey.get(record.sessionKey) === record.entry.sessionId) {
+      report.validatedEntries += 1;
+      report.validatedTranscriptEvents +=
+        existingSnapshot.transcriptEventCountsBySessionId.get(record.entry.sessionId) ?? 0;
       return undefined;
     }
     return {
@@ -308,7 +368,7 @@ function prepareLegacySessionImport(
     result.status === "ok" &&
     transcriptFingerprint &&
     record.transcriptPath &&
-    (existingSnapshot?.transcriptEventCountsBySessionId.get(record.entry.sessionId) ?? 0) > 0
+    (existingSnapshot.transcriptEventCountsBySessionId.get(record.entry.sessionId) ?? 0) > 0
   ) {
     try {
       const verified = verifyCanonicalSessionTranscriptSources({
@@ -338,7 +398,9 @@ function prepareLegacySessionImport(
       }
     } catch (error) {
       report.issues.push({
-        code: "sqlite_transcript_count_mismatch",
+        code: recoveryHistoryUnverified
+          ? "legacy_import_deferred"
+          : "sqlite_transcript_count_mismatch",
         sessionKey: record.sessionKey,
         message: `${record.transcriptPath}: ${formatErrorMessage(error)}. Original retained. Compare the named events with a verified backup, restore a corrected JSONL at this path, then rerun openclaw doctor --session-sqlite recover.`,
       });
@@ -375,23 +437,6 @@ function prepareLegacySessionImport(
       ...(transcriptMtimeMs !== undefined ? { transcriptMtimeMs } : {}),
     },
   };
-}
-
-function markAlreadyMigratedTranscript(
-  record: LegacySessionRecord,
-  report: DoctorSessionSqliteTargetReport,
-  snapshot: ReadOnlySqliteValidationSnapshot | undefined,
-): boolean {
-  if (
-    !snapshot ||
-    snapshot.sessionIdsBySessionKey.get(record.sessionKey) !== record.entry.sessionId
-  ) {
-    return false;
-  }
-  report.validatedEntries += 1;
-  report.validatedTranscriptEvents +=
-    snapshot.transcriptEventCountsBySessionId.get(record.entry.sessionId) ?? 0;
-  return true;
 }
 
 function readLegacyTranscriptMtimeMs(record: LegacySessionRecord): number | undefined {

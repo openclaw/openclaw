@@ -1,77 +1,48 @@
 import { formatErrorMessage } from "../infra/errors.js";
 import { emitSessionsChanged } from "./server-methods/session-change-event.js";
 import type { WorkerPlacementRunnerAvailabilityReader } from "./worker-environments/placement-projector.js";
+import type { WorkerSessionPlacementIdentity } from "./worker-environments/placement-record.js";
 import type { WorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
 import type { WorkerEnvironmentService } from "./worker-environments/service.js";
 
 export function createGatewayWorkerPlacementChangePublisher(params: {
-  placements: Pick<WorkerSessionPlacementStore, "readChangeSnapshot">;
+  placements: Pick<WorkerSessionPlacementStore, "subscribeChanges">;
   getSessionChangeContext?: () => Parameters<typeof emitSessionsChanged>[0] | undefined;
   warn: (message: string) => void;
 }) {
   const warnPlacementChangeFailure = (error: unknown): void => {
     try {
       params.warn(`Worker placement session change reporting failed: ${formatErrorMessage(error)}`);
-    } catch {
-      // Reporting failures must never replace a committed placement outcome.
-    }
+    } catch {}
   };
-  const snapshotPlacements = async () =>
-    new Map(
-      (await params.placements.readChangeSnapshot()).map((placement) => [
-        placement.sessionId,
-        placement,
-      ]),
-    );
   return async <T>(operation: () => Promise<T>): Promise<T> => {
     let context: ReturnType<NonNullable<typeof params.getSessionChangeContext>>;
-    let before: Awaited<ReturnType<typeof snapshotPlacements>> | undefined;
     try {
       context = params.getSessionChangeContext?.();
-      if (context) {
-        before = await snapshotPlacements();
-      }
     } catch (error) {
       warnPlacementChangeFailure(error);
     }
-    if (!context || !before) {
+    if (!context) {
       return await operation();
     }
+    const changed = new Map<string, WorkerSessionPlacementIdentity>();
+    const unsubscribe = params.placements.subscribeChanges((placement) => {
+      changed.set(placement.sessionId, placement);
+    });
     try {
       return await operation();
     } finally {
-      try {
-        const after = await snapshotPlacements();
-        for (const [sessionId, previous] of before) {
-          const current = after.get(sessionId);
-          if (
-            current &&
-            current.state === previous.state &&
-            current.generation === previous.generation &&
-            current.updatedAtMs === previous.updatedAtMs &&
-            current.sessionKey === previous.sessionKey &&
-            current.agentId === previous.agentId
-          ) {
-            after.delete(sessionId);
-            continue;
-          }
-          if (!current) {
-            after.set(sessionId, previous);
-          }
+      unsubscribe();
+      for (const placement of changed.values()) {
+        try {
+          emitSessionsChanged(context, {
+            reason: "placement",
+            sessionKey: placement.sessionKey,
+            agentId: placement.agentId,
+          });
+        } catch (error) {
+          warnPlacementChangeFailure(error);
         }
-        for (const placement of after.values()) {
-          try {
-            emitSessionsChanged(context, {
-              reason: "placement",
-              sessionKey: placement.sessionKey,
-              agentId: placement.agentId,
-            });
-          } catch (error) {
-            warnPlacementChangeFailure(error);
-          }
-        }
-      } catch (error) {
-        warnPlacementChangeFailure(error);
       }
     }
   };
@@ -79,7 +50,7 @@ export function createGatewayWorkerPlacementChangePublisher(params: {
 
 export function subscribeGatewayWorkerPlacementMetadataChanges(params: {
   placements: Pick<WorkerSessionPlacementStore, "readChangeSnapshot" | "readProjection">;
-  environments: Pick<WorkerEnvironmentService, "subscribeMachineShapeChanged">;
+  environments: Pick<WorkerEnvironmentService, "machineShapeNotifications">;
   runnerAvailability: WorkerPlacementRunnerAvailabilityReader;
   getSessionChangeContext?: () => Parameters<typeof emitSessionsChanged>[0] | undefined;
   warn: (message: string) => void;
@@ -95,7 +66,6 @@ export function subscribeGatewayWorkerPlacementMetadataChanges(params: {
     if (pending) {
       return;
     }
-    // Catalog creation, machine options, and OS discovery can publish together.
     pending = Promise.resolve().then(async () => {
       try {
         while (profiles.size || nodes.size) {
@@ -146,9 +116,7 @@ export function subscribeGatewayWorkerPlacementMetadataChanges(params: {
               params.warn(
                 `Worker placement metadata change reporting failed: ${formatErrorMessage(error)}`,
               );
-            } catch {
-              // Best-effort reporting must not leak a rejected background operation.
-            }
+            } catch {}
           }
         }
       } finally {
@@ -156,10 +124,10 @@ export function subscribeGatewayWorkerPlacementMetadataChanges(params: {
       }
     });
   };
-  const unsubscribe = params.environments.subscribeMachineShapeChanged((profileId) => {
+  params.environments.machineShapeNotifications.onChanged = (profileId) => {
     profiles.add(profileId);
     schedule();
-  });
+  };
   return {
     runnerChanged(nodeId: string) {
       if (stopped) {
@@ -172,7 +140,7 @@ export function subscribeGatewayWorkerPlacementMetadataChanges(params: {
       stopped = true;
       profiles.clear();
       nodes.clear();
-      unsubscribe();
+      params.environments.machineShapeNotifications.onChanged = () => {};
       await pending;
     },
   };

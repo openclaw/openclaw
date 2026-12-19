@@ -2,7 +2,7 @@ import { expectDefined, safeParseJsonRecord } from "@openclaw/normalization-core
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
-import { findCodeRegions, isInsideCode } from "../shared/text/code-regions.js";
+import { findCodeRegions, isInsideCode } from "../shared/text/code-ranges.js";
 
 type CanvasSurface = "assistant_message" | "node_panel";
 type CanvasSandbox = "strict" | "scripts";
@@ -78,9 +78,8 @@ export function isCanvasBoardWidgetName(value: unknown): value is string {
   return typeof value === "string" && /^[a-z0-9][a-z0-9._-]{0,63}$/u.test(value);
 }
 
-function coerceCanvasPreview(
-  record: Record<string, unknown> | undefined,
-): CanvasPreview | undefined {
+export function extractCanvasFromRecord(value: unknown): CanvasPreview | undefined {
+  const record = asOptionalRecord(value);
   if (!record) {
     return undefined;
   }
@@ -146,10 +145,9 @@ function coerceCanvasPreview(
   };
 }
 
-/** Extracts an MCP App Canvas preview from sanitized tool-result details. */
 export function extractCanvasFromDetails(value: unknown): CanvasPreview | undefined {
   const details = asOptionalRecord(value);
-  return coerceCanvasPreview(asOptionalRecord(details?.mcpAppPreview));
+  return extractCanvasFromRecord(details?.mcpAppPreview);
 }
 
 function parseCanvasAttributes(raw: string): Record<string, string> {
@@ -191,14 +189,15 @@ function previewFromShortcode(attrs: Record<string, string>): CanvasPreview | un
   return undefined;
 }
 
-/** Extracts a canvas preview from a JSON-shaped tool or assistant payload. */
 export function extractCanvasFromText(outputText: string | undefined): CanvasPreview | undefined {
   const parsed = outputText ? safeParseJsonRecord(outputText) : undefined;
-  return coerceCanvasPreview(parsed);
+  return extractCanvasFromRecord(parsed);
 }
 
-/** Extracts [embed ...] shortcodes outside Markdown code and returns stripped text. */
-export function extractCanvasShortcodes(text: string | undefined): {
+export function extractCanvasShortcodes(
+  text: string | undefined,
+  includePreview?: (preview: CanvasPreview) => boolean,
+): {
   text: string;
   previews: CanvasPreview[];
 } {
@@ -211,9 +210,6 @@ export function extractCanvasShortcodes(text: string | undefined): {
     end: number;
     attrs: Record<string, string>;
   }> = [];
-  // Exclude a self-closing open tag ("[embed ... /]") from starting a block
-  // match by requiring the attrs group not to end with a slash; otherwise the
-  // block regex greedily swallows visible text up to a later stray [/embed].
   const blockRe = /\[embed\s+([^\]]*?[^\]/]|)\]([\s\S]*?)\[\/embed\]/gi;
   const selfClosingRe = /\[embed\s+([^\]]*?)\/\]/gi;
   for (const re of [blockRe, selfClosingRe]) {
@@ -221,7 +217,6 @@ export function extractCanvasShortcodes(text: string | undefined): {
     while ((match = re.exec(text))) {
       const start = match.index;
       if (isInsideCode(start, codeRegions)) {
-        // Literal embed examples in code must remain visible text.
         continue;
       }
       matches.push({
@@ -240,13 +235,11 @@ export function extractCanvasShortcodes(text: string | undefined): {
   let stripped = "";
   for (const match of matches) {
     if (match.start < cursor) {
-      // Prefer the first non-overlapping shortcode so nested/overlapping input
-      // cannot strip arbitrary text outside the matched span.
       continue;
     }
     stripped += text.slice(cursor, match.start);
     const preview = previewFromShortcode(match.attrs);
-    if (!preview) {
+    if (!preview || (includePreview && !includePreview(preview))) {
       stripped += text.slice(match.start, match.end);
     } else {
       previews.push(preview);

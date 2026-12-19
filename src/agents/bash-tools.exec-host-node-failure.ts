@@ -1,12 +1,24 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as readString } from "@openclaw/normalization-core/string-coerce";
+import type { NodePermissionRequest } from "../../packages/gateway-protocol/src/node-permissions.js";
 import type { OperatorScope } from "../gateway/operator-scopes.js";
 import { renderExecUpdateText } from "./bash-tools.exec-output.js";
-import type { ExecToolDetails } from "./bash-tools.exec-types.js";
+import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
+import type { runSshMachineCommand } from "./bash-tools.exec-ssh.js";
+import { readNodePermissionError } from "./node-permission-error.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { callGatewayTool } from "./tools/gateway.js";
 
 type NodeInvokeFailure =
+  | {
+      reason: "permission-missing";
+      retrySafe: false;
+      code: "PERMISSION_MISSING";
+      message: string;
+      permissionMissing: NodePermissionRequest;
+      nodeCommandDispatched?: boolean;
+      requestSent?: boolean;
+    }
   | {
       reason: "policy-denied";
       retrySafe: false;
@@ -32,11 +44,6 @@ type NodeInvokeFailure =
       requestSent?: boolean;
     };
 
-type NodeSystemRunInvokeResult =
-  | { ok: true; raw: unknown }
-  | { ok: false; failure: NodeInvokeFailure };
-
-/** Only NOT_CONNECTED plus explicit pre-dispatch provenance proves a retry cannot duplicate work. */
 function classifyNodeInvokeFailure(error: unknown): NodeInvokeFailure {
   const errorRecord = asNullableRecord(error);
   const details = asNullableRecord(errorRecord?.details);
@@ -50,6 +57,18 @@ function classifyNodeInvokeFailure(error: unknown): NodeInvokeFailure {
     typeof details?.nodeCommandDispatched === "boolean" ? details.nodeCommandDispatched : undefined;
   const requestSent =
     typeof errorRecord?.requestSent === "boolean" ? errorRecord.requestSent : undefined;
+  const permissionMissing = readNodePermissionError(error);
+  if (code === "PERMISSION_MISSING" && permissionMissing) {
+    return {
+      reason: "permission-missing",
+      retrySafe: false,
+      code,
+      message: error instanceof Error ? error.message : message,
+      permissionMissing,
+      nodeCommandDispatched,
+      requestSent,
+    };
+  }
 
   if (code === "SYSTEM_RUN_DENIED") {
     return { reason: "policy-denied", retrySafe: false, code, message };
@@ -80,20 +99,22 @@ function formatNodeInvokeFailureText(params: {
   command: string;
 }): string {
   const summary =
-    params.failure.reason === "outcome-unknown"
-      ? [
-          `Node command outcome is unknown for ${params.nodeId}.`,
-          "The command may have executed. Do not rerun it automatically.",
-        ]
-      : params.failure.reason === "policy-denied"
+    params.failure.reason === "permission-missing"
+      ? [params.failure.message]
+      : params.failure.reason === "outcome-unknown"
         ? [
-            `Node command was denied before execution on ${params.nodeId}.`,
-            "Resolve the reported refusal before retrying.",
+            `Node command outcome is unknown for ${params.nodeId}.`,
+            "The command may have executed. Do not rerun it automatically.",
           ]
-        : [
-            `Node command was not dispatched to ${params.nodeId}.`,
-            "It can be retried after the node reconnects.",
-          ];
+        : params.failure.reason === "policy-denied"
+          ? [
+              `Node command was denied before execution on ${params.nodeId}.`,
+              "Resolve the reported refusal before retrying.",
+            ]
+          : [
+              `Node command was not dispatched to ${params.nodeId}.`,
+              "It can be retried after the node reconnects.",
+            ];
   return [
     ...summary,
     "",
@@ -111,11 +132,13 @@ export function formatNodeInvokeFailureFollowup(params: {
   command: string;
 }): string {
   const prefix =
-    params.failure.reason === "outcome-unknown"
-      ? `Exec outcome unknown (node=${params.nodeId} id=${params.approvalId}, outcome-unknown)`
-      : params.failure.reason === "policy-denied"
-        ? `Exec denied (node=${params.nodeId} id=${params.approvalId}, policy-denied)`
-        : `Exec not dispatched (node=${params.nodeId} id=${params.approvalId}, not-dispatched)`;
+    params.failure.reason === "permission-missing"
+      ? `Exec needs permission (node=${params.nodeId} id=${params.approvalId})`
+      : params.failure.reason === "outcome-unknown"
+        ? `Exec outcome unknown (node=${params.nodeId} id=${params.approvalId}, outcome-unknown)`
+        : params.failure.reason === "policy-denied"
+          ? `Exec denied (node=${params.nodeId} id=${params.approvalId}, policy-denied)`
+          : `Exec not dispatched (node=${params.nodeId} id=${params.approvalId}, not-dispatched)`;
   return `${prefix}\n${formatNodeInvokeFailureText(params)}`;
 }
 
@@ -138,8 +161,14 @@ export function formatNodeInvokeFailureToolResult(params: {
     details: {
       status: "failed",
       exitCode: null,
+      nodeId: params.nodeId,
       failureKind: params.failure.reason,
+      ...(params.failure.code === "SSH_TIMEOUT" ? { timedOut: true } : {}),
       reason: params.failure.reason,
+      ...(params.failure.reason === "policy-denied" ? { code: params.failure.code } : {}),
+      ...(params.failure.reason === "permission-missing"
+        ? { permissionMissing: params.failure.permissionMissing }
+        : {}),
       nodeInvokeFailure: {
         ...(params.failure.code ? { failureCode: params.failure.code } : {}),
         message: params.failure.message,
@@ -153,19 +182,42 @@ export function formatNodeInvokeFailureToolResult(params: {
       durationMs: Date.now() - params.startedAt,
       aggregated: text,
       cwd: params.cwd,
+      ...(params.warnings?.length ? { warningText: params.warnings.join("\n") } : {}),
     },
   };
 }
 
-/** Invokes node system.run and turns every non-cancellation failure into provenance-aware data. */
 export async function invokeNodeSystemRun(params: {
   invokeWaitMs: number;
-  invoke: Record<string, unknown>;
+  invoke: Record<string, unknown> | (() => ReturnType<typeof runSshMachineCommand>);
   signal?: AbortSignal;
   scopes?: OperatorScope[];
-}): Promise<NodeSystemRunInvokeResult> {
+}): Promise<
+  { ok: true; raw: unknown; ptyWarning?: string } | { ok: false; failure: NodeInvokeFailure }
+> {
   try {
-    const callOptions =
+    if (typeof params.invoke === "function") {
+      const payload = await params.invoke();
+      if (payload.timedOut) {
+        return {
+          ok: false,
+          failure: {
+            reason: "outcome-unknown",
+            retrySafe: false,
+            code: "SSH_TIMEOUT",
+            message:
+              "SSH timed out. The command may still be running. Check the machine before retrying.",
+          },
+        };
+      }
+      if (payload.exitCode === null) {
+        throw new Error(
+          "SSH couldn’t confirm the command’s exit status. Check the machine before retrying.",
+        );
+      }
+      return { ok: true, raw: { payload } };
+    }
+    const callOptions: Parameters<typeof callGatewayTool>[3] =
       params.scopes || params.signal
         ? {
             ...(params.scopes ? { scopes: params.scopes } : {}),
@@ -178,7 +230,8 @@ export async function invokeNodeSystemRun(params: {
       params.invoke,
       callOptions,
     );
-    if (typeof asNullableRecord(asNullableRecord(raw)?.payload)?.success !== "boolean") {
+    const payload = asNullableRecord(asNullableRecord(raw)?.payload);
+    if (typeof payload?.success !== "boolean") {
       return {
         ok: false,
         failure: {
@@ -188,7 +241,11 @@ export async function invokeNodeSystemRun(params: {
         },
       };
     }
-    return { ok: true, raw };
+    const ptyWarning =
+      asNullableRecord(params.invoke.params)?.pty === true && payload.pty !== true
+        ? "Warning: No terminal was provided on this paired device. Use a command that does not need one."
+        : undefined;
+    return { ok: true, raw, ptyWarning };
   } catch (error) {
     if (params.signal?.aborted) {
       throw error;

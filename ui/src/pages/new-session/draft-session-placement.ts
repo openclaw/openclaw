@@ -3,7 +3,10 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { t } from "../../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
 import type { SessionCreateParams } from "../../lib/sessions/create.ts";
-import type { SessionPlacementRecovery } from "../../lib/sessions/session-placement-recovery.ts";
+import {
+  pauseSessionPlacementRecovery,
+  type SessionPlacementRecovery,
+} from "../../lib/sessions/session-placement-recovery.ts";
 import { deleteSessionPlacementDraft } from "../../lib/sessions/session-placement-startup.ts";
 import { restoreChatApiAttachments } from "../chat/attachment-restoration.ts";
 import type { NewSessionVisibility } from "./create-params.ts";
@@ -19,6 +22,7 @@ export type PendingPlacementPlace = {
   os?: string;
   machineClass?: string;
   cwd?: string;
+  deviceFolder?: SessionCreateParams["deviceFolder"];
   repository?: SessionCreateParams["repository"];
   worktreeSource?: SessionCreateParams["worktreeSource"];
 };
@@ -27,8 +31,10 @@ export function resolveDraftSessionPlacement(
   pending: Pick<PendingSessionPlacementRecoveryState, "sessionKey" | "target">,
   place: {
     autoDevice: boolean;
+    requiredPlacement?: boolean;
     cloudProfileId: string;
     deviceId: string;
+    execNode?: string;
     cloudSelection: Readonly<{ os: string; machineClass: string }>;
   },
 ) {
@@ -39,10 +45,11 @@ export function resolveDraftSessionPlacement(
       ? {
           kind: "profile" as const,
           profileId: place.cloudProfileId,
+          ...(place.requiredPlacement ? { required: true as const } : {}),
           ...(os ? { os } : {}),
           ...(machineClass ? { machineClass } : {}),
         }
-      : place.deviceId
+      : place.deviceId && !place.execNode
         ? { kind: "device" as const, deviceId: place.deviceId }
         : place.autoDevice
           ? { kind: "auto-device" as const }
@@ -64,12 +71,13 @@ export function projectDraftSessionPlacementRecovery(recovery: SessionPlacementR
         ? { deviceId: recovery.target.deviceId }
         : { autoDevice: true }),
     cwd: recovery.createParams?.cwd,
+    ...(recovery.createParams?.deviceFolder
+      ? { deviceFolder: recovery.createParams.deviceFolder }
+      : {}),
     ...(recovery.createParams?.worktreeSource
       ? { worktreeSource: recovery.createParams.worktreeSource }
       : {}),
-    ...(recovery.createParams?.repository
-      ? { repository: { ...recovery.createParams.repository } }
-      : {}),
+    ...(recovery.createParams?.repository ? { repository: recovery.createParams.repository } : {}),
   };
   return {
     placement,
@@ -84,7 +92,6 @@ export function projectDraftSessionPlacementRecovery(recovery: SessionPlacementR
   };
 }
 
-/** Transfer startup custody before retiring the source draft or navigating. */
 export async function completeDraftSessionPlacement(params: {
   context: ApplicationContext;
   client: GatewayBrowserClient;
@@ -93,6 +100,7 @@ export async function completeDraftSessionPlacement(params: {
   submittedRecovery: SessionPlacementRecovery;
   sessionKey: string;
   createdAt: number;
+  startupError?: string;
   isRequestCurrent: () => boolean;
   isLifecycleCurrent: () => boolean;
   clearRecovery: () => void;
@@ -112,8 +120,6 @@ export async function completeDraftSessionPlacement(params: {
     submittedRecovery.phase === "creating" &&
     (!params.isLifecycleCurrent() || !ownsSubmissionRecovery())
   ) {
-    // A remounted surface can claim the same idempotent creating record.
-    // Its live retry, not this departed submitter, now owns settlement.
     if (pending.hasOtherLiveOwner(gatewayUrl, recoveryScope, submittedRecovery.sessionKey)) {
       return;
     }
@@ -142,14 +148,17 @@ export async function completeDraftSessionPlacement(params: {
     params.onRecoveryUnavailable();
     return;
   }
-  const recovery = pending.capture();
-  if (!recovery || recovery.phase === "creating") {
+  const captured = pending.capture();
+  if (!captured || captured.phase === "creating") {
     params.onRecoveryUnavailable();
     return;
   }
   if (!params.isRequestCurrent()) {
     return;
   }
+  const recovery = params.startupError
+    ? pauseSessionPlacementRecovery(captured, params.startupError, pending.persistent).recovery
+    : captured;
   params.context.placementStartup.start({
     recovery,
     persistRecovery: pending.persistent,

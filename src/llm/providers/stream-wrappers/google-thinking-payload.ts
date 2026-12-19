@@ -1,26 +1,16 @@
+import { isGoogleThinkingLevelModel } from "@openclaw/ai/internal/google-model-family";
 import {
-  isGoogleGemini3FlashModel,
-  isGoogleGemini3ProModel,
-  isGoogleGemini3ThinkingLevelModel,
-} from "@openclaw/ai/internal/google-model-family";
-import { googleFlashSupportsMinimalThinking } from "@openclaw/ai/transports";
+  googleModelSupportsMinimalThinking,
+  googleSupportsXHighThinking,
+} from "@openclaw/ai/transports";
+import type { ModelThinkingLevel, ThinkingLevelMap } from "@openclaw/llm-core/types";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 
 /** @deprecated Google provider-owned stream helper; do not use from third-party plugins. */
 export type GoogleThinkingLevel = "MINIMAL" | "LOW" | "MEDIUM" | "HIGH";
 /** @deprecated Google provider-owned stream helper; do not use from third-party plugins. */
-export type GoogleThinkingInputLevel =
-  | "off"
-  | "minimal"
-  | "low"
-  | "medium"
-  | "adaptive"
-  | "high"
-  | "max"
-  | "xhigh";
+export type GoogleThinkingInputLevel = ModelThinkingLevel | "adaptive";
 
-// Gemini 2.5 Pro only works in thinking mode and rejects thinkingBudget=0 with
-// "Budget 0 is invalid. This model only works in thinking mode."
 /** @deprecated Google provider-owned stream helper; do not use from third-party plugins. */
 export function isGoogleThinkingRequiredModel(modelId: string): boolean {
   return normalizeLowercaseStringOrEmpty(modelId).includes("gemini-2.5-pro");
@@ -32,23 +22,29 @@ export function isGoogleGemini25ThinkingBudgetModel(modelId: string): boolean {
 }
 
 /**
- * Maps legacy numeric/semantic thinking input onto Gemini 3's provider enum.
+ * Maps legacy numeric/semantic thinking input onto Gemini 3 and 4's provider enum.
  * @deprecated Google provider-owned stream helper; do not use from third-party plugins.
  */
 export function resolveGoogleGemini3ThinkingLevel(params: {
   modelId?: string;
   thinkingLevel?: GoogleThinkingInputLevel;
   thinkingBudget?: number;
+  thinkingLevelMap?: Partial<Record<string, string | null>> | null;
 }): GoogleThinkingLevel | undefined {
   if (typeof params.modelId !== "string") {
     return undefined;
   }
-  const isPro = isGoogleGemini3ProModel(params.modelId);
-  if (!isPro && !isGoogleGemini3FlashModel(params.modelId)) {
+  if (
+    !isGoogleThinkingLevelModel({ id: params.modelId, thinkingLevelMap: params.thinkingLevelMap })
+  ) {
     return undefined;
   }
-  const minimalLevel =
-    !isPro && googleFlashSupportsMinimalThinking(params.modelId) ? "MINIMAL" : "LOW";
+  const minimalLevel = googleModelSupportsMinimalThinking({
+    id: params.modelId,
+    thinkingLevelMap: params.thinkingLevelMap,
+  })
+    ? "MINIMAL"
+    : "LOW";
   switch (params.thinkingLevel) {
     case "off":
     case "minimal":
@@ -56,7 +52,7 @@ export function resolveGoogleGemini3ThinkingLevel(params: {
     case "low":
       return "LOW";
     case "medium":
-      return isPro ? "HIGH" : "MEDIUM";
+      return "MEDIUM";
     case "high":
     case "max":
     case "xhigh":
@@ -68,9 +64,6 @@ export function resolveGoogleGemini3ThinkingLevel(params: {
   }
   if (typeof params.thinkingBudget !== "number" || params.thinkingBudget < 0) {
     return undefined;
-  }
-  if (isPro) {
-    return params.thinkingBudget <= 2048 ? "LOW" : "HIGH";
   }
   if (params.thinkingBudget <= 0) {
     return minimalLevel;
@@ -101,10 +94,6 @@ export function stripInvalidGoogleThinkingBudget(params: {
   }
   delete params.thinkingConfig.thinkingBudget;
   return true;
-}
-
-function isGemma4Model(modelId: string): boolean {
-  return normalizeLowercaseStringOrEmpty(modelId).startsWith("gemma-4");
 }
 
 function mapThinkLevelToGemma4ThinkingLevel(
@@ -151,105 +140,108 @@ export function sanitizeGoogleThinkingPayload(params: {
   payload: unknown;
   modelId?: string;
   thinkingLevel?: GoogleThinkingInputLevel;
+  /** Catalog row map; `xhigh: "xhigh"` keeps xhigh/max at Google's XHIGH. */
+  thinkingLevelMap?: ThinkingLevelMap | null;
 }): void {
   if (!params.payload || typeof params.payload !== "object") {
     return;
   }
   const payloadObj = params.payload as Record<string, unknown>;
   for (const field of ["config", "generationConfig"]) {
-    sanitizeGoogleThinkingConfigContainer({
-      container: payloadObj[field],
-      modelId: params.modelId,
-      thinkingLevel: params.thinkingLevel,
-    });
-  }
-}
-
-function sanitizeGoogleThinkingConfigContainer(params: {
-  container: unknown;
-  modelId?: string;
-  thinkingLevel?: GoogleThinkingInputLevel;
-}): void {
-  if (!params.container || typeof params.container !== "object") {
-    return;
-  }
-  const configObj = params.container as Record<string, unknown>;
-  const thinkingConfig = configObj.thinkingConfig;
-  if (!thinkingConfig || typeof thinkingConfig !== "object") {
-    return;
-  }
-  const thinkingConfigObj = thinkingConfig as Record<string, unknown>;
-
-  if (typeof params.modelId === "string" && isGemma4Model(params.modelId)) {
-    // Gemma 4 accepts thinkingLevel but not thinkingBudget; map legacy budget
-    // inputs before deleting the unsupported numeric field.
-    const normalizedThinkingLevel = normalizeGemma4ThinkingLevel(thinkingConfigObj.thinkingLevel);
-    const explicitMappedLevel = mapThinkLevelToGemma4ThinkingLevel(params.thinkingLevel);
-    const disabledViaBudget =
-      typeof thinkingConfigObj.thinkingBudget === "number" && thinkingConfigObj.thinkingBudget <= 0;
-    const hadThinkingBudget = thinkingConfigObj.thinkingBudget !== undefined;
-    delete thinkingConfigObj.thinkingBudget;
+    const container = payloadObj[field];
+    const modelId = params.modelId;
+    const thinkingLevel = params.thinkingLevel;
+    if (!container || typeof container !== "object") {
+      continue;
+    }
+    const configObj = container as Record<string, unknown>;
+    const thinkingConfig = configObj.thinkingConfig;
+    if (!thinkingConfig || typeof thinkingConfig !== "object") {
+      continue;
+    }
+    const thinkingConfigObj = thinkingConfig as Record<string, unknown>;
 
     if (
-      params.thinkingLevel === "off" ||
-      (disabledViaBudget && explicitMappedLevel === undefined && !normalizedThinkingLevel)
+      typeof modelId === "string" &&
+      normalizeLowercaseStringOrEmpty(modelId).startsWith("gemma-4")
     ) {
-      delete thinkingConfigObj.thinkingLevel;
-      if (Object.keys(thinkingConfigObj).length === 0) {
-        delete configObj.thinkingConfig;
+      const normalizedThinkingLevel = normalizeGemma4ThinkingLevel(thinkingConfigObj.thinkingLevel);
+      const explicitMappedLevel = mapThinkLevelToGemma4ThinkingLevel(thinkingLevel);
+      const disabledViaBudget =
+        typeof thinkingConfigObj.thinkingBudget === "number" &&
+        thinkingConfigObj.thinkingBudget <= 0;
+      const hadThinkingBudget = thinkingConfigObj.thinkingBudget !== undefined;
+      delete thinkingConfigObj.thinkingBudget;
+
+      if (
+        thinkingLevel === "off" ||
+        (disabledViaBudget && explicitMappedLevel === undefined && !normalizedThinkingLevel)
+      ) {
+        delete thinkingConfigObj.thinkingLevel;
+        if (Object.keys(thinkingConfigObj).length === 0) {
+          delete configObj.thinkingConfig;
+        }
+        continue;
       }
-      return;
-    }
 
-    const mappedLevel =
-      explicitMappedLevel ?? normalizedThinkingLevel ?? (hadThinkingBudget ? "MINIMAL" : undefined);
+      const mappedLevel =
+        explicitMappedLevel ??
+        normalizedThinkingLevel ??
+        (hadThinkingBudget ? "MINIMAL" : undefined);
 
-    if (mappedLevel) {
-      thinkingConfigObj.thinkingLevel = mappedLevel;
-    }
-    return;
-  }
-
-  const thinkingBudget = thinkingConfigObj.thinkingBudget;
-
-  if (
-    params.thinkingLevel === "adaptive" &&
-    typeof params.modelId === "string" &&
-    isGoogleGemini25ThinkingBudgetModel(params.modelId)
-  ) {
-    delete thinkingConfigObj.thinkingLevel;
-    thinkingConfigObj.thinkingBudget = -1;
-    return;
-  }
-
-  if (typeof params.modelId === "string" && isGoogleGemini3ThinkingLevelModel(params.modelId)) {
-    delete thinkingConfigObj.thinkingBudget;
-    if (params.thinkingLevel === "adaptive") {
-      // Gemini 3 adaptive mode means omit both controls so the provider chooses.
-      delete thinkingConfigObj.thinkingLevel;
-    } else {
-      const mappedLevel = resolveGoogleGemini3ThinkingLevel({
-        modelId: params.modelId,
-        thinkingLevel: params.thinkingLevel,
-        thinkingBudget: typeof thinkingBudget === "number" ? thinkingBudget : undefined,
-      });
       if (mappedLevel) {
         thinkingConfigObj.thinkingLevel = mappedLevel;
       }
+      continue;
     }
-  } else if (
-    !stripInvalidGoogleThinkingBudget({
-      thinkingConfig: thinkingConfigObj,
-      modelId: params.modelId,
-    })
-  ) {
-    if (typeof thinkingBudget !== "number" || thinkingBudget >= 0) {
-      return;
+
+    const thinkingBudget = thinkingConfigObj.thinkingBudget;
+
+    if (
+      thinkingLevel === "adaptive" &&
+      typeof modelId === "string" &&
+      isGoogleGemini25ThinkingBudgetModel(modelId)
+    ) {
+      delete thinkingConfigObj.thinkingLevel;
+      thinkingConfigObj.thinkingBudget = -1;
+      continue;
     }
-    // Negative budgets from the shared runtime are invalid on Google-compatible backends.
-    delete thinkingConfigObj.thinkingBudget;
-  }
-  if (Object.keys(thinkingConfigObj).length === 0) {
-    delete configObj.thinkingConfig;
+
+    if (
+      typeof modelId === "string" &&
+      isGoogleThinkingLevelModel({ id: modelId, thinkingLevelMap: params.thinkingLevelMap })
+    ) {
+      delete thinkingConfigObj.thinkingBudget;
+      if (thinkingLevel === "adaptive") {
+        delete thinkingConfigObj.thinkingLevel;
+      } else {
+        const mappedLevel =
+          (thinkingLevel === "xhigh" || thinkingLevel === "max") &&
+          googleSupportsXHighThinking(params)
+            ? "XHIGH"
+            : resolveGoogleGemini3ThinkingLevel({
+                modelId,
+                thinkingLevel,
+                thinkingBudget: typeof thinkingBudget === "number" ? thinkingBudget : undefined,
+                thinkingLevelMap: params.thinkingLevelMap,
+              });
+        if (mappedLevel) {
+          thinkingConfigObj.thinkingLevel = mappedLevel;
+        }
+      }
+    } else if (
+      !stripInvalidGoogleThinkingBudget({
+        thinkingConfig: thinkingConfigObj,
+        modelId,
+      })
+    ) {
+      if (typeof thinkingBudget !== "number" || thinkingBudget >= 0) {
+        continue;
+      }
+      delete thinkingConfigObj.thinkingBudget;
+    }
+    if (Object.keys(thinkingConfigObj).length === 0) {
+      delete configObj.thinkingConfig;
+    }
   }
 }

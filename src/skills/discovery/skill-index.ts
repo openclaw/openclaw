@@ -1,6 +1,6 @@
 import type { SkillEntry } from "../types.js";
+import type { SkillStatusEntry } from "./status.types.js";
 
-/** Normalizes a skill name to the comparable key used by filters and commands. */
 export function normalizeSkillIndexName(value: string): string {
   return value
     .trim()
@@ -20,4 +20,39 @@ export function isSkillPromptVisible(entry: SkillEntry): boolean {
 
 export function isSkillUserInvocable(entry: SkillEntry): boolean {
   return (entry.exposure ?? entry.invocation)?.userInvocable ?? true;
+}
+
+export function hasMissingSkillRequirements(
+  skill: Pick<SkillStatusEntry, "eligible" | "disabled" | "blockedByAllowlist">,
+): boolean {
+  return !skill.eligible && !skill.disabled && !skill.blockedByAllowlist;
+}
+
+export function resolveSkillStatusEntry<T extends Pick<SkillStatusEntry, "name" | "skillKey">>(
+  skills: readonly T[],
+  requestedName: string,
+): T | null {
+  const raw = requestedName.trim();
+  if (!raw) {
+    return null;
+  }
+
+  const lower = raw.toLowerCase();
+  const normalized = normalizeSkillIndexName(raw);
+  const matchers: Array<(skill: T) => boolean> = [
+    (skill) => skill.name === raw,
+    (skill) => skill.skillKey === raw,
+    (skill) => skill.name.toLowerCase() === lower || skill.skillKey.toLowerCase() === lower,
+    (skill) =>
+      Boolean(normalized) &&
+      (normalizeSkillIndexName(skill.name) === normalized ||
+        normalizeSkillIndexName(skill.skillKey) === normalized),
+  ];
+  for (const matches of matchers) {
+    const candidates = skills.filter(matches);
+    if (candidates.length > 0) {
+      return candidates.length === 1 ? candidates[0]! : null;
+    }
+  }
+  return null;
 }

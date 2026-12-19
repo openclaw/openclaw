@@ -1,25 +1,23 @@
-/** Builds and compares installed plugin index records for refresh decisions. */
 import { copyPluginInstallRecordMap } from "../config/plugin-install-record-map.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import {
-  refreshPersistedInstalledPluginIndexWithLeaseSync,
-  type InstalledPluginIndexWriteLease,
+  refreshPersistedInstalledPluginIndexWithReceipt,
   type InstalledPluginIndexWriteReceipt,
 } from "./installed-plugin-index-store-write.js";
 import type { RefreshInstalledPluginIndexParams } from "./installed-plugin-index.js";
+import type { PluginMetadataLeaseContext } from "./plugin-lifecycle-lease.js";
+import { resolveControlPlaneRegistryParams } from "./plugin-registry-snapshot.js";
 export { recordPluginInstallInRecords } from "./installs.js";
 export {
   clearLoadInstalledPluginIndexInstallRecordsCache,
   loadInstalledPluginIndexInstallRecords,
   loadInstalledPluginIndexInstallRecordsSync,
-  readPersistedInstalledPluginIndexInstallRecords,
+  readPersistedInstalledPluginIndexInstallRecordsAsync,
 } from "./installed-plugin-index-record-reader.js";
 
-/** Config path for legacy plugin install records kept for migration/doctor flows. */
 export const PLUGIN_INSTALLS_CONFIG_PATH = ["plugins", "installs"] as const;
 
-/** Options shared by installed plugin index record storage helpers. */
 export type InstalledPluginIndexRecordStoreOptions = {
   env?: NodeJS.ProcessEnv;
   stateDir?: string;
@@ -31,21 +29,22 @@ type InstalledPluginIndexRecordRefreshOptions = InstalledPluginIndexRecordStoreO
     now?: () => Date;
   };
 
-/** Refresh persisted install records while holding the plugin lifecycle lease. */
 export async function writePersistedInstalledPluginIndexInstallRecordsWithLease(
   records: Record<string, PluginInstallRecord>,
   options: InstalledPluginIndexRecordRefreshOptions & {
-    lease: InstalledPluginIndexWriteLease;
+    lease: PluginMetadataLeaseContext;
+    assertCurrent?: () => void;
+    onAcknowledged?: (receipt: InstalledPluginIndexWriteReceipt) => void;
   },
 ): Promise<InstalledPluginIndexWriteReceipt> {
-  return refreshPersistedInstalledPluginIndexWithLeaseSync({
-    ...options,
+  const { index: _index, ...receipt } = await refreshPersistedInstalledPluginIndexWithReceipt({
+    ...resolveControlPlaneRegistryParams(options),
     reason: "source-changed",
     installRecords: records,
   });
+  return receipt;
 }
 
-/** Returns config with plugin install records attached at the canonical config path. */
 export function withPluginInstallRecords(
   config: OpenClawConfig,
   records: Record<string, PluginInstallRecord>,
@@ -59,7 +58,6 @@ export function withPluginInstallRecords(
   };
 }
 
-/** Returns config with legacy plugin install records removed. */
 export function withoutPluginInstallRecords(
   config: OpenClawConfig,
   options: { preserveEmptyPlugins?: boolean } = {},
@@ -81,7 +79,6 @@ export function withoutPluginInstallRecords(
   };
 }
 
-/** Removes one plugin install record from an in-memory record map. */
 export function removePluginInstallRecordFromRecords(
   records: Record<string, PluginInstallRecord>,
   pluginId: string,

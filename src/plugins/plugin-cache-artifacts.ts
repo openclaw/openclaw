@@ -1,7 +1,14 @@
-/** Immutable artifact facts acquired by one plugin cache generation. */
-type PluginArtifactLocation = { modulePath: string; boundaryRoot: string };
-
 export type PluginModuleLoader = (target: string) => unknown;
+
+export type InspectionNativeEsmPolicy = {
+  workspaces: ReadonlySet<string>;
+  sources: ReadonlyMap<string, string>;
+  devSourceRoot?: string | null;
+};
+
+export type InspectionNativeEsmRetention = InspectionNativeEsmPolicy & {
+  dispose?: () => Promise<void>;
+};
 
 type PluginModuleCacheVariant = {
   exports?: { value: unknown };
@@ -21,12 +28,9 @@ export type PluginSourceCacheRecord = {
   publicSurface?: { exports: object };
 };
 
-type PluginPublicSurfaceBoundary = { boundaryLabel: string; rejectHardlinks: boolean };
-
 export type PluginRootArtifactCache = {
-  publicSurfaceBoundary?: PluginPublicSurfaceBoundary;
-  artifactLoadsInProgress: Set<string>;
-  artifacts: Map<string, PluginArtifactLocation | null>;
+  publicSurfaceBoundary?: { boundaryLabel: string; rejectHardlinks: boolean };
+  artifacts: Map<string, { modulePath: string; boundaryRoot: string } | null>;
   runtimeArtifacts: Map<string, { source: string; rootDir: string }>;
   entryBoundaries: Map<
     string,

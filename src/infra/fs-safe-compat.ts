@@ -1,3 +1,4 @@
+import type { ExactIdentityReceipt } from "@openclaw/fs-safe/durability";
 import type { Root as FsSafeRoot } from "@openclaw/fs-safe/root";
 import type { FileStore as FsSafeFileStore } from "@openclaw/fs-safe/store";
 import {
@@ -24,7 +25,6 @@ type CompatibleRootReadMethods = {
   >;
 };
 
-// Keep the full vendor Root here; individual SDK owners retain their existing capability limits.
 export type CompatibleFsSafeRoot = Omit<
   FsSafeRoot,
   keyof CompatibleRootReadMethods | "defaults" | "readJson" | "reader"
@@ -68,10 +68,9 @@ export type CompatibleTempWorkspace = Omit<FsSafeTempWorkspace, "store"> & {
   store: CompatibleFileStore;
 };
 
-// Preserve the shipped async workspace options without wrapping native operations.
 export const tempWorkspace: (
   options: Parameters<typeof fsSafeTempWorkspace>[0],
-) => Promise<CompatibleTempWorkspace> = fsSafeTempWorkspace;
+) => Promise<CompatibleTempWorkspace & ExactIdentityReceipt> = fsSafeTempWorkspace;
 export const withTempWorkspace: <T>(
   options: Parameters<typeof fsSafeTempWorkspace>[0],
   run: (workspace: CompatibleTempWorkspace) => Promise<T>,

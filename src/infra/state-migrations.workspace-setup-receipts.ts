@@ -1,6 +1,4 @@
-// Receipt lookup and source-removal bookkeeping for legacy workspace migration.
 import path from "node:path";
-import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { root } from "@openclaw/fs-safe";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
@@ -20,6 +18,7 @@ import {
   getNodeSqliteKysely,
 } from "./kysely-sync.js";
 import { pathMayExistSync } from "./path-existence.js";
+import type { EngineConnection } from "./sql-connection.js";
 import {
   readLegacyMigrationReceipt,
   resolveLegacyMigrationSourceKey,
@@ -97,13 +96,12 @@ function moveWorkspacePath(
   if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
     return value;
   }
-  // Keys use NFC, but backup/source filenames must retain their filesystem bytes.
   const depth = relative.split(path.sep).filter(Boolean).length;
   return path.join(currentDirectoryPath, ...sourceParts.slice(sourceParts.length - depth));
 }
 
 function readWorkspaceMoveReceipts(
-  database: DatabaseSync,
+  database: EngineConnection,
   storedIdentity: WorkspaceStateIdentity,
   currentIdentity: WorkspaceStateIdentity,
 ) {
@@ -158,7 +156,7 @@ export type WorkspaceMigrationReceiptMove = {
 };
 
 function assertReceiptMoveDestinations(
-  database: DatabaseSync,
+  database: EngineConnection,
   plan: WorkspaceMigrationReceiptMove,
 ) {
   const destinationKeys = new Set<string>();
@@ -186,7 +184,6 @@ async function verifyCarriedReceiptFile(
   sha256: string | null,
 ): Promise<void> {
   try {
-    // Setup sources and their archives share the importer's 64 KiB maximum.
     const workspace = await root(workspacePath, {
       hardlinks: "reject",
       symlinks: "reject",
@@ -201,9 +198,8 @@ async function verifyCarriedReceiptFile(
   }
 }
 
-/** Prepare filesystem evidence before the move owner's synchronous write transaction. */
 export async function prepareWorkspaceMigrationReceiptMove(params: {
-  database: DatabaseSync;
+  database: EngineConnection;
   storedIdentity: WorkspaceStateIdentity;
   currentIdentity: WorkspaceStateIdentity;
   storedSetup: (WorkspaceSetupMilestones & { version: number | null }) | undefined;
@@ -247,8 +243,6 @@ export async function prepareWorkspaceMigrationReceiptMove(params: {
           "a skill-workshop relocation is still pending",
         );
       }
-      // Terminal reports retain their captured filesystem facts. Only their current
-      // receipt association moves; rewriting a prepared report could redirect work.
       sourceKey = resolveLegacyMigrationSourceKey(receipt.migration_kind, sourcePath);
       if (
         receipt.source_key !==
@@ -348,9 +342,8 @@ export async function prepareWorkspaceMigrationReceiptMove(params: {
   return plan;
 }
 
-/** Apply with the setup/alias move; preserve run history and every source-cleanup flag. */
 export function applyWorkspaceMigrationReceiptMove(
-  database: DatabaseSync,
+  database: EngineConnection,
   plan: WorkspaceMigrationReceiptMove,
 ): void {
   const current = readWorkspaceMoveReceipts(database, plan.storedIdentity, plan.currentIdentity);

@@ -82,9 +82,9 @@ function loadSkillsFromDirInternal(
   }
 
   const root = rootDir ?? dir;
-  const ig = addIgnoreRules(dir, root, ignoreMatcher);
 
   try {
+    const ig = addIgnoreRules(dir, root, ignoreMatcher);
     const entries = readdirSync(dir, { withFileTypes: true });
 
     const skillFile = entries.find((entry) => entry.name === "SKILL.md");
@@ -146,7 +146,6 @@ function loadSkillFromFile(filePath: string, source: string): LoadSkillsResult {
       diagnostics.push({ type: "warning", message: error, path: filePath });
     }
 
-    // Still load the skill even with warnings (unless description is completely missing)
     if (!frontmatter.description || frontmatter.description.trim() === "") {
       return { skills: [], diagnostics };
     }
@@ -176,7 +175,6 @@ function loadSkillFromFile(filePath: string, source: string): LoadSkillsResult {
   }
 }
 
-/** Agent Skills catalog: https://agentskills.io/integrate-skills */
 export function formatSkillsForPrompt(skills: Skill[]): string {
   return formatSkillsForPromptBounded({ skills: skills.filter((s) => !s.disableModelInvocation) });
 }
@@ -185,11 +183,10 @@ interface LoadSkillsOptions {
   cwd: string;
   agentDir: string;
   skillPaths: string[];
-  includeDefaults: boolean;
 }
 
 export function loadSkills(options: LoadSkillsOptions): LoadSkillsResult {
-  const { cwd, agentDir, skillPaths, includeDefaults } = options;
+  const { cwd, agentDir, skillPaths } = options;
 
   const skillMap = new Map<string, Skill>();
   const realPathSet = new Set<string>();
@@ -227,10 +224,6 @@ export function loadSkills(options: LoadSkillsOptions): LoadSkillsResult {
 
   const userSkillsDir = join(agentDir, "skills");
   const projectSkillsDir = resolve(cwd, CONFIG_DIR_NAME, "skills");
-  if (includeDefaults) {
-    addSkills(loadSkillsFromDirInternal(userSkillsDir, "user", true));
-    addSkills(loadSkillsFromDirInternal(projectSkillsDir, "project", true));
-  }
 
   for (const rawPath of skillPaths) {
     const expandedPath = expandTildePath(rawPath);
@@ -246,12 +239,11 @@ export function loadSkills(options: LoadSkillsOptions): LoadSkillsResult {
 
     try {
       const stats = statSync(resolvedPath);
-      const source =
-        !includeDefaults && isPathInside(userSkillsDir, resolvedPath)
-          ? "user"
-          : !includeDefaults && isPathInside(projectSkillsDir, resolvedPath)
-            ? "project"
-            : "path";
+      const source = isPathInside(userSkillsDir, resolvedPath)
+        ? "user"
+        : isPathInside(projectSkillsDir, resolvedPath)
+          ? "project"
+          : "path";
       if (stats.isDirectory()) {
         addSkills(loadSkillsFromDirInternal(resolvedPath, source, true));
       } else if (stats.isFile() && resolvedPath.endsWith(".md")) {

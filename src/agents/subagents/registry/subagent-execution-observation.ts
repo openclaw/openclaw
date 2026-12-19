@@ -1,5 +1,6 @@
 import { isAgentRunWaitingForCapacity } from "../../../infra/agent-run-capacity-wait.js";
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
+import { SUBAGENT_ENDED_REASON_GATEWAY_RESTART } from "./subagent-lifecycle-events.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSameSubagentRun, recordLatestSubagentRun } from "./subagent-run-generation.js";
@@ -7,6 +8,7 @@ import {
   hasSubagentRunEnded,
   isSubagentRunLive,
   isSubagentRunQueued,
+  isYieldedSubagentRun,
 } from "./subagent-run-liveness.js";
 
 export type SubagentExecutionObservation = {
@@ -19,17 +21,24 @@ export type SubagentExecutionObservation = {
   };
 };
 
-function isYieldedSubagentRun(entry: SubagentRunRecord): boolean {
-  return (
-    entry.pauseReason === "sessions_yield" &&
-    !entry.killIntent &&
-    !entry.killReconciliation &&
-    entry.suppressAnnounceReason !== "killed" &&
-    entry.endedReason !== "subagent-killed"
-  );
+export function resolveYieldedLeafPausedForMs(
+  entry: SubagentRunRecord,
+  observation: SubagentExecutionObservation,
+  now: number,
+): number | undefined {
+  const pausedAt = entry.execution.endedAt;
+  if (
+    observation.wait?.kind !== "external" ||
+    entry.collect ||
+    entry.execution.status !== "terminal" ||
+    typeof pausedAt !== "number" ||
+    !Number.isFinite(pausedAt)
+  ) {
+    return undefined;
+  }
+  return Math.max(0, now - pausedAt);
 }
 
-/** Project recorded execution separately from completion and requester delivery. */
 export function observeSubagentExecution(
   entry: SubagentRunRecord,
   children: Iterable<SubagentRunRecord>,
@@ -73,12 +82,13 @@ export function observeSubagentExecution(
     };
   }
   if (hasSubagentRunEnded(entry)) {
-    return { state: "finished" };
+    return {
+      state: entry.endedReason === SUBAGENT_ENDED_REASON_GATEWAY_RESTART ? "unknown" : "finished",
+    };
   }
   if (entry.execution.status === "interrupted") {
     return { state: "unknown" };
   }
-  // Data-only snapshots may observe matching current execution, but carry no callback custody.
   const current = subagentRuns.get(entry.runId);
   if (!current || !isSameSubagentRun(current, entry)) {
     return { state: "unknown" };
@@ -105,8 +115,5 @@ export function observeSubagentExecution(
     const tool = activity?.tools.at(-1);
     return { state: "running", ...(tool ? { currentTool: { name: tool.name } } : {}) };
   }
-  if (isSubagentRunQueued(current)) {
-    return { state: "queued" };
-  }
-  return { state: "unknown" };
+  return { state: isSubagentRunQueued(current) ? "queued" : "unknown" };
 }

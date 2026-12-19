@@ -1,15 +1,8 @@
 import { AGENT_MODEL_CONFIG_KEYS } from "@openclaw/model-catalog-core/configured-model-refs";
 import { asOptionalRecord as asMutableRecord } from "@openclaw/normalization-core/record-coerce";
+import type { OpenClawConfigWithLegacyRoster } from "../../../config/legacy.roster.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { listMutableCodexRouteAgentEntries } from "./codex-route-agent-entries.js";
-import {
-  maybeMigrateLegacyLosslessCompactionConfig,
-  rewriteAgentCompactionRefs,
-} from "./codex-route-compaction-repair.js";
-import {
-  collectLegacyLosslessCompactionConfigs,
-  getSharedDefaultCompactionOverrideConsumers,
-} from "./codex-route-compaction-scan.js";
 import {
   readAgentPrimaryModelRef,
   type LegacyCodexModelIdentity,
@@ -25,12 +18,20 @@ import {
   rewriteModelConfigSlotIfCanonicalCodexRuntime,
   rewriteStringModelSlotIfCanonicalCodexRuntime,
 } from "./codex-route-runtime-policy.js";
-import type {
-  CodexRouteHit,
-  ConfigRouteRepairResult,
-  MutableRecord,
-  SharedDefaultCompactionOverrideConsumers,
-} from "./codex-route-types.js";
+import type { CodexRouteHit, ConfigRouteRepairResult, MutableRecord } from "./codex-route-types.js";
+
+type AgentRouteRepairParams = {
+  cfg: OpenClawConfigWithLegacyRoster;
+  preRepairCfg: OpenClawConfigWithLegacyRoster;
+  hits: CodexRouteHit[];
+  agent: MutableRecord;
+  path: string;
+  agentId?: string;
+  inheritedModelRef?: string;
+  runtimePolicyChanges: string[];
+  blockedModelIdentities?: ReadonlySet<LegacyCodexModelIdentity>;
+  env?: NodeJS.ProcessEnv;
+};
 
 function rewriteModelPolicyAllowRefs(params: {
   hits: CodexRouteHit[];
@@ -57,131 +58,58 @@ function rewriteModelPolicyAllowRefs(params: {
   });
 }
 
-function rewriteAgentModelRefs(params: {
-  cfg: OpenClawConfig;
-  preRepairCfg: OpenClawConfig;
-  hits: CodexRouteHit[];
-  agent: MutableRecord | undefined;
-  path: string;
-  agentId?: string;
-  inheritedModelRef?: string;
-  inheritedCompaction?: unknown;
-  inheritedCompactionPath?: string;
-  preserveUnsupportedCompactionOverrides?: SharedDefaultCompactionOverrideConsumers;
-  preserveUnsupportedCompactionPaths?: ReadonlySet<string>;
-  rewrittenInheritedCompactionModels?: Map<string, string>;
-  runtimePolicyChanges: string[];
-  unsupportedCompactionChanges: string[];
-  blockedModelIdentities?: ReadonlySet<LegacyCodexModelIdentity>;
-  env?: NodeJS.ProcessEnv;
-}): void {
+function rewriteAgentModelRefs(
+  params: Omit<AgentRouteRepairParams, "agent"> & { agent: MutableRecord | undefined },
+): void {
   if (!params.agent) {
     return;
   }
-  const preserveCodexRuntimePolicyForNewHits = (fromIndex: number) => {
-    for (const hit of params.hits.slice(fromIndex)) {
-      ensureCodexRuntimePolicy({
-        cfg: params.cfg,
-        agent: params.agent!,
-        agentPath: params.path,
-        agentId: params.agentId,
-        modelRef: hit.canonicalModel,
-        legacyModelRef: hit.model,
-        isDefaults: params.path === "agents.defaults",
-        preRepairCfg: params.preRepairCfg,
-        changes: params.runtimePolicyChanges,
-        env: params.env,
-      });
-    }
-  };
+  const context = { ...params, agent: params.agent };
   for (const key of AGENT_MODEL_CONFIG_KEYS) {
     const start = params.hits.length;
+    const rewrite =
+      key === "model" ? rewriteModelConfigSlot : rewriteModelConfigSlotIfCanonicalCodexRuntime;
+    rewrite({
+      ...context,
+      container: params.agent,
+      key,
+      path: `${params.path}.${key}`,
+    });
     if (key === "model") {
-      rewriteModelConfigSlot({
-        hits: params.hits,
-        container: params.agent,
-        key,
-        path: `${params.path}.${key}`,
-        blockedModelIdentities: params.blockedModelIdentities,
-      });
-      preserveCodexRuntimePolicyForNewHits(start);
-    } else {
-      rewriteModelConfigSlotIfCanonicalCodexRuntime({
-        cfg: params.cfg,
-        agentId: params.agentId,
-        hits: params.hits,
-        container: params.agent,
-        key,
-        path: `${params.path}.${key}`,
-        blockedModelIdentities: params.blockedModelIdentities,
-        env: params.env,
-      });
+      preserveCodexRuntimePolicyForHits(context, start);
     }
   }
   rewriteStringModelSlotIfCanonicalCodexRuntime({
-    cfg: params.cfg,
-    agentId: params.agentId,
-    hits: params.hits,
+    ...context,
     container: asMutableRecord(params.agent.heartbeat),
     key: "model",
     path: `${params.path}.heartbeat.model`,
-    blockedModelIdentities: params.blockedModelIdentities,
-    env: params.env,
   });
   rewriteModelConfigSlotIfCanonicalCodexRuntime({
-    cfg: params.cfg,
-    agentId: params.agentId,
-    hits: params.hits,
+    ...context,
     container: asMutableRecord(params.agent.subagents),
     key: "model",
     path: `${params.path}.subagents.model`,
-    blockedModelIdentities: params.blockedModelIdentities,
-    env: params.env,
-  });
-  rewriteAgentCompactionRefs({
-    cfg: params.cfg,
-    preRepairCfg: params.preRepairCfg,
-    hits: params.hits,
-    agent: params.agent,
-    path: params.path,
-    agentId: params.agentId,
-    inheritedModelRef: params.inheritedModelRef,
-    inheritedCompaction: params.inheritedCompaction,
-    inheritedCompactionPath: params.inheritedCompactionPath,
-    preserveUnsupportedCompactionOverrides: params.preserveUnsupportedCompactionOverrides,
-    preserveUnsupportedCompactionPaths: params.preserveUnsupportedCompactionPaths,
-    rewrittenInheritedCompactionModels: params.rewrittenInheritedCompactionModels,
-    runtimePolicyChanges: params.runtimePolicyChanges,
-    unsupportedCompactionChanges: params.unsupportedCompactionChanges,
-    blockedModelIdentities: params.blockedModelIdentities,
-    env: params.env,
   });
   const mediaModels = asMutableRecord(params.agent.mediaModels);
   for (const key of ["image", "video", "music"] as const) {
     rewriteModelConfigSlot({
-      hits: params.hits,
+      ...context,
       container: mediaModels ?? {},
       key,
       path: `${params.path}.mediaModels.${key}`,
-      blockedModelIdentities: params.blockedModelIdentities,
     });
   }
   const modelPolicyStart = params.hits.length;
-  rewriteModelPolicyAllowRefs({
-    hits: params.hits,
-    agent: params.agent,
-    path: params.path,
-    blockedModelIdentities: params.blockedModelIdentities,
-  });
-  preserveCodexRuntimePolicyForNewHits(modelPolicyStart);
+  rewriteModelPolicyAllowRefs(context);
+  preserveCodexRuntimePolicyForHits(context, modelPolicyStart);
   const modelsStart = params.hits.length;
   rewriteModelsMap({
-    hits: params.hits,
+    ...context,
     models: asMutableRecord(params.agent.models),
     path: `${params.path}.models`,
-    blockedModelIdentities: params.blockedModelIdentities,
   });
-  preserveCodexRuntimePolicyForNewHits(modelsStart);
+  preserveCodexRuntimePolicyForHits(context, modelsStart);
 }
 
 export function rewriteConfigModelRefs(params: {
@@ -189,70 +117,46 @@ export function rewriteConfigModelRefs(params: {
   blockedModelIdentities?: ReadonlySet<LegacyCodexModelIdentity>;
   env?: NodeJS.ProcessEnv;
 }): ConfigRouteRepairResult {
-  const preserveSharedDefaultCompactionOverrides =
-    getSharedDefaultCompactionOverrideConsumers(params);
   const nextConfig = structuredClone(params.cfg);
   const hits: CodexRouteHit[] = [];
   const runtimePolicyChanges: string[] = [];
-  const unsupportedCompactionChanges: string[] = [];
-  unsupportedCompactionChanges.push(
-    ...maybeMigrateLegacyLosslessCompactionConfig({
-      cfg: nextConfig,
-      env: params.env,
-    }),
-  );
-  const preservedLegacyLosslessCompactionPaths = new Set(
-    collectLegacyLosslessCompactionConfigs({
-      cfg: nextConfig,
-      env: params.env,
-    }).flatMap((hit) => (hit.modelPath ? [hit.providerPath, hit.modelPath] : [hit.providerPath])),
-  );
-  const rewrittenInheritedCompactionModels = new Map<string, string>();
-  rewriteAgentModelRefs({
+  const context = {
+    ...params,
     cfg: nextConfig,
     preRepairCfg: params.cfg,
     hits,
+    runtimePolicyChanges,
+  };
+  rewriteAgentModelRefs({
+    ...context,
     agent: asMutableRecord(nextConfig.agents?.defaults),
     path: "agents.defaults",
-    preserveUnsupportedCompactionOverrides: preserveSharedDefaultCompactionOverrides,
-    preserveUnsupportedCompactionPaths: preservedLegacyLosslessCompactionPaths,
-    rewrittenInheritedCompactionModels,
-    runtimePolicyChanges,
-    unsupportedCompactionChanges,
-    blockedModelIdentities: params.blockedModelIdentities,
-    env: params.env,
   });
   const inheritedModelRef = readAgentPrimaryModelRef(nextConfig.agents?.defaults);
-  const agents = listMutableCodexRouteAgentEntries(nextConfig);
-  for (const { agent: agentRecord, agentId, path } of agents) {
-    rewriteAgentModelRefs({
-      cfg: nextConfig,
-      preRepairCfg: params.cfg,
-      hits,
-      agent: agentRecord,
-      path,
-      agentId,
-      inheritedModelRef,
-      inheritedCompaction: nextConfig.agents?.defaults?.compaction,
-      inheritedCompactionPath: "agents.defaults.compaction",
-      preserveUnsupportedCompactionPaths: preservedLegacyLosslessCompactionPaths,
-      rewrittenInheritedCompactionModels,
-      runtimePolicyChanges,
-      unsupportedCompactionChanges,
-      blockedModelIdentities: params.blockedModelIdentities,
-      env: params.env,
-    });
+  for (const { agent, agentId, path } of listMutableCodexRouteAgentEntries(nextConfig)) {
+    rewriteAgentModelRefs({ ...context, agent, path, agentId, inheritedModelRef });
   }
   visitNonAgentModelSlots(nextConfig, (slot) => {
     rewriteStringModelSlotIfCanonicalCodexRuntime({ ...params, cfg: nextConfig, hits, ...slot });
   });
   return {
-    cfg:
-      hits.length > 0 || runtimePolicyChanges.length > 0 || unsupportedCompactionChanges.length > 0
-        ? nextConfig
-        : params.cfg,
+    cfg: hits.length > 0 || runtimePolicyChanges.length > 0 ? nextConfig : params.cfg,
     changes: hits,
     runtimePolicyChanges,
-    unsupportedCompactionChanges,
   };
+}
+
+function preserveCodexRuntimePolicyForHits(
+  params: AgentRouteRepairParams,
+  fromIndex: number,
+): void {
+  for (const hit of params.hits.slice(fromIndex)) {
+    ensureCodexRuntimePolicy({
+      ...params,
+      agentPath: params.path,
+      modelRef: hit.canonicalModel,
+      legacyModelRef: hit.model,
+      changes: params.runtimePolicyChanges,
+    });
+  }
 }

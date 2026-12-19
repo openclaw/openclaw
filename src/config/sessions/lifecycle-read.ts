@@ -1,9 +1,35 @@
 import { resolveSessionLifecycleTimestampsWithHeader } from "./lifecycle-timestamps.js";
+import { resolveTerminalMainSessionTranscriptRegistryCheck } from "./lifecycle.js";
 import type { SessionLifecycleTimestamps } from "./lifecycle.types.js";
 import { readSessionTranscriptAnchorsAsync } from "./session-transcript-anchor-read.js";
 import { SessionTranscriptReadFenceError } from "./session-transcript-read-fence.js";
 
-/** Recover missing lifecycle metadata while the transcript reader retains its original owner. */
+export async function hasTerminalMainSessionTranscriptNewerThanRegistryAsync(
+  params: Parameters<typeof resolveTerminalMainSessionTranscriptRegistryCheck>[0] & {
+    signal?: AbortSignal;
+  },
+): Promise<boolean> {
+  const check = resolveTerminalMainSessionTranscriptRegistryCheck(params);
+  if (!check || !params.sessionKey) {
+    return false;
+  }
+  try {
+    const { metadata } = await readSessionTranscriptAnchorsAsync(
+      { ...params, sessionKey: params.sessionKey, sessionId: check.sessionId },
+      { entryIds: [], includeMetadata: true },
+      params.signal,
+    );
+    if (metadata?.updatedAt == null) {
+      return false;
+    }
+    const transcriptMutationAtMs = Math.floor(metadata.updatedAt);
+    const registryTimestampMs = Math.floor(metadata.observedAt ?? check.registryTimestampMs);
+    return Number.isFinite(transcriptMutationAtMs) && transcriptMutationAtMs > registryTimestampMs;
+  } catch {
+    return false;
+  }
+}
+
 export async function resolveSessionLifecycleTimestampsAsync(
   params: Omit<Parameters<typeof resolveSessionLifecycleTimestampsWithHeader>[0], "readHeader"> & {
     sessionKey: string;
@@ -11,10 +37,9 @@ export async function resolveSessionLifecycleTimestampsAsync(
   },
 ): Promise<SessionLifecycleTimestamps> {
   params.signal?.throwIfAborted();
-  const entry = params.entry && { ...params.entry };
+  const { entry } = params;
   const timestamps = resolveSessionLifecycleTimestampsWithHeader({
     ...params,
-    entry,
     readHeader: () => undefined,
   });
   const sessionId = entry?.sessionId?.trim();
@@ -29,7 +54,6 @@ export async function resolveSessionLifecycleTimestampsAsync(
     ({ header }) => {
       accepted = resolveSessionLifecycleTimestampsWithHeader({
         ...params,
-        entry,
         readHeader: () => header,
       });
     },

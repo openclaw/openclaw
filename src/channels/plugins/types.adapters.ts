@@ -1,10 +1,14 @@
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { LegacyConfigRule } from "../../config/legacy.shared.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import type { AgentBinding } from "../../config/types.agents.js";
 import type { DmScope } from "../../config/types.base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { GroupToolPolicyConfig } from "../../config/types.tools.js";
-import type { ChannelApprovalNativeRuntimeAdapter } from "../../infra/approval-handler-runtime-types.js";
+import type {
+  ChannelApprovalNativeRuntimeAdapter,
+  ChannelApprovalNativeRuntimeAdapterAsync,
+} from "../../infra/approval-handler-runtime-types.js";
 import type { ChannelApprovalKind } from "../../infra/approval-types.js";
 import type { ExecApprovalRequest, ExecApprovalResolved } from "../../infra/exec-approvals-core.js";
 import type {
@@ -18,7 +22,10 @@ import type { RuntimeEnv } from "../../runtime.js";
 import type { ResolverContext, SecretDefaults } from "../../secrets/runtime-shared.js";
 import type { SecretTargetRegistryEntry } from "../../secrets/target-registry-types.js";
 import type { SecurityAuditFinding } from "../../security/audit.types.js";
-import type { ChannelApprovalNativeAdapter } from "./approval-native.types.js";
+import type {
+  ChannelApprovalNativeAdapter,
+  ChannelApprovalNativeAdapterAsync,
+} from "./approval-native.types.js";
 import type { ChannelRuntimeSurface } from "./channel-runtime-surface.types.js";
 import type { ConfigWriteTarget } from "./config-writes.js";
 import type {
@@ -26,6 +33,7 @@ import type {
   ChannelAccountState,
   ChannelDirectoryEntry,
   ChannelGroupContext,
+  ChannelDirectToolPolicyContext,
   ChannelHeartbeatDeps,
   ChannelLegacyStateMigrationPlan,
   ChannelLogSink,
@@ -72,7 +80,6 @@ export type ChannelAccountLinkState = "linked" | "not-linked" | "unknown";
 export type ChannelConfigAdapter<ResolvedAccount> = {
   listAccountIds: (cfg: OpenClawConfig) => string[];
   resolveAccount: (cfg: OpenClawConfig, accountId?: string | null) => ResolvedAccount;
-  /** Operational account preparation; preferred over the synchronous compatibility hook. */
   resolveAccountAsync?: (
     cfg: OpenClawConfig,
     accountId?: string | null,
@@ -95,10 +102,18 @@ export type ChannelConfigAdapter<ResolvedAccount> = {
   unconfiguredReason?: (account: ResolvedAccount, cfg: OpenClawConfig) => string;
   unlinkedReason?: (account: ResolvedAccount, cfg: OpenClawConfig) => string;
   describeAccount?: (account: ResolvedAccount, cfg: OpenClawConfig) => ChannelAccountSnapshot;
+  describeAccountAsync?: (
+    account: ResolvedAccount,
+    cfg: OpenClawConfig,
+  ) => Promise<ChannelAccountSnapshot>;
   resolveAllowFrom?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;
   }) => Array<string | number> | undefined;
+  resolveAllowFromAsync?: (params: {
+    cfg: OpenClawConfig;
+    accountId?: string | null;
+  }) => Promise<Array<string | number> | undefined>;
   formatAllowFrom?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;
@@ -190,19 +205,12 @@ export type ChannelGatewayContext<ResolvedAccount = unknown> = {
   account: ResolvedAccount;
   runtime: RuntimeEnv;
   abortSignal: AbortSignal;
-  /** Account-owned timed work; required by the version 2 Gateway adapter. */
   scheduler?: PluginServiceSchedulerV1;
   log?: ChannelLogSink;
   getStatus: () => ChannelAccountSnapshot;
   setStatus: (next: ChannelAccountSnapshot) => void;
-  /** Clear cached outbound directory lookups after the channel accepts newer directory data. */
   invalidateDirectoryCache?: () => void;
-  /**
-   * Host-provided channel helpers for dispatch, routing, sessions, text, media,
-   * command authorization, groups, and pairing. Present when Gateway startup
-   * has a runtime resolver; external plugins must handle its absence.
-   * @since Plugin SDK 2026.2.19
-   */
+  /** @since Plugin SDK 2026.2.19 */
   channelRuntime?: ChannelRuntimeSurface;
 };
 
@@ -213,10 +221,10 @@ export type ChannelGatewayAdapter<ResolvedAccount = unknown> = {
   apiVersion?: 1;
   startAccount?: (ctx: ChannelGatewayContext<ResolvedAccount>) => Promise<unknown>;
   stopAccount?: (ctx: ChannelGatewayContext<ResolvedAccount>) => Promise<void>;
-  /** Keep gateway auth bypass resolution mirrored through a lightweight top-level `gateway-auth-api.ts` artifact. */
   resolveGatewayAuthBypassPaths?: (params: { cfg: OpenClawConfig }) => string[];
   loginWithQrStart?: (params: {
     accountId?: string;
+    assertCredentialPersistenceCurrent?: () => void;
     force?: boolean;
     timeoutMs?: number;
     verbose?: boolean;
@@ -281,7 +289,6 @@ export type ChannelHeartbeatAdapter = {
     threadId?: string | number | null;
     deps?: ChannelHeartbeatDeps;
   }) => Promise<void> | void;
-  /** Optional owned typing: recheck the guard after transport waits and honor cancellation. */
   sendTypingGuarded?: (params: {
     cfg: OpenClawConfig;
     to: string;
@@ -353,6 +360,7 @@ export type ChannelCommandAdapter = {
   nativeCommandsAutoEnabled?: boolean;
   nativeSkillsAutoEnabled?: boolean;
   preferSenderE164ForCommands?: boolean;
+  resolveOwnerComparisonKey?: (identity: string) => string | undefined;
   resolveNativeCommandName?: (params: {
     commandKey: string;
     defaultName: string;
@@ -363,7 +371,7 @@ export type ChannelCommandAdapter = {
     agentId?: string;
   }) => ReplyPayload["channelData"] | null;
   buildModelsMenuChannelData?: (params: {
-    providers: Array<{ id: string; count: number }>;
+    providers: Array<{ id: string; name?: string; count: number }>;
   }) => ReplyPayload["channelData"] | null;
   buildModelsProviderChannelData?: NonNullable<ChannelCommandAdapter["buildModelsMenuChannelData"]>;
   buildModelsAddProviderChannelData?: (params: {
@@ -385,7 +393,6 @@ export type ChannelDoctorConfigMutation = {
   config: OpenClawConfig;
   changes: string[];
   warnings?: string[];
-  /** null defers environment-dependent eligibility; an undefined account ID selects the root. */
   historicalWebhookAccountIds?: readonly (string | undefined)[] | null;
 };
 
@@ -422,6 +429,8 @@ export type ChannelDoctorAdapter = {
     cfg: OpenClawConfig;
   }) => string[] | Promise<string[]>;
   repairConfig?: (params: {
+    /** Collect an operator-entered value during interactive repair only. */
+    requestText?: (message: string) => Promise<string | undefined>;
     cfg: OpenClawConfig;
     doctorFixCommand: string;
     env?: NodeJS.ProcessEnv;
@@ -483,7 +492,10 @@ type ChannelApprovalForwardingFallbackParams = {
   request: ExecApprovalRequest | PluginApprovalRequest | SystemAgentApprovalRequest;
 };
 
-export type { ChannelApprovalNativeAdapter } from "./approval-native.types.js";
+export type {
+  ChannelApprovalNativeAdapter,
+  ChannelApprovalNativeAdapterAsync,
+} from "./approval-native.types.js";
 
 type ChannelApprovalRenderHandlers<Request, Resolved> = {
   buildPendingPayload?: (params: {
@@ -502,42 +514,49 @@ type ChannelApprovalRenderHandlers<Request, Resolved> = {
 export type ChannelApprovalAdapter = {
   delivery?: {
     hasConfiguredDmRoute?: (params: { cfg: OpenClawConfig }) => boolean;
-    /** Deny a fallback that cannot satisfy this request's reviewer policy, even without a native handler. */
+    hasConfiguredDmRouteAsync?: (params: { cfg: OpenClawConfig }) => Promise<boolean>;
     shouldBlockForwardingFallback?: (params: ChannelApprovalForwardingFallbackParams) => boolean;
     shouldSuppressForwardingFallback?: (params: ChannelApprovalForwardingFallbackParams) => boolean;
+    shouldSuppressForwardingFallbackAsync?: (
+      params: ChannelApprovalForwardingFallbackParams,
+    ) => Promise<boolean>;
   };
   nativeRuntime?: ChannelApprovalNativeRuntimeAdapter;
+  nativeRuntimeAsync?: ChannelApprovalNativeRuntimeAdapterAsync;
   render?: {
     exec?: ChannelApprovalRenderHandlers<ExecApprovalRequest, ExecApprovalResolved>;
     plugin?: ChannelApprovalRenderHandlers<PluginApprovalRequest, PluginApprovalResolved>;
   };
   native?: ChannelApprovalNativeAdapter;
+  nativeAsync?: ChannelApprovalNativeAdapterAsync;
   describeExecApprovalSetup?: (params: {
     channel: string;
     channelLabel: string;
     accountId?: string;
   }) => string | null | undefined;
-  describePluginApprovalSetup?: (params: {
-    channel: string;
-    channelLabel: string;
-    accountId?: string;
-  }) => string | null | undefined;
+  describePluginApprovalSetup?: NonNullable<ChannelApprovalAdapter["describeExecApprovalSetup"]>;
 };
 
 export type ChannelApprovalCapability = ChannelApprovalAdapter & {
-  /** Confirms that this channel enforces configured plugin reviewer lists for routing and decisions. */
   supportsScopedPluginApprovalApprovers?: true;
+  /** @deprecated Prefer authorizeActorActionAsync for worker-owned approval routing. */
   authorizeActorAction?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;
     senderId?: string | null;
     action: "approve";
     approvalKind: ChannelApprovalKind;
+    conversationId?: string;
     request?: ExecApprovalRequest | PluginApprovalRequest | SystemAgentApprovalRequest;
   }) => {
     authorized: boolean;
     reason?: string;
   };
+  authorizeActorActionAsync?: (
+    params: Parameters<NonNullable<ChannelApprovalCapability["authorizeActorAction"]>>[0] & {
+      sessionDelivery?: Pick<SessionEntry, "sessionId" | "updatedAt" | "delivery"> | null;
+    },
+  ) => Promise<ReturnType<NonNullable<ChannelApprovalCapability["authorizeActorAction"]>>>;
   resolveReviewerSenderId?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;
@@ -549,15 +568,23 @@ export type ChannelApprovalCapability = ChannelApprovalAdapter & {
     accountId?: string | null;
     action: "approve";
     approvalKind?: ChannelApprovalKind;
-    /** Exact pending plugin request when route availability depends on its selected tool. */
     request?: PluginApprovalRequest;
   }) => ChannelActionAvailabilityState;
-  /** Exec-native client availability for the initiating surface; distinct from same-chat auth. */
+  getActionAvailabilityStateAsync?: (
+    params: Parameters<NonNullable<ChannelApprovalCapability["getActionAvailabilityState"]>>[0] & {
+      sessionDelivery?: Pick<SessionEntry, "sessionId" | "updatedAt" | "delivery"> | null;
+    },
+  ) => Promise<ChannelActionAvailabilityState>;
   getExecInitiatingSurfaceState?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;
     action: "approve";
   }) => ChannelActionAvailabilityState;
+  getExecInitiatingSurfaceStateAsync?: (params: {
+    cfg: OpenClawConfig;
+    accountId?: string | null;
+    action: "approve";
+  }) => Promise<ChannelActionAvailabilityState>;
   resolveApproveCommandBehavior?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;
@@ -650,6 +677,12 @@ type ChannelSecurityDmRouteContext<ResolvedAccount> = ChannelSecurityContext<Res
 };
 
 export type ChannelSecurityAdapter<ResolvedAccount = unknown> = {
+  resolveOpenGroupAccess?: (
+    ctx: ChannelSecurityContext<ResolvedAccount>,
+  ) => { detail: string; remediation: string } | null;
+  resolveDirectToolPolicy?: (
+    ctx: ChannelDirectToolPolicyContext,
+  ) => GroupToolPolicyConfig | undefined;
   applyConfigFixes?: (params: {
     cfg: OpenClawConfig;
     env: NodeJS.ProcessEnv;
@@ -657,6 +690,9 @@ export type ChannelSecurityAdapter<ResolvedAccount = unknown> = {
   resolveDmPolicy?: (
     ctx: ChannelSecurityContext<ResolvedAccount>,
   ) => ChannelSecurityDmPolicy | null;
+  resolveDmPolicyAsync?: (
+    ctx: ChannelSecurityContext<ResolvedAccount>,
+  ) => Promise<ChannelSecurityDmPolicy | null>;
   dmRouting?: {
     resolveDmScope?: (ctx: ChannelSecurityDmRouteContext<ResolvedAccount>) => DmScope | undefined;
     resolveDmRoute?: (

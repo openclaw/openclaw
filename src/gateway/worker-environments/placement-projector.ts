@@ -7,16 +7,20 @@ import type {
   SessionPlacementWorkerRuntimeInstall,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
-import type { WorkerPlacementMoveIntent } from "./placement-move-intent.js";
+import type { WorkerPlacementMoveIntent } from "./placement-move-intent.types.js";
 import type { WorkerEnvironmentPlacementFacts } from "./placement-read-projection.types.js";
 import type { WorkerSessionPlacementRecord } from "./placement-record.js";
 import type { WorkerSessionPlacementStore } from "./placement-store.js";
+import { isWorkerEnvironmentAttachedTo } from "./placement-target.js";
 import type { WorkerEnvironmentServiceContract } from "./service-contract.js";
 
 export type WorkerSessionPlacementReader = Pick<WorkerSessionPlacementStore, "getMany"> &
   Partial<
     Pick<
       WorkerSessionPlacementStore,
+      | "listAsync"
+      | "getManyAsync"
+      | "prepareSessionPlacement"
       | "prepareRuntimeRefresh"
       | "getWorkspaceResultReconcilingSessionIds"
       | "getWorkspaceResultReconcilingSessionIdsAsync"
@@ -50,7 +54,6 @@ export type WorkerPlacementRuntimeInstallReader = {
   version(): number;
 };
 
-// Structural so the projector does not import the installer module (import cycle).
 type WorkerRuntimeInstallObservation = SessionPlacementWorkerRuntimeInstall & {
   bundleHash: string;
 };
@@ -117,9 +120,6 @@ export function readWorkerPlacementIdentity(
   if (!environment) {
     return undefined;
   }
-  // Epochs correlate instances even when an environment id is reused. Matching terminal
-  // environments retain accurate runner provenance; only pre-epoch dispatch states may
-  // expose identity without an epoch, never terminal placements that retained none.
   const correlated =
     record.activeOwnerEpoch !== null
       ? environment.ownerEpoch === record.activeOwnerEpoch
@@ -166,10 +166,7 @@ export function createWorkerPlacementRunnerAvailabilityReader(params: {
         : preparedEnvironment;
     if (
       environment?.providerId !== DEVICE_WORKER_PROVIDER_ID ||
-      environment.state !== "attached" ||
-      environment.ownerEpoch !== record.activeOwnerEpoch ||
-      environment.attachedSessionIds.length !== 1 ||
-      environment.attachedSessionIds[0] !== record.sessionId ||
+      !isWorkerEnvironmentAttachedTo(environment, record) ||
       !environment.nodeDeviceId
     ) {
       return undefined;
@@ -195,11 +192,19 @@ export function projectWorkerPlacementMove(
   return {
     target: intent.target,
     updatedAtMs: intent.updatedAtMs,
-    ...(intent.lastError ? { error: intent.lastError } : {}),
+    ...(intent.lastError
+      ? {
+          error: intent.lastError,
+          retry: {
+            expected: { ...intent.source },
+            target: { ...intent.target },
+            ...(intent.abandonSource ? { abandonSource: true as const } : {}),
+          },
+        }
+      : {}),
   };
 }
 
-/** Removes gateway-only identity and turn-claim fields from the operator projection. */
 export function projectWorkerSessionPlacement(
   record: WorkerSessionPlacementRecord,
   diskSpace?: SessionPlacementDiskSpace,
@@ -208,7 +213,10 @@ export function projectWorkerSessionPlacement(
   failedRecoveryAction?: "restart" | "stop-first",
   workspaceResultReconciling = false,
   retryOnSend = false,
-  options: { workerRuntimeInstall?: SessionPlacementWorkerRuntimeInstall } = {},
+  options: {
+    workerRuntimeInstall?: SessionPlacementWorkerRuntimeInstall;
+    startStatus?: import("../../../packages/gateway-protocol/src/schema/environments.js").WorkerEnvironmentStartStatus;
+  } = {},
 ): SessionPlacement {
   const { inference, ...provenance } = identity ?? {};
   const timing = {
@@ -230,6 +238,7 @@ export function projectWorkerSessionPlacement(
       ...worker,
       ...(record.environmentId ? { environmentId: record.environmentId } : {}),
       ...workerRuntimeInstall,
+      ...(options.startStatus ? { startStatus: options.startStatus } : {}),
     };
   }
   const progress = {

@@ -1,29 +1,32 @@
-// Imported by agent.test.ts to keep its mocked suite in one Vitest module graph.
 import fs from "node:fs/promises";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
-import type { CronCreatorAuthorityCapability } from "../../agents/cron-creator-authority-context.js";
 import {
-  createAgentRunDirectAbortError,
+  createAgentRunDirectAbortError as directAbortError,
   createAgentRunRestartAbortError,
   isAgentRunDirectAbortReason,
   isAgentRunRestartAbortReason,
 } from "../../agents/run-termination.js";
+import { cancelSessionEffectHandoff } from "../../sessions/session-controller.lifecycle-observation.js";
 import {
-  beginSessionWorkAdmission,
-  cancelSessionWorkAdmissionHandoff,
-  interruptSessionWorkAdmissions,
-  runExclusiveSessionLifecycleMutation,
-} from "../../sessions/session-lifecycle-admission.js";
+  beginSessionEffect,
+  interruptSessionControllerEffects,
+  runSessionMutation,
+} from "../../sessions/session-controller.lifecycle.js";
+import {
+  getReservedRpcSourceInput,
+  requestRpcSourceCancellation,
+} from "../../sessions/session-controller.rpc-sources.js";
+import { rpcSourceTesting } from "../../sessions/session-lifecycle-admission.test-support.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
+import type { CronCreatorAuthorityCapability } from "../cron-creator-authority-grant.types.js";
+import { addressedSessionParams } from "./agent.session-fixtures.test-support.js";
 import {
   getAgentTestMocks,
   makeContext,
-  type AgentHandlerArgs,
   type AgentParams,
-  type AgentCommandCall,
   setDateOnlyFakeClockActive,
   waitForAssertion,
   requireValue,
@@ -33,6 +36,7 @@ import {
   expectRespondError,
   flushScheduledDispatchStep,
   mockMainSessionEntry,
+  mockSuccessfulAgentCommand,
   buildExistingMainStoreEntry,
   useTestStateDir,
   primeMainAgentRun,
@@ -40,15 +44,76 @@ import {
   runMainAgentAndCaptureEntry,
   backendGatewayClient,
   operatorWriteCliClient,
+  localOwnerCliClient,
   waitForAgentCommandCall,
   waitForAgentCommandCallAfter,
   invokeAgent,
+  mainAgentParams,
+  observeAgentLifecycleAdmission,
   describe0AfterEach0,
 } from "./agent.test-harness.js";
+import { getAgentTestStorePath } from "./agent.user-turn-recorder.test-support.js";
 import { handleChatAbortRequest } from "./chat-abort-handler.js";
+import { bindGatewayRequestHandlerMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestContext } from "./types.js";
 
 const mocks = getAgentTestMocks();
+
+async function holdMainSessionMutation(sessionKey: string) {
+  let releaseMutation = () => {};
+  const { promise: mutationStarted, resolve: markMutationStarted } = createDeferredCore();
+  const mutation = runSessionMutation({
+    policy: "wait",
+    scope: getAgentTestStorePath(),
+    identities: [sessionKey, "existing-session-id"],
+    run: async () => {
+      markMutationStarted();
+      await new Promise<void>((release) => {
+        releaseMutation = release;
+      });
+    },
+  });
+  await mutationStarted;
+  return { mutation, releaseMutation };
+}
+
+function createVisionAgentContext(root: string): GatewayRequestContext {
+  useTestStateDir(root);
+  mockMainSessionEntry({
+    sessionId: "existing-session-id",
+    model: "vision-model",
+    modelProvider: "test",
+    modelOverride: "vision-model",
+    modelOverrideSource: "user",
+    providerOverride: "test",
+  });
+  mocks.updateSessionStore.mockResolvedValue(undefined);
+  mockSuccessfulAgentCommand();
+  return {
+    ...makeContext(),
+    loadGatewayModelCatalog: vi.fn<GatewayRequestContext["loadGatewayModelCatalog"]>(async () => [
+      {
+        id: "vision-model",
+        name: "vision-model",
+        provider: "test",
+        input: ["image"],
+      },
+    ]),
+  };
+}
+
+async function writeTerminalMainTranscript(root: string, sessionFile: string, now: number) {
+  const sessionsDir = `${root}/sessions`;
+  await fs.mkdir(sessionsDir, { recursive: true });
+  const transcriptPath = `${sessionsDir}/${sessionFile}`;
+  await fs.writeFile(
+    transcriptPath,
+    `${JSON.stringify({ type: "session", id: "terminal-main-session" })}\n`,
+    "utf8",
+  );
+  await fs.utimes(transcriptPath, new Date(now - 1_000), new Date(now - 1_000));
+  return sessionsDir;
+}
 
 describe("gateway agent handler", () => {
   const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-gateway-agent-base-");
@@ -139,8 +204,7 @@ describe("gateway agent handler", () => {
 
     await runMainAgent("hi", "idem-maintenance-config");
 
-    const updateOptions = mocks.updateSessionStore.mock.calls.at(-1)?.[2];
-    expect(updateOptions).toMatchObject({
+    expect(mocks.updateSessionStore.mock.calls.at(-1)?.[2]).toMatchObject({
       takeCacheOwnership: true,
       maintenanceConfig: {
         mode: "enforce",
@@ -153,28 +217,18 @@ describe("gateway agent handler", () => {
     const runId = "direct-agent-cron-authority";
     let capability: CronCreatorAuthorityCapability | undefined;
     primeMainAgentRun();
-    mocks.agentCommand.mockImplementation(async (opts: AgentCommandCall) => {
-      capability = opts.cronCreatorAuthorityCapability as
-        | CronCreatorAuthorityCapability
-        | undefined;
+    mocks.agentCommand.mockImplementation(async (opts) => {
+      capability = opts.cronCreatorAuthorityCapability;
       expect(capability).toMatchObject({ active: true, runId });
-      return { payloads: [{ text: "ok" }], meta: { durationMs: 100 } };
+      return {
+        payloads: [{ text: "ok" }],
+        meta: { durationMs: 100, terminalReply: { disposition: "visible", text: "ok" } },
+      };
     });
 
-    await invokeAgent(
-      {
-        message: "create an automation",
-        agentId: "main",
-        sessionKey: "agent:main:main",
-        idempotencyKey: runId,
-      },
-      {
-        client: {
-          ...operatorWriteCliClient(["operator.admin"]),
-          internal: { isLocalClient: true },
-        } as AgentHandlerArgs["client"],
-      },
-    );
+    await invokeAgent(mainAgentParams("create an automation", runId), {
+      client: localOwnerCliClient(),
+    });
 
     await waitForAssertion(() => expect(capability?.active).toBe(false));
   });
@@ -192,7 +246,7 @@ describe("gateway agent handler", () => {
     });
     mocks.loadSessionEntry.mockReturnValue({
       cfg: mocks.loadConfigReturn,
-      storePath: "/tmp/sessions.json",
+      storePath: getAgentTestStorePath(),
       entry: { sessionId: "recipient-session", updatedAt: Date.now() },
       canonicalKey: sessionKey,
     });
@@ -205,10 +259,7 @@ describe("gateway agent handler", () => {
       persistedEntry = store[sessionKey];
       return result;
     });
-    mocks.agentCommand.mockResolvedValue({
-      payloads: [{ text: "ok" }],
-      meta: { durationMs: 100 },
-    });
+    mockSuccessfulAgentCommand();
 
     await invokeAgent({
       message: "hi",
@@ -227,13 +278,7 @@ describe("gateway agent handler", () => {
       accountId: undefined,
       threadId: "topic-42",
     });
-    const call = await waitForAgentCommandCall<{
-      sessionKey?: string;
-      channel?: string;
-      to?: string;
-      accountId?: string;
-      threadId?: string;
-    }>();
+    const call = await waitForAgentCommandCall();
     expect(call.sessionKey).toBe(sessionKey);
     expect(call).toMatchObject({
       channel: "whatsapp",
@@ -261,7 +306,7 @@ describe("gateway agent handler", () => {
       mocks.resolveExplicitAgentSessionKey.mockReturnValue(sessionKey);
       mocks.loadSessionEntry.mockReturnValue({
         cfg: {},
-        storePath: "/tmp/sessions.json",
+        storePath: getAgentTestStorePath(),
         entry: { sessionId: "ops-main", updatedAt: Date.now() },
         canonicalKey: sessionKey,
       });
@@ -271,10 +316,7 @@ describe("gateway agent handler", () => {
             [sessionKey]: { sessionId: "ops-main", updatedAt: Date.now() },
           }),
       );
-      mocks.agentCommand.mockResolvedValue({
-        payloads: [{ text: "ok" }],
-        meta: { durationMs: 100 },
-      });
+      mockSuccessfulAgentCommand();
 
       await invokeAgent({
         message: "hi",
@@ -285,7 +327,7 @@ describe("gateway agent handler", () => {
       });
 
       expect(mocks.resolveAgentExplicitRecipientSession).not.toHaveBeenCalled();
-      const call = await waitForAgentCommandCall<{ sessionKey?: string }>();
+      const call = await waitForAgentCommandCall();
       expect(call.sessionKey).toBe(sessionKey);
     },
   );
@@ -301,7 +343,7 @@ describe("gateway agent handler", () => {
     mocks.resolveAgentExplicitRecipientSession.mockReturnValue(routePending);
     mocks.loadSessionEntry.mockReturnValue({
       cfg: mocks.loadConfigReturn,
-      storePath: "/tmp/sessions.json",
+      storePath: getAgentTestStorePath(),
       entry: { sessionId: "recipient-session", updatedAt: Date.now() },
       canonicalKey: sessionKey,
     });
@@ -311,10 +353,7 @@ describe("gateway agent handler", () => {
           [sessionKey]: { sessionId: "recipient-session", updatedAt: Date.now() },
         }),
     );
-    mocks.agentCommand.mockResolvedValue({
-      payloads: [{ text: "ok" }],
-      meta: { durationMs: 100 },
-    });
+    mockSuccessfulAgentCommand();
 
     const context = makeContext();
     const request = {
@@ -367,7 +406,7 @@ describe("gateway agent handler", () => {
     mocks.resolveAgentExplicitRecipientSession.mockReturnValue(routePending);
     mocks.loadSessionEntry.mockReturnValue({
       cfg: mocks.loadConfigReturn,
-      storePath: "/tmp/sessions.json",
+      storePath: getAgentTestStorePath(),
       entry: { sessionId: "recipient-session", updatedAt: Date.now() },
       canonicalKey: sessionKey,
     });
@@ -379,7 +418,7 @@ describe("gateway agent handler", () => {
     );
     mocks.agentCommand.mockClear();
     const context = makeContext();
-    const ownerClient = { connId: "owner-conn" } as AgentHandlerArgs["client"];
+    const ownerClient = { ...operatorWriteCliClient(), connId: "owner-conn" };
     const pending = invokeAgent(
       {
         message: "hi",
@@ -390,41 +429,104 @@ describe("gateway agent handler", () => {
       },
       { context, client: ownerClient, reqId: runId, flushDispatch: false },
     );
-    await waitForAssertion(() => {
+    try {
+      await waitForAssertion(() => {
+        expectRecordFields(context.dedupe.get(`agent:${runId}`)?.payload, {
+          runId,
+          agentId: "ops",
+          status: "accepted",
+        });
+      });
+      expect(context.dedupe.get(`agent:${runId}`)?.payload).not.toHaveProperty("sessionKey");
+
+      const source = requireValue(getReservedRpcSourceInput(runId), "expected routing source");
+      expect(source.target).toBeUndefined();
+      let sourceSettled = false;
+      void source.settlement.promise.then(() => {
+        sourceSettled = true;
+      });
+      const abortRespond = vi.fn();
+      const abortOptions: Parameters<typeof handleChatAbortRequest>[0] = {
+        params: { sessionKey: "agent:ops:main", runId },
+        respond: abortRespond,
+        context,
+        req: { type: "req", id: "abort-recipient-route", method: "chat.abort" },
+        client: ownerClient,
+        isWebchatConnect: () => false,
+      };
+      for (const denial of [
+        {
+          sessionKey: "agent:ops:main",
+          client: { ...ownerClient, connId: "another-connection" },
+          message: "unauthorized",
+        },
+        {
+          sessionKey: "agent:main:main",
+          client: ownerClient,
+          message: "runId does not match agentId",
+        },
+      ]) {
+        const denied = vi.fn();
+        await handleChatAbortRequest({
+          ...abortOptions,
+          params: { sessionKey: denial.sessionKey, runId },
+          client: denial.client,
+          respond: denied,
+        });
+        expectRespondError(denied, { code: ErrorCodes.INVALID_REQUEST, message: denial.message });
+      }
+      const narrowRespond = vi.fn();
+      const narrowOptions = {
+        ...abortOptions,
+        respond: narrowRespond,
+        sessionMutationAuthorization: {
+          admittedTarget: {
+            agentId: "ops",
+            sessionKey: "agent:ops:main",
+            sessionId: "placeholder-main",
+          },
+          assertCurrent() {},
+          assertTargetCurrent() {},
+        },
+      };
+      bindGatewayRequestHandlerMutationAuthority(
+        narrowOptions,
+        narrowOptions,
+        undefined,
+        "operator.sessions.write",
+      );
+      await handleChatAbortRequest(narrowOptions);
+      expectRespondError(narrowRespond, {
+        code: ErrorCodes.INVALID_REQUEST,
+        message: "runId does not match session incarnation",
+      });
+      expect(source.abortSignal.aborted).toBe(false);
+      expectRecordFields(context.dedupe.get(`agent:${runId}`)?.payload, { status: "accepted" });
+
+      await handleChatAbortRequest(abortOptions);
+      expectRecordFields(mockCallArg(abortRespond, 0, 1), {
+        aborted: true,
+        runIds: [runId],
+      });
       expectRecordFields(context.dedupe.get(`agent:${runId}`)?.payload, {
         runId,
-        agentId: "ops",
-        status: "accepted",
+        status: "timeout",
+        stopReason: "rpc",
       });
-    });
-    expect(context.dedupe.get(`agent:${runId}`)?.payload).not.toHaveProperty("sessionKey");
+      expect(context.dedupe.get(`agent:${runId}`)?.payload).not.toHaveProperty("sessionKey");
 
-    const abortRespond = vi.fn();
-    await handleChatAbortRequest({
-      params: { sessionKey: "agent:ops:main", runId },
-      respond: abortRespond as never,
-      context,
-      req: { type: "req", id: "abort-recipient-route", method: "chat.abort" },
-      client: ownerClient,
-      isWebchatConnect: () => false,
-    });
+      expect(source.abortSignal.aborted).toBe(true);
+      expect(sourceSettled).toBe(false);
+      finishRoute({ sessionKey });
+      await pending;
+      await source.settlement.promise;
+      await flushScheduledDispatchStep();
 
-    expectRecordFields(mockCallArg(abortRespond, 0, 1), {
-      aborted: true,
-      runIds: [runId],
-    });
-    expectRecordFields(context.dedupe.get(`agent:${runId}`)?.payload, {
-      runId,
-      status: "timeout",
-      stopReason: "rpc",
-    });
-    expect(context.dedupe.get(`agent:${runId}`)?.payload).not.toHaveProperty("sessionKey");
-
-    finishRoute({ sessionKey });
-    await pending;
-    await flushScheduledDispatchStep();
-
-    expect(mocks.agentCommand).not.toHaveBeenCalled();
+      expect(mocks.agentCommand).not.toHaveBeenCalled();
+    } finally {
+      finishRoute({ sessionKey });
+      await pending;
+    }
   });
 
   it("clears pending dedupe when explicit recipient session routing fails", async () => {
@@ -482,22 +584,24 @@ describe("gateway agent handler", () => {
       state: "archived",
       entry: { archivedAt: 1 },
       reason: "is archived. Restore it before starting new work.",
+      retryable: false,
     },
     {
       state: "project preparation",
       entry: { pendingProjectGitUrl: "https://github.com/openclaw/openclaw.git" },
       reason: "workspace is not ready. Wait for setup to finish or retry in chat.",
+      retryable: true,
     },
   ])(
     "clears pending dedupe when the routed recipient session awaits $state",
-    async ({ entry, reason }) => {
+    async ({ entry, reason, retryable }) => {
       const sessionKey = "agent:ops:whatsapp:direct:+15551234567";
       const runId = "recipient-session-route-archived";
       mocks.listAgentIds.mockReturnValue(["main", "ops"]);
       mocks.resolveAgentExplicitRecipientSession.mockResolvedValue({ sessionKey });
       mocks.loadSessionEntry.mockReturnValue({
         cfg: {},
-        storePath: "/tmp/sessions.json",
+        storePath: getAgentTestStorePath(),
         entry: { sessionId: "recipient-session", updatedAt: 1, ...entry },
         canonicalKey: sessionKey,
       });
@@ -516,9 +620,7 @@ describe("gateway agent handler", () => {
         { context, respond, reqId: runId, flushDispatch: false },
       );
 
-      expectRespondError(respond, {
-        message: `Session "${sessionKey}" ${reason}`,
-      });
+      expectRespondError(respond, { message: `Session "${sessionKey}" ${reason}`, retryable });
       expect(context.dedupe.has(`agent:${runId}`)).toBe(false);
       expect(mocks.agentCommand).not.toHaveBeenCalled();
     },
@@ -529,7 +631,7 @@ describe("gateway agent handler", () => {
     const runId = "agent-harness-reserved";
     mocks.loadSessionEntry.mockReturnValue({
       cfg: {},
-      storePath: "/tmp/sessions.json",
+      storePath: getAgentTestStorePath(),
       entry: undefined,
       canonicalKey: sessionKey,
     });
@@ -537,15 +639,12 @@ describe("gateway agent handler", () => {
     const context = makeContext();
     const respond = vi.fn();
 
-    await invokeAgent(
-      {
-        message: "claim reserved session",
-        agentId: "main",
-        sessionKey,
-        idempotencyKey: runId,
-      },
-      { context, respond, reqId: runId, flushDispatch: false },
-    );
+    await invokeAgent(addressedSessionParams("claim reserved session", "main", sessionKey, runId), {
+      context,
+      respond,
+      reqId: runId,
+      flushDispatch: false,
+    });
 
     expectRespondError(respond, {
       code: ErrorCodes.INVALID_REQUEST,
@@ -561,7 +660,7 @@ describe("gateway agent handler", () => {
       const runId = "agent-harness-session-id-rotation";
       mocks.loadSessionEntry.mockReturnValue({
         cfg: {},
-        storePath: "/tmp/sessions.json",
+        storePath: getAgentTestStorePath(),
         entry: {
           agentHarnessId: "codex",
           modelSelectionLocked: true,
@@ -600,7 +699,7 @@ describe("gateway agent handler", () => {
     const runId = "agent-harness-model-run";
     mocks.loadSessionEntry.mockReturnValue({
       cfg: {},
-      storePath: "/tmp/sessions.json",
+      storePath: getAgentTestStorePath(),
       entry: {
         agentHarnessId: "codex",
         modelSelectionLocked: true,
@@ -636,7 +735,7 @@ describe("gateway agent handler", () => {
     const runId = "legacy-harness-model-run";
     mocks.loadSessionEntry.mockReturnValue({
       cfg: {},
-      storePath: "/tmp/sessions.json",
+      storePath: getAgentTestStorePath(),
       entry: {
         agentHarnessId: "codex",
         modelSelectionLocked: false,
@@ -706,15 +805,11 @@ describe("gateway agent handler", () => {
       }));
       mocks.stageSessionPendingInput.mockRejectedValueOnce(inputError);
       const respond = vi.fn(() => order.push("response"));
-      const outcome = invokeAgent(
-        {
-          message: "persist this input",
-          agentId: "main",
-          sessionKey: "agent:main:main",
-          idempotencyKey: runId,
-        },
-        { context, respond, flushDispatch: false },
-      ).then(
+      const outcome = invokeAgent(mainAgentParams("persist this input", runId), {
+        context,
+        respond,
+        flushDispatch: false,
+      }).then(
         () => undefined,
         (error: unknown) => error,
       );
@@ -737,7 +832,7 @@ describe("gateway agent handler", () => {
           [false, undefined, { code: ErrorCodes.UNAVAILABLE, message: inputError.message }],
         ]);
         expect(mocks.agentCommand).not.toHaveBeenCalled();
-        expect(context.chatAbortControllers.has(runId)).toBe(false);
+        expect(rpcSourceTesting.has(runId)).toBe(false);
         expect(context.dedupe.has(`agent:${runId}`)).toBe(false);
       } finally {
         releaseCleanup.resolve();
@@ -752,13 +847,7 @@ describe("gateway agent handler", () => {
 
     await runMainAgent("persist me", "idem-user-turn-recorder");
 
-    const call = await waitForAgentCommandCall<
-      AgentCommandCall & {
-        userTurnTranscriptRecorder?: {
-          persistApproved: () => Promise<unknown>;
-        };
-      }
-    >();
+    const call = await waitForAgentCommandCall();
     expect(call.userTurnTranscriptRecorder).toEqual(
       expect.objectContaining({
         persistApproved: expect.any(Function),
@@ -770,25 +859,15 @@ describe("gateway agent handler", () => {
   it("attributes gateway agent prompts to the authenticated connection user", async () => {
     primeMainAgentRun();
 
-    await invokeAgent(
-      {
-        message: "persist me",
-        agentId: "main",
-        sessionKey: "agent:main:main",
-        idempotencyKey: "idem-attributed-user-turn-recorder",
+    await invokeAgent(mainAgentParams("persist me", "idem-attributed-user-turn-recorder"), {
+      reqId: "idem-attributed-user-turn-recorder",
+      client: {
+        ...requireValue(operatorWriteCliClient(), "expected operator client"),
+        authenticatedUserId: "alice@example.com",
       },
-      {
-        reqId: "idem-attributed-user-turn-recorder",
-        client: {
-          ...requireValue(operatorWriteCliClient(), "expected operator client"),
-          authenticatedUserId: "alice@example.com",
-        },
-      },
-    );
+    });
 
-    const call = await waitForAgentCommandCall<
-      AgentCommandCall & { userTurnTranscriptRecorder?: { message?: unknown } }
-    >();
+    const call = await waitForAgentCommandCall();
     expect(call.userTurnTranscriptRecorder?.message).toMatchObject({
       role: "user",
       content: "persist me",
@@ -796,75 +875,11 @@ describe("gateway agent handler", () => {
     });
   });
 
-  it("dispatches with the session id reloaded during lifecycle admission", async () => {
-    const sessionKey = "agent:main:main";
-    const initialSessionId = "session-before-reset";
-    const admittedSessionId = "session-after-reset";
-    let currentSessionId = initialSessionId;
-    mocks.loadSessionEntry.mockImplementation(() => ({
-      cfg: {},
-      storePath: "/tmp/sessions.json",
-      entry: { sessionId: currentSessionId, updatedAt: Date.now() },
-      canonicalKey: sessionKey,
-    }));
-    mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
-      const result = await updater({
-        [sessionKey]: { sessionId: initialSessionId, updatedAt: Date.now() },
-      });
-      currentSessionId = admittedSessionId;
-      return result;
-    });
-    mocks.agentCommand.mockResolvedValue({
-      payloads: [{ text: "ok" }],
-      meta: { durationMs: 100 },
-    });
-
-    await runMainAgent("hi", "idem-reset-before-admission");
-
-    const call = await waitForAgentCommandCall<{ sessionId?: string }>();
-    expect(call.sessionId).toBe(admittedSessionId);
-  });
-
-  it("does not recreate a session deleted before lifecycle admission", async () => {
-    const sessionKey = "agent:main:main";
-    let deleted = false;
-    mocks.loadSessionEntry.mockImplementation(() => ({
-      cfg: {},
-      storePath: "/tmp/sessions.json",
-      entry: deleted ? undefined : { sessionId: "session-before-delete", updatedAt: Date.now() },
-      canonicalKey: sessionKey,
-    }));
-    mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
-      const result = await updater({
-        [sessionKey]: { sessionId: "session-before-delete", updatedAt: Date.now() },
-      });
-      deleted = true;
-      return result;
-    });
-    mocks.agentCommand.mockClear();
-    const respond = vi.fn();
-
-    await invokeAgent(
-      {
-        message: "do not recreate the deleted session",
-        agentId: "main",
-        sessionKey,
-        idempotencyKey: "idem-deleted-before-admission",
-      },
-      { respond, reqId: "idem-deleted-before-admission" },
-    );
-
-    expectRespondError(respond, {
-      message: `Session "${sessionKey}" was deleted while starting work. Retry.`,
-    });
-    expect(mocks.agentCommand).not.toHaveBeenCalled();
-  });
-
   it("does not recreate a session deleted before its initial store touch", async () => {
     const sessionKey = "agent:main:main";
     mocks.loadSessionEntry.mockImplementation(() => ({
       cfg: {},
-      storePath: "/tmp/sessions.json",
+      storePath: getAgentTestStorePath(),
       entry: { sessionId: "session-before-delete", updatedAt: Date.now() },
       canonicalKey: sessionKey,
     }));
@@ -873,46 +888,13 @@ describe("gateway agent handler", () => {
     const respond = vi.fn();
 
     await invokeAgent(
-      {
-        message: "do not recreate the deleted session",
-        agentId: "main",
+      addressedSessionParams(
+        "do not recreate the deleted session",
+        "main",
         sessionKey,
-        idempotencyKey: "idem-deleted-before-touch",
-      },
+        "idem-deleted-before-touch",
+      ),
       { respond, reqId: "idem-deleted-before-touch" },
-    );
-
-    expectRespondError(respond, {
-      message: `Session "${sessionKey}" was deleted while starting work. Retry.`,
-    });
-    expect(mocks.agentCommand).not.toHaveBeenCalled();
-  });
-
-  it("does not recreate a newly touched session deleted before lifecycle admission", async () => {
-    const sessionKey = "agent:main:slack:group:new-session";
-    let storedEntry: Record<string, unknown> | undefined;
-    mocks.loadSessionEntry.mockImplementation(() => ({
-      cfg: {},
-      storePath: "/tmp/sessions.json",
-      entry: storedEntry,
-      canonicalKey: sessionKey,
-    }));
-    mocks.updateSessionStore.mockImplementation(async (_path, updater) => {
-      const result = await updater({});
-      storedEntry = undefined;
-      return result;
-    });
-    mocks.agentCommand.mockClear();
-    const respond = vi.fn();
-
-    await invokeAgent(
-      {
-        message: "do not revive the newly deleted session",
-        agentId: "main",
-        sessionKey,
-        idempotencyKey: "idem-new-session-deleted-before-admission",
-      },
-      { respond, reqId: "idem-new-session-deleted-before-admission" },
     );
 
     expectRespondError(respond, {
@@ -927,56 +909,64 @@ describe("gateway agent handler", () => {
     mocks.updateSessionStore.mockClear();
     const sessionKey = "agent:main:main";
     const runId = "idem-abort-during-admission";
-    let releaseMutation = () => {};
-    const { promise: mutationStarted, resolve: markMutationStarted } = createDeferredCore();
-    const mutation = runExclusiveSessionLifecycleMutation("patch", {
-      scope: "/tmp/sessions.json",
-      identities: [sessionKey, "existing-session-id"],
-      run: async () => {
-        markMutationStarted();
-        await new Promise<void>((release) => {
-          releaseMutation = release;
-        });
-      },
-    });
-    await mutationStarted;
+    const { mutation, releaseMutation } = await holdMainSessionMutation(sessionKey);
     const context = makeContext();
     const respond = vi.fn();
+    const admission = await observeAgentLifecycleAdmission(runId);
     const request = invokeAgent(
-      {
-        message: "do not run after abort",
-        agentId: "main",
-        sessionKey,
-        idempotencyKey: runId,
-      },
+      addressedSessionParams("do not run after abort", "main", sessionKey, runId),
       { context, respond, reqId: runId },
     );
-    await waitForAssertion(() => {
+    let cancellation: Promise<void> | undefined;
+    let sourceSettlement: Promise<void> | undefined;
+    try {
+      await Promise.race([
+        admission.requested,
+        request.then(() => {
+          throw new Error("Request completed before lifecycle admission");
+        }),
+      ]);
       expect(context.dedupe.has(`agent:${runId}`)).toBe(true);
-    });
-    expect(mocks.updateSessionStore).not.toHaveBeenCalled();
+      expect(mocks.updateSessionStore).not.toHaveBeenCalled();
 
-    const abortRespond = vi.fn();
-    await handleChatAbortRequest({
-      params: { sessionKey, runId },
-      respond: abortRespond as never,
-      context,
-      req: { type: "req", id: "abort-req", method: "chat.abort" },
-      client: null,
-      isWebchatConnect: () => false,
-    });
-    releaseMutation();
-    await mutation;
-    await request;
+      const source = requireValue(rpcSourceTesting.get(runId), "preparing source missing");
+      sourceSettlement = source.input.settlement.promise;
+      const abortRespond = vi.fn();
+      cancellation = handleChatAbortRequest({
+        params: { sessionKey, runId },
+        respond: abortRespond as never,
+        context,
+        req: { type: "req", id: "abort-req", method: "chat.abort" },
+        client: null,
+        isWebchatConnect: () => false,
+      });
+      await cancellation;
+      expect(source.input.abortSignal.aborted).toBe(true);
+      expect(rpcSourceTesting.get(runId)).toBe(source);
+      expect(mockCallArg(abortRespond)).toBe(true);
+      expectRecordFields(mockCallArg(abortRespond, 0, 1), {
+        aborted: true,
+        runIds: [runId],
+      });
+      expect(mocks.updateSessionStore).not.toHaveBeenCalled();
+      releaseMutation();
+      await mutation;
+      await request;
+      await sourceSettlement;
 
-    expect(mockCallArg(abortRespond)).toBe(true);
-    expect(mocks.agentCommand).not.toHaveBeenCalled();
-    expect(context.chatAbortControllers.has(runId)).toBe(false);
-    expect(
-      respond.mock.calls.some(
-        ([ok, payload]) => ok === true && (payload as { status?: string })?.status === "timeout",
-      ),
-    ).toBe(true);
+      expect(mocks.agentCommand).not.toHaveBeenCalled();
+      expect(rpcSourceTesting.has(runId)).toBe(false);
+      expect(
+        respond.mock.calls.some(
+          ([ok, payload]) => ok === true && (payload as { status?: string })?.status === "timeout",
+        ),
+      ).toBe(true);
+    } finally {
+      releaseMutation();
+      await Promise.allSettled([mutation, request, cancellation]);
+      await sourceSettlement;
+      admission.restore();
+    }
   });
 
   it("does not revive an expired reservation after lifecycle admission waits", async () => {
@@ -984,58 +974,52 @@ describe("gateway agent handler", () => {
     mocks.agentCommand.mockClear();
     const sessionKey = "agent:main:main";
     const runId = "idem-expired-during-admission";
-    let releaseMutation = () => {};
-    const { promise: mutationStarted, resolve: markMutationStarted } = createDeferredCore();
-    const mutation = runExclusiveSessionLifecycleMutation("patch", {
-      scope: "/tmp/sessions.json",
-      identities: [sessionKey, "existing-session-id"],
-      run: async () => {
-        markMutationStarted();
-        await new Promise<void>((release) => {
-          releaseMutation = release;
-        });
-      },
-    });
-    await mutationStarted;
+    const { mutation, releaseMutation } = await holdMainSessionMutation(sessionKey);
     const context = makeContext();
     const respond = vi.fn();
+    const admission = await observeAgentLifecycleAdmission(runId);
     const request = invokeAgent(
-      {
-        message: "do not run after queue expiry",
-        agentId: "main",
-        sessionKey,
-        idempotencyKey: runId,
-      },
+      addressedSessionParams("do not run after queue expiry", "main", sessionKey, runId),
       { context, respond, reqId: runId },
     );
     const dedupeKey = `agent:${runId}`;
-    await waitForAssertion(() => {
+    try {
+      await Promise.race([
+        admission.requested,
+        request.then(() => {
+          throw new Error("Request completed before lifecycle admission");
+        }),
+      ]);
       expect(context.dedupe.has(dedupeKey)).toBe(true);
-    });
-    const reserved = context.dedupe.get(dedupeKey);
-    context.dedupe.set(dedupeKey, {
-      ts: reserved?.ts ?? Date.now(),
-      ok: true,
-      payload: {
-        ...(reserved?.payload as Record<string, unknown>),
-        expiresAtMs: Date.now() - 1,
-      },
-    });
+      const reserved = context.dedupe.get(dedupeKey);
+      context.dedupe.set(dedupeKey, {
+        ts: reserved?.ts ?? Date.now(),
+        ok: true,
+        payload: {
+          ...(reserved?.payload as Record<string, unknown>),
+          expiresAtMs: Date.now() - 1,
+        },
+      });
 
-    releaseMutation();
-    await mutation;
-    await request;
+      releaseMutation();
+      await mutation;
+      await request;
 
-    expect(mocks.agentCommand).not.toHaveBeenCalled();
-    expect(context.chatAbortControllers.has(runId)).toBe(false);
-    expect(
-      respond.mock.calls.some(
-        ([ok, payload]) =>
-          ok === true &&
-          (payload as { status?: string; stopReason?: string })?.status === "timeout" &&
-          (payload as { stopReason?: string }).stopReason === "timeout",
-      ),
-    ).toBe(true);
+      expect(mocks.agentCommand).not.toHaveBeenCalled();
+      expect(rpcSourceTesting.has(runId)).toBe(false);
+      expect(
+        respond.mock.calls.some(
+          ([ok, payload]) =>
+            ok === true &&
+            (payload as { status?: string; stopReason?: string })?.status === "timeout" &&
+            (payload as { stopReason?: string }).stopReason === "timeout",
+        ),
+      ).toBe(true);
+    } finally {
+      releaseMutation();
+      await Promise.allSettled([mutation, request]);
+      admission.restore();
+    }
   });
 
   it("preserves a newer terminal reservation result after lifecycle admission waits", async () => {
@@ -1043,53 +1027,47 @@ describe("gateway agent handler", () => {
     mocks.agentCommand.mockClear();
     const sessionKey = "agent:main:main";
     const runId = "idem-terminal-during-admission";
-    let releaseMutation = () => {};
-    const { promise: mutationStarted, resolve: markMutationStarted } = createDeferredCore();
-    const mutation = runExclusiveSessionLifecycleMutation("patch", {
-      scope: "/tmp/sessions.json",
-      identities: [sessionKey, "existing-session-id"],
-      run: async () => {
-        markMutationStarted();
-        await new Promise<void>((release) => {
-          releaseMutation = release;
-        });
-      },
-    });
-    await mutationStarted;
+    const { mutation, releaseMutation } = await holdMainSessionMutation(sessionKey);
     const context = makeContext();
     const respond = vi.fn();
+    const admission = await observeAgentLifecycleAdmission(runId);
     const request = invokeAgent(
-      {
-        message: "do not overwrite the replacement result",
-        agentId: "main",
-        sessionKey,
-        idempotencyKey: runId,
-      },
+      addressedSessionParams("do not overwrite the replacement result", "main", sessionKey, runId),
       { context, respond, reqId: runId },
     );
     const dedupeKey = `agent:${runId}`;
-    await waitForAssertion(() => {
+    try {
+      await Promise.race([
+        admission.requested,
+        request.then(() => {
+          throw new Error("Request completed before lifecycle admission");
+        }),
+      ]);
       expect(context.dedupe.has(dedupeKey)).toBe(true);
-    });
-    const replacement = {
-      ts: Date.now(),
-      ok: true,
-      payload: { runId, status: "ok", summary: "replacement completed" },
-    };
-    context.dedupe.set(dedupeKey, replacement);
+      const replacement = {
+        ts: Date.now(),
+        ok: true,
+        payload: { runId, status: "ok", summary: "replacement completed" },
+      };
+      context.dedupe.set(dedupeKey, replacement);
 
-    releaseMutation();
-    await mutation;
-    await request;
+      releaseMutation();
+      await mutation;
+      await request;
 
-    expect(context.dedupe.get(dedupeKey)).toBe(replacement);
-    expect(mocks.agentCommand).not.toHaveBeenCalled();
-    expect(respond).toHaveBeenLastCalledWith(
-      true,
-      replacement.payload,
-      undefined,
-      expect.objectContaining({ cached: true, runId }),
-    );
+      expect(context.dedupe.get(dedupeKey)).toBe(replacement);
+      expect(mocks.agentCommand).not.toHaveBeenCalled();
+      expect(respond).toHaveBeenLastCalledWith(
+        true,
+        replacement.payload,
+        undefined,
+        expect.objectContaining({ cached: true, runId }),
+      );
+    } finally {
+      releaseMutation();
+      await Promise.allSettled([mutation, request]);
+      admission.restore();
+    }
   });
 
   it("runs gateway agent work inside its lifecycle admission context", async () => {
@@ -1098,8 +1076,8 @@ describe("gateway agent handler", () => {
     const sessionId = "existing-session-id";
     mocks.agentCommand.mockImplementationOnce(async () => {
       await expect(
-        interruptSessionWorkAdmissions({
-          scope: "/tmp/sessions.json",
+        interruptSessionControllerEffects({
+          scope: getAgentTestStorePath(),
           identities: [sessionKey, sessionId],
           timeoutMs: 5,
         }),
@@ -1110,27 +1088,30 @@ describe("gateway agent handler", () => {
       };
     });
 
-    await invokeAgent({
-      message: "run in-band lifecycle work",
-      agentId: "main",
-      sessionKey,
-      idempotencyKey: "idem-agent-admission-context",
-    });
+    await invokeAgent(
+      addressedSessionParams(
+        "run in-band lifecycle work",
+        "main",
+        sessionKey,
+        "idem-agent-admission-context",
+      ),
+    );
 
     expect(mocks.agentCommand).toHaveBeenCalledOnce();
   });
 
   it.each(["restart", "rpc"] as const)(
-    "adopts a recovery admission interrupted by %s before the RPC",
+    "adopts a runtime admission interrupted by %s before the RPC",
     async (stopReason) => {
-      const reason = stopReason === "rpc" ? createAgentRunDirectAbortError() : undefined;
+      const reason =
+        stopReason === "rpc" ? directAbortError("rpc") : createAgentRunRestartAbortError();
       const sessionKey = "agent:main:main";
       const sessionId = "existing-session-id";
-      const runId = "idem-recovery-admission-handoff";
-      const scope = "/tmp/sessions.json";
+      const runId = "idem-runtime-admission-handoff";
+      const scope = getAgentTestStorePath();
       primeMainAgentRun({ sessionId });
       mocks.agentCommand.mockClear();
-      const admission = await beginSessionWorkAdmission({
+      const admission = await beginSessionEffect({
         scope,
         identities: [sessionKey, sessionId],
         assertAllowed: () => {},
@@ -1138,13 +1119,14 @@ describe("gateway agent handler", () => {
       const handoffId = admission.createHandoff();
       const { promise: mutationStarted, resolve: markMutationStarted } = createDeferredCore();
       let mutationRan = false;
-      const mutation = runExclusiveSessionLifecycleMutation("patch", {
+      const mutation = runSessionMutation({
+        policy: "wait",
         scope,
         identities: [sessionKey, sessionId],
         prepare: async () => {
           markMutationStarted();
           expect(
-            await interruptSessionWorkAdmissions({
+            await interruptSessionControllerEffects({
               scope,
               identities: [sessionKey, sessionId],
               reason,
@@ -1178,7 +1160,7 @@ describe("gateway agent handler", () => {
         );
         await mutation;
 
-        expect(cancelSessionWorkAdmissionHandoff(handoffId)).toBe(false);
+        expect(cancelSessionEffectHandoff(handoffId)).toBe(false);
         expect(mutationRan).toBe(true);
         expect(mocks.agentCommand).not.toHaveBeenCalled();
         expect(respond).toHaveBeenCalledWith(
@@ -1188,91 +1170,92 @@ describe("gateway agent handler", () => {
           expect.objectContaining({ cached: true, runId }),
         );
       } finally {
-        cancelSessionWorkAdmissionHandoff(handoffId);
+        cancelSessionEffectHandoff(handoffId);
         admission.release();
         await mutation;
       }
     },
   );
 
-  it.each(["generic", "explicit restart", "terminal Stop", "already stopped"] as const)(
-    "preserves Gateway lifecycle interruption semantics: %s",
-    async (interruption) => {
-      primeMainAgentRun();
-      const sessionKey = "agent:main:main";
-      const sessionId = "existing-session-id";
-      const terminal = interruption === "terminal Stop" || interruption === "already stopped";
-      const reason = terminal
-        ? createAgentRunDirectAbortError()
-        : interruption === "explicit restart"
-          ? createAgentRunRestartAbortError()
-          : undefined;
-      const settled = createDeferredCore();
-      let observedAbortReason: unknown;
-      mocks.agentCommand.mockImplementationOnce(async (opts: { abortSignal?: AbortSignal }) => {
-        await new Promise<void>((resolve) => {
-          const finish = () => {
-            observedAbortReason = opts.abortSignal?.reason;
-            resolve();
-          };
-          if (opts.abortSignal?.aborted) {
-            finish();
-            return;
-          }
-          opts.abortSignal?.addEventListener("abort", finish, { once: true });
-        });
-        await settled.promise;
-        throw observedAbortReason;
-      });
-      const context = makeContext();
-      const runId = `idem-agent-lifecycle-${interruption}`;
-      await invokeAgent(
-        {
-          message: "interrupt this admitted turn",
-          agentId: "main",
-          sessionKey,
-          idempotencyKey: runId,
-        },
-        { context, reqId: runId },
-      );
-      await waitForAgentCommandCall();
-
-      const abortEntry = requireValue(
-        context.chatAbortControllers.get(runId),
-        "admitted controller",
-      );
-      if (interruption === "already stopped") {
-        abortEntry.abortStopReason = "rpc";
-        abortEntry.controller.abort(reason);
-      }
-      const draining = interruptSessionWorkAdmissions({
-        scope: "/tmp/sessions.json",
-        identities: [sessionKey, sessionId],
-        reason: interruption === "already stopped" ? createAgentRunRestartAbortError() : reason,
-      });
-      try {
-        expect(abortEntry.abortStopReason).toBe(terminal ? "rpc" : "restart");
-        if (terminal) {
-          expect(abortEntry.controller.signal.reason).toBe(reason);
+  it.each([
+    "generic",
+    "explicit restart",
+    "terminal Stop",
+    "terminal Stop with late failure",
+    "already stopped",
+  ] as const)("preserves Gateway lifecycle interruption semantics: %s", async (interruption) => {
+    primeMainAgentRun();
+    const sessionKey = "agent:main:main";
+    const sessionId = "existing-session-id";
+    const lateFailure = interruption === "terminal Stop with late failure";
+    const terminal =
+      interruption === "terminal Stop" || interruption === "already stopped" || lateFailure;
+    const restart = interruption === "explicit restart";
+    const reason = terminal
+      ? directAbortError("rpc")
+      : interruption === "explicit restart"
+        ? createAgentRunRestartAbortError()
+        : undefined;
+    const settled = createDeferredCore();
+    let observedAbortReason: unknown;
+    mocks.agentCommand.mockImplementationOnce(async (opts: { abortSignal?: AbortSignal }) => {
+      await new Promise<void>((resolve) => {
+        const finish = () => {
+          observedAbortReason = opts.abortSignal?.reason;
+          resolve();
+        };
+        if (opts.abortSignal?.aborted) {
+          finish();
+          return;
         }
-      } finally {
-        settled.resolve();
-        await draining;
-      }
-      await flushScheduledDispatchStep();
-
-      expect(isAgentRunRestartAbortReason(observedAbortReason)).toBe(!terminal);
-      expect(isAgentRunDirectAbortReason(observedAbortReason)).toBe(terminal);
-      if (terminal) {
-        expect(observedAbortReason).toBe(reason);
-      }
-      expectRecordFields(context.dedupe.get(`agent:${runId}`)?.payload, {
-        runId,
-        status: "timeout",
-        stopReason: terminal ? "rpc" : "restart",
+        opts.abortSignal?.addEventListener("abort", finish, { once: true });
       });
-    },
-  );
+      await settled.promise;
+      throw lateFailure ? new Error("late provider failure") : observedAbortReason;
+    });
+    const context = makeContext();
+    const runId = `idem-agent-lifecycle-${interruption}`;
+    await invokeAgent(
+      addressedSessionParams("interrupt this admitted turn", "main", sessionKey, runId),
+      { context, reqId: runId },
+    );
+    await waitForAgentCommandCall();
+
+    const abortEntry = requireValue(rpcSourceTesting.get(runId), "admitted controller");
+    if (interruption === "already stopped") {
+      abortEntry.adapter.abortStopReason = "rpc";
+      requestRpcSourceCancellation(abortEntry, reason);
+    }
+    const draining = interruptSessionControllerEffects({
+      scope: getAgentTestStorePath(),
+      identities: [sessionKey, sessionId],
+      reason: interruption === "already stopped" ? createAgentRunRestartAbortError() : reason,
+    });
+    try {
+      expect(abortEntry.adapter.abortStopReason).toBe(restart ? "restart" : "rpc");
+      if (reason) {
+        expect(abortEntry.input.abortSignal.reason).toBe(reason);
+      }
+    } finally {
+      settled.resolve();
+      await draining;
+    }
+    await flushScheduledDispatchStep();
+
+    expect(isAgentRunRestartAbortReason(observedAbortReason)).toBe(restart);
+    expect(isAgentRunDirectAbortReason(observedAbortReason)).toBe(terminal);
+    if (reason) {
+      expect(observedAbortReason).toBe(reason);
+    }
+    expectRecordFields(context.dedupe.get(`agent:${runId}`)?.payload, {
+      runId,
+      status: interruption === "generic" ? "error" : "timeout",
+      ...(interruption === "generic" ? {} : { stopReason: restart ? "restart" : "rpc" }),
+    });
+    if (interruption === "generic") {
+      expect(context.dedupe.get(`agent:${runId}`)?.payload).not.toHaveProperty("stopReason");
+    }
+  });
 
   it("does not mutate a session archived before the initial store update", async () => {
     primeMainAgentRun();
@@ -1288,12 +1271,12 @@ describe("gateway agent handler", () => {
     const respond = vi.fn();
 
     await invokeAgent(
-      {
-        message: "do not touch the archive",
-        agentId: "main",
+      addressedSessionParams(
+        "do not touch the archive",
+        "main",
         sessionKey,
-        idempotencyKey: "idem-archive-before-store-update",
-      },
+        "idem-archive-before-store-update",
+      ),
       { respond, reqId: "idem-archive-before-store-update" },
     );
 
@@ -1312,11 +1295,9 @@ describe("gateway agent handler", () => {
     mocks.loadConfigReturn = cfg;
     mocks.loadSessionEntry.mockReturnValue({
       cfg,
-      storePath: "/tmp/sessions.json",
+      storePath: getAgentTestStorePath(),
       entry: { sessionId: "restored-session", updatedAt: 2 },
       canonicalKey: "agent:main:work",
-      // Post-flip the accessor target carries the alias set prepared at request
-      // start; freshest-entry resolution happens inside the patch transaction.
       storeKeys: ["agent:main:work", "agent:main:main"],
     });
     const store = {
@@ -1331,17 +1312,9 @@ describe("gateway agent handler", () => {
       },
     };
     mocks.updateSessionStore.mockImplementation(async (_path, updater) => await updater(store));
-    mocks.agentCommand.mockResolvedValue({
-      payloads: [{ text: "ok" }],
-      meta: { durationMs: 100 },
-    });
+    mockSuccessfulAgentCommand();
 
-    await invokeAgent({
-      message: "continue restored session",
-      agentId: "main",
-      sessionKey: "agent:main:main",
-      idempotencyKey: "idem-restored-alias",
-    });
+    await invokeAgent(mainAgentParams("continue restored session", "idem-restored-alias"));
 
     expect(mocks.agentCommand).toHaveBeenCalled();
     expect(store["agent:main:work"]?.archivedAt).toBeUndefined();
@@ -1358,25 +1331,21 @@ describe("gateway agent handler", () => {
           opts.userTurnTranscriptRecorder,
           "user turn recorder missing",
         ).persistApproved();
-        return { payloads: [{ text: "ok" }], meta: { durationMs: 100 } };
+        return {
+          payloads: [{ text: "ok" }],
+          meta: { durationMs: 100, terminalReply: { disposition: "visible", text: "ok" } },
+        };
       },
     );
 
     await runMainAgent("stale after reset", "idem-user-turn-rebound");
 
-    const call = await waitForAgentCommandCall<
-      AgentCommandCall & {
-        userTurnTranscriptRecorder?: {
-          hasPersisted: () => boolean;
-          persistApproved: () => Promise<unknown>;
-        };
-      }
-    >();
+    const call = await waitForAgentCommandCall();
     expect(call.userTurnTranscriptRecorder?.hasPersisted()).toBe(true);
     expect(mocks.persistSessionTranscriptTurn).toHaveBeenCalledTimes(1);
     mocks.loadSessionEntry.mockReturnValue({
       cfg: {},
-      storePath: "/tmp/sessions.json",
+      storePath: getAgentTestStorePath(),
       entry: {
         sessionId: "new-session-id",
         updatedAt: Date.now(),
@@ -1395,32 +1364,7 @@ describe("gateway agent handler", () => {
   });
 
   it("durably admits managed media for inline image agent runs", async () => {
-    const root = sessionDirs.make();
-    useTestStateDir(root);
-    mockMainSessionEntry({
-      sessionId: "existing-session-id",
-      model: "vision-model",
-      modelProvider: "test",
-      modelOverride: "vision-model",
-      modelOverrideSource: "user",
-      providerOverride: "test",
-    });
-    mocks.updateSessionStore.mockResolvedValue(undefined);
-    mocks.agentCommand.mockResolvedValue({
-      payloads: [{ text: "ok" }],
-      meta: { durationMs: 100 },
-    });
-    const context = {
-      ...makeContext(),
-      loadGatewayModelCatalog: vi.fn(async () => [
-        {
-          id: "vision-model",
-          name: "vision-model",
-          provider: "test",
-          input: ["image"],
-        },
-      ]),
-    } as unknown as GatewayRequestContext;
+    const context = createVisionAgentContext(sessionDirs.make());
 
     await invokeAgent(
       {
@@ -1440,14 +1384,7 @@ describe("gateway agent handler", () => {
       { context, reqId: "idem-image-user-turn-recorder" },
     );
 
-    const call = await waitForAgentCommandCall<
-      AgentCommandCall & {
-        userTurnTranscriptRecorder?: {
-          message?: { __openclaw?: Record<string, unknown> };
-          hasPersisted: () => boolean;
-        };
-      }
-    >();
+    const call = await waitForAgentCommandCall();
     expect(call.images).toEqual([
       expect.objectContaining({
         type: "image",
@@ -1463,32 +1400,7 @@ describe("gateway agent handler", () => {
   });
 
   it("durably admits managed media for offloaded image agent runs", async () => {
-    const root = sessionDirs.make();
-    useTestStateDir(root);
-    mockMainSessionEntry({
-      sessionId: "existing-session-id",
-      model: "vision-model",
-      modelProvider: "test",
-      modelOverride: "vision-model",
-      modelOverrideSource: "user",
-      providerOverride: "test",
-    });
-    mocks.updateSessionStore.mockResolvedValue(undefined);
-    mocks.agentCommand.mockResolvedValue({
-      payloads: [{ text: "ok" }],
-      meta: { durationMs: 100 },
-    });
-    const context = {
-      ...makeContext(),
-      loadGatewayModelCatalog: vi.fn(async () => [
-        {
-          id: "vision-model",
-          name: "vision-model",
-          provider: "test",
-          input: ["image"],
-        },
-      ]),
-    } as unknown as GatewayRequestContext;
+    const context = createVisionAgentContext(sessionDirs.make());
 
     await invokeAgent(
       {
@@ -1508,14 +1420,7 @@ describe("gateway agent handler", () => {
       { context, reqId: "idem-offloaded-image-user-turn-recorder" },
     );
 
-    const call = await waitForAgentCommandCall<
-      AgentCommandCall & {
-        userTurnTranscriptRecorder?: {
-          message?: { __openclaw?: Record<string, unknown> };
-          hasPersisted: () => boolean;
-        };
-      }
-    >();
+    const call = await waitForAgentCommandCall();
     expect(call.images).toEqual([]);
     expect(call.imageOrder).toEqual(["offloaded"]);
     expect(call.message).toContain("[media attached: media://inbound/");
@@ -1551,10 +1456,7 @@ describe("gateway agent handler", () => {
       return result;
     });
 
-    mocks.agentCommand.mockResolvedValue({
-      payloads: [{ text: "ok" }],
-      meta: { durationMs: 100 },
-    });
+    mockSuccessfulAgentCommand();
 
     await runMainAgent("test", "test-idem-acp-meta");
 
@@ -1562,48 +1464,6 @@ describe("gateway agent handler", () => {
     expect(requireValue(capturedEntry, "updated session entry missing").acp).toEqual(
       existingAcpMeta,
     );
-  });
-
-  it("clears automatic recovery quarantine state when a user turn rotates the session id", async () => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-    setDateOnlyFakeClockActive(true);
-    vi.setSystemTime(new Date("2026-05-07T12:00:00.000Z"));
-    const staleEntry = {
-      sessionId: "quarantined-session-id",
-      updatedAt: 0,
-      sessionStartedAt: 0,
-      lastInteractionAt: 0,
-      abortedLastRun: true,
-      restartRecoveryRuns: [
-        { runId: "initial-wedged-run", lifecycleGeneration: "gen-1" },
-        { runId: "recovery-run-1", lifecycleGeneration: "gen-2" },
-      ],
-      mainRestartRecovery: {
-        automaticAttempts: 2,
-        lastAttemptAt: 3,
-        lastRunId: "recovery-run-1",
-      },
-      subagentRecovery: {
-        automaticAttempts: 2,
-        lastAttemptAt: 3,
-        wedgedAt: 4,
-        wedgedReason: "automatic_attempt_budget_exceeded",
-      },
-    };
-    mockMainSessionEntry(staleEntry);
-
-    const capturedEntry = await runMainAgentAndCaptureEntry("test-idem-rotated-recovery-clear");
-
-    expect(capturedEntry.sessionId).not.toBe("quarantined-session-id");
-    expect(capturedEntry.abortedLastRun).toBeUndefined();
-    expect(capturedEntry.restartRecoveryRuns).toBeUndefined();
-    expect(capturedEntry.mainRestartRecovery).toBeUndefined();
-    expect(capturedEntry.subagentRecovery).toEqual({
-      automaticAttempts: 2,
-      lastAttemptAt: 3,
-      wedgedAt: 4,
-      wedgedReason: "automatic_attempt_budget_exceeded",
-    });
   });
 
   it("drops a stale transcript path when a stale session rotates ids", async () => {
@@ -1627,10 +1487,7 @@ describe("gateway agent handler", () => {
       capturedEntry = result as Record<string, unknown>;
       return result;
     });
-    mocks.agentCommand.mockResolvedValue({
-      payloads: [{ text: "ok" }],
-      meta: { durationMs: 100 },
-    });
+    mockSuccessfulAgentCommand();
 
     await runMainAgent("test", "test-idem-stale-transcript");
 
@@ -1659,7 +1516,7 @@ describe("gateway agent handler", () => {
 
     const capturedEntry = await runMainAgentAndCaptureEntry("test-idem-failed-missing-transcript");
 
-    const call = await waitForAgentCommandCall<{ sessionId?: string }>();
+    const call = await waitForAgentCommandCall();
     expect(call.sessionId).not.toBe("failed-missing-session-id");
     expect(capturedEntry?.sessionId).not.toBe("failed-missing-session-id");
     expect(capturedEntry?.status).toBeUndefined();
@@ -1718,7 +1575,7 @@ describe("gateway agent handler", () => {
       "test-idem-terminal-main-newer-transcript",
     );
 
-    const call = await waitForAgentCommandCallAfter<{ sessionId?: string }>(commandCallCount);
+    const call = await waitForAgentCommandCallAfter(commandCallCount);
     if (scenario.expectReuse) {
       expect(call.sessionId).toBe("terminal-main-session");
       expect(capturedEntry?.sessionId).toBe("terminal-main-session");
@@ -1743,17 +1600,8 @@ describe("gateway agent handler", () => {
     setDateOnlyFakeClockActive(true);
     vi.setSystemTime(now);
 
-    const root = sessionDirs.make();
-    const sessionsDir = `${root}/sessions`;
-    await fs.mkdir(sessionsDir, { recursive: true });
     const sessionFile = "terminal-main-session.jsonl";
-    const transcriptPath = `${sessionsDir}/${sessionFile}`;
-    await fs.writeFile(
-      transcriptPath,
-      `${JSON.stringify({ type: "session", id: "terminal-main-session" })}\n`,
-      "utf8",
-    );
-    await fs.utimes(transcriptPath, new Date(now - 1_000), new Date(now - 1_000));
+    const sessionsDir = await writeTerminalMainTranscript(sessionDirs.make(), sessionFile, now);
     const staleEntry = {
       sessionId: "terminal-main-session",
       sessionFile,
@@ -1785,14 +1633,11 @@ describe("gateway agent handler", () => {
       capturedEntry = result as Record<string, unknown>;
       return result;
     });
-    mocks.agentCommand.mockResolvedValue({
-      payloads: [{ text: "ok" }],
-      meta: { durationMs: 100 },
-    });
+    mockSuccessfulAgentCommand();
 
     await runMainAgent("hi", "test-idem-terminal-main-fresh-marker");
 
-    const call = await waitForAgentCommandCall<{ sessionId?: string }>();
+    const call = await waitForAgentCommandCall();
     expect(call.sessionId).toBe("terminal-main-session");
     expect(capturedEntry?.sessionId).toBe("terminal-main-session");
     expectSqliteSessionFileMarkerForEntry(capturedEntry);
@@ -1808,17 +1653,8 @@ describe("gateway agent handler", () => {
     setDateOnlyFakeClockActive(true);
     vi.setSystemTime(now);
 
-    const root = sessionDirs.make();
-    const sessionsDir = `${root}/sessions`;
-    await fs.mkdir(sessionsDir, { recursive: true });
     const sessionFile = "terminal-main-session.jsonl";
-    const transcriptPath = `${sessionsDir}/${sessionFile}`;
-    await fs.writeFile(
-      transcriptPath,
-      `${JSON.stringify({ type: "session", id: "terminal-main-session" })}\n`,
-      "utf8",
-    );
-    await fs.utimes(transcriptPath, new Date(now - 1_000), new Date(now - 1_000));
+    const sessionsDir = await writeTerminalMainTranscript(sessionDirs.make(), sessionFile, now);
     const existingEntry = {
       sessionId: "terminal-main-session",
       sessionFile,
@@ -1845,10 +1681,7 @@ describe("gateway agent handler", () => {
       capturedEntry = result as Record<string, unknown>;
       return result;
     });
-    mocks.agentCommand.mockResolvedValue({
-      payloads: [{ text: "ok" }],
-      meta: { durationMs: 100 },
-    });
+    mockSuccessfulAgentCommand();
 
     await invokeAgent({
       message: "resume terminal main",
@@ -1858,7 +1691,7 @@ describe("gateway agent handler", () => {
       idempotencyKey: "test-idem-terminal-main-explicit-resume",
     } as AgentParams);
 
-    const call = await waitForAgentCommandCall<{ sessionId?: string }>();
+    const call = await waitForAgentCommandCall();
     expect(call.sessionId).toBe("terminal-main-session");
     expect(capturedEntry?.sessionId).toBe("terminal-main-session");
     expectSqliteSessionFileMarkerForEntry(capturedEntry);
@@ -1876,17 +1709,8 @@ describe("gateway agent handler", () => {
       setDateOnlyFakeClockActive(true);
       vi.setSystemTime(now);
 
-      const root = sessionDirs.make();
-      const sessionsDir = `${root}/sessions`;
-      await fs.mkdir(sessionsDir, { recursive: true });
       const sessionFile = `terminal-main-${runKind}.jsonl`;
-      const transcriptPath = `${sessionsDir}/${sessionFile}`;
-      await fs.writeFile(
-        transcriptPath,
-        `${JSON.stringify({ type: "session", id: "terminal-main-session" })}\n`,
-        "utf8",
-      );
-      await fs.utimes(transcriptPath, new Date(now - 1_000), new Date(now - 1_000));
+      const sessionsDir = await writeTerminalMainTranscript(sessionDirs.make(), sessionFile, now);
       const existingEntry = {
         sessionId: "terminal-main-session",
         sessionFile,
@@ -1914,10 +1738,7 @@ describe("gateway agent handler", () => {
         capturedEntry = result as Record<string, unknown>;
         return result;
       });
-      mocks.agentCommand.mockResolvedValue({
-        payloads: [{ text: "ok" }],
-        meta: { durationMs: 100 },
-      });
+      mockSuccessfulAgentCommand();
 
       await invokeAgent({
         message: `${runKind} probe`,
@@ -1927,7 +1748,7 @@ describe("gateway agent handler", () => {
         idempotencyKey: `test-idem-terminal-main-${runKind}-reuse`,
       } as AgentParams);
 
-      const call = await waitForAgentCommandCall<{ sessionId?: string }>();
+      const call = await waitForAgentCommandCall();
       expect(call.sessionId).toBe("terminal-main-session");
       expect(capturedEntry?.sessionId).toBe("terminal-main-session");
       expectSqliteSessionFileMarkerForEntry(capturedEntry);
@@ -1952,11 +1773,10 @@ describe("gateway agent handler", () => {
       "test-idem-failed-missing-default-transcript",
     );
 
-    const call = await waitForAgentCommandCall<{ sessionId?: string }>();
+    const call = await waitForAgentCommandCall();
     expect(call.sessionId).not.toBe("failed-missing-default-session-id");
     expect(capturedEntry?.sessionId).not.toBe("failed-missing-default-session-id");
     expect(capturedEntry?.status).toBeUndefined();
     expectSqliteSessionFileMarkerForEntry(capturedEntry);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

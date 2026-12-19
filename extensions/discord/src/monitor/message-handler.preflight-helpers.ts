@@ -6,9 +6,7 @@ import {
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { findCodeRegions, isInsideCode } from "openclaw/plugin-sdk/text-chunking";
 import { isDiscordThreadChannelType } from "../channel-type.js";
-import type { Message } from "../internal/discord.js";
 import type { DiscordChannelInfo } from "./message-channel-info.js";
-import type { DiscordMessagePreflightParams } from "./message-handler.preflight.types.js";
 
 const DISCORD_BOUND_THREAD_SYSTEM_PREFIXES = ["⚙️", "🤖", "🧰"];
 
@@ -27,46 +25,11 @@ export function isBoundThreadBotSystemMessage(params: {
   return DISCORD_BOUND_THREAD_SYSTEM_PREFIXES.some((prefix) => text.startsWith(prefix));
 }
 
-type BoundThreadLookupRecordLike = {
-  webhookId?: string | null;
-  metadata?: {
-    webhookId?: string | null;
-  };
-};
-
 export function isDiscordThreadChannelMessage(params: {
   isGuildMessage: boolean;
-  message: Message;
   channelInfo: DiscordChannelInfo | null;
 }): boolean {
-  if (!params.isGuildMessage) {
-    return false;
-  }
-  const channel =
-    "channel" in params.message ? (params.message as { channel?: unknown }).channel : undefined;
-  return Boolean(
-    (channel &&
-      typeof channel === "object" &&
-      "isThread" in channel &&
-      typeof (channel as { isThread?: unknown }).isThread === "function" &&
-      (channel as { isThread: () => boolean }).isThread()) ||
-    isDiscordThreadChannelType(params.channelInfo?.type),
-  );
-}
-
-export function resolveInjectedBoundThreadLookupRecord(params: {
-  threadBindings: DiscordMessagePreflightParams["threadBindings"];
-  threadId: string;
-}): BoundThreadLookupRecordLike | undefined {
-  const getByThreadId = (params.threadBindings as { getByThreadId?: (threadId: string) => unknown })
-    .getByThreadId;
-  if (typeof getByThreadId !== "function") {
-    return undefined;
-  }
-  const binding = getByThreadId(params.threadId);
-  return binding && typeof binding === "object"
-    ? (binding as BoundThreadLookupRecordLike)
-    : undefined;
+  return params.isGuildMessage && isDiscordThreadChannelType(params.channelInfo?.type);
 }
 
 export function resolveDiscordMentionState(params: {
@@ -145,8 +108,6 @@ export function matchesActiveDiscordMentionPatterns(
     return false;
   }
   const cleaned = normalizeMentionText(text);
-  // Keep raw Markdown ownership, then project offsets through the same normalization.
-  // The final NUL prevents prefix trimEnd from moving a boundary across whitespace.
   const normalizedOffset = (offset: number) =>
     Math.min(cleaned.length, normalizeMentionText(`${text.slice(0, offset)}\0`).length - 1);
   const codeRegions = findCodeRegions(text).map(({ start, end }) => ({
@@ -154,7 +115,6 @@ export function matchesActiveDiscordMentionPatterns(
     end: normalizedOffset(end),
   }));
   for (const regex of mentionRegexes) {
-    // Match whole documents so anchors and lookarounds keep their original context.
     for (const match of cleaned.matchAll(new RegExp(regex.source, `${regex.flags}g`))) {
       const overlapsCode = codeRegions.some(
         ({ start, end }) =>
@@ -171,7 +131,7 @@ export function matchesActiveDiscordMentionPatterns(
 export function shouldIgnoreBoundThreadWebhookMessage(params: {
   threadId?: string;
   webhookId?: string | null;
-  threadBinding?: BoundThreadLookupRecordLike;
+  threadBinding?: { webhookId?: string | null; metadata?: Record<string, unknown> };
 }): boolean {
   const webhookId = normalizeOptionalString(params.webhookId) ?? "";
   if (!webhookId) {

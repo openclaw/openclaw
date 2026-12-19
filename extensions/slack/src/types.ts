@@ -1,5 +1,9 @@
-// Slack type declarations define plugin contracts.
-import type { AppMentionEvent, GenericMessageEvent, MessageAttachment } from "@slack/types";
+import type {
+  AppMentionEvent,
+  GenericMessageEvent,
+  MessageAttachment,
+  ThreadBroadcastMessageEvent,
+} from "@slack/types";
 import type { ConversationsHistoryResponse } from "@slack/web-api";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { SlackAppContext } from "./agent-context.js";
@@ -14,7 +18,6 @@ export type SlackFile = Partial<Pick<SlackFileSource, SlackFileField>> & {
 type SlackHistoryMessage = NonNullable<ConversationsHistoryResponse["messages"]>[number];
 type SlackHistoryAttachment = NonNullable<SlackHistoryMessage["attachments"]>[number];
 
-// Events and history reads use different SDK block shapes; block-text validates either input.
 export type SlackAttachment = Partial<MessageAttachment | SlackHistoryAttachment> & {
   author_id?: string;
   from_url?: string;
@@ -37,11 +40,11 @@ type SlackMessageBase = Omit<
 export interface SlackMessageEvent extends SlackMessageBase {
   channel_type?: "im" | "mpim" | "channel" | "group";
   subtype?: string;
+  root?: Pick<ThreadBroadcastMessageEvent["root"], "user" | "bot_id">;
   username?: string;
   files?: SlackFile[];
   attachments?: SlackAttachment[];
   app_context?: SlackAppContext;
-  /** Set when Slack supplied parent_user_id but the parent thread timestamp was unavailable. */
   _ambiguousThreadReply?: boolean;
 }
 
@@ -69,6 +72,6 @@ type SlackAppMentionBase = Omit<
 export type SlackAppMentionEvent = SlackAppMentionBase & {
   text?: string;
   parent_user_id?: string;
-  channel_type?: "im" | "mpim" | "channel" | "group";
+  channel_type?: NonNullable<SlackMessageEvent["channel_type"]>;
   attachments?: SlackAttachment[];
 };

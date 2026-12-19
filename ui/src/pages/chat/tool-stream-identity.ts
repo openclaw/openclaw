@@ -1,4 +1,5 @@
 import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
+import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asNullableRecord as asToolRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -6,7 +7,10 @@ import {
   isToolResultContentType,
   resolveToolUseId,
 } from "../../../../src/chat/tool-content.js";
+import type { ChatStreamSegment } from "../../lib/chat/chat-types.ts";
 import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
+import { readPreparedActivity } from "../../lib/chat/prepared-activity.ts";
+import { lastUserMessageIndex } from "./stream-causal-boundary.ts";
 import type { LiveToolStreamState } from "./tool-stream-contract.ts";
 
 type ToolMessageRef = {
@@ -20,41 +24,39 @@ type LiveToolStreamRef = ToolMessageRef & {
 
 const TOOL_NAME_FIELDS = ["toolName", "tool_name"] as const;
 
-/** Tool call ids belong to one run; sibling runs may legitimately reuse them. */
 export function buildToolStreamIdentity(runId: string, toolCallId: string): string {
   return JSON.stringify([runId, toolCallId]);
 }
 
-function addToolMessageRef(
-  refs: ToolMessageRef[],
-  seen: Set<string>,
-  id: string | undefined,
-  runId?: string,
-) {
-  if (!id) {
-    return;
-  }
-  const identity = runId ? buildToolStreamIdentity(runId, id) : id;
-  if (seen.has(identity)) {
-    return;
-  }
-  seen.add(identity);
-  refs.push({ id, ...(runId ? { runId } : {}) });
+export function toolStreamIdentityRunId(identity: string): string | undefined {
+  const parts = safeParseJson(identity);
+  return Array.isArray(parts) &&
+    parts.length === 2 &&
+    typeof parts[0] === "string" &&
+    typeof parts[1] === "string"
+    ? parts[0]
+    : undefined;
 }
 
 function isToolMessageContentBlock(block: Record<string, unknown>): boolean {
   return isToolCallContentType(block.type) || isToolResultContentType(block.type);
 }
 
-/** Reads invocation ids without confusing row ids or inventing a missing run owner. */
-export function extractToolMessageRefs(message: unknown): ToolMessageRef[] {
+export function extractToolMessageRefs(
+  message: unknown,
+  settledCalls?: ReadonlySet<string>,
+): ToolMessageRef[] {
   const record = asToolRecord(message);
   if (!record) {
     return [];
   }
 
-  const refs: ToolMessageRef[] = [];
-  const seen = new Set<string>();
+  const refs = new Map<string, ToolMessageRef>();
+  const add = (id: string | undefined, runId: string | undefined, result: boolean) => {
+    if (id && (result || !settledCalls || settledCalls.has(id))) {
+      refs.set(buildToolStreamIdentity(runId ?? "", id), { id, runId });
+    }
+  };
   const blocks = Array.isArray(record.content)
     ? record.content.filter(
         (block): block is Record<string, unknown> => Boolean(block) && typeof block === "object",
@@ -64,40 +66,51 @@ export function extractToolMessageRefs(message: unknown): ToolMessageRef[] {
   const topLevelRunId =
     readSessionMessageIdentity(record)?.runId ?? normalizeOptionalString(record.runId);
   const role = record.role;
-  const messageHasToolShape =
-    (typeof role === "string" && normalizeRoleForGrouping(role).toLowerCase() === "tool") ||
-    TOOL_NAME_FIELDS.some((field) => Boolean(normalizeOptionalString(record[field]))) ||
-    blocks.some(isToolMessageContentBlock);
-
-  if (messageHasToolShape) {
-    addToolMessageRef(refs, seen, topLevelToolId, topLevelRunId);
+  const isResult = typeof role === "string" && normalizeRoleForGrouping(role) === "tool";
+  if (
+    topLevelToolId &&
+    (isResult ||
+      TOOL_NAME_FIELDS.some((field) => normalizeOptionalString(record[field])) ||
+      blocks.some(isToolMessageContentBlock))
+  ) {
+    add(topLevelToolId, topLevelRunId, isResult);
   }
-
   for (const block of blocks) {
-    if (!isToolMessageContentBlock(block)) {
-      continue;
+    const result = isToolResultContentType(block.type);
+    if (result || isToolCallContentType(block.type)) {
+      add(
+        resolveToolUseId(block) ?? topLevelToolId,
+        normalizeOptionalString(block.runId) ?? topLevelRunId,
+        result,
+      );
     }
-    addToolMessageRef(
-      refs,
-      seen,
-      resolveToolUseId(block) ?? topLevelToolId,
-      normalizeOptionalString(block.runId) ?? topLevelRunId,
-    );
   }
 
-  return refs;
+  return [...refs.values()];
 }
 
 export function resolveLiveToolStreamRefs(state: LiveToolStreamState): LiveToolStreamRef[] {
-  return (state.toolStreamOrder ?? []).map((identity) => {
-    const entry = state.toolStreamById?.get(identity);
+  return state.toolStreamOrder.map((identity) => {
+    const entry = state.toolStreamById.get(identity);
     const id = normalizeOptionalString(entry?.toolCallId) ?? identity;
     const runId = normalizeOptionalString(entry?.runId);
-    return runId ? { identity, id, runId } : { identity, id };
+    return { identity, id, runId };
   });
 }
 
-/** Unscoped history cannot prove which sibling owns a reused tool call id. */
+export function createSegmentToolRefReader(refs: LiveToolStreamRef[]) {
+  let index = 0;
+  return (segment: ChatStreamSegment) => {
+    const itemId = normalizeOptionalString(segment.itemId);
+    return {
+      itemId,
+      runId: normalizeOptionalString(segment.runId),
+      callId: normalizeOptionalString(segment.toolCallId),
+      indexed: !itemId && segment.persisted !== true ? refs[index++] : undefined,
+    };
+  };
+}
+
 export function resolveMatchingLiveToolIdentity(
   ref: ToolMessageRef,
   liveToolRefs: LiveToolStreamRef[],
@@ -118,12 +131,14 @@ export function persistedCurrentToolStreamIds(
   if (liveToolRefs.length === 0) {
     return matchedToolIds;
   }
-  const lastUserIndex = messages.findLastIndex((message) => {
-    const role = asToolRecord(message)?.role;
-    return typeof role === "string" && normalizeRoleForGrouping(role).toLowerCase() === "user";
-  });
-  for (const message of messages.slice(lastUserIndex + 1)) {
-    for (const ref of extractToolMessageRefs(message)) {
+  for (let index = lastUserMessageIndex(messages) + 1; index < messages.length; index++) {
+    const message = messages[index];
+    const settledCalls = new Set(
+      readPreparedActivity(message)
+        .filter((item) => item.phase === "end" && !item.unpairedCall)
+        .map((item) => item.toolCallId ?? item.itemId),
+    );
+    for (const ref of extractToolMessageRefs(message, settledCalls)) {
       const identity = resolveMatchingLiveToolIdentity(ref, liveToolRefs);
       if (identity) {
         matchedToolIds.add(identity);

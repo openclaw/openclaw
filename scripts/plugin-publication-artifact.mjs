@@ -20,7 +20,7 @@ import {
   validateActionsArtifactProducerJob,
 } from "./lib/actions-artifact-archive.mjs";
 import { parseStrictBooleanArg } from "./lib/arg-utils.runtime.mjs";
-import { resolveNpmPublishPlan } from "./lib/npm-publish-plan.mjs";
+import { parsePublicationCliValues, resolveNpmPublishPlan } from "./lib/npm-publish-plan.mjs";
 
 export {
   downloadActionsArtifactArchive,
@@ -41,9 +41,9 @@ const TAR_USTAR_MAGIC = Buffer.from("ustar\0", "ascii");
 const TAR_USTAR_VERSION = Buffer.from("00", "ascii");
 const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
 const MAX_EXPANDED_BYTES = 512 * 1024 * 1024;
-const MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
+const MAX_MANIFEST_BYTES = 16 * 1024 * 1024;
+const MAX_PACKAGE_JSON_BYTES = 4 * 1024 * 1024;
 const MAX_PLUGIN_MANIFEST_BYTES = 2 * 1024 * 1024;
-// Bundled SDKs can exceed 10k files; byte, path, and expansion caps remain authoritative.
 const MAX_TAR_ENTRIES = 20_000;
 const MAX_TAR_PATH_BYTES = 4 * 1024 * 1024;
 const MAX_TAR_TOTAL_FILE_BYTES = 512 * 1024 * 1024;
@@ -561,7 +561,7 @@ export function inspectPackageTarballBytes(inputBytes, options = {}) {
     inventory.push(entry);
     onFile?.({ content, path: safePath });
     if (safePath === "package/package.json") {
-      if (content.length === 0 || content.length > MAX_MANIFEST_BYTES) {
+      if (content.length === 0 || content.length > MAX_PACKAGE_JSON_BYTES) {
         throw new Error(
           `Packed package.json size is outside the allowed range: ${content.length}.`,
         );
@@ -1128,8 +1128,6 @@ export function verifyPluginPublicationArtifact(params) {
     if (!normalized.sourcePackageJsonSha256) {
       throw new Error("A publication qualification receipt requires the exact source manifest.");
     }
-    // Carry the consumed tuple, including retained producer attempts. Parent
-    // verification must not rediscover a different artifact or trust local paths.
     writeFileSync(
       params.verificationOutput,
       `${JSON.stringify({ ...normalized, ...expectedBinding })}\n`,
@@ -1165,20 +1163,7 @@ function parseCliArgs(argv) {
       "Usage: plugin-publication-artifact.mjs <create|verify> --artifact-name <name> ...",
     );
   }
-  const values = {};
-  for (let index = 0; index < rest.length; index += 2) {
-    const key = rest[index];
-    const value = rest[index + 1];
-    if (!key?.startsWith("--") || value === undefined || value.startsWith("--")) {
-      throw new Error(`Invalid ${command} argument near ${key ?? "<missing>"}.`);
-    }
-    const name = key.slice(2).replace(/-([a-z])/gu, (_, letter) => letter.toUpperCase());
-    if (values[name] !== undefined) {
-      throw new Error(`Duplicate ${command} option: ${key}`);
-    }
-    values[name] = value;
-  }
-  return { command, values };
+  return { command, values: parsePublicationCliValues(command, rest) };
 }
 
 function commonCliParams(values) {

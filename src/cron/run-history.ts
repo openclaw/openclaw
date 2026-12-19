@@ -1,4 +1,3 @@
-/** Cron run-history reads backed by authoritative cron-owned history rows. */
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -12,6 +11,7 @@ import {
   isCronDeliveryStatus,
   isCronRunStatus,
 } from "./run-history-detail.js";
+import { cronRunEntryMatchesLink } from "./run-link.js";
 import type { CronRunLogEntry } from "./run-log-types.js";
 import type { CronRunRecord } from "./store/run-history.types.js";
 import type { CronDeliveryStatus, CronRunStatus } from "./types.js";
@@ -21,6 +21,7 @@ type CronRunHistoryStatusFilter = "all" | CronRunStatus;
 
 export type ReadCronRunHistoryPageOptions = {
   storeKey: string;
+  view?: "full" | "summary";
   limit?: number;
   offset?: number;
   jobId?: string;
@@ -31,9 +32,9 @@ export type ReadCronRunHistoryPageOptions = {
   deliveryStatus?: CronDeliveryStatus;
   deliveryStatuses?: CronDeliveryStatus[];
   query?: string;
+  queryMatchedTaskIds?: ReadonlySet<string>;
   sortDir?: CronRunHistorySortDir;
   jobNameById?: Record<string, string>;
-  /** Filter before paging so hidden runs cannot consume page slots or inflate totals. */
   entryFilter?: (entry: CronRunLogEntry) => boolean;
 };
 
@@ -78,6 +79,7 @@ function queryText(entry: CronRunLogEntry, jobNameById?: Record<string, string>)
   return [
     entry.summary ?? "",
     entry.error ?? "",
+    entry.deliveryError ?? "",
     entry.errorReason ?? "",
     entry.diagnostics?.summary ?? "",
     ...(entry.diagnostics?.entries ?? []).map((diagnostic) => diagnostic.message),
@@ -87,6 +89,16 @@ function queryText(entry: CronRunLogEntry, jobNameById?: Record<string, string>)
     entry.delivery?.resolved?.channel ?? "",
     ...(entry.delivery?.messageToolSentTo ?? []).map((target) => target.channel),
   ].join(" ");
+}
+
+export function cronRunHistoryMatchesQuery(
+  entry: CronRunLogEntry,
+  query: string,
+  jobNameById?: Record<string, string>,
+): boolean {
+  return normalizeLowercaseStringOrEmpty(queryText(entry, jobNameById))
+    .normalize("NFC")
+    .includes(normalizeLowercaseStringOrEmpty(query).normalize("NFC"));
 }
 
 function attachJobNames(entries: CronRunLogEntry[], jobNameById?: Record<string, string>): void {
@@ -102,6 +114,13 @@ export function projectCronRunHistoryPage(
   records: readonly CronRunRecord[],
   options: ReadCronRunHistoryPageOptions,
 ): CronRunHistoryPage {
+  return selectCronRunHistoryPage(records, options).page;
+}
+
+export function selectCronRunHistoryPage(
+  records: readonly CronRunRecord[],
+  options: ReadCronRunHistoryPageOptions,
+): { page: CronRunHistoryPage; records: CronRunRecord[] } {
   const jobId = options.jobId ? normalizeCronRunJobId(options.jobId) : undefined;
   const limit = Math.max(1, Math.min(200, Math.floor(options.limit ?? 50)));
   const offset = Math.max(0, Math.floor(options.offset ?? 0));
@@ -115,18 +134,23 @@ export function projectCronRunHistoryPage(
   const agentId = options.agentId ? normalizeAgentId(options.agentId) : undefined;
   const query = normalizeLowercaseStringOrEmpty(options.query);
   const sortMultiplier = options.sortDir === "asc" ? -1 : 1;
-  const rows = records
+  let rows = records
     .filter(
       (record) =>
         (!jobId || record.jobId === jobId) && cronRunRecordStoreKey(record) === options.storeKey,
     )
     .filter((record) => !agentId || record.agentId === agentId)
     .map((record) => ({ record, entry: cronRunRecordToRunLogEntry(record) }))
-    .filter((row): row is { record: CronRunRecord; entry: CronRunLogEntry } => row.entry !== null)
-    .filter(({ entry }) => {
-      if (runId && entry.runId !== runId) {
-        return false;
-      }
+    .filter((row): row is { record: CronRunRecord; entry: CronRunLogEntry } => row.entry !== null);
+  if (runId) {
+    const exact = rows.filter(({ entry }) => entry.runId === runId);
+    const aliases = exact.length
+      ? []
+      : rows.filter(({ entry }) => cronRunEntryMatchesLink(runId, entry));
+    rows = exact.length ? exact : aliases.length === 1 ? aliases : [];
+  }
+  rows = rows
+    .filter(({ record, entry }) => {
       if (statuses && (!entry.status || !statuses.includes(entry.status))) {
         return false;
       }
@@ -135,7 +159,9 @@ export function projectCronRunHistoryPage(
       }
       return (
         (!query ||
-          normalizeLowercaseStringOrEmpty(queryText(entry, options.jobNameById)).includes(query)) &&
+          (options.queryMatchedTaskIds
+            ? options.queryMatchedTaskIds.has(record.id)
+            : cronRunHistoryMatchesQuery(entry, query, options.jobNameById))) &&
         (!options.entryFilter || options.entryFilter(entry))
       );
     })
@@ -144,15 +170,26 @@ export function projectCronRunHistoryPage(
     );
   const total = rows.length;
   const boundedOffset = Math.min(total, offset);
-  const entries = rows.slice(boundedOffset, boundedOffset + limit).map(({ entry }) => entry);
+  const selected = rows.slice(boundedOffset, boundedOffset + limit);
+  const entries = selected.map(({ entry }) => entry);
   attachJobNames(entries, options.jobNameById);
+  if (options.view === "summary") {
+    for (const entry of entries) {
+      delete entry.diagnostics;
+      delete entry.delivery;
+      delete entry.failureNotificationDelivery;
+    }
+  }
   const nextOffset = boundedOffset + entries.length;
   return {
-    entries,
-    total,
-    offset: boundedOffset,
-    limit,
-    hasMore: nextOffset < total,
-    nextOffset: nextOffset < total ? nextOffset : null,
+    records: selected.map(({ record }) => record),
+    page: {
+      entries,
+      total,
+      offset: boundedOffset,
+      limit,
+      hasMore: nextOffset < total,
+      nextOffset: nextOffset < total ? nextOffset : null,
+    },
   };
 }

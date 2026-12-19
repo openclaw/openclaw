@@ -1,23 +1,39 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { lstatSync, statSync } from "node:fs";
 import path from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import type { Result } from "@openclaw/normalization-core/result";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import { resolveStateDir } from "../config/state-dir.js";
-import { resolveSqliteDatabaseFilePaths } from "../infra/sqlite-files.js";
-import { throwSqliteLifecycleErrors } from "../infra/sqlite-lifecycle-errors.js";
+import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
+import type { EngineConnection } from "../infra/sql-connection.js";
+import {
+  getOrLoadSqliteDatabaseAdmissionForPath,
+  publishSqliteDatabaseAdmission,
+  type SqliteDatabaseAdmissionKey,
+} from "../infra/sqlite-database-admission.js";
+import {
+  createSqliteLifecycleAggregateError,
+  throwSqliteLifecycleErrors,
+} from "../infra/sqlite-lifecycle-errors.js";
 import { stageSqliteTransactionState } from "../infra/sqlite-post-commit.js";
-import { inspectDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
+import {
+  inspectDatabasePathIdentitySync,
+  type DatabasePathIdentity,
+} from "../infra/sqlite-worker-identity.js";
 import type { SqliteWorkerOperationSettlement } from "../infra/sqlite-worker-operation-settlement.js";
 import { sessionChanges, type SessionRowChange } from "../sessions/session-row-changes.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
+  type AgentDatabaseRegistryChange,
   type OpenClawAgentDatabaseRegistryReadResult,
   type OpenClawAgentDatabaseRegistrationCommit,
   type OpenClawRegisteredAgentDatabase,
 } from "./openclaw-agent-db-contract.js";
-import { readRegisteredAgentDatabaseRows } from "./openclaw-agent-db-registry.read.js";
+import { readOpenClawAgentDatabaseIdentity } from "./openclaw-agent-db-identity.js";
+import {
+  hasUnavailableMissingSqlitePath,
+  readRegisteredAgentDatabaseRows,
+} from "./openclaw-agent-db-registry.read.js";
 import {
   isStateDatabaseReadAdmissionInvalidatedError,
   type OpenClawStateDatabaseReadAdmission,
@@ -29,9 +45,7 @@ import {
   executeExistingOpenClawStateRead,
 } from "./openclaw-state-db-readonly.js";
 import { resolveDatabasePath } from "./openclaw-state-db.paths.js";
-import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-context.js";
-// Registry metadata is process-stable: registry writes invalidate after each commit;
-// other-process changes take effect on restart. Polling here puts schema probes back on hot reads.
+import { captureOpenClawStateReadContext } from "./openclaw-state-worker-context.js";
 type AgentDatabaseRegistrySource = {
   agentId: string;
   path: string;
@@ -45,6 +59,37 @@ export type AgentDatabaseRegistryMutation = {
   sources: readonly AgentDatabaseRegistrySource[];
 };
 
+type AgentDatabaseRegistryMutationFilter = (
+  mutation: AgentDatabaseRegistryMutation,
+  entries: readonly OpenClawRegisteredAgentDatabase[] | undefined,
+) => boolean;
+
+function registeredPathKey(source: {
+  agentId: string;
+  path: string;
+  identity: string;
+  schemaVersion?: number;
+}): SqliteDatabaseAdmissionKey<boolean> {
+  return {
+    name: `agent.registry:${JSON.stringify([source.agentId, path.resolve(source.path), source.identity, source.schemaVersion ?? OPENCLAW_AGENT_SCHEMA_VERSION])}`,
+    read: (value) => (typeof value === "boolean" ? value : undefined),
+  };
+}
+
+export function hasRegisteredOpenClawAgentDatabasePath(
+  database: { db: EngineConnection; agentId: string; path: string },
+  options: OpenClawStateDatabaseOptions,
+): boolean {
+  const { identity } = readOpenClawAgentDatabaseIdentity(database);
+  return (
+    getOrLoadSqliteDatabaseAdmissionForPath(
+      resolveDatabasePath(options),
+      registeredPathKey({ ...database, identity: `file:${identity}` }),
+      () => undefined,
+    ) === true
+  );
+}
+
 type RegistryTransition = {
   operation: symbol;
   phase: "begin" | "commit" | "finish";
@@ -55,11 +100,10 @@ type AgentDatabaseRegistryMemo = {
   pathname: string;
   token: symbol;
   entries?: readonly OpenClawRegisteredAgentDatabase[];
-  next?: { memo: AgentDatabaseRegistryMemo; transition?: RegistryTransition };
+  transition?: RegistryTransition;
+  next?: AgentDatabaseRegistryMemo;
 };
 
-// A plugin may first open a hot-created agent; its registration must invalidate
-// native discovery even when subsequent callers reuse the shared connection.
 const registry = resolveGlobalSingleton<{
   memo?: AgentDatabaseRegistryMemo;
   pending: Map<symbol, RegistryTransition & { pathname: string }>;
@@ -69,10 +113,9 @@ const registry = resolveGlobalSingleton<{
   publications: new WeakSet(),
 }));
 
-/** Registry facts retain their owner through deferred COMMIT publication. */
 export function emitOpenClawAgentDatabaseRegistryChange(
   agentId: string,
-  database?: DatabaseSync,
+  database?: EngineConnection,
 ): void {
   const change: SessionRowChange = { all: true, scope: { agentId, topology: true } };
   registry.publications.add(change);
@@ -88,22 +131,16 @@ function activateRegisteredAgentDatabasesMemo(
 ): AgentDatabaseRegistryMemo {
   const pathname = resolveDatabasePath(options);
   if (registry.memo?.pathname !== pathname) {
-    // One active pathname keeps registry metadata process-stable without retaining
-    // an unbounded generation map. Switching back creates a fresh generation.
     registry.memo = { pathname, token: Symbol(pathname) };
   }
   return registry.memo;
 }
 
-/** Return the process-stable generation for the active agent database registry. */
 export function readOpenClawAgentDatabaseRegistryToken(
   options: OpenClawStateDatabaseOptions = {},
 ): symbol {
   return activateRegisteredAgentDatabasesMemo(options).token;
 }
-
-/** An in-process witness from the canonical invalidator, never serialized as authority. */
-export type AgentDatabaseRegistryChange = Readonly<{ previous: symbol; current: symbol }>;
 
 export function invalidateRegisteredAgentDatabasesMemo(
   options: OpenClawStateDatabaseOptions,
@@ -116,7 +153,10 @@ function advanceRegisteredAgentDatabasesMemo(
   transition?: RegistryTransition,
 ): AgentDatabaseRegistryChange | undefined {
   if (transition?.phase === "begin") {
-    registry.pending.set(transition.operation, { ...transition, pathname });
+    registry.pending.set(transition.operation, {
+      ...transition,
+      pathname,
+    });
   } else if (transition?.phase === "finish") {
     registry.pending.delete(transition.operation);
   }
@@ -124,21 +164,25 @@ function advanceRegisteredAgentDatabasesMemo(
   if (previous?.pathname !== pathname) {
     return undefined;
   }
-  const memo = { pathname, token: Symbol(pathname) };
-  // Only captured readers retain older nodes; the owner never keeps a backward history.
-  previous.next = { memo, transition };
+  const memo = { pathname, token: Symbol(pathname), transition };
+  previous.next = memo;
   registry.memo = memo;
   return { previous: previous.token, current: memo.token };
 }
 
 function captureRegistryMutation(
   kind: AgentDatabaseRegistryMutation["kind"],
-  sources: readonly { agentId: string; path: string; schemaVersion?: number }[],
+  sources: readonly {
+    agentId: string;
+    path: string;
+    schemaVersion?: number;
+    capturedIdentity?: DatabasePathIdentity;
+  }[],
 ): AgentDatabaseRegistryMutation | undefined {
   try {
     const captured: AgentDatabaseRegistrySource[] = [];
     for (const source of sources) {
-      const identity = inspectDatabasePathIdentitySync(source.path);
+      const identity = source.capturedIdentity ?? inspectDatabasePathIdentitySync(source.path);
       if (!identity) {
         return undefined;
       }
@@ -152,19 +196,45 @@ function captureRegistryMutation(
     }
     return { kind, sources: captured };
   } catch {
-    // An uninspectable publication cannot certify an unrelated selection.
     return undefined;
   }
 }
 
-/** Stage exact registry facts at the same native transaction boundary as their rows. */
+export async function prepareOpenClawAgentDatabaseRegistryRemoval(
+  agentId: string,
+  options: OpenClawStateDatabaseOptions,
+): Promise<() => void> {
+  const read = await prepareOpenClawAgentDatabaseRegistrySnapshotRead({
+    ...options,
+    includeIncompatibleSchemaVersions: true,
+  }).read();
+  read.assertCurrent();
+  if (read.result.status !== "available") {
+    throw new Error("OpenClaw agent database registry is unavailable during deletion.");
+  }
+  const sources = read.result.entries.filter((entry) => entry.agentId === agentId);
+  const mutation = sources.length > 0 ? captureRegistryMutation("remove", sources) : undefined;
+  const pathname = resolveDatabasePath(options);
+  return () => {
+    advanceRegisteredAgentDatabasesMemo(pathname, {
+      operation: Symbol("agent-registry-removal"),
+      mutation,
+      phase: "commit",
+    });
+    emitOpenClawAgentDatabaseRegistryChange(agentId);
+  };
+}
+
 export function recordOpenClawAgentDatabaseRegistryMutation(
-  database: { db: DatabaseSync; path: string },
+  database: { db: EngineConnection; path: string },
   kind: AgentDatabaseRegistryMutation["kind"],
   sources: readonly { agentId: string; path: string; schemaVersion?: number }[],
 ): void {
   const operation = Symbol("agent-registry-mutation");
   const mutation = captureRegistryMutation(kind, sources);
+  for (const source of mutation?.sources ?? []) {
+    publishSqliteDatabaseAdmission(database.db, registeredPathKey(source), kind === "upsert");
+  }
   const advance = (phase: RegistryTransition["phase"]) =>
     advanceRegisteredAgentDatabasesMemo(database.path, { operation, mutation, phase });
   if (
@@ -181,11 +251,45 @@ export function recordOpenClawAgentDatabaseRegistryMutation(
   }
 }
 
-/** Fence native registry settlement under its original shared generation. */
+export type AgentDatabaseRegistration = ReturnType<
+  typeof captureOpenClawAgentDatabaseRegistration
+> & {
+  nativeSettlement?: Promise<SqliteWorkerOperationSettlement>;
+};
+
+export async function settleAgentRegistration<T>(
+  registration: AgentDatabaseRegistration,
+  operation: () => Promise<T>,
+): Promise<T> {
+  let result: Result<T, unknown>;
+  try {
+    result = { ok: true, value: await operation() };
+  } catch (error) {
+    result = { ok: false, error };
+  }
+  try {
+    registration.finish(await registration.nativeSettlement);
+  } catch (error) {
+    if (!result.ok) {
+      throw createSqliteLifecycleAggregateError(
+        [result.error, error],
+        "Agent open and registration publication failed",
+        result.error,
+      );
+    }
+    throw error;
+  }
+  if (!result.ok) {
+    throw result.error;
+  }
+  return result.value;
+}
+
 export function captureOpenClawAgentDatabaseRegistration(params: {
   kind?: AgentDatabaseRegistryMutation["kind"];
   agentId: string;
   agentPath: string;
+  capturedIdentity?: DatabasePathIdentity;
   admission: OpenClawStateDatabaseReadAdmission;
   assertPublicationCurrent?: () => void;
   onRegistryChange?: (change: AgentDatabaseRegistryChange) => void;
@@ -193,7 +297,7 @@ export function captureOpenClawAgentDatabaseRegistration(params: {
   const options = { path: params.admission.databasePath };
   const operation = Symbol("agent-registry-registration");
   const mutation = captureRegistryMutation(params.kind ?? "upsert", [
-    { agentId: params.agentId, path: params.agentPath },
+    { agentId: params.agentId, path: params.agentPath, capturedIdentity: params.capturedIdentity },
   ]);
   const advance = (phase: RegistryTransition["phase"]) => {
     const change = advanceRegisteredAgentDatabasesMemo(options.path, {
@@ -244,7 +348,6 @@ export function captureOpenClawAgentDatabaseRegistration(params: {
       try {
         params.admission.assertCurrent();
       } catch (error) {
-        // A witnessed COMMIT invalidates old readers even when its publication scope has ended.
         invalidateRegisteredAgentDatabasesMemo(options);
         if (isStateDatabaseReadAdmissionInvalidatedError(error)) {
           return;
@@ -263,7 +366,6 @@ export function captureOpenClawAgentDatabaseRegistration(params: {
       try {
         try {
           if (uncertain) {
-            // Lost native receipts cannot certify rollback, even after the caller's scope ends.
             const change = invalidateRegisteredAgentDatabasesMemo(options);
             if (change) {
               params.onRegistryChange?.(change);
@@ -304,55 +406,22 @@ function cloneRegisteredAgentDatabases(
   const cloned = entries.map((entry) => ({ ...entry }));
   return options.includeIncompatibleSchemaVersions
     ? cloned
-    : cloned.filter((entry) => entry.schemaVersion === OPENCLAW_AGENT_SCHEMA_VERSION);
-}
-
-function hasUnavailableMissingSqlitePath(pathname: string): boolean {
-  for (const candidate of resolveSqliteDatabaseFilePaths(pathname)) {
-    try {
-      lstatSync(candidate);
-      return true;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        return true;
-      }
-    }
-  }
-
-  let ancestor = path.dirname(pathname);
-  while (true) {
-    try {
-      const stat = lstatSync(ancestor);
-      if (!stat.isSymbolicLink()) {
-        return !stat.isDirectory();
-      }
-      try {
-        return !statSync(ancestor).isDirectory();
-      } catch {
-        return true;
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-        return true;
-      }
-    }
-    const parent = path.dirname(ancestor);
-    if (parent === ancestor) {
-      return false;
-    }
-    ancestor = parent;
-  }
+    : cloned.filter((entry) => entry.schemaVersion >= OPENCLAW_AGENT_SCHEMA_VERSION);
 }
 
 type AgentDatabaseRegistryListOptions = OpenClawStateDatabaseOptions & {
   includeIncompatibleSchemaVersions?: boolean;
 };
 
-export class AgentDatabaseRegistryChangedError extends Error {
+class AgentDatabaseRegistryChangedError extends Error {
   constructor(message = "Agent database registry changed during discovery; retry the read.") {
     super(message);
     this.name = "AgentDatabaseRegistryChangedError";
   }
+}
+
+export function isAgentDatabaseRegistryChangedError(error: unknown): boolean {
+  return error instanceof AgentDatabaseRegistryChangedError;
 }
 
 export function readRegisteredAgentDatabases(
@@ -368,7 +437,7 @@ export function readRegisteredAgentDatabases(
   artifactPreserving: boolean,
 ): OpenClawRegisteredAgentDatabase[] | Promise<OpenClawRegisteredAgentDatabase[]> {
   const pathname = resolveDatabasePath(options);
-  const read = ({ db }: { db: DatabaseSync }) =>
+  const read = ({ db }: { db: EngineConnection }) =>
     readRegisteredAgentDatabaseRows(db, pathname, artifactPreserving);
   const finish = (entries: OpenClawRegisteredAgentDatabase[] | undefined) => {
     if (entries === undefined) {
@@ -379,27 +448,34 @@ export function readRegisteredAgentDatabases(
     }
     return options.includeIncompatibleSchemaVersions
       ? entries
-      : entries.filter((entry) => entry.schemaVersion === OPENCLAW_AGENT_SCHEMA_VERSION);
+      : entries.filter((entry) => entry.schemaVersion >= OPENCLAW_AGENT_SCHEMA_VERSION);
   };
   return artifactPreserving
     ? withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync(read, options).then(finish)
     : finish(withExistingOpenClawStateDatabaseReadOnly(read, options));
 }
 
-/** Inspect a copied registry without creating SQLite artifacts or runtime memo state. */
 export async function inspectOpenClawRegisteredAgentDatabases(
   options: AgentDatabaseRegistryListOptions = {},
 ): Promise<OpenClawRegisteredAgentDatabase[]> {
+  if (getDatabaseEngineInput("state")) {
+    const read = await executeExistingOpenClawStateRead(
+      options,
+      { type: "agentDatabaseRegistry.read" },
+      { current: true },
+    );
+    if (read?.result.status === "unavailable") {
+      throw new Error(`OpenClaw state database ${resolveDatabasePath(options)} is unavailable.`);
+    }
+    return cloneRegisteredAgentDatabases(read?.result.entries ?? [], options);
+  }
   return readRegisteredAgentDatabases(options, true);
 }
 
-/** List agent databases recorded in the shared OpenClaw state registry. */
 export function listOpenClawRegisteredAgentDatabases(
   options: AgentDatabaseRegistryListOptions = {},
 ): OpenClawRegisteredAgentDatabase[] {
   const memo = activateRegisteredAgentDatabasesMemo(options);
-  // Discovery runs per row in list hot paths, so the legacy-schema gate and the
-  // query share one process-held state handle instead of opening two connections.
   const entries = (memo.entries ??= readRegisteredAgentDatabases(
     { ...options, includeIncompatibleSchemaVersions: true },
     false,
@@ -407,16 +483,89 @@ export function listOpenClawRegisteredAgentDatabases(
   return cloneRegisteredAgentDatabases(entries, options);
 }
 
-/** Scoped publication witnesses are immediate; native registry rows remain demand-driven. */
-export function prepareOpenClawAgentDatabaseRegistrySnapshotRead(
-  inputOptions: AgentDatabaseRegistryListOptions = {},
-  unchangedBy?: (
-    mutation: AgentDatabaseRegistryMutation,
-    entries: readonly OpenClawRegisteredAgentDatabase[] | undefined,
-  ) => boolean,
-): {
+export async function listOpenClawRegisteredAgentDatabasesAsync(
+  options: AgentDatabaseRegistryListOptions = {},
+): Promise<OpenClawRegisteredAgentDatabase[]> {
+  const snapshot = await prepareOpenClawAgentDatabaseRegistrySnapshotRead(options).read();
+  if (snapshot.result.status !== "available") {
+    throw new Error(`OpenClaw state database ${resolveDatabasePath(options)} is unavailable.`);
+  }
+  return snapshot.result.entries;
+}
+
+type AgentDatabaseRegistryWitness = {
+  memo: AgentDatabaseRegistryMemo;
   assertCurrent: () => void;
-  read(): Promise<{
+  followRegistration: (change: AgentDatabaseRegistryChange) => void;
+  acceptEntries: (entries: readonly OpenClawRegisteredAgentDatabase[]) => void;
+};
+
+function createRegistrySnapshotReader(
+  options: AgentDatabaseRegistryListOptions & { path: string; fresh?: true },
+  scopedWitness: AgentDatabaseRegistryWitness | undefined,
+  prepareWitness: (
+    unchangedBy?: AgentDatabaseRegistryMutationFilter,
+  ) => AgentDatabaseRegistryWitness,
+  assertAdmissionCurrent: () => void,
+): ReturnType<typeof prepareOpenClawAgentDatabaseRegistrySnapshotRead>["read"] {
+  const inCapturedScope = AsyncLocalStorage.snapshot();
+  return async (signal, unchangedBy) => {
+    for (;;) {
+      signal?.throwIfAborted();
+      const witness = prepareWitness(unchangedBy);
+      const { memo, assertCurrent, followRegistration } = witness;
+      const assertReadCurrent = scopedWitness ? assertCurrent : assertAdmissionCurrent;
+      assertReadCurrent();
+      let entries = options.fresh ? undefined : memo.entries;
+      if (!entries) {
+        const reply = await inCapturedScope(() =>
+          executeExistingOpenClawStateRead(
+            options,
+            { type: "agentDatabaseRegistry.read" },
+            { signal, current: options.fresh },
+          ),
+        );
+        const result = reply?.result;
+        if (!scopedWitness && memo.next) {
+          continue;
+        }
+        witness.acceptEntries(result?.status === "available" ? result.entries : []);
+        assertReadCurrent();
+        if (
+          result?.status === "unavailable" ||
+          (result === undefined && hasUnavailableMissingSqlitePath(options.path))
+        ) {
+          return { result: { status: "unavailable" }, assertCurrent, followRegistration };
+        }
+        entries = options.fresh
+          ? (result?.entries ?? [])
+          : (memo.entries ??= result?.entries ?? []);
+      }
+      return {
+        result: {
+          status: "available",
+          entries: cloneRegisteredAgentDatabases(entries, options),
+        },
+        assertCurrent,
+        followRegistration,
+      };
+    }
+  };
+}
+
+export function prepareOpenClawAgentDatabaseRegistrySnapshotRead(
+  inputOptions: AgentDatabaseRegistryListOptions & {
+    fresh?: true;
+  } = {},
+  unchangedBy?: AgentDatabaseRegistryMutationFilter,
+): {
+  assertAdmissionCurrent: () => void;
+  assertCurrent: () => void;
+  followRegistration: (change: AgentDatabaseRegistryChange) => void;
+  read(
+    signal?: AbortSignal,
+    unchangedBy?: AgentDatabaseRegistryMutationFilter,
+  ): Promise<{
     result: OpenClawAgentDatabaseRegistryReadResult;
     assertCurrent: () => void;
     followRegistration: (change: AgentDatabaseRegistryChange) => void;
@@ -430,35 +579,35 @@ export function prepareOpenClawAgentDatabaseRegistrySnapshotRead(
       env,
       path: resolveDatabasePath({ ...inputOptions, env }),
     };
-    const context = captureOpenClawStateWorkerContext(options);
-    const inCapturedScope = AsyncLocalStorage.snapshot();
-    const captureWitness = () => {
+    const assertAdmissionCurrent = captureOpenClawStateReadContext(options.path).admission
+      .assertCurrent;
+    const captureWitness = (filter = unchangedBy) => {
       const memo = activateRegisteredAgentDatabasesMemo(options);
       let cursor = memo;
       let invalidated = false;
       let referenceEntries = memo.entries;
       const followedRegistrations = new Set<symbol>();
       const unchanged = (mutation: AgentDatabaseRegistryMutation | undefined) => {
-        if (!mutation || !unchangedBy) {
+        if (!mutation || !filter) {
           return false;
         }
-        return unchangedBy(mutation, referenceEntries);
+        return filter(mutation, referenceEntries);
       };
       const assertCurrent = () => {
-        context.admission.assertCurrent();
+        assertAdmissionCurrent();
         const current = registry.memo;
         if (invalidated) {
           throw new AgentDatabaseRegistryChangedError();
         }
-        if (
-          unchangedBy &&
-          [...registry.pending.values()].some(
-            (pending) =>
-              pending.pathname === options.path &&
-              !followedRegistrations.has(pending.operation) &&
-              !unchanged(pending.mutation),
-          )
-        ) {
+        const pending = filter
+          ? [...registry.pending.values()].filter(
+              (registration) =>
+                registration.pathname === options.path &&
+                !followedRegistrations.has(registration.operation) &&
+                !unchanged(registration.mutation),
+            )
+          : [];
+        if (pending.length > 0) {
           throw new AgentDatabaseRegistryChangedError(
             "Agent database registry ownership is changing during discovery",
           );
@@ -466,32 +615,55 @@ export function prepareOpenClawAgentDatabaseRegistrySnapshotRead(
         while (cursor !== current) {
           const next = cursor.next;
           if (
-            !unchangedBy ||
+            !filter ||
             !next?.transition ||
             (next.transition.phase === "commit" && !unchanged(next.transition.mutation))
           ) {
             invalidated = true;
             throw new AgentDatabaseRegistryChangedError();
           }
-          cursor = next.memo;
+          cursor = next;
         }
       };
       const followRegistration = (change: AgentDatabaseRegistryChange) => {
-        context.admission.assertCurrent();
-        if (
-          invalidated ||
-          cursor.token !== change.previous ||
-          registry.memo?.pathname !== cursor.pathname ||
-          registry.memo.token !== change.current
-        ) {
+        assertAdmissionCurrent();
+        if (invalidated || registry.memo?.pathname !== cursor.pathname) {
           invalidated = true;
           throw new Error("Agent registration cannot replace an invalidated registry read");
         }
-        const operation = cursor.next?.transition?.operation;
+        let receipt = cursor;
+        while (receipt.token !== change.current && receipt.next) {
+          receipt = receipt.next;
+        }
+        if (receipt.token === change.current) {
+          while (cursor.token !== change.previous && cursor.token !== change.current) {
+            const preceding = cursor.next;
+            if (
+              !preceding?.transition ||
+              (preceding.transition.phase === "commit" && !unchanged(preceding.transition.mutation))
+            ) {
+              invalidated = true;
+              throw new Error("Agent registration cannot replace an invalidated registry read");
+            }
+            cursor = preceding;
+          }
+        }
+        const next = cursor.token === change.current ? cursor : cursor.next;
+        if (
+          (cursor.token !== change.previous && cursor.token !== change.current) ||
+          next?.token !== change.current
+        ) {
+          if (change.current !== registry.memo.token) {
+            return;
+          }
+          invalidated = true;
+          throw new Error("Agent registration cannot replace an invalidated registry read");
+        }
+        const operation = next.transition?.operation;
         if (operation) {
           followedRegistrations.add(operation);
         }
-        cursor = registry.memo;
+        cursor = next;
       };
       return {
         memo,
@@ -502,54 +674,35 @@ export function prepareOpenClawAgentDatabaseRegistrySnapshotRead(
         },
       };
     };
-    // Scoped readers retain publication authority even when native discovery needs no registry rows.
     const scopedWitness = unchangedBy ? captureWitness() : undefined;
-    let assertPreparedCurrent =
-      scopedWitness?.assertCurrent ?? (() => context.admission.assertCurrent());
+    let preparedWitness = scopedWitness;
     return {
-      assertCurrent: () => assertPreparedCurrent(),
-      async read() {
-        context.admission.assertCurrent();
-        const witness = scopedWitness ?? captureWitness();
-        const { memo, assertCurrent, followRegistration } = witness;
-        // Install the witness before the first await, including a read that later rejects.
-        assertPreparedCurrent = assertCurrent;
-        assertCurrent();
-        if (!memo.entries) {
-          const reply = await inCapturedScope(() =>
-            executeExistingOpenClawStateRead(options, { type: "agentDatabaseRegistry.read" }),
-          );
-          if (reply && (!reply.ok || reply.type !== "agentDatabaseRegistry.read")) {
-            throw new Error("Unexpected agent database registry read result");
-          }
-          const result = reply?.result;
-          witness.acceptEntries(result?.status === "available" ? result.entries : []);
-          assertCurrent();
-          if (
-            result?.status === "unavailable" ||
-            (result === undefined && hasUnavailableMissingSqlitePath(options.path))
-          ) {
-            return { result: { status: "unavailable" }, assertCurrent, followRegistration };
-          }
-          memo.entries ??= result?.entries ?? [];
+      assertAdmissionCurrent,
+      assertCurrent: () => (preparedWitness?.assertCurrent ?? assertAdmissionCurrent)(),
+      followRegistration(change) {
+        if (!preparedWitness) {
+          throw new Error("Agent registration requires a captured registry witness");
         }
-        const entries = cloneRegisteredAgentDatabases(memo.entries, options);
-        assertCurrent();
-        return {
-          result: { status: "available", entries },
-          assertCurrent,
-          followRegistration,
-        };
+        preparedWitness.followRegistration(change);
       },
+      read: createRegistrySnapshotReader(
+        options,
+        scopedWitness,
+        (filter) => {
+          return (preparedWitness = scopedWitness ?? captureWitness(filter));
+        },
+        assertAdmissionCurrent,
+      ),
     };
   } catch (error) {
+    const rethrow = () => {
+      throw error;
+    };
     return {
-      assertCurrent() {
-        throw error;
-      },
-      async read() {
-        throw error;
-      },
+      assertAdmissionCurrent: rethrow,
+      assertCurrent: rethrow,
+      followRegistration: rethrow,
+      read: async () => rethrow(),
     };
   }
 }

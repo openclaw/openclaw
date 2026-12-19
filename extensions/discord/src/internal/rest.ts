@@ -1,4 +1,3 @@
-import { inspect } from "node:util";
 import { gunzipSync } from "node:zlib";
 import {
   captureChannelReadAuthority,
@@ -24,9 +23,9 @@ export { DiscordError, isUnknownDiscordVoiceStateError, RateLimitError } from ".
 
 export type RequestClientOptions = {
   baseUrl?: string;
-  /** Complete versioned REST base supplied by the Discord endpoint override. */
   apiBaseUrl?: string;
   signal?: AbortSignal;
+  callerSignal?: AbortSignal;
   timeout?: number;
   queueRequests?: boolean;
   fetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
@@ -43,15 +42,14 @@ type RequestDispatchData = {
   effect: ReturnType<typeof captureEffectAuthority>;
 };
 
+export const DISCORD_REST_TIMEOUT_MS = 15_000;
+
 const defaultOptions = {
   baseUrl: "https://discord.com/api",
-  timeout: 15_000,
+  timeout: DISCORD_REST_TIMEOUT_MS,
   queueRequests: true,
 };
 
-// Cap the REST response body well above any legitimate Discord JSON payload
-// (bulk message/member fetches stay in the low hundreds of KB) so a controlled
-// or hijacked endpoint cannot flood the body into an unbounded buffer (OOM).
 const DISCORD_REST_RESPONSE_BODY_MAX_BYTES = 8 * 1024 * 1024;
 const GZIP_MAGIC = [0x1f, 0x8b] as const;
 
@@ -68,7 +66,22 @@ async function readResponseBodyText(response: Response, idleTimeoutMs: number): 
     onIdleTimeout: ({ chunkTimeoutMs }) =>
       new Error(`Discord REST response stalled: no data received for ${chunkTimeoutMs}ms`),
   });
-  return decodeResponseBody(buffer);
+  if (!buffer.byteLength) {
+    return "";
+  }
+  if (buffer[0] === GZIP_MAGIC[0] && buffer[1] === GZIP_MAGIC[1]) {
+    try {
+      return gunzipSync(buffer, {
+        maxOutputLength: DISCORD_REST_RESPONSE_BODY_MAX_BYTES,
+      }).toString("utf8");
+    } catch (err: unknown) {
+      if (err instanceof RangeError && "code" in err && err.code === "ERR_BUFFER_TOO_LARGE") {
+        throw createResponseBodyOverflowError("decompressed output");
+      }
+      throw err;
+    }
+  }
+  return buffer.toString("utf8");
 }
 
 function coerceResponseBody(raw: string): unknown {
@@ -82,39 +95,11 @@ function coerceResponseBody(raw: string): unknown {
   }
 }
 
-function decodeResponseBody(buffer: Buffer): string {
-  if (!buffer.byteLength) {
-    return "";
-  }
-  if (buffer[0] === GZIP_MAGIC[0] && buffer[1] === GZIP_MAGIC[1]) {
-    try {
-      return gunzipSync(buffer, {
-        maxOutputLength: DISCORD_REST_RESPONSE_BODY_MAX_BYTES,
-      }).toString("utf8");
-    } catch (err: unknown) {
-      if (isZlibMaxOutputLengthError(err)) {
-        throw createResponseBodyOverflowError("decompressed output");
-      }
-      throw err;
-    }
-  }
-  return buffer.toString("utf8");
-}
-
-function isZlibMaxOutputLengthError(err: unknown): boolean {
-  return (
-    err instanceof RangeError &&
-    "code" in err &&
-    (err as { code?: unknown }).code === "ERR_BUFFER_TOO_LARGE"
-  );
-}
-
 export class RequestClient {
   readonly options: NormalizedRequestClientOptions;
   protected token: string;
   protected customFetch: DiscordEndpointRuntime["fetch"] | undefined;
   private readonly guardedEndpoint: boolean;
-  protected requestControllers = new Set<AbortController>();
   private scheduler: RestScheduler<RequestDispatchData>;
 
   constructor(token: string, options?: RequestClientOptions) {
@@ -169,8 +154,6 @@ export class RequestClient {
     params: { data?: RequestData; query?: RequestQuery },
   ): Promise<unknown> {
     const routeKey = createRouteKey(method, path);
-    // A shared scheduler can drain under another caller's async context. Capture
-    // both host action and read authority before queueing or rate-limit retries.
     const assertActionAuthority = captureDiscordRequestAuthority();
     const assertReadAuthority = captureChannelReadAuthority();
     const effect = captureEffectAuthority();
@@ -180,6 +163,8 @@ export class RequestClient {
           assertReadAuthority?.();
         }
       : assertReadAuthority;
+    const callerSignal = this.options.callerSignal;
+    callerSignal?.throwIfAborted();
     assertCurrent?.();
     if (!this.options.queueRequests) {
       return await this.executeRequest(method, path, params, routeKey, assertCurrent, effect);
@@ -190,6 +175,7 @@ export class RequestClient {
       priority: getRequestPriority(method, path),
       query: params.query,
       data: { data: params.data, assertCurrent, effect },
+      ...(callerSignal ? { signal: callerSignal } : {}),
     });
   }
 
@@ -210,12 +196,10 @@ export class RequestClient {
     }
     const body = serializeRequestBody(params.data, headers);
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), this.options.timeout);
-    timeout.unref?.();
+    const timeout = setTimeout(() => controller.abort(), this.options.timeout).unref();
     const signal = this.options.signal
       ? AbortSignal.any([this.options.signal, controller.signal])
       : controller.signal;
-    this.requestControllers.add(controller);
     try {
       assertCurrent?.();
       const init = { method, headers, body, signal };
@@ -228,7 +212,14 @@ export class RequestClient {
       const response = this.guardedEndpoint
         ? await effect.run(request)
         : await effect.initiate(request);
-      const text = await readResponseBodyText(response, this.options.timeout);
+      const text = await readResponseBodyText(response, this.options.timeout).catch(
+        (error: unknown) => {
+          if (response.ok) {
+            throw error;
+          }
+          return "";
+        },
+      );
       const parsed = coerceResponseBody(text);
       this.scheduler.recordResponse(routeKey, path, response, parsed);
       if (response.status === 204) {
@@ -238,7 +229,7 @@ export class RequestClient {
         const rateLimitBody = isDiscordRateLimitBody(parsed) ? parsed : undefined;
         throw new RateLimitError(response, {
           message: readDiscordMessage(rateLimitBody, "Rate limited"),
-          retry_after: readRetryAfter(rateLimitBody, response, 1),
+          retry_after: readRetryAfter(rateLimitBody, response),
           code: readDiscordCode(rateLimitBody),
           global: Boolean(rateLimitBody?.global),
         });
@@ -247,31 +238,9 @@ export class RequestClient {
         throw new DiscordError(response, parsed);
       }
       return parsed;
-    } catch (error) {
-      if (error instanceof Error) {
-        throw error;
-      }
-      throw new Error(`Discord request failed: ${inspect(error)}`, { cause: error });
     } finally {
       clearTimeout(timeout);
-      this.requestControllers.delete(controller);
     }
-  }
-
-  clearQueue(): void {
-    this.scheduler.clearQueue();
-  }
-
-  get queueSize(): number {
-    return this.scheduler.queueSize;
-  }
-
-  abortAllRequests(): void {
-    this.scheduler.abortPending();
-    for (const controller of this.requestControllers) {
-      controller.abort();
-    }
-    this.requestControllers.clear();
   }
 }
 

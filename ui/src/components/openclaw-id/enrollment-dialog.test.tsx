@@ -1,0 +1,166 @@
+/* @vitest-environment jsdom */
+import { flush } from "solid-js";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createGatewayHarness } from "../../app/overlays-access.test-support.ts";
+import { startOpenClawIdFeatureLifetime } from "../../lib/openclaw-id/feature-lifetime.ts";
+import {
+  createGatewayRequestMock,
+  createTestGatewayClient,
+} from "../../test-helpers/gateway-client.ts";
+import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
+import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { showEnrollmentDialog } from "./enrollment-dialog.tsx";
+
+let finish: () => void;
+beforeEach(() => {
+  finish = startOpenClawIdFeatureLifetime();
+});
+afterEach(() => {
+  finish();
+  cleanupSolid();
+  vi.restoreAllMocks();
+});
+
+const device = () => ({
+  operationId: "private-operation",
+  code: "ABCD-2345",
+  expiresAtMs: Date.now() + 60_000,
+  role: "owner",
+});
+function open(pending: ReturnType<typeof device> | null) {
+  const request = createGatewayRequestMock(() => ({ pending }));
+  const client = createTestGatewayClient(request);
+  const { gateway, update } = createGatewayHarness(client);
+  const result = showEnrollmentDialog({ gateway, client, revision: gateway.connectionRevision });
+  return { request, gateway, update, result };
+}
+const shows = (text: string) =>
+  waitForSolid(() => expect(document.body.textContent).toContain(text));
+const button = (label: string) =>
+  [...document.querySelectorAll("button")].find((item) => item.textContent?.trim() === label);
+const checkbox = () => document.querySelector<HTMLInputElement>('input[type="checkbox"]');
+function click(label: string) {
+  expect(button(label)?.disabled).toBe(false);
+  button(label)?.click();
+  flush();
+}
+
+it("refreshes until proof arrives and approves only the exact request the owner confirmed", async () => {
+  const { request, result } = open(null);
+  await shows("No device is waiting");
+  expect(request).toHaveBeenCalledWith("openclawId.enrollment.pending", {});
+  expect(button("Approve device")).toBeUndefined();
+  const first = device();
+  request.mockResolvedValueOnce({ pending: first });
+  click("Refresh");
+  await shows(first.code);
+  await shows("Owner access");
+  await shows("Both devices show the same code.");
+  expect(document.body.textContent).not.toContain(first.operationId);
+  expect(button("Approve device")?.disabled).toBe(true);
+  checkbox()?.click();
+  flush();
+  expect(button("Approve device")?.disabled).toBe(false);
+  const next = { ...first, operationId: "next", code: "WXYZ-6789" };
+  request.mockResolvedValueOnce({ pending: next });
+  click("Refresh");
+  await shows(next.code);
+  expect(checkbox()?.checked).toBe(false);
+  expect(button("Approve device")?.disabled).toBe(true);
+  checkbox()?.click();
+  flush();
+  const approval = Promise.withResolvers<{ ok: boolean }>();
+  request.mockReturnValueOnce(approval.promise);
+  click("Approve device");
+  expect(request).toHaveBeenLastCalledWith("openclawId.enrollment.approve", {
+    operationId: next.operationId,
+    code: next.code,
+  });
+  expect(button("Refresh")?.disabled).toBe(true);
+  approval.resolve({ ok: true });
+  await shows("Device approved");
+  expect(document.body.textContent).not.toContain(next.code);
+  expect(request).toHaveBeenCalledTimes(4);
+  click("Close");
+  await result;
+});
+
+it("never displays request errors or reuses consent after a failed approval", async () => {
+  const pending = device();
+  const { request } = open(pending);
+  await shows(pending.code);
+  checkbox()?.click();
+  flush();
+  request.mockResolvedValueOnce({ ok: false });
+  click("Approve device");
+  await shows("Couldn’t confirm approval");
+  expect(document.body.textContent).not.toContain(pending.code);
+  request.mockRejectedValueOnce(new Error("private-detail"));
+  click("Refresh");
+  await shows("Couldn’t check for a device");
+  expect(document.body.textContent).not.toContain("private-detail");
+  click("Refresh");
+  await shows(pending.code);
+  expect(button("Approve device")?.disabled).toBe(true);
+});
+
+it("does not offer approval for an expired request", async () => {
+  const pending = { ...device(), expiresAtMs: Date.now() - 1 };
+  const { request } = open(pending);
+  await shows("request expired");
+  expect(document.body.textContent).not.toContain(pending.code);
+  expect(button("Approve device")).toBeUndefined();
+  expect(request).toHaveBeenCalledOnce();
+});
+
+it("retires the dialog and ignores late proof on a replacement connection", async () => {
+  const { request, gateway, update, result } = open(null);
+  await shows("No device is waiting");
+  const read = Promise.withResolvers<{ pending: ReturnType<typeof device> }>();
+  request.mockReturnValueOnce(read.promise);
+  click("Refresh");
+  gateway.connectionRevision++;
+  update({});
+  await result;
+  const pending = device();
+  read.resolve({ pending });
+  await read.promise;
+  flush();
+  expect(document.body.textContent).not.toContain(pending.code);
+  expect(document.querySelector("openclaw-modal-dialog")).toBeNull();
+});
+
+it("names the member account and never describes a member request as owner access", async () => {
+  const pending = { ...device(), role: "member", accountId: "member-a" };
+  const { request } = open(pending);
+  await shows("Member access · member-a");
+  expect(document.body.textContent).not.toContain("Owner access");
+  expect(button("Approve device")?.disabled).toBe(true);
+  checkbox()?.click();
+  flush();
+  request.mockResolvedValueOnce({ ok: true });
+  click("Approve device");
+  await shows("Device approved");
+  expect(request).toHaveBeenLastCalledWith("openclawId.enrollment.approve", {
+    operationId: pending.operationId,
+    code: pending.code,
+  });
+});
+
+it("denies the exact pending device without confirming a code match", async () => {
+  const pending = device();
+  const { request, result } = open(pending);
+  await shows(pending.code);
+  expect(checkbox()?.checked).toBe(false);
+  request.mockResolvedValueOnce({ ok: true });
+  click("Deny device");
+  expect(request).toHaveBeenLastCalledWith("openclawId.enrollment.approve", {
+    operationId: pending.operationId,
+    code: pending.code,
+    deny: true,
+  });
+  await shows("Device request denied.");
+  expect(button("Approve device")).toBeUndefined();
+  click("Close");
+  await result;
+});

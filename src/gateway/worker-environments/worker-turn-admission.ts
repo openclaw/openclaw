@@ -1,29 +1,42 @@
 import { randomUUID } from "node:crypto";
 import { createSessionPlacementSettlementClosedAbortError } from "../../agents/run-termination.js";
 import type {
+  SessionPlacementAdmissionProvider,
   SessionPlacementTurnParams,
-  LocalTurnPlacementClaim,
 } from "../../agents/session-placement-admission.js";
+import type {
+  LocalTurnPlacementClaim,
+  RequiredSessionPlacementAdmission,
+} from "../../agents/session-placement-admission.types.js";
 import { withSessionPlacementForcedTerminalSettlement } from "../../agents/session-placement-forced-terminal-settlement.js";
+import { withSessionPlacementTurnInput } from "../../agents/session-placement-turn-input.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
-import { loadSessionEntryReadOnly } from "../../config/sessions/session-accessor.js";
+import { getRuntimeConfig } from "../../config/config.js";
+import { assertRequiredWorkerLocalExecution } from "../../config/required-worker-profile.js";
+import {
+  captureSessionActorStorageOwner,
+  readCapturedSessionActorEntry,
+} from "../../config/sessions/session-actor-storage-binding.js";
+import { assertSessionEntryCohortScope } from "../../config/sessions/session-entry-cohort-scope.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
+import type { SessionEntryCohortReader } from "../../config/sessions/session-entry-read-runtime.types.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admission.js";
+import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
-import { SESSION_WORK_ADMISSION_DRAIN_TIMEOUT_MS } from "../../sessions/session-lifecycle-admission.js";
-import { placementTurnOwner, projectWorkerSessionTurnClaim } from "./placement-record.js";
+import { assertMigratedPlacement } from "./placement-migration-guard.js";
+import { placementTurnOwner } from "./placement-record.js";
 import type {
   WorkerSessionPlacementRecord,
   WorkerSessionPlacementStore,
   WorkerSessionTurnClaim,
 } from "./placement-store.js";
-import { matchesWorkerPlacementTarget } from "./placement-target.js";
-import { ActiveTurnClaimError } from "./placement-turn-claims.js";
+import { isExactAttachedEnvironment, matchesWorkerPlacementTarget } from "./placement-target.js";
 import type { WorkerRuntimeRefreshInFlight } from "./provider-runtime-refresh.js";
-import { captureWorkerTurnTranscriptSource } from "./worker-turn-transcript-target.js";
+import type { WorkerEnvironmentService } from "./service.js";
+import { prepareWorkerTurnTranscriptSource } from "./worker-turn-transcript-target.js";
 import {
   projectWorkspaceResultConflict,
   type WorkerWorkspaceResultConflict,
@@ -33,7 +46,98 @@ import {
 
 type ActiveWorkerPlacement = Extract<WorkerSessionPlacementRecord, { state: "active" }>;
 
-/** Wait without a placement claim: a claim would fail the refresh's authority check. */
+export type WorkerTurnAdmissionOptions = {
+  environments: Pick<WorkerEnvironmentService, "get" | "inspectTurnLease">;
+  placements: WorkerSessionPlacementStore;
+  reconcileActivePlacement: (environmentId: string) => Promise<void>;
+  waitForAdmissionNode: (params: {
+    placement: ActiveWorkerPlacement;
+    signal: AbortSignal;
+    assertCurrent: () => void;
+  }) => Promise<void>;
+  withRequiredSession?: RequiredSessionPlacementAdmission;
+};
+
+export async function admitWorkerTurn(
+  params: {
+    placements: WorkerSessionPlacementStore;
+    claim: LocalTurnPlacementClaim;
+    turn: SessionPlacementTurnParams;
+    runLocal: Parameters<SessionPlacementAdmissionProvider["executeTurn"]>[2];
+    onAdmitted: Parameters<SessionPlacementAdmissionProvider["executeTurn"]>[3];
+    assertCurrent: Parameters<SessionPlacementAdmissionProvider["executeTurn"]>[4];
+  },
+  execute: SessionPlacementAdmissionProvider["executeTurn"],
+) {
+  const { placements, claim, turn, runLocal, onAdmitted, assertCurrent } = params;
+  const current =
+    claim.agentId === undefined || claim.sessionKey === undefined
+      ? await placements.getAsync(claim.sessionId)
+      : undefined;
+  turn.abortSignal?.throwIfAborted();
+  assertCurrent?.();
+  const identity = resolvePlacementIdentity(claim, current);
+  return await withSessionTurn(
+    {
+      ...identity,
+      storePath: turn.sessionTarget?.storePath ?? resolveSessionStorePathForScope(identity),
+      abortSignal: turn.abortSignal,
+    },
+    async (operation, signal) => {
+      const admitted = { ...turn, replyOperation: operation, abortSignal: signal };
+      return await execute(
+        { ...claim, ...identity },
+        admitted,
+        () => {
+          if (!operation) {
+            throw new Error("Worker turn session id is required");
+          }
+          return withSessionPlacementTurnInput(turn, admitted, runLocal);
+        },
+        onAdmitted,
+        assertCurrent,
+      );
+    },
+  );
+}
+
+export function createRequiredWorkerTurnAdmission(options: WorkerTurnAdmissionOptions) {
+  return {
+    assertLocalAllowed() {
+      assertRequiredWorkerLocalExecution(getRuntimeConfig());
+    },
+    assertCurrent(live: WorkerSessionPlacementRecord | undefined) {
+      const required = getRuntimeConfig().cloudWorkers?.requiredProfile;
+      if (required) {
+        const environment = live?.environmentId
+          ? options.environments.get(live.environmentId)
+          : undefined;
+        if (
+          !live ||
+          live.state === "local" ||
+          live.executionMode !== "remote-exec" ||
+          (environment && environment.profileId !== required)
+        ) {
+          throw new Error(
+            "The live placement no longer satisfies the required worker profile policy.",
+          );
+        }
+      }
+    },
+  };
+}
+
+export function assertWorkerPlacementCompactionAllowed(
+  placement: WorkerSessionPlacementRecord | undefined,
+): void {
+  if (placement && placement.state !== "local") {
+    throw new Error(
+      "Compaction cannot change the session ID while a worker placement owns this session. " +
+        "Keep the same session ID, or move the session back to the Gateway before retrying.",
+    );
+  }
+}
+
 export async function waitForWorkerRuntimeRefresh(params: {
   refresh: WorkerRuntimeRefreshInFlight;
   signal?: AbortSignal;
@@ -55,25 +159,32 @@ export async function waitForWorkerRuntimeRefresh(params: {
   }
 }
 
-/** Wait for live reconciliation, or report a retained result that needs recovery. */
+export async function hasWorkerResultToSettle(
+  placements: WorkerSessionPlacementStore,
+  sessionId: string,
+  runId: string,
+): Promise<boolean> {
+  const facts = await placements.readProjection([sessionId], { current: true });
+  const pending = facts.pendingResults.get(sessionId);
+  return Boolean(
+    pending && (pending.runId !== runId || !facts.placements.get(sessionId)?.turnClaim),
+  );
+}
+
 export async function waitForPendingWorkerResult(params: {
   placements: WorkerSessionPlacementStore;
   sessionId: string;
   signal?: AbortSignal;
 }): Promise<void> {
-  // Healthy result reconciliation owns the turn until its durable claim closes; timing out would
-  // surface a false resend instruction. Caller cancellation remains abortable.
   await params.placements.waitForTurnClaimRelease(
     params.sessionId,
     params.signal ? { signal: params.signal } : {},
   );
-  // Restart clears local claims without discarding durable results. A claimless result cannot
-  // make progress through this wait; keep its fence and let recovery retain control of the files.
-  const pendingResults = await params.placements.listPendingWorkspaceResultsAsync(params.sessionId);
+  const facts = await params.placements.readProjection([params.sessionId], { current: true });
   params.signal?.throwIfAborted();
   if (
-    !params.placements.get(params.sessionId)?.turnClaim &&
-    pendingResults.some((pending) => pending.sessionId === params.sessionId)
+    !facts.placements.get(params.sessionId)?.turnClaim &&
+    facts.pendingResults.has(params.sessionId)
   ) {
     throw new Error(
       "Workspace recovery is still pending after its turn ended. " +
@@ -81,7 +192,6 @@ export async function waitForPendingWorkerResult(params: {
     );
   }
 }
-/** Join live setup without admitting work against a stale session or destination. */
 export async function waitForInitialWorkerPlacement(params: {
   placements: WorkerSessionPlacementStore;
   placement: WorkerSessionPlacementRecord;
@@ -91,18 +201,28 @@ export async function waitForInitialWorkerPlacement(params: {
     signal?: AbortSignal,
   ) => Promise<WorkerSessionPlacementRecord>;
   assertRunCurrent?: () => void;
-}): Promise<{ placement: ActiveWorkerPlacement; assertCurrent: () => void }> {
+}): Promise<{
+  placement: ActiveWorkerPlacement;
+  assertCurrent: () => void;
+  release: () => Promise<void>;
+}> {
   const identity = resolvePlacementIdentity(params.turn, params.placement);
   const target = {
     ...identity,
     storePath: params.turn.sessionTarget?.storePath ?? resolveSessionStorePathForScope(identity),
   };
-  const original = loadSessionEntryReadOnly(target);
+  const memory = captureSessionActorStorageOwner(target, {
+    assertCurrent: () => params.assertRunCurrent?.(),
+    authorize: () => params.assertRunCurrent?.(),
+  });
+  const original = memory
+    ? readCapturedSessionActorEntry(memory, target.sessionKey)
+    : await readSessionEntryReadOnlyInWorker(target, params.assertRunCurrent);
   const refuseSession = (): never => {
     throw createAbortError("Session changed while waiting for worker setup");
   };
   const source = original
-    ? captureWorkerTurnTranscriptSource(target, {
+    ? await prepareWorkerTurnTranscriptSource(target, {
         fields: ["sessionId", "archivedAt", "lifecycleRevision", "activeWriterRunId"],
         expected: {
           sessionId: identity.sessionId,
@@ -112,36 +232,41 @@ export async function waitForInitialWorkerPlacement(params: {
         },
         refuse: refuseSession,
       })
-    : refuseSession;
-  const assertSessionCurrent = composeSessionSourceAssertion(
-    [params.assertRunCurrent, source],
-    (assertSources) => {
-      params.turn.abortSignal?.throwIfAborted();
-      assertSources();
-    },
-  );
-  assertSessionCurrent();
-  const completed = await params.wait(params.placement, params.turn.abortSignal);
-  // Setup completion is a notification, not authority: read the durable owner again.
-  assertSessionCurrent();
-  const assertCurrent = composeSessionSourceAssertion([assertSessionCurrent], (assertSession) => {
-    assertSession();
-    const current = params.placements.get(identity.sessionId);
-    if (
-      !current ||
-      !matchesWorkerPlacementTarget(current, completed) ||
-      current.sessionKey !== identity.sessionKey ||
-      current.agentId !== identity.agentId ||
-      current.executionMode !== params.placement.executionMode
-    ) {
-      throw createAbortError("Worker placement changed while waiting for setup");
-    }
-  });
-  assertCurrent();
-  return {
-    placement: requireActivePlacement(params.placements.get(identity.sessionId)!),
-    assertCurrent,
-  };
+    : refuseSession();
+  try {
+    const assertSessionCurrent = composeSessionSourceAssertion(
+      [params.assertRunCurrent, source],
+      (assertSources) => {
+        params.turn.abortSignal?.throwIfAborted();
+        assertSources();
+      },
+    );
+    const completed = await params.wait(params.placement, params.turn.abortSignal);
+    let placement = completed;
+    const assertCurrent = composeSessionSourceAssertion([assertSessionCurrent], (assertSession) => {
+      assertSession();
+      const current = params.placements.get(identity.sessionId);
+      if (
+        !current ||
+        !matchesWorkerPlacementTarget(current, completed) ||
+        current.sessionKey !== identity.sessionKey ||
+        current.agentId !== identity.agentId ||
+        current.executionMode !== params.placement.executionMode
+      ) {
+        throw createAbortError("Worker placement changed while waiting for setup");
+      }
+      placement = current;
+    });
+    assertCurrent();
+    return {
+      placement: requireActivePlacement(placement),
+      assertCurrent,
+      release: () => source.release(),
+    };
+  } catch (error) {
+    await source.release();
+    throw error;
+  }
 }
 
 export function latestDurableWorkspaceConflict(
@@ -218,8 +343,6 @@ export function resolvePlacementIdentity(
   placement: WorkerSessionPlacementRecord | undefined,
 ) {
   const sessionKey = claim.sessionKey?.trim();
-  // A detached cron root addresses its recorded exact run, but row checks must
-  // retain the caller's key. Remote placement identities stay exact.
   const localCronAlias =
     placement?.state === "local" &&
     sessionKey &&
@@ -233,32 +356,11 @@ export function resolvePlacementIdentity(
   };
 }
 
-export async function resolveWorkerPlacementRuntimeOverride(
-  placements: Pick<WorkerSessionPlacementStore, "readProjection">,
-  identity: Omit<LocalTurnPlacementClaim, "runId">,
-): Promise<string | undefined> {
-  // This is a runtime preference, not turn authority. Setup and the preceding
-  // turn may publish while it is read; execution still acquires a current claim.
-  const projection = await placements.readProjection([identity.sessionId], { current: true });
-  const placement = projection.placements.get(identity.sessionId);
-  return placement &&
-    placement.state !== "local" &&
-    placement.executionMode === "worker-turn" &&
-    (identity.agentId === undefined || placement.agentId === identity.agentId) &&
-    (identity.sessionKey === undefined || placement.sessionKey === identity.sessionKey)
-    ? "openclaw"
-    : undefined;
-}
-
 export function requireActivePlacement(
   placement: WorkerSessionPlacementRecord,
 ): ActiveWorkerPlacement {
   const failureDetail = placement.state === "failed" ? `: ${placement.recoveryError}` : "";
-  if (
-    placement.state !== "active" ||
-    !placement.remoteWorkspaceDir ||
-    !placement.workerBundleHash
-  ) {
+  if (placement.state !== "active") {
     throw new Error(`Worker turn rejected in placement ${placement.state}${failureDetail}`);
   }
   return placement;
@@ -279,40 +381,75 @@ export async function executeLocalTurn<T>(params: {
   placements: WorkerSessionPlacementStore;
   runLocal: () => Promise<T>;
   assertCurrent?: () => void;
+  preparedPlacement?: Awaited<ReturnType<WorkerSessionPlacementStore["prepareRuntimeRefresh"]>>;
+  sessionReader?: SessionEntryCohortReader;
 }): Promise<T> {
-  const current = (await params.placements.readProjection([params.claim.sessionId])).placements.get(
-    params.claim.sessionId,
-  );
-  params.assertCurrent?.();
-  const identity = resolvePlacementIdentity(params.claim, current);
-  const sessionEntry = await readSessionEntryReadOnlyInWorker({
-    ...identity,
-    storePath: resolveSessionStorePathForScope(identity),
-  });
-  params.assertCurrent?.();
-  if (sessionEntry?.repositoryWorkspaceId) {
-    throw new Error(
-      "This repository session needs a cloud worker. Choose a cloud environment and retry.",
-    );
+  let identity: ReturnType<typeof resolvePlacementIdentity>;
+  let claimSessionKey: string;
+  const assertPreflightCurrent = params.assertCurrent ?? (() => {});
+  try {
+    const current = params.preparedPlacement
+      ? params.preparedPlacement.placement
+      : (await params.placements.readProjection([params.claim.sessionId])).placements.get(
+          params.claim.sessionId,
+        );
+    identity = resolvePlacementIdentity(params.claim, current);
+    claimSessionKey = current?.sessionKey ?? identity.sessionKey;
+    const assertLocalWorkspace = (
+      entry: { repositoryWorkspaceId?: string; deviceFolder?: { deviceId: string } } | undefined,
+    ) => {
+      if (entry?.deviceFolder) {
+        throw new Error(
+          `This session uses a folder on device ${entry.deviceFolder.deviceId}. Dispatch it to that device before sending a turn; it cannot run on the Gateway.`,
+        );
+      }
+      const repositoryWorkspaceId = entry?.repositoryWorkspaceId;
+      if (repositoryWorkspaceId) {
+        throw new Error(
+          "This repository session needs a cloud worker. Choose a cloud environment and retry.",
+        );
+      }
+    };
+    const reader = params.sessionReader;
+    const scope = {
+      ...identity,
+      storePath: reader?.database.path ?? resolveSessionStorePathForScope(identity),
+    };
+    const memory = captureSessionActorStorageOwner(scope, {
+      assertCurrent: assertPreflightCurrent,
+      authorize: assertPreflightCurrent,
+    });
+    if (memory) {
+      assertPreflightCurrent();
+      assertLocalWorkspace(readCapturedSessionActorEntry(memory, scope.sessionKey));
+    } else if (reader) {
+      const key = assertSessionEntryCohortScope(reader, scope);
+      await reader.withRead(
+        { sessionKeys: [key], snapshotFields: [] },
+        assertPreflightCurrent,
+        (read) => assertLocalWorkspace(read.entries.find((row) => row.sessionKey === key)?.entry),
+      );
+    } else {
+      const entry = await readSessionEntryReadOnlyInWorker(scope, assertPreflightCurrent);
+      assertLocalWorkspace(entry);
+    }
+  } finally {
+    params.preparedPlacement?.release();
   }
   const turnClaim = await params.placements.claimTurn(
     {
       ...identity,
-      sessionKey: current?.sessionKey ?? identity.sessionKey,
+      sessionKey: claimSessionKey,
       claimId: randomUUID(),
       runId: params.claim.runId,
       owner: { kind: "local" },
     },
     params.assertCurrent,
   );
-  // Forced terminalization and ordinary completion share this exact-claim closure.
-  // Replacement fencing makes a late finally harmless after recovery settles it.
   let closed = false;
   let settlement: Promise<void> | undefined;
   const settle = () => {
     closed = true;
-    // Both completion paths own the same outcome, including terminal refusal.
-    // Conditional release itself retains retryable precommit contention.
     return (settlement ??= releaseClaimIfOwned(params.placements, turnClaim));
   };
   let authority:
@@ -341,80 +478,49 @@ export async function executeLocalTurn<T>(params: {
 
 export async function claimWorkerTurn(params: {
   placements: WorkerSessionPlacementStore;
+  environments: WorkerTurnAdmissionOptions["environments"];
   identity: ReturnType<typeof resolvePlacementIdentity>;
   placement: ActiveWorkerPlacement;
   runId: string;
-  isCancellationRequested: (claim: WorkerSessionTurnClaim) => boolean;
   signal?: AbortSignal;
   assertCurrent?: () => void;
-}): Promise<{ placement: ActiveWorkerPlacement; turnClaim: WorkerSessionTurnClaim } | null> {
-  const claim = () =>
-    params.placements.claimTurn(
+}): Promise<{ placement: ActiveWorkerPlacement; turnClaim: WorkerSessionTurnClaim }> {
+  assertMigratedPlacement(params.placement);
+  const claim = async () => {
+    const environment = params.environments.get(params.placement.environmentId);
+    const leaseId = isExactAttachedEnvironment(environment, params.placement)
+      ? environment?.leaseId
+      : undefined;
+    const assertCurrent = () => {
+      params.signal?.throwIfAborted();
+      params.assertCurrent?.();
+      const current = params.environments.get(params.placement.environmentId);
+      if (
+        leaseId &&
+        (!isExactAttachedEnvironment(current, params.placement) || current?.leaseId !== leaseId)
+      ) {
+        throw new Error("Cloud worker lease changed before its turn claim");
+      }
+    };
+    assertCurrent();
+    if (leaseId) {
+      await params.environments.inspectTurnLease({
+        environmentId: params.placement.environmentId,
+        ownerEpoch: params.placement.activeOwnerEpoch,
+        leaseId,
+        assertCurrent,
+        signal: params.signal,
+      });
+    }
+    return await params.placements.claimTurn(
       {
         ...params.identity,
         claimId: randomUUID(),
         runId: params.runId,
         owner: placementTurnOwner(params.placement),
       },
-      () => {
-        params.signal?.throwIfAborted();
-        params.assertCurrent?.();
-      },
+      assertCurrent,
     );
-  try {
-    return { placement: params.placement, turnClaim: await claim() };
-  } catch (error) {
-    if (
-      params.placement.executionMode === "remote-exec" ||
-      !(error instanceof ActiveTurnClaimError)
-    ) {
-      throw error;
-    }
-    const pendingResults = await params.placements.listPendingWorkspaceResultsAsync(
-      params.identity.sessionId,
-    );
-    params.signal?.throwIfAborted();
-    params.assertCurrent?.();
-    const activePlacement = params.placements.get(params.identity.sessionId);
-    const activeClaim = activePlacement?.turnClaim;
-    if (activeClaim?.runId === params.runId) {
-      throw error;
-    }
-    const resultIsReconciling = pendingResults.some(
-      (pending) =>
-        activeClaim?.owner === "worker" &&
-        pending.sessionId === params.identity.sessionId &&
-        pending.claimId === activeClaim.claimId &&
-        pending.runId === activeClaim.runId,
-    );
-    const cancelledClaim = activePlacement && projectWorkerSessionTurnClaim(activePlacement);
-    if (resultIsReconciling) {
-      await waitForPendingWorkerResult({
-        placements: params.placements,
-        sessionId: params.identity.sessionId,
-        ...(params.signal ? { signal: params.signal } : {}),
-      });
-      return null;
-    }
-    if (!(cancelledClaim && params.isCancellationRequested(cancelledClaim))) {
-      const refreshed = params.placements.get(params.identity.sessionId);
-      if (
-        refreshed?.state !== "active" ||
-        !matchesWorkerPlacementTarget(refreshed, params.placement) ||
-        refreshed.turnClaim
-      ) {
-        throw error;
-      }
-      return { placement: refreshed, turnClaim: await claim() };
-    }
-  }
-  await params.placements.waitForTurnClaimRelease(params.identity.sessionId, {
-    timeoutMs: SESSION_WORK_ADMISSION_DRAIN_TIMEOUT_MS,
-    ...(params.signal ? { signal: params.signal } : {}),
-  });
-  const refreshed = params.placements.get(params.identity.sessionId);
-  if (refreshed?.state !== "active" || !matchesWorkerPlacementTarget(refreshed, params.placement)) {
-    throw new Error("Cloud worker placement changed while waiting for the previous turn");
-  }
-  return { placement: refreshed, turnClaim: await claim() };
+  };
+  return { placement: params.placement, turnClaim: await claim() };
 }

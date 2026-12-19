@@ -1,7 +1,6 @@
+import type { AdmissionDiagnostics } from "../infra/diagnostics-timeline.js";
 import { getBackgroundWorkSnapshot, isBackgroundWorkLane } from "./background-work.js";
-// Bounded diagnostics composition over the command queue's lane totals.
-// Static lanes get full snapshots; per-session (dynamic) lanes collapse into
-// one aggregate so a saturation snapshot can never become an unbounded payload.
+import { getLaneGroup } from "./command-queue.capacity-groups.js";
 import {
   type CommandLaneSnapshot,
   getCommandLaneSnapshot,
@@ -35,7 +34,7 @@ function getSubagentLaneSnapshot(): CommandLaneSnapshot {
     if (!state.lane.startsWith(SUBAGENT_LANE_PREFIX) || state.lane.startsWith(SWARM_LANE_PREFIX)) {
       continue;
     }
-    const activeCount = state.activeTaskIds.size;
+    const activeCount = state.activeTasks.size;
     snapshot.activeCount += activeCount;
     snapshot.queuedCount += state.queue.length;
     snapshot.draining ||= state.draining;
@@ -52,8 +51,7 @@ export function getCommandLaneDiagnostics(): {
   lanes: CommandLaneSnapshot[];
   dynamic: DynamicCommandLaneSummary | null;
 } {
-  const lanes = [...STATIC_COMMAND_LANES]
-    .toSorted()
+  const lanes = STATIC_COMMAND_LANES.toSorted()
     .map((lane) => {
       if (lane === CommandLane.Background) {
         return getBackgroundWorkSnapshot();
@@ -63,7 +61,6 @@ export function getCommandLaneDiagnostics(): {
       }
       return getCommandLaneSnapshot(lane);
     })
-    // Disabled lanes disappear only once their outstanding work has cleared.
     .filter((lane) => lane.maxConcurrent > 0 || lane.activeCount > 0 || lane.queuedCount > 0);
   const dynamic: DynamicCommandLaneSummary = {
     laneCount: 0,
@@ -74,7 +71,6 @@ export function getCommandLaneDiagnostics(): {
   let swarmSnapshots = 0;
   for (const totals of listCommandLaneTotals()) {
     if (totals.lane.startsWith(SWARM_LANE_PREFIX)) {
-      // Keep group identity visible without making saturation payloads unbounded.
       if (swarmSnapshots < MAX_SWARM_LANE_SNAPSHOTS) {
         lanes.push(getCommandLaneSnapshot(totals.lane));
         swarmSnapshots += 1;
@@ -95,4 +91,45 @@ export function getCommandLaneDiagnostics(): {
     }
   }
   return { lanes, dynamic: dynamic.laneCount > 0 ? dynamic : null };
+}
+
+export function formatAdmissionDiagnostics(state: AdmissionDiagnostics): string {
+  const { phase, phaseStartedAt, laneMs, writerMs, placementMs, queueWait: wait } = state;
+  const lane = wait?.queued ? getCommandLaneSnapshot(wait.lane) : undefined;
+  const holders = [];
+  let count = 0;
+  if (lane) {
+    const members =
+      lane.blockedBy === "lane" ? [lane.lane] : (getLaneGroup(lane.lane)?.members ?? [lane.lane]);
+    for (const member of members) {
+      const active = getQueueState().lanes.get(member)?.activeTasks;
+      count += active?.size ?? 0;
+      for (const [taskId, entry] of active ?? []) {
+        if (holders.length === 64) {
+          break;
+        }
+        holders.push({
+          lane: member,
+          taskId,
+          taskIdentity: entry.taskIdentity,
+          sessionTarget: entry.sessionTarget,
+          startedAt: entry.startedAt,
+        });
+      }
+    }
+  }
+  return `admission=${JSON.stringify({
+    phase,
+    phaseElapsedMs: phase ? Math.round(performance.now() - phaseStartedAt!) : undefined,
+    laneMs,
+    writerMs,
+    placementMs,
+    queue: wait && {
+      lane: wait.lane,
+      queueAheadAtEnqueue: wait.queuedAheadAtEnqueue,
+      activeAheadAtEnqueue: wait.activeAheadAtEnqueue,
+      ...lane,
+      ...(lane ? { holdersNow: holders, holdersOmitted: count - holders.length } : {}),
+    },
+  })}`;
 }

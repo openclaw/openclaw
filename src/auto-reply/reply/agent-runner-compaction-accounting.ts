@@ -8,7 +8,6 @@ export function hasSameCompactionWriter(
   previous: CompactionAccountingTarget | undefined,
   current: CompactionAccountingTarget,
 ): boolean {
-  // Physical session IDs may rotate while the binding and retained writer stay fixed.
   return (
     previous !== undefined &&
     previous.agentId === current.agentId &&
@@ -19,7 +18,6 @@ export function hasSameCompactionWriter(
   );
 }
 
-/** A later opaque candidate may lose freshness, but must never fabricate it. */
 export function invalidateTurnCompactionContext(compaction: AgentTurnCompaction): void {
   compaction.durable = compaction.durable.map((fact) => ({
     ...fact,
@@ -27,7 +25,6 @@ export function invalidateTurnCompactionContext(compaction: AgentTurnCompaction)
   }));
 }
 
-/** Fold same-writer facts; only an ordered snapshot may refresh context. */
 export function recordTurnCompaction(
   compaction: AgentTurnCompaction,
   fact: CompactionAccountingFact,
@@ -43,16 +40,20 @@ export function recordTurnCompaction(
     hasSameCompactionWriter(target, fact.target),
   );
   const previous = compaction.durable[index];
-  if (!previous && fact.count === 0) {
+  if (
+    !previous &&
+    fact.count === 0 &&
+    (compaction.durable.length > 0 || !fact.currentContextSnapshot)
+  ) {
     return;
   }
   if (previous) {
     compaction.durable.splice(index, 1);
   }
-  // Custody without an observation cannot erase the prior candidate's explicit invalidation.
   compaction.durable.push({
     ...fact,
     count: (previous?.count ?? 0) + fact.count,
     currentContextSnapshot: fact.currentContextSnapshot ?? previous?.currentContextSnapshot,
+    hostCompactionCommitted: fact.hostCompactionCommitted || previous?.hostCompactionCommitted,
   });
 }

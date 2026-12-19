@@ -1,3 +1,4 @@
+import { isDeepStrictEqual as equal } from "node:util";
 import { getPublishedPairedDeviceBinding } from "./device-pairing-publication.js";
 import type { DevicePairingBinding } from "./device-pairing-read.types.js";
 import {
@@ -11,15 +12,7 @@ import type { NodeApprovalSurface } from "./node-pairing-surface.js";
 
 export type { NodePairingGeneration } from "./device-pairing.js";
 
-/** Registry projection of a paired device's authenticated node-role state. */
 export type PairedDeviceNodeBinding = DevicePairingBinding;
-
-export async function captureNodePairingState(
-  nodeId: string,
-  baseDir?: string,
-): Promise<NodePairingState | null> {
-  return resolveNodePairingState(await getPairedDevice(nodeId, baseDir));
-}
 
 export async function resolveCurrentPairedDeviceNodeBinding(
   nodeId: string,
@@ -43,21 +36,36 @@ export function isPairedDeviceNodeBindingCurrent(
 export async function captureNodePairingGeneration(
   nodeId: string,
 ): Promise<NodePairingGeneration | null> {
-  return (await captureNodePairingState(nodeId))?.generation ?? null;
+  return resolveNodePairingState(await getPairedDevice(nodeId))?.generation ?? null;
 }
 
-/** Binds a connected session to the exact device key and node token used for authentication. */
-export async function captureAuthenticatedNodePairingState(params: {
+export type AuthenticatedNodePairing = {
   nodeId: string;
   publicKey: string;
-  token: string;
   baseDir?: string;
-}): Promise<(NodePairingState & { approvedSurface: NodeApprovalSurface }) | null> {
+} & (
+  | { token: string }
+  | {
+      approval: {
+        approvedVia: "openclaw-id-node";
+        peerKey: string;
+        authority: { v: 2; clawId: string; generation: string; grantId: string };
+      };
+    }
+);
+
+export async function captureAuthenticatedNodePairingState(
+  params: AuthenticatedNodePairing,
+): Promise<(NodePairingState & { approvedSurface: NodeApprovalSurface }) | null> {
   const device = await getPairedDevice(params.nodeId, params.baseDir);
   if (
     !device ||
     device.publicKey !== params.publicKey ||
-    device.tokens?.node?.token !== params.token ||
+    ("approval" in params
+      ? !params.approval ||
+        params.approval.authority.v !== 2 ||
+        !equal(device.tokens?.node?.approval, params.approval)
+      : !params.token || device.tokens?.node?.token !== params.token) ||
     !hasEffectivePairedDeviceRole(device, "node")
   ) {
     return null;

@@ -1,19 +1,21 @@
-// Msteams helper module supports graph messages helpers behavior.
 import { beforeEach, vi } from "vitest";
 
 const graphMessagesMockState = vi.hoisted(() => ({
   resolveGraphToken: vi.fn(),
   fetchGraphJson: vi.fn(),
+  fetchAllGraphPages: vi.fn(),
   fetchGraphAbsoluteUrl: vi.fn(),
   mutateGraphJson: vi.fn(),
   deleteGraphRequest: vi.fn(),
   findPreferredDmByUserId: vi.fn(),
 }));
 
-vi.mock("./graph.js", () => {
+vi.mock("./graph.js", async (importOriginal) => {
   return {
+    ...(await importOriginal<typeof import("./graph.js")>()),
     resolveGraphToken: graphMessagesMockState.resolveGraphToken,
     fetchGraphJson: graphMessagesMockState.fetchGraphJson,
+    fetchAllGraphPages: graphMessagesMockState.fetchAllGraphPages,
     fetchGraphAbsoluteUrl: graphMessagesMockState.fetchGraphAbsoluteUrl,
     mutateGraphJson: graphMessagesMockState.mutateGraphJson,
     deleteGraphRequest: graphMessagesMockState.deleteGraphRequest,
@@ -27,7 +29,7 @@ vi.mock("./conversation-store-state.js", () => ({
   }),
 }));
 
-export const TOKEN = "test-graph-token";
+export const TOKEN = { accessToken: "test-graph-token", origin: "https://graph.microsoft.com" };
 export const CHAT_ID = "19:abc@thread.tacv2";
 export const CHANNEL_TO = "team-id-1/channel-id-1";
 

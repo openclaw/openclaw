@@ -5,8 +5,10 @@ import {
 } from "@openclaw/normalization-core/error-coercion";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { Result } from "@openclaw/normalization-core/result";
 import { createSqliteLifecycleAggregateError } from "../infra/sqlite-lifecycle-errors.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
+import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import {
   createSqliteWorkerOperationAdmission,
   type SqliteWorkerAdmissionFactory,
@@ -22,14 +24,16 @@ import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context
 export type OpenClawStateLeaseWorkerPurpose = "write" | "acquire" | "verify" | "renew" | "release";
 
 export type OpenClawStateLeaseWorkerAuthority = {
+  signal?: AbortSignal;
   assertCurrent(this: void): void;
+  beforeTransaction?(this: void): void;
   beforeCommit?(this: void): void;
 };
 
 export type WorkerLeaseScope = {
   identity: OpenClawStateLeaseIdentity;
   assertCurrent(this: void): void;
-  createAdmission: SqliteWorkerAdmissionFactory;
+  createAdmission: ReturnType<typeof createLeaseAdmissionFactory>;
 };
 type WorkerLeasesScope = Omit<WorkerLeaseScope, "identity"> & {
   identities: readonly OpenClawStateLeaseIdentity[];
@@ -37,6 +41,7 @@ type WorkerLeasesScope = Omit<WorkerLeaseScope, "identity"> & {
 type RetainedLeaseScope = {
   identity: OpenClawStateLeaseIdentity;
   databasePath: string;
+  sourceIdentity?: DatabasePathIdentity;
   assertCurrent(this: void): void;
   retainSettlement(settled: Promise<SqliteWorkerOperationSettlement>): void;
   settleNative(
@@ -48,6 +53,7 @@ type RetainedLeaseScope = {
 };
 type WorkerLeaseOwner = {
   identity: OpenClawStateLeaseIdentity;
+  sourceIdentity?: DatabasePathIdentity;
   sourceContext?: OpenClawStateWorkerContext;
   assertSourceCurrent(): void;
   retain(
@@ -81,28 +87,11 @@ function assertSynchronousAuthority(assertion: (() => void) | undefined): void {
   }
 }
 
-function captureLeaseWorkerSource(context: OpenClawStateWorkerContext, databasePath: string) {
-  const { admission, maintenanceScope, runInCapturedSchemaScope, existingSchemaPath, environment } =
-    context;
-  const sourceEnvironment = { ...environment };
+function captureLeaseWorkerSource(context: OpenClawStateWorkerContext) {
+  const { admission, maintenanceScope } = context;
   const assertAdmission = admission.assertCurrent;
   const assertMaintenance = maintenanceScope?.assertAdmission;
-  const assertMaintenanceOwner = maintenanceScope?.assertOwnerCurrent;
   return () => {
-    if (
-      context.admission !== admission ||
-      admission.databasePath !== databasePath ||
-      admission.assertCurrent !== assertAdmission ||
-      context.maintenanceScope !== maintenanceScope ||
-      maintenanceScope?.assertAdmission !== assertMaintenance ||
-      maintenanceScope?.assertOwnerCurrent !== assertMaintenanceOwner ||
-      context.runInCapturedSchemaScope !== runInCapturedSchemaScope ||
-      context.existingSchemaPath !== existingSchemaPath ||
-      context.environment !== environment ||
-      !isDeepStrictEqual(environment, sourceEnvironment)
-    ) {
-      throw new Error("State lease worker source binding was replaced");
-    }
     assertMaintenance?.();
     assertAdmission();
   };
@@ -113,30 +102,39 @@ function createLeaseAdmissionFactory(
   purpose: OpenClawStateLeaseWorkerPurpose,
   assertCurrent: () => void,
   beforeCommit?: () => void,
-  options: { plural?: boolean; expiryObservation?: SharedArrayBuffer } = {},
-): SqliteWorkerAdmissionFactory {
+  options: {
+    plural?: boolean;
+    expiryObservation?: SharedArrayBuffer;
+    beforeTransaction?: () => void;
+  } = {},
+) {
   const firstScope = scopes[0];
   if (!firstScope) {
     throw new Error("State lease admission requires a retained owner");
   }
-  return (retained) => {
+  return (retained: Parameters<SqliteWorkerAdmissionFactory>[0]) => {
     assertCurrent();
-    // All original owners retain the same native outcome before a port can escape.
     for (const scope of scopes) {
       scope.retainSettlement(retained.settled);
     }
     void retained.settled.then((outcome) => {
-      // Poison every participating owner in one turn before any release can observe settlement.
       for (const scope of scopes) {
         scope.settleNative(retained.settled, outcome);
       }
     });
-    let writeStage: "waiting" | "transaction" | "commit" = "waiting";
-    let lifecycleStage: "transaction" | "commit" | "settled" = "transaction";
-    const lifecycleWrite = purpose === "acquire" || purpose === "renew" || purpose === "release";
+    let prepareTransaction = options.beforeTransaction;
     const expiryRequired = purpose === "write" || purpose === "verify" || purpose === "renew";
     return {
       nativeLocations: [...new Set(scopes.map((scope) => scope.databasePath))],
+      ...(firstScope.sourceIdentity?.key.startsWith("file:")
+        ? {
+            databaseIdentity: {
+              databasePath: firstScope.databasePath,
+              key: firstScope.sourceIdentity.key,
+              birthtime: firstScope.sourceIdentity.birthtime,
+            },
+          }
+        : {}),
       admission: createSqliteWorkerOperationAdmission(
         (request, grant) => {
           assertCurrent();
@@ -146,18 +144,7 @@ function createLeaseAdmissionFactory(
             : purpose === "write"
               ? "state-lease"
               : `state-lease-${purpose}`;
-          if (
-            (purpose === "write"
-              ? writeStage === "commit" ||
-                (options.plural && request.stage === "transaction" && writeStage !== "waiting") ||
-                (request.stage !== "transaction" &&
-                  !(request.stage === "commit" && writeStage === "transaction"))
-              : lifecycleWrite
-                ? request.stage !== lifecycleStage
-                : request.stage !== "transaction") ||
-            !isRecord(facts) ||
-            facts.kind !== kind
-          ) {
+          if (!isRecord(facts) || facts.kind !== kind) {
             ownershipRefused();
           }
           const members: unknown = options.plural ? facts.leases : [facts];
@@ -181,20 +168,18 @@ function createLeaseAdmissionFactory(
             }
           };
           assertFacts();
-          if (purpose === "write" && request.stage === "commit") {
-            writeStage = "commit";
-            beforeCommit?.();
+          if (purpose === "write" && prepareTransaction) {
+            assertSynchronousAuthority(prepareTransaction);
+            prepareTransaction = undefined;
             assertCurrent();
-            // Synchronous host work can consume the worker's remaining lease lifetime.
             assertFacts();
           }
-          if (grant()) {
-            if (lifecycleWrite) {
-              lifecycleStage = lifecycleStage === "transaction" ? "commit" : "settled";
-            } else if (purpose === "write" && request.stage === "transaction") {
-              writeStage = "transaction";
-            }
+          if (purpose === "write" && request.stage === "commit") {
+            assertSynchronousAuthority(beforeCommit);
+            assertCurrent();
+            assertFacts();
           }
+          grant();
         },
         options.expiryObservation &&
           (purpose === "acquire" || purpose === "verify" || purpose === "renew")
@@ -231,23 +216,23 @@ function runRetainedLeaseScopes<T>(
       }
     }
   })();
-  // Custody also owns abandoned failures; callers still receive the original rejecting result.
   void result.catch(() => {});
   return result;
 }
 
-/** Registered only by the actual lease owner, never reconstructed from a receipt. */
 export function createOpenClawStateLeaseWorkerOwner(params: {
   lease?: OpenClawStateWorkerLeaseContext;
   identity: OpenClawStateLeaseIdentity;
   databasePath: string;
   sourceContext?: OpenClawStateWorkerContext;
+  sourceIdentity?: DatabasePathIdentity;
   expiryObservation?: SharedArrayBuffer;
   assertCurrent(purpose: OpenClawStateLeaseWorkerPurpose): void;
 }) {
   const assertSourceCurrent = params.sourceContext
-    ? captureLeaseWorkerSource(params.sourceContext, params.databasePath)
+    ? captureLeaseWorkerSource(params.sourceContext)
     : undefined;
+  const sourceIdentity = params.sourceIdentity && Object.freeze({ ...params.sourceIdentity });
   const pending = new Set<Promise<unknown>>();
   const settlements = new Set<Promise<unknown>>();
   let accepting = true;
@@ -298,6 +283,9 @@ export function createOpenClawStateLeaseWorkerOwner(params: {
   };
   const owner: WorkerLeaseOwner = {
     identity: params.identity,
+    get sourceIdentity() {
+      return sourceIdentity ?? params.sourceContext?.admission.identity;
+    },
     sourceContext: params.sourceContext,
     assertSourceCurrent() {
       if (!assertSourceCurrent) {
@@ -320,6 +308,7 @@ export function createOpenClawStateLeaseWorkerOwner(params: {
       return {
         identity: params.identity,
         databasePath: params.databasePath,
+        sourceIdentity: owner.sourceIdentity,
         assertCurrent() {
           assertCurrent(purpose);
           assertCaller?.();
@@ -346,6 +335,7 @@ export function createOpenClawStateLeaseWorkerOwner(params: {
       };
     },
     run(databasePath, operation, purpose, authority) {
+      const beforeTransaction = authority?.beforeTransaction;
       const beforeCommit = authority?.beforeCommit;
       const scope = owner.retain(databasePath, purpose, authority);
       return runRetainedLeaseScopes([scope], () =>
@@ -357,7 +347,10 @@ export function createOpenClawStateLeaseWorkerOwner(params: {
             purpose,
             scope.assertCurrent,
             beforeCommit,
-            { expiryObservation: params.expiryObservation },
+            {
+              expiryObservation: params.expiryObservation,
+              beforeTransaction,
+            },
           ),
         }),
       );
@@ -373,6 +366,12 @@ export function createOpenClawStateLeaseWorkerOwner(params: {
     await Promise.allSettled(settlements);
   };
   return {
+    assertCurrent(this: void) {
+      assertCurrent("write");
+      if (!accepting) {
+        throw new Error("State lease worker operation differs from its live owner");
+      }
+    },
     bind(lease: OpenClawStateWorkerLeaseContext) {
       if (closed || boundLease) {
         throw new Error("State lease worker owner is already bound or closed");
@@ -416,12 +415,67 @@ export function withOpenClawStateLeaseWorkerAdmission<T>(
 ): Promise<T> {
   const owner = owners.get(lease);
   if (!owner) {
-    throw new Error("State lease worker operation requires its original live lease context");
+    throw new OpenClawStateLeaseError(
+      "State lease worker operation requires its original live lease context",
+      { code: "OPENCLAW_STATE_LEASE_LOST" },
+    );
   }
   return owner.run(databasePath, operation, "write", authority);
 }
 
-/** Multiple leases authorize one worker operation only from their shared captured source. */
+export function withOpenClawStateLeaseRemoteAdmission<T>(
+  lease: OpenClawStateWorkerLeaseContext,
+  databasePath: string,
+  operation: (scope: {
+    identity: OpenClawStateLeaseIdentity;
+    sourceIdentity: DatabasePathIdentity;
+    signal: AbortSignal;
+    assertCurrent: () => void;
+  }) => Promise<Result<T, Error>>,
+): Promise<T> {
+  const owner = owners.get(lease);
+  if (!owner) {
+    throw new Error("Remote journal mutation requires its original live lease context");
+  }
+  const sourceIdentity = owner.sourceIdentity;
+  if (!sourceIdentity?.key.startsWith("file:") || sourceIdentity.birthtime === undefined) {
+    throw new Error("Remote journal mutation requires its captured physical database identity");
+  }
+  const scope = owner.retain(databasePath, "write");
+  const settlement = createDeferredCore<SqliteWorkerOperationSettlement>();
+  scope.retainSettlement(settlement.promise);
+  const settle = (outcome: SqliteWorkerOperationSettlement) => {
+    scope.settleNative(settlement.promise, outcome);
+    settlement.resolve(outcome);
+  };
+  return runRetainedLeaseScopes([scope], async () => {
+    let result: Result<T, Error>;
+    try {
+      scope.assertCurrent();
+      owner.assertSourceCurrent();
+      result = await operation({
+        identity: { ...scope.identity },
+        sourceIdentity: { ...sourceIdentity },
+        signal: lease.signal,
+        assertCurrent: () => {
+          scope.assertCurrent();
+          owner.assertSourceCurrent();
+        },
+      });
+    } catch (error) {
+      settle({ kind: "unknown", error });
+      throw error;
+    }
+    settle({ kind: "completed" });
+    scope.assertCurrent();
+    owner.assertSourceCurrent();
+    if (!result.ok) {
+      throw result.error;
+    }
+    return result.value;
+  });
+}
+
 export function withOpenClawStateLeasesWorkerAdmission<T>(
   leases: readonly OpenClawStateWorkerLeaseContext[],
   context: OpenClawStateWorkerContext,
@@ -432,6 +486,7 @@ export function withOpenClawStateLeasesWorkerAdmission<T>(
     throw new Error("State lease worker operation requires at least one live lease");
   }
   const assertCaller = authority?.assertCurrent;
+  const beforeTransaction = authority?.beforeTransaction;
   const beforeCommit = authority?.beforeCommit;
   const selected = leases.map((lease) => {
     const owner = owners.get(lease);
@@ -476,7 +531,7 @@ export function withOpenClawStateLeasesWorkerAdmission<T>(
         "write",
         assertCurrent,
         () => assertSynchronousAuthority(beforeCommit),
-        { plural: true },
+        { plural: true, beforeTransaction },
       ),
     }),
   );

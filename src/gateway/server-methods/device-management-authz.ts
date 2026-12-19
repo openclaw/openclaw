@@ -14,7 +14,7 @@ export type DeviceManagementAuthz = DeviceSessionAuthz & {
 export function resolveDeviceSessionAuthz(client: GatewayClient | null): DeviceSessionAuthz {
   const callerScopes = client?.connect.scopes ?? [];
   const callerDeviceId = client?.isDeviceTokenAuth
-    ? client.connect.device?.id.trim() || null
+    ? (client.internal?.operatorDeviceTokenIdentity?.deviceId ?? null)
     : null;
   return {
     callerDeviceId,
@@ -55,22 +55,16 @@ export function requestsNonOperatorDeviceRole(input: { role?: string; roles?: st
   });
 }
 
-function hasNonOperatorDeviceTokenRole(
-  tokens: Record<string, DeviceAuthToken> | undefined,
-): boolean {
-  for (const token of Object.values(tokens ?? {})) {
-    const normalized = token.role.trim();
-    if (normalized && normalized !== "operator") {
-      return true;
-    }
-  }
-  return false;
-}
-
 export function pairedDeviceHasNonOperatorRole(device: {
   role?: string;
   roles?: string[];
   tokens?: Record<string, DeviceAuthToken>;
 }): boolean {
-  return requestsNonOperatorDeviceRole(device) || hasNonOperatorDeviceTokenRole(device.tokens);
+  return (
+    requestsNonOperatorDeviceRole(device) ||
+    Object.values(device.tokens ?? {}).some((token) => {
+      const normalized = token.role.trim();
+      return Boolean(normalized && normalized !== "operator");
+    })
+  );
 }

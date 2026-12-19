@@ -1,4 +1,3 @@
-import { composeSessionSourceAssertion } from "../../../config/sessions/session-source-authority.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import { hasRetainedPluginRuntimeCloseError } from "../../../plugins/runtime-close-error.js";
 import { getCanonicalGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
@@ -21,7 +20,6 @@ import type { holdQueuedSwarmRun, activateSwarmRun } from "../swarm/swarm-schedu
 import {
   type bindSubagentSpawnCleanup,
   type cleanupFailedSpawnBeforeAgentStart,
-  retrySubagentCleanup,
   terminateAcceptedCollectorRun,
 } from "./subagent-spawn-cleanup.js";
 import type { PreparedContextEngineSubagentSpawn } from "./subagent-spawn-context.js";
@@ -37,7 +35,6 @@ export type CollectorCleanupOptions = Pick<
   "waitForSessionDeletion" | "waitForCleanup"
 >;
 
-/** Hands preparation cleanup to its reservation before registration can wait on Stop. */
 export function createCollectorPreparationHold(params: {
   reservation: ReturnType<typeof holdQueuedSwarmRun>;
   gatewayContextResolver?: GatewayContextResolver;
@@ -95,7 +92,6 @@ export function createCollectorPreparationHold(params: {
   };
 }
 
-/** Owns registered collector launch and settlement while the caller retains its FIFO reservation. */
 export function createCollectorLaunchCallbacks(params: {
   childRunId: string;
   childSessionKey: string;
@@ -150,20 +146,14 @@ export function createCollectorLaunchCallbacks(params: {
       ) {
         await claim;
       }
-      const assertLaunchCurrent = composeSessionSourceAssertion(
-        [params.operatorAuthority?.assertCurrent],
-        (assertSource) => {
-          assertSource();
-          if (canLaunchQueuedRegistration?.() === false) {
-            throw new Error("Collector registration no longer owns this launch");
-          }
-        },
-      );
+      const assertLaunchCurrent = () => {
+        if (canLaunchQueuedRegistration?.() === false) {
+          throw new Error("Collector registration no longer owns this launch");
+        }
+      };
       assertLaunchCurrent();
       dispatchAttempted = true;
       const launch = await params.launchChildRun(assertLaunchCurrent);
-      // Queued registration already owns the task row before either dispatch route starts.
-      // Out-of-process Gateway tracking finds that exact runId and suppresses its CLI row.
       const gatewayRunId = readGatewayRunId(launch.response) ?? childRunId;
       if (registrationScope?.canAcceptLaunch() === false) {
         await terminateAcceptedCollectorRun({
@@ -192,8 +182,6 @@ export function createCollectorLaunchCallbacks(params: {
         }
         launchRegistered = true;
       } catch (error) {
-        // Publication temporarily blocks cleanup authority. Settle rollback after
-        // that barrier so a paused owner cannot count as confirmed termination.
         pendingLaunchTermination = gatewayRunId;
         throw error;
       }
@@ -202,14 +190,10 @@ export function createCollectorLaunchCallbacks(params: {
     await disposeFailedPreparation();
     releaseAuthority();
   };
-  // Scheduler retries repeat settlement, never the launch or admitted cleanup.
-  let startAttempt: Promise<void> | undefined;
   const cleanupOnce = async () =>
     await Promise.allSettled([
       Promise.resolve().then(() => preparation?.rollback()),
       params.cleanupFailedSpawn({
-        // A launch RPC can fail after acceptance. Keep the FIFO slot until
-        // deleting the child session proves no accepted run remains active.
         waitForSessionDeletion: !launchTerminationConfirmed,
         waitForCleanup: () =>
           registrationScope?.waitForClaim() ?? registrationScope?.waitForRetirementPublication(),
@@ -244,7 +228,6 @@ export function createCollectorLaunchCallbacks(params: {
   };
   const settleLaunchFailure = async (error: unknown) => {
     if (launchRegistered && hasRetainedPluginRuntimeCloseError(error)) {
-      // The accepted child keeps its outcome; only its preparation still needs closure.
       throw error;
     }
     if (error instanceof GatewayDrainingError) {
@@ -288,38 +271,33 @@ export function createCollectorLaunchCallbacks(params: {
           await registrationScope.settleFailedLaunch(launchError);
           return;
         }
-        await retrySubagentCleanup(async () => {
-          await settleFailedQueuedSubagentLaunch(childRunId, launchError);
-          return true;
-        });
+        await settleFailedQueuedSubagentLaunch(childRunId, launchError);
       };
       if (!dispatchAttempted && registrationScope) {
         await settleFailure();
       }
-      if (canCleanupCreatedSession?.() === false) {
+      const ownsSessionCleanup = canCleanupCreatedSession?.() !== false;
+      if (!ownsSessionCleanup) {
         await disposeFailedPreparation();
-        if (dispatchAttempted || !registrationScope) {
-          await settleFailure();
-        }
-        if (cleanupAttempt) {
-          await publishCleanupCompletion(await cleanupAttempt);
-        }
-        releaseAuthority();
-        return true;
       }
-      const cleanup = await (cleanupAttempt ??= cleanupOnce());
+      const cleanup = ownsSessionCleanup ? await (cleanupAttempt ??= cleanupOnce()) : undefined;
       if (dispatchAttempted || !registrationScope) {
         await settleFailure();
       }
-      await publishCleanupCompletion(cleanup);
-      await disposeFailedPreparation();
+      const completedCleanup = cleanup ?? (cleanupAttempt && (await cleanupAttempt));
+      if (completedCleanup) {
+        await publishCleanupCompletion(completedCleanup);
+      }
+      if (ownsSessionCleanup) {
+        await disposeFailedPreparation();
+      }
       releaseAuthority();
       return true;
     }, "subagents:spawn-cleanup");
   };
   return {
     signal: params.operatorAuthority?.signal,
-    start: () => (startAttempt ??= startOnce()),
+    start: startOnce,
     onStartFailure: settleLaunchFailure,
     onRemoved: async (reason) => {
       try {
@@ -329,8 +307,6 @@ export function createCollectorLaunchCallbacks(params: {
           const [settlement] = await Promise.allSettled([
             settleLaunchFailure(params.operatorAuthority.signal.reason),
           ]);
-          // Logical failure settlement can outlive cleanup ownership. Rejoin the
-          // cached disposer so retained native resources never certify cancellation.
           try {
             await preparation?.dispose();
           } catch (error) {
@@ -357,8 +333,7 @@ export function createCollectorLaunchCallbacks(params: {
             }
             throw new Error("Collector source revocation cleanup is incomplete");
           }
-        } else if (reason === "shutdown" || canCleanupCreatedSession?.() === false) {
-          // Restart replays queuedLaunch without repeating its durable context preparation.
+        } else if (canCleanupCreatedSession?.() === false) {
           await preparation?.dispose();
         } else {
           await preparation?.rollback();

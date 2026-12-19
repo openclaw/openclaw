@@ -23,14 +23,6 @@ type ReplyToModeChannelConfig = {
   accounts?: Record<string, ReplyToModeChannelConfig | undefined>;
 };
 
-function normalizeReplyToModeChatType(
-  chatType?: string | null,
-): "direct" | "group" | "channel" | undefined {
-  return chatType === "direct" || chatType === "group" || chatType === "channel"
-    ? chatType
-    : undefined;
-}
-
 function resolveConfiguredReplyToMode(
   cfg: OpenClawConfig,
   provider?: string,
@@ -51,13 +43,11 @@ function resolveConfiguredReplyToMode(
         normalizeAccountId,
       )
     : undefined;
-  const normalizedChatType = normalizeReplyToModeChatType(chatType);
-  if (normalizedChatType) {
-    // Exhaust account policy before channel defaults so a routed account cannot silently inherit.
+  if (chatType === "direct" || chatType === "group" || chatType === "channel") {
     return (
-      accountConfig?.replyToModeByChatType?.[normalizedChatType] ??
+      accountConfig?.replyToModeByChatType?.[chatType] ??
       accountConfig?.replyToMode ??
-      channelConfig?.replyToModeByChatType?.[normalizedChatType] ??
+      channelConfig?.replyToModeByChatType?.[chatType] ??
       channelConfig?.replyToMode ??
       "all"
     );
@@ -81,7 +71,6 @@ export function resolveReplyToMode(
   );
 }
 
-/** Resolve the account that routed reply delivery will use when none is explicit. */
 export function resolveReplyDeliveryAccountId(
   cfg: OpenClawConfig,
   channel?: OriginatingChannelType,
@@ -129,25 +118,12 @@ export function createReplyDeliveryContext(
   };
 }
 
-function suppressReplyTarget(payload: ReplyPayload): ReplyPayload {
-  return setReplyPayloadMetadata(
-    copyReplyPayloadMetadata(payload, {
-      ...payload,
-      replyToId: undefined,
-      replyToCurrent: false,
-      replyToTag: false,
-    }),
-    { replyTargetSuppressed: true },
-  );
-}
-
 export function createReplyToModeFilterForChannel(
   mode: ReplyToMode,
   channel?: OriginatingChannelType,
 ) {
   const normalized = normalizeOptionalLowercaseString(channel);
   const adapter = getLoadedChannelThreadingAdapter(normalized);
-  // Named channels allow explicit tags even when their plugin is not loaded.
   const allowExplicitReplyTagsWhenOff =
     adapter?.allowExplicitReplyTagsWhenOff ?? adapter?.allowTagsWhenOff ?? Boolean(normalized);
   let hasThreaded = false;
@@ -158,7 +134,6 @@ export function createReplyToModeFilterForChannel(
     }
     if (mode === "off") {
       const isExplicit = Boolean(payload.replyToTag) || Boolean(payload.replyToCurrent);
-      // Explicit tags cannot override off-mode for transient status notices.
       if (allowExplicitReplyTagsWhenOff && isExplicit && !isStatusNotice) {
         return payload;
       }
@@ -171,10 +146,17 @@ export function createReplyToModeFilterForChannel(
     if (mode === "all") {
       return payload;
     }
-    // Status notices keep their target without consuming the first-reply slot.
     if (isSingleUseReplyToMode(mode) && !isStatusNotice) {
       if (hasThreaded) {
-        return suppressReplyTarget(payload);
+        return setReplyPayloadMetadata(
+          copyReplyPayloadMetadata(payload, {
+            ...payload,
+            replyToId: undefined,
+            replyToCurrent: false,
+            replyToTag: false,
+          }),
+          { replyTargetSuppressed: true },
+        );
       }
       if (!preview) {
         hasThreaded = true;
@@ -182,7 +164,6 @@ export function createReplyToModeFilterForChannel(
     }
     return payload;
   };
-  // Dedupe must inspect the actual transport route without spending a first-reply slot.
   return Object.assign((payload: ReplyPayload) => apply(payload), {
     preview: (payload: ReplyPayload) => apply(payload, true),
   });

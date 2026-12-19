@@ -10,19 +10,25 @@ import {
   projectAgentRunAttemptTerminal,
   type AgentRunAttemptTerminal,
 } from "../../agent-run-terminal-outcome.js";
+import { isToolBatchBoundarySafe } from "../../context-pressure.js";
 import { agentSessionSetContextReplacementHook } from "../../sessions/agent-session-compaction.js";
+import { getGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { log } from "../logger.js";
 import { declarePromptHistoryRewrite } from "../prompt-cache-observability.js";
 import type { EmbeddedAgentQueueHandle } from "../runs.js";
 import { flushPendingToolResultsAfterIdle } from "../wait-for-idle-before-flush.js";
 import { abortable as abortableWithSignal } from "./abortable.js";
 import type { EmbeddedAttemptExecutionPhaseInput } from "./attempt-execution-types.js";
-import { createEmbeddedAttemptRunAbort } from "./attempt-finalize.js";
+import {
+  createEmbeddedAttemptIdleInterruption,
+  createEmbeddedAttemptRunAbort,
+} from "./attempt-finalize.js";
 import { prepareEmbeddedAttemptHistory } from "./attempt-history-prepare.js";
 import { runEmbeddedAttemptSettledPhase } from "./attempt-settle.js";
 import { prepareEmbeddedAttemptStream } from "./attempt-stream-prepare.js";
 import { installEmbeddedAttemptStreamGuards } from "./attempt-stream.js";
 import { cleanupEmbeddedAttemptResources } from "./attempt-subscription-cleanup.js";
+import { hasAsyncActivity } from "./attempt-terminal-evidence.js";
 import { prepareEmbeddedAttemptTimeout } from "./attempt-timeout-prepare.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
@@ -35,7 +41,6 @@ export async function runEmbeddedAttemptExecutionPhase(
     agentSession: { activeSession, replaySafeTools },
     settleTracker: { abortActiveSession, trackPromptSettlePromise },
   } = sessionRuntime;
-  // Preparation can retire admission; never install an unfenced memory compactor.
   const assertActive = resolveAdmittedRunActiveAssertion(
     attempt.admittedRunContext,
     input.runAbortController.signal,
@@ -54,26 +59,45 @@ export async function runEmbeddedAttemptExecutionPhase(
     sessionId: attempt.sessionId,
     sessionKey: attempt.sessionKey,
     runId: attempt.runId,
+    watchdogAttempt: getGatewayToolCallerIdentity()?.watchdogAttempt,
   });
   const mergeTerminal = (incoming: AgentRunAttemptTerminal) => {
     state.terminal = mergeAgentRunAttemptTerminal(state.terminal, incoming);
   };
 
   const idleTimeoutTriggerRef: { current?: (error: Error) => void } = {};
-  const { onModelRequest, onModelUsage, getPromptCacheObservation } =
-    installEmbeddedAttemptStreamGuards(input, {
-      onRejectedProviderReplayRepaired: () => {
-        repairedRejectedProviderReplay = true;
-      },
-      onIdleTimeout: (error) => idleTimeoutTriggerRef.current?.(error),
-      diagnosticOwner,
-    });
+  const toolBoundaryRef: { current?: () => boolean } = {};
+  const streamGuardStartedAt = Date.now();
+  const {
+    normalizeToolCallIds,
+    measureRequestBoundaryCompaction,
+    startProviderRequestPreparation,
+    onModelRequest,
+    onModelUsage,
+    getPromptCacheObservation,
+    isModelCallActive,
+    lastReplyScrubbedEndingToolName,
+  } = installEmbeddedAttemptStreamGuards(input, {
+    onRejectedProviderReplayRepaired: () => {
+      repairedRejectedProviderReplay = true;
+    },
+    onIdleTimeout: (error) => {
+      if (!activeSession.isCompacting) {
+        idleTimeoutTriggerRef.current?.(error);
+      }
+    },
+    diagnosticOwner,
+  });
+  input.setup.recordPrepWait?.("stream-setup.stream-guard-install", streamGuardStartedAt);
   input.setup.prepStages.mark("stream-setup");
   input.setup.emitPrepStageSummary("stream-ready");
 
   let preparedHistory: Awaited<ReturnType<typeof prepareEmbeddedAttemptHistory>>;
   try {
-    preparedHistory = await prepareEmbeddedAttemptHistory(input, assertActive);
+    preparedHistory = await withOwnedSessionTranscriptWrites(
+      input.sessionLock.ownedTranscriptWriteContext,
+      () => prepareEmbeddedAttemptHistory(input, assertActive),
+    );
   } catch (error) {
     await cleanupEmbeddedAttemptResources({
       flushPendingToolResultsAfterIdle,
@@ -98,18 +122,13 @@ export async function runEmbeddedAttemptExecutionPhase(
     state: input.state,
   });
   input.externalAbortController.setRunAbort(abortRun);
-  idleTimeoutTriggerRef.current = (error) => {
-    // Caller cancellation owns the terminal outcome when it beats a late watchdog callback.
-    if (input.runAbortController.signal.aborted) {
-      return;
-    }
-    mergeTerminal({
-      kind: "timeout",
-      phase: activeSession.isCompacting ? "compaction" : "prompt",
-      source: "idle",
-    });
-    abortRun(true, error);
-  };
+  const interruptIdleRequest = createEmbeddedAttemptIdleInterruption({
+    runAbortController: input.runAbortController,
+    activeSession,
+    state,
+    abortRun,
+  });
+  idleTimeoutTriggerRef.current = interruptIdleRequest;
   const abortable = <T>(promise: Promise<T>): Promise<T> =>
     abortableWithSignal(input.runAbortController.signal, promise);
   const promptActiveSession = (
@@ -117,8 +136,6 @@ export async function runEmbeddedAttemptExecutionPhase(
     options?: Parameters<typeof activeSession.prompt>[1],
   ): Promise<void> =>
     withOwnedSessionTranscriptWrites(input.sessionLock.ownedTranscriptWriteContext, async () => {
-      // Prompting starts its own agent loop; reject before creating a loop that
-      // an already-aborted attempt can no longer cancel.
       if (input.runAbortController.signal.aborted) {
         return abortable(Promise.resolve());
       }
@@ -131,26 +148,33 @@ export async function runEmbeddedAttemptExecutionPhase(
         ),
       );
     });
-  const onBlockReply = attempt.onBlockReply
-    ? bindOwnedSessionTranscriptWrites(
-        input.sessionLock.ownedTranscriptWriteContext,
-        attempt.onBlockReply,
-      )
-    : undefined;
-  const onBlockReplyFlush = attempt.onBlockReplyFlush
-    ? bindOwnedSessionTranscriptWrites(
-        input.sessionLock.ownedTranscriptWriteContext,
-        attempt.onBlockReplyFlush,
-      )
-    : undefined;
+  const bindTranscriptCallback = <TArgs extends unknown[], TResult>(
+    callback: ((...args: TArgs) => TResult) | undefined,
+  ) =>
+    callback
+      ? bindOwnedSessionTranscriptWrites(input.sessionLock.ownedTranscriptWriteContext, callback)
+      : undefined;
+  const onBlockReply = bindTranscriptCallback(attempt.onBlockReply);
+  const onBlockReplyFlush = bindTranscriptCallback(attempt.onBlockReplyFlush);
   const preparedStream = prepareEmbeddedAttemptStream({
     attempt,
     agentSession: sessionRuntime.agentSession,
+    supportsNativeAudio: sessionRuntime.transport.supportsNativeAudio,
+    toolSearchCatalogRef: toolBase.toolSearchCatalogRef,
+    getUserTranscriptContexts: sessionRuntime.boundary.getUserTranscriptContexts,
     onModelUsage,
     applyPermissionMode: input.lifecycle.applyPermissionMode,
     runAbortController: input.runAbortController,
     abortRun,
     markExternalAbort: () => mergeTerminal({ kind: "aborted", source: "external" }),
+    recoverStalledModelCall: () =>
+      isModelCallActive() &&
+      interruptIdleRequest(
+        Object.assign(
+          new Error("LLM idle timeout (diagnostic stuck recovery): no response from model"),
+          { code: "OPENCLAW_SESSION_WATCHDOG" },
+        ),
+      ),
     getRunState: () => {
       const terminal = projectAgentRunAttemptTerminal(state.terminal);
       return {
@@ -171,6 +195,16 @@ export async function runEmbeddedAttemptExecutionPhase(
     trajectoryRecorder: sessionRuntime.trajectoryRecorder,
   });
   state.deferredLifecycleOwner = preparedStream.deferredLifecycleOwner;
+  toolBoundaryRef.current = () =>
+    isToolBatchBoundarySafe({
+      pendingToolCalls: activeSession.agent.state.pendingToolCalls.size,
+      itemLifecycle: preparedStream.subscription.getItemLifecycle(),
+      asyncActivity: hasAsyncActivity(preparedStream.subscription.toolMetas),
+      parkedCodeModeRun: preparedStream.subscription.toolMetas.some(
+        (entry) => entry.codeModeSuspended === true,
+      ),
+      approvalPromptSent: preparedStream.subscription.didSendDeterministicApprovalPrompt(),
+    });
   input.lifecycle.setToolSearchCatalogExecutor(preparedStream.toolSearchCatalogExecutor);
   input.externalAbortController.setCompactionState({
     isPendingOrRetrying: preparedStream.subscription.isCompacting,
@@ -191,15 +225,21 @@ export async function runEmbeddedAttemptExecutionPhase(
     markTimedOutByRunBudget: () =>
       mergeTerminal({ kind: "timeout", phase: "prompt", source: "run_budget" }),
   });
+  toolBase.bindRunAbortDeadline(attemptTimeout.getRunAbortDeadlineAtMs);
 
   const preparedStreamRuntime = {
     abortable,
+    normalizeToolCallIds,
+    measureRequestBoundaryCompaction,
+    startProviderRequestPreparation,
     cache: {
       onModelRequest,
       getObservation: getPromptCacheObservation,
     },
     history: preparedHistory,
     isProbeSession,
+    isToolBoundarySafe: () => toolBoundaryRef.current?.() ?? false,
+    lastReplyScrubbedEndingToolName,
     onBlockReplyFlush,
     promptActiveSession,
     stream: preparedStream,

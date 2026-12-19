@@ -35,6 +35,15 @@ export function shouldAutoApproveCodexAppServerApprovals(
   );
 }
 
+export function codexNetworkProxyFileSystemMode(
+  baseProfile: CodexAppServerNetworkProxyConfig["baseProfile"],
+  sandbox: CodexSandboxMode,
+) {
+  return baseProfile === "read-only" || (!baseProfile && sandbox === "read-only")
+    ? "read"
+    : "write";
+}
+
 export function resolveCodexAppServerNetworkProxy(
   config: CodexAppServerNetworkProxyConfig | undefined,
   sandbox: CodexSandboxMode,
@@ -42,10 +51,6 @@ export function resolveCodexAppServerNetworkProxy(
   if (config?.enabled !== true) {
     return {};
   }
-  const fileSystemMode =
-    config.baseProfile === "read-only" || (!config.baseProfile && sandbox === "read-only")
-      ? "read"
-      : "write";
   const networkConfig = removeUndefinedJsonFields({
     enabled: true,
     mode: config.mode,
@@ -64,7 +69,7 @@ export function resolveCodexAppServerNetworkProxy(
     filesystem: {
       ":minimal": "read",
       ":project_roots": {
-        ".": fileSystemMode,
+        ".": codexNetworkProxyFileSystemMode(config.baseProfile, sandbox),
       },
     },
     network: networkConfig,
@@ -103,7 +108,6 @@ function removeUndefinedJsonFields(value: Record<string, JsonValue | undefined>)
   );
 }
 
-/** Explicit MCP prompting must bypass Codex's unconditional Never-policy approval. */
 export function hasCodexMcpToolApprovalOverrides(
   servers: NonNullable<OpenClawConfig["mcp"]>["servers"],
   serverNames?: readonly string[],
@@ -118,7 +122,6 @@ export function hasCodexMcpToolApprovalOverrides(
   for (const name of serverNames ?? Object.keys(servers ?? {})) {
     const server = servers?.[name];
     const mode = server?.codex?.defaultToolsApprovalMode;
-    // Prepared names already include session overrides that can re-enable a saved disabled server.
     if (mode !== undefined && (serverNames !== undefined || server?.enabled !== false)) {
       modes.set(name, mode);
     }
@@ -129,8 +132,7 @@ export function hasCodexMcpToolApprovalOverrides(
 export function withMcpElicitationsApprovalPolicy(
   policy: CodexAppServerEffectiveApprovalPolicy,
 ): CodexAppServerEffectiveApprovalPolicy {
-  // UnlessTrusted already allows MCP elicitation; granular would erase per-command approvals.
-  if (policy === "untrusted") {
+  if (policy === "untrusted" || policy === "on-request") {
     return policy;
   }
   if (typeof policy !== "string") {
@@ -160,10 +162,13 @@ export function inferCodexAppServerConnectionClass(params: {
   if (params.transport !== "websocket") {
     return "local-loopback";
   }
-  return params.url && isLoopbackWebSocketUrl(params.url) ? "local-loopback" : "remote";
+  const parsed = params.url ? URL.parse(params.url) : null;
+  return (parsed?.protocol === "ws:" || parsed?.protocol === "wss:") &&
+    isLoopbackHost(parsed.hostname)
+    ? "local-loopback"
+    : "remote";
 }
 
-/** Applies the canonical remote-auth boundary to any Codex AppServer transport. */
 export function assertCodexAppServerConnectionSecurity(params: {
   transport: CodexAppServerTransportMode;
   url?: string;
@@ -172,33 +177,16 @@ export function assertCodexAppServerConnectionSecurity(params: {
 }): void {
   if (
     inferCodexAppServerConnectionClass(params) === "remote" &&
-    !hasIdentityBearingWebSocketAuth(params)
+    !readNonEmptyString(params.authToken) &&
+    !Object.entries(params.headers).some(
+      ([key, value]) =>
+        key.trim().toLowerCase() === "authorization" && Boolean(readNonEmptyString(value)),
+    )
   ) {
     throw new Error(
       "remote Codex app-server WebSocket URLs require appServer.authToken or an Authorization header",
     );
   }
-}
-
-function isLoopbackWebSocketUrl(value: string): boolean {
-  const parsed = URL.parse(value);
-  if (parsed?.protocol !== "ws:" && parsed?.protocol !== "wss:") {
-    return false;
-  }
-  return isLoopbackHost(parsed.hostname);
-}
-
-function hasIdentityBearingWebSocketAuth(params: {
-  authToken?: string;
-  headers: Record<string, string>;
-}): boolean {
-  if (readNonEmptyString(params.authToken)) {
-    return true;
-  }
-  return Object.entries(params.headers).some(
-    ([key, value]) =>
-      key.trim().toLowerCase() === "authorization" && Boolean(readNonEmptyString(value)),
-  );
 }
 
 export function resolvePolicyMode(value: unknown): CodexAppServerPolicyMode | undefined {
@@ -213,8 +201,6 @@ export function resolveDefaultCodexAppServerPolicy(params: {
   execModeRequiringUserReviewer?: OpenClawExecMode;
   env?: NodeJS.ProcessEnv;
   requirementsToml?: string | null;
-  requirementsPath?: string;
-  readRequirementsFile?: (path: string) => string | undefined;
   platform?: NodeJS.Platform;
   hostName?: string;
 }): CodexAppServerDefaultPolicy {

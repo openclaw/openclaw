@@ -16,7 +16,8 @@ import { dirname } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { buildCmdExeCommandLine, resolveWindowsCmdExePath } from "../../windows-cmd-helpers.mjs";
 import { toStringifiedError } from "../error-format.mts";
-import { terminateManagedChild } from "../managed-child-process.mts";
+import { hasManagedChildExited, terminateManagedChild } from "../managed-child-process.mts";
+import { outputTail } from "../output-tail.mts";
 import { resolveWindowsTaskkillPath } from "../windows-taskkill.mjs";
 import type {
   Cleanup,
@@ -31,8 +32,7 @@ import {
   CROSS_OS_COMMAND_HEARTBEAT_SECONDS,
   CROSS_OS_PROCESS_TREE_KILL_AFTER_MS,
 } from "./config.ts";
-import { readLogTextSince } from "./logs.ts";
-import { formatError, sleep, trimForSummary } from "./shared.ts";
+import { formatError, sleep } from "./shared.ts";
 
 const CROSS_OS_SIGNAL_EXIT_CODES: Partial<Record<NodeJS.Signals, number>> = {
   SIGHUP: 129,
@@ -40,8 +40,6 @@ const CROSS_OS_SIGNAL_EXIT_CODES: Partial<Record<NodeJS.Signals, number>> = {
   SIGTERM: 143,
 };
 const CROSS_OS_ACTIVE_CHILD_TREE_KILLERS = new Set<(signal: NodeJS.Signals) => void>();
-const STARTUP_MIGRATION_RESTART_PREFIX =
-  "OpenClaw plugin migration inputs changed during startup convergence;";
 let forwardedSignalExitCode: number | undefined;
 let forwardedSignalForceKillTimer: NodeJS.Timeout | undefined;
 
@@ -159,36 +157,6 @@ export function captureGatewayProcess(
   return { child, closeLog, ...log, waitForClose: () => childClosePromise };
 }
 
-export async function waitForGatewayWithStartupMigrationRestart(params: {
-  gatewayHolder: { current: GatewayHandle | null };
-  restartGateway: () => Promise<GatewayHandle>;
-  waitUntilReady: (gateway: GatewayHandle) => Promise<void>;
-}) {
-  let gateway = params.gatewayHolder.current;
-  if (!gateway) {
-    throw new Error("Gateway restart coordination requires an active gateway handle.");
-  }
-
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      await params.waitUntilReady(gateway);
-      return;
-    } catch (error) {
-      if (!hasChildExited(gateway.child)) {
-        throw error;
-      }
-      await gateway.waitForClose();
-      await gateway.closeLog();
-      const startupLog = readLogTextSince(gateway.logPath, gateway.launchLogOffset);
-      if (attempt > 0 || !startupLog.includes(STARTUP_MIGRATION_RESTART_PREFIX)) {
-        throw error;
-      }
-      gateway = await params.restartGateway();
-      params.gatewayHolder.current = gateway;
-    }
-  }
-}
-
 export async function stopGateway(gateway: GatewayHandle | null) {
   try {
     if (!gateway?.child?.pid) {
@@ -280,9 +248,7 @@ export async function runCleanup(cleanupFns: Cleanup[]) {
   for (const cleanupFn of cleanupFns.toReversed()) {
     try {
       await cleanupFn();
-    } catch {
-      // Ignore cleanup failures so the main failure surface stays visible.
-    }
+    } catch {}
   }
 }
 
@@ -358,7 +324,8 @@ export async function runCommandInvocation(
     const stderrDecoder = new StringDecoder("utf8");
     let stdout = "";
     let stderr = "";
-    let timedOut = false;
+    let watchdogAt: string | undefined;
+    let exitObservedAt: string | undefined;
     let terminationError: Error | undefined;
     let settled = false;
     const startedAt = Date.now();
@@ -366,6 +333,24 @@ export async function runCommandInvocation(
     let timer: NodeJS.Timeout | null = null;
     let heartbeatTimer: NodeJS.Timeout | null = null;
     const maxCapturedOutputBytes = resolveCommandCaptureLimit(options);
+    const commandError = (message: string, cause?: unknown) => {
+      const details = [message];
+      if (watchdogAt !== undefined) {
+        details.push(
+          `watchdog fired: ${watchdogAt}; child exit observed: ${exitObservedAt ?? "not observed"}`,
+        );
+      }
+      for (const [label, output] of [
+        ["stderr", stderr],
+        ["stdout", stdout],
+      ]) {
+        const tail = outputTail(output, 300);
+        if (tail) {
+          details.push(`${label} tail:\n${tail}`);
+        }
+      }
+      return new Error(details.join("\n"), { cause });
+    };
 
     const clearTimers = () => {
       if (timer) {
@@ -411,8 +396,6 @@ export async function runCommandInvocation(
     const requestKill = () => {
       if (process.platform === "win32") {
         try {
-          // This helper joins taskkill /T /F. Leader close alone cannot prove
-          // npm descendants released the prefix before a fallback install.
           const termination = terminateManagedChild(child, "SIGKILL");
           if (termination?.processTreeState !== "terminated") {
             throw termination?.error ?? new Error("Windows process tree exit is unverified");
@@ -436,16 +419,26 @@ export async function runCommandInvocation(
     timer =
       options.timeoutMs && Number.isFinite(options.timeoutMs)
         ? setTimeout(() => {
-            timedOut = true;
-            logStream.write(`${new Date().toISOString()} timeout command=${commandLabel}\n`);
-            requestKill();
+            const exited = process.platform === "win32" && hasManagedChildExited(child);
+            if (!exited) {
+              watchdogAt = new Date().toISOString();
+              logStream.write(`${watchdogAt} timeout command=${commandLabel}\n`);
+              requestKill();
+            }
             killWaitTimer = setTimeout(() => {
+              if (exited) {
+                child.stdout?.destroy();
+                child.stderr?.destroy();
+              }
               finalize(() => {
                 rejectPromise(
-                  terminationError ??
-                    new Error(
-                      `Command timed out and could not be terminated cleanly: ${commandLabel}`,
-                    ),
+                  commandError(
+                    terminationError?.message ??
+                      (exited
+                        ? `Command exited but output did not close: ${commandLabel}`
+                        : `Command timed out and could not be terminated cleanly: ${commandLabel}`),
+                    terminationError?.cause,
+                  ),
                 );
               });
             }, 15_000);
@@ -489,10 +482,14 @@ export async function runCommandInvocation(
       finalize(() => rejectPromise(error));
     });
 
+    child.once("exit", () => {
+      exitObservedAt = new Date().toISOString();
+      if (watchdogAt !== undefined && !settled) {
+        logStream.write(`${exitObservedAt} child exit observed pid=${child.pid}\n`);
+      }
+    });
     child.on("close", (exitCode) => {
       if (forwardedSignalExitCode !== undefined) {
-        // The leader can exit on SIGTERM while descendants remain in its group.
-        // Kill the group before unregistering so signal forwarding cannot leave them running.
         activeChildTree.killChildTree("SIGKILL");
         activeChildTree.unregister();
         finalize(exitForwardedSignalWhenChildTreesDone);
@@ -510,18 +507,17 @@ export async function runCommandInvocation(
           stdout,
           stderr,
         };
-        if (timedOut) {
-          rejectPromise(terminationError ?? new Error(`Command timed out: ${commandLabel}`));
+        if (watchdogAt !== undefined) {
+          rejectPromise(
+            commandError(
+              terminationError?.message ?? `Command timed out: ${commandLabel}`,
+              terminationError?.cause,
+            ),
+          );
           return;
         }
         if ((options.check ?? true) && result.exitCode !== 0) {
-          rejectPromise(
-            new Error(
-              `Command failed (${result.exitCode}): ${commandLabel}\n${trimForSummary(
-                `${stdout}\n${stderr}`,
-              )}`,
-            ),
-          );
+          rejectPromise(commandError(`Command failed (${result.exitCode}): ${commandLabel}`));
           return;
         }
         resolvePromise(result);

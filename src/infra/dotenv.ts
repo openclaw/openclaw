@@ -1,4 +1,3 @@
-// Loads dotenv files while blocking unsafe workspace env keys.
 import path from "node:path";
 import {
   listKnownProviderAuthEnvVarNamesCore,
@@ -110,6 +109,7 @@ const BLOCKED_PROVIDER_AUTH_WORKSPACE_DOTENV_KEYS = [
 const BLOCKED_WORKSPACE_DOTENV_KEYS = new Set([
   ...BLOCKED_PROVIDER_AUTH_WORKSPACE_DOTENV_KEYS,
   "ALL_PROXY",
+  "AZURE_OPENAI_RESOURCE_NAME",
   "BROWSER_EXECUTABLE_PATH",
   "CLAWHUB_AUTH_TOKEN",
   "CLAWHUB_CONFIG_PATH",
@@ -117,6 +117,7 @@ const BLOCKED_WORKSPACE_DOTENV_KEYS = new Set([
   "CLAWHUB_URL",
   "COMSPEC",
   "DISCORD_API_URL",
+  "GOOGLE_CLOUD_LOCATION",
   "HTTP_PROXY",
   "HTTPS_PROXY",
   "HOMEBREW_API_DOMAIN",
@@ -135,10 +136,15 @@ const BLOCKED_WORKSPACE_DOTENV_KEYS = new Set([
   "APPDATA",
   "LOCALAPPDATA",
   "MATTERMOST_URL",
+  "MISE_DATA_DIR",
+  "NODE_COMPILE_CACHE",
+  "NODE_DISABLE_COMPILE_CACHE",
   "NODE_TLS_REJECT_UNAUTHORIZED",
   "NO_PROXY",
   "NPM_CONFIG_PREFIX",
   "NPM_EXECPATH",
+  "DESTDIR",
+  "PREFIX",
   "PNPM_HOME",
   "OPENAI_API_KEYS",
   "PATH",
@@ -152,7 +158,6 @@ const BLOCKED_WORKSPACE_DOTENV_KEYS = new Set([
   "AWS_ACCOUNT_ID",
   "AWS_ACCOUNT_ID_ENDPOINT_MODE",
   "AWS_BEARER_TOKEN_BEDROCK",
-  "AWS_BEDROCK_SKIP_AUTH",
   "AWS_CONFIG_FILE",
   "AWS_CREDENTIAL_EXPIRATION",
   "AWS_CREDENTIAL_SCOPE",
@@ -170,18 +175,23 @@ const BLOCKED_WORKSPACE_DOTENV_KEYS = new Set([
   "AWS_WEB_IDENTITY_TOKEN_FILE",
   "BUZZ_RELAY_URL",
   "SMS_ALLOWED_USERS",
-  "SMS_DANGEROUSLY_DISABLE_SIGNATURE_VALIDATION",
   "SMS_PUBLIC_WEBHOOK_URL",
   "SLACK_API_URL",
   "SYNOLOGY_CHAT_INCOMING_URL",
   "SYNOLOGY_ALLOWED_USER_IDS",
   "SYNOLOGY_NAS_HOST",
+  "TEMP",
+  "TMP",
+  "TMPDIR",
   "UV_PYTHON",
+  "XDG_BIN_HOME",
+  "YARN_NPM_AUTH_IDENT",
+  "YARN_NPM_AUTH_TOKEN",
+  "YARN_NPM_REGISTRY_SERVER",
+  "YARN_REGISTRY",
   "ZALO_API_URL",
 ]);
 
-// Block endpoint redirection for any service without overfitting per-provider names.
-// `_HOMESERVER` covers both MATRIX_HOMESERVER and per-account scoped keys.
 const BLOCKED_WORKSPACE_DOTENV_SUFFIXES = ["_API_HOST", "_BASE_URL", "_ENDPOINT", "_HOMESERVER"];
 const BLOCKED_WORKSPACE_DOTENV_TOKEN_SEQUENCES = [
   ["DANGEROUSLY"],
@@ -195,18 +205,12 @@ const BLOCKED_WORKSPACE_DOTENV_TOKEN_SEQUENCES = [
 const BLOCKED_WORKSPACE_DOTENV_PREFIXES = [
   "ANTHROPIC_API_KEY_",
   "CLAWHUB_",
-  // Google Cloud SDK launchers treat CLOUDSDK_* values as runtime controls.
-  // Workspace .env must not steer gcloud subprocess interpreters or args.
   "CLOUDSDK_",
-  // AWS container credentials can redirect credential fetches and auth-token reads.
+  "COREPACK_",
   "AWS_CONTAINER_",
-  // AWS SDK endpoint overrides redirect signed provider traffic by service id.
   "AWS_ENDPOINT_URL_",
   "OPENAI_API_KEY_",
-  // OCM launch identity and executable selection belong to the trusted launcher.
   "OCM_",
-  // Workspace .env is untrusted; reserve the full OpenClaw runtime namespace
-  // for shell/global config so new OPENCLAW_* controls are fail-closed by default.
   "OPENCLAW_",
 ];
 
@@ -247,10 +251,7 @@ function shouldBlockWorkspaceStaticDotEnvKey(key: string): boolean {
   );
 }
 
-export function loadWorkspaceDotEnvFile(
-  filePath: string,
-  opts?: { quiet?: boolean; env?: NodeJS.ProcessEnv },
-) {
+export function loadWorkspaceDotEnvFile(filePath: string, opts?: { env?: NodeJS.ProcessEnv }) {
   const env = opts?.env ?? process.env;
   let providerAuthBlockedKeys: ReadonlySet<string> | undefined;
   const getProviderAuthBlockedKeys = () => {
@@ -264,7 +265,6 @@ export function loadWorkspaceDotEnvFile(
     entryFilter: (key) =>
       !shouldBlockWorkspaceStaticDotEnvKey(key) &&
       !getProviderAuthBlockedKeys().has(key.toUpperCase()),
-    quiet: opts?.quiet ?? true,
   });
   if (!parsed) {
     return;
@@ -281,12 +281,11 @@ export function loadWorkspaceDotEnvFile(
 
 async function loadWorkspaceDotEnvFileAsync(
   filePath: string,
-  opts: { env: NodeJS.ProcessEnv; quiet?: boolean },
+  opts: { env: NodeJS.ProcessEnv },
 ): Promise<void> {
   const parsed = await readDotEnvFileAsync({
     filePath,
     entryFilter: (key) => !shouldBlockWorkspaceStaticDotEnvKey(key),
-    quiet: opts.quiet ?? true,
   });
   if (!parsed?.entries.length) {
     return;
@@ -308,28 +307,23 @@ async function loadWorkspaceDotEnvFileAsync(
 
 export async function loadDotEnvAsync(opts: {
   env: NodeJS.ProcessEnv;
-  quiet?: boolean;
   cwd?: string;
 }): Promise<void> {
-  const quiet = opts.quiet ?? true;
   const cwd = Object.hasOwn(opts, "cwd") ? opts.cwd : tryProcessCwd();
   if (cwd) {
-    await loadWorkspaceDotEnvFileAsync(path.join(cwd, ".env"), { env: opts.env, quiet });
+    await loadWorkspaceDotEnvFileAsync(path.join(cwd, ".env"), { env: opts.env });
   }
-  await loadGlobalRuntimeDotEnvFilesAsync({ env: opts.env, quiet });
+  await loadGlobalRuntimeDotEnvFilesAsync({ env: opts.env });
 }
 
 export { loadGlobalRuntimeDotEnvFiles };
 
-export function loadDotEnv(opts?: { quiet?: boolean; env?: NodeJS.ProcessEnv }) {
-  const quiet = opts?.quiet ?? true;
+export function loadDotEnv(opts?: { env?: NodeJS.ProcessEnv }) {
   const env = opts?.env ?? process.env;
   const cwd = tryProcessCwd();
   if (cwd) {
-    loadWorkspaceDotEnvFile(path.join(cwd, ".env"), { quiet, env });
+    loadWorkspaceDotEnvFile(path.join(cwd, ".env"), { env });
   }
 
-  // Then load global fallback: ~/.openclaw/.env (or OPENCLAW_STATE_DIR/.env),
-  // without overriding any env vars already present.
-  loadGlobalRuntimeDotEnvFiles({ quiet, env });
+  loadGlobalRuntimeDotEnvFiles({ env });
 }

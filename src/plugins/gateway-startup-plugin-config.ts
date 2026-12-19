@@ -8,20 +8,10 @@ import {
   type AmbientEnvTriggerPolicy,
 } from "../channels/config-presence.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import {
-  DEFAULT_MEMORY_DREAMING_PLUGIN_ID,
-  resolveMemoryDreamingConfig,
-  resolveMemoryDreamingPluginConfig,
-  resolveMemoryDreamingPluginId,
-} from "../memory-host-sdk/dreaming.js";
-import { readBundledDiscoveryMode } from "./bundled-discovery-state.js";
+import { readBundledDiscoveryModeMemoized } from "./bundled-discovery-state.js";
 import { listExplicitConfiguredChannelIdsForConfig } from "./channel-presence-policy.js";
 import { collectPluginConfigContractMatches } from "./config-contracts.js";
-import {
-  resolveEffectivePluginActivationState,
-  resolveSelectedContextEnginePluginIdFromConfig,
-} from "./config-state.js";
-import { isPluginEnabledByDefaultForPlatform } from "./default-enablement.js";
+import { resolveSelectedContextEnginePluginIdFromConfig } from "./config-state.js";
 import type { NormalizedPluginsConfig } from "./gateway-startup-plugin-contracts.js";
 import {
   isConfigActivationValueEnabled,
@@ -41,17 +31,16 @@ import type {
 } from "./installed-plugin-index-types.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import { normalizePluginPolicyId } from "./plugin-policy-id.js";
+import { providesWorkspaceMemoryFeatures } from "./slots.js";
 
 export function readStartupBundledDiscoveryMode(
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
 ): "compat" | "allowlist" | undefined {
-  const stateMode = readBundledDiscoveryMode({ env });
+  const stateMode = readBundledDiscoveryModeMemoized(env);
   if (stateMode) {
     return stateMode;
   }
-  // Bootstrap Doctor with the raw legacy marker before it has been imported
-  // into SQLite; steady-state runtime consumers use machine state only.
   const legacyMode = (config.plugins as { bundledDiscovery?: unknown } | undefined)
     ?.bundledDiscovery;
   if (legacyMode === "compat" || legacyMode === "allowlist") {
@@ -92,66 +81,6 @@ export function blocksPluginStartup(params: {
   );
 }
 
-export function resolveAuthorizedGatewayStartupDreamingPluginIds(params: {
-  config: OpenClawConfig;
-  pluginsConfig: NormalizedPluginsConfig;
-  activationSource: {
-    plugins: NormalizedPluginsConfig;
-    rootConfig?: OpenClawConfig;
-  };
-  activationSourcePlugins: NormalizedPluginsConfig;
-  selectedMemoryPluginId?: string;
-  index: { plugins: readonly InstalledPluginIndexRecord[] };
-  platform?: NodeJS.Platform;
-}): Set<string> {
-  const dreamingConfig = resolveMemoryDreamingConfig({
-    pluginConfig: resolveMemoryDreamingPluginConfig(params.config),
-    cfg: params.config,
-  });
-  const dreamingSelectedPluginId = normalizeOptionalLowercaseString(
-    resolveMemoryDreamingPluginId(params.config),
-  );
-  const engineId = DEFAULT_MEMORY_DREAMING_PLUGIN_ID;
-  if (
-    !dreamingConfig.enabled ||
-    !dreamingSelectedPluginId ||
-    dreamingSelectedPluginId === engineId ||
-    !params.pluginsConfig.enabled ||
-    !params.activationSourcePlugins.enabled
-  ) {
-    return new Set();
-  }
-  if (
-    !params.selectedMemoryPluginId ||
-    params.selectedMemoryPluginId !== dreamingSelectedPluginId ||
-    params.selectedMemoryPluginId === engineId ||
-    blocksPluginStartup({
-      pluginId: engineId,
-      pluginsConfig: params.pluginsConfig,
-      activationSourcePlugins: params.activationSourcePlugins,
-    })
-  ) {
-    return new Set();
-  }
-  const selectedPlugin = params.index.plugins.find(
-    (plugin) => plugin.pluginId === params.selectedMemoryPluginId,
-  );
-  const sidecarPlugin = params.index.plugins.find((plugin) => plugin.pluginId === engineId);
-  if (!selectedPlugin?.startup.memory || !sidecarPlugin?.startup.memory) {
-    return new Set();
-  }
-  const activationState = resolveEffectivePluginActivationState({
-    id: selectedPlugin.pluginId,
-    origin: selectedPlugin.origin,
-    channelIds: selectedPlugin.contributions?.channels,
-    config: params.pluginsConfig,
-    rootConfig: params.config,
-    enabledByDefault: isPluginEnabledByDefaultForPlatform(selectedPlugin, params.platform),
-    activationSource: params.activationSource,
-  });
-  return activationState.enabled ? new Set([engineId]) : new Set();
-}
-
 export function resolveMemorySlotStartupPluginId(params: {
   activationSourceConfig: OpenClawConfig;
   activationSourcePlugins: NormalizedPluginsConfig;
@@ -178,35 +107,26 @@ export function resolveMemorySlotStartupPluginId(params: {
   return normalizePluginId(configuredSlot);
 }
 
-export function resolveContextEngineSlotStartupPluginId(params: {
-  activationSourceConfig: OpenClawConfig;
-  activationSourcePlugins: NormalizedPluginsConfig;
-  normalizePluginId: (pluginId: string) => string;
-}): string | undefined {
-  const { activationSourceConfig, activationSourcePlugins, normalizePluginId } = params;
-  const configuredSlot = activationSourceConfig.plugins?.slots?.contextEngine?.trim();
-  if (!configuredSlot) {
-    return undefined;
-  }
-  return resolveSelectedContextEnginePluginIdFromConfig(
-    activationSourcePlugins,
-    normalizePluginId(configuredSlot),
-  );
-}
-
 export function shouldConsiderForGatewayStartup(params: {
   plugin: InstalledPluginIndexRecord;
   manifest: PluginManifestRecord | undefined;
-  startupDreamingPluginIds: ReadonlySet<string>;
   memorySlotStartupPluginId?: string;
+  memoryBackendStartupPolicyIds?: ReadonlySet<string>;
   contextEngineSlotStartupPluginId?: string;
 }): boolean {
   return (
     params.manifest?.activation?.onStartup === true ||
     params.contextEngineSlotStartupPluginId === params.plugin.pluginId ||
     (params.plugin.startup.memory &&
-      (params.startupDreamingPluginIds.has(params.plugin.pluginId) ||
-        params.memorySlotStartupPluginId === params.plugin.pluginId))
+      (params.memorySlotStartupPluginId === params.plugin.pluginId ||
+        providesWorkspaceMemoryFeatures(
+          params.plugin.origin,
+          params.plugin.pluginId,
+          params.memorySlotStartupPluginId,
+        ) ||
+        params.memoryBackendStartupPolicyIds?.has(
+          normalizePluginPolicyId(params.plugin.pluginId),
+        ) === true))
   );
 }
 
@@ -276,20 +196,25 @@ export function addConfiguredSlotPluginIds(
     activationSourceConfig: OpenClawConfig;
     activationSourcePlugins: NormalizedPluginsConfig;
     lookup: InstalledPluginIndexScopeLookup;
+    index: InstalledPluginIndex;
   },
 ): void {
-  for (const resolveSlot of [
-    resolveMemorySlotStartupPluginId,
-    resolveContextEngineSlotStartupPluginId,
-  ]) {
-    const pluginId = resolveSlot({
-      activationSourceConfig: params.activationSourceConfig,
-      activationSourcePlugins: params.activationSourcePlugins,
-      normalizePluginId: params.lookup.normalizePluginId,
-    });
-    if (pluginId) {
-      target.add(pluginId);
-    }
+  const memorySlot = resolveMemorySlotStartupPluginId({
+    activationSourceConfig: params.activationSourceConfig,
+    activationSourcePlugins: params.activationSourcePlugins,
+    normalizePluginId: params.lookup.normalizePluginId,
+  });
+  if (memorySlot) {
+    target.add(memorySlot);
+  }
+  const contextEngineSlot = resolveSelectedContextEnginePluginIdFromConfig(
+    params.activationSourcePlugins,
+    params.activationSourcePlugins.slots.contextEngine,
+    params.index.plugins,
+    params.lookup.normalizePluginId,
+  );
+  if (contextEngineSlot) {
+    target.add(contextEngineSlot);
   }
 }
 
@@ -346,6 +271,9 @@ export function collectValidationConfiguredRefs(config: OpenClawConfig) {
   }
   const shorthandModelRefs: string[] = [];
   for (const ref of collectConfiguredModelRefs(config)) {
+    if (ref.capability === "decision") {
+      continue;
+    }
     const slashIndex = ref.value.indexOf("/");
     if (slashIndex > 0) {
       pushProviderId(ref.value.slice(0, slashIndex));

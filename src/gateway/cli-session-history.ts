@@ -1,10 +1,6 @@
-import type { DatabaseSync } from "node:sqlite";
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
-// Claude's native transcript augments display history, never canonical model context.
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { withTranscriptRedactionSnapshot } from "../agents/transcript-redact-text.js";
-import { getCliSessionBinding } from "../config/sessions/cli-session-binding.js";
 import type {
   ChatHistoryPage,
   ChatHistoryPageParams,
@@ -12,20 +8,25 @@ import type {
 } from "../config/sessions/session-history-types.js";
 import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
 import { registerNodeSqliteDisposeCallback } from "../infra/kysely-sync-cache-state.js";
+import { sqlPublicationAnchor, type EngineConnection } from "../infra/sql-connection.js";
 import {
   resolveHistoryAnchorPageRange,
   resolveTranscriptPageEnd,
 } from "../sessions/transcript-anchor-page.js";
+import { createTranscriptDisplaySource } from "../sessions/transcript-display-position.js";
 import type { TranscriptReadWindow } from "../sessions/transcript-read-window.js";
 import {
   dropPreSessionStartAnnouncePairs,
   isPreSessionStartAssistantMessage,
 } from "./chat-display-projection.history.js";
+import { MemoryCliSessionHistoryIndex } from "./cli-session-history-index-memory.js";
+import type { CliHistoryIndex } from "./cli-session-history-index-policy.js";
 import { CliSessionHistoryIndex } from "./cli-session-history-index.worker.js";
 import {
   resolveClaudeCliHistorySource,
   visitClaudeCliSessionMessages,
 } from "./cli-session-history.claude-snapshot.js";
+import { resolveClaudeCliHistoryBinding } from "./cli-session-history.claude.js";
 import {
   readChatHistoryMessageId,
   readChatHistoryMessageSeq,
@@ -40,20 +41,20 @@ import type {
 } from "./session-transcript-read.types.js";
 
 export type CliHistoryRevision = {
-  database: DatabaseSync;
+  database: EngineConnection;
   generation?: string;
+  updatedAt: number | null;
   indexedSeq: number;
   leafEventId: string | null;
 };
 export type CliHistoryReaders = SessionTranscriptPageReader & {
-  // Durable cache admission supplies a revision; uncached process-held reads use page fences.
   readHistoryRevision?: () => CliHistoryRevision | Promise<CliHistoryRevision>;
 };
 type Readers = CliHistoryReaders;
 type CachedIndex = {
-  database?: DatabaseSync;
+  database?: EngineConnection;
   key: string;
-  index: CliSessionHistoryIndex;
+  index: CliHistoryIndex;
   release: () => void;
   readWindow?: TranscriptReadWindow;
   displaySource?: string;
@@ -72,7 +73,6 @@ function retire(identity: string): void {
   cached.index.close();
 }
 
-/** Only this worker owns derived native history; requests receive selected rows. */
 export async function prepareCliSessionHistoryReader(
   params: ChatHistoryPageParams,
   readers: Readers,
@@ -80,8 +80,8 @@ export async function prepareCliSessionHistoryReader(
   if (params.ignoreCliSessionImports) {
     return undefined;
   }
-  const binding = getCliSessionBinding(params.entry, "claude-cli");
-  if (!binding?.sessionId || !params.sessionId || !params.storePath) {
+  const binding = resolveClaudeCliHistoryBinding(params.entry);
+  if (!binding || !params.sessionId || !params.storePath) {
     return undefined;
   }
   const readRevision = readers.readHistoryRevision;
@@ -105,20 +105,16 @@ export async function prepareCliSessionHistoryReader(
       offset: params.offset,
       readOnly: true,
       deferProfileDisplay: true,
+      resolveCronJobName: () => undefined,
     });
     if (tail.rawMessages.length) {
       return undefined;
     }
   }
-  const redaction = params.cliHistoryRedaction;
-  if (!redaction) {
-    throw new Error("CLI history requires prepared transcript redaction");
-  }
   const native = {
-    cliSessionId: binding.sessionId,
-    homeDir: params.cliHistoryHomeDir,
+    ...binding,
+    projectsDir: params.cliHistoryProjectsDir,
     localSessionId: params.sessionId,
-    reseedReceipt: binding.reseedReceipt,
   };
   const identity = JSON.stringify([params.storePath, params.sessionAgentId, params.sessionId]);
   const source = await resolveClaudeCliHistorySource(native);
@@ -127,14 +123,9 @@ export async function prepareCliSessionHistoryReader(
     return undefined;
   }
   const revisionKey = (value: CliHistoryRevision) =>
-    JSON.stringify([value.generation, value.indexedSeq, value.leafEventId]);
+    JSON.stringify([value.generation, value.updatedAt, value.indexedSeq, value.leafEventId]);
   const localRevision = revision ? revisionKey(revision) : undefined;
-  const key = JSON.stringify([
-    localRevision,
-    source[1],
-    params.entry?.sessionStartedAt,
-    redaction.policyToken,
-  ]);
+  const key = JSON.stringify([localRevision, source[1], params.entry?.sessionStartedAt]);
   let cached = revision?.database ? indexes.get(identity) : undefined;
   if (cached && (cached.database !== revision?.database || cached.key !== key)) {
     retire(identity);
@@ -153,17 +144,18 @@ export async function prepareCliSessionHistoryReader(
     }
   };
   if (!cached) {
-    const index = new CliSessionHistoryIndex(!revision?.database);
+    const index =
+      params.entry?.incognito === true
+        ? new MemoryCliSessionHistoryIndex()
+        : new CliSessionHistoryIndex();
     try {
-      await withTranscriptRedactionSnapshot(redaction, () =>
-        visitClaudeCliSessionMessages(
-          source[0],
-          native,
-          (message) => index.appendImported(message),
-          source[2],
-        ),
+      const complete = await visitClaudeCliSessionMessages(
+        source[0],
+        native,
+        (message) => index.appendImported(message),
+        source[2],
       );
-      if (!index.importedCount) {
+      if (!complete || !index.importedCount) {
         index.close();
         return undefined;
       }
@@ -207,7 +199,6 @@ export async function prepareCliSessionHistoryReader(
         if (!page.messages.length) {
           break;
         }
-        // A preceding announce may live in the next older chunk. Defer one boundary row.
         const oldestMessage = page.messages[0];
         const filtered = dropPreSessionStartAnnouncePairs(
           boundaryMessage === undefined ? page.messages : [...page.messages, boundaryMessage],
@@ -239,7 +230,9 @@ export async function prepareCliSessionHistoryReader(
           readWindow,
           displaySource,
           leafEventId,
-          release: registerNodeSqliteDisposeCallback(revision?.database, () => retire(identity)),
+          release: registerNodeSqliteDisposeCallback(sqlPublicationAnchor(revision.database), () =>
+            retire(identity),
+          ),
         };
         indexes.set(identity, cached);
         while (indexes.size > MAX_INDEXES) {
@@ -253,15 +246,19 @@ export async function prepareCliSessionHistoryReader(
       throw error;
     }
   }
-  // Refresh LRU only after a completed admission.
   if (cached.database) {
     indexes.delete(identity);
     indexes.set(identity, cached);
   }
   const index = cached.index;
+  const indexCursorSource = createTranscriptDisplaySource([key]);
+  let canonicalAnchorPage = false;
   const sequence = (message: unknown) => {
     const id = readChatHistoryMessageId(message);
     const seq = readChatHistoryMessageSeq(message);
+    if (canonicalAnchorPage) {
+      return seq;
+    }
     const ordinal = id
       ? index.ordinal(id)
       : seq === undefined
@@ -383,8 +380,9 @@ export async function prepareCliSessionHistoryReader(
     },
     sequence,
     applyPagination(historyPage: ChatHistoryPage) {
-      if (historyPage.pagination) {
-        historyPage.pagination.messageSequences = Object.fromEntries(
+      const pagination = historyPage.pagination ?? historyPage.anchor;
+      if (pagination) {
+        pagination.messageSequences = Object.fromEntries(
           historyPage.messages.flatMap((message) => {
             const id = readChatHistoryPaginationKey(message);
             const seq = sequence(message);
@@ -404,22 +402,25 @@ export async function prepareCliSessionHistoryReader(
         options: SessionTranscriptPageOptions,
       ) => page(options),
       readSessionMessagesAroundIdWithStatsAsync: async (
-        _scope: Parameters<Readers["readSessionMessagesPageWithStatsAsync"]>[0],
+        anchorScope: Parameters<Readers["readSessionMessagesAroundIdWithStatsAsync"]>[0],
         options: Parameters<Readers["readSessionMessagesAroundIdWithStatsAsync"]>[1],
       ) => {
         const ordinal = index.ordinal(options.messageId);
-        const range =
-          ordinal === undefined
-            ? undefined
-            : resolveHistoryAnchorPageRange(index.count, ordinal, options);
+        if (
+          ordinal === undefined ||
+          canonicalAnchorPage ||
+          (params.pageCursor !== undefined && params.pageCursor.source !== indexCursorSource)
+        ) {
+          canonicalAnchorPage = true;
+          return await readers.readSessionMessagesAroundIdWithStatsAsync(anchorScope, options);
+        }
+        const range = resolveHistoryAnchorPageRange(index.count, ordinal, options);
         return {
-          messages: range
-            ? await readRange(range.readStart, range.endExclusive, options.maxBytes)
-            : [],
+          messages: await readRange(range.readStart, range.endExclusive, options.maxBytes),
           totalMessages: index.count,
-          found: Boolean(range),
-          offset: range?.offset ?? 0,
-          hasOverreadContext: range?.hasOverreadContext ?? false,
+          found: true,
+          offset: range.offset,
+          hasOverreadContext: range.hasOverreadContext,
           displaySource: key,
         };
       },
@@ -439,7 +440,6 @@ async function readCanonicalOrImportedMessage(
   return local.found || local.historyHidden ? local : readImported(local);
 }
 
-/** Canonical IDs retain archive access; imported-only IDs use the page owner's admitted index. */
 export async function readChatHistoryMessageFromReaders(
   params: ChatHistoryMessageParams,
   readers: CliHistoryReaders,

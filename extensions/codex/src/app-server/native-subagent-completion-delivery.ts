@@ -1,188 +1,120 @@
-import { isDurableAgentHarnessCompletionDelivery } from "openclaw/plugin-sdk/agent-harness-completion";
+import { registerAgentHarnessCompletion } from "openclaw/plugin-sdk/agent-harness-completion";
 import { embeddedAgentLog, formatErrorMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { readCodexNativeSubagentRunId } from "./native-subagent-assignment.js";
+import {
+  codexNativeSubagentRunId,
+  readCodexNativeSubagentRunId,
+} from "./native-subagent-assignment.js";
 import { assertHistoryOwnerMatchesRegistration } from "./native-subagent-history-owner.js";
 import type {
   ChildState,
   NativeSubagentMonitorRuntime,
   ParentState,
+  RecoveredCompletion,
 } from "./native-subagent-monitor-types.js";
-import { delayForAttempt } from "./native-subagent-retry.js";
 
 type CompletionDeliveryDependencies = {
   deliver: NativeSubagentMonitorRuntime["deliverAgentHarnessCompletion"];
-  retryDelaysMs?: readonly number[];
-  maxRetries?: number;
-  isCurrentChild: (child: ChildState) => boolean;
-  isCurrentParent: (state: ParentState) => boolean;
-  isRetiredParent: (state: ParentState) => boolean;
-  getParent: (parentThreadId: string) => ParentState | undefined;
+  children: ReadonlyMap<string, ChildState>;
+  parents: ReadonlyMap<string, ParentState>;
+  retiredParents: Pick<WeakSet<ParentState>, "has">;
+  isParentThreadRetained: (parentThreadId: string) => boolean;
+  hasRestoration: (state: ParentState, childThreadId: string) => boolean;
   unregisterChild: (child: ChildState) => void;
+  abandon: (state: ParentState, child: ChildState, assertCurrent: () => void) => Promise<void>;
+  settleNestedCompletion: (
+    state: ParentState,
+    child: ChildState,
+    assertCurrent: () => void,
+  ) => Promise<boolean>;
   releaseClientRetentionIfIdle: () => void;
 };
 
-const DEFAULT_COMPLETION_DELIVERY_RETRY_DELAYS_MS = [
-  5_000, 15_000, 30_000, 60_000, 120_000, 300_000,
-];
-const completionDeliveryOwners = new Map<string, ChildState>();
-
 export class CodexNativeSubagentCompletionDelivery {
-  private readonly retryDelaysMs: readonly number[];
-  private readonly maxRetries: number;
-  private readonly attempts = new Map<ChildState, Promise<void>>();
+  private readonly waitingForReceipt = new Set<ChildState>();
 
-  constructor(private readonly dependencies: CompletionDeliveryDependencies) {
-    this.retryDelaysMs = dependencies.retryDelaysMs ?? DEFAULT_COMPLETION_DELIVERY_RETRY_DELAYS_MS;
-    this.maxRetries = dependencies.maxRetries ?? this.retryDelaysMs.length;
+  constructor(private readonly dependencies: CompletionDeliveryDependencies) {}
+
+  private readonly deliveries = new Map<string, Set<ChildState>>();
+
+  private reserveDelivery(child: ChildState) {
+    const queue = this.deliveries.get(child.childThreadId) ?? new Set<ChildState>();
+    queue.add(child);
+    this.deliveries.set(child.childThreadId, queue);
+    return queue.values().next().value;
   }
 
-  deliverPending(state: ParentState, childState: ChildState): Promise<void> {
-    const existing = this.attempts.get(childState);
-    if (existing) {
-      return existing;
+  private deliveryReadiness(child: ChildState): "ready" | "waiting" {
+    if (this.reserveDelivery(child) === child) {
+      return "ready";
     }
-    const attempt = this.deliverAttempt(state, childState);
-    this.attempts.set(childState, attempt);
-    const release = () => {
-      if (this.attempts.get(childState) === attempt) {
-        this.attempts.delete(childState);
-      }
-    };
-    void attempt.then(release, release);
-    return attempt;
+    child.completionCustody?.settleExecution();
+    return "waiting";
   }
 
-  private async deliverAttempt(state: ParentState, childState: ChildState): Promise<void> {
-    const completion = childState.pendingCompletion;
-    if (!completion || !this.isCurrent(state, childState)) {
-      return;
+  deliverPending(state: ParentState, child: ChildState): Promise<void> {
+    if (!child.pendingCompletion || !this.isCurrent(state, child)) {
+      return Promise.resolve();
     }
-    if (childState.deliveringCompletion || childState.completionDeliveryTimer) {
-      return;
+    const registration = this.registration(state, child);
+    if (!registration) {
+      if (!child.cancellationRequested) {
+        this.dependencies.unregisterChild(child);
+      }
+      return Promise.resolve();
     }
-    childState.deliveringCompletion = true;
-    let deferredToForeground = false;
-    try {
-      if (!this.prepareDelivery(state, childState)) {
-        return;
-      }
-      // Foreground parents receive native completion input. Only wake a detached
-      // parent after its last owner leaves; native receipts deduplicate both paths.
-      if (state.owners.size > 0 || !state.completionScope) {
-        deferredToForeground = state.owners.size > 0;
-        return;
-      }
-      const historyOwner = childState.historyOwner;
-      const delivery = await this.dependencies.deliver({
-        scope: state.completionScope,
-        completionCustody: childState.completionCustody,
-        ...(historyOwner
-          ? {
-              expectedRequester: {
-                sessionId: historyOwner.sessionId,
-                lifecycleRevision: historyOwner.lifecycleRevision,
-              },
-            }
-          : {}),
-        isSourceSessionAdmissionAllowed: () =>
-          this.isCurrent(state, childState) && this.claim(state, childState),
-        childSessionKey: childState.runId,
-        childSessionId: completion.childThreadId,
-        announceId: `codex-native:${childState.nativeParentThreadId}:${readCodexNativeSubagentRunId(childState.runId)?.turnId ? childState.runId : completion.childThreadId}:${completion.status}`,
-        announceType: "Subagent",
-        taskLabel: "Subagent",
-        status: completion.status,
-        statusLabel: completion.statusLabel,
-        result: completion.result,
-        replyInstruction:
-          "Use the Codex native subagent result to continue or wrap up the parent task. If this is a Discord/channel session, send the visible response with the message tool instead of only writing a transcript final answer. Reply in your normal assistant voice and do not expose internal notification markup.",
-      });
-      if (!this.isCurrent(state, childState)) {
-        return;
-      }
-      // Keep accepted delivery before a fallible ownership read. A retry cannot
-      // deliver it again, including when a native receipt arrives during handoff.
-      if (isDurableAgentHarnessCompletionDelivery(delivery)) {
-        childState.nativeCompletionDelivered = true;
-      }
-      if (childState.nativeCompletionDelivered) {
-        this.prepareDelivery(state, childState);
-        return;
-      }
-      if (!this.claim(state, childState) || delivery.recoveryBlocked) {
-        this.dependencies.unregisterChild(childState);
-        return;
-      }
-      if (delivery.recoveryPending) {
-        this.scheduleRetry(
-          childState,
-          delivery.error ?? "requester recovery owns completion",
-          false,
-        );
-        return;
-      }
-      const error = delivery.error ?? "completion delivery did not produce a parent response";
-      this.scheduleRetry(childState, error);
-    } catch (error) {
-      if (!this.isCurrent(state, childState)) {
-        return;
-      }
-      if (!this.claim(state, childState)) {
-        this.dependencies.unregisterChild(childState);
-        return;
-      }
-      const message = formatErrorMessage(error);
-      this.scheduleRetry(childState, message);
-      embeddedAgentLog.warn("Failed to deliver Codex native subagent completion", {
-        parentThreadId: state.parentThreadId,
-        childThreadId: completion.childThreadId,
-        error: message,
-      });
-    } finally {
-      if (!deferredToForeground) {
-        // Keep the root through the first handoff, including a foreground parent's
-        // pending unregister. Once attempted, sleeping retries retain only delivery authority.
-        childState.completionCustody?.settleExecution();
-      }
-      childState.deliveringCompletion = false;
+    child.completionDelivery ??= registerAgentHarnessCompletion(registration);
+    if (
+      !state.owners.size &&
+      !this.dependencies.isParentThreadRetained(state.parentThreadId) &&
+      !state.preparing &&
+      !this.dependencies.hasRestoration(state, child.childThreadId)
+    ) {
+      this.reserveDelivery(child);
     }
+    return child.completionDelivery.complete(child.pendingCompletion).then(() => {
+      // Once the first handoff has finished, waiting for a sibling receipt
+      // needs delivery authority but must not delay Gateway drain.
+      if (this.waitingForReceipt.has(child)) {
+        registration.settleExecution();
+      }
+    });
   }
 
-  finish(state: ParentState, child: ChildState): void {
-    if (child.completionDeliveryTimer) {
-      clearTimeout(child.completionDeliveryTimer);
-      child.completionDeliveryTimer = undefined;
-    }
-    void this.deliverPending(state, child);
+  async join(child: ChildState): Promise<void> {
+    await child.completionDelivery?.waitForDelivery();
   }
 
-  applyReceipts(
-    state: ParentState,
-    runIds: readonly string[],
-    children: ReadonlyMap<string, ChildState>,
-  ): void {
+  canSettleEarly(runId: string): boolean {
+    const child = this.dependencies.children.get(runId);
+    if (!child || child.terminal || child.settledWithoutCompletion) {
+      return false;
+    }
+    return child.nativeTurnId
+      ? child.nativeTurnState === "active"
+      : !child.recoverInitialAssignment && Boolean(child.completionCustody?.isCurrent());
+  }
+
+  applyReceipts(state: ParentState, runIds: readonly string[]): void {
     for (const runId of runIds) {
-      const child = children.get(runId);
-      const deliveryParent = child && this.dependencies.getParent(child.parentThreadId);
+      const child = this.dependencies.children.get(runId);
+      const deliveryParent = child && this.dependencies.parents.get(child.parentThreadId);
       if (
         !child ||
+        (!child.pendingCompletion && !this.canSettleEarly(runId)) ||
         !deliveryParent ||
         !this.isCurrent(state, child) ||
-        !this.dependencies.isCurrentParent(deliveryParent) ||
-        this.dependencies.isRetiredParent(deliveryParent)
+        this.dependencies.retiredParents.has(deliveryParent)
       ) {
         continue;
       }
       if (deliveryParent !== state) {
         if (
-          !state.requesterSessionKey?.trim() ||
+          !state.requesterSessionKey ||
           state.requesterSessionKey !== deliveryParent.requesterSessionKey
         ) {
           continue;
         }
         try {
-          // A rotated observer can receive an earlier assignment's result, but
-          // its saved physical requester must match the observer and delivery owner.
           assertHistoryOwnerMatchesRegistration(
             child.historyOwner,
             state.historyOwner,
@@ -192,127 +124,203 @@ export class CodexNativeSubagentCompletionDelivery {
         } catch {
           continue;
         }
-        if (!this.claim(deliveryParent, child)) {
-          continue;
-        }
       }
-      child.nativeCompletionDelivered = true;
-      if (child.pendingCompletion && !child.deliveringCompletion) {
-        this.finish(deliveryParent, child);
+      const registration = this.registration(deliveryParent, child);
+      if (registration) {
+        child.completionDelivery ??= registerAgentHarnessCompletion(registration);
+        child.completionDelivery.consume();
       }
     }
+    this.resumeWaiting(state);
   }
 
-  deliverDetached(state: ParentState, children: Iterable<ChildState>): void {
-    for (const child of children) {
-      if (child.parentThreadId === state.parentThreadId && child.pendingCompletion) {
+  resumeWaiting(state: ParentState): void {
+    if (!this.waitingForReceipt.size) {
+      return;
+    }
+    for (const child of this.pendingChildren(state)) {
+      if (
+        this.waitingForReceipt.has(child) &&
+        (!this.dependencies.hasRestoration(state, child.childThreadId) ||
+          !child.deliveryReceipts.awaitingReceipt(child.runId, child.childThreadId, true))
+      ) {
+        this.waitingForReceipt.delete(child);
         void this.deliverPending(state, child);
       }
     }
   }
 
-  release(childState: ChildState): void {
-    childState.completionCustody?.release();
-    if (childState.completionDeliveryTimer) {
-      clearTimeout(childState.completionDeliveryTimer);
+  deliverDetached(state: ParentState): void {
+    for (const child of this.pendingChildren(state)) {
+      void this.deliverPending(state, child);
     }
-    const deliveryOwnerKey = childState.deliveryOwnerKey;
-    if (deliveryOwnerKey && completionDeliveryOwners.get(deliveryOwnerKey) === childState) {
-      completionDeliveryOwners.delete(deliveryOwnerKey);
+  }
+
+  private *pendingChildren(state: ParentState) {
+    const children = this.dependencies.children;
+    const ids = state.restoredRunIds
+      ? new Set([...state.restoredRunIds, ...children.keys()])
+      : children.keys();
+    for (const id of ids) {
+      const child = children.get(id);
+      if (child?.parentThreadId === state.parentThreadId && child.pendingCompletion) {
+        yield child;
+      }
     }
-    childState.deliveryOwnerKey = undefined;
+  }
+
+  reset(child: ChildState): void {
+    if (child.completionDelivery?.isConsumed()) {
+      return;
+    }
+    child.completionDelivery?.release();
+    child.completionDelivery = undefined;
+  }
+
+  release(child: ChildState): void {
+    this.waitingForReceipt.delete(child);
+    child.completionCustody?.release();
+    child.completionDelivery?.release();
+    const queue = this.deliveries.get(child.childThreadId);
+    const head = queue?.values().next().value;
+    if (!queue?.delete(child)) {
+      return;
+    }
+    const next = queue.values().next().value;
+    if (!next) {
+      this.deliveries.delete(child.childThreadId);
+    } else if (head === child) {
+      const parent = this.dependencies.parents.get(next.parentThreadId);
+      if (parent) {
+        void this.deliverPending(parent, next);
+      }
+    }
   }
 
   private isCurrent(state: ParentState, child: ChildState): boolean {
     return (
-      this.dependencies.isCurrentChild(child) &&
-      this.dependencies.isCurrentParent(state) &&
-      !this.dependencies.isRetiredParent(state)
+      this.dependencies.children.get(child.runId) === child &&
+      this.dependencies.parents.get(state.parentThreadId) === state &&
+      !this.dependencies.retiredParents.has(state)
     );
   }
 
-  private prepareDelivery(state: ParentState, child: ChildState): boolean {
-    if (!child.pendingCompletion) {
+  private hasHistoryOwner(state: ParentState, child: ChildState): boolean {
+    if (child.completionCustody && !child.completionCustody.isCurrent()) {
       return false;
     }
-    if (!this.claim(state, child) || !state.requesterSessionKey || !state.completionScope) {
-      this.dependencies.unregisterChild(child);
-      return false;
-    }
-    if (child.nativeCompletionDelivered) {
-      child.pendingCompletion = undefined;
-      this.dependencies.unregisterChild(child);
-      return false;
-    }
-    this.dependencies.releaseClientRetentionIfIdle();
-    return true;
-  }
-
-  private scheduleRetry(childState: ChildState, error: string, chargeAttempt = true): void {
-    if (
-      !childState.pendingCompletion ||
-      childState.completionDeliveryTimer ||
-      !this.dependencies.isCurrentChild(childState)
-    ) {
-      return;
-    }
-    if (chargeAttempt && childState.completionDeliveryAttempt >= this.maxRetries) {
-      embeddedAgentLog.warn("Native subagent completion retries exhausted", {
-        childThreadId: childState.childThreadId,
-        error,
-      });
-      this.dependencies.unregisterChild(childState);
-      return;
-    }
-    const delayMs = delayForAttempt(
-      this.retryDelaysMs,
-      chargeAttempt ? childState.completionDeliveryAttempt++ : childState.completionDeliveryAttempt,
-    );
-    childState.completionDeliveryTimer = setTimeout(() => {
-      childState.completionDeliveryTimer = undefined;
-      if (!this.dependencies.isCurrentChild(childState)) {
-        return;
-      }
-      const state = this.dependencies.getParent(childState.parentThreadId);
-      if (state) {
-        void this.deliverPending(state, childState);
-      }
-    }, delayMs);
-    childState.completionDeliveryTimer.unref();
-  }
-
-  private claim(state: ParentState, childState: ChildState): boolean {
-    if (childState.completionCustody && !childState.completionCustody.isCurrent()) {
-      return false;
-    }
-    const requesterSessionKey = state.requesterSessionKey?.trim();
-    if (!requesterSessionKey) {
-      return true;
-    }
-    const key = `${requesterSessionKey}\0${childState.runId}`;
     try {
       state.assignmentStore?.assertCurrent();
       assertHistoryOwnerMatchesRegistration(
-        childState.historyOwner,
+        child.historyOwner,
         state.historyOwner,
-        childState.nativeParentThreadId,
+        child.nativeParentThreadId,
         state.historyOwner !== undefined,
       );
+      return true;
     } catch (error) {
       embeddedAgentLog.warn("Holding native completion with unresolved history owner", {
-        childThreadId: childState.childThreadId,
+        childThreadId: child.childThreadId,
         error: formatErrorMessage(error),
       });
       return false;
     }
-    const owner = completionDeliveryOwners.get(key);
-    if (owner) {
-      return owner === childState;
+  }
+
+  private registration(state: ParentState, child: ChildState) {
+    const scope = state.completionScope;
+    if (!scope || !state.requesterSessionKey) {
+      return undefined;
     }
-    // Delivery no longer needs the app-server client. Keep one process owner
-    // across client replacement so fallback steering cannot inject twice.
-    completionDeliveryOwners.set(key, childState);
-    childState.deliveryOwnerKey = key;
-    return true;
+    const completionCustody = child.completionCustody;
+    return {
+      scope,
+      assignmentId: child.nativeTurnId
+        ? codexNativeSubagentRunId(child.childThreadId, child.nativeTurnId)
+        : child.runId,
+      isCurrent: () => this.isCurrent(state, child),
+      readiness: (): "ready" | "waiting" | "blocked" | "unavailable" => {
+        if (child.cancellationRequested) {
+          return "blocked";
+        }
+        if (!this.hasHistoryOwner(state, child)) {
+          return "unavailable";
+        }
+        if (state.owners.size || this.dependencies.isParentThreadRetained(state.parentThreadId)) {
+          return "waiting";
+        }
+        const recovering = this.dependencies.hasRestoration(state, child.childThreadId);
+        if (child.deliveryReceipts.awaitingReceipt(child.runId, child.childThreadId, recovering)) {
+          if (!recovering) {
+            return "unavailable";
+          }
+          this.waitingForReceipt.add(child);
+          return "waiting";
+        }
+        return this.deliveryReadiness(child);
+      },
+      observeConsumption: async (assertCurrent: () => void) => {
+        const consumed = await this.dependencies.settleNestedCompletion(state, child, () => {
+          assertCurrent();
+          if (completionCustody && !completionCustody.isCurrent()) {
+            throw new Error("Native completion acknowledgement is no longer current.");
+          }
+        });
+        if (!consumed) {
+          assertCurrent();
+          if (this.hasHistoryOwner(state, child)) {
+            this.dependencies.releaseClientRetentionIfIdle();
+          }
+        }
+        return consumed;
+      },
+      deliver: (completion: RecoveredCompletion, assertCurrent: () => void) => {
+        const completionIdentity = readCodexNativeSubagentRunId(child.runId)?.turnId
+          ? child.runId
+          : child.nativeTurnId
+            ? codexNativeSubagentRunId(completion.childThreadId, child.nativeTurnId)
+            : completion.childThreadId;
+        return this.dependencies.deliver({
+          scope,
+          completionCustody,
+          isSourceSessionAdmissionAllowed: () => {
+            try {
+              assertCurrent();
+              return this.hasHistoryOwner(state, child);
+            } catch {
+              return false;
+            }
+          },
+          childSessionKey: child.runId,
+          childSessionId: completion.childThreadId,
+          announceId: `codex-native:${child.nativeParentThreadId}:${completionIdentity}:${completion.status}`,
+          announceType: "Subagent",
+          taskLabel: "Subagent",
+          status: completion.status,
+          statusLabel: completion.statusLabel,
+          result: completion.result,
+          replyInstruction:
+            "Use the Codex native subagent result to continue or wrap up the parent task. If this is a Discord/channel session, send the visible response with the message tool instead of only writing a transcript final answer. Reply in your normal assistant voice and do not expose internal notification markup.",
+        });
+      },
+      retire: async (
+        outcome: "consumed" | "undelivered" | "unavailable",
+        assertCurrent: () => void,
+      ) => {
+        if (outcome === "undelivered") {
+          await this.dependencies.abandon(state, child, assertCurrent);
+        } else if (outcome === "consumed") {
+          child.pendingCompletion = undefined;
+          this.applyReceipts(state, child.deliveryReceipts.confirmDelivery(child.runId));
+        }
+        this.dependencies.unregisterChild(child);
+      },
+      settleExecution: () => completionCustody?.settleExecution(),
+      onError: (error: unknown) =>
+        embeddedAgentLog.warn("Native completion remains pending", {
+          childThreadId: child.childThreadId,
+          error: formatErrorMessage(error),
+        }),
+    };
   }
 }

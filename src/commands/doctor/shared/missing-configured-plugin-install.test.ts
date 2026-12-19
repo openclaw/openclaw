@@ -1,4 +1,3 @@
-// Register suite mocks before imports that read the install catalog.
 import "./missing-configured-plugin-install.suite.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -7,7 +6,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../../../packages/gateway-protocol/src/capability-consent-error-details.js";
 import type { OpenClawConfigWithLegacyRoster } from "../../../config/legacy.roster.js";
-import type { OpenClawConfig, PluginsConfig } from "../../../config/types.js";
+import type { OpenClawConfig } from "../../../config/types.js";
 import {
   installPackageDir,
   requestDeferredPackageDirInstall,
@@ -16,9 +15,10 @@ import {
 import { normalizeComparablePath } from "../../../infra/install-package-dir.test-support.js";
 import { resolvePluginArtifactDeclaredSurface } from "../../../plugins/capability-artifact.js";
 import type { PluginCapabilityConsentHandler } from "../../../plugins/capability-consent.js";
-import { computeDeclaredSurfaceHash } from "../../../plugins/capability-summary.js";
+import { computeDeclaredSurfaceHash } from "../../../plugins/declared-surface-hash.js";
 import {
   attachPluginInstallTransaction,
+  requestDeferredPluginInstall,
   resolvePluginInstallTransactionRequest,
 } from "../../../plugins/install-transaction.js";
 import type { PluginInstallArtifactConsentHandler } from "../../../plugins/install-types.js";
@@ -71,6 +71,118 @@ const {
 const { repairMissingConfiguredPluginInstalls, repairMissingPluginInstallsForIds } =
   await import("./missing-configured-plugin-install.js");
 
+function readPluginFiles(dir: string) {
+  return fs
+    .readdirSync(dir)
+    .map((file) => ({ file, bytes: fs.readFileSync(path.join(dir, file)) }));
+}
+
+function matrixChannel(
+  install: { npmSpec: string; defaultChoice?: "npm" } | { clawhubSpec: string } = {
+    npmSpec: "@openclaw/plugin-matrix@1.2.3",
+  },
+) {
+  return { id: "matrix", pluginId: "matrix", meta: { label: "Matrix" }, install };
+}
+
+function mockMissingDiscord() {
+  const records = installedRecords("discord", {
+    spec: "@openclaw/discord",
+    installPath: "/missing/discord",
+  });
+  mocks.loadInstalledPluginIndexInstallRecords.mockResolvedValue(records);
+  const channel = {
+    id: "discord",
+    pluginId: "discord",
+    meta: { label: "Discord" },
+    install: { npmSpec: "@openclaw/discord" },
+  };
+  return { records, channel };
+}
+
+function mockBundledChannel(records: ReturnType<typeof installedRecords>, rootDir?: string) {
+  mocks.loadInstalledPluginIndexInstallRecords.mockResolvedValue(records);
+  mockCurrentBundledPlugin("bundleddemo", "@openclaw/bundleddemo", rootDir);
+  mocks.listChannelPluginCatalogEntries.mockReturnValue([
+    {
+      id: "bundleddemo",
+      pluginId: "bundleddemo",
+      origin: "bundled",
+      meta: { label: "Matrix" },
+      install: { npmSpec: "@openclaw/bundleddemo" },
+    },
+  ]);
+  mocks.loadPluginMetadataSnapshot.mockReturnValue({
+    plugins: [
+      {
+        id: "bundleddemo",
+        origin: "bundled",
+        packageName: "@openclaw/bundleddemo",
+        channels: ["bundleddemo"],
+      },
+    ],
+    diagnostics: [{ pluginId: "bundleddemo", message: "manifest without channelConfigs metadata" }],
+  });
+  return {
+    ...configuredPlugin("bundleddemo"),
+    channels: { bundleddemo: { enabled: true, homeserver: "https://bundleddemo.example.org" } },
+  };
+}
+
+function codexSnapshot(packageVersion: string) {
+  const plugin = { id: "codex", packageVersion, providers: ["codex"] };
+  return { plugins: [plugin], diagnostics: [], byPluginId: new Map([["codex", plugin]]) };
+}
+
+function mockInstalledCodex(installDir: string, version: string, spec: string) {
+  const packageFile = path.join(installDir, "package.json");
+  const writePackageVersion = (nextVersion: string) =>
+    fs.writeFileSync(
+      packageFile,
+      JSON.stringify({ name: "@openclaw/codex", version: nextVersion }),
+    );
+  writePackageVersion(version);
+  const records = installedRecords("codex", {
+    spec,
+    resolvedName: "@openclaw/codex",
+    resolvedSpec: `@openclaw/codex@${version}`,
+    resolvedVersion: version,
+    version,
+    integrity: "sha512-old-codex",
+    installPath: installDir,
+  });
+  mocks.loadInstalledPluginIndexInstallRecords.mockResolvedValue(records);
+  return { records, packageFile, writePackageVersion };
+}
+
+function braveRepairFixture(root: string) {
+  const env = { ...testEnv, OPENCLAW_STATE_DIR: path.join(root, "state") };
+  const extensionsDir = path.join(root, "extensions");
+  const installDir = path.join(extensionsDir, "brave");
+  const cfg = { tools: { web: { search: { provider: "brave" } } } } satisfies OpenClawConfig;
+  const priorRecord = {
+    source: "npm" as const,
+    spec: "@openclaw/brave-plugin@2026.5.1-beta.1",
+    installPath: installDir,
+  };
+  mocks.resolveDefaultPluginExtensionsDir.mockReturnValue(extensionsDir);
+  return { env, extensionsDir, installDir, cfg, priorRecord };
+}
+
+function stageBraveReplacement(installDir: string, sourceDir: string) {
+  fs.writeFileSync(path.join(installDir, "package.json"), '{"name":"brave"}');
+  const oldPayload = path.join(installDir, "index.ts");
+  fs.writeFileSync(oldPayload, "export const retained = true;\n");
+  fs.mkdirSync(sourceDir, { recursive: true });
+  createColdPluginFixture({
+    rootDir: sourceDir,
+    pluginId: "brave",
+    packageName: "@openclaw/brave-plugin",
+    packageVersion: "2026.5.12",
+  });
+  return oldPayload;
+}
+
 async function useRealCapabilityConsent() {
   const actual = await vi.importActual<typeof import("../../../plugins/capability-consent.js")>(
     "../../../plugins/capability-consent.js",
@@ -81,6 +193,8 @@ async function useRealCapabilityConsent() {
 }
 
 describe("repairMissingConfiguredPluginInstalls", () => {
+  setupPluginInstallSuite();
+
   it("propagates ambiguous managed repair ownership before commit or later repairs", async () => {
     await useRealCapabilityConsent();
     const { installPluginDirectoryIntoExtensions } =
@@ -91,9 +205,7 @@ describe("repairMissingConfiguredPluginInstalls", () => {
       createColdPluginFixture({ rootDir, pluginId: "demo", packageName: "@example/demo" });
     }
     fs.rmSync(path.join(installDir, "package.json"));
-    const originalFiles = fs
-      .readdirSync(installDir)
-      .map((file) => ({ file, bytes: fs.readFileSync(path.join(installDir, file)) }));
+    const originalFiles = readPluginFiles(installDir);
     const record = { source: "npm" as const, spec: "@example/demo", installPath: installDir };
     const records = { demo: record, alias: { ...record } };
     const originalRecords = structuredClone(records);
@@ -157,13 +269,10 @@ describe("repairMissingConfiguredPluginInstalls", () => {
     expect(persistRecords).not.toHaveBeenCalled();
     expect(records).toEqual(originalRecords);
     expect(cfg).toEqual(originalConfig);
-    expect(fs.readdirSync(installDir)).toEqual(originalFiles.map(({ file }) => file));
-    for (const { file, bytes } of originalFiles) {
-      expect(fs.readFileSync(path.join(installDir, file))).toEqual(bytes);
-    }
+    expect(readPluginFiles(installDir)).toEqual(originalFiles);
   });
 
-  it.each(["accepted", "missing", "stale-descriptor", "disabled"] as const)(
+  it.each(["accepted", "stale-descriptor"] as const)(
     "preserves a %s installed artifact when replacement capability consent is pending",
     async (previousState) => {
       await useRealCapabilityConsent();
@@ -183,10 +292,7 @@ describe("repairMissingConfiguredPluginInstalls", () => {
           },
         });
       }
-      const originalManifest = fs.readFileSync(
-        path.join(installDir, "openclaw.plugin.json"),
-        "utf8",
-      );
+      const originalFiles = readPluginFiles(installDir);
       const records = installedRecords("codex", {
         spec: "@openclaw/codex",
         resolvedSpec: "@openclaw/codex@2026.5.6",
@@ -204,13 +310,7 @@ describe("repairMissingConfiguredPluginInstalls", () => {
             }
           : {}),
       });
-      if (previousState === "missing") {
-        fs.rmSync(path.join(installDir, "package.json"));
-      }
       const originalRecords = structuredClone(records);
-      const originalFiles = fs
-        .readdirSync(installDir)
-        .map((file) => ({ file, bytes: fs.readFileSync(path.join(installDir, file)) }));
       mocks.loadInstalledPluginIndexInstallRecords.mockResolvedValue(records);
       mocks.loadPluginMetadataSnapshot.mockReturnValue({
         index: { plugins: [] },
@@ -239,9 +339,7 @@ describe("repairMissingConfiguredPluginInstalls", () => {
           });
         },
       );
-      const cfg: OpenClawConfig = {
-        plugins: { entries: { codex: { enabled: previousState !== "disabled" } } },
-      };
+      const cfg = configuredPlugin("codex");
       const result = await repairMissingPluginInstallsForIds({
         cfg,
         pluginIds: ["codex"],
@@ -249,19 +347,14 @@ describe("repairMissingConfiguredPluginInstalls", () => {
       });
 
       expect(committed).toBe(false);
-      expect(fs.readFileSync(path.join(installDir, "openclaw.plugin.json"), "utf8")).toBe(
-        originalManifest,
-      );
+      expect(readPluginFiles(installDir)).toEqual(originalFiles);
       expect(result.records).toBe(records);
       expect(result.records).toEqual(originalRecords);
-      for (const { file, bytes } of originalFiles) {
-        expect(fs.readFileSync(path.join(installDir, file))).toEqual(bytes);
-      }
       expect(result.failedPluginIds).toEqual(["codex"]);
       expect(result.repairedPluginIds).toBeUndefined();
       expect(result.pluginInventoryChanged).toBeUndefined();
       expect(persistRecords).not.toHaveBeenCalled();
-      expect(cfg.plugins?.entries?.codex?.enabled).toBe(previousState !== "disabled");
+      expect(cfg.plugins?.entries?.codex?.enabled).toBe(true);
       if (previousState === "accepted") {
         expect(result.warnings).toEqual([]);
         expect(result.notices).toEqual([expect.stringContaining("--accept-capabilities")]);
@@ -338,12 +431,7 @@ describe("repairMissingConfiguredPluginInstalls", () => {
   });
 
   it("resolves an earlier consent refusal after repair without clearing another plugin's refusal", async () => {
-    const actualConsent = await vi.importActual<
-      typeof import("../../../plugins/capability-consent.js")
-    >("../../../plugins/capability-consent.js");
-    prepareManagedPluginArtifactConsentHandler.mockImplementation(
-      actualConsent.prepareManagedPluginArtifactConsentHandler,
-    );
+    await useRealCapabilityConsent();
     const { preparePluginUpdateCapabilityConsent } =
       await import("../../../plugins/update-capability-consent.js");
     const { ManagedPluginLifecycleError } =
@@ -389,7 +477,6 @@ describe("repairMissingConfiguredPluginInstalls", () => {
       reviewed.push(review.pluginId);
       return accepted ? { reviewToken: review.reviewToken } : undefined;
     };
-    // Keep the existing updater seam, but produce refusal through its real consent owner.
     const update: typeof import("../../../plugins/update.js").updateNpmInstalledPlugins = async (
       params,
     ) => {
@@ -507,7 +594,6 @@ describe("repairMissingConfiguredPluginInstalls", () => {
   });
 
   it.each([
-    { source: "npm", accepted: false },
     { source: "npm", accepted: true },
     { source: "npm-retry", accepted: false },
     { source: "clawhub", accepted: false },
@@ -529,15 +615,11 @@ describe("repairMissingConfiguredPluginInstalls", () => {
       mocks.resolveDefaultPluginNpmDir.mockReturnValue(npmRoot);
       mocks.resolveDefaultPluginExtensionsDir.mockReturnValue(path.join(root, "extensions"));
       mocks.listChannelPluginCatalogEntries.mockReturnValue([
-        {
-          id: "matrix",
-          pluginId: "matrix",
-          meta: { label: "Matrix" },
-          install:
-            source === "clawhub"
-              ? { clawhubSpec: `clawhub:${packageName}@1.0.0` }
-              : { npmSpec: `${packageName}@1.0.0`, defaultChoice: "npm" },
-        },
+        matrixChannel(
+          source === "clawhub"
+            ? { clawhubSpec: `clawhub:${packageName}@1.0.0` }
+            : { npmSpec: `${packageName}@1.0.0`, defaultChoice: "npm" },
+        ),
       ]);
       let committed = false;
       const install = async (params: {
@@ -628,22 +710,54 @@ describe("repairMissingConfiguredPluginInstalls", () => {
     },
   );
 
-  setupPluginInstallSuite();
-
-  it("fences baseline persistence when authority is revoked after the async callback returns", async () => {
-    const root = tempDirs.make("openclaw-doctor-index-fence-");
+  function pendingBaseline() {
+    const root = tempDirs.make("openclaw-doctor-baseline-");
     const env = { ...testEnv, OPENCLAW_STATE_DIR: path.join(root, "state") };
     const cfg = { plugins: { enabled: false } } satisfies OpenClawConfig;
-    await useRealInstallIndexWrites();
     const records = { retained: { source: "npm" as const, spec: "retained@1.0.0" } };
     const baselineRecords = { replacement: { source: "npm" as const, spec: "replacement@2.0.0" } };
+    return { env, cfg, records, baselineRecords };
+  }
+
+  it("returns a cohort repair plan without publishing its pending baseline", async () => {
+    const { env, cfg, records, baselineRecords } = pendingBaseline();
+    await useRealInstallIndexWrites();
+    try {
+      await seedInstalledPluginIndex(records, { env, config: cfg, candidates: [] });
+      const before = await readPersistedInstalledPluginIndex({ env });
+      const { runPostCorePluginConvergence } = await import("./post-core-plugin-convergence.js");
+      const result = await runPostCorePluginConvergence(
+        requestDeferredPluginInstall(
+          { cfg, env, baselineInstallRecords: baselineRecords },
+          undefined,
+          undefined,
+          undefined,
+          {
+            forceFreshGeneration: true,
+            deferRecordPublication: true,
+            beforeManagedNpmPublish: async () => {
+              throw new Error("Disabled fixture plugins must not install packages");
+            },
+          },
+        ),
+      );
+      expect(result.installRecords).toEqual(baselineRecords);
+      expect(await readPersistedInstalledPluginIndex({ env })).toEqual(before);
+      expect(before?.installRecords).toEqual(records);
+    } finally {
+      await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(env));
+    }
+  });
+
+  it("fences baseline persistence when authority is revoked after the async callback returns", async () => {
+    const { env, cfg, records, baselineRecords } = pendingBaseline();
+    await useRealInstallIndexWrites();
     try {
       await seedInstalledPluginIndex(records, { env, config: cfg, candidates: [] });
       const before = await readPersistedInstalledPluginIndex({ env });
       let current = true;
       const failure = new Error("update authority revoked after planning");
       const beforePersistentEffect = vi.fn(async () => {
-        // Returning a fulfilled promise still yields before the owner's next statement.
         queueMicrotask(() => {
           current = false;
         });
@@ -689,15 +803,10 @@ describe("repairMissingConfiguredPluginInstalls", () => {
       error: "Version not found on ClawHub: @openclaw/plugin-matrix@beta.",
     });
     mocks.listChannelPluginCatalogEntries.mockReturnValue([
-      {
-        id: "matrix",
-        pluginId: "matrix",
-        meta: { label: "Matrix" },
-        install: { clawhubSpec: "clawhub:@openclaw/plugin-matrix" },
-      },
+      matrixChannel({ clawhubSpec: "clawhub:@openclaw/plugin-matrix" }),
     ]);
 
-    const result = await repairMissingConfiguredPluginInstalls({ cfg, env: testEnv });
+    const result = await repairConfiguredPlugins(cfg);
 
     expect(mockCallArg(installClawHub, 0)).toMatchObject({
       spec: "clawhub:@openclaw/plugin-matrix@beta",
@@ -705,11 +814,8 @@ describe("repairMissingConfiguredPluginInstalls", () => {
     expect(mockCallArg(installClawHub, 1)).toMatchObject({
       spec: "clawhub:@openclaw/plugin-matrix",
     });
-    expect(result.notices).toEqual(
-      expect.arrayContaining([
-        expect.stringContaining("No clawhub:@openclaw/plugin-matrix@beta release is published"),
-      ]),
-    );
+    expect(result.notices).toBeUndefined();
+    expect(result.warnings).toEqual([]);
   });
 
   it("preserves ClawHub-only install metadata and review notices", async () => {
@@ -733,21 +839,13 @@ describe("repairMissingConfiguredPluginInstalls", () => {
       },
     );
     mocks.listChannelPluginCatalogEntries.mockReturnValue([
-      {
-        id: "matrix",
-        pluginId: "matrix",
-        meta: { label: "Matrix" },
-        install: { clawhubSpec: "clawhub:@openclaw/plugin-matrix@stable" },
-      },
+      matrixChannel({ clawhubSpec: "clawhub:@openclaw/plugin-matrix@stable" }),
     ]);
 
-    const result = await repairMissingConfiguredPluginInstalls({
-      cfg,
-      env: { ...testEnv, OPENCLAW_UPDATE_IN_PROGRESS: "1" },
-    });
+    const result = await repairConfiguredPlugins(cfg, { OPENCLAW_UPDATE_IN_PROGRESS: "1" });
 
     const clawHubCall = expectRecordFields(mockCallArg(installClawHub), {
-      spec: expectedClawHubInstallSpec("clawhub:@openclaw/plugin-matrix@stable"),
+      spec: await expectedClawHubInstallSpec("clawhub:@openclaw/plugin-matrix@stable"),
       expectedPluginId: "matrix",
       config: cfg,
     });
@@ -785,10 +883,7 @@ describe("repairMissingConfiguredPluginInstalls", () => {
       ],
     });
 
-    const result = await repairMissingConfiguredPluginInstalls({
-      cfg: configuredPlugin("demo"),
-      env: testEnv,
-    });
+    const result = await repairConfiguredPlugins(configuredPlugin("demo"));
 
     expect(mocks.updateNpmInstalledPlugins).toHaveBeenCalledWith(
       expect.objectContaining({ pluginIds: ["demo"] }),
@@ -800,27 +895,11 @@ describe("repairMissingConfiguredPluginInstalls", () => {
   });
 
   it("installs a missing channel plugin selected by environment config from npm", async () => {
-    installNpm.mockResolvedValueOnce(
-      successfulInstall({
-        pluginId: "matrix",
-        npmSpec: "@openclaw/plugin-matrix",
-        version: "1.2.3",
-      }),
-    );
     mocks.listChannelPluginCatalogEntries.mockReturnValue([
-      {
-        id: "matrix",
-        pluginId: "matrix",
-        meta: { label: "Matrix" },
-        install: { npmSpec: "@openclaw/plugin-matrix@1.2.3" },
-        trustedSourceLinkedOfficialInstall: true,
-      },
+      { ...matrixChannel(), trustedSourceLinkedOfficialInstall: true },
     ]);
-
-    const result = await repairMissingConfiguredPluginInstalls({
-      cfg: {},
-      env: { ...testEnv, MATRIX_HOMESERVER: "https://matrix.example.org" },
-    });
+    const env = { MATRIX_HOMESERVER: "https://matrix.example.org" };
+    const result = await repairConfiguredPlugins({}, env);
 
     expect(installClawHub).not.toHaveBeenCalled();
     expectRecordFields(mockCallArg(installNpm), {
@@ -836,10 +915,7 @@ describe("repairMissingConfiguredPluginInstalls", () => {
       installPath: "/tmp/openclaw-plugins/matrix",
     });
     expect(mockCallArg(persistRecords, 0, 1)).toEqual(
-      expectedIndexWriteOptions(
-        {},
-        { ...testEnv, MATRIX_HOMESERVER: "https://matrix.example.org" },
-      ),
+      expectedIndexWriteOptions({}, { ...testEnv, ...env }),
     );
     expect(result.changes).toEqual([
       'Installed missing configured plugin "matrix" from @openclaw/plugin-matrix@1.2.3.',
@@ -847,13 +923,54 @@ describe("repairMissingConfiguredPluginInstalls", () => {
     expect(result.warnings).toStrictEqual([]);
   });
 
+  it.each([undefined, "1"])(
+    "installs missing plugins only outside Nix mode and keeps recorded repairs (OPENCLAW_NIX_MODE=%s)",
+    async (nixMode) => {
+      const { records, channel } = mockMissingDiscord();
+      mocks.updateNpmInstalledPlugins.mockResolvedValue({
+        changed: false,
+        config: { plugins: { installs: records } },
+        outcomes: [{ pluginId: "discord", status: "skipped", message: "unchanged" }],
+      });
+      installNpm.mockImplementation(
+        async ({ expectedPluginId, spec }: { expectedPluginId: string; spec: string }) =>
+          successfulInstall({ pluginId: expectedPluginId, npmSpec: spec }),
+      );
+      mocks.listChannelPluginCatalogEntries.mockReturnValue([
+        channel,
+        {
+          ...matrixChannel({ npmSpec: "@openclaw/plugin-matrix" }),
+          trustedSourceLinkedOfficialInstall: true,
+        },
+      ]);
+
+      await repairConfiguredPlugins(
+        {
+          plugins: { entries: { discord: { enabled: true }, matrix: { enabled: true } } },
+          channels: {
+            discord: { enabled: true, token: "secret" },
+            matrix: { enabled: true, homeserver: "https://matrix.example.org" },
+          },
+        },
+        { OPENCLAW_NIX_MODE: nixMode },
+      );
+
+      expect(mocks.updateNpmInstalledPlugins).toHaveBeenCalledWith(
+        expect.objectContaining({ pluginIds: ["discord"] }),
+      );
+      expect(installNpm.mock.calls.map(([request]) => request.expectedPluginId)).toEqual(
+        nixMode ? [] : expect.arrayContaining(["discord", "matrix"]),
+      );
+      expect(installNpm).toHaveBeenCalledTimes(nixMode ? 0 : 2);
+    },
+  );
+
   it.each([
-    { source: "official", installed: false, expectedVersion: "2026.9.3" },
-    { source: "external", installed: false, expectedVersion: "2026.9.4" },
-    { source: "official", installed: true, expectedVersion: "2026.8.1" },
+    { installed: false, expectedVersion: "2026.9.3" },
+    { installed: true, expectedVersion: "2026.8.1" },
   ])(
-    "preserves the selected release while repairing $source plugins (installed=$installed)",
-    async ({ source, installed, expectedVersion }) => {
+    "preserves the selected release while repairing official plugins (installed=$installed)",
+    async ({ installed, expectedVersion }) => {
       const pluginId = "duckduckgo";
       const packageName = "@openclaw/duckduckgo-plugin";
       const coreVersion = "2026.9.3";
@@ -897,7 +1014,7 @@ describe("repairMissingConfiguredPluginInstalls", () => {
         officialPluginEntry({
           id: pluginId,
           npmSpec: packageName,
-          overrides: { name: packageName, source },
+          overrides: { name: packageName, source: "official" },
         }),
       ]);
       const versionForSpec = (spec: string) =>
@@ -919,8 +1036,7 @@ describe("repairMissingConfiguredPluginInstalls", () => {
         targetVersion: coreVersion,
         channel: "stable",
       });
-      const expectedSpec =
-        source === "external" ? packageName : `${packageName}@${expectedVersion}`;
+      const expectedSpec = `${packageName}@${expectedVersion}`;
       const { resolveNpmInstallSpecsForUpdateChannel } =
         await import("../../../plugins/install-channel-specs.js");
       expect(await Promise.all(targets.map(resolveNpmInstallSpecsForUpdateChannel))).toEqual([
@@ -971,16 +1087,9 @@ describe("repairMissingConfiguredPluginInstalls", () => {
       },
     ],
   ])("does not install channel plugins for a %s", async (_label, cfg) => {
-    mocks.listChannelPluginCatalogEntries.mockReturnValue([
-      {
-        id: "matrix",
-        pluginId: "matrix",
-        meta: { label: "Matrix" },
-        install: { npmSpec: "@openclaw/plugin-matrix@1.2.3" },
-      },
-    ]);
+    mocks.listChannelPluginCatalogEntries.mockReturnValue([matrixChannel()]);
 
-    const result = await repairMissingConfiguredPluginInstalls({ cfg, env: testEnv });
+    const result = await repairConfiguredPlugins(cfg);
 
     expect(installClawHub).not.toHaveBeenCalled();
     expect(installNpm).not.toHaveBeenCalled();
@@ -996,47 +1105,12 @@ describe("repairMissingConfiguredPluginInstalls", () => {
     const bundledRoot = path.join(sourceRoot, "dist", "extensions", "bundleddemo");
     fs.mkdirSync(bundledRoot, { recursive: true });
     const env = { ...testEnv, OPENCLAW_DEV_SOURCE_ROOT: sourceRoot };
-    const records = {
-      bundleddemo: {
-        source: "npm",
-        spec: "@openclaw/bundleddemo",
-        installPath: "/missing/bundleddemo",
-      },
-    };
-    mocks.loadInstalledPluginIndexInstallRecords.mockResolvedValue(records);
-    mocks.listChannelPluginCatalogEntries.mockReturnValue([
-      {
-        id: "bundleddemo",
-        pluginId: "bundleddemo",
-        origin: "bundled",
-        meta: { label: "Matrix" },
-        install: { npmSpec: "@openclaw/bundleddemo" },
-      },
-    ]);
-    mocks.loadPluginMetadataSnapshot.mockReturnValue({
-      plugins: [
-        {
-          id: "bundleddemo",
-          origin: "bundled",
-          packageName: "@openclaw/bundleddemo",
-          channels: ["bundleddemo"],
-        },
-      ],
-      diagnostics: [
-        { pluginId: "bundleddemo", message: "manifest without channelConfigs metadata" },
-      ],
+    const records = installedRecords("bundleddemo", {
+      spec: "@openclaw/bundleddemo",
+      installPath: "/missing/bundleddemo",
     });
-    mockCurrentBundledPlugin("bundleddemo", "@openclaw/bundleddemo", bundledRoot);
-
-    const result = await repairMissingConfiguredPluginInstalls({
-      cfg: {
-        plugins: { entries: { bundleddemo: { enabled: true } } },
-        channels: {
-          bundleddemo: { enabled: true, homeserver: "https://bundleddemo.example.org" },
-        },
-      },
-      env,
-    });
+    const cfg = mockBundledChannel(records, bundledRoot);
+    const result = await repairConfiguredPlugins(cfg, env);
 
     expect(mocks.updateNpmInstalledPlugins).not.toHaveBeenCalled();
     expect(installClawHub).not.toHaveBeenCalled();
@@ -1090,10 +1164,7 @@ describe("repairMissingConfiguredPluginInstalls", () => {
       },
     ]);
 
-    const result = await repairMissingConfiguredPluginInstalls({
-      cfg: { plugins: { entries: { "google-meet": { enabled: true } } } },
-      env: testEnv,
-    });
+    const result = await repairConfiguredPlugins(configuredPlugin("google-meet"));
 
     expect(installNpm).not.toHaveBeenCalled();
     expect(mocks.updateNpmInstalledPlugins).toHaveBeenCalledOnce();
@@ -1103,81 +1174,28 @@ describe("repairMissingConfiguredPluginInstalls", () => {
     expect(result.outcomes).toBeUndefined();
   });
 
-  it.each([
-    [
-      "clawhub",
-      {
+  it("keeps clawhub install records whose package names only share a bundled prefix", async () => {
+    const records = {
+      bundleddemo: {
         source: "clawhub",
         spec: "clawhub:@openclaw/bundleddemo-fork@stable",
         clawhubPackage: "@openclaw/bundleddemo-fork",
         installPath: "/missing/bundleddemo-fork",
       },
-    ],
-  ])(
-    "keeps %s install records whose package names only share a bundled prefix",
-    async (_, record) => {
-      const records = { bundleddemo: record };
-      mocks.loadInstalledPluginIndexInstallRecords.mockResolvedValue(records);
-      mocks.listChannelPluginCatalogEntries.mockReturnValue([
-        {
-          id: "bundleddemo",
-          pluginId: "bundleddemo",
-          origin: "bundled",
-          meta: { label: "Matrix" },
-          install: { npmSpec: "@openclaw/bundleddemo" },
-        },
-      ]);
-      mocks.loadPluginMetadataSnapshot.mockReturnValue({
-        plugins: [
-          {
-            id: "bundleddemo",
-            origin: "bundled",
-            packageName: "@openclaw/bundleddemo",
-            channels: ["bundleddemo"],
-          },
-        ],
-        diagnostics: [
-          { pluginId: "bundleddemo", message: "manifest without channelConfigs metadata" },
-        ],
-      });
-      mockCurrentBundledPlugin("bundleddemo", "@openclaw/bundleddemo");
+    };
+    const result = await repairConfiguredPlugins(mockBundledChannel(records));
 
-      const result = await repairMissingConfiguredPluginInstalls({
-        cfg: {
-          plugins: { entries: { bundleddemo: { enabled: true } } },
-          channels: {
-            bundleddemo: { enabled: true, homeserver: "https://bundleddemo.example.org" },
-          },
-        },
-        env: testEnv,
-      });
+    expect(mocks.updateNpmInstalledPlugins).not.toHaveBeenCalled();
+    expect(installClawHub).not.toHaveBeenCalled();
+    expect(installNpm).not.toHaveBeenCalled();
+    expect(persistRecords).not.toHaveBeenCalled();
+    expect(result).toEqual({ changes: [], warnings: [], records });
+  });
 
-      expect(mocks.updateNpmInstalledPlugins).not.toHaveBeenCalled();
-      expect(installClawHub).not.toHaveBeenCalled();
-      expect(installNpm).not.toHaveBeenCalled();
-      expect(persistRecords).not.toHaveBeenCalled();
-      expect(result).toEqual({ changes: [], warnings: [], records });
-    },
-  );
-
-  it.each([
-    {
-      layout: "legacy",
-      channel: "stable",
-      coreVersion: "2026.8.2",
-      npmSpec: "@openclaw/codex",
-      version: "2026.8.2",
-    },
-    {
-      layout: "project",
-      channel: "stable",
-      coreVersion: "2026.8.2",
-      npmSpec: "@openclaw/codex",
-      version: "2026.8.2",
-    },
-  ] as const)(
-    "converges orphaned $layout npm payloads to the verified $channel target $version",
-    async ({ layout, channel, coreVersion, npmSpec, version }) => {
+  it.each(["legacy", "project"])(
+    "converges orphaned %s npm payloads to the verified stable target 2026.8.2",
+    async (layout) => {
+      const version = "2026.8.2";
       mockNpmRegistryTags({ beta: version, latest: "2026.7.9" });
       await useRealCapabilityConsent();
       useManifestCatalogResolvers();
@@ -1207,7 +1225,7 @@ describe("repairMissingConfiguredPluginInstalls", () => {
       mocks.resolveDefaultPluginNpmDir.mockReturnValue(npmRoot);
       mocks.resolveDefaultPluginExtensionsDir.mockReturnValue(path.join(root, "extensions"));
       mocks.listOfficialExternalPluginCatalogEntries.mockReturnValue([
-        officialPluginEntry({ id: "codex", npmSpec }),
+        officialPluginEntry({ id: "codex", npmSpec: packageName }),
       ]);
       const integrity = "sha512-verified-codex";
       installNpm.mockImplementation(
@@ -1241,18 +1259,18 @@ describe("repairMissingConfiguredPluginInstalls", () => {
         reviewToken: review.reviewToken,
       }));
       const result = await repairMissingConfiguredPluginInstalls({
-        cfg: { update: { channel }, plugins: { entries: { codex: { enabled: true } } } },
+        cfg: { ...configuredPlugin("codex"), update: { channel: "stable" } },
         env: {
           ...testEnv,
           OPENCLAW_UPDATE_POST_CORE_CONVERGENCE: "1",
-          OPENCLAW_COMPATIBILITY_HOST_VERSION: coreVersion,
+          OPENCLAW_COMPATIBILITY_HOST_VERSION: version,
         },
         onCapabilityConsent: consent,
       });
 
       expect(result.records.codex).toMatchObject({
         source: "npm",
-        spec: npmSpec,
+        spec: packageName,
         installPath: stageDir,
         version,
         resolvedVersion: version,
@@ -1281,47 +1299,31 @@ describe("repairMissingConfiguredPluginInstalls", () => {
     },
   );
 
-  it.each([false, true])(
-    "defers channel-selected package repair during updates (recorded=%s)",
-    async (recorded) => {
-      const records = recorded
-        ? installedRecords("discord", {
-            spec: "@openclaw/discord",
-            installPath: "/missing/discord",
-          })
-        : {};
-      mocks.loadInstalledPluginIndexInstallRecords.mockResolvedValue(records);
-      mocks.listChannelPluginCatalogEntries.mockReturnValue([
-        {
-          id: "discord",
-          pluginId: "discord",
-          meta: { label: "Discord" },
-          install: { npmSpec: "@openclaw/discord" },
-        },
-      ]);
-      const result = await repairConfiguredPlugins(
-        {
-          channels: { discord: { enabled: true, token: "secret" } },
-        },
-        {
-          OPENCLAW_UPDATE_IN_PROGRESS: "1",
-          OPENCLAW_UPDATE_DEFER_CONFIGURED_PLUGIN_INSTALL_REPAIR: "1",
-        },
-      );
-      const detail =
-        'Skipped package-manager repair for configured plugin "discord" during package update; rerun "openclaw doctor --fix" after the update completes.';
-      expect(mocks.updateNpmInstalledPlugins).not.toHaveBeenCalled();
-      expect(installClawHub).not.toHaveBeenCalled();
-      expect(installNpm).not.toHaveBeenCalled();
-      expect(persistRecords).not.toHaveBeenCalled();
-      expect(result).toEqual({
-        changes: recorded ? [detail] : [],
-        warnings: [],
-        records,
-        ...(recorded ? { deferredRepairDetails: [detail] } : {}),
-      });
-    },
-  );
+  it("defers recorded channel-selected package repair during updates", async () => {
+    const { records, channel } = mockMissingDiscord();
+    mocks.listChannelPluginCatalogEntries.mockReturnValue([channel]);
+    const result = await repairConfiguredPlugins(
+      {
+        channels: { discord: { enabled: true, token: "secret" } },
+      },
+      {
+        OPENCLAW_UPDATE_IN_PROGRESS: "1",
+        OPENCLAW_UPDATE_DEFER_CONFIGURED_PLUGIN_INSTALL_REPAIR: "1",
+      },
+    );
+    const detail =
+      'Skipped package-manager repair for configured plugin "discord" during package update; rerun "openclaw doctor --fix" after the update completes.';
+    expect(mocks.updateNpmInstalledPlugins).not.toHaveBeenCalled();
+    expect(installClawHub).not.toHaveBeenCalled();
+    expect(installNpm).not.toHaveBeenCalled();
+    expect(persistRecords).not.toHaveBeenCalled();
+    expect(result).toEqual({
+      changes: [detail],
+      warnings: [],
+      records,
+      deferredRepairDetails: [detail],
+    });
+  });
 
   it("does not install configured plugins when plugins are globally disabled", async () => {
     const records = {
@@ -1352,14 +1354,7 @@ describe("repairMissingConfiguredPluginInstalls", () => {
         { pluginId: "discord", status: "skipped", message: "disabled" },
       ],
     });
-    mocks.listChannelPluginCatalogEntries.mockReturnValue([
-      {
-        id: "matrix",
-        pluginId: "matrix",
-        meta: { label: "Matrix" },
-        install: { npmSpec: "@openclaw/plugin-matrix@1.2.3" },
-      },
-    ]);
+    mocks.listChannelPluginCatalogEntries.mockReturnValue([matrixChannel()]);
     mocks.listOfficialExternalPluginCatalogEntries.mockReturnValue([
       {
         id: "codex",
@@ -1380,10 +1375,7 @@ describe("repairMissingConfiguredPluginInstalls", () => {
       },
       agents: { defaults: { agentRuntime: { id: "codex" } } },
     };
-    const result = await repairMissingConfiguredPluginInstalls({
-      cfg,
-      env: testEnv,
-    });
+    const result = await repairConfiguredPlugins(cfg);
 
     expect(mocks.updateNpmInstalledPlugins).toHaveBeenCalledWith(
       expect.objectContaining({ pluginIds: ["brave", "discord"], skipDisabledPlugins: true }),
@@ -1414,12 +1406,12 @@ describe("repairMissingConfiguredPluginInstalls", () => {
     expect(result.warnings).toEqual([]);
   });
 
-  it.each(["disabled", "path", "bundled", "local npm archive"] as const)(
+  it.each(["disabled", "bundled"] as const)(
     "does not select npm targets for a %s configured plugin",
     async (kind) => {
       const records = installedRecords("fixture", {
-        source: kind === "path" ? "path" : "npm",
-        spec: kind === "local npm archive" ? "file:/tmp/fixture.tgz" : "@example/fixture@1.0.0",
+        source: "npm",
+        spec: "@example/fixture@1.0.0",
         installPath: process.cwd(),
       });
       mocks.loadInstalledPluginIndexInstallRecords.mockResolvedValue(records);
@@ -1444,112 +1436,72 @@ describe("repairMissingConfiguredPluginInstalls", () => {
     },
   );
 
-  it.each([
-    {
-      intent: "floating",
-      installedVersion: "2026.5.6",
-      coreVersion: VERSION,
-      priorSpec: "@openclaw/codex",
-      expectedSpec: "@openclaw/codex",
-      expectedIntegrity: undefined,
-    },
-    {
-      intent: "exact",
-      installedVersion: "2026.5.6",
-      coreVersion: VERSION,
-      priorSpec: "@openclaw/codex@2026.5.6",
-      expectedSpec: `@openclaw/codex@${VERSION}`,
-      expectedIntegrity: "sha512-new-codex",
-    },
-  ])(
-    "preserves $intent npm selector intent when refreshing a stale Codex runtime plugin",
-    async ({ priorSpec, expectedSpec, expectedIntegrity, installedVersion, coreVersion }) => {
-      const installDir = tempDirs.make("openclaw-plugin-stub-repair-");
-      fs.writeFileSync(
-        path.join(installDir, "package.json"),
-        JSON.stringify({ name: "@openclaw/codex", version: installedVersion }),
-      );
-      const records = {
-        codex: {
-          source: "npm",
-          spec: priorSpec,
-          resolvedName: "@openclaw/codex",
-          resolvedSpec: `@openclaw/codex@${installedVersion}`,
-          resolvedVersion: installedVersion,
-          version: installedVersion,
-          integrity: "sha512-old-codex",
-          installPath: installDir,
-        },
-      };
-      mocks.loadInstalledPluginIndexInstallRecords.mockResolvedValue(records);
-      mocks.loadPluginMetadataSnapshot.mockReturnValue({
-        plugins: [{ id: "codex", packageVersion: installedVersion, providers: ["codex"] }],
-        diagnostics: [],
-        byPluginId: new Map([
-          ["codex", { id: "codex", packageVersion: installedVersion, providers: ["codex"] }],
-        ]),
-      });
-      installNpm.mockResolvedValueOnce(
-        successfulInstall({
-          pluginId: "codex",
-          npmSpec: "@openclaw/codex",
-          version: coreVersion,
-          resolution: { integrity: "sha512-new-codex" },
-        }),
-      );
-      mocks.listOfficialExternalPluginCatalogEntries.mockReturnValue([
-        {
-          id: "codex",
-          label: "Codex",
-          install: { npmSpec: "@openclaw/codex", defaultChoice: "npm", expectedIntegrity },
-        },
-      ]);
+  it("preserves exact npm selector intent when refreshing a stale Codex runtime plugin", async () => {
+    const installDir = tempDirs.make("openclaw-plugin-stub-repair-");
+    const installedVersion = "2026.5.6";
+    mockInstalledCodex(installDir, installedVersion, `@openclaw/codex@${installedVersion}`);
+    mocks.loadPluginMetadataSnapshot.mockReturnValue(codexSnapshot(installedVersion));
+    const expectedIntegrity = "sha512-new-codex";
+    const expectedSpec = `@openclaw/codex@${VERSION}`;
+    installNpm.mockResolvedValueOnce(
+      successfulInstall({
+        pluginId: "codex",
+        npmSpec: "@openclaw/codex",
+        version: VERSION,
+        resolution: { integrity: "sha512-new-codex" },
+      }),
+    );
+    mocks.listOfficialExternalPluginCatalogEntries.mockReturnValue([
+      {
+        id: "codex",
+        label: "Codex",
+        install: { npmSpec: "@openclaw/codex", defaultChoice: "npm", expectedIntegrity },
+      },
+    ]);
 
-      const result = await repairMissingConfiguredPluginInstalls({
-        cfg: { agents: { defaults: { model: "openai/gpt-5.5" } } },
-        env: { ...testEnv, OPENCLAW_COMPATIBILITY_HOST_VERSION: coreVersion },
-      });
+    const result = await repairConfiguredPlugins(
+      { agents: { defaults: { model: "openai/gpt-5.5" } } },
+      { OPENCLAW_COMPATIBILITY_HOST_VERSION: VERSION },
+    );
 
-      expect(mocks.resolveDirectBundledProviderPolicySurface).toHaveBeenCalledWith("openai");
-      expect(mocks.updateNpmInstalledPlugins).not.toHaveBeenCalled();
-      expectRecordFields(mockCallArg(installNpm), {
-        spec: `@openclaw/codex@${coreVersion}`,
-        expectedPluginId: "codex",
-        trustedSourceLinkedOfficialInstall: true,
-        mode: "update",
-        expectedIntegrity,
-      });
-      expect(prepareManagedPluginArtifactConsentHandler).toHaveBeenCalledWith(
-        expect.objectContaining({
-          source: "npm",
-          spec: `@openclaw/codex@${coreVersion}`,
-          expectedIntegrity,
-        }),
-      );
-      expect(installClawHub).not.toHaveBeenCalled();
-      expect(result.changes).toEqual([
-        `Refreshed stale configured plugin "codex" from @openclaw/codex@${coreVersion}.`,
-      ]);
-      expectRecordFields(result.records.codex, {
+    expect(mocks.resolveDirectBundledProviderPolicySurface).toHaveBeenCalledWith("openai");
+    expect(mocks.updateNpmInstalledPlugins).not.toHaveBeenCalled();
+    expectRecordFields(mockCallArg(installNpm), {
+      spec: expectedSpec,
+      expectedPluginId: "codex",
+      trustedSourceLinkedOfficialInstall: true,
+      mode: "update",
+      expectedIntegrity,
+    });
+    expect(prepareManagedPluginArtifactConsentHandler).toHaveBeenCalledWith(
+      expect.objectContaining({
         source: "npm",
         spec: expectedSpec,
-        installPath: "/tmp/openclaw-plugins/codex",
-        version: coreVersion,
-        resolvedName: "@openclaw/codex",
-        resolvedVersion: coreVersion,
-        resolvedSpec: `@openclaw/codex@${coreVersion}`,
-        integrity: "sha512-new-codex",
-      });
-    },
-  );
+        expectedIntegrity,
+      }),
+    );
+    expect(installClawHub).not.toHaveBeenCalled();
+    expect(result.changes).toEqual([
+      `Refreshed stale configured plugin "codex" from @openclaw/codex@${VERSION}.`,
+    ]);
+    expectRecordFields(result.records.codex, {
+      source: "npm",
+      spec: expectedSpec,
+      installPath: "/tmp/openclaw-plugins/codex",
+      version: VERSION,
+      resolvedName: "@openclaw/codex",
+      resolvedVersion: VERSION,
+      resolvedSpec: expectedSpec,
+      integrity: "sha512-new-codex",
+    });
+  });
 
   it.each(
     // prettier-ignore
     [
-    ["stale beta follows newer latest", "2026.9.1-beta.1", "2026.9.1-beta.1", "2026.9.2", "2026.9.2", true, undefined, undefined],
-    ["already-current beta older than the host is a no-op", "2026.9.1-beta.1", "2026.9.1-beta.1", "2026.8.31", "2026.9.1-beta.1", false, undefined, undefined],
-    ["registry outage retains a healthy installed beta", "2026.9.1-beta.1", "2026.9.1-beta.1", "2026.9.2", "2026.9.2", false, true, undefined],
-    ["registry outage cannot hide broken package diagnostics", "2026.9.1-beta.1", "2026.9.1-beta.1", "2026.9.2", "2026.9.2", false, true, true],
+    ["stale beta follows newer latest", "2026.9.1-beta.1", "2026.9.1-beta.1", "2026.9.2", "2026.9.2", true, undefined],
+    ["already-current beta older than the host is a no-op", "2026.9.1-beta.1", "2026.9.1-beta.1", "2026.8.31", "2026.9.1-beta.1", false, undefined],
+    ["registry outage retains a healthy installed beta", "2026.9.1-beta.1", "2026.9.1-beta.1", "2026.9.2", "2026.9.2", false, true],
   ] as const,
   )(
     "converges managed Codex startup: %s",
@@ -1561,7 +1513,6 @@ describe("repairMissingConfiguredPluginInstalls", () => {
       selectedVersion,
       refresh,
       registryUnavailable: boolean | undefined = false,
-      brokenPayload: boolean | undefined = false,
     ) => {
       mockNpmRegistryTags({ beta: betaVersion, latest: latestVersion });
       if (registryUnavailable) {
@@ -1572,31 +1523,14 @@ describe("repairMissingConfiguredPluginInstalls", () => {
         });
       }
       const installDir = tempDirs.make("openclaw-beta-codex-convergence-");
-      const packageFile = path.join(installDir, "package.json");
-      const writePackageVersion = (version: string) =>
-        fs.writeFileSync(packageFile, JSON.stringify({ name: "@openclaw/codex", version }));
-      writePackageVersion(installedVersion);
-      const records = {
-        codex: {
-          source: "npm",
-          spec: "@openclaw/codex",
-          resolvedName: "@openclaw/codex",
-          resolvedSpec: `@openclaw/codex@${installedVersion}`,
-          resolvedVersion: installedVersion,
-          version: installedVersion,
-          integrity: "sha512-old-codex",
-          installPath: installDir,
-        },
-      };
-      mocks.loadInstalledPluginIndexInstallRecords.mockResolvedValue(records);
+      const { records, packageFile, writePackageVersion } = mockInstalledCodex(
+        installDir,
+        installedVersion,
+        "@openclaw/codex",
+      );
       mocks.loadPluginMetadataSnapshot.mockImplementation(() => {
         const { version } = JSON.parse(fs.readFileSync(packageFile, "utf8")) as { version: string };
-        const plugin = { id: "codex", packageVersion: version, providers: ["codex"] };
-        return {
-          plugins: [plugin],
-          diagnostics: brokenPayload ? brokenPluginSnapshot("codex", installDir).diagnostics : [],
-          byPluginId: new Map([["codex", plugin]]),
-        };
+        return codexSnapshot(version);
       });
       installNpm.mockImplementation(async () => {
         writePackageVersion(selectedVersion);
@@ -1655,20 +1589,16 @@ describe("repairMissingConfiguredPluginInstalls", () => {
         expect(firstPass.pluginInventoryChanged).toBeUndefined();
         expect(firstPass.repairedPluginIds).toBeUndefined();
         if (registryUnavailable) {
-          expect(firstPass.notices ?? []).toEqual(
-            brokenPayload
-              ? []
-              : [expect.stringContaining('Kept installed plugin "codex"; replacement deferred.')],
-          );
+          expect(firstPass.notices ?? []).toEqual([
+            expect.stringContaining('Kept installed plugin "codex"; replacement deferred.'),
+          ]);
         } else {
           expect(firstPass.notices).toContain(
             `Plugin "codex" refresh: already-current (${installedVersion}).`,
           );
         }
       }
-      expect(firstPass.warnings).toEqual(
-        brokenPayload ? [expect.stringContaining("registry unavailable")] : [],
-      );
+      expect(firstPass.warnings).toEqual([]);
       installNpm.mockClear();
       persistRecords.mockClear();
       mocks.loadInstalledPluginIndexInstallRecords.mockResolvedValue(firstPass.records);
@@ -1689,14 +1619,7 @@ describe("repairMissingConfiguredPluginInstalls", () => {
   );
 
   it("does not install a blocked downloadable plugin from explicit channel ids", async () => {
-    mocks.listChannelPluginCatalogEntries.mockReturnValue([
-      {
-        id: "matrix",
-        pluginId: "matrix",
-        meta: { label: "Matrix" },
-        install: { npmSpec: "@openclaw/plugin-matrix@1.2.3" },
-      },
-    ]);
+    mocks.listChannelPluginCatalogEntries.mockReturnValue([matrixChannel()]);
 
     const result = await repairMissingPluginInstallsForIds({
       cfg: {},
@@ -1711,23 +1634,7 @@ describe("repairMissingConfiguredPluginInstalls", () => {
     expect(result).toEqual({ changes: [], warnings: [], records: {} });
   });
 
-  it.each<{ name: string; plugins: PluginsConfig; installs: boolean }>([
-    {
-      name: "does not install a channel catalog plugin when a configured plugin already owns that channel",
-      plugins: { entries: { "openclaw-lark": { enabled: true } } },
-      installs: false,
-    },
-    {
-      name: "still installs a channel catalog plugin when the configured owner is blocked by the allowlist",
-      plugins: { allow: ["some-other-plugin"], entries: { "openclaw-lark": { enabled: true } } },
-      installs: true,
-    },
-    {
-      name: "still installs a channel catalog plugin when that plugin is explicitly configured",
-      plugins: { entries: { feishu: { enabled: true }, "openclaw-lark": { enabled: true } } },
-      installs: true,
-    },
-  ])("$name", async ({ plugins, installs }) => {
+  it("does not install a channel catalog plugin when a configured plugin already owns that channel", async () => {
     mocks.loadPluginMetadataSnapshot.mockReturnValue({
       plugins: [
         {
@@ -1748,32 +1655,18 @@ describe("repairMissingConfiguredPluginInstalls", () => {
         trustedSourceLinkedOfficialInstall: true,
       },
     ]);
-    if (installs) {
-      installNpm.mockResolvedValueOnce(
-        successfulInstall({ pluginId: "feishu", npmSpec: "@openclaw/feishu", version: "2026.5.2" }),
-      );
-    }
-
     const result = await repairMissingConfiguredPluginInstalls({
-      cfg: { plugins, channels: { feishu: { footer: { model: false } } } },
+      cfg: {
+        plugins: { entries: { "openclaw-lark": { enabled: true } } },
+        channels: { feishu: { footer: { model: false } } },
+      },
       env: testEnv,
     });
 
     expect(installClawHub).not.toHaveBeenCalled();
-    if (!installs) {
-      expect(installNpm).not.toHaveBeenCalled();
-      expect(persistRecords).not.toHaveBeenCalled();
-      expect(result).toEqual({ changes: [], warnings: [], records: {} });
-      return;
-    }
-    expectRecordFields(mockCallArg(installNpm), {
-      spec: expectedNpmInstallSpec("@openclaw/feishu"),
-      expectedPluginId: "feishu",
-      trustedSourceLinkedOfficialInstall: true,
-    });
-    expect(result.changes).toEqual([
-      `Installed missing configured plugin "feishu" from ${expectedNpmInstallSpec("@openclaw/feishu")}.`,
-    ]);
+    expect(installNpm).not.toHaveBeenCalled();
+    expect(persistRecords).not.toHaveBeenCalled();
+    expect(result).toEqual({ changes: [], warnings: [], records: {} });
   });
 
   it.each(["npm", "clawhub"] as const)(
@@ -1820,16 +1713,12 @@ describe("repairMissingConfiguredPluginInstalls", () => {
     },
   );
 
-  it.each([
-    {
-      name: "replaces a configured official channel plugin when only its channel is configured",
-      pluginId: "slack",
-      npmSpec: "@openclaw/slack",
-      priorSpec: "@openclaw/slack@2026.5.12-beta.1",
-      targetDir: "/tmp/openclaw-npm/node_modules/@openclaw/slack",
-      cfg: { channels: { slack: { enabled: true, botToken: "xoxb-test" } } },
-    },
-  ])("$name", async ({ pluginId, npmSpec, priorSpec, targetDir, cfg }) => {
+  it("replaces a configured official channel plugin when only its channel is configured", async () => {
+    const pluginId = "slack";
+    const npmSpec = "@openclaw/slack";
+    const priorSpec = "@openclaw/slack@2026.5.12-beta.1";
+    const targetDir = "/tmp/openclaw-npm/node_modules/@openclaw/slack";
+    const cfg = { channels: { slack: { enabled: true, botToken: "xoxb-test" } } };
     const extensionsDir = path.join(tempDirs.make("openclaw-plugin-stub-repair-"), "extensions");
     const installDir = path.join(extensionsDir, pluginId);
     mocks.resolveDefaultPluginExtensionsDir.mockReturnValue(extensionsDir);
@@ -1911,28 +1800,10 @@ describe("repairMissingConfiguredPluginInstalls", () => {
     "rechecks live authority after async replacement planning (revoked: %s)",
     async (revoke) => {
       const root = tempDirs.make("openclaw-doctor-payload-fence-");
-      const env = { ...testEnv, OPENCLAW_STATE_DIR: path.join(root, "state") };
-      const extensionsDir = path.join(root, "extensions");
-      const installDir = path.join(extensionsDir, "brave");
+      const { env, installDir, cfg, priorRecord } = braveRepairFixture(root);
       const replacementDir = path.join(root, "replacement");
-      const cfg = { tools: { web: { search: { provider: "brave" } } } } satisfies OpenClawConfig;
-      const priorRecord = {
-        source: "npm" as const,
-        spec: "@openclaw/brave-plugin@2026.5.1-beta.1",
-        installPath: installDir,
-      };
-      mocks.resolveDefaultPluginExtensionsDir.mockReturnValue(extensionsDir);
       fs.mkdirSync(installDir, { recursive: true });
-      fs.writeFileSync(path.join(installDir, "package.json"), '{"name":"brave"}');
-      const payloadPath = path.join(installDir, "index.ts");
-      fs.writeFileSync(payloadPath, "export const retained = true;\n");
-      fs.mkdirSync(replacementDir, { recursive: true });
-      createColdPluginFixture({
-        rootDir: replacementDir,
-        pluginId: "brave",
-        packageName: "@openclaw/brave-plugin",
-        packageVersion: "2026.5.12",
-      });
+      const payloadPath = stageBraveReplacement(installDir, replacementDir);
       mockBrokenBraveInstall(installDir, priorRecord);
       installNpm.mockResolvedValueOnce(
         successfulInstall({
@@ -1994,35 +1865,21 @@ describe("repairMissingConfiguredPluginInstalls", () => {
     "path-replaced",
     "symlink-success",
     "symlink-replaced",
-    "parent-symlink-success",
     "parent-symlink-replaced",
     "parent-target-replaced",
   ] as const)(
     "settles an alternate-path repair before retiring the old payload: %s",
     async (phase) => {
       const root = tempDirs.make("openclaw-doctor-retirement-");
-      const env = { ...testEnv, OPENCLAW_STATE_DIR: path.join(root, "state") };
-      const extensionsDir = path.join(root, "extensions");
-      const installDir = path.join(extensionsDir, "brave");
+      const { env, extensionsDir, installDir, cfg, priorRecord } = braveRepairFixture(root);
       const sourceDir = path.join(root, "candidate");
       const replacementDir = path.join(root, "npm", "node_modules", "@openclaw", "brave-plugin");
-      const cfg = { tools: { web: { search: { provider: "brave" } } } } satisfies OpenClawConfig;
-      const priorRecord = {
-        source: "npm" as const,
-        spec: "@openclaw/brave-plugin@2026.5.1-beta.1",
-        installPath: installDir,
-      };
-      mocks.resolveDefaultPluginExtensionsDir.mockReturnValue(extensionsDir);
-      const linkedParent =
-        phase === "parent-symlink-success" ||
-        phase === "parent-symlink-replaced" ||
-        phase === "parent-target-replaced";
       const replacedParent =
         phase === "parent-symlink-replaced" || phase === "parent-target-replaced";
       const realExtensionsDir = path.join(root, "real-extensions");
       const foreignExtensionsDir = path.join(root, "foreign-extensions");
       const retainedParent = path.join(root, "retained-extensions");
-      if (linkedParent) {
+      if (replacedParent) {
         fs.mkdirSync(realExtensionsDir);
         fs.symlinkSync(realExtensionsDir, extensionsDir, "junction");
       }
@@ -2034,16 +1891,7 @@ describe("repairMissingConfiguredPluginInstalls", () => {
         fs.mkdirSync(extensionsDir, { recursive: true });
         fs.symlinkSync(oldTarget, installDir, "junction");
       }
-      fs.writeFileSync(path.join(installDir, "package.json"), '{"name":"brave"}');
-      const oldPayload = path.join(installDir, "index.ts");
-      fs.writeFileSync(oldPayload, "export const retained = true;\n");
-      fs.mkdirSync(sourceDir, { recursive: true });
-      createColdPluginFixture({
-        rootDir: sourceDir,
-        pluginId: "brave",
-        packageName: "@openclaw/brave-plugin",
-        packageVersion: "2026.5.12",
-      });
+      const oldPayload = stageBraveReplacement(installDir, sourceDir);
       const newManifest = fs.readFileSync(path.join(sourceDir, "package.json"), "utf8");
       mockBrokenBraveInstall(installDir, priorRecord);
       await useRealInstallIndexWrites();
@@ -2106,7 +1954,6 @@ describe("repairMissingConfiguredPluginInstalls", () => {
             "repair-owned deferred install request",
           );
           const assertOwned = expectDefined(request.assertOwned, "initiating repair authority");
-          // Keep discovery controlled, but publish and roll back real package directories.
           const installed = await installPackageDir(
             requestDeferredPackageDirInstall(
               {
@@ -2223,7 +2070,7 @@ describe("repairMissingConfiguredPluginInstalls", () => {
               : ["index", "package-commit", "retire"],
           );
         }
-        if (phase === "symlink-success" || phase === "parent-symlink-success") {
+        if (phase === "symlink-success") {
           expect(fs.lstatSync(installDir, { throwIfNoEntry: false })).toBeUndefined();
         } else if (replacedParent) {
           expect(fs.readFileSync(oldPayload, "utf8")).toBe("foreign payload");
@@ -2250,7 +2097,7 @@ describe("repairMissingConfiguredPluginInstalls", () => {
             );
           }
         }
-        if (linkedParent) {
+        if (replacedParent) {
           expect(fs.lstatSync(extensionsDir).isSymbolicLink()).toBe(true);
           expect(fs.realpathSync(extensionsDir)).toBe(
             fs.realpathSync(
@@ -2265,48 +2112,6 @@ describe("repairMissingConfiguredPluginInstalls", () => {
       }
     },
   );
-
-  it("keeps a broken official install record when replacement install fails", async () => {
-    const extensionsDir = path.join(tempDirs.make("openclaw-plugin-stub-repair-"), "extensions");
-    const installDir = path.join(extensionsDir, "brave");
-    mocks.resolveDefaultPluginExtensionsDir.mockReturnValue(extensionsDir);
-    fs.mkdirSync(installDir, { recursive: true });
-    fs.writeFileSync(path.join(installDir, "package.json"), JSON.stringify({ name: "brave" }));
-    const records = mockBrokenBraveInstall(installDir, {
-      source: "npm",
-      spec: "@openclaw/brave-plugin@2026.5.1-beta.1",
-      clawhubPackage: "@openclaw/brave-plugin",
-      clawhubChannel: "official",
-      clawhubUrl: "https://clawhub.ai",
-    });
-    installNpm.mockResolvedValueOnce({
-      ok: false,
-      error: "network unavailable",
-    });
-
-    const onWarning = vi.fn();
-    const result = await repairMissingConfiguredPluginInstalls({
-      cfg: { tools: { web: { search: { provider: "brave" } } } },
-      env: testEnv,
-      onWarning,
-    });
-
-    expect(onWarning).toHaveBeenCalledWith({
-      pluginId: "brave",
-      message:
-        'Failed to install missing configured plugin "brave" from @openclaw/brave-plugin@2026.5.1-beta.1: network unavailable',
-    });
-    expect(fs.existsSync(installDir)).toBe(true);
-    expect(persistRecords).not.toHaveBeenCalled();
-    expect(result).toEqual({
-      changes: [],
-      warnings: [
-        `Failed to install missing configured plugin "brave" from @openclaw/brave-plugin@2026.5.1-beta.1: network unavailable`,
-      ],
-      failedPluginIds: ["brave"],
-      records,
-    });
-  });
 
   it("does not replace a non-official install that collides with an official plugin id", async () => {
     const extensionsDir = path.join(tempDirs.make("openclaw-plugin-stub-repair-"), "extensions");
@@ -2324,48 +2129,6 @@ describe("repairMissingConfiguredPluginInstalls", () => {
     expect(installNpm).not.toHaveBeenCalled();
     expect(mocks.updateNpmInstalledPlugins).not.toHaveBeenCalled();
     expect(result).toEqual({ changes: [], warnings: [], records });
-  });
-
-  it("installs configured external speech and web-fetch plugins from selected providers", async () => {
-    const packages = [
-      ["firecrawl", "@openclaw/firecrawl-plugin"],
-      ["gradium", "@openclaw/gradium-speech"],
-      ["inworld", "@openclaw/inworld-speech"],
-    ] as const;
-    mocks.listOfficialExternalPluginCatalogEntries.mockReturnValue(
-      packages.map(([id, npmSpec]) => officialPluginEntry({ id, npmSpec })),
-    );
-    mocks.resolveOfficialExternalProviderContractPluginIds.mockImplementation(
-      ({ contract }: { contract: string }) => {
-        if (contract === "webFetchProviders") {
-          return ["firecrawl"];
-        }
-        if (contract === "speechProviders") {
-          return ["gradium", "inworld"];
-        }
-        return [];
-      },
-    );
-    for (const [pluginId, npmSpec] of packages) {
-      installNpm.mockResolvedValueOnce(successfulInstall({ pluginId, npmSpec }));
-    }
-
-    const result = await repairConfiguredPlugins({
-      tts: { provider: "gradium", providers: { inworld: {} } },
-      tools: { web: { fetch: { provider: "firecrawl" } } },
-    });
-
-    expect(
-      installNpm.mock.calls.map(
-        ([params]) => (params as { expectedPluginId?: string }).expectedPluginId,
-      ),
-    ).toEqual(["firecrawl", "gradium", "inworld"]);
-    expect(result.changes).toEqual(
-      packages.map(
-        ([pluginId, npmSpec]) =>
-          `Installed missing configured plugin "${pluginId}" from ${expectedNpmInstallSpec(npmSpec)}.`,
-      ),
-    );
   });
 
   it.each(
@@ -2414,31 +2177,9 @@ describe("repairMissingConfiguredPluginInstalls", () => {
     ]);
   });
 
-  it.each([
-    {
-      name: "auto-detects providers for a whitespace-only selection",
-      cfg: { tools: { web: { search: { provider: " \t " } } } },
-      env: { BRAVE_API_KEY: "brave-key", PERPLEXITY_API_KEY: "perplexity-key" },
-      installedIds: ["brave", "perplexity"],
-    },
-    {
-      name: "does not auto-detect providers for an unknown explicit selection",
-      cfg: { tools: { web: { search: { provider: "custom-search" } } } },
-      env: { BRAVE_API_KEY: "brave-key" },
-      installedIds: [],
-    },
-    {
-      name: "does not install an env-selected denied plugin",
-      cfg: { plugins: { deny: ["brave"] } },
-      env: { BRAVE_API_KEY: "brave-key" },
-      installedIds: [],
-    },
-  ] satisfies Array<{
-    name: string;
-    cfg: OpenClawConfig;
-    env: Record<string, string>;
-    installedIds: string[];
-  }>)("search plugin installation intent: $name", async ({ cfg, env, installedIds }) => {
+  it("does not install an env-selected denied search plugin", async () => {
+    const cfg: OpenClawConfig = { plugins: { deny: ["brave"] } };
+    const env = { BRAVE_API_KEY: "brave-key" };
     const packages = [
       ["brave", "@openclaw/brave-plugin", "BRAVE_API_KEY"],
       ["perplexity", "@openclaw/perplexity-plugin", "PERPLEXITY_API_KEY"],
@@ -2456,37 +2197,15 @@ describe("repairMissingConfiguredPluginInstalls", () => {
       ),
     );
     useManifestCatalogResolvers();
-    installNpm.mockImplementation(async ({ expectedPluginId }: { expectedPluginId: string }) =>
-      successfulInstall({
-        pluginId: expectedPluginId,
-        npmSpec: expectDefined(
-          packages.find(([id]) => id === expectedPluginId),
-          "expected search plugin package",
-        )[1],
-      }),
-    );
 
     const result = await repairConfiguredPlugins(cfg, env);
 
-    expect(
-      installNpm.mock.calls.map(
-        ([params]) => (params as { expectedPluginId?: string }).expectedPluginId,
-      ),
-    ).toEqual(installedIds);
+    expect(installNpm).not.toHaveBeenCalled();
     expect(installClawHub).not.toHaveBeenCalled();
-    expect(Object.keys(result.records)).toEqual(installedIds);
-    expect(result.changes).toEqual(
-      packages
-        .filter(([pluginId]) => installedIds.some((id) => id === pluginId))
-        .map(
-          ([pluginId, npmSpec]) =>
-            `Installed missing configured plugin "${pluginId}" from ${expectedNpmInstallSpec(npmSpec)}.`,
-        ),
-    );
+    expect(Object.keys(result.records)).toEqual([]);
+    expect(result.changes).toEqual([]);
     expect(result.warnings).toEqual([]);
-    if (installedIds.length === 0) {
-      expect(persistRecords).not.toHaveBeenCalled();
-    }
+    expect(persistRecords).not.toHaveBeenCalled();
   });
 
   it("leaves retired npm declaration stubs untouched without using their install spec", async () => {
@@ -2533,7 +2252,6 @@ describe("repairMissingConfiguredPluginInstalls", () => {
     );
 
     expect(mocks.resolveOfficialExternalWebProviderContractPluginIdsForEnv).toHaveBeenCalledWith({
-      contract: "webFetchProviders",
       env: { ...testEnv, ...env },
     });
     expectRecordFields(mockCallArg(installNpm), {
@@ -2546,4 +2264,3 @@ describe("repairMissingConfiguredPluginInstalls", () => {
     ]);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

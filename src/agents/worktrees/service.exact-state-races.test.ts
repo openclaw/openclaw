@@ -4,20 +4,19 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { root as fsRoot, type Root } from "../../infra/fs-safe.js";
 import * as gitExec from "../../infra/git-exec.js";
 import * as commandRunner from "../../process/exec-runner.js";
-import {
-  closeOpenClawStateDatabaseAsync,
-  closeOpenClawStateDatabaseForTest,
-  runOpenClawStateWriteTransaction,
-} from "../../state/openclaw-state-db.js";
+import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
+import { useStateDatabaseTempDirs } from "../../test-utils/state-database-temp-dirs.js";
 import { updateRegistryWorktreeInDatabase } from "./registry-run-end.worker.js";
 import * as registry from "./registry.js";
-import { getRegistryWorktree, updateRegistryWorktree } from "./registry.js";
+import { updateRegistryWorktree } from "./registry.js";
+import { getRegistryWorktree } from "./registry.test-support.js";
 import * as leases from "./run-lease.js";
-import { ManagedWorktreeService } from "./service.js";
+import { hasLiveWorktreeRunLease } from "./run-lease.test-support.js";
+import { ManagedWorktreeService, SNAPSHOT_RETENTION_MS } from "./service.js";
 import {
   materializeManagedWorktreeFixture,
   useManagedWorktreeTestRepository,
@@ -32,14 +31,7 @@ async function git(cwd: string, ...args: string[]) {
 
 describe("exact-state retirement admission and recovery", () => {
   const initializeRepository = useManagedWorktreeTestRepository();
-  const temps = useAutoCleanupTempDirTracker((cleanup) =>
-    afterEach(async () => {
-      vi.restoreAllMocks();
-      await closeOpenClawStateDatabaseAsync();
-      closeOpenClawStateDatabaseForTest();
-      cleanup();
-    }),
-  );
+  const temps = useStateDatabaseTempDirs();
   let repo: string;
   let env: NodeJS.ProcessEnv;
   let stateDir: string;
@@ -182,8 +174,6 @@ describe("exact-state retirement admission and recovery", () => {
         },
       });
       if (kind === "file" || kind === "claim") {
-        // A newly authorized recovery may reconcile the original incarnation in
-        // place. It must retain late bytes rather than overlay the old capture.
         expect((await recovery).removedAt).toBeUndefined();
         expect(await readme(f.record.path)).toBe(
           kind === "file" ? "concurrent change\n" : "working\n",
@@ -303,13 +293,13 @@ describe("exact-state retirement admission and recovery", () => {
         await expect(leases.acquireWorktreeRunLease(f.record.id, { env })).rejects.toThrow(
           "Worktree removal is incomplete",
         );
-        expect(leases.hasLiveWorktreeRunLease(env, f.record.id)).toBe(false);
+        expect(hasLiveWorktreeRunLease(env, f.record.id)).toBe(false);
       }
       if (phase === "cleanup-ack") {
         const liveRun = await leases.acquireWorktreeRunLease(f.record.id, { env });
         try {
           await expect(recover()).rejects.toThrow(/busy|locked by live pid/);
-          expect(leases.hasLiveWorktreeRunLease(env, f.record.id)).toBe(true);
+          expect(hasLiveWorktreeRunLease(env, f.record.id)).toBe(true);
         } finally {
           await liveRun.release();
         }
@@ -323,7 +313,7 @@ describe("exact-state retirement admission and recovery", () => {
         expect(await refNames("refs/openclaw/removals/" + f.record.id)).toBe("");
         if (phase === "move-ack") {
           admitted = await leases.acquireWorktreeRunLease(f.record.id, { env });
-          expect(leases.hasLiveWorktreeRunLease(env, f.record.id)).toBe(true);
+          expect(hasLiveWorktreeRunLease(env, f.record.id)).toBe(true);
         }
       } finally {
         await admitted?.release();
@@ -479,50 +469,60 @@ describe("exact-state retirement admission and recovery", () => {
     }
   });
 
-  it.each([false, true])(
-    "expires the original source after its recovery deadline (ref deletion interrupted=%s)",
-    async (interrupt) => {
+  it.each(["retained-source", "restore-receipt"] as const)(
+    "recovers %s expiry interrupted after retiring recovery refs",
+    async (kind) => {
       const f = await fixture();
-      let now = Date.now();
-      service = new ManagedWorktreeService({
-        env,
-        now: () => now,
-        getConfig: () => ({ worktreeAcceleration: false }),
-      });
       const result = await service.remove(f.request);
+      const receiptRef = `refs/openclaw/restores/exact-v1/${f.record.id}`;
+      const run = commandRunner.runCommandWithTimeout;
+      if (kind === "restore-receipt") {
+        await git(repo, "worktree", "remove", "--force", result.recoveryPath!);
+        const interruptedRestore = vi
+          .spyOn(commandRunner, "runCommandWithTimeout")
+          .mockImplementation(async (...args) => {
+            if (args[0].includes("worktree") && args[0].includes("add")) {
+              throw new Error("controlled pre-registration interruption");
+            }
+            return run(...args);
+          });
+        try {
+          await expect(service.restore({ id: f.record.id })).rejects.toThrow(
+            "controlled pre-registration interruption",
+          );
+        } finally {
+          interruptedRestore.mockRestore();
+        }
+        expect(await refNames(receiptRef)).toBe(receiptRef);
+        await fs.rmdir(f.record.path);
+      }
+      await git(repo, "pack-refs", "--all");
       let interrupted = false;
-      if (interrupt) {
-        const run = commandRunner.runCommandWithTimeout;
-        vi.spyOn(commandRunner, "runCommandWithTimeout").mockImplementation(async (...args) => {
-          const value = await run(...args);
-          if (
-            !interrupted &&
-            args[0].includes("update-ref") &&
-            args[0].includes("-d") &&
-            args[0].includes(result.snapshotRef!)
-          ) {
-            interrupted = true;
-            throw new Error("controlled post-expiry-ref interruption");
-          }
-          return value;
-        });
-      } else {
-        expect(result.recoveryRetainedUntil).toBe(now + 30 * 24 * 60 * 60 * 1000);
-        now = result.recoveryRetainedUntil! - 1;
-        await service.gc();
-        expect(await readme(result.recoveryPath!)).toBe("working\n");
-      }
-      now = result.recoveryRetainedUntil! + 1;
-      expect((await service.gc()).snapshotsPruned).toBe(interrupt ? 0 : 1);
-      if (interrupt) {
-        expect(interrupted).toBe(true);
-        expect(getRegistryWorktree(env, f.record.id)).toBeDefined();
-        expect((await service.gc()).snapshotsPruned).toBe(1);
-      } else {
-        expect(await fs.stat(result.recoveryPath!).catch(() => undefined)).toBeUndefined();
-      }
-      expect(getRegistryWorktree(env, f.record.id)).toBeUndefined();
+      vi.spyOn(commandRunner, "runCommandWithTimeout").mockImplementation(async (...args) => {
+        const value = await run(...args);
+        if (
+          !interrupted &&
+          args[0].includes("update-ref") &&
+          typeof args[1] !== "number" &&
+          args[1]?.input?.toString().includes(`delete ${result.snapshotRef}\0`)
+        ) {
+          interrupted = true;
+          throw new Error("controlled post-expiry-ref interruption");
+        }
+        return value;
+      });
+      await updateRegistryWorktree(env, f.record.id, {
+        removedAt: Date.now() - SNAPSHOT_RETENTION_MS - 1,
+      });
+      expect((await service.gc()).snapshotsPruned).toBe(0);
+      expect(interrupted).toBe(true);
+      expect(getRegistryWorktree(env, f.record.id)).toBeDefined();
+      expect(await refNames(result.snapshotRef!)).toBe("");
+      expect(await refNames(receiptRef)).toBe("");
       expect(await git(repo, "rev-parse", f.record.branch)).toBe(f.exactState.branchHead);
+      expect((await service.gc()).snapshotsPruned).toBe(1);
+      expect(getRegistryWorktree(env, f.record.id)).toBeUndefined();
+      expect(await refNames(`refs/heads/${f.record.branch}`)).toBe("");
     },
   );
 
@@ -628,7 +628,6 @@ describe("exact-state retirement admission and recovery", () => {
         .update(await fs.readFile(f.indexPath))
         .digest("hex");
       const result = await service.remove(f.request);
-      // Simulate interruption after the native move, before registry finalization.
       await git(repo, "worktree", "move", result.recoveryPath!, f.record.path);
       const bytes = await fs.readFile(shared);
       if (kind === "missing") {
@@ -649,12 +648,6 @@ describe("exact-state retirement admission and recovery", () => {
     "preserves source and snapshot when expiration custody changes (%s)",
     async (kind) => {
       const f = await fixture();
-      let now = Date.now();
-      service = new ManagedWorktreeService({
-        env,
-        now: () => now,
-        getConfig: () => ({ worktreeAcceleration: false }),
-      });
       const result = await service.remove(f.request);
       const original = path.join(path.dirname(f.record.path), "original-source-held");
       if (kind === "replacement") {
@@ -683,7 +676,9 @@ describe("exact-state retirement admission and recovery", () => {
           return value;
         });
       }
-      now = result.recoveryRetainedUntil! + 1;
+      await updateRegistryWorktree(env, f.record.id, {
+        removedAt: Date.now() - SNAPSHOT_RETENTION_MS - 1,
+      });
       expect((await service.gc()).snapshotsPruned).toBe(0);
       expect(getRegistryWorktree(env, f.record.id)?.snapshotRef).toBe(result.snapshotRef);
       expect(await git(repo, "rev-parse", result.snapshotRef!)).toMatch(/^[a-f0-9]{40}$/u);
@@ -729,19 +724,12 @@ describe("exact-state retirement admission and recovery", () => {
     "excludes a competing lifecycle writer through expiry %s admission",
     async (phase) => {
       const f = await fixture();
-      let now = Date.now();
-      service = new ManagedWorktreeService({
-        env,
-        now: () => now,
-        getConfig: () => ({ worktreeAcceleration: false }),
-      });
       const result = await service.remove(f.request);
       let attempted = false;
       let rejected = false;
       const write = () => {
         attempted = true;
         try {
-          // The synthetic contender runs inside the synchronous expiry transaction.
           runOpenClawStateWriteTransaction(
             ({ db }) =>
               updateRegistryWorktreeInDatabase(db, {
@@ -768,15 +756,17 @@ describe("exact-state retirement admission and recovery", () => {
           if (
             !attempted &&
             args[0].includes("update-ref") &&
-            args[0].includes("-d") &&
-            args[0].includes(result.snapshotRef!)
+            typeof args[1] !== "number" &&
+            args[1]?.input?.toString().includes(`delete ${result.snapshotRef}\0`)
           ) {
             write();
           }
           return await run(...args);
         });
       }
-      now = result.recoveryRetainedUntil! + 1;
+      await updateRegistryWorktree(env, f.record.id, {
+        removedAt: Date.now() - SNAPSHOT_RETENTION_MS - 1,
+      });
       const expired = await service.gc();
       if (phase === "registry") {
         expect(expired.snapshotsPruned).toBe(1);
@@ -849,10 +839,15 @@ describe("exact-state retirement admission and recovery", () => {
       }
       return result;
     });
-    const rename = fs.rename;
-    vi.spyOn(fs, "rename").mockImplementation(async (...args) => {
-      await rename(...args);
-      if (!interrupted && phase === "index-published" && args[1] === f.indexPath) {
+    const prototype = Object.getPrototypeOf(await fsRoot(repo)) as Root;
+    const copyIn = prototype.copyIn;
+    vi.spyOn(prototype, "copyIn").mockImplementation(async function (this: Root, ...args) {
+      await copyIn.apply(this, args);
+      if (
+        !interrupted &&
+        phase === "index-published" &&
+        path.join(this.rootDir, args[0]) === f.indexPath
+      ) {
         interrupted = true;
         throw new Error("controlled object restore interruption");
       }
@@ -997,7 +992,7 @@ describe("exact-state retirement admission and recovery", () => {
     const f = await fixture();
     await expect(
       service.remove({ id: f.record.id, reason: "ordinary", allowSnapshotLoss: true }),
-    ).rejects.toThrow("HEAD no longer owns");
+    ).rejects.toThrow("has commits the checkout HEAD lacks");
     await expect(
       service.remove({ ...f.request, exactState: { ...f.exactState, ownerId: "other-owner" } }),
     ).rejects.toThrow("owner or lifecycle changed");

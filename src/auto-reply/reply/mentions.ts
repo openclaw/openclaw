@@ -36,8 +36,6 @@ const NAME_IDENTITY_GRAPHEME = new RegExp(`[${NAME_IDENTITY_CHARS}]`, "u");
 const NAME_GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 function wrapDerivedMentionPattern(parts: ReturnType<typeof deriveNameParts>): string {
-  // Boundaries reach across optional edge decoration. Each branch owns its
-  // spacing seam because overlapping repetitions make raw stripping quadratic.
   const leading = parts.leading ? `(?:${parts.leading}${DECORATION_SPACING}|)` : "";
   const trailing = parts.trailing
     ? `(?:${DECORATION_SPACING}${parts.trailing}(?!${UNICODE_WORD_CHAR})|(?!${UNICODE_WORD_CHAR})(?!${DECORATION_SPACING}${parts.trailing}${UNICODE_WORD_CHAR}))`
@@ -54,26 +52,16 @@ function encodeOptionalJoiners(literal: string): string {
 }
 
 function escapeJoinerTolerantLiteral(literal: string): string {
-  // Matching runs on normalized text, which has joiners stripped, while
-  // stripping runs on the raw text that still carries them. A literal has to
-  // accept both forms or an identity built only from a ZWJ sequence can be
-  // stripped but never matched.
-  if (Array.from(literal).every((character) => JOINER_ONLY.test(character))) {
-    // Nothing survives normalization. Emitting the optional joiner class alone
-    // would match the empty string, i.e. every message.
+  if (!literal || JOINER_ONLY.test(literal)) {
     return "";
   }
   return encodeOptionalJoiners(literal);
 }
 
-// Decoration is optional and consumed once in spelling order; separators remain
-// required. Encode positions independently so stripping cannot eat adjacent decoration.
 type NameUnit =
   | { kind: "token"; literal: string }
   | { kind: "separator"; literal: string }
   | { kind: "decoration"; literal: string; spellings: string[]; spaced: boolean };
-type DecorationUnit = Extract<NameUnit, { kind: "decoration" }>;
-type SeparatorUnit = Extract<NameUnit, { kind: "separator" }>;
 
 function isEmojiPresentationGrapheme(grapheme: string): boolean {
   const characters = Array.from(grapheme);
@@ -135,8 +123,7 @@ function parseNameUnits(name: string): NameUnit[] {
   });
 }
 
-// Preserve literal separators with flexible whitespace and optional raw-text joiners.
-function encodeSeparator(unit: SeparatorUnit): string {
+function encodeSeparator(unit: Extract<NameUnit, { kind: "separator" }>): string {
   return unit.literal
     .split(/(\s+|[\u200C\u200D]+)/u)
     .filter(Boolean)
@@ -156,35 +143,25 @@ function encodeEdgeDecorationLiteral(unit: NameUnit | undefined): string {
   }
   const spelled = unit.spellings.join(OPTIONAL_JOINER_GAP);
   if (!spelled) {
-    // A markless edge is spelled with joiners and spacing alone. The joiners
-    // are taken at the core's seam, and the whitespace is the member's own.
     return encodeOptionalJoiners(unit.literal.replace(/[^\u200C\u200D]/gu, ""));
   }
   return spelled;
 }
 
-// Accept only the name's decoration, once, so stripping preserves unrelated punctuation.
-function encodeInteriorDecoration(unit: DecorationUnit): string {
+function encodeInteriorDecoration(unit: Extract<NameUnit, { kind: "decoration" }>): string {
   const spelled = unit.spellings.join(DECORATION_SPACING);
   if (!spelled) {
-    // Joiners vanish during matching; whitespace survives and remains required
-    // only when the original gap carried it.
     const joiners = encodeOptionalJoiners(unit.literal.replace(/[^\u200C\u200D]/gu, ""));
     return unit.spaced ? String.raw`${joiners}\s${DECORATION_SPACING}` : joiners;
   }
-  // A gap carrying whitespace keeps a one-separator floor so the bare
-  // concatenation of the surrounding words never matches.
   return `(?:${DECORATION_SPACING}${spelled}${DECORATION_SPACING}|\\s${unit.spaced ? "+" : "*"})`;
 }
 
 function deriveNameParts(name: string) {
   const units = parseNameUnits(name);
   if (!units.some((unit) => unit.kind === "token")) {
-    // No word run at all (e.g. a bare emoji or a punctuation string): match
-    // the name literally.
     return { leading: "", core: escapeJoinerTolerantLiteral(name), trailing: "" };
   }
-  // Edge separators stay in the core; only optional decoration moves outside it.
   const start = units[0]?.kind === "decoration" ? 1 : 0;
   const end = units.at(-1)?.kind === "decoration" ? units.length - 1 : units.length;
   let core = "";
@@ -226,10 +203,6 @@ const mentionPatternWarningCache = new Set<string>();
 const MAX_MENTION_PATTERN_WARNING_KEYS = 512;
 const log = createSubsystemLogger("mentions");
 
-function normalizeMentionPattern(pattern: string): string {
-  return pattern.replaceAll(BACKSPACE_CHAR, "\\b");
-}
-
 function warnRejectedMentionPattern(
   pattern: string,
   flags: string,
@@ -239,11 +212,10 @@ function warnRejectedMentionPattern(
   if (mentionPatternWarningCache.has(key)) {
     return;
   }
-  mentionPatternWarningCache.add(key);
-  if (mentionPatternWarningCache.size > MAX_MENTION_PATTERN_WARNING_KEYS) {
+  if (mentionPatternWarningCache.size >= MAX_MENTION_PATTERN_WARNING_KEYS) {
     mentionPatternWarningCache.clear();
-    mentionPatternWarningCache.add(key);
   }
+  mentionPatternWarningCache.add(key);
   log.warn("Ignoring unsupported group mention pattern", {
     pattern,
     flags,
@@ -260,13 +232,14 @@ function compileMentionPatternsCached(params: {
   if (params.patterns.length === 0) {
     return [];
   }
-  const cacheKey = `${params.flags}\u001e${params.patterns.join("\u001f")}`;
+  const patterns = params.patterns.map((pattern) => pattern.replaceAll(BACKSPACE_CHAR, "\\b"));
+  const cacheKey = `${params.flags}\u001e${patterns.join("\u001f")}`;
   const cached = params.cache.get(cacheKey);
   if (cached) {
     return [...cached];
   }
 
-  const compiled = compileConfigRegexes(params.patterns, params.flags);
+  const compiled = compileConfigRegexes(patterns, params.flags);
   if (params.warnRejected) {
     for (const rejected of compiled.rejected) {
       warnRejectedMentionPattern(rejected.pattern, rejected.flags, rejected.reason);
@@ -285,13 +258,10 @@ function resolveMentionPatterns(cfg: OpenClawConfig | undefined, agentId?: strin
     return { patterns: [], unicode: false };
   }
   const agentConfig = agentId ? resolveAgentConfig(cfg, agentId) : undefined;
-  const agentGroupChat = agentConfig?.groupChat;
-  if (agentGroupChat && Object.hasOwn(agentGroupChat, "mentionPatterns")) {
-    return { patterns: agentGroupChat.mentionPatterns ?? [], unicode: false };
-  }
-  const globalGroupChat = cfg.messages?.groupChat;
-  if (globalGroupChat && Object.hasOwn(globalGroupChat, "mentionPatterns")) {
-    return { patterns: globalGroupChat.mentionPatterns ?? [], unicode: false };
+  for (const groupChat of [agentConfig?.groupChat, cfg.messages?.groupChat]) {
+    if (groupChat && Object.hasOwn(groupChat, "mentionPatterns")) {
+      return { patterns: groupChat.mentionPatterns ?? [], unicode: false };
+    }
   }
   const derived = deriveMentionPatterns(agentConfig?.identity);
   return { patterns: derived, unicode: derived.length > 0 };
@@ -306,9 +276,8 @@ export function buildMentionRegexes(
     return [];
   }
   const resolved = resolveMentionPatterns(cfg, agentId);
-  const patterns = resolved.patterns.map(normalizeMentionPattern);
   return compileMentionPatternsCached({
-    patterns,
+    patterns: resolved.patterns,
     flags: resolved.unicode ? "iu" : "i",
     cache: mentionMatchRegexCompileCache,
     warnRejected: true,
@@ -348,14 +317,10 @@ export function stripStructuralPrefixes(text: string): string {
   if (!text) {
     return "";
   }
-  // Ignore wrapper labels, timestamps, and sender prefixes so directive-only
-  // detection still works in group batches that include history/context.
   if (
     text.trimStart().startsWith(HISTORY_CONTEXT_MARKER) ||
     text.trimStart().startsWith(RECENT_HISTORY_CONTEXT_MARKER)
   ) {
-    // Flat history has no trustworthy current-message range when users can quote
-    // marker text. Leave it non-command-shaped instead of guessing a boundary.
     return text.trim();
   }
   const afterEnvelope = text.replace(/^(?:[ \t]*\[[^\]\n]+\][ \t]*)+/, "");
@@ -363,10 +328,7 @@ export function stripStructuralPrefixes(text: string): string {
     afterEnvelope === text ? /^[ \t]*(?!\/)[^\n:]{1,120}:\s+/gm : /^[ \t]*[^\n:]{1,120}:\s+/gm;
 
   const stripped = afterEnvelope.replace(senderPrefixPattern, "").replace(/\\n/g, " ").trim();
-  if (stripped.startsWith("/")) {
-    return stripped.replace(/[ \t]+/g, " ");
-  }
-  return stripped.replace(/\s+/g, " ");
+  return stripped.replace(stripped.startsWith("/") ? /[ \t]+/g : /\s+/g, " ");
 }
 
 export function stripMentions(
@@ -385,7 +347,7 @@ export function stripMentions(
     : undefined;
   const resolvedPatterns = resolveMentionPatterns(cfg, agentId);
   const configRegexes = compileMentionPatternsCached({
-    patterns: resolvedPatterns.patterns.map(normalizeMentionPattern),
+    patterns: resolvedPatterns.patterns,
     flags: resolvedPatterns.unicode ? "giu" : "gi",
     cache: mentionStripRegexCompileCache,
     warnRejected: true,
@@ -393,15 +355,17 @@ export function stripMentions(
   const providerRegexes =
     providerMentions?.stripRegexes?.({ ctx, cfg, agentId }) ??
     compileMentionPatternsCached({
-      patterns: (providerMentions?.stripPatterns?.({ ctx, cfg, agentId }) ?? []).map(
-        normalizeMentionPattern,
-      ),
+      patterns: providerMentions?.stripPatterns?.({ ctx, cfg, agentId }) ?? [],
       flags: "gi",
       cache: mentionStripRegexCompileCache,
       warnRejected: false,
     });
   for (const re of [...configRegexes, ...providerRegexes]) {
-    result = result.replace(re, " ");
+    result = result.replace(new RegExp(`(?:${re.source})(?:!(?=\\s|$))?`, re.flags), (match) =>
+      // A bang separated from the mention by whitespace the pattern itself
+      // consumed is a separately written command, not mention punctuation.
+      match.endsWith("!") && /\s!$/.test(match) ? " !" : " ",
+    );
   }
   if (providerMentions?.stripMentions) {
     result = providerMentions.stripMentions({
@@ -411,6 +375,7 @@ export function stripMentions(
       agentId,
     });
   }
-  result = result.replace(/@[0-9+]{5,}/g, " ");
-  return result.replace(/\s+/g, " ").trim();
+  result = result.replace(/@[0-9+]{5,}(?:!(?=\s|$))?/g, " ");
+  const stripped = result.trim();
+  return stripped.startsWith("/") ? stripped : stripped.replace(/\s+/g, " ");
 }

@@ -1,12 +1,7 @@
-/**
- * CDP target filtering helpers.
- *
- * Browser-internal pages cannot be reliably automated as user content, so tab
- * selection filters them before exposing targets to browser actions.
- */
 const BROWSER_INTERNAL_TARGET_URL_PREFIXES = [
   "chrome://",
   "chrome-untrusted://",
+  "chrome-extension://",
   "devtools://",
   "edge://",
   "brave://",
@@ -14,18 +9,32 @@ const BROWSER_INTERNAL_TARGET_URL_PREFIXES = [
   "opera://",
 ];
 
+const OPERATOR_ONLY_CHROME_PAGE_HOSTS = new Set(["settings", "password-manager"]);
+
+export function isOperatorOnlyBrowserPageUrl(url: string | null | undefined): boolean {
+  const parsed = URL.parse(url?.trim().toLowerCase() ?? "");
+  return parsed?.protocol === "chrome:" && OPERATOR_ONLY_CHROME_PAGE_HOSTS.has(parsed.hostname);
+}
+
+export type OperatorBrowserPagesOption = { includeOperatorPages?: boolean };
+
 type BrowserTargetUrlLike = {
   url?: string | null;
   type?: string | null;
 };
 
-/** Return true for browser-owned chrome/devtools/internal URLs. */
 function isBrowserInternalTargetUrl(url: string | null | undefined): boolean {
   const normalized = url?.trim().toLowerCase() ?? "";
   return BROWSER_INTERNAL_TARGET_URL_PREFIXES.some((prefix) => normalized.startsWith(prefix));
 }
 
-/** Return true when a CDP page target should be selectable by user-facing actions. */
-export function isSelectableCdpBrowserTarget(target: BrowserTargetUrlLike): boolean {
-  return target.type === "page" && !isBrowserInternalTargetUrl(target.url);
+export function isSelectableCdpBrowserTarget(
+  target: BrowserTargetUrlLike,
+  options?: OperatorBrowserPagesOption,
+): boolean {
+  return (
+    target.type === "page" &&
+    (!isBrowserInternalTargetUrl(target.url) ||
+      (options?.includeOperatorPages === true && isOperatorOnlyBrowserPageUrl(target.url)))
+  );
 }

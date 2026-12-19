@@ -1,4 +1,5 @@
 import { listAgentEntries, resolveSessionAgentId } from "../agents/agent-scope.js";
+import { NO_MODEL_CONFIGURED_MESSAGE } from "../agents/model-selection-config.js";
 import { resolveDefaultModelForAgent } from "../agents/model-selection.js";
 import { buildStatusReply } from "../auto-reply/reply/commands-status.js";
 import type { CommandContext } from "../auto-reply/reply/commands-types.js";
@@ -6,34 +7,21 @@ import { resolveDefaultModel } from "../auto-reply/reply/directive-handling.defa
 import { resolveCurrentDirectiveLevels } from "../auto-reply/reply/directive-handling.levels.js";
 import { createModelSelectionState } from "../auto-reply/reply/model-selection.js";
 import type { ReplyPayload } from "../auto-reply/types.js";
+import { getRuntimeConfig } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { loadGatewaySessionEntryReadOnly } from "../gateway/session-utils.js";
+import { loadGatewaySessionEntryReadOnlyInWorker } from "../gateway/session-utils-store-worker.js";
 
-/** Inputs for rendering direct-session status replies outside the active channel turn. */
 export type ResolveDirectStatusReplyForSessionParams = {
-  /** Caller config used when the target session cannot load a config snapshot. */
   cfg: OpenClawConfig;
-  /** Requested session key; whitespace-only keys produce no status reply. */
   sessionKey: string;
-  /** Channel/surface name used when rendering the status command context. */
   channel: string;
-  /** Optional sender id for command-context rendering and audit output. */
   senderId?: string;
-  /** Whether the requester is an owner and may see owner-only session state. */
   senderIsOwner: boolean;
-  /** Whether the requester passed channel allowlist/authorization checks. */
   isAuthorizedSender: boolean;
-  /** Whether the status reply is being rendered for a group conversation. */
   isGroup: boolean;
-  /** Channel default activation mode used by the status renderer for groups. */
   defaultGroupActivation: () => "always" | "mention";
 };
 
-/**
- * Builds a direct `/status` reply for an arbitrary session key.
- * Unauthorized requesters may see the session exists, but configured reasoning
- * state is masked so private agent/session defaults are not leaked.
- */
 export async function resolveDirectStatusReplyForSessionCore(
   params: ResolveDirectStatusReplyForSessionParams,
 ): Promise<ReplyPayload | undefined> {
@@ -42,7 +30,10 @@ export async function resolveDirectStatusReplyForSessionCore(
     return undefined;
   }
 
-  const statusLoaded = loadGatewaySessionEntryReadOnly(requestedSessionKey);
+  const statusLoaded = await loadGatewaySessionEntryReadOnlyInWorker({
+    cfg: getRuntimeConfig(),
+    key: requestedSessionKey,
+  });
   const statusCfg = statusLoaded.cfg ?? params.cfg;
   const statusSessionKey = statusLoaded.canonicalKey;
   const statusEntry = statusLoaded.entry;
@@ -65,18 +56,26 @@ export async function resolveDirectStatusReplyForSessionCore(
   const selectedProvider =
     statusEntry?.providerOverride?.trim() ||
     statusEntry?.modelProvider?.trim() ||
-    statusModel.provider;
+    statusModel?.provider ||
+    defaultProvider;
   const selectedModel =
-    statusEntry?.modelOverride?.trim() || statusEntry?.model?.trim() || statusModel.model;
+    statusEntry?.modelOverride?.trim() || statusEntry?.model?.trim() || statusModel?.model;
+  if (!selectedModel) {
+    return { text: NO_MODEL_CONFIGURED_MESSAGE };
+  }
+  const selectionEntry = statusEntry ? structuredClone(statusEntry) : undefined;
+  const selectionStore = { ...statusLoaded.store };
+  if (selectionEntry) {
+    selectionStore[statusSessionKey] = selectionEntry;
+  }
   const modelState = await createModelSelectionState({
     cfg: statusCfg,
     agentId: statusAgentId,
     agentCfg,
-    sessionEntry: statusEntry,
-    sessionStore: statusLoaded.store,
+    sessionEntry: selectionEntry,
+    sessionStore: selectionStore,
     sessionKey: statusSessionKey,
     parentSessionKey: statusEntry?.parentSessionKey,
-    storePath: statusLoaded.storePath,
     defaultProvider,
     defaultModel,
     provider: selectedProvider,
@@ -104,8 +103,6 @@ export async function resolveDirectStatusReplyForSessionCore(
     statusEntry?.reasoningLevel !== undefined && statusEntry.reasoningLevel !== null;
   const canUseReasoningState = params.senderIsOwner || params.isAuthorizedSender;
   if (!canUseReasoningState && (sessionReasoningExplicitlySet || hasAgentReasoningDefault)) {
-    // Reasoning defaults can reveal agent/session configuration; unauthenticated
-    // direct status callers get the conservative display value instead.
     resolvedReasoningLevel = "off";
   }
   const reasoningExplicitlySet = sessionReasoningExplicitlySet || hasAgentReasoningDefault;
@@ -138,6 +135,7 @@ export async function resolveDirectStatusReplyForSessionCore(
     contextTokens: statusEntry?.contextTokens ?? 0,
     thinkingCatalog,
     resolvedThinkLevel: currentThinkLevel,
+    thinkingExplicit: statusEntry?.thinkingLevel !== undefined,
     resolvedFastMode: currentFastMode,
     resolvedVerboseLevel: currentVerboseLevel ?? "off",
     resolvedReasoningLevel,

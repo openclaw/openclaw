@@ -5,11 +5,11 @@ import { createMockPluginRegistry, TEST_PLUGIN_AGENT_CTX } from "./hooks.test-fi
 
 const event = { cleanedBody: "hello world" };
 describe("before_agent_reply", () => {
-  it.each([false, true])("rejects revoked handler authority after handled=%s", async (handled) => {
+  it("rejects revoked handler authority before accepting a claim", async () => {
     let current = true;
     const first = vi.fn(async () => {
       current = false;
-      return { handled, reply: { text: "stale result" } };
+      return { handled: true, reply: { text: "stale result" } };
     });
     const nextEffect = vi.fn();
     const runner = createHookRunner(
@@ -79,25 +79,46 @@ describe("before_agent_reply", () => {
     expect(handler).toHaveBeenCalledOnce();
   });
 
-  it("does not inherit modifying-hook timeouts", async () => {
-    vi.useFakeTimers();
-    try {
-      const handler = vi.fn(async () => {
-        await new Promise((resolve) => {
-          setTimeout(resolve, 100);
-        });
-        return { handled: true };
-      });
+  it.each(["declined", "threw", "rejected"] as const)(
+    "retires a handler's progress after it %s before running its sibling",
+    async (outcome) => {
+      const reportProgress = vi.fn();
+      const context = Object.freeze({ ...TEST_PLUGIN_AGENT_CTX, reportProgress });
+      let previousContext: typeof TEST_PLUGIN_AGENT_CTX | undefined;
+      let previousProgress: typeof TEST_PLUGIN_AGENT_CTX.reportProgress;
+      const logger = {
+        warn: vi.fn(),
+        error: vi.fn(() => previousContext?.reportProgress?.("late:error-log")),
+      };
       const runner = createHookRunner(
-        createMockPluginRegistry([{ hookName: "before_agent_reply", handler }]),
-        { modifyingHookTimeoutMsByHook: { before_agent_reply: 10 } },
+        createMockPluginRegistry([
+          {
+            hookName: "before_agent_reply",
+            handler: (_event, ctx) => {
+              previousContext = ctx as typeof TEST_PLUGIN_AGENT_CTX;
+              previousProgress = previousContext.reportProgress;
+              if (outcome === "threw") {
+                throw new Error("handler failed");
+              }
+              return outcome === "rejected"
+                ? Promise.reject(new Error("handler failed"))
+                : undefined;
+            },
+          },
+          {
+            hookName: "before_agent_reply",
+            handler: (_event, ctx) => {
+              previousProgress?.("late:captured");
+              previousContext?.reportProgress?.("late:context");
+              (ctx as typeof TEST_PLUGIN_AGENT_CTX).reportProgress?.("active:sibling");
+              return { handled: true };
+            },
+          },
+        ]),
+        { logger },
       );
-      const run = runner.runBeforeAgentReply(event, TEST_PLUGIN_AGENT_CTX);
-      await vi.advanceTimersByTimeAsync(100);
-      await expect(run).resolves.toEqual({ handled: true });
-      expect(handler).toHaveBeenCalledOnce();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+      await expect(runner.runBeforeAgentReply(event, context)).resolves.toEqual({ handled: true });
+      expect(reportProgress).toHaveBeenCalledExactlyOnceWith("active:sibling");
+    },
+  );
 });

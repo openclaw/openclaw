@@ -1,4 +1,3 @@
-// Shared QA script evidence writer keeps producer logs and artifact paths bounded.
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
@@ -11,8 +10,13 @@ import {
   type QaProviderMode,
 } from "../../../../extensions/qa-lab/test-api.js";
 import { readLoggingConfig } from "../../../../src/logging/config.js";
-import { redactToolPayloadTextWithConfig } from "../../../../src/logging/redact.js";
-import { withFullContextToolPayloadRedaction } from "../../../../src/logging/redact.test-support.js";
+import { maskToken } from "../../../../src/logging/redact-mask.js";
+import {
+  getDefaultRedactPatterns,
+  redactText,
+  resolveRedactOptions,
+} from "../../../../src/logging/redact.js";
+import { redactRegisteredSecretValues } from "../../../../src/logging/secret-redaction-registry.js";
 import { DEFAULT_CHILD_OUTPUT_TAIL_BYTES } from "../../../helpers/bounded-child-output.js";
 
 const DEFAULT_QA_SCRIPT_EVIDENCE_DETAILS_BYTES = 32 * 1024;
@@ -106,8 +110,6 @@ function createSafeRedactionBuffer(maxBytes: number) {
       }
       const buffer = Buffer.from(chunk);
       if (totalBytes + buffer.byteLength > maxBytes) {
-        // Arbitrary configured patterns need the complete raw context. Omit an
-        // oversized log instead of truncating before redaction and leaking a tail.
         chunks.length = 0;
         totalBytes = 0;
         overflowed = true;
@@ -139,7 +141,6 @@ export function createQaScriptBlockedStatusTracker(blockedPatterns: readonly Reg
         pattern.lastIndex = 0;
         return pattern.test(text);
       });
-      // Keep enough overlap for a prerequisite phrase split across stream chunks.
       carry = text.slice(-QA_SCRIPT_STATUS_MATCH_CARRY_CHARS);
     },
     status(): QaScriptEvidenceStatus {
@@ -151,7 +152,6 @@ export function createQaScriptBlockedStatusTracker(blockedPatterns: readonly Reg
 export function createQaScriptEvidenceWriter(options: QaScriptEvidenceWriterOptions) {
   const coverage =
     options.coverageBinding === "none" ? undefined : readQaScenarioById(options.target.id).coverage;
-  // The catalog owns semantic coverage; producers own execution facts only.
   const evidenceTarget = {
     codeRefs: options.target.codeRefs,
     docsRefs: options.target.docsRefs,
@@ -169,7 +169,14 @@ export function createQaScriptEvidenceWriter(options: QaScriptEvidenceWriterOpti
   );
   const log = createSafeRedactionBuffer(maxLogBytes + DEFAULT_QA_SCRIPT_EVIDENCE_DETAILS_BYTES);
   const redact = (text: string) =>
-    redactToolPayloadTextWithConfig(text, withFullContextToolPayloadRedaction(readLoggingConfig()));
+    redactText(
+      redactRegisteredSecretValues(text, maskToken),
+      resolveRedactOptions({
+        mode: "tools",
+        patterns: [...(readLoggingConfig()?.redactPatterns ?? []), ...getDefaultRedactPatterns()],
+      }).patterns,
+      { fullContext: true },
+    );
   const boundedLogText = () => {
     if (log.overflowed()) {
       return utf8Tail(QA_SCRIPT_LOG_OVERFLOW_MESSAGE, maxLogBytes);

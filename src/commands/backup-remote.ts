@@ -3,7 +3,8 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
-import { getRuntimeConfig } from "../config/config.js";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
+import { captureRuntimeConfigAsyncReader } from "../config/config.js";
 import type { BackupCreateOptions, BackupCreateResult } from "../infra/backup-create.js";
 import {
   createRemoteBackupKey,
@@ -16,6 +17,7 @@ import {
 import {
   createBackupScratchDirectory,
   finishBackupScratch,
+  maintainBackupScratch,
   type BackupScratch,
 } from "../infra/backup-scratch.js";
 import { loadOrCreateProcessDeviceIdentityAsync } from "../infra/device-identity-async.js";
@@ -46,7 +48,10 @@ export type OffsiteBackupResult = BackupCreateResult & {
 type RemoteBackupOptions = { from: string; namespace?: string; json?: boolean };
 
 async function openBackupLocation(name: string, namespace?: string): Promise<StorageLocation> {
-  const location = await openStorageLocation({ name, config: getRuntimeConfig() });
+  const location = await openStorageLocation({
+    name,
+    config: await captureRuntimeConfigAsyncReader()(),
+  });
   try {
     const probe = await location.probe();
     if (probe.state !== "ok") {
@@ -77,26 +82,47 @@ export async function createOffsiteBackupArchive(
 ): Promise<OffsiteBackupResult> {
   const namespace = resolveBackupNamespace(opts.namespace);
   const retention = normalizeBackupRetention(opts);
-  // Open and probe before allocating scratch or capturing any source data.
   const location = await openBackupLocation(opts.to, namespace);
   let scratch: BackupScratch | undefined;
   let output: OffsiteBackupResult | undefined;
+  let scratchWarnings: string[] = [];
   try {
-    const { createBackupArchive } = await import("../infra/backup-create.js");
+    const { chooseBackupTempRoot, createBackupArchive } = await import("../infra/backup-create.js");
     if (opts.dryRun) {
       return await createBackupArchive(opts);
     }
     const { deviceId } = await loadOrCreateProcessDeviceIdentityAsync();
     await claimBackupNamespace(location, namespace, deviceId, opts.claimNamespace === true);
     if (!opts.output) {
-      scratch = await createBackupScratchDirectory(os.tmpdir());
+      const { resolveBackupPlanFromDisk } = await import("./backup-shared.js");
+      const onlyConfig = Boolean(opts.onlyConfig);
+      const includeWorkspace = onlyConfig ? false : (opts.includeWorkspace ?? true);
+      const plan = await resolveBackupPlanFromDisk({
+        includeWorkspace,
+        onlyConfig,
+        nowMs: opts.nowMs,
+      });
+      const chosenTempRoot = await chooseBackupTempRoot({ assets: plan.included });
+      const maintenance = await maintainBackupScratch({
+        roots: [chosenTempRoot],
+        repair: true,
+        log: opts.log,
+      });
+      scratchWarnings = maintenance.warnings;
+      for (const directory of maintenance.reclaimed) {
+        opts.log?.(`Removed abandoned backup scratch: ${directory}`);
+      }
+      scratch = await createBackupScratchDirectory(chosenTempRoot);
     }
     const result = await createBackupArchive({
       ...opts,
       output: scratch ? path.join(scratch.directory, "archive.tar.gz") : opts.output,
     });
+    if (scratchWarnings.length) {
+      result.warnings = [...scratchWarnings, ...(result.warnings ?? [])];
+    }
     const { verifyBackupArchive } = await import("./backup-verify.js");
-    await verifyBackupArchive(result.archivePath);
+    await verifyBackupArchive(result.archivePath, [], opts.onProgress);
     result.verified = true;
     const plaintextBytes = (await fs.stat(result.archivePath)).size;
     const key = createRemoteBackupKey(Date.parse(result.createdAt));
@@ -138,7 +164,6 @@ export async function createOffsiteBackupArchive(
         retention,
       );
       for (const expired of selected.deleted) {
-        await assertBackupNamespaceOwner(location, namespace, deviceId);
         await location.delete(expired, {
           precondition: () => assertBackupNamespaceOwner(location, namespace, deviceId),
         });
@@ -185,8 +210,14 @@ export async function backupListCommand(runtime: RuntimeEnv, opts: RemoteBackupO
       if (namespaces) {
         runtime.log(
           namespaces.length
-            ? `Available namespaces in ${opts.from}:\n${namespaces.map((entry) => `${entry.namespace}${entry.hostname ? ` (${entry.hostname})` : ""}`).join("\n")}`
-            : `No backup namespaces in ${opts.from}.`,
+            ? terminalText`Available namespaces in ${opts.from}:\n` +
+                namespaces
+                  .map(
+                    (entry) =>
+                      terminalText`${entry.namespace}${entry.hostname ? ` (${entry.hostname})` : ""}`,
+                  )
+                  .join("\n")
+            : terminalText`No backup namespaces in ${opts.from}.`,
         );
       }
       runtime.log(
@@ -194,10 +225,10 @@ export async function backupListCommand(runtime: RuntimeEnv, opts: RemoteBackupO
           ? backups
               .map(
                 (backup) =>
-                  `${backup.key}  ${backup.sizeBytes} bytes (${backup.storedBytes} stored)`,
+                  terminalText`${backup.key}  ${backup.sizeBytes} bytes (${backup.storedBytes} stored)`,
               )
               .join("\n")
-          : `No backups in ${opts.from}/${namespace}.`,
+          : terminalText`No backups in ${opts.from}/${namespace}.`,
       );
     }
     return result;
@@ -236,7 +267,7 @@ async function withDownloadedBackup<T>(
   } finally {
     try {
       if (scratch) {
-        await finishBackupScratch(scratch, (message) => runtime.error(message));
+        await finishBackupScratch(scratch, (message) => runtime.error(terminalText`${message}`));
       }
     } finally {
       await location.close();
@@ -256,10 +287,21 @@ export async function backupRemoteVerifyCommand(
 
 export async function backupRemoteRestoreCommand(
   runtime: RuntimeEnv,
-  opts: RemoteBackupOptions & { archive: string; target?: string },
+  opts: RemoteBackupOptions & {
+    archive: string;
+    target?: string;
+    localCompanion?: boolean;
+    postgresConnectionEnv?: string;
+  },
 ) {
   return await withDownloadedBackup(runtime, opts, async (archive) => {
     const { backupRestoreCommand } = await import("./backup-restore.js");
-    return await backupRestoreCommand(runtime, { archive, target: opts.target, json: opts.json });
+    return await backupRestoreCommand(runtime, {
+      archive,
+      target: opts.target,
+      json: opts.json,
+      localCompanion: opts.localCompanion,
+      postgresConnectionEnv: opts.postgresConnectionEnv,
+    });
   });
 }

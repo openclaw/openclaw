@@ -1,4 +1,3 @@
-// Builds deterministic metadata scopes for startup planning.
 import { getConfiguredDecisionProviderIds } from "../agents/decision-model-setting.js";
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -13,8 +12,6 @@ import {
   collectValidationConfiguredRefs,
   collectValidationConfiguredShorthandModelIds,
   readStartupBundledDiscoveryMode,
-  resolveAuthorizedGatewayStartupDreamingPluginIds,
-  resolveMemorySlotStartupPluginId,
 } from "./gateway-startup-plugin-config.js";
 import { sortUniquePluginIds } from "./gateway-startup-plugin-contracts.js";
 import { createInstalledPluginIndexScopeLookup } from "./installed-plugin-index-scope-lookup.js";
@@ -59,7 +56,6 @@ export function resolveGatewayStartupMetadataPluginIds(params: {
     return undefined;
   }
 
-  // Facts belong to this invocation; raw activation and effective configs can differ.
   const configs = sameConfig ? [params.config] : [params.config, activationSourceConfig];
   const pluginConfigs = sameConfig ? [pluginsConfig] : [pluginsConfig, activationSourcePlugins];
   const scope = new Set(
@@ -69,30 +65,12 @@ export function resolveGatewayStartupMetadataPluginIds(params: {
     addPluginConfigEntryIds(scope, plugins, lookup.normalizePluginId);
   }
 
-  const memorySlotStartupPluginId = resolveMemorySlotStartupPluginId({
-    activationSourceConfig,
-    activationSourcePlugins,
-    normalizePluginId: lookup.normalizePluginId,
-  });
   addConfiguredSlotPluginIds(scope, {
+    index: params.index,
     activationSourceConfig,
     activationSourcePlugins,
     lookup,
   });
-  for (const pluginId of resolveAuthorizedGatewayStartupDreamingPluginIds({
-    config: params.config,
-    pluginsConfig,
-    activationSource: {
-      plugins: activationSourcePlugins,
-      rootConfig: activationSourceConfig,
-    },
-    activationSourcePlugins,
-    selectedMemoryPluginId: memorySlotStartupPluginId,
-    index: params.index,
-    platform: params.platform,
-  })) {
-    scope.add(pluginId);
-  }
   if (!lookup.hasCompleteConfigPathActivationMetadata()) {
     return undefined;
   }
@@ -122,25 +100,21 @@ export function resolveGatewayStartupMetadataPluginIds(params: {
   }
   lookup.addDirectProviderOwners(scope, configuredProviderIds);
 
-  const decisionProviderIds = configs.flatMap(getConfiguredDecisionProviderIds);
-  if (!lookup.hasProviderContributionOwners(decisionProviderIds)) {
-    return undefined;
+  for (const resolveProviderIds of [
+    () => configs.flatMap(getConfiguredDecisionProviderIds),
+    () =>
+      normalizeWorkerProviderIds([
+        ...configs.flatMap(collectConfiguredWorkerProviderIds),
+        ...(params.workerProviderIds ?? []),
+      ]),
+    () => configs.flatMap(collectConfiguredStorageProviderIds),
+  ]) {
+    const contributionProviderIds = resolveProviderIds();
+    if (!lookup.hasProviderContributionOwners(contributionProviderIds)) {
+      return undefined;
+    }
+    lookup.addProviderContributionOwners(scope, contributionProviderIds);
   }
-  lookup.addProviderContributionOwners(scope, decisionProviderIds);
-
-  const workerProviderIds = normalizeWorkerProviderIds([
-    ...configs.flatMap(collectConfiguredWorkerProviderIds),
-    ...(params.workerProviderIds ?? []),
-  ]);
-  if (!lookup.hasProviderContributionOwners(workerProviderIds)) {
-    return undefined;
-  }
-  lookup.addProviderContributionOwners(scope, workerProviderIds);
-  const storageProviderIds = configs.flatMap(collectConfiguredStorageProviderIds);
-  if (!lookup.hasProviderContributionOwners(storageProviderIds)) {
-    return undefined;
-  }
-  lookup.addProviderContributionOwners(scope, storageProviderIds);
 
   const configuredShorthandModelIds = sortUniquePluginIds(
     validationRefs.flatMap((refs) =>

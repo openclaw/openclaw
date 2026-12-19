@@ -19,7 +19,6 @@ export type MatrixRawEvent = {
     redacted_because?: unknown;
   };
   state_key?: string;
-  /** Bridge-owned membership evidence; snapshots never establish a new join. */
   membershipProvenance?: "snapshot" | "transition" | "update";
 };
 
@@ -149,11 +148,11 @@ export type MatrixCryptoBootstrapApi = MatrixVerificationCryptoApi &
       userId: string,
       deviceId: string,
     ) => Promise<MatrixDeviceVerificationStatusLike | null>;
-    getOwnIdentity?: () => Promise<
+    getOwnIdentity: () => Promise<
       | {
-          free?: () => void;
-          isVerified?: () => boolean;
-          verify?: () => Promise<unknown>;
+          free: () => void;
+          isVerified: () => boolean;
+          verify: () => Promise<unknown>;
         }
       | undefined
     >;

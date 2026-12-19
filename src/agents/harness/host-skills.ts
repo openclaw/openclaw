@@ -1,16 +1,33 @@
 import path from "node:path";
+import type { SkillLibrarySelection } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
 import {
   isPathInside,
   readLocalFileFromRoots,
   resolveLocalPathFromRootsSync,
 } from "../../infra/fs-safe.js";
+import { prepareSkillLibrarySelection } from "../../skills/library/selection.js";
 import type { SkillSnapshot } from "../../skills/types.js";
+import { captureOpenClawStateReadWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { resolveSandboxSkillRuntimeInputs } from "../embedded-agent-runner/sandbox-skills.js";
 import { MAX_SKILL_INSTRUCTION_BYTES, type InstalledSkill } from "../installed-skill-catalog.js";
 import { prepareInstalledSkillCatalog } from "../installed-skill-runtime.js";
 import type { SandboxContext } from "../sandbox/types.js";
+import { cloneHostSnapshot } from "./host-snapshot.js";
 
-/** Catalog identity is host-owned; readable paths follow the effective tool placement. */
+export async function prepareHostSkillLibraryResources(
+  selections: readonly SkillLibrarySelection[],
+  assertActive: () => void,
+) {
+  const context = captureOpenClawStateReadWorkerContext();
+  const entries = cloneHostSnapshot(
+    await prepareSkillLibrarySelection(selections, { env: context.environment }, assertActive),
+  );
+  return {
+    entries,
+    assertCurrent: assertActive,
+  };
+}
+
 export function bindHostSkillCatalog(params: {
   snapshot?: SkillSnapshot;
   workspaceDir: string;
@@ -24,7 +41,6 @@ export function bindHostSkillCatalog(params: {
     if (!params.readable) {
       return [];
     }
-    // A late placement can add a sandbox, never remove an already admitted one.
     const sandbox = params.sandbox?.enabled ? params.sandbox : (placement ?? params.sandbox);
     const inputs = resolveSandboxSkillRuntimeInputs({
       sandbox,
@@ -63,8 +79,8 @@ export function bindHostSkillCatalog(params: {
       })
       .map<InstalledSkill>((skill) => {
         const entry: InstalledSkill = Object.assign({}, skill);
-        // Cached instructions must not bypass the read-time workspace boundary.
         entry.source = { filePath: skill.source.filePath };
+        entry.resourceRoot = undefined;
         entry.reader = async ({ location, signal }) => {
           params.assertCurrent();
           signal?.throwIfAborted();

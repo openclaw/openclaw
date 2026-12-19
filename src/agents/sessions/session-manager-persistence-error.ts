@@ -4,6 +4,7 @@ import type { SessionTranscriptTargetBinding } from "../../config/sessions/trans
 import {
   hydrateOpenClawStateWorkerError,
   retainOpenClawStateWorkerErrorPayload,
+  type OpenClawStateWorkerErrorPayload,
 } from "../../state/openclaw-state-worker-error.js";
 import { recordModelFallbackStop } from "../model-fallback-stop.js";
 
@@ -13,7 +14,6 @@ type AcknowledgedMetadataReply = {
 };
 
 export class SessionManagerActorCommittedError extends Error {
-  // A rewrite receipt can contain transcript content; ordinary diagnostics must not print it.
   readonly #committedReply: AcknowledgedMetadataReply;
 
   constructor(
@@ -32,7 +32,6 @@ export class SessionManagerActorCommittedError extends Error {
   }
 }
 
-/** Acknowledgment survives publication failure; callers must finish their existing receipt owner. */
 export async function receiveSessionManagerCommit<Key extends keyof SessionMetadataOperations>(
   command: Key,
   operation: () => Promise<SessionMetadataOperations[Key]["output"]>,
@@ -57,7 +56,9 @@ export async function receiveSessionManagerCommit<Key extends keyof SessionMetad
   }
 }
 
-export function committedTranscriptViewError(payload: unknown): Error {
+export function committedTranscriptViewError(
+  payload: OpenClawStateWorkerErrorPayload | undefined,
+): Error {
   const error = new Error("Committed session transcript view could not be reconstructed");
   if (payload) {
     retainOpenClawStateWorkerErrorPayload(error, payload);

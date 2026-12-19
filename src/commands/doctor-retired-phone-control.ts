@@ -1,10 +1,10 @@
-// Doctor migration for config and state left by the retired Phone Control lease model.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isMissingPathError } from "../infra/errors.js";
+import { decodeUtf8Input } from "../infra/utf8-input.js";
 import { createPluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
 import { archiveLegacyStateSource } from "../plugins/doctor-state-migration-fs.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -13,8 +13,6 @@ const PHONE_CONTROL_PLUGIN_ID = "phone-control";
 const ARM_STATE_NAMESPACE = "armed";
 const RETIRED_ARM_GROUPS = new Set(["camera", "screen", "computer", "mobile-ui", "writes", "all"]);
 
-// This is the exact pre-retirement setup seed. Keep it independent of the
-// current dangerous-command set so future policy changes cannot widen cleanup.
 const RETIRED_PHONE_CONTROL_SEEDED_DENY_COMMANDS = [
   "camera.snap",
   "camera.clip",
@@ -61,7 +59,7 @@ async function inspectStatePath(filePath: string, label: string): Promise<StateP
   }
 }
 
-function isStringArray(value: unknown): boolean {
+function isNonBlankStringArray(value: unknown): boolean {
   return (
     Array.isArray(value) && value.every((entry) => typeof entry === "string" && entry.trim() !== "")
   );
@@ -79,7 +77,7 @@ function isRetiredArmState(value: unknown): value is RetiredArmState {
     return false;
   }
   if (value.version === 1) {
-    return isStringArray(value.removedFromDeny);
+    return isNonBlankStringArray(value.removedFromDeny);
   }
   if (value.version !== 2 && value.version !== 3) {
     return false;
@@ -87,9 +85,9 @@ function isRetiredArmState(value: unknown): value is RetiredArmState {
   if (
     typeof value.group !== "string" ||
     !RETIRED_ARM_GROUPS.has(value.group) ||
-    !isStringArray(value.armedCommands) ||
-    !isStringArray(value.addedToAllow) ||
-    !isStringArray(value.removedFromDeny)
+    !isNonBlankStringArray(value.armedCommands) ||
+    !isNonBlankStringArray(value.addedToAllow) ||
+    !isNonBlankStringArray(value.removedFromDeny)
   ) {
     return false;
   }
@@ -100,15 +98,15 @@ function isRetiredArmState(value: unknown): value is RetiredArmState {
     typeof value.generation === "string" &&
     value.generation.trim() !== "" &&
     (value.phase === "preparing" || value.phase === "active") &&
-    isStringArray(value.persistentAllows)
+    isNonBlankStringArray(value.persistentAllows)
   );
 }
 
 function readStringArrayField(value: unknown, field: keyof RetiredArmState): string[] {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
+  if (!isRecord(value)) {
     return [];
   }
-  const entries = (value as RetiredArmState)[field];
+  const entries = value[field];
   return Array.isArray(entries)
     ? entries.filter((entry): entry is string => typeof entry === "string" && entry.trim() !== "")
     : [];
@@ -130,21 +128,18 @@ async function readRetiredArmStates(env: NodeJS.ProcessEnv) {
     inspectStatePath(legacyPath, "retired Phone Control lease state"),
     inspectStatePath(databasePath, "OpenClaw state database"),
   ]);
-  const warnings: string[] = [];
-  const inspectionUnsafe =
-    legacyInspection.status === "unsafe" || databaseInspection.status === "unsafe";
-  if (legacyInspection.status === "unsafe") {
-    warnings.push(legacyInspection.warning);
-  }
-  if (databaseInspection.status === "unsafe") {
-    warnings.push(databaseInspection.warning);
-  }
+  const warnings = [legacyInspection, databaseInspection].flatMap((inspection) =>
+    inspection.status === "unsafe" ? [inspection.warning] : [],
+  );
+  const inspectionUnsafe = warnings.length > 0;
 
   let legacyState: unknown;
   let legacyStateValid = false;
   if (legacyInspection.status === "file") {
     try {
-      legacyState = JSON.parse(await fs.readFile(legacyPath, "utf8")) as unknown;
+      legacyState = JSON.parse(
+        decodeUtf8Input(await fs.readFile(legacyPath), legacyPath),
+      ) as unknown;
       legacyStateValid = isRetiredArmState(legacyState);
       if (!legacyStateValid) {
         warnings.push(`Retired Phone Control lease state at ${legacyPath} is malformed.`);
@@ -177,9 +172,6 @@ async function readRetiredArmStates(env: NodeJS.ProcessEnv) {
     !inspectionUnsafe &&
     !sqliteReadFailed &&
     (hasCanonicalState || legacyInspection.status !== "file" || legacyStateValid);
-  // SQLite became the canonical journal before retirement. A legacy source may
-  // coexist after an interrupted older migration, but it must not contribute
-  // cleanup deltas when the authoritative SQLite record exists.
   const states = cleanupSafe
     ? hasCanonicalState
       ? sqliteEntries.map((entry) => entry.value)
@@ -234,7 +226,6 @@ function withCommandLists(
   };
 }
 
-/** Plans canonical config cleanup while retaining the journal until the config write succeeds. */
 export async function prepareRetiredPhoneControlCleanup(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -260,17 +251,12 @@ export async function prepareRetiredPhoneControlCleanup(params: {
   );
   const currentAllow = params.cfg.gateway?.nodes?.commands?.allow;
   const currentDeny = params.cfg.gateway?.nodes?.commands?.deny;
-  const reconstructedDeny = [...(currentDeny ?? [])];
-  const reconstructedDenySet = new Set(reconstructedDeny);
-  for (const command of leaseRemovedDenies) {
-    if (!reconstructedDenySet.has(command)) {
-      reconstructedDeny.push(command);
-      reconstructedDenySet.add(command);
-    }
-  }
+  const currentDenySet = new Set(currentDeny);
+  const reconstructedDeny = [
+    ...(currentDeny ?? []),
+    ...[...new Set(leaseRemovedDenies)].filter((command) => !currentDenySet.has(command)),
+  ];
   const removeSeededDeny = currentDeny !== undefined && isExactSeededDenyList(reconstructedDeny);
-  // The lease journal snapshots persistentAllows through deny-wins policy before
-  // activation, so commands in removedFromDeny are lease-only even if also allowed.
   const leaseShadowedAllows = removeSeededDeny ? new Set(leaseRemovedDenies) : undefined;
   const nextAllow = currentAllow?.filter(
     (command) => !leaseAddedAllows.has(command.trim()) && !leaseShadowedAllows?.has(command.trim()),
@@ -302,7 +288,6 @@ export async function prepareRetiredPhoneControlCleanup(params: {
   };
 }
 
-/** Drops SQLite journal rows and archives the legacy file after config persistence. */
 export async function finalizeRetiredPhoneControlCleanup(params: {
   env?: NodeJS.ProcessEnv;
 }): Promise<{ changes: string[]; warnings: string[] }> {
@@ -322,8 +307,6 @@ export async function finalizeRetiredPhoneControlCleanup(params: {
       changes,
       warnings,
     });
-    // SQLite is authoritative while both sources exist. Keep that record until
-    // the stale fallback source is gone, or a later retry could replay it.
     const postArchiveInspection = await inspectStatePath(
       legacyPath,
       "retired Phone Control lease state",

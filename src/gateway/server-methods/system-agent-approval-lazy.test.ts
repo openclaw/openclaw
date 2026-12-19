@@ -1,23 +1,27 @@
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { SystemAgentApprovalRequest } from "../../infra/system-agent-approvals.js";
 
 const { listApprovals } = vi.hoisted(() => ({
   listApprovals: vi.fn<() => Promise<SystemAgentApprovalRequest[]>>(),
 }));
 
-vi.mock("./approval-record-lookup.js", () => ({
-  listVisiblePendingApprovalRequests: listApprovals,
-}));
-
-vi.mock("../../system-agent/config-redaction.js", () => {
-  throw new Error("Approval listing must not load config redaction");
-});
-
-vi.mock("../../system-agent/chat-engine.js", () => {
-  throw new Error("Approval listing must not load the system-agent chat engine");
+afterEach(() => {
+  vi.doUnmock("./approval-record-lookup.js");
+  vi.doUnmock("../../system-agent/config-redaction.js");
+  vi.doUnmock("../../system-agent/chat-engine.js");
 });
 
 it("lists approvals without loading chat or config redaction", async () => {
+  vi.doMock("./approval-record-lookup.js", async (importOriginal) => ({
+    ...(await importOriginal<typeof import("./approval-record-lookup.js")>()),
+    listVisiblePendingApprovalRequests: listApprovals,
+  }));
+  vi.doMock("../../system-agent/config-redaction.js", () => {
+    throw new Error("Approval listing must not load config redaction");
+  });
+  vi.doMock("../../system-agent/chat-engine.js", () => {
+    throw new Error("Approval listing must not load the system-agent chat engine");
+  });
   const { coreGatewayHandlers } = await import("./core-handlers.js");
   const respond = vi.fn();
   const approval = {
@@ -38,7 +42,7 @@ it("lists approvals without loading chat or config redaction", async () => {
     req: { type: "req", id: "list", method: "openclaw.approval.list" },
     params: {},
     respond,
-    context: { systemAgentApprovalManager: {} } as never,
+    context: { systemAgentApprovalManager: {}, getRuntimeConfig: () => ({}) } as never,
     client: null,
     isWebchatConnect: () => false,
   });

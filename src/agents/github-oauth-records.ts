@@ -3,10 +3,10 @@ import { isManagedGitHubProfileId } from "../config/github-identity-profile-id.j
 import { normalizeAgentId } from "../routing/session-key.js";
 import {
   deleteHiddenGitHubSecretRecord,
-  listHiddenGitHubSecretRecordNames,
+  listHiddenGitHubSecretRecords,
   readHiddenGitHubSecretRecord,
   writeHiddenGitHubSecretRecord,
-} from "../secrets/store/secret-store.js";
+} from "../secrets/store/secret-store-hidden-github.js";
 import {
   githubOAuthTimestamp as timestamp,
   githubOAuthProfileId,
@@ -29,7 +29,6 @@ const agentId = z
   .max(128)
   .refine((value) => normalizeAgentId(value) === value);
 const authorValue = z.string().refine((value) => value.trim().length > 0);
-// Zod drops __proto__ before strict-object checks; shared records reject that extra key.
 function strictRecord<T extends z.ZodRawShape>(shape: T) {
   return z
     .unknown()
@@ -50,7 +49,7 @@ const agentLifecycleBinding = strictRecord({
   agentId,
   provenance: strictRecord({
     agentId,
-    createdVia: z.enum(["operator", "agent", "claw"]),
+    createdVia: z.enum(["operator", "agent", "template"]),
     creatorAgentId: agentId.nullable(),
     createdAtMs: timestamp,
   }).nullable(),
@@ -61,7 +60,6 @@ const authorizationFields = {
   agentId,
   scope,
   expectedIdentity: identityConfig,
-  // Invalid bindings were historically discarded for System records, but never for agents.
   agentLifecycleBinding: agentLifecycleBinding.optional().catch(undefined),
 };
 function validAgentBinding(record: z.infer<z.ZodObject<typeof authorizationFields>>): boolean {
@@ -100,7 +98,6 @@ const oauthRecordSchema = strictRecord({
   scope,
   ...githubOAuthRefreshFields,
   scopes: githubOAuthScopes.refine((values) => {
-    // Shared records require canonical ordering; personal records preserve their scope order.
     const canonical = [...new Set(values)].toSorted((left, right) => left.localeCompare(right));
     return (
       canonical.length === values.length &&
@@ -110,6 +107,7 @@ const oauthRecordSchema = strictRecord({
   createdAtMs: timestamp,
   pendingInitial: pendingInitialSchema.optional(),
   pendingRefresh: z.literal(true).optional(),
+  refreshClaim: z.string().uuid().optional(),
   refreshFailure: z.enum(["expired", "failed"]).optional(),
 }).refine(
   (record) =>
@@ -137,7 +135,6 @@ export function createGitHubOAuthRecord(params: {
   tokens: GitHubOAuthTokenPair;
   now: number;
   pendingInitial?: GitHubOAuthPendingInitial;
-  pendingRefresh?: true;
 }): GitHubOAuthRecord {
   return {
     version: 1,
@@ -152,18 +149,17 @@ export function createGitHubOAuthRecord(params: {
     scopes: params.tokens.scopes,
     createdAtMs: params.now,
     ...(params.pendingInitial ? { pendingInitial: params.pendingInitial } : {}),
-    ...(params.pendingRefresh ? { pendingRefresh: true } : {}),
   };
 }
 
-function githubDeviceRecordName(requestId: string): string {
+export function githubDeviceRecordName(requestId: string): string {
   if (!DEVICE_REQUEST_ID_PATTERN.test(requestId)) {
     throw new Error("GitHub device authorization request id is invalid.");
   }
   return requestId;
 }
 
-function githubOAuthRecordName(profileId: string): string {
+export function githubOAuthRecordName(profileId: string): string {
   if (!isManagedGitHubProfileId(profileId)) {
     throw new Error("Managed GitHub profile id is invalid.");
   }
@@ -188,80 +184,113 @@ function parseGitHubRecord<T>(raw: string, schema: z.ZodType<T>): T | undefined 
   return result.success ? result.data : undefined;
 }
 
-export function writeGitHubDeviceAuthorizationRecord(
+export async function writeGitHubDeviceAuthorizationRecord(
   record: GitHubDeviceAuthorizationRecord,
-): void {
+): Promise<void> {
   const parsed = parseGitHubRecord(JSON.stringify(record), deviceRecordSchema);
   if (!parsed || parsed.requestId !== record.requestId) {
     throw new Error("GitHub device authorization record is invalid.");
   }
-  writeHiddenGitHubSecretRecord({
+  await writeHiddenGitHubSecretRecord({
     name: githubDeviceRecordName(record.requestId),
     value: JSON.stringify(parsed),
   });
 }
 
-export function readGitHubDeviceAuthorizationRecord(
+export async function readGitHubDeviceAuthorizationRecord(
+  requestId: string,
+): Promise<GitHubDeviceAuthorizationRecord | undefined> {
+  const raw = await readHiddenGitHubSecretRecord({ name: githubDeviceRecordName(requestId) });
+  return parseGitHubDeviceAuthorizationRecord(raw, requestId);
+}
+
+export function parseGitHubDeviceAuthorizationRecord(
+  raw: string | undefined,
   requestId: string,
 ): GitHubDeviceAuthorizationRecord | undefined {
-  const raw = readHiddenGitHubSecretRecord({ name: githubDeviceRecordName(requestId) });
   const record = raw === undefined ? undefined : parseGitHubRecord(raw, deviceRecordSchema);
   return record?.requestId === requestId ? record : undefined;
 }
 
-export function deleteGitHubDeviceAuthorizationRecord(requestId: string): void {
-  deleteHiddenGitHubSecretRecord({ name: githubDeviceRecordName(requestId) });
+export async function deleteGitHubDeviceAuthorizationRecord(requestId: string): Promise<void> {
+  await deleteHiddenGitHubSecretRecord({ name: githubDeviceRecordName(requestId) });
 }
 
-export function listGitHubDeviceAuthorizationRecords(): Array<{
-  requestId: string;
-  record: GitHubDeviceAuthorizationRecord | undefined;
-}> {
-  return listHiddenGitHubSecretRecordNames({ prefix: "github-device" }).flatMap((name) => {
-    const requestId = name;
-    if (!DEVICE_REQUEST_ID_PATTERN.test(requestId)) {
+export async function listGitHubDeviceAuthorizationRecords(): Promise<
+  Array<{
+    requestId: string;
+    record: GitHubDeviceAuthorizationRecord | undefined;
+  }>
+> {
+  return parseDeviceRecords(await listHiddenGitHubSecretRecords({ prefix: "github-device" }));
+}
+
+function parseDeviceRecords(rows: Array<{ name: string; value: string }>) {
+  return rows.flatMap(({ name, value }) => {
+    if (!DEVICE_REQUEST_ID_PATTERN.test(name)) {
       return [];
     }
-    return [{ requestId, record: readGitHubDeviceAuthorizationRecord(requestId) }];
+    return [{ requestId: name, record: parseGitHubDeviceAuthorizationRecord(value, name) }];
   });
 }
 
-export function writeGitHubOAuthRecord(record: GitHubOAuthRecord): void {
-  const parsed = parseGitHubRecord(JSON.stringify(record), oauthRecordSchema);
+export async function writeGitHubOAuthRecord(
+  record: GitHubOAuthRecord,
+  expected?: GitHubOAuthRecord,
+): Promise<void> {
+  const parsed = parseGitHubOAuthRecord(JSON.stringify(record), record.profileId);
   if (!parsed || parsed.profileId !== record.profileId) {
     throw new Error("GitHub OAuth record is invalid.");
   }
-  writeHiddenGitHubSecretRecord({
+  await writeHiddenGitHubSecretRecord({
     name: githubOAuthRecordName(record.profileId),
     value: JSON.stringify(parsed),
+    ...(expected ? { expectedValue: JSON.stringify(oauthRecordSchema.parse(expected)) } : {}),
   });
 }
 
-export function inspectGitHubOAuthRecord(
+export function parseGitHubOAuthRecord(
+  raw: string | undefined,
   profileId: string,
-): { state: "missing" } | { state: "invalid" } | { state: "valid"; record: GitHubOAuthRecord } {
-  const raw = readHiddenGitHubSecretRecord({ name: githubOAuthRecordName(profileId) });
+): GitHubOAuthRecord | undefined {
+  const record = raw === undefined ? undefined : parseGitHubRecord(raw, oauthRecordSchema);
+  return record?.profileId === profileId ? record : undefined;
+}
+
+export async function inspectGitHubOAuthRecord(
+  profileId: string,
+): Promise<
+  { state: "missing" } | { state: "invalid" } | { state: "valid"; record: GitHubOAuthRecord }
+> {
+  const raw = await readHiddenGitHubSecretRecord({ name: githubOAuthRecordName(profileId) });
   if (raw === undefined) {
     return { state: "missing" };
   }
-  const record = parseGitHubRecord(raw, oauthRecordSchema);
-  return record?.profileId === profileId ? { state: "valid", record } : { state: "invalid" };
+  const record = parseGitHubOAuthRecord(raw, profileId);
+  return record ? { state: "valid", record } : { state: "invalid" };
 }
 
-export function deleteGitHubOAuthRecord(profileId: string): void {
-  deleteHiddenGitHubSecretRecord({ name: githubOAuthRecordName(profileId) });
+export async function deleteGitHubOAuthRecord(profileId: string): Promise<void> {
+  await deleteHiddenGitHubSecretRecord({ name: githubOAuthRecordName(profileId) });
 }
 
-export function listGitHubOAuthRecords(): Array<{
-  profileId: string;
-  record: GitHubOAuthRecord | undefined;
-}> {
-  return listHiddenGitHubSecretRecordNames({ prefix: "github-oauth" }).flatMap((name) => {
+export async function listGitHubOAuthRecords(): Promise<
+  Array<{
+    profileId: string;
+    record: GitHubOAuthRecord | undefined;
+  }>
+> {
+  return parseOAuthRecords(await listHiddenGitHubSecretRecords({ prefix: "github-oauth" }));
+}
+
+function parseOAuthRecords(rows: Array<{ name: string; value: string }>) {
+  return rows.flatMap(({ name, value }) => {
     const profileId = parseGitHubOAuthProfileId(name);
-    if (!profileId) {
-      return [];
-    }
-    const inspected = inspectGitHubOAuthRecord(profileId);
-    return [{ profileId, record: inspected.state === "valid" ? inspected.record : undefined }];
+    return profileId ? [{ profileId, record: parseGitHubOAuthRecord(value, profileId) }] : [];
   });
+}
+
+export async function listGitHubAuthorizationRecords() {
+  const rows = await listHiddenGitHubSecretRecords({});
+  return { deviceRecords: parseDeviceRecords(rows), oauthRecords: parseOAuthRecords(rows) };
 }

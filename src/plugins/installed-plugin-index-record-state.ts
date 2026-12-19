@@ -5,6 +5,7 @@ import {
   type PluginInstallRecordMapState,
 } from "../config/plugin-install-record-map.js";
 import {
+  prepareBundledDiscoveryMode,
   readBundledDiscoveryMode,
   readBundledDiscoveryModeMemoized,
 } from "./bundled-discovery-state.js";
@@ -12,6 +13,7 @@ import {
   INSTALLED_PLUGIN_INDEX_STATE_KEY,
   readPluginMetadataStateRowSync,
   readPluginMetadataStateRowsSync,
+  type PluginMetadataStateRow,
 } from "./installed-plugin-index-row.js";
 import {
   resolveInstalledPluginIndexStateDatabaseOptions,
@@ -20,9 +22,11 @@ import {
 } from "./installed-plugin-index-store-path.js";
 import type { PersistedInstalledPluginIndexCacheEntry } from "./plugin-cache-management.js";
 import { getPluginCache, preparePluginCacheFact } from "./plugin-cache.js";
-import { readPluginMetadataStateRow } from "./plugin-metadata-state-worker.js";
+import {
+  readPluginMetadataStateRow,
+  readPluginMetadataStateRows,
+} from "./plugin-metadata-state-worker.js";
 
-/** Read failures must escape before either projection can authorize recovery or rebuilding. */
 function readPersistedInstalledPluginIndexRowSync(
   options: InstalledPluginIndexStoreOptions,
 ): { value_json: string } | undefined {
@@ -36,7 +40,6 @@ function readPersistedInstalledPluginIndexRowSync(
   );
 }
 
-/** Share the SQLite row while validating install records independently from index metadata. */
 export function getPersistedInstalledPluginIndexCacheEntry(
   options: InstalledPluginIndexStoreOptions,
   readRow: () => { value_json: string } | undefined = () =>
@@ -48,7 +51,6 @@ export function getPersistedInstalledPluginIndexCacheEntry(
   if (current && "value" in current) {
     return current.value;
   }
-  // The row reader owns unreadable-state failures; never cache them as missing or invalid.
   const row = readRow();
   const entry: PersistedInstalledPluginIndexCacheEntry = {
     state: row
@@ -59,7 +61,6 @@ export function getPersistedInstalledPluginIndexCacheEntry(
   return entry;
 }
 
-/** Prepare missing policy and inventory facts without replacing their lifecycle owners. */
 export function preparePluginMetadataMachineState(options: InstalledPluginIndexStoreOptions): void {
   const env = options.env ?? process.env;
   readBundledDiscoveryModeMemoized(env, options, (databasePath) => {
@@ -86,9 +87,48 @@ export function preparePluginMetadataMachineState(options: InstalledPluginIndexS
   });
 }
 
-/** Await one shared row, retaining its cache generation until publication completes. */
+export async function preparePluginMetadataMachineStateAsync(
+  options: InstalledPluginIndexStoreOptions,
+): Promise<() => void> {
+  const key = path.resolve(resolveInstalledPluginIndexStorePath(options));
+  const databaseOptions = resolveInstalledPluginIndexStateDatabaseOptions(options);
+  let rows: Promise<PluginMetadataStateRow[]> | undefined;
+  const readRows = () =>
+    (rows ??= readPluginMetadataStateRows(
+      ["plugins.bundledDiscovery", INSTALLED_PLUGIN_INDEX_STATE_KEY],
+      databaseOptions,
+      options.artifactPreservingReadOnly,
+    ));
+  const activateDiscovery = await prepareBundledDiscoveryMode(options.env, async (databasePath) => {
+    const current = getPluginCache().persistedInstalledIndex.get(key);
+    if (path.resolve(databasePath) !== key || options.filePath?.endsWith(".json") || current) {
+      return readPluginMetadataStateRow(
+        "bundled-discovery",
+        { path: databasePath, env: options.env },
+        options.artifactPreservingReadOnly,
+      );
+    }
+    return (await readRows()).find((row) => row.state_key === "plugins.bundledDiscovery");
+  });
+  activateDiscovery();
+  const installed = await preparePersistedInstalledPluginIndexCacheEntry(
+    options,
+    rows
+      ? async () =>
+          (await readRows()).find((row) => row.state_key === INSTALLED_PLUGIN_INDEX_STATE_KEY)
+      : undefined,
+  );
+  activateDiscovery();
+  installed.assertCurrent();
+  return () => {
+    activateDiscovery();
+    installed.assertCurrent();
+  };
+}
+
 export async function preparePersistedInstalledPluginIndexCacheEntry(
   options: InstalledPluginIndexStoreOptions = {},
+  readPreparedRow?: () => Promise<{ value_json: string } | undefined>,
 ): Promise<{ entry: PersistedInstalledPluginIndexCacheEntry; assertCurrent: () => void }> {
   const owner = getPluginCache();
   const key = path.resolve(resolveInstalledPluginIndexStorePath(options));
@@ -100,11 +140,13 @@ export async function preparePersistedInstalledPluginIndexCacheEntry(
     async () => {
       const row = options.filePath?.endsWith(".json")
         ? undefined
-        : await readPluginMetadataStateRow(
-            "installed-index",
-            databaseOptions,
-            options.artifactPreservingReadOnly,
-          );
+        : readPreparedRow
+          ? await readPreparedRow()
+          : await readPluginMetadataStateRow(
+              "installed-index",
+              databaseOptions,
+              options.artifactPreservingReadOnly,
+            );
       return {
         state: row
           ? { status: "present", value: safeParseJson(row.value_json) }
@@ -120,7 +162,6 @@ export function inspectPersistedInstalledPluginIndexInstallRecords(
 ): PluginInstallRecordMapState {
   if (!entry.records) {
     const state = entry.state;
-    // The full index can be invalid while its canonical install ledger remains usable.
     const value = state.status === "present" ? state.value : undefined;
     const records = (value as { index?: { installRecords?: unknown } } | undefined)?.index
       ?.installRecords;

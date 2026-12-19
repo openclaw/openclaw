@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { realpathSync, statSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { buildTimeoutAbortSignal } from "openclaw/plugin-sdk/extension-shared";
 import {
@@ -5,7 +7,13 @@ import {
   resolveExpiresAtMsFromDurationMs,
   resolveExpiresAtMsFromDurationSeconds,
 } from "openclaw/plugin-sdk/number-runtime";
+import {
+  createOAuthRefreshError,
+  createOAuthRefreshResponseError,
+  readOAuthRefreshErrorReason,
+} from "openclaw/plugin-sdk/provider-oauth-runtime";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
+import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { withTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
@@ -24,8 +32,7 @@ type GoogleAuthorizedUserCredentials = {
 type GoogleVertexAuthorizedUserToken = {
   token: string;
   expiresAtMs: number;
-  credentialsPath: string;
-  refreshToken: string;
+  identity: string;
 };
 
 type GoogleOauthTokenResponsePayload = {
@@ -33,23 +40,22 @@ type GoogleOauthTokenResponsePayload = {
   expires_in?: unknown;
   error?: unknown;
   error_description?: unknown;
+  refresh_token?: unknown;
+  token_type?: unknown;
 };
 
 const GOOGLE_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const GOOGLE_VERTEX_OAUTH_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
 const GOOGLE_VERTEX_ADC_TOKEN_REFRESH_TIMEOUT_MS = 30_000;
-// Hold tokens slightly less long than reported expiry (Google's recommendation
-// is a 60s buffer) so we don't ship a request that's already revoked when it
-// leaves the gateway.
 const GOOGLE_VERTEX_TOKEN_EXPIRY_BUFFER_MS = 60_000;
 const GOOGLE_VERTEX_DEFAULT_TOKEN_LIFETIME_SECONDS = 3600;
 const GOOGLE_OAUTH_TOKEN_RESPONSE_MAX_BYTES = 1024 * 1024;
 const VERTEX_ADC_TEST_API_KEY = Symbol.for("openclaw.google.vertexAdcTestApi");
 
 let cachedGoogleVertexAuthorizedUserToken: GoogleVertexAuthorizedUserToken | undefined;
-let cachedGoogleAuthClient:
-  | Promise<{ getAccessToken: () => Promise<string | null | undefined> }>
-  | undefined;
+type GoogleAuthClient = Promise<{ getAccessToken: () => Promise<string | null | undefined> }>;
+let cachedGoogleAuthClient: { identity: string; promise: GoogleAuthClient } | undefined;
+const authorizedUserTasks = new Map<string, Promise<string>>();
 
 function isGoogleVertexTokenFresh(expiresAtMsRaw: number): boolean {
   const expiresAtMs = asDateTimestampMs(expiresAtMsRaw);
@@ -79,6 +85,7 @@ function resolveAuthorizedUserTokenExpiresAtMs(value: unknown, nowRaw: number): 
 function resetGoogleVertexAuthorizedUserTokenCacheForTest(): void {
   cachedGoogleVertexAuthorizedUserToken = undefined;
   cachedGoogleAuthClient = undefined;
+  authorizedUserTasks.clear();
 }
 
 if (process.env.VITEST) {
@@ -103,8 +110,9 @@ function resolveGoogleAuthorizedUserCredentials(
 }
 
 async function refreshGoogleVertexAuthorizedUserAccessToken(params: {
-  credentialsPath: string;
   credentials: GoogleAuthorizedUserCredentials;
+  identity: string;
+  assertCurrent: () => void;
   fetchImpl?: typeof fetch;
 }): Promise<string> {
   const {
@@ -113,77 +121,139 @@ async function refreshGoogleVertexAuthorizedUserAccessToken(params: {
     refresh_token: refreshToken,
   } = params.credentials;
   if (!clientId || !clientSecret || !refreshToken) {
-    throw new Error(
+    throw createOAuthRefreshError(
       "Google Vertex authorized_user ADC is missing client_id, client_secret, or refresh_token.",
+      { version: 1, phase: "before-dispatch", outcome: "rejected", reason: "invalid_client" },
     );
   }
-
+  params.assertCurrent();
   const cached = cachedGoogleVertexAuthorizedUserToken;
-  if (
-    cached?.credentialsPath === params.credentialsPath &&
-    cached.refreshToken === refreshToken &&
-    isGoogleVertexTokenFresh(cached.expiresAtMs)
-  ) {
+  if (cached?.identity === params.identity && isGoogleVertexTokenFresh(cached.expiresAtMs)) {
     return cached.token;
   }
-
-  const body = new URLSearchParams({
-    client_id: clientId,
-    client_secret: clientSecret,
-    refresh_token: refreshToken,
-    grant_type: "refresh_token",
-  });
-  const { signal, cleanup } = buildTimeoutAbortSignal({
-    timeoutMs: GOOGLE_VERTEX_ADC_TOKEN_REFRESH_TIMEOUT_MS,
-    operation: "google-vertex-adc-token-refresh",
-    url: GOOGLE_OAUTH_TOKEN_URL,
-  });
-  let response: Response;
-  let payload: GoogleOauthTokenResponsePayload | undefined;
-  try {
-    response = await (params.fetchImpl ?? fetch)(GOOGLE_OAUTH_TOKEN_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body,
-      signal,
+  const pending = authorizedUserTasks.get(params.identity);
+  if (pending) {
+    return await pending;
+  }
+  const task = (async () => {
+    const body = new URLSearchParams({
+      client_id: clientId,
+      client_secret: clientSecret,
+      refresh_token: refreshToken,
+      grant_type: "refresh_token",
     });
-    // Keep the request deadline active through body consumption. Fetch resolves
-    // at headers, so cleanup here would leave a stalled token body unbounded.
-    payload = await readGoogleOauthTokenResponsePayload(response);
+    const { signal, cleanup } = buildTimeoutAbortSignal({
+      timeoutMs: GOOGLE_VERTEX_ADC_TOKEN_REFRESH_TIMEOUT_MS,
+      operation: "google-vertex-adc-token-refresh",
+      url: GOOGLE_OAUTH_TOKEN_URL,
+    });
+    let dispatched = false;
+    let responseFailure: Error | undefined;
+    let token: string;
+    let expiresAtMs: number | undefined;
+    try {
+      params.assertCurrent();
+      signal?.throwIfAborted();
+      dispatched = true;
+      const response = await (params.fetchImpl ?? fetch)(GOOGLE_OAUTH_TOKEN_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body,
+        signal,
+        redirect: "error",
+      });
+      const payload = await readGoogleOauthTokenResponsePayload(response, signal);
+      if (!response.ok || readOAuthRefreshErrorReason(payload)) {
+        responseFailure = createOAuthRefreshResponseError(
+          "Google Vertex ADC refresh",
+          response.status,
+          payload,
+          "documented-reusable-grant",
+        );
+        throw responseFailure;
+      }
+      token = normalizeOptionalString(payload?.access_token) ?? "";
+      if (
+        !token ||
+        (payload?.token_type !== undefined &&
+          (typeof payload.token_type !== "string" || payload.token_type.toLowerCase() !== "bearer"))
+      ) {
+        throw new Error("Google Vertex ADC token response has invalid access_token or token_type.");
+      }
+      if (payload?.refresh_token !== undefined && payload.refresh_token !== refreshToken) {
+        throw new Error(
+          "Google Vertex ADC returned refresh-token rotation without an owned persistence route; reauthorize with its external ADC owner.",
+        );
+      }
+      if (
+        payload?.expires_in !== undefined &&
+        (typeof payload.expires_in !== "number" ||
+          !Number.isFinite(payload.expires_in) ||
+          payload.expires_in <= 0)
+      ) {
+        throw new Error("Google Vertex ADC token response has invalid expires_in.");
+      }
+      expiresAtMs = resolveAuthorizedUserTokenExpiresAtMs(payload?.expires_in, Date.now());
+      params.assertCurrent();
+    } catch (error) {
+      if (!dispatched) {
+        throw createOAuthRefreshError("Google Vertex ADC refresh did not start.", {
+          version: 1,
+          phase: "before-dispatch",
+          outcome: "not-attempted",
+          recovery: { kind: "later", evidence: "dispatch-not-started" },
+        });
+      }
+      if (responseFailure) {
+        throw responseFailure;
+      }
+      const boundedDiagnostic =
+        error instanceof Error &&
+        (error.name === "TimeoutError" ||
+          error.message.startsWith("Google OAuth token response exceeds "))
+          ? error
+          : undefined;
+      const failure = createOAuthRefreshError(
+        boundedDiagnostic?.message ??
+          "Google Vertex ADC refresh failed; retry with its externally owned reusable grant.",
+        {
+          version: 1,
+          phase: "token-response",
+          outcome: "unchanged",
+          recovery: { kind: "later", evidence: "documented-reusable-grant" },
+        },
+        { cause: error },
+      );
+      if (boundedDiagnostic?.name === "TimeoutError") {
+        failure.name = "TimeoutError";
+      }
+      throw failure;
+    } finally {
+      cleanup();
+    }
+    params.assertCurrent();
+    if (expiresAtMs !== undefined) {
+      cachedGoogleVertexAuthorizedUserToken = { token, expiresAtMs, identity: params.identity };
+    }
+    return token;
+  })();
+  authorizedUserTasks.set(params.identity, task);
+  try {
+    return await task;
   } finally {
-    cleanup();
+    if (authorizedUserTasks.get(params.identity) === task) {
+      authorizedUserTasks.delete(params.identity);
+    }
   }
-  if (!response.ok) {
-    const description = normalizeOptionalString(payload?.error_description);
-    const code = normalizeOptionalString(payload?.error);
-    throw new Error(
-      `Google Vertex ADC token refresh failed: ${response.status}${code ? ` ${code}` : ""}${description ? ` (${description})` : ""}`,
-    );
-  }
-  if (!payload) {
-    throw new Error("Google Vertex ADC token refresh response could not be parsed as JSON.");
-  }
-  const token = normalizeOptionalString(payload?.access_token);
-  if (!token) {
-    throw new Error("Google Vertex ADC token refresh response did not include an access_token.");
-  }
-  const nowMs = Date.now();
-  const expiresAtMs = resolveAuthorizedUserTokenExpiresAtMs(payload?.expires_in, nowMs);
-  if (expiresAtMs !== undefined) {
-    cachedGoogleVertexAuthorizedUserToken = {
-      token,
-      expiresAtMs,
-      credentialsPath: params.credentialsPath,
-      refreshToken,
-    };
-  }
-  return token;
 }
 
 async function readGoogleOauthTokenResponsePayload(
   response: Response,
+  signal: AbortSignal | undefined,
 ): Promise<GoogleOauthTokenResponsePayload | undefined> {
   const bytes = await readResponseWithLimit(response, GOOGLE_OAUTH_TOKEN_RESPONSE_MAX_BYTES, {
+    signal,
+    timeoutMs: GOOGLE_VERTEX_ADC_TOKEN_REFRESH_TIMEOUT_MS,
     onOverflow: ({ maxBytes }) =>
       new Error(`Google OAuth token response exceeds ${maxBytes} bytes`),
   });
@@ -192,7 +262,8 @@ async function readGoogleOauthTokenResponsePayload(
     return undefined;
   }
   try {
-    return JSON.parse(text) as GoogleOauthTokenResponsePayload;
+    const payload: unknown = JSON.parse(text);
+    return payload && typeof payload === "object" && !Array.isArray(payload) ? payload : undefined;
   } catch {
     return undefined;
   }
@@ -201,8 +272,8 @@ async function readGoogleOauthTokenResponsePayload(
 function decodeGoogleOauthTokenResponseBody(bytes: Buffer, contentEncoding: string | null): string {
   if (shouldGunzipGoogleOauthTokenResponse(bytes, contentEncoding)) {
     try {
-      return gunzipSync(bytes, { maxOutputLength: GOOGLE_OAUTH_TOKEN_RESPONSE_MAX_BYTES }).toString(
-        "utf8",
+      return new TextDecoder("utf-8", { fatal: true }).decode(
+        gunzipSync(bytes, { maxOutputLength: GOOGLE_OAUTH_TOKEN_RESPONSE_MAX_BYTES }),
       );
     } catch (error) {
       if (
@@ -216,10 +287,13 @@ function decodeGoogleOauthTokenResponseBody(bytes: Buffer, contentEncoding: stri
           { cause: error },
         );
       }
-      return bytes.toString("utf8");
+      if (bytes[0] === 0x1f && bytes[1] === 0x8b) {
+        throw error;
+      }
+      return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     }
   }
-  return bytes.toString("utf8");
+  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 }
 
 function shouldGunzipGoogleOauthTokenResponse(
@@ -236,36 +310,33 @@ function shouldGunzipGoogleOauthTokenResponse(
 }
 
 async function resolveGoogleVertexAccessTokenViaGoogleAuth(
-  adcConfig?: GoogleAdcConfig,
+  adcConfig: GoogleAdcConfig | undefined,
+  identity: string,
 ): Promise<string> {
-  // Lazy-import + cache so we don't pay the google-auth-library load cost on
-  // gateway startup; only when we actually need a non-authorized_user token.
-  if (!cachedGoogleAuthClient) {
-    cachedGoogleAuthClient = import("google-auth-library").then(
-      ({ GoogleAuth }) =>
-        new GoogleAuth({
-          scopes: [GOOGLE_VERTEX_OAUTH_SCOPE],
-          ...(adcConfig ? { credentials: adcConfig } : {}),
-          // WIF STS and GCE metadata also need the owner-level deadline below.
-          clientOptions: {
-            transporterOptions: { timeout: GOOGLE_VERTEX_ADC_TOKEN_REFRESH_TIMEOUT_MS },
-          },
-        }),
-    );
+  if (cachedGoogleAuthClient?.identity !== identity) {
+    cachedGoogleAuthClient = {
+      identity,
+      promise: import("google-auth-library").then(
+        ({ GoogleAuth }) =>
+          new GoogleAuth({
+            scopes: [GOOGLE_VERTEX_OAUTH_SCOPE],
+            ...(adcConfig ? { credentials: adcConfig } : {}),
+            clientOptions: {
+              transporterOptions: { timeout: GOOGLE_VERTEX_ADC_TOKEN_REFRESH_TIMEOUT_MS },
+            },
+          }),
+      ),
+    };
   }
   const authClient = cachedGoogleAuthClient;
-  const auth = await authClient;
+  const auth = await authClient.promise;
 
-  // Some google-auth-library ADC implementations bypass the configured Gaxios
-  // transporter, so this owner-level deadline also bounds STS and metadata paths.
   let token: string | null | undefined;
   try {
     token = await withTimeout(auth.getAccessToken(), GOOGLE_VERTEX_ADC_TOKEN_REFRESH_TIMEOUT_MS, {
       createError: () => new DOMException("request timed out", "TimeoutError"),
     });
   } catch (error) {
-    // The dependency coalesces in-flight refreshes. Drop only this timed-out
-    // client so a recovered identity endpoint gets a fresh attempt next time.
     if (
       error instanceof DOMException &&
       error.name === "TimeoutError" &&
@@ -289,19 +360,50 @@ async function resolveGoogleVertexAccessTokenViaGoogleAuth(
 export async function resolveGoogleVertexAuthorizedUserHeaders(
   fetchImpl?: typeof fetch,
 ): Promise<Record<string, string>> {
-  const adcPath = resolveGoogleApplicationCredentialsPath();
-  const adcConfig = adcPath ? readGoogleAdcCredentials(adcPath) : undefined;
+  const readSource = () => {
+    const currentPath = resolveGoogleApplicationCredentialsPath();
+    const current = currentPath ? readGoogleAdcCredentials(currentPath) : undefined;
+    const stat = currentPath ? statSync(currentPath) : undefined;
+    return {
+      path: currentPath,
+      config: current,
+      identity: JSON.stringify([
+        resolveStateDir(),
+        process.env.GOOGLE_APPLICATION_CREDENTIALS,
+        process.env.CLOUDSDK_CONFIG,
+        process.env.HOME,
+        process.env.APPDATA,
+        currentPath ? realpathSync(currentPath) : null,
+        stat?.dev,
+        stat?.ino,
+        stat?.mtimeMs,
+        stat?.size,
+        current,
+      ]),
+    };
+  };
+  const selected = readSource();
+  const adcPath = selected.path;
+  const adcConfig = selected.config;
+  const identity = createHash("sha256").update(selected.identity).digest("hex");
+  const assertCurrent = () => {
+    if (readSource().identity !== selected.identity) {
+      throw new Error(
+        "Google Vertex ADC input changed during token resolution; retry with its current owner.",
+      );
+    }
+  };
   const userAdc = adcConfig ? resolveGoogleAuthorizedUserCredentials(adcConfig) : undefined;
-  // Google auth owns metadata, federation, and service-account ADC variants.
   const token =
     userAdc && adcPath
       ? await refreshGoogleVertexAuthorizedUserAccessToken({
-          credentialsPath: adcPath,
           credentials: userAdc,
           fetchImpl,
+          identity,
+          assertCurrent,
         })
-      : await resolveGoogleVertexAccessTokenViaGoogleAuth(adcConfig);
-  // Google auth gives the explicit billing project precedence over ADC metadata.
+      : await resolveGoogleVertexAccessTokenViaGoogleAuth(adcConfig, identity);
+  assertCurrent();
   const quotaProject =
     normalizeOptionalString(process.env.GOOGLE_CLOUD_QUOTA_PROJECT) ??
     normalizeOptionalString((adcConfig as Record<string, unknown> | undefined)?.quota_project_id);

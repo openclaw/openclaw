@@ -1,4 +1,3 @@
-// Keep asset deadlines and child cleanup identical across root and isolated builds.
 import { runManagedCommand } from "./managed-child-process.mts";
 
 const PLUGIN_ASSET_HOOK_TIMEOUT_MS = 600_000;
@@ -7,15 +6,16 @@ export async function runPluginAssetCommand(params: {
   command: string;
   cwd: string;
   pluginId: string;
-  phase: "build" | "copy";
+  phase: "build" | "copy" | "package";
 }): Promise<number> {
+  const { TSX_TSCONFIG_PATH: _toolingTsconfig, ...env } = process.env;
   try {
     return await runManagedCommand({
       bin: params.command,
       cwd: params.cwd,
-      env: process.env,
+      env,
       shell: true,
-      stdio: "inherit",
+      stdio: ["inherit", 2, "inherit"],
       timeoutMs: PLUGIN_ASSET_HOOK_TIMEOUT_MS,
       requireProcessTreeExit: process.platform !== "win32",
     });

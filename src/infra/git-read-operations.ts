@@ -1,25 +1,40 @@
 import type { SessionsDiffResult } from "../../packages/gateway-protocol/src/index.js";
 import type { ManagedWorktreeBranchesResult } from "../agents/worktrees/types.js";
 import type { SessionDiffBaseline } from "../config/sessions/types.js";
+import type { DiffReadTiming } from "./diff-read-timing.js";
+
+export type GitReadOptions = {
+  refresh?: boolean;
+  snapshot?: boolean;
+  onRefresh?: () => void;
+  signal?: AbortSignal;
+  diffTiming?: DiffReadTiming;
+  poll?: boolean;
+};
 
 export type GitCheckoutContext = {
-  /** Omitted host is the public GitHub default. */
   host?: string;
   owner: string;
   repo: string;
   branch: string | null;
   root?: string;
   defaultBranch?: string;
+  forkHeadCandidates?: Array<{ owner: string; repo: string }>;
+  branchStartedAt?: number;
 };
 
-/** Lowercased merged-PR head, its target branch, and its merge commit. */
 export type GitMergedPullHead = { sha: string; baseRef?: string; mergeCommitSha?: string };
 type GitPullRequestBranchFacts = {
   creatable: boolean;
   stats: { additions: number; deletions: number; changedFiles: number } | null;
 };
 
-export type GitCheckoutDiffInput = { cwd: string; baseCommit?: string } & (
+export type GitCheckoutDiffInput = {
+  cwd: string;
+  baseCommit?: string;
+  summaryOnly?: boolean;
+  refreshIndex?: boolean;
+} & (
   | {
       scope?: "all" | "uncommitted";
       commit?: never;
@@ -43,8 +58,19 @@ export type GitReadOperations = {
     >;
   };
   "checkout.revision": {
-    input: { root: string; includeIndex: boolean; branch?: string; defaultBranch?: string };
-    output: string | null;
+    input: {
+      root: string;
+      scope: "context" | "refs" | "worktree" | "diff";
+      branch?: string;
+      defaultBranch?: string;
+      summaryOnly?: boolean;
+      refreshIndex?: boolean;
+      paths?: string[];
+    };
+    output: {
+      key: string;
+      worktreeStatus?: { root: string; head: string; clean: boolean; untrackedPaths: string[] };
+    } | null;
   };
   "checkout.context": {
     input: { root: string; githubHost?: string };
@@ -61,7 +87,6 @@ export type GitReadOperations = {
       branch: string;
       defaultBranch?: string;
       mergedHeads: readonly GitMergedPullHead[];
-      /** The session's persisted managed-worktree binding owns index stat refreshes. */
       refreshIndex?: boolean;
     };
     output: GitPullRequestBranchFacts | undefined;
@@ -75,4 +100,3 @@ export type GitReadOperations = {
 export type GitReadOperation = {
   [K in keyof GitReadOperations]: { type: K; input: GitReadOperations[K]["input"] };
 }[keyof GitReadOperations];
-export type GitReadOperationResult = GitReadOperations[keyof GitReadOperations]["output"];

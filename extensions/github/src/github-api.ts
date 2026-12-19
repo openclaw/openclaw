@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
+import { createSubsystemLogger } from "openclaw/plugin-sdk/diagnostic-runtime";
+import { materializeErrorStack } from "openclaw/plugin-sdk/error-runtime";
 import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
 import { parseRetryAfterHeaderSeconds } from "openclaw/plugin-sdk/retry-runtime";
 import {
@@ -12,7 +14,6 @@ import {
 export { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 const DEFAULT_GITHUB_API_BASE_URL = "https://api.github.com";
-// Shipped public constant names the default service, independent of the selected Enterprise API.
 export const GITHUB_API_ORIGIN = DEFAULT_GITHUB_API_BASE_URL;
 
 function resolveGitHubApiBaseUrl(value: string | undefined): string {
@@ -53,11 +54,9 @@ const GITHUB_API_VERSION = "2022-11-28";
 const GITHUB_API_MAX_REDIRECTS = 3;
 const GITHUB_QUOTA_CACHE_LIMIT = 200;
 const GITHUB_QUOTA_RETRY_MS = 60_000;
+const log = createSubsystemLogger("github/http");
 
-// Normal Gateway callers share global fetch; injected transports own separate
-// API environments and release their cooldown state with that transport.
 const transportCooldowns = new WeakMap<typeof fetch, Map<string, ControlUiGitHubError>>();
-// Body-reported quotas belong to the admitted request even after API configuration changes.
 const responseRequestScopes = new WeakMap<
   Response,
   { credentialScope: string; fetchImpl: typeof fetch; resource: string }
@@ -68,7 +67,6 @@ export class ControlUiGitHubError extends Error {
   readonly upstreamStatus: number;
   readonly retryable: boolean;
 
-  // Messages are authored here or by the metadata parser, never upstream bodies.
   constructor(
     readonly statusCode: number,
     message: string,
@@ -85,7 +83,6 @@ export class ControlUiGitHubError extends Error {
   }
 
   get retryAfterMs(): number | undefined {
-    // Cached failures must keep the original reset time when a hovercard reopens.
     return this.retryAtMs === undefined ? undefined : Math.max(0, this.retryAtMs - Date.now());
   }
 }
@@ -127,7 +124,6 @@ export function formatControlUiGitHubPreviewError(error: unknown): {
           retryable: false,
         };
       case 404:
-        // The shared server credential must not reveal whether a private repository exists.
         return {
           message:
             "GitHub item is unavailable or not public (HTTP 404). Open the link on GitHub to check access.",
@@ -153,7 +149,6 @@ export function formatControlUiGitHubPreviewError(error: unknown): {
   if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
     return { message: "GitHub request timed out. Retry shortly.", retryable: true };
   }
-  // Credential subprocess errors and arbitrary transport diagnostics can contain secrets.
   return {
     message: "GitHub preview could not be loaded. Retry or check the server logs.",
     retryable: false,
@@ -184,7 +179,6 @@ export function optionalNumber(record: Record<string, unknown>, key: string): nu
 }
 
 function githubApiResource(url: URL, apiBaseUrl: string, graphqlUrl: string): string {
-  // GitHub separates GraphQL, code search, other searches, and non-search REST.
   const path = githubRestApiPath(url, apiBaseUrl);
   return url.href === graphqlUrl
     ? "graphql"
@@ -204,7 +198,6 @@ function retainGitHubCooldown(
 ): ControlUiGitHubError {
   const cooldowns = transportCooldowns.get(fetchImpl) ?? new Map<string, ControlUiGitHubError>();
   transportCooldowns.set(fetchImpl, cooldowns);
-  // Exhausted primary quota is resource-specific; secondary limits can span APIs.
   const resourceKey =
     response.headers.get("x-ratelimit-remaining") === "0"
       ? (response.headers.get("x-ratelimit-resource") ?? resource)
@@ -213,6 +206,7 @@ function retainGitHubCooldown(
   const previous = activeGitHubCooldown(cooldowns, key);
   const retained =
     previous && (previous.retryAfterMs ?? 0) > (error.retryAfterMs ?? 0) ? previous : error;
+  materializeErrorStack(retained);
   cooldowns.set(key, retained);
   pruneMapToMaxSize(cooldowns, GITHUB_QUOTA_CACHE_LIMIT);
   return retained;
@@ -266,13 +260,15 @@ export async function fetchGitHubApi(
   fetchImpl: typeof fetch,
   token?: string,
   beforeRedirect?: (url: URL) => Promise<void>,
-  identity?: { revalidate: () => Promise<void>; assertSelected: () => void },
+  identity?: { revalidate: () => Promise<void>; assertSelected: () => void; signal?: AbortSignal },
   etag?: string,
   callerSignal?: AbortSignal,
   graphql?: { query: string; variables: Record<string, string> },
   apiBaseUrl = GITHUB_API_BASE_URL,
+  redirect: "follow" | "manual" = "follow",
 ): Promise<Response> {
   callerSignal?.throwIfAborted();
+  identity?.signal?.throwIfAborted();
   const baseUrl = resolveGitHubApiBaseUrl(apiBaseUrl);
   const apiBase = new URL(baseUrl);
   const graphqlUrl = githubGraphqlUrl(baseUrl);
@@ -289,15 +285,21 @@ export async function fetchGitHubApi(
   transportCooldowns.set(fetchImpl, cooldowns);
 
   const timeout = AbortSignal.timeout(GITHUB_REQUEST_TIMEOUT_MS);
-  const signal = callerSignal ? AbortSignal.any([timeout, callerSignal]) : timeout;
+  const signal = AbortSignal.any(
+    [timeout, callerSignal, identity?.signal].filter(
+      (candidate): candidate is AbortSignal => candidate !== undefined,
+    ),
+  );
   for (let redirects = 0; ; redirects += 1) {
-    // Recheck every dispatch, including redirects and auxiliary metadata reads.
-    // Selection must still be current after the asynchronous credential read.
+    const startedAt = performance.now();
     if (identity) {
       await identity.revalidate();
       identity.assertSelected();
     }
+    const authorizedAt = performance.now();
+    const authMs = Math.round(authorizedAt - startedAt);
     callerSignal?.throwIfAborted();
+    identity?.signal?.throwIfAborted();
     const resource = githubApiResource(url, baseUrl, graphqlUrl);
     const sharedCooldown = activeGitHubCooldown(cooldowns, `${credentialScope}:*`);
     const resourceCooldown = activeGitHubCooldown(cooldowns, `${credentialScope}:${resource}`);
@@ -313,14 +315,26 @@ export async function fetchGitHubApi(
       response = await fetchImpl(url.href, {
         headers: {
           ...githubApiHeaders(token),
-          ...(etag ? { "If-None-Match": etag } : {}),
+          ...(etag && redirects === 0 ? { "If-None-Match": etag } : {}),
           ...(graphql ? { "Content-Type": "application/json" } : {}),
         },
         ...(graphql ? { method: "POST", body: JSON.stringify(graphql) } : {}),
         redirect: "manual",
         signal,
+      }).finally(() => {
+        const finishedAt = performance.now();
+        if (authMs + finishedAt - authorizedAt >= 500) {
+          log.debug("Slow GitHub API request", {
+            authMs,
+            networkMs: Math.round(finishedAt - authorizedAt),
+            resource,
+            aborted: signal.aborted,
+          });
+        }
       });
     } catch (error) {
+      identity?.signal?.throwIfAborted();
+      identity?.assertSelected();
       const timedOut = signal.aborted || (error instanceof Error && error.name === "TimeoutError");
       throw new ControlUiGitHubTransportError(
         timedOut ? "GitHub request timed out" : "Could not reach GitHub",
@@ -337,7 +351,7 @@ export async function fetchGitHubApi(
       await discardResponse(response);
       throw retained;
     }
-    if (!isGitHubApiRedirect(response.status)) {
+    if (!isGitHubApiRedirect(response.status) || redirect === "manual") {
       responseRequestScopes.set(response, { credentialScope, fetchImpl, resource });
       return response;
     }
@@ -350,8 +364,6 @@ export async function fetchGitHubApi(
       await discardResponse(response);
       throw new ControlUiGitHubError(502, "GitHub API returned an unsafe redirect");
     }
-    // Credentials stay on the fixed API origin across GitHub redirects;
-    // callers still verify the final response repository before returning it.
     await discardResponse(response);
     await beforeRedirect?.(nextUrl);
     if (graphql) {
@@ -362,22 +374,38 @@ export async function fetchGitHubApi(
 }
 
 export async function discardResponse(response: Response): Promise<void> {
-  await response.body?.cancel().catch(() => {});
+  void response.body?.cancel().catch(() => {});
 }
 
 export async function readBoundedResponse(response: Response, maxBytes: number): Promise<Buffer> {
+  const overflow = () => new ControlUiGitHubError(502, "GitHub response exceeded the size limit");
   try {
+    const length = response.headers.get("content-length");
+    const encoding = response.headers.get("content-encoding");
+    if (
+      response.type === "basic" &&
+      length !== null &&
+      /^\d+$/u.test(length) &&
+      !response.headers.has("transfer-encoding") &&
+      (encoding === null || encoding.toLowerCase() === "identity")
+    ) {
+      if (Number(length) > maxBytes) {
+        throw overflow();
+      }
+      const body = Buffer.from(await response.arrayBuffer());
+      if (body.byteLength > maxBytes) {
+        throw overflow();
+      }
+      return body;
+    }
     return await readResponseWithLimit(response, maxBytes, {
-      onOverflow: () => new ControlUiGitHubError(502, "GitHub response exceeded the size limit"),
+      onOverflow: overflow,
     });
   } finally {
     await discardResponse(response);
   }
 }
 
-// GitHub reports quota exhaustion as 429 or as 403 with exhausted-quota
-// headers. Body-reported secondary limits are classified by the JSON reader;
-// other 403 responses remain permission failures.
 function isGitHubRateLimitResponse(response: Response): boolean {
   if (response.status === 429) {
     return true;
@@ -404,7 +432,6 @@ function githubResponseError(response: Response, rateLimited = false): ControlUi
   if (status === 429) {
     const now = Date.now();
     const retrySeconds = parseRetryAfterHeaderSeconds(response.headers.get("retry-after"));
-    // Reset headers describe primary quota even when a secondary limit rejects the request.
     const reset =
       response.headers.get("x-ratelimit-remaining") === "0"
         ? parseStrictNonNegativeInteger(response.headers.get("x-ratelimit-reset"))
@@ -429,7 +456,6 @@ function githubResponseError(response: Response, rateLimited = false): ControlUi
   });
 }
 
-/** GraphQL can report failed queries and exhausted quota in an HTTP 200 response. */
 export async function readGitHubGraphQLResponse(
   response: Response,
   fetchImpl: typeof fetch,
@@ -441,7 +467,7 @@ export async function readGitHubGraphQLResponse(
     `${DEFAULT_GITHUB_API_BASE_URL}:${githubApiCredentialCacheScope(token)}`;
   const value =
     response.status === 403 && !isGitHubRateLimitResponse(response)
-      ? await readGitHubJsonBody(response, maxBytes)
+      ? (await readGitHubJsonBody(response, maxBytes)).value
       : await readGitHubJsonResponse(response, maxBytes);
   const noData =
     isRecord(value) &&
@@ -498,8 +524,6 @@ export async function readGitHubGraphQLResponse(
   return value;
 }
 
-// Optional host auth raises quota and unlocks private-repo reads, but an
-// unusable credential must not disable public GitHub data that works anonymously.
 export async function withOptionalGitHubAuth<T>(
   token: string | undefined,
   request: (token: string | undefined) => Promise<T>,
@@ -536,10 +560,8 @@ export async function readGitHubJsonResponse(
     if (response.status === 403 && !isGitHubRateLimitResponse(response)) {
       let payload: unknown;
       try {
-        payload = await readGitHubJsonBody(response, maxBytes);
-      } catch {
-        // An unreadable error body must not change a permission failure's status.
-      }
+        payload = (await readGitHubJsonBody(response, maxBytes)).value;
+      } catch {}
       if (
         isRecord(payload) &&
         typeof payload.message === "string" &&
@@ -561,13 +583,13 @@ export async function readGitHubJsonResponse(
     await discardResponse(response);
     throw githubResponseError(response);
   }
-  return readGitHubJsonBody(response, maxBytes);
+  return (await readGitHubJsonBody(response, maxBytes)).value;
 }
 
 async function readGitHubJsonBody(
   response: Response,
   maxBytes = GITHUB_JSON_MAX_BYTES,
-): Promise<unknown> {
+): Promise<{ value: unknown; bytes: number }> {
   let body: Buffer;
   try {
     body = await readBoundedResponse(response, maxBytes);
@@ -578,13 +600,117 @@ async function readGitHubJsonBody(
     throw new ControlUiGitHubError(502, "GitHub response could not be read");
   }
   try {
-    return JSON.parse(body.toString("utf8"));
+    return { value: JSON.parse(body.toString("utf8")), bytes: body.byteLength };
   } catch {
     throw new ControlUiGitHubError(502, "GitHub response was not valid JSON");
   }
 }
 
-/** Fetch a GitHub API JSON document with bounded size and normalized errors. */
+type GitHubJsonPage = { value: unknown; link: string | null };
+type CachedGitHubJsonPage = GitHubJsonPage & { etag: string; bytes: number };
+const jsonCaches = new WeakMap<
+  typeof fetch,
+  { pages: Map<string, CachedGitHubJsonPage>; bytes: number }
+>();
+const GITHUB_JSON_CACHE_BYTES = 8 * 1024 * 1024;
+const GITHUB_JSON_CACHE_ENTRIES = 128;
+const projectedJsonCaches = new WeakMap<(value: unknown) => unknown, typeof jsonCaches>();
+
+export async function fetchGitHubJsonPage(
+  rawUrl: string,
+  fetchImpl: typeof fetch,
+  token?: string,
+  options: {
+    maxBytes?: number;
+    apiBaseUrl?: string;
+    beforeRedirect?: (url: URL) => Promise<void>;
+    identity?: Parameters<typeof fetchGitHubApi>[4];
+    signal?: AbortSignal;
+    project?: (value: unknown) => unknown;
+  } = {},
+): Promise<GitHubJsonPage> {
+  const { maxBytes = GITHUB_JSON_MAX_BYTES, apiBaseUrl = GITHUB_API_BASE_URL, project } = options;
+  let caches = jsonCaches;
+  if (project) {
+    caches = projectedJsonCaches.get(project) ?? new WeakMap();
+    projectedJsonCaches.set(project, caches);
+  }
+  const cache = caches.get(fetchImpl) ?? { pages: new Map(), bytes: 0 };
+  caches.set(fetchImpl, cache);
+  const key = JSON.stringify([apiBaseUrl, rawUrl, githubApiCredentialCacheScope(token), maxBytes]);
+  const cached = cache.pages.get(key);
+  const remove = (entryKey: string) => {
+    const entry = cache.pages.get(entryKey);
+    if (entry) {
+      cache.bytes -= entry.bytes;
+      cache.pages.delete(entryKey);
+    }
+  };
+  let redirected = false;
+  try {
+    const response = await fetchGitHubApi(
+      rawUrl,
+      fetchImpl,
+      token,
+      async (url) => {
+        redirected = true;
+        await options.beforeRedirect?.(url);
+      },
+      options.identity,
+      cached?.etag,
+      options.signal,
+      undefined,
+      apiBaseUrl,
+    );
+    if (response.status === 304 && cached && !redirected) {
+      const link = response.headers.get("link") ?? cached.link;
+      const page = link === cached.link ? cached : Object.freeze({ ...cached, link });
+      if (cache.pages.get(key) === cached) {
+        cache.pages.set(key, page);
+      }
+      await discardResponse(response);
+      return page;
+    }
+    if (!response.ok) {
+      await readGitHubJsonResponse(response, maxBytes);
+    }
+    const { value, bytes } = await readGitHubJsonBody(response, maxBytes);
+    remove(key);
+    const page = { value: project ? project(value) : value, link: response.headers.get("link") };
+    const etag = response.headers.get("etag");
+    if (
+      etag &&
+      etag.length <= 1024 &&
+      !redirected &&
+      bytes <= GITHUB_JSON_CACHE_BYTES &&
+      !/\bno-store\b/iu.test(response.headers.get("cache-control") ?? "")
+    ) {
+      const pending = [page.value];
+      while (pending.length > 0) {
+        const item = pending.pop();
+        if (item !== null && typeof item === "object") {
+          for (const child of Object.values(item)) {
+            pending.push(child);
+          }
+          Object.freeze(item);
+        }
+      }
+      cache.pages.set(key, Object.freeze({ ...page, etag, bytes }));
+      cache.bytes += bytes;
+      while (
+        cache.pages.size > GITHUB_JSON_CACHE_ENTRIES ||
+        cache.bytes > GITHUB_JSON_CACHE_BYTES
+      ) {
+        remove(cache.pages.keys().next().value!);
+      }
+    }
+    return page;
+  } catch (error) {
+    remove(key);
+    throw error;
+  }
+}
+
 export function fetchGitHubJson(
   rawUrl: string,
   fetchImpl: typeof fetch,
@@ -592,20 +718,9 @@ export function fetchGitHubJson(
   maxBytes?: number,
   apiBaseUrl = GITHUB_API_BASE_URL,
 ): Promise<unknown> {
-  return withOptionalGitHubAuth(token, async (requestToken) =>
-    readGitHubJsonResponse(
-      await fetchGitHubApi(
-        rawUrl,
-        fetchImpl,
-        requestToken,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        undefined,
-        apiBaseUrl,
-      ),
-      maxBytes,
-    ),
+  return withOptionalGitHubAuth(
+    token,
+    async (requestToken) =>
+      (await fetchGitHubJsonPage(rawUrl, fetchImpl, requestToken, { maxBytes, apiBaseUrl })).value,
   );
 }

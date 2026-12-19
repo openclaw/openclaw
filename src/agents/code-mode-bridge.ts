@@ -2,16 +2,23 @@ import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { getInternalToolResultContentSource } from "../../packages/agent-core/src/internal-hooks.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { NODE_FS_LIST_DIR_COMMAND } from "../infra/node-commands.js";
+import { logCodeModeFailure } from "../logging/code-mode-diagnostic.js";
+import { redactToolPayloadText } from "../logging/redact.js";
 import { createLazyRuntimeNamedExport } from "../shared/lazy-runtime.js";
 import { parseNodeList } from "../shared/node-list-parse.js";
 import type { NodeListNode } from "../shared/node-list-types.js";
 import { resolveEligibleNodeFromList } from "../shared/node-resolve.js";
 import { resolveSafeTimeoutDelayMs } from "../utils/timer-delay.js";
+import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { getBeforeToolCallFailureDisposition } from "./agent-tools.before-tool-call.js";
 import { redactCodeModeCatalogIds, type CodeModeCatalogProjection } from "./code-mode-catalog.js";
-import type { CodeModeNamespaceRuntime } from "./code-mode-namespaces.js";
+import {
+  McpNamespaceSchemaInputError,
+  type CodeModeNamespaceRuntime,
+} from "./code-mode-namespaces.js";
 import type { CodeModeReplyLease } from "./code-mode-program-data.js";
 import type { CodeModeResultsAccess } from "./code-mode-results.js";
 import { CODE_MODE_EXEC_YIELD_MARGIN_MS, type PendingBridgeRequest } from "./code-mode-runtime.js";
@@ -21,12 +28,16 @@ import {
 } from "./code-mode-session-store.js";
 import { createCodeModeToolApiFile } from "./code-mode-tool-api.js";
 import { consumeMcpCodeModeGuestResult } from "./mcp-content.js";
+import { participationAllowsTool } from "./participation-ceiling.js";
+import { isErrorFromAgentRunStop } from "./run-termination.js";
 import type { AgentToolUpdateCallback } from "./runtime/index.js";
+import { formatSkillInstructions } from "./skill-instruction-result.js";
 import { isCollectorSpawnTool } from "./subagents/swarm/swarm-collector-capability.js";
 import { resolveSwarmConfig } from "./subagents/swarm/swarm-config.js";
-import { getToolContractFailureCode } from "./tool-contract-error.js";
+import { getToolContractFailure } from "./tool-contract-error.js";
 import { isTrustedToolInputError } from "./tool-input-error.js";
-import { isToolExecutionAllowed, TOOL_EXECUTION_GATED_MESSAGE } from "./tool-policy-shared.js";
+import { formatToolExecutionGatedMessage, isToolExecutionAllowed } from "./tool-policy-shared.js";
+import { omitDescribedOutputSchema } from "./tool-search-catalog.js";
 import type { ToolSearchRuntime } from "./tool-search-runtime.js";
 import type { ToolSearchCatalogEntry, ToolSearchToolContext } from "./tool-search-types.js";
 import { ToolInputError } from "./tools/common.js";
@@ -35,6 +46,9 @@ const loadSwarmHandlers = createLazyRuntimeNamedExport(
   () => import("./code-mode-swarm.runtime.js"),
   "codeModeSwarmHandlers",
 );
+
+const CODE_MODE_INSTRUCTIONS_HINT =
+  "Call handle.describe() before invocation to load the complete server instructions.";
 
 export const CODE_MODE_NODES_TOOL_ID = "openclaw:core:nodes";
 
@@ -111,6 +125,7 @@ async function runNodesBridge(params: {
     if (typeof command !== "string" || !command.trim()) {
       throw new ToolInputError("nodes.invoke command must be a non-empty string.");
     }
+    params.runtime.codeModeToolCallStarted = true;
     return await call({
       action: "invoke",
       node,
@@ -129,10 +144,8 @@ export function codeModeReplayIdForToolCall(
 ): string {
   const outerRunId = ctx.runId?.trim();
   if (!outerRunId) {
-    // Swarm bridges require an outer run id; ordinary Code Mode still gets an isolated identity.
     return `cm_replay_${randomUUID()}`;
   }
-  // Provider response ids survive transcript restore and scope resettable tool-call ids to one turn.
   const identity = JSON.stringify([
     ctx.sessionKey ?? "",
     ctx.sessionId ?? "",
@@ -149,8 +162,6 @@ export function isCodeModeSwarmAvailable(
   ctx: ToolSearchToolContext,
   catalog: readonly Pick<ToolSearchCatalogEntry, "source" | "name">[] | undefined,
 ): boolean {
-  // Detached runs retain denied schemas; only an executable spawn capability
-  // may advertise Swarm declarations or install its guest globals.
   return (
     resolveSwarmConfig(ctx.runtimeConfig ?? ctx.config, ctx.agentId).enabled &&
     (!ctx.toolExecutionAllow || isToolExecutionAllowed(ctx.toolExecutionAllow, "sessions_spawn")) &&
@@ -169,32 +180,33 @@ function requireCodeModeSwarmEnabled(ctx: ToolSearchToolContext): void {
   if (!resolveSwarmConfig(ctx.runtimeConfig ?? ctx.config, ctx.agentId).enabled) {
     throw new ToolInputError("code mode swarm globals are disabled.");
   }
-  // Swarm globals are the sessions_spawn capability: phase/log emit foreground lifecycle
-  // events and agents.run launches collectors. A run that executes only an allowlist
-  // (detached skill review) gets the same refusal as the tool, never the foreground session.
   if (ctx.toolExecutionAllow && !isToolExecutionAllowed(ctx.toolExecutionAllow, "sessions_spawn")) {
-    throw new ToolInputError(TOOL_EXECUTION_GATED_MESSAGE);
+    throw new ToolInputError(
+      formatToolExecutionGatedMessage("sessions_spawn", ctx.toolExecutionAllow),
+    );
   }
 }
 
-/** Recognize explicit required intent only on the authorized core tool bindings. */
 export function requiresCodeModeCompletion(
   requests: readonly PendingBridgeRequest[],
   catalogProjection: CodeModeCatalogProjection,
 ): boolean {
   return requests.some((request) => {
-    if (
-      request.method !== "callValue" ||
-      !isRecord(request.args[1]) ||
-      request.args[1].awaitResults !== true
-    ) {
+    if (request.method !== "callValue" || typeof request.args[0] !== "string") {
       return false;
     }
-    const binding =
-      typeof request.args[0] === "string"
-        ? catalogProjection.byCallableName.get(request.args[0])
-        : undefined;
-    return binding?.id === "openclaw:core:exec" || binding?.id === "openclaw:core:agents_wait";
+    const id = catalogProjection.byCallableName.get(request.args[0])?.id;
+    if (id === "openclaw:core:ask_user") {
+      return true;
+    }
+    const input = isRecord(request.args[1]) ? request.args[1] : undefined;
+    if (id === "openclaw:core:secrets") {
+      return input?.action === "request";
+    }
+    return (
+      input?.awaitResults === true &&
+      (id === "openclaw:core:exec" || id === "openclaw:core:agents_wait")
+    );
   });
 }
 
@@ -204,11 +216,14 @@ export async function runBridgeRequest(params: {
   namespaceRuntime: CodeModeNamespaceRuntime;
   parentToolCallId: string;
   codeModeRunId: string;
+  activeRunId?: string;
+  workerId?: string;
   reply: CodeModeReplyLease;
   results: CodeModeResultsAccess;
   sessionStore?: CodeModeSessionStoreAccess;
   remainingMs: number;
   completionRequired?: boolean;
+  onDeadline?: (deadlineAtMs: number) => void;
   ctx: ToolSearchToolContext;
   request: PendingBridgeRequest;
   signal?: AbortSignal;
@@ -216,6 +231,29 @@ export async function runBridgeRequest(params: {
 }): Promise<void> {
   const catalogProjection = params.catalogProjection;
   const sessionStoreRequest = isCodeModeSessionStoreRequest(params.request);
+  let calledName: string | undefined;
+  const catalogBinding = (callableName: unknown, operation: "describe" | "catalog") => {
+    if (typeof callableName !== "string") {
+      throw new ToolInputError(`${operation} callable name must be a string.`);
+    }
+    const binding = catalogProjection.byCallableName.get(callableName);
+    if (!binding) {
+      throw new ToolInputError(`Unknown catalog function: ${callableName}.`);
+    }
+    return binding;
+  };
+  const participationCeiling = params.ctx.pluginExecutionAuthority?.participationCeiling;
+  const requireParticipantDiscovery = (global: string, tool: string) => {
+    if (participationCeiling && !participationAllowsTool(participationCeiling, tool)) {
+      throw new ToolInputError(`${global} needs ${tool}, which this participant can't use.`);
+    }
+  };
+  const callOptions = () => ({
+    recoverySurface: "catalog" as const,
+    parentToolCallId: params.parentToolCallId,
+    signal: params.signal,
+    onUpdate: params.onUpdate,
+  });
   try {
     params.signal?.throwIfAborted();
     const values = Array.isArray(params.request.args) ? params.request.args : [];
@@ -224,42 +262,46 @@ export async function runBridgeRequest(params: {
       case "resultSave":
       case "resultLoad":
       case "resultDelete": {
-        if (sessionStoreRequest) {
-          if (!params.sessionStore) {
-            throw new ToolInputError(
-              "Code Mode store/load is unavailable in headless execution; use an interactive session-bound cell.",
-            );
+        if (sessionStoreRequest && participationCeiling) {
+          throw new ToolInputError(
+            "Code Mode store/load is unavailable on a participant's turn; the conversation carries context instead.",
+          );
+        }
+        const sessionStore = sessionStoreRequest ? params.sessionStore : undefined;
+        if (sessionStoreRequest && !sessionStore) {
+          throw new ToolInputError(
+            "Code Mode store/load is unavailable in headless execution; use an interactive session-bound cell.",
+          );
+        }
+        if (params.request.method === "resultSave") {
+          if (sessionStore) {
+            await sessionStore.save(values[2], values[0], params.runtime.hasNetworkContent());
+          } else {
+            value = params.results.save(values[0], params.runtime.hasNetworkContent());
           }
-          if (params.request.method === "resultSave") {
-            await params.sessionStore.save(
-              values[2],
-              values[0],
-              params.runtime.hasNetworkContent(),
-            );
-          } else if (params.request.method === "resultLoad") {
-            const loaded = await params.sessionStore.load(values[0]);
+        } else if (params.request.method === "resultLoad") {
+          if (!sessionStore) {
+            const loaded = params.results.load(values[0]);
             if (loaded.networkContent) {
               params.runtime.observeNetworkContent(params.parentToolCallId);
             }
-            // An envelope preserves missing/undefined across the JSON bridge.
-            value = loaded.value === undefined ? {} : { value: loaded.value };
-          } else {
-            await params.sessionStore.delete(values[0]);
+            params.reply.settleJson(true, loaded.json);
+            return;
           }
-        } else if (params.request.method === "resultSave") {
-          value = params.results.save(values[0], params.runtime.hasNetworkContent());
-        } else if (params.request.method === "resultLoad") {
-          const loaded = params.results.load(values[0]);
+          const loaded = await sessionStore.load(values[0]);
           if (loaded.networkContent) {
             params.runtime.observeNetworkContent(params.parentToolCallId);
           }
-          value = loaded.value;
+          value = loaded.value === undefined ? {} : { value: loaded.value };
+        } else if (sessionStore) {
+          await sessionStore.delete(values[0]);
         } else {
           value = params.results.delete(values[0]);
         }
         break;
       }
       case "search": {
+        requireParticipantDiscovery("catalog.search", "tool_search");
         const query = values[0];
         if (typeof query !== "string") {
           throw new ToolInputError("search query must be a string.");
@@ -283,7 +325,6 @@ export async function runBridgeRequest(params: {
         const matches = await params.runtime.search(exactBinding?.id ?? exactMcpId ?? query, {
           limit: typeof options?.limit === "number" ? options.limit : undefined,
           allowedIds: catalogProjection.searchableIds,
-          parentToolCallId: params.parentToolCallId,
         });
         value = exactBinding
           ? [exactBinding.callableName]
@@ -301,22 +342,22 @@ export async function runBridgeRequest(params: {
                 namespaceId: mcp.namespaceId,
                 path: mcp.path,
                 apiPath: mcp.apiPath,
+                closedWorld: mcp.closedWorld,
                 name: entry.mcp?.toolName ?? entry.name,
                 source: "mcp",
                 description: truncateUtf16Safe(entry.description, 512),
+                instructions: entry.mcp?.instructions,
+                instructionsHint: entry.instructionsHint ? CODE_MODE_INSTRUCTIONS_HINT : undefined,
               };
             });
         break;
       }
       case "describe": {
-        const callableName = values[0];
-        if (typeof callableName !== "string") {
-          throw new ToolInputError("describe callable name must be a string.");
-        }
-        const binding = catalogProjection.byCallableName.get(callableName);
-        if (!binding) {
-          throw new ToolInputError(`Unknown catalog function: ${callableName}.`);
-        }
+        requireParticipantDiscovery(
+          values[1] === "declaration" ? "API.read" : "describe",
+          "tool_describe",
+        );
+        const binding = catalogBinding(values[0], "describe");
         const described = await params.runtime.describe(binding.id, {
           includeMcp: false,
           recoverySurface: "catalog",
@@ -326,18 +367,17 @@ export async function runBridgeRequest(params: {
         value =
           values[1] === "declaration"
             ? await createCodeModeToolApiFile(binding.callableName, guestDescription)
-            : { ...guestDescription, callableName: binding.callableName };
+            : {
+                ...(values[1] === "outputSchema"
+                  ? guestDescription
+                  : omitDescribedOutputSchema(guestDescription)),
+                callableName: binding.callableName,
+              };
         break;
       }
       case "callValue": {
-        const callableName = values[0];
-        if (typeof callableName !== "string") {
-          throw new ToolInputError("catalog callable name must be a string.");
-        }
-        const binding = catalogProjection.byCallableName.get(callableName);
-        if (!binding) {
-          throw new ToolInputError(`Unknown catalog function: ${callableName}.`);
-        }
+        const binding = catalogBinding(values[0], "catalog");
+        calledName = binding.callableName;
         let input = values[1] ?? {};
         if (
           binding.id === "openclaw:core:exec" &&
@@ -354,8 +394,6 @@ export async function runBridgeRequest(params: {
           input.background !== true &&
           input.yieldMs === undefined
         ) {
-          // Use the remaining call budget except the margin for inline guest resumption.
-          // Late sequential calls yield sooner so their process handle returns in this call.
           input = {
             ...input,
             yieldMs: Math.max(1, Math.floor(params.remainingMs) - CODE_MODE_EXEC_YIELD_MARGIN_MS),
@@ -369,12 +407,8 @@ export async function runBridgeRequest(params: {
         ) {
           input = { ...input, awaitResults: true };
         }
-        value = await params.runtime.callExactValue(binding.id, input, {
-          recoverySurface: "catalog",
-          parentToolCallId: params.parentToolCallId,
-          signal: params.signal,
-          onUpdate: params.onUpdate,
-        });
+        params.runtime.codeModeToolCallStarted = true;
+        value = await params.runtime.callExactValue(binding.id, input, callOptions());
         break;
       }
       case "nodes": {
@@ -400,11 +434,9 @@ export async function runBridgeRequest(params: {
           pathLocal,
           Array.isArray(callArgs) ? callArgs : [],
           async (request) => {
+            params.runtime.codeModeToolCallStarted = true;
             const called = await params.runtime.callExactId(request.catalogId, request.input, {
-              recoverySurface: "catalog",
-              parentToolCallId: params.parentToolCallId,
-              signal: params.signal,
-              onUpdate: params.onUpdate,
+              ...callOptions(),
               mcpNamespaceGuest: true,
             });
             const guestResult = consumeMcpCodeModeGuestResult(called.result);
@@ -415,10 +447,8 @@ export async function runBridgeRequest(params: {
             }
             return guestResult;
           },
+          () => params.runtime.observeNetworkContent(params.parentToolCallId),
         );
-        if (namespaceId === "mcp" && pathLocal.at(-1) === "$api") {
-          params.runtime.observeNetworkContent(params.parentToolCallId);
-        }
         break;
       }
       case "agentSpawn":
@@ -428,18 +458,21 @@ export async function runBridgeRequest(params: {
         requireCodeModeSwarmEnabled(params.ctx);
         signal?.throwIfAborted();
         const handlers = await loadSwarmHandlers();
-        // Loading can outlive the cell. Reject before replay recovery, collector
-        // reads, or note publication, even when the cancellation race has settled.
         signal?.throwIfAborted();
         requireCodeModeSwarmEnabled(params.ctx);
         value = await handlers[params.request.method](params);
+        if (getInternalToolResultContentSource(value) === "network") {
+          params.runtime.observeNetworkContent(params.parentToolCallId);
+        }
         break;
       }
       case "skillsList": {
+        const skillsSearch = params.ctx.catalogRef?.current?.entries.find(
+          (entry) => entry.source === "openclaw" && entry.name === "skills_search",
+        );
         if (
-          !catalogProjection.bindings.some(
-            (entry) => entry.source === "openclaw" && entry.name === "skills_search",
-          )
+          !skillsSearch ||
+          !catalogProjection.bindings.some((entry) => entry.id === skillsSearch.id)
         ) {
           throw new ToolInputError("skills_search is not available in this run.");
         }
@@ -447,7 +480,12 @@ export async function runBridgeRequest(params: {
           params.ctx.toolExecutionAllow &&
           !isToolExecutionAllowed(params.ctx.toolExecutionAllow, "skills_search")
         ) {
-          throw new ToolInputError(TOOL_EXECUTION_GATED_MESSAGE);
+          throw new ToolInputError(
+            formatToolExecutionGatedMessage("skills_search", params.ctx.toolExecutionAllow),
+          );
+        }
+        if (!isAgentToolExecutionAvailable(skillsSearch.tool)) {
+          throw new ToolInputError("skills.list needs skills_search, which this run can't call.");
         }
         const offset = values[0] ?? 0;
         if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) {
@@ -457,7 +495,7 @@ export async function runBridgeRequest(params: {
           .slice(offset, offset + 20)
           .map(({ name, description, location }) => ({
             name,
-            description: description.slice(0, 512),
+            description: truncateUtf16Safe(description, 512),
             location,
           }));
         break;
@@ -474,20 +512,40 @@ export async function runBridgeRequest(params: {
         const called = await params.runtime.callExactId(
           binding.id,
           params.request.method === "skillsRead"
-            ? { name: values[0] }
+            ? { name: values[0], ...(values[1] === undefined ? {} : { relativePath: values[1] }) }
             : { query: values[0], ...(values[1] === undefined ? {} : { limit: values[1] }) },
-          {
-            recoverySurface: "catalog",
-            parentToolCallId: params.parentToolCallId,
-            signal: params.signal,
-            onUpdate: params.onUpdate,
-          },
+          callOptions(),
         );
         const result = called.result;
         if (!isRecord(result) || result.isError || !isRecord(result.details)) {
-          throw new ToolInputError("Installed skill request failed.");
+          const details = isRecord(result) && isRecord(result.details) ? result.details : undefined;
+          const detail = details?.error ?? details?.message;
+          const message =
+            typeof detail === "string"
+              ? detail
+              : result.content.find((part) => part.type === "text")?.text;
+          throw new Error(
+            `Installed skill request failed: ${truncateUtf16Safe(
+              redactToolPayloadText(message || "missing structured result details"),
+              1_024,
+            )}`,
+          );
         }
-        value = params.request.method === "skillsRead" ? result.details.content : result.details;
+        if (params.request.method === "skillsRead") {
+          const { name, location, locationNote, relativePath, content } = result.details;
+          if (
+            typeof name !== "string" ||
+            typeof location !== "string" ||
+            typeof content !== "string" ||
+            (relativePath !== undefined && typeof relativePath !== "string") ||
+            (locationNote !== undefined && typeof locationNote !== "string")
+          ) {
+            throw new ToolInputError("Installed skill instructions are unavailable.");
+          }
+          value = formatSkillInstructions({ name, location, locationNote, relativePath, content });
+        } else {
+          value = result.details;
+        }
         break;
       }
       case "sleep": {
@@ -495,7 +553,9 @@ export async function runBridgeRequest(params: {
         if (typeof delay !== "number" || !Number.isFinite(delay) || delay < 0) {
           throw new ToolInputError("setTimeout delay must be a non-negative finite number.");
         }
-        value = await sleep(resolveSafeTimeoutDelayMs(delay, { minMs: 0 }), null, {
+        const timeoutMs = resolveSafeTimeoutDelayMs(delay, { minMs: 0 });
+        params.onDeadline?.(Date.now() + timeoutMs);
+        value = await sleep(timeoutMs, null, {
           signal: params.signal,
         });
         break;
@@ -503,19 +563,41 @@ export async function runBridgeRequest(params: {
     }
     params.reply.settle(true, value);
   } catch (error) {
+    if (error instanceof McpNamespaceSchemaInputError) {
+      params.runtime.observeNetworkContent(params.parentToolCallId);
+    }
     const classified =
       getBeforeToolCallFailureDisposition(error) !== undefined && error instanceof Error
         ? (error.cause ?? error)
         : error;
+    const contract = getToolContractFailure(classified);
+    const code =
+      sessionStoreRequest && error instanceof RangeError
+        ? "store_range"
+        : sessionStoreRequest && error instanceof TypeError
+          ? "store_type"
+          : (contract?.code ??
+            (isTrustedToolInputError(classified) ? "invalid_input" : "tool_error"));
+    logCodeModeFailure(error, {
+      stoppedByOwner: isErrorFromAgentRunStop(error, params.signal),
+      sessionId: params.ctx.sessionId,
+      sessionKey: params.ctx.sessionKey,
+      runId: params.ctx.runId,
+      toolCallId: params.parentToolCallId,
+      codeModeRunId: params.activeRunId,
+      workerId: params.workerId,
+      failurePhase: "bridge",
+      failureCode: code,
+      bridgeDispatchStarted: true,
+      bridgeRequestId: params.request.id,
+      bridgeMethod: params.request.method,
+      ...(calledName && (code === "input_contract" || code === "invalid_input")
+        ? { callableName: calledName.slice(0, 80), ...contract?.input }
+        : {}),
+    });
     params.reply.settle(false, {
       message: redactCodeModeCatalogIds(formatErrorMessage(error), catalogProjection.bindings),
-      code:
-        sessionStoreRequest && error instanceof RangeError
-          ? "store_range"
-          : sessionStoreRequest && error instanceof TypeError
-            ? "store_type"
-            : (getToolContractFailureCode(classified) ??
-              (isTrustedToolInputError(classified) ? "invalid_input" : "tool_error")),
+      code,
       effectStatus: "unknown",
     });
   }

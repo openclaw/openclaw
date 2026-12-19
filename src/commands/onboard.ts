@@ -1,15 +1,11 @@
-/**
- * Top-level `openclaw onboard` command entrypoint.
- *
- * It validates global setup flags, performs optional reset handling, and then
- * routes to interactive or non-interactive onboarding.
- */
 import path from "node:path";
+import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { formatCliCommand } from "../cli/command-format.js";
-import { readConfigFileSnapshot, resolveGatewayPort } from "../config/config.js";
+import { resolveGatewayPort } from "../config/config.js";
+import { isConfigReadFailure } from "../config/io.invalid-config.js";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { isValidEnvSecretRefId } from "../config/types.secrets.js";
+import { hasConfiguredSecretInput, isValidEnvSecretRefId } from "../config/types.secrets.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { assertSupportedRuntime } from "../infra/runtime-guard.js";
 import { resolveProviderMatch } from "../plugins/provider-auth-choice-helpers.js";
@@ -17,7 +13,6 @@ import {
   type ProviderAuthChoiceMetadata,
   resolveManifestProviderAuthChoices,
 } from "../plugins/provider-auth-choices.js";
-import { normalizeTokenProviderInput } from "../plugins/provider-auth-input.js";
 import { resolveProviderInstallCatalogEntries } from "../plugins/provider-install-catalog.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
@@ -157,6 +152,7 @@ async function validateResetAuthChoice(params: {
   opts: OnboardOptions;
   runtime: RuntimeEnv;
   baseConfig: OpenClawConfig;
+  discoveryConfig: OpenClawConfig;
   workspaceDir: string;
   resetScope: ResetScope;
 }): Promise<boolean> {
@@ -199,29 +195,25 @@ async function validateResetAuthChoice(params: {
       `Auth choice "${authChoice}" was not matched to a provider setup flow. Run ${formatCliCommand("openclaw onboard")} to choose interactively.`,
     );
   }
+  const providerLookup = {
+    config: params.baseConfig,
+    workspaceDir: params.workspaceDir,
+    env: process.env,
+    includeUntrustedWorkspacePlugins: false,
+  };
   const providerAuthChoices: Array<ProviderAuthChoiceMetadata & { providerAliases?: string[] }> = [
-    ...resolveManifestProviderAuthChoices({
-      config: params.baseConfig,
-      workspaceDir: params.workspaceDir,
-      env: process.env,
-      includeUntrustedWorkspacePlugins: false,
-    }),
-    ...resolveProviderInstallCatalogEntries({
-      config: params.baseConfig,
-      workspaceDir: params.workspaceDir,
-      env: process.env,
-      includeUntrustedWorkspacePlugins: false,
-    }),
+    ...resolveManifestProviderAuthChoices(providerLookup),
+    ...resolveProviderInstallCatalogEntries(providerLookup),
   ];
   const isGenericProviderChoice = GENERIC_PROVIDER_AUTH_CHOICES.includes(authChoice);
-  const normalizedTokenProvider = normalizeTokenProviderInput(params.opts.tokenProvider);
+  const normalizedTokenProvider = normalizeOptionalLowercaseString(params.opts.tokenProvider);
   const inferredOptionKey = inferredAuthChoice?.matches[0]?.optionKey;
   const providerAuthChoice = isGenericProviderChoice
     ? providerAuthChoices.find((choice) => {
         const providerMatches = normalizedTokenProvider
-          ? normalizeTokenProviderInput(choice.providerId) === normalizedTokenProvider ||
+          ? normalizeOptionalLowercaseString(choice.providerId) === normalizedTokenProvider ||
             choice.providerAliases?.some(
-              (alias) => normalizeTokenProviderInput(alias) === normalizedTokenProvider,
+              (alias) => normalizeOptionalLowercaseString(alias) === normalizedTokenProvider,
             )
           : inferredOptionKey !== undefined && choice.optionKey === inferredOptionKey;
         const methodId = choice.methodId.toLowerCase();
@@ -281,47 +273,87 @@ async function validateResetAuthChoice(params: {
       CustomApiError,
       parseNonInteractiveCustomApiFlags,
       resolveCustomProviderId,
+      resolveCustomProviderNoAuth,
+      resolveNonInteractiveCustomApiModelIds,
     } = await import("./onboard-custom-config.js");
     try {
       const custom = parseNonInteractiveCustomApiFlags({
         baseUrl: params.opts.customBaseUrl,
         modelId: params.opts.customModelId,
         compatibility: params.opts.customCompatibility,
-        apiKey: undefined,
+        apiKey: params.opts.customApiKey,
+        noAuth: params.opts.customNoAuth,
         providerId: params.opts.customProviderId,
         supportsImageInput: params.opts.customImageInput,
       });
       const customProviderId = resolveCustomProviderId({
-        config: params.baseConfig,
+        config: params.discoveryConfig,
         baseUrl: custom.baseUrl,
         providerId: custom.providerId,
       }).providerId;
-      const customCredential = await resolveNonInteractiveCredential({
-        provider: customProviderId,
-        cfg: params.baseConfig,
-        flagValue: params.opts.customApiKey,
-        flagName: "--custom-api-key",
-        envVar: "CUSTOM_API_KEY",
-        runtime: params.runtime,
-        agentDir: target.agentDir,
-        workspaceDir: params.workspaceDir,
-        allowProfile: params.resetScope === "config",
-        required: false,
-        secretInputMode: params.opts.secretInputMode,
-        json: params.opts.json,
+      const configuredKey = params.discoveryConfig.models?.providers?.[customProviderId]?.apiKey;
+      const noAuth = resolveCustomProviderNoAuth({
+        ...custom,
+        config: params.discoveryConfig,
+        providerId: customProviderId,
+        apiKey: custom.apiKey ?? process.env.CUSTOM_API_KEY?.trim(),
       });
+      const customCredential = noAuth
+        ? undefined
+        : await resolveNonInteractiveCredential({
+            provider: customProviderId,
+            cfg: params.baseConfig,
+            flagValue: params.opts.customApiKey,
+            flagName: "--custom-api-key",
+            envVar: "CUSTOM_API_KEY",
+            runtime: params.runtime,
+            agentDir: target.agentDir,
+            workspaceDir: params.workspaceDir,
+            allowProfile:
+              params.resetScope === "config" && !hasConfiguredSecretInput(configuredKey),
+            required: false,
+            secretInputMode: params.opts.secretInputMode,
+            json: params.opts.json,
+          });
       if (params.opts.customApiKey?.trim() && !customCredential) {
         return false;
       }
+      if (
+        !custom.modelId &&
+        !noAuth &&
+        !customCredential &&
+        hasConfiguredSecretInput(configuredKey)
+      ) {
+        return reject(
+          "Reset would remove the configured discovery credential. Pass --custom-api-key or rerun without --reset.",
+        );
+      }
+      const modelIds = await resolveNonInteractiveCustomApiModelIds({
+        ...custom,
+        config: params.discoveryConfig,
+        noAuth,
+        apiKey: customCredential?.key,
+        agentDir: target.agentDir,
+      });
       applyCustomApiConfig({
         ...custom,
+        modelId: modelIds[0] ?? "",
         config: params.baseConfig,
-        apiKey: undefined,
+        noAuth,
+        apiKey: customCredential?.key,
       });
+      if (noAuth) {
+        params.opts.customNoAuth = true;
+      }
+      params.opts.customModelIds = modelIds;
+      params.opts.customProviderId = customProviderId;
     } catch (error) {
       const message =
         error instanceof CustomApiError &&
-        (error.code === "missing_required" || error.code === "invalid_compatibility")
+        (error.code === "missing_required" ||
+          error.code === "invalid_compatibility" ||
+          error.code === "no_auth_conflict" ||
+          error.code === "no_auth_unsupported")
           ? error.message
           : `Invalid custom provider config: ${formatErrorMessage(error)}`;
       return reject(message);
@@ -382,16 +414,6 @@ async function validateResetAuthChoice(params: {
   return true;
 }
 
-/**
- * Interactive onboarding defaults to guided setup. Any explicit
- * setup flag beyond this allowlist keeps the classic wizard — those flags are
- * a public automation contract and guided setup does not honor them.
- * Most false booleans mean "not passed" because the command layer normalizes
- * them with Boolean(). False-valued explicit choices preserve undefined when
- * omitted, so daemon, Tailscale-reset, and custom-model input overrides are
- * special-cased. `--modern` never reaches this dispatch; the command layer
- * routes it through the inference-gated OpenClaw.
- */
 const GUIDED_SAFE_ONBOARD_KEYS = new Set([
   "workspace",
   "acceptRisk",
@@ -417,7 +439,6 @@ function wantsClassicInteractiveSetup(opts: OnboardOptions): boolean {
   );
 }
 
-/** Runs the onboard command after normalizing legacy flags and setup mode. */
 export async function setupWizardCommand(
   opts: OnboardOptions,
   runtime: RuntimeEnv = defaultRuntime,
@@ -428,8 +449,6 @@ export async function setupWizardCommand(
     { env: process.env },
   );
   if (opts.nonInteractive && deprecated) {
-    // Non-interactive output must be deterministic; reject deprecated aliases
-    // instead of printing prompts or compatibility guidance mid-flow.
     rejectOption(opts, runtime, deprecated.nonInteractiveError);
     return;
   }
@@ -511,12 +530,10 @@ export async function setupWizardCommand(
   }
 
   if (normalizedOpts.nonInteractive && normalizedOpts.acceptRisk !== true) {
-    // Non-interactive setup can write credentials and daemon config without a
-    // prompt, so the operator must acknowledge the security docs explicitly.
     reject(
       [
         "Non-interactive setup requires explicit risk acknowledgement.",
-        "Read: https://docs.openclaw.ai/security",
+        "Read: https://docs.openclaw.ai/gateway/security",
         `Re-run with: ${formatCliCommand("openclaw onboard --non-interactive --accept-risk ...")}`,
       ].join("\n"),
     );
@@ -524,8 +541,6 @@ export async function setupWizardCommand(
   }
 
   if (!normalizedOpts.nonInteractive && !hasInteractiveOnboardingTty()) {
-    // Reset is destructive, so prove the selected interactive surface can run
-    // before reading or moving any operator state.
     reject(t("wizard.guided.ttyRequired"));
     return;
   }
@@ -536,9 +551,26 @@ export async function setupWizardCommand(
         "Windows detected - OpenClaw runs great on WSL2!",
         "Native Windows might be trickier.",
         "Quick setup: wsl --install (one command, one reboot)",
-        "Guide: https://docs.openclaw.ai/windows",
+        "Guide: https://docs.openclaw.ai/platforms/windows",
       ].join("\n"),
     );
+  }
+
+  if (
+    normalizedOpts.nonInteractive &&
+    (normalizedOpts.mode ?? "local") === "local" &&
+    normalizedOpts.installDaemon === true &&
+    process.platform === "linux"
+  ) {
+    const { isSystemdUserServiceAvailable } = await import("../daemon/systemd.js");
+    if (!(await isSystemdUserServiceAvailable())) {
+      reject(
+        "Cannot install the Gateway service: systemd user services are unavailable. " +
+          "Rerun with --skip-daemon for setup without a background service, " +
+          "or retry from a working user-systemd session.",
+      );
+      return;
+    }
   }
 
   const runSetup = normalizedOpts.nonInteractive
@@ -549,30 +581,35 @@ export async function setupWizardCommand(
 
   const runSetupAfterOptionalReset = async () => {
     if (normalizedOpts.reset) {
-      const snapshot = await readConfigFileSnapshot();
-      const baseConfig = snapshot.sourceConfig ?? (snapshot.valid ? snapshot.config : {});
+      const [{ readConfigSnapshotBeforeEngineSelection }, { resolveDatabaseFamilyEngines }] =
+        await Promise.all([
+          import("../config/io.factory.js"),
+          import("../infra/database-engine/registry.js"),
+        ]);
+      const snapshot = await readConfigSnapshotBeforeEngineSelection(process.env, {
+        isolateEnv: false,
+      });
       const resetScope: ResetScope = normalizedOpts.resetScope ?? "config+creds+sessions";
-      // Every reset scope removes the config file. Validate setup against the
-      // empty config and requested/default workspace that dispatch will see.
+      if (
+        isConfigReadFailure(snapshot) ||
+        snapshot.issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID")
+      ) {
+        reject(
+          "Cannot determine the source database from an unreadable config. Repair the config before using onboard --reset. For a file-only reset without onboarding, use openclaw reset --scope config.",
+        );
+        return;
+      }
+      if (Object.values(resolveDatabaseFamilyEngines(snapshot.config)).includes("postgres")) {
+        reject(
+          "Onboarding reset retains database state and cannot discard its PostgreSQL routing. Rerun without --reset, or use openclaw database port --to sqlite before resetting.",
+        );
+        return;
+      }
+      const baseConfig = snapshot.sourceConfig ?? (snapshot.valid ? snapshot.config : {});
       const setupBaseConfig: OpenClawConfig = {};
       const setupWorkspaceDir = resolveUserPath(normalizedOpts.workspace ?? DEFAULT_WORKSPACE);
       const configuredWorkspace: unknown =
         normalizedOpts.workspace ?? baseConfig.agents?.defaults?.workspace;
-      if (
-        resetScope === "full" &&
-        normalizedOpts.workspace === undefined &&
-        snapshot.exists &&
-        !snapshot.valid &&
-        // A snapshot always carries a sourceConfig object (empty on failure), so
-        // only readError distinguishes "config could not be read" from "config
-        // parsed but configures no workspace", where the default is correct.
-        snapshot.readError !== undefined
-      ) {
-        reject(
-          "Cannot determine the configured workspace from an unreadable config. Pass --workspace with the workspace to remove, or use a narrower --reset-scope.",
-        );
-        return;
-      }
       if (
         resetScope === "full" &&
         configuredWorkspace !== undefined &&
@@ -583,8 +620,6 @@ export async function setupWizardCommand(
         );
         return;
       }
-      // Non-full scopes never touch the workspace, so the fallback is only an
-      // inert handleReset argument when an invalid config contains bad data.
       const workspaceDir = resolveUserPath(
         typeof configuredWorkspace === "string" && configuredWorkspace.trim()
           ? configuredWorkspace
@@ -595,6 +630,7 @@ export async function setupWizardCommand(
           opts: normalizedOpts,
           runtime,
           baseConfig: setupBaseConfig,
+          discoveryConfig: baseConfig,
           workspaceDir: setupWorkspaceDir,
           resetScope,
         }))
@@ -624,9 +660,9 @@ export async function setupWizardCommand(
         );
         return;
       }
-      // Reset is deliberately the final pre-dispatch step: no rejectable option
-      // checks may run after user state has moved to Trash.
       await handleReset(resetScope, workspaceDir, runtime);
+      const { prepareCliDatabaseEngine } = await import("../cli/database-engine-selection.js");
+      await prepareCliDatabaseEngine(["node", "openclaw", "onboard"]);
     }
 
     await runSetup(normalizedOpts, runtime);

@@ -1,7 +1,9 @@
 package ai.openclaw.app.wear
 
-import ai.openclaw.app.node.asStringOrNull
+import ai.openclaw.app.asStringOrNull
 import ai.openclaw.app.node.parseJsonParamsObject
+import ai.openclaw.app.voice.RealtimeAgentConsult
+import ai.openclaw.app.voice.RealtimeAgentConsultPhase
 import ai.openclaw.app.voice.RealtimeAgentCoordinator
 import ai.openclaw.app.voice.RealtimeAgentSession
 import ai.openclaw.app.voice.requestPhoneRealtimeSessionWithLanguageFallback
@@ -51,28 +53,11 @@ private data class WearRealtimeAttemptKey(
   val attemptId: String,
 )
 
-internal fun chunkWearRealtimeOutput(
-  payload: ByteArray,
-  maxFrameBytes: Int = WearProtocol.MAX_REALTIME_AUDIO_FRAME_BYTES,
-): List<ByteArray> {
-  require(maxFrameBytes > 0 && maxFrameBytes % PCM_16_BYTES == 0)
-  require(payload.size % PCM_16_BYTES == 0)
-  return buildList {
-    var offset = 0
-    while (offset < payload.size) {
-      val end = minOf(offset + maxFrameBytes, payload.size)
-      add(payload.copyOfRange(offset, end))
-      offset = end
-    }
-  }
-}
-
 internal fun advanceWearRealtimePlaybackDeadline(
   currentEndsAtMillis: Long,
   deliveredAtMillis: Long,
   audioByteCount: Int,
 ): Long {
-  require(audioByteCount >= 0 && audioByteCount % PCM_16_BYTES == 0)
   val sampleCount = audioByteCount / PCM_16_BYTES
   val durationMillis =
     (
@@ -125,26 +110,17 @@ internal class WearRealtimeTalkController(
   private var eventDispatchScope: CoroutineScope? = null
 
   private var playbackEndsAtMillis = 0L
+  private var progress = WearRealtimeTalkProgress()
 
   // The relay owns full text; the public snapshot is only its bounded wire projection.
   private var conversation = emptyList<WearRealtimeTalkEntry>()
-  private var userEntryId: String? = null
-  private var assistantEntryId: String? = null
+  private val streamingEntryIds = mutableMapOf<WearRealtimeTalkRole, String>()
   private val realtimeAgentCoordinator =
     RealtimeAgentCoordinator(
       parentScope = scope,
       requestGateway = requestGateway,
-      onWorking = { activeSession ->
-        synchronized(lifecycleStateLock) {
-          if (sessionId == activeSession.relaySessionId) {
-            updateActiveState(
-              status = WearRealtimeTalkStatus.THINKING,
-              statusText = "Agent working",
-            )
-          }
-        }
-      },
       onError = { _, message -> Log.w(TAG, message) },
+      onConsult = ::handleConsultPhase,
     )
 
   suspend fun start(
@@ -154,7 +130,6 @@ internal class WearRealtimeTalkController(
     onSessionActivated: () -> Unit = {},
   ): Boolean =
     lifecycleMutex.withLock {
-      var existingSession = false
       val startGeneration =
         synchronized(lifecycleStateLock) {
           if (!isConnected()) return@withLock false
@@ -165,24 +140,19 @@ internal class WearRealtimeTalkController(
             if (activeOwner != owner || ownerSessionKey != sessionKey) {
               return@withLock false
             }
-            existingSession = true
-            return@synchronized lifecycleGeneration.get()
+            return@synchronized null
           }
 
           conversation = emptyList()
-          userEntryId = null
-          assistantEntryId = null
+          streamingEntryIds.clear()
           _snapshot.value = WearRealtimeTalkSnapshot()
           activeOwner = owner
           ownerSessionKey = sessionKey
           val generation = lifecycleGeneration.get()
-          updateActiveState(
-            status = WearRealtimeTalkStatus.CONNECTING,
-            statusText = "Connecting…",
-          )
+          updateProgress { WearRealtimeTalkProgress(connecting = true) }
           generation
         }
-      if (existingSession) {
+      if (startGeneration == null) {
         onSessionActivated()
         return@withLock true
       }
@@ -244,10 +214,7 @@ internal class WearRealtimeTalkController(
             eventDispatchScope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
             startOutputLoop(owner, createdSessionId)
             startAppendLoop(owner, createdSessionId)
-            updateActiveState(
-              status = WearRealtimeTalkStatus.LISTENING,
-              statusText = "Listening",
-            )
+            updateProgress { WearRealtimeTalkProgress() }
             true
           }
         }
@@ -335,17 +302,10 @@ internal class WearRealtimeTalkController(
     owner: WearRealtimeAttemptOwner,
     payload: ByteArray,
   ) {
-    if (
-      payload.isEmpty() ||
-      payload.size > WearProtocol.MAX_REALTIME_AUDIO_FRAME_BYTES ||
-      activeOwner != owner ||
-      sessionId == null ||
-      _snapshot.value.speaking
-    ) {
-      return
-    }
     val activeSessionId = sessionId ?: return
-    if (audioFrames?.trySend(payload.copyOf())?.isSuccess != true) {
+    if (activeOwner != owner || _snapshot.value.speaking) return
+    // The channel reader transfers a freshly allocated, validated PCM frame.
+    if (audioFrames?.trySend(payload)?.isSuccess != true) {
       fail(
         "Watch audio input is unavailable",
         expectedOwner = owner,
@@ -360,7 +320,14 @@ internal class WearRealtimeTalkController(
   ) {
     val obj = parseJsonParamsObject(payloadJson) ?: return
     if (event == "chat") {
-      handleChatEvent(obj)
+      val runId = obj["runId"].asStringOrNull() ?: return
+      val state = obj["state"].asStringOrNull() ?: return
+      realtimeAgentCoordinator.handleChatEvent(
+        sessionKey = obj["sessionKey"].asStringOrNull(),
+        runId = runId,
+        state = state,
+        message = obj["message"],
+      )
       return
     }
     if (event != "talk.event") return
@@ -377,19 +344,21 @@ internal class WearRealtimeTalkController(
         owner to currentSessionId
       }
 
+    val talkEvent = obj["talkEvent"] as? JsonObject
+    val turnId = talkEvent?.get("turnId").asStringOrNull()
     when (obj["type"].asStringOrNull()) {
-      "ready", "inputAudio" -> {
-        updateActiveStateIfCurrent(
-          owner = owner,
-          sessionId = currentSessionId,
-          status = WearRealtimeTalkStatus.LISTENING,
-          statusText = "Listening",
-        )
+      "ready" -> {
+        updateProgressIfCurrent(owner, currentSessionId, WearRealtimeTalkProgress::providerReady)
+      }
+
+      "responseStarted" -> {
+        val responseTurnId = obj["turnId"].asStringOrNull() ?: return
+        updateProgressIfCurrent(owner, currentSessionId) { it.responseStarted(responseTurnId) }
       }
 
       "audio" -> {
         val encoded = obj["audioBase64"].asStringOrNull() ?: return
-        if (encoded.length > OUTPUT_QUEUE_BASE64_CHAR_CAPACITY) {
+        if (encoded.length > OUTPUT_AUDIO_BASE64_CHAR_CAPACITY) {
           fail(
             "Watch audio output exceeds the relay buffer",
             expectedOwner = owner,
@@ -406,19 +375,33 @@ internal class WearRealtimeTalkController(
           fail("Invalid Watch audio frame", expectedOwner = owner, expectedSessionId = currentSessionId)
           return
         }
-        if (!enqueueOutput(owner, currentSessionId, bytes)) {
+        if (bytes.size > OUTPUT_AUDIO_BYTE_CAPACITY) {
+          failOutputLink(owner, currentSessionId)
           return
         }
-        updateActiveStateIfCurrent(
-          owner = owner,
-          sessionId = currentSessionId,
-          status = WearRealtimeTalkStatus.SPEAKING,
-          statusText = "Speaking…",
-        )
+        val queued =
+          synchronized(lifecycleStateLock) {
+            if (!isCurrent(owner, currentSessionId)) return
+            offerOutput(bytes).also { accepted ->
+              if (accepted) updateProgress { it.outputQueued(turnId) }
+            }
+          }
+        if (!queued) failOutputLink(owner, currentSessionId)
+      }
+
+      "audioDone" -> {
+        updateProgressIfCurrent(owner, currentSessionId) { it.replyEnded(turnId, completed = talkEvent?.get("type").asStringOrNull() == "turn.ended") }
       }
 
       "clear" -> {
-        enqueueOutput(owner, currentSessionId, null)
+        val turnCancelled = talkEvent?.get("type").asStringOrNull() == "turn.cancelled"
+        val queued =
+          synchronized(lifecycleStateLock) {
+            if (!isCurrent(owner, currentSessionId)) return
+            updateProgress { it.outputCleared(turnCancelled, turnId) }
+            offerOutput(null)
+          }
+        if (!queued) failOutputLink(owner, currentSessionId)
       }
 
       "mark" -> {
@@ -432,6 +415,17 @@ internal class WearRealtimeTalkController(
 
       "toolCall" -> {
         handleToolCallEvent(owner, currentSessionId, obj)
+      }
+
+      "toolCallCancelled" -> {
+        val callId = obj["callId"].asStringOrNull() ?: return
+        updateProgressIfCurrent(owner, currentSessionId) { it.consultCancelled(callId) }
+      }
+
+      "toolResult" -> {
+        val callId = obj["callId"].asStringOrNull() ?: return
+        if (talkEvent?.get("final").asBooleanOrNull() != true) return
+        updateProgressIfCurrent(owner, currentSessionId) { it.consultResultDelivered(callId, turnId) }
       }
 
       "error" -> {
@@ -481,20 +475,16 @@ internal class WearRealtimeTalkController(
       if (!isCurrent(owner, activeSessionId)) return
       val text = obj["text"].asStringOrNull()?.takeIf(String::isNotBlank) ?: return
       val final = obj["final"].asBooleanOrNull() == true
-      when (obj["role"].asStringOrNull()) {
-        "user" -> {
-          upsertConversation(WearRealtimeTalkRole.USER, text, final)
-          if (final) {
-            updateActiveState(
-              status = WearRealtimeTalkStatus.THINKING,
-              statusText = "Agent working",
-            )
-          }
+      val role =
+        when (obj["role"].asStringOrNull()) {
+          "user" -> WearRealtimeTalkRole.USER
+          "assistant" -> WearRealtimeTalkRole.ASSISTANT
+          else -> return
         }
-
-        "assistant" -> {
-          upsertConversation(WearRealtimeTalkRole.ASSISTANT, text, final)
-        }
+      val preview = upsertConversation(role, text, final)
+      val transcriptTurnId = (obj["talkEvent"] as? JsonObject)?.get("turnId").asStringOrNull()
+      updateProgress(preview) {
+        if (role == WearRealtimeTalkRole.USER && final) it.userTranscriptFinalized(transcriptTurnId) else it
       }
     }
   }
@@ -517,16 +507,20 @@ internal class WearRealtimeTalkController(
     }
   }
 
-  private fun handleChatEvent(obj: JsonObject) {
-    val runId = obj["runId"].asStringOrNull() ?: return
-    val state = obj["state"].asStringOrNull() ?: return
-    val eventSessionKey = obj["sessionKey"].asStringOrNull()
-    realtimeAgentCoordinator.handleChatEvent(
-      sessionKey = eventSessionKey,
-      runId = runId,
-      state = state,
-      message = obj["message"],
-    )
+  private fun handleConsultPhase(
+    consult: RealtimeAgentConsult,
+    phase: RealtimeAgentConsultPhase,
+  ) {
+    synchronized(lifecycleStateLock) {
+      if (sessionId != consult.session.relaySessionId) return
+      updateProgress {
+        when (phase) {
+          RealtimeAgentConsultPhase.Opened -> it.consultOpened(consult)
+          RealtimeAgentConsultPhase.AnswerSubmitting -> it.consultAnswerSubmitting(consult)
+          RealtimeAgentConsultPhase.Closed -> it.consultClosed(consult)
+        }
+      }
+    }
   }
 
   private fun startOutputLoop(
@@ -549,24 +543,20 @@ internal class WearRealtimeTalkController(
               sendWatchFrame(owner, WearRealtimeAudioFrameType.CLEAR_OUTPUT, byteArrayOf())
               delivered = isCurrentOutput(owner, activeSessionId)
             } else {
-              delivered = true
-              for (chunk in chunkWearRealtimeOutput(audio)) {
-                if (!isCurrentOutput(owner, activeSessionId)) {
-                  delivered = false
-                  break
+              delivered =
+                (audio.indices step WearProtocol.MAX_REALTIME_AUDIO_FRAME_BYTES).all { offset ->
+                  if (!isCurrentOutput(owner, activeSessionId)) return@all false
+                  val chunk = audio.copyOfRange(offset, minOf(offset + WearProtocol.MAX_REALTIME_AUDIO_FRAME_BYTES, audio.size))
+                  sendWatchFrame(owner, WearRealtimeAudioFrameType.OUTPUT_PCM, chunk)
+                  if (!isCurrentOutput(owner, activeSessionId)) return@all false
+                  playbackEndsAtMillis =
+                    advanceWearRealtimePlaybackDeadline(
+                      currentEndsAtMillis = playbackEndsAtMillis,
+                      deliveredAtMillis = SystemClock.elapsedRealtime(),
+                      audioByteCount = chunk.size,
+                    )
+                  true
                 }
-                sendWatchFrame(owner, WearRealtimeAudioFrameType.OUTPUT_PCM, chunk)
-                if (!isCurrentOutput(owner, activeSessionId)) {
-                  delivered = false
-                  break
-                }
-                playbackEndsAtMillis =
-                  advanceWearRealtimePlaybackDeadline(
-                    currentEndsAtMillis = playbackEndsAtMillis,
-                    deliveredAtMillis = SystemClock.elapsedRealtime(),
-                    audioByteCount = chunk.size,
-                  )
-              }
               if (!isCurrentOutput(owner, activeSessionId)) {
                 delivered = false
               }
@@ -593,12 +583,7 @@ internal class WearRealtimeTalkController(
           } else {
             playbackEndsAtMillis = 0L
             playbackIdleJob?.cancel()
-            updateActiveStateIfCurrent(
-              owner = owner,
-              sessionId = activeSessionId,
-              status = WearRealtimeTalkStatus.LISTENING,
-              statusText = "Listening",
-            )
+            settleOutputIfDrained(owner, activeSessionId)
           }
         }
       }
@@ -612,32 +597,36 @@ internal class WearRealtimeTalkController(
       sessionId == activeSessionId &&
       activeOwner == owner
 
-  private fun enqueueOutput(
-    owner: WearRealtimeAttemptOwner,
-    activeSessionId: String,
-    audio: ByteArray?,
-  ): Boolean {
-    val accepted =
-      synchronized(outputQueueLock) {
-        if (!isCurrent(owner, activeSessionId)) return@synchronized false
-        val queue = outputQueue ?: return@synchronized false
-        val audioBytes = audio?.size ?: 0
-        if (audioBytes > OUTPUT_QUEUE_BYTE_CAPACITY - queue.retainedAudioBytes) {
-          return@synchronized false
-        }
-        queue.retainedAudioBytes += audioBytes
-        queue.messages.trySend(audio).isSuccess.also { sent ->
-          if (!sent) queue.retainedAudioBytes -= audioBytes
+  private fun offerOutput(audio: ByteArray?): Boolean =
+    synchronized(outputQueueLock) {
+      val queue = outputQueue ?: return@synchronized false
+      val audioBytes = audio?.size ?: 0
+      if (audio == null) {
+        while (true) {
+          val dropped = queue.messages.tryReceive()
+          if (!dropped.isSuccess) break
+          val droppedBytes = dropped.getOrNull()?.size ?: 0
+          queue.retainedAudioBytes = (queue.retainedAudioBytes - droppedBytes).coerceAtLeast(0)
         }
       }
-    if (!accepted) {
-      fail(
-        "Watch audio link is unavailable",
-        expectedOwner = owner,
-        expectedSessionId = activeSessionId,
-      )
+      if (audioBytes > OUTPUT_QUEUE_BYTE_CAPACITY - queue.retainedAudioBytes) {
+        return@synchronized false
+      }
+      queue.retainedAudioBytes += audioBytes
+      queue.messages.trySend(audio).isSuccess.also { sent ->
+        if (!sent) queue.retainedAudioBytes -= audioBytes
+      }
     }
-    return accepted
+
+  private fun failOutputLink(
+    owner: WearRealtimeAttemptOwner,
+    activeSessionId: String,
+  ) {
+    fail(
+      "Watch audio link is unavailable",
+      expectedOwner = owner,
+      expectedSessionId = activeSessionId,
+    )
   }
 
   private fun startAppendLoop(
@@ -692,17 +681,22 @@ internal class WearRealtimeTalkController(
     playbackIdleJob?.cancel()
     playbackIdleJob =
       scope.launch {
-        while (SystemClock.elapsedRealtime() < playbackEndsAtMillis) {
+        while (!settleOutputIfDrained(owner, activeSessionId)) {
           delay(20L)
         }
-        updateActiveStateIfCurrent(
-          owner = owner,
-          sessionId = activeSessionId,
-          status = WearRealtimeTalkStatus.LISTENING,
-          statusText = "Listening",
-        )
       }
   }
+
+  private fun settleOutputIfDrained(
+    owner: WearRealtimeAttemptOwner,
+    activeSessionId: String,
+  ): Boolean =
+    synchronized(lifecycleStateLock) {
+      if (!isCurrent(owner, activeSessionId)) return true
+      val drained = SystemClock.elapsedRealtime() >= playbackEndsAtMillis
+      if (drained) updateProgress { it.outputDrained() }
+      drained
+    }
 
   fun readReply(
     nodeId: String,
@@ -726,14 +720,9 @@ internal class WearRealtimeTalkController(
     role: WearRealtimeTalkRole,
     text: String,
     final: Boolean,
-  ) {
-    val currentId =
-      when (role) {
-        WearRealtimeTalkRole.USER -> userEntryId
-        WearRealtimeTalkRole.ASSISTANT -> assistantEntryId
-      }
+  ): List<WearRealtimeTalkEntry> {
     val entries = conversation.toMutableList()
-    val entryId = currentId ?: UUID.randomUUID().toString()
+    val entryId = streamingEntryIds[role] ?: UUID.randomUUID().toString()
     val index = entries.indexOfFirst { entry -> entry.id == entryId }
     val entry =
       WearRealtimeTalkEntry(
@@ -750,10 +739,7 @@ internal class WearRealtimeTalkController(
     } else {
       entries += entry
     }
-    when (role) {
-      WearRealtimeTalkRole.USER -> userEntryId = if (final) null else entryId
-      WearRealtimeTalkRole.ASSISTANT -> assistantEntryId = if (final) null else entryId
-    }
+    if (final) streamingEntryIds.remove(role) else streamingEntryIds[role] = entryId
     conversation = entries.takeLast(MAX_CONVERSATION_ENTRIES)
     // Keep the existing count bound and at most two full maximum-sized replies in RAM.
     var remaining = WearReplyText.MAX_TEXT_LENGTH * 2
@@ -768,42 +754,39 @@ internal class WearRealtimeTalkController(
             item.copy(text = WearReplyText.preview(item.text), textTruncated = true, fullTextAvailable = false)
           }
         }.asReversed()
-    setSnapshot(
-      _snapshot.value.copy(
-        conversation =
-          conversation.map { item ->
-            val preview = WearReplyText.preview(item.text)
-            item.copy(text = preview, textTruncated = item.textTruncated || preview != item.text)
-          },
-      ),
-    )
+    return conversation.map { item ->
+      val preview = WearReplyText.preview(item.text)
+      item.copy(text = preview, textTruncated = item.textTruncated || preview != item.text)
+    }
   }
 
-  private fun updateActiveState(
-    status: WearRealtimeTalkStatus,
-    statusText: String,
+  private fun updateProgress(
+    entries: List<WearRealtimeTalkEntry> = _snapshot.value.conversation,
+    transform: (WearRealtimeTalkProgress) -> WearRealtimeTalkProgress,
   ) {
+    progress = transform(progress)
+    val state = deriveWatchStatus(progress)
     setSnapshot(
       _snapshot.value.copy(
         active = true,
-        listening = status == WearRealtimeTalkStatus.LISTENING,
-        speaking = status == WearRealtimeTalkStatus.SPEAKING,
-        status = status,
-        statusText = statusText,
+        conversation = entries,
+        listening = state == ActiveTalkState.Listening,
+        speaking = state == ActiveTalkState.Speaking,
+        status = state.status,
+        statusText = state.text,
         attemptId = activeOwner?.attemptId,
       ),
     )
   }
 
-  private fun updateActiveStateIfCurrent(
+  private fun updateProgressIfCurrent(
     owner: WearRealtimeAttemptOwner,
     sessionId: String,
-    status: WearRealtimeTalkStatus,
-    statusText: String,
+    transform: (WearRealtimeTalkProgress) -> WearRealtimeTalkProgress,
   ) {
     synchronized(lifecycleStateLock) {
       if (!isCurrent(owner, sessionId)) return
-      updateActiveState(status, statusText)
+      updateProgress(transform = transform)
     }
   }
 
@@ -814,19 +797,18 @@ internal class WearRealtimeTalkController(
 
   private fun fail(
     message: String,
-    expectedOwner: WearRealtimeAttemptOwner? = null,
+    expectedOwner: WearRealtimeAttemptOwner,
     expectedSessionId: String? = null,
   ) {
-    var closingSession: String? = null
-    val closingOwner =
+    val (closingOwner, closingSession) =
       synchronized(lifecycleStateLock) {
         // Transport callbacks and non-cancellable I/O can outlive their relay.
         // Only that relay may own teardown, or a late error can stop its replacement.
-        if (expectedOwner != null && activeOwner != expectedOwner) return
+        if (activeOwner != expectedOwner) return
         if (expectedSessionId != null && sessionId != expectedSessionId) return
         Log.w(TAG, message)
         val currentOwner = activeOwner
-        closingSession = sessionId
+        val closingSession = sessionId
         realtimeAgentCoordinator.resetTransport()
         setSnapshot(
           _snapshot.value.copy(
@@ -840,7 +822,7 @@ internal class WearRealtimeTalkController(
         )
         closeTransportLocked()
         conversation = emptyList()
-        currentOwner
+        currentOwner to closingSession
       }
     closingSession?.let { session ->
       scope.launch { runCatching { closeGatewaySession(session) } }
@@ -871,19 +853,20 @@ internal class WearRealtimeTalkController(
     playbackIdleJob?.cancel()
     playbackIdleJob = null
     playbackEndsAtMillis = 0L
+    progress = WearRealtimeTalkProgress()
   }
 
   private fun resetLocked() {
     val closingAttemptId = activeOwner?.attemptId
     realtimeAgentCoordinator.resetTransport()
     closeTransportLocked()
-    userEntryId = null
-    assistantEntryId = null
+    streamingEntryIds.clear()
     conversation = emptyList()
     setSnapshot(WearRealtimeTalkSnapshot(attemptId = closingAttemptId))
   }
 
   private fun setSnapshot(snapshot: WearRealtimeTalkSnapshot) {
+    if (_snapshot.value == snapshot) return
     _snapshot.value = snapshot
     onSnapshot(snapshot)
   }
@@ -894,9 +877,11 @@ internal class WearRealtimeTalkController(
     const val MAX_CANCELED_ATTEMPTS = 32
     const val MAX_STATUS_LENGTH = 160
     const val INPUT_QUEUE_CAPACITY = 64
-    const val OUTPUT_QUEUE_CAPACITY = 64
-    const val OUTPUT_QUEUE_BYTE_CAPACITY = WearProtocol.MAX_REALTIME_AUDIO_FRAME_BYTES * 128
-    const val OUTPUT_QUEUE_BASE64_CHAR_CAPACITY = (OUTPUT_QUEUE_BYTE_CAPACITY + 2) / 3 * 4
+    const val OUTPUT_QUEUE_BYTE_CAPACITY = 12 * 1024 * 1024
+    const val RELAY_FRAME_BYTES = WearProtocol.REALTIME_AUDIO_SAMPLE_RATE_HZ * PCM_16_BYTES * 20 / 1000
+    const val OUTPUT_QUEUE_CAPACITY = OUTPUT_QUEUE_BYTE_CAPACITY / RELAY_FRAME_BYTES * 2
+    const val OUTPUT_AUDIO_BYTE_CAPACITY = WearProtocol.MAX_REALTIME_AUDIO_FRAME_BYTES * 128
+    const val OUTPUT_AUDIO_BASE64_CHAR_CAPACITY = (OUTPUT_AUDIO_BYTE_CAPACITY + 2) / 3 * 4
     const val SESSION_CREATE_TIMEOUT_MILLIS = 15_000L
   }
 }

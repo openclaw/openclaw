@@ -4,7 +4,6 @@ import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 const standaloneKinds = {
   "catalog-page.worker.js": "catalog",
   "code-mode.worker.js": "codeMode",
-  "compaction-planning.worker.js": "compaction",
   "disk-budget.worker.js": "diskBudget",
   "document-extractor.worker.js": "document",
   "manager-index.worker.js": "memoryIndex",
@@ -33,7 +32,6 @@ const kinds = new Map<string, WorkerRequestKind>([
   ...Object.entries(standaloneKinds),
 ]);
 
-/** SDK callers may supply their own workers; never publish arbitrary paths as labels. */
 export function workerRequestKind(url: URL): WorkerRequestKind {
   return kinds.get(basename(url.pathname).replace(/\.(?:ts|mjs)$/, ".js")) ?? "extension";
 }

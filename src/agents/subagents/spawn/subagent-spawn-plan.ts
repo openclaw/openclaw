@@ -1,19 +1,18 @@
 import { resolveNonNegativeIntegerOption } from "@openclaw/normalization-core/number-coercion";
+import type { CyberAccessProgram } from "../../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { formatThinkingLevels } from "../../../auto-reply/thinking.js";
 import type { InternalSessionEntry } from "../../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { FastMode } from "../../../shared/fast-mode.js";
 import type { ResolvedAgentConfig } from "../../agent-scope-config.js";
-import {
-  modelFallbackOverrideFromAvailability,
-  resolveModelFallbackAvailability,
-} from "../../agent-scope.js";
 import { splitTrailingAuthProfile } from "../../model-ref-profile.js";
+import { resolveAutomaticSpawnFallbacks } from "../../model-selection-config.js";
 import {
   type ModelRef,
   resolveSubagentConfiguredModelSelection,
   resolveSubagentSpawnModelSelection,
 } from "../../model-selection.js";
+import { buildThinkingCatalog } from "../../model-thinking-default-core.js";
 import { supportsModelTools } from "../../model-tool-support.js";
 import { summarizeSpawnError } from "../../spawn-pipeline.js";
 import { resolveSubagentThinkingOverride } from "./subagent-spawn-thinking.js";
@@ -39,7 +38,7 @@ export function resolveConfiguredSubagentRunTimeoutSeconds(params: {
 }) {
   return resolveNonNegativeIntegerOption(
     params.runTimeoutSeconds,
-    resolveNonNegativeIntegerOption(params.cfg?.agents?.defaults?.subagents?.runTimeoutSeconds, 0),
+    resolveNonNegativeIntegerOption(params.cfg.agents?.defaults?.subagents?.runTimeoutSeconds, 0),
   );
 }
 
@@ -51,8 +50,10 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
   modelOverride?: string;
   thinkingOverrideRaw?: string;
   callerThinkingRaw?: string;
+  callerThinkingExplicit?: boolean;
   inheritedModel?: ModelRef;
   fastMode?: FastMode;
+  cyberAccessProgram?: CyberAccessProgram;
   workspaceDir?: string;
   requiresTools?: boolean;
 }) {
@@ -66,17 +67,15 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
   const { model: requestedModel, profile: authProfileId } =
     splitTrailingAuthProfile(rawResolvedModel);
 
-  const thinkingPlan = resolveSubagentThinkingOverride({
-    cfg: params.cfg,
-    requesterAgentConfig: params.requesterAgentConfig,
-    targetAgentConfig: params.targetAgentConfig,
-    thinkingOverrideRaw: params.thinkingOverrideRaw,
-    callerThinkingRaw: params.callerThinkingRaw,
-  });
+  const thinkingPlan = resolveSubagentThinkingOverride(params);
   if (thinkingPlan.status === "error") {
     const { provider, model } = splitModelRef(requestedModel);
-    // The hint is provider/model-specific because valid thinking levels vary by backend.
-    const hint = formatThinkingLevels(provider, model);
+    const hint = formatThinkingLevels(
+      provider,
+      model,
+      ", ",
+      buildThinkingCatalog({ cfg: params.cfg, provider, model }),
+    );
     return {
       status: "error" as const,
       resolvedModel: requestedModel,
@@ -96,15 +95,7 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
       ...(inheritedModel ? { resolvedRef: inheritedModel } : {}),
       ...(modelOverrideSource === "auto"
         ? {
-            fallbacks: modelFallbackOverrideFromAvailability(
-              resolveModelFallbackAvailability({
-                cfg: params.cfg,
-                agentId: params.targetAgentId,
-                hasSessionModelOverride: true,
-                modelOverrideSource: "auto",
-                subagentSpawnLineage: true,
-              }),
-            ),
+            fallbacks: resolveAutomaticSpawnFallbacks(params.cfg, params.targetAgentId),
           }
         : {}),
     });
@@ -147,7 +138,6 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
     modelRef: choice.ref,
     ...(inheritedModel ? { inheritedModel: choice.ref } : {}),
     modelApplied: true,
-    thinkingOverride: thinkingPlan.thinkingOverride,
     initialSessionPatch: {
       model: choice.ref.model,
       modelProvider: choice.ref.provider,
@@ -157,8 +147,6 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
       modelOverrideSource,
       ...(modelOrigin
         ? {
-            // Selected child models are session overrides, not legacy fallback residue.
-            // Self-origin metadata keeps cleanup from discarding them before first use.
             modelOverrideFallbackOriginProvider: modelOrigin.provider,
             modelOverrideFallbackOriginModel: modelOrigin.model,
           }
@@ -171,6 +159,9 @@ export async function resolveSubagentModelAndThinkingPlan(params: {
         : {}),
       ...thinkingPlan.initialSessionPatch,
       ...(params.fastMode !== undefined ? { fastMode: params.fastMode } : {}),
+      ...(params.cyberAccessProgram !== undefined
+        ? { cyberAccessProgram: params.cyberAccessProgram }
+        : {}),
     } satisfies Partial<InternalSessionEntry>,
   };
 }

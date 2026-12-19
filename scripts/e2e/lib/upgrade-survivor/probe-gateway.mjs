@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Probes gateway state for upgrade-survivor E2E scenarios.
 import { readBoundedResponseText } from "../../../lib/bounded-response.mjs";
 import { writeJson } from "../fixtures/common.mjs";
 
@@ -76,13 +75,16 @@ const timeoutMs = readStrictInteger({ ...timeoutOption, allowZero: true });
 const attemptTimeoutMs = readStrictInteger(attemptTimeoutOption);
 const maxBodyBytes = readStrictInteger(maxBodyOption);
 const url = new URL(probePath, baseUrl).toString();
-if (expectKind !== "live" && expectKind !== "ready") {
+if (expectKind !== "live" && expectKind !== "ready" && expectKind !== "started") {
   throw new Error(`unknown probe expectation: ${expectKind}`);
 }
 
 function matchesExpectation(body) {
   if (expectKind === "live") {
     return body?.ok === true && body?.status === "live";
+  }
+  if (expectKind === "started") {
+    return body?.ok === true && body?.status === "started";
   }
   return body?.ready === true;
 }

@@ -1,15 +1,13 @@
 import { ensureRecord, type LegacyConfigMigrationSpec } from "../../../config/legacy.shared.js";
 import { mergeMissing } from "../../../config/merge-missing.js";
 import { isRecord } from "./legacy-config-record-shared.js";
-import {
-  migrateLegacyXSearchConfig,
-  resolveLegacyXSearchModelTarget,
-} from "./legacy-web-tools-migrate.js";
+import { migrateLegacyXSearchConfig } from "./legacy-web-tools-migrate.js";
 
 const LEGACY_OPENAI_CODEX_PLUGIN_ID = "openai-codex";
 const OPENAI_PLUGIN_ID = "openai";
 const LEGACY_CODEX_SUPERVISOR_PLUGIN_ID = "codex-supervisor";
 const CODEX_PLUGIN_ID = "codex";
+const RETIRED_ACCESS_PLUGIN_ID = "openclaw-id-access";
 
 function normalizePluginIdForMigration(value: unknown): string | undefined {
   return typeof value === "string" ? value.trim().toLowerCase() : undefined;
@@ -112,8 +110,6 @@ function migrateLegacyCodexSupervisorEntry(
     Object.keys(entries).find((key) => normalizePluginIdForMigration(key) === CODEX_PLUGIN_ID) ??
     CODEX_PLUGIN_ID;
   const codexEntry = ensureRecord(entries, codexEntryKey);
-  // Top-level false disables the Codex harness too; inactive supervision must
-  // stay nested while active migrated supervision explicitly activates Codex.
   if (migratedEnabled && codexEntry.enabled === undefined) {
     codexEntry.enabled = true;
   }
@@ -168,8 +164,6 @@ function migrateLegacyCodexSupervisorPlugin(raw: Record<string, unknown>): strin
     changes.push("Rewrote plugins.allow codex-supervisor references to codex.");
   }
 
-  // A Supervisor deny must not become a Codex deny because that would disable
-  // the whole harness. The nested enabled flag now owns supervision policy.
   const rewrittenDeny = rewritePluginIdList(plugins.deny, LEGACY_CODEX_SUPERVISOR_PLUGIN_ID);
   if (rewrittenDeny.changed) {
     plugins.deny = rewrittenDeny.next;
@@ -179,53 +173,76 @@ function migrateLegacyCodexSupervisorPlugin(raw: Record<string, unknown>): strin
   return changes;
 }
 
+function removeRetiredOpenClawIdAccessPolicy(raw: Record<string, unknown>): string[] {
+  const plugins = isRecord(raw.plugins) ? raw.plugins : undefined;
+  if (!plugins) {
+    return [];
+  }
+  const isAccessPlugin = (value: unknown) =>
+    normalizePluginIdForMigration(value) === RETIRED_ACCESS_PLUGIN_ID;
+  const changes: string[] = [];
+  for (const key of ["allow", "deny"] as const) {
+    const list = plugins[key];
+    if (Array.isArray(list) && list.some(isAccessPlugin)) {
+      plugins[key] = list.filter((entry) => !isAccessPlugin(entry));
+      changes.push(
+        `Removed openclaw-id-access from plugins.${key}; the Access page is part of the Control UI.`,
+      );
+    }
+  }
+  const entries = isRecord(plugins.entries) ? plugins.entries : undefined;
+  for (const key of Object.keys(entries ?? {}).filter(isAccessPlugin)) {
+    delete entries![key];
+    changes.push(`Removed plugins.entries.${key}; the Access page is part of the Control UI.`);
+  }
+  return changes;
+}
+
+function pluginPolicyMigration(
+  id: string,
+  message: string,
+  migrate: (raw: Record<string, unknown>) => string[],
+): LegacyConfigMigrationSpec {
+  return {
+    id,
+    legacyRules: [
+      {
+        path: ["plugins"],
+        message,
+        requireSourceLiteral: true,
+        match: (_value, root) => migrate(structuredClone(root)).length > 0,
+      },
+    ],
+    apply: (raw, changes) => {
+      changes.push(...migrate(raw));
+    },
+  };
+}
+
 export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_PROVIDERS: LegacyConfigMigrationSpec[] = [
+  pluginPolicyMigration(
+    "plugins.codex-supervisor->plugins.codex.config.supervision",
+    'plugins.entries.codex-supervisor and related plugin policy references are retired; use plugins.entries.codex.config.supervision. Run "openclaw doctor --fix".',
+    migrateLegacyCodexSupervisorPlugin,
+  ),
+  pluginPolicyMigration(
+    "plugins.openclaw-id-access->removed",
+    'plugins.openclaw-id-access references are retired; the Access page is part of the Control UI. Run "openclaw doctor --fix".',
+    removeRetiredOpenClawIdAccessPolicy,
+  ),
+  pluginPolicyMigration(
+    "plugins.openai-codex->plugins.openai",
+    'plugins.openai-codex references are retired; use the openai plugin id. Run "openclaw doctor --fix".',
+    rewriteLegacyOpenAICodexPluginPolicy,
+  ),
   {
-    id: "plugins.codex-supervisor->plugins.codex.config.supervision",
+    id: "tools.web.x_search->plugins.entries.xai.config",
     legacyRules: [
       {
-        path: ["plugins"],
+        path: ["tools", "web", "x_search"],
+        match: isRecord,
         message:
-          'plugins.entries.codex-supervisor and related plugin policy references are retired; use plugins.entries.codex.config.supervision. Run "openclaw doctor --fix".',
-        requireSourceLiteral: true,
-        match: (_value, root) =>
-          migrateLegacyCodexSupervisorPlugin(structuredClone(root)).length > 0,
-      },
-    ],
-    apply: (raw, changes) => {
-      changes.push(...migrateLegacyCodexSupervisorPlugin(raw));
-    },
-  },
-  {
-    id: "plugins.openai-codex->plugins.openai",
-    legacyRules: [
-      {
-        path: ["plugins"],
-        message:
-          'plugins.openai-codex references are retired; use the openai plugin id. Run "openclaw doctor --fix".',
-        requireSourceLiteral: true,
-        match: (_value, root) =>
-          rewriteLegacyOpenAICodexPluginPolicy(structuredClone(root)).length > 0,
-      },
-    ],
-    apply: (raw, changes) => {
-      changes.push(...rewriteLegacyOpenAICodexPluginPolicy(raw));
-    },
-  },
-  {
-    id: "tools.web.x_search.apiKey->plugins.entries.xai.config.webSearch.apiKey",
-    legacyRules: [
-      {
-        path: ["tools", "web", "x_search", "apiKey"],
-        message:
-          'tools.web.x_search.apiKey moved to the xAI plugin; use plugins.entries.xai.config.webSearch.apiKey instead. Run "openclaw doctor --fix".',
-      },
-      {
-        path: ["tools", "web", "x_search", "model"],
-        message:
-          'tools.web.x_search.model uses a retired xAI model; run "openclaw doctor --fix" to repair it.',
-        requireSourceLiteral: true,
-        match: (value) => resolveLegacyXSearchModelTarget(value) !== undefined,
+          'Use plugins.entries.xai.config.xSearch for tools.web.x_search settings and plugins.entries.xai.config.webSearch.apiKey for the API key. Run "openclaw doctor --fix".',
       },
     ],
     apply: (raw, changes) => {

@@ -1,6 +1,4 @@
-// Full-entry coverage for retrying empty errored assistant turns.
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { writeSessionEntry } from "../../config/sessions/session-accessor.sqlite-entry-store.js";
 import {
   resolveSqliteScope,
@@ -16,6 +14,7 @@ import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js"
 import { hasRecordedModelFallbackStop } from "../failover-error.js";
 import { resolveAgentRunErrorLifecycleFields } from "../run-termination.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
+import { classifyEmbeddedAgentRunResultForModelFallback } from "./result-fallback-classifier.js";
 import { makeAttemptResult } from "./run.overflow-compaction.fixture.js";
 import {
   mockedClassifyAssistantFailoverReason,
@@ -23,14 +22,32 @@ import {
   mockedGlobalHookRunner,
   mockedRunEmbeddedAttempt,
   createOverflowRunParams,
-  resetSharedRunIntegrationHarnessMocks,
   useOpenAIPlatformAuthFixture,
 } from "./run.overflow-compaction.harness.js";
-import { loadSharedRunIntegrationHarness } from "./run.shared-integration-harness.test-support.js";
+import {
+  createFreshRunIntegrationState,
+  loadSharedRunIntegrationHarness,
+} from "./run.shared-integration-harness.test-support.js";
 import type { EmbeddedRunAttemptResult } from "./run/types.js";
 
 let state: OpenClawTestState;
 let runEmbeddedAgent: Awaited<ReturnType<typeof loadSharedRunIntegrationHarness>>;
+let sessionAccess: typeof import("../../config/sessions/session-accessor.js");
+const anthropic = { provider: "anthropic", model: "claude-opus-4-8" };
+const openai = { provider: "openai", model: "gpt-5.6-sol" };
+const reviewPrompt = {
+  explanation: "Review the pending operation.",
+  continuation: { message: "/literal confirmation" },
+};
+
+function run(overrides: Partial<Parameters<typeof runEmbeddedAgent>[0]> = {}) {
+  return runEmbeddedAgent({
+    ...createOverflowRunParams(state),
+    ...anthropic,
+    runId: "run-empty-error-retry",
+    ...overrides,
+  });
+}
 
 type AssistantContent = NonNullable<EmbeddedRunAttemptResult["lastAssistant"]>["content"];
 
@@ -41,8 +58,6 @@ function emptyErrorAttempt(
   content: AssistantContent = [],
   errorMessage?: string,
 ): EmbeddedRunAttemptResult {
-  // Models can report stopReason=error with no output after tool activity; that
-  // is replay-safe only when the attempt metadata records no side effects.
   const assistant = {
     role: "assistant",
     stopReason: "error",
@@ -75,15 +90,26 @@ function successAttempt(provider: string, model: string): EmbeddedRunAttemptResu
   });
 }
 
+function makeRefusalAssistant(errorMessage: string, timestamp: number) {
+  return makeAssistantMessageFixture({
+    api: "anthropic-messages",
+    provider: "anthropic",
+    model: "claude-opus-5",
+    stopReason: "error",
+    content: [],
+    errorMessage,
+    diagnostics: [{ type: "provider_refusal", timestamp, details: { category: "cyber" } }],
+  });
+}
+
 describe("runEmbeddedAgent silent-error retry", () => {
   beforeAll(async () => {
     runEmbeddedAgent = await loadSharedRunIntegrationHarness();
+    sessionAccess = await import("../../config/sessions/session-accessor.js");
   });
 
   beforeEach(async () => {
-    resetSharedRunIntegrationHarnessMocks();
-    const { createOpenClawTestState } = await import("../../test-utils/openclaw-test-state.js");
-    state = await createOpenClawTestState({ label: "run.empty-error-retry" });
+    state = await createFreshRunIntegrationState("run.empty-error-retry");
     mockedGlobalHookRunner.hasHooks.mockImplementation(() => false);
     mockedClassifyFailoverReason.mockReturnValue(null);
   });
@@ -99,12 +125,7 @@ describe("runEmbeddedAgent silent-error retry", () => {
     );
     mockedRunEmbeddedAttempt.mockResolvedValueOnce(successAttempt("anthropic", "claude-opus-4-8"));
 
-    const result = await runEmbeddedAgent({
-      ...createOverflowRunParams(state),
-      provider: "anthropic",
-      model: "claude-opus-4-8",
-      runId: "run-empty-error-retry-server-error",
-    });
+    const result = await run();
 
     expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(2);
     expect(result.payloads).toBeUndefined();
@@ -115,26 +136,34 @@ describe("runEmbeddedAgent silent-error retry", () => {
     async (recovered) => {
       const { SqliteTranscriptMutationConflictError } =
         await import("../../config/sessions/session-mutation-conflict-error.js");
+      const { ReplaySafeTranscriptConflictError } = await import("./transcript-conflict.js");
       const error = new SqliteTranscriptMutationConflictError("conflicting-session");
       mockedRunEmbeddedAttempt.mockResolvedValueOnce(
         makeAttemptResult({
           ...emptyErrorAttempt("anthropic", "claude-opus-4-8"),
           terminal: { kind: "failed", source: "prompt", error },
           ...(recovered
-            ? { preflightRecovery: { handled: true, source: "mid-turn", route: "compact_only" } }
+            ? {
+                preflightRecovery: {
+                  handled: true,
+                  source: "mid-turn",
+                  route: "compact_only",
+                  pressure: "overflow",
+                },
+              }
             : {}),
         }),
       );
 
-      await expect(
-        runEmbeddedAgent({
-          ...createOverflowRunParams(state),
-          provider: "anthropic",
-          model: "claude-opus-4-8",
-          runId: "run-transcript-conflict",
-        }),
-      ).rejects.toBe(error);
+      const rejection = await run().then(
+        () => undefined,
+        (cause: unknown) => cause,
+      );
 
+      expect(rejection).toBeInstanceOf(ReplaySafeTranscriptConflictError);
+      expect((rejection as InstanceType<typeof ReplaySafeTranscriptConflictError>).cause).toBe(
+        error,
+      );
       expect(mockedRunEmbeddedAttempt).toHaveBeenCalledOnce();
       expect(mockedClassifyFailoverReason).not.toHaveBeenCalled();
       expect(mockedClassifyAssistantFailoverReason).not.toHaveBeenCalled();
@@ -159,64 +188,69 @@ describe("runEmbeddedAgent silent-error retry", () => {
       ),
     );
 
-    await runEmbeddedAgent({
-      ...createOverflowRunParams(state),
-      provider: "anthropic",
-      model: "missing-model",
-      runId: "run-empty-error-retry-non-transient",
-    });
+    await run({ model: "missing-model" });
 
     expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(1);
   });
 
-  it("caps retries at MAX_EMPTY_ERROR_RETRIES and surfaces incomplete-turn error", async () => {
-    // 1 initial + 3 retries = 4 attempts, all returning empty-error.
-    for (let i = 0; i < 4; i += 1) {
-      mockedRunEmbeddedAttempt.mockResolvedValueOnce(emptyErrorAttempt("ollama", "glm-5.1:cloud"));
-    }
+  it.each([
+    { retryTransientErrors: undefined, attempts: 4 },
+    { retryTransientErrors: false, attempts: 1 },
+  ])(
+    "records a private incomplete-turn failure with retryTransientErrors=$retryTransientErrors",
+    async ({ retryTransientErrors, attempts }) => {
+      for (let i = 0; i < attempts; i += 1) {
+        mockedRunEmbeddedAttempt.mockResolvedValueOnce(
+          emptyErrorAttempt("ollama", "glm-5.1:cloud"),
+        );
+      }
 
-    const result = await runEmbeddedAgent({
-      ...createOverflowRunParams(state),
-      provider: "ollama",
-      model: "glm-5.1:cloud",
-      runId: "run-empty-error-retry-exhausted",
+      const result = await run({
+        provider: "ollama",
+        model: "glm-5.1:cloud",
+        retryTransientErrors,
+      });
+
+      expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(attempts);
+      expect(result.payloads).toBeUndefined();
+      expect(result.meta.error).toMatchObject({
+        kind: "incomplete_turn",
+        message: "No answer was returned. Ask again if you still need one.",
+        fallbackSafe: true,
+      });
+    },
+  );
+
+  it("stops after one provider policy refusal without a format failure", async () => {
+    useOpenAIPlatformAuthFixture();
+    const refusal = makeAssistantMessageFixture({
+      api: "openai-responses",
+      ...openai,
+      stopReason: "error",
+      content: [],
+      errorCode: "cyber_policy",
+      errorType: "invalid_request",
+      errorMessage: "This content was flagged for possible cybersecurity risk.",
     });
-
-    expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(4);
-    expect(result.payloads?.[0]?.isError).toBe(true);
-  });
-
-  it("does not mark incomplete turns fallback-safe after a terminal heartbeat response", async () => {
-    mockedRunEmbeddedAttempt.mockResolvedValueOnce(
+    mockedRunEmbeddedAttempt.mockResolvedValue(
       makeAttemptResult({
-        ...emptyErrorAttempt("anthropic", "claude-opus-4-8", 1120, [
-          {
-            type: "thinking",
-            thinking: "internal reasoning before provider error",
-            thinkingSignature: JSON.stringify({ id: "rs_heartbeat_error", type: "reasoning" }),
-          },
-        ]),
-        heartbeatToolResponse: {
-          outcome: "progress",
-          notify: false,
-          summary: "Still working",
-        },
+        assistantTexts: [],
+        lastAssistant: refusal,
+        currentAttemptAssistant: refusal,
       }),
     );
 
-    const result = await runEmbeddedAgent({
-      ...createOverflowRunParams(state),
-      provider: "anthropic",
-      model: "claude-opus-4-8",
-      runId: "run-terminal-heartbeat-not-fallback-safe",
-    });
+    const result = await run({ ...openai });
 
-    expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(1);
+    expect(mockedRunEmbeddedAttempt).toHaveBeenCalledOnce();
     expect(result.meta.error).toMatchObject({
       kind: "incomplete_turn",
+      code: "cyber_policy",
       fallbackSafe: false,
     });
+    expect(classifyEmbeddedAgentRunResultForModelFallback({ ...openai, result })).toBeNull();
   });
+
   describe("current-assistant provenance", () => {
     it.each([
       { failure: "assistant error", accepted: false },
@@ -240,16 +274,12 @@ describe("runEmbeddedAgent silent-error retry", () => {
           sessionId: params.sessionId,
           refusal: {
             runId: "failed-run",
-            provider: "openai",
-            model: "gpt-5.6-sol",
+            ...openai,
             runtimeId: "codex",
             api: "openai-responses",
             nativeThreadId: "native-thread",
             nativeTurnId: "failed-turn",
-            review: {
-              explanation: "Review the pending operation.",
-              continuation: { message: "/literal confirmation" },
-            },
+            review: reviewPrompt,
           },
         });
         writeSessionEntry(
@@ -278,8 +308,7 @@ describe("runEmbeddedAgent silent-error retry", () => {
           }
           if (failure === "reasoning-only") {
             const assistant = makeAssistantMessageFixture({
-              provider: "openai",
-              model: "gpt-5.6-sol",
+              ...openai,
               api: "openai-responses",
               stopReason: "stop",
               content: [{ type: "thinking", thinking: "A final answer is still needed." }],
@@ -307,10 +336,9 @@ describe("runEmbeddedAgent silent-error retry", () => {
               });
         });
         mockedRunEmbeddedAttempt.mockResolvedValueOnce(successAttempt("openai", "gpt-5.6-sol"));
-        const error = await runEmbeddedAgent({
+        const error = await run({
           ...params,
-          provider: "openai",
-          model: "gpt-5.6-sol",
+          ...openai,
           runId: "acknowledged-run",
           providerReviewAcknowledgment: acknowledgment,
         }).then(
@@ -320,9 +348,9 @@ describe("runEmbeddedAgent silent-error retry", () => {
         expect(error).toBeInstanceOf(Error);
         expect(hasRecordedModelFallbackStop(error)).toBe(true);
         expect(mockedRunEmbeddedAttempt).toHaveBeenCalledOnce();
-        expect(loadSessionEntry({ ...scope, readConsistency: "latest" })?.providerReview).toEqual(
-          accepted ? undefined : review,
-        );
+        expect(
+          sessionAccess.loadSessionEntry({ ...scope, readConsistency: "latest" })?.providerReview,
+        ).toEqual(accepted ? undefined : review);
         if (failure === "abort") {
           expect(resolveAgentRunErrorLifecycleFields(error, undefined)).toMatchObject({
             aborted: true,
@@ -340,15 +368,11 @@ describe("runEmbeddedAgent silent-error retry", () => {
       useOpenAIPlatformAuthFixture();
       const params = createOverflowRunParams(state);
       const scope = { agentId: params.agentId, sessionKey: params.sessionKey };
-      await replaceSessionEntry(scope, { sessionId: params.sessionId, updatedAt: 1 });
-      const review = {
-        explanation: "Review the pending operation.",
-        continuation: { message: "/literal confirmation" },
-      };
+      await sessionAccess.replaceSessionEntry(scope, { sessionId: params.sessionId, updatedAt: 1 });
+      const review = reviewPrompt;
       const refusal = makeAssistantMessageFixture({
         api: "openai-chatgpt-responses",
-        provider: "openai",
-        model: "gpt-5.6-sol",
+        ...openai,
         stopReason: "error",
         content: [],
         errorMessage: "current refusal",
@@ -374,15 +398,14 @@ describe("runEmbeddedAgent silent-error retry", () => {
           currentAttemptCompletedAssistant: refusal,
         }),
       );
-      const result = await runEmbeddedAgent({
+      const result = await run({
         ...params,
-        provider: "openai",
-        model: "gpt-5.6-sol",
+        ...openai,
         runId: "run-misalignment",
       });
       expect(result.meta.agentMeta?.providerRefusal?.review).toEqual(review);
       expect(
-        loadSessionEntry({ ...scope, readConsistency: "latest" })?.providerReview,
+        sessionAccess.loadSessionEntry({ ...scope, readConsistency: "latest" })?.providerReview,
       ).toMatchObject({
         sessionId: params.sessionId,
         runId: "run-misalignment",
@@ -391,84 +414,49 @@ describe("runEmbeddedAgent silent-error retry", () => {
         nativeTurnId: "native-failed-turn",
       });
       await expect(
-        runEmbeddedAgent({
+        run({
           ...params,
-          provider: "openai",
-          model: "gpt-5.6-sol",
+          ...openai,
           runId: "ordinary-later-run",
         }),
       ).rejects.toThrow("paused as a precaution");
       expect(mockedRunEmbeddedAttempt).toHaveBeenCalledOnce();
     });
 
-    it("ignores a historical refusal after compaction", async () => {
-      const refusal = makeAssistantMessageFixture({
-        api: "anthropic-messages",
-        provider: "anthropic",
-        model: "claude-opus-5",
-        stopReason: "error",
-        content: [],
-        errorMessage: "historical refusal",
-        diagnostics: [{ type: "provider_refusal", timestamp: 1, details: { category: "cyber" } }],
-      });
-      mockedRunEmbeddedAttempt
-        .mockResolvedValueOnce(
-          makeAttemptResult({
-            assistantTexts: [],
-            lastAssistant: refusal,
-            currentAttemptAssistant: undefined,
-            currentAttemptCompletedAssistant: undefined,
-            compactionCount: 1,
-          }),
-        )
-        .mockResolvedValueOnce(successAttempt("anthropic", "claude-opus-5"));
+    it.each([false, true])(
+      "honors only a current refusal after compaction (current: %s)",
+      async (current) => {
+        const refusal = makeRefusalAssistant(
+          current ? "current refusal" : "historical refusal",
+          current ? 2 : 1,
+        );
+        mockedRunEmbeddedAttempt
+          .mockResolvedValueOnce(
+            makeAttemptResult({
+              assistantTexts: [],
+              lastAssistant: current ? undefined : refusal,
+              currentAttemptAssistant: undefined,
+              currentAttemptCompletedAssistant: current ? refusal : undefined,
+              compactionCount: 1,
+            }),
+          )
+          .mockResolvedValueOnce(successAttempt("anthropic", "claude-opus-5"));
 
-      const result = await runEmbeddedAgent({
-        ...createOverflowRunParams(state),
-        provider: "anthropic",
-        model: "claude-opus-5",
-        runId: "run-historical-refusal-after-compaction",
-      });
+        const result = await run({ model: "claude-opus-5" });
 
-      expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(2);
-      expect(result.meta.error).toBeUndefined();
-      expect(result.payloads?.some((payload) => payload.text?.includes("refused"))).not.toBe(true);
-    });
-
-    it("preserves a completed current refusal after transcript projection removes its slice", async () => {
-      const refusal = makeAssistantMessageFixture({
-        api: "anthropic-messages",
-        provider: "anthropic",
-        model: "claude-opus-5",
-        stopReason: "error",
-        content: [],
-        errorMessage: "current refusal",
-        diagnostics: [{ type: "provider_refusal", timestamp: 2, details: { category: "cyber" } }],
-      });
-      mockedRunEmbeddedAttempt
-        .mockResolvedValueOnce(
-          makeAttemptResult({
-            assistantTexts: [],
-            lastAssistant: undefined,
-            currentAttemptAssistant: undefined,
-            currentAttemptCompletedAssistant: refusal,
-            compactionCount: 1,
-          }),
-        )
-        .mockResolvedValueOnce(successAttempt("anthropic", "claude-opus-5"));
-
-      const result = await runEmbeddedAgent({
-        ...createOverflowRunParams(state),
-        provider: "anthropic",
-        model: "claude-opus-5",
-        runId: "run-completed-refusal-without-transcript-slice",
-      });
-
-      expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(1);
-      expect(result.payloads?.[0]).toMatchObject({
-        isError: true,
-        text: "The provider refused this request (category: cyber). Revise the request and try again.",
-      });
-    });
+        expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(current ? 1 : 2);
+        if (current) {
+          expect(result.payloads?.[0]).toMatchObject({
+            isError: true,
+            text: "The provider refused this request (category: cyber). Revise the request and try again.",
+          });
+        } else {
+          expect(result.meta.error).toBeUndefined();
+          expect(result.payloads?.some((payload) => payload.text?.includes("refused"))).not.toBe(
+            true,
+          );
+        }
+      },
+    );
   });
 });

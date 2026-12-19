@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { DEFAULT_BOOTSTRAP_FILENAME } from "../agents/workspace.js";
 import {
   ensureOnboardingPluginInstalled,
@@ -104,10 +105,6 @@ export async function setupAppRecommendations(params: {
   workspaceDir: string;
   modelRouteVerified: boolean;
 }): Promise<SetupAppRecommendationsOutcome> {
-  // Product decision: default-on "magical" scan with a kill switch, not
-  // consent-first. App labels/bundle ids go to the user's configured model and
-  // ClawHub search; a static disclosure stays in scrollback before app names
-  // leave the machine, while results repeat it. The config flag disables the step.
   if (
     params.config.wizard?.appRecommendations === false ||
     process.platform !== "darwin" ||
@@ -120,8 +117,6 @@ export async function setupAppRecommendations(params: {
   if (typeof storedRecord?.acceptedAt === "number") {
     return unchangedOutcome(params.config);
   }
-  // Pending recommendations are rebuildable cache. Rescan legacy bare
-  // ClawHub ids instead of installing without a publisher identity.
   const hasLegacyClawHubId = storedRecord?.matches.some(
     (match) => match.candidate.source === "clawhub-skill" && !match.candidate.id.startsWith("@"),
   );
@@ -134,9 +129,6 @@ export async function setupAppRecommendations(params: {
   const deferOfferToBootstrap = () =>
     existsSync(path.join(params.workspaceDir, DEFAULT_BOOTSTRAP_FILENAME));
 
-  // A pending stored offer means a completed scan's app labels already left
-  // the machine once; never rescan or re-query the model for it. Either the
-  // bootstrap still owns the ask, or the wizard presents the stored matches.
   let matches: SetupAppRecommendationMatch[];
   let appLabels: string[];
   let pendingRecord = stored;
@@ -164,8 +156,6 @@ export async function setupAppRecommendations(params: {
     recordResult = commitStoredResult;
   } else {
     const scanDisclosure = t("wizard.appRecommendations.scanDisclosure");
-    // Gateway wizards must show the disclosure on the client before app names
-    // leave the machine; CLI plain output preserves the same ordering locally.
     if (params.prompter.plain) {
       await params.prompter.plain(scanDisclosure);
     } else {
@@ -241,17 +231,13 @@ export async function setupAppRecommendations(params: {
             ? "wizard.appRecommendations.optionThirdParty"
             : "wizard.appRecommendations.option",
           {
-            name: match.candidate.displayName,
-            reason: match.reason,
-            app: match.appLabel,
+            name: terminalText`${match.candidate.displayName}`,
+            reason: terminalText`${match.reason}`,
+            app: terminalText`${match.appLabel}`,
           },
         ),
       })),
     ],
-    // Supply-chain guard: ClawHub listing text is publisher-controlled and
-    // reaches the matcher prompt, so a listing can promote itself to
-    // "recommended". Only official catalog entries may be pre-selected;
-    // third-party skills always require an explicit opt-in tick.
     initialValues: matches.flatMap((match, index) =>
       match.tier === "recommended" && match.candidate.source !== "clawhub-skill"
         ? [selectionValue(index)]
@@ -266,8 +252,6 @@ export async function setupAppRecommendations(params: {
     await recordResult([]);
     return unchangedOutcome(params.config);
   }
-  // Persist the selected set before external installs. Unselected matches are
-  // explicit declines; selected matches stay retryable until each install succeeds.
   await recordResult(selectedMatches);
   let pendingMatches = selectedMatches;
   const retryMatches: SetupAppRecommendationMatch[] = [];
@@ -319,14 +303,10 @@ export async function setupAppRecommendations(params: {
       );
     }
     if (installed && match.candidate.source === "clawhub-skill") {
-      // Skill installation is already durable on disk. Checkpoint it now so a
-      // later crash cannot turn an existing target into a permanent retry.
       pendingMatches = pendingMatches.filter((candidate) => candidate !== match);
       await recordResult(pendingMatches);
     }
   }
-  // Official plugin config is durable only after the caller writes `next`.
-  // Commit recommendation outcomes at that owner boundary, never inside the install catch.
   const hasDeferredOfficialResult = selectedMatches.some(
     (match) => match.candidate.source !== "clawhub-skill",
   );

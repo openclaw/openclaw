@@ -8,6 +8,12 @@ import type { SessionNativeBindingParticipants } from "./session-native-binding.
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 type SessionMessageCutExpectedState = Pick<SessionEntry, "lifecycleRevision" | "sessionId">;
+export type SessionMessageCutPreconditions = {
+  sourceRepositoryWorkspaceId?: string;
+  assertUpstreamCurrent?: () => void;
+  assertForkVisibilityAllowed?: (visibility: SessionEntry["visibility"]) => void;
+};
+
 export type SessionMessageCutResult =
   | SessionMessageCutMutationResult
   | SessionBranchSwitchMutationResult
@@ -21,8 +27,21 @@ export type SessionMessageCutIntent = {
   expectedState: SessionMessageCutExpectedState | undefined;
   mode: "fork" | "rewind" | "switch";
   repositoryWorkspaceId?: string;
+  settledLocalWorkspace?: {
+    worktreeId: string;
+    sessionId: string;
+    lifecycleRevision: string | null;
+    projectionRevision: number;
+  };
   sourceKey: string;
   targetKey: string;
+};
+
+export type SessionMessageCutPreflight = {
+  sessionId: string;
+  entry: SessionEntry;
+  intent: SessionMessageCutIntent & { mode: "rewind" | "switch" };
+  sourceRepositoryWorkspaceId?: string;
 };
 
 export type SessionMessageCutCommit = {

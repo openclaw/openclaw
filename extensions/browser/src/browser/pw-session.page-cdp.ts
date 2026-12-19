@@ -1,21 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { uniqueValues } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { withTimeout } from "openclaw/plugin-sdk/time-runtime";
+import { racePromiseWithAbortSignal, withTimeout } from "openclaw/plugin-sdk/time-runtime";
 import type { CDPSession, ElementHandle, Frame, Page } from "playwright-core";
 import { readCdpDocumentIdentities, type CdpDocumentIdentities } from "./cdp-page-session.js";
 
 type MarkBackendDomRef = { ref: string; backendDOMNodeId: number };
 
-/** Attribute used to mark DOM nodes that correspond to generated browser refs. */
 export const BROWSER_REF_MARKER_ATTRIBUTE = "data-openclaw-browser-ref";
 
-/** Run a function with a CDP send helper scoped to one Playwright page. */
 export async function withPageScopedCdpClient<T>(opts: {
   page: Page;
   frame?: Frame;
   fn: (send: CDPSession["send"]) => Promise<T>;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }): Promise<T> {
   let session: CDPSession | undefined;
   let released = false;
@@ -33,7 +32,6 @@ export async function withPageScopedCdpClient<T>(opts: {
         session = await opts.page.context().newCDPSession(ownerFrame ?? opts.page);
         break;
       } catch (error) {
-        // Same-process frames share the ancestor's CDP target; OOP frames own one.
         if (
           !ownerFrame ||
           !(error instanceof Error) ||
@@ -48,22 +46,24 @@ export async function withPageScopedCdpClient<T>(opts: {
       if (released) {
         throw new Error("Page CDP operation has already expired.");
       }
+      opts.signal?.throwIfAborted();
       return await opts.fn(session.send.bind(session));
     } finally {
-      await releaseSession();
+      void releaseSession();
     }
   })();
   try {
-    return await withTimeout(operation, opts.timeoutMs ?? 0, "Page CDP operation");
+    return await withTimeout(
+      opts.signal ? racePromiseWithAbortSignal(operation, opts.signal) : operation,
+      opts.timeoutMs ?? 0,
+      "Page CDP operation",
+    );
   } finally {
-    // Release a timed-out command now; a late attach releases itself before
-    // running any work. A stuck detach must not extend the operation's deadline.
     released = true;
     void releaseSession();
   }
 }
 
-/** Bind the already-resolved selector element to its native DOM identity, including shadow roots. */
 export async function withCdpSnapshotRoot<T>(opts: {
   root: ElementHandle<Element>;
   send: CDPSession["send"];
@@ -99,27 +99,19 @@ export async function withCdpSnapshotRoot<T>(opts: {
   }
 }
 
-/** Read the browser-owned loader identity for a Playwright page's main frame. */
-export async function readMainFrameDocumentIdentityForPage(
-  page: Page,
-  timeoutMs?: number,
-): Promise<string | undefined> {
-  return (await readDocumentIdentitiesForPage(page, timeoutMs)).mainFrame;
-}
-
-/** Read committed document identities through one bounded page session. */
 export async function readDocumentIdentitiesForPage(
   page: Page,
   timeoutMs?: number,
+  signal?: AbortSignal,
 ): Promise<CdpDocumentIdentities> {
   return await withPageScopedCdpClient({
     page,
     fn: readCdpDocumentIdentities,
     timeoutMs: resolveTimerTimeoutMs(timeoutMs, 5_000),
+    signal,
   });
 }
 
-/** Mark backend DOM node ids on the page with browser ref attributes. */
 export async function markBackendDomRefsOnPage(opts: {
   page: Page;
   frame?: Frame;
@@ -137,8 +129,6 @@ export async function markBackendDomRefsOnPage(opts: {
   const marked = new Set<string>();
   const mark = async (send: CDPSession["send"]) => {
     opts.assertCurrent();
-    // Backend-id pushes require a bound document in this fresh session.
-    // getDocument also enables DOM; depth zero avoids fetching the subtree.
     const { root } = await send("DOM.getDocument", { depth: 0 });
     opts.assertCurrent();
     const { object } = await send("DOM.resolveNode", {
@@ -149,8 +139,6 @@ export async function markBackendDomRefsOnPage(opts: {
       if (!object.objectId) {
         throw new Error("Snapshot document changed before refs were bound; retry.");
       }
-      // Keep query and mutation in one browser invocation: Playwright evaluateAll
-      // awaits its selector read internally, letting canceled captures clear newer refs.
       const cleared = await send("Runtime.callFunctionOn", {
         objectId: object.objectId,
         functionDeclaration: `function(attribute) {
@@ -206,9 +194,7 @@ export async function markBackendDomRefsOnPage(opts: {
           value: entry.ref,
         });
         marked.add(entry.ref);
-      } catch {
-        // An unavailable DOM node remains unbound; never replace its identity by name.
-      }
+      } catch {}
       opts.assertCurrent();
     }
 

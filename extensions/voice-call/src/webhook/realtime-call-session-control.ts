@@ -14,7 +14,9 @@ import type { RealtimeAudioPacer } from "./realtime-audio-pacer.js";
 const OUTBOUND_GREETING_FALLBACK_MS = 3_000;
 export const REALTIME_MEDIA_INACTIVITY_TIMEOUT_MS = 30_000;
 export const REALTIME_DISCONNECT_HANGUP_GRACE_MS = 2_000;
+export const REALTIME_HOST_SPEECH_TIMEOUT_MS = 45_000;
 const ASSISTANT_SPEECH_RMS_THRESHOLD = 0.035;
+const ASSISTANT_ECHO_TAIL_MS = 400;
 
 export type RealtimeCallControlResult = {
   success: boolean;
@@ -79,9 +81,8 @@ export function buildVerbatimGreetingInstructions(
 }
 
 export function createOutboundGreetingController(params: {
-  enabled: boolean;
+  deferOpening: boolean;
   instructions?: string;
-  fallbackMs?: number;
   holdOpeningMaxMs?: number;
   call?: Pick<CallRecord, "direction" | "metadata">;
   acknowledge?: (instructions: string) => void;
@@ -95,17 +96,16 @@ export function createOutboundGreetingController(params: {
   let speechMs = 0;
   let silenceMs = 0;
   let acknowledged = false;
-  let claimed = !params.enabled;
+  let claimed = false;
+  let openingRequested = false;
   let closed = false;
   let waitingForAmd = Boolean(waitForAnsweringMachine);
   let machineDetected = false;
   let readySession: RealtimeVoiceBridgeSession | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const clearTimer = () => {
-    if (timer) {
-      clearTimeout(timer);
-      timer = undefined;
-    }
+    clearTimeout(timer);
+    timer = undefined;
   };
   const triggerOpening = () => {
     if (!closed && readySession && params.instructions && claim()) {
@@ -174,7 +174,13 @@ export function createOutboundGreetingController(params: {
       closed = true;
       clearTimer();
     },
+    resetSession() {
+      readySession = undefined;
+    },
     onReady(session: RealtimeVoiceBridgeSession) {
+      if (!params.deferOpening && readySession === session) {
+        return;
+      }
       readySession = session;
       if (closed || machineDetected) {
         return;
@@ -187,11 +193,16 @@ export function createOutboundGreetingController(params: {
               triggerOpening();
             }
           }, params.holdOpeningMaxMs ?? DEFAULT_VOICEMAIL_HOLD_OPENING_MAX_MS);
-          timer.unref?.();
+          timer.unref();
         }
         return;
       }
-      if (!params.enabled || !params.instructions || claimed) {
+      if (!params.instructions || (claimed && (params.deferOpening || openingRequested))) {
+        return;
+      }
+      if (!params.deferOpening) {
+        openingRequested = true;
+        session.triggerGreeting(params.instructions);
         return;
       }
       clearTimer();
@@ -199,40 +210,88 @@ export function createOutboundGreetingController(params: {
         if (claim()) {
           session.triggerGreeting(params.instructions);
         }
-      }, params.fallbackMs ?? OUTBOUND_GREETING_FALLBACK_MS);
-      timer.unref?.();
+      }, OUTBOUND_GREETING_FALLBACK_MS);
+      timer.unref();
     },
   };
 }
 
+export type RealtimeCallCheckInDelivery = {
+  startedAt: number;
+  audible: boolean;
+};
+
+export type RealtimeCallIdleState = {
+  callerPresent: boolean;
+  checkIn?: RealtimeCallCheckInDelivery | "awaiting-answer";
+  replyDeadline?: number;
+};
+
 export function createRealtimeCallActivityController(params: {
   idleHangupMs?: number;
-  mediaInactivityMs?: number;
-  mediaGraceMs?: number;
-  /** While true (for example an answering-machine hold), speech idle is not timed. */
   isPaused?: () => boolean;
+  checkIn?: {
+    state: RealtimeCallIdleState;
+    canSpeak: () => boolean;
+    speak: (instructions: string, delivery: RealtimeCallCheckInDelivery) => Promise<void>;
+  };
+  onCallerSpeech?: () => void;
   onIdle: () => void;
   onMediaWarning: () => void;
   onMediaTimeout: () => void;
 }) {
+  const pendingDelivery = params.checkIn?.state.checkIn;
+  if (typeof pendingDelivery === "object" && pendingDelivery.audible) {
+    pendingDelivery.startedAt = Date.now();
+    pendingDelivery.audible = false;
+  }
   let closed = false;
   let started = false;
   let consultsInFlight = 0;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
   let mediaTimer: ReturnType<typeof setTimeout> | undefined;
   const clearIdle = () => {
-    if (idleTimer) {
-      clearTimeout(idleTimer);
-      idleTimer = undefined;
-    }
+    clearTimeout(idleTimer);
+    idleTimer = undefined;
   };
   const clearMedia = () => {
-    if (mediaTimer) {
-      clearTimeout(mediaTimer);
-      mediaTimer = undefined;
-    }
+    clearTimeout(mediaTimer);
+    mediaTimer = undefined;
   };
-  const resetIdle = () => {
+  const handleIdle = () => {
+    const checkIn = params.checkIn?.canSpeak() ? params.checkIn : undefined;
+    let delivery = checkIn?.state.checkIn;
+    if (checkIn && (typeof delivery === "object" || (checkIn.state.callerPresent && !delivery))) {
+      if (typeof delivery !== "object") {
+        delivery = { startedAt: Date.now(), audible: false };
+        checkIn.state.checkIn = delivery;
+      }
+      void checkIn
+        .speak(
+          [
+            "Say exactly the following line and nothing else.",
+            "If the conversation is in another language, say the same line in that language instead.",
+            "Do not describe what you are doing, do not add anything before or after it, and do not call any tools.",
+            "Line: Hello? Are you still there?",
+          ].join(" "),
+          delivery,
+        )
+        .catch((error: unknown) => {
+          if (closed || checkIn.state.checkIn !== delivery) {
+            return;
+          }
+          if (consultsInFlight > 0) {
+            checkIn.state.checkIn = "awaiting-answer";
+          } else if (!params.isPaused?.()) {
+            console.warn("[voice-call] Realtime idle check-in failed:", formatErrorMessage(error));
+            params.onIdle();
+          }
+        });
+      return;
+    }
+    params.onIdle();
+  };
+  const resetIdle = (replyDeadline?: number) => {
     clearIdle();
     if (
       closed ||
@@ -243,10 +302,35 @@ export function createRealtimeCallActivityController(params: {
     ) {
       return;
     }
-    idleTimer = setTimeout(params.onIdle, params.idleHangupMs);
-    idleTimer.unref?.();
+    const state = params.checkIn?.state;
+    const delivery = state?.checkIn;
+    if (state && delivery === "awaiting-answer") {
+      const now = Date.now();
+      state.replyDeadline = replyDeadline ?? now + params.idleHangupMs;
+      idleTimer = setTimeout(params.onIdle, Math.max(0, state.replyDeadline - now)).unref();
+      return;
+    }
+    idleTimer =
+      typeof delivery !== "object"
+        ? setTimeout(handleIdle, params.idleHangupMs).unref()
+        : setTimeout(
+            params.onIdle,
+            delivery.audible
+              ? params.idleHangupMs
+              : Math.max(0, delivery.startedAt + REALTIME_HOST_SPEECH_TIMEOUT_MS - Date.now()),
+          ).unref();
   };
   return {
+    resumeCheckIn(this: void) {
+      if (closed || consultsInFlight > 0) {
+        return;
+      }
+      const delivery = params.checkIn?.state.checkIn;
+      if (typeof delivery === "object" && !delivery.audible) {
+        clearIdle();
+        handleIdle();
+      }
+    },
     beginConsult(this: void) {
       consultsInFlight += 1;
       clearIdle();
@@ -270,18 +354,23 @@ export function createRealtimeCallActivityController(params: {
       clearMedia();
       mediaTimer = setTimeout(() => {
         params.onMediaWarning();
-        mediaTimer = setTimeout(
-          params.onMediaTimeout,
-          params.mediaGraceMs ?? REALTIME_DISCONNECT_HANGUP_GRACE_MS,
-        );
-        mediaTimer.unref?.();
-      }, params.mediaInactivityMs ?? REALTIME_MEDIA_INACTIVITY_TIMEOUT_MS);
-      mediaTimer.unref?.();
+        mediaTimer = setTimeout(params.onMediaTimeout, REALTIME_DISCONNECT_HANGUP_GRACE_MS).unref();
+      }, REALTIME_MEDIA_INACTIVITY_TIMEOUT_MS);
+      mediaTimer.unref();
+    },
+    noteCallerSpeech(this: void) {
+      if (params.checkIn) {
+        params.checkIn.state.callerPresent = true;
+        params.checkIn.state.checkIn = undefined;
+        params.checkIn.state.replyDeadline = undefined;
+      }
+      params.onCallerSpeech?.();
+      resetIdle();
     },
     noteSpeech: resetIdle,
     start() {
       started = true;
-      resetIdle();
+      resetIdle(params.checkIn?.state.replyDeadline);
     },
   };
 }
@@ -292,15 +381,31 @@ export function createRealtimeCallAudioController(params: {
   harness: RealtimeVoiceSessionHarness;
   isOpen: () => boolean;
   isBlocked?: () => boolean;
-  onAudibleOutput?: () => void;
+  isOpening?: () => boolean;
   pendingMarkAcks: Map<string, () => void>;
   providerCallId: string;
 }) {
+  let callerSpeechDetected = false;
+  let greetingPending = true;
+  let greetingResponseDone = false;
+  const isGreetingPlaying = (): boolean => {
+    const playing = params.harness.talk.outputAudioActive || params.audioPacer.hasPlaybackAudio(0);
+    if (greetingResponseDone && !playing) {
+      greetingPending = false;
+    }
+    return greetingPending && params.isOpening?.() === true && playing;
+  };
   const cancelOutputAudioForBargeIn = (
-    source: "local" | "provider",
+    source: "local" | "provider" | "host",
     interruptProvider?: (audioPlaybackActive: boolean) => void,
     clearedAudioBytes = 0,
   ): void => {
+    if (source === "host") {
+      callerSpeechDetected = false;
+      if (params.isOpening?.()) {
+        greetingPending = false;
+      }
+    }
     const outputAudioActive = params.harness.talk.outputAudioActive;
     const pendingTelephonyAudio = params.audioPacer.hasPendingAudio();
     if (
@@ -315,7 +420,7 @@ export function createRealtimeCallAudioController(params: {
     if (outputAudioActive || pendingTelephonyAudio) {
       interruptProvider?.(true);
     }
-    const shouldClearTelephony = source === "local" || pendingTelephonyAudio;
+    const shouldClearTelephony = source !== "provider" || pendingTelephonyAudio;
     const clearedBytes =
       clearedAudioBytes + (shouldClearTelephony ? params.audioPacer.clearAudio() : 0);
     console.log(
@@ -337,18 +442,20 @@ export function createRealtimeCallAudioController(params: {
       if (params.isBlocked?.()) {
         return;
       }
-      // Silent model frames do not count as the assistant speaking.
-      if (muLaw.length > 0 && calculateMulawRms(muLaw) >= ASSISTANT_SPEECH_RMS_THRESHOLD) {
-        params.onAudibleOutput?.();
-      }
+      isGreetingPlaying();
       params.harness.recordOutputAudio(muLaw);
       params.audioPacer.sendAudio(muLaw, metadata);
     },
     getPlaybackState: () => params.audioPacer.getPlaybackState(),
     clearAudio: (reason) => {
+      if (reason === "barge-in" && isGreetingPlaying()) {
+        return;
+      }
       params.harness.flushOutput(() => {
+        greetingPending = false;
         const clearedBytes = params.audioPacer.clearAudio();
         if (reason === "barge-in") {
+          callerSpeechDetected = true;
           cancelOutputAudioForBargeIn("provider", undefined, clearedBytes);
           return;
         }
@@ -365,5 +472,24 @@ export function createRealtimeCallAudioController(params: {
       }
     },
   };
-  return { audioSink, cancelOutputAudioForBargeIn };
+  return {
+    audioSink,
+    cancelOutputAudioForBargeIn,
+    isGreetingPlaying,
+    finishGreeting: () => {
+      if (params.isOpening?.()) {
+        greetingResponseDone = true;
+      }
+    },
+    noteCallerSpeech: () => {
+      callerSpeechDetected = true;
+    },
+    acceptUserTranscript(isFinal: boolean) {
+      const accept =
+        !isGreetingPlaying() &&
+        (callerSpeechDetected || !params.audioPacer.hasPlaybackAudio(ASSISTANT_ECHO_TAIL_MS));
+      callerSpeechDetected = accept && !isFinal;
+      return accept;
+    },
+  };
 }

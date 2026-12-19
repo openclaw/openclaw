@@ -1,10 +1,11 @@
-/** Sends committed cron notifications through the live host and records delivery. */
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { DEFAULT_AGENT_TIMEOUT_MS } from "../../agents/timeout.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { retryAsync } from "../../infra/retry.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { noteCronJobsStoreCommit } from "../store.js";
-import { cronStoreKey } from "../store/key.js";
-import type { CronFailureNotificationDelivery } from "../types.js";
+import { loadCronJobsStoreWithConfigJobsReadOnlyByKey } from "../store/read-only.js";
+import type { CronRuntimeMutationInputs } from "../store/runtime-worker.types.js";
 import { locked } from "./locked.js";
 import {
   captureCronNotificationRouting,
@@ -17,12 +18,12 @@ import { applyCronRuntimeRowsToState } from "./runtime-publication.js";
 import type { CronServiceState } from "./state.js";
 import { enqueueCronNotification } from "./wake.js";
 
-export function dispatchCronNotification(
+export async function dispatchCronNotification(
   state: CronServiceState,
   notification: CronNotificationIntent,
-): void {
+): Promise<void> {
   if (notification.kind === "failure-repair") {
-    requestFailureRepair(state, notification);
+    await requestFailureRepair(state, notification);
     return;
   }
   let routing = notification.routing ? { ...notification.routing } : undefined;
@@ -39,38 +40,84 @@ export function dispatchCronNotification(
         );
   }
   if (notification.kind === "auto-disabled") {
-    enqueueCronNotification(state, notification.job, notification.text, notification.kind, routing);
+    await enqueueCronNotification(state, notification, routing);
   } else {
-    transportFailureAlert(state, notification, routing);
+    await transportFailureAlert(state, notification, routing);
   }
 }
 
-/**
- * Starts the repair turn in the conversation that owns the job. A lost request needs no
- * fallback here: the incident records it, so the job's next failure sends the normal alert.
- */
-function requestFailureRepair(
+async function requestFailureRepair(
   state: CronServiceState,
   notification: Extract<CronNotificationIntent, { kind: "failure-repair" }>,
-): void {
+): Promise<void> {
   const jobId = notification.job.id;
-  const owner = state.store?.jobs.find((job) => job.id === jobId)?.owner;
+  const owner = state.store?.jobs.find((candidate) => candidate.id === jobId)?.owner;
   const sessionKey = owner?.sessionKey?.trim();
-  const repairId = notification.job.state.lastFailureNotificationId;
+  const cycle: FailureAlertCycle = {
+    jobId,
+    alertAtMs: notification.job.state.lastFailureAlertAtMs,
+    runAtMs: notification.job.state.lastRunAtMs,
+    notificationId: notification.job.state.lastFailureNotificationId,
+    lifecycleGeneration: state.lifecycleGeneration,
+  };
+  let accepted = false;
+  const failed = async (err: unknown) => {
+    state.deps.log.warn({ jobId, err: String(err) }, "cron: failure repair request failed");
+    if (!notification.fallback) {
+      if (!accepted && notification.repairId) {
+        await recordFailureAlertOutcome(state, cycle, { rejectedRepairId: notification.repairId });
+      }
+      return;
+    }
+    let jobs = state.store?.jobs;
+    if (state.handedOver) {
+      const { store } = await locked(state, () =>
+        retryAsync(
+          () => loadCronJobsStoreWithConfigJobsReadOnlyByKey(state.deps.storeKey, state.deps.env),
+          { attempts: 2, minDelayMs: 0 },
+        ),
+      );
+      jobs = store.jobs;
+    }
+    const current = jobs?.find((candidate) => candidate.id === jobId)?.state;
+    if (
+      !current ||
+      current.lastFailureNotificationId !== cycle.notificationId ||
+      current.lastFailureAlertAtMs !== cycle.alertAtMs
+    ) {
+      return;
+    }
+    await dispatchCronNotification(state, {
+      ...notification.fallback,
+      routing: notification.routing,
+    });
+  };
+  const repairId = notification.repairId ?? cycle.notificationId;
   if (!sessionKey || !repairId || !state.deps.runCronFailureRepair) {
+    await failed(new Error("Missing failure repair runner, owner session, or notice ID"));
     return;
   }
   void state.deps
     .runCronFailureRepair({
       jobId,
       repairId,
+      onAccepted: () => {
+        accepted = true;
+      },
+      timeoutMs: state.deps.failureRepairTimeoutMs ?? DEFAULT_AGENT_TIMEOUT_MS,
       agentId: owner?.agentId,
       sessionKey,
       message: notification.text,
     })
-    .catch((err: unknown) => {
-      state.deps.log.warn({ jobId, err: String(err) }, "cron: failure repair request failed");
-    });
+    .then(async () => {
+      if (notification.fallback) {
+        await recordFailureAlertOutcome(state, cycle, { delivered: true, status: "delivered" });
+      }
+    })
+    .catch(failed)
+    .catch((err: unknown) =>
+      state.deps.log.warn({ jobId, err: String(err) }, "cron: failure repair fallback failed"),
+    );
 }
 
 type FailureAlertCycle = {
@@ -84,20 +131,21 @@ type FailureAlertCycle = {
 const FAILURE_ALERT_ERROR_MAX_LENGTH = 1_000;
 type FailureAlertRecordResult = "recorded" | "stale" | "persistence-failed";
 
-/** Writes one settled transport fact while the exact alert cycle still owns the row. */
 async function recordFailureAlertOutcome(
   state: CronServiceState,
   cycle: FailureAlertCycle,
-  outcome: CronFailureNotificationDelivery,
+  outcome: CronRuntimeMutationInputs["cron.recordFailureAlertOutcome"]["outcome"],
 ): Promise<FailureAlertRecordResult> {
-  let ownsCycle = false;
+  const canSettle = () =>
+    state.handedOver || (!state.stopped && state.lifecycleGeneration === cycle.lifecycleGeneration);
+  let ownsCycle: boolean | undefined;
   try {
     return await locked(state, async () => {
-      if (state.stopped || state.lifecycleGeneration !== cycle.lifecycleGeneration) {
+      if (!canSettle()) {
         return "stale";
       }
       const context = captureOpenClawStateWorkerContext();
-      const storeKey = cronStoreKey(state.deps.storePath);
+      const storeKey = state.deps.storeKey;
       let result: FailureAlertRecordResult = "stale";
       await runCronRuntimeMutation({
         context,
@@ -108,24 +156,26 @@ async function recordFailureAlertOutcome(
           runAtMs: cycle.runAtMs,
           alertAtMs: cycle.alertAtMs,
           notificationId: cycle.notificationId,
-          outcome: {
-            ...outcome,
-            error: outcome.error
-              ? truncateUtf16Safe(formatErrorMessage(outcome.error), FAILURE_ALERT_ERROR_MAX_LENGTH)
-              : undefined,
-          },
+          outcome:
+            "error" in outcome && outcome.error
+              ? {
+                  ...outcome,
+                  error: truncateUtf16Safe(
+                    formatErrorMessage(outcome.error),
+                    FAILURE_ALERT_ERROR_MAX_LENGTH,
+                  ),
+                }
+              : outcome,
         },
         assertCurrent() {
-          if (state.stopped || state.lifecycleGeneration !== cycle.lifecycleGeneration) {
+          if (!canSettle()) {
             ownsCycle = false;
             throw new Error("Cron failure-alert owner retired");
           }
         },
-        prepare(facts) {
-          ownsCycle = facts.ownsCycle;
-          return { value: {}, assertCurrent() {} };
-        },
+        snapshot: {},
         publish(committed) {
+          ownsCycle = committed.job !== undefined;
           if (committed.job) {
             noteCronJobsStoreCommit(storeKey);
             applyCronRuntimeRowsToState(state, [committed.job], [], { publish: false });
@@ -140,25 +190,25 @@ async function recordFailureAlertOutcome(
       { jobId: cycle.jobId, err: formatErrorMessage(err) },
       "cron: failed to record failure-alert outcome",
     );
-    return ownsCycle ? "persistence-failed" : "stale";
+    return ownsCycle === false ? "stale" : "persistence-failed";
   }
 }
 
-function transportFailureAlert(
+async function transportFailureAlert(
   state: CronServiceState,
   params: Extract<CronNotificationIntent, { kind: "failure-alert" }>,
   routing: CronNotificationRouting,
-): void {
+): Promise<void> {
   const jobId = params.job.id;
   const alertAtMs = params.job.state.lastFailureAlertAtMs;
   const lifecycleGeneration = state.lifecycleGeneration;
   const notificationId = params.job.state.lastFailureNotificationId;
   const runAtMs = params.job.state.lastRunAtMs;
   if (!state.deps.sendCronFailureAlert) {
-    // No transport means no send whose outcome could be recorded: the alert
-    // goes straight to the in-app fallback queue and the intent stays
-    // "unknown", matching the pre-existing contract for transport-less setups.
-    enqueueCronNotification(state, params.job, params.payload.text ?? "", "failure-alert", routing);
+    if (params.plainOnly && !params.hadPotentialSideEffects) {
+      return;
+    }
+    await enqueueCronNotification(state, params, routing);
     return;
   }
   void state.deps
@@ -168,6 +218,8 @@ function transportFailureAlert(
       payload: params.payload,
       runAtMs: params.runAtMs,
       channel: params.route.channel,
+      target: params.route.target,
+      directPolicy: params.route.directPolicy,
       to: params.route.to,
       mode: params.route.mode,
       accountId: params.route.accountId,
@@ -179,14 +231,12 @@ function transportFailureAlert(
           { jobId, alertAtMs, runAtMs, lifecycleGeneration, notificationId },
           outcome,
         );
-        if (recordResult !== "stale" && outcome.status === "not-delivered") {
-          enqueueCronNotification(
-            state,
-            params.job,
-            params.payload.text ?? "",
-            "failure-alert",
-            routing,
-          );
+        if (
+          (!params.plainOnly || params.hadPotentialSideEffects) &&
+          recordResult !== "stale" &&
+          outcome.status === "not-delivered"
+        ) {
+          await enqueueCronNotification(state, params, routing, { failedTransport: true });
         }
       },
     })

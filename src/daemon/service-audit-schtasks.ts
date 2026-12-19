@@ -29,10 +29,31 @@ import type {
 import { resolveTaskUser } from "./service-process-env.js";
 import type { GatewayServiceEnv } from "./service-types.js";
 
+const WINDOWS_SID_RE = /^S-1-[\d-]+$/u;
+
 function elementKey(node: ReturnType<DOMParser["parseFromString"]>["documentElement"]): string {
   return !node.parentElement || node.parentElement.tagName === "Task"
     ? node.tagName
     : `${elementKey(node.parentElement)}.${node.tagName}`;
+}
+
+async function resolveTaskAccountSid(
+  name: string,
+  timeoutMs?: number,
+): Promise<string | undefined> {
+  const encoded = Buffer.from(name).toString("base64");
+  const identity = await execFileUtf8(
+    getWindowsPowerShellExePath(),
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      `$ErrorActionPreference='Stop'; $name=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}')); ([Security.Principal.NTAccount]$name).Translate([Security.Principal.SecurityIdentifier]).Value`,
+    ],
+    { timeout: timeoutMs ?? 15_000 },
+  );
+  const sid = identity.stdout.trim();
+  return identity.code === 0 && WINDOWS_SID_RE.test(sid) ? sid : undefined;
 }
 
 export async function auditScheduledTaskDefinition(
@@ -41,6 +62,7 @@ export async function auditScheduledTaskDefinition(
   timeoutMs?: number,
   expectedCommand?: GatewayServiceExpectedCommand,
   expectedXml?: string,
+  windowsTaskAutoStartSuspended = false,
 ): Promise<string> {
   const sourcePath = resolveTaskScriptPath(env);
   const hiddenPath = resolveTaskLauncherScriptPath(
@@ -90,7 +112,6 @@ export async function auditScheduledTaskDefinition(
       sourcePath,
       message: `Scheduled Task ${key} differs from the installer value ${value}.`,
     });
-  // Task Scheduler exports the installer's account as a SID rather than a name.
   let userSid: string | undefined;
   if (
     taskUser &&
@@ -98,24 +119,9 @@ export async function auditScheduledTaskDefinition(
       (node) => node.textContent.toLowerCase() !== taskUser.toLowerCase(),
     )
   ) {
-    const encoded = Buffer.from(taskUser).toString("base64");
-    const identity = await execFileUtf8(
-      getWindowsPowerShellExePath(),
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        `$ErrorActionPreference='Stop'; $name=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}')); ([Security.Principal.NTAccount]$name).Translate([Security.Principal.SecurityIdentifier]).Value`,
-      ],
-      { timeout: timeoutMs ?? 15_000 },
-    );
-    if (identity.code === 0 && /^S-1-[\d-]+$/u.test(identity.stdout.trim())) {
-      userSid = identity.stdout.trim();
-    }
+    userSid = await resolveTaskAccountSid(taskUser, timeoutMs);
   }
   const nativeDefaults: Record<string, string> = {
-    // https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-schema
-    // DeleteExpiredTaskAfter is excluded: omission disables deletion, unlike explicit PT0S.
     "Principals.Principal.RunLevel": "LeastPrivilege",
     "Triggers.BootTrigger.Enabled": "true",
     "Triggers.BootTrigger.ExecutionTimeLimit": "PT72H",
@@ -147,9 +153,9 @@ export async function auditScheduledTaskDefinition(
   const released: Record<string, string> = {
     "Settings.DisallowStartIfOnBatteries": "true",
     "Settings.StopIfGoingOnBatteries": "true",
-    // Pre-XML installers used /Create defaults for these settings.
     "Settings.ExecutionTimeLimit": "PT72H",
     "Settings.IdleSettings.StopOnIdleEnd": "true",
+    "Settings.Priority": "7",
     "Principals.Principal.LogonType": "InteractiveToken",
     "Settings.RestartOnFailure.Count": "0",
     "Settings.RestartOnFailure.Interval": "PT0S",
@@ -198,6 +204,7 @@ export async function auditScheduledTaskDefinition(
       }
     }
     if (
+      (windowsTaskAutoStartSuspended && key === "Settings.Enabled" && current === "false") ||
       (!expectedXml && preserved.test(key)) ||
       (expectedXml &&
         (nativeRegistration ||
@@ -208,11 +215,19 @@ export async function auditScheduledTaskDefinition(
       (node.tagName === "UserId" &&
         canonical &&
         taskUser &&
-        (current.toLowerCase() === taskUser.toLowerCase() || current === userSid))
+        (current.toLowerCase() === taskUser.toLowerCase() ||
+          current === userSid ||
+          (userSid !== undefined &&
+            !WINDOWS_SID_RE.test(current) &&
+            (await resolveTaskAccountSid(current, timeoutMs)) === userSid)))
     ) {
       continue;
     }
     if (
+      (!expectedCommand &&
+        !expectedXml &&
+        key === "Settings.UseUnifiedSchedulingEngine" &&
+        current === "true") ||
       (!canonical && nativeDefaults[key] === current) ||
       (canonical &&
         (node.children.length || canonical.children.length || current === canonical.textContent))
@@ -240,7 +255,6 @@ export async function auditScheduledTaskDefinition(
       node.children.length ||
       (!expectedXml && preserved.test(key)) ||
       (expectedXml && key === "Settings.Enabled") ||
-      // Default leaf values do not imply that a missing trigger or principal exists.
       (nativeDefaults[key] === node.textContent &&
         (key.startsWith("Settings.") ||
           installed.querySelector(elementKey(node.parentElement!).replaceAll(".", " > "))))
@@ -337,7 +351,6 @@ export async function auditScheduledTaskDefinition(
           sourcePath)
     ) {
       const legacy = `CreateObject("WScript.Shell").Run """${sourcePath.replaceAll('"', '""')}""", 0, False`;
-      // 2026.9.3 emitted this waiting launcher before the supervisor environment marker.
       const releasedWaiting = `WScript.Quit CreateObject("WScript.Shell").Run("""${sourcePath.replaceAll('"', '""')}""", 0, True)`;
       const generated = buildHiddenLauncherScript({
         scriptPath: sourcePath,

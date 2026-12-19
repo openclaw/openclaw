@@ -1,5 +1,16 @@
 import type { WorkboardSessionsBoardSpec } from "./sessions-board.js";
 
+export type WorkboardDatabasePortApi<Database, Input> = {
+  postgres: string;
+  inspectWorkboardPortSource(db: Database): {
+    version: number;
+    migrationRequired: boolean;
+    pendingColumns: Record<string, string[]>;
+  };
+  admitWorkboardPort(dbPath: string, input?: Input): void;
+  WorkboardPortSchemaError: new (message?: string) => Error;
+};
+
 export const WORKBOARD_STATUSES = [
   "triage",
   "backlog",
@@ -13,7 +24,6 @@ export const WORKBOARD_STATUSES = [
 ] as const;
 
 export const WORKBOARD_PRIORITIES = ["low", "normal", "high", "urgent"] as const;
-/** Built-in launch choices. Persisted execution engines remain an open runtime identifier. */
 export const WORKBOARD_EXECUTION_ENGINES = ["codex", "claude"] as const;
 export const WORKBOARD_EXECUTION_MODES = ["autonomous", "manual"] as const;
 export const WORKBOARD_EXECUTION_STATUSES = [
@@ -64,6 +74,7 @@ export const WORKBOARD_LINK_TYPES = [
   "relates_to",
 ] as const;
 export const WORKBOARD_PROOF_STATUSES = ["passed", "failed", "skipped", "unknown"] as const;
+export const WORKBOARD_VERIFICATION_OUTCOMES = ["confirmed", "disputed", "inconclusive"] as const;
 export const WORKBOARD_TEMPLATE_IDS = ["bugfix", "docs", "release", "pr_review", "plugin"] as const;
 export const WORKBOARD_DIAGNOSTIC_KINDS = [
   "stranded_ready",
@@ -96,6 +107,7 @@ export type WorkboardEventKind = (typeof WORKBOARD_EVENT_KINDS)[number];
 export type WorkboardAttemptStatus = (typeof WORKBOARD_ATTEMPT_STATUSES)[number];
 export type WorkboardLinkType = (typeof WORKBOARD_LINK_TYPES)[number];
 export type WorkboardProofStatus = (typeof WORKBOARD_PROOF_STATUSES)[number];
+export type WorkboardVerificationOutcome = (typeof WORKBOARD_VERIFICATION_OUTCOMES)[number];
 export type WorkboardTemplateId = (typeof WORKBOARD_TEMPLATE_IDS)[number];
 export type WorkboardDiagnosticKind = (typeof WORKBOARD_DIAGNOSTIC_KINDS)[number];
 export type WorkboardDiagnosticSeverity = (typeof WORKBOARD_DIAGNOSTIC_SEVERITIES)[number];
@@ -163,6 +175,20 @@ export type WorkboardProof = {
   note?: string;
 };
 
+export type WorkboardVerification = {
+  id: string;
+  recordedAt: number;
+  checkerId: string;
+  checkedOwnWork: boolean;
+  scope: string;
+  outcome: WorkboardVerificationOutcome;
+  proofId?: string;
+  artifactId?: string;
+  runId?: string;
+  note?: string;
+  url?: string;
+};
+
 export type WorkboardArtifact = {
   id: string;
   createdAt: number;
@@ -191,8 +217,15 @@ export type WorkboardWorkerLog = {
   runId?: string;
 };
 
+export const WORKBOARD_WORKER_STATES = [
+  "idle",
+  "running",
+  "completed",
+  "blocked",
+  "violated",
+] as const;
 export type WorkboardWorkerProtocol = {
-  state: "idle" | "running" | "completed" | "blocked" | "violated";
+  state: (typeof WORKBOARD_WORKER_STATES)[number];
   updatedAt: number;
   detail?: string;
 };
@@ -211,8 +244,17 @@ export type WorkboardClaim = {
   expiresAt?: number;
 };
 
+export const WORKBOARD_DIAGNOSTIC_ACTION_KINDS = [
+  "claim",
+  "unblock",
+  "promote",
+  "reclaim",
+  "reassign",
+  "add_proof",
+  "open_session",
+] as const;
 export type WorkboardDiagnosticAction = {
-  kind: "claim" | "unblock" | "promote" | "reclaim" | "reassign" | "add_proof" | "open_session";
+  kind: (typeof WORKBOARD_DIAGNOSTIC_ACTION_KINDS)[number];
   label: string;
 };
 
@@ -244,6 +286,7 @@ export type WorkboardChange = {
   revision: number;
   cardsRevision?: number;
   sessionsRevision?: number;
+  references?: string;
 };
 
 export type WorkboardWorkspace = {
@@ -290,6 +333,7 @@ export type WorkboardAutomation = {
   maxRetries?: number;
   scheduledAt?: number;
   summary?: string;
+  verifications?: WorkboardVerification[];
   createdCardIds?: string[];
   dispatchCount?: number;
   lastDispatchAt?: number;
@@ -323,6 +367,7 @@ export type WorkboardBoardSummary = Omit<WorkboardBoardMetadata, "createdAt" | "
 export type WorkboardOrchestrationSettings = {
   autoDecompose?: boolean;
   autoDecomposePerDispatch?: number;
+  maxActivePerOwner?: number;
   defaultAssignee?: string;
   orchestratorProfile?: string;
 };
@@ -384,9 +429,16 @@ export type WorkboardCard = {
   metadata?: WorkboardMetadata;
 };
 
+export type WorkboardCardCursor = {
+  position: number;
+  createdAt: number;
+  id: string;
+};
+
 export type WorkboardListResult = {
   cards: WorkboardCard[];
   statuses: readonly WorkboardStatus[];
+  nextCursor?: WorkboardCardCursor;
 };
 export {
   createDefaultWorkboardSessionsBoardSpec,
@@ -397,6 +449,7 @@ export type {
   WorkboardSessionFacts,
   WorkboardSessionPlacement,
   WorkboardSessionsBoard,
+  WorkboardSessionsBoardMoveResult,
   WorkboardSessionsBoardRead,
   WorkboardSessionsBoardRevision,
   WorkboardSessionsBoardSpec,

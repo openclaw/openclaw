@@ -8,72 +8,60 @@ import type { WorkerNativeSectionState } from "./worker-task-native-sections.js"
 export type WorkerTaskPoolOptions<Output> = {
   workerUrl: URL;
   workerOptions?: Omit<WorkerOptions, "eval">;
-  /** Shallow per-Worker overrides; resources stay owned until confirmed Worker exit. */
   prepareWorker?: () => {
     options: Omit<WorkerOptions, "eval">;
     temporaryDirectory?: string;
-    /** Runs after temporary-directory cleanup; terminal close joins completion. */
     releaseResources?: () => Promise<void>;
   };
   maxWorkers?: number;
-  /** Share CPU admission with other stateless compute pools in this isolate. */
   sharedCompute?: boolean;
-  /** Include queued, preparing, and running tasks until execution has settled. */
   maxPendingTasks?: number;
   maxPendingBytes?: number;
   idleTimeoutMs?: number;
+  burstIdleTimeoutMs?: number;
   restartOnError?: boolean;
   validateResult?: (value: Output) => void;
-  /** Reports failed stops synchronously; returned rejections never delay retirement. */
   onRetirementFailure?: (error: unknown) => void | Promise<void>;
+  onRotationComplete?: () => void;
 };
 
 export type WorkerTaskPoolOwnerOptions = {
   retainedTransport?: true;
+  retainOneIdleWorker?: true;
   decodeResourceError?: (error: unknown) => Error;
 };
 
 export type WorkerTaskResponse = {
   input: unknown;
-  /** Move owned binary replies instead of copying large inventories back to the worker. */
   transferList?: readonly Transferable[];
-  /** Remaining owner budget, plus its existing watchdog grace. */
-  timeoutMs: number;
-  /** Release input ownership only after worker consumption or confirmed termination. */
+  timeoutMs?: number;
   onConsumed?: () => void;
 };
 
 type WorkerTaskRequestContext = {
-  /** Task lifetime: closes on completion/checkpoint as well as cancellation. */
   signal: AbortSignal;
-  /** Queue pressure requests a checkpoint; it does not cancel underlying host work. */
   yieldSignal: AbortSignal;
 };
 
 export type WorkerTaskInput<Input> = Input | (() => Input | Promise<Input>);
 
-type WorkerTaskExecutionSettlement = {
-  /** True only after this task's worker termination has been joined. */
-  retired: boolean;
-};
-
 export type WorkerTaskOptions<Input> = {
-  /** Known retained input bytes, including inputs captured by a factory. No serialization pass. */
   inputBytes?: number;
-  /** When supplied, queueing and asynchronous preparation consume the execution deadline. */
   timeoutMs?: number;
+  hostTimeout?: "owner";
   signal?: AbortSignal;
+  pointRead?: true;
   transferList?: (input: Input) => readonly Transferable[];
   onRequest?: (value: unknown, context: WorkerTaskRequestContext) => Promise<WorkerTaskResponse>;
+  onNotification?: (value: unknown) => void;
   onInputConsumed?: () => void;
-  /** Native task receipt before its result; async input preparation and host effects are not joined. */
-  onExecutionSettled?: (settlement: WorkerTaskExecutionSettlement) => void;
+  onExecutionSettled?: (settlement: { retired: boolean }) => void;
 };
 
-/** Internal codecs may answer a worker while their caller cannot run Promise reactions. */
 export type OwnedWorkerTaskOptions<Input> = Omit<WorkerTaskOptions<Input>, "onRequest"> & {
-  /** Host diagnostics classify this operation before publishing bounded labels. */
+  timeoutFrom?: "dispatch";
   diagnosticOperation?: string;
+  progressSignal?: Int32Array<SharedArrayBuffer>;
 } & (
     | { onRequest?: WorkerTaskOptions<Input>["onRequest"]; onRequestSync?: never }
     | {
@@ -82,10 +70,8 @@ export type OwnedWorkerTaskOptions<Input> = Omit<WorkerTaskOptions<Input>, "onRe
       }
   );
 
-/** Internal custody: a result alone does not release its slot or notify execution settlement. */
 export type OwnedWorkerTask<Output> = {
   result: Promise<Output>;
-  /** Joins cleanup and its execution receipt; failure can also begin cleanup automatically. */
   close(options?: { retire?: true }): Promise<void>;
 };
 
@@ -93,29 +79,21 @@ export type RetainedWorkerTask<Output> = RetainedOperation<Output> & {
   release(options?: { retire?: true }): RetainedOperation<void>;
 };
 
-type TaskOwner = {
-  closed: boolean;
-  retire: boolean;
-  closing?: RetainedOperation<void>;
-  complete?: () => void;
-};
-
-type WorkerHostExchange = {
-  id: number;
-  pressure: AbortController;
-  onConsumed?: () => void;
-  sent: boolean;
-};
-
 export type Task<Input, Output> = Omit<PromiseWithResolvers<Output>, "resolve"> & {
   resolve(value: Output): void;
   read(): RetainedOutcome<Output>;
   id: number;
   runInContext: <T>(operation: () => T) => T;
-  /** Allocated when a host request exposes the task's lifetime signal. */
   controller?: AbortController;
-  exchange?: WorkerHostExchange;
+  exchange?: {
+    id: number;
+    name: string;
+    pressure: AbortController;
+    onConsumed?: () => void;
+    sent: boolean;
+  };
   inputConsumed: boolean;
+  progressNotified: boolean;
   executionNotified: boolean;
   exchangeSequence: number;
   input?: WorkerTaskInput<Input>;
@@ -126,31 +104,37 @@ export type Task<Input, Output> = Omit<PromiseWithResolvers<Output>, "resolve"> 
   done: boolean;
   slot?: Slot<Input, Output>;
   admitted: boolean;
-  /** Present only while the input factory is pending. */
   preparation?: PromiseWithResolvers<void>;
-  owner?: TaskOwner;
+  owner?: {
+    closed: boolean;
+    retire: boolean;
+    closing?: RetainedOperation<void>;
+    complete?: () => void;
+    onCloseError?: (error: unknown) => void;
+  };
   inputBytes: number;
   computePermit?: WorkerComputePermit;
   enqueuedAt: number;
   observation?: WorkerTaskObservation;
+  diagnosticLabel?: string;
   startedAt?: number;
   preparedAt?: number;
   transferMs: number;
   hostWaitMs: number;
   hostWaitStartedAt?: number;
+  memoryWaitStartedAt?: number;
 };
 export type Slot<Input, Output> = {
   nativeSections: WorkerNativeSectionState;
   worker?: WorkerLifecycle;
   native?: RetainedNativeWorker;
-  /** Undefined until a host-declared task-protocol Worker begins construction. */
   ready?: boolean;
   creating?: boolean;
   releaseResources?: () => Promise<void>;
   task?: Task<Input, Output>;
   idleTimer?: NodeJS.Timeout;
+  idleSince?: number;
   retiring?: RetainedOperation<void>;
-  /** The retirement owner has joined this exact slot's native termination barrier. */
   retired?: true;
   retirementFailed?: boolean;
   completions?: Array<() => void>;

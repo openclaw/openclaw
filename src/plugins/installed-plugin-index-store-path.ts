@@ -8,7 +8,6 @@ import {
 
 const LEGACY_INSTALLED_PLUGIN_INDEX_STORE_PATH = path.join("plugins", "installs.json");
 
-/** Options for resolving installed plugin index storage paths. */
 export type InstalledPluginIndexStoreOptions = {
   env?: NodeJS.ProcessEnv;
   stateDir?: string;
@@ -27,7 +26,6 @@ function resolveStoreEnv(options: InstalledPluginIndexStoreOptions): NodeJS.Proc
   return env;
 }
 
-/** Resolves the canonical SQLite-backed installed plugin index path. */
 export function resolveInstalledPluginIndexStorePath(
   options: InstalledPluginIndexStoreOptions = {},
 ): string {
@@ -37,7 +35,6 @@ export function resolveInstalledPluginIndexStorePath(
   return resolveOpenClawStateSqlitePath(resolveStoreEnv(options));
 }
 
-/** Resolves state database options for the installed plugin index store. */
 export function resolveInstalledPluginIndexStateDatabaseOptions(
   options: InstalledPluginIndexStoreOptions = {},
 ): OpenClawStateDatabaseOptions {
@@ -50,7 +47,6 @@ export function resolveInstalledPluginIndexStateDatabaseOptions(
   return { env: resolveStoreEnv(options) };
 }
 
-/** Locates unsupported JSON state without importing or changing it. */
 export function resolveLegacyInstalledPluginIndexStorePath(
   options: InstalledPluginIndexStoreOptions = {},
 ): string {
@@ -63,5 +59,5 @@ export function resolveLegacyInstalledPluginIndexStorePath(
 }
 
 export function legacyInstalledPluginIndexUnsupportedMessage(sourcePath: string): string {
-  return `Plugin install index ${sourcePath} predates the July 2026 upgrade support window and was left unchanged. Run openclaw doctor --fix on 2026.9.5 with a pre-update backup before upgrading again: https://docs.openclaw.ai/install/updating#upgrading-very-old-versions`;
+  return `Plugin install index ${sourcePath} uses a retired JSON format and was left unchanged. Run openclaw doctor --fix to archive the original bytes in the retired-state recovery archive and continue.`;
 }

@@ -11,9 +11,11 @@ export type UserPreferenceError =
     };
 
 export type PreparedUserPreferenceUpdate = {
+  cronFailure?: { jobId: string; failedAtMs: number; adopt: boolean };
   serialized: Array<{ prefKey: string; valueJson: string }>;
   deletionKeys: string[];
   expected: Array<{ prefKey: string; valueJson: string | null }>;
+  organizationPolicy?: string | null;
 };
 
 export type CanonicalUserPreferences = {
@@ -27,12 +29,10 @@ export type UserPreferenceCoauthorMutation = {
 };
 
 export type UserPreferenceWorkerOperations = {
-  "userPreferences.read": {
-    input: { profileId: string; keys?: readonly string[] };
-    output: CanonicalUserPreferences | undefined;
-  };
   "userPreferences.write": {
     input: { profileId: string; update: PreparedUserPreferenceUpdate };
-    output: Result<{ profileId: string }, UserPreferenceError> | undefined;
+    output:
+      | Result<{ profileId: string; acknowledgedAtMs?: number }, UserPreferenceError>
+      | undefined;
   };
 };

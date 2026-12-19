@@ -1,13 +1,13 @@
-// Downloads generated video assets under provider-owned transport policies.
 import { maxBytesForKind } from "@openclaw/media-core/constants";
 import { extensionForMime } from "@openclaw/media-core/mime";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { readProviderBinaryResponse } from "../agents/provider-http-errors.js";
 import { readResponseWithLimit } from "../infra/http-body.js";
+import type { PinnedDispatcherPolicy } from "../infra/net/ssrf.js";
 import {
   createProviderOperationDeadline,
   createProviderOperationTimeoutResolver,
-  fetchProviderDownloadResponse,
+  fetchProviderDownload,
   type ProviderOperationDeadline,
   type ProviderOperationTimeoutMs,
 } from "../media-understanding/shared.js";
@@ -23,7 +23,6 @@ type GeneratedVideoResponseFactory = (params: {
   timeoutMs: () => number;
 }) => Promise<GeneratedVideoResponseHandle>;
 
-/** Read a generated video, optionally delivering its remote URL when it exceeds the byte cap. */
 export async function readGeneratedVideoAsset(
   response: Response,
   params: {
@@ -64,7 +63,6 @@ export async function readGeneratedVideoAsset(
   }
 }
 
-/** Download a generated video URL with size limits and inferred video metadata. */
 export async function downloadGeneratedVideoAsset(params: {
   url: string;
   timeoutMs: ProviderOperationTimeoutMs;
@@ -76,9 +74,9 @@ export async function downloadGeneratedVideoAsset(params: {
   index?: number;
   maxBytes?: number;
   validateBinaryResponse?: boolean;
-  /** Zero preserves deadline-only downloads without adding an idle timeout. */
   chunkTimeoutMs?: number;
   metadata?: Record<string, unknown>;
+  dispatcherPolicy?: PinnedDispatcherPolicy;
   fetchResponse?: GeneratedVideoResponseFactory;
 }): Promise<GeneratedVideoAsset> {
   const deadline = createProviderOperationDeadline({
@@ -91,16 +89,14 @@ export async function downloadGeneratedVideoAsset(params: {
   });
   const handle = params.fetchResponse
     ? await params.fetchResponse({ deadline, timeoutMs })
-    : {
-        response: await fetchProviderDownloadResponse({
-          url: params.url,
-          init: { method: "GET" },
-          deadline,
-          fetchFn: params.fetchFn,
-          provider: params.provider,
-          requestFailedMessage: params.requestFailedMessage,
-        }),
-      };
+    : await fetchProviderDownload({
+        url: params.url,
+        timeoutMs,
+        fetchFn: params.fetchFn,
+        provider: params.provider,
+        requestFailedMessage: params.requestFailedMessage,
+        dispatcherPolicy: params.dispatcherPolicy,
+      });
   try {
     const asset = await readGeneratedVideoAsset(handle.response, {
       label: params.label,

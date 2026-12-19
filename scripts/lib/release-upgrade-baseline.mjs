@@ -37,6 +37,27 @@ function isEarlierStableSameReleaseMonth(params) {
   );
 }
 
+function isExtendedStableTrain(parsed) {
+  return parsed !== undefined && classifyReleaseTrain(parsed) === "extended-stable";
+}
+
+function newestExtendedStablePredecessor(candidate, newestFirstStable) {
+  return newestFirstStable.find(
+    (version) =>
+      isExtendedStableTrain(parseVersion(version)) &&
+      compareOpenClawVersions(version, candidate.version) < 0,
+  );
+}
+
+function isExtendedStablePredecessor(params) {
+  const { baseline, candidate } = params;
+  return (
+    isExtendedStableTrain(baseline) &&
+    isExtendedStableTrain(candidate) &&
+    compareOpenClawVersions(baseline.version, candidate.version) < 0
+  );
+}
+
 export function resolveReleaseUpgradeBaseline(candidateVersion, publishedVersions, context = {}) {
   const targetContextRef = normalizeTargetContextRef(context.targetContextRef);
   const candidate = parseVersion(candidateVersion);
@@ -65,6 +86,9 @@ export function resolveReleaseUpgradeBaseline(candidateVersion, publishedVersion
   if (!targetContextRef.startsWith("extended-stable/")) {
     const baseline =
       requestedBaseline?.version ??
+      (isExtendedStableTrain(candidate)
+        ? newestExtendedStablePredecessor(candidate, published)
+        : undefined) ??
       published.find((version) => compareOpenClawVersions(version, candidate.version) < 0);
     if (
       !baseline ||
@@ -80,7 +104,6 @@ export function resolveReleaseUpgradeBaseline(candidateVersion, publishedVersion
     return `openclaw@${baseline}`;
   }
 
-  // Frozen lines cannot upgrade from a newer release with a possibly incompatible SQLite schema.
   const line = /^extended-stable\/(?<year>\d{4})\.(?<month>[1-9]\d?)\.33$/u.exec(
     targetContextRef,
   )?.groups;
@@ -100,23 +123,39 @@ export function resolveReleaseUpgradeBaseline(candidateVersion, publishedVersion
     );
   }
 
+  const isFrozenLinePredecessor = (version) => {
+    const baseline = parseVersion(version);
+    return (
+      isEarlierStableSameReleaseMonth({ baseline, candidate }) ||
+      isExtendedStablePredecessor({ baseline, candidate })
+    );
+  };
   const baseline =
     requestedBaseline?.version ??
+    newestExtendedStablePredecessor(candidate, published) ??
     published.find((version) =>
       isEarlierStableSameReleaseMonth({ baseline: parseVersion(version), candidate }),
     );
-  if (
-    !baseline ||
-    !published.includes(baseline) ||
-    !isEarlierStableSameReleaseMonth({ baseline: parseVersion(baseline), candidate })
-  ) {
+  if (!baseline || !published.includes(baseline) || !isFrozenLinePredecessor(baseline)) {
     throw new Error(
       requestedBaseline
         ? `previous_version ${requestedBaseline.version} is not a published stable predecessor of ${candidate.version} on ${targetContextRef}`
-        : `no published stable baseline from the frozen release month predates candidate ${candidate.version} on ${targetContextRef}`,
+        : `no published stable baseline from the frozen release month or extended-stable line predates candidate ${candidate.version} on ${targetContextRef}`,
     );
   }
   return `openclaw@${baseline}`;
+}
+
+function primaryQualificationBaseline(candidateVersion, survivorVersions) {
+  const candidate = parseVersion(candidateVersion);
+  const newestFirst = survivorVersions.toSorted((left, right) =>
+    compareOpenClawVersions(right, left),
+  );
+  return (
+    (isExtendedStableTrain(candidate)
+      ? newestExtendedStablePredecessor(candidate, newestFirst)
+      : undefined) ?? newestFirst[0]
+  );
 }
 
 export function validateQualificationBaselines(value, context = {}) {
@@ -158,6 +197,14 @@ export function validateQualificationBaselines(value, context = {}) {
         targetContextRef: context.targetContextRef,
       });
     }
+    if (
+      value.upgradeBaseline !==
+      `openclaw@${primaryQualificationBaseline(context.candidateVersion, versions.slice(1))}`
+    ) {
+      throw new Error(
+        "qualification upgrade baseline must be the newest selected predecessor of the candidate's release train",
+      );
+    }
   }
   return {
     upgradeBaseline: value.upgradeBaseline,
@@ -165,7 +212,6 @@ export function validateQualificationBaselines(value, context = {}) {
   };
 }
 
-// Resolve once before dispatch. Later attempts consume this tuple, never current dist-tags.
 export function resolveQualificationBaselines({
   candidateVersion,
   targetContextRef,
@@ -183,24 +229,29 @@ export function resolveQualificationBaselines({
   const upgradeBaseline = resolveReleaseUpgradeBaseline(candidateVersion, publishedVersions, {
     targetContextRef,
   });
+  const candidate = parseVersion(candidateVersion);
   const compatible = [...new Set(publishedVersions)].filter(
     (version) =>
       parseVersion(version)?.channel === "stable" &&
       compareOpenClawVersions(version, candidateVersion) < 0,
   );
+  const newestFirst = compatible.toSorted((left, right) => compareOpenClawVersions(right, left));
   const baselines = [upgradeBaseline];
-  if (!normalizeTargetContextRef(targetContextRef).startsWith("extended-stable/")) {
-    // Keep supported-line breadth, bounded by the candidate rather than current latest.
-    const newestFirst = compatible.toSorted((left, right) => compareOpenClawVersions(right, left));
+  if (normalizeTargetContextRef(targetContextRef).startsWith("extended-stable/")) {
+    const sameMonth = newestFirst.find((version) =>
+      isEarlierStableSameReleaseMonth({ baseline: parseVersion(version), candidate }),
+    );
+    if (sameMonth) {
+      baselines.push(`openclaw@${sameMonth}`);
+    }
+  } else {
     baselines.push(
       ...newestFirst
         .filter((version) => classifyReleaseTrain(parseVersion(version)) === "stable")
         .slice(0, 2)
         .map((version) => `openclaw@${version}`),
     );
-    const extended = newestFirst.find(
-      (version) => classifyReleaseTrain(parseVersion(version)) === "extended-stable",
-    );
+    const extended = newestExtendedStablePredecessor(candidate, newestFirst);
     if (extended) {
       baselines.push(`openclaw@${extended}`);
     }

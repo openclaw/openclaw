@@ -1,40 +1,74 @@
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { assertSupportedTurn } from "../../gateway/worker-environments/worker-turn-payload.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import {
+  isDefaultAgentRuntimeId,
+  normalizeOptionalAgentRuntimeId,
+  OPENCLAW_AGENT_RUNTIME_ID,
+} from "../agent-runtime-id.js";
 import { installSessionPlacementAdmissionProvider } from "../session-placement-admission.js";
+import { resolveEffectiveAgentRuntime } from "../thinking-runtime.js";
 import { runEmbeddedAgentEntry, setupRunEntryTestState } from "./run-entry.test-harness.js";
 import { createDirectHarness, makeResult } from "./run-entry.test-support.js";
 
 const state = setupRunEntryTestState();
+const sessionIdentity = { agentId: "main", sessionId: "session-1", sessionKey: "agent:main:chat" };
+
+function assertOpenClawPlacementRuntime(params: {
+  cfg: OpenClawConfig;
+  provider: string;
+  model: string;
+  agentHarnessRuntimeOverride?: string;
+}) {
+  const explicit = normalizeOptionalAgentRuntimeId(params.agentHarnessRuntimeOverride);
+  const runtime =
+    explicit && !isDefaultAgentRuntimeId(explicit)
+      ? explicit
+      : resolveEffectiveAgentRuntime({
+          cfg: params.cfg,
+          provider: params.provider,
+          modelId: params.model,
+          agentId: sessionIdentity.agentId,
+          sessionKey: sessionIdentity.sessionKey,
+        });
+  if (runtime !== OPENCLAW_AGENT_RUNTIME_ID) {
+    throw new Error(`Worker placement requires the OpenClaw runtime, not ${runtime}`);
+  }
+}
+
+function installPlacement<TResolve extends () => Promise<string | undefined>>(
+  resolveRuntimeOverride: TResolve,
+) {
+  const provider = {
+    assertCompactionSuccessorAllowed: () => {},
+    resolveRuntimeOverride,
+    executeLocalTurn: async <T>(_claim: unknown, run: () => Promise<T>) => run(),
+    executeTurn: vi.fn(),
+  };
+  onTestFinished(installSessionPlacementAdmissionProvider(provider));
+  return provider;
+}
+
+beforeEach(() => setRuntimeConfigSnapshot({}));
+afterEach(() => clearRuntimeConfigSnapshot());
 
 describe("runEmbeddedAgentEntry worker placement", () => {
-  it.each(["provider replacement", "cancellation", "lifecycle rotation"] as const)(
+  it.each(["cancellation", "lifecycle rotation"] as const)(
     "rejects %s while preparing the placement runtime",
     async (change) => {
       const started = createDeferred();
       const runtime = createDeferred<string | undefined>();
-      const provider = {
-        assertCompactionSuccessorAllowed: () => {},
-        resolveRuntimeOverride: async () => {
-          started.resolve();
-          return runtime.promise;
-        },
-        executeLocalTurn: async <T>(_claim: unknown, run: () => Promise<T>) => run(),
-        executeTurn: vi.fn(),
-      };
-      onTestFinished(installSessionPlacementAdmissionProvider(provider));
+      installPlacement(async () => {
+        started.resolve();
+        return runtime.promise;
+      });
       const abort = new AbortController();
       const runCandidate = vi.fn(async () => makeResult({ provider: "primary", model: "model" }));
       const entry = runEmbeddedAgentEntry({
         selection: { cfg: {}, provider: "primary", model: "model" },
-        identity: {
-          runId: "run-placement-preparation",
-          agentId: "main",
-          sessionId: "session-1",
-          sessionKey: "agent:main:chat",
-        },
+        identity: { ...sessionIdentity, runId: "run-placement-preparation" },
         harness: createDirectHarness(),
         behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
         sessionOverride: { kind: "preserve" },
@@ -48,9 +82,7 @@ describe("runEmbeddedAgentEntry worker placement", () => {
           entry,
           "entry bypassed placement selection",
         );
-        if (change === "provider replacement") {
-          onTestFinished(installSessionPlacementAdmissionProvider({ ...provider }));
-        } else if (change === "cancellation") {
+        if (change === "cancellation") {
           abort.abort(new Error("runtime preparation cancelled"));
         } else {
           rotateAgentEventLifecycleGeneration();
@@ -70,42 +102,19 @@ describe("runEmbeddedAgentEntry worker placement", () => {
     "keeps worker fallback preparation and execution on its placement runtime (%s selection)",
     async (selection) => {
       const requestedRuntime = selection === "session" ? "codex" : undefined;
+      const models = { "primary-provider/primary-model": { agentRuntime: { id: "codex" } } };
       const cfg: OpenClawConfig =
-        selection === "configured"
-          ? {
-              agents: {
-                defaults: {
-                  models: { "primary-provider/primary-model": { agentRuntime: { id: "codex" } } },
-                },
-              },
-            }
-          : {};
-      const placement = {
-        assertCompactionSuccessorAllowed: () => {},
-        resolveRuntimeOverride: vi.fn(async () => "openclaw"),
-        executeLocalTurn: async <T>(_claim: unknown, run: () => Promise<T>) => run(),
-        executeTurn: vi.fn(),
-      };
-      onTestFinished(installSessionPlacementAdmissionProvider(placement));
+        selection === "configured" ? { agents: { defaults: { models } } } : {};
+      setRuntimeConfigSnapshot(cfg);
+      const placement = installPlacement(vi.fn(async () => "openclaw"));
       const entry = runEmbeddedAgentEntry({
         selection: { cfg, provider: "primary-provider", model: "primary-model" },
-        identity: {
-          runId: "run-worker-fallback",
-          agentId: "main",
-          sessionId: "session-1",
-          sessionKey: "agent:main:chat",
-        },
-        harness: { ...createDirectHarness(), resolveRuntimeOverride: () => requestedRuntime },
+        identity: { ...sessionIdentity, runId: "run-worker-fallback" },
+        harness: createDirectHarness("/tmp/workspace", requestedRuntime),
         behavior: { kind: "command-rpc", hasCommittedSideEffect: () => false },
         sessionOverride: { kind: "preserve" },
         runCandidate: async (provider, model, options) => {
-          assertSupportedTurn({
-            sessionId: "session-1",
-            sessionFile: "/tmp/worker-fallback.sqlite",
-            workspaceDir: "/tmp/workspace",
-            runId: "run-worker-fallback",
-            prompt: "Continue",
-            timeoutMs: 1_000,
+          assertOpenClawPlacementRuntime({
             provider,
             model,
             agentHarnessRuntimeOverride:
@@ -115,7 +124,7 @@ describe("runEmbeddedAgentEntry worker placement", () => {
                   ? "codex"
                   : "openclaw"
                 : undefined),
-            config: cfg,
+            cfg,
           });
           return makeResult({
             provider,
@@ -126,7 +135,7 @@ describe("runEmbeddedAgentEntry worker placement", () => {
       });
       if (selection !== "implicit") {
         await expect(entry).rejects.toThrow(
-          "Cloud worker turns require the OpenClaw runtime, not codex",
+          "Worker placement requires the OpenClaw runtime, not codex",
         );
       } else {
         await expect(entry).resolves.toMatchObject({
@@ -141,6 +150,9 @@ describe("runEmbeddedAgentEntry worker placement", () => {
             agentHarnessRuntimeOverride: requestedRuntime ?? "openclaw",
           });
         }
+      }
+      for (const [fallback] of state.runWithModelFallback.mock.calls) {
+        expect(fallback.skipAuthProfileRuntime).toBeUndefined();
       }
     },
   );

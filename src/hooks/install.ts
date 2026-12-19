@@ -1,5 +1,3 @@
-// Hook install service installs hook packages from archives and local sources.
-
 import path from "node:path";
 import { readRegularFile } from "@openclaw/fs-safe/advanced";
 import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
@@ -9,8 +7,8 @@ import {
   hasPackageRuntimeDependencies,
 } from "../infra/install-package-dir.js";
 import { resolveSafeInstallDir, unscopedPackageName } from "../infra/install-safe-path.js";
-import type { NpmIntegrityDrift, NpmSpecResolution } from "../infra/install-source-utils.js";
 import type { NpmIntegrityDriftPayload as HookNpmIntegrityDriftParams } from "../infra/npm-integrity.js";
+import type { NpmSpecResolution } from "../infra/npm-registry-spec.js";
 import { detectBundleManifestFormat } from "../plugins/bundle-manifest.js";
 import {
   scanPackageInstallSource,
@@ -22,11 +20,8 @@ import type { InstallPolicySource } from "../security/install-policy.js";
 import { CONFIG_DIR, resolveUserPath } from "../utils.js";
 import { parseHookFrontmatter } from "./frontmatter.js";
 
-// HOOK.md is only parsed for frontmatter; a small cap prevents a malicious or
-// malformed hook package from OOMing the install path.
 const HOOK_MD_MAX_BYTES = 1024 * 1024;
 
-/** Logger contract used by hook install and update operations. */
 type HookInstallLogger = {
   info?: (message: string) => void;
   warn?: (message: string) => void;
@@ -48,7 +43,6 @@ export type InstallHooksResult =
       targetDir: string;
       version?: string;
       npmResolution?: NpmSpecResolution;
-      integrityDrift?: NpmIntegrityDrift;
     }
   | {
       ok: false;
@@ -76,6 +70,7 @@ type HookInstallForwardParams = InstallSafetyOverrides & {
   expectedPackageKind?: "hook-only";
   inspection?: "package-kind";
   beforePersistentApply?: () => void;
+  sourceArchivePath?: string;
   installPolicyRequest?: {
     kind: "plugin-archive" | "plugin-dir" | "plugin-npm";
     requestedSpecifier: string;
@@ -102,6 +97,7 @@ function buildHookInstallForwardParams(params: HookInstallForwardParams): HookIn
     expectedPackageKind: params.expectedPackageKind,
     inspection: params.inspection,
     beforePersistentApply: params.beforePersistentApply,
+    sourceArchivePath: params.sourceArchivePath,
     installPolicyRequest: params.installPolicyRequest,
   });
 }
@@ -169,7 +165,6 @@ function validateHookId(hookId: string): string | null {
   return null;
 }
 
-/** Resolve the canonical local install directory for one hook pack id. */
 export function resolveHookInstallDir(hookId: string, hooksDir?: string): string {
   const hooksBase = hooksDir ? resolveUserPath(hooksDir) : path.join(CONFIG_DIR, "hooks");
   const hookIdError = validateHookId(hookId);
@@ -200,8 +195,6 @@ async function installFromResolvedHookDir(
     hasPluginManifest || detectBundleManifestFormat(resolvedDir) !== null
       ? "plugin-capable"
       : undefined;
-  // A directory with package.json is a hook pack. A bare hook directory must
-  // contain HOOK.md plus a handler file and installs as a single hook.
   if (await runtime.fileExists(manifestPath)) {
     return await installHookPackageFromDir({
       packageDir: resolvedDir,
@@ -324,6 +317,7 @@ async function installValidatedHookDirectory(
   const installRes = await runtime.installPackageDir(
     copyPackageDirInstallTransactionRequest(params, {
       sourceDir: source.directory,
+      sourceArchivePath: params.sourceArchivePath,
       targetDir,
       mode: effectiveMode,
       timeoutMs,
@@ -347,7 +341,6 @@ async function installValidatedHookDirectory(
       },
     }),
   );
-  // Preserve the attached transaction so the caller can settle payload and config together.
   return installRes.ok ? { ...installRes, ...source.metadata, targetDir } : installRes;
 }
 
@@ -415,8 +408,6 @@ async function installHookPackageFromDir(
   const resolvedHooks = new Set<string>();
   for (const entry of hookEntries) {
     const hookDir = path.resolve(params.packageDir, entry);
-    // Validate both lexical containment and realpath containment so archive
-    // symlinks cannot make package hook entries escape after extraction.
     if (!runtime.isPathInside(params.packageDir, hookDir)) {
       return {
         ok: false,
@@ -502,7 +493,6 @@ async function installHookFromDir(
   });
 }
 
-/** Install hooks from an archive after extracting and validating the archive root. */
 async function installHooksFromArchive(
   params: HookArchiveInstallParams,
 ): Promise<InstallHooksResult> {
@@ -536,13 +526,13 @@ async function installHooksFromArchive(
           timeoutMs,
           workTimeoutMs,
           logger,
+          sourceArchivePath: archivePath,
           installPolicyRequest,
         }),
       ),
   });
 }
 
-/** Download, verify, and install an npm hook pack tarball. */
 export async function installHooksFromNpmSpec(
   params: {
     spec: string;
@@ -558,34 +548,69 @@ export async function installHooksFromNpmSpec(
   const spec = params.spec;
 
   logger.info?.(`Downloading ${spec.trim()}…`);
-  return await runtime.installFromValidatedNpmSpecArchive({
-    tempDirPrefix: "openclaw-hook-pack-",
-    spec,
-    timeoutMs,
-    workTimeoutMs,
-    expectedIntegrity: params.expectedIntegrity,
-    onIntegrityDrift: params.onIntegrityDrift,
-    warn: (message) => {
-      logger.warn?.(message);
-    },
-    installFromArchive: installHooksFromArchive,
-    archiveInstallParams: buildHookInstallForwardParams({
-      ...params,
+  const parsedSpec = runtime.parseRegistryNpmSpecResult(spec);
+  if (!parsedSpec.ok) {
+    return parsedSpec;
+  }
+  return await runtime.withInstallWorkspace("openclaw-hook-pack-", async (tmpDir) => {
+    const packed = await runtime.packNpmSpecToArchive({
+      spec: spec.trim(),
       timeoutMs,
       workTimeoutMs,
-      logger,
-      mode,
-      dryRun,
-      installPolicyRequest: {
-        kind: "plugin-npm",
-        requestedSpecifier: spec,
-        source: { kind: "npm", authority: "third-party", mutable: false, network: true },
-      },
-    }),
+      cwd: tmpDir,
+    });
+    if (!packed.ok) {
+      return packed;
+    }
+    const npmResolution: NpmSpecResolution = {
+      ...packed.metadata,
+      resolvedAt: new Date().toISOString(),
+    };
+    if (
+      npmResolution.version &&
+      !runtime.isPrereleaseResolutionAllowed({
+        spec: parsedSpec.parsed,
+        resolvedVersion: npmResolution.version,
+      })
+    ) {
+      return {
+        ok: false,
+        error: runtime.formatPrereleaseResolutionError({
+          spec: parsedSpec.parsed,
+          resolvedVersion: npmResolution.version,
+        }),
+      };
+    }
+    const drift = await runtime.resolveNpmIntegrityDriftWithDefaultMessage({
+      spec: spec.trim(),
+      expectedIntegrity: params.expectedIntegrity,
+      resolution: npmResolution,
+      onIntegrityDrift: params.onIntegrityDrift,
+      warn: (message) => logger.warn?.(message),
+    });
+    if (drift.error) {
+      return { ok: false, error: drift.error };
+    }
+    const installed = await installHooksFromArchive({
+      archivePath: packed.archivePath,
+      ...buildHookInstallForwardParams({
+        ...params,
+        timeoutMs,
+        workTimeoutMs,
+        logger,
+        mode,
+        dryRun,
+        installPolicyRequest: {
+          kind: "plugin-npm",
+          requestedSpecifier: spec,
+          source: { kind: "npm", authority: "third-party", mutable: false, network: true },
+        },
+      }),
+    });
+    return installed.ok ? { ...installed, npmResolution } : installed;
   });
 }
 
-/** Install a hook pack or single hook from a local directory/archive path. */
 export async function installHooksFromPath(
   params: HookPathInstallParams,
 ): Promise<InstallHooksResult> {

@@ -1,4 +1,5 @@
 import { getSafeSessionStorage } from "../../local-storage.ts";
+import type { SessionState } from "../sessions/session-capability.ts";
 import {
   nextDraftRevision,
   readDraftRevisionState,
@@ -14,17 +15,7 @@ import {
   notifyStoredChatOutboxChanges,
   type ChatComposerScope,
 } from "./outbox-store.ts";
-type StoredComposerRetirementTarget = {
-  key: string;
-  agentId?: string;
-  retireBeforeRevision: number;
-};
-
-type StoredComposerRetirement = {
-  scope: StoredChatOutboxScope;
-  minimumRevision: number;
-  retireBeforeRevision: number;
-};
+type StoredComposerRetirementTarget = SessionState["deletedSessions"][number];
 
 export function retireStoredComposerDrafts(
   state: ChatComposerScope,
@@ -54,17 +45,19 @@ export function retireStoredComposerDrafts(
     };
   }
 
-  const retirements: StoredComposerRetirement[] = [];
+  const retirements: {
+    scope: StoredChatOutboxScope;
+    minimumRevision: number;
+    retireBeforeRevision: number;
+  }[] = [];
   const written: Array<{ storeSessionKey: string; revision: number }> = [];
   let visibleChanged = false;
   try {
     const store = readStoredOutboxStore(storage, storageTarget);
-    let changed = false;
     for (const target of targets) {
       if (!target.key.trim()) {
         return { gatewayOwner: storageTarget.gatewayOwner, retirements, storageFailed: true };
       }
-      // Deletion targets are captured identities, not new admissions under current defaults.
       const scope = { sessionKey: target.key, agentId: target.agentId };
       const storeSessionKey = storedChatOutboxScopeKey(scope);
       const session = store.sessions[storeSessionKey];
@@ -88,7 +81,6 @@ export function retireStoredComposerDrafts(
           storeSessionKey,
           revision: minimumRevision,
         });
-        changed = true;
       }
       retirements.push({
         scope,
@@ -96,7 +88,7 @@ export function retireStoredComposerDrafts(
         retireBeforeRevision: target.retireBeforeRevision,
       });
     }
-    if (!changed) {
+    if (written.length === 0) {
       return { gatewayOwner: storageTarget.gatewayOwner, retirements, storageFailed: false };
     }
     writeStoredOutboxStore(storage, storageTarget, store);

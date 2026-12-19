@@ -178,6 +178,7 @@ extension GatewayProcessManager {
         if GatewayLaunchAgentManager.launchdProgramArguments()?.isEmpty == true {
             return try self.serviceCLIForResume()
         }
+        if GatewayLaunchAgentManager.installedServiceCLI()?.selectsRelease == true { return nil }
         return try self.retainedServiceIntent()
     }
 
@@ -204,13 +205,13 @@ extension GatewayProcessManager {
 
     func retainManagedServiceForResume(
         expectedServiceAuthority: GatewayLaunchAgentManager.ServiceAuthority? = nil) async throws
-        -> GatewayLaunchAgentManager.ServiceAuthority
+        -> (authority: GatewayLaunchAgentManager.ServiceAuthority, migrationPending: Bool)
     {
         let custody = try expectedServiceAuthority ?? GatewayLaunchAgentManager.gatewayServiceAuthority()
         // A missing plist is a known state; a present record that cannot be captured must survive Pause.
         if custody.definition.plist == nil {
             if let error = custody.currentError() { throw GatewayHostingError(message: error) }
-            return custody
+            return (custody, false)
         }
         guard self.installation == .managed,
               let snapshot = GatewayLaunchAgentManager.launchdConfigSnapshot(),
@@ -230,7 +231,7 @@ extension GatewayProcessManager {
         _ = try GatewayLaunchAgentManager.retainedServiceIntent(
             from: GatewayLaunchAgentManager.resumeData(for: cli), stateDirectory: state)
         self.retainedServiceCLI = cli
-        return custody
+        return (custody, pin?.status == .migrationPending)
     }
 
     struct PausedServiceUpdate {
@@ -265,7 +266,18 @@ extension GatewayProcessManager {
             throw GatewayHostingError(message: "Gateway service or runtime selection changed while updating; retry.")
         }
         guard let cli = update.cli else { return }
-        self.retainedServiceCLI = try GatewayLaunchAgentManager.updatedBundledResumeCLI(
-            cli, runtime: runtime, stateDirectory: AppProfile.current.stateDirectoryURL())
+        let state = AppProfile.current.stateDirectoryURL()
+        let resume = try GatewayLaunchAgentManager.updatedBundledResumeCLI(
+            cli, runtime: runtime, stateDirectory: state)
+        if resume.selectsRelease {
+            guard !resume.matchesBundledRuntime(runtime) else { return }
+            let previous = try GatewayLaunchAgentManager.resumedServiceCLI(resume)
+            guard previous.usesBundledPackage(stateDirectory: state),
+                  let replacement = StaleGatewayServiceReplacement.replacing(previous, with: runtime)
+            else { throw GatewayHostingError(message: Installation.ownershipFailure) }
+            _ = try await replacement.publish()
+            return
+        }
+        self.retainedServiceCLI = resume
     }
 }

@@ -97,8 +97,6 @@ export function createAgentsApiSessionHistory(options: {
     if (!priorTurns.length) {
       return;
     }
-    // Historical facts repair the retained conversation without entering this
-    // attempt's admission, live presentation, tool lifecycle, or token accounting.
     await options.callbacks.onReconcileHistory(
       priorTurns.map((turn) => ({
         turn,
@@ -110,8 +108,6 @@ export function createAgentsApiSessionHistory(options: {
   const readUsageTurns = async () => {
     const usageSignal = AbortSignal.timeout(5_000);
     let turns: Turn[] = [];
-    // Idle can precede the REST records and their usage. Give accounting
-    // a bounded settlement window, without treating unknown usage as zero.
     try {
       while (true) {
         turns = await cleanupClient.turns(sessionId, usageSignal, options.getBaselineTurnId());
@@ -140,4 +136,19 @@ export function createAgentsApiSessionHistory(options: {
     reconcilePriorHistory,
     readUsageTurns,
   };
+}
+
+export async function waitForAgentsApiEventOrRecovery<T>(
+  nextEvent: Promise<T>,
+  signal: AbortSignal,
+): Promise<T | undefined> {
+  const refresh = new AbortController();
+  try {
+    return await Promise.race([
+      nextEvent,
+      delay(1_000, undefined, { signal: AbortSignal.any([signal, refresh.signal]) }),
+    ]);
+  } finally {
+    refresh.abort();
+  }
 }

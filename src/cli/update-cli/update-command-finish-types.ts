@@ -13,6 +13,7 @@ import type {
 } from "./update-command-service-context-types.js";
 export type FinishUpdateParams = UpdateRestartParams & {
   coreAlreadyCurrent?: boolean;
+  gitRelease?: boolean;
   deferredMaintenance?: string;
   failure?: { cause: unknown; detail: string };
   mutationStarted: boolean;
@@ -38,4 +39,11 @@ export type FinishUpdateParams = UpdateRestartParams & {
   originalManagedServiceRuntime?: OriginalManagedServiceRuntime;
   activationConfig?: import("./update-command-config-snapshot.js").UpdateConfigSnapshot;
   rollbackBlockedReason?: "state-migrated-no-rollback" | "rollback-state-unverified";
+};
+
+export type FinishUpdateOptions = {
+  candidateRuntime?: boolean;
+  adoptedFinalization?: true;
+  onGatewayStartAttempted?: () => void;
+  beforeFinalization?: () => Promise<void>;
 };

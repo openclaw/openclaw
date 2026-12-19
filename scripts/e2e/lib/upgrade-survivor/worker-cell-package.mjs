@@ -15,6 +15,25 @@ function hash(bytes, algorithm = "sha256", encoding = "hex") {
   return createHash(algorithm).update(bytes).digest(encoding);
 }
 
+const digestBuffer = Buffer.allocUnsafe(64 * 1024);
+
+function hashFile(file, ...algorithms) {
+  const hashes = algorithms.map((algorithm) => createHash(algorithm));
+  const fd = fs.openSync(file, "r");
+  try {
+    let count;
+    while ((count = fs.readSync(fd, digestBuffer)) > 0) {
+      const chunk = digestBuffer.subarray(0, count);
+      for (const digest of hashes) {
+        digest.update(chunk);
+      }
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hashes;
+}
+
 function readJson(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }
@@ -23,9 +42,17 @@ function writeJson(file, value) {
   fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
 }
 
-// npm owns dependency reification. Compare the immutable application payload,
-// including its complete dist inventory, separately from installed node_modules.
+export function residentPackageManifestBytes(packedBytes) {
+  const manifest = JSON.parse(packedBytes.toString());
+  delete manifest.devDependencies;
+  if (manifest.scripts) {
+    delete manifest.scripts.prepare;
+  }
+  return Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
+}
+
 export function readWorkerCellPackageIdentity(packageRoot) {
+  /** @type {Record<string, { symlink: string, sha256?: never } | { sha256: string, size: number }>} */
   const files = {};
   const visit = (relative) => {
     const file = path.join(packageRoot, relative);
@@ -38,7 +65,7 @@ export function readWorkerCellPackageIdentity(packageRoot) {
       }
     } else {
       assert(stat.isFile(), `Unsupported package entry: ${relative}`);
-      files[relative] = { sha256: hash(fs.readFileSync(file)), size: stat.size };
+      files[relative] = { sha256: hashFile(file, "sha256")[0].digest("hex"), size: stat.size };
     }
   };
   for (const relative of ["package.json", "openclaw.mjs", "dist"]) {
@@ -74,7 +101,6 @@ export function resolveWorkerCellExport(source, name) {
   return matches[0];
 }
 
-/** Generated forwarding entries can share the defining owner's filename prefix. */
 export async function resolveWorkerCellFunctionBinding(
   identity,
   packageRoot,
@@ -82,7 +108,7 @@ export async function resolveWorkerCellFunctionBinding(
   symbol,
   parser,
 ) {
-  const ts = await import("typescript/unstable/ast");
+  const ts = await import("typescript/ast");
   const root = fs.realpathSync(packageRoot);
   const sources = [];
   for (const relative of Object.keys(identity.files)) {
@@ -130,9 +156,9 @@ export async function resolveWorkerCellFunctionBinding(
 }
 
 function inspectTarball(tarball, runtimeRoot) {
-  const bytes = fs.readFileSync(tarball);
-  const sha256 = hash(bytes);
-  const integrity = `sha512-${hash(bytes, "sha512", "base64")}`;
+  const [sha256Hash, sha512Hash] = hashFile(tarball, "sha256", "sha512");
+  const sha256 = sha256Hash.digest("hex");
+  const integrity = `sha512-${sha512Hash.digest("base64")}`;
   const scratch = fs.mkdtempSync(path.join(runtimeRoot, "package-identity-"));
   try {
     execFileSync(
@@ -202,8 +228,6 @@ async function main() {
       process.env.OPENCLAW_DOCKER_E2E_SELECTED_SHA,
       "Candidate build commit must equal the selected source SHA",
     );
-    // Only audited baseline flows produce this receipt; generic survivor flows
-    // verify the selected source and installed payload without a baseline audit.
     if (baselineIdentityPath) {
       const baseline = readJson(baselineIdentityPath);
       assert.notEqual(
@@ -213,15 +237,15 @@ async function main() {
       );
     }
     writeJson(path.join(artifacts, "candidate-package-identity.json"), expected);
-  } else if (mode === "installed") {
+  } else if (mode === "installed" || mode === "installed-resident") {
     const expected = readJson(path.join(artifacts, "candidate-package-identity.json"));
-    let tarballBytes;
+    let tarballSha256;
     try {
-      tarballBytes = fs.readFileSync(candidateTarball);
+      tarballSha256 = hashFile(candidateTarball, "sha256")[0].digest("hex");
     } catch (cause) {
       throw new Error("Candidate tarball changed: cannot read the frozen tarball", { cause });
     }
-    assert.equal(hash(tarballBytes), expected.sha256, "Candidate tarball changed");
+    assert.equal(tarballSha256, expected.sha256, "Candidate tarball changed");
     let actual;
     try {
       actual = readWorkerCellPackageIdentity(packageRoot);
@@ -231,10 +255,20 @@ async function main() {
         { cause },
       );
     }
+    const expectedFiles = { ...expected.files };
+    if (
+      mode === "installed-resident" &&
+      actual.files["package.json"].sha256 !== expectedFiles["package.json"].sha256
+    ) {
+      const manifest = residentPackageManifestBytes(
+        execFileSync("tar", ["-xOf", candidateTarball, "package/package.json"]),
+      );
+      expectedFiles["package.json"] = { sha256: hash(manifest), size: manifest.byteLength };
+    }
     assertWorkerCellPackageIdentity(actual, {
       version: expected.version,
       buildInfo: expected.buildInfo,
-      files: expected.files,
+      files: expectedFiles,
     });
     writeJson(path.join(artifacts, "installed-package-identity.json"), {
       cli: fs.realpathSync(path.join(packageRoot, "openclaw.mjs")),

@@ -6,8 +6,9 @@ import {
 } from "openclaw/plugin-sdk/plugin-config-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { parseAgentSessionKey, parseThreadSessionSuffix } from "openclaw/plugin-sdk/routing";
+import { rethrowIncognitoSessionError } from "openclaw/plugin-sdk/session-store-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveCanonicalSessionKeyFromSessionId } from "./session.js";
+import { prepareActiveMemorySession, type ActiveMemorySessionSnapshot } from "./session.js";
 import {
   DEFAULT_AGENT_ID,
   type ActiveMemoryChatType,
@@ -40,6 +41,7 @@ export async function isSessionActiveMemoryDisabled(params: {
     const stored = await store.lookup(key);
     return stored?.disabled === true;
   } catch (error) {
+    rethrowIncognitoSessionError(error);
     params.api.logger.debug?.(
       `active-memory: failed to read session toggle (${error instanceof Error ? error.message : String(error)})`,
     );
@@ -64,12 +66,12 @@ export async function setSessionActiveMemoryDisabled(params: {
   }
 }
 
-export function resolveCommandSessionKey(params: {
+export async function resolveCommandSessionKey(params: {
   api: OpenClawPluginApi;
   config: ResolvedActiveRecallPluginConfig;
   sessionKey?: string;
   sessionId?: string;
-}): string | undefined {
+}): Promise<string | undefined> {
   const explicit = params.sessionKey?.trim();
   if (explicit) {
     return explicit;
@@ -77,7 +79,7 @@ export function resolveCommandSessionKey(params: {
   const configuredAgents =
     params.config.agents.length > 0 ? params.config.agents : [DEFAULT_AGENT_ID];
   for (const agentId of configuredAgents) {
-    const sessionKey = resolveCanonicalSessionKeyFromSessionId({
+    const { sessionKey } = await prepareActiveMemorySession({
       api: params.api,
       agentId,
       sessionId: params.sessionId,
@@ -174,32 +176,18 @@ function isAgentHarnessSessionKey(sessionKey: string): boolean {
   return rest.startsWith("harness:");
 }
 
-export function shouldSkipActiveMemoryForHarnessSession(params: {
-  api: OpenClawPluginApi;
-  agentId?: string;
-  sessionKey?: string;
-}): boolean {
+export function shouldSkipActiveMemoryForHarnessSession(
+  params: ActiveMemorySessionSnapshot,
+): boolean {
   const sessionKey = params.sessionKey?.trim();
   if (!sessionKey) {
     return false;
   }
-  try {
-    const entry = params.api.runtime.agent.session.getSessionEntry({
-      ...(params.agentId ? { agentId: params.agentId } : {}),
-      sessionKey,
-      readConsistency: "latest",
-    });
-    // A missing reserved key must not synthesize work, while unlocked rows are
-    // grandfathered user sessions from before the namespace was introduced.
-    return (
-      entry?.modelSelectionLocked === true ||
-      (entry === undefined && isAgentHarnessSessionKey(sessionKey))
-    );
-  } catch {
-    // Recall is optional. If durable ownership cannot be checked, do not risk
-    // crossing a harness/model boundary with an independently selected model.
-    return true;
-  }
+  return (
+    params.readFailed ||
+    params.entry?.modelSelectionLocked === true ||
+    (params.entry === undefined && isAgentHarnessSessionKey(sessionKey))
+  );
 }
 
 export function isEligibleInteractiveSession(ctx: {
@@ -213,17 +201,13 @@ export function isEligibleInteractiveSession(ctx: {
   if (ctx.trigger !== "user") {
     return false;
   }
-  // Inter-session deliveries retain the user trigger. Their typed origin keeps
-  // them out of human-message recall.
   if (ctx.inputProvenance?.kind === "inter_session") {
     return false;
   }
-  // Match only bare or agent-prefixed narrative keys, not chat peer ids such as
-  // "agent:main:feishu:group:dreaming-narrative-light-room".
-  const sessionKey = ctx.sessionKey ?? "";
+  const sessionKey = ctx.sessionKey?.trim() ?? "";
   if (
-    /^dreaming-narrative-(light|rem|deep)-/i.test(sessionKey) ||
-    /^agent:[^:]+:dreaming-narrative-(light|rem|deep)-/i.test(sessionKey)
+    /^agent:[^:]+:internal-session-effects:/i.test(sessionKey) ||
+    /^(?:agent:[^:]+:)?dreaming-narrative-(light|rem|deep)-/i.test(sessionKey)
   ) {
     return false;
   }
@@ -280,8 +264,6 @@ export function resolveChatType(ctx: {
   return undefined;
 }
 
-// Canonical peer keys end with <chatType>:<peerId...>, after optional channel
-// and account prefixes. Main sessions have no embedded peer; legacy dm is accepted.
 function resolveConversationId(ctx: {
   sessionKey?: string;
   messageProvider?: string;
@@ -290,7 +272,6 @@ function resolveConversationId(ctx: {
   if (!rawSessionKey) {
     return undefined;
   }
-  // Strip generic threads while retaining provider-specific topics inside the peer id.
   const { baseSessionKey } = parseThreadSessionSuffix(rawSessionKey);
   const baseKey = (baseSessionKey ?? rawSessionKey).trim();
   if (!baseKey) {
@@ -327,8 +308,6 @@ export function isAllowedChatId(
   if (!hasAllowlist && !hasDenylist) {
     return true;
   }
-  // dmScope=main direct sessions omit the peer id from the key. Fall back to
-  // the trusted hook chat id so allow/deny lists still apply.
   const conversationId =
     (resolveConversationId(ctx) ?? ctx.channelId?.trim())?.toLowerCase() || undefined;
   if (hasAllowlist && (!conversationId || !config.allowedChatIds.includes(conversationId))) {

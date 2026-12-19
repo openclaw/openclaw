@@ -33,3 +33,12 @@ export type ChannelApprovalNativeAdapter = {
     params: ChannelApprovalNativeContext,
   ) => ChannelApprovalNativeTarget[] | Promise<ChannelApprovalNativeTarget[]>;
 };
+
+export type ChannelApprovalNativeAdapterAsync = Omit<
+  ChannelApprovalNativeAdapter,
+  "describeDeliveryCapabilities"
+> & {
+  describeDeliveryCapabilities: (
+    params: ChannelApprovalNativeContext,
+  ) => Promise<ReturnType<ChannelApprovalNativeAdapter["describeDeliveryCapabilities"]>>;
+};

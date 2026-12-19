@@ -42,8 +42,6 @@ export const PackageActivationDescriptorSchema = z.strictObject({
   binIdentity: packageActivationIdentitySchema,
   originalStageRoot: absolutePath,
   previous: fingerprint,
-  // An absent digest records identity/version-only preparation after resource exhaustion.
-  // Existing full fingerprints remain valid; the operation's sealed helper reads both.
   candidate: z.union([fingerprint, fingerprint.omit({ digest: true })]),
   launcherRootIdentity: packageActivationIdentitySchema,
   previousLauncherRootIdentity: packageActivationIdentitySchema.nullable(),
@@ -96,6 +94,7 @@ export const intentSchema = z
     }),
     z.strictObject({
       kind: z.enum([
+        "publication-not-started",
         "superseded-by-manual-install",
         "recovery-lease-identity-changed",
         "recovery-lease-missing",

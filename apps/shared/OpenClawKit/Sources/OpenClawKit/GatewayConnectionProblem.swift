@@ -1,5 +1,13 @@
 import Foundation
 
+public struct GatewayExternalAuthorizationError: Error, LocalizedError, Sendable {
+    public init() {}
+
+    public var errorDescription: String? {
+        "This gateway requires browser sign-in. Open Gateway settings to continue."
+    }
+}
+
 public struct GatewayConnectionProblem: Equatable, Sendable {
     public enum PresentationText: Equatable, Sendable {
         case localized(String)
@@ -8,6 +16,9 @@ public struct GatewayConnectionProblem: Equatable, Sendable {
     }
 
     public enum Kind: String, Equatable, Sendable {
+        case externalAuthorizationRequired
+        case proxyLoginRequired
+        case proxyAccessRejected
         case gatewayAuthTokenMissing
         case gatewayAuthTokenMismatch
         case gatewayAuthTokenNotConfigured
@@ -138,6 +149,10 @@ public struct GatewayConnectionProblem: Equatable, Sendable {
         }
     }
 
+    public var commandIsTheFix: Bool {
+        self.actionCommand != nil && self.owner != .network
+    }
+
     public var suggestsOnboardingReset: Bool {
         self.kind == .gatewayAuthTokenMismatch
     }
@@ -202,19 +217,32 @@ public enum GatewayConnectionProblemMapper {
         return false
     }
 
-    public static func shouldPreserve(
-        previousProblem: GatewayConnectionProblem,
-        overDisconnectReason reason: String) -> Bool
-    {
-        let normalized = reason.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !normalized.isEmpty else { return false }
-        if normalized.contains("cancelled") || normalized.contains("canceled") {
-            return previousProblem.pauseReconnect || previousProblem.requestId != nil
-        }
-        return false
-    }
-
     private static func rawMap(_ error: Error) -> GatewayConnectionProblem? {
+        if error is GatewayExternalAuthorizationError {
+            return GatewayConnectionProblem(
+                kind: .externalAuthorizationRequired,
+                owner: .iphone,
+                title: "Browser sign-in required",
+                message: "Sign in to this gateway in the browser, then continue with OpenClaw pairing.",
+                actionLabel: "Sign in",
+                retryable: true,
+                pauseReconnect: true)
+        }
+        if let proxyError = error as? GatewayProxyLoginError {
+            let needsLogin = proxyError == .loginRequired || proxyError == .loginRejected ||
+                proxyError == .authorizationConflict || proxyError == .accountLocked
+            return GatewayConnectionProblem(
+                kind: proxyError
+                    .retryable ? .reachabilityFailed : (needsLogin ? .proxyLoginRequired : .proxyAccessRejected),
+                owner: proxyError.retryable ? .network : .iphone,
+                title: proxyError
+                    .retryable ? "Gateway unavailable" :
+                    (needsLogin ? "Proxy login required" : "Proxy access rejected"),
+                message: proxyError.localizedDescription,
+                actionLabel: proxyError.retryable ? "Retry" : "Edit proxy login",
+                retryable: proxyError.retryable,
+                pauseReconnect: !proxyError.retryable)
+        }
         if let authError = error as? GatewayConnectAuthError {
             return self.map(authError)
         }
@@ -303,6 +331,14 @@ public enum GatewayConnectionProblemMapper {
                 actionLabel: "Repair pairing",
                 actionCommand: self.approvalCommand(requestId: authError.requestId),
                 docsURLString: "https://docs.openclaw.ai/gateway/pairing")
+        case .authDeviceTokenStale, .authDeviceTokenLegacy:
+            AuthProblemDefaults(
+                kind: .deviceTokenMismatch,
+                owner: .both,
+                title: "Pair this device again",
+                message: "Get a new setup code from the Gateway owner, then pair this device again.",
+                actionLabel: "Pair again",
+                docsURLString: "https://docs.openclaw.ai/gateway/pairing")
         case .authScopeMismatch:
             AuthProblemDefaults(
                 kind: .deviceTokenScopeMismatch,
@@ -389,7 +425,6 @@ public enum GatewayConnectionProblemMapper {
                 identityKind: .deviceIdMismatch,
                 message: "The gateway rejected the device identity because the device ID did not match.")
         default:
-            // The exhaustive dispatcher admits only signature, public-key, and device-ID failures.
             AuthProblemDefaults(
                 identityKind: .deviceSignatureInvalid,
                 message: "The gateway could not verify the identity this device presented.")
@@ -416,7 +451,6 @@ public enum GatewayConnectionProblemMapper {
                 message: "The gateway could not verify this Tailscale client identity.",
                 actionLabel: "Review Tailscale setup")
         default:
-            // The exhaustive dispatcher admits only the four Tailscale identity failures.
             AuthProblemDefaults(
                 tailscaleKind: .tailscaleIdentityMismatch,
                 message: "The forwarded Tailscale identity did not match the verified identity.",
@@ -440,18 +474,30 @@ extension GatewayConnectionProblemMapper {
         return nil
     }
 
+    /// System trust only vouches for the dialed host. A Bonjour pin (`_type._tcp|domain|name`) is dialed at
+    /// whatever host the SRV answer names, so that trust counts for the pinned gateway only when the host is
+    /// inside the discovery domain. Manual and setup-code pins name their host and port in the key.
+    private static func hostIsInPinnedIdentity(_ host: String, storeKey: String?) -> Bool {
+        let parts = storeKey?.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false) ?? []
+        guard parts.count == 3, parts[0].hasPrefix("_") else { return true }
+        let dots = CharacterSet(charactersIn: ".")
+        let domain = parts[1].lowercased().trimmingCharacters(in: dots)
+        return !domain.isEmpty && host.lowercased().trimmingCharacters(in: dots).hasSuffix("." + domain)
+    }
+
     private static func map(_ tlsError: GatewayTLSValidationError) -> GatewayConnectionProblem {
         let failure = tlsError.failure
         switch failure.kind {
         case .pinMismatch:
-            let trustedSuffix = failure.systemTrustOk
+            let systemTrustOk = failure.systemTrustOk
+                && Self.hostIsInPinnedIdentity(failure.host, storeKey: failure.storeKey)
+            let trustedSuffix = systemTrustOk
                 ? " The new certificate is trusted by this device; this is commonly caused by certificate rotation."
                 : " This device could not verify the new certificate."
             let message = "The saved TLS certificate pin for \(failure.host) "
                 + "no longer matches the gateway certificate.\(trustedSuffix)"
-            // Keep the extraction keys contiguous for the native localization inventory.
             // swiftlint:disable line_length
-            let messagePresentation: GatewayConnectionProblem.PresentationText = failure.systemTrustOk
+            let messagePresentation: GatewayConnectionProblem.PresentationText = systemTrustOk
                 ? .localizedFormat(
                     "The saved TLS certificate pin for %@ no longer matches the gateway certificate. The new certificate is trusted by this device; this is commonly caused by certificate rotation.",
                     [failure.host])
@@ -461,7 +507,7 @@ extension GatewayConnectionProblemMapper {
             // swiftlint:enable line_length
             return GatewayConnectionProblem(
                 kind: .tlsPinMismatch,
-                owner: failure.systemTrustOk ? .network : .unknown,
+                owner: systemTrustOk ? .network : .unknown,
                 title: "Gateway certificate changed",
                 message: message,
                 actionLabel: "Review certificate",
@@ -474,7 +520,7 @@ extension GatewayConnectionProblemMapper {
                 tlsStoreKey: failure.storeKey,
                 tlsExpectedFingerprint: failure.expectedFingerprint,
                 tlsObservedFingerprint: failure.observedFingerprint,
-                tlsSystemTrustOk: failure.systemTrustOk)
+                tlsSystemTrustOk: systemTrustOk)
         case .certificateUnavailable:
             return GatewayConnectionProblem(
                 kind: .tlsCertificateUnavailable,

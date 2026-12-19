@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import Observation
 import OpenClawDiscovery
+import OpenClawKit
 import os
 
 @Observable
@@ -9,9 +10,6 @@ import os
 final class TailscaleService {
     typealias InstallationProbe = @Sendable () -> Bool
     typealias StatusDataLoader = @Sendable (URL) async throws -> (Data, URLResponse)
-    #if DEBUG
-    typealias StatusCheckJoinHandler = @Sendable () async -> Void
-    #endif
 
     static let shared = TailscaleService()
 
@@ -32,17 +30,11 @@ final class TailscaleService {
     @ObservationIgnored private let cliInstallationProbe: InstallationProbe
     @ObservationIgnored private let statusDataLoader: StatusDataLoader
     @ObservationIgnored private var statusCheckTask: Task<Void, Never>?
-    #if DEBUG
-    @ObservationIgnored private let statusCheckJoinHandler: StatusCheckJoinHandler?
-    #endif
 
     private init() {
         self.appInstallationProbe = Self.detectAppInstallation
         self.cliInstallationProbe = Self.detectCLIInstallation
         self.statusDataLoader = Self.makeStatusDataLoader()
-        #if DEBUG
-        self.statusCheckJoinHandler = nil
-        #endif
         Task { await self.checkTailscaleStatus() }
     }
 
@@ -56,8 +48,7 @@ final class TailscaleService {
         statusError: String? = nil,
         appInstallationProbe: @escaping InstallationProbe = TailscaleService.detectAppInstallation,
         cliInstallationProbe: @escaping InstallationProbe = TailscaleService.detectCLIInstallation,
-        statusDataLoader: @escaping StatusDataLoader = TailscaleService.makeStatusDataLoader(),
-        statusCheckJoinHandler: StatusCheckJoinHandler? = nil)
+        statusDataLoader: @escaping StatusDataLoader = TailscaleService.makeStatusDataLoader())
     {
         self.isInstalled = isInstalled
         self.isAppInstalled = isAppInstalled
@@ -68,7 +59,6 @@ final class TailscaleService {
         self.appInstallationProbe = appInstallationProbe
         self.cliInstallationProbe = cliInstallationProbe
         self.statusDataLoader = statusDataLoader
-        self.statusCheckJoinHandler = statusCheckJoinHandler
     }
     #endif
 
@@ -117,11 +107,6 @@ final class TailscaleService {
         // Every caller that awaits a refresh must observe the same completed
         // status update; returning early here would expose stale state.
         if let statusCheckTask = self.statusCheckTask {
-            #if DEBUG
-            if let statusCheckJoinHandler = self.statusCheckJoinHandler {
-                await statusCheckJoinHandler()
-            }
-            #endif
             await statusCheckTask.value
             return
         }
@@ -142,11 +127,13 @@ final class TailscaleService {
         let cliInstalled = self.cliInstallationProbe()
         self.logger.info("Tailscale CLI installed: \(cliInstalled)")
         let apiResponse = await self.fetchTailscaleStatus()
+        let interfaceIPs = NetworkInterfaceIPv4.addresses().map(\.ip).filter { TailscaleNetwork.isTailnetIPv4($0) }
+        let fallbackIP = interfaceIPs.first { $0 == apiResponse?.iPv4 } ?? interfaceIPs.first
         self.applyStatusEvidence(
             appInstalled: appInstalled,
             cliInstalled: cliInstalled,
             apiResponse: apiResponse,
-            fallbackIP: TailscaleNetwork.detectTailnetIPv4())
+            fallbackIP: fallbackIP)
 
         if previousIP != self.tailscaleIP {
             await GatewayEndpointStore.shared.refresh()
@@ -159,10 +146,12 @@ final class TailscaleService {
         apiResponse: TailscaleAPIResponse?,
         fallbackIP: String?)
     {
+        let apiResponse: TailscaleAPIResponse? = apiResponse.flatMap { response in
+            guard let ip = response.iPv4, TailscaleNetwork.isTailnetIPv4(ip), ip == fallbackIP else { return nil }
+            return response
+        }
         self.isAppInstalled = appInstalled
         self.isInstalled = appInstalled || cliInstalled || apiResponse != nil
-        // RFC 6598 space is not Tailscale-exclusive. Only trust an interface
-        // fallback after the app, CLI, or local API proves this installation.
         let trustedFallbackIP = self.isInstalled ? fallbackIP : nil
 
         if let apiResponse {
@@ -177,7 +166,7 @@ final class TailscaleService {
                     .replacingOccurrences(of: ".tailscale.net", with: "")
 
                 self.tailscaleHostname = "\(deviceName).\(tailnetName).ts.net"
-                self.tailscaleIP = apiResponse.iPv4 ?? trustedFallbackIP
+                self.tailscaleIP = apiResponse.iPv4
                 self.statusError = nil
 
                 self.logger.info(

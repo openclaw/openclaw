@@ -1,17 +1,15 @@
-import { createHash } from "node:crypto";
+import { sha256HexPrefixCore } from "@openclaw/normalization-core/node-crypto";
 import { z } from "zod";
 import { resolveWorkspaceStateIdentity } from "../agents/workspace-state-identity.js";
 import type {
   pluginStateEntriesInKeyRange,
   registerPluginStateSequencedJournalEntry,
 } from "../plugin-state/plugin-state-store.js";
-import type { MemoryHostEventRecord } from "./event-types.js";
+import type { LegacyMemoryHostEventRecord, MemoryHostEventRecord } from "./event-types.js";
 
 const MEMORY_HOST_EVENTS_PLUGIN_ID = "memory-core";
 const MEMORY_HOST_EVENTS_NAMESPACE = "memory-host.events";
 const MEMORY_HOST_EVENT_CURSORS_NAMESPACE = "memory-host.event-cursors";
-// Event rotation retains deep diagnostics without consuming memory-core's
-// plugin-wide 50,000-row budget or starving sibling state namespaces.
 const MAX_MEMORY_HOST_EVENTS = 10_000;
 const MAX_MEMORY_HOST_EVENT_CURSORS = 1_000;
 const MAX_MEMORY_HOST_EVENT_JSON_BYTES = 8 * 1024;
@@ -114,17 +112,12 @@ const memoryHostEventRecordSchema = z.discriminatedUnion("type", [
 ]);
 
 function normalizeMemoryHostWorkspaceKey(workspaceDir: string): string {
-  // Workspace aliases must share one event/cursor namespace. Otherwise two
-  // configured paths to the same workspace can publish conflicting exports.
   const resolved = resolveWorkspaceStateIdentity(workspaceDir).workspacePath.replace(/\\/g, "/");
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
 function memoryHostWorkspacePrefix(workspaceDir: string): string {
-  return createHash("sha256")
-    .update(normalizeMemoryHostWorkspaceKey(workspaceDir))
-    .digest("hex")
-    .slice(0, WORKSPACE_HASH_BYTES);
+  return sha256HexPrefixCore(normalizeMemoryHostWorkspaceKey(workspaceDir), WORKSPACE_HASH_BYTES);
 }
 
 function truncateUtf8(value: string, maxBytes: number): { value: string; truncated: boolean } {
@@ -145,26 +138,28 @@ function truncateUtf8(value: string, maxBytes: number): { value: string; truncat
   return { value: `${value.slice(0, end)}…`, truncated: true };
 }
 
-/** Validate and bound one diagnostic event before storing it in plugin state. */
 export function normalizeMemoryHostEventRecordForStorage(
   value: unknown,
-): MemoryHostEventRecord | null {
+): LegacyMemoryHostEventRecord | null {
   const parsed = memoryHostEventRecordSchema.safeParse(value);
   if (!parsed.success) {
     return null;
   }
   const event = parsed.data;
-  const timestamp = truncateUtf8(event.timestamp, 128);
-  let truncated = timestamp.truncated || event.storageTruncated === true;
+  let truncated = event.storageTruncated === true;
+  const boundText = (text: string, maxBytes: number) => {
+    const bounded = truncateUtf8(text, maxBytes);
+    truncated ||= bounded.truncated;
+    return bounded.value;
+  };
+  const timestamp = boundText(event.timestamp, 128);
 
   if (event.type === "memory.recall.recorded" || event.type === "memory.recall.skipped") {
-    const query = truncateUtf8(event.query, MAX_MEMORY_HOST_EVENT_TEXT_BYTES);
-    truncated ||= query.truncated || event.results.truncated;
+    const query = boundText(event.query, MAX_MEMORY_HOST_EVENT_TEXT_BYTES);
+    truncated ||= event.results.truncated;
     const results = event.results.items.map((result) => {
-      const resultPath = truncateUtf8(result.path, MAX_MEMORY_HOST_EVENT_PATH_BYTES);
-      truncated ||= resultPath.truncated;
       return {
-        path: resultPath.value,
+        path: boundText(result.path, MAX_MEMORY_HOST_EVENT_PATH_BYTES),
         startLine: result.startLine,
         endLine: result.endLine,
         score: result.score,
@@ -174,16 +169,16 @@ export function normalizeMemoryHostEventRecordForStorage(
       event.type === "memory.recall.recorded"
         ? {
             type: "memory.recall.recorded" as const,
-            timestamp: timestamp.value,
-            query: query.value,
+            timestamp,
+            query,
             resultCount: event.resultCount,
             results,
             ...(truncated ? { storageTruncated: true as const } : {}),
           }
         : {
             type: "memory.recall.skipped" as const,
-            timestamp: timestamp.value,
-            query: query.value,
+            timestamp,
+            query,
             reason: "non-short-term-memory-path" as const,
             eligibleResultCount: event.eligibleResultCount,
             skippedResultCount: event.skippedResultCount,
@@ -198,15 +193,12 @@ export function normalizeMemoryHostEventRecordForStorage(
   }
 
   if (event.type === "memory.promotion.applied") {
-    const memoryPath = truncateUtf8(event.memoryPath, MAX_MEMORY_HOST_EVENT_PATH_BYTES);
-    truncated ||= memoryPath.truncated || event.candidates.truncated;
+    const memoryPath = boundText(event.memoryPath, MAX_MEMORY_HOST_EVENT_PATH_BYTES);
+    truncated ||= event.candidates.truncated;
     const candidates = event.candidates.items.map((candidate) => {
-      const key = truncateUtf8(candidate.key, MAX_MEMORY_HOST_EVENT_PATH_BYTES);
-      const candidatePath = truncateUtf8(candidate.path, MAX_MEMORY_HOST_EVENT_PATH_BYTES);
-      truncated ||= key.truncated || candidatePath.truncated;
       return {
-        key: key.value,
-        path: candidatePath.value,
+        key: boundText(candidate.key, MAX_MEMORY_HOST_EVENT_PATH_BYTES),
+        path: boundText(candidate.path, MAX_MEMORY_HOST_EVENT_PATH_BYTES),
         startLine: candidate.startLine,
         endLine: candidate.endLine,
         score: candidate.score,
@@ -215,8 +207,8 @@ export function normalizeMemoryHostEventRecordForStorage(
     });
     const normalized = {
       type: "memory.promotion.applied" as const,
-      timestamp: timestamp.value,
-      memoryPath: memoryPath.value,
+      timestamp,
+      memoryPath,
       applied: event.applied,
       candidates,
       ...(truncated ? { storageTruncated: true as const } : {}),
@@ -226,32 +218,25 @@ export function normalizeMemoryHostEventRecordForStorage(
       : { ...normalized, candidates: [], storageTruncated: true as const };
   }
 
-  if (event.type === "memory.dream.completed") {
-    const error = event.error
-      ? truncateUtf8(event.error, MAX_MEMORY_HOST_EVENT_TEXT_BYTES)
-      : undefined;
-    const inlinePath = event.inlinePath
-      ? truncateUtf8(event.inlinePath, MAX_MEMORY_HOST_EVENT_PATH_BYTES)
-      : undefined;
-    const reportPath = event.reportPath
-      ? truncateUtf8(event.reportPath, MAX_MEMORY_HOST_EVENT_PATH_BYTES)
-      : undefined;
-    truncated ||= Boolean(error?.truncated || inlinePath?.truncated || reportPath?.truncated);
-    return {
-      type: event.type,
-      timestamp: timestamp.value,
-      phase: event.phase,
-      ...(event.outcome ? { outcome: event.outcome } : {}),
-      ...(error ? { error: error.value } : {}),
-      ...(inlinePath ? { inlinePath: inlinePath.value } : {}),
-      ...(reportPath ? { reportPath: reportPath.value } : {}),
-      lineCount: event.lineCount,
-      storageMode: event.storageMode,
-      ...(truncated ? { storageTruncated: true } : {}),
-    };
-  }
-
-  return null;
+  const error = event.error ? boundText(event.error, MAX_MEMORY_HOST_EVENT_TEXT_BYTES) : undefined;
+  const inlinePath = event.inlinePath
+    ? boundText(event.inlinePath, MAX_MEMORY_HOST_EVENT_PATH_BYTES)
+    : undefined;
+  const reportPath = event.reportPath
+    ? boundText(event.reportPath, MAX_MEMORY_HOST_EVENT_PATH_BYTES)
+    : undefined;
+  return {
+    type: event.type,
+    timestamp,
+    phase: event.phase,
+    ...(event.outcome ? { outcome: event.outcome } : {}),
+    ...(error ? { error } : {}),
+    ...(inlinePath ? { inlinePath } : {}),
+    ...(reportPath ? { reportPath } : {}),
+    lineCount: event.lineCount,
+    storageMode: event.storageMode,
+    ...(truncated ? { storageTruncated: true } : {}),
+  };
 }
 
 export async function registerMemoryHostEvent(params: {
@@ -260,7 +245,7 @@ export async function registerMemoryHostEvent(params: {
   env?: NodeJS.ProcessEnv;
 }): Promise<void> {
   const event = normalizeMemoryHostEventRecordForStorage(params.event);
-  if (!event) {
+  if (event?.type !== "memory.recall.recorded" && event?.type !== "memory.recall.skipped") {
     throw new TypeError("Memory host event is invalid");
   }
   const workspacePrefix = memoryHostWorkspacePrefix(params.workspaceDir);
@@ -287,7 +272,6 @@ export async function registerMemoryHostEvent(params: {
     },
     journalValue: { kind: "event", event, recordedAt },
   };
-  // Capture workspace keys and event time together before the lazy store load yields.
   const pluginState = await import("../plugin-state/plugin-state-store.js");
   await pluginState.registerPluginStateSequencedJournalEntry(journal);
 }
@@ -295,17 +279,13 @@ export async function registerMemoryHostEvent(params: {
 export async function listStoredMemoryHostEvents(params: {
   workspaceDir: string;
   limit?: number;
+  type?: MemoryHostEventRecord["type"];
   env?: NodeJS.ProcessEnv;
 }): Promise<PersistedMemoryHostEvent[]> {
+  const capacity = maxMemoryHostEventsForTests ?? MAX_MEMORY_HOST_EVENTS;
   const limit = Number.isFinite(params.limit)
-    ? Math.max(
-        1,
-        Math.min(
-          maxMemoryHostEventsForTests ?? MAX_MEMORY_HOST_EVENTS,
-          Math.floor(params.limit as number),
-        ),
-      )
-    : (maxMemoryHostEventsForTests ?? MAX_MEMORY_HOST_EVENTS);
+    ? Math.max(1, Math.min(capacity, Math.floor(params.limit as number)))
+    : capacity;
   const workspacePrefix = memoryHostWorkspacePrefix(params.workspaceDir);
   const query: Parameters<typeof pluginStateEntriesInKeyRange>[0] = {
     pluginId: MEMORY_HOST_EVENTS_PLUGIN_ID,
@@ -314,19 +294,37 @@ export async function listStoredMemoryHostEvents(params: {
     keyEndExclusive: `${workspacePrefix}:event;`,
     limit,
     order: "desc",
+    ...(params.type ? { valueFilter: { path: "$.event.type", equals: params.type } } : {}),
     ...(params.env ? { env: params.env } : {}),
   };
   const pluginState = await import("../plugin-state/plugin-state-store.js");
-  const entries = (await pluginState.pluginStateEntriesInKeyRange(query)).flatMap(
-    (entry): PersistedMemoryHostEvent[] => {
+  const entries: PersistedMemoryHostEvent[] = [];
+  let remaining = capacity;
+  while (remaining > 0) {
+    const batch = await pluginState.pluginStateEntriesInKeyRange(query);
+    for (const entry of batch) {
       const value = entry.value as StoredMemoryHostEvent;
-      return value.kind === "event" ? [{ ...entry, value }] : [];
-    },
-  );
+      if (
+        value.kind === "event" &&
+        (value.event.type === "memory.recall.recorded" ||
+          value.event.type === "memory.recall.skipped")
+      ) {
+        entries.push({ ...entry, value });
+        if (entries.length === limit) {
+          return entries.toReversed();
+        }
+      }
+    }
+    if (batch.length < query.limit) {
+      break;
+    }
+    remaining -= batch.length;
+    query.keyEndExclusive = batch[batch.length - 1]!.key;
+    query.limit = Math.min(remaining, query.limit * 2);
+  }
   return entries.toReversed();
 }
 
-/** Test-only retention override; production keeps a 10,000-event namespace budget. */
 export function setMaxMemoryHostEventsForTests(maxEntries?: number): void {
   maxMemoryHostEventsForTests = maxEntries;
 }

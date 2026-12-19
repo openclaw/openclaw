@@ -6,6 +6,10 @@ import type {
   TranscriptEvent,
 } from "../config/sessions/session-accessor.types.js";
 import type {
+  ReadRecentSessionConversationTurnOptions,
+  SessionRecentConversationTurn,
+} from "../config/sessions/transcript-recent-text.js";
+import type {
   TranscriptAnchorPageOptions,
   TranscriptRecentReadLimits,
 } from "../sessions/transcript-anchor-page.js";
@@ -23,6 +27,8 @@ export type SubagentCoordinationDisplayResolver = {
 };
 
 export type ReadRecentSessionMessagesOptions = {
+  /** Limit the usage sample to messages after the last reset or compaction. */
+  sinceUsageBoundary?: boolean;
   maxMessages: number;
   maxBytes?: number;
   maxLines?: number;
@@ -35,7 +41,7 @@ export type ReadSessionMessagesAsyncOptions =
 export type SessionTranscriptMessageByIdOptions = (
   | { currentOnly?: false; maxBytes?: never }
   | { currentOnly: true; maxBytes: number }
-) & { historyVisibility?: { sessionStartedAt?: number } };
+) & { historyVisibility?: { sessionStartedAt?: number; requireVisible?: boolean } };
 
 export type ReadRecentSessionMessagesResult = {
   olderOffset?: number;
@@ -60,7 +66,6 @@ export type ReadSessionMessagesResult = {
 };
 
 export type ReadSessionMessageByIdResult = {
-  /** A canonical visibility rejection must not fall through to imported history. */
   historyHidden?: true;
   historyContext?: { precedingMessage?: unknown; transcriptPath?: string; displaySource?: string };
   message?: unknown;
@@ -91,8 +96,10 @@ export type SessionTranscriptSourceCursor = {
 } & ({ kind: "kept" | "active" | "off-path" } | { kind: "archive"; path: string; source: string });
 
 export type SessionTranscriptSourcePageOptions = SessionTranscriptReadOptions & {
-  mode: "page";
+  /** A probe returns only positive candidates. Missing IDs require an ordinary page read. */
+  mode: "page" | "probe-active-ids";
   includeOffPathMessages?: boolean;
+  messageIds?: readonly string[];
   cursor?: SessionTranscriptSourceCursor;
 };
 
@@ -124,6 +131,7 @@ export type SessionTranscriptReader = {
     scope: SessionTranscriptReadScope,
     messageId: string,
     options?: SessionTranscriptMessageByIdOptions & { allowResetArchiveFallback?: boolean },
+    signal?: AbortSignal,
   ): Promise<ReadSessionMessageByIdResult>;
   readSessionMessagesMatchingIdAsync(
     scope: SessionTranscriptReadScope,
@@ -138,10 +146,12 @@ export type SessionTranscriptReader = {
   readSessionMessagesPageWithStatsAsync(
     scope: SessionTranscriptReadScope,
     options: SessionTranscriptPageOptions,
+    signal?: AbortSignal,
   ): Promise<ReadRecentSessionMessagesResult>;
   readSessionMessagesAroundIdWithStatsAsync(
     scope: SessionTranscriptReadScope,
     options: TranscriptAnchorPageOptions & SessionTranscriptReadOptions,
+    signal?: AbortSignal,
   ): Promise<ReadSessionMessagesAroundIdResult>;
 };
 
@@ -162,6 +172,7 @@ export type SessionTranscriptVisitor = {
 };
 
 export type SessionTranscriptProjectionSelection =
+  | { kind: "recent-text"; options: ReadRecentSessionConversationTurnOptions }
   | { kind: "delta"; options: SessionTranscriptRawDeltaLimits }
   | { kind: "count" }
   | {
@@ -184,6 +195,7 @@ export type SessionTranscriptProjectionSelection =
   | { kind: "lookup"; messageId: string };
 
 export type SessionTranscriptProjectionSelectionResults = {
+  "recent-text": SessionRecentConversationTurn[];
   delta: SessionTranscriptDisplayDeltaResult;
   count: number;
   recent: ReadRecentSessionMessagesResult;

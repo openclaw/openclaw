@@ -1,15 +1,71 @@
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
-import { isSessionRunActive } from "../../lib/session-run-state.ts";
+import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
+import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import type { SessionScopeHost } from "../../lib/sessions/index.ts";
+import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
   areUiSessionKeysEquivalent,
   isUiGlobalSessionKey,
   resolveUiGlobalAliasAgentId,
 } from "../../lib/sessions/session-key.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
-import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { chatOutboxOwner, chatOutboxPaneBinding } from "./chat-outbox-owner.ts";
+import { chatOutboxConversationKey } from "./chat-outbox-scopes.ts";
+import { chatOutboxHead, chatOutboxRequiresIdle } from "./chat-queue-pause.ts";
 import { updateQueuedMessage, type ChatQueueScopedSessionHost } from "./chat-queue.ts";
+import type { ChatHost } from "./chat-send-contract.ts";
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
+
+export function reconnectChatRunId(host: ChatHost, row?: GatewaySessionRow) {
+  const binding = chatOutboxPaneBinding(host);
+  if (binding === null || host.client?.offlineRecoveryRetired) {
+    return undefined;
+  }
+  if (host.connected && host.client?.recoveryScopeReady === false) {
+    return null;
+  }
+  if (host.chatRunId) {
+    return host.chatRunId;
+  }
+  if (host.connected && binding && binding.owner.ownerGatewayKey !== outboxOwnerKey(host)) {
+    return null;
+  }
+  const active =
+    row && isSessionRunStateActive(row) ? (row.activeRunIds?.[0] ?? row.lastRunId) : undefined;
+  const reply =
+    active &&
+    active !== host.lastLocalTerminalReconcile?.runId &&
+    active !== host.chatRunStatus?.runId
+      ? active
+      : undefined;
+  const item = chatOutboxHead(host, host.chatQueue, (entry) => {
+    const scope = { sessionKey: entry.sessionKey ?? host.sessionKey, agentId: entry.agentId };
+    const route = chatOutboxConversationKey(host, scope, entry);
+    return route !== undefined && visibleSessionMatches(host, route, scope.agentId);
+  });
+  if (
+    item?.sendRunId &&
+    !item.pendingRunId &&
+    !item.localCommandName &&
+    (item.sendState === "waiting-reconnect" ||
+      item.sendState === "submitting" ||
+      item.sendState === "sending" ||
+      item.sendState === "waiting-idle") &&
+    !isQueuedMessageBeingEdited(host, item.id)
+  ) {
+    return reply && chatOutboxRequiresIdle(item) ? reply : item.sendRunId;
+  }
+  return reply;
+}
+
+function disconnectedSend(item: ChatQueueItem): ChatQueueItem {
+  return {
+    ...item,
+    sendState:
+      item.offlineTarget === "guarded" && item.retryAbortedAttempt ? "held" : "waiting-reconnect",
+  };
+}
 
 export function markQueuedChatSendsWaitingForReconnect(host: ChatQueueScopedSessionHost) {
   const items = chatOutboxOwner(host).allItems(host);
@@ -22,8 +78,6 @@ export function markQueuedChatSendsWaitingForReconnect(host: ChatQueueScopedSess
     ) {
       continue;
     }
-    // An unsent row held by an editor cannot be in flight. Keep its captured
-    // version valid; the drain still reconciles it after the edit is released.
     if (
       item.sendState === "waiting-idle" &&
       item.sendAttempts === 0 &&
@@ -33,16 +87,10 @@ export function markQueuedChatSendsWaitingForReconnect(host: ChatQueueScopedSess
       continue;
     }
     if (chatOutboxOwner(host).hasVolatile(host, item.id)) {
-      chatOutboxOwner(host).change(host, item.id, (current) => ({
-        ...current,
-        sendState: "unconfirmed",
-      }));
+      chatOutboxOwner(host).change(host, item.id, disconnectedSend);
       continue;
     }
-    updateQueuedMessage(host, item.id, (current) => ({
-      ...current,
-      sendState: "waiting-reconnect",
-    }));
+    updateQueuedMessage(host, item.id, disconnectedSend);
   }
 }
 
@@ -52,16 +100,6 @@ type ChatIdleSessionReconciliationHost = SessionScopeHost & {
   sessionsError?: string | null;
   sessionsResult?: SessionsListResult | null;
 };
-
-function isSelectedSessionKnownIdle(
-  sessionsResult: SessionsListResult,
-  sessionKey: string,
-): boolean {
-  const row = sessionsResult.sessions.find((session) =>
-    areUiSessionKeysEquivalent(session.key, sessionKey),
-  );
-  return Boolean(row && !isSessionRunActive(row));
-}
 
 function isHistorySessionInfoForRequestedSession(
   host: ChatIdleSessionReconciliationHost,
@@ -78,32 +116,15 @@ function isHistorySessionInfoForRequestedSession(
   );
 }
 
-function findSelectedSessionRow(
-  host: ChatIdleSessionReconciliationHost,
-  sessionsResult: SessionsListResult | null | undefined,
-  sessionKey: string,
-  historySessionKey: string | undefined,
-): GatewaySessionRow | undefined {
-  const requestedGlobalAgentId =
-    historySessionKey && isUiGlobalSessionKey(historySessionKey)
-      ? resolveUiGlobalAliasAgentId(host, sessionKey)
-      : undefined;
-  return sessionsResult?.sessions.find((session) => {
-    if (areUiSessionKeysEquivalent(session.key, sessionKey)) {
-      return true;
-    }
-    return (
-      requestedGlobalAgentId != null &&
-      resolveUiGlobalAliasAgentId(host, session.key) === requestedGlobalAgentId
-    );
-  });
-}
-
 function historyIdleProofIsStaleForSelectedRow(
   historySessionInfo: GatewaySessionRow,
   selectedRow: GatewaySessionRow | undefined,
 ): boolean {
-  if (!selectedRow || !isSessionRunActive(selectedRow) || isSessionRunActive(historySessionInfo)) {
+  if (
+    !selectedRow ||
+    !isSessionRunStateActive(selectedRow) ||
+    isSessionRunStateActive(historySessionInfo)
+  ) {
     return false;
   }
   const historyUpdatedAt =
@@ -135,21 +156,32 @@ export function flushChatQueueAfterIdleSessionReconciliation(
       historyRefreshSettled.status === "fulfilled"
         ? historyRefreshSettled.value?.sessionInfo
         : null;
-    const selectedSessionRow = findSelectedSessionRow(
-      host,
-      freshSessionsResult,
-      sessionKey,
-      historySessionInfo?.key,
-    );
+    const historySessionKey = historySessionInfo?.key;
+    const requestedGlobalAgentId =
+      historySessionKey && isUiGlobalSessionKey(historySessionKey)
+        ? resolveUiGlobalAliasAgentId(host, sessionKey)
+        : undefined;
+    const selectedSessionRow = freshSessionsResult?.sessions.find((session) => {
+      if (areUiSessionKeysEquivalent(session.key, sessionKey)) {
+        return true;
+      }
+      return (
+        requestedGlobalAgentId != null &&
+        resolveUiGlobalAliasAgentId(host, session.key) === requestedGlobalAgentId
+      );
+    });
     const historySessionKnownIdle = Boolean(
       historySessionInfo &&
       isHistorySessionInfoForRequestedSession(host, historySessionInfo.key, sessionKey) &&
-      !isSessionRunActive(historySessionInfo) &&
+      !isSessionRunStateActive(historySessionInfo) &&
       !historyIdleProofIsStaleForSelectedRow(historySessionInfo, selectedSessionRow),
     );
-    const sessionsResultKnownIdle = freshSessionsResult
-      ? isSelectedSessionKnownIdle(freshSessionsResult, sessionKey)
-      : false;
+    const listedSessionRow = freshSessionsResult?.sessions.find((session) =>
+      areUiSessionKeysEquivalent(session.key, sessionKey),
+    );
+    const sessionsResultKnownIdle = Boolean(
+      listedSessionRow && !isSessionRunStateActive(listedSessionRow),
+    );
     if (
       sessionsRefreshSettled.status !== "fulfilled" ||
       host.chatQueue.length === 0 ||

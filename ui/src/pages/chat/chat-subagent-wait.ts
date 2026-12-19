@@ -1,13 +1,22 @@
 import type { GatewaySessionRow } from "../../api/types.ts";
+import type { SessionLinkTarget } from "../../components/markdown-session-links.ts";
+import { sessionRowAttention } from "../../lib/session-attention.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
-import { isSessionRunActive } from "../../lib/session-run-state.ts";
+import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
+import {
+  isSessionKeyAddressable,
+  resolveSessionPreferredFace,
+  sessionNavigationTarget,
+} from "../../lib/sessions/route-navigation.ts";
 import {
   areUiSessionKeysEquivalent,
   isDashboardSessionKey,
+  parseAgentSessionKey,
   resolveUiSessionNavigationParentKey,
 } from "../../lib/sessions/session-key.ts";
-import { pendingSessionsYield } from "./chat-sessions-yield.ts";
+import { pendingSessionsYield, readHandoffDisplay } from "./chat-sessions-yield.ts";
 import {
+  endedWithoutFinishing,
   isSubagentsPanelSession,
   isUnfinishedSubagent,
   spawnedSubagentsRenderKey,
@@ -15,55 +24,169 @@ import {
 } from "./chat-spawned-subagent.ts";
 
 export type ChatSubagentWait = {
-  /** When the parent handed off; null when loaded history cannot place it. */
-  startedAt: number | null;
-  /** The handed-off run, so the wait stays that run's live status. */
+  startedAt: number;
   runId?: string;
-  /** Unfinished direct subagents; 0 until the pane's own child query has answered. */
   runningCount: number;
-  /** Unfinished child sessions that are not subagents; the wait names none of them. */
   sessionCount?: number;
-  child?: { key: string; label: string };
+  sessions: readonly ChatHandoffSession[];
+  pausedOnly?: true;
+  pausedNote?: true;
 };
 
-/**
- * A wait behind a loaded handoff is that run's own status. Any other wait
- * follows a turn that already ended, so it stays a row after the transcript.
- */
-function placedSubagentWait(
-  wait: ChatSubagentWait | null,
-): { startedAt: number; runId: string } | undefined {
-  return wait?.runId && wait.startedAt !== null
-    ? { startedAt: wait.startedAt, runId: wait.runId }
-    : undefined;
-}
+export type ChatHandoffSession = {
+  key: string;
+  label: string;
+  status: "attention" | "paused" | "background" | "running" | "failed" | "stopped" | "done";
+  note?: string;
+};
 
-/**
- * Everything the working line draws about subagents, so rows without one keep
- * memoizing across roster patches.
- */
-function subagentStatusRenderKey(
-  wait: ChatSubagentWait | null,
-  running: number,
-  listed: boolean,
-): string {
-  return JSON.stringify(
-    wait
-      ? [
-          wait.startedAt,
-          wait.runningCount,
-          wait.sessionCount,
-          wait.child?.key,
-          wait.child?.label,
-          listed,
-        ]
-      : [running, listed],
+const HANDOFF_STATUS_ORDER: readonly ChatHandoffSession["status"][] = [
+  "attention",
+  "paused",
+  "failed",
+  "running",
+  "background",
+  "stopped",
+  "done",
+];
+
+function isYieldedChild(row: GatewaySessionRow) {
+  return (
+    row.subagentRunState === "paused" && !isSessionRunStateActive(row) && !row.hasActiveSubagentRun
   );
 }
 
-// A count or a name says which children are left, so it waits for the pane's
-// own child query. Rows seeded from another list can hold only some of them.
-function unfinishedChildren(session: GatewaySessionRow, roster: SubagentRoster) {
+function isPausedChild(row: GatewaySessionRow) {
+  return isYieldedChild(row) && !row.backgroundProcessCount;
+}
+
+function listHandoffSessions(
+  children: readonly GatewaySessionRow[],
+  window: { from: number; to?: number },
+  now = Date.now(),
+): ChatHandoffSession[] {
+  return children
+    .filter((row) => {
+      const started = row.startedAt ?? row.createdAt ?? 0;
+      return (
+        (window.to === undefined || started <= window.to) &&
+        (row.status === "queued" || isUnfinishedSubagent(row) || (row.endedAt ?? 0) >= window.from)
+      );
+    })
+    .toSorted(byLaunch)
+    .map((row): ChatHandoffSession => {
+      const attention = sessionRowAttention(row, now);
+      const session: ChatHandoffSession = {
+        key: row.key,
+        label: resolveSessionDisplayName(row.key, row),
+        status: isYieldedChild(row)
+          ? isPausedChild(row)
+            ? "paused"
+            : "background"
+          : row.status === "queued" || isUnfinishedSubagent(row)
+            ? "running"
+            : (endedWithoutFinishing(row) ?? "done"),
+      };
+      if (attention.kind === "agent") {
+        session.status = "attention";
+        session.note = attention.note;
+      }
+      return session;
+    })
+    .toSorted(
+      (a, b) => HANDOFF_STATUS_ORDER.indexOf(a.status) - HANDOFF_STATUS_ORDER.indexOf(b.status),
+    );
+}
+
+type HandoffSessionLink = { href: string; open: () => void };
+export type HandoffSessionLinks = (sessionKey: string) => HandoffSessionLink | undefined;
+
+type HandoffLinkInput = {
+  subagentSessions?: readonly GatewaySessionRow[];
+  basePath?: string;
+  mainKey?: string;
+  currentAgentId?: string;
+  onOpenSessionLink?: (target: SessionLinkTarget) => void;
+};
+
+export function handoffSessionLinks(input: HandoffLinkInput): HandoffSessionLinks | undefined {
+  const open = input.onOpenSessionLink;
+  if (!open) {
+    return undefined;
+  }
+  return (sessionKey) => {
+    const row = input.subagentSessions?.find((candidate) =>
+      areUiSessionKeysEquivalent(candidate.key, sessionKey),
+    );
+    const agentId = parseAgentSessionKey(row?.key ?? "")?.agentId ?? input.currentAgentId;
+    if (!row || !agentId || !isSessionKeyAddressable(row.key, false)) {
+      return undefined;
+    }
+    const face = resolveSessionPreferredFace(row);
+    const target = sessionNavigationTarget({
+      face,
+      sessionKey: row.key,
+      fallbackAgentId: agentId,
+      basePath: input.basePath,
+      row,
+      mainKey: input.mainKey,
+      exactKey: true,
+    });
+    return { href: target.href, open: () => open({ namespace: face, ...target.options }) };
+  };
+}
+
+function handoffFactsKey(rows: readonly GatewaySessionRow[] | undefined): string {
+  return (rows ?? [])
+    .map((row) => {
+      const attention = sessionRowAttention(row);
+      return JSON.stringify([
+        row.key,
+        resolveSessionDisplayName(row.key, row),
+        attention.kind === "agent" ? attention.note : null,
+        isYieldedChild(row),
+        isPausedChild(row),
+      ]);
+    })
+    .toSorted()
+    .join("\n");
+}
+
+export function groupReadsHandoffRoster(group: { messages: readonly { message: unknown }[] }) {
+  return group.messages.some(({ message }) => readHandoffDisplay(message)?.resumedAt !== undefined);
+}
+
+export function listResumedHandoffSessions(
+  parentKey: string,
+  roster: Pick<
+    SubagentRoster,
+    "subagentSessions" | "subagentSessionsHydrated" | "subagentSessionsPending"
+  >,
+  handoff: { yieldedAt: number; resumedAt: number },
+): ChatHandoffSession[] {
+  if (roster.subagentSessionsPending) {
+    return [];
+  }
+  return listHandoffSessions(directChildren({ key: parentKey }, roster), {
+    from: handoff.yieldedAt,
+    to: handoff.resumedAt,
+  });
+}
+
+export type ChatSubagentActivity = {
+  session: GatewaySessionRow;
+  key: string;
+  label: string;
+  status: "queued" | "running" | "waiting" | "done" | "failed" | "stopped";
+  activity?: string;
+  progress?: { completed: number; total: number };
+  listed: boolean;
+};
+
+export function directChildren(
+  session: Pick<GatewaySessionRow, "key" | "childSessions">,
+  roster: Pick<SubagentRoster, "subagentSessions" | "subagentSessionsHydrated">,
+) {
   if (!roster.subagentSessionsHydrated) {
     return [];
   }
@@ -71,7 +194,6 @@ function unfinishedChildren(session: GatewaySessionRow, roster: SubagentRoster) 
     const parent = resolveUiSessionNavigationParentKey(row);
     return (
       !row.archived &&
-      isUnfinishedSubagent(row) &&
       !areUiSessionKeysEquivalent(row.key, session.key) &&
       (parent
         ? areUiSessionKeysEquivalent(parent, session.key)
@@ -80,104 +202,172 @@ function unfinishedChildren(session: GatewaySessionRow, roster: SubagentRoster) 
   });
 }
 
-/**
- * Unfinished direct subagents to mention beside the session's own work; 0 when
- * unknown. Child sessions opened in their own right are not subagents.
- */
-function countRunningSubagents(
-  input: SubagentRoster & { selectedSession: GatewaySessionRow | undefined },
-): number {
+type SubagentSession = SubagentRoster & { selectedSession: GatewaySessionRow | undefined };
+
+function unfinishedChildren(input: SubagentSession) {
   const session = input.selectedSession;
-  return session && !session.archived && session.hasActiveSubagentRun === true
-    ? unfinishedChildren(session, input).filter((row) => !isDashboardSessionKey(row.key)).length
-    : 0;
+  if (!session || session.archived || session.hasActiveSubagentRun !== true) {
+    return [];
+  }
+  return directChildren(session, input).filter(
+    (row) => (row.status === "queued" || isUnfinishedSubagent(row)) && !isYieldedChild(row),
+  );
 }
 
-export function resolveChatSubagentWait(
-  input: SubagentRoster & {
-    selectedSession: GatewaySessionRow | undefined;
-    runActive?: boolean;
-    runWorking?: boolean;
-    messages: readonly unknown[];
-  },
-): ChatSubagentWait | null {
-  const session = input.selectedSession;
-  if (
-    !session ||
-    session.archived ||
-    session.hasActiveSubagentRun !== true ||
-    input.runActive ||
-    input.runWorking ||
-    isSessionRunActive(session)
-  ) {
-    return null;
-  }
-  const pending = pendingSessionsYield(input.messages);
-  const yieldedAt = pending?.timestamp ?? null;
-  const handoffAt =
-    yieldedAt !== null && typeof session.startedAt === "number" && yieldedAt > session.startedAt
-      ? yieldedAt
-      : null;
-  const unfinished = unfinishedChildren(session, input);
-  if (input.subagentSessionsHydrated && unfinished.length === 0) {
-    // Every child the pane knows has finished. The resumed run draws the next
-    // status; a wait line here could only say it is waiting on nothing.
-    return null;
-  }
-  // A child session opened in its own right is not a subagent: it is counted
-  // without a name, and only once no subagent is left.
-  const children = unfinished.filter((row) => !isDashboardSessionKey(row.key));
-  const child = children.length === 1 ? children[0] : undefined;
-  return {
-    // The yield's transcript row can predate the handoff by its whole wrapping
-    // step; the parent's run end is the handoff itself.
-    startedAt:
-      handoffAt !== null && typeof session.endedAt === "number" && session.endedAt >= handoffAt
-        ? session.endedAt
-        : handoffAt,
-    ...(handoffAt !== null && pending?.runId ? { runId: pending.runId } : {}),
-    runningCount: children.length,
-    ...(unfinished.length > children.length
-      ? { sessionCount: unfinished.length - children.length }
-      : {}),
-    ...(child
-      ? {
-          child: {
-            key: child.key,
-            label: resolveSessionDisplayName(child.key, child),
-          },
-        }
-      : {}),
-  };
+function isWorkingSubagent(row: GatewaySessionRow) {
+  return row.status !== "queued" && !isDashboardSessionKey(row.key);
 }
 
-/**
- * Everything the transcript reads from the session's subagent roster: the
- * wait and where it is placed, the running count, and the keys that tell
- * memoized rows when any of it changed.
- */
+export function countRunningSubagents(input: SubagentSession): number {
+  return unfinishedChildren(input).filter(isWorkingSubagent).length;
+}
+
+function byLaunch(a: GatewaySessionRow, b: GatewaySessionRow) {
+  return (
+    (a.createdAt ?? a.startedAt ?? 0) - (b.createdAt ?? b.startedAt ?? 0) ||
+    a.key.localeCompare(b.key)
+  );
+}
+
+function unfinishedStatus(row: GatewaySessionRow): ChatSubagentActivity["status"] {
+  return row.status === "queued" ? "queued" : isSessionRunStateActive(row) ? "running" : "waiting";
+}
+
+export function hasListedDetailsSubagents(
+  input: SubagentRoster & { selectedSession?: GatewaySessionRow },
+) {
+  const session = input.selectedSession;
+  return Boolean(
+    session &&
+    !session.archived &&
+    directChildren(session, input).some(
+      (row) => !isDashboardSessionKey(row.key) && isSubagentsPanelSession(row),
+    ),
+  );
+}
+
+export function listSubagents(input: SubagentSession): ChatSubagentActivity[] {
+  const session = input.selectedSession;
+  if (!session || session.archived) {
+    return [];
+  }
+  return directChildren(session, input)
+    .filter((row) => !isDashboardSessionKey(row.key))
+    .toSorted(byLaunch)
+    .map((row): ChatSubagentActivity => {
+      const status =
+        row.status === "queued" || isUnfinishedSubagent(row)
+          ? unfinishedStatus(row)
+          : (endedWithoutFinishing(row) ?? "done");
+      const digest = row.observerDigest;
+      return {
+        session: row,
+        key: row.key,
+        label: resolveSessionDisplayName(row.key, row),
+        status,
+        activity:
+          status === "running" && digest?.runId && row.activeRunIds?.includes(digest.runId)
+            ? digest.headline.trim() || undefined
+            : undefined,
+        listed: isSubagentsPanelSession(row),
+      };
+    });
+}
+
 export function projectSubagentStatus(
-  input: Parameters<typeof resolveChatSubagentWait>[0],
+  input: SubagentSession &
+    Omit<HandoffLinkInput, "subagentSessions"> & {
+      runActive?: boolean;
+      runWorking?: boolean;
+      messages: readonly unknown[];
+    },
   searchFiltering: boolean,
 ) {
-  const wait = resolveChatSubagentWait(input);
-  const running = countRunningSubagents(input);
   const session = input.selectedSession;
-  // The line can lead to the Subagents panel only when that panel lists every
-  // subagent it mentions.
+  const hydrated = input.subagentSessionsHydrated && !input.subagentSessionsPending;
+  const yielded =
+    hydrated && session && !session.archived
+      ? directChildren(session, input).filter(isYieldedChild)
+      : [];
+  const parentIdle =
+    session?.yieldWaitReasons?.includes("children") &&
+    !session.archived &&
+    !input.runActive &&
+    !input.runWorking &&
+    !isSessionRunStateActive(session);
+  const endedAt = session?.endedAt;
+  const waitStartedAt =
+    parentIdle &&
+    typeof endedAt === "number" &&
+    Number.isFinite(endedAt) &&
+    endedAt > 0 &&
+    endedAt >= (session?.startedAt ?? 0)
+      ? endedAt
+      : null;
+  const pending = waitStartedAt !== null ? pendingSessionsYield(input.messages) : null;
+  const yieldedAt = pending?.timestamp ?? null;
+  const handoffRunId =
+    yieldedAt !== null &&
+    typeof session?.startedAt === "number" &&
+    yieldedAt > session.startedAt &&
+    waitStartedAt !== null &&
+    yieldedAt <= waitStartedAt
+      ? pending?.runId
+      : undefined;
+  const unfinished = unfinishedChildren(input);
+  const children = unfinished.filter((row) => !isDashboardSessionKey(row.key));
+  const running = children.length;
+  const working = children.filter(isWorkingSubagent).length;
+  const pausedOnly =
+    hydrated && unfinished.length === 0 && yielded.length > 0 && yielded.every(isPausedChild);
+  const pausedNote = pausedOnly && !handoffRunId;
+  const wait: ChatSubagentWait | null =
+    waitStartedAt !== null
+      ? {
+          startedAt: waitStartedAt,
+          ...(handoffRunId ? { runId: handoffRunId } : {}),
+          runningCount: hydrated ? running : 0,
+          ...(hydrated && unfinished.length > running
+            ? { sessionCount: unfinished.length - running }
+            : {}),
+          ...(pausedOnly ? { pausedOnly } : {}),
+          ...(pausedNote ? { pausedNote } : {}),
+          sessions:
+            hydrated && session
+              ? pausedNote
+                ? listHandoffSessions(yielded, { from: 0 })
+                : listHandoffSessions(directChildren(session, input), {
+                    from: yieldedAt ?? waitStartedAt,
+                  })
+              : [],
+        }
+      : null;
   const listed =
-    session !== undefined &&
-    (wait !== null || running > 0) &&
-    unfinishedChildren(session, input).every(
-      (row) => isDashboardSessionKey(row.key) || isSubagentsPanelSession(row),
-    );
+    (wait !== null || working > 0) &&
+    unfinished.every((row) => isDashboardSessionKey(row.key) || isSubagentsPanelSession(row));
   return {
     wait,
-    // Search results omit the live wait line.
-    placedWait: searchFiltering ? undefined : placedSubagentWait(wait),
-    running,
+    placedWait:
+      !searchFiltering && wait?.runId
+        ? { startedAt: wait.startedAt, runId: wait.runId }
+        : undefined,
+    running: working,
     listed,
-    statusKey: subagentStatusRenderKey(wait, running, listed),
-    rowsKey: spawnedSubagentsRenderKey(input.subagentSessions),
+    links: handoffSessionLinks(input),
+    statusKey: JSON.stringify(
+      wait
+        ? [
+            wait.startedAt,
+            wait.runId,
+            wait.runningCount,
+            wait.sessionCount,
+            wait.sessions,
+            listed,
+            wait.pausedOnly,
+            wait.pausedNote,
+          ]
+        : [working, listed],
+    ),
+    rowsKey: `${input.subagentSessionsHydrated && !input.subagentSessionsPending ? "complete" : "partial"}\n${spawnedSubagentsRenderKey(input.subagentSessions)}\n${handoffFactsKey(input.subagentSessions)}`,
   };
 }

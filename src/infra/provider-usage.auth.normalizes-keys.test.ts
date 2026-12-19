@@ -1,4 +1,3 @@
-// Covers provider usage auth profile key normalization.
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
@@ -27,7 +26,8 @@ const authProfileMocks = vi.hoisted(() => {
 // mock-isolation: Normalization fixtures require their prepared credential map and reject real auth-store reads.
 vi.mock("../agents/auth-profiles.js", () => ({
   ensureAuthProfileStore: authProfileMocks.unexpectedStoreRead,
-  ensureAuthProfileStoreWithoutExternalProfiles: authProfileMocks.unexpectedStoreRead,
+  ensureAuthProfileStoreAsync: authProfileMocks.unexpectedStoreRead,
+  ensureAuthProfileStoreWithoutExternalProfilesAsync: authProfileMocks.unexpectedStoreRead,
   hasAnyAuthProfileStoreSourceAsync: authProfileMocks.unexpectedStoreRead,
   dedupeProfileIds: (profileIds: string[]) => [...new Set(profileIds)],
   listProfilesForProvider: (_store: unknown, provider: string) =>
@@ -79,7 +79,6 @@ vi.mock("../agents/auth-profiles/external-cli-sync.js", () => ({
   syncExternalCliCredentials: () => false,
 }));
 
-let clearConfigCache: typeof import("../config/config.js").clearConfigCache;
 let clearRuntimeConfigSnapshot: typeof import("../config/config.js").clearRuntimeConfigSnapshot;
 const suiteRootTracker = createSuiteTempRootTracker({ prefix: "openclaw-provider-auth-suite-" });
 
@@ -99,7 +98,7 @@ describe("resolveProviderAuths key normalization", () => {
 
   beforeAll(async () => {
     await suiteRootTracker.setup();
-    ({ clearConfigCache, clearRuntimeConfigSnapshot } = await import("../config/config.js"));
+    ({ clearRuntimeConfigSnapshot } = await import("../config/config.js"));
   });
 
   afterAll(async () => {
@@ -117,12 +116,10 @@ describe("resolveProviderAuths key normalization", () => {
         return token ? { token } : null;
       });
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
   });
 
   afterEach(() => {
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     vi.restoreAllMocks();
   });
 

@@ -51,6 +51,8 @@ export type DiagnosticStabilityEventRecord = DiagnosticMemoryPressureMetrics & {
   provider?: string;
   model?: string;
   durationMs?: number;
+  providerProcessingMs?: number;
+  providerWaitEstimateMs?: number;
   requestBytes?: number;
   responseBytes?: number;
   timeToFirstByteMs?: number;
@@ -242,18 +244,6 @@ function sanitizeDiagnosticEvent(event: DiagnosticEventPayload): DiagnosticStabi
   };
 
   switch (event.type) {
-    case "agent.commentary":
-      // Trusted commentary belongs to harness traces, not the stability subscription.
-      break;
-    case "gateway.rpc":
-    case "gateway.event_loop.sample":
-    case "diagnostic.gc":
-    case "diagnostic.child_process.spawn":
-    case "worker.request":
-    case "log.record":
-    case "telemetry.exporter":
-      // These events use separate exporters and are excluded by the subscription.
-      break;
     case "model.usage":
       copy(event, "channel", "provider", "model");
       record.usage = { ...event.usage };
@@ -477,10 +467,15 @@ function sanitizeDiagnosticEvent(event: DiagnosticEventPayload): DiagnosticStabi
     case "model.call.error":
       copy(event, "provider", "model");
       if (event.type !== "model.call.started") {
-        record.durationMs = event.durationMs;
+        copy(
+          event,
+          "durationMs",
+          "timeToFirstByteMs",
+          "providerProcessingMs",
+          "providerWaitEstimateMs",
+        );
         record.requestBytes = event.requestPayloadBytes;
         record.responseBytes = event.responseStreamBytes;
-        record.timeToFirstByteMs = event.timeToFirstByteMs;
         if (event.type === "model.call.error") {
           record.failureKind = event.failureKind;
           record.memory = event.memory ? { ...event.memory } : undefined;
@@ -525,6 +520,8 @@ function sanitizeDiagnosticEvent(event: DiagnosticEventPayload): DiagnosticStabi
       record.model = event.fromModel;
       assignReasonCode(record, event.reason);
       break;
+    default:
+      break;
   }
 
   return record;
@@ -566,7 +563,6 @@ function upsertExporterRecord(record: DiagnosticStabilityEventRecord): void {
   state.exporterRecords.set(key, record);
 }
 
-/** Records a trusted diagnostics-exporter health transition outside the public event contract. */
 export function recordDiagnosticExporterHealth(
   exporter: string,
   update: DiagnosticExporterHealthUpdate,
@@ -608,7 +604,6 @@ function listRecords(): DiagnosticStabilityEventRecord[] {
   const state = getDiagnosticStabilityState();
   const records: DiagnosticStabilityEventRecord[] = [];
   const start = state.count < state.capacity ? 0 : state.nextIndex;
-  // Capture the ordered view before query normalization or summary getters can re-enter.
   for (let offset = 0; offset < state.count; offset += 1) {
     const record = state.records[(start + offset) % state.capacity];
     if (record !== undefined) {
@@ -713,20 +708,21 @@ export function startDiagnosticStabilityRecorder(): void {
     return;
   }
   state.unsubscribe = onInternalDiagnosticEvent(
-    (event) => {
-      appendRecord(sanitizeDiagnosticEvent(event));
-    },
+    (event) => appendRecord(sanitizeDiagnosticEvent(event)),
     {
-      // Recovery needs model-call telemetry; other trusted events have dedicated owners.
+      includePromptStats: false,
       includeTrusted: ["model.call.started", "model.call.completed", "model.call.error"],
       exclude: [
         "log.record",
         "telemetry.exporter",
         "gateway.rpc",
         "gateway.event_loop.sample",
+        "gateway.http.cancelled",
         "diagnostic.gc",
         "diagnostic.child_process.spawn",
         "worker.request",
+        "secret.egress",
+        "tool.catalog",
       ],
     },
   );
@@ -763,7 +759,6 @@ export function getDiagnosticStabilitySnapshot(options?: {
   };
 }
 
-/** Applies filtering/limits to an existing snapshot without mutating its source records. */
 export function selectDiagnosticStabilitySnapshot(
   snapshot: DiagnosticStabilitySnapshot,
   options?: {
@@ -783,13 +778,12 @@ export function selectDiagnosticStabilitySnapshot(
   };
 }
 
+/** @internal Test-support reset; see diagnostic.test-support.ts. */
 export function resetDiagnosticStabilityRecorderForTest(): void {
   const state = getDiagnosticStabilityState();
   state.unsubscribe?.();
-  const next = createState(state.capacity);
   const globalStore = globalThis as typeof globalThis & {
     __openclawDiagnosticStabilityState?: DiagnosticStabilityState;
   };
-  globalStore["__openclawDiagnosticStabilityState"] = next;
+  globalStore["__openclawDiagnosticStabilityState"] = createState(state.capacity);
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -1,6 +1,7 @@
 import type { ScopeUpgradeResult } from "../../packages/gateway-protocol/src/index.js";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { deviceAuthTokenForWire } from "../infra/device-pairing-token-utils.js";
 import { getPairedDevice, getPendingDevicePairing } from "../infra/device-pairing.js";
 import type { GatewayScheduler, GatewaySchedulerScope } from "../infra/gateway-scheduler.js";
 import { AsyncWorkScope, getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
@@ -35,15 +36,26 @@ function sameOwner(left: UpgradeOwner, right: UpgradeOwner): boolean {
   return left.deviceId === right.deviceId && left.publicKey === right.publicKey;
 }
 
-/** Coordinates live device scope-upgrade waiters with the durable pairing store. */
 export class ScopeUpgradeCoordinator {
   private readonly entries = new Map<string, UpgradeEntry>();
   private readonly work = new AsyncWorkScope();
   private readonly scheduler: GatewaySchedulerScope;
   private lifetimeBound = false;
+  private closePromise?: Promise<void>;
 
   constructor(scheduler: GatewayScheduler) {
     this.scheduler = scheduler.scope();
+    if (this.scheduler.signal.aborted) {
+      this.beginClose();
+    } else {
+      this.scheduler.signal.addEventListener(
+        "abort",
+        () => {
+          this.beginClose();
+        },
+        { once: true },
+      );
+    }
   }
 
   private bindGatewayLifetime(): void {
@@ -51,22 +63,18 @@ export class ScopeUpgradeCoordinator {
       return;
     }
     this.lifetimeBound = true;
-    // Construction is outside received work. The first registration captures
-    // this Gateway, never a later waiter or an ordinary socket disconnect.
     const gatewaySignal = getAsyncWorkSignal();
     if (!gatewaySignal) {
       return;
     }
     if (gatewaySignal.aborted) {
-      void this.close();
+      this.beginClose();
       return;
     }
     const signal = AbortSignal.any([gatewaySignal, this.work.signal]);
     void trackAsyncWork(
       () =>
         new Promise<void>((resolve, reject) => {
-          // Fence synchronously: a previously queued poll wake must see close before
-          // its microtask can start another read. The lifetime task joins the drain.
           signal.addEventListener(
             "abort",
             () => {
@@ -78,14 +86,21 @@ export class ScopeUpgradeCoordinator {
     );
   }
 
-  async close(): Promise<void> {
+  beginClose(): void {
+    if (this.work.isClosing) {
+      return;
+    }
     this.work.beginClose();
     this.scheduler.beginClose();
     for (const entry of this.entries.values()) {
       entry.wake.resolve();
     }
     this.entries.clear();
-    await this.work.drain();
+  }
+
+  close(): Promise<void> {
+    this.beginClose();
+    return (this.closePromise ??= this.work.drain());
   }
 
   register(params: {
@@ -148,7 +163,11 @@ export class ScopeUpgradeCoordinator {
         }
       });
     }
-    return await racePromiseWithAbortSignal(entry.resultPromise, getAsyncWorkSignal());
+    const observerSignal = getAsyncWorkSignal();
+    return await racePromiseWithAbortSignal(
+      entry.resultPromise,
+      observerSignal ? AbortSignal.any([observerSignal, this.work.signal]) : this.work.signal,
+    );
   }
 
   private async waitForResult(entry: UpgradeEntry): Promise<ScopeUpgradeWaitResult | null> {
@@ -217,7 +236,7 @@ export class ScopeUpgradeCoordinator {
     return {
       status: "approved",
       requestId: entry.requestId,
-      deviceToken: token.token,
+      deviceToken: deviceAuthTokenForWire(token),
       scopes: token.scopes,
     };
   }

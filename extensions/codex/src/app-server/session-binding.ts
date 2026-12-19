@@ -1,25 +1,20 @@
-/** SQLite-backed Codex app-server thread bindings. */
-
 import {
+  AgentHarnessSessionSupersededError,
   embeddedAgentLog,
   type AgentHarnessSessionDeletionMutation,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
-  createNativeSessionBindingLifecycle,
+  createNativeSessionBindingLifecycleV2,
   reclaimNativeSessionGenerationWithAuthority,
-  resolveNativeSessionBindingWithAuthority,
-  type NativeSessionBindingAuthority,
+  resolvePreparedNativeSessionBinding,
+  type PreparedNativeSessionBindingAuthority,
   type NativeSessionBindingLeaseOptions,
-  type NativeSessionBindingStateStore,
   type NativeSessionGenerationAdoptionResult,
-  type NativeSessionGenerationOperationsV2,
+  type PreparedNativeSessionGenerationOperations,
+  type RetainedNativeSessionGenerationAuthority,
   type NativeSessionGenerationReclaimPlan,
 } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import type {
-  PluginStateKeyedStore,
-  PluginStateSyncKeyedStore,
-} from "openclaw/plugin-sdk/plugin-state-runtime";
 import type { CodexManagedThreadStore } from "./managed-thread-store.js";
 import type { CodexNativeSubagentHistoryOwner } from "./native-subagent-history-owner.js";
 import type { CodexNativeSubagentPendingAssignment } from "./native-subagent-pending-assignments.js";
@@ -27,7 +22,6 @@ import {
   adoptCodexNativeSubagentSubmissions,
   type CodexNativeSubagentSubmission,
 } from "./native-subagent-submission.js";
-import { createCodexSessionGenerationSupersededError } from "./session-binding-authority.js";
 import {
   CODEX_APP_SERVER_BINDING_LEASE,
   PHYSICAL_SESSION_RETIRE_TTL_MS,
@@ -40,15 +34,21 @@ import {
   readCurrentNativePendingAssignments,
   preserveNativePendingAssignments,
   preserveNativeTaskImport,
+  preservedSessionGeneration,
+  storedSessionGeneration,
   bindingStoreKey,
   matchesPendingSupervisionBranch,
   ownsStoredSessionGeneration,
   preserveCodexNativeSubagentSubmissions,
   readCurrentCodexAppServerBinding,
+  prepareCurrentCodexAppServerBindingRead,
+  prepareCodexNativeSubagentBindingGuard,
+  readCurrentCodexAppServerBindingAsync,
   readCurrentCodexAppServerBindings,
   readCurrentCodexNativeSubagentSubmissions,
   readStoredCodexAppServerBinding,
   validateBindingForWrite,
+  type CodexBindingStateStore,
   type CodexAppServerBindingIdentity,
   type CodexAppServerPendingSupervisionBranch,
   type CodexAppServerThreadBinding,
@@ -62,6 +62,7 @@ export {
   readStoredCodexAppServerBinding,
   sessionBindingIdentity,
   validateBindingForWrite,
+  type CodexBindingStateStore,
   type CodexAppServerBindingIdentity,
   type CodexAppServerContextEngineBinding,
   type CodexAppServerContextEngineProjectionBinding,
@@ -70,18 +71,14 @@ export {
   type StoredCodexAppServerBinding,
 } from "./session-binding-record.js";
 
-export { combineNativeSessionBindingAuthority as combineCodexBindingAuthority } from "openclaw/plugin-sdk/agent-harness-session-runtime";
-export {
-  createCodexSessionGenerationSupersededError,
-  resolveCodexRunSessionBindingAuthority,
-} from "./session-binding-authority.js";
+export { combinePreparedNativeSessionBindingAuthority as combineCodexBindingAuthority } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 export {
   createStoredCodexAppServerBinding,
   hashCodexAppServerBindingFingerprint,
   normalizeStoredCodexAppServerBindingFingerprints,
 } from "./session-binding-codec.js";
-export type CodexBindingAuthority = NativeSessionBindingAuthority;
-export type CodexBindingWithCurrent = NativeSessionBindingAuthority["withCurrent"];
+export type CodexBindingAuthority = PreparedNativeSessionBindingAuthority;
+export type CodexBindingWithCurrent = PreparedNativeSessionBindingAuthority["withCurrent"];
 
 export {
   CODEX_APP_SERVER_BINDING_MAX_ENTRIES,
@@ -130,7 +127,6 @@ type CodexAppServerBindingMutation =
 
 export type CodexSessionGenerationRetirementResult = "applied" | "absent" | "conflict";
 
-/** Attempt cleanup may only clear the physical owner captured before its awaited work. */
 export async function clearCodexBindingForClient(
   store: CodexAppServerBindingStore,
   identity: CodexAppServerBindingIdentity,
@@ -148,31 +144,36 @@ export async function clearCodexBindingForClient(
   );
 }
 
-export type CodexBindingStateStore = NativeSessionBindingStateStore<StoredCodexAppServerBinding> &
-  Pick<PluginStateSyncKeyedStore<StoredCodexAppServerBinding>, "entries"> & {
-    asyncReads: Pick<PluginStateKeyedStore<StoredCodexAppServerBinding>, "lookup" | "lookupMany">;
-  };
-
 function bindingLeaseLostError(key: string, cause?: unknown): Error {
   return new Error(`Lost Codex binding lease: ${key}`, cause === undefined ? undefined : { cause });
 }
 
 export type CodexAppServerBindingStore = {
-  /** Durable ownership rows kept separate from replaceable session bindings. */
   managedThreads?: CodexManagedThreadStore;
   read(identity: CodexAppServerBindingIdentity): CodexAppServerThreadBinding | undefined;
-  /** Fresh worker-backed acquisition with row-ordered binding validation. */
+  readAsync(
+    identity: CodexAppServerBindingIdentity,
+  ): Promise<CodexAppServerThreadBinding | undefined>;
+  prepareRead(
+    identity: CodexAppServerBindingIdentity,
+  ): ReturnType<typeof prepareCurrentCodexAppServerBindingRead>;
+  prepareNativeSubagentGuard(
+    identity: CodexAppServerBindingIdentity,
+    owner: CodexNativeSubagentHistoryOwner,
+  ): ReturnType<typeof prepareCodexNativeSubagentBindingGuard>;
   readMany: (
     identities: readonly CodexAppServerBindingIdentity[],
   ) => AsyncGenerator<CodexAppServerThreadBinding | undefined, undefined, void>;
   readNativeSubagentAssignments?(
     identity: CodexAppServerBindingIdentity,
     owner: CodexNativeSubagentHistoryOwner,
-  ): readonly CodexNativeSubagentPendingAssignment[];
+    childThreadId?: string,
+    onAcknowledged?: (entry: CodexNativeSubagentPendingAssignment) => void,
+  ): Promise<readonly CodexNativeSubagentPendingAssignment[]>;
   readNativeSubagentSubmissions(
     identity: CodexAppServerBindingIdentity,
     owner: CodexNativeSubagentHistoryOwner,
-  ): readonly CodexNativeSubagentSubmission[];
+  ): Promise<readonly CodexNativeSubagentSubmission[]>;
   hasOtherThreadOwner(
     threadId: string,
     currentIdentity?: CodexAppServerBindingIdentity,
@@ -217,13 +218,18 @@ export type CodexAppServerBindingStore = {
 type CodexSessionGenerationReclaimParams = {
   identity: Extract<CodexAppServerBindingIdentity, { kind: "session" }>;
   config?: OpenClawConfig;
-  storePath?: string;
   assertCurrent?: () => void;
   bindingStore: CodexAppServerBindingStore;
-  reclaimStale?: boolean;
 };
 
-/** Lets the authoritative OpenClaw session generation claim a stale stable binding row. */
+export function createCodexSessionGenerationSupersededError(
+  sessionId: string,
+): AgentHarnessSessionSupersededError {
+  return new AgentHarnessSessionSupersededError(
+    `Codex session generation is no longer current: ${sessionId}`,
+  );
+}
+
 export async function reclaimCurrentCodexSessionGeneration(
   params: CodexSessionGenerationReclaimParams,
 ): Promise<boolean> {
@@ -235,7 +241,6 @@ export async function reclaimCurrentCodexSessionGeneration(
   });
 }
 
-/** Resolve continuity before selecting native queues, catalogs, or connections. */
 export async function resolveCodexSessionBinding(params: {
   bindingStore: CodexAppServerBindingStore;
   identity: CodexAppServerBindingIdentity;
@@ -246,12 +251,14 @@ export async function resolveCodexSessionBinding(params: {
   assertCurrent?: () => void;
   assertBinding?: (binding: CodexAppServerThreadBinding | undefined) => void;
   authority?: CodexBindingAuthority;
+  generationAuthority?: RetainedNativeSessionGenerationAuthority;
 }): Promise<{
   binding: CodexAppServerThreadBinding | undefined;
   authority: CodexBindingAuthority;
+  release: () => void;
 }> {
   const identity = params.identity;
-  return await resolveNativeSessionBindingWithAuthority({
+  return await resolvePreparedNativeSessionBinding({
     ...params,
     ...(identity.kind === "session"
       ? {
@@ -260,45 +267,60 @@ export async function resolveCodexSessionBinding(params: {
         }
       : {}),
     readBinding: (sessionId) =>
-      params.bindingStore.read(
+      params.bindingStore.readAsync(
         sessionId && identity.kind === "session" ? { ...identity, sessionId } : identity,
       ),
     createSupersededError: createCodexSessionGenerationSupersededError,
   });
 }
 
-/** Creates the single binding facade owned by the Codex plugin runtime. */
 export function createCodexAppServerBindingStore(
   state: CodexBindingStateStore,
 ): CodexAppServerBindingStore {
-  const lifecycle = createNativeSessionBindingLifecycle<StoredCodexAppServerBinding>(state, {
-    workerCodec: "codex",
-    readRecord: readStoredCodexAppServerBinding,
-    lease: CODEX_APP_SERVER_BINDING_LEASE,
-    releaseTtlMs: (key, current) =>
-      current.nativeSubagentTaskImport !== undefined ||
-      current.state === "active" ||
-      (current.retired === true && !key.startsWith("session:"))
-        ? undefined
-        : current.retired === true
-          ? PHYSICAL_SESSION_RETIRE_TTL_MS
-          : 1,
-    onReleaseFailure: (key, error) =>
-      embeddedAgentLog.warn("failed to release codex app-server binding lease", { key, error }),
-    errors: {
-      atomicUpdatesRequired: "Codex app-server bindings require atomic plugin-state updates",
-      invalidRow: (key) => new Error(`Invalid Codex app-server binding row: ${key}`),
-      lostLease: bindingLeaseLostError,
-      leaseTimeout: (key) => new Error(`Timed out waiting for Codex binding lease: ${key}`),
-      acquisitionRejected: (key) => new Error(`Codex binding generation was retired: ${key}`),
-      mutationBlocked:
-        "Codex binding mutation blocked while a native archive is in progress; retry",
-      conditionalDeletionRequired:
-        "Codex session deletion requires conditional plugin-state deletion",
-      deletionChanged: "Codex binding changed before session deletion",
-      rollbackChanged: "Codex binding changed before session deletion rollback",
+  const lifecycle = createNativeSessionBindingLifecycleV2<StoredCodexAppServerBinding>(
+    {
+      lookup: (key) => state.asyncReads.lookup(key),
+      assertLeaseCurrent: (key, token) => {
+        const raw = state.lookup(key);
+        const current = readStoredCodexAppServerBinding(raw);
+        if (raw !== undefined && !current) {
+          throw new Error(`Invalid Codex app-server binding row: ${key}`);
+        }
+        if (current?.lease?.token !== token || current.lease.expiresAt <= Date.now()) {
+          throw bindingLeaseLostError(key);
+        }
+      },
+      withCurrent: (authority) => state.withCurrent(authority),
     },
-  });
+    {
+      workerCodec: "codex",
+      readRecord: readStoredCodexAppServerBinding,
+      lease: CODEX_APP_SERVER_BINDING_LEASE,
+      releaseTtlMs: (key, current) =>
+        current.nativeSubagentTaskImport !== undefined ||
+        current.state === "active" ||
+        (current.retired === true && !key.startsWith("session:"))
+          ? undefined
+          : current.retired === true
+            ? PHYSICAL_SESSION_RETIRE_TTL_MS
+            : 1,
+      onReleaseFailure: (key, error) =>
+        embeddedAgentLog.warn("failed to release codex app-server binding lease", { key, error }),
+      errors: {
+        atomicUpdatesRequired: "Codex app-server bindings require atomic plugin-state updates",
+        invalidRow: (key) => new Error(`Invalid Codex app-server binding row: ${key}`),
+        lostLease: bindingLeaseLostError,
+        leaseTimeout: (key) => new Error(`Timed out waiting for Codex binding lease: ${key}`),
+        acquisitionRejected: (key) => new Error(`Codex binding generation was retired: ${key}`),
+        mutationBlocked:
+          "Codex binding mutation blocked while a native archive is in progress; retry",
+        conditionalDeletionRequired:
+          "Codex session deletion requires conditional plugin-state deletion",
+        deletionChanged: "Codex binding changed before session deletion",
+        rollbackChanged: "Codex binding changed before session deletion rollback",
+      },
+    },
+  );
 
   const prepareLease = (
     identity: CodexAppServerBindingIdentity,
@@ -358,8 +380,6 @@ export function createCodexAppServerBindingStore(
           if (!ownsStoredSessionGeneration(identity, current)) {
             return { result: "conflict" as const };
           }
-          // Retirement is idempotent, but reset cannot clear a same-id deletion fence.
-          // Only the authoritative session-store reclaim path can prove an in-place reset.
           if (current.state === "cleared" && current.retired === true) {
             return { result: mode === "retire" ? ("applied" as const) : ("conflict" as const) };
           }
@@ -384,31 +404,52 @@ export function createCodexAppServerBindingStore(
 
   return {
     read: (identity) => readCurrentCodexAppServerBinding(state, identity),
+    readAsync: (identity) => readCurrentCodexAppServerBindingAsync(state.asyncReads, identity),
+    prepareRead: (identity) => prepareCurrentCodexAppServerBindingRead(state, identity),
+    prepareNativeSubagentGuard: (identity, owner) =>
+      prepareCodexNativeSubagentBindingGuard(state, identity, owner),
     readMany: (identities) => readCurrentCodexAppServerBindings(state.asyncReads, identities),
-    readNativeSubagentAssignments: (identity, owner) =>
-      readCurrentNativePendingAssignments(state, identity, owner),
+    readNativeSubagentAssignments: (...args) =>
+      readCurrentNativePendingAssignments(state.asyncReads, ...args),
     readNativeSubagentSubmissions: (identity, owner) =>
-      readCurrentCodexNativeSubagentSubmissions(state, identity, owner),
+      readCurrentCodexNativeSubagentSubmissions(state.asyncReads, identity, owner),
 
     async hasOtherThreadOwner(threadId, currentIdentity) {
       const currentKey = currentIdentity ? bindingStoreKey(currentIdentity) : undefined;
-      return state.entries().some(({ key, value }) => {
-        const stored = readStoredCodexAppServerBinding(value);
-        if (!stored) {
-          throw new Error(`Invalid Codex app-server binding row: ${key}`);
+      const limit = 2;
+      let after: string | undefined;
+      for (;;) {
+        const matches = await state.asyncReads.entriesInKeyRange({
+          keyStartInclusive: after ?? "conversation:",
+          keyEndExclusive: "session;",
+          exclusiveStart: after !== undefined,
+          limit,
+          valueFilter: { path: "$.binding.threadId", equals: threadId },
+        });
+        for (const { key, value } of matches) {
+          const stored = readStoredCodexAppServerBinding(value);
+          if (!stored) {
+            throw new Error(`Invalid Codex app-server binding row: ${key}`);
+          }
+          if (
+            stored.state === "active" &&
+            (key !== currentKey ||
+              (currentIdentity?.kind === "session" &&
+                stored.sessionId !== currentIdentity.sessionId.trim()))
+          ) {
+            return true;
+          }
         }
-        const isCurrentOwner =
-          currentIdentity !== undefined &&
-          key === currentKey &&
-          (currentIdentity.kind === "conversation" ||
-            stored.sessionId === currentIdentity.sessionId.trim());
-        return stored.state === "active" && stored.binding.threadId === threadId && !isCurrentOwner;
-      });
+        if (matches.length < limit) {
+          return false;
+        }
+        after = matches.at(-1)?.key;
+      }
     },
 
     async prepareSessionGenerationReclaim(identity) {
       const key = bindingStoreKey(identity);
-      const raw = state.lookup(key);
+      const raw = await state.asyncReads.lookup(key);
       const current = readStoredCodexAppServerBinding(raw);
       if (raw !== undefined && !current) {
         throw new Error(`Invalid Codex app-server binding row: ${key}`);
@@ -434,8 +475,6 @@ export function createCodexAppServerBindingStore(
     async mutate(identity, mutation, assertCurrent, authority) {
       return await lifecycle.withMutation(async () => {
         const key = bindingStoreKey(identity);
-        // A retained legacy sidecar may be revisited by doctor after runtime
-        // clear. Keep provenance so migration cannot resurrect its stale thread.
         const retainLegacyClear =
           mutation.kind === "clear" && key.startsWith("conversation:legacy-");
         return await lifecycle.transact(
@@ -461,35 +500,18 @@ export function createCodexAppServerBindingStore(
               }
               if (ownsGeneration) {
                 if (
-                  current.state === "cleared" &&
-                  current.retired === true &&
-                  current.sessionId === mutation.expectedPreviousSessionId
+                  current.state !== "cleared" ||
+                  current.retired !== true ||
+                  current.sessionId !== mutation.expectedPreviousSessionId
                 ) {
-                  // Reset boundaries now retain the OpenClaw session id. The
-                  // authoritative session-store check above proves this fence
-                  // belongs to the previous in-place lifecycle, not live work.
                   return {
-                    result: true,
-                    next: {
-                      version: 1,
-                      state: "cleared",
-                      sessionId: identity.sessionId,
-                      ...preserveNativeTaskImport(current),
-                      ...ownedLease,
-                    },
+                    result: current.state !== "cleared" || current.retired !== true,
                   };
                 }
-                return {
-                  result: current.state !== "cleared" || current.retired !== true,
-                };
-              }
-              if (current.sessionId !== mutation.expectedPreviousSessionId) {
-                return { result: false };
-              }
-              // A stale physical generation must never turn private user-home ownership into
-              // an ordinary empty binding. Supervision adoption has an explicit generation
-              // transfer path; every other successor fails closed and preserves this owner.
-              if (current.state === "active" && current.binding.connectionScope === "supervision") {
+              } else if (
+                current.sessionId !== mutation.expectedPreviousSessionId ||
+                (current.state === "active" && current.binding.connectionScope === "supervision")
+              ) {
                 return { result: false };
               }
               return {
@@ -518,8 +540,6 @@ export function createCodexAppServerBindingStore(
               mutation.binding.connectionScope !== "supervision" &&
               mutation.binding.threadId !== mutation.expectedThreadId;
             if (
-              // Recheck the physical owner on every CAS retry. Explicit undefined
-              // pins an absent legacy client ID; lifecycle operations omit the field.
               ((mutation.kind === "patch" || mutation.kind === "clear") &&
                 Object.hasOwn(mutation, "clientId") &&
                 mutation.clientId !== active?.binding.clientId) ||
@@ -597,6 +617,10 @@ export function createCodexAppServerBindingStore(
                 state: "active",
                 binding,
                 ...(nativeSubagentAssignments !== undefined ? { nativeSubagentAssignments } : {}),
+                ...(nativeSubagentAssignments !== undefined &&
+                active?.nativeSubagentAcknowledgements !== undefined
+                  ? { nativeSubagentAcknowledgements: active.nativeSubagentAcknowledgements }
+                  : {}),
                 ...(nativeSubagentSubmissions !== undefined ? { nativeSubagentSubmissions } : {}),
                 ...storedSessionGeneration(identity, current),
                 ...preserveNativeTaskImport(current),
@@ -604,10 +628,6 @@ export function createCodexAppServerBindingStore(
               },
             };
           },
-          // Plain clears may expire immediately: a stale generation that re-sets
-          // the key afterwards is fenced by ownsStoredSessionGeneration on read
-          // and displaced via reclaim-generation; durable stable-key fences come
-          // from retireSessionGeneration, not runtime clears.
           (next) =>
             mutation.kind === "clear" &&
             next.nativeSubagentTaskImport === undefined &&
@@ -629,8 +649,6 @@ export function createCodexAppServerBindingStore(
         if (!expectedSessionId) {
           throw new Error("Codex session generation adoption requires the previous session id");
         }
-        // The host may commit first and restart before this fence moves. Only its
-        // recorded predecessor can transfer; a delayed admission cannot move it back.
         return await lifecycle.transact(
           key,
           (current) => {
@@ -646,6 +664,7 @@ export function createCodexAppServerBindingStore(
             const {
               nativeSubagentSubmissions,
               nativeSubagentAssignments: _assignments,
+              nativeSubagentAcknowledgements: _acknowledgements,
               ...bindingOwner
             } = current;
             const adoptedSubmissions =
@@ -698,7 +717,7 @@ export function createCodexAppServerBindingStore(
 function codexSessionGenerationOperations(
   store: CodexAppServerBindingStore,
   identity: Extract<CodexAppServerBindingIdentity, { kind: "session" }>,
-): NativeSessionGenerationOperationsV2 {
+): PreparedNativeSessionGenerationOperations {
   return {
     prepareReclaim: () => store.prepareSessionGenerationReclaim(identity),
     adopt: (expectedPreviousSessionId, authority) =>
@@ -727,24 +746,4 @@ function isSameSupervisionOwner(
     replacement.threadId === current.threadId &&
     replacement.supervisionSourceThreadId === current.supervisionSourceThreadId
   );
-}
-
-function storedSessionGeneration(
-  identity: CodexAppServerBindingIdentity,
-  current: StoredCodexAppServerBinding | undefined,
-): { sessionId?: string } {
-  if (identity.kind === "session") {
-    return { sessionId: identity.sessionId };
-  }
-  return current?.sessionId ? { sessionId: current.sessionId } : {};
-}
-
-function preservedSessionGeneration(
-  identity: CodexAppServerBindingIdentity,
-  current: StoredCodexAppServerBinding | undefined,
-): { sessionId?: string } {
-  if (current?.sessionId) {
-    return { sessionId: current.sessionId };
-  }
-  return storedSessionGeneration(identity, current);
 }

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import {
   emitAgentEvent as emitRuntimeAgentEvent,
   getAgentEventLifecycleGeneration,
@@ -10,10 +11,13 @@ import {
   clearAgentRunContext as clearRegisteredAgentRunContext,
   registerAgentRunContext,
 } from "../infra/agent-run-registry.js";
-import { abortChatRunById, registerChatAbortController } from "./chat-abort.js";
+import { abortChatRunById } from "./chat-abort.js";
 import { createAgentEventTestHarness } from "./server-chat.agent-events.test-harness.js";
 import { subscribeAgentEvents } from "./server-chat.agent-events.test-helpers.js";
+import { registerRpcSourceForTest } from "./server-methods/rpc-source-fixtures.test-support.js";
+import * as sessionEventRows from "./session-event-prepared-row.js";
 import type { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
+import { claimRpcSourceForTest } from "./test-helpers.rpc-source.js";
 
 // mock-isolation: Publication tests use injected persistence without operator config or SQLite.
 vi.mock("../config/io.js", () => ({ getRuntimeConfig: () => ({}) }));
@@ -38,78 +42,99 @@ describe("single lifecycle publication", () => {
     });
   }
 
-  it.each(["rpc", "restart", "timeout"])(
-    "reserves the %s abort terminal before synchronous lifecycle errors",
-    async (stopReason) => {
-      const h = createHarness();
-      const runId = "run-abort-publication";
-      const sessionKey = "session-abort-publication";
-      const chatAbortControllers = new Map();
-      const registration = registerChatAbortController({
-        chatAbortControllers,
+  it("does not prepare terminal session rows without receivers", async () => {
+    const preparation = vi.spyOn(sessionEventRows, "withPreparedSessionEventRow");
+    const persistence = createDeferred();
+    persistGatewaySessionLifecycleEventMock.mockReturnValueOnce(persistence.promise);
+    const h = createAgentEventTestHarness({
+      resolveSessionKeyForRun: () => "session-unobserved",
+      persistGatewaySessionLifecycleEventForEvent: persistGatewaySessionLifecycleEventMock,
+    });
+    onTestFinished(async () => {
+      persistence.resolve();
+      await h.handler.dispose();
+      preparation.mockRestore();
+    });
+
+    await h.emit("run-unobserved", "lifecycle", { phase: "end", endedAt: 1_700 });
+    expect(persistGatewaySessionLifecycleEventMock).toHaveBeenCalledTimes(1);
+    persistence.resolve();
+    await persistence.promise;
+    expect(preparation).not.toHaveBeenCalled();
+    expect(h.changes()).toEqual([]);
+  });
+
+  it("reserves the RPC abort terminal before synchronous lifecycle errors", async () => {
+    const stopReason = "rpc";
+    const h = createHarness();
+    const runId = "run-abort-publication";
+    const sessionKey = "session-abort-publication";
+    const registration = registerRpcSourceForTest({
+      runId,
+      sessionKey,
+      sessionId: "session-id",
+    });
+    registration.initializeTiming();
+    const releaseClaim = await claimRpcSourceForTest(registration.entry, {
+      executionStarted: false,
+    });
+    onTestFinished(releaseClaim);
+    const unlisten = subscribeAgentEvents(h.handler);
+    onTestFinished(unlisten);
+    const observedPhases: unknown[] = [];
+    onTestFinished(onAgentRuntimeEvent((event) => observedPhases.push(event.data.phase)));
+    await withAgentRunLifecycleGeneration(getAgentEventLifecycleGeneration(), async () => {
+      registerAgentRunContext(runId, { sessionKey, sessionId: "session-id" });
+      h.register(runId, sessionKey, runId);
+      registration.markExecutionStarted();
+      emitRuntimeAgentEvent({
         runId,
-        sessionKey,
-        sessionId: "session-id",
-        timeoutMs: 60_000,
+        stream: "lifecycle",
+        data: { phase: "start", startedAt: Date.now() },
       });
-      const unlisten = subscribeAgentEvents(h.handler);
-      onTestFinished(unlisten);
-      const observedPhases: unknown[] = [];
-      onTestFinished(onAgentRuntimeEvent((event) => observedPhases.push(event.data.phase)));
-      await withAgentRunLifecycleGeneration(getAgentEventLifecycleGeneration(), async () => {
-        registerAgentRunContext(runId, { sessionKey, sessionId: "session-id" });
-        h.register(runId, sessionKey, runId);
-        registration.markExecutionStarted();
+      await unlisten.drain();
+      registration.controller.signal.addEventListener("abort", () => {
         emitRuntimeAgentEvent({
           runId,
           stream: "lifecycle",
-          data: { phase: "start", startedAt: Date.now() },
+          data: { phase: "error", aborted: true, stopReason: "aborted", executionSettled: true },
         });
-        await unlisten.drain();
-        registration.controller.signal.addEventListener("abort", () => {
-          emitRuntimeAgentEvent({
-            runId,
-            stream: "lifecycle",
-            data: { phase: "error", aborted: true, stopReason: "aborted", executionSettled: true },
-          });
-          clearRegisteredAgentRunContext(runId);
-        });
-        expect(
-          abortChatRunById(
-            {
-              ...h,
-              chatAbortControllers,
-              removeChatRun: h.chatRunState.registry.remove,
-            },
-            { runId, sessionKey, stopReason },
-          ),
-        ).toEqual({ aborted: true });
-        expect(observedPhases).toEqual(["start", "error", "end"]);
-        for (const data of [
-          { phase: "model", provider: null, model: null },
-          { phase: "finishing" },
-          { phase: "error", aborted: true, stopReason: "aborted", executionSettled: true },
-        ]) {
-          emitRuntimeAgentEvent({ runId, stream: "lifecycle", data });
-        }
-        await unlisten.drain();
+        clearRegisteredAgentRunContext(runId);
       });
-      expect(h.agent().map(([, event]) => event.data)).toEqual([
-        expect.objectContaining({ phase: "start" }),
-        expect.objectContaining({ phase: "end", status: "cancelled", aborted: true, stopReason }),
-      ]);
-      expect(h.agent().map(([, event]) => event.seq)).toEqual([1, 3]);
-      expect(h.nodeAgent()).toHaveLength(2);
-      expect(h.chat().filter(([, event]) => event.state === "aborted")).toHaveLength(1);
-      expect(h.clearAgentRunContext).toHaveBeenCalledWith(runId);
       expect(
-        persistGatewaySessionLifecycleEventMock.mock.calls.at(-1)?.[0].event.data,
-      ).toMatchObject({
+        abortChatRunById(
+          {
+            ...h,
+            removeChatRun: h.chatRunState.registry.remove,
+          },
+          { diagnosticReason: "rpc", runId, stopReason },
+        ),
+      ).toEqual({ aborted: true });
+      expect(observedPhases).toEqual(["start", "error", "end"]);
+      for (const data of [
+        { phase: "model", provider: null, model: null },
+        { phase: "finishing" },
+        { phase: "error", aborted: true, stopReason: "aborted", executionSettled: true },
+      ]) {
+        emitRuntimeAgentEvent({ runId, stream: "lifecycle", data });
+      }
+      await unlisten.drain();
+    });
+    expect(h.agent().map(([, event]) => event.data)).toEqual([
+      expect.objectContaining({ phase: "start" }),
+      expect.objectContaining({ phase: "end", status: "cancelled", aborted: true, stopReason }),
+    ]);
+    expect(h.agent().map(([, event]) => event.seq)).toEqual([1, 3]);
+    expect(h.nodeAgent()).toHaveLength(2);
+    expect(h.chat().filter(([, event]) => event.state === "aborted")).toHaveLength(1);
+    expect(h.clearAgentRunContext).toHaveBeenCalledWith(runId);
+    expect(persistGatewaySessionLifecycleEventMock.mock.calls.at(-1)?.[0].event.data).toMatchObject(
+      {
         phase: "error",
         executionSettled: true,
-      });
-    },
-  );
+      },
+    );
+  });
 
   it.each([false, true])(
     "suppresses every client lifecycle projection after the terminal (hidden=%s)",

@@ -1,14 +1,20 @@
+import type { SessionTranscriptVisibleMessageDeltaLimits } from "./session-accessor.sqlite-contract.js";
+
 const VISIBLE_MESSAGE_CURSOR_VERSION = 1;
 export const DEFAULT_VISIBLE_MESSAGE_MAX_MESSAGES = 1_000;
 export const DEFAULT_VISIBLE_MESSAGE_MAX_BYTES = 1_000_000;
 export const MAX_VISIBLE_MESSAGE_MAX_MESSAGES = 10_000;
 export const MAX_VISIBLE_MESSAGE_MAX_BYTES = 64 * 1024 * 1024;
 
-type VisibleMessageCursor = {
+const VISIBLE_MESSAGE_DELTA_STARTS = new Set(["transcript", "reset-window"]);
+
+export type VisibleMessageCursor = {
   agentId: string;
   generation: string;
   lastEventSeq: number;
   lastMessagePosition: number;
+  resetBoundarySeq?: number;
+  resetBoundaryId?: string;
   sessionId: string;
   version: typeof VISIBLE_MESSAGE_CURSOR_VERSION;
 };
@@ -26,8 +32,39 @@ export function normalizeVisibleMessageLimit(
   return resolved;
 }
 
+export function normalizeVisibleDeltaLimits(limits: SessionTranscriptVisibleMessageDeltaLimits) {
+  if (limits.start !== undefined && !VISIBLE_MESSAGE_DELTA_STARTS.has(limits.start)) {
+    throw new RangeError('start must be "transcript" or "reset-window"');
+  }
+  return {
+    start: limits.start ?? "transcript",
+    maxMessages: normalizeVisibleMessageLimit(
+      limits.maxMessages,
+      DEFAULT_VISIBLE_MESSAGE_MAX_MESSAGES,
+      MAX_VISIBLE_MESSAGE_MAX_MESSAGES,
+      "maxMessages",
+    ),
+    maxBytes: normalizeVisibleMessageLimit(
+      limits.maxBytes,
+      DEFAULT_VISIBLE_MESSAGE_MAX_BYTES,
+      MAX_VISIBLE_MESSAGE_MAX_BYTES,
+      "maxBytes",
+    ),
+  };
+}
+
 export function encodeVisibleMessageCursor(cursor: VisibleMessageCursor): string {
-  return Buffer.from(JSON.stringify(cursor), "utf8").toString("base64url");
+  const canonical: VisibleMessageCursor = {
+    agentId: cursor.agentId,
+    generation: cursor.generation,
+    sessionId: cursor.sessionId,
+    lastEventSeq: cursor.lastEventSeq,
+    lastMessagePosition: cursor.lastMessagePosition,
+    ...(cursor.resetBoundarySeq !== undefined ? { resetBoundarySeq: cursor.resetBoundarySeq } : {}),
+    ...(cursor.resetBoundaryId !== undefined ? { resetBoundaryId: cursor.resetBoundaryId } : {}),
+    version: cursor.version,
+  };
+  return Buffer.from(JSON.stringify(canonical), "utf8").toString("base64url");
 }
 
 export function createVisibleMessageCursor(params: {
@@ -36,16 +73,39 @@ export function createVisibleMessageCursor(params: {
   sessionId: string;
 }): VisibleMessageCursor {
   return {
-    ...params,
+    agentId: params.agentId,
+    generation: params.generation,
+    sessionId: params.sessionId,
     lastEventSeq: -1,
     lastMessagePosition: -1,
     version: VISIBLE_MESSAGE_CURSOR_VERSION,
   };
 }
 
+export type VisibleResetBoundary = { seq: number; event_id?: string } | null;
+
+export function withVisibleResetBoundary(
+  cursor: VisibleMessageCursor,
+  latest: VisibleResetBoundary,
+): VisibleMessageCursor {
+  return {
+    ...cursor,
+    resetBoundarySeq: latest?.seq ?? -1,
+    ...(latest?.event_id !== undefined ? { resetBoundaryId: latest.event_id } : {}),
+  };
+}
+
+export function hasVisibleResetBoundaryChanged(
+  cursor: VisibleMessageCursor,
+  latest: VisibleResetBoundary,
+  sameGeneration: boolean,
+): boolean {
+  return sameGeneration
+    ? (latest?.seq ?? -1) !== cursor.resetBoundarySeq
+    : latest?.event_id !== cursor.resetBoundaryId;
+}
+
 export function parseVisibleMessageCursor(value: string): VisibleMessageCursor | undefined {
-  // Accept only exact encoder output so aliases and unknown fields cannot resume or be re-emitted.
-  // The caller still revalidates this continuation hint against the current scope and projection.
   if (value.length > 4_096) {
     return undefined;
   }
@@ -66,7 +126,16 @@ export function parseVisibleMessageCursor(value: string): VisibleMessageCursor |
       typeof parsed.lastMessagePosition !== "number" ||
       !Number.isSafeInteger(parsed.lastMessagePosition) ||
       parsed.lastMessagePosition < -1 ||
-      (parsed.lastEventSeq === -1) !== (parsed.lastMessagePosition === -1)
+      (parsed.lastEventSeq === -1) !== (parsed.lastMessagePosition === -1) ||
+      (parsed.resetBoundarySeq !== undefined &&
+        (typeof parsed.resetBoundarySeq !== "number" ||
+          !Number.isSafeInteger(parsed.resetBoundarySeq) ||
+          parsed.resetBoundarySeq < -1)) ||
+      (parsed.resetBoundaryId !== undefined &&
+        (typeof parsed.resetBoundaryId !== "string" ||
+          parsed.resetBoundaryId.length === 0 ||
+          parsed.resetBoundarySeq === undefined ||
+          parsed.resetBoundarySeq < 0))
     ) {
       return undefined;
     }
@@ -76,6 +145,10 @@ export function parseVisibleMessageCursor(value: string): VisibleMessageCursor |
       sessionId: parsed.sessionId,
       lastEventSeq: parsed.lastEventSeq,
       lastMessagePosition: parsed.lastMessagePosition,
+      ...(parsed.resetBoundarySeq !== undefined
+        ? { resetBoundarySeq: parsed.resetBoundarySeq }
+        : {}),
+      ...(parsed.resetBoundaryId !== undefined ? { resetBoundaryId: parsed.resetBoundaryId } : {}),
       version: parsed.version,
     };
     return encodeVisibleMessageCursor(cursor) === value ? cursor : undefined;

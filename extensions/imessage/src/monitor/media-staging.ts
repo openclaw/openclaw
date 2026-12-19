@@ -2,29 +2,25 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { ChannelInboundMediaInput } from "openclaw/plugin-sdk/channel-inbound";
 import { readFileHandleBounded } from "openclaw/plugin-sdk/file-access-runtime";
+import { mimeTypeFromFilePath, normalizeMimeType } from "openclaw/plugin-sdk/media-mime";
 import { isInboundPathAllowed, kindFromMime } from "openclaw/plugin-sdk/media-runtime";
 import { saveMediaBuffer } from "openclaw/plugin-sdk/media-store";
+import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { FsSafeError, openLocalFileSafely } from "openclaw/plugin-sdk/security-runtime";
 import { resolvePreferredOpenClawTmpDir, withTempWorkspace } from "openclaw/plugin-sdk/temp-path";
 import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import type { IMessageAttachment } from "./types.js";
 
-type StagedIMessageAttachments = {
-  attachments: ChannelInboundMediaInput[];
-  unavailableCount: number;
-};
-
-type StageIMessageAttachmentsDeps = {
-  saveMediaBuffer?: typeof saveMediaBuffer;
-  convertHeicToJpeg?: (sourcePath: string, maxBytes: number) => Promise<Buffer>;
-  openLocalFileSafely?: typeof openLocalFileSafely;
-  logVerbose?: (message: string) => void;
-};
-
-function createTypeOnlyIMessageAttachment(
+export function createIMessageAttachmentMediaFact(
   attachment: IMessageAttachment,
 ): ChannelInboundMediaInput {
-  const contentType = attachment.mime_type?.trim() || undefined;
+  const rawMime = normalizeMimeType(attachment.mime_type);
+  const declaredMime = rawMime && rawMime !== "unknown" ? rawMime : undefined;
+  const inferredMime = declaredMime
+    ? undefined
+    : mimeTypeFromFilePath(attachment.original_path?.trim());
+  const contentType =
+    declaredMime ?? (inferredMime && inferredMime !== "image/svg+xml" ? inferredMime : undefined);
   return { contentType, kind: kindFromMime(contentType) ?? "unknown" };
 }
 
@@ -42,9 +38,8 @@ async function readAttachmentBuffer(params: {
   mimeType?: string | null;
   maxBytes: number;
   allowedRoots?: readonly string[];
-  deps: StageIMessageAttachmentsDeps;
 }): Promise<{ buffer: Buffer; contentType?: string; originalFilename?: string }> {
-  await using opened = await (params.deps.openLocalFileSafely ?? openLocalFileSafely)({
+  await using opened = await openLocalFileSafely({
     filePath: params.attachmentPath,
   });
   if (opened.stat.size > params.maxBytes) {
@@ -66,7 +61,6 @@ async function readAttachmentBuffer(params: {
       throw new Error("attachment path resolves outside allowed roots");
     }
   }
-  // The inode can grow after the pinned open; keep the allocation bounded as well as the stat.
   const buffer = await readFileHandleBounded(opened.handle, params.maxBytes).catch(
     (error: unknown) => {
       if (error instanceof FsSafeError && error.code === "too-large") {
@@ -80,19 +74,14 @@ async function readAttachmentBuffer(params: {
 
   if (isHeicAttachment(params.attachmentPath, params.mimeType)) {
     try {
-      const convert = params.deps.convertHeicToJpeg;
       const converted = await withTempWorkspace(
         { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "openclaw-imessage-heic-" },
         async (workspace) => {
           const pinnedPath = await workspace.write("attachment.heic", buffer);
-          return convert
-            ? {
-                buffer: await convert(pinnedPath, params.maxBytes),
-              }
-            : await loadWebMedia(pinnedPath, {
-                maxBytes: params.maxBytes,
-                localRoots: [workspace.dir],
-              });
+          return await loadWebMedia(pinnedPath, {
+            maxBytes: params.maxBytes,
+            localRoots: [workspace.dir],
+          });
         },
       );
       return {
@@ -101,7 +90,7 @@ async function readAttachmentBuffer(params: {
         originalFilename: `${path.parse(params.attachmentPath).name || "imessage-attachment"}.jpg`,
       };
     } catch (err) {
-      params.deps.logVerbose?.(
+      logVerbose(
         `imessage: HEIC attachment conversion failed; staging original instead: ${String(err)}`,
       );
     }
@@ -119,11 +108,8 @@ export async function stageIMessageAttachments(
   params: {
     maxBytes: number;
     allowedRoots?: readonly string[];
-    deps?: StageIMessageAttachmentsDeps;
   },
-): Promise<StagedIMessageAttachments> {
-  const deps = params.deps ?? {};
-  const save = deps.saveMediaBuffer ?? saveMediaBuffer;
+) {
   const staged: ChannelInboundMediaInput[] = [];
   let unavailableCount = 0;
 
@@ -131,7 +117,7 @@ export async function stageIMessageAttachments(
     const attachmentPath = attachment.original_path?.trim();
     if (!attachmentPath || attachment.missing) {
       unavailableCount += 1;
-      staged.push(createTypeOnlyIMessageAttachment(attachment));
+      staged.push(createIMessageAttachmentMediaFact(attachment));
       continue;
     }
 
@@ -141,9 +127,8 @@ export async function stageIMessageAttachments(
         mimeType: attachment.mime_type,
         maxBytes: params.maxBytes,
         allowedRoots: params.allowedRoots,
-        deps,
       });
-      const saved = await save(
+      const saved = await saveMediaBuffer(
         media.buffer,
         media.contentType,
         "inbound",
@@ -158,8 +143,8 @@ export async function stageIMessageAttachments(
       });
     } catch (err) {
       unavailableCount += 1;
-      staged.push(createTypeOnlyIMessageAttachment(attachment));
-      deps.logVerbose?.(`imessage: failed to stage inbound attachment: ${String(err)}`);
+      staged.push(createIMessageAttachmentMediaFact(attachment));
+      logVerbose(`imessage: failed to stage inbound attachment: ${String(err)}`);
     }
   }
 

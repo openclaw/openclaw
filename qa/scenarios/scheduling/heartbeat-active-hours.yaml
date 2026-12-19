@@ -5,8 +5,9 @@ scenario:
   surface: automation
   category: automation.heartbeat
   coverage:
-    secondary:
+    primary:
       - automation.active-hours
+    secondary:
       - automation.heartbeat-scheduling
   objective: Prove cron-owned heartbeat wakes honor active hours and configuration reloads.
   successCriteria:
@@ -16,7 +17,7 @@ scenario:
   docsRefs:
     - docs/gateway/heartbeat.md
   codeRefs:
-    - src/infra/heartbeat-active-hours.ts
+    - src/cron/active-hours.ts
     - test/e2e/qa-lab/runtime/heartbeat-active-hours-runtime.ts
     - test/e2e/qa-lab/runtime/heartbeat-active-hours-runtime.test.ts
   execution:

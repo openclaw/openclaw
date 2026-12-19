@@ -46,7 +46,8 @@ const SOURCE_CREDENTIAL_PREFIX = "qa-worker-source";
 const GENERATION_A_REPLY = "WORKER-GENERATION-A-OK";
 const GENERATION_B_REPLY = "WORKER-GENERATION-B-OK";
 const GENERATION_C_REPLY = "WORKER-GENERATION-C-OK";
-const OWNERSHIP_STAGES = ["factory", "policy", "wrapper", "execution"] as const;
+// Stream setup resolves policy before the factory; post-attempt fallback reporting reads it again.
+const OWNERSHIP_STAGES = ["policy", "factory", "wrapper", "execution", "policy"] as const;
 
 type Generation = "A" | "B" | "C" | "D";
 type ProducerOptions = Readonly<{ artifactBase: string; repoRoot: string }>;
@@ -103,7 +104,8 @@ async function startAuthInspectingProxy(targetBaseUrl: string) {
         chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
       }
       const body = Buffer.concat(chunks);
-      if (request.method === "POST") {
+      const upstreamUrl = new URL(request.url ?? "/", targetBaseUrl);
+      if (request.method === "POST" && upstreamUrl.pathname === "/v1/responses") {
         authGenerations.push(classifyAuthorization(request.headers.authorization));
       }
       const headers = new Headers();
@@ -113,7 +115,7 @@ async function startAuthInspectingProxy(targetBaseUrl: string) {
         }
         headers.set(name, Array.isArray(value) ? value.join(", ") : value);
       }
-      const upstream = await fetch(new URL(request.url ?? "/", targetBaseUrl), {
+      const upstream = await fetch(upstreamUrl, {
         method: request.method,
         headers,
         ...(body.length > 0 ? { body } : {}),
@@ -152,7 +154,6 @@ async function startAuthInspectingProxy(targetBaseUrl: string) {
 }
 
 function generationCredentialRef(generation: Generation) {
-  // Keep config authoritative: literal credentials can migrate into sticky auth profiles.
   return { source: "env" as const, provider: "default", id: `QA_WORKER_SOURCE_${generation}` };
 }
 
@@ -420,13 +421,11 @@ function requireGenerationOwnership(params: {
   ) {
     throw new Error(`worker inference crossed provider generations: ${JSON.stringify(stages)}`);
   }
-  const [factory, policy, wrapper, execution] = stages;
+  const wrapper = stages[2];
+  const execution = stages[3];
   if (
-    factory?.modelGenerationMatches !== true ||
-    policy?.modelGenerationMatches !== true ||
-    wrapper?.modelGenerationMatches !== true ||
+    stages.some((stage) => stage.modelGenerationMatches !== true) ||
     wrapper?.streamPresent !== true ||
-    execution?.modelGenerationMatches !== true ||
     execution?.authPresent !== true ||
     execution?.baseUrlMatchesGeneration !== true
   ) {
@@ -547,8 +546,8 @@ async function runProof(options: ProducerOptions) {
 
     const traceCursorA = (await readTrace(tracePath)).length;
     const runA = await startTurn(operator, GENERATION_A_REPLY);
-    await waitForTurn(operator, runA);
     await waitForHistoryReply(operator, GENERATION_A_REPLY);
+    await waitForTurn(operator, runA);
     const eventsA = (await readTrace(tracePath)).slice(traceCursorA);
     const stagesA = requireGenerationOwnership({ events: eventsA, generation: "A", waited: false });
 
@@ -564,8 +563,8 @@ async function runProof(options: ProducerOptions) {
     });
     const hotPublishC = await hotPublishGeneration({ gateway, tracePath, generation: "C" });
     await fs.writeFile(barrierPath, "released\n", "utf8");
-    await waitForTurn(operator, runB);
     await waitForHistoryReply(operator, GENERATION_B_REPLY);
+    await waitForTurn(operator, runB);
     const eventsB = (await readTrace(tracePath)).slice(traceCursorB);
     const stagesB = requireGenerationOwnership({ events: eventsB, generation: "B", waited: true });
     if (
@@ -576,8 +575,8 @@ async function runProof(options: ProducerOptions) {
 
     const traceCursorC = (await readTrace(tracePath)).length;
     const runC = await startTurn(operator, GENERATION_C_REPLY);
-    await waitForTurn(operator, runC);
     await waitForHistoryReply(operator, GENERATION_C_REPLY);
+    await waitForTurn(operator, runC);
     const eventsC = (await readTrace(tracePath)).slice(traceCursorC);
     const stagesC = requireGenerationOwnership({ events: eventsC, generation: "C", waited: false });
 
@@ -657,8 +656,6 @@ async function runProof(options: ProducerOptions) {
             event.event === "auth-prepare" && event.generation === "C" && event.waited === true,
         ),
     );
-    // Each QA account serializes its own inbound stream, so use a second account
-    // to admit the victim while the first account's turn still holds the main lane.
     sendChannelTurn("generation-admitted", channelReplies.admitted, "parallel");
     const activeGateway = gateway;
     const queuedMainLane = await waitFor(
@@ -672,8 +669,6 @@ async function runProof(options: ProducerOptions) {
         );
       },
     );
-    // A provider-only config reload replaces prepared owners without stopping
-    // the active channel accounts, unlike a whole plugin-generation reload.
     const hotPublishD = await hotPublishChannelCredential({ gateway, generation: "D" });
     await fs.writeFile(barrierPath, "released\n", "utf8");
     await waitForChannelReply("generation-blocker", channelReplies.blocker);
@@ -732,8 +727,6 @@ async function runProof(options: ProducerOptions) {
   const cleanupFailures = cleanup.flatMap((result) =>
     result.status === "rejected" ? [result.reason] : [],
   );
-  // The worker and published workspace still use this namespace during stop.
-  // A failed shutdown retains it for independent cleanup after confirmed joins.
   if (cleanupFailures.length === 0) {
     try {
       await fs.rm(root, { recursive: true, force: true });
@@ -772,7 +765,7 @@ export async function runWorkerInferenceGeneration(
       sourcePath: `qa/scenarios/runtime/${SCENARIO_ID}.yaml`,
       docsRefs: ["docs/gateway/cloud-workers.md", "docs/concepts/qa-e2e-automation.md"],
       codeRefs: [
-        "src/gateway/worker-environments/inference-runtime.ts",
+        "src/gateway/worker-environments/inference.ts",
         "src/agents/simple-completion-runtime.ts",
         "test/e2e/qa-lab/runtime/worker-inference-generation-reload.ts",
       ],

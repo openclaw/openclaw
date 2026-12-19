@@ -1,13 +1,12 @@
-import type { PluginCapabilityCatalogContext } from "openclaw/plugin-sdk/plugin-entry";
+import type { PluginCapabilityCatalogHostContext } from "openclaw/plugin-sdk/plugin-entry";
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input";
 import type {
-  SpeechDirectiveTokenParseContext,
-  SpeechDirectiveTokenParseResult,
   SpeechProviderConfig,
   SpeechProviderOverrides,
   SpeechProviderPlugin,
   SpeechSynthesisTarget,
 } from "openclaw/plugin-sdk/speech";
+import { createSpeechDirectiveParser } from "openclaw/plugin-sdk/speech-provider";
 import {
   asFiniteNumberInRange,
   asOptionalObjectRecord,
@@ -15,6 +14,7 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { XAI_BASE_URL } from "./model-definitions.js";
+import { XAI_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
 const XAI_SPEECH_RESPONSE_FORMATS = ["mp3", "wav", "pcm", "mulaw", "alaw"] as const;
 
@@ -26,7 +26,7 @@ export function normalizeXaiTtsBaseUrl(baseUrl?: string): string {
   return normalizeOptionalString(baseUrl)?.replace(/\/+$/, "") ?? XAI_BASE_URL;
 }
 
-export function isValidXaiTtsVoice(voice: string): boolean {
+function isValidXaiTtsVoice(voice: string): boolean {
   return normalizeOptionalString(voice) !== undefined;
 }
 
@@ -63,9 +63,7 @@ export function resolveXaiSpeechResponseFormat(
   target: SpeechSynthesisTarget | undefined,
   configuredFormat?: XaiSpeechResponseFormat,
 ): XaiSpeechResponseFormat {
-  // Voice-note consumers may transcode without raw codec/rate metadata.
-  // Keep streamed output and buffered fallback self-describing.
-  return target === "voice-note" ? "mp3" : (configuredFormat ?? "mp3");
+  return target === "voice-note" ? "mp3" : (configuredFormat ?? XAI_SPEECH_DEFAULTS.outputFormat);
 }
 
 export function xaiSpeechResponseFormatToFileExtension(
@@ -76,9 +74,13 @@ export function xaiSpeechResponseFormatToFileExtension(
     : ".mp3";
 }
 
+function resolveXaiTtsVoiceId(config: SpeechProviderConfig): string {
+  return normalizeOptionalString(config.voiceId ?? config.voice) ?? XAI_SPEECH_DEFAULTS.voice;
+}
+
 function normalizeXaiSpeechProviderConfig(rawConfig: Record<string, unknown>) {
   const providers = asOptionalObjectRecord(rawConfig.providers);
-  const xai = asOptionalObjectRecord(providers?.xai ?? rawConfig.xai ?? rawConfig) ?? {};
+  const xai = asOptionalObjectRecord(providers?.xai) ?? {};
   return {
     apiKey: normalizeResolvedSecretInputString({
       value: xai.apiKey,
@@ -89,7 +91,7 @@ function normalizeXaiSpeechProviderConfig(rawConfig: Record<string, unknown>) {
         normalizeOptionalString(process.env.XAI_BASE_URL) ??
         XAI_BASE_URL,
     ),
-    voiceId: normalizeOptionalString(xai.voiceId ?? xai.voice) ?? "eve",
+    voiceId: resolveXaiTtsVoiceId(xai),
     language: normalizeXaiLanguageCode(xai.language ?? xai.languageCode),
     speed: normalizeXaiSpeechSpeed(xai.speed),
     responseFormat: normalizeXaiSpeechResponseFormat(xai.responseFormat),
@@ -97,11 +99,11 @@ function normalizeXaiSpeechProviderConfig(rawConfig: Record<string, unknown>) {
 }
 
 export function readXaiSpeechProviderConfig(config: SpeechProviderConfig) {
-  const normalized = normalizeXaiSpeechProviderConfig({});
   return {
     apiKey: normalizeOptionalString(config.apiKey),
-    baseUrl: normalizeOptionalString(config.baseUrl) ?? normalized.baseUrl,
-    voiceId: normalizeOptionalString(config.voiceId ?? config.voice) ?? normalized.voiceId,
+    baseUrl:
+      normalizeOptionalString(config.baseUrl) ?? normalizeXaiTtsBaseUrl(process.env.XAI_BASE_URL),
+    voiceId: resolveXaiTtsVoiceId(config),
     language: normalizeXaiLanguageCode(config.language ?? config.languageCode),
     speed: normalizeXaiSpeechSpeed(config.speed),
     responseFormat: normalizeXaiSpeechResponseFormat(config.responseFormat),
@@ -127,29 +129,24 @@ export function resolveDirectXaiAudioApiKey(configApiKey?: string): string | und
   return normalizeOptionalString(configApiKey) ?? normalizeOptionalString(process.env.XAI_API_KEY);
 }
 
-function parseXaiSpeechDirectiveToken(
-  ctx: SpeechDirectiveTokenParseContext,
-): SpeechDirectiveTokenParseResult {
-  switch (ctx.key) {
-    case "voice":
-    case "voice_id":
-    case "voiceid":
-    case "xai_voice":
-    case "xaivoice":
-      if (!ctx.policy.allowVoice) {
-        return { handled: true };
-      }
-      if (!isValidXaiTtsVoice(ctx.value)) {
-        return { handled: true, warnings: [`invalid xAI voice "${ctx.value}"`] };
-      }
-      return { handled: true, overrides: { voiceId: ctx.value } };
-    default:
-      return { handled: false };
-  }
-}
+const parseXaiSpeechDirectiveToken = createSpeechDirectiveParser({
+  voice: [
+    "allowVoice",
+    ["voice", "voice_id", "voiceid", "xai_voice", "xaivoice"],
+    {
+      parse: (ctx) =>
+        isValidXaiTtsVoice(ctx.value)
+          ? { handled: true, overrides: { voiceId: ctx.value } }
+          : { handled: true, warnings: [`invalid xAI voice "${ctx.value}"`] },
+    },
+  ],
+});
 
 export function createXaiSpeechProviderMetadata(
-  context: Pick<PluginCapabilityCatalogContext, "isProviderAuthProfileConfigured">,
+  context: Pick<
+    PluginCapabilityCatalogHostContext,
+    "isProviderAuthProfileConfigured" | "isProviderAuthProfileConfiguredAsync"
+  >,
 ): Omit<
   SpeechProviderPlugin,
   "listVoices" | "synthesize" | "streamSynthesize" | "synthesizeTelephony"
@@ -185,19 +182,21 @@ export function createXaiSpeechProviderMetadata(
         responseFormat: responseFormat ?? base.responseFormat,
       };
     },
-    resolveTalkOverrides: ({ params }) => ({
-      ...(normalizeOptionalString(params.voiceId ?? params.voice) === undefined
-        ? {}
-        : { voiceId: normalizeOptionalString(params.voiceId ?? params.voice) }),
-      ...(normalizeXaiLanguageCode(params.language ?? params.languageCode) === undefined
-        ? {}
-        : { language: normalizeXaiLanguageCode(params.language ?? params.languageCode) }),
-      ...(normalizeXaiSpeechSpeed(params.speed) === undefined
-        ? {}
-        : { speed: normalizeXaiSpeechSpeed(params.speed) }),
-    }),
+    resolveTalkOverrides: ({ params }) => {
+      const voiceId = normalizeOptionalString(params.voiceId ?? params.voice);
+      const language = normalizeXaiLanguageCode(params.language ?? params.languageCode);
+      const speed = normalizeXaiSpeechSpeed(params.speed);
+      return {
+        ...(voiceId === undefined ? {} : { voiceId }),
+        ...(language === undefined ? {} : { language }),
+        ...(speed === undefined ? {} : { speed }),
+      };
+    },
     isConfigured: ({ providerConfig, cfg }) =>
       Boolean(resolveDirectXaiAudioApiKey(readXaiSpeechProviderConfig(providerConfig).apiKey)) ||
       context.isProviderAuthProfileConfigured({ provider: "xai", cfg }),
+    isConfiguredAsync: async ({ providerConfig, cfg }) =>
+      Boolean(resolveDirectXaiAudioApiKey(readXaiSpeechProviderConfig(providerConfig).apiKey)) ||
+      (await context.isProviderAuthProfileConfiguredAsync({ provider: "xai", cfg })),
   };
 }

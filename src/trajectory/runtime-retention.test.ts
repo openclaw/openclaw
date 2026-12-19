@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
-import type { OpenClawAgentDatabase } from "../state/openclaw-agent-db-contract.js";
-import { registerOpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
 import type { OpenClawAgentDatabaseAsyncResource } from "../state/openclaw-agent-db-resources.js";
-import type { OpenClawAgentDatabaseExecution } from "../state/openclaw-agent-execution-contract.js";
+import type {
+  AgentDatabaseExecutionFileIdentity,
+  OpenClawAgentDatabaseExecution,
+} from "../state/openclaw-agent-execution-contract.js";
 import type { OpenClawStateDatabaseAsyncResource } from "../state/openclaw-state-db-async-lifecycle.js";
 import type { OpenClawStateReadContext } from "../state/openclaw-state-worker-context.js";
 import { scheduleSqliteTrajectoryRuntimeRetention } from "./runtime-retention.js";
@@ -14,22 +15,32 @@ import { scheduleSqliteTrajectoryRuntimeRetention } from "./runtime-retention.js
 const fixture = vi.hoisted(() => {
   const agents: OpenClawAgentDatabaseAsyncResource[] = [];
   const roots: OpenClawStateDatabaseAsyncResource[] = [];
-  const readerFailure = new Error("synthetic reader close failure");
   const executionFailure = new Error("synthetic execution release failure");
   return {
     agents,
     roots,
-    readerFailure,
     executionFailure,
+    warn: vi.fn<(message: string) => void>(),
     unregisterAgent: vi.fn(),
     unregisterRoot: vi.fn(),
-    releaseDatabase: vi.fn(),
-    closeReader: vi.fn(async () => {
-      throw readerFailure;
-    }),
-    releaseExecution: vi.fn(async () => {
+    maintain: vi.fn(),
+    releaseExecution: vi.fn<() => Promise<void>>(async () => {
       throw executionFailure;
     }),
+  };
+});
+
+// mock-isolation: Control sweep outcomes without opening session logs or starting database workers.
+vi.mock("./runtime-log-store.js", () => ({ maintainTrajectoryLogs: fixture.maintain }));
+
+vi.mock("../logging/subsystem.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../logging/subsystem.js")>();
+  return {
+    ...actual,
+    createSubsystemLogger: (name: string) => {
+      const logger = actual.createSubsystemLogger(name);
+      return name === "trajectory" ? { ...logger, warn: fixture.warn } : logger;
+    },
   };
 });
 
@@ -47,10 +58,6 @@ vi.mock("../state/openclaw-state-db-cache.js", () => ({
     return fixture.unregisterRoot;
   },
 }));
-// mock-isolation: Observe the scheduler's retained database borrow without opening canonical state.
-vi.mock("../state/openclaw-agent-db-lifecycle.js", () => ({
-  retainAgentDatabase: () => fixture.releaseDatabase,
-}));
 // mock-isolation: No root database or schema admission is needed for this cleanup-only contract.
 vi.mock("../state/openclaw-state-worker-context.js", () => ({
   captureOpenClawStateReadContext: (pathname: string): OpenClawStateReadContext => ({
@@ -58,6 +65,7 @@ vi.mock("../state/openclaw-state-worker-context.js", () => ({
       databasePath: pathname,
       coordinationKey: pathname,
       identity: { key: `path:${pathname}`, canonicalPath: pathname },
+      isCurrent: () => true,
       assertCurrent() {},
     },
     assertPublicationCurrent() {},
@@ -66,95 +74,128 @@ vi.mock("../state/openclaw-state-worker-context.js", () => ({
     runInCapturedSchemaScope: undefined,
   }),
 }));
-// mock-isolation: The reader's cleanup fails before any child process or database query is started.
-vi.mock("../infra/sqlite-readonly-worker.js", () => ({
-  createSqliteReadOnlyWorkerScope: () => ({
-    run<T>(operation: () => T): T {
-      return operation();
-    },
-    close: fixture.closeReader,
-  }),
-  runSqliteReadOnlyOperation: () => {
-    throw new Error("Revoked retention must not read");
-  },
-}));
 // mock-isolation: Native execution is never admitted; only its cleanup result is injected.
 vi.mock("../state/openclaw-agent-execution.js", () => ({
-  captureOpenClawAgentDatabaseExecution: (): OpenClawAgentDatabaseExecution => ({
-    agentId: "main",
-    path: "unused-retention-execution",
-    fileIdentity: undefined,
-    assertCurrent() {},
-    captureGenerationClaim() {
-      throw new Error("Unexpected generation capture");
-    },
-    capturePreparedGenerationClaim: () => undefined,
-    async prepare() {
-      throw new Error("Unexpected database preparation");
-    },
-    async runExisting() {
-      throw new Error("Revoked retention must not write");
-    },
-    release: fixture.releaseExecution,
-  }),
+  captureOpenClawAgentDatabaseExecutionAsync:
+    async (): Promise<OpenClawAgentDatabaseExecution> => ({
+      agentId: "main",
+      path: "unused-retention-execution",
+      fileIdentity: undefined,
+      onTerminal: () => () => {},
+      assertCurrent() {},
+      captureGenerationClaim() {
+        throw new Error("Unexpected generation capture");
+      },
+      capturePreparedGenerationClaim: () => undefined,
+      async prepare() {
+        throw new Error("Unexpected database preparation");
+      },
+      async adoptNativeDatabase() {
+        throw new Error("Unexpected native database adoption");
+      },
+      async runExisting() {
+        throw new Error("Revoked retention must not write");
+      },
+      release: fixture.releaseExecution,
+    }),
 }));
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-it("retains failed cleanup custody and exposes the original failure to lifecycle joiners", async () => {
-  const directory = tempDirs.make("trajectory-retention-cleanup-");
+beforeEach(() => {
+  vi.clearAllMocks();
+  fixture.agents.length = 0;
+  fixture.roots.length = 0;
+  fixture.maintain.mockReset();
+  fixture.releaseExecution.mockImplementation(async () => {
+    throw fixture.executionFailure;
+  });
+});
+
+function createRequest(directory: string) {
   const pathname = path.join(directory, "agent.sqlite");
-  const db = openNodeSqliteDatabase(pathname);
-  registerOpenClawAgentDatabaseIdentity(db);
-  const database: OpenClawAgentDatabase = {
-    agentId: "main",
-    db,
-    path: pathname,
-    walMaintenance: {
-      checkpoint() {
-        throw new Error("Unexpected checkpoint");
-      },
-      reclaimFreePages() {
-        throw new Error("Unexpected reclamation");
-      },
-      async stop() {
-        throw new Error("Unexpected WAL stop");
-      },
-      close() {
-        throw new Error("Unexpected WAL close");
-      },
-    },
+  const identity: AgentDatabaseExecutionFileIdentity = {
+    kind: "file",
+    physicalIdentity: "retention-test",
+    nativeLocation: pathname,
   };
-  const request = {
-    database,
+  return {
+    identity,
     options: { agentId: "main", path: pathname, env: { OPENCLAW_STATE_DIR: directory } },
-    input: { sessionId: "current" },
+    sessionId: "current",
+    readRetentionPolicy: () => ({}),
     assertCurrent() {},
   };
-  try {
-    const pending = scheduleSqliteTrajectoryRuntimeRetention(request);
-    assert(pending);
-    const agent = fixture.agents[0];
-    const root = fixture.roots[0];
-    assert(agent && root);
-    // Revocation cancels the owned immediate before it can admit native work.
-    const closing = agent.close();
-    const outcomes = await Promise.allSettled([pending, closing]);
-    const original = outcomes[0];
-    const joined = outcomes[1];
-    assert(original?.status === "rejected" && joined?.status === "rejected");
-    expect(original.reason).toMatchObject({
-      errors: [fixture.readerFailure, fixture.executionFailure],
-    });
-    expect(joined.reason).toBe(original.reason);
-    await expect(root.close()).rejects.toBe(original.reason);
-    expect(scheduleSqliteTrajectoryRuntimeRetention(request)).toBe(pending);
-    expect(fixture.closeReader).toHaveBeenCalledOnce();
-    expect(fixture.releaseExecution).toHaveBeenCalledOnce();
-    expect(fixture.unregisterAgent).not.toHaveBeenCalled();
-    expect(fixture.unregisterRoot).not.toHaveBeenCalled();
-    expect(fixture.releaseDatabase).not.toHaveBeenCalled();
-  } finally {
-    db.close();
-  }
+}
+
+it("retains failed cleanup custody and exposes the original failure to lifecycle joiners", async () => {
+  const request = createRequest(tempDirs.make("trajectory-retention-cleanup-"));
+  const turn = new AsyncLocalStorage<string>();
+  const warnings: Array<{ message: string; owner: string | undefined }> = [];
+  fixture.warn.mockImplementationOnce((message) => {
+    warnings.push({ message, owner: turn.getStore() });
+  });
+  const pending = turn.run("appending turn", () =>
+    scheduleSqliteTrajectoryRuntimeRetention(request),
+  );
+  assert(pending);
+  const agent = fixture.agents[0];
+  const root = fixture.roots[0];
+  assert(agent && root);
+  const closing = agent.close();
+  const outcomes = await Promise.allSettled([pending, closing]);
+  const original = outcomes[0];
+  const joined = outcomes[1];
+  assert(original?.status === "rejected" && joined?.status === "rejected");
+  expect(original.reason).toBe(fixture.executionFailure);
+  expect(joined.reason).toBe(original.reason);
+  expect(warnings).toEqual([
+    {
+      message: `Trajectory retention cleanup failed: ${String(original.reason)}`,
+      owner: undefined,
+    },
+  ]);
+  await expect(root.close()).rejects.toBe(original.reason);
+  expect(scheduleSqliteTrajectoryRuntimeRetention(request)).toBe(pending);
+  expect(fixture.releaseExecution).toHaveBeenCalledOnce();
+  expect(fixture.unregisterAgent).not.toHaveBeenCalled();
+  expect(fixture.unregisterRoot).not.toHaveBeenCalled();
 });
+
+it.each([
+  { outcome: "success", guard: false, backoff: 3_600_000 },
+  { outcome: "error", guard: false, backoff: 3_600_000 },
+  { outcome: "error", guard: true, backoff: 60_000 },
+  { outcome: "refresh", guard: false, backoff: 60_000 },
+])(
+  "coalesces log sweeps and retries after $backoff ms ($outcome, guard $guard)",
+  async ({ outcome, guard, backoff }) => {
+    const request = {
+      ...createRequest(tempDirs.make("trajectory-retention-cadence-")),
+      readRetentionPolicy: () => ({ trajectoryArchiveGuard: guard }),
+    };
+    const now = Date.now();
+    using clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    fixture.releaseExecution.mockResolvedValue(undefined);
+    fixture.maintain.mockResolvedValue({
+      status: { acknowledgedThrough: 0, backfillComplete: true },
+      deleted: 0,
+      deletedBytes: 0,
+      refresh: outcome === "refresh",
+    });
+    if (outcome === "error") {
+      fixture.maintain.mockRejectedValueOnce(new Error("interrupted maintenance"));
+    }
+    const pending = scheduleSqliteTrajectoryRuntimeRetention(request);
+    expect(scheduleSqliteTrajectoryRuntimeRetention(request)).toBe(pending);
+    await pending;
+    expect(fixture.maintain).toHaveBeenCalledOnce();
+    clock.mockReturnValue(now + backoff - 1);
+    expect(scheduleSqliteTrajectoryRuntimeRetention(request)).toBeUndefined();
+    clock.mockReturnValue(now + backoff);
+    await scheduleSqliteTrajectoryRuntimeRetention(request);
+    expect(fixture.maintain).toHaveBeenCalledTimes(2);
+    expect(fixture.maintain.mock.calls[1]?.[5] === undefined).toBe(guard && outcome === "error");
+    expect(fixture.releaseExecution).toHaveBeenCalledTimes(2);
+  },
+);

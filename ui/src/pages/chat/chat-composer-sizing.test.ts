@@ -1,9 +1,9 @@
 /* @vitest-environment jsdom */
 
 import { expectDefined } from "@openclaw/normalization-core";
-import { html, render } from "lit";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { resetChatViewState } from "./chat-view-state.ts";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
+import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import {
   getComposerTextarea,
   inputDraft,
@@ -11,17 +11,9 @@ import {
   stubAnimationFrames,
 } from "./chat-view.test-helpers.ts";
 import { subscribeTranscriptScroll } from "./components/chat-transcript-scroll-events.ts";
-import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
-} from "./components/chat-transcript.test-support.ts";
+import { useTranscriptDom } from "./components/chat-transcript.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-
-afterEach(() => {
-  resetChatViewState();
-  resetTranscriptTestDom();
-});
+useTranscriptDom(resetChatViewState);
 
 describe("chat composer sizing", () => {
   beforeEach(() => vi.spyOn(CSS, "supports").mockReturnValue(false));
@@ -73,7 +65,7 @@ describe("chat composer sizing", () => {
     flushFrames();
     expect(textarea.style.overflowY).toBe("hidden");
     expect(textarea.hasAttribute("data-scroll-fade-bottom")).toBe(false);
-    render(html``, container);
+    cleanupSolid();
     container.remove();
   });
 
@@ -116,7 +108,7 @@ describe("chat composer sizing", () => {
       });
       onTestFinished(() => {
         unsubscribe();
-        render(html``, container);
+        cleanupSolid();
       });
 
       inputDraft(container, "Short draft edited");
@@ -201,10 +193,12 @@ describe("chat composer sizing", () => {
     });
     const cancelAnimationFrameMock = vi.fn();
     class TestResizeObserver {
-      constructor(callback: ResizeObserverCallback) {
-        resizeCallback = callback;
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        if (target instanceof HTMLTextAreaElement) {
+          resizeCallback = this.callback;
+        }
       }
-      observe() {}
       unobserve() {}
       disconnect() {}
       takeRecords(): ResizeObserverEntry[] {
@@ -231,17 +225,33 @@ describe("chat composer sizing", () => {
     textarea.dispatchEvent(new InputEvent("input", { bubbles: true }));
     expect(textarea.style.height).toBe("42px");
     expect(textarea.style.overflowY).toBe("hidden");
+    const resizeTextarea = () => {
+      const size = [{ inlineSize: width, blockSize: clientHeight }];
+      expectDefined(resizeCallback, "textarea resize observer")(
+        [
+          {
+            target: textarea,
+            borderBoxSize: size,
+            contentBoxSize: size,
+            devicePixelContentBoxSize: size,
+            contentRect: new DOMRect(0, 0, width, clientHeight),
+          },
+        ],
+        {} as ResizeObserver,
+      );
+    };
+    requestAnimationFrameMock.mockClear();
 
     scrollHeight = 180;
     clientHeight = 150;
-    resizeCallback?.([], {} as ResizeObserver);
+    resizeTextarea();
     expect(textarea.style.overflowY).toBe("auto");
     expect(requestAnimationFrameMock).not.toHaveBeenCalled();
 
     width = 180;
     scrollHeight = 120;
     clientHeight = 120;
-    resizeCallback?.([], {} as ResizeObserver);
+    resizeTextarea();
     expect(requestAnimationFrameMock).toHaveBeenCalledOnce();
     expect(textarea.style.height).toBe("42px");
 
@@ -250,8 +260,10 @@ describe("chat composer sizing", () => {
     expect(textarea.style.overflowY).toBe("hidden");
 
     width = 160;
-    resizeCallback?.([], {} as ResizeObserver);
-    render(html``, container);
-    expect(cancelAnimationFrameMock).toHaveBeenCalledWith(2);
+    resizeTextarea();
+    expect(requestAnimationFrameMock).toHaveBeenCalledTimes(2);
+    const pendingAdjustmentFrame = nextAnimationFrameId;
+    cleanupSolid();
+    expect(cancelAnimationFrameMock).toHaveBeenCalledWith(pendingAdjustmentFrame);
   });
 });

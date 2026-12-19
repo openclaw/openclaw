@@ -3,6 +3,7 @@ import {
   type CodexScheduledToolProjectionFactory,
 } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { loadNodeExecAvailability } from "openclaw/plugin-sdk/node-selection-runtime";
+import type { CodexRunAttemptParams } from "./attempt-params.js";
 import type { CodexPluginConfig } from "./config.js";
 import { normalizeCodexDynamicToolName } from "./dynamic-tool-profile.js";
 
@@ -36,7 +37,6 @@ export function isCodexDynamicToolExcluded(
   );
 }
 
-/** Shared only by the runtime and registered catalogs of one attempt. */
 export type NodeExecAvailabilityRef = { current?: ReturnType<typeof loadNodeExecAvailability> };
 
 export async function createNodeExecAliasDynamicTool(
@@ -44,13 +44,14 @@ export async function createNodeExecAliasDynamicTool(
   node?: string,
   discoverySignal?: AbortSignal,
   availabilityRef?: NodeExecAvailabilityRef,
+  scope?: { config?: CodexRunAttemptParams["config"]; agentId: string },
 ): Promise<OpenClawDynamicTool | undefined> {
   const pinnedNode = node?.trim();
   const availability = await (availabilityRef
     ? (availabilityRef.current ??= loadNodeExecAvailability(discoverySignal))
     : loadNodeExecAvailability(discoverySignal));
   discoverySignal?.throwIfAborted();
-  if (!availability.isAvailable(pinnedNode)) {
+  if (!availability.isAvailable(pinnedNode, scope)) {
     return undefined;
   }
   const pinnedTool = pinExecToolTarget(execTool, {
@@ -99,17 +100,25 @@ export function createGatewayProcessProjection(
   });
 }
 
-export function createSandboxExecProjection(execTool: OpenClawDynamicTool): OpenClawDynamicTool {
-  return {
-    ...execTool,
-    name: "sandbox_exec",
+export function createSandboxShellProjection(
+  tool: OpenClawDynamicTool,
+  kind: "exec" | "process",
+): OpenClawDynamicTool {
+  const projected = {
+    ...tool,
+    name: `sandbox_${kind}`,
     description:
-      "Run a shell command through OpenClaw's configured sandbox backend for this session. Use when OpenClaw sandboxing is active or when a command must execute in the sandbox backend, such as an SSH-backed sandbox or Docker container-path bind layout. Use Codex's native shell only when no OpenClaw sandbox is active and native Code Mode is available.",
-    execute: withProcessFollowupText(
-      execTool,
-      "Use sandbox_process (list/poll/log/write/send-keys/submit/paste/kill/clear/remove) for follow-up.",
-    ),
+      kind === "exec"
+        ? "Run a shell command through OpenClaw's configured sandbox backend for this session. Use when OpenClaw sandboxing is active or when a command must execute in the sandbox backend, such as an SSH-backed sandbox or Docker container-path bind layout. Use Codex's native shell only when no OpenClaw sandbox is active and native Code Mode is available."
+        : "Manage background shell sessions through OpenClaw's configured sandbox backend for this session: list, poll, log, write, send-keys, submit, paste, kill, clear, or remove. Use only for sandbox follow-up; use Codex's native shell session handling only when no OpenClaw sandbox is active and native Code Mode is available.",
   };
+  if (kind === "exec") {
+    projected.execute = withProcessFollowupText(
+      tool,
+      "Use sandbox_process (list/poll/log/write/send-keys/submit/paste/kill/clear/remove) for follow-up.",
+    );
+  }
+  return projected;
 }
 
 function withProcessFollowupText(
@@ -131,18 +140,6 @@ function withProcessFollowupText(
   };
 }
 
-export function createSandboxProcessProjection(
-  processTool: OpenClawDynamicTool,
-): OpenClawDynamicTool {
-  return {
-    ...processTool,
-    name: "sandbox_process",
-    description:
-      "Manage background shell sessions through OpenClaw's configured sandbox backend for this session: list, poll, log, write, send-keys, submit, paste, kill, clear, or remove. Use only for sandbox follow-up; use Codex's native shell session handling only when no OpenClaw sandbox is active and native Code Mode is available.",
-  };
-}
-
-/** Keeps replacement shell tools direct even when model metadata mandates Codex Code Mode. */
 export function placeDisabledNativeShellToolsInDirectNamespace<
   T extends { name: string; catalogMode?: string },
 >(tools: T[], nativeToolSurfaceEnabled: boolean | undefined): T[] {
@@ -151,8 +148,6 @@ export function placeDisabledNativeShellToolsInDirectNamespace<
   }
   for (const tool of tools) {
     if (CODEX_DISABLED_NATIVE_SHELL_DYNAMIC_TOOLS.has(normalizeCodexDynamicToolName(tool.name))) {
-      // Runtime tools can carry non-enumerable policy metadata and prototype behavior.
-      // Preserve the prepared object identity while changing only its Codex catalog placement.
       tool.catalogMode = "direct-only";
     }
   }

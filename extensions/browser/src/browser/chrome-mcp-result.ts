@@ -1,4 +1,3 @@
-// Parses Chrome MCP tool results and formats redacted tool failures.
 import path from "node:path";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
@@ -92,10 +91,11 @@ function normalizeSnapshotFields(record: Record<string, unknown>): ChromeMcpSnap
   };
 }
 
-function normalizeSnapshotNode(value: unknown): ChromeMcpSnapshotNode | null {
-  const rootRecord = asNullableRecord(value);
+export function extractSnapshot(result: ChromeMcpToolResult): ChromeMcpSnapshotNode {
+  const structured = extractStructuredContent(result);
+  const rootRecord = asNullableRecord(structured.snapshot);
   if (!rootRecord) {
-    return null;
+    throw new Error("Chrome MCP snapshot response was missing structured snapshot data.");
   }
   const root = normalizeSnapshotFields(rootRecord);
   const pending = [{ record: rootRecord, node: root }];
@@ -117,15 +117,6 @@ function normalizeSnapshotNode(value: unknown): ChromeMcpSnapshotNode | null {
     current.node.children = children;
   }
   return root;
-}
-
-export function extractSnapshot(result: ChromeMcpToolResult): ChromeMcpSnapshotNode {
-  const structured = extractStructuredContent(result);
-  const snapshot = normalizeSnapshotNode(structured.snapshot);
-  if (!snapshot) {
-    throw new Error("Chrome MCP snapshot response was missing structured snapshot data.");
-  }
-  return snapshot;
 }
 
 function extractMessageText(result: ChromeMcpToolResult): string {
@@ -152,7 +143,6 @@ export function extractChromeMcpToolError(
   if (name !== "navigate_page") {
     return undefined;
   }
-  // Chrome MCP catches page.goto failures without setting isError.
   return [extractMessageText(result), ...extractTextContent(result)]
     .flatMap((text) => text.split(/\r?\n/))
     .find((line) => line.startsWith("Unable to navigate in the selected page:"));
@@ -196,7 +186,6 @@ export function extractJsonMessage(result: ChromeMcpToolResult): unknown {
   let lastError: unknown;
   for (const candidate of candidates) {
     try {
-      // MCP fence delimiters occupy lines; backticks inside JSON strings are data.
       const match = candidate.match(
         /^[\t ]*```json[\t ]*\r?\n([\s\S]*?)\r?\n[\t ]*```[\t ]*\r?$/im,
       );

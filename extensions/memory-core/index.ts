@@ -1,32 +1,40 @@
-import { resolveSessionAgentIdStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
+import { listAgentIds, resolveSessionAgentIdStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
+import type { AcquireConfiguredProviderLocalService } from "openclaw/plugin-sdk/embedding-providers";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
-// Memory Core plugin entrypoint registers its OpenClaw integration.
 import {
+  asToolParamsRecord,
   jsonResult,
+  resolveMemorySearchSourceConfig,
   type MemoryPluginRuntime,
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { resolveMemoryBackendConfig } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
 import {
+  readNonNegativeIntegerParam,
+  readPositiveIntegerParam,
+} from "openclaw/plugin-sdk/param-readers";
+import { normalizePluginsConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
+import {
   definePluginEntry,
   type AnyAgentTool,
   type OpenClawPluginToolContext,
+  type OpenClawPluginApi,
 } from "openclaw/plugin-sdk/plugin-entry";
 import type { OpenKeyedStoreOptions } from "openclaw/plugin-sdk/plugin-state-runtime";
-import { configureMemoryCoreDreamingState } from "./src/dreaming-state.js";
-import { registerShortTermPromotionDreaming } from "./src/dreaming.js";
+import { registerMemoryCoreCli } from "./cli-metadata.js";
 import { buildMemoryFlushPlan } from "./src/flush-plan.js";
-import "./src/memory/background-context.js";
+import { configureMemoryCoreState } from "./src/memory-core-state.js";
 import {
   buildMemoryPromptSection,
+  buildMemoryFileInstructions,
   MEMORY_GET_TOOL_CONTRACT,
   MEMORY_SEARCH_TOOL_CONTRACT,
   resolveMemoryToolContext,
   type MemoryToolContract,
   type MemoryToolOptions,
 } from "./src/memory-tool-contract.js";
-import type { MemoryCoreAcquireLocalService } from "./src/memory/embedding-local-service.js";
-import { prepareMemoryManagerReload } from "./src/memory/lifecycle.js";
+import { prepareMemoryManagerReload, retainMemoryIndexingAgents } from "./src/memory/lifecycle.js";
+import { closeAllMemorySearchManagers } from "./src/memory/manager-runtime-loader.js";
 import type { MemoryCoreRuntimeHost } from "./src/memory/runtime-host.js";
 import { registerSessionBackfillGatewayMethods } from "./src/session-backfill-gateway.js";
 
@@ -76,13 +84,39 @@ function createLazyMemoryTool(params: {
   };
 }
 
+const StandingIntentSchema = {
+  type: "object",
+  properties: {
+    action: { type: "string", enum: ["create", "list", "cancel"] },
+    id: { type: "string" },
+    description: { type: "string" },
+    triggerKeywords: { type: "array", items: { type: "string" } },
+    scope: {
+      type: "string",
+      enum: ["conversation", "channel", "anywhere"],
+      default: "channel",
+    },
+    senderScope: {
+      type: "string",
+      enum: ["sender", "anyone"],
+      default: "sender",
+    },
+    expiresAt: { type: "string" },
+    maxFires: { type: "integer", minimum: 1 },
+    cooldownSeconds: { type: "integer", minimum: 0 },
+    status: {
+      type: "string",
+      enum: ["pending", "armed", "fired", "done", "cancelled", "expired"],
+    },
+  },
+  required: ["action"],
+  additionalProperties: false,
+};
+
 function createLazyStandingIntentTool(
   ctx: OpenClawPluginToolContext,
   reportUnavailable: (reason: string) => void,
 ): AnyAgentTool | null {
-  if (ctx.senderIsOwner !== true) {
-    return null;
-  }
   const cfg = ctx.getRuntimeConfig?.() ?? ctx.runtimeConfig ?? ctx.config;
   const provider = ctx.messageChannel?.trim();
   const senderId = ctx.requesterSenderId?.trim();
@@ -101,33 +135,14 @@ function createLazyStandingIntentTool(
     name: "intent",
     description:
       "Create, list, or explicitly cancel event-conditioned standing intents. A created intent is armed; the system injects the reminder automatically when it triggers. Do not deliver it early or cancel it unless the user asks. Use scheduled tasks for time-based reminders.",
-    parameters: {
-      type: "object",
-      properties: {
-        action: { type: "string", enum: ["create", "list", "cancel"] },
-        id: { type: "string" },
-        description: { type: "string" },
-        triggerKeywords: { type: "array", items: { type: "string" } },
-        scope: {
-          type: "string",
-          enum: ["conversation", "channel", "anywhere"],
-          default: "channel",
-        },
-        senderScope: {
-          type: "string",
-          enum: ["sender", "anyone"],
-          default: "sender",
-        },
-        expiresAt: { type: "string" },
-        maxFires: { type: "integer", minimum: 1 },
-        cooldownSeconds: { type: "integer", minimum: 0 },
-        status: {
-          type: "string",
-          enum: ["pending", "armed", "fired", "done", "cancelled", "expired"],
-        },
-      },
-      required: ["action"],
-      additionalProperties: false,
+    parameters: StandingIntentSchema,
+    prepareArguments: (args) => {
+      const params = asToolParamsRecord(args);
+      return {
+        ...params,
+        maxFires: readPositiveIntegerParam(params, "maxFires"),
+        cooldownSeconds: readNonNegativeIntegerParam(params, "cooldownSeconds"),
+      };
     },
     execute: async (toolCallId, params, signal, onUpdate) => {
       executorPromise ??= loadStandingIntentToolModule().then((module) =>
@@ -164,12 +179,16 @@ function resolveMemoryToolOptions(
     conversationRecall: ctx.conversationRecall,
     activeProjectKeys: ctx.activeProjectKeys,
     ...(host.acquireLocalService ? { acquireLocalService: host.acquireLocalService } : {}),
+    runInBackgroundContext: host.runInBackgroundContext,
   };
 }
 
 function createLazyMemoryRuntime(host: MemoryCoreRuntimeHost): MemoryPluginRuntime {
   return {
-    supportsWorkspaceMemoryReadSources: true,
+    async searchForCli(params) {
+      const { createMemoryRuntime } = await loadRuntimeProviderModule();
+      return await createMemoryRuntime(host).searchForCli(params);
+    },
     prepareReload: prepareMemoryManagerReload,
     async getMemorySearchManager(params) {
       const { createMemoryRuntime } = await loadRuntimeProviderModule();
@@ -179,26 +198,87 @@ function createLazyMemoryRuntime(host: MemoryCoreRuntimeHost): MemoryPluginRunti
       const { createMemoryRuntime } = await loadRuntimeProviderModule();
       return await createMemoryRuntime(host).authorizeSearchHits(params);
     },
-    async classifyWorkspaceMemoryPaths(params) {
-      const [{ classifyWorkspaceMemoryPaths }, dreamingState] = await Promise.all([
-        import("./src/workspace-path-classifier.js"),
-        import("./src/dreaming-state.js"),
-      ]);
-      if (host.openKeyedStore) {
-        dreamingState.configureMemoryCoreDreamingState(host.openKeyedStore);
-      }
-      return await classifyWorkspaceMemoryPaths(params);
-    },
     resolveMemoryBackendConfig,
-    async closeAllMemorySearchManagers() {
-      const { memoryRuntime: runtime } = await loadRuntimeProviderModule();
-      await runtime.closeAllMemorySearchManagers();
-    },
+    closeAllMemorySearchManagers,
     async closeMemorySearchManager(params) {
-      const { memoryRuntime: runtime } = await loadRuntimeProviderModule();
-      await runtime.closeMemorySearchManager(params);
+      const { createMemoryRuntime } = await loadRuntimeProviderModule();
+      await createMemoryRuntime(host).closeMemorySearchManager(params);
     },
   };
+}
+
+function registerStandingIntents(api: OpenClawPluginApi) {
+  let stopIntentMaintenance: (() => void) | undefined;
+  api.registerService({
+    apiVersion: 2,
+    id: "memory-core-standing-intents",
+    reload: { configPrefixes: ["agents"] },
+    async start({ config, scheduler, logger }) {
+      const module = await loadStandingIntentsModule();
+      stopIntentMaintenance = module.startStandingIntentMaintenance({
+        agentIds: listAgentIds(config),
+        scheduler,
+        warn: (message) => logger.warn(message),
+      });
+    },
+    stop() {
+      stopIntentMaintenance?.();
+      stopIntentMaintenance = undefined;
+    },
+  });
+  api.registerTool(
+    {
+      contextVersion: 2,
+      create: (ctx) =>
+        createLazyStandingIntentTool(ctx, (reason) => {
+          api.logger.warn(`memory-core: intent tool unavailable: ${reason}`);
+        }),
+    },
+    { names: ["intent"], workspaceAccess: "execute" },
+  );
+
+  api.on("before_prompt_build", async (event, ctx) => {
+    if (ctx.trigger !== "user") {
+      return undefined;
+    }
+    try {
+      const invocation = ctx.hookInvocation;
+      if (!invocation) {
+        throw new Error("prompt hook invocation support is required; intent matching skipped");
+      }
+      const module = await loadStandingIntentsModule();
+      invocation.assertActive();
+      if (!module.isEligibleStandingIntentTurn(ctx)) {
+        return undefined;
+      }
+      const config = (api.runtime.config?.current?.() ?? api.config) as OpenClawConfig;
+      const agentId = resolveSessionAgentIdStrict({
+        sessionKey: ctx.sessionKey,
+        config,
+        agentId: ctx.agentId,
+      });
+      const intents = await module.matchStandingIntents({
+        agentId,
+        prompt: event.prompt,
+        assertCurrent: invocation.assertActive,
+        ...((ctx.chatId ?? ctx.channelId)
+          ? { channel: (ctx.chatId ?? ctx.channelId) as string }
+          : {}),
+        ...((ctx.channel ?? ctx.messageProvider)
+          ? { provider: (ctx.channel ?? ctx.messageProvider) as string }
+          : {}),
+        ...(ctx.accountId ? { accountId: ctx.accountId } : {}),
+        ...(ctx.senderId ? { senderId: ctx.senderId } : {}),
+      });
+      const prependContext = module.buildStandingIntentContext(intents);
+      return prependContext ? { prependContext } : undefined;
+    } catch (error) {
+      api.logger.warn?.(
+        `memory-core: standing intent matching failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return undefined;
+    }
+  });
 }
 
 export default definePluginEntry({
@@ -207,19 +287,120 @@ export default definePluginEntry({
   description: "File-backed memory search tools and CLI",
   kind: "memory",
   register(api) {
-    const acquireLocalService: MemoryCoreAcquireLocalService = (...args) =>
+    const acquireLocalService: AcquireConfiguredProviderLocalService = (...args) =>
       api.runtime.llm.acquireLocalService(...args);
     const openKeyedStore = <T>(options: OpenKeyedStoreOptions) =>
       api.runtime.state.openKeyedStore<T>(options);
-    const host = { acquireLocalService, openKeyedStore } satisfies MemoryCoreRuntimeHost;
-    configureMemoryCoreDreamingState(openKeyedStore);
-    const memoryRuntime = createLazyMemoryRuntime(host);
-    registerShortTermPromotionDreaming(api);
+    const host = {
+      acquireLocalService,
+      openKeyedStore,
+      runInBackgroundContext: api.lifecycle.runInBackgroundContext,
+    } satisfies MemoryCoreRuntimeHost;
+    if (api.registrationMode === "memory-backend") {
+      api.registerMemoryCapability({ runtime: createLazyMemoryRuntime(host) });
+      return;
+    }
+    const ownsMemory = normalizePluginsConfig(api.config.plugins).slots.memory === api.id;
+    registerMemoryCoreCli(api, host);
+    if (!ownsMemory && api.registrationMode === "discovery") {
+      return;
+    }
+    configureMemoryCoreState(openKeyedStore);
     registerSessionBackfillGatewayMethods(api);
+    registerStandingIntents(api);
+    if (!ownsMemory) {
+      return;
+    }
+    const memoryRuntime = createLazyMemoryRuntime(host);
+    let indexStartup: Promise<void> | undefined;
+    const stopIndex = async (close: () => Promise<void> | undefined) => {
+      const errors: unknown[] = [];
+      for (const settle of [() => indexStartup, close]) {
+        try {
+          await settle();
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      if (errors.length === 1) {
+        throw errors[0];
+      }
+      if (errors.length > 1) {
+        throw new AggregateError(errors, "Memory index shutdown failed");
+      }
+    };
+    api.lifecycle.onDispose?.(async () => {
+      const retirement = prepareMemoryManagerReload({
+        retireRuntime: true,
+        retiringEmbeddingProviders: [],
+      });
+      await stopIndex(async () => {
+        const result = await retirement.drain();
+        if (result?.errors.length) {
+          throw new AggregateError(result.errors, "Memory manager disposal failed");
+        }
+      });
+    });
+    api.registerGatewayMethod(
+      "memory.knowledgeImport.check",
+      async ({ context, respond }) => {
+        const config = context.getRuntimeConfig();
+        const { listWorkspaceMemoryFiles } = await import("./src/memory-workspace-files.js");
+        for (const id of listAgentIds(config)) {
+          const search = resolveMemorySearchSourceConfig(config, id);
+          if (search.enabled && search.searchSources.includes("sessions")) {
+            respond(true, { blocked: "sessions" });
+            return;
+          }
+          const workspace = api.runtime.agent.resolveAgentWorkspaceDir(config, id);
+          const files = await listWorkspaceMemoryFiles(
+            workspace,
+            search.extraPaths,
+            search.multimodal,
+            undefined,
+            search.excludePaths,
+          );
+          if (files.some((file) => !file.toLowerCase().endsWith(".md"))) {
+            respond(true, { blocked: "notes" });
+            return;
+          }
+        }
+        respond(true, { blocked: null });
+      },
+      { scope: "operator.admin" },
+    );
+    api.registerService({
+      id: "memory-core-index",
+      reload: { configPrefixes: ["memory.search", "agents", "models.providers"] },
+      start({ config, logger }) {
+        const agentIds = retainMemoryIndexingAgents(listAgentIds(config));
+        if (agentIds.length === 0) {
+          return;
+        }
+        const activate = async () => {
+          await Promise.all(
+            agentIds.map(async (agentId) => {
+              const { error } = await memoryRuntime
+                .getMemorySearchManager({ cfg: config, agentId })
+                .catch((cause: unknown) => ({ error: String(cause) }));
+              if (error) {
+                logger.warn(`memory-core: index startup failed for ${agentId}: ${error}`);
+              }
+            }),
+          );
+        };
+        indexStartup = api.lifecycle.runInBackgroundContext
+          ? api.lifecycle.runInBackgroundContext(activate)
+          : activate();
+        void indexStartup.catch(() => {});
+      },
+      stop: () => stopIndex(() => memoryRuntime.closeAllMemorySearchManagers?.()),
+    });
     api.registerMemoryCapability({
       recallToolNames: ["memory_search", "memory_get"],
       deterministicRecallToolName: "memory_search",
       supportsPrivateTranscriptRecall: true,
+      workspacePromptBuilder: buildMemoryFileInstructions,
       promptBuilder: (params) => {
         if (
           !params.availableTools.has("memory_search") &&
@@ -258,114 +439,8 @@ export default definePluginEntry({
                 ? module.createMemorySearchTool(options)
                 : module.createMemoryGetTool(options),
           }),
-        { names: [contract.name] },
+        { names: [contract.name], workspaceAccess: "execute" },
       );
     }
-
-    api.registerTool(
-      {
-        contextVersion: 2,
-        create: (ctx) =>
-          createLazyStandingIntentTool(ctx, (reason) => {
-            api.logger.warn(`memory-core: intent tool unavailable: ${reason}`);
-          }),
-      },
-      { names: ["intent"] },
-    );
-
-    api.on("before_prompt_build", async (event, ctx) => {
-      if (ctx.trigger !== "user") {
-        return undefined;
-      }
-      try {
-        const invocation = ctx.hookInvocation;
-        if (!invocation) {
-          throw new Error("prompt hook invocation support is required; intent matching skipped");
-        }
-        const module = await loadStandingIntentsModule();
-        invocation.assertActive();
-        if (!module.isEligibleStandingIntentTurn(ctx)) {
-          return undefined;
-        }
-        const config = (api.runtime.config?.current?.() ?? api.config) as OpenClawConfig;
-        const agentId = resolveSessionAgentIdStrict({
-          sessionKey: ctx.sessionKey,
-          config,
-          agentId: ctx.agentId,
-        });
-        const intents = await module.matchStandingIntents({
-          agentId,
-          prompt: event.prompt,
-          assertCurrent: invocation.assertActive,
-          ...((ctx.channelId ?? ctx.chatId)
-            ? { channel: (ctx.channelId ?? ctx.chatId) as string }
-            : {}),
-          ...((ctx.channel ?? ctx.messageProvider)
-            ? { provider: (ctx.channel ?? ctx.messageProvider) as string }
-            : {}),
-          ...(ctx.accountId ? { accountId: ctx.accountId } : {}),
-          ...(ctx.senderId ? { senderId: ctx.senderId } : {}),
-        });
-        const prependContext = module.buildStandingIntentContext(intents);
-        return prependContext ? { prependContext } : undefined;
-      } catch (error) {
-        api.logger.warn?.(
-          `memory-core: standing intent matching failed: ${error instanceof Error ? error.message : String(error)}`,
-        );
-        return undefined;
-      }
-    });
-
-    api.on(
-      "before_agent_reply",
-      async (_event, ctx) => {
-        if (ctx.trigger !== "heartbeat" && ctx.trigger !== "cron") {
-          return undefined;
-        }
-        try {
-          const module = await loadStandingIntentsModule();
-          const config = (api.runtime.config?.current?.() ?? api.config) as OpenClawConfig;
-          const agentId = resolveSessionAgentIdStrict({
-            sessionKey: ctx.sessionKey,
-            config,
-            agentId: ctx.agentId,
-          });
-          await module.sweepStandingIntents({ agentId });
-        } catch (error) {
-          api.logger.warn?.(
-            `memory-core: standing intent maintenance failed: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
-        return undefined;
-      },
-      { eligibleTriggers: ["heartbeat", "cron"] },
-    );
-
-    api.registerCommand({
-      name: "dreaming",
-      description: "Enable or disable memory dreaming.",
-      acceptsArgs: true,
-      exposeSenderIsOwner: true,
-      handler: async (ctx) => {
-        const { handleDreamingCommand } = await import("./src/dreaming-command.js");
-        return await handleDreamingCommand(api, ctx);
-      },
-    });
-
-    api.registerCli(
-      async ({ program }) => {
-        const { registerMemoryCli } = await import("./cli.js");
-        registerMemoryCli(program, host);
-      },
-      {
-        descriptors: [
-          {
-            name: "memory",
-            description: "Search, inspect, and reindex memory files",
-            hasSubcommands: true,
-          },
-        ],
-      },
-    );
   },
 });

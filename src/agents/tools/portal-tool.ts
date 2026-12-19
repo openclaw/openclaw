@@ -3,7 +3,7 @@ import type {
   PortalListResult,
   PortalSummary,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { WRITE_SCOPE } from "../../gateway/operator-scopes.js";
+import { ADMIN_SCOPE, WRITE_SCOPE } from "../../gateway/operator-scopes.js";
 import type { AgentToolResult } from "../runtime/index.js";
 import type { AnyAgentTool } from "./common.js";
 import {
@@ -12,12 +12,7 @@ import {
   readToolStringParam,
   ToolInputError,
 } from "./common.js";
-import {
-  callAgentToolGatewayRequest,
-  callInProcessGatewayTool,
-  type AgentToolGatewayRequestCaller,
-  type InProcessGatewayCaller,
-} from "./in-process-gateway.js";
+import { callAgentToolGatewayRequest, callInProcessGatewayTool } from "./in-process-gateway.js";
 import {
   PORTAL_TOOL_DESCRIPTION,
   SESSION_PORTAL_TOOL_DESCRIPTION,
@@ -27,8 +22,6 @@ import {
 } from "./portal-tool-contract.js";
 import type { SessionPortalToolTarget } from "./session-portal-target.js";
 
-// Reading a portal's bearer URL is a write-scope capability: it is the same
-// credential action=open mints, so listing must ask for it explicitly.
 const PORTAL_URL_SCOPE = WRITE_SCOPE;
 
 type PortalToolOutcome =
@@ -39,36 +32,31 @@ type PortalToolOutcome =
 export function formatPortalResult(
   outcome: PortalToolOutcome,
 ): AgentToolResult<PortalSummary | PortalListResult | PortalCloseResult> {
+  const loopbackWarning =
+    "Loopback-only portal: access is local to the Gateway host, even when the app runs on a worker. For a remote viewer, configure private portal ingress or a reachable direct listener; local use is still valid.";
   const text =
     outcome.action === "open"
-      ? `Portal route allocated at ${outcome.result.url}. Pass PUBLIC_URL=${outcome.result.publicUrl} and PORT=${outcome.result.port} when starting the dev server. Open it in the Control UI Portals page to verify browser access and application rendering; allocation does not prove either. Remote access requires private portal ingress or a reachable direct listener.`
+      ? `${outcome.result.exposure?.kind === "loopback-only" ? `${loopbackWarning} ` : ""}Portal route allocated at ${outcome.result.url}. Pass PUBLIC_URL=${outcome.result.publicUrl} and PORT=${outcome.result.port} when starting the dev server on the selected environment. Browser access and application rendering remain unverified from the requesting viewer; allocation or a worker/Gateway browser test is not delivery proof. Use the returned URLs unchanged.`
       : outcome.action === "list"
-        ? `${outcome.result.portals.length} active portal${outcome.result.portals.length === 1 ? "" : "s"}. The operator can see them in the Control UI Portals page.`
-        : `Portal ${outcome.id} closed. The Control UI Portals page has been updated.`;
+        ? `${outcome.result.portals.some((portal) => portal.exposure?.kind === "loopback-only") ? `${loopbackWarning} ` : ""}${outcome.result.portals.length} active portal${outcome.result.portals.length === 1 ? "" : "s"}. Inspect each portal's exposure facts; browser access and application rendering remain unverified from the requesting viewer. The Control UI Portals page lists the routes.`
+        : `Portal ${outcome.id}: ${outcome.result.closed ? "closed" : "not closed"}.`;
   const result = jsonResult(outcome.result);
   return { ...result, content: [{ type: "text", text }, ...result.content] };
 }
 
 export function createAvailablePortalTools(
   options: {
-    callGateway?: InProcessGatewayCaller;
-    callGatewayRequest?: AgentToolGatewayRequestCaller;
     sessionPortalTarget?: SessionPortalToolTarget;
-    senderIsOwner?: boolean;
+    workerScoped?: boolean;
   } = {},
 ): AnyAgentTool[] {
   const target = options.sessionPortalTarget;
-  if (options.senderIsOwner === false && !target) {
-    return [];
-  }
-  const callGateway = options.callGateway ?? callInProcessGatewayTool;
-  const callGatewayRequest = options.callGatewayRequest ?? callAgentToolGatewayRequest;
   return [
     {
       label: "Portal",
       name: "portal",
-      description: target ? SESSION_PORTAL_TOOL_DESCRIPTION : PORTAL_TOOL_DESCRIPTION,
-      parameters: target ? SessionPortalToolSchema : PortalToolSchema,
+      description: options.workerScoped ? SESSION_PORTAL_TOOL_DESCRIPTION : PORTAL_TOOL_DESCRIPTION,
+      parameters: options.workerScoped ? SessionPortalToolSchema : PortalToolSchema,
       outputSchema: PortalOutputSchema,
       execute: async (_toolCallId, rawArgs) => {
         const params = rawArgs as Record<string, unknown>;
@@ -90,25 +78,19 @@ export function createAvailablePortalTools(
             ? { environmentId }
             : {};
         if (action === "list") {
-          if (target) {
-            const result = await callGateway<PortalListResult>("portal.session.list", environment);
-            target.assertCurrent();
-            return formatPortalResult({ action: "list", result });
-          }
-          // portal.list redacts the bearer URL for read-scope callers. Least-privilege
-          // resolution would make every list call read-scope, hiding the URL from a
-          // caller that can mint the same portal through action=open; ask with the
-          // write authority this tool already requires so the listing stays usable.
-          const result = await callGatewayRequest<PortalListResult>({
-            method: "portal.list",
-            params: environment,
-            scopes: [PORTAL_URL_SCOPE],
-          });
+          const result = target
+            ? await callInProcessGatewayTool<PortalListResult>("portal.session.list", environment)
+            : await callAgentToolGatewayRequest<PortalListResult>({
+                method: "portal.list",
+                params: environment,
+                scopes: [PORTAL_URL_SCOPE],
+              });
+          target?.assertCurrent();
           return formatPortalResult({ action: "list", result });
         }
         if (action === "close") {
           const id = readToolStringParam(params, "id", { required: true });
-          const result = await callGateway<PortalCloseResult>(
+          const result = await callInProcessGatewayTool<PortalCloseResult>(
             target ? "portal.session.close" : "portal.close",
             { id, ...environment },
           );
@@ -131,15 +113,17 @@ export function createAvailablePortalTools(
         if (path !== undefined && !path.startsWith("/")) {
           throw new ToolInputError("path must start with /");
         }
-        const portal = await callGateway<PortalSummary>(
+        const openParams = {
+          ...environment,
+          port,
+          ...(title !== undefined ? { title } : {}),
+          ...(description !== undefined ? { description } : {}),
+          ...(path !== undefined ? { path } : {}),
+        };
+        const portal = await callInProcessGatewayTool<PortalSummary>(
           target ? "portal.session.open" : "portal.open",
-          {
-            ...environment,
-            port,
-            ...(title !== undefined ? { title } : {}),
-            ...(description !== undefined ? { description } : {}),
-            ...(path !== undefined ? { path } : {}),
-          },
+          openParams,
+          target ? undefined : { scopes: [ADMIN_SCOPE] },
         );
         target?.assertCurrent();
         return formatPortalResult({ action: "open", result: portal });

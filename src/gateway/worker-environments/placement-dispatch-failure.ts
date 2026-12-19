@@ -1,10 +1,12 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { hasErrnoCode } from "../../infra/errno.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import { STALE_WORKER_BUILD_REASON, supportsCurrentWorkerLaunch } from "./admission.js";
+import { STALE_WORKER_BUILD_REASON } from "./admission.js";
 import { DevicePlacementUnavailableError } from "./device-placement-eligibility.js";
+import type { PreparedWorkerWorkspaceRecovery } from "./placement-reclaim-contract.js";
 import {
   FORCED_WORKER_ABANDONMENT_ERROR,
-  placementTurnOwner,
+  projectPlacementTurnClaim,
   type WorkerPlacementExecutionMode,
 } from "./placement-record.js";
 import type {
@@ -15,6 +17,8 @@ import {
   isFailedWorkerPlacementEnvironmentGone,
   matchesWorkerPlacementTarget,
 } from "./placement-target.js";
+import { isCurrentWorkerWorkspacePendingResultOwner } from "./placement-workspace-result-owner.js";
+import type { WorkerWorkspacePendingResult } from "./placement-workspace-result.types.js";
 import type {
   WorkerEnvironmentServiceContract,
   WorkerPlacementAuthorization,
@@ -29,16 +33,7 @@ export type WorkerActiveDispatchPlacement = Extract<
   { state: "active" }
 >;
 type WorkerFailedDispatchPlacement = Extract<WorkerDispatchPlacement, { state: "failed" }>;
-export type WorkerProvisioningDispatchPlacement = Extract<
-  WorkerDispatchPlacement,
-  { state: "provisioning" }
->;
 type WorkerDrainingDispatchPlacement = Extract<WorkerDispatchPlacement, { state: "draining" }>;
-type WorkerReconcilingDispatchPlacement = Extract<
-  WorkerDispatchPlacement,
-  { state: "reconciling" }
->;
-
 export type WorkerDispatchPlacementStore = Pick<
   ReturnType<typeof createWorkerSessionPlacementStore>,
   | "adoptActive"
@@ -50,10 +45,12 @@ export type WorkerDispatchPlacementStore = Pick<
   | "completePlacementMoveSourceToLocal"
   | "completeAbandonedPlacementMoveSourceToLocal"
   | "completePlacementMoveToWorker"
-  | "getPlacementMove"
   | "recordPlacementMoveError"
   | "fail"
   | "get"
+  | "getAsync"
+  | "getWithMoveAsync"
+  | "getPlacementMoveAsync"
   | "readProjection"
   | "readRecoveryCandidates"
   | "readChangeSnapshot"
@@ -61,7 +58,6 @@ export type WorkerDispatchPlacementStore = Pick<
   | "beginWorkspaceReconciliation"
   | "abortWorkspaceReconciliation"
   | "listWorkspaceReconciliationOwners"
-  | "list"
   | "listPendingWorkspaceResultsAsync"
   | "markWorkspaceResultPending"
   | "handoffWorkspaceResultRecovery"
@@ -77,7 +73,7 @@ export type WorkerDispatchPlacementStore = Pick<
   | "completeWorkspaceResultAndReleaseTurn"
   | "failWorkspaceResultAndReleaseTurn"
   | "abandonWorkspaceResult"
-  | "listForReconcile"
+  | "listForReconcileAsync"
   | "releaseTurn"
   | "retainInterruptedTurnWorkspace"
   | "bindPreparedEnvironment"
@@ -96,17 +92,22 @@ export type WorkerDispatchEnvironmentService = Pick<
   | "prepareProjectIntent"
   | "assertPreparedIntentCurrent"
   | "getPreparedCandidates"
+  | "refreshPreparedEnvironment"
   | "schedulePreparedRefill"
   | "createWithRequest"
   | "destroy"
+  | "reclaim"
+  | "recoverDisconnectedNode"
   | "get"
   | "fenceWorkerTurnForRecovery"
   | "reconcileEnvironment"
   | "reconcileOnce"
+  | "ensureRetainedRunning"
   | "startTunnel"
   | "stopTunnel"
   | "supportsProviderExecutionMode"
->;
+> &
+  Partial<Pick<WorkerEnvironmentService, "runProjectLifecycleCommand">>;
 
 export type WorkerActivationBarrier = (params: {
   sessionId: string;
@@ -132,8 +133,6 @@ export function canRetryDeviceDispatch(params: {
   environments: Pick<WorkerEnvironmentServiceContract, "get"> | undefined;
 }): boolean {
   const { error, attempted, current } = params;
-  // Startup alone attests that workspace work never began. Cleanup must settle
-  // for that exact failed generation before Auto selects another host.
   return (
     error instanceof DevicePlacementUnavailableError &&
     error.deviceId === params.deviceId &&
@@ -165,6 +164,54 @@ export function workerDisappearanceError(
   );
 }
 
+export async function reportPendingWorkspaceResultFailure(params: {
+  placements: Pick<
+    WorkerDispatchPlacementStore,
+    "readProjection" | "loadWorkspaceReconciliation" | "failWorkspaceResultAndReleaseTurn"
+  >;
+  pending: WorkerWorkspacePendingResult;
+  recovery: Pick<PreparedWorkerWorkspaceRecovery, "reportFailure" | "assertCurrent">;
+  error: unknown;
+}): Promise<void> {
+  const { placements, recovery, error } = params;
+  const observed = params.pending;
+  const facts = await placements.readProjection([observed.sessionId], { current: true });
+  const candidate = facts.pendingResults.get(observed.sessionId);
+  const pending =
+    candidate &&
+    candidate.sessionId === observed.sessionId &&
+    candidate.environmentId === observed.environmentId &&
+    candidate.ownerEpoch === observed.ownerEpoch &&
+    candidate.placementGeneration === observed.placementGeneration &&
+    candidate.claimId === observed.claimId &&
+    candidate.runId === observed.runId &&
+    candidate.gatewayInstanceId === observed.gatewayInstanceId
+      ? candidate
+      : undefined;
+  if (
+    !pending ||
+    !isCurrentWorkerWorkspacePendingResultOwner(facts.placements.get(observed.sessionId), pending)
+  ) {
+    return;
+  }
+  const reject =
+    hasErrnoCode(error, "WORKSPACE_RESULT_LIMIT") &&
+    pending.stagedResultRef &&
+    pending.workspaceAcceptedAtMs === null &&
+    !pending.repositoryDiskAuthority &&
+    !(await placements.loadWorkspaceReconciliation(pending));
+  const failure = reject
+    ? new Error(`${boundedError(error)} Rejected result preserved at ${pending.stagedResultRef}.`)
+    : error;
+  try {
+    await recovery.reportFailure(boundedError(failure));
+  } finally {
+    if (reject) {
+      await placements.failWorkspaceResultAndReleaseTurn(pending, failure, recovery.assertCurrent);
+    }
+  }
+}
+
 export function isUnavailableEnvironment(
   environment: NonNullable<ReturnType<WorkerEnvironmentService["get"]>>,
 ): boolean {
@@ -172,34 +219,6 @@ export function isUnavailableEnvironment(
     environment.state === "draining" ||
     environment.state === "destroying" ||
     isTerminalWorkerEnvironmentState(environment.state)
-  );
-}
-
-export function isExactAttachedEnvironment(
-  environment: ReturnType<WorkerDispatchEnvironmentService["get"]>,
-  placement: WorkerActiveDispatchPlacement | WorkerDrainingDispatchPlacement,
-): boolean {
-  return Boolean(
-    environment &&
-    environment.environmentId === placement.environmentId &&
-    environment.state === "attached" &&
-    environment.destroyRequestedAtMs === null &&
-    environment.ownerEpoch === placement.activeOwnerEpoch &&
-    environment.attachedSessionIds.length === 1 &&
-    environment.attachedSessionIds[0] === placement.sessionId,
-  );
-}
-
-export function isCurrentActiveWorkerEnvironment(
-  placement: WorkerActiveDispatchPlacement | WorkerDrainingDispatchPlacement,
-  environment: ReturnType<WorkerEnvironmentService["get"]>,
-): boolean {
-  return (
-    isExactAttachedEnvironment(environment, placement) &&
-    environment?.bootstrapReceipt?.bundleHash === placement.workerBundleHash &&
-    // A persisted bundle hash can still match a worker using an older launch shape.
-    // Recovery may reuse only the currently admitted execution-context dialect.
-    supportsCurrentWorkerLaunch(environment?.bootstrapReceipt)
   );
 }
 
@@ -233,19 +252,15 @@ export function createPlacementFailureActions(deps: {
 
   const cleanupEnvironment = async (params: {
     environmentId: string;
-    ownerEpoch: number | null;
     authorize?: WorkerPlacementAuthorization;
+    startupFailed?: true;
   }): Promise<string[]> => {
     const teardownErrors: string[] = [];
     params.authorize?.();
     try {
-      await environments.stopTunnel(params.environmentId, params.ownerEpoch ?? undefined);
-    } catch (error) {
-      teardownErrors.push(`tunnel stop: ${boundedError(error)}`);
-    }
-    params.authorize?.();
-    try {
-      await environments.destroy(params.environmentId);
+      await (params.startupFailed
+        ? environments.reclaim(params.environmentId)
+        : environments.destroy(params.environmentId));
     } catch (error) {
       teardownErrors.push(`environment destroy: ${boundedError(error)}`);
     }
@@ -255,17 +270,24 @@ export function createPlacementFailureActions(deps: {
   const teardownEnvironment = async (params: {
     placement: WorkerDispatchPlacement;
     environmentId: string | null;
-    ownerEpoch: number | null;
     primaryError: unknown;
   }): Promise<WorkerDispatchPlacement> => {
     const environmentId = params.environmentId;
     const teardownErrors = environmentId
       ? await cleanupEnvironment({
           environmentId,
-          ownerEpoch: params.ownerEpoch,
+          startupFailed: true,
         })
       : [];
-    return updateFailure(params.placement, params.primaryError, teardownErrors);
+    try {
+      return await updateFailure(params.placement, params.primaryError, teardownErrors);
+    } catch (recordError) {
+      throw new AggregateError(
+        [params.primaryError, recordError],
+        `Worker dispatch failed: ${boundedError(params.primaryError)}; failure recording: ${boundedError(recordError)}`,
+        { cause: recordError },
+      );
+    }
   };
 
   const cancelProvisioning = (
@@ -273,8 +295,6 @@ export function createPlacementFailureActions(deps: {
     expected: WorkerDispatchPlacement | undefined,
     assertCurrent?: () => void,
   ): Promise<WorkerDispatchPlacement> => {
-    // Idle recovery has no admission to interrupt. Its Stop must claim only the captured
-    // provisioning tuple before using the ordinary failed-environment cleanup path.
     if (expected?.state !== "provisioning" || !matchesWorkerPlacementTarget(placement, expected)) {
       throw new Error("Provisioning cloud worker placement changed during reclaim");
     }
@@ -299,14 +319,9 @@ export function createPlacementFailureActions(deps: {
     }
     const teardownErrors = await cleanupEnvironment({
       environmentId: placement.environmentId,
-      ownerEpoch: placement.activeOwnerEpoch,
       ...(authorize ? { authorize } : {}),
     });
-    // Forced abandonment is a committed decision used by Continue on Gateway. Retrying
-    // physical cleanup must not replace that decision or advance its placement generation.
     if (teardownErrors.length > 0 && placement.recoveryError !== FORCED_WORKER_ABANDONMENT_ERROR) {
-      // The terminal cause is immutable; composing from retry output grows a new
-      // cleanup suffix on every sweep and eventually hides the latest diagnosis.
       const originalError = placement.terminalReason ?? placement.recoveryError;
       const recoveryError = boundedError(
         [originalError, ...teardownErrors.filter((detail) => !originalError.includes(detail))]
@@ -315,7 +330,6 @@ export function createPlacementFailureActions(deps: {
         RECOVERY_ERROR_LIMIT,
       );
       if (recoveryError !== placement.recoveryError) {
-        // Settle the admitted teardown even if caller authority closed during destroy.
         await placements.fail({
           sessionId: placement.sessionId,
           expectedGeneration: placement.generation,
@@ -323,7 +337,6 @@ export function createPlacementFailureActions(deps: {
         });
       }
     }
-    // The persisted failure may intentionally retain an earlier terminal cause.
     return teardownErrors.length > 0 ? boundedError(teardownErrors.join("; ")) : undefined;
   };
 
@@ -344,7 +357,7 @@ export function createPlacementFailureActions(deps: {
 
   const startReconcile = async (
     placement: WorkerDrainingDispatchPlacement,
-  ): Promise<WorkerReconcilingDispatchPlacement> => {
+  ): Promise<Extract<WorkerDispatchPlacement, { state: "reconciling" }>> => {
     const reconciling = await placements.startReconcile({
       sessionId: placement.sessionId,
       environmentId: placement.environmentId,
@@ -363,27 +376,19 @@ export function createPlacementFailureActions(deps: {
     options: { forceClaimFence?: boolean } = {},
   ): Promise<void> => {
     if (placement.turnClaim && !options.forceClaimFence) {
-      // Draining closes new admission. The admitted turn still owns result
-      // reconciliation; startup recovery explicitly fences stale claims.
       return;
     }
-    const current = placements.get(placement.sessionId);
+    const current = await placements.getAsync(placement.sessionId);
     if (current?.state !== "draining") {
       return;
     }
-    if (current.turnClaim) {
-      await placements.closeWorkerTurnToolState({
-        sessionId: current.sessionId,
-        claimId: current.turnClaim.claimId,
-        runId: current.turnClaim.runId,
-        placementGeneration: current.turnClaim.generation,
-        owner: placementTurnOwner(current),
-      });
+    const claim = projectPlacementTurnClaim(current);
+    if (claim) {
+      await placements.closeWorkerTurnToolState(claim);
     }
     const reconciling = await startReconcile(current);
     const teardownErrors = await cleanupEnvironment({
       environmentId: current.environmentId,
-      ownerEpoch: current.activeOwnerEpoch,
     });
     await updateFailure(reconciling, error, teardownErrors);
   };
@@ -407,8 +412,6 @@ export function createPlacementFailureActions(deps: {
         (result) => result.sessionId === placement.sessionId,
       )
     ) {
-      // Retained conflict reports and staged refs survive redispatch; only pending results
-      // block idle retirement. Reclaim and publication still consult retained conflicts.
       await placements.transition({
         sessionId: reconciling.sessionId,
         from: "reconciling",
@@ -424,11 +427,8 @@ export function createPlacementFailureActions(deps: {
       await updateFailure(reconciling, claimedTurnError, []);
       return;
     }
-    // Draining and destroying close execution authority, not the provider lease.
-    // Reclaim is complete only after the pending teardown succeeds.
     const teardownErrors = await cleanupEnvironment({
       environmentId: placement.environmentId,
-      ownerEpoch: placement.activeOwnerEpoch,
     });
     if (teardownErrors.length > 0) {
       await updateFailure(

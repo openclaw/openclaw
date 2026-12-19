@@ -1,6 +1,7 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeGooglePreviewModelId } from "@openclaw/model-catalog-core/provider-model-id-normalize";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { shouldSkipLiveProviderDrift } from "../agents/live-test-provider-drift.js";
 import { resolveBuiltInModelSuppressionFromManifest } from "../agents/model-suppression.js";
 import {
   createLiveTargetMatcher,
@@ -8,6 +9,7 @@ import {
 } from "../agents/test-helpers/live-target-matcher.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { ModelRegistry } from "../llm/model-registry.js";
+import { redactSecrets } from "../logging/redact.js";
 import {
   clampThinkingLevel,
   type Api,
@@ -16,8 +18,10 @@ import {
 } from "../plugin-sdk/llm.js";
 import { resolveEffectiveThinkingProfile } from "../plugins/provider-thinking.js";
 import type { ProviderDefaultThinkingPolicyContext } from "../plugins/provider-thinking.types.js";
+import { getRpcSource } from "../sessions/session-controller.rpc-sources.js";
+import { extractErrorHttpStatus } from "../shared/assistant-error-format.js";
+import type { GatewayClient } from "./client.js";
 
-/** Keeps strict provider proofs scoped to their admitted agent and child runs. */
 export function isolateLiveGatewayConfig(cfg: OpenClawConfig): OpenClawConfig {
   return {
     ...cfg,
@@ -25,8 +29,6 @@ export function isolateLiveGatewayConfig(cfg: OpenClawConfig): OpenClawConfig {
       ...cfg.gateway,
       controlUi: {
         ...cfg.gateway?.controlUi,
-        // Session-observer digests are independent utility-model traffic and can
-        // select the current candidate while a strict wire proof is active.
         sessionObserver: false,
       },
     },
@@ -251,7 +253,6 @@ export function resolveExplicitLiveModelCandidates(params: {
       selector.matchesProvider(model.provider) &&
       selector.matchesModel(model.provider, model.id)
     ) {
-      // Targeted metadata owns an identity even if an earlier selector enumerated it.
       resolved.set(modelKey(model), model);
       continue;
     }
@@ -283,4 +284,176 @@ export function resolveExplicitLiveModelCandidates(params: {
     );
   }
   return candidates;
+}
+
+export type GatewayLiveProbePhase =
+  | "session"
+  | "prompt"
+  | "ultra-handoff"
+  | "tool-read"
+  | "tool-exec"
+  | "image"
+  | "tool-only"
+  | "tool-only-followup"
+  | "refusal";
+
+function summarizeGatewayLiveFailure(error: unknown) {
+  const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  return {
+    classification:
+      shouldSkipLiveProviderDrift({
+        error: message,
+        allowAuth: true,
+        allowBilling: true,
+        allowModelNotFound: true,
+        allowProviderUnavailable: true,
+        allowRateLimit: true,
+        allowTimeout: true,
+      })?.reason ?? "unclassified",
+    explicitHttpStatus: extractErrorHttpStatus(message)?.code,
+  };
+}
+
+class GatewayLiveAgentWaitError extends Error {
+  constructor(
+    message: string,
+    override readonly cause: ReturnType<typeof summarizeGatewayLiveFailure> & {
+      providerStarted?: boolean;
+    },
+  ) {
+    super(message, { cause });
+  }
+}
+
+class GatewayLiveReadFailure extends Error {
+  constructor(
+    message: string,
+    readonly failedTools: { exec: number; wait: number; read: number; other: number },
+  ) {
+    super(message);
+  }
+}
+
+export function checkGatewayLiveRead(
+  context: string,
+  turn: readonly unknown[],
+  hasMarkers: (result: Record<string, unknown>) => boolean,
+): Error | undefined {
+  const results = turn.filter(isRecord).filter((msg) => msg.role === "toolResult");
+  if (results.some((msg) => msg.isError !== true && hasMarkers(msg))) {
+    return undefined;
+  }
+  const failed = results.filter((msg) => msg.isError === true);
+  const counts = { exec: 0, wait: 0, read: 0, other: 0 };
+  for (const { toolName } of failed) {
+    const name =
+      toolName === "exec" || toolName === "wait" || toolName === "read" ? toolName : "other";
+    counts[name]++;
+  }
+  return new GatewayLiveReadFailure(
+    `${context}: expected a successful tool result containing both file markers ` +
+      `(turn rows: ${turn.length}; tool results: ${results.length}; failed tool results: ${failed.length}; ` +
+      `exec=${counts.exec}, wait=${counts.wait}, read=${counts.read}, other=${counts.other})`,
+    counts,
+  );
+}
+
+export function formatGatewayLiveFailureDiagnostic(params: {
+  provider: string;
+  model: string;
+  phase: GatewayLiveProbePhase;
+  error: unknown;
+}): string {
+  const identifier = (value: string, limit: number) => {
+    const redacted = redactSecrets(value);
+    return redacted.length <= limit &&
+      /^[a-z0-9][a-z0-9._/-]*$/i.test(redacted) &&
+      !redacted.includes("//")
+      ? redacted
+      : "omitted";
+  };
+  return JSON.stringify({
+    provider: identifier(params.provider, 128),
+    model: identifier(params.model, 256),
+    phase: params.phase,
+    ...(params.error instanceof GatewayLiveReadFailure
+      ? { failedTools: params.error.failedTools }
+      : {}),
+    ...(params.error instanceof GatewayLiveAgentWaitError
+      ? params.error.cause
+      : summarizeGatewayLiveFailure(params.error)),
+  });
+}
+
+export function formatGatewayLiveAgentWaitFailure(params: {
+  context: string;
+  runId: string;
+  result: unknown;
+}): Error {
+  const result = isRecord(params.result) ? params.result : undefined;
+  const status = typeof result?.status === "string" ? result.status : "unknown";
+  const details = [
+    typeof result?.timeoutPhase === "string" ? `timeoutPhase=${result.timeoutPhase}` : undefined,
+    typeof result?.providerStarted === "boolean"
+      ? `providerStarted=${String(result.providerStarted)}`
+      : undefined,
+    typeof result?.stopReason === "string" ? `stopReason=${result.stopReason}` : undefined,
+    typeof result?.error === "string" ? `error=${result.error}` : undefined,
+  ].filter((value): value is string => Boolean(value));
+  return new GatewayLiveAgentWaitError(
+    `${params.context}: agent.wait ${status} for runId=${params.runId}${
+      details.length > 0 ? ` (${details.join(", ")})` : ""
+    }`,
+    {
+      ...summarizeGatewayLiveFailure(result?.error),
+      ...(typeof result?.providerStarted === "boolean"
+        ? { providerStarted: result.providerStarted }
+        : {}),
+    },
+  );
+}
+
+export function isGatewayAgentWaitCompletedWithoutReply(result: unknown): boolean {
+  const value = isRecord(result) ? result : undefined;
+  return (
+    value?.status === "error" &&
+    typeof value.error === "string" &&
+    value.error.trim().toLowerCase() === "completed"
+  );
+}
+
+export async function waitForGatewayAgentRun(params: {
+  client: {
+    request: (
+      ...args: Parameters<GatewayClient["request"]>
+    ) => ReturnType<GatewayClient["request"]>;
+  };
+  runId: string;
+  context: string;
+  timeoutMs: number;
+  allowCompletedWithoutReply?: boolean;
+}): Promise<void> {
+  const timeoutMs = params.timeoutMs;
+  await getRpcSource(params.runId)?.input.settlement.promise;
+  const result = await params.client.request(
+    "agent.wait",
+    {
+      runId: params.runId,
+      timeoutMs,
+    },
+    {
+      timeoutMs: timeoutMs + 5_000,
+    },
+  );
+  if (
+    (isRecord(result) && result.status === "ok") ||
+    (params.allowCompletedWithoutReply && isGatewayAgentWaitCompletedWithoutReply(result))
+  ) {
+    return;
+  }
+  throw formatGatewayLiveAgentWaitFailure({
+    context: params.context,
+    runId: params.runId,
+    result,
+  });
 }

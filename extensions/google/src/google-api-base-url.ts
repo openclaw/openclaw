@@ -1,4 +1,3 @@
-// Lightweight Google API URL normalization shared by provider contract surfaces.
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 export const DEFAULT_GOOGLE_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
@@ -13,7 +12,6 @@ function isGoogleGenerativeAiUrl(url: URL): boolean {
   );
 }
 
-/** Exact official AI Studio request root eligible for native provider behavior. */
 export function isOfficialGoogleAiStudioBaseUrl(baseUrl?: string | null): boolean {
   const raw = normalizeOptionalString(baseUrl) ?? DEFAULT_GOOGLE_API_BASE_URL;
   const url = URL.parse(raw);
@@ -37,6 +35,23 @@ export function isGoogleVertexHostname(hostname: string): boolean {
     normalized.endsWith(GOOGLE_VERTEX_REGION_HOST_SUFFIX) ||
     GOOGLE_VERTEX_MULTI_REGION_HOSTS.has(normalized)
   );
+}
+
+export function resolveGoogleVertexBaseUrlLocation(baseUrl?: string | null): string | undefined {
+  const raw = normalizeOptionalString(baseUrl);
+  if (!raw || raw.includes("{location}")) {
+    return undefined;
+  }
+  const url = URL.parse(raw);
+  if (!url || !isGoogleVertexHostname(url.hostname)) {
+    return undefined;
+  }
+  if (url.hostname === GOOGLE_VERTEX_HOST) {
+    return "global";
+  }
+  return GOOGLE_VERTEX_MULTI_REGION_HOSTS.has(url.hostname)
+    ? url.hostname.split(".")[1]
+    : url.hostname.slice(0, -GOOGLE_VERTEX_REGION_HOST_SUFFIX.length);
 }
 
 export function isGoogleVertexBaseUrl(baseUrl?: string | null): boolean {
@@ -85,4 +100,19 @@ export function normalizeGoogleGenerativeAiBaseUrl(baseUrl?: string): string | u
   }
 
   return normalized;
+}
+
+export function resolveGoogleGenerativeAiSdkHttpOptions(baseUrl?: string): {
+  baseUrl?: string;
+  apiVersion: string;
+} {
+  const normalized = normalizeGoogleGenerativeAiBaseUrl(baseUrl);
+  if (!normalized) {
+    return { apiVersion: "v1beta" };
+  }
+  const path = URL.parse(normalized)?.pathname ?? normalized;
+  return {
+    baseUrl: normalized,
+    apiVersion: /(?:^|\/)v\d+(?:(?:alpha|beta)\d*)?(?:\/|$)/i.test(path) ? "" : "v1beta",
+  };
 }

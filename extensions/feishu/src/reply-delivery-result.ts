@@ -12,7 +12,9 @@ export type FeishuReplyDeliverySource = {
 
 export type FeishuReplyDeliveryResult = NonNullable<
   Parameters<typeof createAcceptedChannelDeliveryResult>[0]["deliveryResults"]
->[number];
+>[number] & {
+  finalTextAccepted?: boolean;
+};
 
 export type FeishuReplyDeliveryResultWithFinalization = FeishuReplyDeliveryResult & {
   finalization: Promise<FeishuReplyDeliveryResult>;
@@ -54,7 +56,6 @@ function hasProviderIdentity(
   );
 }
 
-/** Normalizes every physical Lark send behind one logical reply payload. */
 export function createFeishuReplyDeliveryResult(params: {
   results?: readonly (FeishuReplyDeliverySource | null | undefined)[];
   visibleReplySent: boolean;
@@ -75,7 +76,6 @@ export function createFeishuReplyDeliveryResult(params: {
   });
 }
 
-/** Preserves the first result's provider identity while retaining supplemental ids. */
 export function mergeFeishuReplyDeliveryResults(
   results: readonly FeishuReplyDeliveryResult[],
   content?: string,
@@ -91,7 +91,6 @@ export function mergeFeishuReplyDeliveryResults(
   });
 }
 
-/** Keeps a failed outcome while exposing the provider-visible subset to core lifecycle hooks. */
 export function createFeishuPartialReplyDeliveryError(
   cause: unknown,
   result: FeishuReplyDeliveryResult,

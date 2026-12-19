@@ -1,6 +1,10 @@
 import type { Virtualizer } from "@tanstack/virtual-core";
-import { CHAT_TRANSCRIPT_END_THRESHOLD_PX } from "../scroll.ts";
+import { scheduleLayout } from "../../../lib/layout-frame.ts";
 import { maxTranscriptScrollOffset } from "./chat-transcript-geometry.ts";
+import {
+  CHAT_TRANSCRIPT_END_THRESHOLD_PX,
+  writeTranscriptScroll,
+} from "./chat-transcript-scroll-events.ts";
 import {
   CHAT_TRANSCRIPT_SCROLL_RESTORE_STABLE_FRAMES,
   CHAT_TRANSCRIPT_ZERO_MAX_SETTLE_FRAMES,
@@ -14,7 +18,6 @@ export type TranscriptScrollRestoreHost = {
   getRowCount(): number;
   readonly virtualizer: Pick<Virtualizer<HTMLDivElement, HTMLElement>, "scrollToOffset">;
   isConnected(): boolean;
-  pendingScrollFrame: number | null;
   onReaderScroll(): void;
 };
 
@@ -28,16 +31,12 @@ export function applyPendingScrollOffset(owner: TranscriptScrollRestoreHost): vo
     return;
   }
   const maxOffset = maxTranscriptScrollOffset(owner.getScrollElement());
-  if (maxOffset === null) {
+  if (maxOffset === null || (maxOffset === 0 && pending.offset > 0)) {
     pending.observedMaxOffset = undefined;
     pending.stableFrames = 0;
-    pending.zeroMaxFrames = 0;
-    return;
-  }
-  if (maxOffset === 0 && pending.offset > 0) {
-    pending.observedMaxOffset = undefined;
-    pending.stableFrames = 0;
-    if (owner.isContentReady()) {
+    if (maxOffset === null) {
+      pending.zeroMaxFrames = 0;
+    } else if (owner.isContentReady()) {
       if (pending.zeroMaxFrames >= CHAT_TRANSCRIPT_ZERO_MAX_SETTLE_FRAMES) {
         settlePendingScroll(owner, 0);
       } else {
@@ -60,7 +59,7 @@ export function applyPendingScrollOffset(owner: TranscriptScrollRestoreHost): vo
   const targetOffset = Math.min(pending.offset, maxOffset);
   const element = owner.getScrollElement();
   if (element) {
-    element.scrollTop = targetOffset;
+    writeTranscriptScroll(element, targetOffset);
   }
   owner.virtualizer.scrollToOffset(targetOffset);
   const currentOffset = owner.getScrollElement()?.scrollTop;
@@ -72,11 +71,10 @@ export function applyPendingScrollOffset(owner: TranscriptScrollRestoreHost): vo
 }
 
 function schedulePendingScrollRetry(owner: TranscriptScrollRestoreHost): void {
-  if (!owner.isConnected() || owner.pendingScrollFrame !== null) {
+  if (!owner.isConnected()) {
     return;
   }
-  owner.pendingScrollFrame = requestAnimationFrame(() => {
-    owner.pendingScrollFrame = null;
+  scheduleLayout(owner, () => {
     const pending = owner.offsetState.pendingScrollOffset;
     if (owner.isConnected() && pending) {
       const maxOffset = maxTranscriptScrollOffset(owner.getScrollElement());
@@ -90,7 +88,6 @@ function schedulePendingScrollRetry(owner: TranscriptScrollRestoreHost): void {
       ) {
         pending.stableFrames += 1;
       }
-      // Geometry notifications and settled reader policy own their renders.
       applyPendingScrollOffset(owner);
     }
   });
@@ -110,6 +107,5 @@ function settlePendingScroll(owner: TranscriptScrollRestoreHost, scrollTop: numb
         ? owner.isContentReady() && owner.getRowCount() === 0
         : maxScrollTop - scrollTop <= CHAT_TRANSCRIPT_END_THRESHOLD_PX,
   });
-  // Publish the restored reader before queued hydration/resize follow runs.
   owner.onReaderScroll();
 }

@@ -4,6 +4,42 @@ import OpenClawProtocol
 struct GatewayConnectFailureBackoff {
     private var milliseconds: Double = 500
     private var retryNotBefore: ContinuousClock.Instant?
+    var recoveringFromKeepalive = false
+    private var normalChallengeDeadline: ContinuousClock.Instant?
+    private var silentChallengeRetryAt: ContinuousClock.Instant?
+
+    func canBorrowCooldown(
+        challengeSeconds: Double,
+        handshakeSeconds: Double,
+        pendingDeviceTokenRetry: Bool = false) -> Bool
+    {
+        !pendingDeviceTokenRetry && self.recoveringFromKeepalive && handshakeSeconds > challengeSeconds &&
+            self.milliseconds / 1000 >= handshakeSeconds
+    }
+
+    func isBorrowingCooldown(now: ContinuousClock.Instant = .now) -> Bool {
+        guard let normalChallengeDeadline, self.silentChallengeRetryAt != nil else { return false }
+        return now >= normalChallengeDeadline
+    }
+
+    mutating func beginChallenge(
+        timeoutSeconds: Double,
+        handshakeTimeoutSeconds: Double,
+        allowBorrowing: Bool = true,
+        now: ContinuousClock.Instant = .now) -> Double
+    {
+        guard allowBorrowing,
+              self.canBorrowCooldown(challengeSeconds: timeoutSeconds, handshakeSeconds: handshakeTimeoutSeconds)
+        else { return timeoutSeconds }
+        let delaySeconds = self.milliseconds / 1000
+        self.normalChallengeDeadline = now.advanced(by: .seconds(timeoutSeconds))
+        self.silentChallengeRetryAt = now.advanced(by: .seconds(timeoutSeconds + delaySeconds))
+        return handshakeTimeoutSeconds
+    }
+
+    mutating func receivedChallenge(now: ContinuousClock.Instant = .now) {
+        if let normalChallengeDeadline, now <= normalChallengeDeadline { self.silentChallengeRetryAt = nil }
+    }
 
     var deadline: ContinuousClock.Instant? {
         self.retryNotBefore
@@ -18,26 +54,50 @@ struct GatewayConnectFailureBackoff {
     mutating func record(
         error: Error,
         pendingDeviceTokenRetry: Bool,
-        supportedProtocols: ClosedRange<Int>)
+        supportedProtocols: ClosedRange<Int>,
+        now: ContinuousClock.Instant = .now)
     {
+        let silentChallengeRetryAt = self.silentChallengeRetryAt
+        self.silentChallengeRetryAt = nil
+        self.normalChallengeDeadline = nil
         guard !Self.isCancellation(error) else { return }
         if let rejection = error as? GatewayConnectAuthError,
            rejection.isProtocolMismatch(supportedProtocols: supportedProtocols)
         {
-            // A subsequent setup probe must receive the rejection, not time out
-            // behind a transport backoff left by an incompatible handshake.
             self.reset()
             return
         }
         let delayMs = pendingDeviceTokenRetry ? min(self.milliseconds, 250) : self.milliseconds
-        let clock = ContinuousClock()
-        self.retryNotBefore = clock.now.advanced(by: .milliseconds(Int64(delayMs.rounded(.up))))
+        let normalRetry = now.advanced(by: .milliseconds(Int64(delayMs.rounded(.up))))
+        if let silentChallengeRetryAt, !pendingDeviceTokenRetry, Self.isTransportLoss(error as NSError) {
+            self.retryNotBefore = min(normalRetry, max(now.advanced(by: .milliseconds(500)), silentChallengeRetryAt))
+        } else {
+            self.retryNotBefore = normalRetry
+        }
         self.milliseconds = min(self.milliseconds * 2, 30000)
     }
 
     mutating func reset() {
-        self.milliseconds = 500
-        self.retryNotBefore = nil
+        self = Self()
+    }
+
+    mutating func resetDelay() {
+        let recoveringFromKeepalive = self.recoveringFromKeepalive
+        self = Self()
+        self.recoveringFromKeepalive = recoveringFromKeepalive
+    }
+
+    private static func isTransportLoss(_ error: NSError) -> Bool {
+        if error.domain == NSPOSIXErrorDomain {
+            return error.code == Int(POSIXErrorCode.ECONNRESET.rawValue) ||
+                error.code == Int(POSIXErrorCode.ENOTCONN.rawValue)
+        }
+        guard error.domain == NSURLErrorDomain else { return false }
+        switch URLError.Code(rawValue: error.code) {
+        case .timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost,
+             .cannotFindHost, .dnsLookupFailed: return true
+        default: return false
+        }
     }
 
     private static func isCancellation(_ error: Error) -> Bool {
@@ -50,7 +110,6 @@ struct GatewayConnectFailureBackoff {
 
 extension GatewayChannelActor {
     nonisolated static func minimumProtocolVersion(role: String, clientMode: String) -> Int {
-        // Node RPC frames stayed compatible across v3/v4. Operator chat surfaces require v4.
         if role == "node", clientMode == "node" {
             return GATEWAY_MIN_NODE_PROTOCOL_VERSION
         }
@@ -59,18 +118,28 @@ extension GatewayChannelActor {
 
     func waitForConnectFailureBackoff() async throws {
         guard let deadline = self.connectFailureBackoff.deadline else { return }
-        // Delay inside the shared connect attempt so callers coalesce before a
-        // socket is created instead of starting independent retry bursts.
-        #if DEBUG
-        if let testConnectFailureBackoffWaitHandler {
-            try await testConnectFailureBackoffWaitHandler()
-            self.connectFailureBackoff.clear(deadline: deadline)
-            return
+        let wait = Task {
+            #if DEBUG
+            if let testConnectFailureBackoffWaitHandler = self.testConnectFailureBackoffWaitHandler {
+                try await testConnectFailureBackoffWaitHandler()
+                return
+            }
+            #endif
+            let clock = ContinuousClock()
+            if clock.now < deadline {
+                #if DEBUG
+                try await self.testRecoverySleep(clock.now.duration(to: deadline))
+                #else
+                try await clock.sleep(until: deadline)
+                #endif
+            }
         }
-        #endif
-        let clock = ContinuousClock()
-        if clock.now < deadline {
-            try await clock.sleep(until: deadline)
+        self.connectFailureBackoffWaitTask = wait
+        defer { self.connectFailureBackoffWaitTask = nil }
+        do {
+            try await withTaskCancellationHandler { try await wait.value } onCancel: { wait.cancel() }
+        } catch is CancellationError {
+            try Task.checkCancellation()
         }
         self.connectFailureBackoff.clear(deadline: deadline)
     }

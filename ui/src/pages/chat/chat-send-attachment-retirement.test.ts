@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createRequireRecord } from "../../../../test/helpers/record.js";
 import { extractText } from "../../lib/chat/message-extract.ts";
+import * as payloadRead from "../../lib/chat/outbox-payload-read.runtime.ts";
 import * as outboxPayloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
+import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
@@ -13,18 +15,19 @@ import {
   createDeliveryAttachmentBatch,
   reloadChatDocumentStorage,
 } from "./chat-delivery-attachments.test-support.ts";
+import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost, makeRequestMock } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { admitHostQueueItems, idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
+import { applyChatPendingInputs } from "./chat-pending-inputs.ts";
+import { keepVolatileQueuedMessage } from "./chat-queue.ts";
 import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import * as chatSendSupport from "./chat-send-support.ts";
-import { handlePageGatewayEvent } from "./chat-state-events.ts";
+import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
-import {
-  listStoredChatOutboxes,
-  loadChatComposerSnapshot,
-  updateStoredChatComposerQueueItem,
-} from "./composer-persistence.ts";
+import { loadChatComposerState } from "./composer-draft-storage.ts";
+import { updateStoredChatComposerQueueItems } from "./composer-queue-persistence.ts";
 import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
 import { adoptStartedChatRun } from "./run-lifecycle.ts";
 import { cacheChatSessionSnapshot, readChatMessagesFromCache } from "./session-message-cache.ts";
@@ -33,19 +36,6 @@ type DeliveredTurnRetirement = Awaited<
   ReturnType<typeof chatSendSupport.retireDeliveredQueuedUserTurn>
 >;
 const requireRecord = createRequireRecord("object", "expected-label");
-
-function idleChatHistory(sessionKey: string) {
-  return {
-    messages: [],
-    sessionInfo: {
-      key: sessionKey,
-      kind: "direct",
-      updatedAt: null,
-      hasActiveRun: false,
-      status: "done",
-    },
-  };
-}
 
 beforeEach(() => {
   installOutboxBrowserStorage();
@@ -70,6 +60,130 @@ function deliveredAttachmentUrls(message: unknown): unknown[] {
   );
 }
 
+it.each(["visible", "inactive"])(
+  "pins attachment bytes before ACK retires the %s outbox",
+  async (view) => {
+    const { attachments, dataUrls } = createDeliveryAttachmentBatch();
+    const sessionKey = "agent:main:ack-attachments";
+    const started = createDeferred<string>();
+    const acknowledgment = createDeferred<unknown>();
+    const source = makeChatHost({
+      sessionKey,
+      chatMessage: "Keep the accepted attachments",
+      chatAttachments: attachments.map((attachment, index) => ({
+        ...attachment,
+        previewUrl: `blob:ack-preview-${index}`,
+      })),
+      requestHandlers: {
+        "chat.send": (params: unknown) => {
+          started.resolve(String(requireRecord(params, "attachment ACK").idempotencyKey));
+          return acknowledgment.promise;
+        },
+      },
+    });
+    source.chatMessagesBySession = new Map();
+    const stop = chatOutboxOwner(source).subscribe(source);
+    const sending = handleSendChat(source);
+    try {
+      const runId = await started.promise;
+      expect(listStoredChatOutboxes(source)).toHaveLength(1);
+      if (view === "inactive") {
+        cacheChatSessionSnapshot(
+          source.chatMessagesBySession,
+          source,
+          { sessionKey },
+          {
+            messages: [],
+            sessionId: "ack-attachment-session",
+            pagination: { hasMore: false, completeSnapshot: true },
+          },
+        );
+        source.sessionKey = "agent:main:other";
+      }
+      acknowledgment.resolve({ runId, status: "started" });
+      await sending;
+      expect(listStoredChatOutboxes(source)).toEqual([]);
+      const messages =
+        view === "visible"
+          ? source.chatMessages
+          : readChatMessagesFromCache(source.chatMessagesBySession, source, { sessionKey });
+      expect(messages.map(extractText)).toContain("Keep the accepted attachments");
+      expect(deliveredAttachmentUrls(messages[0])).toEqual(dataUrls);
+      reloadChatDocumentStorage(attachments);
+      expect(deliveredAttachmentUrls(messages[0])).toEqual(dataUrls);
+    } finally {
+      acknowledgment.resolve({ status: "started" });
+      await sending;
+      stop();
+    }
+  },
+);
+
+it.each(
+  ["durable", "memory"].flatMap((storageMode) =>
+    [false, true].map((committed) => ({ storageMode, committed })),
+  ),
+)(
+  "reconciles $storageMode duplicate ACK display only with a committed input receipt ($committed)",
+  async ({ storageMode, committed }) => {
+    const sessionKey = "agent:main:replayed";
+    const sessionId = "replayed-session";
+    const runId = "replayed-input";
+    const prompt = "Already submitted input";
+    const reply = {
+      role: "assistant",
+      content: "Latest visible reply",
+      __openclaw: { id: "latest", seq: 605 },
+    };
+    const queued = {
+      id: "replayed-outbox",
+      text: prompt,
+      createdAt: 1,
+      sessionKey,
+      sessionId,
+      sendRunId: runId,
+      sendAttempts: 1,
+      sendState: "waiting-reconnect" as const,
+    };
+    const host = makeChatHost({
+      sessionKey,
+      currentSessionId: sessionId,
+      chatMessages: [reply],
+      chatHistoryPagination: { hasMore: true, nextOffset: 80, totalMessages: 605 },
+      chatQueue: storageMode === "durable" ? [queued] : [],
+      requestHandlers: {
+        "chat.send": { runId, status: "ok", ...(committed ? { messageSeq: 489 } : {}) },
+        "chat.history": {
+          sessionId,
+          messages: [reply],
+          hasMore: true,
+          nextOffset: 80,
+          totalMessages: 605,
+          sessionInfo: { key: sessionKey, sessionId, hasActiveRun: false, status: "done" },
+        },
+      },
+    });
+    if (storageMode === "durable") {
+      admitHostQueueItems(host);
+    } else {
+      keepVolatileQueuedMessage(host, sessionKey, queued, undefined, { retryable: true });
+    }
+    const stop = chatOutboxOwner(host).subscribe(host);
+    try {
+      await resumeStoredChatOutboxes(host);
+      await loadChatHistory(host);
+      expect(listStoredChatOutboxes(host)).toEqual([]);
+      expect(host.chatMessages.map(extractText).filter((text) => text === prompt)).toHaveLength(
+        committed ? 0 : 1,
+      );
+      expect(host.chatMessages.map(extractText)).toContain("Latest visible reply");
+      expect(host.request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
+    } finally {
+      stop();
+    }
+  },
+);
+
 describe("chat attachment terminal retirement", () => {
   it.each([
     "live",
@@ -79,7 +193,7 @@ describe("chat attachment terminal retirement", () => {
     "new-run",
     "consumed-before-read",
     "consumed-after-read",
-  ])("pins terminal attachment turns to durable data across split panes (%s)", async (handoff) => {
+  ])("pins lost-ACK attachment turns to durable data across split panes (%s)", async (handoff) => {
     const consumesDuringHydration = handoff.startsWith("consumed-");
     const { attachments, dataUrls } = createDeliveryAttachmentBatch();
     const sessionKey = "agent:main:visible";
@@ -99,10 +213,9 @@ describe("chat attachment terminal retirement", () => {
           : holdHistory
             ? history.promise
             : idleChatHistory(sessionKey),
-      "chat.send": (params: unknown) => ({
-        runId: requireRecord(params, "terminal attachment send").idempotencyKey,
-        status: "started",
-      }),
+      "chat.send": () => {
+        throw new Error("Gateway disconnected before acknowledgment");
+      },
     });
     const presentedAttachments =
       handoff === "live"
@@ -119,18 +232,21 @@ describe("chat attachment terminal retirement", () => {
     let stopVisible = () => {};
     let stopInactive = () => {};
     const hydration = createDeferred();
-    const pendingReads: Array<ReturnType<typeof outboxPayloadStore.readOutboxPayload>> = [];
-    const completedReads: Array<ReturnType<typeof outboxPayloadStore.readOutboxPayload>> = [];
+    const pendingReads: Array<ReturnType<typeof payloadRead.readOutboxPayload>> = [];
+    const completedReads: Array<ReturnType<typeof payloadRead.readOutboxPayload>> = [];
     const pendingRetirements: Promise<DeliveredTurnRetirement>[] = [];
     try {
       await handleSendChat(source);
       holdHistory = true;
       const item = expectDefined(
-        loadChatComposerSnapshot(source, sessionKey)?.queue[0],
+        loadChatComposerState(source, sessionKey).snapshot?.queue[0],
         "Blob-backed terminal send",
       );
       expect(item.attachmentPayload).toBeDefined();
-      expect(item.attachments?.map(getChatAttachmentDataUrl)).toEqual([null, null]);
+      expect(item.attachments?.map((attachment) => attachment.dataUrl)).toEqual([
+        undefined,
+        undefined,
+      ]);
       if (handoff !== "live") {
         stopSource();
         reloadChatDocumentStorage(attachments);
@@ -157,7 +273,6 @@ describe("chat attachment terminal retirement", () => {
           chatMessagesBySession: new Map(),
           connectionEpoch: 1,
           pendingSessionMessageReloadSessionKey: null,
-          requestUpdate: vi.fn(),
         });
       }
       cacheChatSessionSnapshot(
@@ -170,18 +285,16 @@ describe("chat attachment terminal retirement", () => {
           sessionId: "cached-session",
         },
       );
-      const readPayload = outboxPayloadStore.readOutboxPayload;
-      const read = vi
-        .spyOn(outboxPayloadStore, "readOutboxPayload")
-        .mockImplementation((...args) => {
-          const completed = handoff === "consumed-after-read" ? readPayload(...args) : null;
-          if (completed) {
-            completedReads.push(completed);
-          }
-          const pending = hydration.promise.then(() => completed ?? readPayload(...args));
-          pendingReads.push(pending);
-          return pending;
-        });
+      const readPayload = payloadRead.readOutboxPayload;
+      const read = vi.spyOn(payloadRead, "readOutboxPayload").mockImplementation((...args) => {
+        const completed = handoff === "consumed-after-read" ? readPayload(...args) : null;
+        if (completed) {
+          completedReads.push(completed);
+        }
+        const pending = hydration.promise.then(() => completed ?? readPayload(...args));
+        pendingReads.push(pending);
+        return pending;
+      });
       if (handoff !== "live") {
         stopVisible = chatOutboxOwner(visible).subscribe(visible);
         expect(visible.chatQueue[0]?.attachments?.map(getChatAttachmentDataUrl)).toEqual([
@@ -221,7 +334,6 @@ describe("chat attachment terminal retirement", () => {
       expect(handlePageGatewayEvent(inactive as ChatPageHost, event)).toBeUndefined();
       expect(handlePageGatewayEvent(visible as ChatPageHost, event)).toBeUndefined();
       expect(retirementOwner).toHaveBeenCalledTimes(2);
-      // Dispatch registers its finish callback before this test observes owner completion.
       for (const result of retirementOwner.mock.results) {
         if (result.type !== "return") {
           throw new Error("Expected the real retirement owner to return normally");
@@ -229,13 +341,13 @@ describe("chat attachment terminal retirement", () => {
         pendingRetirements.push(Promise.resolve(result.value));
       }
       if (handoff === "live") {
-        // Both panes pin display bytes; the durable payload still awaits consumption.
         expect(retirementOwner).toHaveNthReturnedWith(1, "retained");
         expect(retirementOwner).toHaveNthReturnedWith(2, "retained");
         expect(read).not.toHaveBeenCalled();
       } else {
         await waitForFast(() => expect(read).toHaveBeenCalled());
         expect(listStoredChatOutboxes(visible)[0]?.queue[0]?.id).toBe(item.id);
+        await vi.dynamicImportSettled();
         expect(cleanup).not.toHaveBeenCalled();
       }
       const credential =
@@ -244,35 +356,46 @@ describe("chat attachment terminal retirement", () => {
           : null;
       if (handoff === "new-attempt") {
         expect(
-          updateStoredChatComposerQueueItem(
+          updateStoredChatComposerQueueItems(
             visible,
             sessionKey,
-            item,
-            {
-              ...item,
-              sendRunId: "replacement-attempt",
-              sendAttempts: 2,
-            },
+            [
+              {
+                expected: item,
+                next: {
+                  ...item,
+                  sendRunId: "replacement-attempt",
+                  sendAttempts: 2,
+                },
+              },
+            ],
             item.agentId,
           ),
-        ).toBe(true);
+        ).toBe("committed");
       }
       if (handoff === "new-run") {
         adoptStartedChatRun(visible, "newer-run", Date.now());
         visible.chatStream = "newer run is still streaming";
       }
       if (consumesDuringHydration) {
-        // The canonical input receipt can retire local retry bytes while
-        // the earlier terminal is still waiting for its Blob handoff.
         for (const result of await Promise.all(completedReads)) {
           expect(result.status).toBe("ready");
         }
         consumedRunId = item.sendRunId;
-        await resumeStoredChatOutboxes(visible);
+        applyChatPendingInputs(
+          visible,
+          { items: [], total: 0 },
+          {
+            receipts: [
+              { runId: item.sendRunId!, state: "consumed", consumedByEventId: "attachment-user" },
+            ],
+          },
+        );
         expect(listStoredChatOutboxes(visible)).toStrictEqual([]);
       }
       hydration.resolve();
       await Promise.all(pendingRetirements);
+      await vi.dynamicImportSettled();
       credential?.mockRestore();
       if (consumesDuringHydration) {
         expect(visible.chatRunId).toBeNull();
@@ -283,7 +406,7 @@ describe("chat attachment terminal retirement", () => {
       }
       if (handoff === "new-credentials" || handoff === "new-attempt") {
         expect(cleanup).not.toHaveBeenCalled();
-        expect(loadChatComposerSnapshot(visible, sessionKey)?.queue[0]).toMatchObject({
+        expect(loadChatComposerState(visible, sessionKey).snapshot?.queue[0]).toMatchObject({
           id: item.id,
           attachmentPayload: item.attachmentPayload,
           sendRunId: handoff === "new-attempt" ? "replacement-attempt" : item.sendRunId,
@@ -315,9 +438,10 @@ describe("chat attachment terminal retirement", () => {
 
       consumedRunId = item.sendRunId;
       history.resolve(consumedHistory());
-      await resumeStoredChatOutboxes(visible);
+      await loadChatHistory(visible);
 
       expect(listStoredChatOutboxes(visible)).toStrictEqual([]);
+      await vi.dynamicImportSettled();
       expect(cleanup).toHaveBeenCalledWith([item.attachmentPayload]);
       expect(request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
     } finally {

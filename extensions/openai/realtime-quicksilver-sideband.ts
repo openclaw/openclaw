@@ -1,4 +1,5 @@
 import { sleepWithAbort, toErrorObject } from "openclaw/plugin-sdk/realtime-voice-provider";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { RawData } from "ws";
 import type { OpenAIRealtimeHost } from "./realtime-host.js";
 import type {
@@ -90,8 +91,7 @@ function waitForSocketOpen(params: {
     const timeout = setTimeout(
       () => finish(new Error("GPT-Live sideband connection timed out")),
       SIDEBAND_CONNECT_TIMEOUT_MS,
-    );
-    timeout.unref?.();
+    ).unref();
     params.socket.once("open", onOpen);
     params.socket.on("error", onError);
     params.socket.on("close", onClose);
@@ -157,16 +157,10 @@ export async function connectOpenAIQuicksilverSideband(
     } catch (error) {
       lastError = error;
       socket.off("message", bufferFrame);
-      // waitForSocketOpen already detached its error listener, and closing a still
-      // CONNECTING ws emits `error` asynchronously. Without a listener that is an
-      // unhandled EventEmitter error, which is fatal to the Gateway process, so keep
-      // this swallow attached for the discarded socket's lifetime.
       socket.on("error", () => {});
       try {
         socket.close(1000, "retrying sideband");
-      } catch {
-        // Failed startup sockets are already unusable.
-      }
+      } catch {}
       if (params.signal.aborted) {
         throw params.signal.reason;
       }
@@ -187,7 +181,6 @@ export async function connectOpenAIQuicksilverSideband(
   throw lastError;
 }
 
-/** Default transport loading belongs to live connection admission, not cold catalogs. */
 export async function loadOpenAIQuicksilverMediaSocketFactory(
   signal: AbortSignal,
 ): Promise<QuicksilverMediaSocketFactory> {
@@ -206,24 +199,9 @@ export function waitForOpenAIQuicksilverConnectStep<T>(
   promise: Promise<T>,
   signal: AbortSignal,
 ): Promise<T> {
-  if (signal.aborted) {
-    return Promise.reject(openAIQuicksilverConnectAbortError(signal));
-  }
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => {
-      signal.removeEventListener("abort", onAbort);
-      reject(openAIQuicksilverConnectAbortError(signal));
-    };
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(
-      (value) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(value);
-      },
-      (error: unknown) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(toErrorObject(error, "OpenAI GPT-Live gateway relay failed"));
-      },
-    );
-  });
+  return racePromiseWithAbortSignal(promise, signal, openAIQuicksilverConnectAbortError).catch(
+    (error: unknown) => {
+      throw toErrorObject(error, "OpenAI GPT-Live gateway relay failed");
+    },
+  );
 }

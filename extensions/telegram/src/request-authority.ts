@@ -8,14 +8,9 @@ type RequestAuthority = { [requestAuthority]?: () => void };
 type TelegramClientFetch = NonNullable<ApiClientOptions["fetch"]>;
 type RequestInitWithDispatcher = RequestInit & { dispatcher?: Dispatcher };
 
-/** Distinguish a local rejection from a network error wrapped by grammY. */
 class TelegramRequestAuthorityError extends Error {
-  readonly originalError: unknown;
-
-  constructor(error: unknown) {
+  constructor(readonly originalError: unknown) {
     super("Telegram request authority rejected");
-    // Network classifiers must not treat the owner's rejection as a transport cause.
-    this.originalError = error;
   }
 }
 
@@ -35,7 +30,6 @@ export function assertTelegramRequestAuthority(assertCurrent: (() => void) | und
   }
 }
 
-/** Keep the selected transport and guard every request, including Undici's HTTP 421 retry. */
 export function bindTelegramTransportAuthority(
   fetchImpl: typeof fetch,
   assertCurrent: (() => void) | undefined,
@@ -81,7 +75,6 @@ export function bindTelegramTransportAuthority(
                 ? toErrorObject(error, "Telegram dispatch failed")
                 : (findTelegramRequestAuthorityError(error) ??
                   new TelegramRequestAuthorityError(error));
-              // Fetch owns rejection and unread upload cleanup before dispatch starts.
               controller.abort(refusal);
             });
           return true;
@@ -93,13 +86,11 @@ export function bindTelegramTransportAuthority(
       return fetchImpl(input, requestInit);
     };
     return (dispatcher ? effect.run(request) : effect.initiate(request)).catch((error: unknown) => {
-      // Restore our rejection before transport or grammY classifies the fetch error.
       throw findTelegramRequestAuthorityError(error) ?? error;
     });
   };
 }
 
-/** Keep operation authority off the shared client's cached fetch options. */
 export function bindTelegramRequestAuthority(
   fetchImpl: TelegramClientFetch,
   assertCurrent: () => void,
@@ -120,7 +111,6 @@ export function getTelegramRequestAuthority(init: object | undefined): (() => vo
   return (init as RequestAuthority | undefined)?.[requestAuthority];
 }
 
-/** The private callback travels between our retry layers, never to the HTTP client. */
 export function withoutTelegramRequestAuthority<T extends object>(
   init: T | undefined,
 ): T | undefined {

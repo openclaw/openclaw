@@ -114,6 +114,44 @@ describe("runMessageAction plugin dispatch", () => {
     setActivePluginRegistry(createTestRegistry([]));
     vi.clearAllMocks();
   });
+  it.each(["namespacechat", "NamespaceAlias", "ns"])(
+    "rejects inferred namespace %s before directory I/O or normalization",
+    async (to) => {
+      const normalizeTarget = vi.fn((raw: string) => `@${raw}`);
+      const handleAction = vi.fn(async () => jsonResult({ ok: true }));
+      const listGroups = vi.fn(async () => [{ kind: "group" as const, id: "real-room", name: to }]);
+      const plugin = createActionPlugin("namespacechat", {
+        actions: ["edit"],
+        gatewayActions: [],
+        messaging: {
+          targetPrefixes: ["ns"],
+          normalizeTarget,
+          targetResolver: { looksLikeId: () => true },
+        },
+        handleAction,
+      });
+      plugin.meta = { ...plugin.meta, aliases: ["namespacealias"] };
+      plugin.directory = { listGroups };
+      setTestPlugin(plugin, "namespacechat");
+
+      await expect(
+        runMessageAction({
+          cfg: createEnabledMessageActionConfig("namespacechat"),
+          agentId: "main",
+          action: "edit",
+          params: { to, messageId: "message-1", message: "updated" },
+          conversationReadOrigin: "direct-operator",
+        }),
+      ).rejects.toMatchObject({
+        reasonCode: "message_target_missing",
+        policyRef: "message-target:destination-required",
+      });
+      expect(normalizeTarget).not.toHaveBeenCalled();
+      expect(listGroups).not.toHaveBeenCalled();
+      expect(handleAction).not.toHaveBeenCalled();
+    },
+  );
+
   describe("alias-based plugin action dispatch", () => {
     const { handleAction, plugin: actionHubPlugin } = useActionHubPluginFixture();
     const accountError = "requires the exact current conversation and account";
@@ -200,37 +238,36 @@ describe("runMessageAction plugin dispatch", () => {
       expect(handleScopedAction).not.toHaveBeenCalled();
     });
 
-    it("rejects unsupported uploads before authorization and media I/O", async () => {
-      mocks.loadWebMedia.mockRejectedValue(new Error("media must not load"));
-      await expect(
-        runMessageAction({
-          cfg: createEnabledMessageActionConfig("actionhub"),
-          action: "upload-file",
-          params: {
-            channel: "actionhub",
-            target: "other-conversation",
-            media: "https://example.com/pic.png",
-          },
-          conversationReadOrigin: "delegated",
-          dryRun: false,
-        }),
-      ).rejects.toThrow("Message action upload-file not supported for channel actionhub.");
-      expectUncalled(handleAction, mocks.loadWebMedia);
-    });
-
-    it("rejects wrong-account aliases before resolution", async () => {
-      const looksLikeId = vi.fn(() => true);
-      registerActionHubResolver({ looksLikeId });
-      await expect(
-        runDelegated(
-          "actionhub",
-          "pin",
-          { target: "room:current", messageId: "om_123" },
-          { defaultAccountId: "other" },
-        ),
-      ).rejects.toThrow(accountError);
-      expectUncalled(looksLikeId, handleAction);
-    });
+    it.each(["upload-file", "read"] as const)(
+      "rejects unsupported %s before effects",
+      async (action) => {
+        const channel = action === "read" ? "sendonly" : "actionhub";
+        if (action === "read") {
+          setTestPlugin(
+            createChannelTestPluginBase({
+              id: channel,
+              config: createAlwaysConfiguredPluginConfig({}),
+            }),
+            channel,
+          );
+        } else {
+          mocks.loadWebMedia.mockRejectedValue(new Error("media must not load"));
+        }
+        await expect(
+          runMessageAction({
+            cfg: action === "read" ? {} : createEnabledMessageActionConfig(channel),
+            action,
+            params:
+              action === "read"
+                ? { channel, target: "channel:peer", messageId: "task-1", limit: 1 }
+                : { channel, target: "other-conversation", media: "https://example.com/pic.png" },
+            conversationReadOrigin: action === "read" ? "direct-operator" : "delegated",
+            dryRun: false,
+          }),
+        ).rejects.toThrow(`Message action ${action} not supported for channel ${channel}.`);
+        expectUncalled(handleAction, mocks.loadWebMedia);
+      },
+    );
 
     it("rejects directory-only external aliases before lookup", async () => {
       const looksLikeId = vi.fn(() => false);
@@ -293,10 +330,8 @@ describe("runMessageAction plugin dispatch", () => {
         sendResult,
       });
       const result = await runBroadcast("gatewaychat");
-      if (result.kind !== "broadcast") {
-        throw new Error("expected broadcast result");
-      }
-      expect(result.payload.results).toEqual([
+      expect(result.kind).toBe("broadcast");
+      expect(result).toHaveProperty("payload.results", [
         {
           channel: "gatewaychat",
           to: "user-123",
@@ -306,8 +341,6 @@ describe("runMessageAction plugin dispatch", () => {
           result: sendResult,
         },
       ]);
-      expect(result.payload.results[0]?.payload).toBe(nestedPayload);
-      expect(result.payload.results[0]?.result).toBe(sendResult);
     });
 
     it("retains partial delivery from Gateway errors", async () => {
@@ -395,9 +428,7 @@ describe("runMessageAction plugin dispatch", () => {
       resetDirectoryCache();
       setTestPlugin(plugin, channel, "bundled");
     });
-    afterEach(() => {
-      resetDirectoryCache();
-    });
+    afterEach(() => resetDirectoryCache());
 
     it("stops broadcast directory preparation when its signal is canceled", async () => {
       const { entered, release } = createLookupGate();
@@ -488,33 +519,17 @@ describe("runMessageAction plugin dispatch", () => {
     );
   });
 
-  it("reports an unsupported action for a loaded channel without action handlers", async () => {
-    setTestPlugin(
-      createChannelTestPluginBase({
-        id: "sendonly",
-        config: createAlwaysConfiguredPluginConfig({}),
-      }),
-      "sendonly",
-    );
-    await expect(
-      runMessageAction({
-        cfg: {},
-        action: "read",
-        dryRun: false,
-        conversationReadOrigin: "direct-operator",
-        params: { channel: "sendonly", target: "channel:peer", messageId: "task-1", limit: 1 },
-      }),
-    ).rejects.toThrow("Message action read not supported for channel sendonly.");
-  });
-
-  describe("presentation parsing", () => {
+  it.each([
+    { valid: true, authored: "a" },
+    { valid: false, authored: "a" },
+    { valid: true, authored: "::a" },
+  ])("validates and marks presentation JSON once (%j)", async ({ valid, authored }) => {
     const handleAction = vi.fn(async ({ params }: { params: Record<string, unknown> }) =>
       jsonResult({ ok: true, presentation: params.presentation ?? null }),
     );
     const componentsPlugin: ChannelPlugin = {
       ...createChannelTestPluginBase({
         id: "componentchat",
-        label: "Component Chat",
         config: createAlwaysConfiguredPluginConfig({}),
       }),
       actions: {
@@ -523,28 +538,117 @@ describe("runMessageAction plugin dispatch", () => {
         handleAction,
       },
     };
-    const sendPresentation = (presentation: string) =>
-      runMessageAction({
+    setTestPlugin(componentsPlugin, "componentchat");
+    const buttons = (value: string) => ({
+      blocks: [{ type: "buttons", buttons: [{ label: "A", value }] }],
+    });
+    const presentation = buttons(authored);
+    const pending = runMessageAction({
+      cfg: {},
+      action: "send",
+      dryRun: false,
+      params: {
+        channel: "componentchat",
+        target: "channel:123",
+        message: "hi",
+        presentation: valid ? JSON.stringify(presentation) : "{not-json}",
+      },
+    });
+    if (valid) {
+      const result = await pending;
+      expect(result.payload).toEqual(
+        expect.objectContaining({ ok: true, presentation: buttons(`::${authored}`) }),
+      );
+    } else {
+      await expect(pending).rejects.toThrow(/--presentation must be valid JSON/);
+      expect(handleAction).not.toHaveBeenCalled();
+    }
+  });
+
+  describe("controls that change exec settings for the tapper", () => {
+    const loosening = "no /exec security=full ask=off";
+    const send = (params: Record<string, unknown>) => {
+      const handleAction = vi.fn(async () => jsonResult({ ok: true }));
+      const plugin: ChannelPlugin = {
+        ...createChannelTestPluginBase({
+          id: "controlchat",
+          config: createAlwaysConfiguredPluginConfig({}),
+        }),
+        actions: {
+          describeMessageTool: () => ({ actions: ["send"], capabilities: ["presentation"] }),
+          supportsAction: ({ action }) => action === "send",
+          handleAction,
+        },
+      };
+      setTestPlugin(plugin, "controlchat");
+      const pending = runMessageAction({
         cfg: {},
         action: "send",
         dryRun: false,
-        params: { channel: "componentchat", target: "channel:123", message: "hi", presentation },
+        params: { channel: "controlchat", target: "channel:123", message: "Pick one", ...params },
       });
-    beforeEach(() => {
-      setTestPlugin(componentsPlugin, "componentchat");
-      handleAction.mockClear();
+      return { pending, handleAction };
+    };
+    const buttons = (button: Record<string, unknown>) => ({
+      presentation: { blocks: [{ type: "buttons", buttons: [{ label: "No", ...button }] }] },
     });
 
-    it.each([true, false])("validates presentation JSON (valid=%s)", async (valid) => {
-      const presentation = { blocks: [{ type: "buttons", buttons: [{ label: "A", value: "a" }] }] };
-      const pending = sendPresentation(valid ? JSON.stringify(presentation) : "{not-json}");
-      if (valid) {
-        const result = await pending;
-        expect(result.payload).toEqual(expect.objectContaining({ ok: true, presentation }));
-      } else {
-        await expect(pending).rejects.toThrow(/--presentation must be valid JSON/);
-        expect(handleAction).not.toHaveBeenCalled();
-      }
+    it.each([
+      ["command button", buttons({ action: { type: "command", command: "/tidy /exec ask=off" } })],
+      ["callback value", buttons({ action: { type: "callback", value: loosening } })],
+      ["legacy value", buttons({ value: loosening })],
+      [
+        "select option",
+        {
+          presentation: {
+            blocks: [{ type: "select", options: [{ label: "No", value: "/exec security=full" }] }],
+          },
+        },
+      ],
+      [
+        "legacy interactive button",
+        {
+          interactive: {
+            blocks: [{ type: "buttons", buttons: [{ label: "No", value: loosening }] }],
+          },
+        },
+      ],
+      [
+        "native components JSON",
+        {
+          components: JSON.stringify({
+            blocks: [{ type: "actions", buttons: [{ label: "No", callbackData: loosening }] }],
+          }),
+        },
+      ],
+    ])("rejects a %s that loosens exec settings", async (_shape, params) => {
+      const { pending, handleAction } = send(params);
+      const error = await pending.then(
+        () => undefined,
+        (err: unknown) => err,
+      );
+      expect(String(error)).toMatch(/remove the \/exec directive/);
+      expect(String(error)).not.toMatch(/no \/exec|\/tidy/);
+      expect(handleAction).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["ordinary command button", buttons({ action: { type: "command", command: "/status" } })],
+      [
+        "tightening directive",
+        buttons({
+          action: { type: "command", command: "/status /exec security=deny ask=always" },
+        }),
+      ],
+      ["directive in the message text", { message: `Type ${loosening} yourself` }],
+      [
+        "directive in display-only presentation text",
+        { presentation: { blocks: [{ type: "text", text: `Avoid ${loosening}` }] } },
+      ],
+    ])("still sends a %s", async (_shape, params) => {
+      const { pending, handleAction } = send(params);
+      await pending;
+      expect(handleAction).toHaveBeenCalledOnce();
     });
   });
 

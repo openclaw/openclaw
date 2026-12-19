@@ -4,17 +4,14 @@ import { execFileSync } from "node:child_process";
 import process from "node:process";
 import { parseArgs } from "node:util";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
-import { isMissingManifestError } from "./lib/docker-manifest-error.mjs";
 import {
-  parseDockerImageConfigVersion,
+  inspectDockerImageVersion,
   resolveDockerReleasePolicy,
 } from "./lib/docker-release-policy.mjs";
 import { compareReleaseVersions } from "./lib/release-version.mjs";
 import { verifyDockerAttestations } from "./verify-docker-attestations.mjs";
 
 const IMAGETOOLS_TIMEOUT_MS = 20 * 60_000;
-// Conservative decimal client caps, not independently verified server byte thresholds.
-// https://vercel.com/docs/container-registry/limits-and-pricing (September 23, 2026).
 const VCR_BYTE_CAPS = Object.freeze({
   layer: 2_000_000_000,
   total: 15_000_000_000,
@@ -49,7 +46,6 @@ function requireImageName(value, label) {
   return normalized;
 }
 
-/** Build the immutable tag-copy plan for one Docker release. */
 export function createVercelContainerRegistryPublishPlan({
   includeBrowser,
   version,
@@ -208,7 +204,6 @@ function verifyPlatformSizeAdmission(imageRef, selection, execFileSyncImpl) {
   for (const [index, layer] of manifest.layers.entries()) {
     const size = descriptorSize(layer, `layer[${index}]`);
     checkCap(size, VCR_BYTE_CAPS.layer, `layer[${index}] ${layer.digest}`);
-    // Each admitted prefix is <= the total cap, so the next addition stays exact.
     total += size;
     checkCap(
       total,
@@ -234,33 +229,6 @@ function inspectManifestDescriptor(imageRef, execFileSyncImpl) {
     }
     throw new Error(`${imageRef} did not return a valid manifest descriptor.`, { cause: error });
   }
-}
-
-function inspectImageVersion(imageRef, execFileSyncImpl, { allowMissing = false } = {}) {
-  const versions = new Map();
-  for (const [index, architecture] of ARCHITECTURES.entries()) {
-    const platform = `linux/${architecture}`;
-    let raw;
-    try {
-      raw = runImagetools(
-        ["inspect", imageRef, "--format", `{{json (index .Image "${platform}")}}`],
-        execFileSyncImpl,
-      );
-    } catch (error) {
-      if (allowMissing && index === 0 && isMissingManifestError(error, imageRef)) {
-        return null;
-      }
-      throw error;
-    }
-    const version = parseDockerImageConfigVersion(raw, imageRef, platform);
-    versions.set(platform, version);
-  }
-  const uniqueVersions = new Set(versions.values());
-  if (uniqueVersions.size !== 1) {
-    const details = [...versions].map(([platform, version]) => `${platform}=${version}`).join(", ");
-    throw new Error(`${imageRef} has inconsistent platform versions: ${details}.`);
-  }
-  return uniqueVersions.values().next().value;
 }
 
 function resolvePlatformDigests(imageRef, execFileSyncImpl, architectures) {
@@ -314,7 +282,6 @@ function verifyCleanIndex(imageRef, expectedDigests, execFileSyncImpl) {
   }
 }
 
-/** Publish every immutable release tag with byte-identical platform manifests. */
 export function publishVercelContainerRegistryImages(params, options = {}) {
   const execFileSyncImpl = options.execFileSyncImpl ?? execFileSync;
   const log = options.log ?? console.log;
@@ -327,12 +294,6 @@ export function publishVercelContainerRegistryImages(params, options = {}) {
   });
   const selectedVariants = resolveVariants(params.includeBrowser);
 
-  // Docker release indexes also contain provenance attestation manifests with
-  // unknown/unknown platforms. VCR stores those indexes but does not prepare
-  // them for Sandbox, so publish a clean amd64+arm64 index from the exact image
-  // manifest digests and keep the architecture tags as carbon-copy manifests.
-  // Verify every immutable source here because recovery callers supply digests
-  // directly; producer-side verification alone does not protect that boundary.
   verifyDockerAttestations({
     execFileSyncImpl,
     imageRefs: selectedVariants.map(({ aliasKey }) => immutableSources.byAlias.get(aliasKey)),
@@ -342,7 +303,9 @@ export function publishVercelContainerRegistryImages(params, options = {}) {
   const variants = selectedVariants.map(({ aliasKey, suffix }) => {
     const manifestTag = `${plan.version}${suffix}`;
     const manifestSourceRef = immutableSources.byAlias.get(aliasKey);
-    const sourceVersion = inspectImageVersion(manifestSourceRef, execFileSyncImpl);
+    const sourceVersion = inspectDockerImageVersion(manifestSourceRef, execFileSyncImpl, {
+      timeoutMs: IMAGETOOLS_TIMEOUT_MS,
+    });
     if (sourceVersion !== plan.version) {
       throw new Error(
         `${manifestSourceRef} reports version ${sourceVersion}, expected ${plan.version}.`,
@@ -413,7 +376,6 @@ export function publishVercelContainerRegistryImages(params, options = {}) {
   return plan;
 }
 
-/** Promote moving aliases only after Sandbox proves the immutable image is ready. */
 export function promoteVercelContainerRegistryAliases(params, options = {}) {
   const execFileSyncImpl = options.execFileSyncImpl ?? execFileSync;
   const log = options.log ?? console.log;
@@ -437,26 +399,25 @@ export function promoteVercelContainerRegistryAliases(params, options = {}) {
     return { aliasKey, manifestDigest: manifestDescriptor.digest, manifestTag };
   });
 
-  // VCR owns a separate release-wide concurrency group, so these read-then-write
-  // alias updates cannot race a newer release without holding the Docker lock.
   const promotions = publishedVariants.flatMap(({ aliasKey, manifestDigest, manifestTag }) => {
     const targetRefs = policy.movingAliases[aliasKey].map((alias) => `${targetImage}:${alias}`);
     return targetRefs.length === 0 ? [] : [{ manifestDigest, manifestTag, targetRefs }];
   });
 
-  // Preflight every clean source and existing alias before the first moving-tag
-  // write so an out-of-order retry cannot partially roll a channel backward.
   for (const { manifestDigest, targetRefs } of promotions) {
     const sourceDigestRef = `${targetImage}@${manifestDigest}`;
-    const sourceVersion = inspectImageVersion(sourceDigestRef, execFileSyncImpl);
+    const sourceVersion = inspectDockerImageVersion(sourceDigestRef, execFileSyncImpl, {
+      timeoutMs: IMAGETOOLS_TIMEOUT_MS,
+    });
     if (sourceVersion !== policy.version) {
       throw new Error(
         `${sourceDigestRef} reports version ${sourceVersion}, expected ${policy.version}.`,
       );
     }
     for (const targetRef of targetRefs) {
-      const currentVersion = inspectImageVersion(targetRef, execFileSyncImpl, {
+      const currentVersion = inspectDockerImageVersion(targetRef, execFileSyncImpl, {
         allowMissing: true,
+        timeoutMs: IMAGETOOLS_TIMEOUT_MS,
       });
       if (currentVersion === null) {
         continue;

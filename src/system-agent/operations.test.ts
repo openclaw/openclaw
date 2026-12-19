@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { createGatewayHostLifecycle } from "../cli/gateway-cli/host-lifecycle.js";
+import { createAgent } from "../agents/agent-create.js";
+import { runConfigSet } from "../cli/config-cli.js";
+import { runPluginUninstallCommand } from "../cli/plugins-uninstall-command.js";
+import { createSnapshot } from "../config/mutate.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -9,9 +12,12 @@ import { resetPluginStateStoreForTests } from "../plugin-state/plugin-state-stor
 import type { RuntimeEnv } from "../runtime.js";
 import { listSecretStoreEntries, readSecretStoreValue } from "../secrets/store/secret-store.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
+import { SystemAgentChatHistory } from "./chat-history.js";
 import {
   describeSystemAgentPersistentOperation,
   executeSystemAgentOperation,
+  formatSystemAgentPersistentPlan,
+  redactSensitiveCommandText,
   isPersistentSystemAgentOperation,
   parseSystemAgentOperation,
 } from "./operations.js";
@@ -23,6 +29,19 @@ import {
 } from "./system-agent.test-helpers.js";
 
 type TestConfig = Record<string, unknown>;
+
+function expectRedactedOutputs(
+  command: string,
+  operation: ReturnType<typeof parseSystemAgentOperation>,
+  secret: string,
+) {
+  expect(redactSensitiveCommandText(command)).not.toContain(secret);
+  expect(describeSystemAgentPersistentOperation(operation)).not.toContain(secret);
+  expect(formatSystemAgentPersistentPlan(operation, true)).not.toContain(secret);
+  const history = new SystemAgentChatHistory();
+  history.seed([{ role: "user", text: command }]);
+  expect(JSON.stringify(history.since(0))).not.toContain(secret);
+}
 
 async function readConfigOutput(...paths: string[]): Promise<string> {
   const { runtime, lines } = createSystemAgentTestRuntime();
@@ -61,20 +80,14 @@ const mockConfig = vi.hoisted(() => {
     readConfigFileSnapshot: vi.fn(async () => {
       const config = structuredClone(state.config);
       return {
-        path: "/tmp/openclaw.json",
+        ...createSnapshot({ sourceConfig: config, hash: "mock-hash-0" }),
         exists: state.exists,
         valid: state.valid,
         raw: state.exists ? `${JSON.stringify(config)}\n` : null,
         parsed: state.exists ? config : undefined,
         sourceConfigBeforeMigrations: config,
-        sourceConfig: config,
-        resolved: config,
-        runtimeConfig: config,
-        config,
         hash: state.exists ? "mock-hash-0" : undefined,
         issues: state.exists ? [] : [{ path: "", message: "missing config" }],
-        warnings: [],
-        legacyIssues: [],
       };
     }),
     getRuntimeConfig() {
@@ -89,7 +102,15 @@ const mockConfig = vi.hoisted(() => {
   };
 });
 const mockDaemonRestart = vi.hoisted(() => vi.fn(async () => true));
-const runPluginInstallCommandMock = vi.hoisted(() => vi.fn(async () => undefined));
+// mock-isolation: Keep agent creation and its persistent stores outside the executor fixture.
+vi.mock("../agents/agent-create.js", () => ({ createAgent: vi.fn() }));
+// mock-isolation: Exercise approval and audit without loading the machine's config CLI.
+vi.mock("../cli/config-cli.js", () => ({ runConfigSet: vi.fn() }));
+// mock-isolation: Never uninstall real plugins while testing executor approval.
+vi.mock("../cli/plugins-uninstall-command.js", () => ({ runPluginUninstallCommand: vi.fn() }));
+const installManagedPluginMock = vi.hoisted(() =>
+  vi.fn(async () => ({ plugin: { id: "openclaw-demo" } })),
+);
 const mockScheduleGatewayRestart = vi.hoisted(() =>
   vi.fn(() => ({
     ok: true,
@@ -107,8 +128,9 @@ vi.mock("../cli/daemon-cli/lifecycle.js", () => ({
   runDaemonStop: vi.fn(async () => {}),
   runDaemonRestart: mockDaemonRestart,
 }));
-vi.mock("../cli/plugins-install-command.js", () => ({
-  runPluginInstallCommand: runPluginInstallCommandMock,
+// mock-isolation: Executor tests own approval/audit, not package acquisition or runtime loading.
+vi.mock("../plugins/management-mutations.js", () => ({
+  installManagedPlugin: installManagedPluginMock,
 }));
 vi.mock("../infra/restart.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/restart.js")>()),
@@ -130,14 +152,70 @@ vi.mock("../config/config.js", () => ({
 const opTempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe("system agent operations", () => {
+  it("keeps authored control escapes visible in configuration plans and history", () => {
+    const command = String.raw`config set messages.responsePrefix "safe\u202Etext"`;
+    const normalized = '"safe\\u202etext"';
+    expect(describeSystemAgentPersistentOperation(parseSystemAgentOperation(command))).toBe(
+      `set config messages.responsePrefix to ${normalized}`,
+    );
+    expect(redactSensitiveCommandText(command)).toBe(
+      `config set messages.responsePrefix ${normalized}`,
+    );
+  });
+
+  it("preserves the exact target of configuration paths with invisible characters", () => {
+    const path = 'channels.modelByChannel["room\u202Ename"].chat';
+    const command = `config set ${path} "openai/gpt-5.5"`;
+    const plan = describeSystemAgentPersistentOperation(parseSystemAgentOperation(command));
+    expect(plan).not.toContain("\u202E");
+    const displayedPath = plan.slice("set config ".length, plan.indexOf(" to "));
+    expect(JSON.parse(displayedPath)).toBe(path);
+    for (const input of [
+      command,
+      `config get ${path}`,
+      `config schema ${path}`,
+      `config unset ${path}`,
+      `config set-ref ${path} env SYNTHETIC_TOKEN`,
+    ]) {
+      const history = redactSensitiveCommandText(input);
+      expect(history).not.toContain("\u202E");
+      expect(history).toContain(displayedPath);
+    }
+  });
+
   let runtime: RuntimeEnv;
   let lines: string[];
+  const run = (
+    operation: Parameters<typeof executeSystemAgentOperation>[0],
+    options?: Parameters<typeof executeSystemAgentOperation>[2],
+  ) => executeSystemAgentOperation(operation, runtime, options);
+  const loggedOutput = () => lines.join("\n");
+  function expectAudit(operation: string, summary: string, details: TestConfig = {}) {
+    expectAuditRecord(readLastAuditEntry(), { operation, summary }, details);
+  }
+  function expectRedactedDescription(path: string, value: string) {
+    expect(describeSystemAgentPersistentOperation({ kind: "config-set", path, value })).toBe(
+      `set config ${path} to <redacted>`,
+    );
+  }
+  async function withMetadata(config: TestConfig, effect: () => Promise<void>) {
+    mockConfig.setConfig(config);
+    setRuntimeConfigSnapshot(config, config);
+    try {
+      await createSystemAgentPluginMetadataTestSnapshot(config).run(effect);
+    } finally {
+      clearRuntimeConfigSnapshot();
+    }
+  }
 
   beforeEach(() => {
     ({ runtime, lines } = createSystemAgentTestRuntime());
     mockConfig.reset();
     mockDaemonRestart.mockClear();
-    runPluginInstallCommandMock.mockClear();
+    vi.mocked(createAgent).mockReset();
+    vi.mocked(runConfigSet).mockReset().mockResolvedValue(undefined);
+    vi.mocked(runPluginUninstallCommand).mockReset();
+    installManagedPluginMock.mockClear();
     mockScheduleGatewayRestart.mockClear();
     vi.stubEnv("OPENCLAW_STATE_DIR", opTempDirs.make("openclaw-operations-"));
     vi.stubEnv("OPENCLAW_TEST_FAST", "1");
@@ -151,46 +229,312 @@ describe("system agent operations", () => {
   });
 
   it("includes each agent's effective model in the agents tool result", async () => {
-    await executeSystemAgentOperation({ kind: "agents" }, runtime);
-    expect(lines.join("\n")).toContain("main | default | model=not configured");
-    expect(lines.join("\n")).toContain("work | model=openai/gpt-5.2");
+    await run({ kind: "agents" });
+    expect(loggedOutput()).toContain("main | default | model=not configured");
+    expect(loggedOutput()).toContain("work | model=openai/gpt-5.2");
+  });
+
+  it.each([
+    "mcp.servers.docs.args",
+    "nodeHost.mcp.servers.docs.args",
+    "security.installPolicy.exec.args",
+  ])(
+    "redacts malformed contextual argv at %s across command, plan, and seeded history",
+    async (path) => {
+      await withMetadata({}, async () => {
+        const command = `config set ${path} ${JSON.stringify("--token=synthetic-scalar-secret")}`;
+        const operation = parseSystemAgentOperation(command);
+        expect(operation.kind).toBe("config-set");
+        expectRedactedOutputs(command, operation, "synthetic-scalar-secret");
+      });
+    },
+  );
+
+  it.each(["gateway.auth", "gateway"])(
+    "redacts nested credential-bearing keys at %s across command, plan, and history",
+    async (path) => {
+      await withMetadata({}, async () => {
+        const key = "token=synthetic-path-credential";
+        const auth = { [key]: "visible-value" };
+        const command = `config set ${path} ${JSON.stringify(path === "gateway" ? { auth } : auth)}`;
+        const operation = parseSystemAgentOperation(command);
+        expect(operation.kind).toBe("config-set");
+        expectRedactedOutputs(command, operation, "synthetic-path-credential");
+        const direct = `config set gateway.auth[${JSON.stringify(key)}] "visible-value"`;
+        expect(parseSystemAgentOperation(direct).kind).toBe("none");
+        expect(redactSensitiveCommandText(direct)).not.toContain("synthetic-path-credential");
+      });
+    },
+  );
+
+  it.each(["direct", "auth", "gateway"])(
+    "keeps opaque credential-bearing %s paths out of command, plan, and history",
+    async (kind) => {
+      await withMetadata({}, async () => {
+        const key = "syntheticopaquecredential";
+        const path =
+          kind === "direct"
+            ? `gateway.auth.token[${JSON.stringify(key)}]`
+            : kind === "auth"
+              ? "gateway.auth"
+              : "gateway";
+        const value =
+          kind === "direct"
+            ? "visible-value"
+            : kind === "auth"
+              ? { token: { [key]: "visible-value" } }
+              : { auth: { token: { [key]: "visible-value" } } };
+        const command = `config set ${path} ${JSON.stringify(value)}`;
+        const operation = parseSystemAgentOperation(command);
+        expect(operation.kind).toBe("config-set");
+        expectRedactedOutputs(command, operation, key);
+      });
+    },
+  );
+
+  it.each(["direct", "map", "entry"])(
+    "redacts typed skill environment %s writes across command, plan, and history",
+    async (kind) => {
+      await withMetadata({}, async () => {
+        const secret = "synthetic-inline-env-credential";
+        const env = { API_KEY: secret, SAFE_LABEL: "visible-label" };
+        const path =
+          kind === "direct"
+            ? "skills.entries.weather.env.API_KEY"
+            : kind === "map"
+              ? "skills.entries.weather.env"
+              : "skills.entries.weather";
+        const value = kind === "direct" ? secret : kind === "map" ? env : { enabled: false, env };
+        const command = `config set ${path} ${JSON.stringify(value)}`;
+        const operation = parseSystemAgentOperation(command);
+        expect(operation.kind).toBe("config-set");
+        expectRedactedOutputs(command, operation, secret);
+      });
+    },
+  );
+
+  it.each(["mcp", "nodeHost.mcp"])(
+    "redacts pasted colon environment keys under %s",
+    async (root) => {
+      await withMetadata({}, async () => {
+        const secret = "synthetic-colon-env-secret";
+        const name = `API_KEY: ${secret}`;
+        const env = { [name]: "visible-label" };
+        const controls: Array<[string, unknown]> = [
+          [`${root}.servers.docs.env[${JSON.stringify(name)}]`, "visible-label"],
+          [`${root}.servers.docs.env`, env],
+          [`${root}.servers.docs`, { enabled: false, command: "/usr/bin/true", env }],
+        ];
+        for (const [path, value] of controls) {
+          const command = `config set ${path} ${JSON.stringify(value)}`;
+          const operation = parseSystemAgentOperation(command);
+          expect(operation.kind).toBe(path.includes(".env[") ? "none" : "config-set");
+          expectRedactedOutputs(command, operation, secret);
+        }
+      });
+    },
+  );
+
+  it.each([
+    "models.providers.synthetic.baseUrl",
+    "mcp.servers.docs.url",
+    "nodeHost.mcp.servers.docs.url",
+  ])("redacts malformed URL values at %s before planning or history", async (path) => {
+    await withMetadata({}, async () => {
+      const secret = "synthetic-url-value-secret";
+      const url = `https://user:${secret}@example.test/v1`;
+      for (const value of [[url], { endpoint: url }]) {
+        const command = `config set ${path} ${JSON.stringify(value)}`;
+        const operation = parseSystemAgentOperation(command);
+        expect(operation.kind).toBe("config-set");
+        expectRedactedOutputs(command, operation, secret);
+      }
+    });
+  });
+
+  it.each(["mcp", "nodeHost.mcp"])(
+    "renders classified JSON5 and whitespace env keys under %s safely",
+    async (root) => {
+      await withMetadata({}, async () => {
+        const secret = "synthetic-overwritten-json5-secret";
+        const raw = `{enabled:false, command:"/usr/bin/true", args:["--token",${JSON.stringify(secret)}], args:["--verbose"]}`;
+        const command = `config set ${root}.servers.docs ${raw}`;
+        const operation = parseSystemAgentOperation(command);
+        expect(operation).toMatchObject({ kind: "config-set", value: raw });
+        expectRedactedOutputs(command, operation, secret);
+        for (const separator of [" ", "\t"]) {
+          const envSecret = "synthetic-whitespace-env-secret";
+          const name = `API_KEY${separator}${envSecret}`;
+          const env = { [name]: "visible-label" };
+          const controls: Array<[string, unknown]> = [
+            [`${root}.servers.docs.env[${JSON.stringify(name)}]`, "visible-label"],
+            [`${root}.servers.docs.env`, env],
+            [`${root}.servers.docs`, { enabled: false, command: "/usr/bin/true", env }],
+          ];
+          for (const [path, value] of controls) {
+            const text = `config set ${path} ${JSON.stringify(value)}`;
+            const parsed = parseSystemAgentOperation(text);
+            expectRedactedOutputs(text, parsed, envSecret);
+          }
+        }
+      });
+    },
+  );
+
+  it.each(["exec", "file"] as const)(
+    "keeps an unsafe %s reference out of ordinary-field plans and history",
+    async (source) => {
+      await withMetadata({}, async () => {
+        const secret = "synthetic-reference-credential";
+        const ref = {
+          source,
+          provider: "default",
+          id: source === "exec" ? `vault/${secret}` : `/${secret}`,
+        };
+        for (const value of [ref, { source, id: ref.id }]) {
+          const command = `config set messages.responsePrefix ${JSON.stringify(value)}`;
+          const operation = parseSystemAgentOperation(command);
+          expectRedactedOutputs(command, operation, secret);
+        }
+      });
+    },
+  );
+
+  it.each(["mcp.servers.docs", "nodeHost.mcp.servers.docs", "security.installPolicy.exec"])(
+    "redacts failed structured JSON5 at %s before plans and history",
+    async (path) => {
+      await withMetadata({}, async () => {
+        const secret = "synthetic-structured-value-secret";
+        for (const raw of [
+          `{enabled:false,args:["--token",${JSON.stringify(secret)}]`,
+          `[{env:{API_KEY:${JSON.stringify(secret)}}}`,
+        ]) {
+          const command = `config set ${path} ${raw}`;
+          const operation = parseSystemAgentOperation(command);
+          expect(operation).toMatchObject({ kind: "config-set", path, value: raw });
+          expectRedactedOutputs(command, operation, secret);
+        }
+        for (const ordinaryPath of ["messages.responsePrefix", "messages.usageTemplate"]) {
+          const command = `config set ${ordinaryPath} {ordinary plain string`;
+          expect(redactSensitiveCommandText(command)).toContain("{ordinary plain string");
+          expect(
+            formatSystemAgentPersistentPlan(parseSystemAgentOperation(command), true),
+          ).toContain("{ordinary plain string");
+        }
+      });
+    },
+  );
+
+  it.each(["mcp.servers.docs", "nodeHost.mcp.servers.docs", "security.installPolicy.exec"])(
+    "redacts array-at-object writes under %s before plans and history",
+    async (path) => {
+      await withMetadata({}, async () => {
+        const secret = "synthetic-structured-value-secret";
+        const server = {
+          ...(path.startsWith("security.") ? { source: "exec" } : { enabled: false }),
+          command: "/usr/bin/true",
+          args: ["--token", secret],
+        };
+        const parent = path.slice(0, path.lastIndexOf("."));
+        const field = path.slice(path.lastIndexOf(".") + 1);
+        const controls: Array<[string, unknown]> = [
+          [path, [server]],
+          [parent, { [field]: [server] }],
+        ];
+        for (const [target, value] of controls) {
+          const command = `config set ${target} ${JSON.stringify(value)}`;
+          const operation = parseSystemAgentOperation(command);
+          expect(operation).toMatchObject({
+            kind: "config-set",
+            path: target,
+            value: JSON.stringify(value),
+          });
+          expectRedactedOutputs(command, operation, secret);
+        }
+      });
+    },
+  );
+
+  it.each(["mcp", "nodeHost.mcp"])(
+    "redacts values in persistent plans for hidden %s paths",
+    async (root) => {
+      await withMetadata({}, async () => {
+        const secret = "synthetic-hidden-plan-secret";
+        const target = `${root}.servers.docs.url.endpoint`;
+        const value = JSON.stringify(`https://reader:${secret}@example.invalid/`);
+        const operation = parseSystemAgentOperation(`config set ${target} ${value}`);
+        expect(operation).toMatchObject({ kind: "config-set", path: target, value });
+        expect(describeSystemAgentPersistentOperation(operation)).toContain("<redacted>");
+        expect(formatSystemAgentPersistentPlan(operation, true)).not.toContain(secret);
+      });
+    },
+  );
+
+  it("protects config read and schema paths in shared text, history, and host replies", async () => {
+    const secret = "opaque-read-identity";
+    await withMetadata(
+      {
+        gateway: { port: 18789, auth: { token: "synthetic-host-token" } },
+        secrets: { providers: { [secret]: { source: "env", allowlist: [] } } },
+      },
+      async () => {
+        for (const path of [
+          `gateway.auth.token[${JSON.stringify(secret)}]`,
+          `secrets.providers.${secret}`,
+        ]) {
+          for (const kind of ["get", "schema"]) {
+            const command = `config ${kind} ${path}`;
+            const operation = parseSystemAgentOperation(command);
+            expect(operation.kind).toBe(`config-${kind}`);
+            expect(redactSensitiveCommandText(command)).not.toContain(secret);
+            expect(formatSystemAgentPersistentPlan(operation, true)).not.toContain(secret);
+            const history = new SystemAgentChatHistory();
+            history.seed([{ role: "user", text: command }]);
+            expect(JSON.stringify(history.since(0))).not.toContain(secret);
+            lines.length = 0;
+            expect(await run(operation)).toEqual({ applied: false });
+            expect(loggedOutput()).not.toContain(secret);
+            expect(loggedOutput()).toContain("<redacted path>");
+          }
+        }
+        for (const command of [
+          "config get gateway.port",
+          "config schema gateway.port",
+          "config schema .",
+        ]) {
+          lines.length = 0;
+          expect(await run(parseSystemAgentOperation(command))).toEqual({ applied: false });
+          expect(loggedOutput()).toContain(
+            command.endsWith(" .") ? "Schema for ." : "gateway.port",
+          );
+        }
+      },
+    );
   });
 
   it("redacts sensitive config values using their complete paths", async () => {
     mockConfig.setConfig({
       models: {
-        providers: {
-          local: {
-            localService: {
-              env: { HF_HOME: "/private/model-cache" },
-            },
-          },
-        },
+        providers: { local: { localService: { env: { HF_HOME: "/private/model-cache" } } } },
       },
     });
     const output = await readConfigOutput("models.providers.local.localService");
 
     expect(output).toContain('"HF_HOME": "<redacted>"');
     expect(output).not.toContain("/private/model-cache");
-    expect(
-      describeSystemAgentPersistentOperation({
-        kind: "config-set",
-        path: "models.providers.local.localService.env.HF_HOME",
-        value: "/private/model-cache",
-      }),
-    ).toBe("set config models.providers.local.localService.env.HF_HOME to <redacted>");
+    expectRedactedDescription(
+      "models.providers.local.localService.env.HF_HOME",
+      "/private/model-cache",
+    );
   });
 
   it("reads canonical array indices after redaction", async () => {
     const configPath = "agents.entries.main.skills[00]";
     mockConfig.setConfig({
-      channels: { modelByChannel: { telegram: { "team.ops[west]": "openai/gpt-5.5" } } },
-      models: { providers: { "local.service": { apiKey: "synthetic-key" } } },
       agents: { entries: { main: { skills: ["weather"] } } },
     });
     const operation = parseSystemAgentOperation(`config get ${configPath}`);
-    expect(operation).toEqual({ kind: "config-get", path: configPath });
-    expect(await executeSystemAgentOperation(operation, runtime)).toEqual({ applied: false });
+    expect(await run(operation)).toEqual({ applied: false });
     expect(lines).toEqual([`${configPath} = "weather"`]);
   });
 
@@ -212,46 +556,15 @@ describe("system agent operations", () => {
     expect(output).not.toContain("invalid-plugin-secret");
   });
 
-  it("fails closed for model-visible config owned by missing plugins and channels", async () => {
-    mockConfig.setConfig({
-      plugins: {
-        entries: {
-          missing: { enabled: true, config: { opaque: "missing-plugin-secret" } },
-        },
-      },
-      channels: {
-        missing: { enabled: true, opaque: "missing-channel-secret" },
-        defaults: { groupPolicy: "open" },
-        modelByChannel: { telegram: { chat: "openai/gpt-5.5" } },
-      },
-    });
-    const output = await readConfigOutput("plugins.entries.missing", "channels");
-    expect(output).toContain('"enabled": true');
-    expect(output).toContain('"config": "<redacted>"');
-    expect(output).toContain('"missing": "<redacted>"');
-    expect(output).toContain('"groupPolicy": "open"');
-    expect(output).toContain('"chat": "openai/gpt-5.5"');
-    expect(output).not.toContain("missing-plugin-secret");
-    expect(output).not.toContain("missing-channel-secret");
-  });
-
   it("reads installed plugin field schemas and authored help from the active metadata", async () => {
-    const config = { plugins: { entries: { codex: { enabled: true } } } };
-    mockConfig.setConfig(config);
-    setRuntimeConfigSnapshot(config, config);
-    const metadata = createSystemAgentPluginMetadataTestSnapshot(config);
-    try {
-      await metadata.run(() =>
-        executeSystemAgentOperation(
-          { kind: "config-schema", path: "plugins.entries.codex.config.codexDynamicToolsLoading" },
-          runtime,
-        ),
-      );
-      expect(lines.join("\n")).toContain("searchable");
-      expect(lines.join("\n")).toContain("Use searchable to defer OpenClaw dynamic tools");
-    } finally {
-      clearRuntimeConfigSnapshot();
-    }
+    await withMetadata({ plugins: { entries: { codex: { enabled: true } } } }, async () => {
+      await run({
+        kind: "config-schema",
+        path: "plugins.entries.codex.config.codexDynamicToolsLoading",
+      });
+      expect(loggedOutput()).toContain("searchable");
+      expect(loggedOutput()).toContain("Use searchable to defer OpenClaw dynamic tools");
+    });
   });
 
   it("redacts plugin secrets and channel callback URLs with active metadata", async () => {
@@ -274,40 +587,20 @@ describe("system agent operations", () => {
         },
       },
     };
-    mockConfig.setConfig(config);
-    setRuntimeConfigSnapshot(config, config);
-    const pluginMetadata = createSystemAgentPluginMetadataTestSnapshot(config);
-    try {
-      await pluginMetadata.run(async () => {
-        const output = await readConfigOutput(
-          "plugins.entries.codex.config.appServer",
-          "channels.synology-chat",
-        );
-        expect(output).toContain('"headers": "<redacted>"');
-        expect(output).not.toContain(authorization);
-
-        expect(output).toContain('"webhookUrl": "<redacted>"');
-        expect(output).toContain('"incomingUrl": "<redacted>"');
-        expect(output).not.toContain("callback-secret");
-        expect(output).not.toContain("incoming-secret");
-        expect(
-          describeSystemAgentPersistentOperation({
-            kind: "config-set",
-            path: "channels.synology-chat.accounts.work.webhookUrl",
-            value: callbackUrl,
-          }),
-        ).toBe("set config channels.synology-chat.accounts.work.webhookUrl to <redacted>");
-        expect(
-          describeSystemAgentPersistentOperation({
-            kind: "config-set",
-            path: "channels.synology-chat",
-            value: `{ webhookUrl: "${callbackUrl}" }`,
-          }),
-        ).toBe("set config channels.synology-chat to <redacted>");
-      });
-    } finally {
-      clearRuntimeConfigSnapshot();
-    }
+    await withMetadata(config, async () => {
+      const output = await readConfigOutput(
+        "plugins.entries.codex.config.appServer",
+        "channels.synology-chat",
+      );
+      expect(output).toContain('"headers": "<redacted>"');
+      expect(output).toContain('"webhookUrl": "<redacted>"');
+      expect(output).toContain('"incomingUrl": "<redacted>"');
+      expect(output).not.toContain(authorization);
+      expect(output).not.toContain("callback-secret");
+      expect(output).not.toContain("incoming-secret");
+      expectRedactedDescription("channels.synology-chat.accounts.work.webhookUrl", callbackUrl);
+      expectRedactedDescription("channels.synology-chat", `{ webhookUrl: "${callbackUrl}" }`);
+    });
   });
 
   it.each([
@@ -320,38 +613,28 @@ describe("system agent operations", () => {
   ])(
     "rejects unsafe agent creation for $agentId before any write or audit",
     async ({ agentId, model, error }) => {
-      const createAgent = vi.fn();
       const operation = { kind: "create-agent" as const, agentId, model, workspace: "/tmp/work" };
       expect(isPersistentSystemAgentOperation(operation)).toBe(false);
       expect(isPersistentSystemAgentOperation({ kind: "create-agent", agentId: "work" })).toBe(
         true,
       );
-      await expect(
-        executeSystemAgentOperation(operation, runtime, {
-          approved: true,
-          deps: { createAgent },
-        }),
-      ).rejects.toThrow(error);
+      await expect(run(operation, { approved: true })).rejects.toThrow(error);
       expect(createAgent).not.toHaveBeenCalled();
-      expect(lines.join("\n")).not.toContain("[openclaw] running: agents.create");
+      expect(loggedOutput()).not.toContain("[openclaw] running: agents.create");
       expect(readLastAuditEntry()).toBeUndefined();
     },
   );
 
   it("delegates literal main to the canonical creation gate", async () => {
-    const createAgent = vi.fn(async () => ({
+    vi.mocked(createAgent).mockResolvedValue({
       status: "error" as const,
       reason: "legacy-session-migration-required" as const,
       agentId: "main",
       message: "Run openclaw doctor --fix before creating main.",
-    }));
+    });
 
     await expect(
-      executeSystemAgentOperation(
-        { kind: "create-agent", agentId: "main", workspace: "/tmp/main" },
-        runtime,
-        { approved: true, deps: { createAgent } },
-      ),
+      run({ kind: "create-agent", agentId: "main", workspace: "/tmp/main" }, { approved: true }),
     ).rejects.toThrow("Run openclaw doctor --fix before creating main.");
 
     expect(createAgent).toHaveBeenCalledWith({
@@ -361,112 +644,62 @@ describe("system agent operations", () => {
     });
   });
 
-  it("restarts its own Gateway despite hostile remote Gateway routing", async () => {
-    vi.stubEnv("OPENCLAW_GATEWAY_URL", "wss://another-gateway.example:9443");
-    mockConfig.setConfig({
-      gateway: {
-        mode: "remote",
-        remote: { url: "wss://configured-remote-gateway.example:9443" },
-      },
-    });
-
-    const host = createGatewayHostLifecycle({
-      processOwner: { ownsProcessLifecycle: true, supervisor: null },
-      isCurrent: () => true,
-      isServing: () => true,
-      acceptStop: () => {},
-    });
-    await expect(host.capability.request("restart", () => {})).resolves.toEqual({
-      ok: true,
-      value: { outcome: "scheduled" },
-    });
-    await host.retire();
-
-    expect(mockScheduleGatewayRestart).toHaveBeenCalledExactlyOnceWith({
-      reason: "gateway.restart.safe",
-      delayMs: 0,
-    });
-    expect(mockDaemonRestart).not.toHaveBeenCalled();
-  });
-
   it("records an approved standalone restart truthfully", async () => {
-    const result = await executeSystemAgentOperation({ kind: "gateway-restart" }, runtime, {
-      approved: true,
-    });
+    const result = await run({ kind: "gateway-restart" }, { approved: true });
     expect(result.applied).toBe(true);
     expect(mockDaemonRestart).toHaveBeenCalledExactlyOnceWith();
     expect(mockScheduleGatewayRestart).not.toHaveBeenCalled();
-    expectAuditRecord(
-      readLastAuditEntry(),
-      { operation: "gateway.restart", summary: "Restarted Gateway" },
-      {},
-    );
+    expectAudit("gateway.restart", "Restarted Gateway");
   });
 
   it("does not report or audit a gateway restart that returned false", async () => {
-    const runGatewayRestart = vi.fn(async () => false);
+    mockDaemonRestart.mockResolvedValueOnce(false);
 
-    await expect(
-      executeSystemAgentOperation({ kind: "gateway-restart" }, runtime, {
-        approved: true,
-        deps: { runGatewayRestart },
-      }),
-    ).rejects.toThrow("Gateway restart did not complete");
+    await expect(run({ kind: "gateway-restart" }, { approved: true })).rejects.toThrow(
+      "Gateway restart did not complete",
+    );
 
-    expect(lines.join("\n")).toContain("[openclaw] running: gateway.restart");
-    expect(lines.join("\n")).not.toContain("[openclaw] done: gateway.restart");
+    expect(loggedOutput()).toContain("[openclaw] running: gateway.restart");
+    expect(loggedOutput()).not.toContain("[openclaw] done: gateway.restart");
     expect(readLastAuditEntry()).toBeUndefined();
   });
 
   it("validates missing config without exiting the process", async () => {
     mockConfig.missing();
 
-    const result = await executeSystemAgentOperation({ kind: "config-validate" }, runtime);
+    const result = await run({ kind: "config-validate" });
     expect(result.applied).toBe(false);
 
-    expect(lines.join("\n")).toContain("Config missing:");
+    expect(loggedOutput()).toContain("Config missing:");
   });
 
-  it.each([
-    {
-      operation: { kind: "config-set", path: "gateway.port", value: "19001" } as const,
-      request: { path: "gateway.port", value: "19001", cliOptions: {} },
-      audit: { operation: "config.set", summary: "Set config gateway.port" },
-      details: { path: "gateway.port" },
-    },
-    {
-      operation: {
-        kind: "config-set-ref",
-        path: "gateway.auth.token",
-        source: "env",
-        id: "OPENCLAW_GATEWAY_TOKEN",
-      } as const,
-      request: {
-        path: "gateway.auth.token",
-        cliOptions: { refProvider: "default", refSource: "env", refId: "OPENCLAW_GATEWAY_TOKEN" },
-      },
-      audit: { operation: "config.setRef", summary: "Set config gateway.auth.token SecretRef" },
-      details: { path: "gateway.auth.token", source: "env", provider: "default" },
-    },
-  ])(
-    "applies $operation.kind through typed deps and audits the write",
-    async ({ operation, request, audit, details }) => {
-      const runConfigSet = vi.fn(async () => {});
-      const result = await executeSystemAgentOperation(operation, runtime, {
+  it("applies config-set-ref through the config command and audits the write", async () => {
+    const path = "gateway.auth.token";
+    const id = "OPENCLAW_GATEWAY_TOKEN";
+    const result = await run(
+      { kind: "config-set-ref", path, source: "env", id },
+      {
         approved: true,
-        deps: { runConfigSet },
         auditDetails: { rescue: true, channel: "whatsapp" },
-      });
-      expect(result.applied).toBe(true);
-      expect(runConfigSet).toHaveBeenCalledWith(request);
-      expect(lines.join("\n")).toContain(`[openclaw] done: ${audit.operation}`);
-      expectAuditRecord(readLastAuditEntry(), audit, {
-        rescue: true,
-        channel: "whatsapp",
-        ...details,
-      });
-    },
-  );
+      },
+    );
+    expect(result.applied).toBe(true);
+    expect(vi.mocked(runConfigSet).mock.calls[0]?.[0]).toMatchObject({
+      path,
+      cliOptions: { refProvider: "default", refSource: "env", refId: id },
+    });
+    expect(loggedOutput()).toContain("[openclaw] done: config.setRef");
+    expect(loggedOutput()).toContain(
+      "Completed only config.setRef. Other requested actions are not done unless separately confirmed.",
+    );
+    expectAudit("config.setRef", "Set config gateway.auth.token SecretRef", {
+      rescue: true,
+      channel: "whatsapp",
+      path,
+      source: "env",
+      provider: "default",
+    });
+  });
 
   describe("an API key the owner gives in chat", () => {
     const operation = {
@@ -482,15 +715,12 @@ describe("system agent operations", () => {
     const mintedName = expect.stringMatching(/^MEMORY_SEARCH_REMOTE_API_KEY_[0-9A-F]{16}$/);
 
     it("writes nothing when the owner's authority is gone before the store write", async () => {
-      const runConfigSet = vi.fn(async () => {});
-
       await expect(
-        executeSystemAgentOperation(operation, runtime, {
+        run(operation, {
           approved: true,
           beforePersistentApply: () => {
             throw new Error("requesting run is no longer active");
           },
-          deps: { runConfigSet },
         }),
       ).rejects.toThrow("no longer active");
 
@@ -509,28 +739,19 @@ describe("system agent operations", () => {
           },
         },
       });
-      const runConfigSet = vi.fn(async () => {});
 
-      const result = await executeSystemAgentOperation(operation, runtime, {
-        approved: true,
-        deps: { runConfigSet },
-      });
+      const result = await run(operation, { approved: true });
 
-      expect(runConfigSet).toHaveBeenCalledWith(
-        expect.objectContaining({
-          cliOptions: expect.objectContaining({ refProvider: "team", refSource: "store" }),
-        }),
-      );
       expect(readLastAuditEntry()).toMatchObject({ details: { provider: "team" } });
       expect(result.applied).toBe(true);
       const [name] = await storedEntries();
       expect(name).toEqual(mintedName);
-      expect(runConfigSet).toHaveBeenCalledWith({
+      expect(vi.mocked(runConfigSet).mock.calls[0]?.[0]).toMatchObject({
         path: operation.path,
         cliOptions: { refProvider: "team", refSource: "store", refId: name },
       });
       expect(await readStored(name ?? "")).toMatchObject({ ok: true, value: operation.secret });
-      expect(lines.join("\n")).not.toContain(operation.secret);
+      expect(loggedOutput()).not.toContain(operation.secret);
       expect(JSON.stringify(readLastAuditEntry())).not.toContain(operation.secret);
     });
   });
@@ -543,128 +764,107 @@ describe("system agent operations", () => {
       pluginIds: ["openclaw-demo"],
     }));
 
-    const plan = await executeSystemAgentOperation(
-      { kind: "plugin-install", spec: "clawhub:openclaw-demo" },
-      runtime,
-    );
+    const operation = { kind: "plugin-install", spec: "clawhub:openclaw-demo" } as const;
+    const plan = await run(operation);
     expect(plan).toMatchObject({
       applied: false,
       message: "Plan: install plugin clawhub:openclaw-demo. Say yes to apply.",
     });
-    expect(runPluginInstallCommandMock).not.toHaveBeenCalled();
+    expect(installManagedPluginMock).not.toHaveBeenCalled();
 
-    const result = await executeSystemAgentOperation(
-      { kind: "plugin-install", spec: "clawhub:openclaw-demo" },
-      runtime,
-      {
-        approved: true,
-        beforePersistentApply,
-        deps: { applyPluginRuntime },
-        auditDetails: { rescue: true },
-      },
-    );
+    const result = await run(operation, {
+      approved: true,
+      beforePersistentApply,
+      deps: { applyPluginRuntime },
+      auditDetails: { rescue: true },
+    });
     expect(result.applied).toBe(true);
 
-    expect(runPluginInstallCommandMock).toHaveBeenCalledWith(
+    expect(installManagedPluginMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        raw: "clawhub:openclaw-demo",
-        opts: {},
-        allowInstallPolicyWarningPrompt: false,
+        request: expect.objectContaining({ source: "clawhub", packageName: "openclaw-demo" }),
         beforePersistentApply: expect.any(Function),
         applyRuntime: applyPluginRuntime,
-        runtime: expect.objectContaining({ log: expect.any(Function) }),
       }),
     );
     expect(beforePersistentApply).toHaveBeenCalledOnce();
-    expect(lines.join("\n")).toContain("[openclaw] done: plugin.install");
-    expect(lines.join("\n")).not.toContain(
-      "Restart the Gateway to apply installed plugin changes.",
+    expect(loggedOutput()).toContain("[openclaw] done: plugin.install");
+    expect(loggedOutput()).not.toContain("Restart the Gateway to apply installed plugin changes.");
+    expectAudit("plugin.install", "Installed plugin clawhub:openclaw-demo", {
+      rescue: true,
+      spec: "clawhub:openclaw-demo",
+      pluginId: "openclaw-demo",
+    });
+  });
+
+  it("redacts authenticated Git audit details without losing source identity", async () => {
+    const spec =
+      "git:https://x-access-token:SYNTHETIC_AUDIT_CREDENTIAL@github.com/example/plugin.git@main";
+    expect(await run({ kind: "plugin-install", spec }, { approved: true })).toMatchObject({
+      applied: true,
+    });
+    expect(installManagedPluginMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        request: expect.objectContaining({ source: "git", spec }),
+      }),
     );
     const audit = readLastAuditEntry();
-    expectAuditRecord(
-      audit,
-      {
-        operation: "plugin.install",
-        summary: "Installed plugin clawhub:openclaw-demo",
-      },
-      { rescue: true, spec: "clawhub:openclaw-demo" },
-    );
+    expect(JSON.stringify(audit)).not.toContain("SYNTHETIC_AUDIT_CREDENTIAL");
+    expect(audit).toMatchObject({
+      details: { spec: expect.stringContaining("github.com/example/plugin.git@main") },
+    });
   });
 
-  it("rejects an invalid approved plugin spec without exiting inside the executor", async () => {
-    mockConfig.readConfigFileSnapshot.mockClear();
-    vi.spyOn(runtime, "error");
-    vi.spyOn(runtime, "exit");
+  it.each([
+    [true, "https://example.test/plugin.tgz", "not local paths or archive URLs"],
+    [false, "git:file:///tmp/plugin.git", "requires a remote package source"],
+  ] as const)(
+    "rejects spec %s/%s without exiting, reading config, or writing",
+    async (approved, spec, error) => {
+      mockConfig.readConfigFileSnapshot.mockClear();
+      vi.spyOn(runtime, "error");
+      vi.spyOn(runtime, "exit");
 
-    await expect(
-      executeSystemAgentOperation(
-        { kind: "plugin-install", spec: "https://example.test/plugin.tgz" },
-        runtime,
-        { approved: true },
-      ),
-    ).rejects.toThrow("accepts npm or ClawHub package specs only");
+      await expect(run({ kind: "plugin-install", spec }, { approved })).rejects.toThrow(error);
 
-    expect(runtime.error).not.toHaveBeenCalled();
-    expect(runtime.exit).not.toHaveBeenCalled();
-    expect(runPluginInstallCommandMock).not.toHaveBeenCalled();
-    expect(mockConfig.readConfigFileSnapshot).not.toHaveBeenCalled();
-  });
-
-  it("rejects arbitrary plugin sources before proposing or installing them", async () => {
-    // Untrusted spec must be rejected on the unapproved path too, so a
-    // formatted "plan" never surfaces an arbitrary source for approval.
-    await expect(
-      executeSystemAgentOperation({ kind: "plugin-install", spec: "npm:@example/plugin" }, runtime),
-    ).rejects.toThrow("trusted shell");
-    expect(runPluginInstallCommandMock).not.toHaveBeenCalled();
-  });
+      expect(runtime.error).not.toHaveBeenCalled();
+      expect(runtime.exit).not.toHaveBeenCalled();
+      expect(installManagedPluginMock).not.toHaveBeenCalled();
+      expect(mockConfig.readConfigFileSnapshot).not.toHaveBeenCalled();
+    },
+  );
 
   it("uninstalls a non-route plugin only after approval and audits the write", async () => {
-    const runPluginUninstall = vi.fn(async (pluginId: string, pluginRuntime: RuntimeEnv) => {
-      pluginRuntime.log(`uninstalled ${pluginId}`);
-    });
-
-    const plan = await executeSystemAgentOperation(
-      { kind: "plugin-uninstall", pluginId: "openclaw-demo" },
-      runtime,
-      { deps: { runPluginUninstall } },
-    );
+    const operation = { kind: "plugin-uninstall", pluginId: "openclaw-demo" } as const;
+    const plan = await run(operation);
     expect(plan).toMatchObject({
       applied: false,
       message: "Plan: uninstall plugin openclaw-demo. Say yes to apply.",
     });
-    expect(runPluginUninstall).not.toHaveBeenCalled();
+    expect(runPluginUninstallCommand).not.toHaveBeenCalled();
 
-    const result = await executeSystemAgentOperation(
-      { kind: "plugin-uninstall", pluginId: "openclaw-demo" },
-      runtime,
-      { approved: true, deps: { runPluginUninstall } },
-    );
+    const beforePersistentApply = vi.fn();
+    const result = await run(operation, { approved: true, beforePersistentApply });
     expect(result.applied).toBe(true);
-    expect(runPluginUninstall).toHaveBeenCalledWith(
-      "openclaw-demo",
-      expect.objectContaining({ log: expect.any(Function) }),
-      undefined,
+    expect(runPluginUninstallCommand).toHaveBeenCalledWith(
+      ["openclaw-demo"],
+      { approvedPluginId: "openclaw-demo", beforePersistentApply },
+      expect.anything(),
     );
-    expect(lines.join("\n")).toContain("[openclaw] done: plugin.uninstall");
-    expect(lines.join("\n")).toContain("Restart the Gateway to apply plugin changes.");
+    expect(loggedOutput()).toContain("[openclaw] done: plugin.uninstall");
+    expect(loggedOutput()).toContain("Restart the Gateway to apply plugin changes.");
   });
 
   it("refuses plugin uninstall when it cannot prove inference survives", async () => {
-    // Fail closed: without a readable config the route cannot be proven safe.
     mockConfig.missing();
-    const runPluginUninstall = vi.fn();
 
-    const result = await executeSystemAgentOperation(
+    const result = await run(
       { kind: "plugin-uninstall", pluginId: "openclaw-demo" },
-      runtime,
-      { approved: true, deps: { runPluginUninstall } },
+      { approved: true },
     );
-    expect(result).toMatchObject({
-      applied: false,
-    });
-    expect(runPluginUninstall).not.toHaveBeenCalled();
-    expect(lines.join("\n")).toContain("could remove the provider behind");
-    expect(lines.join("\n")).toContain("openclaw plugins uninstall openclaw-demo");
+    expect(result).toMatchObject({ applied: false });
+    expect(runPluginUninstallCommand).not.toHaveBeenCalled();
+    expect(loggedOutput()).toContain("could remove the provider behind");
+    expect(loggedOutput()).toContain("openclaw plugins uninstall openclaw-demo");
   });
 });

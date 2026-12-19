@@ -18,12 +18,12 @@ for common tasks; you do not need to write a plugin to use them.
 
 ## Choose the right surface
 
-| You want to…                                                                                                   | Use                                                             |
-| -------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| Save context on `/new`, log commands, or react to session and message events                                   | **Internal hooks** (`HOOK.md` plus a handler), described here   |
-| Modify prompts, intercept tools, control replies, or use lifecycle contracts with priorities and return values | **[Plugin hooks](/plugins/hooks)** through `api.on(...)`        |
-| Let another service start work through an HTTP request                                                         | **[Webhooks](/automation/cron-jobs#webhooks)**                  |
-| Export telemetry rather than change behavior                                                                   | **[Diagnostic events](/logging#diagnostics-and-opentelemetry)** |
+| You want to…                                                                                                   | Use                                                                     |
+| -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| Save context on `/new`, log commands, or react to session and message events                                   | **Internal hooks** (`HOOK.md` plus a handler), described here           |
+| Modify prompts, intercept tools, control replies, or use lifecycle contracts with priorities and return values | **[Plugin hooks](/plugins/hooks)** through `api.on(...)`                |
+| Let another service start work through an HTTP request                                                         | **[Webhooks](/automation/cron-jobs#webhooks)**                          |
+| Export telemetry rather than change behavior                                                                   | **[Diagnostic events](/gateway/logging#diagnostics-and-opentelemetry)** |
 
 These are separate systems. `hooks.internal` configures this page's event
 handlers; `hooks.enabled` configures HTTP ingress. Internal event names such as
@@ -140,8 +140,8 @@ durable event queue, automatic retry, or exactly-once guarantee. Restart or
 process exit can lose in-flight work.
 
 Keep side effects short and bounded. Await the work that belongs to the handler,
-set timeouts on network calls, limit data sizes, and make repeatable operations
-idempotent. Do not use `void doHeavyWork(event)` as a general solution: that work
+set timeouts on network calls, limit data sizes, and design repeatable operations
+so retries do not duplicate their effects. Do not use `void doHeavyWork(event)` as a general solution: that work
 escapes the handler's wait/error boundary and can outlive its session or process.
 If work needs a durable job lifecycle, use an automation or service that owns it.
 

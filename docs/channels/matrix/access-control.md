@@ -40,13 +40,7 @@ Use strict room allowlists and mention requirements when enabling bot-to-bot tra
 
 ## Context visibility
 
-Matrix supports the shared `contextVisibility` control for supplemental room context such as fetched reply text, thread roots, and pending history.
-
-- `contextVisibility: "all"` is the default. Supplemental context is kept as received.
-- `contextVisibility: "allowlist"` filters supplemental context to senders allowed by the active room/user allowlist checks.
-- `contextVisibility: "allowlist_quote"` behaves like `allowlist`, but still keeps one explicit quoted reply.
-
-This affects supplemental context visibility only, not whether the inbound message itself can trigger a reply. Trigger authorization still comes from `groupPolicy`, `groups`, `groupAllowFrom`, and DM policy settings.
+Matrix supports the shared [`contextVisibility`](/channels/groups#context-visibility-and-allowlists) control (`all`, `allowlist`, `allowlist_quote`) for supplemental room context such as fetched reply text, thread roots, and pending history.
 
 ## Tool context reads
 
@@ -87,21 +81,14 @@ To silence DMs entirely while keeping rooms working, set `dm.enabled: false`:
 }
 ```
 
-See [Groups](/channels/groups) for mention-gating and allowlist behavior.
-
-Pairing example for Matrix DMs:
-
-```bash
-openclaw pairing list matrix
-openclaw pairing approve matrix <CODE>
-```
+`dm.policy` and `dm.allowFrom` follow the shared [DM policies](/channels/pairing#dm-policies); `groupPolicy`, `groupAllowFrom`, and `groups` follow [Groups](/channels/groups). Approve DM pairing codes with `openclaw pairing approve matrix <CODE>`.
 
 If an unapproved Matrix user keeps messaging before approval, OpenClaw reuses the same pending pairing code and may send a reminder reply after a short cooldown instead of minting a new code.
-
-See [Pairing](/channels/pairing) for the shared DM pairing flow and storage layout.
 
 ## Slash commands
 
 Slash commands (`/new`, `/reset`, `/model`, `/agents`, `/session`, `/acp`, `/approve`, etc.) work directly in DMs. In rooms, OpenClaw also recognizes commands prefixed with the bot's own Matrix mention, so `@bot:server /new` triggers the command path without a custom mention regex - this keeps the bot responsive to the room-style `@mention /command` posts that Element and similar clients emit when a user tab-completes the bot before typing the command.
 
 Authorization rules still apply: command senders must satisfy the same DM or room allowlist/owner policies as plain messages.
+
+Command authorization does not make ordinary messages commands. Plain room messages still follow the configured [visible-reply and silence policies](/gateway/config-channels/mention-gating-and-history).

@@ -1,6 +1,8 @@
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { resolveAgentConfig } from "../../agents/agent-scope-config.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
+import { resolveChannelMessageActionFacts } from "../../channels/plugins/message-action-names.js";
 import type {
   ChannelId,
   ChannelMessageActionName,
@@ -10,6 +12,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MessageToolsConfig } from "../../config/types.tools.js";
 import type { MessagePresentation } from "../../interactive/payload.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
+import { resolveActionDeliveryTargetAlias } from "./message-action-spec.js";
 import { normalizeTargetForProvider } from "./target-normalization.js";
 import { formatTargetDisplay, lookupDirectoryDisplay } from "./target-resolver.js";
 
@@ -18,32 +21,6 @@ export type CrossContextDecoration = {
   suffix: string;
   presentationBuilder?: (message: string) => MessagePresentation;
 };
-
-// All mutations are guarded, but markers only apply to outbound payloads that
-// create new visible content. Existing-message edits/pins/deletes should not
-// grow cross-context forwarding text.
-const CONTEXT_MARKER_ACTIONS = new Set<ChannelMessageActionName>([
-  "send",
-  "poll",
-  "reply",
-  "sendWithEffect",
-  "sendAttachment",
-  "upload-file",
-  "thread-reply",
-  "sticker",
-]);
-
-const CONTEXT_GUARDED_ACTIONS = new Set<ChannelMessageActionName>([
-  ...CONTEXT_MARKER_ACTIONS,
-  "poll-vote",
-  "edit",
-  "delete",
-  "pin",
-  "unpin",
-  "thread-create",
-  "topic-create",
-  "topic-edit",
-]);
 
 function normalizeTarget(channel: ChannelId, raw: string): string | undefined {
   return normalizeTargetForProvider(channel, raw) ?? raw.trim();
@@ -79,6 +56,10 @@ function isCrossContextTarget(params: {
   );
 }
 
+function mergeMessagePolicy<T extends object>(global: T | undefined, agent: T | undefined) {
+  return global || agent ? { ...global, ...agent } : undefined;
+}
+
 export function resolveEffectiveMessageToolsConfig(params: {
   cfg: OpenClawConfig;
   agentId?: string | null;
@@ -93,38 +74,21 @@ export function resolveEffectiveMessageToolsConfig(params: {
   if (!agentConfig) {
     return globalConfig;
   }
-  // Agent message-tool policy is an override layer; nested policy groups must merge independently.
+  const crossContext = mergeMessagePolicy(globalConfig?.crossContext, agentConfig.crossContext);
   return {
     ...globalConfig,
     ...agentConfig,
-    crossContext:
-      globalConfig?.crossContext || agentConfig.crossContext
-        ? {
-            ...globalConfig?.crossContext,
-            ...agentConfig.crossContext,
-            marker:
-              globalConfig?.crossContext?.marker || agentConfig.crossContext?.marker
-                ? {
-                    ...globalConfig?.crossContext?.marker,
-                    ...agentConfig.crossContext?.marker,
-                  }
-                : undefined,
-          }
-        : undefined,
-    broadcast:
-      globalConfig?.broadcast || agentConfig.broadcast
-        ? {
-            ...globalConfig?.broadcast,
-            ...agentConfig.broadcast,
-          }
-        : undefined,
-    actions:
-      globalConfig?.actions || agentConfig.actions
-        ? {
-            ...globalConfig?.actions,
-            ...agentConfig.actions,
-          }
-        : undefined,
+    crossContext: crossContext
+      ? {
+          ...crossContext,
+          marker: mergeMessagePolicy(
+            globalConfig?.crossContext?.marker,
+            agentConfig.crossContext?.marker,
+          ),
+        }
+      : undefined,
+    broadcast: mergeMessagePolicy(globalConfig?.broadcast, agentConfig.broadcast),
+    actions: mergeMessagePolicy(globalConfig?.actions, agentConfig.actions),
   };
 }
 
@@ -140,9 +104,6 @@ export function resolveAllowedMessageActions(params: {
   return normalized.length > 0 ? normalized : undefined;
 }
 
-/**
- * Rejects disabled message actions before channel-specific send handling runs.
- */
 export function enforceMessageActionAllowlist(params: {
   cfg: OpenClawConfig;
   agentId?: string | null;
@@ -159,9 +120,6 @@ export function enforceMessageActionAllowlist(params: {
   );
 }
 
-/**
- * Enforces source-provider policy independently of channel/thread target availability.
- */
 export function enforceCrossContextPolicy(params: {
   channel: ChannelId;
   action: ChannelMessageActionName;
@@ -170,21 +128,15 @@ export function enforceCrossContextPolicy(params: {
   cfg: OpenClawConfig;
   agentId?: string | null;
 }): void {
-  if (!CONTEXT_GUARDED_ACTIONS.has(params.action)) {
+  if (!resolveChannelMessageActionFacts(params.action)?.crossContext) {
     return;
   }
 
-  const messageConfig = resolveEffectiveMessageToolsConfig({
-    cfg: params.cfg,
-    agentId: params.agentId,
-  });
-  // Doctor moves the shipped allowCrossContextSend flag into this canonical policy.
-  // Runtime must not keep a second legacy interpretation path here.
+  const messageConfig = resolveEffectiveMessageToolsConfig(params);
   const currentProvider = params.toolContext?.currentChannelProvider;
   const allowWithinProvider = messageConfig?.crossContext?.allowWithinProvider !== false;
   const allowAcrossProviders = messageConfig?.crossContext?.allowAcrossProviders !== false;
 
-  // Provider mismatch is stronger than target mismatch; normalize targets only within one provider.
   if (currentProvider && currentProvider !== params.channel) {
     if (!allowAcrossProviders) {
       throw new MessageActionDeniedError(
@@ -213,21 +165,56 @@ export function enforceCrossContextPolicy(params: {
       : ["to", "channelId"];
   let target: string | undefined;
   for (const key of targetKeys) {
-    if (typeof params.args[key] === "string") {
-      target = params.args[key];
+    target = normalizeOptionalString(params.args[key]);
+    if (target) {
       break;
     }
   }
-  if (!target) {
-    return;
+  const threadId = normalizeOptionalString(params.args.threadId);
+  const threading = getChannelPlugin(params.channel)?.threading;
+  if (
+    threadId &&
+    (params.action === "send" ||
+      params.action === "upload-file" ||
+      params.action === "poll" ||
+      params.action === "thread-reply" ||
+      // Only channels with target-addressed threads rewrite sticker `to` via `threadId`;
+      // side-band topic channels resolve sticker topics from provider-specific params.
+      (params.action === "sticker" && Boolean(threading?.isThreadAddressedByTarget)))
+  ) {
+    target =
+      threading?.resolveCurrentChannelId?.({
+        to: target ?? currentTarget,
+        threadId,
+      }) ?? target;
   }
-
-  if (!isCrossContextTarget({ channel: params.channel, target, toolContext: params.toolContext })) {
+  // A plugin's native destination alias names the chat its handler acts on even next to
+  // a target (Telegram topic chatId), so it must pass the same check on its own.
+  const { target: _target, to: _to, ...aliasArgs } = params.args;
+  const aliasSpec = getChannelPlugin(params.channel)?.actions?.messageActionTargetAliases?.[
+    params.action
+  ];
+  const aliasTarget = aliasSpec
+    ? resolveActionDeliveryTargetAlias(params.action, aliasArgs, {
+        channel: params.channel,
+        aliasSpec,
+      })
+    : undefined;
+  const deniedTarget = [target, aliasTarget].find(
+    (candidate): candidate is string =>
+      candidate !== undefined &&
+      isCrossContextTarget({
+        channel: params.channel,
+        target: candidate,
+        toolContext: params.toolContext,
+      }),
+  );
+  if (!deniedTarget) {
     return;
   }
 
   throw new MessageActionDeniedError(
-    `Cross-context messaging denied: action=${params.action} target="${target}" while bound to "${currentTarget}" (channel=${params.channel}).`,
+    `Cross-context messaging denied: action=${params.action} target="${deniedTarget}" while bound to "${currentTarget}" (channel=${params.channel}).`,
     "message_cross_context_denied",
     "message-cross-context:target",
   );
@@ -243,21 +230,15 @@ export async function buildCrossContextDecoration(params: {
 }): Promise<CrossContextDecoration | null> {
   const currentTarget =
     params.toolContext?.currentChannelId ?? params.toolContext?.currentMessagingTarget;
-  if (!currentTarget) {
-    return null;
-  }
-  // Direct tool sends are authored for their destination, not forwarded from a bound context.
-  if (params.toolContext?.skipCrossContextDecoration) {
-    return null;
-  }
-  if (!isCrossContextTarget(params)) {
+  if (
+    !currentTarget ||
+    params.toolContext?.skipCrossContextDecoration ||
+    !isCrossContextTarget(params)
+  ) {
     return null;
   }
 
-  const markerConfig = resolveEffectiveMessageToolsConfig({
-    cfg: params.cfg,
-    agentId: params.agentId,
-  })?.crossContext?.marker;
+  const markerConfig = resolveEffectiveMessageToolsConfig(params)?.crossContext?.marker;
   if (markerConfig?.enabled === false) {
     return null;
   }
@@ -269,7 +250,6 @@ export async function buildCrossContextDecoration(params: {
       targetId: currentTarget,
       accountId: params.accountId ?? undefined,
     })) ?? currentTarget;
-  // Don't force group formatting here; currentChannelId can be a DM or a group.
   const originLabel = formatTargetDisplay({
     channel: params.channel,
     target: currentTarget,
@@ -296,7 +276,7 @@ export async function buildCrossContextDecoration(params: {
 }
 
 export function shouldApplyCrossContextMarker(action: ChannelMessageActionName): boolean {
-  return CONTEXT_MARKER_ACTIONS.has(action);
+  return resolveChannelMessageActionFacts(action)?.crossContext === "marker";
 }
 
 export function applyCrossContextDecoration(params: {
@@ -314,6 +294,5 @@ export function applyCrossContextDecoration(params: {
       presentation: buildPresentation(params.message),
     };
   }
-  const message = `${params.decoration.prefix}${params.message}${params.decoration.suffix}`;
-  return { message };
+  return { message: `${params.decoration.prefix}${params.message}${params.decoration.suffix}` };
 }

@@ -1,4 +1,5 @@
-import { isSilentReplyPayloadText } from "openclaw/plugin-sdk/reply-chunking";
+import { randomUUID } from "node:crypto";
+import { prepareAgentRunTerminalReply } from "openclaw/plugin-sdk/agent-harness-runtime";
 
 type SteeringAssistantPrefix = {
   itemId: string;
@@ -6,26 +7,79 @@ type SteeringAssistantPrefix = {
   completed: boolean;
   split: boolean;
   segment: number;
+  occurrenceCount: number;
 };
 
-/** Owns the raw assistant cutoffs committed before each steer in one native turn. */
+type AssistantOccurrences = {
+  current?: string;
+  ids: string[];
+  ownedCount: number;
+};
+
 export class CodexSteeringAssistantSegments {
+  streamedPartialAssistantItemId: string | undefined;
+  private streamedPartialAssistantItemReplaceable = false;
   private readonly visible = new Set<string>();
   private readonly completed = new Map<string, number>();
   private readonly handoffItems = new Set<string>();
   private handoffGeneration = 0;
   private readonly persisted = new Map<string, { text: string; nextSegment: number }>();
   private readonly pending = new Map<string, SteeringAssistantPrefix>();
+  private readonly occurrences = new Map<string, AssistantOccurrences>();
+  private readonly receiptIds = new Map<string, readonly string[]>();
 
   beginSnapshot(): void {
     this.pending.clear();
   }
 
-  recordStream(itemId: string, replacement: boolean): void {
+  recordStream(itemId: string, knownStableAnswer: boolean) {
+    const replace =
+      this.streamedPartialAssistantItemId !== undefined &&
+      this.streamedPartialAssistantItemId !== itemId;
+    if (replace && (!knownStableAnswer || this.streamedPartialAssistantItemReplaceable)) {
+      this.streamedPartialAssistantItemReplaceable = true;
+    } else if (this.streamedPartialAssistantItemId === undefined) {
+      this.streamedPartialAssistantItemReplaceable = !knownStableAnswer;
+    }
+    this.streamedPartialAssistantItemId = itemId;
+    const replaceable = this.streamedPartialAssistantItemReplaceable;
+    const replacement = replace && replaceable;
     if (replacement) {
       this.visible.clear();
     }
     this.visible.add(itemId);
+    let occurrence = this.occurrences.get(itemId);
+    if (!occurrence) {
+      occurrence = { ids: [], ownedCount: 0 };
+      this.occurrences.set(itemId, occurrence);
+    }
+    if (!occurrence.current) {
+      occurrence.current = randomUUID();
+      occurrence.ids.push(occurrence.current);
+    }
+    return { occurrenceId: occurrence.current, replacement, replaceable };
+  }
+
+  clearProvisionalStream(itemId: string) {
+    if (
+      this.streamedPartialAssistantItemId === itemId &&
+      this.streamedPartialAssistantItemReplaceable
+    ) {
+      this.streamedPartialAssistantItemId = undefined;
+      const occurrence = this.occurrences.get(itemId);
+      return {
+        itemId,
+        occurrenceId: occurrence?.current ?? occurrence?.ids.at(-1),
+        text: "",
+        delta: "",
+        replace: true as const,
+      };
+    }
+    return undefined;
+  }
+
+  collectOccurrenceIds(itemIds: readonly string[]): string[] {
+    return [...new Set(itemIds.flatMap((itemId) => this.occurrences.get(itemId)?.ids ?? []))];
   }
 
   isVisible(itemId: string): boolean {
@@ -33,7 +87,6 @@ export class CodexSteeringAssistantSegments {
   }
 
   recordCompletion(itemId: string): void {
-    // Replays cannot move a completed answer past a later native handoff.
     if (!this.completed.has(itemId)) {
       this.completed.set(itemId, this.handoffGeneration);
     }
@@ -71,20 +124,40 @@ export class CodexSteeringAssistantSegments {
     itemId: string,
     text: string | undefined,
     completed: boolean,
-  ): { itemId: string; text: string; split: boolean } | undefined {
+  ):
+    | { itemId: string; text: string; split: boolean; occurrenceIds: readonly string[] }
+    | undefined {
     if (text === undefined) {
       return undefined;
     }
     const remainder = this.remainingText(itemId, text);
-    if (!remainder.trim() || isSilentReplyPayloadText(remainder)) {
+    if (
+      prepareAgentRunTerminalReply({ rawText: remainder }).terminalReply.disposition !== "visible"
+    ) {
       return undefined;
     }
     const prefix = this.persisted.get(itemId);
     const split = prefix !== undefined || !completed;
     const segment = prefix?.nextSegment ?? 0;
     const mirrorItemId = split ? `${itemId}:segment:${segment}` : itemId;
-    this.pending.set(mirrorItemId, { itemId, text, completed, split, segment });
-    return { itemId: mirrorItemId, text: remainder, split };
+    const occurrence = this.occurrences.get(itemId);
+    const unownedIds = occurrence?.ids.slice(occurrence.ownedCount) ?? [];
+    const occurrenceIds = unownedIds.length
+      ? unownedIds
+      : (this.receiptIds.get(mirrorItemId) ?? []);
+    this.receiptIds.set(mirrorItemId, occurrenceIds);
+    this.pending.set(mirrorItemId, {
+      itemId,
+      text,
+      completed,
+      split,
+      segment,
+      occurrenceCount: occurrence?.ids.length ?? 0,
+    });
+    if (occurrence) {
+      delete occurrence.current;
+    }
+    return { itemId: mirrorItemId, text: remainder, split, occurrenceIds };
   }
 
   consume(mirrorItemId: string): { itemId: string; completed: boolean } | undefined {
@@ -93,8 +166,11 @@ export class CodexSteeringAssistantSegments {
       return undefined;
     }
     this.pending.delete(mirrorItemId);
+    const occurrence = this.occurrences.get(prefix.itemId);
+    if (occurrence) {
+      occurrence.ownedCount = Math.max(occurrence.ownedCount, prefix.occurrenceCount);
+    }
     if (prefix.split) {
-      // Each committed candidate owns its captured bytes even if a later write fails.
       this.persisted.set(prefix.itemId, {
         text: prefix.text,
         nextSegment: prefix.segment + 1,
@@ -112,6 +188,10 @@ export class CodexSteeringAssistantSegments {
     }
     if (persisted) {
       this.persisted.set(itemId, persisted);
+    }
+    const occurrence = this.occurrences.get(sourceId);
+    if (occurrence) {
+      this.occurrences.set(itemId, occurrence);
     }
     if (pending) {
       pending.itemId = itemId;

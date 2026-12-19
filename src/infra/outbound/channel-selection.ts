@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { assertChannelEnabled } from "../../channels/account-config-enabled.js";
 import { resolveChannelAccount } from "../../channels/account-resolution.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import { formatUnknownChannelMessage } from "../../cli/error-format.js";
@@ -21,26 +22,6 @@ import {
   getRuntimeVisibleChannelPlugin,
   listRuntimeVisibleChannelPlugins,
 } from "./runtime-visible-channels.js";
-
-function resolveAvailableChannel(params: {
-  cfg: OpenClawConfig;
-  channel: string | undefined;
-  agentId?: string;
-}): { channel: string; plugin: ChannelPlugin } | undefined {
-  // Availability belongs to the scoped resolver, not the process-root channel list.
-  if (!params.channel) {
-    return undefined;
-  }
-  // Local agent processes may have only setup metadata for external channels;
-  // explicit activation lets their message tools use the same send path as the CLI.
-  const plugin = resolveOutboundChannelPlugin({
-    channel: params.channel,
-    cfg: params.cfg,
-    agentId: params.agentId,
-    allowBootstrap: true,
-  });
-  return plugin ? { channel: plugin.id, plugin } : undefined;
-}
 
 export function isConfiguredChannel(cfg: OpenClawConfig, channelId: string): boolean {
   const entry = asOptionalRecord(asOptionalRecord(cfg.channels)?.[channelId]);
@@ -72,25 +53,24 @@ function formatMissingOfficialExternalChannelsMessage(
   return `Configured official external channels ${labels} are missing their plugins. Run: openclaw doctor --fix, or install individually: ${installCommands}.`;
 }
 
-// Bound process-lifetime warning state; evicted plugin/account failures may log again.
 const loggedChannelSelectionErrors = createDedupeCache({
   ttlMs: 0,
   maxSize: 1024,
 });
 
-function logChannelSelectionError(params: {
-  pluginId: string;
-  accountId: string;
-  operation: "inspectAccount" | "resolveAccount" | "isConfigured";
-  error: unknown;
-}) {
-  const message = formatErrorMessage(params.error);
-  const key = `${params.pluginId}:${params.accountId}:${params.operation}:${message}`;
+function logChannelSelectionError(
+  pluginId: string,
+  accountId: string,
+  operation: "inspectAccount" | "resolveAccount" | "isConfigured",
+  error: unknown,
+) {
+  const message = formatErrorMessage(error);
+  const key = `${pluginId}:${accountId}:${operation}:${message}`;
   if (loggedChannelSelectionErrors.check(key)) {
     return;
   }
   defaultRuntime.error?.(
-    `[channel-selection] ${params.pluginId}(${params.accountId}) ${params.operation} failed: ${message}`,
+    `[channel-selection] ${pluginId}(${accountId}) ${operation} failed: ${message}`,
   );
 }
 
@@ -109,7 +89,6 @@ async function isPluginConfigured(
       if (accountResolution === "read_only") {
         const inspection = asOptionalRecord(await plugin.config.inspectAccount?.(cfg, accountId));
         if (inspection) {
-          // Inspection is metadata, never input to runtime account hooks.
           if (isAccountEnabled(inspection) && inspection.configured === true) {
             return true;
           }
@@ -119,12 +98,7 @@ async function isPluginConfigured(
       operation = "resolveAccount";
       account = await resolveChannelAccount({ plugin, cfg, accountId });
     } catch (error) {
-      logChannelSelectionError({
-        pluginId: plugin.id,
-        accountId,
-        operation,
-        error,
-      });
+      logChannelSelectionError(plugin.id, accountId, operation, error);
       continue;
     }
     const enabled = plugin.config.isEnabled
@@ -134,17 +108,11 @@ async function isPluginConfigured(
       continue;
     }
     try {
-      const configured = (await plugin.config.isConfigured?.(account, cfg)) ?? true;
-      if (configured) {
+      if ((await plugin.config.isConfigured?.(account, cfg)) ?? true) {
         return true;
       }
     } catch (error) {
-      logChannelSelectionError({
-        pluginId: plugin.id,
-        accountId,
-        operation: "isConfigured",
-        error,
-      });
+      logChannelSelectionError(plugin.id, accountId, "isConfigured", error);
     }
   }
 
@@ -157,10 +125,11 @@ async function listConfiguredMessageChannelPlugins(
 ): Promise<ChannelPlugin[]> {
   const plugins: ChannelPlugin[] = [];
   for (const plugin of listRuntimeVisibleChannelPlugins()) {
-    if (!resolveOutboundChannelPlugin({ channel: plugin.id, cfg })) {
-      continue;
-    }
-    if (await isPluginConfigured(plugin, cfg, accountResolution)) {
+    if (
+      isAccountEnabled(cfg.channels?.[plugin.id]) &&
+      resolveOutboundChannelPlugin({ channel: plugin.id, cfg }) &&
+      (await isPluginConfigured(plugin, cfg, accountResolution))
+    ) {
       plugins.push(plugin);
     }
   }
@@ -171,35 +140,38 @@ export async function listConfiguredMessageChannels(cfg: OpenClawConfig): Promis
   return (await listConfiguredMessageChannelPlugins(cfg)).map((plugin) => plugin.id);
 }
 
+export class NoConfiguredMessageChannelError extends Error {}
+
 export async function resolveMessageChannelSelection(params: {
   cfg: OpenClawConfig;
   channel?: string | null;
   fallbackChannel?: string | null;
   agentId?: string;
-  // Strict callers select usable runtime accounts. Directory inspection opts in before it knows
-  // which account-scoped SecretRefs to redeem.
+  allowBootstrap?: false;
   accountResolution?: AccountResolutionMode;
 }): Promise<{
   channel: string;
   plugin: ChannelPlugin;
+  channelInferred?: true;
 }> {
   const normalized = normalizeMessageChannel(params.channel);
-  const explicit = resolveAvailableChannel({
-    cfg: params.cfg,
-    channel: normalized,
-    agentId: params.agentId,
-  });
-  if (explicit) {
-    return explicit;
-  }
-
-  const fallback = resolveAvailableChannel({
-    cfg: params.cfg,
-    channel: normalizeMessageChannel(params.fallbackChannel),
-    agentId: params.agentId,
-  });
-  if (fallback) {
-    return fallback;
+  for (const field of ["channel", "fallbackChannel"] as const) {
+    const cfg = params.cfg;
+    const channel = field === "channel" ? normalized : normalizeMessageChannel(params[field]);
+    const agentId = params.agentId;
+    if (!channel) {
+      continue;
+    }
+    assertChannelEnabled(cfg, channel);
+    const selectedPlugin = resolveOutboundChannelPlugin({
+      channel,
+      cfg,
+      agentId,
+      allowBootstrap: params.allowBootstrap ?? true,
+    });
+    if (selectedPlugin) {
+      return { channel: selectedPlugin.id, plugin: selectedPlugin };
+    }
   }
 
   if (normalized) {
@@ -228,6 +200,7 @@ export async function resolveMessageChannelSelection(params: {
     return {
       channel: plugin.id,
       plugin,
+      channelInferred: true,
     };
   }
   if (configured.length === 0) {
@@ -237,7 +210,7 @@ export async function resolveMessageChannelSelection(params: {
         `Channel is required (no available channels detected). ${formatMissingOfficialExternalChannelsMessage(repairHints)}`,
       );
     }
-    throw new Error(
+    throw new NoConfiguredMessageChannelError(
       "Channel is required (no configured channels detected). " +
         "Run openclaw channels add to configure one, or pass --channel <channel> after enabling a channel. " +
         "Use openclaw channels list --all to see available channel ids.",

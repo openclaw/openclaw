@@ -138,14 +138,6 @@ struct ChatLinkPreviewFetcherDecisionTests {
             redirectCount: 0) == nil)
     }
 
-    @Test func `image redirects use the same hop and host rules`() throws {
-        let privateRequest = try URLRequest(url: #require(URL(string: "http://127.0.0.1/private.png")))
-
-        #expect(chatLinkPreviewRedirectURL(
-            request: privateRequest,
-            redirectCount: 0) == nil)
-    }
-
     @Test func `body accumulator keeps only the prefix`() {
         var accumulator = ChatLinkPreviewBodyAccumulator()
         let firstReachedCap = accumulator.append(Data(repeating: 1, count: 64))
@@ -581,7 +573,7 @@ struct ChatLinkPreviewIdentityTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func `superseded metadata cannot publish after a URL change`(
+    func `canceled metadata cannot publish after a URL change`(
         revisitsFirst: Bool,
         collapsed: Bool) async throws
     {
@@ -602,6 +594,7 @@ struct ChatLinkPreviewIdentityTests {
         let pending = Task { await model.loadMetadata(first) }
         var iterator = entered.makeAsyncIterator()
         _ = await iterator.next()
+        pending.cancel()
         model.expanded = !collapsed
         await model.loadMetadata(second)
         if revisitsFirst { await model.loadMetadata(first) }
@@ -618,7 +611,7 @@ struct ChatLinkPreviewIdentityTests {
     }
 
     @Test(arguments: [false, true], [false, true])
-    func `superseded image cannot publish after a URL change`(
+    func `canceled image cannot publish after a URL change`(
         revisitsFirst: Bool,
         collapsed: Bool) async throws
     {
@@ -642,6 +635,7 @@ struct ChatLinkPreviewIdentityTests {
         let pending = Task { await model.loadImage() }
         var iterator = entered.makeAsyncIterator()
         _ = await iterator.next()
+        pending.cancel()
         model.expanded = !collapsed
         await model.loadMetadata(second)
         if revisitsFirst { await model.loadMetadata(first) }

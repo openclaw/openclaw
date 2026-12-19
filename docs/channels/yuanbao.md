@@ -195,7 +195,7 @@ Yuanbao supports native slash-command menus; commands sync to the platform autom
 }
 ```
 
-`defaultAccount` controls which account is used when outbound APIs do not specify an `accountId`.
+`defaultAccount` and the other shared account keys follow the [shared account schema](/gateway/config-channels/shared-policies#multi-account-all-channels).
 
 ### Message limits
 
@@ -288,7 +288,6 @@ Use `bindings` to route Yuanbao DMs or groups to different agents:
   agents: {
     ownership: "explicit",
     defaults: {
-      heartbeat: { agentId: "main" },
       systemAgent: { agentId: "main" },
     },
     entries: {

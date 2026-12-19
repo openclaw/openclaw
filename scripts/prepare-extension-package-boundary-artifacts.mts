@@ -1,4 +1,3 @@
-// Local declaration ownership is disjoint from packaged tsdown declarations.
 import fs from "node:fs";
 import os from "node:os";
 import { resolve } from "node:path";
@@ -13,6 +12,7 @@ import {
   readArtifactRecord,
   writeArtifactRecord,
 } from "./lib/build-artifact-cache.mts";
+import { runCancelableCommand } from "./lib/cancelable-command.mts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { withDistArtifactOwnership } from "./lib/dist-artifact-ownership.mts";
 import {
@@ -30,20 +30,22 @@ import {
   ensureRepoNodeModulesLink,
   isConstrainedCiCheckHost,
   isLocalCheckEnabled,
+  resolveCheckMemoryCapacityBytes,
   resolveLocalCheckEnv,
 } from "./lib/local-check-runtime.mts";
-import { runManagedCommand, signalExitCode } from "./lib/managed-child-process.mts";
+import { runManagedCommand } from "./lib/managed-child-process.mts";
 import { parsePositiveInt } from "./lib/numeric-options.mjs";
 import { readProcessMemoryCapacity } from "./lib/process-memory.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import { resolveTsgoTimeoutMs } from "./run-tsgo.mts";
-const repoRoot = resolveRepoRoot(import.meta.url);
+const repoRoot = fs.realpathSync.native(resolveRepoRoot(import.meta.url));
 const DEFAULT_NODE_STEP_ABORT_KILL_GRACE_MS = 1_000;
 type NodeStepParams = {
   bin?: string;
   shell?: boolean;
   windowsVerbatimArguments?: boolean;
   abortController?: AbortController;
+  signal?: AbortSignal;
   abortKillGraceMs?: number;
   env?: NodeJS.ProcessEnv;
   onStdoutLine?: (line: string) => boolean;
@@ -53,7 +55,6 @@ type NodeStep = Omit<NodeStepParams, "abortController"> & {
   label: string;
   timeoutMs: number;
 };
-const activeNodeSteps = new Set<Promise<number>>();
 let nodeStepParentSignal: NodeJS.Signals | undefined;
 export function parseMode(argv: string[] = process.argv.slice(2)) {
   const mode = argv.find((arg) => arg.startsWith("--mode="))?.slice("--mode=".length) ?? "all";
@@ -68,9 +69,6 @@ export function resolveBoundaryRootShimsTimeoutMs(env: NodeJS.ProcessEnv = proce
     ? parsePositiveInt(raw, "OPENCLAW_PLUGIN_SDK_BOUNDARY_ROOT_SHIMS_TIMEOUT_MS")
     : 300_000;
 }
-/**
- * Prefixes streamed child output line-by-line without breaking partial chunks.
- */
 export function createPrefixedOutputWriter(
   label: string,
   target: { write(chunk: string): void },
@@ -104,13 +102,13 @@ export function createPrefixedOutputWriter(
   };
 }
 
-/** Runs a declaration step through the shared managed lifecycle with prefixed output. */
 export async function runNodeStep(
   label: string,
   args: string[],
   timeoutMs: number,
   params: NodeStepParams = {},
 ) {
+  params.signal?.throwIfAborted();
   if (params.abortController?.signal.aborted || nodeStepParentSignal) {
     throw new Error(`${label} canceled before starting`);
   }
@@ -125,10 +123,12 @@ export async function runNodeStep(
     shell: params.shell ?? false,
     windowsVerbatimArguments: params.windowsVerbatimArguments,
     stdio: ["ignore", "pipe", "pipe"],
-    // Artifact writers must finish before stamps, dependent readers, or lock release.
     requireProcessTreeExit: process.platform !== "win32",
     timeoutMs: resolvedTimeoutMs,
-    signal: params.abortController?.signal,
+    signal:
+      params.signal && params.abortController
+        ? AbortSignal.any([params.signal, params.abortController.signal])
+        : (params.signal ?? params.abortController?.signal),
     abortKillGraceMs: Math.max(
       0,
       Math.floor(params.abortKillGraceMs ?? DEFAULT_NODE_STEP_ABORT_KILL_GRACE_MS),
@@ -137,16 +137,18 @@ export async function runNodeStep(
       nodeStepParentSignal ??= signal;
     },
     onReady(child) {
-      // This invocation explicitly requests both output pipes above.
       child.stdout!.setEncoding("utf8");
       child.stderr!.setEncoding("utf8");
       child.stdout!.on("data", (chunk: string) => stdoutWriter.write(chunk));
       child.stderr!.on("data", (chunk: string) => stderrWriter.write(chunk));
     },
   });
-  activeNodeSteps.add(command);
   try {
     const code = await command;
+    params.signal?.throwIfAborted();
+    if (nodeStepParentSignal) {
+      throw new DOMException(`${label} canceled after parent signal`, "AbortError");
+    }
     if (code !== 0) {
       throw new Error(`${label} failed with exit code ${code}`);
     }
@@ -156,11 +158,10 @@ export async function runNodeStep(
       code === "ETIMEDOUT"
         ? new Error(`${label} timed out after ${resolvedTimeoutMs}ms`, { cause: error })
         : code === "ABORT_ERR"
-          ? new Error(`${label} canceled after sibling failure`, { cause: error })
+          ? Object.assign(new Error(`${label} canceled after sibling failure`, { cause: error }), {
+              code: "ABORT_ERR",
+            })
           : error;
-    if (nodeStepParentSignal && code === "EPROCESSGROUP_CLEANUP_FAILED") {
-      console.error(failure);
-    }
     if (params.abortController && !params.abortController.signal.aborted) {
       params.abortController.abort(failure);
     }
@@ -168,17 +169,9 @@ export async function runNodeStep(
   } finally {
     stdoutWriter.flush();
     stderrWriter.flush();
-    activeNodeSteps.delete(command);
-    // The last sibling exits only after all managed cancellation has joined.
-    if (nodeStepParentSignal && activeNodeSteps.size === 0) {
-      process.exit(signalExitCode(nodeStepParentSignal));
-    }
   }
 }
 
-/**
- * Runs independent artifact steps together and aborts siblings on first failure.
- */
 export async function runNodeStepsInParallel(steps: NodeStep[]) {
   const abortController = new AbortController();
   const results = await Promise.allSettled(
@@ -212,23 +205,57 @@ export async function runNodeStepsInParallel(steps: NodeStep[]) {
   }
 }
 
-function canPairCiDeclarations(env: NodeJS.ProcessEnv) {
+type DeclarationHost = Parameters<typeof isConstrainedCiCheckHost>[0];
+
+function readDeclarationHost(): DeclarationHost {
+  return {
+    logicalCpuCount: os.availableParallelism(),
+    totalMemoryBytes: os.totalmem(),
+    memoryCapacityBytes: readProcessMemoryCapacity({}).capacityBytes,
+  };
+}
+
+function ownsCiHost(env: NodeJS.ProcessEnv) {
   return (
-    process.platform === "linux" &&
     (env.CI === "true" || env.GITHUB_ACTIONS === "true") &&
     !env.OPENCLAW_LOCAL_CHECK?.trim() &&
-    !env.OPENCLAW_LOCAL_CHECK_MODE?.trim() &&
-    !isConstrainedCiCheckHost({
-      logicalCpuCount: os.availableParallelism(),
-      totalMemoryBytes: os.totalmem(),
-      memoryCapacityBytes: readProcessMemoryCapacity({}).capacityBytes,
-    })
+    !env.OPENCLAW_LOCAL_CHECK_MODE?.trim()
   );
 }
 
-/**
- * Keeps local checks serial and admits bounded declaration pairs on roomy Linux CI.
- */
+function canPairCiDeclarations(env: NodeJS.ProcessEnv, host = readDeclarationHost()) {
+  return process.platform === "linux" && ownsCiHost(env) && !isConstrainedCiCheckHost(host);
+}
+
+export function resolveDeclarationCompilerEnv(
+  env: NodeJS.ProcessEnv,
+  host: DeclarationHost = readDeclarationHost(),
+) {
+  const paired = canPairCiDeclarations(env, host);
+  const memoryCapacityBytes = resolveCheckMemoryCapacityBytes(host);
+  let policyEnv = paired ? { ...env, OPENCLAW_LOCAL_CHECK: "0" } : env;
+  if (ownsCiHost(env) && isConstrainedCiCheckHost(host) && memoryCapacityBytes > 0) {
+    policyEnv = {
+      ...env,
+      GOMAXPROCS: env.GOMAXPROCS?.trim() || String(host.logicalCpuCount),
+      GOGC: env.GOGC?.trim() || "100",
+      GOMEMLIMIT:
+        env.GOMEMLIMIT?.trim() || `${Math.floor((memoryCapacityBytes * 0.75) / 1024 ** 2)}MiB`,
+    };
+  }
+  const { env: compilerEnv } = applyLocalTsgoPolicy([], policyEnv, {
+    logicalCpuCount: host.logicalCpuCount,
+    totalMemoryBytes: host.totalMemoryBytes,
+  });
+  if (paired) {
+    compilerEnv.GOMAXPROCS = String(
+      Math.min(4, parsePositiveInt(env.GOMAXPROCS?.trim() || "4", "GOMAXPROCS")),
+    );
+    compilerEnv.GOMEMLIMIT ||= "8GiB";
+  }
+  return compilerEnv;
+}
+
 export async function runNodeSteps(steps: NodeStep[], env: NodeJS.ProcessEnv = process.env) {
   if (!isLocalCheckEnabled(env)) {
     await runNodeStepsInParallel(steps);
@@ -241,10 +268,13 @@ export async function runNodeSteps(steps: NodeStep[], env: NodeJS.ProcessEnv = p
   }
 }
 
-async function prepareExtensionPackageBoundaryArtifacts(argv: string[] = process.argv.slice(2)) {
+async function prepareExtensionPackageBoundaryArtifacts(argv: string[], signal: AbortSignal) {
+  signal.throwIfAborted();
   const mode = parseMode(argv);
   await ensureKyselyTypes(repoRoot);
+  signal.throwIfAborted();
   const selectedArgument = argv.find((arg) => arg.startsWith("--extensions="));
+  const sharedSdk = process.env.OPENCLAW_CI_SHARED_SDK === "1";
   let selected: string[] | undefined;
   let discoverPreparation: typeof resolveExtensionBoundaryPreparation | undefined;
   let preparation: Awaited<ReturnType<typeof resolveExtensionBoundaryPreparation>> | undefined;
@@ -261,30 +291,17 @@ async function prepareExtensionPackageBoundaryArtifacts(argv: string[] = process
     selected = requested;
     ({ resolveExtensionBoundaryPreparation: discoverPreparation } =
       await import("./lib/extension-boundary-projects.mts"));
-    preparation = await discoverPreparation(repoRoot, selected);
-    process.stdout.write(
-      `selected preparation: ${preparation.sdkRoots.length} SDK roots; plugin producers: ${preparation.pluginIds.join(", ") || "none"}\n`,
-    );
+    signal.throwIfAborted();
+    if (!sharedSdk) {
+      preparation = await discoverPreparation(repoRoot, selected);
+      signal.throwIfAborted();
+      process.stdout.write(
+        `selected preparation: ${preparation.sdkRoots.length} SDK roots; plugin producers: ${preparation.pluginIds.join(", ") || "none"}\n`,
+      );
+    }
   }
-  const env = resolveLocalCheckEnv(process.env);
-  const paired = canPairCiDeclarations(env);
-  const { env: compilerEnv } = applyLocalTsgoPolicy(
-    [],
-    paired ? { ...env, OPENCLAW_LOCAL_CHECK: "0" } : env,
-    {
-      logicalCpuCount: os.availableParallelism(),
-      totalMemoryBytes: os.totalmem(),
-    },
-  );
-  if (paired) {
-    // Two children share at least eight CPUs and 24 GiB; avoid laptop GC limits.
-    compilerEnv.GOMAXPROCS = String(
-      Math.min(4, parsePositiveInt(env.GOMAXPROCS?.trim() || "4", "GOMAXPROCS")),
-    );
-    compilerEnv.GOMEMLIMIT ||= "8GiB";
-  }
+  const compilerEnv = resolveDeclarationCompilerEnv(resolveLocalCheckEnv(process.env));
   const compilerTimeoutMs = resolveTsgoTimeoutMs(compilerEnv);
-  const sharedSdk = process.env.OPENCLAW_CI_SHARED_SDK === "1";
   const sdk = sdkBoundaryUnit(sharedSdk ? undefined : preparation?.sdkRoots);
   const plugins = BOUNDARY_PLUGIN_UNITS.map(([id, entry]) => ({
     id,
@@ -296,21 +313,27 @@ async function prepareExtensionPackageBoundaryArtifacts(argv: string[] = process
   }));
   const batches = [[sdk], mode === "all" ? plugins : []].map((batch) =>
     batch.map((unit) => {
-      fs.mkdirSync(resolve(repoRoot, unit.outDir), { recursive: true });
+      const outputDir = resolve(repoRoot, unit.outDir);
+      fs.mkdirSync(outputDir, { recursive: true });
       if (unit.id !== "plugin-sdk") {
-        // Relocated declarations still resolve third-party types through their package owner.
-        ensureRepoNodeModulesLink(resolve(repoRoot, unit.rootDir, "node_modules"), {
-          cwd: resolve(repoRoot, unit.outDir),
-        });
+        const modulesDir = resolve(repoRoot, unit.rootDir, "node_modules");
+        const dependencyLink = resolve(outputDir, "node_modules");
+        if (
+          fs.lstatSync(dependencyLink, { throwIfNoEntry: false })?.isSymbolicLink() &&
+          resolve(outputDir, fs.readlinkSync(dependencyLink)) !== modulesDir
+        ) {
+          fs.unlinkSync(dependencyLink);
+        }
+        ensureRepoNodeModulesLink(modulesDir, { cwd: outputDir });
       }
-      return { ...unit, outputRoot: fs.realpathSync.native(resolve(repoRoot, unit.outDir)) };
+      return { ...unit, outputRoot: fs.realpathSync.native(outputDir) };
     }),
   );
   const prepareBatch = async (batch: (typeof batches)[number]) => {
+    signal.throwIfAborted();
     if (!batch.length) {
       return;
     }
-    // Upstream pruning changes consumer topology; snapshot after the preceding batch's cleanup.
     const before = new BoundaryInputSnapshot(repoRoot);
     const pending = batch
       .map((unit) => {
@@ -318,10 +341,7 @@ async function prepareExtensionPackageBoundaryArtifacts(argv: string[] = process
         const inputReceipt = `${unit.outDir}/.inputs.json`;
         const args = boundaryPreparationArgs(repoRoot, unit);
         const previous = readArtifactRecord(recordPath);
-        // Prime config/toolchain/topology before starting even an uncached owner.
-        before.signature(unit.config, args, [], unit.outputRoot);
         if (
-          // A valid full receipt can cover a narrower request; the reverse never applies.
           [
             args,
             ...(unit.roots
@@ -342,20 +362,18 @@ async function prepareExtensionPackageBoundaryArtifacts(argv: string[] = process
           return null;
         }
         fs.rmSync(recordPath, { force: true });
-        // Every stale owner emits its complete requested graph, never surviving cache files.
-        // Output directories stay intact until a successful complete inventory exists.
         fs.rmSync(resolve(repoRoot, inputReceipt), { force: true });
         const outputs = new Set<string>();
-        return Object.assign(unit, { recordPath, inputReceipt, args, outputs, startedAt: 0 });
+        return Object.assign(unit, { recordPath, inputReceipt, args, outputs });
       })
       .filter((unit) => unit !== null);
     await runNodeSteps(
       pending.map((unit) => {
-        unit.startedAt = Date.now();
         return {
           label: `${unit.id} boundary dts`,
           args: unit.args,
           env: compilerEnv,
+          signal,
           timeoutMs: Math.min(
             unit.id === "plugin-sdk" ? resolveBoundaryRootShimsTimeoutMs() : 300_000,
             compilerTimeoutMs ?? Number.POSITIVE_INFINITY,
@@ -370,11 +388,11 @@ async function prepareExtensionPackageBoundaryArtifacts(argv: string[] = process
         };
       }),
     );
+    signal.throwIfAborted();
     if (!pending.length) {
       return;
     }
     const after = new BoundaryInputSnapshot(repoRoot);
-    // Join and validate every owner before publishing any success in this batch.
     const completed = pending.map((unit) => {
       const outputs = [...unit.outputs].toSorted();
       if (
@@ -388,14 +406,11 @@ async function prepareExtensionPackageBoundaryArtifacts(argv: string[] = process
         unit.args,
         unit.inputReceipt,
         outputs,
-        before,
-        unit.startedAt,
         unit.outputRoot,
       );
       return Object.assign(unit, { record });
     });
     for (const unit of completed) {
-      // Surviving files are cleanup candidates, never evidence of successful emit.
       for (const file of listCacheFiles(
         repoRoot,
         [{ path: unit.outDir, extensions: [".d.ts", ".d.mts", ".d.cts"] }],
@@ -410,7 +425,7 @@ async function prepareExtensionPackageBoundaryArtifacts(argv: string[] = process
       process.stdout.write(`[${unit.id} boundary dts] emitted ${unit.outputs.size} files\n`);
     }
   };
-  if (!preparation) {
+  if (!selected) {
     for (const batch of batches) {
       await prepareBatch(batch);
     }
@@ -419,11 +434,10 @@ async function prepareExtensionPackageBoundaryArtifacts(argv: string[] = process
   const sdkUnit = batches[0]![0]!;
   while (true) {
     await prepareBatch([sdkUnit]);
-    // Only admitted SDK output may reveal declaration-only producer edges. Expand
-    // their SDK inputs before compiling any producer or selected package.
     const discovered = await discoverPreparation!(repoRoot, selected!, {
       preparedSdk: true,
     });
+    signal.throwIfAborted();
     if (sharedSdk) {
       if (discovered.sdkRoots.length) {
         throw new Error(
@@ -451,6 +465,12 @@ async function prepareExtensionPackageBoundaryArtifacts(argv: string[] = process
 }
 
 if (isDirectRunUrl(process.argv[1], import.meta.url)) {
-  // The private entry must observe cleanup metadata before releasing its claim.
-  await withDistArtifactOwnership(repoRoot, () => prepareExtensionPackageBoundaryArtifacts());
+  process.exitCode = await runCancelableCommand(async (signal) => {
+    await withDistArtifactOwnership(
+      repoRoot,
+      () => prepareExtensionPackageBoundaryArtifacts(process.argv.slice(2), signal),
+      signal,
+    );
+    return 0;
+  });
 }

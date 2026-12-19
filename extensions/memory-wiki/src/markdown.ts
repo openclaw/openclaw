@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import {
@@ -9,29 +10,22 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf8Prefix } from "openclaw/plugin-sdk/text-utility-runtime";
 import YAML from "yaml";
-import { extractWikiLinks } from "./markdown-links.js";
+import { FRONTMATTER_PATTERN, renderWikiFrontmatter } from "./frontmatter-source.js";
+import { extractWikiLinks, maskMarkdownCode } from "./markdown-links.js";
+import { WIKI_PAGE_GROUPS, type WikiPageKind } from "./wiki-page-kinds.js";
 
 export { WIKI_RELATED_END_MARKER, WIKI_RELATED_START_MARKER } from "./markdown-links.js";
 
-export const WIKI_PAGE_GROUPS = [
-  { kind: "source", dir: "sources", heading: "Sources" },
-  { kind: "entity", dir: "entities", heading: "Entities" },
-  { kind: "concept", dir: "concepts", heading: "Concepts" },
-  { kind: "synthesis", dir: "syntheses", heading: "Syntheses" },
-  { kind: "report", dir: "reports", heading: "Reports" },
-] as const;
 export const WIKI_RAW_SOURCE_MARKER = "<!-- openclaw:wiki:raw-source -->";
 
-export type WikiPageKind = (typeof WIKI_PAGE_GROUPS)[number]["kind"];
 type GeneratedSourceBody = "bridge" | "unsafe-local" | "local-file" | "chatgpt-export";
 
-type ParsedWikiMarkdown = {
+export type ParsedWikiMarkdown = {
   hasFrontmatter: boolean;
   frontmatter: Record<string, unknown>;
   body: string;
 };
 
-export type WikiClaimEvidence = NonNullable<ReturnType<typeof normalizeWikiClaimEvidence>>;
 export type WikiClaim = ReturnType<typeof normalizeWikiClaims>[number];
 type WikiPersonCard = ReturnType<typeof normalizeWikiPersonCard>;
 export type WikiRelationship = ReturnType<typeof normalizeWikiRelationships>[number];
@@ -83,7 +77,6 @@ type WikiPageSummaryScanResult =
   | { status: "invalid-frontmatter"; error: WikiPageFrontmatterError }
   | { status: "ignored" };
 
-const FRONTMATTER_PATTERN = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/;
 const MAX_WIKI_SEGMENT_BYTES = 240;
 const MAX_WIKI_FILENAME_COMPONENT_BYTES = 255;
 const FS_SAFE_PINNED_WRITE_TEMP_SUFFIX = ".00000000-0000-4000-8000-000000000000.fallback.tmp";
@@ -93,8 +86,8 @@ const MAX_WIKI_SAFE_WRITE_FILENAME_COMPONENT_BYTES =
   Buffer.byteLength(".");
 const WIKI_SEGMENT_HASH_BYTES = 12;
 const WIKI_RESERVED_PAGE_STEMS = new Set(["index"]);
-const HUMAN_START_MARKER = "<!-- openclaw:human:start -->";
-const HUMAN_END_MARKER = "<!-- openclaw:human:end -->";
+export const HUMAN_START_MARKER = "<!-- openclaw:human:start -->";
+export const HUMAN_END_MARKER = "<!-- openclaw:human:end -->";
 
 function capWikiValueWithHash(raw: string, maxBytes: number, fallback: string): string {
   if (Buffer.byteLength(raw) <= maxBytes) {
@@ -111,7 +104,6 @@ function capWikiValueWithHash(raw: string, maxBytes: number, fallback: string): 
 export function slugifyWikiSegment(raw: string): string {
   const slug = normalizeLowercaseStringOrEmpty(raw)
     .replace(/[^\p{L}\p{N}\p{M}]+/gu, "-")
-    .replace(/-+/g, "-")
     .replace(/^-+|-+$/g, "");
   if (!slug) {
     return "page";
@@ -145,8 +137,6 @@ export function parseWikiMarkdown(content: string): ParsedWikiMarkdown {
   const frontmatter = match[1]!;
   const parsed = asNullableRecord(YAML.parse(frontmatter) as unknown);
   if (!parsed) {
-    // Every writer spreads this value back into YAML. Reject non-mapping roots
-    // so an edit cannot silently replace scalar or sequence frontmatter.
     throw new TypeError("Wiki frontmatter must be a YAML mapping");
   }
   return {
@@ -159,14 +149,22 @@ export function parseWikiMarkdown(content: string): ParsedWikiMarkdown {
 export function renderWikiMarkdown(params: {
   frontmatter: Record<string, unknown>;
   body: string;
+  original?: string;
 }): string {
-  const frontmatter = YAML.stringify(params.frontmatter).trimEnd();
+  const frontmatter = renderWikiFrontmatter(params.frontmatter, params.original);
   return `---\n${frontmatter}\n---\n\n${params.body.trimStart()}`;
 }
 
 function extractTitleFromMarkdown(body: string): string | undefined {
-  const match = body.match(/^#\s+(.+?)\s*$/m);
-  return normalizeOptionalString(match?.[1]);
+  for (const heading of maskMarkdownCode(body).matchAll(/^#[ \t].*$/gm)) {
+    const title = normalizeOptionalString(
+      body.slice(heading.index + 1, heading.index + heading[0].length),
+    );
+    if (title) {
+      return title;
+    }
+  }
+  return undefined;
 }
 
 function normalizeOptionalStringFields<K extends string>(
@@ -320,13 +318,22 @@ function afterSourceContentFence(page: string): number {
   return fenceLineStart + fence.length + close.index + close[0].length;
 }
 
-function findNotesHumanBlock(page: string): { start: number; end: number } | null {
-  const searchFrom = afterSourceContentFence(page);
-  const start = page.indexOf(HUMAN_START_MARKER, searchFrom);
-  const endMarker = page.lastIndexOf(HUMAN_END_MARKER);
-  if (start === -1 && endMarker < searchFrom) {
+function findNotesHumanBlock(
+  page: string,
+  producerMarkdown = false,
+): { start: number; end: number } | null {
+  const bodyOffset = producerMarkdown
+    ? (page.match(FRONTMATTER_PATTERN)?.[0].length ?? 0)
+    : afterSourceContentFence(page);
+  const searchable = maskMarkdownCode(page.slice(bodyOffset), true);
+  const start = searchable.indexOf(HUMAN_START_MARKER);
+  const endMarker = searchable.lastIndexOf(HUMAN_END_MARKER);
+  if (start === -1 && endMarker < 0) {
+    if (producerMarkdown) {
+      return null;
+    }
     const notesSection = /(?:^|\r?\n)## Notes[\t ]*(?:\r?\n|$)([\s\S]*)/u.exec(
-      page.slice(searchFrom),
+      page.slice(bodyOffset),
     );
     if (!notesSection?.[1]?.trim()) {
       return null;
@@ -338,11 +345,14 @@ function findNotesHumanBlock(page: string): { start: number; end: number } | nul
       `Memory Wiki human Notes are missing ${missingMarker}; restore the missing marker before updating or removing this page`,
     );
   }
-  return { start, end: endMarker + HUMAN_END_MARKER.length };
+  return { start: bodyOffset + start, end: bodyOffset + endMarker + HUMAN_END_MARKER.length };
 }
 
-export function extractHumanNotesBlock(page: string): string | null {
-  const block = findNotesHumanBlock(page);
+export function extractHumanNotesBlock(
+  page: string,
+  options?: { producerMarkdown?: boolean },
+): string | null {
+  const block = findNotesHumanBlock(page, options?.producerMarkdown);
   if (!block) {
     return null;
   }
@@ -353,9 +363,13 @@ export function extractHumanNotesBlock(page: string): string | null {
   return notes.trim() ? page.slice(block.start, block.end) : null;
 }
 
-export function preserveHumanNotesBlock(rendered: string, existing: string): string {
-  const existingBlock = findNotesHumanBlock(existing);
-  const renderedBlock = findNotesHumanBlock(rendered);
+export function preserveHumanNotesBlock(
+  rendered: string,
+  existing: string,
+  options?: { producerMarkdown?: boolean },
+): string {
+  const existingBlock = findNotesHumanBlock(existing, options?.producerMarkdown);
+  const renderedBlock = findNotesHumanBlock(rendered, options?.producerMarkdown);
   if (!existingBlock || !renderedBlock) {
     return rendered;
   }
@@ -436,14 +450,21 @@ export function formatWikiLink(params: {
   sourceRelativeTo?: string;
   title: string;
 }): string {
-  const withoutExtension = params.relativePath.replace(/\.md$/i, "");
   if (params.renderMode === "obsidian") {
-    return `[[${withoutExtension}|${params.title}]]`;
+    return `[[${params.relativePath.replace(/\.md$/i, "")}|${params.title}]]`;
   }
   const linkTarget = params.sourceRelativeTo
     ? path.posix.relative(path.posix.dirname(params.sourceRelativeTo), params.relativePath)
     : params.relativePath;
-  return `[${params.title}](${linkTarget})`;
+  const destination = /[\s()<>]/.test(linkTarget)
+    ? `<${linkTarget.replace(/[<>]/g, "\\$&")}>`
+    : linkTarget;
+  const label = escapeWikiTitle(params.title);
+  return `[${label}](${destination})`;
+}
+
+export function escapeWikiTitle(title: string): string {
+  return title.replace(/[\\[\]`*_~<&#]/g, "\\$&");
 }
 
 export function renderMarkdownFence(content: string, infoString = "text"): string {
@@ -464,7 +485,6 @@ export function scanWikiPageSummary(params: {
   absolutePath: string;
   relativePath: string;
   raw: string;
-  /** Query readers do not need the compiler/lint link graph. */
   includeLinks?: boolean;
 }): WikiPageSummaryScanResult {
   const kind = inferWikiPageKind(params.relativePath);
@@ -475,8 +495,6 @@ export function scanWikiPageSummary(params: {
   try {
     parsed = parseWikiMarkdown(params.raw);
   } catch (error) {
-    // Vault scans exclude malformed pages from derived state, while direct parse callers
-    // stay strict so write paths cannot replace unparsed metadata with empty fields.
     return {
       status: "invalid-frontmatter",
       error: {
@@ -553,4 +571,21 @@ export function toWikiPageSummary(params: {
 }): WikiPageSummary | null {
   const result = scanWikiPageSummary(params);
   return result.status === "valid" ? result.page : null;
+}
+
+class WikiPageNotUtf8Error extends Error {
+  constructor(displayPath: string) {
+    super(
+      `Wiki page is not valid UTF-8 and cannot be rewritten safely: ${displayPath}. ` +
+        "The file was left unchanged. Keep a byte-for-byte backup, convert a copy to UTF-8 with its original encoding, then retry.",
+    );
+    this.name = "WikiPageNotUtf8Error";
+  }
+}
+
+export function decodeWikiPageUtf8(bytes: Buffer, displayPath: string): string {
+  if (!isUtf8(bytes)) {
+    throw new WikiPageNotUtf8Error(displayPath);
+  }
+  return bytes.toString("utf8");
 }

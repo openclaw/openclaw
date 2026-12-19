@@ -1,11 +1,10 @@
-// OC Path tests cover jsonc resolver edges plugin behavior.
 import { describe, expect, it } from "vitest";
 import { parseJsonc } from "../../jsonc/parse.js";
 import { resolveJsoncOcPath } from "../../jsonc/resolve.js";
 import { parseOcPath } from "../../oc-path.js";
 
 function rs(raw: string, ocPath: string) {
-  return resolveJsoncOcPath(parseJsonc(raw).ast, parseOcPath(ocPath));
+  return resolveJsoncOcPath(parseJsonc(raw), parseOcPath(ocPath));
 }
 
 describe("jsonc resolver edges", () => {
@@ -14,7 +13,6 @@ describe("jsonc resolver edges", () => {
   });
 
   it("empty segment in dotted path throws OcPathError", () => {
-    // v1 invariant: malformed paths fail loud at parse time, not silently null.
     expect(() => rs('{"x":1}', "oc://config/x..y")).toThrow(/Empty dotted sub-segment/);
   });
 

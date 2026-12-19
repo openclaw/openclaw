@@ -25,10 +25,7 @@ export type WhatsAppSendKind =
   | "sticker"
   | "text";
 
-type WhatsAppSendKey = Omit<
-  Pick<WAMessageKey, "fromMe" | "id" | "participant" | "remoteJid">,
-  "id"
-> & {
+type WhatsAppSendKey = Pick<WAMessageKey, "fromMe" | "participant" | "remoteJid"> & {
   id: string;
 };
 
@@ -79,13 +76,11 @@ export function listWhatsAppDeliveredMessageIdentities(
   return identities;
 }
 
-// Producer-owned accounting follows the accepted object across nested owner boundaries.
 const activityAccountedWhatsAppSendResults = new WeakSet<WhatsAppSendResult>();
 const logicalWhatsAppDeliveryActivity = new AsyncLocalStorage<{
   accountedAccountIds: Set<string>;
 }>();
 
-/** Keep all separately produced platform sends inside one logical reply accounting scope. */
 export async function withWhatsAppLogicalDeliveryActivity<T>(run: () => Promise<T>): Promise<T> {
   if (logicalWhatsAppDeliveryActivity.getStore()) {
     return await run();
@@ -246,7 +241,6 @@ export function normalizeWhatsAppSendResult(
   };
 }
 
-/** Refuse synthetic ids from listener boundaries before callers create durable receipts. */
 export function requireWhatsAppAcceptedSendResult(result: WhatsAppSendResult): WhatsAppSendResult {
   if (
     result.providerAccepted &&
@@ -259,7 +253,6 @@ export function requireWhatsAppAcceptedSendResult(result: WhatsAppSendResult): W
   throw createWhatsAppProviderNotAcceptedError(result.kind);
 }
 
-/** Persist accepted provider facts before account bookkeeping or later platform sends can fail. */
 export function rememberWhatsAppAcceptedSend(params: {
   accountId: string;
   result: WhatsAppSendResult;
@@ -272,7 +265,6 @@ export function rememberWhatsAppAcceptedSend(params: {
     const alreadyAccounted =
       activityAccountedWhatsAppSendResults.has(accepted) ||
       Boolean(deliveryActivity?.accountedAccountIds.has(params.accountId));
-    // Mark before bookkeeping: a thrown owner callback must not be retried by an outer adapter.
     activityAccountedWhatsAppSendResults.add(accepted);
     if (!alreadyAccounted) {
       deliveryActivity?.accountedAccountIds.add(params.accountId);
@@ -286,7 +278,30 @@ export function rememberWhatsAppAcceptedSend(params: {
   return accepted;
 }
 
-/** Nested owners already attempted activity accounting before exposing accepted delivery. */
+function appendUnrecordedPartialReceipt(params: {
+  delivery?: { receipt?: MessageReceipt; messageIds?: string[] };
+  recordedIds: ReadonlySet<string>;
+  sources: Array<MessageReceiptSourceResult & { receipt?: MessageReceipt }>;
+}): string[] {
+  const receipt = params.delivery?.receipt;
+  const receiptIds = receipt ? listMessageReceiptPlatformIds(receipt) : [];
+  const acceptedIds = uniqueStrings([
+    ...receiptIds,
+    ...normalizeStringEntries(params.delivery?.messageIds ?? []),
+  ]).filter((id) => id !== "unknown" && !params.recordedIds.has(id));
+  const messageId = acceptedIds[0];
+  if (receipt && messageId) {
+    params.sources.push({ channel: "whatsapp", messageId, receipt });
+  }
+  const includedIds = new Set(receiptIds);
+  for (const acceptedId of acceptedIds) {
+    if (!includedIds.has(acceptedId)) {
+      params.sources.push({ channel: "whatsapp", messageId: acceptedId });
+    }
+  }
+  return acceptedIds;
+}
+
 export function rememberWhatsAppPartialSend(params: {
   error: unknown;
   kind: WhatsAppSendKind;
@@ -295,46 +310,32 @@ export function rememberWhatsAppPartialSend(params: {
   if (!isChannelPartialDeliveryError(params.error)) {
     return false;
   }
-  const delivery = params.error.deliveryResult;
-  const messageIds = uniqueStrings([
-    ...(delivery.receipt ? listMessageReceiptPlatformIds(delivery.receipt) : []),
-    ...normalizeStringEntries(delivery.messageIds ?? []),
-  ]).filter((messageId) => messageId !== "unknown");
-  const existingIds = new Set(params.results.flatMap(listWhatsAppSendResultMessageIds));
-  const acceptedIds = messageIds.filter((messageId) => !existingIds.has(messageId));
+  const receiptSources: Array<MessageReceiptSourceResult & { receipt?: MessageReceipt }> = [];
+  const acceptedIds = appendUnrecordedPartialReceipt({
+    delivery: params.error.deliveryResult,
+    recordedIds: new Set(params.results.flatMap(listWhatsAppSendResultMessageIds)),
+    sources: receiptSources,
+  });
   const messageId = acceptedIds[0];
   if (!messageId) {
     return false;
-  }
-  const receiptSources: Array<MessageReceiptSourceResult & { receipt?: MessageReceipt }> = [];
-  if (delivery.receipt) {
-    receiptSources.push({ channel: "whatsapp", messageId, receipt: delivery.receipt });
-  }
-  const receiptIds = new Set(
-    delivery.receipt ? listMessageReceiptPlatformIds(delivery.receipt) : [],
-  );
-  for (const acceptedId of acceptedIds) {
-    if (!receiptIds.has(acceptedId)) {
-      receiptSources.push({ channel: "whatsapp", messageId: acceptedId });
-    }
   }
   const receipt = createMessageReceiptFromOutboundResults({
     kind: resolveWhatsAppReceiptKind(params.kind),
     results: receiptSources,
   });
-  const accepted = requireWhatsAppAcceptedSendResult({
+  const accepted: WhatsAppSendResult = {
     kind: params.kind,
     messageId,
     receipt,
     keys: acceptedIds.map((id) => ({ id })),
     providerAccepted: true,
-  });
+  };
   activityAccountedWhatsAppSendResults.add(accepted);
   params.results.push(accepted);
   return true;
 }
 
-/** Merge accepted local sends with nested partial receipts without inventing provider ids. */
 export function mergeWhatsAppAcceptedSendError(params: {
   error: unknown;
   kind: WhatsAppSendKind;
@@ -359,27 +360,7 @@ export function mergeWhatsAppAcceptedSendError(params: {
       recordedIds.add(messageId);
     }
   }
-  const nestedIds = uniqueStrings([
-    ...(nested?.receipt ? listMessageReceiptPlatformIds(nested.receipt) : []),
-    ...normalizeStringEntries(nested?.messageIds ?? []),
-  ]).filter((messageId) => messageId !== "unknown");
-  const unrecordedNestedIds = nestedIds.filter((messageId) => !recordedIds.has(messageId));
-  const nestedMessageId = unrecordedNestedIds[0];
-  if (nested?.receipt && nestedMessageId) {
-    receiptSources.push({
-      channel: "whatsapp",
-      messageId: nestedMessageId,
-      receipt: nested.receipt,
-    });
-    for (const messageId of listMessageReceiptPlatformIds(nested.receipt)) {
-      recordedIds.add(messageId);
-    }
-  }
-  for (const messageId of unrecordedNestedIds) {
-    if (!recordedIds.has(messageId)) {
-      receiptSources.push({ channel: "whatsapp", messageId });
-    }
-  }
+  appendUnrecordedPartialReceipt({ delivery: nested, recordedIds, sources: receiptSources });
   const receipt = enrichWhatsAppDeliveryReceipt({
     receipt: createMessageReceiptFromOutboundResults({
       kind: resolveWhatsAppReceiptKind(params.kind),
@@ -417,17 +398,27 @@ export function combineWhatsAppSendResults(
   kind: WhatsAppSendKind,
   results: readonly WhatsAppSendResult[],
 ): WhatsAppSendResult {
-  const messageIds = uniqueStrings(results.flatMap(listWhatsAppSendResultMessageIds));
-  const messageId = messageIds[0];
+  const receipt = createMessageReceiptFromOutboundResults({
+    results: results.map((result) => ({
+      channel: "whatsapp",
+      receipt: result.receipt?.platformMessageIds.length
+        ? result.receipt
+        : createWhatsAppSendReceipt(result.kind, result.keys),
+    })),
+  });
+  const messageId = receipt.primaryPlatformMessageId;
   if (!messageId) {
     throw createWhatsAppProviderNotAcceptedError(kind);
   }
-  const keys = results.flatMap((result) => result.keys);
+  receipt.parts = receipt.parts.map((part, index) => ({ ...part, index }));
+  receipt.raw = results.flatMap((result) =>
+    result.receipt?.raw?.length ? result.receipt.raw : result.keys.map(toReceiptSourceResult),
+  );
   const combined: WhatsAppSendResult = {
     kind,
     messageId,
-    receipt: createWhatsAppSendReceipt(kind, keys),
-    keys,
+    receipt,
+    keys: results.flatMap((result) => result.keys),
     providerAccepted: results.some((result) => result.providerAccepted),
   };
   if (results.some((result) => activityAccountedWhatsAppSendResults.has(result))) {

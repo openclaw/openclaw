@@ -18,7 +18,12 @@ export function createToolingDependencyFixture(root: string, staleAncestor = fal
       }
     }
   }
-  for (const name of ["tsx-cli-shim.mjs", "tooling-dependencies.mjs", "local-check-runtime.mts"]) {
+  for (const name of [
+    "tsx-cli-shim.mjs",
+    "tooling-dependencies.mjs",
+    "local-check-runtime.mts",
+    "managed-cleanup-handoff.mts",
+  ]) {
     copyFileSync(resolve("scripts/lib", name), join(lib, name));
   }
   for (const name of ["tsx.mjs", "crabbox-wrapper.mjs"]) {
@@ -52,7 +57,6 @@ export function createToolingDependencyFixture(root: string, staleAncestor = fal
     writeFileSync(join(directory, "index.mjs"), source);
     return directory;
   }
-  // Exercise the preload contract without installing a compiler in the fixture.
   writePackage("tsx", 'process.env.TOOLING_FIXTURE_PRELOADED = "1";');
   const packageRoot = writePackage(
     "fixture-pkg",
@@ -86,6 +90,7 @@ console.log("qualified bootstrap OK");
   );
   const env: NodeJS.ProcessEnv = {
     ...process.env,
+    FORCE_COLOR: undefined,
     NODE_OPTIONS: "",
     NODE_PATH: "",
     OPENCLAW_PR_TOOLING_ROOT: tooling,
@@ -102,9 +107,10 @@ console.log("qualified bootstrap OK");
   return {
     checkout,
     tooling,
+    env,
     writePackage,
-    run: (entrypoint = "crabbox-wrapper.mjs") =>
-      spawnSync(process.execPath, [join(checkout, "scripts", entrypoint), "--help"], {
+    run: (entrypoint = "crabbox-wrapper.mjs", target = checkout) =>
+      spawnSync(process.execPath, [join(target, "scripts", entrypoint), "--help"], {
         cwd: root,
         env,
         encoding: "utf8",

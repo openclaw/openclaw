@@ -18,6 +18,12 @@ The workspace is the **default cwd**, not a hard sandbox. Tools resolve relative
 When sandboxing is enabled and `workspaceAccess` is not `"rw"`, tools operate inside a sandbox workspace under `~/.openclaw/sandboxes`, not your host workspace.
 </Warning>
 
+On the host, workspace-contained OpenClaw file tools also allow registered Git
+linked worktrees of the workspace's repository. Each write checks the current
+registration and resolves filesystem aliases; a copied `.git` file alone grants
+no access. Other repositories and Git metadata remain outside this scope.
+Container sandbox mounts keep their own boundaries.
+
 ## Default location
 
 - Default: `~/.openclaw/workspace`
@@ -39,11 +45,14 @@ Override in `~/.openclaw/openclaw.json`:
 }
 ```
 
-Per-agent override: `agents.entries.*.workspace`. To keep `main` at an existing shared root in a multi-agent roster, pin `agents.entries.main.workspace` to that root explicitly; changing `agents.defaults.workspace` alone sets the base for unpinned entries.
+Per-agent override: `agents.entries.*.workspace`. To keep `main` at an existing shared root in a multi-agent roster, pin `agents.entries.main.workspace` to that root explicitly; changing `agents.defaults.workspace` alone sets the base for unpinned entries. For an unpinned system agent in an explicit roster, `openclaw doctor --fix` copies its files into one workspace and pins it ([Agent roster migration](/gateway/doctor/config-migrations#agent-roster-migration)).
 
 Run workspace selection rejects an explicitly supplied blank or invalid agent ID. Omit the selector to use configured ownership, or supply the intended agent ID.
 
 `openclaw onboard`, `openclaw configure`, or `openclaw setup` create the workspace and seed the bootstrap files if they are missing.
+
+Already-provisioned workspaces can continue if packaged templates are unavailable.
+Creating missing files still requires a working template installation.
 
 <Note>
 Sandbox seed copies only accept regular in-workspace files; symlink/hardlink aliases that resolve outside the source workspace are ignored.
@@ -54,6 +63,13 @@ If you already manage the workspace files yourself, disable bootstrap file creat
 ```json5
 { agents: { defaults: { skipBootstrap: true } } }
 ```
+
+## Sharing generated memory files
+
+Bundled memory ignores `agents.defaults.workspaceFileMode` and
+`agents.entries.<agentId>.workspaceFileMode`. Existing files keep their
+permissions. New session imports are private (`0600`), even in a workspace that
+previously used `0660` for shared reports. Review excerpts before sharing them.
 
 ## Extra workspace folders
 
@@ -71,16 +87,19 @@ Standard files OpenClaw expects inside the workspace:
 
 <AccordionGroup>
   <Accordion title="AGENTS.md - operating instructions">
-    Operating instructions for the agent and how it should use memory. Loaded at the start of every session. Good place for rules, priorities, and "how to behave" details. Template: [AGENTS.md](/reference/templates/AGENTS).
+    Workspace rules and priorities, loaded at the start of each session. The selected memory plugin provides instructions for saving and recalling information. If you switch plugins, review any memory instructions left in your files. OpenClaw preserves your edits. [Native Codex](/plugins/codex-harness/workspace-bootstrap-files) reads project instructions directly from disk, so an older workspace can still supply its original file-saving directions. Template: [AGENTS.md](/reference/templates/AGENTS).
   </Accordion>
   <Accordion title="SOUL.md - persona and tone">
     Persona, tone, and boundaries. Loaded every session. Guide: [SOUL.md personality guide](/concepts/soul).
   </Accordion>
   <Accordion title="USER.md - directive-based user model (optional)">
-    Stable preferences, communication style, relationships, and active-project context. Write entries as dated active or superseded directives. Loaded every session with a separate 4,000-character budget. See [User model](/concepts/user-model). Template: [USER.md](/reference/templates/USER).
+    Stable preferences, communication style, relationships, and active-project context. Write current directives without dates or status labels. Loaded every session with a separate 4,000-character budget. See [User model](/concepts/user-model). Template: [USER.md](/reference/templates/USER).
   </Accordion>
   <Accordion title="IDENTITY.md - name, vibe, emoji">
     The agent's name, vibe, and emoji. Created/updated during the bootstrap ritual. Template: [IDENTITY.md](/reference/templates/IDENTITY).
+
+    Fields are parsed as `- Label: value` lines (labels are case-insensitive); empty fields and placeholder text such as `(pick something you like)` are ignored. For avatars, use a workspace-relative path like `avatars/openclaw.png`, an `http(s)` URL, or a data URI. `Theme`, `Creature`, and `Vibe` all feed the same identity value when `openclaw agents set-identity` reads this file, preferred in that order. The CLI writes identity to agent config; Gateway identity updates may write `Name`, `Theme`, `Emoji`, and `Avatar` back into this file. `Creature` and `Vibe` are read-only inputs.
+
   </Accordion>
   <Accordion title="AGENTS.md Tools section - local tool conventions">
     The `## Tools` section holds local environment notes and conventions. It does not control tool availability; it is only guidance. Template: [AGENTS.md Tools section](/reference/templates/AGENTS#tools).
@@ -105,6 +124,8 @@ Standard files OpenClaw expects inside the workspace:
 <Note>
 If a required bootstrap file is missing, OpenClaw injects a "missing file" marker into the session and continues. Optional `USER.md` and `MEMORY.md` files are omitted when absent. Large bootstrap files are truncated when injected; adjust general limits with `agents.defaults.bootstrapMaxChars` (default: `20000`) and `agents.defaults.bootstrapTotalMaxChars` (default: `60000`). `USER.md` keeps its separate 4,000-character cap. `openclaw setup` can recreate missing defaults without overwriting existing files.
 </Note>
+
+The workspace document editor and `agents.files.set` accept up to 2 MiB of UTF-8 text per file, with `IDENTITY.md` keeping its 4 MiB identity-document bound. Larger saves are rejected before replacing the existing document. This byte limit is separate from prompt truncation settings and the identity form's avatar support.
 
 ## What is NOT in the workspace
 
@@ -137,6 +158,14 @@ before updating; current Doctor leaves that file untouched. See the
 ## Git backup (recommended, private)
 
 Treat the workspace as private memory. Put it in a **private** git repo so it is backed up and recoverable.
+
+Git is optional. An empty `.git` directory is treated as a non-Git workspace and
+left untouched. Partial Git metadata or a linked worktree whose metadata is missing
+still blocks Git operations with checkout-preservation guidance; repair the original
+repository metadata before retrying.
+
+Commit timing follows your instructions and workspace conventions. A pending
+`BOOTSTRAP.md` does not require committing edits before you review them.
 
 Run these steps on the machine where the Gateway runs (that is where the workspace lives).
 

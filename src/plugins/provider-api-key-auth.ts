@@ -1,15 +1,14 @@
-/** Builds API-key provider auth methods that write profiles and config updates. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeUniqueStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretInput } from "../config/types.secrets.js";
 import { normalizeOptionalSecretInput } from "../utils/normalize-secret-input.js";
+import type { ProviderNonInteractiveApiKeyCredentialParams } from "./provider-auth-types.js";
 import type {
   ProviderAuthContext,
   ProviderAuthMethod,
   ProviderAuthMethodNonInteractiveContext,
-  ProviderNonInteractiveApiKeyCredentialParams,
   ProviderPluginWizardSetup,
 } from "./types.js";
 
@@ -27,6 +26,7 @@ type ProviderApiKeyAuthMethodOptions = {
   flagName: `--${string}`;
   envVar: string;
   promptMessage: string;
+  validateApiKey?: (apiKey: string) => string | undefined;
   profileId?: string;
   profileIds?: string[];
   allowProfile?: boolean;
@@ -44,7 +44,6 @@ type ProviderApiKeyAuthMethodOptions = {
   }) => Promise<string | undefined>;
 };
 
-/** Captures the resolved key and its original storage input without persisting credentials. */
 export async function captureProviderApiKey(
   ctx: Pick<
     ProviderAuthContext,
@@ -92,7 +91,6 @@ export async function captureProviderApiKey(
   return { apiKey, input: input ?? "", mode };
 }
 
-/** Persists a newly supplied key; existing profiles retain their stored credential and metadata. */
 export async function persistProviderApiKey(
   ctx: Pick<ProviderAuthMethodNonInteractiveContext, "toApiKeyCredential" | "agentDir">,
   profileId: string,
@@ -114,11 +112,7 @@ export async function persistProviderApiKey(
   return true;
 }
 
-function resolveProfileIds(params: {
-  providerId: string;
-  profileId?: string;
-  profileIds?: string[];
-}) {
+function resolveProfileIds(params: Parameters<typeof createProviderApiKeyAuthMethod>[0]) {
   const explicit = normalizeUniqueStringEntries(params.profileIds ?? []);
   if (explicit.length > 0) {
     return explicit;
@@ -136,27 +130,34 @@ async function resolveDefaultModel(
   try {
     return await params.resolveDefaultModel(context);
   } catch {
-    // Key-scoped discovery improves the first-run default, but an advisory
-    // catalog outage must not discard credentials or block onboarding.
     context.signal?.throwIfAborted();
     return params.defaultModel;
   }
 }
 
-/** Creates a provider auth method that captures, stores, and configures API-key credentials. */
 export function createProviderApiKeyAuthMethod(
   params: ProviderApiKeyAuthMethodOptions,
 ): ProviderAuthMethod {
+  const assertValidApiKey = (apiKey: string) => {
+    const error = params.validateApiKey?.(apiKey);
+    if (error) {
+      throw new Error(error);
+    }
+  };
   const resolveNonInteractiveCredential = async (
     ctx: ProviderAuthMethodNonInteractiveValidationContext,
   ) => {
-    return await ctx.resolveApiKey({
+    const resolved = await ctx.resolveApiKey({
       provider: params.providerId,
       flagValue: normalizeOptionalSecretInput(ctx.opts?.[params.optionKey]),
       flagName: params.flagName,
       envVar: params.envVar,
       ...(params.allowProfile === false ? { allowProfile: false } : {}),
     });
+    if (resolved) {
+      assertValidApiKey(resolved.key);
+    }
+    return resolved;
   };
   return {
     id: params.methodId,
@@ -181,6 +182,7 @@ export function createProviderApiKeyAuthMethod(
         noteMessage: params.noteMessage,
         noteTitle: params.noteTitle,
       });
+      assertValidApiKey(apiKey);
       const profileIds = resolveProfileIds(params);
       const defaultModel = await resolveDefaultModel(params, {
         apiKey,

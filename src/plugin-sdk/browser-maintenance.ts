@@ -1,13 +1,9 @@
-/**
- * Public SDK facade for browser cleanup and trash operations.
- */
 import type { SessionEntryCurrentPreparation } from "../config/sessions/session-entry-current.types.js";
 import { tryLoadActivatedBundledPluginPublicSurfaceModule } from "./facade-runtime.js";
 export { movePathToTrash, type MovePathToTrashOptions } from "./browser-trash.js";
 
 type CloseTrackedBrowserTabsParams = SessionEntryCurrentPreparation & {
   sessionKeys: Array<string | undefined>;
-  /** Gates new cleanup claims; already claimed tabs retain their cleanup owner. */
   isCurrent?: () => boolean;
   closeTab?: (tab: { targetId: string; baseUrl?: string; profile?: string }) => Promise<void>;
   onWarn?: (message: string) => void;
@@ -18,7 +14,6 @@ type BrowserMaintenanceSurface = {
   closeTrackedBrowserTabsForSessions: (params: CloseTrackedBrowserTabsParams) => Promise<number>;
 };
 
-/** Closes tracked browser tabs for requested session keys when the browser plugin is active. */
 export async function closeTrackedBrowserTabsForSessions(
   params: CloseTrackedBrowserTabsParams,
 ): Promise<number> {
@@ -32,7 +27,6 @@ export async function closeTrackedBrowserTabsForSessions(
 
   let surface: BrowserMaintenanceSurface | null;
   try {
-    // Cleanup is already async; keep cold activation off the synchronous source loader.
     surface = await tryLoadActivatedBundledPluginPublicSurfaceModule<BrowserMaintenanceSurface>({
       dirName: "browser",
       artifactBasename: "browser-maintenance.js",

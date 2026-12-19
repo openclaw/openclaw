@@ -1,10 +1,12 @@
+import { createHash } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { loadOrCreateProcessDeviceIdentity } from "../infra/device-identity.js";
+import { loadOrCreateProcessDeviceIdentityAsync } from "../infra/device-identity-async.js";
 import {
   ApnsRegistrationPairingChangedError,
   registerApnsRegistration,
 } from "../infra/push-apns.js";
+import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
 import type { NodeEventContext } from "./server-node-events-types.js";
 import { formatForLog } from "./ws-log.js";
 
@@ -13,12 +15,23 @@ export type NodeApnsRegistrationAuthority = {
   assertApnsRegistrationCurrent?: () => void;
 };
 
-export async function registerNodeApnsEvent(
-  ctx: Pick<NodeEventContext, "logGateway">,
+const registrationQueue = new KeyedAsyncQueue();
+
+export function registerNodeApnsEvent(
+  ctx: Pick<NodeEventContext, "logGateway" | "agentFinishedPushVersions">,
   nodeId: string,
   obj: Record<string, unknown>,
   authority: NodeApnsRegistrationAuthority | undefined,
-): Promise<"pairing-changed" | undefined> {
+) {
+  return registrationQueue.enqueue(nodeId, () => applyNodeApnsEvent(ctx, nodeId, obj, authority));
+}
+
+async function applyNodeApnsEvent(
+  ctx: Pick<NodeEventContext, "logGateway" | "agentFinishedPushVersions">,
+  nodeId: string,
+  obj: Record<string, unknown>,
+  authority: NodeApnsRegistrationAuthority | undefined,
+): Promise<"pairing-changed" | "registration_failed" | "registered" | "revoked"> {
   const transport = normalizeLowercaseStringOrEmpty(obj.transport) || "direct";
   const topic = typeof obj.topic === "string" ? obj.topic : "";
   const environment = obj.environment;
@@ -30,17 +43,29 @@ export async function registerNodeApnsEvent(
       );
       return "pairing-changed";
     }
+    if (obj.revokeOnly === true) {
+      if (obj.agentFinished !== false || !ctx.agentFinishedPushVersions) {
+        return "registration_failed";
+      }
+      authority?.assertApnsRegistrationCurrent?.();
+      ctx.agentFinishedPushVersions.delete(nodeId);
+      return "revoked";
+    }
     if (transport === "relay") {
       const gatewayDeviceId = normalizeOptionalString(obj.gatewayDeviceId) ?? "";
-      const currentGatewayDeviceId = loadOrCreateProcessDeviceIdentity().deviceId;
+      const currentGatewayDeviceId = (await loadOrCreateProcessDeviceIdentityAsync()).deviceId;
       if (!gatewayDeviceId || gatewayDeviceId !== currentGatewayDeviceId) {
         ctx.logGateway.warn(
           `push relay register rejected node=${nodeId}: gateway identity mismatch`,
         );
-        return undefined;
+        return "registration_failed";
       }
     }
-    await registerApnsRegistration({
+    authority?.assertApnsRegistrationCurrent?.();
+    if (obj.agentFinished === false) {
+      ctx.agentFinishedPushVersions?.delete(nodeId);
+    }
+    const registration = await registerApnsRegistration({
       nodeId,
       ...(transport === "relay"
         ? {
@@ -60,6 +85,30 @@ export async function registerNodeApnsEvent(
         ? { assertCurrent: authority.assertApnsRegistrationCurrent }
         : {}),
     });
+    const versions = ctx.agentFinishedPushVersions;
+    if (obj.agentFinished === true && versions) {
+      const destinationHash = createHash("sha256")
+        .update(
+          JSON.stringify([
+            expectedPairingGeneration,
+            registration.transport,
+            registration.topic,
+            registration.environment,
+            registration.transport === "relay"
+              ? [registration.relayOrigin, registration.installationId, registration.relayHandle]
+              : registration.token,
+          ]),
+        )
+        .digest("hex");
+      const current = versions.get(nodeId);
+      if (current?.destinationHash === destinationHash) {
+        current.version = registration.updatedAtMs;
+      } else {
+        versions.set(nodeId, { destinationHash, version: registration.updatedAtMs });
+      }
+    } else {
+      versions?.delete(nodeId);
+    }
   } catch (err) {
     if (err instanceof ApnsRegistrationPairingChangedError) {
       ctx.logGateway.warn(
@@ -68,6 +117,7 @@ export async function registerNodeApnsEvent(
       return "pairing-changed";
     }
     ctx.logGateway.warn(`push apns register failed node=${nodeId}: ${formatForLog(err)}`);
+    return "registration_failed";
   }
-  return undefined;
+  return "registered";
 }

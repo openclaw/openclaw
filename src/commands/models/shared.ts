@@ -1,16 +1,19 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
+import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { resolveAmbientOwnerAgentId } from "../../agents/agent-scope-config.js";
 import { listAgentIds, resolveAgentDir, resolveSoleAgentId } from "../../agents/agent-scope.js";
-import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "../../agents/defaults.js";
+import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
 import {
   buildModelAliasIndex,
+  inferUniqueProviderFromConfiguredModels,
   legacyModelKey,
   modelKey,
   resolveModelRefFromString,
   type ModelRef,
 } from "../../agents/model-selection.js";
 import { formatCliCommand } from "../../cli/command-format.js";
+import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
 import {
   type OpenClawConfig,
   type ConfigFileSnapshot,
@@ -29,7 +32,7 @@ import {
 import { resolveIncludeRoots } from "../../config/paths.js";
 import { copyRuntimeConfigWriteApplication } from "../../config/runtime-write-application.js";
 import type { AgentModelEntryConfig } from "../../config/types.agent-defaults.js";
-import { normalizeAgentId } from "../../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 import { inspectModelReference } from "./model-reference-validation.js";
 import { createModelCatalogProviderAliasCanonicalizer } from "./provider-aliases.js";
 
@@ -37,7 +40,7 @@ export { formatTokenK } from "./list.format.js";
 
 export function ensureFlagCompatibility(opts: { json?: boolean; plain?: boolean }): void {
   if (opts.json && opts.plain) {
-    throw new Error("Choose either --json or --plain, not both.");
+    throwExpectedCliError("Choose either --json or --plain, not both.");
   }
 }
 
@@ -62,6 +65,7 @@ export async function loadValidConfigSnapshotOrThrow(): Promise<ConfigFileSnapsh
 
 type UpdateConfigContext = {
   runtimeConfig: OpenClawConfig;
+  providerRegistryAvailable?: boolean;
   canonicalModelKeys?: ReadonlyMap<string, string | undefined>;
   restoreSourceEntry: (
     from: string,
@@ -74,7 +78,6 @@ type ModelEntryMergeOptions = Partial<
   Pick<UpdateConfigContext, "canonicalModelKeys" | "restoreSourceEntry">
 >;
 
-/** Reads source config, applies a mutator, and writes only the source-form config. */
 export async function updateConfig(
   mutator: (
     cfg: OpenClawConfig,
@@ -105,7 +108,6 @@ export async function updateConfig(
       const context: UpdateConfigContext = {
         runtimeConfig: snapshot.runtimeConfig,
         restoreSourceEntry: (from, to, entry) => {
-          // Equal runtime values can still move an authored key; record that write intent.
           explicitSetPaths.push(["agents", "defaults", "models", to]);
           if (!authoredModels) {
             const authored = asNonArrayRecord(
@@ -116,20 +118,18 @@ export async function updateConfig(
             const defaults = asNonArrayRecord(asNonArrayRecord(authored.agents).defaults);
             authoredModels = asNonArrayRecord(defaults.models);
           }
-          // Source snapshots expand env values; restore while the authored key is known.
           const restored = restoreEnvVarRefs(entry, authoredModels[from], envSnapshotForRestore);
           // SAFETY: Only string leaves change; the validated entry shape remains intact.
           return restored as AgentModelEntryConfig;
         },
       };
-      const mutate = () => {
+      const mutate = (providerRegistryAvailable?: boolean) => {
+        context.providerRegistryAvailable = providerRegistryAvailable;
         if (selectModelRefs) {
           const cfg = context.runtimeConfig;
           const canonicalizer = createModelCatalogProviderAliasCanonicalizer({ cfg });
           context.canonicalModelKeys = new Map(
             Object.keys(sourceConfig.agents?.defaults?.models ?? {}).map((key) => {
-              // Stored keys are refs, not user-facing aliases. Resolve them only
-              // after the command's provider generation has been prepared.
               const resolved = resolveModelRefFromString({
                 cfg,
                 raw: key,
@@ -153,7 +153,6 @@ export async function updateConfig(
             mutate,
           )
         : await mutate();
-      // The public SDK returns the mutator's value; persisted readback may restore env refs.
       return { nextConfig, result: nextConfig };
     },
   });
@@ -165,12 +164,26 @@ function resolveModelInput(params: { raw: string; cfg: OpenClawConfig }) {
     cfg: params.cfg,
     defaultProvider: DEFAULT_PROVIDER,
   });
-  return resolveModelRefFromString({
+  const resolved = resolveModelRefFromString({
     cfg: params.cfg,
     raw: params.raw,
     defaultProvider: DEFAULT_PROVIDER,
     aliasIndex,
   });
+  if (!resolved || resolved.alias || params.raw.includes("/")) {
+    return resolved;
+  }
+  const provider = inferUniqueProviderFromConfiguredModels({
+    cfg: params.cfg,
+    model: params.raw.trim(),
+  });
+  return provider
+    ? resolveModelRefFromString({
+        cfg: params.cfg,
+        raw: params.raw,
+        defaultProvider: provider,
+      })
+    : resolved;
 }
 
 export function resolveModelTarget(params: { raw: string; cfg: OpenClawConfig }): ModelRef {
@@ -209,27 +222,18 @@ export function resolveModelRefsFromEntries(params: {
   });
 }
 
-export function resolveModelKeysFromEntries(
-  params: Parameters<typeof resolveModelRefsFromEntries>[0],
-): Array<string | undefined> {
-  return resolveModelRefsFromEntries(params).map((ref) =>
-    ref ? modelKey(ref.provider, ref.model) : undefined,
-  );
-}
-
 function resolveKnownAgentId(cfg: OpenClawConfig, rawAgentId: string): string {
-  const agentId = normalizeAgentId(rawAgentId);
-  if (!listAgentIds(cfg).includes(agentId)) {
-    throw new Error(
-      `Unknown agent id "${rawAgentId}". Use "${formatCliCommand("openclaw agents list")}" to see configured agents.`,
+  const normalized = normalizeAgentIdSelectorStrict(rawAgentId);
+  if (!normalized.ok || !listAgentIds(cfg).includes(normalized.value)) {
+    throwExpectedCliError(
+      `Unknown agent id "${sanitizeTerminalText(rawAgentId)}". Use "${formatCliCommand("openclaw agents list")}" to see configured agents.`,
     );
   }
-  return agentId;
+  return normalized.value;
 }
 
 type ModelsTargetMode = { kind: "read"; agentDirOverride?: string } | { kind: "mutation" };
 
-/** Resolves model-command scope and retains configured auth ownership through read overrides. */
 export function resolveModelsTargetAgent(
   cfg: OpenClawConfig,
   rawAgentId: string | undefined,
@@ -237,7 +241,7 @@ export function resolveModelsTargetAgent(
 ) {
   const requested = rawAgentId?.trim();
   if (rawAgentId !== undefined && !requested) {
-    throw new Error("--agent must not be blank");
+    throwExpectedCliError("--agent must not be blank");
   }
   const requestedAgentId = requested ? resolveKnownAgentId(cfg, requested) : undefined;
   const resolvedAgentId =
@@ -248,7 +252,10 @@ export function resolveModelsTargetAgent(
         })
       : (requestedAgentId ??
         resolveSoleAgentId(cfg, { surface: "the model command", hint: "Pass --agent <id>." }));
-  const agentId = resolveKnownAgentId(cfg, resolvedAgentId);
+  const agentId =
+    requestedAgentId !== undefined && resolvedAgentId === requestedAgentId
+      ? requestedAgentId
+      : resolveKnownAgentId(cfg, resolvedAgentId);
   const agentDirOverride = mode.kind === "read" ? mode.agentDirOverride : undefined;
   const agentDir = resolveAgentDir(cfg, agentId);
   return { agentId, agentDir: agentDirOverride ?? agentDir };
@@ -256,7 +263,6 @@ export function resolveModelsTargetAgent(
 
 type PrimaryFallbackConfig = NonNullable<ReturnType<typeof toAgentModelListLike>>;
 
-/** Upserts the canonical model entry and folds legacy key metadata into it. */
 export function upsertCanonicalModelConfigEntry(
   models: Record<string, AgentModelEntryConfig>,
   params: ModelRef,
@@ -264,10 +270,9 @@ export function upsertCanonicalModelConfigEntry(
 ) {
   const key = modelKey(params.provider, params.model);
   const { canonicalModelKeys } = options;
-  // Prepared ownership facts replace legacy guesses, including an empty selection.
   const sourceKeys = canonicalModelKeys
     ? Object.keys(models).filter((sourceKey) => canonicalModelKeys.get(sourceKey) === key)
-    : [legacyModelKey(params.provider, params.model), `${params.provider}/${key}`];
+    : [legacyModelKey(params.provider, key)];
   const legacyKeys = new Set(
     sourceKeys.filter(
       (legacyKey): legacyKey is string =>
@@ -286,7 +291,6 @@ export function upsertCanonicalModelConfigEntry(
     );
   }
 
-  // Canonical values override migrated fields while omitted settings survive.
   models[key] = mergeAgentModelEntryForConfig(legacyEntry, models[key] ?? {});
   for (const legacyKey of legacyKeys) {
     delete models[legacyKey];
@@ -348,6 +352,26 @@ function resolveDefaultModelPrimaryTarget(params: {
     : resolveModelTarget({ raw: params.modelRaw, cfg: params.cfg });
 }
 
+export function requireKnownModelProvider(
+  cfg: OpenClawConfig,
+  ref: ModelRef,
+  providerRegistryAvailable?: boolean,
+): ReturnType<typeof inspectModelReference> & { warning?: string } {
+  const inspection = inspectModelReference({ cfg, ref, providerRegistryAvailable });
+  if (inspection.status === "unknown-provider") {
+    throw new Error(
+      `Unknown model provider "${inspection.provider}". Install a plugin that declares it or configure it under models.providers before selecting "${inspection.ref}". Config was not changed.`,
+    );
+  }
+  return {
+    ...inspection,
+    warning:
+      inspection.status === "unverified-provider"
+        ? `Warning: Provider "${inspection.provider}" could not be verified because the plugin registry is unavailable or has no loaded providers. The selection was saved; verify it after restoring the plugin registry.`
+        : undefined,
+  };
+}
+
 export async function updateDefaultModelPrimaryConfig(params: {
   modelRaw: string;
   field: "model" | "imageModel";
@@ -360,12 +384,12 @@ export async function updateDefaultModelPrimaryConfig(params: {
         resolveCfg: context.runtimeConfig,
         modelRaw: params.modelRaw,
       });
-      const inspection = inspectModelReference({ cfg: context.runtimeConfig, ref: resolvedTarget });
-      if (inspection.status === "unknown-provider") {
-        throw new Error(
-          `Unknown model provider "${inspection.provider}". Install a plugin that declares it or configure it under models.providers before selecting "${inspection.ref}". Config was not changed.`,
-        );
-      }
+      const inspection = requireKnownModelProvider(
+        context.runtimeConfig,
+        resolvedTarget,
+        context.providerRegistryAvailable,
+      );
+      warning = inspection.warning;
       if (inspection.status === "unknown-model") {
         warning = `Warning: Model "${inspection.ref}" is not in the local model catalog for provider "${inspection.provider}". The provider is installed or configured, so the selection was saved; verify the model ID if it is not a newly released or self-hosted model.`;
       } else if (inspection.status === "uncatalogued-provider") {
@@ -392,4 +416,4 @@ export async function updateDefaultModelPrimaryConfig(params: {
 }
 
 export { modelKey };
-export { DEFAULT_MODEL, DEFAULT_PROVIDER };
+export { DEFAULT_PROVIDER };

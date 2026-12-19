@@ -1,6 +1,7 @@
-import type { DatabaseSync } from "node:sqlite";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
+import type { EngineConnection } from "../../infra/sql-connection.js";
+import { RETIRED_SKILL_COLLECTION_REVIEW_DECLARATION_PREFIX } from "../system-owned-declaration.js";
 import {
   deleteCronJobRowInDatabase,
   fingerprintCronJobRows,
@@ -16,30 +17,31 @@ import type { CronJobReadRow } from "./schema.js";
 import type { LoadedCronStore } from "./types.js";
 
 type CronLoadWriter = {
-  write<T>(operation: (db: DatabaseSync) => T, operationLabel: string): T;
+  write<T>(operation: (db: EngineConnection) => T, operationLabel: string): T;
   committed(): void;
 };
 
 function isRetiredCollectionReview(row: CronJobReadRow): boolean {
+  const job = safeParseJsonRecord(row.job_json);
+  const declarationKey = row.declaration_key ?? job?.declarationKey;
   return (
     row.payload_kind === "skillCollectionReview" ||
-    asRecord(safeParseJsonRecord(row.job_json)?.payload).kind === "skillCollectionReview"
+    asRecord(job?.payload).kind === "skillCollectionReview" ||
+    (typeof declarationKey === "string" &&
+      declarationKey.startsWith(RETIRED_SKILL_COLLECTION_REVIEW_DECLARATION_PREFIX))
   );
 }
 
 export function loadCronStoreFromDatabase(
-  database: DatabaseSync,
+  database: EngineConnection,
   storeKey: string,
   writer?: CronLoadWriter,
 ): LoadedCronStore {
   let rows = loadCronRows(database, storeKey);
   const retiredIds = new Set(rows.filter(isRetiredCollectionReview).map((row) => row.job_id));
   if (!writer) {
-    // Hide retired jobs before validation; the next mutable load owns durable deletion.
     rows = rows.filter((row) => !retiredIds.has(row.job_id));
   } else if (retiredIds.size > 0) {
-    // Retire generated jobs before runtime validation, including databases already
-    // on v16. Gateway convergence recreates them with the isolated agent-turn target.
     const removed = writer.write((db) => {
       const current = loadCronRows(db, storeKey, retiredIds).filter(isRetiredCollectionReview);
       for (const row of current) {

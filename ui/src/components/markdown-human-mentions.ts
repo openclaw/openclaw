@@ -1,11 +1,10 @@
 import type { HumanMention } from "@openclaw/gateway-protocol";
 import type { MarkdownIt, Token } from "markdown-it";
-import { findMarkdownCodeSpans } from "../../../packages/markdown-core/src/reasoning-tags.js";
+import { findMarkdownCodeSpans } from "../../../packages/markdown-core/src/markdown-code-regions.js";
 import { escapeHtml } from "../../../src/shared/html-escape.js";
 import { readHumanMentions } from "../lib/chat/human-mentions.ts";
 import type { MarkdownHumanMentionToken, MarkdownRenderEnv } from "./markdown-render-options.ts";
 
-/** Protect selected labels before Markdown/line-ending normalization changes source offsets. */
 export function prepareMarkdownHumanMentions(
   source: string,
   value: readonly HumanMention[],
@@ -26,7 +25,6 @@ export function prepareMarkdownHumanMentions(
   let cursor = 0;
   let masked = "";
   for (const mention of mentions) {
-    // Code enclosing a selection stays code; delimiters inside the selected name are literal.
     if (
       code.some(
         ([start, end]) =>
@@ -51,7 +49,7 @@ export function prepareMarkdownHumanMentions(
 
 export function restoreMarkdownHumanMentions(
   value: string,
-  tokens: readonly MarkdownHumanMentionToken[] = [],
+  tokens: readonly Pick<MarkdownHumanMentionToken, "marker" | "label">[] = [],
 ): string {
   let restored = value;
   for (const token of tokens) {
@@ -70,24 +68,14 @@ export function installMarkdownHumanMentions(parser: MarkdownIt): void {
     }
     const normalize = parser.utils.normalizeReference;
     const markers = mentions.map(({ marker, label }) => ({ marker: normalize(marker), label }));
-    const referenceKey = (key: string) => {
-      let restored = key;
-      for (const { marker, label } of markers) {
-        restored = restored.replaceAll(marker, () => label);
-      }
-      return normalize(restored);
-    };
+    const referenceKey = (key: string) => normalize(restoreMarkdownHumanMentions(key, markers));
     const canonical = new Map<string, (typeof references)[string]>();
-    // Block parsing owns valid definitions and their first-definition-wins order.
     for (const [key, reference] of Object.entries(references)) {
       const restored = referenceKey(key);
       if (!canonical.has(restored)) {
         canonical.set(restored, reference);
       }
     }
-    // Inline link/image parsing still decides whether brackets form a reference.
-    // Translate its masked lookup key instead of reimplementing Markdown syntax
-    // or enumerating combinations when one label contains several selections.
     state.env.references = new Proxy(references, {
       get(target, key) {
         return typeof key === "string"
@@ -96,8 +84,6 @@ export function installMarkdownHumanMentions(parser: MarkdownIt): void {
       },
     });
   });
-  // Existing link owners classify URL/email/file boundaries first. No label
-  // inside a link, image, code span, or HTML attribute becomes a second control.
   parser.core.ruler.after("file-links", "human-mentions", (state) => {
     // SAFETY: markdown.ts supplies normalized render options through markdown-it's untyped env.
     const env = state.env as Partial<MarkdownRenderEnv> | undefined;

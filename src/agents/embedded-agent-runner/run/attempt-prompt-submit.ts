@@ -1,40 +1,62 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
-import type { ImageContent } from "../../../llm/types.js";
+import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
+import {
+  runWithSessionSourceScope,
+  type SessionSourceAssertion,
+} from "../../../config/sessions/session-source-authority.js";
+import type { ImageContent, UserMessage } from "../../../llm/types.js";
+import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
+import { isTextContentBlock } from "../../content-blocks.js";
+import {
+  type ContextHandoffRecord,
+  emitContextHandoff,
+  withContextHandoff,
+} from "../../harness/context-handoff.js";
 import type { Agent, AgentMessage } from "../../runtime/index.js";
+import type { NextUserMessagePersistence } from "../../session-tool-result-guard.js";
 import { buildSessionsYieldContextMessage } from "../../sessions-yield-context.js";
 import { agentSessionQueuePromptContext } from "../../sessions/agent-session-prompting.js";
-import {
-  attachPromptCompactionRequestBudget,
-  type CompactionRequestBudget,
-} from "../../sessions/compaction/request-budget.js";
+import type { FixedRequestTokenPressure } from "../../sessions/context-token-pressure.js";
 import type { AgentSession } from "../../sessions/index.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
-import { ackPendingAgentSteeringItems } from "../../subagents/registry/subagent-registry.js";
+import {
+  persistedUserTurnKey,
+  TOOL_FAILURE_INSTRUCTION,
+  turnHoldsToolFailureInstruction,
+} from "../../tool-outcome-instructions.js";
 import {
   declarePromptHistoryRewrite,
   recordAggregateTruncation,
 } from "../prompt-cache-observability.js";
-import { updateActiveEmbeddedRunSnapshot } from "../runs.js";
+import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
+import type { ActiveEmbeddedRunAttachment } from "../run-state.js";
+import { recordActiveEmbeddedRunPrompt } from "../runs.js";
 import type { ToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { truncateOversizedToolResultsInMessages } from "../tool-result-truncation.js";
-import { snapshotRecentMessages } from "./attempt-context-summary.js";
-import {
-  installModelPromptTransform,
-  installRuntimeContextMessageForPrompt,
-  normalizeMessagesForLlmBoundary,
-} from "./attempt-llm-boundary.js";
+import { installModelPromptProjection, resolveModelPromptText } from "./attempt-llm-boundary.js";
+import type { UserTranscriptContext } from "./attempt-llm-boundary.types.js";
 import {
   isSessionsYieldAbortError,
   stripSessionsYieldArtifacts,
 } from "./attempt-sessions-yield.js";
 import { waitForEmbeddedAbortSettle } from "./attempt-subscription-cleanup.js";
 import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wrapper.js";
-import { isMidTurnPrecheckSignal, type MidTurnPrecheckRequest } from "./midturn-precheck.js";
-import type { RuntimeContextCustomMessage } from "./runtime-context-prompt.js";
+import type { RequestContextObservation } from "./preemptive-compaction.js";
+import type { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
+import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
+import {
+  buildSystemUpdateMessage,
+  type RuntimeContextCustomMessage,
+} from "./runtime-context-prompt.js";
+import {
+  buildRepetitionRecoveryReminder,
+  TRANSCRIPT_CONTINUATION_PROMPT,
+} from "./transcript-continuation-prompt.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 type PromptSubmissionSession = {
+  sessionManager?: AgentSession["sessionManager"];
   messages: AgentMessage[];
   readonly isCompacting: boolean;
   [agentSessionQueuePromptContext]: AgentSession[typeof agentSessionQueuePromptContext];
@@ -53,182 +75,238 @@ type PromptActiveSession = (
   options?: Parameters<AgentSession["prompt"]>[1],
 ) => Promise<void>;
 
-type SteeringLease = {
-  leaseId: string;
-  runIds: readonly string[];
-  isCurrent: () => boolean;
-};
-
 type TrajectoryRecorder = Awaited<ReturnType<typeof createTrajectoryRuntimeRecorder>>;
 
 export async function submitEmbeddedAttemptPrompt(input: {
   attempt: Pick<
     EmbeddedRunAttemptParams,
     | "promptCacheKey"
+    | "replayCurrentTranscript"
     | "sessionId"
     | "sessionKey"
     | "skipPreparedUserTurnMessage"
+    | "afterRepetition"
+    | "suppressNextUserMessagePersistence"
     | "userTurnTranscriptRecorder"
+    | "inputAlreadyDelivered"
+    | "abortSignal"
   >;
+  beforePrompt?: () => Promise<void>;
+  registration?: ActiveEmbeddedRunAttachment;
   activeSession: PromptSubmissionSession;
-  appendOnlyRuntimeContext?: boolean;
   appendContext?: string;
   contextTokenBudget: number;
-  compactionRequestBudget?: CompactionRequestBudget;
+  compactBeforeRequest?: ReturnType<typeof createRequestBoundaryCompaction>;
+  measureRequestBoundaryCompaction?: (compact: () => Promise<void>) => Promise<void>;
+  /** The switch view this attempt opens its model's run with; its replies record it. */
+  contextHandoff?: { record: ContextHandoffRecord; runId: string };
   images: ImageContent[];
-  leasedSteering?: SteeringLease;
   modelPrompt: string;
+  normalizeToolCallIds?: Parameters<typeof wrapStreamFnWithMessageTransform>[1];
   onFinalPromptText: (prompt: string) => void;
-  assertHostActive?: () => void;
-  /** Returns work only when a stale optional restriction must be withdrawn. */
-  preparePrimaryModelRequest?: () =>
-    | Promise<
-        () => Pick<Parameters<StreamFn>[1], "tools" | "systemPrompt"> & {
-          promptUpdate?: { update?: RuntimeContextCustomMessage; commit: () => void };
-        }
-      >
-    | undefined;
-  /** Observes only the first admitted foreground dispatch, not preflight/compaction. */
-  onPrimaryModelRequest?: (tools: NonNullable<Parameters<StreamFn>[1]["tools"]>) => void;
-  onSteeringAcknowledged: () => void;
+  assertHostActive?: SessionSourceAssertion;
+  getUserTranscriptContexts?: () => readonly UserTranscriptContext[] | undefined;
+  withTranscriptWrite?: <T>(write: () => Promise<T>) => Promise<T>;
+  prepareRequestTokenPressure?: (
+    context: Parameters<StreamFn>[1],
+    foregroundModel?: Parameters<StreamFn>[0],
+  ) => FixedRequestTokenPressure;
+  onModelRequest?: (
+    model: Parameters<StreamFn>[0],
+    context: Parameters<StreamFn>[1],
+    signal?: AbortSignal,
+    fixedTokenPressure?: FixedRequestTokenPressure,
+    extendsRequest?: MeasuredRequestContext,
+  ) => RequestContextObservation | undefined | Promise<RequestContextObservation | undefined>;
   persistToolResultProjections: () => Promise<void>;
+  recordPrepWait?: (name: string, startedAt: number) => void;
+  startProviderRequestPreparation?: () => void;
   prependContext?: string;
   promptActiveSession: PromptActiveSession;
   runtimeContextMessage?: RuntimeContextCustomMessage;
   runtimeOnly: boolean;
+  setNextUserMessagePersistence?: (mode: NextUserMessagePersistence) => void;
   systemPrompt: string;
   toolResultAggregateMaxChars: number;
   toolResultMaxChars: number;
   toolResultPromptProjectionState: ToolResultPromptProjectionState;
   trajectoryRecorder: TrajectoryRecorder | null;
-  transcriptLeafId: string | null;
   transcriptPrompt: string;
 }): Promise<void> {
   const { activeSession, attempt } = input;
-  let pendingSteering = input.leasedSteering;
-  const assertSteeringCurrent = () => {
-    if (pendingSteering && !pendingSteering.isCurrent()) {
-      throw new Error(
-        "The queued child results lost authority before requester prompt submission.",
-      );
-    }
-  };
-  assertSteeringCurrent();
+  if (attempt.inputAlreadyDelivered) {
+    attempt.abortSignal?.throwIfAborted();
+    input.assertHostActive?.();
+    return;
+  }
   const userTurnRecorder = attempt.userTurnTranscriptRecorder;
-  const persistedUserIdempotencyKey =
-    attempt.skipPreparedUserTurnMessage !== true && userTurnRecorder?.hasPersisted() === true
-      ? (userTurnRecorder.getPersistedMessage?.() ?? userTurnRecorder.message)?.idempotencyKey
+  const projectionRecorder =
+    attempt.skipPreparedUserTurnMessage || input.runtimeOnly || userTurnRecorder?.isBlocked()
+      ? undefined
+      : userTurnRecorder;
+  const currentUserIdempotencyKey =
+    attempt.skipPreparedUserTurnMessage !== true
+      ? persistedUserTurnKey(userTurnRecorder)
       : undefined;
+  const continueFromTranscript =
+    attempt.replayCurrentTranscript !== undefined &&
+    currentUserIdempotencyKey !== undefined &&
+    !activeSession.messages.some(
+      (message) =>
+        message.role === "user" &&
+        "idempotencyKey" in message &&
+        message.idempotencyKey === currentUserIdempotencyKey,
+    );
+  const persistedUserIdempotencyKey = continueFromTranscript
+    ? undefined
+    : currentUserIdempotencyKey;
+  const transcriptPrompt = continueFromTranscript
+    ? TRANSCRIPT_CONTINUATION_PROMPT
+    : input.transcriptPrompt;
 
-  let primaryRequestObserved = false;
+  const promptContextMessages = [
+    ...(input.runtimeContextMessage ? [input.runtimeContextMessage] : []),
+    ...(attempt.replayCurrentTranscript === "with_tool_failure_instruction" &&
+    !turnHoldsToolFailureInstruction(activeSession.messages, currentUserIdempotencyKey)
+      ? [buildSystemUpdateMessage(TOOL_FAILURE_INSTRUCTION, "runtime-context", true, "append")]
+      : []),
+    ...(attempt.afterRepetition && attempt.skipPreparedUserTurnMessage
+      ? [buildRepetitionRecoveryReminder()]
+      : []),
+  ];
+  const { recordPrepWait } = input;
+  let promptSubmissionStartedAt: number | undefined;
+  let agentLoopStartedAt: number | undefined;
+  let agentLoopContextStartedAt: number | undefined;
+  let promptProjectionWaitMs = 0;
+  let firstStreamRequest = true;
   const installProviderPromptHistoryTransform = (): (() => void) => {
     const baseStreamFn = activeSession.agent.streamFn;
-    const basePrepareNextTurn = activeSession.agent.prepareNextTurnWithContext;
-    const lateUpdates: RuntimeContextCustomMessage[] = [];
-    const prepareNextTurn: NonNullable<Agent["prepareNextTurnWithContext"]> = async (
-      turn,
-      signal,
-    ) => {
-      const snapshot = basePrepareNextTurn
-        ? await basePrepareNextTurn.call(activeSession.agent, turn, signal)
-        : await activeSession.agent.prepareNextTurn?.(signal);
-      if (lateUpdates.length === 0) {
-        return snapshot;
-      }
-      const updates = lateUpdates.splice(0);
-      const context = snapshot?.context ?? turn.context;
-      // Dispatch saw the update after conversion; insert it before the answer it governed.
-      const index = context.messages.indexOf(turn.message);
-      if (index < 0) {
-        return snapshot;
-      }
-      const newMessageIndex = turn.newMessages.indexOf(turn.message);
-      if (newMessageIndex >= 0) {
-        turn.newMessages.splice(
-          newMessageIndex,
-          0,
-          ...updates.filter((update) => !turn.newMessages.includes(update)),
-        );
-      }
-      const missing = updates.filter((update) => !context.messages.includes(update));
-      return {
-        ...snapshot,
-        context: {
-          ...context,
-          messages: [
-            ...context.messages.slice(0, index),
-            ...missing,
-            ...context.messages.slice(index),
-          ],
-        },
-      };
-    };
-    activeSession.agent.prepareNextTurnWithContext = prepareNextTurn;
+    let attemptDispatched = false;
     const persistThenStream: StreamFn = async (model, context, options) => {
-      // Runtime admission queues behind the user append; join it outside that write lane.
-      await userTurnRecorder?.waitForRuntimePersistence();
-      options?.signal?.throwIfAborted();
-      assertSteeringCurrent();
-      input.assertHostActive?.();
-      await input.persistToolResultProjections();
-      options?.signal?.throwIfAborted();
-      assertSteeringCurrent();
-      input.assertHostActive?.();
-      let requestContext = context;
-      const foregroundRequest = captureCurrentPromptForModel && !activeSession.isCompacting;
-      const preparation = foregroundRequest ? input.preparePrimaryModelRequest?.() : undefined;
-      if (preparation) {
-        const readRestoredContext = await preparation;
-        options?.signal?.throwIfAborted();
-        assertSteeringCurrent();
-        input.assertHostActive?.();
-        // Read the live permitted surface only after all awaited preparation.
-        // Do not reuse the tools snapshot captured before the restoration.
-        const projection = readRestoredContext().promptUpdate;
-        if (projection?.update) {
-          await activeSession[agentSessionQueuePromptContext](projection.update, {
-            delivery: "current-request",
-          });
-          lateUpdates.push(projection.update);
-          requestContext = {
-            ...context,
-            messages: [
-              ...context.messages,
-              ...normalizeMessagesForLlmBoundary([projection.update], {
-                inHistorySystemUpdates: true,
-                appendOnlyRuntimeContext: true,
-                includeTimestamp: false,
-              }).filter((message) => message.role === "user"),
-            ],
+      const measure = firstStreamRequest && recordPrepWait;
+      firstStreamRequest = false;
+      const assembledView =
+        captureCurrentPromptForModel &&
+        input.compactBeforeRequest &&
+        !activeSession.isCompacting &&
+        activeSession.sessionManager
+          ? captureSessionModelContextView(activeSession.sessionManager)
+          : undefined;
+      return runWithSessionSourceScope(
+        input.assertHostActive,
+        async () => {
+          const assertRequestCurrent = () => {
+            options?.signal?.throwIfAborted();
+            (input.assertHostActive?.assertScopeCurrent ?? input.assertHostActive)?.();
           };
-        }
-        options?.signal?.throwIfAborted();
-        assertSteeringCurrent();
-        input.assertHostActive?.();
-        if (projection) {
-          projection.commit();
+          const persistenceStartedAt =
+            !attemptDispatched && recordPrepWait ? Date.now() : undefined;
+          await userTurnRecorder?.waitForRuntimePersistence();
+          assertRequestCurrent();
           await input.persistToolResultProjections();
-          options?.signal?.throwIfAborted();
-          assertSteeringCurrent();
+          if (persistenceStartedAt !== undefined) {
+            recordPrepWait?.("model-dispatch.transcript-persistence", persistenceStartedAt);
+          }
+          assertRequestCurrent();
+          const foregroundRequest = captureCurrentPromptForModel && !activeSession.isCompacting;
+          const tokenPressureStartedAt = measure && foregroundRequest ? Date.now() : undefined;
+          const fixedTokenPressure = foregroundRequest
+            ? input.prepareRequestTokenPressure?.(context, model)
+            : undefined;
+          if (tokenPressureStartedAt !== undefined) {
+            recordPrepWait?.("model-dispatch.token-pressure", tokenPressureStartedAt);
+          }
+          const observation = foregroundRequest
+            ? await input.onModelRequest?.(model, context, options?.signal, fixedTokenPressure)
+            : undefined;
+          assertRequestCurrent();
+          const { compactBeforeRequest, measureRequestBoundaryCompaction } = input;
+          if (foregroundRequest && compactBeforeRequest) {
+            const compact = async () => {
+              await compactBeforeRequest(
+                async (compactionModel, compactionContext, compactionOptions, extendsRequest) => {
+                  await input.onModelRequest?.(
+                    compactionModel,
+                    compactionContext,
+                    compactionOptions?.signal,
+                    input.prepareRequestTokenPressure?.(compactionContext),
+                    extendsRequest,
+                  );
+                  assertRequestCurrent();
+                  input.startProviderRequestPreparation?.();
+                  return baseStreamFn(compactionModel, compactionContext, compactionOptions);
+                },
+                model,
+                context,
+                options,
+                observation?.previousRequest,
+                fixedTokenPressure,
+                observation?.projectedPressure,
+                assembledView,
+              );
+              assertRequestCurrent();
+            };
+            await (measureRequestBoundaryCompaction
+              ? measureRequestBoundaryCompaction(compact)
+              : compact());
+          }
+          assertRequestCurrent();
           input.assertHostActive?.();
-        }
-        const { tools, systemPrompt } = readRestoredContext();
-        requestContext = { ...requestContext, tools, systemPrompt };
-      }
-      if (foregroundRequest && !primaryRequestObserved) {
-        primaryRequestObserved = true;
-        input.onPrimaryModelRequest?.(requestContext.tools ?? []);
-      }
-      const stream = await baseStreamFn(model, requestContext, options);
-      // Pre-prompt compaction has not consumed the deferred answer.
-      if (foregroundRequest) {
-        pendingSteering = undefined;
-      }
-      return stream;
+          const sent =
+            foregroundRequest && !attemptDispatched
+              ? projectionRecorder?.getPersistedMessage?.()
+              : undefined;
+          const capture = projectionRecorder?.captureModelPromptProjection;
+          if (sent && capture && readModelPromptProjection(sent) === undefined) {
+            const projectionStartedAt = measure ? Date.now() : undefined;
+            const text =
+              typeof sent.content === "string"
+                ? sent.content
+                : (sent.content.find(isTextContentBlock)?.text ?? "");
+            const freeze = () => capture(text, assertRequestCurrent);
+            await (input.withTranscriptWrite ? input.withTranscriptWrite(freeze) : freeze());
+            if (projectionStartedAt !== undefined) {
+              recordPrepWait?.("model-dispatch.prompt-projection-fallback", projectionStartedAt);
+            }
+            assertRequestCurrent();
+          }
+          if (foregroundRequest) {
+            if (!attemptDispatched && input.contextHandoff) {
+              emitContextHandoff({
+                ...input.contextHandoff,
+                sessionKey: attempt.sessionKey,
+                provider: model.provider,
+                model: model.id,
+              });
+            }
+            attemptDispatched = true;
+            projectionRecorder?.markSentToProvider?.();
+          }
+          input.startProviderRequestPreparation?.();
+          const stream = await baseStreamFn(model, context, options);
+          const handoff = foregroundRequest ? input.contextHandoff?.record : undefined;
+          if (handoff) {
+            // Later turns of this model's run keep the view only when its replies record it.
+            const result = stream.result.bind(stream);
+            stream.result = async () => withContextHandoff(await result(), handoff);
+          }
+          return stream;
+        },
+        { checkAfter: false },
+      );
     };
     const providerPromptStreamFn = wrapStreamFnWithMessageTransform(
       persistThenStream,
-      (messages) => {
+      (messages, model) => {
+        if (agentLoopContextStartedAt !== undefined && firstStreamRequest) {
+          recordPrepWait?.(
+            "model-dispatch.agent-loop-context",
+            agentLoopContextStartedAt + promptProjectionWaitMs,
+          );
+        }
+        const historyTransformStartedAt =
+          firstStreamRequest && recordPrepWait ? Date.now() : undefined;
         const providerPromptHistoryTruncation = truncateOversizedToolResultsInMessages(
           messages,
           input.contextTokenBudget,
@@ -243,99 +321,122 @@ export async function submitEmbeddedAttemptPrompt(input: {
         if (providerPromptHistoryTruncation.aggregateTruncatedCount > 0) {
           recordAggregateTruncation(attempt);
         }
-        // Mark the current turn sent at provider dispatch so late media appends
-        // instead of rewriting its prompt-cache slot (#99495).
-        const recorder = attempt.userTurnTranscriptRecorder;
-        const idempotencyKey = recorder?.message?.idempotencyKey;
-        if (
-          recorder &&
-          (!idempotencyKey ||
-            providerMessages.some(
-              (message) =>
-                message.role === "user" &&
-                "idempotencyKey" in message &&
-                message.idempotencyKey === idempotencyKey,
-            ))
-        ) {
-          recorder.markSentToProvider?.();
+        const normalizedMessages =
+          input.normalizeToolCallIds?.(providerMessages, model) ?? providerMessages;
+        if (historyTransformStartedAt !== undefined) {
+          recordPrepWait?.("model-dispatch.stream-history-transform", historyTransformStartedAt);
         }
-        return providerMessages;
+        return normalizedMessages;
       },
     );
     activeSession.agent.streamFn = providerPromptStreamFn;
     return () => {
-      if (activeSession.agent.prepareNextTurnWithContext === prepareNextTurn) {
-        activeSession.agent.prepareNextTurnWithContext = basePrepareNextTurn;
-      }
       if (activeSession.agent.streamFn === providerPromptStreamFn) {
         activeSession.agent.streamFn = baseStreamFn;
       }
     };
   };
 
-  input.onFinalPromptText(input.transcriptPrompt);
-  input.trajectoryRecorder?.recordEvent("prompt.submitted", {
-    prompt: input.modelPrompt,
-    systemPrompt: input.systemPrompt,
-    messages: activeSession.messages,
-    imagesCount: input.images.length,
-  });
-  updateActiveEmbeddedRunSnapshot(attempt.sessionId, {
-    transcriptLeafId: input.transcriptLeafId,
-    messages: snapshotRecentMessages(activeSession.messages),
-    inFlightPrompt: input.transcriptPrompt,
-  });
-
+  const internalPrompt =
+    continueFromTranscript ||
+    attempt.skipPreparedUserTurnMessage === true ||
+    (attempt.suppressNextUserMessagePersistence === true && userTurnRecorder === undefined);
+  const submittedPrompt = internalPrompt
+    ? resolveModelPromptText({ ...input, text: transcriptPrompt })
+    : transcriptPrompt;
   let captureCurrentPromptForModel = false;
-  const cleanupModelPromptTransform = installModelPromptTransform({
-    session: activeSession,
-    transcriptPrompt: input.transcriptPrompt,
-    modelPrompt: input.modelPrompt,
-    prependContext: input.prependContext,
-    appendContext: input.appendContext,
-    shouldCapturePrompt: () => captureCurrentPromptForModel,
-  });
+  const cleanupModelPromptTransform = internalPrompt
+    ? () => {}
+    : installModelPromptProjection({
+        session: activeSession,
+        carrier: input.runtimeContextMessage,
+        transcriptPrompt: input.transcriptPrompt,
+        modelPrompt: input.modelPrompt,
+        prependContext: input.prependContext,
+        appendContext: input.appendContext,
+        shouldCapturePrompt: () => captureCurrentPromptForModel,
+        recorder: projectionRecorder,
+        recordPromptProjectionWait: recordPrepWait
+          ? (startedAt) => {
+              if (agentLoopContextStartedAt !== undefined && firstStreamRequest) {
+                const now = Date.now();
+                promptProjectionWaitMs += Math.max(0, now - startedAt);
+                recordPrepWait("model-dispatch.prompt-projection", now - promptProjectionWaitMs);
+              }
+            }
+          : undefined,
+        withTranscriptWrite: input.withTranscriptWrite,
+        getUserTranscriptContexts: input.getUserTranscriptContexts,
+        assertCurrent: input.assertHostActive,
+      });
+  const transformContext = activeSession.agent.transformContext;
+  if (recordPrepWait && transformContext) {
+    activeSession.agent.transformContext = (messages, signal) => {
+      if (agentLoopStartedAt !== undefined && agentLoopContextStartedAt === undefined) {
+        recordPrepWait("model-dispatch.prompt-submission", agentLoopStartedAt);
+        agentLoopContextStartedAt = Date.now();
+      }
+      return transformContext.call(activeSession.agent, messages, signal);
+    };
+  }
   const armModelPromptTransform = (submitted: boolean) => {
-    if (submitted) {
-      captureCurrentPromptForModel = true;
+    if (submitted && promptSubmissionStartedAt !== undefined && agentLoopStartedAt === undefined) {
+      recordPrepWait?.("model-dispatch.prompt-preflight", promptSubmissionStartedAt);
+      agentLoopStartedAt = Date.now();
     }
+    captureCurrentPromptForModel ||= submitted;
   };
   const promptOptions = {
     ...(!input.runtimeOnly && input.images.length > 0 ? { images: input.images } : {}),
     ...(persistedUserIdempotencyKey ? { persistedUserIdempotencyKey } : {}),
     preflightResult: armModelPromptTransform,
   };
-  attachPromptCompactionRequestBudget(promptOptions, input.compactionRequestBudget);
   const cleanupProviderPromptHistoryTransform = installProviderPromptHistoryTransform();
+  const modelOnlyPrompt = input.runtimeOnly || internalPrompt;
+  if (modelOnlyPrompt) {
+    input.setNextUserMessagePersistence?.("runtime");
+  }
   try {
-    // Persist after the user (or synthetic runtime prompt), retiring unconsumed
-    // context when preflight handles or rejects the prompt before the loop starts.
-    const cleanupRuntimeContextMessage =
-      input.appendOnlyRuntimeContext && input.runtimeContextMessage
-        ? activeSession[agentSessionQueuePromptContext](input.runtimeContextMessage)
-        : installRuntimeContextMessageForPrompt({
-            session: activeSession,
-            message: input.runtimeContextMessage,
-            persistedUserIdempotencyKey,
-          });
+    const cleanupPromptContext = promptContextMessages.map((message) =>
+      activeSession[agentSessionQueuePromptContext](message),
+    );
     try {
-      await input.promptActiveSession(input.transcriptPrompt, promptOptions);
+      const beforePromptStartedAt = recordPrepWait && input.beforePrompt ? Date.now() : undefined;
+      await input.beforePrompt?.();
+      if (beforePromptStartedAt !== undefined) {
+        recordPrepWait?.("model-dispatch.before-prompt", beforePromptStartedAt);
+      }
+      attempt.abortSignal?.throwIfAborted();
+      input.assertHostActive?.();
+      input.onFinalPromptText(transcriptPrompt);
+      input.trajectoryRecorder?.recordEvent("prompt.submitted", {
+        prompt: input.modelPrompt,
+        systemPrompt: input.systemPrompt,
+        messages: activeSession.messages,
+        imagesCount: input.images.length,
+      });
+      recordActiveEmbeddedRunPrompt(input.registration, transcriptPrompt);
+      promptSubmissionStartedAt = recordPrepWait ? Date.now() : undefined;
+      await input.promptActiveSession(submittedPrompt, promptOptions);
     } finally {
-      cleanupRuntimeContextMessage();
-    }
-    if (input.leasedSteering) {
-      await ackPendingAgentSteeringItems(input.leasedSteering);
-      input.onSteeringAcknowledged();
+      for (const cleanup of cleanupPromptContext) {
+        cleanup();
+      }
     }
   } finally {
+    if (modelOnlyPrompt) {
+      input.setNextUserMessagePersistence?.("normal");
+    }
     cleanupProviderPromptHistoryTransform();
+    if (recordPrepWait && transformContext) {
+      activeSession.agent.transformContext = transformContext;
+    }
     cleanupModelPromptTransform();
   }
 }
 
 type PromptSubmissionSkipReason = "blank_user_prompt" | "empty_prompt_history_images";
 
-/** Classifies prompt submissions that have no visible current-turn content. */
 export function resolvePromptSubmissionSkipReason(params: {
   prompt: string;
   messages: readonly unknown[];
@@ -374,7 +475,6 @@ function hasNonEmptyContent(content: unknown): boolean {
   return hasNonEmptyContent(record.text) || hasNonEmptyContent(record.content);
 }
 
-/** Classifies prompt failures and performs yield or mid-turn recovery. */
 type PromptErrorAttempt = Pick<EmbeddedRunAttemptParams, "runId" | "sessionId" | "abortSignal">;
 type WithOwnedTranscriptWrite = <T>(operation: () => Promise<T> | T) => Promise<T>;
 
@@ -389,20 +489,17 @@ export async function handleEmbeddedAttemptPromptError(input: {
   activeSession: AgentSession;
   attempt: PromptErrorAttempt;
   error: unknown;
-  handleMidTurnPrecheckRequest: (request: MidTurnPrecheckRequest) => Promise<void>;
   markYieldAborted: () => void;
-  releaseLeasedSteering: (error?: unknown) => void | Promise<void>;
   withOwnedTranscriptWrite: WithOwnedTranscriptWrite;
+  withdrawnYieldMail?: readonly UserMessage[];
   yieldAbortSettled: Promise<void> | null;
   yieldDetected: boolean;
   yieldMessage: string | null;
 }): Promise<EmbeddedAttemptPromptErrorOutcome> {
   const yieldAborted = input.yieldDetected && isSessionsYieldAbortError(input.error);
   if (yieldAborted) {
-    // Publish terminal state before fallible recovery so outer cleanup still recognizes the yield.
     input.markYieldAborted();
   }
-  await input.releaseLeasedSteering(input.error);
   if (yieldAborted) {
     await waitForEmbeddedAbortSettle({
       promise: input.yieldAbortSettled,
@@ -413,7 +510,16 @@ export async function handleEmbeddedAttemptPromptError(input: {
     await input.withOwnedTranscriptWrite(async () => {
       const transcriptRewritten = await withSessionManagerWrite(
         input.activeSession.sessionManager,
-        () => stripSessionsYieldArtifacts(input.activeSession),
+        async () => {
+          const rewritten = await stripSessionsYieldArtifacts(input.activeSession);
+          for (const message of input.withdrawnYieldMail ?? []) {
+            input.attempt.abortSignal?.throwIfAborted();
+            if (await input.activeSession.sessionManager.appendMessageAsync(message)) {
+              input.activeSession.messages.push(message);
+            }
+          }
+          return rewritten;
+        },
       );
       if (input.yieldMessage) {
         await input.activeSession.sendCustomMessage(
@@ -423,8 +529,6 @@ export async function handleEmbeddedAttemptPromptError(input: {
       }
       const target = transcriptRewritten && input.activeSession.sessionManager.getSessionTarget();
       if (target) {
-        // Yield cleanup owns this rewrite; settle its projection before handing off the lane.
-        // The caller signal stays live during a deliberate sessions_yield provider abort.
         const { waitForSessionTranscriptProjection } =
           await import("../../../config/sessions/session-transcript-reconcile.js");
         await waitForSessionTranscriptProjection(target, input.attempt.abortSignal);
@@ -433,13 +537,7 @@ export async function handleEmbeddedAttemptPromptError(input: {
     return {};
   }
 
-  if (isMidTurnPrecheckSignal(input.error)) {
-    const request = input.error.request;
-    await input.withOwnedTranscriptWrite(() =>
-      withSessionManagerWrite(input.activeSession.sessionManager, () =>
-        input.handleMidTurnPrecheckRequest(request),
-      ),
-    );
+  if (input.error instanceof RequestBoundaryCompactedSignal) {
     return {};
   }
 

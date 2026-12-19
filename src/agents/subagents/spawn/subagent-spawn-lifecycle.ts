@@ -1,6 +1,49 @@
+import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
+import type { SessionEntry } from "../../../config/sessions/types.js";
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { SubagentLifecycleHookRunner } from "../../../plugins/hooks.js";
+import { recordSessionCreated } from "../../../sessions/session-created.js";
+import { recordSessionParticipantBestEffort } from "../../../sessions/session-participant-recording.js";
+import { recordSubagentSpawned } from "../../../sessions/session-state-events.js";
 import type { DeliveryContext } from "../../../utils/delivery-context.types.js";
 import type { SpawnSubagentMode } from "./subagent-spawn.types.js";
+
+export async function recordSubagentSessionSetup(params: {
+  cfg: OpenClawConfig;
+  childEntry?: SessionEntry;
+  childSessionKey: string;
+  childRunId: string;
+  requesterSessionKey: string;
+  requesterAgentId: string;
+  targetAgentId: string;
+  promptedAt: number;
+}): Promise<() => void> {
+  if (params.childEntry) {
+    await recordSessionCreated(params.cfg, {
+      sessionKey: params.childSessionKey,
+      agentId: params.targetAgentId,
+      entry: params.childEntry,
+      spawned: { runId: params.childRunId, requesterSessionKey: params.requesterSessionKey },
+    });
+  } else {
+    await recordSubagentSpawned({
+      childSessionKey: params.childSessionKey,
+      childRunId: params.childRunId,
+      requesterSessionKey: params.requesterSessionKey,
+      agentId: params.targetAgentId,
+    });
+  }
+  return () =>
+    recordSessionParticipantBestEffort({
+      promptedAt: params.promptedAt,
+      identity: { type: "agent", id: params.requesterAgentId },
+      agentId: params.targetAgentId,
+      sessionKey: params.childSessionKey,
+      storePath: resolveSessionStorePathCore(params.cfg.session?.store, {
+        agentId: params.targetAgentId,
+      }),
+    });
+}
 
 export function createSubagentSpawnLifecycleEmitter(params: {
   hookRunner: SubagentLifecycleHookRunner | null;
@@ -24,8 +67,11 @@ export function createSubagentSpawnLifecycleEmitter(params: {
   spawned: (hookRunId: string) => Promise<void>;
   failed: (hookRunId: string) => Promise<boolean>;
 } {
-  // "spawned"/"started" hooks mean an accepted Gateway run. Direct runs emit
-  // after the shared pipeline; queued collectors emit from the scheduler start.
+  const hookContext = (runId: string) => ({
+    runId,
+    childSessionKey: params.childSessionKey,
+    requesterSessionKey: params.requesterInternalKey,
+  });
   return {
     async spawned(hookRunId) {
       if (params.hookRunner?.hasHooks("subagent_progress")) {
@@ -37,15 +83,9 @@ export function createSubagentSpawnLifecycleEmitter(params: {
               childSessionKey: params.childSessionKey,
               requester: params.progressOrigin,
             },
-            {
-              runId: hookRunId,
-              childSessionKey: params.childSessionKey,
-              requesterSessionKey: params.requesterInternalKey,
-            },
+            hookContext(hookRunId),
           );
-        } catch {
-          // Presentation hooks are best-effort after durable registration.
-        }
+        } catch {}
       }
       if (params.hookRunner?.hasHooks("subagent_spawned")) {
         try {
@@ -65,15 +105,9 @@ export function createSubagentSpawnLifecycleEmitter(params: {
               mode: params.spawnMode,
               ...params.resolvedModelMetadata,
             },
-            {
-              runId: hookRunId,
-              childSessionKey: params.childSessionKey,
-              requesterSessionKey: params.requesterInternalKey,
-            },
+            hookContext(hookRunId),
           );
-        } catch {
-          // Spawn stays accepted if lifecycle presentation fails.
-        }
+        } catch {}
       }
     },
     async failed(hookRunId) {
@@ -92,15 +126,10 @@ export function createSubagentSpawnLifecycleEmitter(params: {
             outcome: "error",
             error: "Session failed to start",
           },
-          {
-            runId: hookRunId,
-            childSessionKey: params.childSessionKey,
-            requesterSessionKey: params.requesterInternalKey,
-          },
+          hookContext(hookRunId),
         );
         return true;
       } catch {
-        // Deletion remains responsible for the ended hook if presentation fails.
         return false;
       }
     },

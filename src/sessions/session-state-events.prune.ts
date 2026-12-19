@@ -12,20 +12,14 @@ let lastPruneAt = 0;
 let prunePending: Promise<void> | undefined;
 
 function reportPruneFailure(error: unknown): void {
-  try {
-    log.warn(`failed to prune session state history: ${String(error)}`);
-  } catch {
-    // Pruning cannot fail a committed action, including when its diagnostic sink fails.
-  }
+  log.warn(`failed to prune session state history: ${String(error)}`);
 }
 
-/** Join explicit sweeps; periodic producers coalesce within the existing retention window. */
 export async function pruneSessionStateEvents(
   options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> & {
     now?: number;
     force?: true;
     context?: OpenClawStateWorkerContext;
-    /** Recording retains its original scope and session-current admission through pruning. */
     execute?: () => Promise<void>;
   } = {},
 ): Promise<void> {
@@ -35,7 +29,6 @@ export async function pruneSessionStateEvents(
   }
   try {
     const context = options.context ?? captureOpenClawStateWorkerContext(options);
-    // Explicit sweeps must enforce their cutoff after an earlier periodic prune settles.
     for (let pending = prunePending; pending; pending = prunePending) {
       await pending;
     }

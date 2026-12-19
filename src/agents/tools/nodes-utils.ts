@@ -1,12 +1,35 @@
 import crypto from "node:crypto";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { getAgentToolAssistantTurnId } from "../../../packages/agent-core/src/tool-execution-context.js";
 import { SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY } from "../../../packages/gateway-protocol/src/system-run-execution-context.js";
+import type { GatewayNodesConfig } from "../../config/types.gateway.js";
 import { parseNodeList } from "../../shared/node-list-parse.js";
 import type { NodeListNode } from "../../shared/node-list-types.js";
 import { resolveNodeFromNodeList, resolveNodeIdFromNodeList } from "../../shared/node-resolve.js";
+import { visibleNodes } from "../../shared/ssh-nodes.js";
 import { callGatewayTool, type GatewayCallOptions } from "./gateway.js";
 
 export type { NodeListNode };
+
+export function nodeToolIdempotencyKey(params: {
+  command: "computer.act" | "mobile.ui.act";
+  scope?: string;
+  toolCallId: string;
+  purpose?: "follow-up-observation";
+}): string {
+  const stableScope = params.scope?.trim();
+  const stableCallId = params.toolCallId.trim();
+  if (!stableScope || !stableCallId) {
+    return crypto.randomUUID();
+  }
+  const parts = [stableScope, getAgentToolAssistantTurnId() ?? "", stableCallId, params.command];
+  if (params.purpose) {
+    parts.push(params.purpose);
+  }
+  const prefix = params.purpose ? "computer.observation" : params.command;
+  return `${prefix}:v2:${sha256Hex(JSON.stringify(parts))}`;
+}
 
 type DefaultNodeFallback = "none" | "first";
 
@@ -28,16 +51,6 @@ function compareNewestTimestamp(a?: number, b?: number): number {
   const aValue = Number.isFinite(a) ? (a ?? 0) : -1;
   const bValue = Number.isFinite(b) ? (b ?? 0) : -1;
   return bValue - aValue;
-}
-
-function compareDefaultNodeOrder(
-  a: NodeListNode,
-  b: NodeListNode,
-  recencyField: "connectedAtMs" | "lastSeenAtMs",
-): number {
-  return (
-    compareNewestTimestamp(a[recencyField], b[recencyField]) || a.nodeId.localeCompare(b.nodeId)
-  );
 }
 
 export function selectDefaultNodeFromList(
@@ -71,14 +84,14 @@ export function selectDefaultNodeFromList(
     return null;
   }
 
-  // Once the pool is known to be offline, stale connection timestamps must not
-  // outrank the durable last-seen signal used to choose the wake target.
   const recencyField = connected.length > 0 ? "connectedAtMs" : "lastSeenAtMs";
-  return candidates.reduce<NodeListNode | null>(
-    (best, node) =>
-      best === null || compareDefaultNodeOrder(node, best, recencyField) < 0 ? node : best,
-    null,
-  );
+  return candidates.reduce<NodeListNode | null>((best, node) => {
+    const order = best
+      ? compareNewestTimestamp(node[recencyField], best[recencyField]) ||
+        node.nodeId.localeCompare(best.nodeId)
+      : -1;
+    return order < 0 ? node : best;
+  }, null);
 }
 
 function pickDefaultNode(nodes: NodeListNode[]): NodeListNode | null {
@@ -92,8 +105,15 @@ function pickDefaultNode(nodes: NodeListNode[]): NodeListNode | null {
 export async function listNodes(
   opts: GatewayCallOptions,
   signal?: AbortSignal,
+  ssh?: GatewayNodesConfig["ssh"],
 ): Promise<NodeListNode[]> {
-  // In-process calls share this build; every transported call replaces this from hello.
+  return visibleNodes(await readNodeCatalog(opts, signal), ssh);
+}
+
+export async function readNodeCatalog(
+  opts: GatewayCallOptions,
+  signal?: AbortSignal,
+): Promise<NodeListNode[]> {
   let supportsContext = true;
   const res = await callGatewayTool(
     "node.list",
@@ -107,10 +127,8 @@ export async function listNodes(
       },
     },
   );
-  // Older Gateways expose unknown node caps but strip the new field from system.run.
   const nodes = parseNodeList(res);
   if (!supportsContext) {
-    // Only transport can lack support; these records were decoded for this RPC.
     for (const node of nodes) {
       node.caps = node.caps?.filter((cap) => cap !== SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY);
     }
@@ -131,15 +149,20 @@ export function resolveNodeIdFromList(
   });
 }
 
-export async function resolveAgentNodeId(opts: GatewayCallOptions, query: string) {
-  return (await resolveAgentNode(opts, query)).nodeId;
+export async function resolveAgentNodeId(
+  opts: GatewayCallOptions,
+  query: string,
+  ssh?: GatewayNodesConfig["ssh"],
+) {
+  return (await resolveAgentNode(opts, query, ssh)).nodeId;
 }
 
 export async function resolveAgentNode(
   opts: GatewayCallOptions,
   query: string,
+  ssh?: GatewayNodesConfig["ssh"],
 ): Promise<NodeListNode> {
-  return resolveNodeFromNodeList(await listNodes(opts), query);
+  return resolveNodeFromNodeList(await listNodes(opts, undefined, ssh), query);
 }
 
 export async function invokeAgentNodeCommand(params: {

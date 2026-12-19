@@ -1,8 +1,3 @@
-/**
- * Fast embedded-runner E2E mocks.
- *
- * Installs targeted Vitest module mocks for tests that do not need live plugin/runtime boot.
- */
 import { vi } from "vitest";
 import type { ContextEngine } from "../../context-engine/types.js";
 import { createEmptyPluginMetadataSnapshot } from "../../plugins/plugin-metadata-empty.test-support.js";
@@ -61,7 +56,6 @@ function createEmptyPreparedModelRuntimeSnapshot(
   };
 }
 
-/** Installs baseline mocks for hook runner, context engine, and runtime plugin loading. */
 export function installEmbeddedRunnerBaseE2eMocks(options?: {
   hookRunner?: "minimal" | "full";
   pluginRegistry?: PreparedModelRuntimeSnapshot["pluginRegistry"];
@@ -83,6 +77,7 @@ export function installEmbeddedRunnerBaseE2eMocks(options?: {
   vi.doMock("../../context-engine/init.js", () => ({
     ensureContextEnginesInitialized: vi.fn(),
   }));
+  // mock-isolation: Synthetic context engines keep live registry state outside runner fixtures.
   vi.doMock("../../context-engine/registry.js", () => ({
     hasSameContextEngineInstance: vi.fn(
       (left: ContextEngine, right: ContextEngine) => left === right,
@@ -101,7 +96,7 @@ export function installEmbeddedRunnerBaseE2eMocks(options?: {
           return { messages, estimatedTokens: 0 };
         },
         async compact() {
-          return { ok: true, compacted: false };
+          return { ok: true, compacted: false, reason: "nothing to compact" };
         },
         async dispose() {},
       };
@@ -114,6 +109,7 @@ export function installEmbeddedRunnerBaseE2eMocks(options?: {
       () => options?.pluginRegistry ?? createEmptyPluginRegistry(),
     ),
   }));
+  // mock-isolation: Runner orchestration uses synthetic snapshots without booting plugin catalogs or runtime owners.
   vi.doMock("../prepared-model-runtime.js", () => {
     const acquire = async (input: PreparedModelRuntimeInput) => {
       if (!input.readOnly) {
@@ -124,8 +120,16 @@ export function installEmbeddedRunnerBaseE2eMocks(options?: {
           input.workspaceDir !== undefined ? { workspaceDir: input.workspaceDir } : {},
         );
       }
+      const snapshot = createEmptyPreparedModelRuntimeSnapshot(input, options?.pluginRegistry);
       return {
-        snapshot: createEmptyPreparedModelRuntimeSnapshot(input, options?.pluginRegistry),
+        snapshot,
+        pluginGeneration: {
+          remoteCatalog: null,
+          pluginMetadataSnapshot: snapshot.metadataSnapshot,
+          inlineProviderModels: [],
+          configuredCatalogEntries: [],
+        },
+        run: <T>(run: () => T): T => run(),
         [Symbol.asyncDispose]: vi.fn(async () => {}),
       };
     };
@@ -155,7 +159,6 @@ export function installEmbeddedRunnerBaseE2eMocks(options?: {
   }));
 }
 
-/** Installs mocks that route embedded attempts through a caller-provided fast run function. */
 export function installEmbeddedRunnerFastRunE2eMocks(
   options: EmbeddedRunnerFastRunMockOptions,
 ): void {
@@ -180,6 +183,7 @@ export function installEmbeddedRunnerFastRunE2eMocks(
     runAgentHarnessAttempt: (params: EmbeddedRunAttemptParams) =>
       options.runEmbeddedAttempt(params),
   }));
+  // mock-isolation: harness fixtures supply runtime plans without loading live plugin or auth catalogs.
   vi.doMock("../runtime-plan/build.js", () => ({
     buildAgentRuntimePlan: vi.fn(
       (params: {
@@ -226,7 +230,6 @@ export function installEmbeddedRunnerFastRunE2eMocks(
           resolvePolicy: vi.fn(() => undefined),
         },
         delivery: {
-          isSilentPayload: vi.fn(() => false),
           resolveFollowupRoute: vi.fn(() => undefined),
         },
         outcome: {
@@ -331,18 +334,16 @@ export function installEmbeddedRunnerFastRunE2eMocks(
   vi.doMock("../embedded-agent-runner/run/attempt.js", () => ({
     runEmbeddedAttempt: (params: EmbeddedRunAttemptParams) => options.runEmbeddedAttempt(params),
   }));
-  vi.doMock("../../plugins/provider-external-auth.js", () => ({
-    resolveExternalAuthProfilesWithPlugins: vi.fn(() => []),
-  }));
+  // mock-isolation: runner fixtures exercise core preparation without loading installed plugins.
   vi.doMock("../../plugins/provider-runtime.js", () => ({
     applyProviderResolvedTransportWithPlugin: vi.fn(() => undefined),
-    augmentModelCatalogWithProviderPlugins: vi.fn(async () => []),
     buildProviderMissingAuthMessageWithPlugin: vi.fn(() => undefined),
     buildProviderUnknownModelHintWithPlugin: vi.fn(() => undefined),
     normalizeProviderResolvedModelWithPlugin: vi.fn(() => undefined),
     normalizeProviderTransportWithPlugin: vi.fn(() => undefined),
     prepareProviderDynamicModel: vi.fn(async () => undefined),
     prepareProviderRuntimeAuth: options.prepareProviderRuntimeAuth ?? vi.fn(async () => undefined),
+    prepareProviderSyntheticAuthWithPlugin: vi.fn(async () => undefined),
     resolveProviderAuthProfileId: vi.fn(() => undefined),
     resolveProviderCapabilitiesWithPlugin: vi.fn(() => undefined),
     resolveProviderDeprecatedAuthProfileIds: vi.fn(() => []),
@@ -367,7 +368,6 @@ function resolveMockHarnessId(params: {
     : "openclaw";
 }
 
-/** Installs deterministic backoff mocks for retry/timeout E2E tests. */
 export function installEmbeddedRunnerBackoffE2eMocks(
   options: EmbeddedRunnerBackoffMockOptions,
 ): void {

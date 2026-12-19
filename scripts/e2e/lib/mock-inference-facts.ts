@@ -1,3 +1,8 @@
+import {
+  hasLegacyRuntimeContextEnvelope,
+  RUNTIME_CONTEXT_FOOTER,
+  RUNTIME_CONTEXT_HEADER,
+} from "../../../packages/llm-core/src/types.ts";
 import { isRecord } from "../../../packages/normalization-core/src/record-coerce.ts";
 
 export type MockInferenceFacts = {
@@ -25,14 +30,12 @@ export function readMockUserText(message: unknown): string | undefined {
     return undefined;
   }
   const text = contentText(message.content);
-  // Responses places this complete runtime carrier after the user request it belongs to.
-  return text.startsWith("<<<BEGIN_OPENCLAW_INTERNAL_CONTEXT>>>\n") &&
-    text.endsWith("\n<<<END_OPENCLAW_INTERNAL_CONTEXT>>>")
+  return hasLegacyRuntimeContextEnvelope(text) ||
+    (text.startsWith(`${RUNTIME_CONTEXT_HEADER}\n`) && text.endsWith(`\n${RUNTIME_CONTEXT_FOOTER}`))
     ? undefined
     : text;
 }
 
-/** Keep bounded purpose facts before the mock clips request bodies; never retain prompt excerpts. */
 export function summarizeMockInferenceRequest(body: unknown): MockInferenceFacts {
   const request = isRecord(body) ? body : {};
   const input = request.input ?? request.messages;
@@ -45,8 +48,6 @@ export function summarizeMockInferenceRequest(body: unknown): MockInferenceFacts
         : [],
     ),
   ];
-  // These are the owning Activity recap and session-observer prompt fingerprints.
-  // Check them before markers: utility inputs can quote a benchmark user's text.
   let purpose: MockInferenceFacts["purpose"] = system.some((text) =>
     text.startsWith("Write an Activity recap for someone scanning their tasks:"),
   )

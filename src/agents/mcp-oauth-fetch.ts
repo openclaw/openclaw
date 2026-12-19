@@ -1,5 +1,4 @@
-import { extractWWWAuthenticateParams } from "@modelcontextprotocol/sdk/client/auth.js";
-import type { FetchLike } from "@modelcontextprotocol/sdk/shared/transport.js";
+import { extractWWWAuthenticateParams, type FetchLike } from "@modelcontextprotocol/client";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import type { McpOAuthConfig } from "./mcp-oauth.js";
 
@@ -12,8 +11,6 @@ function withBearerHeader(init: RequestInit, accessToken: string): RequestInit {
 }
 
 async function toFetchInit(request: Request): Promise<RequestInit> {
-  // Request exposes its body as a lengthless stream. Materialize it once so
-  // the first send and OAuth retry share one body with a known byte length.
   const body = request.body ? await request.arrayBuffer() : undefined;
   return {
     method: request.method,
@@ -31,10 +28,6 @@ async function toFetchInit(request: Request): Promise<RequestInit> {
   };
 }
 
-/**
- * Own native OAuth retries above the MCP SDK transport. The SDK otherwise runs
- * refresh outside OpenClaw's cross-process OAuth lease on every 401/403.
- */
 export function withMcpOAuthBearer(params: {
   fetchFn: FetchLike;
   authFetchFn: FetchLike;
@@ -56,8 +49,6 @@ export function withMcpOAuthBearer(params: {
       identity: params.identity,
       config: params.config,
       fetchFn: params.authFetchFn,
-      // Resource feedback can reject an unknown-expiry token. Avoid rotating it
-      // before every request when the server omitted optional expires_in.
       acceptUnknownExpiry: true,
       allowMissingToken: true,
       signal: request.signal,
@@ -72,8 +63,6 @@ export function withMcpOAuthBearer(params: {
       return response;
     }
 
-    // Releasing the guarded body before OAuth network work prevents holding the
-    // first request's dispatcher lease across discovery/refresh.
     await response.body?.cancel().catch(() => undefined);
     const nextAccessToken = await resolveMcpOAuthAccessToken({
       identity: params.identity,

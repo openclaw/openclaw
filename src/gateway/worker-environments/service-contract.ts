@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type {
+  EnvironmentsCreateParams,
   EnvironmentsPrepareParams,
   EnvironmentsPrepareResult,
   SessionPlacementMachine,
@@ -8,7 +9,10 @@ import type {
   WorkerDesktopLaunchResult,
   WorkerDesktopObserveResult as ProtocolWorkerDesktopObserveResult,
 } from "../../../packages/gateway-protocol/src/index.js";
+import type { GitHubCredentialReader } from "../../agents/github-credential-reader.js";
 import type { DevicePlacementRequirement } from "../../agents/harness/types.js";
+import type { RequiredSessionPlacementAdmission } from "../../agents/session-placement-admission.types.js";
+import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type {
   WorkerDesktopApp,
   WorkerMachineOption,
@@ -16,11 +20,16 @@ import type {
   WorkerProfile,
 } from "../../plugins/capability-provider.types.js";
 import type { DesktopObserveRequester } from "../desktop/observe-requester.js";
-import type { WorkerEnvironmentPreparation } from "./environment-record.js";
+import type { QueuedOperatorRecoverySource } from "../operator-run-recovery-source.codec.js";
+import type {
+  WorkerEnvironmentPreparation,
+  WorkerEnvironmentRecord,
+} from "./environment-record.js";
+import type { WorkerPlacementAuthorization } from "./placement-authorization.js";
 import type {
   WorkerPlacementMoveSource,
   WorkerPlacementMoveTarget,
-} from "./placement-move-intent.js";
+} from "./placement-move-intent.types.js";
 import type { WorkerEnvironmentPlacementFacts } from "./placement-read-projection.types.js";
 import type {
   WorkerSessionPlacementDispatchIdentity,
@@ -37,6 +46,7 @@ import type {
   WorkerEnvironmentSessionReservationHandler,
 } from "./session-attachment.js";
 import type { WorkerEnvironmentState } from "./state.js";
+import type { UnreadableWorkerEnvironment } from "./store.types.js";
 import type {
   WorkerTunnelHandle,
   WorkerTunnelRequest,
@@ -54,13 +64,15 @@ export function deriveEnvironmentIntent(idempotencyKey: string): {
   };
 }
 
-/** Non-secret worker projection available to Gateway request handlers. */
 export type WorkerEnvironmentServiceRecord = {
+  startStatus?: import("../../../packages/gateway-protocol/src/schema/environments.js").WorkerEnvironmentStartStatus;
   environmentId: string;
   providerId: string;
   profileId: string;
   inference?: "worker";
   leaseId: string | null;
+  resourceReceipt: WorkerEnvironmentRecord["resourceReceipt"];
+  retention?: WorkerEnvironmentRecord["retention"];
   nodeDeviceId?: string | null;
   sharedHost: boolean | null;
   state: WorkerEnvironmentState;
@@ -84,7 +96,6 @@ export type WorkerDesktopObserveResult = Omit<ProtocolWorkerDesktopObserveResult
   transport: "rfb";
 };
 
-/** Request-facing lifecycle methods, kept separate from persistence and provider internals. */
 export type WorkerEnvironmentServiceContract = {
   observeProcesses?(
     input: Omit<
@@ -94,10 +105,10 @@ export type WorkerEnvironmentServiceContract = {
     assertCurrent: () => void,
     signal?: AbortSignal,
   ): Promise<
+    | import("../../worker/worker-process-observation.js").WorkerProcessRequestersResult
     | import("../../../packages/gateway-protocol/src/schema/session-processes.js").SessionsProcessesListResult
     | import("../../../packages/gateway-protocol/src/schema/session-processes.js").SessionsProcessesStopResult
   >;
-  /** Current explicit provider attestation, never the persisted legacy default. */
   getDedicatedNodeLeaseSignal(environmentId: string): AbortSignal | undefined;
   captureSessionAttachment(identity: WorkerEnvironmentSessionIdentity): {
     binding: WorkerEnvironmentAttachment;
@@ -149,6 +160,10 @@ export type WorkerEnvironmentServiceContract = {
     close: () => Promise<void>;
   }>;
   list(): WorkerEnvironmentServiceRecord[];
+  listForDisplay(): {
+    environments: WorkerEnvironmentServiceRecord[];
+    unreadable: UnreadableWorkerEnvironment[];
+  };
   readPreparedPoolSummary(): { maxTotal: number; reservedEnvironmentIds: string[] };
   readReadyWorkerTarget(profileId: string): number;
   get(environmentId: string): WorkerEnvironmentServiceRecord | undefined;
@@ -157,8 +172,18 @@ export type WorkerEnvironmentServiceContract = {
     environmentId: string,
     prepared?: WorkerEnvironmentPlacementFacts,
   ): SessionPlacementMachine | undefined;
+  readStartStatus(
+    environment: WorkerEnvironmentPlacementFacts,
+  ):
+    | import("../../../packages/gateway-protocol/src/schema/environments.js").WorkerEnvironmentStartStatus
+    | undefined;
   machineShapeVersion(): number;
   supportsExecutionMode(profileId: string, mode: WorkerPlacementExecutionMode): boolean;
+  sandboxExecTargetError?(
+    profileId: string,
+    machineClass?: string,
+    os?: string,
+  ): string | undefined;
   readProviderDisplayId(profileId: string): string | undefined;
   listMachineOptions(profileId: string): Promise<readonly WorkerMachineOption[] | undefined>;
   listOperatingSystems(profileId: string): Promise<readonly WorkerOperatingSystem[] | undefined>;
@@ -176,24 +201,46 @@ export type WorkerEnvironmentServiceContract = {
     os?: string,
     runSetupScript?: boolean,
   ): Promise<WorkerEnvironmentServiceRecord>;
+  createWithRequest(
+    request: EnvironmentsCreateParams & {
+      beforeProvision?: () => void;
+      provisionSource?: QueuedOperatorRecoverySource;
+    },
+  ): Promise<WorkerEnvironmentServiceRecord>;
   destroy(environmentId: string): Promise<WorkerEnvironmentServiceRecord>;
-  destroyUnattached(environmentId: string): Promise<WorkerEnvironmentServiceRecord>;
+  reclaim(environmentId: string): Promise<WorkerEnvironmentServiceRecord>;
+  destroyUnattached(
+    environmentId: string,
+    authorize?: () => void,
+  ): Promise<WorkerEnvironmentServiceRecord>;
   observeDesktop(request: {
     environmentId: string;
     control: boolean;
     requester?: DesktopObserveRequester;
   }): Promise<WorkerDesktopObserveResult>;
-  launchDesktopApp(request: WorkerDesktopLaunchParams): Promise<WorkerDesktopLaunchResult>;
+  launchDesktopApp(
+    request: WorkerDesktopLaunchParams,
+    authorize?: () => void,
+  ): Promise<WorkerDesktopLaunchResult>;
+  ensureRetainedRunning(
+    request: import("./provider-retained-lifecycle.js").WorkerRetainedRequest,
+  ): Promise<void>;
   startTunnel(request: WorkerTunnelRequest): Promise<WorkerTunnelHandle>;
   stopTunnel(environmentId: string, ownerEpoch?: number): Promise<void>;
+};
+
+export type WorkerDevicePlacementRequirement = DevicePlacementRequirement & {
+  sandboxExec?: true;
 };
 
 export type WorkerPlacementDispatchRequest = WorkerSessionPlacementDispatchIdentity & {
   profileId: string;
   executionMode: WorkerPlacementExecutionMode;
-  /** Current dispatch caller's setup authority; never inherited by a new caller. */
+  requiredProfile?: string;
   runSetupScript?: boolean;
-  devicePlacement?: DevicePlacementRequirement;
+  reusePreparedSetup?: true;
+  readNativeCredential?: GitHubCredentialReader;
+  devicePlacement?: WorkerDevicePlacementRequirement;
   idempotencyKey?: string;
   deviceId?: string;
   machineClass?: string;
@@ -205,13 +252,24 @@ export type WorkerPlacementDispatchRequest = WorkerSessionPlacementDispatchIdent
 };
 
 export type WorkerPlacementDispatchAdmission = <T>(
-  request: Pick<WorkerPlacementDispatchRequest, "sessionId" | "sessionKey" | "agentId">,
-  run: (signal?: AbortSignal) => Promise<T>,
-  authorize?: () => void,
+  request: Pick<WorkerPlacementDispatchRequest, "sessionId" | "sessionKey" | "agentId"> &
+    Partial<Pick<WorkerPlacementDispatchRequest, "profileId" | "deviceId" | "inheritedProfile">> & {
+      target?: WorkerPlacementMoveTarget;
+    },
+  run: (signal?: AbortSignal, assertSessionCurrent?: () => void) => Promise<T>,
+  authorize?: SessionSourceAssertion,
   signal?: AbortSignal,
 ) => Promise<T>;
 
-/** Canonical admission rejected the session owner, not a caller or process cancellation. */
+export type WorkerPlacementRedispatch = (
+  placement: Extract<WorkerSessionPlacementRecord, { state: "reclaimed" | "failed" }>,
+  options: {
+    assertCurrent: () => void;
+    signal?: AbortSignal;
+    readNativeCredential?: GitHubCredentialReader;
+  },
+) => Promise<Extract<WorkerSessionPlacementRecord, { state: "active" }>>;
+
 export class WorkerPlacementAdmissionTargetError extends Error {
   readonly code = "invalid_state";
 }
@@ -237,22 +295,22 @@ export type WorkerPlacementMoveRequest = WorkerSessionPlacementIdentity & {
   abandonSource?: true;
 };
 
-/** Closure-bound request authority; in-process only and never part of durable placement intent. */
-export type WorkerPlacementAuthorization = () => void;
+export type { WorkerPlacementAuthorization } from "./placement-authorization.js";
 
-/** Exact source eligibility may follow only transitions published by captured predecessors. */
 export type WorkerPlacementReclaimSourceCheck = ((
   predecessor?: WorkerPlacementCancellationTarget,
 ) => void) & {
-  /** Host-only eligibility, without placement reads; ends when drain commits. */
   assertCurrent?: WorkerPlacementAuthorization;
 };
 
-// Leaf dispatch contract: GatewayRequestContext must not import the dispatch
-// runtime (it reaches agents/plugins and closes an import cycle through core).
 export type WorkerPlacementDispatchContract = {
+  withRequiredSession?: RequiredSessionPlacementAdmission;
   getPendingDeviceDispatchCount?(deviceId: string, excludeSessionId?: string): number;
+  /** @deprecated Await getAdmittedDeviceSessionCountsAsync; retained through the next Plugin SDK major. */
   getAdmittedDeviceSessionCounts?(excludeSessionId?: string): ReadonlyMap<string, number>;
+  getAdmittedDeviceSessionCountsAsync?(
+    excludeSessionId?: string,
+  ): Promise<ReadonlyMap<string, number>>;
   dispatch(
     request: WorkerPlacementDispatchRequest,
     onTransition?: (placement: WorkerSessionPlacementRecord) => void,
@@ -272,6 +330,7 @@ export type WorkerPlacementDispatchContract = {
   forceDestroyEnvironment?(
     environmentId: string,
     onCleanupError?: (error: unknown) => void,
+    authorize?: () => void,
   ): Promise<WorkerEnvironmentServiceRecord>;
   reconcileActive?(environmentId?: string): Promise<void>;
 };

@@ -21,25 +21,32 @@ type EntryMaintenanceConfig = Pick<
   | "preserveRecentMs"
 >;
 
-/** Mutate working images only; callers own warn mode, protected keys, reads, and persistence. */
 export function planSessionEntryMaintenance(params: {
   maintenance: EntryMaintenanceConfig;
   initialUnarchivedCount: number;
   forceMaintenance?: boolean;
+  modelRunPrune?: boolean;
+  nowMs?: number;
   readPreserveKeys: () => ReadonlySet<string> | undefined;
+  deferArchiving?: boolean;
   log?: boolean;
-  readAgeCandidates: (minimumAgeMs: number | null) => Record<string, SessionEntry>;
+  readAgeCandidates: (
+    minimumAgeMs: number | null,
+    modelRunPruneAfterMs: number | null,
+  ) => Record<string, SessionEntry>;
   readCapCandidates: (
     remainingUnarchivedCount: number,
   ) => { store: Record<string, SessionEntry>; maxEntries: number } | undefined;
   onArchived?: (candidate: MaintenanceCandidate, phase: ArchivePhase) => void;
   onRemoved?: (candidate: MaintenanceCandidate, reason: RemovalReason) => void;
 }) {
-  const runModelRunPrune = shouldRunModelRunPrune({
-    maintenance: params.maintenance,
-    entryCount: params.initialUnarchivedCount,
-    force: params.forceMaintenance,
-  });
+  const runModelRunPrune =
+    params.modelRunPrune ??
+    shouldRunModelRunPrune({
+      maintenance: params.maintenance,
+      entryCount: params.initialUnarchivedCount,
+      force: params.forceMaintenance,
+    });
   const candidateAges = [
     params.maintenance.pruneAfterMs,
     params.maintenance.archiveDashboardAfterMs,
@@ -47,18 +54,19 @@ export function planSessionEntryMaintenance(params: {
   ].filter((age): age is number => age != null && age > 0);
   const store = params.readAgeCandidates(
     candidateAges.length > 0 ? Math.min(...candidateAges) : null,
+    runModelRunPrune ? params.maintenance.modelRunPruneAfterMs : null,
   );
   let remainingUnarchivedCount = params.initialUnarchivedCount;
   const counts = { archived: 0, capArchived: 0, modelRunPruned: 0, pruned: 0, capped: 0 };
   const options = {
     log: params.log,
+    nowMs: params.nowMs,
     preserveRecentMs: params.maintenance.preserveRecentMs,
+    deferArchiving: params.deferArchiving,
   };
   let protectedOptions: (typeof options & { preserveKeys?: ReadonlySet<string> }) | undefined;
   const readProtectedOptions = () =>
     (protectedOptions ??= { ...options, preserveKeys: params.readPreserveKeys() });
-  // A cap can still have candidates after an empty age scan. Resolve protection once,
-  // immediately before the first phase that can change an entry.
   const ageOptions = Object.keys(store).length > 0 ? readProtectedOptions() : options;
   const recordRemoval = (candidate: MaintenanceCandidate, reason: RemovalReason) => {
     remainingUnarchivedCount -= 1;
@@ -100,7 +108,6 @@ export function planSessionEntryMaintenance(params: {
       counts.capped = capEntryCount(cap.store, cap.maxEntries, {
         ...readProtectedOptions(),
         onArchived: (candidate) => {
-          // Indexed cap candidates may be absent from the age-candidate working image.
           if (cap.store !== store) {
             store[candidate.key] = candidate.entry;
           }

@@ -1,4 +1,3 @@
-/** Store-backed SecretRef provisioning for gateway auth tokens setup generates itself. */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { randomToken } from "../commands/random-token.js";
 import type { SecretRef } from "../config/types.secrets.js";
@@ -9,13 +8,9 @@ import {
   writeSecretStoreEntry,
 } from "../secrets/store/secret-store.js";
 
-/** Store entry name for the gateway token; mirrors the documented env-var contract. */
 const GATEWAY_AUTH_TOKEN_STORE_NAME = "OPENCLAW_GATEWAY_TOKEN";
 
 const GATEWAY_AUTH_TOKEN_STORE_SCOPE = { kind: "team" } as const;
-
-/** Minimal config shape needed to pick the store provider alias. */
-type GatewayTokenStoreRefConfig = Parameters<typeof resolveDefaultSecretProviderAlias>[0];
 
 async function readStoredGatewayToken(): Promise<string | undefined> {
   const existing = await readSecretStoreValue({
@@ -25,19 +20,8 @@ async function readStoredGatewayToken(): Promise<string | undefined> {
   return existing.ok ? normalizeOptionalString(existing.value) : undefined;
 }
 
-/**
- * Provisions the gateway token in the secret store and returns the ref config points at.
- *
- * Omit `token` when setup has no value of its own: an existing store entry then wins so
- * reruns never rotate a token already paired with clients or a running service, and a
- * fresh one is minted otherwise. A supplied token always wins, which also migrates a
- * previously persisted plaintext token without invalidating it. The store write stays
- * ahead of the config write on purpose — a ref persisted without its value would leave
- * the gateway unauthenticatable, while an entry whose config write later fails is simply
- * picked up by the next run.
- */
 export async function provisionGatewayTokenStoreRef(params: {
-  config: GatewayTokenStoreRefConfig;
+  config: Parameters<typeof resolveDefaultSecretProviderAlias>[0];
   token?: string;
 }): Promise<{ ref: SecretRef; token: string }> {
   const stored = params.token ? undefined : await readStoredGatewayToken();

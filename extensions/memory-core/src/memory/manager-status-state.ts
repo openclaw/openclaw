@@ -1,10 +1,47 @@
 import fs from "node:fs";
-import type { DatabaseSync } from "node:sqlite";
-import type {
-  MemoryProviderStatus,
-  MemorySource,
+import type { EngineConnection } from "openclaw/plugin-sdk/database-engine-worker-runtime";
+import {
+  isPostgresSqlConnection,
+  type MemoryProviderStatus,
+  type MemorySource,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
-import { executeSqliteQuerySync, getNodeSqliteKysely } from "openclaw/plugin-sdk/sqlite-runtime";
+import {
+  executeSqliteQuerySync,
+  getNodeSqliteKysely,
+  tableExists,
+} from "openclaw/plugin-sdk/sqlite-worker-runtime";
+import { readMemoryEmbeddingRefusal } from "./manager-index-metadata.js";
+import { buildMemorySourceFilter } from "./source-filter.js";
+
+export type MemoryStatusQuery = {
+  sources: MemorySource[];
+  cacheEnabled: boolean;
+  includeStorage: boolean;
+};
+
+export function collectMemoryStatusSnapshot(
+  db: EngineConnection | undefined,
+  databasePath: string,
+  query: MemoryStatusQuery,
+) {
+  const filter = buildMemorySourceFilter(undefined, query.sources);
+  const aggregate = collectMemoryStatusAggregate({
+    db,
+    sources: query.sources,
+    sourceFilterSql: filter.sql,
+    sourceFilterParams: filter.params,
+    includeChunkBytes: query.includeStorage,
+  });
+  const storage = query.includeStorage ? collectMemoryStorageStatus(db, databasePath) : undefined;
+  const cacheEntries =
+    storage?.embeddingCacheEntries ??
+    (db && query.cacheEnabled
+      ? Number(db.prepare("SELECT COUNT(*) as c FROM memory_embedding_cache").get()?.c ?? 0)
+      : 0);
+  const embeddingRefusal =
+    db && tableExists(db, "memory_index_meta") ? readMemoryEmbeddingRefusal(db) : null;
+  return { aggregate, storage, cacheEntries, embeddingRefusal };
+}
 
 type StatusProvider = {
   id: string;
@@ -18,9 +55,8 @@ type StatusAggregateRow = {
   bytes: number | null;
 };
 
-/** Read only for explicit diagnostics: retained cache payloads can be large even when disabled. */
-export function collectMemoryStorageStatus(
-  db: DatabaseSync | undefined,
+function collectMemoryStorageStatus(
+  db: EngineConnection | undefined,
   databasePath: string,
 ): NonNullable<MemoryProviderStatus["storage"]> {
   const query = db
@@ -34,6 +70,30 @@ export function collectMemoryStorageStatus(
         ])
     : undefined;
   const cache = db && query ? executeSqliteQuerySync(db, query).rows[0]! : { bytes: 0, entries: 0 };
+  if (db && isPostgresSqlConnection(db)) {
+    const tables = [
+      "memory_index_sources",
+      "memory_index_chunks",
+      "memory_index_chunk_provenance",
+      "memory_index_chunk_recall_metadata",
+      "memory_index_meta",
+      "memory_index_state",
+      "memory_embedding_cache",
+      "memory_index_chunks_vec",
+    ].filter((table) => tableExists(db, table));
+    const bytes = db
+      .prepare(
+        "SELECT COALESCE(SUM(pg_total_relation_size(value::regclass)), 0) AS bytes FROM json_array_elements_text(?::json)",
+      )
+      .get(JSON.stringify(tables))?.bytes;
+    return {
+      databaseBytes: Number(bytes ?? 0),
+      walBytes: 0,
+      reusableBytes: 0,
+      embeddingCacheBytes: cache.bytes,
+      embeddingCacheEntries: cache.entries,
+    };
+  }
   const pageSize = db ? Number(db.prepare("PRAGMA page_size").get()?.page_size) : 0;
   const freePages = db ? Number(db.prepare("PRAGMA freelist_count").get()?.freelist_count) : 0;
   return {
@@ -76,8 +136,8 @@ export function resolveStatusProviderInfo(params: {
   };
 }
 
-export function collectMemoryStatusAggregate(params: {
-  db: Pick<DatabaseSync, "prepare"> | undefined;
+function collectMemoryStatusAggregate(params: {
+  db: Pick<EngineConnection, "prepare"> | undefined;
   sources: Iterable<MemorySource>;
   sourceFilterSql?: string;
   sourceFilterParams?: MemorySource[];
@@ -90,7 +150,6 @@ export function collectMemoryStatusAggregate(params: {
   const totals = { files: 0, chunks: 0 };
   const emptyCounts = { ...totals, ...(params.includeChunkBytes ? { chunkBytes: 0 } : {}) };
   const bySource = new Map<MemorySource, typeof emptyCounts>();
-  // Ordinary status uses covering indexes; payload-byte inspection is diagnostic.
   const chunkBytes = params.includeChunkBytes
     ? "COALESCE(SUM(octet_length(text) + octet_length(embedding)), 0)"
     : "NULL";

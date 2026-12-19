@@ -167,25 +167,17 @@ async function runScanToCreate(
     tp: SCAN_TO_CREATE_TP,
   });
 
-  let message: string;
-  switch (outcome.status) {
-    case "success":
-      message = t("wizard.feishu.scanCompleted");
-      break;
-    case "access_denied":
-      message = t("wizard.feishu.scanDenied");
-      break;
-    case "expired":
-      message = t("wizard.feishu.scanExpired");
-      break;
-    case "timeout":
-      message = t("wizard.feishu.scanTimedOut");
-      break;
-    case "error":
-      message = t("wizard.feishu.scanError", { error: outcome.message });
-      break;
-  }
-  progress.stop(message);
+  const statusMessages = {
+    success: "wizard.feishu.scanCompleted",
+    access_denied: "wizard.feishu.scanDenied",
+    expired: "wizard.feishu.scanExpired",
+    timeout: "wizard.feishu.scanTimedOut",
+  };
+  progress.stop(
+    outcome.status === "error"
+      ? t("wizard.feishu.scanError", { error: outcome.message })
+      : t(statusMessages[outcome.status]),
+  );
   return outcome.status === "success" ? outcome.result : null;
 }
 
@@ -197,7 +189,6 @@ async function runNewAppFlow(params: {
   const { prompter, options } = params;
   let next = params.cfg;
 
-  // Resolve target account: defaultAccount > first account key > top-level.
   const targetAccountId = resolveDefaultFeishuAccountId(next);
 
   let appId: string | null;
@@ -284,9 +275,6 @@ async function runNewAppFlow(params: {
   })) as "allowlist" | "open" | "disabled";
 
   const configProgress = prompter.progress(t("wizard.feishu.configuring"));
-  await new Promise((resolve) => {
-    setTimeout(resolve, 50);
-  });
 
   next = patchFeishuConfig(next, targetAccountId, {
     ...(appId && appSecret ? { appId, appSecret, connectionMode: "websocket" } : {}),
@@ -309,8 +297,6 @@ async function runEditFlow(params: {
   const { cfg, prompter, options } = params;
   const feishuCfg = cfg.channels?.feishu as FeishuConfig | undefined;
 
-  // Check existing appId (top-level or first configured account).
-  // Supports both plain string and SecretRef (env-backed) appId values.
   const resolveAppIdLabel = (value: unknown): string | undefined => {
     const asString = normalizeString(value);
     if (asString) {
@@ -367,9 +353,7 @@ export async function runFeishuLogin(params: {
 export const feishuSetupWizard: ChannelSetupWizard = {
   channel,
   resolveAccountIdForConfigure: ({ accountOverride, defaultAccountId, cfg }) =>
-    (typeof accountOverride === "string" && accountOverride.trim()
-      ? accountOverride.trim()
-      : undefined) ??
+    (accountOverride?.trim() || undefined) ??
     resolveDefaultFeishuAccountId(cfg) ??
     defaultAccountId,
   resolveShouldPromptAccountIds: () => false,

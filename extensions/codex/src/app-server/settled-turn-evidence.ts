@@ -1,4 +1,5 @@
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { createCodexModelHistoryProjector } from "./codex-model-history.js";
 import { CodexHistoryRejection } from "./history-rejection.js";
 import type { JsonValue } from "./protocol.js";
 import { projectSettledCodexMessages, SettledTurnPriorContext } from "./settled-turn-projection.js";
@@ -9,18 +10,18 @@ export type SettledTurnMessages = {
   mirroredMessages: readonly AgentMessage[];
   settledMessages: readonly AgentMessage[];
   turnId: string;
+  promptIdentity?: string;
+  promptSuppressed?: boolean;
 };
 
 function rejectEvidence(): never {
   throw new CodexHistoryRejection("provenance_rejected");
 }
 
-/** The worker consumes this verifier lazily; rejection never acquires the remaining payloads. */
 export function projectVerifiedSettledCodexMessages(
   history: Iterable<AgentMessage>,
   params: SettledTurnMessages,
 ): JsonValue[] {
-  // Omitted history still participates in call-ID uniqueness for the complete prefix.
   const seenCallIds = new Set<string>();
   const prior = new SettledTurnPriorContext(seenCallIds);
   const current = projectSettledCodexMessages(
@@ -30,13 +31,12 @@ export function projectVerifiedSettledCodexMessages(
   return prior.prependTo(current);
 }
 
-/** Yields only the settled prefix, but exhausts suffix identity checks before accepting it. */
 function* verifiedSettledMessages(
   history: Iterable<AgentMessage>,
   params: SettledTurnMessages,
   prior: SettledTurnPriorContext,
 ): Generator<AgentMessage> {
-  const promptIdentity = `${params.turnId}:prompt`;
+  const promptIdentity = params.promptIdentity ?? `${params.turnId}:prompt`;
   const boundaryIndex = params.settledMessages.findLastIndex(
     (message) => message.role === "toolResult",
   );
@@ -45,11 +45,15 @@ function* verifiedSettledMessages(
   const requiredIds = params.settledMessages
     .slice(0, boundaryIndex + 1)
     .flatMap((message) => readMirrorIdentity(message) ?? []);
+  const anchorIdentity = params.promptSuppressed ? requiredIds[0] : promptIdentity;
+  const hasPrompt = requiredIds.includes(promptIdentity);
   if (
     !boundaryIdentity?.startsWith(`${params.turnId}:tool:`) ||
     requiredIds.length !== boundaryIndex + 1 ||
     new Set(requiredIds).size !== requiredIds.length ||
-    !requiredIds.includes(promptIdentity)
+    (params.promptSuppressed
+      ? hasPrompt || !anchorIdentity?.startsWith(`${params.turnId}:`)
+      : !hasPrompt)
   ) {
     rejectEvidence();
   }
@@ -70,6 +74,7 @@ function* verifiedSettledMessages(
   let matched = 0;
   let throughBoundary = false;
   let currentStarted = false;
+  const priorVisible = createCodexModelHistoryProjector((message) => prior.append(message));
   for (const message of history) {
     const identity = readMirrorIdentity(message);
     if (identity) {
@@ -89,11 +94,16 @@ function* verifiedSettledMessages(
         matched += 1;
       }
     }
-    currentStarted ||= identity === promptIdentity;
+    currentStarted ||= identity === anchorIdentity;
     if (!currentStarted) {
-      prior.append(message);
-    } else if (!throughBoundary) {
-      yield message;
+      priorVisible.push(message);
+    } else {
+      if (identity === anchorIdentity) {
+        priorVisible.finish(message);
+      }
+      if (!throughBoundary) {
+        yield message;
+      }
     }
     throughBoundary ||= identity === boundaryIdentity;
   }

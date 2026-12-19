@@ -1,4 +1,3 @@
-/** Binding reads with lazy mutation, lease, and auth machinery. */
 import {
   createCodexManagedThreadStore,
   type CodexManagedThreadStore,
@@ -10,6 +9,9 @@ import {
 import {
   readCurrentNativePendingAssignments,
   readCurrentCodexAppServerBinding,
+  prepareCurrentCodexAppServerBindingRead,
+  prepareCodexNativeSubagentBindingGuard,
+  readCurrentCodexAppServerBindingAsync,
   readCurrentCodexAppServerBindings,
   readCurrentCodexNativeSubagentSubmissions,
 } from "./session-binding-record.js";
@@ -18,7 +20,6 @@ import type { CodexAppServerBindingStore, CodexBindingStateStore } from "./sessi
 export { CODEX_APP_SERVER_BINDING_MAX_ENTRIES, CODEX_APP_SERVER_BINDING_NAMESPACE };
 export type { StoredCodexAppServerBinding } from "./session-binding.js";
 
-/** Keeps lifecycle/auth loading behind mutations while sharing the canonical read codec. */
 export function createLazyCodexAppServerBindingStore(
   state: CodexBindingStateStore,
   managedThreadState?: Parameters<typeof createCodexManagedThreadStore>[0],
@@ -34,11 +35,15 @@ export function createLazyCodexAppServerBindingStore(
   return {
     ...(managedThreads ? { managedThreads } : {}),
     read: (identity) => readCurrentCodexAppServerBinding(state, identity),
+    readAsync: (identity) => readCurrentCodexAppServerBindingAsync(state.asyncReads, identity),
+    prepareRead: (identity) => prepareCurrentCodexAppServerBindingRead(state, identity),
+    prepareNativeSubagentGuard: (identity, owner) =>
+      prepareCodexNativeSubagentBindingGuard(state, identity, owner),
     readMany: (identities) => readCurrentCodexAppServerBindings(state.asyncReads, identities),
-    readNativeSubagentAssignments: (identity, owner) =>
-      readCurrentNativePendingAssignments(state, identity, owner),
+    readNativeSubagentAssignments: (...args) =>
+      readCurrentNativePendingAssignments(state.asyncReads, ...args),
     readNativeSubagentSubmissions: (identity, owner) =>
-      readCurrentCodexNativeSubagentSubmissions(state, identity, owner),
+      readCurrentCodexNativeSubagentSubmissions(state.asyncReads, identity, owner),
     hasOtherThreadOwner: async (threadId, currentIdentity) =>
       (await store()).hasOtherThreadOwner(threadId, currentIdentity),
     mutate: async (identity, mutation, assertCurrent, authority) =>

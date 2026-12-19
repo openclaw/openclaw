@@ -39,12 +39,7 @@ function normalizeIdentityMaterial(contents: string): string {
   return normalized.endsWith("\n") ? normalized : `${normalized}\n`;
 }
 
-function normalizeEndpoint(ssh: WorkerSshEndpoint): {
-  sshTarget: string;
-  scpTarget: string;
-  host: string;
-  port: number;
-} {
+function normalizeEndpoint(ssh: WorkerSshEndpoint) {
   const host = ssh.host.trim();
   const user = ssh.user.trim();
   if (!Number.isInteger(ssh.port) || ssh.port < 1 || ssh.port > 65_535) {
@@ -89,7 +84,6 @@ function pinnedKnownHosts(host: string, ports: readonly number[], pinnedHostKey:
     .join("");
 }
 
-/** Adapts a provisioned, pinned worker endpoint to the SSH sandbox transport contract. */
 export function resolveWorkerSshSandboxSettings(params: {
   ssh: WorkerSshEndpoint;
   identity: WorkerSshIdentity;
@@ -119,7 +113,6 @@ export function resolveWorkerSshSandboxSettings(params: {
   };
 }
 
-/** Materializes one pinned identity/known-hosts context for a complete SSH ownership lifetime. */
 export async function prepareWorkerSsh(params: {
   assertCurrent?: () => void;
   ssh: WorkerSshEndpoint;
@@ -180,7 +173,6 @@ export async function prepareWorkerSsh(params: {
     }
 
     const knownHostsPath = path.join(temporaryDir, "known_hosts");
-    // The isolated file contains only trusted provisioning output; SSH never learns the first key.
     await fs.writeFile(knownHostsPath, knownHosts, { mode: 0o600 });
     assertPreparing();
     let disposed = false;
@@ -217,7 +209,6 @@ export async function prepareWorkerSsh(params: {
   }
 }
 
-/** Returns advertised candidates in stable circular order from the lifecycle selection. */
 function workerSshCandidatePorts(prepared: PreparedWorkerSsh): readonly number[] {
   const selectedIndex = prepared.advertisedPorts.indexOf(prepared.port);
   if (selectedIndex <= 0) {
@@ -234,16 +225,15 @@ type WorkerSshCommandResult = {
   code: number | null;
 };
 
-/** Retries SSH's transport-level exit 255 under one deadline and records proven exits. */
 export async function runWorkerSshCandidates<T extends WorkerSshCommandResult>(
   prepared: PreparedWorkerSsh,
   timeoutMs: number,
   run: (port: number, remainingTimeoutMs: number) => Promise<T>,
 ): Promise<T> {
-  const deadlineMs = Date.now() + timeoutMs;
+  const deadlineMs = performance.now() + timeoutMs;
   let lastResult: T | undefined;
   for (const port of workerSshCandidatePorts(prepared)) {
-    const remainingTimeoutMs = deadlineMs - Date.now();
+    const remainingTimeoutMs = deadlineMs - performance.now();
     if (lastResult !== undefined && remainingTimeoutMs <= 0) {
       return lastResult;
     }
@@ -260,7 +250,6 @@ export async function runWorkerSshCandidates<T extends WorkerSshCommandResult>(
   return lastResult!;
 }
 
-/** Pinned SSH options shared by bootstrap, tunnel control, and workspace transfer. */
 export function workerSshOptions(
   prepared: PreparedWorkerSsh,
   params: { forwarding: "disabled" | "explicit" },
@@ -292,6 +281,34 @@ export function workerSshOptions(
     "ControlMaster=no",
     "-o",
     "ControlPath=none",
+  ];
+}
+
+export function workerSshCommandPrefix(
+  prepared: PreparedWorkerSsh,
+  port = prepared.port,
+): string[] {
+  return [
+    "ssh",
+    ...workerSshOptions(prepared, { forwarding: "disabled" }),
+    "-a",
+    "-x",
+    "-T",
+    "-p",
+    String(port),
+  ];
+}
+
+export function workerSshCommand(
+  prepared: PreparedWorkerSsh,
+  argv: readonly string[],
+  port = prepared.port,
+): string[] {
+  return [
+    ...workerSshCommandPrefix(prepared, port),
+    "--",
+    prepared.sshTarget,
+    workerSshRemoteCommand(argv),
   ];
 }
 

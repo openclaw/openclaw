@@ -15,7 +15,6 @@ import { usePreparedCatalogWorkerFixtures } from "./test-helpers/prepared-model-
 const { makeTempDir, readCatalogWorkers } = usePreparedCatalogWorkerFixtures();
 const createFleetFixture = createCatalogFleetFixture(makeTempDir);
 
-// Leaving WAL needs an exclusive lock, which any connection in this process still refuses.
 function leaveWalMode(databasePath: string): unknown {
   const db = new DatabaseSync(databasePath, { timeout: 0 });
   try {
@@ -28,7 +27,6 @@ function leaveWalMode(databasePath: string): unknown {
 describe("Gateway catalog worker agent database readers", () => {
   it("closes one agent's database readers without retiring the shared worker", async () => {
     vi.stubEnv("CODEX_HOME", makeTempDir("openclaw-worker-empty-codex-"));
-    // Full-fleet publication also renews auth and closes readers outside this deletion scope.
     const fixture = await createFleetFixture(undefined, false, { publication: "individual" });
     await Promise.all(
       fixture.snapshots.map((snapshot) =>
@@ -49,7 +47,10 @@ describe("Gateway catalog worker agent database readers", () => {
     try {
       expect(() => leaveWalMode(deleted!)).toThrow(/locked/);
       expect(() => leaveWalMode(survivor!)).toThrow(/locked/);
-      await closeDeletedAgentDatabases(fixture.agentIds[0]!, [deleted!]);
+      await closeDeletedAgentDatabases(fixture.agentIds[0]!, [deleted!], {
+        assertCurrentFinal() {},
+        async assertCurrentAsync() {},
+      });
 
       expect(leaveWalMode(deleted!)).toBe("delete");
       const survivorProfileId = `fleet:${fixture.agentIds[1]!}`;
@@ -60,7 +61,6 @@ describe("Gateway catalog worker agent database readers", () => {
       };
       const writer = new DatabaseSync(survivor!, { timeout: 0 });
       try {
-        // A foreign commit must remain readable by the survivor's existing worker.
         writer.exec("BEGIN IMMEDIATE");
         expect(
           writer

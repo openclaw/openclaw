@@ -62,7 +62,6 @@ export async function prepareQaTransportAdapterFactories(params: {
         return factory;
       }
       await factory.prepareSelectedScenarios(scenarioIds);
-      // Child partitions carry ready factories, so cold preparation cannot reenter their timers.
       const ready = Object.assign({}, factory);
       delete ready.prepareSelectedScenarios;
       return ready;
@@ -92,19 +91,7 @@ function resolveQaTransportFactoryModuleFlowSupport(
 function createQaTransportCleanup(cleanup: () => Promise<void> | undefined): () => Promise<void> {
   let pending: Promise<void> | undefined;
 
-  return () => {
-    if (!pending) {
-      // Share cleanup across overlapping owners; release failed phases so a
-      // later caller can retry instead of leaking a live transport or lease.
-      pending = Promise.resolve().then(async () => {
-        await cleanup();
-      });
-      void pending.catch(() => {
-        pending = undefined;
-      });
-    }
-    return pending;
-  };
+  return () => (pending ??= Promise.resolve().then(cleanup));
 }
 
 async function collectQaTransportCleanupErrors(

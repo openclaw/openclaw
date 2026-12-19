@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Audits patched dependency pins for exact versions and drift.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -25,7 +24,6 @@ function runGit(cwd: string, args: string[], timeoutMs = DEFAULT_GIT_TIMEOUT_MS)
       cwd,
       encoding: "utf8",
       timeout: timeoutMs,
-      // A synchronous child that ignores SIGTERM otherwise keeps its parent blocked.
       killSignal: "SIGKILL",
     });
   } catch (error) {

@@ -11,7 +11,6 @@ type ChannelSection = {
   enabled?: boolean;
 };
 
-/** Replace one section; undefined removes it and prunes an empty channels object. */
 export function writeChannelSection(
   cfg: OpenClawConfig,
   channelKey: string,
@@ -65,9 +64,6 @@ function isConfiguredSecretValue(value: unknown): boolean {
   return Boolean(value);
 }
 
-/**
- * Updates an account enabled flag in a channel config section.
- */
 export function setAccountEnabledInConfigSection(params: {
   cfg: OpenClawConfig;
   sectionKey: string;
@@ -89,7 +85,6 @@ export function setAccountEnabledInConfigSection(params: {
   );
   const hasAccounts = Boolean(base?.accounts);
   if (params.allowTopLevel && storedAccountKey === DEFAULT_ACCOUNT_ID && !hasAccounts) {
-    // Legacy single-account sections store enabled at the channel root until accounts exist.
     return setTopLevelChannelEnabledInConfigSection(params);
   }
 
@@ -104,9 +99,6 @@ export function setAccountEnabledInConfigSection(params: {
   });
 }
 
-/**
- * Deletes one account from a channel config section, pruning empty channel/accounts objects.
- */
 export function deleteAccountFromConfigSection(params: {
   cfg: OpenClawConfig;
   sectionKey: string;
@@ -117,13 +109,15 @@ export function deleteAccountFromConfigSection(params: {
   const accountId = params.accountId || DEFAULT_ACCOUNT_ID;
   const channels = params.cfg.channels as Record<string, unknown> | undefined;
   const base = channels?.[params.sectionKey] as ChannelSection | undefined;
-  const storedAccountKey = resolveChannelAccountKey(
-    base?.accounts,
-    accountId,
-    params.sectionKey,
-    (id) => id,
-    params.accountKeyPolicy,
-  );
+  const resolveStoredKey = (accounts: ChannelSection["accounts"]) =>
+    resolveChannelAccountKey(
+      accounts,
+      accountId,
+      params.sectionKey,
+      (id) => id,
+      params.accountKeyPolicy,
+    );
+  const storedAccountKey = resolveStoredKey(base?.accounts);
   if (!base) {
     return params.cfg;
   }
@@ -135,13 +129,7 @@ export function deleteAccountFromConfigSection(params: {
 
   if (storedAccountKey !== undefined) {
     delete accounts[storedAccountKey];
-    const remainingKey = resolveChannelAccountKey(
-      accounts,
-      accountId,
-      params.sectionKey,
-      (id) => id,
-      params.accountKeyPolicy,
-    );
+    const remainingKey = resolveStoredKey(accounts);
     if (remainingKey !== undefined) {
       throw new Error(
         `Cannot delete account "${accountId}": stored keys "${storedAccountKey}" and "${remainingKey}" resolve to the same account. Resolve the collision before deleting.`,
@@ -150,8 +138,6 @@ export function deleteAccountFromConfigSection(params: {
   }
   const baseRecord = { ...(base as Record<string, unknown>) };
   if (accountId === DEFAULT_ACCOUNT_ID) {
-    // Deleting the default account can also clear root-level credential fields that represented
-    // the legacy default account.
     for (const field of params.clearBaseFields ?? []) {
       if (field in baseRecord) {
         baseRecord[field] = undefined;
@@ -164,9 +150,6 @@ export function deleteAccountFromConfigSection(params: {
   });
 }
 
-/**
- * Clears selected fields from one account entry and reports whether configured data was removed.
- */
 export function clearAccountEntryFields<TAccountEntry extends object>(params: {
   accounts?: Record<string, TAccountEntry>;
   channelId?: string;
@@ -216,7 +199,6 @@ export function clearAccountEntryFields<TAccountEntry extends object>(params: {
     if (isValueSet(nextEntry[field])) {
       cleared = true;
     }
-    // Preserve unrelated account fields; remove the account entry only if it becomes empty.
     delete nextEntry[field];
   }
 
@@ -234,7 +216,6 @@ export function clearAccountEntryFields<TAccountEntry extends object>(params: {
   };
 }
 
-/** Clear plugin-selected account fields and prune only the config branches changed by cleanup. */
 export function clearAccountFieldsFromConfigSection(params: {
   cfg: OpenClawConfig;
   sectionKey: string;
@@ -248,8 +229,6 @@ export function clearAccountFieldsFromConfigSection(params: {
     | (ChannelSection & Record<string, unknown>)
     | undefined;
   const nextSection = { ...section };
-  // Root fields clear as a group only for the explicit default account and a
-  // truthy value. Nested cleanup retains its own empty-id and presence semantics.
   const clearedRoot =
     params.accountId === DEFAULT_ACCOUNT_ID &&
     params.fields.some((field) => Boolean(nextSection[field]));

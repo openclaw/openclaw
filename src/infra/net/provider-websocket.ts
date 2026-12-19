@@ -1,9 +1,8 @@
-// Provider WebSocket connector applies the same auth, proxy, TLS, and SSRF policy as provider HTTP.
 import http from "node:http";
 import type { Agent as HttpAgent } from "node:http";
 import https from "node:https";
 import { WebSocket } from "../../../packages/gateway-client/src/websocket.js";
-import { resolveProviderTransportSsrFPolicy } from "../../agents/provider-transport-fetch.js";
+import { resolveProviderTransportSsrFPolicy } from "../../agents/provider-network-policy.js";
 import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
 import { racePromiseWithAbortSignal } from "../abort-signal.js";
 import { isManagedProxyActive } from "./fetch-guard.js";
@@ -83,8 +82,6 @@ async function createProviderWebSocketAgent(params: {
     return url.protocol === "wss:" ? new https.Agent(options) : new http.Agent(options);
   }
 
-  // Match guarded HTTP: configured proxies stay strict, while applicable
-  // managed/ambient HTTP proxy routes own DNS. ALL_PROXY alone grants no trust.
   if (!useManagedProxy && (dispatcherPolicy || !canDelegateEnvDns)) {
     await resolvePinnedHostnameWithPolicy(url.hostname, { policy, signal });
   } else {
@@ -117,7 +114,6 @@ async function createProviderWebSocketAgent(params: {
   });
 }
 
-/** Opens a provider WebSocket through the resolved request and network policy. */
 export async function openProviderWebSocket(
   params: OpenProviderWebSocketParams,
 ): Promise<WebSocket> {
@@ -136,8 +132,6 @@ export async function openProviderWebSocket(
     allowPrivateNetwork: params.allowPrivateNetwork,
     trustConfiguredBaseUrlOrigin: params.trustConfiguredBaseUrlOrigin,
   });
-  // DNS preparation and the opening handshake share one deadline. Proxyline
-  // owns pending proxy sockets and closes them when the request or agent ends.
   const { signal, cleanup } = buildTimeoutAbortSignal({
     signal: params.signal,
     timeoutMs: Math.max(1, params.timeoutMs),

@@ -1,7 +1,3 @@
-/**
- * Sanitizes inline image payloads mirrored through Codex history so invalid
- * base64 data becomes readable text instead of poisoning replayed transcripts.
- */
 import {
   INLINE_IMAGE_DATA_URL_PREFIX,
   sanitizeInlineImageDataUrl,
@@ -10,7 +6,6 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 const IMAGE_OMITTED_TEXT = "omitted image payload: invalid inline image data";
 
-/** Builds the replacement text inserted when an inline image payload is invalid. */
 export function invalidInlineImageText(label: string): string {
   return `[${label}] ${IMAGE_OMITTED_TEXT}`;
 }
@@ -53,7 +48,6 @@ function sanitizeImageContentRecord(
   return undefined;
 }
 
-/** Sanitizes images without copying unchanged history or mutating its owned snapshot. */
 export function sanitizeCodexHistoryImagePayloads<T>(value: T, label: string): T {
   if (Array.isArray(value)) {
     let next: unknown[] | undefined;

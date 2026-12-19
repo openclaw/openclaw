@@ -1,12 +1,15 @@
-// Source-update lifecycle adapter. Both entry paths share the output transaction.
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { assertManagedGatewayArtifactPublication } from "../src/cli/update-cli/update-command-service-revalidation.js";
 import { resolvePathViaExistingAncestorSync } from "../src/infra/boundary-path.js";
 import { sha256File } from "../src/infra/crypto-digest.js";
 import { hasErrnoCode } from "../src/infra/errno.js";
+import { readPackageVersion } from "../src/infra/package-json.js";
 import { isPathInside } from "../src/infra/path-guards.js";
+import { runUpdateCandidateAdmission } from "../src/infra/update-candidate-admission.js";
 import {
   readBuiltRuntimeCommit,
   verifyGitUpdateRecovery,
@@ -34,8 +37,6 @@ import { preserveNativeCleanupFailure, runSourceUpdateBuild } from "./lib/source
 
 const PROBE_TIMEOUT_MS = 120_000;
 
-// The script deliberately accepts local build inputs. Runtime outputs and caches
-// remain with their existing owners rather than becoming candidate source inputs.
 const sourceInputExclusions = [".artifacts", "node_modules", "dist", "dist-runtime"];
 
 async function captureReferenceInputs(root: string, git: (args: string[]) => Promise<string>) {
@@ -54,7 +55,6 @@ async function captureReferenceInputs(root: string, git: (args: string[]) => Pro
     return {
       kind: "external" as const,
       path: target,
-      // Directories remain operator-owned references, not recursive content snapshots.
       payload: payload
         ? {
             path: physicalTarget,
@@ -71,7 +71,6 @@ async function captureReferenceInputs(root: string, git: (args: string[]) => Pro
   };
   const inspectLinkTarget = async (file: string, link: string) => {
     const target = path.resolve(path.dirname(file), link);
-    // Source-owned intermediate links must follow the candidate's Git revision.
     if (isPathInside(root, target)) {
       return { kind: "candidate" as const, relative: path.relative(root, target) };
     }
@@ -81,8 +80,6 @@ async function captureReferenceInputs(root: string, git: (args: string[]) => Pro
     }
     return inspectExternalTarget(target, physicalTarget);
   };
-  // Retain the first external reference, so later checks survive candidate cleanup
-  // and still observe external link reroutes through the canonical resolver.
   const externalCandidateReference = async (candidate: string, target: string) => {
     let reference = target;
     const seen = new Set<string>();
@@ -136,10 +133,75 @@ async function captureReferenceInputs(root: string, git: (args: string[]) => Pro
       .split("\0")
       .filter((name) => name && !name.split("/").some(isGitRuntimeStagingName))
       .toSorted();
-    return await Promise.all(
+    let registrations: Promise<{ roots: Set<string>; common: string }> | undefined;
+    const inspectWorktree = async (file: string) => {
+      registrations ??= (async () => ({
+        roots: new Set(
+          (await git(["worktree", "list", "--porcelain", "-z"]))
+            .split("\0")
+            .filter((field) => field.startsWith("worktree "))
+            .map((field) => field.slice("worktree ".length)),
+        ),
+        common: await fs.promises.realpath(
+          path.resolve(root, (await git(["rev-parse", "--git-common-dir"])).trim()),
+        ),
+      }))();
+      const { roots, common } = await registrations;
+      const checkout = path.resolve(file);
+      const invalid = () =>
+        new Error(`Unverified nested worktree source input: ${path.relative(root, checkout)}`);
+      if (!roots.has(checkout) || (await fs.promises.realpath(checkout)) !== checkout) {
+        throw invalid();
+      }
+      const readPointer = async (marker: string) => {
+        const stat = await fs.promises.lstat(marker, { bigint: true });
+        if (!stat.isFile()) {
+          throw invalid();
+        }
+        return {
+          identity: `${stat.dev}:${stat.ino}`,
+          contents: await fs.promises.readFile(marker, "utf8"),
+        };
+      };
+      const marker = path.join(checkout, ".git");
+      const pointer = await readPointer(marker);
+      const target = /^gitdir: (.+)\r?\n?$/u.exec(pointer.contents)?.[1];
+      if (!target) {
+        throw invalid();
+      }
+      const admin = await fs.promises.realpath(path.resolve(checkout, target));
+      if (path.dirname(admin) !== path.join(common, "worktrees")) {
+        throw invalid();
+      }
+      const adminStat = await fs.promises.stat(admin, { bigint: true });
+      const backlink = await readPointer(path.join(admin, "gitdir"));
+      const commonPointer = await readPointer(path.join(admin, "commondir"));
+      if (
+        !adminStat.isDirectory() ||
+        path.resolve(admin, backlink.contents.trim()) !== marker ||
+        (await fs.promises.realpath(path.resolve(admin, commonPointer.contents.trim()))) !== common
+      ) {
+        throw invalid();
+      }
+      return {
+        admin,
+        identity: `${adminStat.dev}:${adminStat.ino}`,
+        pointer,
+        backlink,
+        commonPointer,
+      };
+    };
+    const entries = await Promise.all(
       names.map(async (name) => {
         const file = path.join(root, name);
         const stat = await fs.promises.lstat(file, { bigint: true });
+        if (stat.isDirectory()) {
+          return {
+            name,
+            identity: `${stat.dev}:${stat.ino}`,
+            worktree: await inspectWorktree(file),
+          };
+        }
         if (!stat.isFile() && !stat.isSymbolicLink()) {
           throw new Error(`Unsupported untracked source input: ${name}`);
         }
@@ -154,6 +216,10 @@ async function captureReferenceInputs(root: string, git: (args: string[]) => Pro
         };
       }),
     );
+    return {
+      files: entries.filter((entry) => entry.worktree === undefined),
+      worktrees: entries.filter((entry) => entry.worktree !== undefined),
+    };
   };
   const original = await snapshot();
   return {
@@ -169,7 +235,7 @@ async function captureReferenceInputs(root: string, git: (args: string[]) => Pro
       }
     },
     async copy(candidate: string) {
-      for (const entry of original) {
+      for (const entry of original.files) {
         const destination = path.join(candidate, entry.name);
         let parent = candidate;
         for (const component of entry.name.split("/").slice(0, -1)) {
@@ -206,7 +272,7 @@ async function captureReferenceInputs(root: string, git: (args: string[]) => Pro
         }
       }
       candidateExternal.length = 0;
-      for (const entry of original) {
+      for (const entry of original.files) {
         if (entry.target?.kind !== "candidate") {
           continue;
         }
@@ -305,6 +371,8 @@ async function runReferenceSourceUpdate(
       };
       const beforeSha = (await git(["rev-parse", "HEAD"])).trim();
       const branch = (await git(["rev-parse", "--abbrev-ref", "HEAD"])).trim();
+      const installedVersion = await readPackageVersion(root);
+      const runId = randomUUID();
       const beforeBuiltCommit = await readBuiltRuntimeCommit(root);
       const sourceRuntimePrepared = await inspectOwnedSourceUpdateArtifacts(root, assertCurrent);
       const inputs = await captureReferenceInputs(root, git);
@@ -431,6 +499,50 @@ async function runReferenceSourceUpdate(
                         "Prepared source runtime could not be verified; the serving checkout is unchanged.",
                       );
                     }
+                    const admission = await runUpdateCandidateAdmission({
+                      candidateRoot: candidate,
+                      env,
+                      timeoutMs: PROBE_TIMEOUT_MS,
+                      context: {
+                        protocol: 1,
+                        installation: {
+                          root,
+                          canonicalRoot: root,
+                          version: installedVersion,
+                          installKind: "git",
+                          packageManager: "pnpm",
+                        },
+                        target: {
+                          spec: head.stdout.trim(),
+                          version: await readPackageVersion(candidate),
+                          source: "artifact",
+                          channel: "dev",
+                        },
+                        request: {
+                          yes: true,
+                          noRestart: false,
+                          acceptCapabilities: false,
+                          json: true,
+                          timeoutMs: PROBE_TIMEOUT_MS,
+                        },
+                        run: { id: runId },
+                        supervisor: {
+                          version: installedVersion ?? "unknown",
+                          host: os.hostname(),
+                          pid: process.pid,
+                        },
+                      },
+                    });
+                    if (admission.verdict?.verdict !== "admit") {
+                      throw new Error(
+                        admission.verdict?.reasons
+                          .map((reason) =>
+                            [reason.message, reason.nextAction].filter(Boolean).join(" "),
+                          )
+                          .join("\n") ||
+                          `Candidate admission unavailable (${admission.fallbackReason ?? "missing verdict"}); the serving checkout is unchanged. Repair the candidate admission failure before retrying this source update.`,
+                      );
+                    }
                   },
                   referenceSource: {
                     branch,
@@ -484,11 +596,9 @@ async function runReferenceSourceUpdate(
               assertRollbackSafe: assertSourceCurrent,
               restoreRuntime: async (guard) => {
                 guard();
-                // Git reconstructs tracked output bytes after the retained directories return.
                 await promotion!.restore(guard);
                 if (sourceChanged) {
                   await assertSourceCurrent();
-                  // Directory replacement invalidates the index stat cache used by --keep.
                   await git(["update-index", "--refresh"]);
                   await assertSourceCurrent();
                   await git(["reset", "--keep", beforeSha]);
@@ -520,7 +630,6 @@ async function runReferenceSourceUpdate(
                 throw new Error("Prepared source objects could not be imported.");
               }
               await assertSourceCurrent();
-              // Import can outlive the earlier service state. Observe at publication admission.
               await withCommandProcessScope(() =>
                 assertManagedGatewayArtifactPublication({
                   roots: [root],
@@ -536,8 +645,6 @@ async function runReferenceSourceUpdate(
                 await git(["reset", "--keep", candidateSha]);
                 expectedSha = candidateSha;
               } catch (error) {
-                // A joined Git refusal can leave the original source untouched.
-                // A partial or unrelated replacement must not authorize a restart.
                 try {
                   const actualHead = (await git(["rev-parse", "HEAD"])).trim();
                   if (actualHead === beforeSha) {
@@ -600,8 +707,6 @@ async function runReferenceSourceUpdate(
               }
               throw error;
             }
-            // Once restart is attempted a new process may serve the candidate. Keep its
-            // artifacts in place on failure; retained originals are for operator recovery.
             preserve = true;
             const restarted = await lifecycle(restartCommand);
             if (restarted !== 0) {
@@ -638,7 +743,6 @@ async function runReferenceSourceUpdate(
           cleanupErrors.push(cleanupError);
         }
       }
-      // Closing our pinned descriptor never removes retained recovery files.
       try {
         await transfer?.[Symbol.asyncDispose]();
       } catch (error) {
@@ -689,8 +793,6 @@ export async function runUpdateGatewayBuild(
       args: ["-c", command],
       cwd: root,
       stdio: "inherit",
-      // Service commands can intentionally leave a daemon running. Only build
-      // writers must join their whole process tree before output restoration.
     });
   const build = () =>
     runBuildAllSteps("full", {

@@ -1,7 +1,3 @@
-/**
- * Tests for gateway secret resolution and redacted secret method responses.
- */
-
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -15,11 +11,17 @@ const storeMocks = vi.hoisted(() => ({
   collectRefKeys: vi.fn((_config: unknown, _name: string) => new Set<string>()),
 }));
 
-vi.mock("../../secrets/runtime-state.js", () => ({
+vi.mock("../../secrets/runtime-source-contract.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../secrets/runtime-source-contract.js")>()),
   collectSecretStoreRefKeysInSnapshot: storeMocks.collectRefKeys,
+}));
+
+vi.mock("../../secrets/runtime-state.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../secrets/runtime-state.js")>()),
   getActiveSecretsRuntimeSnapshotState: storeMocks.getSnapshot,
 }));
 
+// mock-isolation: Observe mutation dispatch without opening the real secret database.
 vi.mock("../../secrets/store/secret-store.js", () => {
   class SecretStoreValidationError extends Error {
     constructor(
@@ -36,11 +38,11 @@ vi.mock("../../secrets/store/secret-store.js", () => {
     purgeExpiredSecretStoreEntries: storeMocks.purgeEntries,
     SecretStoreValidationError,
     writeSecretStoreEntry: storeMocks.writeEntry,
+    writeSecretStoreEntries: vi.fn(),
+    updateSecretStoreAllowedHosts: vi.fn(),
   };
 });
 
-// Handler tests only need the registry verdicts they exercise. Dedicated
-// target-registry tests own bundled plugin discovery and compilation.
 vi.mock("../../secrets/target-registry.js", () => ({
   isKnownCoreSecretTargetId: (value: unknown) => value === "talk.providers.*.apiKey",
   isKnownSecretTargetId: () => false,
@@ -337,18 +339,6 @@ describe("secrets handlers", () => {
     });
   });
 
-  it("rejects invalid secrets.resolve params", async () => {
-    const handlers = createHandlers();
-    const respond = vi.fn();
-    await invokeSecretsResolve({
-      handlers,
-      respond,
-      commandName: "",
-      targetIds: "bad",
-    });
-    expectRespondError(respond, { code: "INVALID_REQUEST" });
-  });
-
   it("rejects secrets.resolve params when targetIds entries are not strings", async () => {
     const resolveSecrets = vi.fn();
     const handlers = createHandlers({ resolveSecrets });
@@ -395,19 +385,6 @@ describe("secrets handlers", () => {
       handlers,
       warn,
       warningText: "secrets.resolve returned invalid payload.",
-    });
-  });
-
-  it("logs error details when secrets.resolve throws", async () => {
-    const warn = vi.fn();
-    const handlers = createHandlers({
-      resolveSecrets: vi.fn().mockRejectedValue(new Error("EACCES: permission denied")),
-      log: { warn },
-    });
-    await expectMemoryStatusResolveUnavailable({
-      handlers,
-      warn,
-      warningText: "EACCES: permission denied",
     });
   });
 
@@ -476,6 +453,7 @@ describe("secrets handlers", () => {
       return expiry.promise;
     });
 
+    storeMocks.writeEntry.mockResolvedValueOnce("secret");
     const setRespond = vi.fn();
     const mutation = invokeStoreMethod({
       handlers,

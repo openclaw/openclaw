@@ -1,29 +1,46 @@
 import { createHash } from "node:crypto";
+import { serialize } from "node:v8";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import {
   GATEWAY_OWNER_PROFILE_ID,
   type UsersMergeResult,
+  type UserProfile as UserProfileListItem,
 } from "../../packages/gateway-protocol/src/schema/users.js";
 import { executeSqliteQuerySync, executeSqliteQueryTakeFirstSync } from "../infra/kysely-sync.js";
+import type { EngineConnection } from "../infra/sql-connection.js";
 import { deferSqlitePostCommitPublication } from "../infra/sqlite-post-commit.js";
+import { SQLITE_WORKER_MAX_MESSAGE_BYTES } from "../infra/sqlite-worker-contract.js";
 import {
   deferSqliteWorkerCommitReceipt,
   requestSqliteWorkerOperationAdmission,
 } from "../infra/sqlite-worker-operation-admission.js";
 import {
+  capturePluginStateReceipt,
+  compactPluginStateCommitReceipt,
+} from "../plugin-state/plugin-state-publication.js";
+import { preparePluginStateReceiptInput } from "../plugin-state/plugin-state-receipt-input.js";
+import { wrapPluginStateError } from "../plugin-state/plugin-state-store.database.js";
+import { replacePluginStateNamespace } from "../plugin-state/plugin-state-store.replacement.worker.js";
+import type { PluginStateWorkerRequests } from "../plugin-state/plugin-state-worker-contract.js";
+import {
   MAX_USER_PROFILE_AVATAR_BYTES,
   USER_PROFILE_AVATAR_MIME_TYPES,
 } from "../shared/avatar-limits.js";
+import { tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
 import { CHANNEL_IDENTITY_PROVIDER } from "./user-channel-identities.js";
+import type { UserGitHubConnectionCommit } from "./user-github-connections.types.js";
 import { ensureUserPreferencesSchema } from "./user-preferences.store.js";
+import { assertProfilesAreNotDelegated } from "./user-profile-delegation.worker.js";
 import { normalizeProfileEmail as normalizeEmail } from "./user-profile-email.kernel.js";
 import { publishUserProfileAuthorityChange } from "./user-profile-events.js";
 import {
   applyVerifiedGitHubIdentity,
   githubAuthenticationSubject,
   selectProfileAccessEntries,
+  selectUserProfileGitHubIdentities,
 } from "./user-profile-github-identity.js";
 import { readUserProfileEmailBindings } from "./user-profile-identity.read.js";
+import { assertProfilesAreNotInvitePlaceholders } from "./user-profile-invite-placeholder.js";
 import { projectUserProfileDisplay, publishUserProfilesChange } from "./user-profile-list.js";
 import {
   runUserProfileWriteTransaction,
@@ -37,6 +54,11 @@ import {
   setUserProfileEmailBinding,
   requireResolvedUserProfileMetadataById,
   userProfilesDb,
+  toUserProfile,
+  isUserProfileEmailAddress,
+  selectUserProfileEmails,
+  userProfileAvatarPresence,
+  type UserProfileRow,
 } from "./user-profiles-internal.js";
 import { mergeUserProfiles } from "./user-profiles-merge.js";
 import {
@@ -46,7 +68,7 @@ import {
   UserProfileNotFoundError,
   UserProfileOwnerError,
 } from "./user-profiles-schema.js";
-import { normalizeInitialDisplayName, selectUserProfileListItemById } from "./user-profiles.js";
+import { normalizeInitialDisplayName } from "./user-profiles.js";
 import type {
   ProfileDisplayRow,
   UserProfileEmailBinding,
@@ -58,7 +80,6 @@ type GitHubAuthenticationAlias =
   | { kind: "email"; email: string }
   | { kind: "github-login"; login: string };
 
-type UserProfileListItem = ReturnType<typeof selectUserProfileListItemById>;
 type UserProfileAvatarError =
   | { code: "avatar_too_large"; maxBytes: number }
   | { code: "unsupported_avatar_mime"; mime: string };
@@ -74,7 +95,40 @@ type PendingPublication = {
   display: Set<string>;
   profiles: Set<string>;
   identities: Set<string>;
+  githubConnections: UserGitHubConnectionCommit;
 };
+
+function selectUserProfileListItemById(
+  db: EngineConnection,
+  profileId: string,
+): UserProfileListItem {
+  const kysely = userProfilesDb(db);
+  const profile = executeSqliteQueryTakeFirstSync(
+    db,
+    kysely
+      .selectFrom("user_profiles")
+      .select([
+        "id",
+        "display_name",
+        "avatar_mime",
+        "merged_into",
+        ...(tableHasColumn(db, "user_profiles", "role") ? (["role"] as const) : []),
+        "created_at",
+        "updated_at",
+        userProfileAvatarPresence,
+      ])
+      .where("id", "=", profileId),
+  );
+  if (!profile) {
+    throw new UserProfileNotFoundError(profileId);
+  }
+  return {
+    ...toUserProfile(profile),
+    emails: selectUserProfileEmails(db, profileId).filter(isUserProfileEmailAddress),
+    githubIdentity: selectUserProfileGitHubIdentities(db, [profileId]).get(profileId) ?? null,
+    hasAvatar: profile.has_avatar === 1,
+  };
+}
 
 export function createUserProfileWriteOperation<Input, Output>(
   type: string,
@@ -84,6 +138,9 @@ export function createUserProfileWriteOperation<Input, Output>(
     display: () => UserProfileDisplay,
   ) => Output,
   targetProfileId?: (input: Input) => string,
+  coreStateReplacement?: (
+    input: Input,
+  ) => PluginStateWorkerRequests["pluginState.replace"]["input"],
 ) {
   return (
     input: Input,
@@ -106,6 +163,11 @@ export function createUserProfileWriteOperation<Input, Output>(
           display: new Set(),
           profiles: new Set(),
           identities: new Set(),
+          githubConnections: {
+            kind: "user-github-connection",
+            changedOwners: [],
+            retiredProfileIds: [],
+          },
         };
         pending = current;
         try {
@@ -114,6 +176,22 @@ export function createUserProfileWriteOperation<Input, Output>(
             facts: { kind: "user-profile-write", operation: type },
           });
           const value = operation();
+          const replacement = coreStateReplacement?.(input);
+          const pluginState = replacement
+            ? capturePluginStateReceipt(db, () => {
+                try {
+                  replacePluginStateNamespace(options.database, replacement);
+                } catch (error) {
+                  throw wrapPluginStateError(
+                    error,
+                    "register",
+                    "PLUGIN_STATE_WRITE_FAILED",
+                    "Failed to replace plugin state namespace.",
+                    options.database.path,
+                  );
+                }
+              }).receipt
+            : undefined;
           if (target !== undefined) {
             const linked = requireResolvedUserProfileMetadataById(db, target);
             const row = selectProfileAccessEntries(db, [linked.id])[0]?.[1];
@@ -162,13 +240,41 @@ export function createUserProfileWriteOperation<Input, Output>(
             }),
             after: ids.map((id) => [id, after.get(id)]),
             emailBindings,
+            ...(current.githubConnections.changedOwners.length ||
+            current.githubConnections.retiredProfileIds.length
+              ? { githubConnections: current.githubConnections }
+              : {}),
           };
           requestSqliteWorkerOperationAdmission({ stage: "commit", facts: publication });
           deferSqlitePostCommitPublication(db, () => committed.push(publication));
-          deferSqliteWorkerCommitReceipt(db, {
+          const receipt: {
+            kind: "user-profile-commits";
+            publications: UserProfileMutationPublication[];
+            pluginState?:
+              | ReturnType<typeof compactPluginStateCommitReceipt>
+              | {
+                  kind: "unknown";
+                  identity: string | symbol;
+                };
+          } = {
             kind: "user-profile-commits",
             publications: [...committed, publication],
-          });
+            ...(pluginState && replacement
+              ? {
+                  pluginState: compactPluginStateCommitReceipt(
+                    pluginState,
+                    preparePluginStateReceiptInput({
+                      type: "pluginState.replace",
+                      input: replacement,
+                    }),
+                  ),
+                }
+              : {}),
+          };
+          if (pluginState && serialize(receipt).byteLength > SQLITE_WORKER_MAX_MESSAGE_BYTES) {
+            receipt.pluginState = { kind: "unknown", identity: pluginState.source.identity };
+          }
+          deferSqliteWorkerCommitReceipt(db, receipt);
           return value;
         } finally {
           pending = undefined;
@@ -193,6 +299,10 @@ export function createUserProfileWriteOperation<Input, Output>(
       authority: (...ids) => ids.forEach((id) => pending?.profiles.add(id)),
       identity: (...ids) => ids.forEach((id) => pending?.identities.add(id)),
       publish: (...ids) => ids.forEach((id) => pending?.display.add(id)),
+      publishGitHubConnections: (receipt) => {
+        pending?.githubConnections.changedOwners.push(...receipt.changedOwners);
+        pending?.githubConnections.retiredProfileIds.push(...receipt.retiredProfileIds);
+      },
     };
     const owned = { ...options, mutation };
     try {
@@ -220,29 +330,46 @@ export function createUserProfileWriteOperation<Input, Output>(
   };
 }
 
-/** Assigns or clears the role on an existing profile's current merge head. */
 export function setUserProfileRole(
   profileId: string,
   role: string | null,
   options: UserProfileMutationOptions = {},
 ): UserProfileListItem {
-  ensureUserProfileRoleSchema(options);
+  return updateUserProfile(profileId, { role }, "role", options);
+}
+
+function updateUserProfile(
+  profileId: string,
+  update: Partial<
+    Pick<UserProfileRow, "role" | "display_name" | "avatar" | "avatar_mime" | "avatar_sha256">
+  >,
+  operation: "role" | "display-name" | "avatar",
+  options: UserProfileMutationOptions,
+): UserProfileListItem {
   const now = Date.now();
+  if (operation === "role") {
+    ensureUserProfileRoleSchema(options);
+  } else {
+    ensureUserProfilesSchema(options);
+  }
   return runUserProfileWriteTransaction(
     ({ db }) => {
       const profile = requireResolvedUserProfileMetadataById(db, profileId);
       options.mutation?.before(db, profile.id);
-      if (profileId === GATEWAY_OWNER_PROFILE_ID || profile.id === GATEWAY_OWNER_PROFILE_ID) {
+      if (
+        operation === "role" &&
+        (profileId === GATEWAY_OWNER_PROFILE_ID || profile.id === GATEWAY_OWNER_PROFILE_ID)
+      ) {
         throw new UserProfileOwnerError("role");
       }
       executeSqliteQuerySync(
         db,
         userProfilesDb(db)
           .updateTable("user_profiles")
-          .set({ role, updated_at: now })
+          .set({ ...update, updated_at: now })
           .where("id", "=", profile.id),
       );
-      if ((profile.role ?? null) !== role) {
+      if (operation === "role" && (profile.role ?? null) !== update.role) {
         options.mutation?.authority(profile.id);
         publishUserProfileAuthorityChange(db, profile.id);
       }
@@ -251,11 +378,10 @@ export function setUserProfileRole(
       return selectUserProfileListItemById(db, profile.id);
     },
     options,
-    { operationLabel: "user-profiles.set-role" },
+    { operationLabel: `user-profiles.set-${operation}` },
   );
 }
 
-/** Explicit administration keeps both selected IDs exact; only an exact repeat may follow a tombstone. */
 export function mergeProfiles(
   sourceProfileId: string,
   targetProfileId: string,
@@ -331,7 +457,6 @@ export function mergeProfiles(
   );
 }
 
-/** Links an email to a profile and retains an aliasless prior profile as a merge tombstone. */
 export function linkEmail(
   email: string,
   targetProfileId: string,
@@ -355,6 +480,8 @@ export function linkEmail(
         return selectUserProfileListItemById(db, target.id);
       }
       const changedIds = [target.id, ...(existingAlias ? [existingAlias.profile_id] : [])];
+      assertProfilesAreNotDelegated(db, changedIds);
+      assertProfilesAreNotInvitePlaceholders(db, [target.id]);
       options.mutation?.before(db, ...changedIds);
       setUserProfileEmailBinding(db, normalizedEmail, target.id, now);
       const remainingAliases = existingAlias
@@ -407,7 +534,6 @@ export function syncGitHubIdentity(
     identity: { accountId: number; login: string; name?: string };
     authenticationAlias: GitHubAuthenticationAlias;
     initialDisplayName?: string;
-    /** OIDC enrichment must retain the authenticated email profile and its credit preference. */
     preserveEmailProfile?: boolean;
   },
   options: UserProfileMutationOptions = {},
@@ -432,8 +558,6 @@ export function syncGitHubIdentity(
           mergeUserProfiles(db, sourceProfileId, targetProfileId, now, options.mutation),
       });
       const profile = selectUserProfileListItemById(db, binding.profileId);
-      // Only the exact current GitHub login may be upgraded; preserve every other saved name.
-      // Read the merge head inside this transaction so edits during lookup remain authoritative.
       const displayName =
         githubDisplayName && profile.displayName === params.identity.login.trim()
           ? githubDisplayName
@@ -463,26 +587,7 @@ export function setDisplayName(
   name: string | null,
   options: UserProfileMutationOptions = {},
 ): UserProfileListItem {
-  const now = Date.now();
-  ensureUserProfilesSchema(options);
-  return runUserProfileWriteTransaction(
-    ({ db }) => {
-      const profile = requireResolvedUserProfileMetadataById(db, profileId);
-      options.mutation?.before(db, profile.id);
-      executeSqliteQuerySync(
-        db,
-        userProfilesDb(db)
-          .updateTable("user_profiles")
-          .set({ display_name: name, updated_at: now })
-          .where("id", "=", profile.id),
-      );
-      options.mutation?.publish(profile.id);
-      publishUserProfilesChange(db, profile.id);
-      return selectUserProfileListItemById(db, profile.id);
-    },
-    options,
-    { operationLabel: "user-profiles.set-display-name" },
-  );
+  return updateUserProfile(profileId, { display_name: name }, "display-name", options);
 }
 
 export function setAvatar(
@@ -497,26 +602,15 @@ export function setAvatar(
   if (!USER_PROFILE_AVATAR_MIME_TYPES.some((candidate) => candidate === mime)) {
     return err({ code: "unsupported_avatar_mime", mime });
   }
-  const now = Date.now();
-  ensureUserProfilesSchema(options);
-  const value = runUserProfileWriteTransaction(
-    ({ db }) => {
-      const profile = requireResolvedUserProfileMetadataById(db, profileId);
-      options.mutation?.before(db, profile.id);
-      const sha256 = createHash("sha256").update(bytes).digest("hex");
-      executeSqliteQuerySync(
-        db,
-        userProfilesDb(db)
-          .updateTable("user_profiles")
-          .set({ avatar: bytes, avatar_mime: mime, avatar_sha256: sha256, updated_at: now })
-          .where("id", "=", profile.id),
-      );
-      options.mutation?.publish(profile.id);
-      publishUserProfilesChange(db, profile.id);
-      return selectUserProfileListItemById(db, profile.id);
+  const value = updateUserProfile(
+    profileId,
+    {
+      avatar: bytes,
+      avatar_mime: mime,
+      avatar_sha256: createHash("sha256").update(bytes).digest("hex"),
     },
+    "avatar",
     options,
-    { operationLabel: "user-profiles.set-avatar" },
   );
   return ok(value);
 }

@@ -16,7 +16,6 @@ import type {
 } from "./package-update-activation-schema.js";
 import { withExistingSqliteRollbackDatabase } from "./sqlite-existing-database.js";
 
-/** Released in-anchor journals remain inspection-only; their helper owns recovery. */
 export function readReleasedPackageActivationReceipt(installKey: string) {
   const anchor = resolvePackageActivationAnchor(installKey);
   const journal = path.join(anchor, "operation.sqlite");
@@ -74,7 +73,6 @@ export function readReleasedPackageActivationReceipt(installKey: string) {
       if (rows.length !== 1 || row?.slot !== 1 || row.descriptor_json === null) {
         throw new Error("Released package activation journal must contain one bounded operation.");
       }
-      // Project only displayed facts and their identities, never writer authority.
       const descriptor = z
         .object({
           version: z.literal(1),
@@ -150,3 +148,20 @@ export const selectedPackageRetirementGeneration = (record: PackageActivationRec
     : record.phase === "publication-complete"
       ? "candidate"
       : "previous";
+
+export function assertPackageActivationActionAllowed(
+  record: PackageActivationRecord,
+  action: "repair" | "retire",
+) {
+  const allowed =
+    action === "repair"
+      ? ["preparing", "prepared", "publishing", "publication-complete"]
+      : ["publication-complete", "rolled-back", "aborted", "retiring", "anchor-retired"];
+  if (!allowed.includes(record.phase)) {
+    const refusal =
+      action === "repair"
+        ? "Forward publication is disarmed"
+        : "Package evidence cannot be retired";
+    throw new Error(`${refusal} (${record.phase}).`);
+  }
+}

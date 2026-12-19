@@ -1,19 +1,35 @@
 import { readFileSync } from "node:fs";
 import {
+  separateRequestInputs,
+  setInternalSteeringPreparation,
+} from "../../../packages/agent-core/src/internal-hooks.js";
+import {
   enqueueMessageInjection,
   MessageInjectionAcceptedUnconfirmedError,
+  MessageInjectionClosedError,
   withMessageInjectionAdmission,
 } from "../../auto-reply/reply/message-injection-authority.js";
+import type { QueuedSteeringContext } from "../../auto-reply/reply/queue/types.js";
+import { throwCollectedErrors } from "../../infra/error-graph-internal.js";
 import type { ImageContent, TextContent } from "../../llm/types.js";
-import { attachRuntimePromptMediaFacts, type MediaFact } from "../../media/media-facts.js";
+import {
+  applyRunHydrationSuppression,
+  attachRuntimePromptMediaFacts,
+  readPersistedMediaFacts,
+  type MediaFact,
+} from "../../media/media-facts.js";
+import { promptInputMedia } from "../../media/prompt-image-input.js";
 import type { PromptImageOrderEntry } from "../../media/prompt-image-order.js";
 import { readRuntimePromptImageFactIndexes } from "../../media/runtime-prompt-image-provenance.js";
+import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { attachRuntimeUserTurnTranscriptContext } from "../../sessions/user-turn-transcript-runtime-context.js";
-import { mergePreparedUserTurnMessageForRuntime } from "../../sessions/user-turn-transcript.message.js";
-import type {
-  PersistedUserTurnMessage,
-  UserTurnTranscriptRecorder,
-} from "../../sessions/user-turn-transcript.types.js";
+import {
+  mergePreparedUserTurnMessageForRuntime,
+  readModelPromptProjection,
+} from "../../sessions/user-turn-transcript.message.js";
+import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
+import { notifyListeners } from "../../shared/listeners.js";
 import { attachSteeringRuntimeContext } from "../embedded-agent-runner/run/runtime-context-prompt.js";
 import {
   isOpenClawSystemUpdateMessage,
@@ -26,19 +42,27 @@ import { stripFrontmatter } from "../utils/frontmatter.js";
 import { AgentSessionBase } from "./agent-session-base.js";
 import type { PromptOptions } from "./agent-session-types.js";
 import { formatNoApiKeyFoundMessage, formatNoModelSelectedMessage } from "./auth-guidance.js";
-import {
-  createCompactionRequestBudget,
-  takePromptCompactionRequestBudget,
-  withCompactionQueuedContext,
-} from "./compaction/request-budget.js";
 import type { CustomMessage } from "./messages.js";
 import { expandPromptTemplate } from "./prompt-templates.js";
 import type { ResourceLoader } from "./resource-loader.js";
-import { withSessionManagerWrite } from "./session-manager-write-admission.js";
+import { withSessionManagerAppend } from "./session-manager-append-admission.js";
 import { setSteeringMessageIdentity } from "./steering-message-identity.js";
 
 type PostAgentRunAction = "continue" | "settled" | "handoff";
 type PromptAdmission = (onAdmitted: (commit?: () => void) => void) => Promise<void>;
+
+function createCustomMessage<T>(
+  message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details">,
+): CustomMessage<T> {
+  return {
+    role: "custom",
+    customType: message.customType,
+    content: message.content,
+    display: message.display,
+    details: message.details,
+    timestamp: Date.now(),
+  };
+}
 
 /** @internal Host preparation runs after SDK prompt hooks and owns its run cancellation. */
 export const agentSessionSetPromptPreparation: unique symbol = Symbol.for(
@@ -49,6 +73,19 @@ export const agentSessionSetPromptPreparation: unique symbol = Symbol.for(
 export const agentSessionQueuePromptContext: unique symbol = Symbol.for(
   "openclaw.agent-session.queue-prompt-context",
 );
+
+/** Input queued after the loop's final drain continues the run unless its last request failed. */
+export function continuesWithQueuedInput(
+  lastAssistant: { stopReason?: string } | undefined,
+  agent: { hasQueuedMessages(): boolean },
+): boolean {
+  return (
+    lastAssistant !== undefined &&
+    lastAssistant.stopReason !== "error" &&
+    lastAssistant.stopReason !== "aborted" &&
+    agent.hasQueuedMessages()
+  );
+}
 
 export abstract class AgentSessionPrompting extends AgentSessionBase {
   private logicalPromptActive = false;
@@ -101,8 +138,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
         "Agent is already processing a prompt. Use steer() or followUp() to queue messages, or wait for completion.",
       );
     }
-    // Retry and compaction gaps briefly make the core idle, but the logical prompt
-    // still owns continuation and its one terminal fact until this scope closes.
     this.logicalPromptActive = true;
     let endedForTurnHandoff = false;
     try {
@@ -118,10 +153,8 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     } finally {
       this.systemPromptOverride = undefined;
       this.logicalPromptActive = false;
-      // Consume handoff state before callbacks can start a nested run and set it again.
       endedForTurnHandoff ||= this.lastRunEndedForTurnHandoff;
       this.lastRunEndedForTurnHandoff = false;
-      // Failed or aborted runs can still be idle; only handoff leaves external delivery pending.
       if (endedForTurnHandoff) {
         this.emit({ type: "agent_handoff" });
       } else {
@@ -148,7 +181,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
       assertCurrent();
       commit?.();
       assertCurrent();
-      // Start under admission custody, but settle outside its reader and writer FIFO.
       running = run().then(
         (value) => ({ status: "fulfilled", value }),
         (reason: unknown) => ({ status: "rejected", reason }),
@@ -179,7 +211,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     const endedForTurnHandoff = this.lastRunEndedForTurnHandoff;
     this.lastRunEndedForTurnHandoff = false;
     if (endedForTurnHandoff) {
-      // External delivery owns the next run after a deliberate turn handoff.
       return "handoff";
     }
     if (!msg || msg.stopReason === "aborted") {
@@ -191,23 +222,11 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     }
 
     if (msg.stopReason === "error" && this.retryCount > 0) {
-      this.emit({
-        type: "auto_retry_end",
-        success: false,
-        attempt: this.retryCount,
-        finalError: msg.errorMessage,
-      });
+      this.emit({ type: "auto_retry_end" });
       this.retryCount = 0;
     }
 
-    if (await this.checkCompaction(msg)) {
-      return "continue";
-    }
-
-    // Messages queued by agent_end handlers arrive after the loop's final queue drain.
-    // A failed request stays unanswered for the run owner to retry, so queued input
-    // must not continue past it; a steer's caller re-queues it when this run settles.
-    return msg.stopReason !== "error" && this.agent.hasQueuedMessages() ? "continue" : "settled";
+    return continuesWithQueuedInput(msg, this.agent) ? "continue" : "settled";
   }
 
   private createUserMessage(
@@ -222,8 +241,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
       timestamp: Date.now(),
       ...(imageFactIndexes ? { __openclaw: { mediaImageBlockFactIndexes: imageFactIndexes } } : {}),
     } satisfies PersistedUserTurnMessage;
-    // Admission facts must precede accepted steering input. Keep expanded runtime
-    // content separate from the prepared display text used during persistence.
     return Object.assign(
       message,
       mergePreparedUserTurnMessageForRuntime({ runtimeMessage: message, preparedMessage }),
@@ -231,17 +248,7 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     );
   }
 
-  /**
-   * Send a prompt to the agent.
-   * - Handles extension commands immediately, even during streaming
-   * - Expands file-based prompt templates by default
-   * - During streaming, queues via steer() or followUp() based on streamingBehavior option
-   * - Validates model and API key before sending (when not streaming)
-   * @throws Error if streaming and no streamingBehavior specified
-   * @throws Error if no model selected or no API key available (when not streaming)
-   */
   async prompt(text: string, options?: PromptOptions): Promise<void> {
-    const preparedCompactionBudget = takePromptCompactionRequestBudget(options);
     const expandPromptTemplates = options?.expandPromptTemplates ?? true;
     const preflightResult = options?.preflightResult;
     let steeringAccepted = false;
@@ -249,8 +256,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     let messages: AgentMessage[];
 
     try {
-      // Handle extension commands first (execute immediately, even during streaming)
-      // Extension commands manage their own LLM interaction via the session API.
       if (expandPromptTemplates && text.startsWith("/")) {
         const handled = await this.tryExecuteExtensionCommand(text);
         if (handled) {
@@ -259,7 +264,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
         }
       }
 
-      // Emit input event for extension interception (before skill/template expansion)
       let currentText = text;
       let currentImages = options?.images;
       if (this.currentExtensionRunner.hasHandlers("input")) {
@@ -287,7 +291,7 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
           );
         }
         if (options.streamingBehavior === "followUp") {
-          await this.queueFollowUp(expandedText, currentImages);
+          this.queueFollowUp(expandedText, currentImages);
         } else {
           const notify = this.queueSteer(
             this.createSteeringMessage(expandedText, currentImages),
@@ -317,40 +321,7 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
         throw new Error(formatNoApiKeyFoundMessage(this.model.provider));
       }
 
-      // Check if we need to compact before sending (catches aborted responses).
-      // The pending user prompt below starts the next run; no intermediate continuation is needed.
       const persistedUserIdempotencyKey = options?.persistedUserIdempotencyKey;
-      const contextWindow = this.model.contextWindow;
-      const lastAssistant = this.findLastAssistantMessage();
-      if (lastAssistant) {
-        const pendingQueuedContextMessages = resolvePendingRuntimeContextReplay({
-          messages: this.agent.state.messages,
-          pendingContextMessages: this.pendingNextTurnMessages,
-          persistedUserIdempotencyKey,
-        }).pendingContextMessages;
-        await this.checkCompaction(
-          lastAssistant,
-          false,
-          preparedCompactionBudget
-            ? withCompactionQueuedContext(preparedCompactionBudget, pendingQueuedContextMessages)
-            : typeof contextWindow === "number" &&
-                Number.isFinite(contextWindow) &&
-                contextWindow > 0
-              ? createCompactionRequestBudget({
-                  contextWindow,
-                  reserveTokens: this.settingsManager.getCompactionSettings().reserveTokens,
-                  systemPrompt: this.agent.state.systemPrompt,
-                  tools: this.agent.state.tools,
-                  pendingPrompt: expandedText,
-                  pendingImageCount: currentImages?.length,
-                  pendingQueuedContextMessages,
-                  pendingUserIdempotencyKey: persistedUserIdempotencyKey,
-                })
-              : undefined,
-        );
-      }
-
-      // Re-read after compaction: indices and queued context may have changed.
       const { persistedUserIndex, replayPersistedCarrier, pendingContextMessages } =
         resolvePendingRuntimeContextReplay({
           messages: this.agent.state.messages,
@@ -359,9 +330,11 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
         });
       const replayPersistedTurn = persistedUserIndex >= 0;
       const persistedUser = this.agent.state.messages[persistedUserIndex];
-      if (!replayPersistedCarrier && persistedUser?.role === "user") {
-        // Transient replay still consumes freshly resolved text/images. Preserve
-        // admission facts in place; a recorded carrier pair must keep its signed prefix.
+      if (
+        !replayPersistedCarrier &&
+        persistedUser?.role === "user" &&
+        readModelPromptProjection(persistedUser) === undefined
+      ) {
         const runtimeUser = this.createUserMessage(expandedText, currentImages, persistedUser);
         this.agent.state.messages = this.agent.state.messages.with(persistedUserIndex, runtimeUser);
       }
@@ -386,14 +359,7 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
       );
       if (result?.messages) {
         for (const msg of result.messages) {
-          messages.push({
-            role: "custom",
-            customType: msg.customType,
-            content: msg.content,
-            display: msg.display,
-            details: msg.details,
-            timestamp: Date.now(),
-          });
+          messages.push(createCustomMessage(msg));
         }
       }
       this.systemPromptOverride = result?.systemPrompt;
@@ -443,11 +409,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     return true;
   }
 
-  /**
-   * Expand skill commands (/skill:name args) to their full content.
-   * Returns the expanded text, or the original text if not a skill command or skill not found.
-   * Emits errors via extension runner if file read fails.
-   */
   private expandSkillCommand(text: string): string {
     if (!text.startsWith("/skill:")) {
       return text;
@@ -481,15 +442,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     return expandPromptTemplate(this.expandSkillCommand(text), [...this.promptTemplates]);
   }
 
-  /**
-   * Queue a steering message while the agent is running.
-   * Delivered before the next unstarted tool launch or model call. Running tools
-   * continue; suppressed calls receive paired synthetic results.
-   * Expands skill commands and prompt templates. Errors on extension commands.
-   * @param userTurnTranscriptRecorder Prepared channel fields for transcript-only persistence
-   * @param currentInboundContext This turn's runtime facts, separate from its command and transcript
-   * @throws Error if text is an extension command
-   */
   async steer(
     text: string,
     images?: ImageContent[],
@@ -500,88 +452,98 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     canInject?: () => boolean,
     currentInboundContext?: CurrentInboundPromptContext,
     prepareInjection?: () => Promise<void>,
+    onAccepted?: () => void,
+    timing?: "after-tool",
   ): Promise<void> {
     if (text.startsWith("/")) {
       this.throwIfExtensionCommand(text);
     }
 
     const expandedText = this.expandPrompt(text);
-    return enqueueMessageInjection(this, () =>
-      this.prepareSteer(
+    return enqueueMessageInjection(this, async () => {
+      const preparedMessage = await userTurnTranscriptRecorder?.resolveMessage();
+      const message = this.createSteeringMessage(
         expandedText,
         images,
-        userTurnTranscriptRecorder,
+        preparedMessage && userTurnTranscriptRecorder
+          ? { message: preparedMessage, recorder: userTurnTranscriptRecorder }
+          : undefined,
         media,
         imageOrder,
         queueIdentity,
-        canInject,
         currentInboundContext,
-        prepareInjection,
-      ),
-    );
+      );
+      let notify: (() => void) | undefined;
+      let failure: { error: unknown } | undefined;
+      try {
+        await withMessageInjectionAdmission(prepareInjection, () => {
+          if (canInject && !canInject()) {
+            throw new MessageInjectionClosedError();
+          }
+          const prepareQueuedMessage = userTurnTranscriptRecorder?.prepareQueuedMessage;
+          if (prepareQueuedMessage) {
+            setInternalSteeringPreparation(message, async (signal, batchStartedAt) => {
+              const refresh = await prepareQueuedMessage(signal, batchStartedAt);
+              if (!refresh?.edited) {
+                return refresh?.finish;
+              }
+              try {
+                const original = message.content;
+                const prepared = await userTurnTranscriptRecorder?.resolveMessage();
+                message.content = this.createUserMessage(
+                  annotateInterSessionPromptText(refresh.edited.prompt, prepared?.provenance),
+                  images,
+                ).content;
+                return (accepted: boolean) => {
+                  refresh.finish(accepted);
+                  if (!accepted) {
+                    message.content = original;
+                  } else if (prepared && userTurnTranscriptRecorder) {
+                    attachRuntimeUserTurnTranscriptContext(message, {
+                      message: prepared,
+                      recorder: userTurnTranscriptRecorder,
+                    });
+                  }
+                };
+              } catch (error) {
+                refresh.finish(false);
+                throw error;
+              }
+            });
+          }
+          if (promptInputMedia({ media, userTurnTranscriptRecorder }).audio) {
+            separateRequestInputs.add(message);
+          }
+          notify = this.queueSteer(message, expandedText, timing);
+          onAccepted?.();
+        });
+      } catch (error) {
+        failure = { error };
+      }
+      try {
+        notify?.();
+      } catch (cause) {
+        throw new MessageInjectionAcceptedUnconfirmedError({
+          cause: failure
+            ? new AggregateError(
+                [failure.error, cause],
+                "Steering admission and notification failed",
+              )
+            : cause,
+        });
+      }
+      if (failure) {
+        throw failure.error;
+      }
+    });
   }
 
-  private async prepareSteer(
-    text: string,
-    images?: ImageContent[],
-    userTurnTranscriptRecorder?: UserTurnTranscriptRecorder,
-    media?: MediaFact[],
-    imageOrder?: PromptImageOrderEntry[],
-    queueIdentity?: string,
-    canInject?: () => boolean,
-    currentInboundContext?: CurrentInboundPromptContext,
-    prepareInjection?: () => Promise<void>,
-  ): Promise<void> {
-    const preparedMessage = await userTurnTranscriptRecorder?.resolveMessage();
-    const message = this.createSteeringMessage(
-      text,
-      images,
-      preparedMessage && userTurnTranscriptRecorder
-        ? { message: preparedMessage, recorder: userTurnTranscriptRecorder }
-        : undefined,
-      media,
-      imageOrder,
-      queueIdentity,
-      currentInboundContext,
-    );
-    let notify: (() => void) | undefined;
-    let failure: { error: unknown } | undefined;
-    try {
-      await withMessageInjectionAdmission(prepareInjection, () => {
-        if (canInject && !canInject()) {
-          throw new Error("active session is finalizing");
-        }
-        notify = this.queueSteer(message, text);
-      });
-    } catch (error) {
-      failure = { error };
-    }
-    try {
-      notify?.();
-    } catch (cause) {
-      throw new MessageInjectionAcceptedUnconfirmedError({
-        cause: failure
-          ? new AggregateError([failure.error, cause], "Steering admission and notification failed")
-          : cause,
-      });
-    }
-    if (failure) {
-      throw failure.error;
-    }
-  }
-
-  /**
-   * Queue a follow-up message to be processed after the agent finishes.
-   * Delivered only when agent has no more tool calls or steering messages.
-   * Expands skill commands and prompt templates. Errors on extension commands.
-   * @throws Error if text is an extension command
-   */
   async followUp(text: string, images?: ImageContent[]): Promise<void> {
     if (text.startsWith("/")) {
       this.throwIfExtensionCommand(text);
     }
 
-    await this.queueFollowUp(this.expandPrompt(text), images);
+    this.queueFollowUp(this.expandPrompt(text), images);
   }
 
   private createSteeringMessage(
@@ -594,12 +556,34 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     media?: MediaFact[],
     imageOrder?: PromptImageOrderEntry[],
     queueIdentity?: string,
-    currentInboundContext?: CurrentInboundPromptContext,
-  ): AgentMessage {
-    const runtimeMessage = this.createUserMessage(text, images, transcriptContext?.message);
-    const promptMessage = media?.length
-      ? attachRuntimePromptMediaFacts(runtimeMessage, media, imageOrder)
+    currentInboundContext?: QueuedSteeringContext,
+  ): PersistedUserTurnMessage {
+    const runtimeMessage = this.createUserMessage(
+      annotateInterSessionPromptText(text, transcriptContext?.message.provenance),
+      images,
+      transcriptContext?.message,
+    );
+    const recorded = media?.some((fact) => fact.nativeAudio)
+      ? readPersistedMediaFacts(runtimeMessage)
+      : undefined;
+    const promptMedia = recorded?.some((fact) => fact.nativeAudio)
+      ? applyRunHydrationSuppression(recorded, media)
+      : media;
+    const promptMessage = promptMedia?.length
+      ? attachRuntimePromptMediaFacts(runtimeMessage, promptMedia, imageOrder)
       : runtimeMessage;
+    const refresh = currentInboundContext?.refreshQueuedMessage;
+    if (refresh && transcriptContext) {
+      setInternalSteeringPreparation(promptMessage, async () => {
+        const edit = await refresh(text);
+        if (edit) {
+          transcriptContext.message = edit.message;
+          promptMessage.content = [{ type: "text", text: edit.prompt }, ...(images ?? [])];
+          attachSteeringRuntimeContext(promptMessage, currentInboundContext);
+        }
+        return undefined;
+      });
+    }
     attachSteeringRuntimeContext(promptMessage, currentInboundContext);
     setSteeringMessageIdentity(promptMessage, queueIdentity);
     return transcriptContext
@@ -607,33 +591,19 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
       : promptMessage;
   }
 
-  /** Install only queue state here; arbitrary listeners run after admission cleanup. */
-  private queueSteer(message: AgentMessage, text: string): () => void {
+  private queueSteer(message: AgentMessage, text: string, timing?: "after-tool"): () => void {
     this.trackQueuedUserMessage(message, "steering", text);
-    const notifyAgent = this.agent.admitSteeringMessage(message);
+    const notifyAgent = this.agent.admitSteeringMessage(message, timing);
     return () => {
       const errors: unknown[] = [];
-      try {
-        this.emitQueueUpdate();
-      } catch (error) {
-        errors.push(error);
-      }
-      try {
-        notifyAgent();
-      } catch (error) {
-        errors.push(error);
-      }
-      if (errors.length === 1) {
-        throw errors[0];
-      }
-      if (errors.length > 1) {
-        throw new AggregateError(errors, "Steering notifications failed");
-      }
+      notifyListeners([() => this.emitQueueUpdate(), () => notifyAgent()], undefined, (error) =>
+        errors.push(error),
+      );
+      throwCollectedErrors(errors, "Steering notifications failed");
     };
   }
 
-  /** Queue pre-expanded follow-up input without an extension-command check. */
-  private async queueFollowUp(text: string, images?: ImageContent[]): Promise<void> {
+  private queueFollowUp(text: string, images?: ImageContent[]): void {
     const message = this.createUserMessage(text, images);
     this.trackQueuedUserMessage(message, "followUp", text);
     this.emitQueueUpdate();
@@ -652,28 +622,11 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     }
   }
 
-  /**
-   * Send a custom message to the session. Creates a CustomMessageEntry.
-   *
-   * Handles three cases:
-   * - Streaming: queues message, processed when loop pulls from queue
-   * - Not streaming + triggerTurn: appends to state/session, starts new turn
-   * - Not streaming + no trigger: appends to state/session, no turn
-   *
-   * @param options.triggerTurn If true and not streaming, triggers a new LLM turn
-   */
   async sendCustomMessage<T = unknown>(
     message: Pick<CustomMessage<T>, "customType" | "content" | "display" | "details">,
     options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
   ): Promise<void> {
-    const appMessage = {
-      role: "custom" as const,
-      customType: message.customType,
-      content: message.content,
-      display: message.display,
-      details: message.details,
-      timestamp: Date.now(),
-    } satisfies CustomMessage<T>;
+    const appMessage = createCustomMessage(message);
     if (options?.deliverAs === "nextTurn") {
       this.pendingNextTurnMessages.push(appMessage);
     } else if (this.isStreaming) {
@@ -690,12 +643,13 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
   }
 
   private async persistCustomMessage(message: CustomMessage): Promise<void> {
-    await withSessionManagerWrite(this.sessionManager, async () => {
+    await withSessionManagerAppend(this.sessionManager, async () => {
       await this.sessionManager.appendCustomMessageEntryAsync(
         message.customType,
         message.content,
         message.display,
         message.details,
+        message.timestamp,
       );
       this.agent.state.messages.push(message);
     });
@@ -703,10 +657,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     this.emit({ type: "message_end", message });
   }
 
-  /**
-   * Send a user message to the agent. Always triggers a turn.
-   * When the agent is streaming, use deliverAs to specify how to queue the message.
-   */
   async sendUserMessage(
     content: string | (TextContent | ImageContent)[],
     options?: { deliverAs?: "steer" | "followUp" },
@@ -740,10 +690,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     });
   }
 
-  /**
-   * Clear all queued messages and return them.
-   * Useful for restoring to editor when user aborts.
-   */
   clearQueue(): { steering: string[]; followUp: string[] } {
     const steering = this.steeringMessages.map((entry) => entry.text);
     const followUp = this.followUpMessages.map((entry) => entry.text);
@@ -754,7 +700,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     return { steering, followUp };
   }
 
-  /** Number of pending messages (includes both steering and follow-up) */
   get pendingMessageCount(): number {
     return this.steeringMessages.length + this.followUpMessages.length;
   }
@@ -771,7 +716,6 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     return this.sessionResourceLoader;
   }
 
-  /** Abort the current run; yield callers pass a turnHandoff reason to skip interruption guidance. */
   async abort(reason?: unknown): Promise<void> {
     this.abortRetry();
     this.agent.abort(reason);

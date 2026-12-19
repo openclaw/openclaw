@@ -3,7 +3,7 @@ import { readStringValue } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { cleanBlocksForDescendant } from "./docx-table-ops.js";
 import type { FeishuDocxBlock, FeishuDocxBlockChild } from "./docx-types.js";
 
-export const BATCH_SIZE = 1000; // Feishu API limit per request
+export const BATCH_SIZE = 1000;
 
 type Logger = { info?: (msg: string) => void };
 
@@ -16,10 +16,7 @@ export type DocxDescendantCreateBlock = NonNullable<
 
 function toDescendantBlock(block: FeishuDocxBlock): DocxDescendantCreateBlock {
   const child = readStringValue(block.children);
-  return {
-    ...block,
-    ...(child ? { children: [child] } : {}),
-  } as DocxDescendantCreateBlock;
+  return (child ? { ...block, children: [child] } : block) as DocxDescendantCreateBlock;
 }
 
 export async function insertDocxDescendants(
@@ -50,7 +47,6 @@ export async function insertDocxDescendants(
   return res.data?.children ?? [];
 }
 
-// Keep each root's descendants in one request, bounded by the API's 1000-block limit.
 export async function insertBlocksInBatches(
   client: Lark.Client,
   docToken: string,
@@ -91,8 +87,6 @@ export async function insertBlocksInBatches(
     };
     collect(firstLevelId);
 
-    // A single block whose subtree exceeds the API limit cannot be split
-    // (a table or other compound block must be inserted atomically).
     if (newBlocks.length > BATCH_SIZE) {
       throw new Error(
         `Block "${firstLevelId}" has ${newBlocks.length} descendants, which exceeds the ` +
@@ -101,10 +95,7 @@ export async function insertBlocksInBatches(
       );
     }
 
-    if (
-      currentBatch.blocks.length + newBlocks.length > BATCH_SIZE &&
-      currentBatch.blocks.length > 0
-    ) {
+    if (currentBatch.blocks.length + newBlocks.length > BATCH_SIZE) {
       batches.push(currentBatch);
       currentBatch = { firstLevelIds: [], blocks: [] };
     }
@@ -133,7 +124,6 @@ export async function insertBlocksInBatches(
     );
     allChildren.push(...children);
 
-    // -1 always appends; explicit indices advance by roots, not descendant count.
     if (currentIndex !== -1) {
       currentIndex += batch.firstLevelIds.length;
     }

@@ -2,11 +2,12 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { AcpSessionTarget } from "../../../acp/control-plane/manager.types.js";
 import { resolveAcpSessionTarget } from "../../../acp/control-plane/manager.utils.js";
 import { bindAgentToolGatewayRequest } from "../../../agents/tools/in-process-gateway.js";
+import { admitOperatorAgent } from "../../../gateway/operator-admission.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { parseAgentSessionKey } from "../../../routing/session-key.js";
 import { SESSION_ID_RE } from "../../../sessions/session-id.js";
 import { resolveEffectiveResetTargetSessionKey } from "../acp-reset-target.js";
-import { resolveRequesterSessionKey } from "../commands-subagents/shared.js";
+import { resolveCommandSourceSessionKey } from "../command-source-session-key.js";
 import type { HandleCommandsParams } from "../commands-types.js";
 import { resolveAcpCommandBindingContext } from "./context.js";
 
@@ -72,59 +73,41 @@ export async function resolveAcpTargetSessionKey(params: {
   token?: string;
 }): Promise<({ ok: true } & AcpSessionTarget) | { ok: false; error: string }> {
   const token = normalizeOptionalString(params.token) ?? "";
+  let target: AcpSessionTarget | null = null;
   if (token) {
     try {
-      const resolved = await resolveSessionKeyByToken(token, params.commandParams);
-      if (resolved) {
-        return { ok: true, ...resolved };
-      }
+      target = await resolveSessionKeyByToken(token, params.commandParams);
     } catch (error) {
       return { ok: false, error: formatErrorMessage(error) };
     }
-    // Token was supplied but could not be resolved as a session key/id/label.
-    // Fall through to thread-bound resolution so that callers that auto-fill
-    // the current thread ID as the token (e.g. Discord slash commands) still
-    // reach the correct session via the binding context.
   }
 
-  const threadBound = await resolveBoundAcpThreadSessionKey(params.commandParams);
-  params.commandParams.opts?.abortSignal?.throwIfAborted();
-  if (threadBound) {
-    return {
-      ok: true,
-      ...resolveAcpSessionTarget({
-        cfg: params.commandParams.cfg,
-        sessionKey: threadBound,
-        agentId:
-          threadBound === params.commandParams.sessionKey
-            ? params.commandParams.agentId
-            : undefined,
-      }),
-    };
-  }
-
-  if (token) {
-    return {
-      ok: false,
-      error: `Unable to resolve session target: ${token}`,
-    };
-  }
-
-  const fallback = resolveRequesterSessionKey(params.commandParams, {
-    preferCommandTarget: true,
-  });
-  if (!fallback) {
-    return {
-      ok: false,
-      error: "Missing session key.",
-    };
-  }
-  return {
-    ok: true,
-    ...resolveAcpSessionTarget({
+  if (!target) {
+    const threadBound = await resolveBoundAcpThreadSessionKey(params.commandParams);
+    params.commandParams.opts?.abortSignal?.throwIfAborted();
+    const sessionKey =
+      threadBound ||
+      (!token &&
+        resolveCommandSourceSessionKey(params.commandParams, { preferCommandTarget: true }));
+    if (!sessionKey) {
+      return {
+        ok: false,
+        error: token ? `Unable to resolve session target: ${token}` : "Missing session key.",
+      };
+    }
+    target = resolveAcpSessionTarget({
       cfg: params.commandParams.cfg,
-      sessionKey: fallback,
-      agentId: params.commandParams.agentId,
-    }),
-  };
+      sessionKey,
+      agentId:
+        threadBound && threadBound !== params.commandParams.sessionKey
+          ? undefined
+          : params.commandParams.agentId,
+    });
+  }
+  try {
+    admitOperatorAgent(params.commandParams.opts?.operatorAuthority, target.agentId);
+    return { ok: true, ...target };
+  } catch (error) {
+    return { ok: false, error: formatErrorMessage(error) };
+  }
 }

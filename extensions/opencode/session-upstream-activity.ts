@@ -92,7 +92,6 @@ async function readIndicators(threadIds: string[]): Promise<Map<string, OpenCode
           output = await runOpenCodeApi("session.log", [
             `sessionID=${threadId}`,
             "follow=false",
-            // log.synced carries the current head even when no events follow this cursor.
             `after=${Number.MAX_SAFE_INTEGER}`,
           ]);
         } catch (error) {
@@ -119,7 +118,6 @@ async function readIndicators(threadIds: string[]): Promise<Map<string, OpenCode
           }
           const event: unknown = JSON.parse(line.slice(6));
           if (isRecord(event) && event.type === "log.synced" && event.aggregateID === threadId) {
-            // Released v2 omits seq when the captured log watermark is empty.
             const seq = event.seq === undefined ? 0 : event.seq;
             if (Number.isSafeInteger(seq) && Number(seq) >= 0) {
               return { threadId, seq: Number(seq) };
@@ -147,17 +145,18 @@ async function readIndicators(threadIds: string[]): Promise<Map<string, OpenCode
   }
   const indicators = new Map<string, OpenCodeIndicator>();
   for (const row of value) {
-    const seq = isRecord(row) && row.seq === null ? 0 : isRecord(row) ? row.seq : undefined;
+    const record = isRecord(row) ? row : undefined;
+    const seq = record?.seq === null ? 0 : record?.seq;
     if (
-      !isRecord(row) ||
-      typeof row.id !== "string" ||
-      !OPENCODE_SESSION_ID_PATTERN.test(row.id) ||
+      !record ||
+      typeof record.id !== "string" ||
+      !OPENCODE_SESSION_ID_PATTERN.test(record.id) ||
       !Number.isSafeInteger(seq) ||
       Number(seq) < 0
     ) {
       throw new Error("OpenCode returned invalid upstream indicators");
     }
-    indicators.set(row.id, { threadId: row.id, seq: Number(seq) });
+    indicators.set(record.id, { threadId: record.id, seq: Number(seq) });
   }
   return indicators;
 }
@@ -329,62 +328,6 @@ function latestBaselineHumanMessageId(messages: OpenCodeExportMessage[]): string
   return latest;
 }
 
-function classifyExport(params: {
-  probe: SessionUpstreamProbe;
-  marker: OpenCodeMarker;
-  seq: number;
-  messages: OpenCodeExportMessage[];
-}): SessionUpstreamActivity {
-  let humanTurns = 0;
-  let occurredAt: number | undefined;
-  let lastHumanMessageId = params.marker.lastHumanMessageId;
-  let latestExternalMessageId: string | undefined;
-  const earlierUserTexts: Array<string | undefined> = [];
-  for (const message of params.messages) {
-    const text = directHumanText(message);
-    const replay =
-      text !== undefined &&
-      earlierUserTexts.slice(-OPENCODE_REPLAY_LOOKBACK_USER_MESSAGES).includes(text);
-    const newerThanMarker =
-      params.marker.lastHumanMessageId === null || message.id > params.marker.lastHumanMessageId;
-    if (text !== undefined && message.createdAt !== undefined && newerThanMarker) {
-      // Consume complete user-shaped rows even when replay/self-echo filtering suppresses
-      // them, so a later own-text window cannot turn an old row into new activity.
-      lastHumanMessageId = latestMessageId(lastHumanMessageId, message.id);
-    }
-    if (
-      text !== undefined &&
-      !replay &&
-      message.createdAt !== undefined &&
-      newerThanMarker &&
-      isExternalUserText(params.probe, text)
-    ) {
-      humanTurns += 1;
-      occurredAt = Math.max(occurredAt ?? 0, message.createdAt);
-      latestExternalMessageId = message.id;
-    }
-    if (message.role === "user") {
-      earlierUserTexts.push(normalizedMessageText(message));
-      if (earlierUserTexts.length > OPENCODE_REPLAY_LOOKBACK_USER_MESSAGES) {
-        earlierUserTexts.shift();
-      }
-    }
-  }
-  const nextMarker = { seq: params.seq, lastHumanMessageId };
-  return {
-    kind: "activity",
-    sessionKey: params.probe.sessionKey,
-    humanTurns,
-    nextMarker,
-    ...(humanTurns > 0
-      ? {
-          occurredAt: occurredAt ?? Date.now(),
-          dedupeId: latestExternalMessageId ?? String(params.seq),
-        }
-      : {}),
-  };
-}
-
 export async function linkContinuedOpenCodeSession(
   sessionKey: string,
   threadId: string,
@@ -407,7 +350,6 @@ export async function linkContinuedOpenCodeSession(
       },
     };
   } catch {
-    // Liveness metadata is optional; continuation success must survive baseline failure.
     return { sessionKey };
   }
 }
@@ -421,7 +363,6 @@ async function classifyChangedProbe(
     return undefined;
   }
   if (indicator.seq < marker.seq) {
-    // OpenCode migrations may reset event_sequence while preserving the session.
     return {
       kind: "activity",
       sessionKey: probe.sessionKey,
@@ -429,12 +370,54 @@ async function classifyChangedProbe(
       nextMarker: { seq: indicator.seq, lastHumanMessageId: marker.lastHumanMessageId },
     };
   }
-  return classifyExport({
-    probe,
-    marker,
-    seq: indicator.seq,
-    messages: readExportMessages(await exportOpenCodeSession(probe.threadId)),
-  });
+  const seq = indicator.seq;
+  const messages = readExportMessages(await exportOpenCodeSession(probe.threadId));
+  let humanTurns = 0;
+  let occurredAt: number | undefined;
+  let lastHumanMessageId = marker.lastHumanMessageId;
+  let latestExternalMessageId: string | undefined;
+  const earlierUserTexts: Array<string | undefined> = [];
+  for (const message of messages) {
+    const text = directHumanText(message);
+    const replay =
+      text !== undefined &&
+      earlierUserTexts.slice(-OPENCODE_REPLAY_LOOKBACK_USER_MESSAGES).includes(text);
+    const newerThanMarker =
+      marker.lastHumanMessageId === null || message.id > marker.lastHumanMessageId;
+    if (text !== undefined && message.createdAt !== undefined && newerThanMarker) {
+      lastHumanMessageId = latestMessageId(lastHumanMessageId, message.id);
+    }
+    if (
+      text !== undefined &&
+      !replay &&
+      message.createdAt !== undefined &&
+      newerThanMarker &&
+      isExternalUserText(probe, text)
+    ) {
+      humanTurns += 1;
+      occurredAt = Math.max(occurredAt ?? 0, message.createdAt);
+      latestExternalMessageId = message.id;
+    }
+    if (message.role === "user") {
+      earlierUserTexts.push(normalizedMessageText(message));
+      if (earlierUserTexts.length > OPENCODE_REPLAY_LOOKBACK_USER_MESSAGES) {
+        earlierUserTexts.shift();
+      }
+    }
+  }
+  const nextMarker = { seq, lastHumanMessageId };
+  return {
+    kind: "activity",
+    sessionKey: probe.sessionKey,
+    humanTurns,
+    nextMarker,
+    ...(humanTurns > 0
+      ? {
+          occurredAt: occurredAt ?? Date.now(),
+          dedupeId: latestExternalMessageId ?? String(seq),
+        }
+      : {}),
+  };
 }
 
 export async function checkOpenCodeUpstreamActivity(
@@ -445,7 +428,6 @@ export async function checkOpenCodeUpstreamActivity(
   try {
     indicators = await readIndicators([...new Set(eligible.map((probe) => probe.threadId))]);
   } catch {
-    // A failed batch read confirms nothing about whether any thread still exists.
     return [];
   }
   const { results: outcomes } = await runTasksWithConcurrency({
@@ -457,7 +439,6 @@ export async function checkOpenCodeUpstreamActivity(
       try {
         return await classifyChangedProbe(probe, indicator);
       } catch {
-        // Export failures are transient reads, not evidence that a thread was deleted.
         return undefined;
       }
     }),

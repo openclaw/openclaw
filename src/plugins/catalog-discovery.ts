@@ -1,12 +1,3 @@
-// Canonical join between ClawHub discovery identity and Gateway-owned runtime state.
-import type {
-  CatalogBrowseParams,
-  CatalogBrowseResult,
-  CatalogEntry,
-  CatalogKind,
-  CatalogSearchKeywordsParams,
-  CatalogSearchKeywordsResult,
-} from "../../packages/gateway-protocol/src/schema/catalog.js";
 import type {
   PluginCatalogEntry,
   PluginDiscoveryCategory,
@@ -22,7 +13,6 @@ import type {
   ClawHubPluginCatalogEntry,
   ClawHubPluginDetail,
 } from "../infra/clawhub-plugin-catalog.js";
-import type { SkillStatusReport } from "../skills/discovery/status.js";
 import { buildPluginCapabilitySummary } from "./capability-summary.js";
 import { emptyInstalledPluginComponents } from "./installed-plugin-components.js";
 import { projectPluginOverviewCapabilities } from "./installed-plugin-overview.js";
@@ -79,7 +69,6 @@ function projectLocalFacts(
   };
 }
 
-/** URL-safe route identity. Package aliases remain private to the Gateway join. */
 function encodeDiscoveryId(prefix: string, identity: string): string {
   const normalized = identity.trim();
   if (!normalized) {
@@ -96,8 +85,14 @@ export function encodePluginDiscoveryId(packageName: string): string {
   return encodeDiscoveryId(DISCOVERY_ID_PREFIX, normalized);
 }
 
-export function encodeLocalPluginDiscoveryId(identity: string): string {
+function encodeLocalPluginDiscoveryId(identity: string): string {
   return encodeDiscoveryId(LOCAL_DISCOVERY_ID_PREFIX, identity);
+}
+
+export function pluginCatalogId(plugin: Pick<PluginCatalogEntry, "id" | "clawhubPackage">): string {
+  return plugin.clawhubPackage
+    ? encodePluginDiscoveryId(plugin.clawhubPackage)
+    : encodeLocalPluginDiscoveryId(plugin.id);
 }
 
 export function resolvePluginDiscoveryIdentity(
@@ -139,7 +134,6 @@ export function joinClawHubPluginCatalog(params: {
   const localIndex = indexClawHubPlugins(params.local.plugins);
   const remote = params.remote.map((plugin) => {
     const localPlugin = localIndex.get(normalizedAlias(plugin.packageName) ?? "");
-    // Keep the registry purpose first; later pages must retain known local capabilities.
     const categories = [
       ...new Set([...plugin.categories, ...(localPlugin?.capabilityCategories ?? [])]),
     ];
@@ -174,7 +168,7 @@ export function joinClawHubPluginCatalog(params: {
   const publishedPackages = new Set(
     params.remote.map((plugin) => normalizedAlias(plugin.packageName)),
   );
-  const query = normalizedAlias(params.query);
+  const query = normalizedAlias(params.query)?.normalize("NFC");
   const localOnly = params.local.plugins
     .filter(
       (plugin) =>
@@ -199,7 +193,7 @@ export function joinClawHubPluginCatalog(params: {
         return true;
       }
       return [plugin.id, plugin.packageName, plugin.name, plugin.description, ...categories]
-        .flatMap((value) => (value ? [value.toLowerCase()] : []))
+        .flatMap((value) => (value ? [value.toLowerCase().normalize("NFC")] : []))
         .some((value) => value.includes(query));
     })
     .toSorted((left, right) => left.name.localeCompare(right.name))
@@ -242,7 +236,6 @@ function projectLocalDiscoveryEntry(
   const clawhubIdentity = localClawHubIdentity(plugin);
   const publishedToClawHub = clawhubIdentity ? true : publicationVerified ? false : undefined;
   const packageName = plugin.clawhubPackage ?? plugin.packageName;
-  // Distribution provenance is host-owned; an npm scope alone proves no publisher.
   const official = plugin.origin === "bundled";
   return {
     id: clawhubIdentity
@@ -270,7 +263,6 @@ function categoryPriorityFacts(
   memberships: readonly string[],
   categories: readonly PluginDiscoveryCategory[] = [],
 ): { categoryRanks?: Record<string, number> } {
-  // Only registry projections and host-owned bundled identities enter this policy join.
   const ranks = categories.flatMap((category) => {
     const rank =
       packageName && memberships.includes(category.slug)
@@ -300,7 +292,6 @@ export function joinLocalPluginDetail(params: {
   const inspection = params.inspection;
   const capabilities = inspection?.overview?.capabilities;
   const contracts = { ...capabilities?.contracts };
-  // The declared tool union also includes names supplied only by tool metadata.
   if (inspection?.declared.tools.length) {
     contracts.tools = inspection.declared.tools;
   }
@@ -315,6 +306,11 @@ export function joinLocalPluginDetail(params: {
           : {}),
       ...(params.plugin.packageName ? { packageName: params.plugin.packageName } : {}),
       topics: [],
+      ...(params.plugin.recommendedPrompts !== undefined
+        ? { recommendedPrompts: params.plugin.recommendedPrompts }
+        : inspection?.overview?.recommendedPrompts !== undefined
+          ? { recommendedPrompts: inspection.overview.recommendedPrompts }
+          : {}),
       ...(inspection?.overview?.readme ? { readme: inspection.overview.readme } : {}),
       ...(inspection?.overview?.repositoryUrl
         ? { repositoryUrl: inspection.overview.repositoryUrl }
@@ -369,6 +365,9 @@ export function joinClawHubPluginDetail(params: {
     ...(params.remote.uiCapabilities !== undefined
       ? { uiCapabilities: params.remote.uiCapabilities }
       : {}),
+    ...(params.remote.recommendedPrompts !== undefined
+      ? { recommendedPrompts: params.remote.recommendedPrompts }
+      : {}),
     configuration: params.remote.configFields,
     mcpServers: params.remote.mcpServers,
     ...(params.remote.mcpServerDetails ? { mcpServerDetails: params.remote.mcpServerDetails } : {}),
@@ -380,7 +379,6 @@ export function joinClawHubPluginDetail(params: {
   return { plugin, detail };
 }
 
-/** Project advisory registry metadata without issuing package capability consent. */
 export function projectClawHubPluginInspection(params: {
   remote: ClawHubPluginDetail;
   local: PluginsListResult;
@@ -405,6 +403,7 @@ export function projectClawHubPluginInspection(params: {
     },
     origin: "global",
     entryConfig: runtimePlugin?.installed ? config.plugins?.entries?.[runtimePlugin.id] : undefined,
+    conversationAccessAccepted: "if-declared",
   });
   const catalog = joinClawHubPluginDetail({ remote, local });
   return {
@@ -423,11 +422,12 @@ export function projectClawHubPluginInspection(params: {
       packageName: remote.packageName,
     },
     ...summary,
-    // Registry summaries omit package siblings and some declared capability groups.
-    // Only staged or installed package inspection can issue capability consent.
     declaredSurfaceStatus: remote.metadata.manifest === "available" ? "partial" : "unavailable",
     components: emptyInstalledPluginComponents(),
     overview: {
+      ...(remote.recommendedPrompts !== undefined
+        ? { recommendedPrompts: remote.recommendedPrompts }
+        : {}),
       ...(remote.metadata.manifest === "available"
         ? {
             capabilities: projectPluginOverviewCapabilities(
@@ -443,257 +443,5 @@ export function projectClawHubPluginInspection(params: {
     },
     ...(remote.trust ? { trust: remote.trust } : {}),
     catalog,
-  };
-}
-
-export class CatalogDiscoveryRequestError extends Error {}
-
-const CATALOG_SEARCH_LIMIT = 100;
-const CATALOG_SEARCH_CONCURRENCY = 4;
-
-type CatalogScope = {
-  config: OpenClawConfig;
-  agentId?: string;
-  workspaceDir?: string;
-};
-type CatalogLocalState = {
-  plugins?: PluginsListResult;
-  skills?: SkillStatusReport;
-};
-
-async function prepareCatalogLocalState(
-  scope: CatalogScope,
-  kinds: readonly CatalogKind[],
-): Promise<CatalogLocalState> {
-  const [plugins, skills] = await Promise.all([
-    kinds.includes("plugin")
-      ? import("./management-service.js").then(({ listManagedPlugins }) =>
-          listManagedPlugins({ config: scope.config }),
-        )
-      : undefined,
-    kinds.includes("skill")
-      ? import("../skills/discovery/status.js").then(async ({ prepareWorkspaceSkillStatus }) => {
-          if (!scope.agentId || !scope.workspaceDir) {
-            throw new CatalogDiscoveryRequestError("Skill discovery requires an agent workspace.");
-          }
-          return (
-            await prepareWorkspaceSkillStatus(scope.workspaceDir, {
-              config: scope.config,
-              agentId: scope.agentId,
-            })
-          ).report;
-        })
-      : undefined,
-  ]);
-  return { plugins, skills };
-}
-
-async function readCatalogPage(params: {
-  request: CatalogBrowseParams;
-  local: CatalogLocalState;
-}): Promise<{
-  items: CatalogEntry[];
-  nextCursor?: string;
-}> {
-  const { request, local } = params;
-  const { resolveClawHubBaseUrl } = await import("../infra/clawhub-client.js");
-  const registry = resolveClawHubBaseUrl();
-  const query = request.query?.trim();
-  const limit = request.pageSize ?? 20;
-  let items: CatalogEntry[];
-  let nextCursor: string | undefined;
-  if (request.kind === "plugin") {
-    const { fetchClawHubPluginCatalog } = await import("../infra/clawhub-plugin-catalog.js");
-    const remote = await fetchClawHubPluginCatalog({
-      query,
-      intent: request.feed === "trending" ? "trending" : "all",
-      officialOnly: request.officialOnly,
-      cursor: request.cursor,
-      limit,
-    });
-    if (!local.plugins) {
-      throw new Error("Plugin installation status is unavailable.");
-    }
-    // Join only registry listings. Bundled provenance cannot qualify an official catalog result.
-    items = joinClawHubPluginCatalog({ remote: remote.items, local: local.plugins }).map((entry) =>
-      Object.assign({ kind: "plugin" as const, registry }, entry),
-    );
-    nextCursor = remote.nextCursor;
-  } else {
-    const { fetchClawHubSkillCatalog } = await import("../infra/clawhub-skills.js");
-    const remote = await fetchClawHubSkillCatalog({
-      query,
-      feed: request.feed,
-      officialOnly: request.officialOnly,
-      cursor: request.cursor,
-      limit,
-    });
-    const report = local.skills;
-    if (!report?.agentId) {
-      throw new Error("Skill installation status is unavailable.");
-    }
-    const agentId = report.agentId;
-    const installed = new Map(
-      report.skills.flatMap((skill) => {
-        const link = skill.clawhub;
-        if (!link?.valid) {
-          return [];
-        }
-        const ref =
-          link.requestedReference ??
-          (link.ownerHandle ? `@${link.ownerHandle}/${link.slug}` : undefined);
-        return ref ? [[JSON.stringify([link.registry, ref]), skill] as const] : [];
-      }),
-    );
-    items = remote.items.map((entry) => {
-      const skill = installed.get(JSON.stringify([entry.registry, entry.installRef]));
-      return {
-        kind: "skill",
-        registry: entry.registry,
-        id: entry.installRef,
-        installRef: entry.installRef,
-        slug: entry.slug,
-        ...(entry.ownerHandle !== undefined ? { ownerHandle: entry.ownerHandle } : {}),
-        ...(entry.installOnly ? { installOnly: entry.installOnly } : {}),
-        ...(entry.trustState ? { trustState: entry.trustState } : {}),
-        catalog: {
-          name: entry.displayName,
-          official: entry.official === true,
-          categories: [],
-          ...(entry.summary ? { summary: entry.summary } : {}),
-          ...(entry.ownerHandle ? { author: entry.ownerHandle } : {}),
-          ...(entry.icon ? { imageUrl: entry.icon } : {}),
-          ...(entry.version ? { latestVersion: entry.version } : {}),
-          publishedToClawHub: !entry.installOnly,
-        },
-        local: {
-          agentId,
-          installed: skill !== undefined,
-          enabled: skill !== undefined && !skill.disabled,
-          eligible: skill?.eligible === true && !skill.blockedByAgentFilter,
-          ...(skill ? { skillKey: skill.skillKey } : {}),
-        },
-      };
-    });
-    nextCursor = remote.nextCursor;
-  }
-  const unique = new Map(
-    items
-      .filter((entry) => !request.officialOnly || entry.catalog.official)
-      .map((entry) => [JSON.stringify([entry.kind, entry.registry, entry.id]), entry]),
-  );
-  return { items: [...unique.values()].slice(0, limit), ...(nextCursor ? { nextCursor } : {}) };
-}
-
-export async function browseClawHubCatalog(
-  params: CatalogScope & {
-    request: CatalogBrowseParams;
-  },
-): Promise<CatalogBrowseResult> {
-  const { request } = params;
-  const mode = request.query?.trim() ? "search" : (request.feed ?? "catalog");
-  if (mode === "search" && (request.cursor || request.feed === "trending")) {
-    throw new CatalogDiscoveryRequestError(
-      "Search accepts neither a browse cursor nor the trending feed.",
-    );
-  }
-  const local = await prepareCatalogLocalState(params, [request.kind]);
-  const searchFacts = mode === "search" ? { searchLimit: request.pageSize ?? 20 } : {};
-  try {
-    const page = await readCatalogPage({ request, local });
-    const { registerClawHubCatalogIconUrls } = await import("./catalog-icon-registry.js");
-    registerClawHubCatalogIconUrls(page.items.map((entry) => entry.catalog.imageUrl));
-    return { ...page, mode, ...searchFacts };
-  } catch (error) {
-    const { formatErrorMessage } = await import("../infra/errors.js");
-    return {
-      items: [],
-      mode,
-      ...searchFacts,
-      ...(request.cursor ? { nextCursor: request.cursor } : {}),
-      remoteError: `ClawHub discovery is unavailable: ${formatErrorMessage(error)}. Retry this request.`,
-    };
-  }
-}
-
-export async function searchClawHubCatalogKeywords(
-  params: CatalogScope & {
-    request: CatalogSearchKeywordsParams;
-  },
-): Promise<CatalogSearchKeywordsResult> {
-  const { createHash } = await import("node:crypto");
-  const { resolveClawHubBaseUrl } = await import("../infra/clawhub-client.js");
-  const { formatErrorMessage } = await import("../infra/errors.js");
-  const { request } = params;
-  const keywords = [
-    ...new Set(request.keywords.map((term) => term.trim().replace(/\s+/gu, " ").toLowerCase())),
-  ].toSorted();
-  const kinds = (request.kinds ?? ["plugin", "skill"]).toSorted();
-  const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-  const key = hash([keywords, kinds, resolveClawHubBaseUrl(), params.agentId, params.workspaceDir]);
-  let offset = 0;
-  let expectedResults: string | undefined;
-  if (request.cursor) {
-    const match = /^kw1\.([a-f0-9]{64})\.([a-f0-9]{64})\.(\d{1,5})$/u.exec(request.cursor);
-    if (!match || match[1] !== key || Number(match[3]) > 20_000) {
-      throw new CatalogDiscoveryRequestError(
-        "Invalid keyword cursor. Restart discovery with the same keywords and agent.",
-      );
-    }
-    expectedResults = match[2];
-    offset = Number(match[3]);
-  }
-  const local = await prepareCatalogLocalState(params, kinds);
-  const queries = keywords.flatMap((query) => kinds.map((kind) => ({ kind, query })));
-  const results: Awaited<ReturnType<typeof readCatalogPage>>[] = [];
-  const errors: CatalogSearchKeywordsResult["errors"] = [];
-  let nextQuery = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(CATALOG_SEARCH_CONCURRENCY, queries.length) }, async () => {
-      while (nextQuery < queries.length) {
-        const index = nextQuery++;
-        const query = queries[index]!;
-        try {
-          results[index] = await readCatalogPage({
-            request: { ...query, officialOnly: true, pageSize: CATALOG_SEARCH_LIMIT },
-            local,
-          });
-        } catch (error) {
-          results[index] = { items: [] };
-          errors.push({ ...query, message: formatErrorMessage(error) });
-        }
-      }
-    }),
-  );
-  const union = new Map(
-    results.flatMap((page) =>
-      page.items.map(
-        (entry) => [JSON.stringify([entry.kind, entry.registry, entry.id]), entry] as const,
-      ),
-    ),
-  );
-  const identities = [...union.keys()].toSorted();
-  // Re-read bounded searches instead of retaining an inventory or unbounded cursor snapshot.
-  // Reject changed unions so a continuation never silently skips or repeats a listing.
-  const signature = hash(identities);
-  if (expectedResults && expectedResults !== signature) {
-    throw new CatalogDiscoveryRequestError(
-      "ClawHub keyword matches changed. Restart discovery to page the current results.",
-    );
-  }
-  const pageSize = request.pageSize ?? 20;
-  const items = identities.slice(offset, offset + pageSize).map((id) => union.get(id)!);
-  const { registerClawHubCatalogIconUrls } = await import("./catalog-icon-registry.js");
-  registerClawHubCatalogIconUrls(items.map((entry) => entry.catalog.imageUrl));
-  return {
-    items,
-    keywords,
-    searchLimit: CATALOG_SEARCH_LIMIT,
-    errors: errors.toSorted(
-      (a, b) => a.kind.localeCompare(b.kind) || a.query.localeCompare(b.query),
-    ),
-    ...(offset + pageSize < identities.length
-      ? { nextCursor: `kw1.${key}.${signature}.${offset + pageSize}` }
-      : {}),
   };
 }

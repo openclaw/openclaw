@@ -1,7 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { withinTest } from "../../../../test/helpers/promise.js";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { awaitGateBeforeSettlement, withinTest } from "../../../../test/helpers/promise.js";
 import { getRuntimeConfig } from "../../../config/config.js";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
 import * as sessionAccessor from "../../../config/sessions/session-accessor.js";
 import { resolveSessionStorePathForScope } from "../../../config/sessions/session-store-path.js";
 import {
@@ -13,9 +14,8 @@ import {
   listContextEngineQuarantines,
   registerContextEngineInRegistry,
 } from "../../../context-engine/registry.js";
-import { resetContextEngineRuntimeQuarantineForTests } from "../../../context-engine/registry.test-support.js";
+import * as engineTest from "../../../context-engine/registry.test-support.js";
 import type { CallGatewayOptions } from "../../../gateway/call.js";
-import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
 import {
   claimAgentRunDelegatedAuthority,
   clearAgentRunContext,
@@ -25,8 +25,6 @@ import {
 import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
 import { PluginRegistryInspectionResources } from "../../../plugins/registry-inspection-resources.js";
 import { retireInspectionInstances } from "../../../plugins/registry-inspection.test-support.js";
-// Subagent registry lifecycle tests cover completion, cleanup, announce retry,
-// detached task status, and resource retirement around child-run endings.
 import { bindGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import {
   getActiveGatewayRootWorkCount,
@@ -43,24 +41,22 @@ import {
   trackAsyncWork,
 } from "../../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import { getOpenClawStateWorkerOwner } from "../../../state/openclaw-state-worker-owner.js";
 import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
-import {
-  buildAnnounceIdFromChildRun,
-  buildAnnounceIdempotencyKey,
-} from "../../announce-idempotency.js";
 import {
   createCronCreatorAuthorityCapability,
   runWithCronCreatorAuthorityCapability,
 } from "../../cron-creator-authority-context.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../../runtime-plugins.js";
+import { createRequesterTranscriptWriter } from "../../test-helpers/requester-transcript-writer.test-support.js";
 import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
 import { createStructuredOutputTool } from "../../tools/structured-output-tool.js";
-import * as sessionEntryRuntime from "../announce/subagent-announce-delivery.runtime.js";
 import { readSubagentRunAnnounceResultUsing } from "../announce/subagent-announce-result.js";
 import {
+  captureRequesterContinuationCaller,
   consumeRequesterCronAuthorityAdmission,
   revokeRequesterCronAuthority,
-  withRequesterCronAuthority,
 } from "../requester-cron-authority.js";
 import { SUBAGENT_KILL_TASK_ERROR } from "./subagent-control.types.js";
 import { loadPendingFinalDeliveryPayload } from "./subagent-delivery-state.js";
@@ -69,19 +65,20 @@ import {
   SUBAGENT_ENDED_REASON_ERROR,
   SUBAGENT_ENDED_REASON_KILLED,
 } from "./subagent-lifecycle-events.js";
-import { shouldSuppressSubagentRecoverySessionEffects } from "./subagent-recovery-state.js";
 import { createSubagentRegistryCompletionRuntime } from "./subagent-registry-completion-runtime.js";
 import { resolveSubagentKillTargetState } from "./subagent-registry-completion.js";
 import { createSubagentRegistryContextCleanup } from "./subagent-registry-context-cleanup.js";
-import { resetSubagentRegistryRuntimeLoadersForTests } from "./subagent-registry-deps.js";
 import { registerRequesterDatabaseAdmissionTests } from "./subagent-registry-lifecycle-admission.test-support.js";
 import {
+  registerCleanupBurstAuthorityTest,
   registerDetachedCleanupAuthorityTest,
   registerDeliveryRetryOwnerTests,
   registerDirectSessionCleanupAuthorityTests,
 } from "./subagent-registry-lifecycle-cleanup.test-support.js";
 import {
-  mockBlockedCompletionDeliveryOwner,
+  mockHistoryCompletionSettlementOwner,
+  makeSubagentCompletion,
+  makeKilledSubagentCompletion,
   registerPrivateCompletionSettlementTests,
   registerRequesterSettleRetirementTests,
   registerNativeCompletionAuthorityTest,
@@ -94,7 +91,12 @@ import {
   type LifecycleFixtureWrite,
   type RunEntryOverrides,
 } from "./subagent-registry-lifecycle-controller.test-support.js";
+import {
+  buildExpectedAnnounceIdempotencyKey,
+  registerDeliveryMirrorCases,
+} from "./subagent-registry-lifecycle-delivery-mirror.test-support.js";
 import { registerLifecycleDeliveryReceiptCases } from "./subagent-registry-lifecycle-delivery.test-support.js";
+import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
 import type {
   SubagentLifecycleController,
   SubagentLifecycleOptions,
@@ -107,9 +109,12 @@ import {
   markRequesterTurnYieldedWithAuthority,
 } from "./subagent-registry-requester-yield.test-support.js";
 import { markSubagentRunPausedAfterYield } from "./subagent-registry-run-pause.js";
+import { loadSubagentRegistryFromSqlite } from "./subagent-registry-state.fixture.test-support.js";
 import { registerTerminalStateSignalAuthorityTests } from "./subagent-registry-terminal-state.test-support.js";
 import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { holdLiveRequesterTurns } from "./subagent-requester-turn-liveness.test-support.js";
+import { shouldSuppressSubagentSessionEffects } from "./subagent-session-effects-policy.js";
 
 type LifecycleControllerParams = SubagentLifecycleOptions;
 type LifecycleController = SubagentLifecycleController;
@@ -120,16 +125,47 @@ type SubagentCompletionParams = Parameters<LifecycleController["completeSubagent
 type AnnounceFlowOutcome = Awaited<
   ReturnType<LifecycleControllerParams["runSubagentAnnounceFlow"]>
 >;
-type RestartRecoveryReceipt = NonNullable<SubagentRunRecord["execution"]["restartRecovery"]>;
 
 vi.mock("../../../config/config.js", { spy: true });
 vi.mock("../../../context-engine/init.js", () => ({ ensureContextEnginesInitialized: vi.fn() }));
-vi.mock("../../runtime-plugins.js", () => ({
-  loadAgentRuntimePluginRegistryHandle: vi.fn<typeof loadAgentRuntimePluginRegistryHandle>(),
-}));
+// mock-isolation: Lifecycle fixtures supply their own registries without loading installed plugins.
+vi.mock("../../runtime-plugins.js", () => import("../../runtime-plugins.test-support.js"));
 
-describe("subagent recovery session-effect ownership", () => {
-  it("does not treat an ordinary run generation as a recovery suppression receipt", () => {
+beforeEach(() => {
+  setRuntimeConfigSnapshot({});
+});
+
+afterEach(() => {
+  clearRuntimeConfigSnapshot();
+});
+
+function seedResidentLifecycleRun(entry: SubagentRunRecord) {
+  const previous = subagentRuns.get(entry.runId);
+  subagentRuns.set(entry.runId, entry);
+  return () => {
+    if (previous) {
+      subagentRuns.set(entry.runId, previous);
+    } else {
+      subagentRuns.delete(entry.runId);
+    }
+  };
+}
+
+function createPendingYieldedHandoffRun() {
+  return createRunEntry({
+    endedAt: 4_000,
+    expectsCompletionMessage: true,
+    requesterSettleWake: {
+      status: "pending",
+      attemptCount: 0,
+      requesterYieldBatch: true,
+      rearmGeneration: 1,
+    },
+  });
+}
+
+describe("subagent session-effect ownership", () => {
+  it("does not suppress session effects solely for an ordinary run generation", () => {
     const entry = createRunEntry({
       execution: {
         status: "terminal",
@@ -138,7 +174,7 @@ describe("subagent recovery session-effect ownership", () => {
       },
     });
 
-    expect(shouldSuppressSubagentRecoverySessionEffects(entry)).toBe(false);
+    expect(shouldSuppressSubagentSessionEffects(entry)).toBe(false);
   });
 });
 
@@ -147,9 +183,8 @@ function waitForLifecycleState<T>(assertion: () => T | Promise<T>): Promise<T> {
 }
 
 const completionDeliveryMocks = vi.hoisted(() => ({
-  blockSubagentCompletionDelivery: vi.fn(),
-  settleRequesterCompletionBatch: vi.fn(),
-  mutateRequesterSettleWakeBatch: vi.fn(),
+  settleSubagentCompletionInHistory: vi.fn(),
+  mutateRequesterCompletionBatch: vi.fn(),
   ownersByEntry: new Map<object, Pick<SubagentLifecycleOptions, "runs">>(),
 }));
 
@@ -160,7 +195,6 @@ const gatewayMocks = vi.hoisted(() => ({
 const helperMocks = vi.hoisted(() => ({
   persistSubagentSessionTiming: vi.fn(async () => {}),
   safeRemoveAttachmentsDir: vi.fn(async () => {}),
-  logAnnounceGiveUp: vi.fn(),
 }));
 
 const runtimeMocks = vi.hoisted(() => ({
@@ -185,21 +219,12 @@ const internalSessionEffectsMocks = vi.hoisted(() => ({
   removeInternalSessionEffectsSession: vi.fn(async () => {}),
 }));
 
-vi.mock("../announce/subagent-announce-delivery.runtime.js", { spy: true });
-const nativeSessionEntryRuntime = await vi.importActual<typeof sessionEntryRuntime>(
-  "../announce/subagent-announce-delivery.runtime.js",
-);
-const sessionEntryReadMocks = {
-  loadSessionEntryByKey: vi.mocked(sessionEntryRuntime.loadSessionEntryByKey),
-};
-
 vi.mock("../completion/subagent-completion-admission.store.js", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("../completion/subagent-completion-admission.store.js")
   >()),
-  blockSubagentCompletionDelivery: completionDeliveryMocks.blockSubagentCompletionDelivery,
-  settleRequesterCompletionBatch: completionDeliveryMocks.settleRequesterCompletionBatch,
-  mutateRequesterSettleWakeBatch: completionDeliveryMocks.mutateRequesterSettleWakeBatch,
+  settleSubagentCompletionInHistory: completionDeliveryMocks.settleSubagentCompletionInHistory,
+  mutateRequesterCompletionBatch: completionDeliveryMocks.mutateRequesterCompletionBatch,
 }));
 
 vi.mock("../../../sessions/session-lifecycle-events.js", async (importOriginal) => ({
@@ -212,8 +237,9 @@ vi.mock("../../../browser-lifecycle-cleanup.js", () => ({
     browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd,
 }));
 
+// mock-isolation: Keep process-wide MCP runtime ownership outside lifecycle fixtures.
 vi.mock("../../agent-bundle-mcp-tools.js", () => ({
-  retireSessionMcpRuntimeForSessionKey: bundleMcpRuntimeMocks.retireSessionMcpRuntimeForSessionKey,
+  retireSessionMcpRuntime: bundleMcpRuntimeMocks.retireSessionMcpRuntimeForSessionKey,
 }));
 
 vi.mock("../../internal-session-effects.js", () => ({
@@ -227,23 +253,20 @@ vi.mock("../../../runtime.js", () => ({
   },
 }));
 
+// mock-isolation: Lifecycle cases decide each announce outcome without running real delivery.
 vi.mock("../announce/subagent-announce.js", () => ({
   captureSubagentCompletionReply: vi.fn(async () => undefined),
-  runSubagentAnnounceFlow: vi.fn(async () => "retryable" as const),
+  runSubagentAnnounceFlow: vi.fn(async () => "undelivered" as const),
 }));
 
-vi.mock("./subagent-registry-cleanup.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./subagent-registry-cleanup.js")>()),
-  resolveDeferredCleanupDecision: () => ({ kind: "give-up", reason: "expiry" }),
-}));
-
+// mock-isolation: Lifecycle cases control retry timing, persistence, and attachment cleanup without touching real session files.
 vi.mock("./subagent-registry-helpers.js", () => ({
   ANNOUNCE_COMPLETION_HARD_EXPIRY_MS: 30 * 60_000,
-  ANNOUNCE_EXPIRY_MS: 5 * 60_000,
+  GATEWAY_ADMISSION_RETRY_DELAY_MS: 1_000,
   MIN_ANNOUNCE_RETRY_DELAY_MS: 1_000,
   PROVISIONAL_KILL_RECONCILIATION_MS: 5 * 60_000,
+  SESSION_DELIVERY_DEADLINE_MS: 30 * 60_000,
   capFrozenResultText: (text: string) => text.trim(),
-  logAnnounceGiveUp: helperMocks.logAnnounceGiveUp,
   persistSubagentSessionTiming: helperMocks.persistSubagentSessionTiming,
   resolveAnnounceRetryDelayMs: (retryCount: number) =>
     Math.min(1_000 * 2 ** Math.max(0, retryCount - 1), 8_000),
@@ -297,18 +320,6 @@ function makeProvisionalKilledRunEntry(overrides: RunEntryOverrides = {}): Subag
   });
 }
 
-function makeRestartRecoveryReceipt(
-  overrides: Partial<RestartRecoveryReceipt> = {},
-): RestartRecoveryReceipt {
-  return {
-    sessionId: "session-id",
-    sessionMarker: "session-id:1",
-    idempotencyKey: "recovery-run",
-    phase: "accepted",
-    ...overrides,
-  };
-}
-
 function makeRunModeCleanupEntry(
   transcriptSessionId: string,
   overrides: RunModeCleanupEntryOverrides = {},
@@ -331,52 +342,6 @@ function makeRunModeCleanupEntry(
       ...execution,
     },
   });
-}
-
-function makeSubagentCompletion(
-  entry: SubagentRunRecord,
-  overrides: Omit<Partial<SubagentCompletionParams>, "runId"> = {},
-): SubagentCompletionParams {
-  return {
-    runId: entry.runId,
-    endedAt: 4_000,
-    outcome: { status: "ok" },
-    reason: SUBAGENT_ENDED_REASON_COMPLETE,
-    triggerCleanup: false,
-    ...overrides,
-  };
-}
-
-function makeKilledSubagentCompletion(
-  entry: SubagentRunRecord,
-  overrides: Omit<Partial<SubagentCompletionParams>, "runId"> = {},
-): SubagentCompletionParams {
-  return makeSubagentCompletion(entry, {
-    outcome: { status: "error", error: "agent run aborted" },
-    reason: SUBAGENT_ENDED_REASON_KILLED,
-    ...overrides,
-  });
-}
-
-function makeInterruptedSubagentCompletion(
-  entry: SubagentRunRecord,
-  overrides: Omit<Partial<SubagentCompletionParams>, "runId"> = {},
-): SubagentCompletionParams {
-  return makeSubagentCompletion(entry, {
-    outcome: { status: "error", error: "restart interrupted run" },
-    reason: SUBAGENT_ENDED_REASON_ERROR,
-    recoverInterrupted: true,
-    ...overrides,
-  });
-}
-
-function buildExpectedAnnounceIdempotencyKey(entry: SubagentRunRecord): string {
-  return buildAnnounceIdempotencyKey(
-    buildAnnounceIdFromChildRun({
-      childSessionKey: entry.childSessionKey,
-      childRunId: entry.runId,
-    }),
-  );
 }
 
 function createLifecycleController(params: Parameters<typeof createLifecycleControllerFixture>[0]) {
@@ -410,6 +375,13 @@ async function completeAndJoinCleanup(
   }
 }
 
+async function startFailedCleanup(controller: LifecycleController, entry: SubagentRunRecord) {
+  const join = observeRootWork();
+  expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+  await join();
+  expect(readLifecycleRun(entry).cleanupHandled).toBe(false);
+}
+
 function finishCleanup(
   controller: LifecycleController,
   entry: SubagentRunRecord,
@@ -422,6 +394,25 @@ function finishCleanup(
     completedAt: 5_000,
     ...overrides,
   });
+}
+
+function createSettleWakeController(
+  entry: SubagentRunRecord,
+  settleWake: LifecycleControllerParams["maybeWakeRequesterAfterAllChildrenSettled"],
+  runs?: Map<string, SubagentRunRecord>,
+) {
+  return createLifecycleController({
+    entry,
+    runs,
+    maybeWakeRequesterAfterAllChildrenSettled: settleWake,
+  });
+}
+
+function completeSettledEntry(params: RequesterSettleWakeParams) {
+  return params.completeBatch(
+    [params.settledEntry],
+    params.settledEntry.requesterSettleWake?.rearmGeneration,
+  );
 }
 
 function settleRequesterTurn(
@@ -437,77 +428,39 @@ function settleRequesterTurn(
   });
 }
 
-function createCaptureFixture(entry = createRunEntry()) {
+function createCaptureFixture(
+  entry: SubagentRunRecord,
+  options: Pick<
+    Parameters<typeof createLifecycleController>[0],
+    "runs" | "retireSupersededRun"
+  > = {},
+) {
   const captured = createDeferredCore<string>();
-  const captureSubagentCompletionReply = vi.fn(() => captured.promise);
-  const runs = new Map([[entry.runId, entry]]);
-  const controller = createLifecycleController({ entry, runs, captureSubagentCompletionReply });
-  return { entry, runs, captured, captureSubagentCompletionReply, controller };
-}
-
-async function runNoReplyMirrorScenario(params: {
-  timestamp: number;
-  text?: string;
-  idempotencyKey?: string;
-  idempotencyKeyForEntry?: (entry: SubagentRunRecord) => string;
-}): Promise<SubagentRunRecord> {
-  // A failed direct announce can still be mirrored from the requester history;
-  // the idempotency key prevents stale or unrelated assistant text from winning.
-  const entry = createRunEntry({
-    endedAt: 4_000,
-    expectsCompletionMessage: true,
-    retainAttachmentsOnKeep: true,
+  const started = createDeferredCore();
+  const captureSubagentCompletionReply = vi.fn(() => {
+    started.resolve();
+    return captured.promise;
   });
-  const text = params.text ?? "final completion reply";
-  const idempotencyKey =
-    params.idempotencyKeyForEntry?.(entry) ??
-    params.idempotencyKey ??
-    `${buildExpectedAnnounceIdempotencyKey(entry)}:internal-source-reply:0`;
-  const runSubagentAnnounceFlow = vi.fn<LifecycleControllerParams["runSubagentAnnounceFlow"]>(
-    async (announceParams) => {
-      await announceParams.onDeliveryResult?.({
-        delivered: false,
-        path: "direct",
-        error: "completion agent did not produce a visible reply",
-      });
-      return "retryable" as const;
-    },
-  );
-  gatewayMocks.callGateway.mockResolvedValueOnce({
-    messages: [
-      {
-        role: "assistant",
-        provider: "openclaw",
-        model: "delivery-mirror",
-        content: text,
-        timestamp: params.timestamp,
-        idempotencyKey,
-      },
-    ],
-  });
-
-  await createLifecycleController({
+  const controller = createLifecycleController({
     entry,
-    captureSubagentCompletionReply: vi.fn(async () => text),
-    beforeWrite: vi.fn(),
-    runSubagentAnnounceFlow,
-  }).completeSubagentRun(
-    makeSubagentCompletion(entry, {
-      triggerCleanup: true,
-      terminalReply: { disposition: "visible", text },
-    }),
-  );
-  return entry;
+    ...options,
+    captureSubagentCompletionReply,
+  });
+  const waitForCapture = (operation: Promise<void>) =>
+    awaitGateBeforeSettlement(started.promise, operation, "Completion capture did not start");
+  return { entry, controller, captured, captureSubagentCompletionReply, waitForCapture };
 }
 
 describe("subagent registry lifecycle hardening", () => {
+  const childSessionIdentity = {
+    sessionId: "child-session-id",
+    lifecycleRevision: "child-lifecycle-revision",
+  };
   beforeAll(() => {
-    // Session reads and retained generation checks must observe the same canonical row.
     sessionAccessor.replaceSessionEntrySync(
       { agentId: "main", sessionKey: "agent:main:subagent:child" },
       {
-        sessionId: "child-session-id",
-        lifecycleRevision: "child-lifecycle-revision",
+        ...childSessionIdentity,
         updatedAt: 1,
       },
     );
@@ -516,24 +469,19 @@ describe("subagent registry lifecycle hardening", () => {
   beforeEach(() => {
     resetGatewayWorkAdmission();
     vi.clearAllMocks();
-    mockBlockedCompletionDeliveryOwner(completionDeliveryMocks);
+    mockHistoryCompletionSettlementOwner(completionDeliveryMocks);
     gatewayMocks.callGateway.mockReset();
     gatewayMocks.callGateway.mockResolvedValue({});
     browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd.mockClear();
     bundleMcpRuntimeMocks.retireSessionMcpRuntimeForSessionKey.mockClear();
     bundleMcpRuntimeMocks.retireSessionMcpRuntimeForSessionKey.mockResolvedValue(true);
     internalSessionEffectsMocks.removeInternalSessionEffectsSession.mockClear();
-    sessionEntryReadMocks.loadSessionEntryByKey
-      .mockReset()
-      .mockImplementation(nativeSessionEntryRuntime.loadSessionEntryByKey);
   });
 
   it.each([
     { change: "identical", current: true },
     { change: "older equivalent", current: true },
     { change: "error", current: false },
-    { change: "timing", current: false },
-    { change: "reply", current: false },
   ] as const)(
     "keeps queued result authority correct after $change completion",
     async ({ change, current }) => {
@@ -544,20 +492,16 @@ describe("subagent registry lifecycle hardening", () => {
       const prepared = await readSubagentRunAnnounceResultUsing(readLifecycleRun(entry), {
         getRuntimeConfig: () => ({}),
         readSubagentRun: (id) => controller.options.runs.get(id),
-        resolveAgentIdFromSessionKey: () => "main",
         resolveSessionStorePathCore: () => "/unused",
-        readSubagentSessionEntry: () => undefined,
+        readSubagentSessionEntry: async () => undefined,
         findTranscriptEvent: async () => undefined,
         findSessionTranscriptArchiveEventReadOnly: async () => undefined,
       });
       expect(prepared.isCurrent()).toBe(true);
 
       await completeRun(controller, entry, {
-        terminalReply:
-          change === "reply"
-            ? { ...terminalReply, text: "corrected result" }
-            : { ...terminalReply },
-        endedAt: change === "older equivalent" ? 3_999 : change === "timing" ? 4_001 : 4_000,
+        terminalReply: { ...terminalReply },
+        endedAt: change === "older equivalent" ? 3_999 : 4_000,
         ...(change === "error"
           ? {
               outcome: { status: "error", error: "provider failed" },
@@ -569,33 +513,91 @@ describe("subagent registry lifecycle hardening", () => {
     },
   );
 
-  it("fails a required successful completion without producer reply evidence", async () => {
-    const entry = createRunEntry({ expectsCompletionMessage: true });
-    const captureSubagentCompletionReply = vi.fn(async () => "stale transcript reply");
-    const controller = createLifecycleController({ entry, captureSubagentCompletionReply });
+  describe.each([
+    {
+      name: "visible answer",
+      first: { disposition: "visible" as const, text: "first final" },
+      resultText: "first final",
+    },
+    {
+      name: "intentional silence",
+      first: { disposition: "silent" as const },
+      resultText: "NO_REPLY",
+    },
+    {
+      name: "empty reply",
+      first: { disposition: "empty" as const },
+      resultText: null,
+    },
+  ])("completion receipt ordering after $name", ({ first, resultText }) => {
+    it.each([
+      { order: "older", endedAt: 3_999, accepted: false },
+      { order: "equal-time", endedAt: 4_000, accepted: false },
+      { order: "newer", endedAt: 4_001, accepted: true },
+    ])("accepts only a newer correction ($order receipt)", async ({ endedAt, accepted }) => {
+      const entry = createRunEntry({ expectsCompletionMessage: true });
+      const controller = createLifecycleController({ entry });
+      const correction = { disposition: "visible", text: "corrected final" } as const;
+      await completeRun(controller, entry, { terminalReply: first, endedAt: 4_000 });
+      await completeRun(controller, entry, { terminalReply: correction, endedAt });
 
-    await completeRun(controller, entry, { terminalReply: undefined });
-
-    expect(readLifecycleRun(entry).endedReason).toBe(SUBAGENT_ENDED_REASON_ERROR);
-    expect(readLifecycleRun(entry).execution.outcome).toMatchObject({
-      status: "error",
-      error: "subagent run ended before producing a final reply",
+      const stored = readLifecycleRun(entry);
+      expect(stored.execution.endedAt).toBe(accepted ? 4_001 : 4_000);
+      expect(stored.completion).toMatchObject({
+        terminalReply: accepted ? correction : first,
+        resultText: accepted ? "corrected final" : resultText,
+      });
     });
-    expect(readLifecycleRun(entry).completion?.resultText).toBeNull();
-    expect(captureSubagentCompletionReply).not.toHaveBeenCalled();
   });
 
-  it("keeps reply-optional successful completion compatible without evidence", async () => {
-    const entry = createRunEntry({ expectsCompletionMessage: false });
-    const captureSubagentCompletionReply = vi.fn(async () => "legacy transcript reply");
-    const controller = createLifecycleController({ entry, captureSubagentCompletionReply });
+  it.each([3_999, 4_000])(
+    "accepts the first producer reply after terminal timing (%s)",
+    async (endedAt) => {
+      const entry = createRunEntry({ expectsCompletionMessage: true });
+      const controller = createLifecycleController({ entry });
+      const outcome = { status: "error", error: "provider failed" } as const;
+      const reason = SUBAGENT_ENDED_REASON_ERROR;
+      await completeRun(controller, entry, { outcome, reason, terminalReply: undefined });
+      const terminalReply = { disposition: "visible", text: "first producer reply" } as const;
+      await completeRun(controller, entry, { outcome, reason, endedAt, terminalReply });
 
-    await completeRun(controller, entry, { terminalReply: undefined });
+      expect(readLifecycleRun(entry).completion).toMatchObject({
+        terminalReply,
+        resultText: "first producer reply",
+      });
+    },
+  );
 
-    expect(readLifecycleRun(entry).endedReason).toBe(SUBAGENT_ENDED_REASON_COMPLETE);
-    expect(readLifecycleRun(entry).execution.outcome).toMatchObject({ status: "ok" });
-    expect(readLifecycleRun(entry).completion?.resultText).toBe("legacy transcript reply");
-  });
+  it.each([
+    { status: "ok", error: "subagent run ended before producing a final reply" },
+    { status: "error", error: "All models failed (2): timeout" },
+  ] as const)(
+    "rejects stale transcript text for required $status completion",
+    async ({ status, error }) => {
+      const entry = createRunEntry({ expectsCompletionMessage: true });
+      const captureSubagentCompletionReply = vi.fn(async () => "stale transcript reply");
+      const controller = createLifecycleController({ entry, captureSubagentCompletionReply });
+
+      await completeRun(controller, entry, {
+        terminalReply: undefined,
+        outcome: status === "ok" ? { status } : { status, error },
+      });
+
+      expect(readLifecycleRun(entry).endedReason).toBe(
+        status === "ok" ? SUBAGENT_ENDED_REASON_ERROR : SUBAGENT_ENDED_REASON_COMPLETE,
+      );
+      expect(readLifecycleRun(entry).execution.outcome).toMatchObject({
+        status: "error",
+        error,
+      });
+      expect(readLifecycleRun(entry).completion?.resultText).toBeNull();
+      expect(captureSubagentCompletionReply).not.toHaveBeenCalled();
+      expect(resolveSubagentKillTargetState(readLifecycleRun(entry))).toMatchObject({
+        state: "terminal",
+        task: { status: "failed", error },
+      });
+    },
+  );
 
   it.each([
     {
@@ -606,16 +608,24 @@ describe("subagent registry lifecycle hardening", () => {
       terminalReply: { disposition: "silent" } as const,
       resultText: "NO_REPLY",
     },
+    {
+      terminalReply: { disposition: "empty" } as const,
+      resultText: null,
+    },
   ])(
     "persists $terminalReply.disposition producer evidence without transcript inference",
     async ({ terminalReply, resultText }) => {
       const entry = createRunEntry({ expectsCompletionMessage: true });
       const captureSubagentCompletionReply = vi.fn(async () => "stale transcript reply");
       const runSubagentAnnounceFlow = vi.fn(async () => "delivered" as const);
+      const maybeWakeRequesterAfterAllChildrenSettled = vi.fn(async () => false);
       const controller = createLifecycleController({
         entry,
         captureSubagentCompletionReply,
         runSubagentAnnounceFlow,
+        ...(terminalReply.disposition === "empty"
+          ? { maybeWakeRequesterAfterAllChildrenSettled }
+          : {}),
       });
 
       await completeAndJoinCleanup(controller, entry, {
@@ -624,95 +634,32 @@ describe("subagent registry lifecycle hardening", () => {
       });
 
       expect(captureSubagentCompletionReply).not.toHaveBeenCalled();
-      expect(readLifecycleRun(entry).completion).toMatchObject({ terminalReply, resultText });
-      expect(runSubagentAnnounceFlow).toHaveBeenCalledWith(
-        expect.objectContaining({ terminalReply }),
-      );
+      expect(readLifecycleRun(entry).completion?.resultText).toBeUndefined();
+      expect(loadSubagentRegistryFromSqlite().get(entry.runId)?.completion).toMatchObject({
+        terminalReply,
+        resultText,
+      });
+      if (terminalReply.disposition === "empty") {
+        expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
+        expect(runSubagentAnnounceFlow).not.toHaveBeenCalled();
+        expect(maybeWakeRequesterAfterAllChildrenSettled).not.toHaveBeenCalled();
+        expect(readLifecycleRun(entry).execution.outcome).toMatchObject({ status: "ok" });
+        expect(readLifecycleRun(entry).requesterSettleWake).toBeUndefined();
+        expect(readLifecycleRun(entry).delivery).toMatchObject({
+          status: "not_required",
+        });
+        expect(readLifecycleRun(entry).suppressCompletionDelivery).toBeUndefined();
+        expect(resolveSubagentKillTargetState(readLifecycleRun(entry))).toMatchObject({
+          state: "terminal",
+          task: { status: "succeeded" },
+        });
+      } else {
+        expect(runSubagentAnnounceFlow).toHaveBeenCalledWith(
+          expect.objectContaining({ terminalReply }),
+        );
+      }
     },
   );
-
-  it("records explicit empty success as intentional non-delivery at the lifecycle owner", async () => {
-    const entry = createRunEntry({ expectsCompletionMessage: true });
-    const captureSubagentCompletionReply = vi.fn(async () => "stale transcript reply");
-    const runSubagentAnnounceFlow = vi.fn(async () => "delivered" as const);
-    const maybeWakeRequesterAfterAllChildrenSettled = vi.fn(async () => false);
-    const controller = createLifecycleController({
-      entry,
-      captureSubagentCompletionReply,
-      runSubagentAnnounceFlow,
-      maybeWakeRequesterAfterAllChildrenSettled,
-    });
-
-    await completeRun(controller, entry, {
-      triggerCleanup: true,
-      terminalReply: { disposition: "empty" },
-    });
-    await waitForLifecycleState(() =>
-      expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number"),
-    );
-
-    expect(captureSubagentCompletionReply).not.toHaveBeenCalled();
-    expect(runSubagentAnnounceFlow).not.toHaveBeenCalled();
-    expect(maybeWakeRequesterAfterAllChildrenSettled).not.toHaveBeenCalled();
-    expect(readLifecycleRun(entry).execution.outcome).toMatchObject({ status: "ok" });
-    expect(readLifecycleRun(entry).completion).toMatchObject({
-      terminalReply: { disposition: "empty" },
-      resultText: null,
-    });
-    expect(readLifecycleRun(entry).requesterSettleWake).toBeUndefined();
-    expect(readLifecycleRun(entry).delivery).toMatchObject({
-      status: "not_required",
-      disposition: "intentional_non_delivery",
-    });
-    expect(readLifecycleRun(entry).suppressCompletionDelivery).toBeUndefined();
-    expect(resolveSubagentKillTargetState(readLifecycleRun(entry))).toMatchObject({
-      state: "terminal",
-      task: { status: "succeeded" },
-    });
-  });
-
-  it("keeps message-tool-required missing output on the requester delivery path", async () => {
-    const entry = createRunEntry({ expectsCompletionMessage: true });
-    const receiptCommitted = createDeferredCore();
-    const runSubagentAnnounceFlow: LifecycleControllerParams["runSubagentAnnounceFlow"] = vi.fn(
-      async (announceParams) => {
-        try {
-          await announceParams.onDeliveryResult?.({
-            delivered: false,
-            path: "direct",
-            reason: "message_tool_delivery_missing",
-            error: "completion agent did not use the message tool",
-          });
-          receiptCommitted.resolve();
-        } catch (error) {
-          receiptCommitted.reject(error);
-          throw error;
-        }
-        return "retryable" as const;
-      },
-    );
-    const controller = createLifecycleController({ entry, runSubagentAnnounceFlow });
-
-    await completeRun(controller, entry, {
-      endedAt: Date.now(),
-      triggerCleanup: true,
-      terminalReply: { disposition: "empty", code: "message-tool-not-called" },
-    });
-    await receiptCommitted.promise;
-
-    expect(runSubagentAnnounceFlow).toHaveBeenCalledWith(
-      expect.objectContaining({
-        terminalReply: { disposition: "empty", code: "message-tool-not-called" },
-      }),
-    );
-    expect(readLifecycleRun(entry).suppressCompletionDelivery).toBeUndefined();
-    expect(readLifecycleRun(entry).delivery).toMatchObject({
-      disposition: "retryable",
-      lastError: expect.stringContaining("message tool"),
-    });
-    expect(readLifecycleRun(entry).delivery?.status).not.toBe("not_required");
-    expect(readLifecycleRun(entry).cleanupCompletedAt).toBeUndefined();
-  });
 
   it.each([
     { label: "bound", hasOwner: true },
@@ -730,15 +677,7 @@ describe("subagent registry lifecycle hardening", () => {
         runTimeoutSeconds?: number;
       }) => "delivered" as AnnounceFlowOutcome,
     );
-    const previous = subagentRuns.get(entry.runId);
-    subagentRuns.set(entry.runId, entry);
-    onTestFinished(() => {
-      if (previous) {
-        subagentRuns.set(entry.runId, previous);
-      } else {
-        subagentRuns.delete(entry.runId);
-      }
-    });
+    onTestFinished(seedResidentLifecycleRun(entry));
     const controller = createLifecycleController({
       entry,
       runs: subagentRuns,
@@ -770,231 +709,13 @@ describe("subagent registry lifecycle hardening", () => {
       runSubagentAnnounceFlow,
     });
 
-    await completeRun(controller, entry, { triggerCleanup: true });
-    await waitForLifecycleState(() => expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce());
+    await completeAndJoinCleanup(controller, entry, { triggerCleanup: true });
+    expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce();
 
     expect(runSubagentAnnounceFlow.mock.calls[0]?.[0]?.requesterAgentId).toBe("beta");
   });
 
-  it("merges late visible reply evidence into an already-terminal completion", async () => {
-    const entry = createRunEntry({ expectsCompletionMessage: true });
-    const captureSubagentCompletionReply = vi.fn(async () => "legacy fallback");
-    const controller = createLifecycleController({ entry, captureSubagentCompletionReply });
-
-    await completeRun(controller, entry, {
-      terminalReply: { disposition: "empty" },
-    });
-    await completeRun(controller, entry, {
-      endedAt: 4_001,
-      terminalReply: { disposition: "visible", text: "late authoritative reply" },
-    });
-
-    expect(readLifecycleRun(entry).completion).toMatchObject({
-      resultText: "late authoritative reply",
-      terminalReply: { disposition: "visible", text: "late authoritative reply" },
-    });
-    expect(captureSubagentCompletionReply).not.toHaveBeenCalled();
-  });
-
   registerDetachedCleanupAuthorityTest({ createRunEntry, createLifecycleController });
-
-  it("publishes a recovered terminal session status exactly once", async () => {
-    const entry = createRunEntry();
-    const emitSubagentProgressEndedForRun = vi.fn(async () => {});
-    const controller = createLifecycleController({ entry, emitSubagentProgressEndedForRun });
-    const completion = makeInterruptedSubagentCompletion(entry);
-
-    await controller.completeSubagentRun(completion);
-    await controller.completeSubagentRun(completion);
-
-    expect(lifecycleEventMocks.emitSessionLifecycleEvent).toHaveBeenCalledExactlyOnceWith({
-      sessionKey: entry.childSessionKey,
-      reason: "subagent-status",
-      parentSessionKey: entry.requesterSessionKey,
-      label: entry.label,
-    });
-    expect(emitSubagentProgressEndedForRun).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ runId: entry.runId, childSessionKey: entry.childSessionKey }),
-    );
-  });
-
-  it("does not publish recovered terminal events for an ordinary completion", async () => {
-    const outcome = {
-      status: "error" as const,
-      error: "restart interrupted run",
-      startedAt: 2_000,
-      endedAt: 4_000,
-      elapsedMs: 2_000,
-    };
-    const entry = createRunEntry({
-      endedReason: SUBAGENT_ENDED_REASON_ERROR,
-      terminalOwner: "interrupted-recovery",
-      execution: {
-        status: "terminal",
-        startedAt: 2_000,
-        endedAt: 4_000,
-        outcome,
-      },
-      completion: { required: false, resultText: null, capturedAt: 4_000 },
-    });
-    const emitSubagentProgressEndedForRun = vi.fn(async () => {});
-    const controller = createLifecycleController({ entry, emitSubagentProgressEndedForRun });
-
-    await completeRun(controller, entry, {
-      outcome: { status: "error", error: "restart interrupted run" },
-      reason: SUBAGENT_ENDED_REASON_ERROR,
-    });
-
-    expect(lifecycleEventMocks.emitSessionLifecycleEvent).not.toHaveBeenCalled();
-    expect(emitSubagentProgressEndedForRun).not.toHaveBeenCalled();
-  });
-
-  it("retains a retired accepted receipt until terminal cleanup completes", async () => {
-    const entry = createRunEntry({
-      execution: {
-        status: "running",
-        startedAt: 2_000,
-        restartRecovery: makeRestartRecoveryReceipt({
-          lifecycleGeneration: "retired-generation",
-        }),
-      },
-    });
-    const beforeWrite = vi.fn();
-    const controller = createLifecycleController({ entry, beforeWrite });
-
-    await controller.completeSubagentRun(
-      makeInterruptedSubagentCompletion(entry, {
-        outcome: { status: "error", error: "exact recovery session was lost" },
-        suppressSessionEffects: true,
-      }),
-    );
-
-    expect(readLifecycleRun(entry)).toMatchObject({
-      terminalOwner: "interrupted-recovery",
-      execution: {
-        status: "terminal",
-        endedAt: 4_000,
-        restartRecovery: expect.objectContaining({
-          phase: "accepted",
-          lifecycleGeneration: "retired-generation",
-        }),
-        suppressSessionEffects: true,
-      },
-    });
-  });
-
-  it("keeps retired recovery cleanup away from the newer child lifecycle", async () => {
-    const entry = createRunEntry({
-      cleanup: "delete",
-      expectsCompletionMessage: false,
-      execution: {
-        status: "interrupted",
-        startedAt: 2_000,
-        restartRecovery: makeRestartRecoveryReceipt({
-          lifecycleGeneration: "retired-generation",
-        }),
-      },
-    });
-    const runs = new Map([[entry.runId, entry]]);
-    const emitSubagentEndedHookForRun = vi.fn(async () => {});
-    const notifyContextEngineSubagentEnded = vi.fn(async () => {});
-    let recovered: SubagentRunRecord | undefined;
-    const controller = createLifecycleController({
-      entry,
-      runs,
-      beforeWrite: ({ postimages }) => {
-        const value = postimages.get(entry.runId);
-        if (value) {
-          recovered = value;
-        }
-      },
-      emitSubagentEndedHookForRun,
-      notifyContextEngineSubagentEnded,
-      shouldEmitEndedHookForRun: () => true,
-    });
-
-    await controller.completeSubagentRun(
-      makeInterruptedSubagentCompletion(entry, {
-        outcome: { status: "error", error: "retired Gateway lifecycle" },
-        triggerCleanup: true,
-      }),
-    );
-    await waitForLifecycleState(() => expect(runs.has(entry.runId)).toBe(false));
-
-    expect(
-      browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd,
-    ).not.toHaveBeenCalled();
-    expect(bundleMcpRuntimeMocks.retireSessionMcpRuntimeForSessionKey).not.toHaveBeenCalled();
-    expect(gatewayMocks.callGateway).not.toHaveBeenCalled();
-    expect(lifecycleEventMocks.emitSessionLifecycleEvent).not.toHaveBeenCalled();
-    expect(emitSubagentEndedHookForRun).not.toHaveBeenCalled();
-    expect(notifyContextEngineSubagentEnded).not.toHaveBeenCalled();
-    expect(recovered?.execution.suppressSessionEffects).toBe(true);
-    if (!recovered) {
-      throw new Error("expected committed recovery before retirement");
-    }
-    await completeRun(controller, entry, { endedAt: 4_001, triggerCleanup: true });
-    expect(
-      markSubagentRunPausedAfterYield({
-        entry: structuredClone(recovered),
-        endedAt: 4_002,
-      }),
-    ).toBe(false);
-    expect(runs.has(entry.runId)).toBe(false);
-    expect(
-      browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd,
-    ).not.toHaveBeenCalled();
-    expect(bundleMcpRuntimeMocks.retireSessionMcpRuntimeForSessionKey).not.toHaveBeenCalled();
-    expect(gatewayMocks.callGateway).not.toHaveBeenCalled();
-    expect(lifecycleEventMocks.emitSessionLifecycleEvent).not.toHaveBeenCalled();
-    expect(emitSubagentEndedHookForRun).not.toHaveBeenCalled();
-    expect(notifyContextEngineSubagentEnded).not.toHaveBeenCalled();
-  });
-
-  it.each([true, false])(
-    "reconciles a restored kill with current lifecycle authority=%s",
-    async (owned) => {
-      const error = owned ? "killed" : "legacy killed";
-      const entry = createRunEntry({
-        endedAt: 4_000,
-        endedReason: SUBAGENT_ENDED_REASON_ERROR,
-        outcome: { status: "error", error: "restart interrupted run" },
-        terminalOwner: "interrupted-recovery",
-        killIntent: {
-          requestedAt: 4_001,
-          reason: error,
-          sessionId: "session-id",
-          ...(owned ? { lifecycleGeneration: getAgentEventLifecycleGeneration() } : {}),
-        },
-        execution: {
-          status: "terminal",
-          startedAt: 2_000,
-          endedAt: 4_000,
-          outcome: { status: "error", error: "restart interrupted run" },
-          restartRecovery: makeRestartRecoveryReceipt(),
-        },
-      });
-      const controller = createLifecycleController({ entry });
-      await controller.completeSubagentRun(
-        makeKilledSubagentCompletion(entry, {
-          endedAt: 4_001,
-          outcome: { status: "error", error },
-        }),
-      );
-
-      expect(readLifecycleRun(entry)).toMatchObject({
-        endedReason: SUBAGENT_ENDED_REASON_KILLED,
-        killIntent: undefined,
-        killReconciliation: { killedAt: 4_001, taskCancellationAccepted: owned ? true : undefined },
-        execution: {
-          status: "terminal",
-          endedAt: 4_001,
-          restartRecovery: owned ? undefined : expect.objectContaining({ phase: "accepted" }),
-          suppressSessionEffects: owned ? undefined : true,
-        },
-      });
-    },
-  );
 
   it("keeps a natural completion that predates the durable kill intent", async () => {
     const entry = createRunEntry({
@@ -1026,42 +747,55 @@ describe("subagent registry lifecycle hardening", () => {
 
   it("keeps task finalization, resource retirement, and announce cleanup root-admitted", async () => {
     const entry = createRunEntry({ expectsCompletionMessage: true });
-    const browserCleanup = createDeferredCore();
-    const announce = createDeferredCore<AnnounceFlowOutcome>();
+    const browserCleanup = createEnteredGate();
+    const announce = createEnteredGate();
     browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd.mockImplementationOnce(
-      () => browserCleanup.promise,
+      browserCleanup.wait,
     );
-    const runSubagentAnnounceFlow = vi.fn(() => announce.promise);
+    const runSubagentAnnounceFlow = vi.fn(async () => {
+      await announce.wait();
+      return "delivered" as const;
+    });
     const controller = createLifecycleController({ entry, runSubagentAnnounceFlow });
-
+    const join = observeRootWork();
     const completion = completeRun(controller, entry, {
       triggerCleanup: true,
       terminalReply: { disposition: "visible", text: "final completion reply" },
     });
-
-    await waitForLifecycleState(() =>
-      expect(
-        browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd,
-      ).toHaveBeenCalledOnce(),
-    );
-    expect(getActiveGatewayRootWorkCount()).toBe(1);
-
-    browserCleanup.resolve();
-    await waitForLifecycleState(() => expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce());
-    await completion;
-    expect(getActiveGatewayRootWorkCount()).toBe(1);
-
-    announce.resolve("delivered");
-    await waitForLifecycleState(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
-    expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
+    try {
+      await awaitGateBeforeSettlement(
+        browserCleanup.entered,
+        completion,
+        "Browser cleanup did not start",
+      );
+      expect(getActiveGatewayRootWorkCount()).toBe(1);
+      browserCleanup.release();
+      await announce.entered;
+      expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce();
+      await completion;
+      expect(getActiveGatewayRootWorkCount()).toBe(1);
+      announce.release();
+      await join();
+      expect(getActiveGatewayRootWorkCount()).toBe(0);
+      expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
+    } finally {
+      browserCleanup.release();
+      announce.release();
+      await completion;
+      await join();
+    }
   });
 
   it("settles an admitted subagent and its delivery behind a closed drain fence", async () => {
     const entry = createRunEntry({ expectsCompletionMessage: true });
-    const announce = createDeferredCore<AnnounceFlowOutcome>();
-    const runSubagentAnnounceFlow = vi.fn(() => announce.promise);
+    const announce = createEnteredGate();
+    const runSubagentAnnounceFlow = vi.fn(async () => {
+      await announce.wait();
+      return "delivered" as const;
+    });
     const controller = createLifecycleController({ entry, runSubagentAnnounceFlow });
     const finishRun = createDeferredCore();
+    const join = observeRootWork();
     const admittedRun = runWithGatewayIndependentRootWorkAdmission(async () => {
       await finishRun.promise;
       await completeRun(controller, entry, {
@@ -1075,60 +809,55 @@ describe("subagent registry lifecycle hardening", () => {
     try {
       expect(tryBeginGatewayRootWorkAdmission()).toBeNull();
       finishRun.resolve();
-      await waitForLifecycleState(() => expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce());
+      await announce.entered;
+      expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce();
       await admittedRun;
       expect(readLifecycleRun(entry).execution.status).toBe("terminal");
       expect(getActiveGatewayRootWorkCount()).toBe(1);
       expect(tryBeginGatewayRootWorkAdmission()).toBeNull();
 
-      announce.resolve("delivered");
-      await waitForLifecycleState(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+      announce.release();
+      await join();
+      expect(getActiveGatewayRootWorkCount()).toBe(0);
       expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
     } finally {
-      announce.resolve("delivered");
+      announce.release();
       finishRun.resolve();
       suspension?.release();
       await admittedRun;
+      await join();
     }
   });
 
   registerDirectSessionCleanupAuthorityTests({
     createRunEntry,
     createLifecycleController,
-    completeRun,
     gatewayMocks,
-    helperMocks,
     completeAndJoinCleanup,
-    sessionEntryReadMocks,
   });
 
   it("settles admitted cleanup and resource retirement during restart drain", async () => {
     const entry = createRunEntry({ expectsCompletionMessage: true });
-    const browserStarted = createDeferredCore();
-    const releaseBrowserCleanup = createDeferredCore();
+    const browserCleanupGate = createEnteredGate();
     browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd.mockImplementationOnce(
-      async () => {
-        browserStarted.resolve();
-        await releaseBrowserCleanup.promise;
-      },
+      browserCleanupGate.wait,
     );
     const runSubagentAnnounceFlow = vi.fn(async () => "delivered" as const);
     const controller = createLifecycleController({ entry, runSubagentAnnounceFlow });
     const completion = completeAndJoinCleanup(controller, entry, { triggerCleanup: true });
     try {
-      await browserStarted.promise;
+      await browserCleanupGate.entered;
       markGatewayRestartDraining();
       expect(tryBeginGatewayRootWorkAdmission()).toBeNull();
-      releaseBrowserCleanup.resolve();
+      browserCleanupGate.release();
       await completion;
       expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce();
       expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
       expect(bundleMcpRuntimeMocks.retireSessionMcpRuntimeForSessionKey).toHaveBeenCalled();
-      expect(controller.scheduledResumeTimers.size).toBe(0);
       expect(getActiveGatewayRootWorkCount()).toBe(0);
       expect(tryBeginGatewayRootWorkAdmission()).toBeNull();
     } finally {
-      releaseBrowserCleanup.resolve();
+      browserCleanupGate.release();
       await completion;
       resetGatewayWorkAdmission();
     }
@@ -1142,6 +871,7 @@ describe("subagent registry lifecycle hardening", () => {
   ])(
     "preserves cleanup $phase when another run settles (related=$related)",
     async ({ phase, related }) => {
+      await getOpenClawStateWorkerOwner().close();
       vi.useFakeTimers();
       const entry = createRunEntry({
         endedAt: Date.now() - 1_000,
@@ -1162,10 +892,7 @@ describe("subagent registry lifecycle hardening", () => {
       });
 
       try {
-        controller.startSubagentAnnounceCleanupFlow(entry);
-        await waitForLifecycleState(() =>
-          expect(readLifecycleRun(entry).cleanupHandled).toBe(false),
-        );
+        await startFailedCleanup(controller, entry);
         if (phase === "exhaustion") {
           for (let retry = 0; retry < 3; retry += 1) {
             await vi.runOnlyPendingTimersAsync();
@@ -1202,11 +929,149 @@ describe("subagent registry lifecycle hardening", () => {
         }
       } finally {
         helperMocks.safeRemoveAttachmentsDir.mockReset().mockResolvedValue(undefined);
-        controller.clearScheduledResumeTimers();
+        controller.clearRuntimeState();
         vi.useRealTimers();
       }
     },
   );
+
+  it("retries only the history settlement, also after a failed retry, once the requester's run ends", async () => {
+    vi.useFakeTimers();
+    const entry = createRunEntry({
+      endedAt: Date.now() - 1_000,
+      expectsCompletionMessage: true,
+      outcome: { status: "ok" },
+      endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+      delivery: { status: "pending", deadlineAt: Date.now() + 3_600_000 },
+      retainAttachmentsOnKeep: true,
+    });
+    const runs = new Map([[entry.runId, entry]]);
+    const settle = completionDeliveryMocks.settleSubagentCompletionInHistory;
+    settle
+      .mockResolvedValueOnce("requesterBusy")
+      .mockRejectedValueOnce(new Error("transcript append failed"));
+    const announce = vi.fn(async () => "undelivered" as const);
+    const controller = createLifecycleController({
+      entry,
+      runs,
+      runSubagentAnnounceFlow: announce,
+      resumeSubagentRun: (runId) => {
+        const current = runs.get(runId);
+        if (current) {
+          controller.startSubagentAnnounceCleanupFlow(current);
+        }
+      },
+    });
+    try {
+      const join = observeRootWork();
+      expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+      await join();
+      expect(settle).toHaveBeenCalledOnce();
+      expect(readLifecycleRun(entry).cleanupCompletedAt).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(settle).toHaveBeenCalledTimes(2);
+      expect(readLifecycleRun(entry).cleanupCompletedAt).toBeUndefined();
+      // The next retry timer is armed once the failed retry unwinds.
+      await vi.waitFor(
+        async () => {
+          await vi.advanceTimersByTimeAsync(1_000);
+          expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
+        },
+        { timeout: 10_000, interval: 50 },
+      );
+      expect(settle).toHaveBeenCalledTimes(3);
+      expect(announce).toHaveBeenCalledOnce();
+    } finally {
+      controller.clearRuntimeState();
+      vi.useRealTimers();
+    }
+  });
+
+  it("retires a pending history retry when Stop cancels its requester reply", async () => {
+    vi.useFakeTimers();
+    const entry = createRunEntry({
+      endedAt: Date.now() - 1_000,
+      expectsCompletionMessage: true,
+      outcome: { status: "ok" },
+      endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+      delivery: { status: "pending", deadlineAt: Date.now() + 3_600_000 },
+      retainAttachmentsOnKeep: true,
+      requesterSettleWake: { status: "pending", attemptCount: 0, rearmGeneration: 1 },
+    });
+    const settle = completionDeliveryMocks.settleSubagentCompletionInHistory;
+    settle.mockResolvedValueOnce("requesterBusy");
+    const controller = createLifecycleController({
+      entry,
+      runs: new Map([[entry.runId, entry]]),
+      runSubagentAnnounceFlow: vi.fn(async () => "undelivered" as const),
+    });
+    try {
+      const join = observeRootWork();
+      expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+      await join();
+      expect(settle).toHaveBeenCalledOnce();
+      await controller.retireSubagentObligations(readLifecycleRun(entry), () => {}, {
+        requesterNotified: true,
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(settle).toHaveBeenCalledOnce();
+      expect(readLifecycleRun(entry).delivery?.status).toBe("not_required");
+      expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
+    } finally {
+      controller.clearRuntimeState();
+      vi.useRealTimers();
+    }
+  });
+
+  it("finishes cleanup when a retried history settlement commits but cleanup fails", async () => {
+    vi.useFakeTimers();
+    const entry = createRunEntry({
+      endedAt: Date.now() - 1_000,
+      expectsCompletionMessage: true,
+      outcome: { status: "ok" },
+      endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+      delivery: { status: "pending", deadlineAt: Date.now() + 3_600_000 },
+      retainAttachmentsOnKeep: false,
+    });
+    const runs = new Map([[entry.runId, entry]]);
+    const settle = completionDeliveryMocks.settleSubagentCompletionInHistory;
+    // The fixture settlement commits the second call and returns false once delivered.
+    settle.mockResolvedValueOnce("requesterBusy");
+    const announce = vi.fn(async () => "undelivered" as const);
+    const controller = createLifecycleController({
+      entry,
+      runs,
+      runSubagentAnnounceFlow: announce,
+    });
+    const bookkeeping = vi
+      .spyOn(controller, "completeCleanupBookkeeping")
+      .mockRejectedValueOnce(new Error("cleanup bookkeeping failed"));
+    try {
+      const join = observeRootWork();
+      expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+      await join();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await waitForLifecycleState(() => expect(bookkeeping).toHaveBeenCalledOnce());
+      expect(readLifecycleRun(entry).delivery?.status).toBe("delivered");
+      expect(readLifecycleRun(entry).cleanupCompletedAt).toBeUndefined();
+      // The retry timer is armed once the failed cleanup unwinds.
+      await vi.waitFor(
+        async () => {
+          await vi.advanceTimersByTimeAsync(1_000);
+          expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
+        },
+        { timeout: 10_000, interval: 50 },
+      );
+      expect(settle).toHaveBeenCalledTimes(3);
+      expect(readLifecycleRun(entry).delivery?.status).toBe("delivered");
+      expect(bookkeeping).toHaveBeenCalledTimes(2);
+      expect(announce).toHaveBeenCalledOnce();
+    } finally {
+      bookkeeping.mockRestore();
+      controller.clearRuntimeState();
+      vi.useRealTimers();
+    }
+  });
 
   it("hands a failed cleanup retry to descendant settlement after a late empty final", async () => {
     vi.useFakeTimers();
@@ -1231,14 +1096,14 @@ describe("subagent registry lifecycle hardening", () => {
       [child.runId, child],
     ]);
     let pendingDescendants = 1;
-    completionDeliveryMocks.blockSubagentCompletionDelivery.mockRejectedValueOnce(
-      new Error("completion suspension transaction failed"),
+    completionDeliveryMocks.settleSubagentCompletionInHistory.mockRejectedValueOnce(
+      new Error("completion settlement transaction failed"),
     );
     const controller = createLifecycleController({
       entry,
       runs,
       countPendingDescendantRuns: async () => pendingDescendants,
-      runSubagentAnnounceFlow: vi.fn(async () => "retryable" as const),
+      runSubagentAnnounceFlow: vi.fn(async () => "undelivered" as const),
       resumeSubagentRun: (runId) => {
         const current = runs.get(runId);
         if (current) {
@@ -1248,9 +1113,8 @@ describe("subagent registry lifecycle hardening", () => {
     });
 
     try {
-      controller.startSubagentAnnounceCleanupFlow(entry);
-      await waitForLifecycleState(() => expect(readLifecycleRun(entry).cleanupHandled).toBe(false));
-      expect(completionDeliveryMocks.blockSubagentCompletionDelivery).toHaveBeenCalledOnce();
+      await startFailedCleanup(controller, entry);
+      expect(completionDeliveryMocks.settleSubagentCompletionInHistory).toHaveBeenCalledOnce();
       await completeRun(controller, entry, {
         endedAt: Date.now(),
         outcome: { status: "ok" },
@@ -1263,10 +1127,7 @@ describe("subagent registry lifecycle hardening", () => {
       await vi.advanceTimersByTimeAsync(1_000);
       expect(readLifecycleRun(entry).cleanupCompletedAt).toBeUndefined();
       pendingDescendants = 0;
-      await controller.completeCleanupBookkeeping({
-        runId: child.runId,
-        entry: child,
-        cleanup: "keep",
+      await finishCleanup(controller, child, {
         completedAt: Date.now(),
         preserveTranscript: true,
         skipRequesterSettleWake: true,
@@ -1275,7 +1136,7 @@ describe("subagent registry lifecycle hardening", () => {
         expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number"),
       );
     } finally {
-      controller.clearScheduledResumeTimers();
+      controller.clearRuntimeState();
       vi.useRealTimers();
     }
   });
@@ -1354,9 +1215,7 @@ describe("subagent registry lifecycle hardening", () => {
       const resumeSubagentRun = vi.fn();
       const controller = createLifecycleController({ entry: settled, runs, resumeSubagentRun });
 
-      await controller.completeCleanupBookkeeping({
-        runId: settled.runId,
-        entry: settled,
+      await finishCleanup(controller, settled, {
         cleanup: "delete",
         completedAt: Date.now(),
         preserveTranscript: true,
@@ -1367,6 +1226,134 @@ describe("subagent registry lifecycle hardening", () => {
       expect(resumeSubagentRun).toHaveBeenCalledExactlyOnceWith(ancestor.runId);
     },
   );
+
+  it("wakes a cleaned ancestor when its descendant settles without another requester wake", async () => {
+    const ancestor = createRunEntry({
+      runId: "settled-ancestor",
+      childSessionKey: "agent:main:subagent:ancestor",
+      requesterSessionKey: "global",
+      requesterAgentId: "main",
+      requesterStorePath: "/state/main/sessions.json",
+      endedAt: 4_000,
+      cleanupCompletedAt: 5_000,
+      requesterSettleWake: { status: "pending", attemptCount: 0 },
+    });
+    const descendant = createRunEntry({
+      runId: "settling-descendant",
+      childSessionKey: "agent:main:subagent:descendant",
+      requesterSessionKey: ancestor.childSessionKey,
+      requesterAgentId: "main",
+      endedAt: 6_000,
+      expectsCompletionMessage: false,
+    });
+    const foreignAgent = createRunEntry({
+      ...ancestor,
+      runId: "foreign-agent",
+      childSessionKey: "agent:research:subagent:foreign",
+      requesterAgentId: "research",
+    });
+    const foreignStore = createRunEntry({
+      ...ancestor,
+      runId: "foreign-store",
+      childSessionKey: "agent:main:subagent:foreign-store",
+      requesterStorePath: "/state/other/sessions.json",
+    });
+    const runs = new Map(
+      [ancestor, descendant, foreignAgent, foreignStore].map((entry) => [entry.runId, entry]),
+    );
+    const wake = vi.fn(async (params: RequesterSettleWakeParams) => {
+      if (wake.mock.calls.length === 1) {
+        params.onDescendantsPending?.();
+        return false;
+      }
+      await params.completeBatch([params.settledEntry]);
+      return true;
+    });
+    const resumeSubagentRun = vi.fn();
+    const controller = createLifecycleController({
+      entry: ancestor,
+      runs,
+      maybeWakeRequesterAfterAllChildrenSettled: wake,
+      resumeSubagentRun,
+    });
+    controller.resumeRequesterSettleWake(ancestor.runId, ancestor);
+    await waitForLifecycleState(() => {
+      expect(wake).toHaveBeenCalledTimes(1);
+      expect(getActiveGatewayRootWorkCount()).toBe(0);
+    });
+
+    await finishCleanup(controller, descendant, {
+      completedAt: 7_000,
+      preserveTranscript: true,
+      skipRequesterSettleWake: true,
+    });
+    await waitForLifecycleState(() => {
+      expect(wake).toHaveBeenCalledTimes(2);
+      expect(runs.get(ancestor.runId)?.requesterSettleWake).toBeUndefined();
+    });
+    expect(wake.mock.calls.map(([params]) => params.settledEntry.runId)).toEqual([
+      ancestor.runId,
+      ancestor.runId,
+    ]);
+    expect(resumeSubagentRun).not.toHaveBeenCalled();
+  });
+
+  it("arms the terminal descendant deadline before stalled cleanup finishes", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(10_000);
+    const ancestor = createRunEntry({
+      runId: "waiting-ancestor",
+      childSessionKey: "agent:main:subagent:ancestor",
+      endedAt: 4_000,
+      cleanupCompletedAt: 5_000,
+      requesterSettleWake: { status: "pending", attemptCount: 0 },
+    });
+    const descendant = createRunEntry({
+      runId: "running-descendant",
+      childSessionKey: "agent:main:subagent:descendant",
+      requesterSessionKey: ancestor.childSessionKey,
+      requesterAgentId: "main",
+      execution: { status: "running", startedAt: 6_000 },
+    });
+    const runs = new Map([ancestor, descendant].map((entry) => [entry.runId, entry]));
+    const timingGate = createEnteredGate();
+    helperMocks.persistSubagentSessionTiming.mockImplementationOnce(timingGate.wait);
+    const wake = vi.fn(async (params: RequesterSettleWakeParams) => {
+      const endedAt = runs.get(descendant.runId)?.execution.endedAt;
+      if (endedAt === undefined || Date.now() < endedAt + 300_000) {
+        params.onDescendantsPending?.(endedAt === undefined ? undefined : endedAt + 300_000);
+        return false;
+      }
+      await params.completeBatch([params.settledEntry]);
+      return true;
+    });
+    const controller = createLifecycleController({
+      entry: ancestor,
+      runs,
+      maybeWakeRequesterAfterAllChildrenSettled: wake,
+    });
+    let completion: Promise<void> | undefined;
+    try {
+      controller.resumeRequesterSettleWake(ancestor.runId, ancestor);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(wake).toHaveBeenCalledOnce();
+      completion = completeRun(controller, descendant, { endedAt: 10_000, triggerCleanup: false });
+      await timingGate.entered;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(
+        [...controller.waitingRequesterSettleWakes.values()].map(({ deadline }) => deadline),
+      ).toEqual([310_000]);
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(wake).toHaveBeenCalledTimes(3);
+      expect(runs.get(ancestor.runId)?.requesterSettleWake).toBeUndefined();
+      expect(runs.get(descendant.runId)?.cleanupCompletedAt).toBeUndefined();
+    } finally {
+      timingGate.release();
+      await completion;
+      controller.clearRuntimeState();
+      vi.useRealTimers();
+    }
+  });
 
   it("drops a failed-cleanup retry after a newer cleanup generation starts", async () => {
     vi.useFakeTimers();
@@ -1388,8 +1375,7 @@ describe("subagent registry lifecycle hardening", () => {
     const controller = createLifecycleController({ entry, resumeSubagentRun });
 
     try {
-      expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
-      await waitForLifecycleState(() => expect(readLifecycleRun(entry).cleanupHandled).toBe(false));
+      await startFailedCleanup(controller, entry);
       expect(vi.getTimerCount()).toBe(1);
 
       expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
@@ -1403,7 +1389,7 @@ describe("subagent registry lifecycle hardening", () => {
       );
     } finally {
       releaseNewCleanup?.();
-      controller.clearScheduledResumeTimers();
+      controller.clearRuntimeState();
       vi.useRealTimers();
     }
   });
@@ -1423,173 +1409,61 @@ describe("subagent registry lifecycle hardening", () => {
     lifecycleEventMocks,
   });
 
-  it.each(["ordinary", "interrupted"] as const)(
-    "restores the registry state when %s completion persistence fails",
-    async (source) => {
-      const entry = createRunEntry();
-      const original = structuredClone(entry);
-      const controller = createLifecycleController({
-        entry,
-        beforeWrite: () => {
-          throw new Error("registry store boom");
-        },
-      });
-
-      await expect(
-        controller.completeSubagentRun(
-          source === "interrupted"
-            ? makeInterruptedSubagentCompletion(entry)
-            : makeSubagentCompletion(entry),
-        ),
-      ).rejects.toThrow("registry store boom");
-      expect(readLifecycleRun(entry)).toEqual(original);
-    },
-  );
-
-  it.each(["interrupted", "killed"] as const)(
-    "keeps provider success canonical while a %s callback waits behind capture",
-    async (source) => {
-      const { entry, controller, captured, captureSubagentCompletionReply } = createCaptureFixture(
-        createRunEntry({ expectsCompletionMessage: source === "killed" ? false : undefined }),
-      );
-      const success = completeRun(controller, entry);
-      await waitForLifecycleState(() =>
-        expect(captureSubagentCompletionReply).toHaveBeenCalledOnce(),
-      );
-      const competing = controller.completeSubagentRun(
-        source === "interrupted"
-          ? makeInterruptedSubagentCompletion(entry, { endedAt: 4_001 })
-          : makeKilledSubagentCompletion(entry, { endedAt: 4_001 }),
-      );
-      const reply = source === "interrupted" ? "provider result" : "Canonical final reply.";
-      captured.resolve(reply);
-      await Promise.all([success, competing]);
-
-      expect(readLifecycleRun(entry)).toMatchObject({
-        endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
-        execution: { endedAt: 4_000, outcome: { status: "ok" } },
-        completion: { resultText: reply },
-      });
-      expect(readLifecycleRun(entry).terminalOwner).toBeUndefined();
-    },
-  );
-
-  it("persists interrupted recovery before task projection and rejects late provider or yield", async () => {
+  it("restores the registry state when completion persistence fails", async () => {
     const entry = createRunEntry();
-    const beforeWrite = vi.fn();
-    const controller = createLifecycleController({ entry, beforeWrite });
-    await controller.completeSubagentRun(makeInterruptedSubagentCompletion(entry));
-    const recovered = structuredClone(readLifecycleRun(entry));
-
-    await completeRun(controller, entry, { endedAt: 4_001 });
-
-    expect(
-      markSubagentRunPausedAfterYield({
-        entry: structuredClone(readLifecycleRun(entry)),
-        endedAt: 4_002,
-      }),
-    ).toBe(false);
-    expect(readLifecycleRun(entry)).toEqual(recovered);
-    expect(readLifecycleRun(entry)).toMatchObject({
-      endedReason: SUBAGENT_ENDED_REASON_ERROR,
-      terminalOwner: "interrupted-recovery",
-      execution: {
-        endedAt: 4_000,
-        outcome: { status: "error", error: "restart interrupted run" },
-      },
-      completion: { resultText: null, capturedAt: 4_000 },
-    });
-    expect(beforeWrite).toHaveBeenCalledOnce();
-  });
-
-  it.each([
-    ["provisional", { killReconciliation: { killedAt: 4_000 } }],
-    ["stable", {}],
-  ])("keeps %s killed state unchanged during interrupted recovery", async (_name, extra) => {
-    const entry = createRunEntry({
-      endedAt: 4_000,
-      endedReason: SUBAGENT_ENDED_REASON_KILLED,
-      outcome: { status: "error", error: "agent run aborted" },
-      suppressAnnounceReason: "killed",
-      ...extra,
-    });
     const original = structuredClone(entry);
-    const beforeWrite = vi.fn();
-    await createLifecycleController({ entry, beforeWrite }).completeSubagentRun(
-      makeInterruptedSubagentCompletion(entry, {
-        endedAt: 4_001,
-      }),
-    );
+    const controller = createLifecycleController({
+      entry,
+      beforeWrite: () => {
+        throw new Error("registry store boom");
+      },
+    });
 
+    await expect(controller.completeSubagentRun(makeSubagentCompletion(entry))).rejects.toThrow(
+      "registry store boom",
+    );
     expect(readLifecycleRun(entry)).toEqual(original);
-    expect(beforeWrite).not.toHaveBeenCalled();
   });
 
-  it("does not overwrite partial terminal evidence during interrupted recovery", async () => {
-    const terminalEvidence: RunEntryOverrides[] = [
-      { execution: { status: "terminal", endedAt: 4_000 } },
-      {
-        execution: {
-          status: "terminal",
-          outcome: { status: "error", error: "existing failure" },
-        },
-      },
-      { endedReason: SUBAGENT_ENDED_REASON_ERROR },
-      {
-        execution: {
-          status: "terminal",
-          endedAt: 4_000,
-          outcome: { status: "error", error: "existing failure" },
-        },
-        endedReason: SUBAGENT_ENDED_REASON_ERROR,
-      },
-    ];
-    for (const evidence of terminalEvidence) {
-      const entry = createRunEntry(evidence);
-      const original = structuredClone(entry);
-      const beforeWrite = vi.fn();
-      await createLifecycleController({ entry, beforeWrite }).completeSubagentRun(
-        makeInterruptedSubagentCompletion(entry, {
-          endedAt: 4_001,
+  it("keeps provider success canonical while a killed callback waits behind capture", async () => {
+    const { entry, controller, captured, captureSubagentCompletionReply, waitForCapture } =
+      createCaptureFixture(
+        createRunEntry({
+          expectsCompletionMessage: false,
+          execution: {
+            status: "running",
+            transcriptTarget: {
+              agentId: "main",
+              sessionId: "session-id",
+              sessionKey: "agent:main:subagent:child",
+              storePath: "/tmp/openclaw-agent.sqlite",
+            },
+          },
         }),
       );
-
-      expect(readLifecycleRun(entry)).toEqual(original);
-      expect(beforeWrite).not.toHaveBeenCalled();
-    }
-  });
-
-  it("drains exact interrupted terminal evidence after restart admission reopens", async () => {
-    const interruptedOutcome = {
-      status: "error" as const,
-      error: "restart interrupted run",
-      startedAt: 2_000,
-      endedAt: 4_000,
-      elapsedMs: 2_000,
-    };
-    const entry = createRunEntry({
-      endedReason: SUBAGENT_ENDED_REASON_ERROR,
-      execution: {
-        status: "terminal",
-        startedAt: 2_000,
-        endedAt: 4_000,
-        outcome: interruptedOutcome,
-      },
-    });
-    const beforeWrite = vi.fn();
-    await createLifecycleController({ entry, beforeWrite }).completeSubagentRun(
-      makeInterruptedSubagentCompletion(entry),
+    const success = completeRun(controller, entry, { terminalReply: undefined });
+    await waitForCapture(success);
+    expect(captureSubagentCompletionReply).toHaveBeenCalledOnce();
+    const competing = controller.completeSubagentRun(
+      makeKilledSubagentCompletion(entry, { endedAt: 4_001 }),
     );
+    const reply = "Canonical final reply.";
+    captured.resolve(reply);
+    await Promise.all([success, competing]);
 
     expect(readLifecycleRun(entry)).toMatchObject({
-      endedReason: SUBAGENT_ENDED_REASON_ERROR,
-      terminalOwner: "interrupted-recovery",
-      execution: {
-        status: "terminal",
-        endedAt: 4_000,
-        outcome: { status: "error", error: "restart interrupted run" },
-      },
+      endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+      execution: { endedAt: 4_000, outcome: { status: "ok" } },
+      completion: { resultText: reply },
     });
+  });
+
+  it("keeps an already-paused legacy yield idempotent", () => {
+    const entry = createRunEntry({ childSessionIdentity: undefined });
+    expect(markSubagentRunPausedAfterYield({ entry, endedAt: 4_000 })).toBe(true);
+    const paused = structuredClone(entry);
+    markSubagentRunPausedAfterYield({ entry, endedAt: 4_000 });
+    expect(entry).toEqual(paused);
   });
 
   it.each([undefined, "steer-restart"] as const)(
@@ -1635,6 +1509,10 @@ describe("subagent registry lifecycle hardening", () => {
         suppressAnnounceReason,
       });
       expect(readLifecycleRun(entry).killReconciliation).toBeUndefined();
+      expect(resolveSubagentKillTargetState(readLifecycleRun(entry))).toMatchObject({
+        state: "terminal",
+        task: { status: "timed_out" },
+      });
       expect(captureSubagentCompletionReply).toHaveBeenCalledWith(
         entry.childSessionKey,
         expect.objectContaining({ outcome }),
@@ -1654,18 +1532,16 @@ describe("subagent registry lifecycle hardening", () => {
         return "Earlier unbounded result.";
       });
     const controller = createLifecycleController({ entry, captureSubagentCompletionReply });
-    const warn = vi.fn();
+    using warn = vi.spyOn(subagentRegistryLog, "warn").mockImplementation(() => {});
     const runtime = createSubagentRegistryCompletionRuntime({
       runs: controller.options.runs,
       resumed: new Set(),
       retryTimers: new Set(),
       completeSubagentRun: controller.completeSubagentRun,
-      scheduleSweep: vi.fn(),
       resumeRun: vi.fn(),
-      warn,
     });
     const completion = runtime.completeSubagentRunWithRecovery(
-      makeSubagentCompletion(entry, { endedAt: 6_000 }),
+      makeSubagentCompletion(entry, { endedAt: 6_000, terminalReply: undefined }),
       "capture-fixture",
     );
     const settled = Promise.allSettled([completion]);
@@ -1686,35 +1562,6 @@ describe("subagent registry lifecycle hardening", () => {
       release.resolve();
       await settled;
     }
-  });
-
-  it("defers provisional killed publication when completion delivery is required", async () => {
-    const entry = createRunEntry({ expectsCompletionMessage: true });
-    const emitSubagentEndedHookForRun = vi.fn(async () => {});
-    const runSubagentAnnounceFlow = vi.fn(async () => "delivered" as const);
-    const controller = createLifecycleController({
-      entry,
-      shouldEmitEndedHookForRun: () => true,
-      emitSubagentEndedHookForRun,
-      runSubagentAnnounceFlow,
-    });
-
-    await controller.completeSubagentRun(
-      makeKilledSubagentCompletion(entry, {
-        triggerCleanup: true,
-      }),
-    );
-
-    expect(readLifecycleRun(entry)).toMatchObject({
-      endedReason: SUBAGENT_ENDED_REASON_KILLED,
-      suppressAnnounceReason: "killed",
-    });
-    expect(emitSubagentEndedHookForRun).not.toHaveBeenCalled();
-    expect(runSubagentAnnounceFlow).not.toHaveBeenCalled();
-    expect(resolveSubagentKillTargetState(readLifecycleRun(entry))).toMatchObject({
-      state: "terminal",
-      task: { error: SUBAGENT_KILL_TASK_ERROR },
-    });
   });
 
   it.each([
@@ -1760,7 +1607,7 @@ describe("subagent registry lifecycle hardening", () => {
       captureSubagentCompletionReply,
     });
 
-    await completeRun(controller, entry, { endedAt: 4_001 });
+    await completeRun(controller, entry, { endedAt: 4_001, terminalReply: undefined });
 
     expect(captureSubagentCompletionReply).not.toHaveBeenCalled();
     expect(readLifecycleRun(entry).completion).toMatchObject({
@@ -1768,117 +1615,6 @@ describe("subagent registry lifecycle hardening", () => {
       capturedAt: 4_000,
     });
     expect(readLifecycleRun(entry).archiveAtMs).toBe(5_000);
-  });
-
-  it("skips frozen-result refill for a sessions_yield-paused run", async () => {
-    const entry = createRunEntry({
-      expectsCompletionMessage: true,
-      endedAt: 4_000,
-      pauseReason: "sessions_yield",
-    });
-    const captureSubagentCompletionReply = vi.fn(async () => "text from the next turn");
-    const controller = createLifecycleController({ entry, captureSubagentCompletionReply });
-
-    expect(await controller.refreshFrozenResultFromSession(entry.childSessionKey)).toBe(false);
-
-    // The yield cleared this row's result on purpose. Whatever the session holds
-    // now belongs to the turn that runs next, so refreezing it would announce a
-    // stranger's output as the paused run's completion.
-    expect(captureSubagentCompletionReply).not.toHaveBeenCalled();
-    expect(readLifecycleRun(entry).completion?.resultText).toBeUndefined();
-  });
-
-  it("refreshes only the newest pending completion generation for a shared session", async () => {
-    const childSessionKey = "agent:main:subagent:shared-refresh";
-    const older = createRunEntry({
-      runId: "run-shared-refresh-old",
-      childSessionKey,
-      generation: 1,
-      createdAt: 1_000,
-      expectsCompletionMessage: true,
-      endedAt: 4_000,
-      outcome: { status: "ok" },
-      completion: {
-        required: true,
-        resultText: "older generation result",
-        capturedAt: 4_000,
-      },
-    });
-    const newer = createRunEntry({
-      runId: "run-shared-refresh-new",
-      childSessionKey,
-      generation: 2,
-      createdAt: 2_000,
-      expectsCompletionMessage: true,
-      endedAt: 5_000,
-      outcome: { status: "ok" },
-      completion: {
-        required: true,
-        resultText: "newer generation placeholder",
-        capturedAt: 5_000,
-      },
-    });
-    const olderBefore = structuredClone(older);
-    const persist = vi.fn();
-    const controller = createLifecycleController({
-      entry: newer,
-      runs: new Map([
-        [older.runId, older],
-        [newer.runId, newer],
-      ]),
-      beforeWrite: persist,
-      captureSubagentCompletionReply: vi.fn(async () => "latest session reply"),
-    });
-
-    expect(await controller.refreshFrozenResultFromSession(childSessionKey)).toBe(true);
-
-    expect(readLifecycleRun(older)).toEqual(olderBefore);
-    expect(readLifecycleRun(newer).completion).toMatchObject({
-      resultText: "latest session reply",
-      capturedAt: expect.any(Number),
-    });
-    expect(persist).toHaveBeenCalledOnce();
-    expect(persist).toHaveBeenCalledWith(expect.objectContaining({ runIds: [newer.runId] }));
-  });
-
-  it("rejects a frozen-result refresh when a newer generation registers during capture", async () => {
-    const childSessionKey = "agent:main:subagent:refresh-race";
-    const entry = createRunEntry({
-      runId: "run-refresh-race-old",
-      childSessionKey,
-      generation: 1,
-      expectsCompletionMessage: true,
-      endedAt: 4_000,
-      outcome: { status: "ok" },
-    });
-    const runs = new Map([[entry.runId, entry]]);
-    const captured = createDeferredCore<string>();
-    const captureSubagentCompletionReply = vi.fn(() => captured.promise);
-    const persist = vi.fn();
-    const controller = createLifecycleController({
-      entry,
-      runs,
-      beforeWrite: persist,
-      captureSubagentCompletionReply,
-    });
-
-    const refresh = controller.refreshFrozenResultFromSession(childSessionKey);
-    await waitForLifecycleState(() =>
-      expect(captureSubagentCompletionReply).toHaveBeenCalledOnce(),
-    );
-    const successor = createRunEntry({
-      runId: "run-refresh-race-new",
-      childSessionKey,
-      generation: 2,
-      createdAt: 2_000,
-    });
-    runs.set(successor.runId, successor);
-    captured.resolve("reply owned by the successor");
-
-    expect(await refresh).toBe(false);
-    expect(readLifecycleRun(entry).completion?.resultText).toBeUndefined();
-    expect(successor.completion?.resultText).toBeUndefined();
-    expect(persist).not.toHaveBeenCalled();
   });
 
   it.each(["error", "reply", "snapshot"] as const)(
@@ -1980,65 +1716,28 @@ describe("subagent registry lifecycle hardening", () => {
     },
   );
 
-  it("rejects a yield after direct delete cleanup has been dispatched", async () => {
-    const entry = createRunEntry({ cleanup: "delete", expectsCompletionMessage: false });
+  it("rejects a yield after direct delete cleanup has been dispatched", async ({ signal }) => {
+    const entry = createRunEntry({
+      cleanup: "delete",
+      expectsCompletionMessage: false,
+      childSessionIdentity: { ...childSessionIdentity },
+    });
     const runs = new Map([[entry.runId, entry]]);
-    let releaseDelete: (() => void) | undefined;
+    const dispatched = createDeferredCore();
+    const releaseDelete = createDeferredCore<Record<string, unknown>>();
     gatewayMocks.callGateway.mockImplementation((opts) => {
       if (opts.method !== "sessions.delete") {
         return Promise.resolve({});
       }
-      return new Promise<Record<string, unknown>>((resolve) => {
-        releaseDelete = () => resolve({});
-      });
+      dispatched.resolve();
+      return releaseDelete.promise;
     });
     const controller = createLifecycleController({ entry, runs });
 
-    await completeRun(controller, entry, { triggerCleanup: true });
-    await waitForLifecycleState(() =>
-      expect(readLifecycleRun(entry).deleteCleanupDispatchedAt).toBeTypeOf("number"),
-    );
-
-    expect(
-      markSubagentRunPausedAfterYield({
-        entry: structuredClone(readLifecycleRun(entry)),
-        endedAt: 4_001,
-      }),
-    ).toBe(false);
-    expect(getActiveGatewayRootWorkCount()).toBe(1);
-    expect(readLifecycleRun(entry).pauseReason).toBeUndefined();
-    expect(readLifecycleRun(entry).endedReason).toBe(SUBAGENT_ENDED_REASON_COMPLETE);
-
-    releaseDelete?.();
-    await waitForLifecycleState(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
-    expect(runs.has(entry.runId)).toBe(false);
-  });
-
-  it("rejects a yield after announce cleanup hands off delete dispatch", async () => {
-    const entry = createRunEntry({ cleanup: "delete", expectsCompletionMessage: true });
-    const runs = new Map([[entry.runId, entry]]);
-    const announceRelease = createDeferredCore<AnnounceFlowOutcome>();
-    const deleteHandoff = createDeferredCore<boolean | undefined>();
-    const runSubagentAnnounceFlow: LifecycleControllerParams["runSubagentAnnounceFlow"] = vi.fn(
-      async (announceParams) => {
-        try {
-          deleteHandoff.resolve(await announceParams.onBeforeDeleteChildSession?.());
-        } catch (error) {
-          deleteHandoff.reject(error);
-          throw error;
-        }
-        return await announceRelease.promise;
-      },
-    );
-    const controller = createLifecycleController({ entry, runs, runSubagentAnnounceFlow });
-
     const join = observeRootWork();
     try {
-      await completeRun(controller, entry, {
-        triggerCleanup: true,
-        terminalReply: { disposition: "visible", text: "final completion reply" },
-      });
-      expect(await deleteHandoff.promise).toBe(true);
+      await completeRun(controller, entry, { triggerCleanup: true });
+      await withinTest(dispatched.promise, signal);
       expect(readLifecycleRun(entry).deleteCleanupDispatchedAt).toBeTypeOf("number");
 
       expect(
@@ -2047,12 +1746,14 @@ describe("subagent registry lifecycle hardening", () => {
           endedAt: 4_001,
         }),
       ).toBe(false);
+      expect(getActiveGatewayRootWorkCount()).toBe(1);
       expect(readLifecycleRun(entry).pauseReason).toBeUndefined();
       expect(readLifecycleRun(entry).endedReason).toBe(SUBAGENT_ENDED_REASON_COMPLETE);
     } finally {
-      announceRelease.resolve("delivered");
+      releaseDelete.resolve({});
       await join();
     }
+    expect(getActiveGatewayRootWorkCount()).toBe(0);
     expect(runs.has(entry.runId)).toBe(false);
   });
 
@@ -2115,6 +1816,14 @@ describe("subagent registry lifecycle hardening", () => {
         });
         expect(await deleteHandoff.promise).toBe(true);
         expect(readLifecycleRun(entry).deleteCleanupDispatchedAt).toBeTypeOf("number");
+        expect(
+          markSubagentRunPausedAfterYield({
+            entry: structuredClone(readLifecycleRun(entry)),
+            endedAt: 4_001,
+          }),
+        ).toBe(false);
+        expect(readLifecycleRun(entry).pauseReason).toBeUndefined();
+        expect(readLifecycleRun(entry).endedReason).toBe(SUBAGENT_ENDED_REASON_COMPLETE);
 
         const deleteSnapshot = persistedSnapshots.find(
           (snapshot) => snapshot.deleteCleanupDispatchedAt !== undefined,
@@ -2145,25 +1854,26 @@ describe("subagent registry lifecycle hardening", () => {
     },
   );
 
-  it("does not hand off delete cleanup when the replay payload cannot be persisted", async () => {
+  it("does not hand off delete cleanup when the replay payload cannot be persisted", async ({
+    signal,
+  }) => {
     const entry = createRunEntry({ cleanup: "delete", expectsCompletionMessage: true });
     const runs = new Map([[entry.runId, entry]]);
     const beforeWrite = vi.fn();
     const attemptDelete = createDeferredCore();
     const deleteResult = createDeferredCore<boolean | undefined>();
-    let releaseAnnounce: ((outcome: AnnounceFlowOutcome) => void) | undefined;
+    const announceEntered = createDeferredCore();
+    const announceRelease = createDeferredCore<AnnounceFlowOutcome>();
     const runSubagentAnnounceFlow: LifecycleControllerParams["runSubagentAnnounceFlow"] = vi.fn(
       async (announceParams) => {
-        const outcome = new Promise<AnnounceFlowOutcome>((resolve) => {
-          releaseAnnounce = resolve;
-        });
+        announceEntered.resolve();
         await attemptDelete.promise;
         try {
           deleteResult.resolve(await announceParams.onBeforeDeleteChildSession?.());
         } catch (error) {
           deleteResult.reject(error);
         }
-        return outcome;
+        return announceRelease.promise;
       },
     );
     const controller = createLifecycleController({
@@ -2173,37 +1883,44 @@ describe("subagent registry lifecycle hardening", () => {
       runSubagentAnnounceFlow,
     });
 
-    await completeRun(controller, entry, {
-      triggerCleanup: true,
-      terminalReply: { disposition: "visible", text: "final completion reply" },
-    });
-    await waitForLifecycleState(() => expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce());
-    beforeWrite.mockImplementationOnce(() => {
-      throw new Error("registry store boom");
-    });
+    const join = observeRootWork();
+    try {
+      await completeRun(controller, entry, {
+        triggerCleanup: true,
+        terminalReply: { disposition: "visible", text: "final completion reply" },
+      });
+      await withinTest(announceEntered.promise, signal);
+      expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce();
+      beforeWrite.mockImplementationOnce(() => {
+        throw new Error("registry store boom");
+      });
 
-    const rejectedWrite = expect(deleteResult.promise).rejects.toMatchObject({
-      outcome: "not-committed",
-      cause: { message: "registry store boom" },
-    });
-    attemptDelete.resolve();
-    await rejectedWrite;
-    expect(readLifecycleRun(entry).deleteCleanupDispatchedAt).toBeUndefined();
-    expect(readLifecycleRun(entry).delivery?.payload).toBeUndefined();
-
-    releaseAnnounce?.("delivered");
-    await waitForLifecycleState(() => expect(runs.has(entry.runId)).toBe(false));
+      const rejectedWrite = expect(deleteResult.promise).rejects.toMatchObject({
+        outcome: "not-committed",
+        cause: { message: "registry store boom" },
+      });
+      attemptDelete.resolve();
+      await rejectedWrite;
+      expect(readLifecycleRun(entry).deleteCleanupDispatchedAt).toBeUndefined();
+      expect(readLifecycleRun(entry).delivery?.payload).toBeUndefined();
+    } finally {
+      attemptDelete.resolve();
+      announceRelease.resolve("delivered");
+      await join();
+    }
+    expect(runs.has(entry.runId)).toBe(false);
   });
 
   it("discards completion capture when an authoritative yield arrives during the await", async () => {
-    const { entry, controller, captured, captureSubagentCompletionReply } = createCaptureFixture(
-      createRunEntry({ expectsCompletionMessage: false }),
-    );
+    const { entry, controller, captured, captureSubagentCompletionReply, waitForCapture } =
+      createCaptureFixture(createRunEntry({ expectsCompletionMessage: false }));
 
-    const completion = completeRun(controller, entry, { triggerCleanup: true });
-    await waitForLifecycleState(() =>
-      expect(captureSubagentCompletionReply).toHaveBeenCalledOnce(),
-    );
+    const completion = completeRun(controller, entry, {
+      triggerCleanup: true,
+      terminalReply: undefined,
+    });
+    await waitForCapture(completion);
+    expect(captureSubagentCompletionReply).toHaveBeenCalledOnce();
     await mutateLifecycleRun(entry, (draft) => {
       expect(markSubagentRunPausedAfterYield({ entry: draft, endedAt: 4_001 })).toBe(true);
     });
@@ -2220,6 +1937,7 @@ describe("subagent registry lifecycle hardening", () => {
 
   it("abandons a killed callback tail after success becomes canonical", async () => {
     const entry = createRunEntry({ expectsCompletionMessage: true });
+    const joinCleanup = observeRootWork();
     let releaseKilledTiming: (() => void) | undefined;
     helperMocks.persistSubagentSessionTiming
       .mockImplementationOnce(
@@ -2256,11 +1974,15 @@ describe("subagent registry lifecycle hardening", () => {
     );
     releaseKilledTiming?.();
     await Promise.all([killed, success]);
+    await joinCleanup();
 
     expect(readLifecycleRun(entry)).toMatchObject({
       endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
       execution: { outcome: { status: "ok" } },
-      completion: { resultText: "Canonical success." },
+    });
+    expect(loadSubagentRegistryFromSqlite().get(entry.runId)?.completion).toMatchObject({
+      terminalReply: { disposition: "visible", text: "Canonical success." },
+      resultText: "Canonical success.",
     });
     expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce();
     expect(runSubagentAnnounceFlow.mock.calls[0]?.[0]).toMatchObject({
@@ -2313,38 +2035,6 @@ describe("subagent registry lifecycle hardening", () => {
       }),
     );
   });
-
-  it.each([
-    {
-      name: "failure",
-      reason: SUBAGENT_ENDED_REASON_ERROR,
-      outcome: { status: "error" as const, error: "provider failed" },
-    },
-    {
-      name: "timeout",
-      reason: SUBAGENT_ENDED_REASON_COMPLETE,
-      outcome: { status: "timeout" as const },
-    },
-  ])(
-    "keeps canonical $name when a delayed killed callback arrives",
-    async ({ reason, outcome }) => {
-      const entry = createRunEntry();
-      const controller = createLifecycleController({ entry });
-
-      await completeRun(controller, entry, {
-        outcome,
-        reason,
-      });
-      await controller.completeSubagentRun(
-        makeKilledSubagentCompletion(entry, {
-          endedAt: 4_001,
-        }),
-      );
-
-      expect(readLifecycleRun(entry).execution.outcome?.status).toBe(outcome.status);
-      expect(readLifecycleRun(entry).endedReason).toBe(reason);
-    },
-  );
 
   it.each([
     {
@@ -2435,13 +2125,40 @@ describe("subagent registry lifecycle hardening", () => {
     expect(readLifecycleRun(entry)).toEqual(original);
   });
 
+  it("keeps a confirmed cancellation's pending notice when the killed callback repeats", async () => {
+    const entry = createRunEntry({
+      endedAt: 4_000,
+      endedReason: SUBAGENT_ENDED_REASON_KILLED,
+      outcome: { status: "error", error: "agent run aborted" },
+      expectsCompletionMessage: true,
+      completion: { required: true, resultText: null, capturedAt: 4_000 },
+      delivery: { status: "pending" },
+      cleanupHandled: true,
+    });
+    const original = structuredClone(entry);
+    const runSubagentAnnounceFlow = vi.fn(async () => "delivered" as const);
+    const controller = createLifecycleController({ entry, runSubagentAnnounceFlow });
+
+    await controller.completeSubagentRun(
+      makeKilledSubagentCompletion(entry, { triggerCleanup: true }),
+    );
+
+    expect(readLifecycleRun(entry).killReconciliation).toBeUndefined();
+    expect(readLifecycleRun(entry)).toEqual(original);
+    expect(runSubagentAnnounceFlow).not.toHaveBeenCalled();
+  });
+
   it("keeps cancellation that becomes durable during completion capture", async () => {
-    const { entry, controller, captured, captureSubagentCompletionReply } = createCaptureFixture(
+    const { entry, controller, captured, waitForCapture } = createCaptureFixture(
       makeProvisionalKilledRunEntry(),
     );
 
-    const completion = completeRun(controller, entry, { endedAt: 4_001, triggerCleanup: true });
-    await waitForLifecycleState(() => expect(captureSubagentCompletionReply).toHaveBeenCalled());
+    const completion = completeRun(controller, entry, {
+      endedAt: 4_001,
+      triggerCleanup: true,
+      terminalReply: undefined,
+    });
+    await waitForCapture(completion);
     expect(readLifecycleRun(entry)).toMatchObject({
       endedReason: SUBAGENT_ENDED_REASON_KILLED,
       execution: { endedAt: 4_000 },
@@ -2592,20 +2309,19 @@ describe("subagent registry lifecycle hardening", () => {
   it("discards completion capture when a newer session generation takes ownership", async () => {
     const entry = createRunEntry();
     const runs = new Map([[entry.runId, entry]]);
-    const captured = createDeferredCore<string>();
-    const captureSubagentCompletionReply = vi.fn(() => captured.promise);
     const retireSupersededRun = vi.fn(async (runId: string) => {
       runs.delete(runId);
     });
-    const controller = createLifecycleController({
-      entry,
+    const { controller, captured, waitForCapture } = createCaptureFixture(entry, {
       runs,
-      captureSubagentCompletionReply,
       retireSupersededRun,
     });
 
-    const completion = completeRun(controller, entry, { triggerCleanup: true });
-    await waitForLifecycleState(() => expect(captureSubagentCompletionReply).toHaveBeenCalled());
+    const completion = completeRun(controller, entry, {
+      triggerCleanup: true,
+      terminalReply: undefined,
+    });
+    await waitForCapture(completion);
     const newer = createRunEntry({ runId: "run-2", createdAt: 5_000, startedAt: 5_000 });
     runs.set(newer.runId, newer);
     captured.resolve("new generation result");
@@ -2644,12 +2360,11 @@ describe("subagent registry lifecycle hardening", () => {
 
     const completion = completeRun(controller, entry, { triggerCleanup: true });
     try {
-      await Promise.race([
+      await awaitGateBeforeSettlement(
         timingEntered.promise,
-        completion.then(() => {
-          throw new Error("Completion settled before entering timing persistence");
-        }),
-      ]);
+        completion,
+        "Completion settled before entering timing persistence",
+      );
       expect(helperMocks.persistSubagentSessionTiming).toHaveBeenCalledOnce();
       const newer = createRunEntry({
         runId: "run-same-millisecond-newer",
@@ -2687,7 +2402,7 @@ describe("subagent registry lifecycle hardening", () => {
     });
     const controller = createLifecycleController({ entry });
 
-    await completeRun(controller, entry);
+    await completeRun(controller, entry, { terminalReply: undefined });
 
     expect(readLifecycleRun(entry).completion?.resultText).toBe("restored final result");
   });
@@ -2736,55 +2451,6 @@ describe("subagent registry lifecycle hardening", () => {
     },
   );
 
-  it("rolls back dynamic session-effect suppression when persistence fails", async () => {
-    const entry = createRunEntry({
-      generation: 1,
-      execution: { status: "running", startedAt: 2_000 },
-    });
-    const browserLoaderEntered = createDeferredCore();
-    const browserLoaderRelease = createDeferredCore();
-    const loadCleanupBrowserSessionsForLifecycleEnd = vi.fn(async () => {
-      browserLoaderEntered.resolve();
-      await browserLoaderRelease.promise;
-      return browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd;
-    });
-    const beforeWrite = vi.fn<
-      NonNullable<Parameters<typeof createLifecycleControllerFixture>[0]["beforeWrite"]>
-    >(({ postimages }) => {
-      if (postimages.get(entry.runId)?.execution.suppressSessionEffects === true) {
-        throw new Error("suppression persistence failed");
-      }
-    });
-    const controller = createLifecycleController({
-      entry,
-      beforeWrite,
-      cleanupBrowserSessionsForLifecycleEnd: undefined,
-      loadCleanupBrowserSessionsForLifecycleEnd,
-    });
-
-    const completion = completeRun(controller, entry, { triggerCleanup: true });
-    await browserLoaderEntered.promise;
-    const recoveryReceipt = {
-      sessionId: "session-id",
-      sessionMarker: "session-id:1",
-      idempotencyKey: "recovery-run",
-      phase: "accepted" as const,
-      lifecycleGeneration: "retired-generation",
-    };
-    await mutateLifecycleRun(entry, (draft) => {
-      draft.execution.restartRecovery = recoveryReceipt;
-    });
-    browserLoaderRelease.resolve();
-
-    await expect(completion).rejects.toThrow("suppression persistence failed");
-    expect(readLifecycleRun(entry).execution.restartRecovery).toEqual(recoveryReceipt);
-    expect(readLifecycleRun(entry).execution.suppressSessionEffects).toBeUndefined();
-    expect(readLifecycleRun(entry).browserCleanupDispatchedAt).toBeUndefined();
-    expect(
-      browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd,
-    ).not.toHaveBeenCalled();
-  });
-
   registerLifecycleDeliveryReceiptCases({
     createRunEntry,
     createLifecycleController,
@@ -2795,6 +2461,7 @@ describe("subagent registry lifecycle hardening", () => {
 
   it("persists collector completion and skips announce delivery", async () => {
     const entry = createRunEntry({
+      childSessionIdentity: { ...childSessionIdentity },
       expectsCompletionMessage: false,
       retainAttachmentsOnKeep: true,
       collect: true,
@@ -2808,7 +2475,9 @@ describe("subagent registry lifecycle hardening", () => {
       captureSubagentCompletionReply: vi.fn(async () => "raw collector result"),
     });
 
-    await expect(completeRun(controller, entry, { triggerCleanup: true })).resolves.toBeUndefined();
+    await expect(
+      completeRun(controller, entry, { triggerCleanup: true, terminalReply: undefined }),
+    ).resolves.toBeUndefined();
 
     expect(browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -2821,7 +2490,9 @@ describe("subagent registry lifecycle hardening", () => {
     await waitForLifecycleState(() =>
       expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number"),
     );
-    expect(readLifecycleRun(entry).completion?.resultText).toBe("raw collector result");
+    expect(loadSubagentRegistryFromSqlite().get(entry.runId)?.completion?.resultText).toBe(
+      "raw collector result",
+    );
     expect(readLifecycleRun(entry).collectorCompletion).toEqual({ status: "done" });
     expect(readLifecycleRun(entry).delivery?.status).toBe("not_required");
     expect(readLifecycleRun(entry).delivery?.announcedAt).toBeUndefined();
@@ -2829,6 +2500,7 @@ describe("subagent registry lifecycle hardening", () => {
 
   it("deletes collector session resources while retaining the waitable record", async () => {
     const entry = createRunEntry({
+      childSessionIdentity: { ...childSessionIdentity },
       requesterTurnRunId: "run-requester",
       cleanup: "delete",
       expectsCompletionMessage: false,
@@ -2844,7 +2516,7 @@ describe("subagent registry lifecycle hardening", () => {
       captureSubagentCompletionReply: vi.fn(async () => "raw collector result"),
     });
 
-    await completeRun(controller, entry, { triggerCleanup: true });
+    await completeRun(controller, entry, { triggerCleanup: true, terminalReply: undefined });
 
     await waitForLifecycleState(() =>
       expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number"),
@@ -2856,6 +2528,7 @@ describe("subagent registry lifecycle hardening", () => {
           key: entry.childSessionKey,
           deleteTranscript: true,
           emitLifecycleHooks: false,
+          agentId: "main",
           expectedSessionId: "child-session-id",
           expectedLifecycleRevision: "child-lifecycle-revision",
         },
@@ -2879,11 +2552,12 @@ describe("subagent registry lifecycle hardening", () => {
       expect.objectContaining({ runId: entry.runId, childSessionKey: entry.childSessionKey }),
       expect.any(Function),
     );
-    expect(runs.has(entry.runId)).toBe(true);
+    const retained = loadSubagentRegistryFromSqlite().get(entry.runId);
     expect(readLifecycleRun(entry).collectorCompletion).toEqual({ status: "done" });
+    expect(retained?.completion?.resultText).toBe("raw collector result");
     expect(readLifecycleRun(entry).completion?.required).toBe(false);
     expect(readLifecycleRun(entry).requesterSettleWake).toBeUndefined();
-    expect(readLifecycleRun(entry).retireAfterRequesterTurn).toBeUndefined();
+    expect(readLifecycleRun(entry).retireAfterSettle).toBeUndefined();
   });
 
   it.each(["tool-only success", "provider failure", "missing output"] as const)(
@@ -2891,6 +2565,7 @@ describe("subagent registry lifecycle hardening", () => {
     async (scenario) => {
       const structured = { answer: "yes" };
       const entry = createRunEntry({
+        childSessionIdentity: { ...childSessionIdentity },
         expectsCompletionMessage: false,
         collect: true,
         outputSchema: { type: "object" },
@@ -2963,6 +2638,7 @@ describe("subagent registry lifecycle hardening", () => {
       cleanup: "delete",
       expectsCompletionMessage: false,
       spawnMode: "session",
+      childSessionIdentity: { ...childSessionIdentity },
     });
     const runs = new Map([[entry.runId, entry]]);
     const runSubagentAnnounceFlow = vi.fn(async () => "delivered" as const);
@@ -2974,26 +2650,25 @@ describe("subagent registry lifecycle hardening", () => {
       runSubagentAnnounceFlow,
     });
 
-    await expect(completeRun(controller, entry, { triggerCleanup: true })).resolves.toBeUndefined();
+    await completeAndJoinCleanup(controller, entry, { triggerCleanup: true });
 
-    await waitForLifecycleState(() =>
-      expect(gatewayMocks.callGateway).toHaveBeenCalledWith({
-        method: "sessions.delete",
-        params: {
-          key: entry.childSessionKey,
-          deleteTranscript: true,
-          emitLifecycleHooks: true,
-          expectedSessionId: "child-session-id",
-          expectedLifecycleRevision: "child-lifecycle-revision",
-        },
-        timeoutMs: 10_000,
-        prepareDispatchCurrent: expect.any(Function),
-        assertDispatchCurrent: expect.any(Function),
-      }),
-    );
+    expect(gatewayMocks.callGateway).toHaveBeenCalledWith({
+      method: "sessions.delete",
+      params: {
+        key: entry.childSessionKey,
+        deleteTranscript: true,
+        emitLifecycleHooks: true,
+        agentId: "main",
+        expectedSessionId: "child-session-id",
+        expectedLifecycleRevision: "child-lifecycle-revision",
+      },
+      timeoutMs: 10_000,
+      prepareDispatchCurrent: expect.any(Function),
+      assertDispatchCurrent: expect.any(Function),
+    });
     expect(runSubagentAnnounceFlow).not.toHaveBeenCalled();
     expect(finalPostimage?.delivery?.status === "delivered").toBe(false);
-    await waitForLifecycleState(() => expect(runs.has(entry.runId)).toBe(false));
+    expect(runs.has(entry.runId)).toBe(false);
     expect(finalPostimage?.delivery?.announcedAt).toBeUndefined();
   });
 
@@ -3068,7 +2743,7 @@ describe("subagent registry lifecycle hardening", () => {
       } else {
         expect(retire).toHaveBeenCalledWith(
           expect.objectContaining({
-            sessionKey: entry.childSessionKey,
+            sessionId: entry.childSessionIdentity?.sessionId,
             reason: "subagent-run-cleanup",
             preserveActiveLeases: true,
             onError: expect.any(Function),
@@ -3078,147 +2753,72 @@ describe("subagent registry lifecycle hardening", () => {
     },
   );
 
-  it("enriches registered-run outcomes with persisted timing before cleanup", async () => {
-    const runSubagentAnnounceFlow = vi.fn(async () => "delivered" as const);
-    const entry = createRunEntry({
-      startedAt: 2_000,
-      expectsCompletionMessage: true,
-    });
-
-    const controller = createLifecycleController({
-      entry,
-      runSubagentAnnounceFlow,
-    });
-
-    await expect(
-      completeRun(controller, entry, {
-        endedAt: 4_250,
-        outcome: { status: "timeout" },
-        triggerCleanup: true,
-      }),
-    ).resolves.toBeUndefined();
-
-    const enrichedOutcome = {
-      status: "timeout" as const,
-      startedAt: 2_000,
-      endedAt: 4_250,
-      elapsedMs: 2_250,
-    };
-    expect(readLifecycleRun(entry).execution.outcome).toEqual(enrichedOutcome);
-    expect(resolveSubagentKillTargetState(readLifecycleRun(entry))).toMatchObject({
-      state: "terminal",
-      task: { status: "timed_out" },
-    });
-    expect(runSubagentAnnounceFlow).toHaveBeenCalledWith(
-      expect.objectContaining({
-        startedAt: 2_000,
-        endedAt: 4_250,
-        outcome: enrichedOutcome,
-      }),
-    );
-  });
-
-  it("does not wait for a completion reply when the run does not expect one", async () => {
-    const entry = createRunEntry({
-      expectsCompletionMessage: false,
-      execution: {
-        status: "running",
-        transcriptTarget: {
-          agentId: "main",
-          sessionId: "child-session",
-          sessionKey: "agent:main:subagent:child",
-          storePath: "/tmp/openclaw/agents/main/sessions/sessions.json",
+  it.each([
+    {
+      name: "explicit transcript target",
+      childSessionKey: "agent:main:subagent:child",
+      sessionId: "child-session",
+      storePath: "/tmp/openclaw/agents/main/sessions/sessions.json",
+    },
+    {
+      name: "incognito child store",
+      childSessionKey: "agent:main:subagent:incognito-child",
+      sessionId: "incognito-child-session",
+      storePath: undefined,
+    },
+  ])(
+    "captures optional completion without waiting from $name",
+    async ({ childSessionKey, sessionId, storePath }) => {
+      const durableStorePath = "/tmp/durable-sessions.json";
+      const entry = createRunEntry({
+        childSessionKey,
+        expectsCompletionMessage: false,
+        execution: {
+          status: "running",
+          transcriptTarget: {
+            agentId: "main",
+            sessionId,
+            sessionKey: childSessionKey,
+            ...(storePath ? { storePath } : {}),
+          },
         },
-      },
-    });
-    const captureSubagentCompletionReply = vi.fn(async () => undefined);
+      });
+      const captureSubagentCompletionReply = vi.fn(async () => undefined);
 
-    const controller = createLifecycleController({
-      entry,
-      captureSubagentCompletionReply,
-      runSubagentAnnounceFlow: vi.fn(async () => "retryable" as const),
-    });
+      const controller = createLifecycleController({
+        entry,
+        captureSubagentCompletionReply,
+        getRuntimeConfig: () => ({ session: { store: durableStorePath } }),
+        runSubagentAnnounceFlow: vi.fn(async () => "undelivered" as const),
+      });
 
-    await expect(completeRun(controller, entry)).resolves.toBeUndefined();
+      await expect(
+        completeRun(controller, entry, { terminalReply: undefined }),
+      ).resolves.toBeUndefined();
 
-    expect(captureSubagentCompletionReply).toHaveBeenCalledWith(entry.childSessionKey, {
-      waitForReply: false,
-      sessionTarget: entry.execution?.transcriptTarget,
-      outcome: {
-        status: "ok",
-        startedAt: 2_000,
-        endedAt: 4_000,
-        elapsedMs: 2_000,
-      },
-    });
-  });
-
-  it("scopes fallback completion capture to the incognito child store", async () => {
-    const childSessionKey = "agent:main:subagent:incognito-child";
-    const durableStorePath = "/tmp/durable-sessions.json";
-    const entry = createRunEntry({
-      childSessionKey,
-      expectsCompletionMessage: false,
-      execution: {
-        status: "running",
-        transcriptTarget: {
-          agentId: "main",
-          sessionId: "incognito-child-session",
-          sessionKey: childSessionKey,
-        },
-      },
-    });
-    const captureSubagentCompletionReply = vi.fn(async () => undefined);
-    const controller = createLifecycleController({
-      entry,
-      captureSubagentCompletionReply,
-      getRuntimeConfig: () => ({ session: { store: durableStorePath } }),
-      runSubagentAnnounceFlow: vi.fn(async () => "retryable" as const),
-    });
-
-    await completeRun(controller, entry);
-
-    expect(captureSubagentCompletionReply).toHaveBeenCalledWith(
-      childSessionKey,
-      expect.objectContaining({
+      expect(captureSubagentCompletionReply).toHaveBeenCalledWith(entry.childSessionKey, {
+        waitForReply: false,
         sessionTarget: {
           agentId: "main",
-          sessionId: "incognito-child-session",
+          sessionId,
           sessionKey: childSessionKey,
-          storePath: resolveSessionStorePathForScope({
-            agentId: "main",
-            sessionKey: childSessionKey,
-            storePath: durableStorePath,
-          }),
+          storePath:
+            storePath ??
+            resolveSessionStorePathForScope({
+              agentId: "main",
+              sessionKey: childSessionKey,
+              storePath: durableStorePath,
+            }),
         },
-      }),
-    );
-  });
-
-  it("does not freeze stale reply text for terminal error outcomes", async () => {
-    const captureSubagentCompletionReply = vi.fn(async () => "stale assistant text");
-    const entry = createRunEntry({
-      expectsCompletionMessage: true,
-    });
-
-    const controller = createLifecycleController({
-      entry,
-      captureSubagentCompletionReply,
-    });
-
-    await expect(
-      completeRun(controller, entry, {
-        outcome: { status: "error", error: "All models failed (2): timeout" },
-      }),
-    ).resolves.toBeUndefined();
-
-    expect(captureSubagentCompletionReply).not.toHaveBeenCalled();
-    expect(readLifecycleRun(entry).completion?.resultText).toBeNull();
-    expect(resolveSubagentKillTargetState(readLifecycleRun(entry))).toMatchObject({
-      state: "terminal",
-      task: { status: "failed", error: "All models failed (2): timeout" },
-    });
-  });
+        outcome: {
+          status: "ok",
+          startedAt: 2_000,
+          endedAt: 4_000,
+          elapsedMs: 2_000,
+        },
+      });
+    },
+  );
 
   it.each([
     { mode: "optional", waitsForDescendants: false, expectsCompletionMessage: undefined },
@@ -3339,34 +2939,10 @@ describe("subagent registry lifecycle hardening", () => {
     expect(emitted).not.toHaveBeenCalled();
   });
 
-  it("produces valid cleanupCompletedAt on give-up path when completionAnnouncedAt is undefined", async () => {
-    const entry = createRunEntry({
-      endedAt: 4_000,
-      expectsCompletionMessage: false,
-      retainAttachmentsOnKeep: true,
-    });
-
-    const controller = createLifecycleController({
-      entry,
-      captureSubagentCompletionReply: vi.fn(async () => undefined),
-    });
-
-    expect(readLifecycleRun(entry).delivery?.announcedAt).toBeUndefined();
-
-    await controller.finalizeResumedAnnounceGiveUp({
-      entry,
-      reason: "expiry",
-    });
-
-    expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
-    expect(Number.isNaN(readLifecycleRun(entry).cleanupCompletedAt)).toBe(false);
-  });
-
   it.each([
     { name: "original window", required: true, redriven: false, replaced: false },
     { name: "explicit retry window", required: true, redriven: true, replaced: false },
     { name: "retired owner", required: true, redriven: false, replaced: true },
-    { name: "optional completion window", required: false, redriven: false, replaced: false },
   ])(
     "bounds a pending completion handoff by its $name",
     async ({ required, redriven, replaced }) => {
@@ -3386,9 +2962,11 @@ describe("subagent registry lifecycle hardening", () => {
         retainAttachmentsOnKeep: true,
       });
       const pendingHandoff = createDeferredCore<AnnounceFlowOutcome>();
+      const announceStarted = createDeferredCore();
       let deliverySignal: AbortSignal | undefined;
       const runSubagentAnnounceFlow = vi.fn<LifecycleControllerParams["runSubagentAnnounceFlow"]>(
         (params) => {
+          announceStarted.resolve();
           deliverySignal = params.signal;
           params.signal?.addEventListener(
             "abort",
@@ -3404,7 +2982,8 @@ describe("subagent registry lifecycle hardening", () => {
       const controller = createLifecycleController({ entry, runs, runSubagentAnnounceFlow });
       try {
         expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
-        await waitForLifecycleState(() => expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce());
+        await announceStarted.promise;
+        expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce();
         const successor = replaced ? createRunEntry({ runId: entry.runId }) : undefined;
         if (successor) {
           runs.set(entry.runId, successor);
@@ -3412,29 +2991,23 @@ describe("subagent registry lifecycle hardening", () => {
 
         await vi.advanceTimersByTimeAsync(deadlineAt - Date.now() - 1);
         expect(readLifecycleRun(entry).delivery?.status).toBe("pending");
-        expect(completionDeliveryMocks.blockSubagentCompletionDelivery).not.toHaveBeenCalled();
+        expect(completionDeliveryMocks.settleSubagentCompletionInHistory).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
 
         expect(deliverySignal?.aborted).toBe(true);
         await waitForLifecycleState(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
         if (successor) {
           expect(runs.get(entry.runId)).toBe(successor);
-          expect(completionDeliveryMocks.blockSubagentCompletionDelivery).not.toHaveBeenCalled();
-        } else if (!required) {
-          expect(readLifecycleRun(entry).delivery?.status).toBe("failed");
-          expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
-          expect(completionDeliveryMocks.blockSubagentCompletionDelivery).not.toHaveBeenCalled();
+          expect(completionDeliveryMocks.settleSubagentCompletionInHistory).not.toHaveBeenCalled();
         } else {
-          expect(readLifecycleRun(entry).delivery?.status).toBe("suspended");
-          expect(readLifecycleRun(entry).delivery?.suspendedReason).toBe("expiry");
-          expect(readLifecycleRun(entry).completion?.resultText).toBe("final answer");
-          expect(readLifecycleRun(entry).cleanupHandled).toBe(false);
-          expect(readLifecycleRun(entry).cleanupCompletedAt).toBeUndefined();
+          expect(readLifecycleRun(entry).delivery?.status).toBe("delivered");
+          expect(readLifecycleRun(entry).delivery?.payload).toBeUndefined();
+          expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
         }
       } finally {
-        pendingHandoff.resolve("retryable");
+        pendingHandoff.resolve("undelivered");
         await vi.advanceTimersByTimeAsync(0);
-        controller.clearScheduledResumeTimers();
+        controller.clearRuntimeState();
         vi.useRealTimers();
       }
     },
@@ -3452,72 +3025,38 @@ describe("subagent registry lifecycle hardening", () => {
       outcome: { status: "ok" },
       retainAttachmentsOnKeep: true,
     });
-    const requesterFinished = createDeferredCore<AnnounceFlowOutcome>();
+    const requester = createEnteredGate();
     let deliverySignal: AbortSignal | undefined;
     const runSubagentAnnounceFlow = vi.fn<LifecycleControllerParams["runSubagentAnnounceFlow"]>(
-      (params) => {
+      async (params) => {
         deliverySignal = params.signal;
         params.onExecutionStarted?.();
-        return requesterFinished.promise;
+        await requester.wait();
+        return "delivered";
       },
     );
     const controller = createLifecycleController({ entry, runSubagentAnnounceFlow });
+    const join = observeRootWork();
     try {
       expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
-      await waitForLifecycleState(() => expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce());
+      await requester.entered;
+      expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce();
       await vi.advanceTimersByTimeAsync(1_001);
       expect(deliverySignal?.aborted).toBe(false);
       expect(readLifecycleRun(entry).delivery?.status).toBe("pending");
-      requesterFinished.resolve("delivered");
-      await waitForLifecycleState(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+      requester.release();
+      await join();
+      expect(getActiveGatewayRootWorkCount()).toBe(0);
       expect(readLifecycleRun(entry).delivery?.status).toBe("delivered");
       expect(readLifecycleRun(entry).delivery?.nextAttemptAt).toBeUndefined();
       expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce();
-      expect(completionDeliveryMocks.blockSubagentCompletionDelivery).not.toHaveBeenCalled();
+      expect(completionDeliveryMocks.settleSubagentCompletionInHistory).not.toHaveBeenCalled();
     } finally {
-      requesterFinished.resolve("delivered");
+      requester.release();
       await vi.advanceTimersByTimeAsync(0);
-      controller.clearScheduledResumeTimers();
+      controller.clearRuntimeState();
       vi.useRealTimers();
     }
-  });
-
-  it("suspends successful keep-mode final delivery after its deadline", async () => {
-    const entry = createRunEntry({
-      endedAt: 4_000,
-      endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
-      expectsCompletionMessage: true,
-      completion: { required: true, resultText: "final answer" },
-      delivery: { status: "pending", lastError: "gateway request timeout for agent" },
-      outcome: { status: "ok" },
-      retainAttachmentsOnKeep: true,
-    });
-
-    const controller = createLifecycleController({
-      entry,
-      captureSubagentCompletionReply: vi.fn(async () => undefined),
-    });
-
-    await controller.finalizeResumedAnnounceGiveUp({
-      entry,
-      reason: "expiry",
-    });
-
-    expect(readLifecycleRun(entry).delivery?.status).toBe("suspended");
-    expect(readLifecycleRun(entry).completion?.resultText).toBe("final answer");
-    expect(readLifecycleRun(entry).delivery?.suspendedAt).toBeTypeOf("number");
-    expect(readLifecycleRun(entry).delivery?.suspendedReason).toBe("expiry");
-    expect(readLifecycleRun(entry).cleanupHandled).toBe(false);
-    expect(readLifecycleRun(entry).cleanupCompletedAt).toBeUndefined();
-    expect(helperMocks.safeRemoveAttachmentsDir).not.toHaveBeenCalled();
-    expect(completionDeliveryMocks.blockSubagentCompletionDelivery).toHaveBeenCalledWith({
-      subagent: expect.objectContaining({
-        runId: entry.runId,
-        childSessionKey: entry.childSessionKey,
-      }),
-      reason: "gateway request timeout for agent",
-      suspendedReason: "expiry",
-    });
   });
 
   it.each([
@@ -3537,7 +3076,7 @@ describe("subagent registry lifecycle hardening", () => {
       outcome: undefined,
     },
   ])(
-    "keeps $name completion cleanup terminal on retry exhaustion",
+    "keeps $name completion cleanup terminal when settling in history",
     async ({ endedReason, outcome }) => {
       let finalPostimage: SubagentRunRecord | undefined;
       const beforeWrite = vi.fn(({ postimages }: LifecycleFixtureWrite) => {
@@ -3567,7 +3106,6 @@ describe("subagent registry lifecycle hardening", () => {
       const join = observeRootWork();
       await controller.finalizeResumedAnnounceGiveUp({
         entry,
-        reason: "expiry",
       });
       await join();
 
@@ -3583,66 +3121,6 @@ describe("subagent registry lifecycle hardening", () => {
     },
   );
 
-  it("persists the concrete announce delivery error when cleanup gives up", async () => {
-    const entry = createRunEntry({
-      endedAt: 4_000,
-      expectsCompletionMessage: true,
-      retainAttachmentsOnKeep: true,
-    });
-    const runSubagentAnnounceFlow = vi.fn<LifecycleControllerParams["runSubagentAnnounceFlow"]>(
-      async (announceParams) => {
-        await announceParams.onDeliveryResult?.({
-          delivered: false,
-          path: "direct",
-          error: "UNAVAILABLE: requester wake failed",
-          phases: [
-            {
-              phase: "direct-primary",
-              delivered: false,
-              path: "direct",
-              error: "UNAVAILABLE: requester wake failed",
-            },
-            {
-              phase: "steer-fallback",
-              delivered: false,
-              path: "none",
-            },
-          ],
-        });
-        return "retryable" as const;
-      },
-    );
-
-    const controller = createLifecycleController({
-      entry,
-      runSubagentAnnounceFlow,
-    });
-
-    await expect(
-      completeAndJoinCleanup(controller, entry, {
-        triggerCleanup: true,
-        terminalReply: { disposition: "visible", text: "final completion reply" },
-      }),
-    ).resolves.toBeUndefined();
-
-    expect(completionDeliveryMocks.blockSubagentCompletionDelivery).toHaveBeenCalledWith({
-      subagent: expect.objectContaining({
-        runId: entry.runId,
-        childSessionKey: entry.childSessionKey,
-      }),
-      reason:
-        "UNAVAILABLE: requester wake failed; direct-primary: UNAVAILABLE: requester wake failed",
-      suspendedReason: "expiry",
-    });
-    expect(readLifecycleRun(entry).delivery?.lastError).toBe(
-      "UNAVAILABLE: requester wake failed; direct-primary: UNAVAILABLE: requester wake failed",
-    );
-    expect(readLifecycleRun(entry).delivery?.status).toBe("suspended");
-    expect(readLifecycleRun(entry).delivery?.suspendedAt).toBeTypeOf("number");
-    expect(readLifecycleRun(entry).delivery?.suspendedReason).toBe("expiry");
-    expect(readLifecycleRun(entry).cleanupCompletedAt).toBeUndefined();
-  });
-
   registerNativeCompletionAuthorityTest({
     createRunEntry,
     createLifecycleController,
@@ -3653,7 +3131,6 @@ describe("subagent registry lifecycle hardening", () => {
   registerPrivateCompletionSettlementTests({
     createRunEntry,
     createLifecycleController,
-    waitForLifecycleState,
     completionDeliveryMocks,
   });
 
@@ -3667,17 +3144,16 @@ describe("subagent registry lifecycle hardening", () => {
       completion: { required: true, resultText: "child result" },
       delivery: { status: "pending" },
     });
-    const announce = createDeferredCore();
+    const announce = createEnteredGate();
     const runSubagentAnnounceFlow = vi.fn<LifecycleControllerParams["runSubagentAnnounceFlow"]>(
       async (params) => {
-        await announce.promise;
+        await announce.wait();
         await params.onDeliveryResult?.({
           delivered: false,
           path: "direct",
           error: "obsolete announce failure",
-          disposition: "retryable",
         });
-        return "retryable";
+        return "undelivered";
       },
     );
     const controller = createLifecycleController({
@@ -3685,38 +3161,37 @@ describe("subagent registry lifecycle hardening", () => {
       runSubagentAnnounceFlow,
       maybeWakeRequesterAfterAllChildrenSettled: async () => false,
     });
+    const join = observeRootWork();
     try {
       controller.startSubagentAnnounceCleanupFlow(entry);
-      await waitForLifecycleState(() => expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce());
+      await announce.entered;
+      expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce();
       await mutateLifecycleRun(entry, (draft) => {
         draft.requesterTurnYielded = true;
       });
       await settleRequesterTurn(controller, entry);
       const batch = structuredClone(readLifecycleRun(entry).requesterSettleWake);
-      announce.resolve();
-      await waitForLifecycleState(() =>
-        expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number"),
-      );
+      announce.release();
+      await join();
+      expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
       expect(readLifecycleRun(entry).requesterSettleWake).toEqual(batch);
       expect(readLifecycleRun(entry).delivery).toMatchObject({
         status: "pending",
-        disposition: "intentional_non_delivery",
+        disposition: undefined,
       });
       expect(readLifecycleRun(entry).delivery?.lastError).toBeUndefined();
       expect(readLifecycleRun(entry).delivery?.nextAttemptAt).toBeUndefined();
     } finally {
-      announce.resolve();
-      controller.clearScheduledResumeTimers();
+      announce.release();
+      controller.clearRuntimeState();
     }
   });
 
   it.each([
-    { waitingOn: "announce", outcome: "intentional_non_delivery" },
-    { waitingOn: "announce", outcome: "retryable" },
-    { waitingOn: "mirror", outcome: "intentional_non_delivery" },
-    { waitingOn: "mirror", outcome: "retryable" },
+    { waitingOn: "announce", outcome: "undelivered" },
+    { waitingOn: "mirror", outcome: "undelivered" },
     { waitingOn: "active-send", outcome: "delivered" },
-    { waitingOn: "delivered-mirror", outcome: "retryable" },
+    { waitingOn: "delivered-mirror", outcome: "undelivered" },
   ] as const)(
     "preserves requester-settle delivery while $outcome cleanup awaits $waitingOn",
     async ({ waitingOn, outcome }) => {
@@ -3730,7 +3205,9 @@ describe("subagent registry lifecycle hardening", () => {
         delivery: { status: "pending", attemptCount: 1 },
       });
       entry.delivery!.payload = loadPendingFinalDeliveryPayload(entry);
-      const announce = createDeferredCore();
+      const announce = createEnteredGate();
+      const mirrorStarted = createDeferredCore();
+      const settled = createDeferredCore();
       const mirror = createDeferredCore<{ messages: unknown[] }>();
       const runSubagentAnnounceFlow = vi.fn<LifecycleControllerParams["runSubagentAnnounceFlow"]>(
         async (params) => {
@@ -3741,7 +3218,7 @@ describe("subagent registry lifecycle hardening", () => {
               deliveredAt: 12_345,
             });
           }
-          await announce.promise;
+          await announce.wait();
           if (waitingOn === "active-send") {
             return outcome;
           }
@@ -3749,12 +3226,14 @@ describe("subagent registry lifecycle hardening", () => {
             delivered: false,
             path: "direct",
             error: "completion agent did not produce a visible reply",
-            disposition: outcome,
           });
           return outcome;
         },
       );
-      gatewayMocks.callGateway.mockImplementation(() => mirror.promise);
+      gatewayMocks.callGateway.mockImplementation(() => {
+        mirrorStarted.resolve();
+        return mirror.promise;
+      });
       const controller = createLifecycleController({
         entry,
         runSubagentAnnounceFlow,
@@ -3769,19 +3248,21 @@ describe("subagent registry lifecycle hardening", () => {
               requesterVisibleFinalDelivered: true,
             },
           );
+          settled.resolve();
           return true;
         },
       });
 
+      const join = observeRootWork();
       try {
         expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
-        await waitForLifecycleState(() => expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce());
+        await announce.entered;
+        expect(runSubagentAnnounceFlow).toHaveBeenCalledOnce();
         if (waitingOn === "mirror" || waitingOn === "delivered-mirror") {
-          announce.resolve();
-          await waitForLifecycleState(() =>
-            expect(gatewayMocks.callGateway).toHaveBeenCalledWith(
-              expect.objectContaining({ method: "chat.history" }),
-            ),
+          announce.release();
+          await mirrorStarted.promise;
+          expect(gatewayMocks.callGateway).toHaveBeenCalledWith(
+            expect.objectContaining({ method: "chat.history" }),
           );
         }
         const announceParams = runSubagentAnnounceFlow.mock.calls[0]![0];
@@ -3790,19 +3271,15 @@ describe("subagent registry lifecycle hardening", () => {
           draft.requesterTurnYielded = true;
         });
         expect(await settleRequesterTurn(controller, entry)).toBe(true);
-        await waitForLifecycleState(() =>
-          expect(readLifecycleRun(entry).delivery?.status).toBe("delivered"),
-        );
-        expect
-          .soft(readLifecycleRun(entry).delivery)
-          .toMatchObject({ payload: undefined, attemptCount: undefined });
-        await waitForLifecycleState(() =>
-          expect(readLifecycleRun(entry).requesterSettleWake).toBeUndefined(),
-        );
+        await settled.promise;
+        expect(readLifecycleRun(entry).delivery?.status).toBe("delivered");
+        expect.soft(readLifecycleRun(entry).delivery?.payload).toBeUndefined();
+        expect.soft(readLifecycleRun(entry).delivery?.attemptCount).toBeUndefined();
+        expect(readLifecycleRun(entry).requesterSettleWake).toBeUndefined();
         expect(announceParams.isCompletionOwnedByRequesterYield?.()).toBe(false);
         expect.soft(announceParams.isCompletionDeliveryAllowed?.()).toBe(false);
 
-        announce.resolve();
+        announce.release();
         mirror.resolve({
           messages:
             waitingOn === "delivered-mirror"
@@ -3818,94 +3295,31 @@ describe("subagent registry lifecycle hardening", () => {
                 ]
               : [],
         });
-        await waitForLifecycleState(() =>
-          expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number"),
-        );
+        await join();
+        expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
         expect(readLifecycleRun(entry).delivery).toMatchObject({
           status: "delivered",
           disposition: "delivered",
           deliveredAt: 12_345,
           announcedAt: 12_345,
-          payload: undefined,
           lastError: undefined,
           attemptCount: undefined,
         });
+        expect(readLifecycleRun(entry).delivery?.payload).toBeUndefined();
       } finally {
-        announce.resolve();
+        announce.release();
         mirror.resolve({ messages: [] });
-        await waitForLifecycleState(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
-        controller.clearScheduledResumeTimers();
+        await join();
+        expect(getActiveGatewayRootWorkCount()).toBe(0);
+        controller.clearRuntimeState();
       }
     },
   );
 
-  it.each([
-    { source: "current" },
-    { source: "long reply" },
-    { source: "message tool" },
-    { source: "child run" },
-    { source: "stale" },
-    { source: "sibling" },
-  ])("credits only current-run requester delivery mirrors ($source)", async ({ source }) => {
-    const delivered = source !== "stale" && source !== "sibling";
-    const entry = await runNoReplyMirrorScenario({
-      timestamp: source === "stale" ? 1_999 : 12_345,
-      text: source === "long reply" ? "long completion reply ".repeat(500) : undefined,
-      idempotencyKeyForEntry: (candidate) => {
-        if (source === "child run") {
-          return `${candidate.runId}:message-tool:1`;
-        }
-        if (source === "sibling") {
-          return `${buildAnnounceIdempotencyKey(
-            buildAnnounceIdFromChildRun({
-              childSessionKey: "agent:main:subagent:sibling",
-              childRunId: "run-sibling",
-            }),
-          )}:internal-source-reply:0`;
-        }
-        return `${buildExpectedAnnounceIdempotencyKey(candidate)}:${source === "message tool" ? "message-tool:" : ""}internal-source-reply:0`;
-      },
-    });
-    await waitForLifecycleState(() =>
-      expect(
-        delivered
-          ? readLifecycleRun(entry).cleanupCompletedAt
-          : readLifecycleRun(entry).delivery?.suspendedAt,
-      ).toBeTypeOf("number"),
-    );
-    expect(gatewayMocks.callGateway).toHaveBeenCalledWith({
-      method: "chat.history",
-      params: { sessionKey: entry.requesterSessionKey, limit: 25, maxChars: 128 * 1024 },
-      timeoutMs: 5_000,
-    });
-    expect(readLifecycleRun(entry).delivery).toMatchObject({
-      status: delivered ? "delivered" : "suspended",
-      deliveredAt: delivered ? 12_345 : undefined,
-      announcedAt: delivered ? 12_345 : undefined,
-      lastError: delivered ? undefined : "completion agent did not produce a visible reply",
-    });
-    if (delivered) {
-      expect(readLifecycleRun(entry).delivery?.payload).toBeUndefined();
-      expect(readLifecycleRun(entry).delivery?.attemptCount).toBeUndefined();
-      expect(helperMocks.logAnnounceGiveUp).not.toHaveBeenCalled();
-    } else {
-      expect(completionDeliveryMocks.blockSubagentCompletionDelivery).toHaveBeenCalledWith({
-        subagent: expect.objectContaining({
-          runId: entry.runId,
-          childSessionKey: entry.childSessionKey,
-          completion: expect.objectContaining({ resultText: "final completion reply" }),
-        }),
-        reason: "completion agent did not produce a visible reply",
-        suspendedReason: "expiry",
-      });
-      expect(helperMocks.logAnnounceGiveUp).toHaveBeenCalledWith(
-        expect.objectContaining({
-          runId: entry.runId,
-          requesterSessionKey: entry.requesterSessionKey,
-        }),
-        "expiry",
-      );
-    }
+  registerDeliveryMirrorCases({
+    createLifecycleController,
+    waitForLifecycleState,
+    callGateway: gatewayMocks.callGateway,
   });
 
   it("skips browser cleanup when steer restart suppresses cleanup flow", async () => {
@@ -3928,7 +3342,7 @@ describe("subagent registry lifecycle hardening", () => {
     expect(runSubagentAnnounceFlow).not.toHaveBeenCalled();
   });
 
-  it("does not apply a queued interrupted completion to a same-id successor", async () => {
+  it("does not apply a queued cancellation to a same-id successor", async () => {
     const entry = createRunEntry({
       generation: 1,
       expectsCompletionMessage: false,
@@ -3940,31 +3354,27 @@ describe("subagent registry lifecycle hardening", () => {
       execution: { status: "running", startedAt: 5_000 },
     });
     const controller = createLifecycleController({ entry, runs });
-    const firstCleanupEntered = createDeferredCore();
-    const firstCleanupRelease = createDeferredCore();
+    const firstCleanupGate = createEnteredGate();
     browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd.mockImplementationOnce(
-      async () => {
-        firstCleanupEntered.resolve();
-        await firstCleanupRelease.promise;
-      },
+      firstCleanupGate.wait,
     );
 
     const firstCompletion = completeRun(controller, entry, {
       triggerCleanup: true,
     });
-    await firstCleanupEntered.promise;
-    const staleRecovery = controller.completeSubagentRun(
-      makeInterruptedSubagentCompletion(entry, {
+    await firstCleanupGate.entered;
+    const staleCancellation = controller.completeSubagentRun(
+      makeKilledSubagentCompletion(entry, {
         expectedEntry: entry,
         endedAt: 4_001,
-        outcome: { status: "error", error: "stale interrupted recovery" },
+        outcome: { status: "error", error: "stale cancellation" },
         triggerCleanup: true,
       }),
     );
     runs.set(entry.runId, successor);
 
-    firstCleanupRelease.resolve();
-    const results = await Promise.allSettled([firstCompletion, staleRecovery]);
+    firstCleanupGate.release();
+    const results = await Promise.allSettled([firstCompletion, staleCancellation]);
     expect(results[0]).toMatchObject({ status: "fulfilled" });
     expect(results[1]).toMatchObject({
       status: "rejected",
@@ -3976,52 +3386,11 @@ describe("subagent registry lifecycle hardening", () => {
     expect(runs.get(entry.runId)).toBe(successor);
     expect(successor.execution).toEqual({ status: "running", startedAt: 5_000 });
     expect(successor.endedReason).toBeUndefined();
-    expect(successor.terminalOwner).toBeUndefined();
-  });
-
-  it("dedupes browser cleanup when two callers complete the same run in parallel", async () => {
-    // registerSubagentRun fires both an in-process listener (phase='end') and a
-    // gateway waitForSubagentCompletion RPC; in embedded mode both resolve to
-    // the same runId and call completeSubagentRun. Without a per-entry dispatch
-    // guard, cleanupBrowserSessionsForLifecycleEnd fires once per caller,
-    // duplicating browser driver tab-close IPC.
-    const entry = createRunEntry({
-      expectsCompletionMessage: false,
-    });
-    const runSubagentAnnounceFlow = vi.fn(async () => "delivered" as const);
-
-    const controller = createLifecycleController({
-      entry,
-      runSubagentAnnounceFlow,
-    });
-
-    const completeParams = {
-      runId: entry.runId,
-      endedAt: 4_000,
-      outcome: { status: "ok" as const },
-      reason: SUBAGENT_ENDED_REASON_COMPLETE,
-      triggerCleanup: true,
-    };
-
-    await Promise.all([
-      controller.completeSubagentRun(completeParams),
-      controller.completeSubagentRun(completeParams),
-    ]);
-
-    expect(
-      browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd,
-    ).toHaveBeenCalledTimes(1);
-    expect(readLifecycleRun(entry).browserCleanupDispatchedAt).toBeTypeOf("number");
   });
 
   it("drains the retire + announce tail for a duplicate completion held behind a slow first browser cleanup", async ({
     signal,
   }) => {
-    // The dispatch flag dedupes only the browser tab-close IPC. A duplicate
-    // completion caller must still reach retireRunModeBundleMcpRuntime and
-    // startSubagentAnnounceCleanupFlow while the first caller's cleanup
-    // promise is still pending, so a slow browser driver cannot strand
-    // completion delivery behind it.
     const entry = createRunEntry({
       expectsCompletionMessage: true,
     });
@@ -4056,22 +3425,20 @@ describe("subagent registry lifecycle hardening", () => {
       terminalReply: { disposition: "visible" as const, text: "final completion reply" },
     };
 
-    // First caller takes the dispatch flag and parks inside the cleanup wrapper.
     const joinCleanup = observeRootWork();
     const firstCompletion = controller.completeSubagentRun(completeParams);
     try {
       await withinTest(firstCleanupEntered.promise, signal);
 
-      // Second caller observes the flag set, skips the cleanup wrapper, and must
-      // still drain the retire + announce tail without waiting on the first
-      // caller's still-pending cleanup.
       await controller.completeSubagentRun({ ...completeParams, endedAt: 3_999 });
       await withinTest(announceEntered.promise, signal);
 
       expect(
         browserLifecycleCleanupMocks.cleanupBrowserSessionsForLifecycleEnd,
       ).toHaveBeenCalledTimes(1);
+      expect(readLifecycleRun(entry).browserCleanupDispatchedAt).toBeTypeOf("number");
       expect(readLifecycleRun(entry).execution.endedAt).toBe(4_000);
+      expect(helperMocks.persistSubagentSessionTiming).toHaveBeenCalledOnce();
       expect(bundleMcpRuntimeMocks.retireSessionMcpRuntimeForSessionKey).toHaveBeenCalled();
       expect(runSubagentAnnounceFlow).toHaveBeenCalled();
       expect(firstCleanupParams?.isCurrent?.()).toBe(true);
@@ -4133,9 +3500,8 @@ describe("subagent registry lifecycle hardening", () => {
 
 describe("requester settle wake trigger", () => {
   beforeEach(() => {
-    mockBlockedCompletionDeliveryOwner(completionDeliveryMocks);
+    mockHistoryCompletionSettlementOwner(completionDeliveryMocks);
     helperMocks.safeRemoveAttachmentsDir.mockClear();
-    helperMocks.logAnnounceGiveUp.mockClear();
     bundleMcpRuntimeMocks.retireSessionMcpRuntimeForSessionKey.mockReset().mockResolvedValue(true);
     internalSessionEffectsMocks.removeInternalSessionEffectsSession
       .mockReset()
@@ -4146,7 +3512,7 @@ describe("requester settle wake trigger", () => {
     "owns context cleanup after its caller scope drains (%s)",
     async (mode) => {
       resetGatewayWorkAdmission();
-      await resetContextEngineRuntimeQuarantineForTests();
+      await engineTest.resetContextEngineRuntimeQuarantineForTests();
       runtimeMocks.log.mockClear();
       const registry = createEmptyPluginRegistry();
       const resources = new PluginRegistryInspectionResources(retireInspectionInstances);
@@ -4173,14 +3539,13 @@ describe("requester settle wake trigger", () => {
       });
       registerContextEngineInRegistry(registry, "cleanup-owned", factory, "plugin:fixture");
       registerContextEngineInRegistry(registry, "legacy", () => new LegacyContextEngine(), "core");
-      vi.mocked(getRuntimeConfig).mockReturnValue({
-        plugins: { slots: { contextEngine: "cleanup-owned" } },
-      });
+      vi.mocked(getRuntimeConfig).mockReturnValue(
+        engineTest.contextEngineConfig("cleanup-owned", "fixture"),
+      );
       vi.mocked(loadAgentRuntimePluginRegistryHandle).mockReturnValue(registry);
-      const warn = vi.fn();
+      using warn = vi.spyOn(subagentRegistryLog, "warn").mockImplementation(() => {});
       const cleanup = createSubagentRegistryContextCleanup({
         isEndedHookOwnerCurrent: () => false,
-        warn,
       });
       const entry = makeRunModeCleanupEntry("closed-cleanup-caller", { generation: 1 });
       const runs = new Map([[entry.runId, entry]]);
@@ -4191,7 +3556,6 @@ describe("requester settle wake trigger", () => {
         notifyContextEngineSubagentEnded: async (params, options) => {
           try {
             await cleanup.notifyContextEngineSubagentEnded(params, options);
-            // A cooperating descendant must keep the root counted even after notification returns.
             void trackAsyncWork(async () => {
               await descendantGate.promise;
               descendantDone.resolve();
@@ -4211,7 +3575,6 @@ describe("requester settle wake trigger", () => {
             skipRequesterSettleWake: true,
           }),
         );
-        // Admission is parked while the originating async owner becomes permanently closed.
         await caller.drain();
         expect(factory).not.toHaveBeenCalled();
         if (mode === "restart-before-admission") {
@@ -4257,8 +3620,7 @@ describe("requester settle wake trigger", () => {
         await waitForLifecycleState(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
         vi.mocked(getRuntimeConfig).mockReset();
         vi.mocked(loadAgentRuntimePluginRegistryHandle).mockReset();
-        resetSubagentRegistryRuntimeLoadersForTests();
-        await resetContextEngineRuntimeQuarantineForTests();
+        await engineTest.resetContextEngineRuntimeQuarantineForTests();
         resetGatewayWorkAdmission();
       }
     },
@@ -4269,24 +3631,15 @@ describe("requester settle wake trigger", () => {
     const entry = createRunEntry({ requesterSessionKey: sessionKey, endedAt: 4_000 });
     let disposed = false;
     const wakeReady = createDeferredCore();
-    const requesterTranscriptWrite = vi.fn();
-    const withRequesterTranscriptWrite = async <T>(operation: () => Promise<T> | T): Promise<T> => {
-      requesterTranscriptWrite();
-      if (disposed) {
-        throw new Error("attempt disposed before transcript write");
-      }
-      return await operation();
-    };
+    const { requesterTranscriptWrite, withRequesterTranscriptWrite } =
+      createRequesterTranscriptWriter(() => disposed);
     const freshTranscriptWrite = vi.fn(async () => {});
     const settleWake = vi.fn(async () => {
       await wakeReady.promise;
       await runWithOwnedSessionTranscriptWrite({ sessionKey }, freshTranscriptWrite);
       return false;
     });
-    const controller = createLifecycleController({
-      entry,
-      maybeWakeRequesterAfterAllChildrenSettled: settleWake,
-    });
+    const controller = createSettleWakeController(entry, settleWake);
 
     await withOwnedSessionTranscriptWrites(
       { sessionKey, withTranscriptWrite: withRequesterTranscriptWrite },
@@ -4366,27 +3719,22 @@ describe("requester settle wake trigger", () => {
           : {}),
       });
       const settleWake = vi.fn(async () => false);
-      const controller = createLifecycleController({
-        entry,
-        maybeWakeRequesterAfterAllChildrenSettled: settleWake,
-      });
+      const controller = createSettleWakeController(entry, settleWake);
       await finishCleanup(controller, entry, {
         skipRequesterSettleWake: mode === "discard",
         provisionalKill,
       });
       expect(settleWake).toHaveBeenCalledTimes(mode === "wake" ? 1 : 0);
       if (mode === "wake") {
-        expect(settleWake).toHaveBeenCalledWith({
-          requesterSessionKey: "agent:main:main",
-          requesterOrigin: undefined,
-          settledEntry: expect.objectContaining({
-            runId: entry.runId,
-            childSessionKey: entry.childSessionKey,
+        expect(settleWake).toHaveBeenCalledWith(
+          expect.objectContaining({
+            requesterSessionKey: "agent:main:main",
+            settledEntry: expect.objectContaining({
+              runId: entry.runId,
+              childSessionKey: entry.childSessionKey,
+            }),
           }),
-          transitionBatch: expect.any(Function),
-          completeBatch: expect.any(Function),
-          isSourceCurrent: expect.any(Function),
-        });
+        );
       }
       expect(readLifecycleRun(entry).requesterSettleWake).toEqual(
         mode === "wake" ? { status: "pending", attemptCount: 0 } : undefined,
@@ -4410,25 +3758,16 @@ describe("requester settle wake trigger", () => {
       const settleWake = vi.fn<
         LifecycleControllerParams["maybeWakeRequesterAfterAllChildrenSettled"]
       >(async () => false);
-      const controller = createLifecycleController({
-        entry,
-        runs,
-        maybeWakeRequesterAfterAllChildrenSettled: settleWake,
-      });
+      const controller = createSettleWakeController(entry, settleWake, runs);
 
-      await controller.completeCleanupBookkeeping({
-        runId: entry.runId,
-        entry,
-        cleanup,
-        completedAt: 5_000,
-      });
+      await finishCleanup(controller, entry, { cleanup });
 
       expect(runs.has(entry.runId)).toBe(true);
       expect(readLifecycleRun(entry).requesterSettleWake).toEqual({
         status: "pending",
         attemptCount: 0,
-        retireAfterSettle: true,
       });
+      expect(readLifecycleRun(entry).retireAfterSettle).toBe(true);
       expect(settleWake).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({
           requesterSessionKey: "agent:main:main",
@@ -4439,10 +3778,7 @@ describe("requester settle wake trigger", () => {
         }),
       );
       const [settleParams] = settleWake.mock.calls[0]!;
-      await settleParams.completeBatch(
-        [settleParams.settledEntry],
-        settleParams.settledEntry.requesterSettleWake?.rearmGeneration,
-      );
+      await completeSettledEntry(settleParams);
       expect(runs.has(entry.runId)).toBe(false);
     },
   );
@@ -4476,7 +3812,7 @@ describe("requester settle wake trigger", () => {
         });
         expect(beforeWrite).toHaveBeenCalledOnce();
         if (retirement === "settle") {
-          expect(readLifecycleRun(entry).requesterSettleWake?.retireAfterSettle).toBe(true);
+          expect(readLifecycleRun(entry).retireAfterSettle).toBe(true);
           runs.delete(entry.runId);
         }
         expect(runs.has(entry.runId)).toBe(false);
@@ -4527,18 +3863,11 @@ describe("requester settle wake trigger", () => {
     ]);
     const settleWake = vi.fn(async (params: RequesterSettleWakeParams) => {
       if (params.settledEntry.runId === first.runId) {
-        await params.completeBatch(
-          [params.settledEntry],
-          params.settledEntry.requesterSettleWake?.rearmGeneration,
-        );
+        await completeSettledEntry(params);
       }
       return false;
     });
-    const controller = createLifecycleController({
-      entry: first,
-      runs,
-      maybeWakeRequesterAfterAllChildrenSettled: settleWake,
-    });
+    const controller = createSettleWakeController(first, settleWake, runs);
 
     await finishCleanup(controller, first);
 
@@ -4558,10 +3887,7 @@ describe("requester settle wake trigger", () => {
       requesterSettleWake: { status: "pending", attemptCount: 0 },
     });
     const settleWake = vi.fn(async () => false);
-    const controller = createLifecycleController({
-      entry,
-      maybeWakeRequesterAfterAllChildrenSettled: settleWake,
-    });
+    const controller = createSettleWakeController(entry, settleWake);
 
     controller.resumeRequesterSettleWake(entry.runId, entry);
     await Promise.resolve();
@@ -4584,22 +3910,19 @@ describe("requester settle wake trigger", () => {
       delivery: { status: "delivered" },
     });
     const settleWake = vi.fn(async (params: RequesterSettleWakeParams) => {
-      await params.completeBatch(
-        [params.settledEntry],
-        params.settledEntry.requesterSettleWake?.rearmGeneration,
-      );
+      await completeSettledEntry(params);
       return true;
     });
-    const controller = createLifecycleController({
-      entry,
-      maybeWakeRequesterAfterAllChildrenSettled: settleWake,
-    });
+    const controller = createSettleWakeController(entry, settleWake);
+    const requesterTurn = holdLiveRequesterTurns("run-requester");
+    onTestFinished(requesterTurn.restore);
 
     await finishCleanup(controller, entry);
 
     await Promise.resolve();
     expect(settleWake).not.toHaveBeenCalled();
 
+    requesterTurn.end("run-requester");
     await settleRequesterTurn(controller, entry);
 
     await waitForLifecycleState(() => expect(settleWake).toHaveBeenCalledOnce());
@@ -4616,16 +3939,7 @@ describe("requester settle wake trigger", () => {
   ] as const)(
     "credits a yielded handoff only from settled delivery evidence: %s",
     async (ownership) => {
-      const entry = createRunEntry({
-        endedAt: 4_000,
-        expectsCompletionMessage: true,
-        requesterSettleWake: {
-          status: "pending",
-          attemptCount: 0,
-          requesterYieldBatch: true,
-          rearmGeneration: 1,
-        },
-      });
+      const entry = createPendingYieldedHandoffRun();
       let gatewayOpen = true;
       const gatewayContext = {};
       if (ownership !== "unbound") {
@@ -4643,25 +3957,16 @@ describe("requester settle wake trigger", () => {
       });
       const runSubagentAnnounceFlow: LifecycleControllerParams["runSubagentAnnounceFlow"] = vi.fn(
         async (announceParams) => {
+          expect(announceParams.controllerInput).toBeUndefined();
           await announceParams.onDeliveryResult?.({
             delivered: false,
             path: "none",
             reason: "completion_handoff_pending",
-            terminal: true,
-            disposition: "intentional_non_delivery",
           });
-          return "intentional_non_delivery" as const;
+          return "requester_waiting" as const;
         },
       );
-      const previous = subagentRuns.get(entry.runId);
-      subagentRuns.set(entry.runId, entry);
-      onTestFinished(() => {
-        if (previous) {
-          subagentRuns.set(entry.runId, previous);
-        } else {
-          subagentRuns.delete(entry.runId);
-        }
-      });
+      onTestFinished(seedResidentLifecycleRun(entry));
       const controller = createLifecycleController({
         entry,
         runs: subagentRuns,
@@ -4678,8 +3983,8 @@ describe("requester settle wake trigger", () => {
       );
       expect(readLifecycleRun(entry).delivery).toMatchObject({
         status: "pending",
-        disposition: "intentional_non_delivery",
-        lastError: "completion_handoff_pending",
+        disposition: undefined,
+        lastError: undefined,
       });
       expect(readLifecycleRun(entry).delivery?.deliveredAt).toBeUndefined();
 
@@ -4716,198 +4021,36 @@ describe("requester settle wake trigger", () => {
     },
   );
 
-  it("records suppressed completion delivery without retrying or waking the requester", async () => {
-    const entry = createRunEntry({ endedAt: 4_000, expectsCompletionMessage: true });
+  it("records requester-suppressed cron completion without retrying or waking", async () => {
+    const entry = createRunEntry({
+      endedAt: 4_000,
+      expectsCompletionMessage: true,
+      requesterSessionKey: "agent:main:cron:job-1:run:requester",
+      cleanup: "delete",
+      suppressCompletionDelivery: true,
+    });
     const maybeWakeRequesterAfterAllChildrenSettled = vi.fn(async () => false);
-    const runSubagentAnnounceFlow: LifecycleControllerParams["runSubagentAnnounceFlow"] = vi.fn(
-      async (announceParams) => {
-        await announceParams.onDeliveryResult?.({
-          delivered: false,
-          path: "direct",
-          reason: "delivery_suppressed",
-          error: "cancelled_by_message_sending_hook",
-          terminal: true,
-          disposition: "intentional_non_delivery",
-        });
-        return "intentional_non_delivery" as const;
-      },
-    );
+    const runSubagentAnnounceFlow = vi.fn(async () => "delivered" as const);
     const controller = createLifecycleController({
       entry,
       maybeWakeRequesterAfterAllChildrenSettled,
       runSubagentAnnounceFlow,
     });
 
-    await completeRun(controller, entry, {
+    await completeAndJoinCleanup(controller, entry, {
       triggerCleanup: true,
       terminalReply: { disposition: "visible", text: "Generated completion" },
     });
-    await waitForLifecycleState(() =>
-      expect(readLifecycleRun(entry).cleanupCompletedAt).toBeDefined(),
-    );
+    expect(readLifecycleRun(entry).cleanupCompletedAt).toBeDefined();
 
-    expect(readLifecycleRun(entry).delivery).toMatchObject({
-      status: "failed",
-      disposition: "intentional_non_delivery",
-      lastError: "cancelled_by_message_sending_hook; delivery_suppressed",
-    });
+    expect(loadSubagentRegistryFromSqlite().get(entry.runId)?.completion?.resultText).toBe(
+      "Generated completion",
+    );
+    expect(readLifecycleRun(entry).delivery).toMatchObject({ status: "not_required" });
     expect(readLifecycleRun(entry).delivery?.deliveredAt).toBeUndefined();
     expect(readLifecycleRun(entry).delivery?.nextAttemptAt).toBeUndefined();
+    expect(runSubagentAnnounceFlow).not.toHaveBeenCalled();
     expect(maybeWakeRequesterAfterAllChildrenSettled).not.toHaveBeenCalled();
-  });
-
-  it("does not transfer a partial batch after a suppressed delete-mode child retires", async () => {
-    const entry = createRunEntry({
-      runId: "suppressed-child",
-      requesterTurnRunId: "requester-turn",
-      cleanup: "delete",
-      expectsCompletionMessage: true,
-    });
-    const sibling = createRunEntry({
-      runId: "remaining-child",
-      childSessionKey: "agent:main:subagent:remaining",
-      requesterTurnRunId: "requester-turn",
-      requesterTurnYielded: true,
-      expectsCompletionMessage: true,
-      endedAt: 4_000,
-      delivery: { status: "delivered" },
-    });
-    const runs = new Map([entry, sibling].map((child) => [child.runId, child]));
-    const acceptedSessionSpawns = [entry, sibling].map((child) => ({
-      runId: child.runId,
-      childSessionKey: child.childSessionKey,
-      expectsCompletionMessage: true,
-    }));
-    let finalPostimage: SubagentRunRecord | undefined;
-    const beforeWrite = vi.fn(({ postimages }: LifecycleFixtureWrite) => {
-      const row = postimages.get(entry.runId);
-      if (row) {
-        finalPostimage = row;
-      }
-    });
-    const settleWake = vi.fn(async () => false);
-    const controller = createLifecycleController({
-      entry,
-      runs,
-      beforeWrite,
-      maybeWakeRequesterAfterAllChildrenSettled: settleWake,
-      runSubagentAnnounceFlow: async (params) => {
-        await params.onDeliveryResult?.({
-          delivered: false,
-          path: "direct",
-          reason: "delivery_suppressed",
-          error: "cancelled_by_message_sending_hook",
-          terminal: true,
-          disposition: "intentional_non_delivery",
-        });
-        return "intentional_non_delivery";
-      },
-    });
-    await completeRun(controller, entry, {
-      triggerCleanup: true,
-      terminalReply: { disposition: "visible", text: "Suppressed child result" },
-    });
-    await waitForLifecycleState(() => expect(runs.has(entry.runId)).toBe(false));
-    expect(finalPostimage?.delivery?.status).toBe("failed");
-    const before = structuredClone(runs);
-    beforeWrite.mockClear();
-    expect(
-      await controller.settleRequesterTurnAfterSessionSpawns({
-        requesterSessionKey: entry.requesterSessionKey,
-        requesterTurnRunId: "requester-turn",
-        requesterYielded: true,
-        acceptedSessionSpawns,
-      }),
-    ).toBe(false);
-    expect(runs).toEqual(before);
-    expect(beforeWrite).not.toHaveBeenCalled();
-    expect(settleWake).not.toHaveBeenCalled();
-  });
-
-  it("marks yielded intentional non-delivery blocked after requester-settle exhaustion", async () => {
-    const entry = createRunEntry({
-      endedAt: 4_000,
-      expectsCompletionMessage: true,
-      requesterSettleWake: {
-        status: "pending",
-        attemptCount: 0,
-        requesterYieldBatch: true,
-        rearmGeneration: 1,
-      },
-    });
-    let settleParams: RequesterSettleWakeParams | undefined;
-    const maybeWakeRequesterAfterAllChildrenSettled = vi.fn(async (params) => {
-      settleParams = params;
-      return false;
-    });
-    const runSubagentAnnounceFlow: LifecycleControllerParams["runSubagentAnnounceFlow"] = vi.fn(
-      async (announceParams) => {
-        await announceParams.onDeliveryResult?.({
-          delivered: false,
-          path: "none",
-          reason: "completion_handoff_pending",
-          terminal: true,
-          disposition: "intentional_non_delivery",
-        });
-        return "intentional_non_delivery" as const;
-      },
-    );
-    let pendingDescendantRuns = 0;
-    const controller = createLifecycleController({
-      entry,
-      maybeWakeRequesterAfterAllChildrenSettled,
-      runSubagentAnnounceFlow,
-      countPendingDescendantRuns: async () => pendingDescendantRuns,
-    });
-
-    await completeRun(controller, entry, {
-      triggerCleanup: true,
-      terminalReply: { disposition: "empty" },
-    });
-    await waitForLifecycleState(() =>
-      expect(maybeWakeRequesterAfterAllChildrenSettled).toHaveBeenCalledOnce(),
-    );
-    await settleParams?.completeBatch([entry], 1, {
-      delivered: false,
-      path: "none",
-      error: "requester settle wake attempts exhausted",
-    });
-
-    expect(readLifecycleRun(entry).delivery).toMatchObject({
-      status: "failed",
-      disposition: "intentional_non_delivery",
-      lastError: "requester settle wake attempts exhausted",
-    });
-    expect(readLifecycleRun(entry).requesterSettleWake).toBeUndefined();
-    expect(readLifecycleRun(entry).suppressCompletionDelivery).toBe(true);
-
-    await mutateLifecycleRun(entry, (draft) => {
-      draft.cleanupCompletedAt = undefined;
-      draft.cleanupHandled = false;
-      draft.wakeOnDescendantSettle = true;
-    });
-    vi.mocked(runSubagentAnnounceFlow).mockClear();
-
-    pendingDescendantRuns = 1;
-    const joinDeferred = observeRootWork();
-    expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
-    await joinDeferred();
-    expect(readLifecycleRun(entry).cleanupCompletedAt).toBeUndefined();
-    expect(readLifecycleRun(entry).suppressCompletionDelivery).toBe(true);
-    expect(readLifecycleRun(entry).wakeOnDescendantSettle).toBe(true);
-    expect(runSubagentAnnounceFlow).not.toHaveBeenCalled();
-
-    pendingDescendantRuns = 0;
-    expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
-    await waitForLifecycleState(() =>
-      expect(readLifecycleRun(entry).cleanupCompletedAt).toEqual(expect.any(Number)),
-    );
-
-    expect(runSubagentAnnounceFlow).not.toHaveBeenCalled();
-    expect(readLifecycleRun(entry).suppressCompletionDelivery).toBeUndefined();
-    expect(readLifecycleRun(entry).wakeOnDescendantSettle).toBeUndefined();
-    expect(readLifecycleRun(entry).requesterSettleWake).toBeUndefined();
-    expect(readLifecycleRun(entry).delivery?.status === "delivered").toBe(false);
   });
 
   it.each(["committed", "failed persistence", "stale generation"] as const)(
@@ -4936,6 +4079,7 @@ describe("requester settle wake trigger", () => {
       const sessionFacts = vi.spyOn(sharing, "prepareSessionMutationFacts").mockResolvedValue({
         storageTarget: target,
         bindCreation: vi.fn(),
+        prepareRead: () => undefined,
         readCurrent: () => ({
           target: { ...target, entry: { sessionId: requesterSessionId, updatedAt: 1 } },
           membership: new Set(),
@@ -4952,7 +4096,7 @@ describe("requester settle wake trigger", () => {
       const capability = createCronCreatorAuthorityCapability(
         requesterTurnRunId,
         { kind: "unknown" },
-        { source: "control-ui-admin" },
+        { source: "operator" },
       )!;
       try {
         await runWithCronCreatorAuthorityCapability(capability, () =>
@@ -5024,31 +4168,27 @@ describe("requester settle wake trigger", () => {
             mode === "stale generation" ? 0 : admittedGeneration,
           );
         }
-        // The immutable pre-settlement value cannot resurrect committed outbox custody.
-        await withRequesterCronAuthority(
-          {
-            requesterSessionKey,
-            requesterSessionId,
-            requesterAgentId: "main",
-            batch: [capturedEntry],
-            rearmGeneration: wake.rearmGeneration,
+        await captureRequesterContinuationCaller({
+          requesterSessionKey,
+          requesterSessionId,
+          requesterAgentId: "main",
+          batch: [capturedEntry],
+          rearmGeneration: wake.rearmGeneration,
+          runId: "cron-authority-continuation",
+          isCurrent: () => true,
+        }).run(async () => {
+          const admission = consumeRequesterCronAuthorityAdmission({
             runId: "cron-authority-continuation",
-            isCurrent: () => true,
-          },
-          async () => {
-            const admission = consumeRequesterCronAuthorityAdmission({
-              runId: "cron-authority-continuation",
-              sessionKey: requesterSessionKey,
-              sessionId: requesterSessionId,
-              inputProvenance: {
-                kind: "inter_session",
-                sourceTool: "subagent_settle",
-                sourceSessionKey: entry.childSessionKey,
-              },
-            });
-            expect(Boolean(admission)).toBe(mode !== "committed");
-          },
-        );
+            sessionKey: requesterSessionKey,
+            sessionId: requesterSessionId,
+            inputProvenance: {
+              kind: "inter_session",
+              sourceTool: "subagent_settle",
+              sourceSessionKey: entry.childSessionKey,
+            },
+          });
+          expect(Boolean(admission)).toBe(mode !== "committed");
+        });
       } finally {
         revokeRequesterCronAuthority(requesterSessionKey);
         subagentRuns.delete(entry.runId);
@@ -5072,15 +4212,15 @@ describe("requester settle wake trigger", () => {
         settleParams = params;
         return false;
       }),
-      runSubagentAnnounceFlow: vi.fn(async () => "intentional_non_delivery" as const),
+      runSubagentAnnounceFlow: vi.fn(async () => "undelivered" as const),
     });
-    await completeRun(controller, entry, {
+    await completeAndJoinCleanup(controller, entry, {
       triggerCleanup: true,
       terminalReply: { disposition: "empty" },
     });
-    await waitForLifecycleState(() => expect(settleParams).toBeDefined());
+    expect(settleParams).toBeDefined();
     const before = structuredClone(readLifecycleRun(entry));
-    completionDeliveryMocks.settleRequesterCompletionBatch.mockRejectedValueOnce(
+    completionDeliveryMocks.mutateRequesterCompletionBatch.mockRejectedValueOnce(
       new Error("bookkeeping write failed"),
     );
 
@@ -5094,91 +4234,64 @@ describe("requester settle wake trigger", () => {
     expect(readLifecycleRun(entry)).toEqual(before);
   });
 
-  it("retains a delete-mode child after no-wake until its requester turn settles", async () => {
-    const entry = createRunEntry({
-      requesterTurnRunId: "run-requester",
-      cleanup: "delete",
-      expectsCompletionMessage: true,
-      completion: { required: true, resultText: "delete-mode findings" },
-    });
-    const runs = new Map([[entry.runId, entry]]);
-    const settleWake = vi.fn(async (params: RequesterSettleWakeParams) => {
-      await params.completeBatch(
-        [params.settledEntry],
-        params.settledEntry.requesterSettleWake?.rearmGeneration,
-      );
-      return false;
-    });
-    const runSubagentAnnounceFlow = vi.fn(async () => "delivered" as const);
-    const controller = createLifecycleController({
-      entry,
-      runs,
-      maybeWakeRequesterAfterAllChildrenSettled: settleWake,
-      runSubagentAnnounceFlow,
-    });
+  it.each([true, false])(
+    "retires delete cleanup after requester settlement (completion required=%s)",
+    async (required) => {
+      const entry = createRunEntry({
+        requesterTurnRunId: "run-requester",
+        cleanup: "delete",
+        expectsCompletionMessage: required ? true : undefined,
+        completion: { required, resultText: "delete-mode findings" },
+      });
+      const runs = new Map([[entry.runId, entry]]);
+      const settleWake = vi.fn(async (params: RequesterSettleWakeParams) => {
+        await completeSettledEntry(params);
+        return false;
+      });
+      const runSubagentAnnounceFlow = vi.fn(async () => "delivered" as const);
+      const controller = createLifecycleController({
+        entry,
+        runs,
+        maybeWakeRequesterAfterAllChildrenSettled: settleWake,
+        runSubagentAnnounceFlow,
+      });
 
-    await completeAndJoinCleanup(controller, entry, { triggerCleanup: true });
-    await Promise.resolve();
+      const requesterTurn = holdLiveRequesterTurns("run-requester");
+      onTestFinished(requesterTurn.restore);
+      await completeAndJoinCleanup(controller, entry, {
+        triggerCleanup: true,
+        terminalReply: { disposition: "visible", text: "delete-mode findings" },
+      });
+      if (required) {
+        await Promise.resolve();
+        expect(readLifecycleRun(entry).completion?.resultText).toBe("delete-mode findings");
+        expect(runs.has(entry.runId)).toBe(true);
+        expect(readLifecycleRun(entry).requesterSettleWake).toMatchObject({ status: "pending" });
+        expect(readLifecycleRun(entry).retireAfterSettle).toBe(true);
+        expect(settleWake).not.toHaveBeenCalled();
+        requesterTurn.end("run-requester");
+        await settleRequesterTurn(controller, entry, false);
+      }
+      await waitForLifecycleState(() => expect(settleWake).toHaveBeenCalledTimes(1));
+      await settleWake.mock.results[0]?.value;
 
-    // The child cannot wake its requester while that exact requester turn owns it.
-    expect(readLifecycleRun(entry).completion?.resultText).toBe("delete-mode findings");
-    expect(runs.has(entry.runId)).toBe(true);
-    expect(readLifecycleRun(entry).requesterSettleWake).toMatchObject({
-      status: "pending",
-      retireAfterSettle: true,
-    });
-    expect(readLifecycleRun(entry).retireAfterRequesterTurn).toBeUndefined();
-    expect(settleWake).not.toHaveBeenCalled();
-
-    await settleRequesterTurn(controller, entry, false);
-    await waitForLifecycleState(() => expect(settleWake).toHaveBeenCalledTimes(1));
-    await settleWake.mock.results[0]?.value;
-
-    expect(settleWake).toHaveBeenCalledWith(
-      expect.objectContaining({
-        settledEntry: expect.objectContaining({
-          runId: entry.runId,
-          completion: expect.objectContaining({ resultText: "delete-mode findings" }),
+      expect(settleWake).toHaveBeenCalledWith(
+        expect.objectContaining({
+          settledEntry: expect.objectContaining({
+            runId: entry.runId,
+            completion: expect.objectContaining({ resultText: "delete-mode findings" }),
+          }),
         }),
-      }),
-    );
-    expect(runs.has(entry.runId)).toBe(false);
-  });
-
-  it("retires delete cleanup immediately without a completion message", async () => {
-    const entry = createRunEntry({
-      requesterTurnRunId: "run-requester",
-      cleanup: "delete",
-      completion: { required: false, resultText: "delete-mode findings" },
-    });
-    const runs = new Map([[entry.runId, entry]]);
-    const settleWake = vi.fn(async (params: RequesterSettleWakeParams) => {
-      await params.completeBatch(
-        [params.settledEntry],
-        params.settledEntry.requesterSettleWake?.rearmGeneration,
       );
-      return false;
-    });
-    const runSubagentAnnounceFlow = vi.fn(async () => "delivered" as const);
-    const controller = createLifecycleController({
-      entry,
-      runs,
-      maybeWakeRequesterAfterAllChildrenSettled: settleWake,
-      runSubagentAnnounceFlow,
-    });
+      expect(runs.has(entry.runId)).toBe(false);
+    },
+  );
 
-    await completeRun(controller, entry, { triggerCleanup: true });
-    await waitForLifecycleState(() => expect(settleWake).toHaveBeenCalledTimes(1));
-    await settleWake.mock.results[0]?.value;
-    expect(runs.has(entry.runId)).toBe(false);
-  });
-
-  it("restores a suspended delete row without cleanup effects when retirement fails", async () => {
+  it("restores a delivered delete row without cleanup effects when retirement fails", async () => {
     const entry = makeRunModeCleanupEntry("internal-failed-retirement", {
       delivery: {
-        status: "discarded",
-        discardedAt: 5_000,
-        discardReason: "expired",
+        status: "delivered",
+        deliveredAt: 5_000,
       },
     });
     const deferredEntry = createRunEntry({
@@ -5220,20 +4333,13 @@ describe("requester settle wake trigger", () => {
     expect(notifyContextEngineSubagentEnded).not.toHaveBeenCalled();
   });
 
-  it("re-arms a deferred frozen batch at its persisted retry deadline", async () => {
+  it("re-evaluates a deferred frozen batch on an explicit resume", async () => {
     const entry = createRunEntry({ endedAt: 4_000 });
-    let invocation = 0;
     const settleWake = vi.fn(async (params: RequesterSettleWakeParams) => {
-      invocation += 1;
-      if (invocation === 1) {
+      if (settleWake.mock.calls.length === 1) {
         await params.transitionBatch(
           [params.settledEntry],
-          {
-            status: "pending",
-            attemptCount: 0,
-            nextAttemptAt: 30_000,
-            batchRunIds: [entry.runId],
-          },
+          { status: "pending", attemptCount: 0, nextAttemptAt: 30_000, batchRunIds: [entry.runId] },
           () => {},
         );
       } else {
@@ -5241,33 +4347,21 @@ describe("requester settle wake trigger", () => {
       }
       return false;
     });
-    const controller = createLifecycleController({
-      entry,
-      maybeWakeRequesterAfterAllChildrenSettled: settleWake,
-    });
+    const controller = createSettleWakeController(entry, settleWake);
+    const first = observeRootWork();
+    await finishCleanup(controller, entry);
+    await first();
+    expect(settleWake).toHaveBeenCalledOnce();
+    expect(readLifecycleRun(entry).requesterSettleWake).toMatchObject({ nextAttemptAt: 30_000 });
 
-    vi.useFakeTimers();
-    vi.setSystemTime(0);
-    try {
-      await finishCleanup(controller, entry);
-      await vi.advanceTimersByTimeAsync(0);
-      expect(settleWake).toHaveBeenCalledTimes(1);
-      controller.resumeRequesterSettleWake(entry.runId, entry);
-      controller.resumeRequesterSettleWake(entry.runId, entry);
-      expect(vi.getTimerCount()).toBe(1);
-
-      await vi.advanceTimersByTimeAsync(29_999);
-      expect(settleWake).toHaveBeenCalledTimes(1);
-      await vi.advanceTimersByTimeAsync(1);
-      expect(settleWake).toHaveBeenCalledTimes(2);
-      expect(readLifecycleRun(entry).requesterSettleWake).toBeUndefined();
-    } finally {
-      controller.clearScheduledResumeTimers();
-      vi.useRealTimers();
-    }
+    const resumed = observeRootWork();
+    controller.resumeRequesterSettleWake(entry.runId, readLifecycleRun(entry));
+    await resumed();
+    expect(settleWake).toHaveBeenCalledTimes(2);
+    expect(readLifecycleRun(entry).requesterSettleWake).toBeUndefined();
   });
 
-  it("lets a fresh yield wake preempt a stale retry timer", async () => {
+  it("runs a fresh yield without honoring a retired retry deadline", async () => {
     const entry = createRunEntry({
       endedAt: 4_000,
       expectsCompletionMessage: true,
@@ -5275,46 +4369,34 @@ describe("requester settle wake trigger", () => {
       requesterSettleWake: {
         status: "pending",
         attemptCount: 1,
-        nextAttemptAt: 120_000,
+        nextAttemptAt: Date.now() + 120_000,
         rearmGeneration: 1,
       },
     });
     const settleWake = vi.fn(async (params: RequesterSettleWakeParams) => {
-      await params.completeBatch(
-        [params.settledEntry],
-        params.settledEntry.requesterSettleWake?.rearmGeneration,
-      );
+      if (settleWake.mock.calls.length > 1) {
+        await completeSettledEntry(params);
+      }
       return true;
     });
-    const controller = createLifecycleController({
-      entry,
-      maybeWakeRequesterAfterAllChildrenSettled: settleWake,
+    const controller = createSettleWakeController(entry, settleWake);
+    const first = observeRootWork();
+    controller.resumeRequesterSettleWake(entry.runId, entry);
+    await first();
+    expect(settleWake).toHaveBeenCalledOnce();
+
+    await mutateLifecycleRun(entry, (draft) => {
+      draft.requesterTurnRunId = "run-requester";
+      draft.requesterTurnYielded = true;
     });
-
-    vi.useFakeTimers();
-    vi.setSystemTime(0);
-    try {
-      controller.resumeRequesterSettleWake(entry.runId, entry);
-      expect(vi.getTimerCount()).toBe(1);
-
-      await mutateLifecycleRun(entry, (draft) => {
-        draft.requesterTurnRunId = "run-requester";
-        draft.requesterTurnYielded = true;
-      });
-      expect(await settleRequesterTurn(controller, entry)).toBe(true);
-      await vi.advanceTimersByTimeAsync(0);
-
-      expect(settleWake).toHaveBeenCalledOnce();
-      expect(vi.getTimerCount()).toBe(0);
-      await vi.advanceTimersByTimeAsync(120_000);
-      expect(settleWake).toHaveBeenCalledOnce();
-    } finally {
-      controller.clearScheduledResumeTimers();
-      vi.useRealTimers();
-    }
+    const yielded = observeRootWork();
+    expect(await settleRequesterTurn(controller, entry)).toBe(true);
+    await yielded();
+    expect(settleWake).toHaveBeenCalledTimes(2);
+    expect(readLifecycleRun(entry).requesterSettleWake).toBeUndefined();
   });
 
-  it("does not re-arm coalesced batch rows whose retry deadline already passed", async () => {
+  it("evaluates each explicit resume in a shared batch", async () => {
     const state = {
       status: "pending" as const,
       attemptCount: 1,
@@ -5336,68 +4418,15 @@ describe("requester settle wake trigger", () => {
       [second.runId, second],
     ]);
     const settleWake = vi.fn(async () => false);
-    const controller = createLifecycleController({
-      entry: first,
-      runs,
-      maybeWakeRequesterAfterAllChildrenSettled: settleWake,
-    });
-
-    vi.useFakeTimers();
-    vi.setSystemTime(10_000);
-    try {
-      controller.resumeRequesterSettleWake(first.runId, first);
-      controller.resumeRequesterSettleWake(second.runId, second);
-      await vi.advanceTimersByTimeAsync(0);
-
-      expect(settleWake).toHaveBeenCalledTimes(2);
-      expect(vi.getTimerCount()).toBe(0);
-    } finally {
-      controller.clearScheduledResumeTimers();
-      vi.useRealTimers();
-    }
+    const controller = createSettleWakeController(first, settleWake, runs);
+    const joined = observeRootWork();
+    controller.resumeRequesterSettleWake(first.runId, first);
+    controller.resumeRequesterSettleWake(second.runId, second);
+    await joined();
+    expect(settleWake).toHaveBeenCalledTimes(2);
+    expect(readLifecycleRun(first).requesterSettleWake).toMatchObject(state);
+    expect(readLifecycleRun(second).requesterSettleWake).toMatchObject(state);
   });
-
-  it.each(["ok", "timeout"] as const)(
-    "wakes the requester exactly once after %s announce give-up",
-    async (status) => {
-      const entry = createRunEntry({
-        endedAt: 4_000,
-        expectsCompletionMessage: true,
-        cleanup: "keep",
-        endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
-        outcome: { status },
-      });
-      const settleWake = vi.fn<
-        LifecycleControllerParams["maybeWakeRequesterAfterAllChildrenSettled"]
-      >(async () => false);
-      const controller = createLifecycleController({
-        entry,
-        maybeWakeRequesterAfterAllChildrenSettled: settleWake,
-      });
-      await controller.finalizeResumedAnnounceGiveUp({ entry, reason: "expiry" });
-      expect(readLifecycleRun(entry).delivery?.status).toBe(
-        status === "ok" ? "suspended" : "failed",
-      );
-      expect(settleWake).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          requesterSessionKey: "agent:main:main",
-          settledEntry: expect.objectContaining({ runId: entry.runId }),
-        }),
-      );
-      if (status === "timeout") {
-        expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
-        return;
-      }
-      expect(readLifecycleRun(entry).cleanupCompletedAt).toBeUndefined();
-      expect(readLifecycleRun(entry).requesterSettleWake).toEqual({
-        status: "pending",
-        attemptCount: 0,
-      });
-      const { completeBatch } = settleWake.mock.calls[0]![0];
-      await completeBatch([entry], undefined, { delivered: true, path: "direct" });
-      expect(readLifecycleRun(entry).delivery?.status).toBe("suspended");
-    },
-  );
 
   registerRequesterDatabaseAdmissionTests({ createLifecycleController, waitForLifecycleState });
 
@@ -5472,7 +4501,7 @@ describe("requester settle wake trigger", () => {
     },
   );
 
-  it("holds the settle wake as tracked root work so restart drain waits for its turn", async () => {
+  it("tracks the settle wake until its admitted turn settles", async () => {
     resetGatewayWorkAdmission();
     try {
       const entry = createRunEntry({ endedAt: 4_000 });
@@ -5483,22 +4512,14 @@ describe("requester settle wake trigger", () => {
             releaseWake = () => resolve(false);
           }),
       );
-      const controller = createLifecycleController({
-        entry,
-        maybeWakeRequesterAfterAllChildrenSettled: settleWake,
-      });
+      const controller = createSettleWakeController(entry, settleWake);
 
-      // Schedule from inside an admitted cleanup parent that finishes before
-      // the wake settles — the quiescence window: the wake must reserve its
-      // own root before the parent releases.
       await runWithGatewayIndependentRootWorkAdmission(async () => {
         await finishCleanup(controller, entry);
       });
       expect(settleWake).toHaveBeenCalledTimes(1);
       await waitForLifecycleState(() => expect(getActiveGatewayRootWorkCount()).toBe(1));
 
-      // A restart drain arriving between scheduling and the wake's gateway
-      // turn must wait for the wake instead of reporting quiescence.
       markGatewayRestartDraining();
       expect(getActiveGatewayRootWorkCount()).toBe(1);
 
@@ -5509,323 +4530,5 @@ describe("requester settle wake trigger", () => {
     }
   });
 
-  it.each([
-    { replaceQueued: false, canonicalBindings: false },
-    { replaceQueued: true, canonicalBindings: false },
-    { replaceQueued: true, canonicalBindings: true },
-  ])(
-    "reserves Gateway roots before the limiter (queued row replaced: $replaceQueued, canonical bindings: $canonicalBindings)",
-    async ({ replaceQueued, canonicalBindings }) => {
-      resetGatewayWorkAdmission();
-      const entries = [0, 1, 2].map((index) =>
-        createRunEntry({
-          runId: `run-restored-admission-${index}`,
-          requesterSessionKey: `agent:main:requester-${index}`,
-          endedAt: 4_000,
-          requesterSettleWake: { status: "pending", attemptCount: 2 },
-        }),
-      );
-      const bindExecutionResolver = (entry: SubagentRunRecord, owner: () => undefined) => {
-        const resolve = vi.fn(() => {
-          throw new Error("execution resolver is retired");
-        });
-        bindGatewayContextResolver(resolve, owner);
-        bindGatewayContextResolver(entry, resolve);
-        return resolve;
-      };
-      const originalOwner = () => undefined;
-      const executionResolvers = canonicalBindings
-        ? entries.map((entry) => bindExecutionResolver(entry, originalOwner))
-        : [];
-      const runs = new Map(entries.map((entry) => [entry.runId, entry] as const));
-      const releases = new Map<string, () => void>();
-      const settleWake = vi.fn(async (params: RequesterSettleWakeParams) => {
-        await new Promise<void>((resolve) => {
-          releases.set(params.settledEntry.runId, resolve);
-        });
-        // Retired bindings leave delivery pending; limiter admission needs only their owner identity.
-        if (!canonicalBindings) {
-          await params.completeBatch(
-            [params.settledEntry],
-            params.settledEntry.requesterSettleWake?.rearmGeneration,
-          );
-        }
-        return false;
-      });
-      const controller = createLifecycleController({
-        entry: entries[0]!,
-        runs,
-        maybeWakeRequesterAfterAllChildrenSettled: settleWake,
-      });
-
-      try {
-        await runWithGatewayIndependentRootWorkAdmission(async () => {
-          for (const entry of entries) {
-            controller.resumeRequesterSettleWake(entry.runId, entry, "restore");
-          }
-        });
-        await waitForLifecycleState(() => expect(settleWake).toHaveBeenCalledTimes(2));
-        // The third callback is queued behind the two wake executions, but its
-        // Gateway root is already reserved and therefore visible to drain.
-        expect(getActiveGatewayRootWorkCount()).toBe(3);
-        expect(getActiveGatewayRootWorkHolders()).toEqual(["subagents:lifecycle-wake (3)"]);
-        const queued = entries[2]!;
-        const current = replaceQueued
-          ? { ...structuredClone(queued), generation: (queued.generation ?? 0) + 1 }
-          : queued;
-        if (replaceQueued) {
-          runs.set(current.runId, current);
-          if (canonicalBindings) {
-            executionResolvers.push(bindExecutionResolver(current, () => undefined));
-          }
-          controller.resumeRequesterSettleWake(current.runId, current, "restore");
-          if (canonicalBindings) {
-            // The replacement Gateway owns a fresh lane while both original slots remain occupied.
-            await waitForLifecycleState(() => expect(settleWake).toHaveBeenCalledTimes(3));
-            expect(settleWake.mock.calls[2]![0].settledEntry).toBe(current);
-          }
-        }
-        markGatewayRestartDraining();
-        expect(getActiveGatewayRootWorkCount()).toBe(replaceQueued ? 4 : 3);
-        releases.get(entries[0]!.runId)?.();
-        await waitForLifecycleState(() => expect(settleWake).toHaveBeenCalledTimes(3));
-        expect(settleWake.mock.calls[2]![0].settledEntry).toBe(current);
-        await waitForLifecycleState(() => expect(getActiveGatewayRootWorkCount()).toBe(2));
-        expect(runs.get(current.runId)?.requesterSettleWake).toEqual({
-          status: "pending",
-          attemptCount: 2,
-        });
-        controller.resumeRequesterSettleWake(current.runId, current, "restore");
-        expect(settleWake).toHaveBeenCalledTimes(3);
-
-        releases.get(current.runId)?.();
-        if (canonicalBindings) {
-          await waitForLifecycleState(() => expect(getActiveGatewayRootWorkCount()).toBe(1));
-          expect(runs.get(current.runId)?.requesterSettleWake).toEqual({
-            status: "pending",
-            attemptCount: 2,
-          });
-        } else {
-          await waitForLifecycleState(() =>
-            expect(runs.get(current.runId)?.requesterSettleWake).toBeUndefined(),
-          );
-        }
-        expect(runs.get(entries[1]!.runId)?.requesterSettleWake).toBeDefined();
-        releases.get(entries[1]!.runId)?.();
-        await waitForLifecycleState(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
-        if (replaceQueued) {
-          expect(queued.requesterSettleWake).toEqual({ status: "pending", attemptCount: 2 });
-        }
-        executionResolvers.forEach((resolve) => expect(resolve).not.toHaveBeenCalled());
-      } finally {
-        while (releases.size > 0) {
-          const pending = Array.from(releases.values());
-          releases.clear();
-          pending.forEach((release) => release());
-          await new Promise<void>((resolve) => {
-            setImmediate(resolve);
-          });
-        }
-        controller.clearScheduledResumeTimers();
-        resetGatewayWorkAdmission();
-      }
-    },
-  );
-
-  it("does not throttle live requester-settle wakes", async () => {
-    resetGatewayWorkAdmission();
-    const entries = [0, 1, 2].map((index) =>
-      createRunEntry({
-        runId: `run-live-admission-${index}`,
-        requesterSessionKey: `agent:main:live-requester-${index}`,
-        endedAt: 4_000,
-        requesterSettleWake: { status: "pending", attemptCount: 0 },
-      }),
-    );
-    const runs = new Map(entries.map((entry) => [entry.runId, entry] as const));
-    const releases = new Map<string, () => void>();
-    const settleWake = vi.fn(async (params: RequesterSettleWakeParams) => {
-      await new Promise<void>((resolve) => {
-        releases.set(params.settledEntry.runId, resolve);
-      });
-      await params.completeBatch(
-        [params.settledEntry],
-        params.settledEntry.requesterSettleWake?.rearmGeneration,
-      );
-      return false;
-    });
-    const controller = createLifecycleController({
-      entry: entries[0]!,
-      runs,
-      maybeWakeRequesterAfterAllChildrenSettled: settleWake,
-    });
-
-    try {
-      for (const entry of entries) {
-        controller.resumeRequesterSettleWake(entry.runId, entry);
-      }
-      await waitForLifecycleState(() => expect(settleWake).toHaveBeenCalledTimes(3));
-    } finally {
-      for (const release of releases.values()) {
-        release();
-      }
-      await waitForLifecycleState(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
-      controller.clearScheduledResumeTimers();
-      resetGatewayWorkAdmission();
-    }
-  });
-
-  it("retires restored classification after a rejected wake settles", async () => {
-    resetGatewayWorkAdmission();
-    const entries = [0, 1, 2].map((index) =>
-      createRunEntry({
-        runId: `run-restored-rejection-${index}`,
-        childSessionKey: `agent:main:subagent:restored-rejection-${index}`,
-        requesterSessionKey: `agent:main:rejection-requester-${index}`,
-        endedAt: 4_000,
-        requesterSettleWake: { status: "pending", attemptCount: 0 },
-      }),
-    );
-    const rejected = entries[0]!;
-    const runs = new Map(entries.map((entry) => [entry.runId, entry] as const));
-    const attempts = new Map<string, number>();
-    const releases = new Map<string, () => void>();
-    const settleWake = vi.fn(async (params: RequesterSettleWakeParams) => {
-      const runId = params.settledEntry.runId;
-      const attempt = (attempts.get(runId) ?? 0) + 1;
-      attempts.set(runId, attempt);
-      if (runId === rejected.runId && attempt === 1) {
-        throw new Error("wake exploded");
-      }
-      await new Promise<void>((resolve) => {
-        releases.set(runId, resolve);
-      });
-      await params.completeBatch(
-        [params.settledEntry],
-        params.settledEntry.requesterSettleWake?.rearmGeneration,
-      );
-      return false;
-    });
-    const controller = createLifecycleController({
-      entry: rejected,
-      runs,
-      maybeWakeRequesterAfterAllChildrenSettled: settleWake,
-    });
-
-    try {
-      for (const entry of entries) {
-        controller.resumeRequesterSettleWake(entry.runId, entry, "restore");
-      }
-      await waitForLifecycleState(() => expect(settleWake).toHaveBeenCalledTimes(3));
-      await waitForLifecycleState(() =>
-        expect(runs.get(rejected.runId)?.requesterSettleWake).toBeUndefined(),
-      );
-
-      await mutateLifecycleRun(rejected, (draft) => {
-        draft.requesterSettleWake = { status: "pending", attemptCount: 0 };
-      });
-      controller.resumeRequesterSettleWake(rejected.runId, rejected);
-      await waitForLifecycleState(() => expect(settleWake).toHaveBeenCalledTimes(4));
-    } finally {
-      while (releases.size > 0) {
-        const pending = Array.from(releases.values());
-        releases.clear();
-        pending.forEach((release) => release());
-        await new Promise<void>((resolve) => {
-          setImmediate(resolve);
-        });
-      }
-      await waitForLifecycleState(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
-      controller.clearScheduledResumeTimers();
-      resetGatewayWorkAdmission();
-    }
-  });
-
-  it("keeps restored requester-settle retries behind the recovery cap", async () => {
-    resetGatewayWorkAdmission();
-    vi.useFakeTimers();
-    vi.setSystemTime(0);
-    const entries = [0, 1, 2].map((index) =>
-      createRunEntry({
-        runId: `run-restored-retry-${index}`,
-        childSessionKey: `agent:main:subagent:restored-retry-${index}`,
-        requesterSessionKey: `agent:main:retry-requester-${index}`,
-        endedAt: 4_000,
-        requesterSettleWake: { status: "pending", attemptCount: 0 },
-      }),
-    );
-    const runs = new Map(entries.map((entry) => [entry.runId, entry] as const));
-    const attempts = new Map<string, number>();
-    const releases: Array<() => void> = [];
-    let active = 0;
-    let maxActive = 0;
-    const settleWake = vi.fn(async (params: RequesterSettleWakeParams) => {
-      const runId = params.settledEntry.runId;
-      const attempt = (attempts.get(runId) ?? 0) + 1;
-      attempts.set(runId, attempt);
-      active += 1;
-      maxActive = Math.max(maxActive, active);
-      await new Promise<void>((resolve) => {
-        releases.push(resolve);
-      });
-      if (attempt === 1) {
-        await params.transitionBatch(
-          [params.settledEntry],
-          { status: "pending", attemptCount: 1, nextAttemptAt: 100, batchRunIds: [runId] },
-          () => {},
-        );
-      } else {
-        await params.completeBatch(
-          [params.settledEntry],
-          params.settledEntry.requesterSettleWake?.rearmGeneration,
-        );
-      }
-      active -= 1;
-      return false;
-    });
-    const controller = createLifecycleController({
-      entry: entries[0]!,
-      runs,
-      maybeWakeRequesterAfterAllChildrenSettled: settleWake,
-    });
-
-    try {
-      for (const entry of entries) {
-        controller.resumeRequesterSettleWake(entry.runId, entry, "restore");
-      }
-      await vi.advanceTimersByTimeAsync(0);
-      expect(settleWake).toHaveBeenCalledTimes(2);
-      expect(maxActive).toBe(2);
-      releases.splice(0, 2).forEach((release) => release());
-      await vi.advanceTimersByTimeAsync(0);
-      expect(settleWake).toHaveBeenCalledTimes(3);
-      releases.shift()?.();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(
-        entries.map((entry) => runs.get(entry.runId)?.requesterSettleWake?.nextAttemptAt),
-      ).toEqual([100, 100, 100]);
-      expect(vi.getTimerCount()).toBe(3);
-
-      await vi.advanceTimersByTimeAsync(100);
-      expect(settleWake).toHaveBeenCalledTimes(5);
-      expect(maxActive).toBe(2);
-      releases.splice(0, 2).forEach((release) => release());
-      await vi.advanceTimersByTimeAsync(0);
-      expect(settleWake).toHaveBeenCalledTimes(6);
-      releases.shift()?.();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(active).toBe(0);
-      expect(maxActive).toBe(2);
-      expect(vi.getTimerCount()).toBe(0);
-    } finally {
-      for (let attempt = 0; attempt < 4; attempt += 1) {
-        releases.splice(0).forEach((release) => release());
-        await vi.runOnlyPendingTimersAsync();
-      }
-      controller.clearScheduledResumeTimers();
-      vi.useRealTimers();
-      resetGatewayWorkAdmission();
-    }
-  });
+  registerCleanupBurstAuthorityTest({ createRunEntry, createLifecycleController });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

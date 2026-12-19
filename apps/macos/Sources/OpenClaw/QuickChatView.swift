@@ -5,26 +5,30 @@ import SwiftUI
 
 @MainActor
 struct QuickChatView: View {
+    enum Action {
+        case dismiss
+        case showAgentPicker
+        case showModelMenu
+        case showRecentSessions
+        case toggleReply
+        case toggleDictation
+        case stopDictation
+        case captureTextContext
+        case showCaptureMenu
+        case grantPermissions
+        case pasteReply
+        case sendAccepted(openChat: Bool)
+        case contentHeightChanged(CGFloat)
+        case textViewReady(NSTextView)
+    }
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
 
     @Bindable var model: QuickChatModel
     @Bindable var replyBinding: QuickChatReplyBinding
-    let onDismiss: () -> Void
-    let onSendAccepted: (Bool) -> Void
-    let onShowAgentPicker: () -> Void
-    let onShowModelMenu: () -> Void
-    let onShowRecentSessions: () -> Void
-    let onToggleReply: () -> Void
-    let onToggleDictation: () -> Void
-    let onStopDictation: () -> Void
-    let onCaptureTextContext: () -> Void
-    let onShowCaptureMenu: () -> Void
-    let onGrantPermissions: () -> Void
-    let onPasteReply: () -> Void
-    let onContentHeightChange: (CGFloat) -> Void
-    let onTextViewReady: (NSTextView) -> Void
+    let onAction: (Action) -> Void
 
     @State private var editorHeight: CGFloat = 34
 
@@ -91,7 +95,7 @@ struct QuickChatView: View {
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.height
         } action: { height in
-            self.onContentHeightChange(height)
+            self.onAction(.contentHeightChanged(height))
         }
     }
 
@@ -118,7 +122,9 @@ struct QuickChatView: View {
                 }
                 self.editor
                     .frame(maxWidth: .infinity)
-                Button(action: self.onToggleReply) {
+                Button {
+                    self.onAction(.toggleReply)
+                } label: {
                     Image(systemName: self.isExpanded ? "chevron.up" : "chevron.down")
                         .font(.system(size: 11, weight: .medium))
                         .frame(width: 28, height: 30)
@@ -126,7 +132,7 @@ struct QuickChatView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
-                .disabled(self.model.routingTarget == nil)
+                .disabled(self.model.conversationTarget == nil)
                 .help(self.isExpanded ? "Collapse conversation" : "Expand conversation")
                 .accessibilityLabel(self.isExpanded ? "Collapse conversation" : "Expand conversation")
                 .accessibilityIdentifier("quick-chat-toggle-conversation")
@@ -156,6 +162,7 @@ struct QuickChatView: View {
         ZStack(alignment: .topLeading) {
             if self.model.text.isEmpty {
                 Text(verbatim: self.model.messagePlaceholder)
+                    .lineLimit(1)
                     .font(.system(size: 16))
                     .foregroundStyle(.secondary)
                     .padding(.leading, 2)
@@ -167,15 +174,15 @@ struct QuickChatView: View {
                 selectionRange: self.model.dictationSelectionRange,
                 onSubmit: self.submit,
                 onEscape: {
-                    self.onStopDictation()
-                    self.onDismiss()
+                    self.onAction(.stopDictation)
+                    self.onAction(.dismiss)
                 },
                 onUserEdit: {
                     guard self.model.isDictating || self.model.isStartingDictation else { return }
-                    self.onStopDictation()
+                    self.onAction(.stopDictation)
                 },
                 onHeightChange: { self.editorHeight = $0 },
-                onTextViewReady: self.onTextViewReady)
+                onTextViewReady: { self.onAction(.textViewReady($0)) })
                 .frame(height: self.editorHeight)
                 .accessibilityLabel(Text(verbatim: self.model.messagePlaceholder))
                 .accessibilityIdentifier("quick-chat-input")
@@ -205,13 +212,17 @@ struct QuickChatView: View {
 
     private var captureMenu: some View {
         Menu {
-            Button(action: self.onCaptureTextContext) {
+            Button {
+                self.onAction(.captureTextContext)
+            } label: {
                 Label(
                     String(format: String(localized: "Attach text from %@"), self.model.frontmostAppName),
                     systemImage: "doc.text")
             }
             .disabled(!self.model.canCaptureWindow)
-            Button(action: self.onShowCaptureMenu) {
+            Button {
+                self.onAction(.showCaptureMenu)
+            } label: {
                 Label("Capture a screenshot", systemImage: "camera.viewfinder")
             }
             .disabled(!self.model.canCaptureWindow)
@@ -237,7 +248,9 @@ struct QuickChatView: View {
     }
 
     private var historyButton: some View {
-        Button(action: self.onShowRecentSessions) {
+        Button {
+            self.onAction(.showRecentSessions)
+        } label: {
             Image(systemName: "clock.arrow.circlepath")
                 .font(.system(size: 15))
                 .frame(width: 28, height: 30)
@@ -246,12 +259,14 @@ struct QuickChatView: View {
         .buttonStyle(.plain)
         .foregroundStyle(.secondary)
         .disabled(!self.model.canCaptureWindow)
-        .help("Continue a recent conversation")
+        .help("Recent conversations")
         .accessibilityLabel("Continue a recent conversation")
     }
 
     private var dictationButton: some View {
-        Button(action: self.onToggleDictation) {
+        Button {
+            self.onAction(.toggleDictation)
+        } label: {
             Group {
                 if self.model.isStartingDictation {
                     ProgressView().controlSize(.small)
@@ -294,7 +309,6 @@ struct QuickChatView: View {
         }
         .buttonStyle(.plain)
         .disabled(!self.model.canSend)
-        .help("Send message")
         .accessibilityLabel("Send message")
         .accessibilityIdentifier("quick-chat-send")
     }
@@ -302,7 +316,9 @@ struct QuickChatView: View {
     @ViewBuilder
     private var agentChip: some View {
         if self.model.agents.count > 1 {
-            Button(action: self.onShowAgentPicker) {
+            Button {
+                self.onAction(.showAgentPicker)
+            } label: {
                 self.agentAvatar
             }
             .buttonStyle(.plain)
@@ -314,7 +330,9 @@ struct QuickChatView: View {
     }
 
     private var modelControl: some View {
-        Button(action: self.onShowModelMenu) {
+        Button {
+            self.onAction(.showModelMenu)
+        } label: {
             HStack(spacing: 5) {
                 if self.model.isLoadingModelControls || self.model.isUpdatingModel {
                     ProgressView().controlSize(.mini)
@@ -349,6 +367,7 @@ struct QuickChatView: View {
             fastModeIsInherited: self.model.speed.override == nil,
             showsFastMode: self.model.speed.showsControls,
             supportsFastMode: self.model.speed.supportsFastMode,
+            keepsSessionDefaultVisible: true,
             isEnabled: self.model.canUseModelControls && !self.model.isUpdatingModel,
             onSelectThinkingLevel: self.model.selectThinkingLevel,
             onSelectFastMode: { self.model.selectSpeed($0.map { $0 ? .on : .off }) })
@@ -388,7 +407,7 @@ struct QuickChatView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            Button("Grant", action: self.onGrantPermissions)
+            Button("Grant", action: { self.onAction(.grantPermissions) })
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
                 .disabled(self.model.isGrantingPermissions)
@@ -447,7 +466,9 @@ struct QuickChatView: View {
             {
                 HStack {
                     Spacer()
-                    Button(action: self.onPasteReply) {
+                    Button {
+                        self.onAction(.pasteReply)
+                    } label: {
                         if self.replyBinding.isPastingReply {
                             ProgressView().controlSize(.small)
                         } else {
@@ -470,20 +491,22 @@ struct QuickChatView: View {
         if case let .failed(message) = self.model.sendState { return (message, true) }
         if let message = self.model.textContextCaptureMessage { return (message, false) }
         if let message = self.model.dictationStatusMessage { return (message, true) }
-        if let message = self.model.modelControlStatusMessage { return (message, true) }
+        if self.model.connectionGate == .available, let message = self.model.modelControlStatusMessage {
+            return (message, true)
+        }
         if let message = self.replyBinding.pasteStatusMessage { return (message, true) }
         if let message = self.model.connectionStatusMessage { return (message, false) }
         return nil
     }
 
     private func submit(openChat: Bool) {
-        self.onStopDictation()
+        self.onAction(.stopDictation)
         guard self.model.canSend, let presentationID = self.model.activePresentationID else { return }
         Task {
             guard await self.model.send() else { return }
             // A dismissed/reopened bar must not inherit the accepted send's navigation.
             guard self.model.activePresentationID == presentationID else { return }
-            self.onSendAccepted(openChat)
+            self.onAction(.sendAccepted(openChat: openChat))
         }
     }
 

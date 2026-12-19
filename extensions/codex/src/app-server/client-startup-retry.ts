@@ -1,9 +1,9 @@
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { CodexAppServerStartupError } from "./attempt-timeouts.js";
 import { withTimeout } from "./timeout.js";
 import { isCodexWebSocketOpenFailure } from "./transport-websocket.js";
 
-/** Recovers physical startup, including acquisitions before thread preparation. */
 export async function withCodexWebSocketOpenRetry<T>(params: {
   timeoutMs: number;
   signal: AbortSignal;
@@ -14,8 +14,6 @@ export async function withCodexWebSocketOpenRetry<T>(params: {
     try {
       return await params.start(resolveRemainingAcquireTimeout(params.timeoutMs, startedAt));
     } catch (error) {
-      // The transport proves no frame reached the peer. Once initialize succeeds,
-      // auth, thread and tool requests are never replayed by this recovery.
       if (params.signal.aborted || attempt >= 3 || !isCodexWebSocketOpenFailure(error)) {
         throw error;
       }
@@ -38,7 +36,7 @@ export function resolveRemainingAcquireTimeout(timeoutMs: number, startedAt: num
 }
 
 export async function withCodexAppServerAcquireDeadline<T>(
-  timeoutMs: number, // First: fail before the caller starts its promise argument.
+  timeoutMs: number,
   promise: Promise<T>,
   signal?: AbortSignal,
   timeoutMessage = "codex app-server initialize timed out",
@@ -53,13 +51,9 @@ export async function withCodexAppServerAcquireDeadline<T>(
     timeoutMessage,
     () => timeoutErrorFactory?.() ?? new CodexAppServerStartupError("timed_out", timeoutMessage),
   );
-  if (!signal) {
-    return await timed;
-  }
-  return await new Promise<T>((resolve, reject) => {
-    const onAbort = () =>
-      reject(new CodexAppServerStartupError("aborted", "codex app-server initialize aborted"));
-    signal.addEventListener("abort", onAbort, { once: true });
-    timed.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
-  });
+  return await racePromiseWithAbortSignal(
+    timed,
+    signal,
+    () => new CodexAppServerStartupError("aborted", "codex app-server initialize aborted"),
+  );
 }

@@ -1,4 +1,4 @@
-// Settles exact outbound custody before releasing its queue-owned media.
+import { DIRECT_CRON_DELIVERY_COMPLETION_RETENTION } from "../../cron/run-id.js";
 import {
   captureDeliveryQueueStateContext,
   type DeliveryQueueStateContext,
@@ -17,7 +17,6 @@ import type {
   FailPendingDeliveryResult,
 } from "./delivery-queue-settlement.types.js";
 
-/** Retires an unsent live claim while its adapter preparation still owns resources. */
 export async function retireUnsentDelivery(
   params: Parameters<typeof retireUnsentDeliveryInDatabase>[1],
   context?: DeliveryQueueStateContext,
@@ -40,7 +39,6 @@ export async function retireUnsentDelivery(
   };
 }
 
-/** Remove a successfully delivered entry, or retain its producer-owned receipt. */
 export async function ackDelivery(
   id: string,
   requestedStateDir?: string,
@@ -49,26 +47,44 @@ export async function ackDelivery(
 ): Promise<void> {
   const captured = context ?? captureDeliveryQueueStateContext(requestedStateDir);
   const stateDir = captured.stateDir;
-  // Presence requests an exact-owner check even when the supplied value is undefined.
   const capturedOptions: AckDeliveryOptions | undefined = options
     ? {
         retainSpoolArtifacts: options.retainSpoolArtifacts,
+        confirmedDelivery: options.confirmedDelivery
+          ? {
+              canonicalTo: options.confirmedDelivery.canonicalTo,
+              directDelivery: options.confirmedDelivery.directDelivery,
+            }
+          : undefined,
         suppressCompletionReceipt: options.suppressCompletionReceipt,
         ...("expectedPlatformSendAttemptId" in options
           ? { expectedPlatformSendAttemptId: options.expectedPlatformSendAttemptId }
           : {}),
       }
     : undefined;
-  const spoolPaths = await executeDeliveryQueueOperation(captured, stateDir, {
+  const result = await executeDeliveryQueueOperation(captured, stateDir, {
     type: "deliveryQueue.ack",
     input: { id, stateDir, options: capturedOptions },
+  }).catch(async (error: unknown) => {
+    if (
+      capturedOptions?.confirmedDelivery &&
+      "expectedPlatformSendAttemptId" in capturedOptions &&
+      id.startsWith(DIRECT_CRON_DELIVERY_COMPLETION_RETENTION.idPrefix)
+    ) {
+      const { noteCronJobsStoreCommit } = await import("../../cron/store.js");
+      noteCronJobsStoreCommit();
+    }
+    throw error;
   });
+  if (result.cronStoreKey) {
+    const { noteCronJobsStoreCommit } = await import("../../cron/store.js");
+    noteCronJobsStoreCommit(result.cronStoreKey);
+  }
   if (!capturedOptions?.retainSpoolArtifacts) {
-    await releaseSpoolArtifacts(spoolPaths, stateDir);
+    await releaseSpoolArtifacts(result.spoolPaths, stateDir);
   }
 }
 
-/** Conditionally dead-letter a freshly re-read pending entry without a claimed state. */
 export async function failPendingDelivery(
   params: Parameters<typeof failPendingDeliveryInDatabase>[1],
   requestedStateDir?: string,
@@ -93,7 +109,7 @@ export async function failPendingDelivery(
       expectedPlatformSendAttemptId: params.expectedPlatformSendAttemptId,
       retainSpoolArtifacts: params.retainSpoolArtifacts,
       stateDir,
-      prepared: prepared ? structuredClone(prepared) : undefined,
+      prepared,
     },
   });
   if (result.status === "failed") {

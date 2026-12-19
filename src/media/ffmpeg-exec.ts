@@ -7,26 +7,20 @@ import {
   MEDIA_FFPROBE_TIMEOUT_MS,
 } from "./ffmpeg-limits.js";
 
-/** Process limits and optional stdin payload for ffmpeg/ffprobe helper calls. */
-type MediaExecOptions = {
+type MediaExecOptions = Pick<RunExecOptions, "stdinFile" | "stdinFileDescriptor"> & {
   timeoutMs?: number;
   maxBufferBytes?: number;
   input?: Buffer | string;
-  stdinFileDescriptor?: number;
 };
 
 function resolveExecOptions(
   defaultTimeoutMs: number,
   options: MediaExecOptions | undefined,
 ): RunExecOptions {
-  if (options?.input !== undefined && options.stdinFileDescriptor !== undefined) {
-    throw new Error("media exec accepts either input or stdinFileDescriptor, not both");
-  }
   return {
     input: options?.input,
-    ...(options?.stdinFileDescriptor !== undefined
-      ? { stdinFileDescriptor: options.stdinFileDescriptor }
-      : {}),
+    stdinFile: options?.stdinFile,
+    stdinFileDescriptor: options?.stdinFileDescriptor,
     logOutput: false,
     maxBuffer: options?.maxBufferBytes ?? MEDIA_FFMPEG_MAX_BUFFER_BYTES,
     timeoutMs: options?.timeoutMs ?? defaultTimeoutMs,
@@ -48,12 +42,10 @@ function requireSystemBin(name: string): string {
   return resolved;
 }
 
-/** Resolves ffmpeg from trusted system paths before command execution. */
 export function resolveFfmpegBin(): string {
   return requireSystemBin("ffmpeg");
 }
 
-/** Runs ffprobe with optional stdin input. */
 export async function runFfprobe(args: string[], options?: MediaExecOptions): Promise<string> {
   const { stdout } = await runExec(
     requireSystemBin("ffprobe"),
@@ -63,7 +55,6 @@ export async function runFfprobe(args: string[], options?: MediaExecOptions): Pr
   return stdout;
 }
 
-/** Runs ffmpeg with bounded timeout and buffer settings. */
 export async function runFfmpeg(args: string[], options?: MediaExecOptions): Promise<string> {
   const { stdout } = await runExec(
     resolveFfmpegBin(),
@@ -73,15 +64,6 @@ export async function runFfmpeg(args: string[], options?: MediaExecOptions): Pro
   return stdout;
 }
 
-function parseFfprobeSampleRateHz(value: string | undefined): number | null {
-  if (!value || !/^\d+$/.test(value)) {
-    return null;
-  }
-  const sampleRate = Number(value);
-  return Number.isSafeInteger(sampleRate) && sampleRate > 0 ? sampleRate : null;
-}
-
-/** Parses codec and positive sample rate from compact ffprobe stream output. */
 export function parseFfprobeCodecAndSampleRate(stdout: string): {
   codec: string | null;
   sampleRateHz: number | null;
@@ -90,8 +72,9 @@ export function parseFfprobeCodecAndSampleRate(stdout: string): {
     .trim()
     .split(/[,\r\n]+/, 2)
     .map((field) => normalizeLowercaseStringOrEmpty(field));
+  const sampleRateHz = sampleRate && /^\d+$/.test(sampleRate) ? Number(sampleRate) : 0;
   return {
     codec: codec || null,
-    sampleRateHz: parseFfprobeSampleRateHz(sampleRate),
+    sampleRateHz: Number.isSafeInteger(sampleRateHz) && sampleRateHz > 0 ? sampleRateHz : null,
   };
 }

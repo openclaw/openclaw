@@ -1,11 +1,18 @@
-import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
+import type { readSqliteDatabaseScopedWriteToken } from "../../infra/sqlite-database-admission.js";
+import type { ConversationAuthority } from "./conversation-authority.types.js";
 import type { SessionEntryReplacementPublication } from "./session-accessor.sqlite-entry-cache.types.js";
 import type { SqliteLifecycleTargetSnapshot } from "./session-accessor.sqlite-entry-equality.js";
+import type {
+  SessionEntryPatchOperation,
+  SessionEntryPatchWriteIntent,
+} from "./session-entry-patch-operation.js";
 import type { SessionTranscriptWatermark } from "./session-history-read.types.js";
+import type { SessionLifecyclePatchEffects } from "./session-run-lifecycle-projection.js";
 import type {
   SessionSourceAssertion,
   SessionSourcePredicate,
   SessionSourcePredicateFacts,
+  SessionSourceTransactionGrant,
 } from "./session-source-authority.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
@@ -14,15 +21,11 @@ export type SessionEntryPatchSelection =
   | { kind: "target"; target: { canonicalKey: string; storeKeys: string[] } };
 
 export type SessionEntryPatchGuard = {
-  /** Storage reads prepare before submission; grants consume the prepared host authority. */
   source?: SessionSourceAssertion;
-  /** Retained host authority only: these assertions must not query SQLite. */
+  ensureIdentitySource?: SessionSourceTransactionGrant;
   assertCurrent?: () => void;
-  cliHistory?: {
-    sessionId: string;
-    admission?: UserTurnTranscriptAdmissionReceipt;
-    watermark: SessionTranscriptWatermark;
-  };
+  assertMutationAllowed?: () => void;
+  conversation?: ConversationAuthority;
   shouldCommitIf?: {
     kind: "transcript";
     sessionId: string;
@@ -31,7 +34,7 @@ export type SessionEntryPatchGuard = {
   };
 };
 
-export type SessionEntryPatchCommit = {
+export type SessionEntryPatchCommit = SessionEntryPatchWriteIntent & {
   selection: SessionEntryPatchSelection;
   prepared: SqliteLifecycleTargetSnapshot;
   sessionKey: string;
@@ -39,18 +42,52 @@ export type SessionEntryPatchCommit = {
   next: SessionEntry | undefined;
   operationLabel: "session-entry.patch" | "session-entry-target.patch";
   validateCanonicalKeys: boolean;
+  returnEntry?: false;
+  retainedEntry?: {
+    writeToken: string;
+    writeScopes: Parameters<typeof readSqliteDatabaseScopedWriteToken>[1];
+  };
   consumePendingReset?: boolean;
   providerReviewMutation?: boolean;
   shouldCommitIf?: SessionEntryPatchGuard["shouldCommitIf"];
-  cliHistory?: SessionEntryPatchGuard["cliHistory"];
+  conversation?: SessionEntryPatchGuard["conversation"];
   sources?: SessionSourcePredicate[];
+  ensureIdentitySource?: Omit<SessionSourceTransactionGrant, "assertCurrent">;
 };
 
 export type SessionEntryPatchCommitted = {
   kind: "session-entry-patch";
-  entry: SessionEntry | null;
+  entry?: SessionEntry | null;
+  entryDelta?: {
+    sessionKey: string;
+    values: Array<[string, unknown]>;
+    removed: string[];
+    returnEntry: boolean;
+  };
+  applied: boolean;
+  lifecycleEffects?: SessionLifecyclePatchEffects;
   publication?: SessionEntryReplacementPublication;
+  transcriptPredicate?: {
+    sessionId: string;
+    watermark: SessionTranscriptWatermark;
+  };
   refusedSource?: { index: number; facts: SessionSourcePredicateFacts };
+};
+
+export type SessionEntryPatchCommitObserver = (
+  entry: SessionEntry,
+  transcriptPredicate?: SessionEntryPatchCommitted["transcriptPredicate"],
+  lifecycleEffects?: SessionLifecyclePatchEffects,
+) => void;
+
+export type SessionEntryPatchReduction = Omit<
+  SessionEntryPatchCommit,
+  "prepared" | "writeBase" | "next" | keyof SessionEntryPatchWriteIntent
+> & {
+  operation: SessionEntryPatchOperation;
+  fallbackEntry?: SessionEntry;
+  replaceEntry?: boolean;
+  preserveActivity?: boolean;
 };
 
 export type SessionEntryPatchReceipt = {

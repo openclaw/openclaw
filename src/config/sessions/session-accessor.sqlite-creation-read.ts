@@ -1,7 +1,8 @@
+import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
 import { withSqlitePostCommitPublications } from "../../infra/sqlite-post-commit.js";
-import { runSqliteDeferredTransactionSync } from "../../infra/sqlite-transaction.js";
+import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
-import { readSelectedSessionEntriesInDatabase } from "./session-accessor.sqlite-entry-list.read.js";
+import { readSelectedSessionEntriesInDatabase } from "./session-accessor.sqlite-entry-selected.read.js";
 import { projectSqliteSessionParticipantsBatch } from "./session-accessor.sqlite-participant-projection.js";
 import type { SessionEntryCreateWithTranscriptContext } from "./session-accessor.types.js";
 import {
@@ -10,7 +11,6 @@ import {
   resolveSessionEntryCandidates,
 } from "./store-entry.js";
 
-/** Recheck the explicit claim inside the transaction that writes its session row. */
 export function assertSessionCreationLabelAvailable(
   database: OpenClawAgentDatabase,
   sessionKey: string,
@@ -34,14 +34,13 @@ export type SessionCreationSnapshot = SessionEntryCreateWithTranscriptContext & 
   legacyKeys: string[];
 };
 
-/** Target payload and the indexed label claim share one snapshot on the executing owner. */
 export function readSessionCreationSnapshotInDatabase(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
   sessionKey: string,
   label?: string,
 ): SessionCreationSnapshot {
-  return withSqlitePostCommitPublications(database.db, () =>
-    runSqliteDeferredTransactionSync(database.db, () => {
+  return withSqlitePostCommitPublications(sqlPublicationAnchor(database.db), () =>
+    runSqliteReadSnapshotSync(database.db, () => {
       const normalizedKey = normalizeStoreSessionKey(sessionKey);
       const keys = [normalizedKey, ...collectSessionEntryLookupKeys(sessionKey)];
       const candidates = readSelectedSessionEntriesInDatabase(database, keys, {

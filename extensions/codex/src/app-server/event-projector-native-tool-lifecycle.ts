@@ -20,11 +20,9 @@ import {
   emitCodexNativePreToolUseFailureDiagnostic,
   type CodexNativePreToolUseFailure,
 } from "./native-hook-relay.js";
-import { isCodexNotificationForTurn } from "./notification-correlation.js";
-import { readCodexTurnCompletedNotification } from "./protocol-validators.js";
 import {
   isJsonObject,
-  type CodexServerNotification,
+  type CodexPreparedServerNotification,
   type CodexThreadItem,
   type JsonObject,
   type JsonValue,
@@ -60,7 +58,6 @@ function isMcpToolCallItemNotification(method: string, params: JsonObject): bool
   );
 }
 
-/** Owns native item lifetimes, outcome order, presentation, and approval correlation. */
 export class CodexNativeToolLifecycleProjector {
   private readonly terminalPresentationClearedItemIds = new Set<string>();
   private readonly nativeToolOutcomeOrdinals = new Map<string, number>();
@@ -121,8 +118,6 @@ export class CodexNativeToolLifecycleProjector {
     this.terminalPresentationClearedItemIds.add(item.id);
     this.context.onToolOutcome?.({
       toolName: itemName(item) ?? item.type,
-      argsHash: "",
-      resultHash: "",
       ...(toolCallOrdinal !== undefined ? { toolCallOrdinal } : {}),
       terminalPresentation: undefined,
       presentationOnly: true,
@@ -143,8 +138,6 @@ export class CodexNativeToolLifecycleProjector {
       if (mcpToolCall?.server !== serverName) {
         continue;
       }
-      // Count before validating: excluding an app/plugin or malformed item first
-      // could falsely make another call on the same server look unambiguous.
       if (candidate) {
         return undefined;
       }
@@ -153,8 +146,7 @@ export class CodexNativeToolLifecycleProjector {
     if (
       !candidate ||
       candidate.status !== "inProgress" ||
-      typeof candidate.server !== "string" ||
-      !candidate.server.trim() ||
+      !serverName.trim() ||
       typeof candidate.tool !== "string" ||
       !candidate.tool.trim() ||
       candidate.arguments === undefined ||
@@ -165,32 +157,30 @@ export class CodexNativeToolLifecycleProjector {
     }
     return {
       id: candidate.id,
-      server: candidate.server,
+      server: serverName,
       tool: candidate.tool,
       arguments: candidate.arguments,
     };
   }
 
-  recordMcpToolCallReceipt(notification: CodexServerNotification): void {
+  recordMcpToolCallReceipt(notification: CodexPreparedServerNotification): void {
     const params = isJsonObject(notification.params) ? notification.params : undefined;
-    if (!params || !isCodexNotificationForTurn(params, this.threadId, this.turnId)) {
+    if (!params || notification.threadId !== this.threadId || notification.turnId !== this.turnId) {
       return;
     }
-    // The route's receipt hook precedes its FIFO projection queue. Refuse stale
-    // correlation while queued MCP events wait behind asynchronous presentation.
     if (isMcpToolCallItemNotification(notification.method, params)) {
       this.pendingMcpNotifications += 1;
     } else if (
       notification.method === "turn/completed" &&
-      readCodexTurnCompletedNotification(params)?.turn.id === this.turnId
+      notification.completedTurn?.id === this.turnId
     ) {
       this.turnCompleted = true;
     }
   }
 
-  handleNotification(notification: CodexServerNotification): void {
+  handleNotification(notification: CodexPreparedServerNotification): void {
     const params = isJsonObject(notification.params) ? notification.params : undefined;
-    if (!params || !isCodexNotificationForTurn(params, this.threadId, this.turnId)) {
+    if (!params || notification.threadId !== this.threadId || notification.turnId !== this.turnId) {
       return;
     }
     if (
@@ -200,7 +190,7 @@ export class CodexNativeToolLifecycleProjector {
       this.pendingMcpNotifications -= 1;
     }
     if (notification.method === "turn/completed") {
-      const turn = readCodexTurnCompletedNotification(params)?.turn;
+      const turn = notification.completedTurn;
       if (!turn || turn.id !== this.turnId) {
         return;
       }
@@ -238,7 +228,6 @@ export class CodexNativeToolLifecycleProjector {
     item: CodexThreadItem;
     sourceTimestampMs?: number;
   }): void {
-    // Malformed MCP starts must still block ambiguous approval correlation.
     const toolName =
       auditNativeToolName(params.item) ??
       (params.item.type === "mcpToolCall" ? params.item.type : undefined);
@@ -259,8 +248,6 @@ export class CodexNativeToolLifecycleProjector {
       return;
     }
     if (params.item.type === "webSearch") {
-      // Warm resumes retain raw-event delivery, while cold resumes expose no
-      // capability bit. Wait through the drain; finalization closes misses unknown.
       this.webSearchCompletionByItem.set(params.item.id, {
         runWasAborted: this.options.runAbortSignal?.aborted === true,
         sourceTimestampMs: params.sourceTimestampMs,
@@ -300,8 +287,6 @@ export class CodexNativeToolLifecycleProjector {
           : failure.disposition,
     };
     if (this.finalized) {
-      // Relay subprocesses can settle after result construction. Emit the
-      // item-less fallback here because no later notification drain remains.
       this.completedItemIds.add(failure.toolCallId);
       this.emitPreToolUseFailure(record, failure.toolName, failure.durationMs);
       return;
@@ -392,8 +377,6 @@ export class CodexNativeToolLifecycleProjector {
                     : "codex_native_tool_error",
               ...(status === "unknown" ? { errorCode: "tool_outcome_unknown" } : {}),
               terminalReason:
-                // An enclosing abort explains unfinished work, but cannot classify
-                // a native terminal whose status is absent or unrecognized.
                 status === "unknown"
                   ? ("failed" as const)
                   : runWasAborted && this.options.runAbortSignal

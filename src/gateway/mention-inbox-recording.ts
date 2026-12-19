@@ -1,12 +1,18 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
-import type { createHumanMentionPolicy } from "./human-mention-policy.js";
-import type { MentionCommittedInput } from "./mention-inbox-input.js";
+import type { createHumanMentionPolicy, MentionSharingTarget } from "./human-mention-policy.js";
+import {
+  hasValidMentionReferences,
+  readNotificationPage,
+  type MentionCommittedInput,
+} from "./mention-inbox-input.js";
 import { formatMentionExcerpt } from "./mention-inbox-presentation.js";
 import {
   indexMentionItem,
+  mentionTargetKey,
   trimMentionItems,
   type createMentionMutationProjection,
   type InboxState,
@@ -14,9 +20,20 @@ import {
   type StoredMention,
 } from "./mention-inbox-projection.js";
 import { MAX_MENTION_SOURCES, MENTION_RETENTION_MS } from "./mention-inbox-store.js";
-import { resolveSessionSharingTarget } from "./session-sharing.js";
+import { isSameSessionSharingTarget } from "./session-sharing-target-read.js";
 
 const log = createSubsystemLogger("gateway/mentions");
+
+export function prepareCommittedMentionInput(input: MentionCommittedInput): boolean {
+  if (input.recipientProfileIds.length === 0 || isIncognitoSessionKey(input.sessionKey)) {
+    return false;
+  }
+  if (!hasValidMentionReferences(input)) {
+    log.warn("Skipped mention delivery with invalid committed references.");
+    return false;
+  }
+  return true;
+}
 
 export function createMentionInputRecorder(params: {
   getRuntimeConfig: () => OpenClawConfig;
@@ -30,14 +47,11 @@ export function createMentionInputRecorder(params: {
     draft: InboxState,
     guards: Array<() => void>,
     bounds: Pick<ReturnType<typeof createMentionMutationProjection>, "sourceIndex" | "itemLimit">,
+    readTarget: () => MentionSharingTarget | null,
   ): StoredMention[] {
     const { processed, head, dirtySources, items } = draft;
     const cfg = params.getRuntimeConfig();
-    const resolved = resolveSessionSharingTarget({
-      cfg,
-      sessionKey: input.sessionKey,
-      agentId: input.agentId,
-    });
+    const resolved = readTarget();
     if (
       !resolved ||
       resolved.entry.sessionId !== input.sessionId ||
@@ -48,18 +62,18 @@ export function createMentionInputRecorder(params: {
       return [];
     }
     guards.push(() => {
-      const current = resolveSessionSharingTarget({
-        cfg: params.getRuntimeConfig(),
-        sessionKey: input.sessionKey,
-        agentId: input.agentId,
-      });
+      const current = readTarget();
       if (
         !current ||
-        current.entry.sessionId !== input.sessionId ||
+        !isSameSessionSharingTarget(current, resolved) ||
         current.entry.incognito === true ||
-        current.canonicalKey !== resolved.canonicalKey ||
-        current.storePath !== resolved.storePath ||
-        current.entry.visibility !== resolved.entry.visibility
+        current.entry.visibility !== resolved.entry.visibility ||
+        !isDeepStrictEqual(current.entry.createdActor, resolved.entry.createdActor) ||
+        !isDeepStrictEqual(current.membership, resolved.membership) ||
+        Array.from(resolved.membership ?? []).some(
+          (id) =>
+            (current.memberAccess?.[id] ?? "read") !== (resolved.memberAccess?.[id] ?? "read"),
+        )
       ) {
         throw new Error("Committed mention session changed before commit");
       }
@@ -72,9 +86,12 @@ export function createMentionInputRecorder(params: {
     if (bounds.sourceIndex.has(sourceKey)) {
       return [];
     }
-    // Never evict consumption early to make room: doing so could re-alert a dismissed message.
+    const pluginPage = readNotificationPage(input);
     if (bounds.sourceIndex.size >= MAX_MENTION_SOURCES) {
       params.onCapacityReached();
+      if (pluginPage) {
+        throw new Error("The Inbox cannot store another page notification.");
+      }
       return [];
     }
     const now = params.now();
@@ -92,9 +109,9 @@ export function createMentionInputRecorder(params: {
       agentId: resolved.agentId,
       sessionKey: resolved.canonicalKey,
       entry: resolved.entry,
+      membership: resolved.membership,
     };
     const excerpt = formatMentionExcerpt(input.excerpt);
-    // Recipients share immutable message data; consumed sources retain only replay tombstones.
     const message: StoredMention["message"] = {
       sessionId: input.sessionId,
       content: {
@@ -104,6 +121,7 @@ export function createMentionInputRecorder(params: {
         messageId: input.messageId,
         createdAt: now,
         ...(excerpt ? { excerpt } : {}),
+        ...(pluginPage ? { pluginPage } : {}),
       },
     };
     const created: StoredMention[] = [];
@@ -121,6 +139,7 @@ export function createMentionInputRecorder(params: {
       }
       const item: StoredMention = {
         id: randomUUID(),
+        targetKey: mentionTargetKey(target.sessionKey, target.agentId),
         recipientProfileId: recipient.profileId,
         source,
         message,

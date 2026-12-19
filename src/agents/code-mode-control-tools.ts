@@ -14,86 +14,28 @@ type CodeModeExecHookMetadata = {
 };
 
 const codeModeControlTools = new WeakSet<object>();
-type CodeModeExecDescriptionTarget = Pick<AnyAgentTool, "description">;
-type CodeModeExecDescriptionState = {
-  description: string;
-  targets: Set<WeakRef<CodeModeExecDescriptionTarget>>;
-};
-const codeModeExecDescriptionTargets = new WeakMap<
-  object,
-  { state: CodeModeExecDescriptionState; reference: WeakRef<CodeModeExecDescriptionTarget> }
->();
-
 export function markCodeModeControlTool<T extends AnyAgentTool>(tool: T): T {
   codeModeControlTools.add(tool);
   return tool;
 }
 
-export function copyCodeModeControlToolIdentity(
-  original: object,
-  wrapper: CodeModeExecDescriptionTarget,
-): void {
+export function copyCodeModeControlToolIdentity(original: object, wrapper: object): void {
   if (codeModeControlTools.has(original)) {
     codeModeControlTools.add(wrapper);
-    const descriptionState = codeModeExecDescriptionTargets.get(original)?.state;
-    if (descriptionState && descriptionState.targets.size > 0) {
-      // Registry refresh recreates wrappers from retained definitions; every
-      // live copy must reflect the current authorized catalog.
-      wrapper.description = descriptionState.description;
-      // Reuse target identity across observers so duplicate copies still update once.
-      const reference =
-        codeModeExecDescriptionTargets.get(wrapper)?.reference ?? new WeakRef(wrapper);
-      descriptionState.targets.add(reference);
-      codeModeExecDescriptionTargets.set(wrapper, { state: descriptionState, reference });
-    }
   }
-}
-
-/** Keep catalog updates synchronized across every live exec definition and wrapper. */
-export function createCodeModeExecDescriptionUpdater(tool: AnyAgentTool): {
-  update: (description: string) => void;
-  dispose: () => void;
-} {
-  const initialDescription = tool.description;
-  const toolReference = codeModeExecDescriptionTargets.get(tool)?.reference ?? new WeakRef(tool);
-  const state = { description: initialDescription, targets: new Set([toolReference]) };
-  codeModeExecDescriptionTargets.set(tool, { state, reference: toolReference });
-  return {
-    update(description) {
-      state.description = description;
-      // Obsolete registry wrappers retain their old extension runner. Keep live
-      // copies synchronized without extending either lifetime until catalog disposal.
-      for (const reference of state.targets) {
-        const target = reference.deref();
-        if (target) {
-          target.description = description;
-        } else {
-          state.targets.delete(reference);
-        }
-      }
-    },
-    dispose: () => state.targets.clear(),
-  };
 }
 
 export function isCodeModeControlTool(tool: object): boolean {
   return codeModeControlTools.has(tool);
 }
 
-/** Return whether a tool is the marked Code Mode `exec` control tool (not a plain shell exec). */
 export function isCodeModeExecTool(tool: AnyAgentTool): boolean {
   return (
     isCodeModeControlTool(tool) && normalizeToolPolicyName(tool.name) === CODE_MODE_EXEC_TOOL_NAME
   );
 }
 
-export function isCodeModeExecToolKind(toolKind: unknown): boolean {
-  return toolKind === CODE_MODE_EXEC_TOOL_KIND;
-}
-
-export function resolveCodeModeExecToolInputKind(
-  params: unknown,
-): CodeModeExecToolInputKind | undefined {
+function resolveCodeModeExecToolInputKind(params: unknown): CodeModeExecToolInputKind | undefined {
   if (!isPlainObject(params)) {
     return undefined;
   }
@@ -107,8 +49,6 @@ function normalizeCodeModeExecParams(params: unknown): unknown {
   const code = readNonBlankString(params.code);
   const command = readNonBlankString(params.command);
   if (code !== undefined && command === undefined) {
-    // Code-mode accepts both `code` and generic exec `command`; keep them paired
-    // so downstream hooks can read either shape.
     return { ...params, command: code };
   }
   if (command !== undefined && code === undefined) {
@@ -156,7 +96,6 @@ export function normalizeCodeModeExecBeforeHookParams(params: {
 
 type CodeModeExecReconcileOwner = { tool: AnyAgentTool } | { toolKind: unknown };
 
-/** Reconcile policy- or hook-adjusted aliases after raw-input normalization. */
 export function reconcileCodeModeExecBeforeHookParams(params: {
   owner: CodeModeExecReconcileOwner;
   originalParams: unknown;
@@ -187,8 +126,6 @@ export function reconcileCodeModeExecBeforeHookParams(params: {
     Object.hasOwn(params.adjustedParams, "code") && adjustedCode !== hookCode;
   const adjustedCommandChanged =
     Object.hasOwn(params.adjustedParams, "command") && adjustedCommand !== hookCode;
-  // Invalidation must dominate a simultaneous valid rewrite; otherwise runtime
-  // ignores the invalid alias and executes the other one.
   if (adjustedCodeChanged && readNonBlankString(adjustedCode) === undefined) {
     return { ...params.adjustedParams, command: adjustedCode };
   }
