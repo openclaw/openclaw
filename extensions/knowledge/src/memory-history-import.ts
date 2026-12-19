@@ -19,7 +19,7 @@ import {
   type MemoryImportSource,
 } from "./memory-import.js";
 import type { ConversationSourceWindow } from "./publication-request-id.js";
-import { FinishConversationInput } from "./remember-contract.js";
+import { CONVERSATION_LESSONS_MAX, FinishConversationInput } from "./remember-contract.js";
 import { canonical } from "./storage-types.js";
 
 type HistoryLine = {
@@ -31,7 +31,7 @@ type HistoryLine = {
   text: string;
 };
 
-const HISTORY_IMPORT_UNITS = 24;
+const HISTORY_IMPORT_UNITS = CONVERSATION_LESSONS_MAX;
 
 type HistoryPiece = {
   line: HistoryLine;
@@ -118,18 +118,19 @@ function historyUnit(pieces: HistoryPiece[], through: number): HistoryUnit {
 }
 
 function splitHistoryUnit(unit: HistoryUnit, at: number): [HistoryUnit, HistoryUnit] {
+  let remaining = at;
   const before: HistoryPiece[] = [];
   const after: HistoryPiece[] = [];
   for (const piece of unit.pieces) {
     const length = piece.to - piece.from;
-    const take = Math.min(at, length);
+    const take = Math.min(remaining, length);
     if (take > 0) {
       before.push({ ...piece, to: piece.from + take });
     }
     if (take < length) {
       after.push({ ...piece, from: piece.from + take });
     }
-    at -= take;
+    remaining -= take;
   }
   return [historyUnit(before, unit.through), historyUnit(after, unit.through)];
 }
@@ -498,7 +499,7 @@ export async function* memoryHistorySources(
             return [historyPart(batch.slice(0, at)), historyPart(batch.slice(at))];
           },
         });
-        let units: HistoryUnit[] = [];
+        const units: HistoryUnit[] = [];
         const flush = async (count = units.length) => {
           if (!count) {
             return;
@@ -528,7 +529,8 @@ export async function* memoryHistorySources(
             },
           });
         };
-        const appendUnit = async (unit: HistoryUnit) => {
+        const appendUnit = async (incoming: HistoryUnit) => {
+          let unit = incoming;
           const last = units.at(-1);
           if (last && sameHistoryMessage(last, unit)) {
             units.pop();

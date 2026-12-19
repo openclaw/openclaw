@@ -4,7 +4,8 @@ import { ClaimInput, requestId, Receipt } from "./mutation-contract.js";
 
 export const REMEMBER_EXCERPT_MAX_BYTES = 16 * 1024;
 export const REMEMBER_ATTRIBUTION_MAX_CHARS = 1000;
-const REMEMBER_ITEMS_MAX = 20;
+export const REMEMBER_ITEMS_MAX = 20;
+export const CONVERSATION_LESSONS_MAX = 24;
 
 const excerptGuidance =
   "Copy one continuous passage directly from the source, preserving capitalization.";
@@ -163,7 +164,7 @@ export const FinishConversationInput = Type.Object(
         { ...RememberItem.properties, excerpt: RememberInput.properties.excerpt },
         { additionalProperties: false },
       ),
-      { maxItems: 24 },
+      { maxItems: CONVERSATION_LESSONS_MAX },
     ),
   },
   { additionalProperties: false },

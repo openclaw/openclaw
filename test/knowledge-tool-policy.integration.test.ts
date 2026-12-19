@@ -2919,6 +2919,19 @@ it("keeps a boundary-spanning note event intact and leaves indivisible passages 
   expect(await checkpoints.lookup(key)).toBe(file.sha256);
   expect((await f.tool("knowledge_records", { kind: "claim" })).records).toEqual([claim]);
 
+  const pendingKey = JSON.stringify([
+    f.f.manifest.vaultId,
+    "main",
+    "private",
+    file.path + ":pending-dates",
+  ]);
+  const safePrefix = text + "\n";
+  const safeCoverage = {
+    offset: Buffer.byteLength(safePrefix),
+    prefixHash: createHash("sha256").update(safePrefix).digest("hex"),
+  };
+  expect(await checkpoints.lookup(pendingKey)).toMatchObject({ coverage: safeCoverage });
+
   const clauses = Array.from(
     { length: 24 },
     (_, index) => `station ${index + 1} uses copper labels`,
@@ -2928,10 +2941,12 @@ it("keeps a boundary-spanning note event intact and leaves indivisible passages 
   const publications = (await f.tool("knowledge_history", {})).mutations;
   complete.mockClear();
   complete.mockImplementation(async (input) => {
-    expect(JSON.parse(input.messages[0]!.content).text).toBe("\n" + atomic);
+    expect(JSON.parse(input.messages[0]!.content).text).toBe(atomic);
     return {
       text: JSON.stringify({
-        lessons: clauses.slice(0, 20).map((text) => ({ kind: "fact", text, excerpt: atomic })),
+        lessons: clauses
+          .slice(0, 20)
+          .map((clause) => ({ kind: "fact", text: clause, excerpt: atomic })),
       }),
       provider: "fixture",
       model: "fake-control-flow",
@@ -2947,6 +2962,7 @@ it("keeps a boundary-spanning note event intact and leaves indivisible passages 
   );
   expect(complete).toHaveBeenCalledOnce();
   expect(await checkpoints.lookup(key)).toBe(file.sha256);
+  expect(await checkpoints.lookup(pendingKey)).toMatchObject({ coverage: safeCoverage });
   expect((await f.tool("knowledge_records", { kind: "claim" })).records).toEqual([claim]);
   expect((await f.tool("knowledge_history", {})).mutations).toEqual(publications);
 });

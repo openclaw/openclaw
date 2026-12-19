@@ -408,7 +408,7 @@ it("binds a fact spanning soft-wrapped fragments without a saturation preconditi
         expect(page.messageTimestampsMs.every((stamp) => stamp === 1790852400000)).toBe(true);
         expect(page.lineProvenance.every((origin) => origin?.originClass === "owner")).toBe(true);
       });
-      expect(read.complete).toBe(true);
+      expect(read?.complete).toBe(true);
       expect(rendered).toHaveLength(2);
       expect(rendered.every((line) => !line.includes(deployment))).toBe(true);
       const quote = rendered.join("\n");

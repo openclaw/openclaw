@@ -99,7 +99,9 @@ function noteSplit(text: string, lessons: MemoryImportLesson[]) {
           return start < 0 || start >= at;
         }),
     )
-    .sort((left, right) => Math.abs(left - text.length / 2) - Math.abs(right - text.length / 2))[0];
+    .toSorted(
+      (left, right) => Math.abs(left - text.length / 2) - Math.abs(right - text.length / 2),
+    )[0];
 }
 
 export async function prepareMemoryNotes(context: MemoryImportContext) {

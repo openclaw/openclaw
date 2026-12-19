@@ -1660,7 +1660,12 @@ it("confirms stopping an import queued behind a running question", async () => {
 
 it.each([true, false])("retains cancelled input (automatic=%s)", async (automatic) => {
   const label = "Scribe · Learn from Memory";
-  const session = { key: "memory", displayName: label, activeRunIds: ["question"] };
+  const session = {
+    key: "memory",
+    sessionId: "cancelled-memory-session",
+    displayName: label,
+    activeRunIds: ["question"],
+  };
   const runId = "knowledge:scribe:memory:memory:retry";
   const report = { ...statusLine("failed", "Store was not writable."), timestamp: 1000 };
   const prompt = {
@@ -1671,26 +1676,32 @@ it.each([true, false])("retains cancelled input (automatic=%s)", async (automati
   };
   const sources = automatic ? ["memory-md", "sessions"] : ["memory-md"];
   const custom = "Keep only notebook decisions.\nPreserve who said them.";
+  const messageId = "pending:cancelled-memory-input";
+  const metadata = {
+    id: messageId,
+    knowledgeMemorySources: sources,
+    ...(automatic && {
+      knowledgeMemoryAutomatic: true,
+      knowledgeMemoryInstructionsFromInput: true,
+    }),
+  };
   const { ui, render, calls, page } = fixture({
     sessions: { [label]: session },
+    fullMessages: {
+      [messageId]: {
+        ok: true,
+        message: { ...userText(custom), timestamp: 2000, __openclaw: metadata },
+      },
+    },
     history: { memory: [prompt, report, userText("Why?")] },
     pendingInputs: [
       {
+        id: "cancelled-memory-input",
         runId,
         state: "cancelled",
         acceptedAt: 2000,
         endCause: "user-stop",
-        message: {
-          ...userText(custom),
-          idempotencyKey: `${runId}:user`,
-          __openclaw: {
-            knowledgeMemorySources: sources,
-            ...(automatic && {
-              knowledgeMemoryAutomatic: true,
-              knowledgeMemoryInstructionsFromInput: true,
-            }),
-          },
-        },
+        message: { ...userText(custom), timestamp: 2000, __openclaw: metadata },
       },
     ],
   });

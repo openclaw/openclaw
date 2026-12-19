@@ -14,9 +14,10 @@ import {
 import { hasMemorySourceSelection, importLanceDbMemories } from "./memory-import-sources.js";
 import { memoryNoteSources, prepareMemoryNotes } from "./memory-note-import.js";
 import {
-  FinishConversationInput,
+  CONVERSATION_LESSONS_MAX,
   RememberItem,
   REMEMBER_EXCERPT_MAX_BYTES,
+  REMEMBER_ITEMS_MAX,
 } from "./remember-contract.js";
 import type { StoreRuntime } from "./store-runtime.js";
 
@@ -46,7 +47,7 @@ const Lessons = Type.Object(
         },
         { additionalProperties: false },
       ),
-      { maxItems: 20 },
+      { maxItems: REMEMBER_ITEMS_MAX },
     ),
   },
   { additionalProperties: false },
@@ -197,12 +198,12 @@ export async function importMemory(
   };
   const consume: MemoryImportConsumer = async <T>(batch: MemoryImportBatch<T>) => {
     const plan: T[] = [];
-    let remaining = FinishConversationInput.properties.lessons.maxItems!;
+    let remaining = CONVERSATION_LESSONS_MAX;
     let bytes = 0;
     const resolve = async (part: MemoryImportPart<T>): Promise<void> => {
       const lessons = await extract(context, part, instructions);
       assertImportCurrent(context);
-      const saturated = lessons.length === Lessons.properties.lessons.maxItems;
+      const saturated = lessons.length === REMEMBER_ITEMS_MAX;
       const bound = saturated ? undefined : part.bind(lessons);
       if (bound !== undefined) {
         bytes += Buffer.byteLength(JSON.stringify(lessons));
