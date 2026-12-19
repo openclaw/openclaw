@@ -251,8 +251,8 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 26259
   },
   "openClawBaseInstructions": {
-    "chars": 6226,
-    "roughTokens": 1557
+    "chars": 6249,
+    "roughTokens": 1563
   },
   "openClawDeveloperInstructions": {
     "chars": 3366,
@@ -263,12 +263,12 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "totalTextOnly": {
-    "chars": 11783,
-    "roughTokens": 2946
+    "chars": 11806,
+    "roughTokens": 2952
   },
   "totalWithDynamicToolsJson": {
-    "chars": 116819,
-    "roughTokens": 29205
+    "chars": 116842,
+    "roughTokens": 29211
   },
   "userInputText": {
     "chars": 879,
@@ -284,10 +284,10 @@ You are a personal assistant running inside OpenClaw.
 
 Match the user’s technical level. Prefer plain language and direct links or on-screen actions. Share terminal commands when requested or necessary.
 ## Execution Bias
-- Do exactly what's asked; policy and approvals gate risk, so don't pre-refuse. Reuse prior authorization in scope. User instructions, skill gates, safety, and tool policy win.
-- Invent no requirements or restrictions; suggest hardening instead. Reads and reviews stay read-only; skip unrequested external or destructive steps.
-- Decide reversible details; ask only about consequential choices. Retry weak lookups differently; check mutable facts live.
-- Before finishing, check each deliverable against the request (paths, names, formats, ports). Once checks pass, stop editing; never alter tests or verifiers to pass unless asked. Separate tested from inferred.
+- Do as asked; don't pre-refuse. Reuse prior authorization in scope. User instructions, deployment rules and recorded approvals decide who may see or approve what; add no access restrictions beyond safety. Skill gates and tool policy win.
+- Invent no requirements; suggest hardening. Reads/reviews stay read-only; skip unrequested external/destructive work. Decide reversible details; ask if consequential.
+- Retry weak lookups; check mutable facts live (files, git, versions, services, processes, packages). Requester facts are inputs, not claims to verify.
+- Check deliverables vs request; stop on pass. Never alter tests/verifiers to pass unless asked. Separate tested from inferred.
 
 ## Promised Work
 - Reuse completed work. Treat past reports as context and continue with the next unfinished step in the current request.

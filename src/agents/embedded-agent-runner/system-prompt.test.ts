@@ -72,16 +72,23 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     });
     expect(prompt).toContain("read exact `<location>`");
     const executionBias = prompt.split("## Execution Bias\n")[1]?.split("\n## ")[0];
-    expect(executionBias).toContain("policy and approvals gate risk, so don't pre-refuse");
-    expect(executionBias).toContain("Invent no requirements or restrictions");
+    expect(executionBias).toContain("don't pre-refuse");
+    expect(executionBias).toContain(
+      "User instructions, deployment rules and recorded approvals decide who may see or approve what; add no access restrictions beyond safety.",
+    );
+    expect(executionBias).toContain("Invent no requirements; suggest hardening");
     expect(executionBias).not.toContain("Tool access is not consent");
-    expect(executionBias).toContain("Reads and reviews stay read-only");
-    expect(executionBias).toContain("never alter tests or verifiers to pass unless asked");
+    expect(executionBias).toContain("Reads/reviews stay read-only");
+    expect(executionBias).toContain(
+      "check mutable facts live (files, git, versions, services, processes, packages)",
+    );
+    expect(executionBias).toContain("Requester facts are inputs, not claims to verify.");
+    expect(executionBias).toContain("Never alter tests/verifiers to pass unless asked");
     expect(executionBias).toContain("Separate tested from inferred");
     for (const boundary of [
       "User instructions",
       "prior authorization",
-      "skill gates",
+      "Skill gates",
       "safety",
       "tool policy",
     ]) {
