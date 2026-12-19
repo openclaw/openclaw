@@ -2,6 +2,7 @@
 import { faro } from "@grafana/faro-web-sdk";
 import { GatewayPayloadLimitError } from "@openclaw/gateway-client/browser";
 import { afterEach, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { traceChatReply, traceGatewayRequest } from "../api/gateway-request-trace.ts";
 import { startBrowserTelemetry } from "./browser-telemetry.runtime.ts";
 import { BROWSER_TELEMETRY_EXPORT_METHOD } from "./browser-telemetry.ts";
@@ -160,16 +161,21 @@ it("exports the chat reply wait, aborts without error status and each reconnect"
     for (let event = 0; event < 200; event += 1) {
       faro.api.pushEvent("retry", { index: String(event) });
     }
-    let interrupted = false;
+    const exportGate = createDeferred<void>();
+    let heldExport = false;
     exportBatch = async () => {
-      interrupted = true;
-      publish({ hello: offlineHello });
-      throw new Error("fixture disconnect");
+      heldExport = true;
+      await exportGate.promise;
     };
     publish({ hello });
     await vi.advanceTimersByTimeAsync(0);
-    expect(interrupted).toBe(true);
-    faro.api.pushEvent("retry", { index: "200" });
+    expect(heldExport).toBe(true);
+    publish({ hello: offlineHello });
+    for (let event = 200; event < 249; event += 1) {
+      faro.api.pushEvent("retry", { index: String(event) });
+    }
+    exportGate.reject(new Error("fixture inflight disconnect"));
+    await vi.advanceTimersByTimeAsync(0);
     const beforeRetry = batches.length;
     exportBatch = async (batch) => {
       batches.push(batch);
@@ -182,7 +188,7 @@ it("exports the chat reply wait, aborts without error status and each reconnect"
         .flatMap((batch) => batch.events ?? [])
         .filter((event) => event.name === "retry")
         .map((event) => event.attributes?.index),
-    ).toEqual(Array.from({ length: 200 }, (_, index) => String(index + 1)));
+    ).toEqual(Array.from({ length: 200 }, (_, index) => String(index + 49)));
 
     publish({ hello: offlineHello });
     const beforeKinds = batches.length;

@@ -262,6 +262,12 @@ class GatewayRelayTransport extends BaseTransport {
     super();
   }
 
+  #trimQueue(): void {
+    while (this.#queuedItems > MAX_QUEUED_ITEMS && this.#queue.length > 1) {
+      this.#queuedItems -= this.#queue.shift()?.length ?? 0;
+    }
+  }
+
   disable(): void {
     this.#disabled = true;
     this.#queue.length = 0;
@@ -275,9 +281,7 @@ class GatewayRelayTransport extends BaseTransport {
     const batch = Array.isArray(items) ? items : [items];
     this.#queue.push(batch);
     this.#queuedItems += batch.length;
-    while (this.#queuedItems > MAX_QUEUED_ITEMS && this.#queue.length > 1) {
-      this.#queuedItems -= this.#queue.shift()?.length ?? 0;
-    }
+    this.#trimQueue();
     void this.flush();
   }
 
@@ -327,6 +331,7 @@ class GatewayRelayTransport extends BaseTransport {
             if (!this.#disabled) {
               this.#queue.unshift(...batches);
               this.#queuedItems += count;
+              this.#trimQueue();
             }
             if (error instanceof GatewayPayloadLimitError && batches.length > 1) {
               combine = false;
