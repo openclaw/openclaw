@@ -79,6 +79,7 @@ type AttemptHooks = {
 };
 type OpenSession = {
   server: VibeConnection;
+  recoverStop: (channel: VibeConnection["channel"]) => Promise<void>;
   vibeSessionId: string;
   counters: ReturnType<typeof usageCounters>;
   key: string;
@@ -394,12 +395,12 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
       throw new Error(`Unsupported Vibe request: ${method}`);
     };
     try {
-      const initialized = await initializeChannel(channel, {
+      const client = {
         version: vibePackage.version,
         pluginRoot: root.pluginRoot,
         tools: input.definitions,
-        signal: input.signal,
-      });
+      };
+      const initialized = await initializeChannel(channel, { ...client, signal: input.signal });
       if (!input.apiKey && initialized.cliAuthMechanism !== "oidc") {
         throw vibeRefusal("Sign in to Mistral Vibe in Models or select a Mistral API key.");
       }
@@ -436,9 +437,23 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
       if (input.compactOnly && session.id !== input.resumeId) {
         throw new Error("Vibe resumed a different session for compaction.");
       }
+      const vibeSessionId = session.id;
       open = {
         server,
-        vibeSessionId: session.id,
+        async recoverStop(recovery) {
+          await initializeChannel(recovery, client);
+          const { state } = await recovery.request("session/resume", {
+            sessionId: vibeSessionId,
+            agentConfig,
+            interruptLeftTurn: true,
+          });
+          const status =
+            isRecord(state) && isRecord(state.session) ? state.session.status : undefined;
+          if (recovery.sessionId !== vibeSessionId || !isRecord(status) || status.type !== "idle") {
+            throw new Error("Vibe did not confirm the interrupted session is idle.");
+          }
+        },
+        vibeSessionId,
         counters: usageCounters(session),
         key: input.key,
       };
@@ -687,11 +702,13 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         }
         const session = open;
         abortPromise ??= (async () => {
-          const forceClose = setTimeout(() => session.server.channel.shutdown(), interruptGraceMs);
+          const close = () =>
+            void session.server.close(session.recoverStop).catch(reportCleanupError);
+          const forceClose = setTimeout(close, interruptGraceMs);
           forceClose.unref();
           void session.server.channel
             .request("turn/interrupt", { sessionId: session.vibeSessionId, expectedTurnId: turnId })
-            .catch(() => session.server.channel.shutdown());
+            .catch(close);
           await Promise.race([ended, session.server.channel.closed]);
           clearTimeout(forceClose);
         })();

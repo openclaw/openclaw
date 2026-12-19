@@ -12,6 +12,7 @@ let sessions = 0;
 let turns = 0;
 const leftFile = process.env.VIBE_FAKE_LOG && `${process.env.VIBE_FAKE_LOG}.left`;
 const conflicted = new Set();
+const resumeFaults = new Map();
 
 function leftTurns() {
   try {
@@ -152,7 +153,12 @@ async function runTurn(state, sessionId, turnId, text) {
   }
   if (text.includes("hang")) {
     state.hung = true;
-    state.ignoreStop = text.includes("hang-stop");
+    state.ignoreClose = text.includes("hang-stop");
+    state.ignoreStop = state.ignoreClose || text.includes("hang-parked");
+    const fault = text.match(/hang-parked-(foreign|running)/)?.[1];
+    if (fault) {
+      resumeFaults.set(sessionId, fault);
+    }
     return;
   }
   if (text.includes("call-tool")) {
@@ -322,6 +328,14 @@ async function handle(state, message) {
       if (!String(params.sessionId).startsWith("vibe-session-")) {
         return fail("not_found", "Session not found");
       }
+      if (resumeFaults.has(params.sessionId)) {
+        const foreign = resumeFaults.get(params.sessionId) === "foreign";
+        const session = {
+          id: foreign ? "another-session" : params.sessionId,
+          status: { type: foreign ? "idle" : "running" },
+        };
+        return reply({ state: { eventId: state.events, session } });
+      }
       if (leftTurns().has(params.sessionId)) {
         if (params.interruptLeftTurn) {
           markLeft(params.sessionId, false);
@@ -329,7 +343,12 @@ async function handle(state, message) {
           conflicted.add(params.sessionId);
         }
       }
-      return reply({ state: { eventId: state.events, session: { id: params.sessionId } } });
+      return reply({
+        state: {
+          eventId: state.events,
+          session: { id: params.sessionId, status: { type: "idle" } },
+        },
+      });
     case "turn/start": {
       if (conflicted.has(params.sessionId)) {
         return fail("conflict", "A turn is already running");
@@ -404,6 +423,9 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     retained: [],
   };
   if (message === null) {
+    if (connection.ignoreClose) {
+      return;
+    }
     channels.delete(channelId);
     send(connection, null);
     return;

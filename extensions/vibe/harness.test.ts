@@ -389,6 +389,51 @@ describe("Vibe app-server harness", () => {
     expect(new Set((await requests()).map((r) => r.pid)).size).toBe(1);
   });
 
+  it("interrupts a parked turn without cutting off a sibling awaiting approval", async () => {
+    const { run, requests, requestApproval, warn } = setup({ interruptGraceMs: 200 });
+    const approval = Promise.withResolvers<{ decision: "allow-once" }>();
+    requestApproval.mockReturnValueOnce(approval.promise);
+    const healthy = run({ ...chat("healthy"), prompt: "needs-approval" });
+    await vi.waitFor(() => expect(requestApproval).toHaveBeenCalledOnce(), { timeout: 5000 });
+    try {
+      expect(terminal(await run({ prompt: "hang-parked", timeoutMs: 500 })).kind).toBe("timeout");
+      const log = await requests();
+      const interrupted = log.find((r) => r.method === "turn/interrupt");
+      expect(interrupted).toBeDefined();
+      expect(log.filter((r) => r.method === "session/resume")).toMatchObject([
+        {
+          pid: log[0].pid,
+          params: { sessionId: interrupted?.params.sessionId, interruptLeftTurn: true },
+        },
+      ]);
+      expect(log.filter((r) => r.method === "turn/start")).toHaveLength(2);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      approval.resolve({ decision: "allow-once" });
+    }
+    expect((await healthy).assistantTexts).toEqual(["approval approve"]);
+    expect((await run()).assistantTexts).toEqual(["echo: hello"]);
+    expect(new Set((await requests()).map((r) => r.pid)).size).toBe(1);
+  });
+
+  it.each(["foreign", "running"])(
+    "retires the process if recovery returns a %s session",
+    async (fault) => {
+      const { run, requests } = setup({ interruptGraceMs: 200 });
+      const sibling = chat("sibling");
+      await run(sibling);
+      const result = await run({ prompt: "hang-parked-" + fault, timeoutMs: 500 });
+      expect(terminal(result).kind).toBe("timeout");
+      expect((await run(sibling)).assistantTexts).toEqual(["echo: hello"]);
+      const log = await requests();
+      expect(log.some((r) => r.method === "session/resume" && r.pid === log[0].pid)).toBe(true);
+      expect(
+        log.some((r) => r.method === "session/stop" && r.params.sessionId === "another-session"),
+      ).toBe(false);
+      expect(log.at(-1)?.pid).not.toBe(log[0].pid);
+    },
+  );
+
   it("drains a healthy sibling while routing new turns away from an unresponsive channel", async () => {
     const { run, requests, requestApproval, warn } = setup({ interruptGraceMs: 800 });
     const approval = Promise.withResolvers<{ decision: "allow-once" }>();

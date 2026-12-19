@@ -68,6 +68,13 @@ class Channel {
               isRecord(state.session) &&
               typeof state.session.id === "string"
             ) {
+              if (
+                method === "session/resume" &&
+                (!isRecord(params) || params.sessionId !== state.session.id)
+              ) {
+                reject(new Error("Vibe resumed a different session."));
+                return;
+              }
               this.sessionId = state.session.id;
               if (typeof state.eventId === "number" && Number.isSafeInteger(state.eventId)) {
                 this.sequence = {
@@ -247,11 +254,13 @@ function lines(receive: (line: string) => void) {
   };
 }
 
+type RecoverStop = (channel: Channel) => Promise<void>;
+
 export type VibeConnection = {
   channel: Channel;
   setIdle: (idle: boolean) => void;
   released: Promise<void>;
-  close: () => Promise<void>;
+  close: (recoverStop?: RecoverStop) => Promise<void>;
 };
 
 export function createVibeServerPool(graceMs: number, warn?: (message: string) => void) {
@@ -330,6 +339,7 @@ class VibeProcess {
     const { promise, resolve } = Promise.withResolvers<void>();
     const entry = { channel, acknowledge: resolve, idle: false };
     this.channels.set(channelId, entry);
+    let recoverStop: RecoverStop | undefined;
     const released = channel.closed.then(async () => {
       this.stopIfDrained();
       if (this.channels.size === 1 && this.channels.has(channelId)) {
@@ -348,8 +358,23 @@ class VibeProcess {
               }
             : null,
         );
-        await promise;
-        clearTimeout(timer);
+        let detached = false;
+        const detach =
+          recoverStop &&
+          setTimeout(() => {
+            detached = true;
+            this.write(channelId, null);
+          }, this.graceMs / 2);
+        detach?.unref();
+        try {
+          await promise;
+          if (detached && recoverStop && !this.closing && !this.drainTimer) {
+            await this.recoverDetachedSession(recoverStop);
+          }
+        } finally {
+          clearTimeout(detach);
+          clearTimeout(timer);
+        }
       }
       await this.closing;
     });
@@ -362,11 +387,25 @@ class VibeProcess {
         }
       },
       released,
-      close() {
+      close(recover) {
+        if (channel.isOpen()) {
+          recoverStop = recover;
+        }
         channel.shutdown();
         return released;
       },
     };
+  }
+
+  private async recoverDetachedSession(recoverStop: RecoverStop) {
+    const recovery = this.connect();
+    try {
+      await recoverStop(recovery.channel);
+    } catch {
+      this.drain();
+    } finally {
+      await recovery.close();
+    }
   }
 
   private drain() {
