@@ -6,6 +6,7 @@ import { nativeEmbedHost } from "./native-web-chrome.ts";
 import type { createStartupLifecycle, StartupStep } from "./startup-lifecycle.ts";
 
 type NativeCapabilities = {
+  gatewayHealth: NonNullable<ApplicationContext["nativeGatewayHealth"]> | null;
   conversation: NativeConversationBridge | null;
   deviceSettings: NativeDeviceSettingsCapability | null;
   notifications: NativeNotificationsCapability | null;
@@ -29,6 +30,7 @@ export async function startNativeCapabilities(
   const gateway = context.gateway;
   const handlers = nativeWindow.webkit?.messageHandlers;
   const capabilities: NativeCapabilities = {
+    gatewayHealth: null,
     conversation: null,
     deviceSettings: null,
     notifications: null,
@@ -67,10 +69,7 @@ export async function startNativeCapabilities(
     steps.push(async () => {
       const { startNativeGatewayHealthReporting } =
         await import("./native-gateway-health.runtime.ts");
-      if (!lifecycle.signal.aborted) {
-        return startNativeGatewayHealthReporting(gateway);
-      }
-      return undefined;
+      return startCapability("gatewayHealth", () => startNativeGatewayHealthReporting(gateway));
     });
   }
   await lifecycle.run(steps);

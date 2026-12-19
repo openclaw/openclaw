@@ -756,7 +756,9 @@ final class DashboardManager {
     }
 
     private func installMainController(_ controller: DashboardWindowController) {
+        self.controller?.onUnreadSessionsChanged = nil
         self.controller = controller
+        controller.onUnreadSessionsChanged = DockIconManager.setUnreadSessions
         // The manager owns commands only until the first native window exists, including preload races.
         let commands = self.pendingOpenCommands
         self.pendingOpenCommands.removeAll()

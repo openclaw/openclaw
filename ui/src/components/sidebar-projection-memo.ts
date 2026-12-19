@@ -84,6 +84,8 @@ export type SidebarProjectionHost = Parameters<typeof canWriteSidebarGroups>[0] 
   expandedAgentId(): string;
   sessionNavigationAgentId(session: Pick<SidebarRecentSession, "key" | "agentId">): string;
   selectedAgentMainSessionKey(agentId: string): string;
+  mainSessionRow(agentId: string): GatewaySessionRow | null;
+  projectHomeSession(row: GatewaySessionRow, agentId: string): SidebarHomeSession;
   knownSessionGroups(): string[];
   knownSectionOrder(): string[];
   visibleSessionCatalogs(): SessionDataOwner["sessionCatalogs"];
@@ -222,7 +224,16 @@ export function memoizedSidebarSections(
             pinTime,
           )
         : [];
-      return host.sessionProjection.project({
+      const reporter = context?.nativeGatewayHealth;
+      const badgeRows = reporter
+        ? (roster?.agentIds ?? [host.expandedAgentId()]).flatMap((id) => {
+            const row = host.mainSessionRow(id);
+            const home = row && host.projectHomeSession(row, id);
+            return home?.metadataVisible ? [home] : [];
+          })
+        : undefined;
+      const projection = host.sessionProjection.project({
+        badgeRows,
         rows,
         selectedSessionKey: isSessionRouteId(host.activeRouteId) ? host.getRouteSessionKey() : null,
         referencedRows: [...catalogRows.values(), ...personalPins],
@@ -264,6 +275,10 @@ export function memoizedSidebarSections(
           observerDigests: host.sidebarObserverDigests,
         },
       });
+      if (reporter) {
+        reporter.reportUnreadSessions(projection.unreadCount ?? 0);
+      }
+      return projection;
     },
   );
 }

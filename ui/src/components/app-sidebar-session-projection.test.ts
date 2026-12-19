@@ -449,3 +449,18 @@ it("keeps the selected descendant's root visible beyond the first sidebar page",
     ancestor.key,
   );
 });
+
+it("counts distinct unread sessions before grouping, folding and pagination", () => {
+  const child = sessionRow("child", { unread: true });
+  const parent = sessionRow("parent", { unread: true, children: [child], category: "Work" });
+  const home = sessionRow("home", { unread: true });
+  const options = {
+    referencedRows: [parent, child],
+    badgeRows: [home, parent],
+    collapsedSections: new Set(["Work"]),
+  };
+  expect(project([parent, sessionRow("read")], options).unreadCount).toBe(3);
+  child.unread = false;
+  expect(project([parent], options).unreadCount).toBe(2);
+  expect(project([], { badgeRows: [] }).unreadCount).toBe(0);
+});

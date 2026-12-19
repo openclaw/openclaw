@@ -22,6 +22,16 @@ final class DockIconManager: NSObject, @unchecked Sendable {
         NotificationCenter.default.removeObserver(self)
     }
 
+    @MainActor
+    static func setUnreadSessions(_ count: Int) {
+        guard AppLaunchRuntimePlan.current.allowsDockIcon else { return }
+        let tile = NSApplication.shared.dockTile
+        let label = count > 0 ? String(count) : nil
+        if tile.badgeLabel != label {
+            tile.badgeLabel = label
+        }
+    }
+
     func updateDockVisibility() {
         Task { @MainActor in
             let app = NSApplication.shared

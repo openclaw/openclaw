@@ -21,6 +21,11 @@ Connection window, so you can repair connectivity without a working Dashboard.
 Saved web drafts stay with the same Gateway address and account. They are not
 copied to another Gateway, account, or SSH tunnel address.
 
+In the Web experience, the Dock badge counts unread sessions loaded in the main
+Dashboard sidebar. A pinned session counts once, even when it also appears in a
+group. Other Gateway windows do not add to the count. The badge clears when
+there are no unread sessions, the main window closes, or its Gateway disconnects.
+
 If the Dashboard cannot load, it shows a recovery page with **Reload** and
 **Connection Settings…**. Choose **Navigate → Reload** or press **Shift-Cmd-R** to
 reload the current page. Sign-in pages from an authenticating proxy stay in the
