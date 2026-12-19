@@ -40,38 +40,45 @@ function service(stateDir: string, settings: GatewayOpenClawIdConfig) {
   });
 }
 
+async function requestStatus(
+  owner: ReturnType<typeof service>,
+  settings: GatewayOpenClawIdConfig,
+  openclawIdPeerKey?: string,
+) {
+  const method = "openclawId.status";
+  const context = createContext([], () => ({ gateway: { openclawId: settings } }));
+  const respond = vi.fn();
+  await openclawIdHandlers[method]!({
+    req: { type: "req", id: "status", method, params: {} },
+    params: {},
+    client: {
+      connect: gatewayConnect(["operator.read"]),
+      internal: { isLocalClient: true, openclawIdPeerKey },
+    },
+    context: { ...context, openclawIdService: owner },
+    isWebchatConnect: () => false,
+    respond,
+  });
+  expect(respond).toHaveBeenCalledWith(true, expect.any(Object));
+  return respond.mock.calls[0]![1];
+}
+
 async function expectUnavailableStatus(
   owner: ReturnType<typeof service>,
   settings: GatewayOpenClawIdConfig,
   status: { state: "unconfigured"; missing: string[] } | { state: "failed"; reason: string },
 ) {
-  const method = "openclawId.status";
-  const context = createContext([], () => ({ gateway: { openclawId: settings } }));
-  for (const openclawIdPeerKey of [undefined, `iroh:${"ab".repeat(32)}`]) {
-    const respond = vi.fn();
-    await openclawIdHandlers[method]!({
-      req: { type: "req", id: "status", method, params: {} },
-      params: {},
-      client: {
-        connect: gatewayConnect(["operator.read"]),
-        internal: { isLocalClient: true, openclawIdPeerKey },
-      },
-      context: { ...context, openclawIdService: owner },
-      isWebchatConnect: () => false,
-      respond,
+  for (const peer of [undefined, `iroh:${"ab".repeat(32)}`]) {
+    const payload = await requestStatus(owner, settings, peer);
+    expect(payload).toMatchObject({
+      status,
+      link: { version: 2, linked: false },
+      remoteAccessSetup: null,
+      accountSignIn: null,
+      owner: false,
+      connection: { kind: "none" },
     });
-    expect(respond).toHaveBeenCalledWith(
-      true,
-      expect.objectContaining({
-        status,
-        link: { version: 2, linked: false },
-        remoteAccessSetup: null,
-        accountSignIn: null,
-        owner: false,
-        connection: { kind: "none" },
-      }),
-    );
-    expect(respond.mock.calls[0]![1]).not.toHaveProperty("ownerDeviceCount");
+    expect(payload).not.toHaveProperty("ownerDeviceCount");
   }
 }
 
@@ -106,20 +113,49 @@ it("keeps the original unversioned v1 response and does not initialize v2 keys",
   });
 });
 
+const incomplete = { protocol: "v2", enabled: true } as const;
+const unconfigured = {
+  state: "unconfigured" as const,
+  missing: ["issuerUrl", "discoveryUrl", "loaderDomain", "relayUrl"],
+};
+
+it("reports failed v2 initialization to a concurrent status request", async ({ state }) => {
+  const owner = service(state.stateDir, incomplete);
+  try {
+    await Promise.all([
+      owner.loadTokenBindings(),
+      expectUnavailableStatus(owner, incomplete, unconfigured),
+    ]);
+  } finally {
+    await owner.stop();
+  }
+});
+
+it("keeps local setup available when concurrent v2 initialization succeeds", async ({ state }) => {
+  const owner = service(state.stateDir, v2);
+  try {
+    const [, payload] = await Promise.all([owner.loadTokenBindings(), requestStatus(owner, v2)]);
+    expect(payload).toMatchObject({
+      link: { version: 2, linked: false },
+      remoteAccessSetup: "local",
+      accountSignIn: "popup",
+    });
+  } finally {
+    await owner.stop();
+  }
+});
+
 it("does not fall back to v1 when v2 settings are incomplete", async ({ state }) => {
-  const settings = { protocol: "v2", enabled: true } as const;
-  const owner = service(state.stateDir, settings);
+  const owner = service(state.stateDir, incomplete);
   try {
     await owner.loadTokenBindings();
+    await expectUnavailableStatus(owner, incomplete, unconfigured);
     await owner.resumeResetSuspension();
     expect(
       await checkDeviceTokenPeer({ deviceId: "local", role: "operator", peerKey: undefined }),
     ).toEqual({ ok: true });
     await owner.reconcileRuntimePolicy();
-    await expectUnavailableStatus(owner, settings, {
-      state: "unconfigured",
-      missing: ["issuerUrl", "discoveryUrl", "loaderDomain", "relayUrl"],
-    });
+    await expectUnavailableStatus(owner, incomplete, unconfigured);
     expect(await owner.prepareLink("local_operator", {})).toMatchObject({ code: "not_available" });
   } finally {
     await owner.stop();
@@ -235,15 +271,17 @@ it("requires local sign-in and account confirmation for the exact binding before
     await fs.rename(endpoint, `${endpoint}.backup`);
     owner = service(state.stateDir, v2);
     await owner.loadTokenBindings();
+    const failed = {
+      state: "failed" as const,
+      reason: "OpenClaw ID v2 endpoint key refused: keys_missing",
+    };
+    await expectUnavailableStatus(owner, v2, failed);
     await owner.resumeResetSuspension();
     expect(
       await checkDeviceTokenPeer({ deviceId: "local", role: "operator", peerKey: undefined }),
     ).toEqual({ ok: true });
     await owner.reconcileRuntimePolicy();
-    await expectUnavailableStatus(owner, v2, {
-      state: "failed",
-      reason: "OpenClaw ID v2 endpoint key refused: keys_missing",
-    });
+    await expectUnavailableStatus(owner, v2, failed);
     await expect(owner.liveAuthority()).rejects.toThrow("keys_missing");
     await expect(fs.stat(endpoint)).rejects.toMatchObject({ code: "ENOENT" });
   } finally {
