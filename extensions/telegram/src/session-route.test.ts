@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { prepareConversationBindingInspections } from "openclaw/plugin-sdk/conversation-binding-inspection-runtime";
 import {
   getSessionBindingService,
   registerSessionBindingAdapter,
@@ -1196,6 +1197,87 @@ describe("Telegram conversation bindings", () => {
       useBot("123456:original");
       expect(await fixture.storedBindings()).toMatchObject([{ ...original, lastActivityAt: 101 }]);
       expect(manager.getByConversationId(conversationId)).toMatchObject(original);
+    } finally {
+      read.mockReset();
+    }
+  });
+
+  it("skips file reads for unbound private addresses before and after detach", async () => {
+    const cfg = config({ tokenFile: "fixture.bot", accounts: defaultAccounts });
+    const accountId = "default";
+    const conversation = { channel: "telegram", accountId, conversationId: "456:topic:77" };
+    const read = tryReadSecretFileSyncMock.mockReturnValue({
+      status: "available",
+      value: "123456:original",
+    });
+    try {
+      const manager = await fixture.createManager({ cfg, accountId, enableSweeper: false });
+      read.mockClear();
+      expect(manager.getByConversationId(conversation.conversationId)).toBeUndefined();
+      expect(read).not.toHaveBeenCalled();
+      const bind = () =>
+        getSessionBindingService().bind({
+          conversation,
+          placement: "current",
+          targetKind: "session",
+          targetSessionKey: "agent:main:fork:private-topic",
+        });
+      await bind();
+      await manager.touchConversation(conversation.conversationId);
+      read.mockClear();
+      expect(manager.getByConversationId("456:topic:78")).toBeUndefined();
+      expect(read).not.toHaveBeenCalled();
+      read.mockReturnValue({ status: "available", value: "654321:replacement" });
+      await bind();
+      expect(await manager.unbindConversation(conversation)).toMatchObject({ botUserId: 654321 });
+      read.mockReturnValue({ status: "available", value: "123456:restored" });
+      expect(await manager.unbindConversation(conversation)).toMatchObject({ botUserId: 123456 });
+      read.mockClear();
+      expect(manager.getByConversationId(conversation.conversationId)).toBeUndefined();
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      read.mockReset();
+    }
+  });
+
+  it("reads one private bot identity per selection and validation pass", async () => {
+    const cfg = config({ tokenFile: "fixture.bot", accounts: defaultAccounts });
+    const accountId = "default";
+    const read = tryReadSecretFileSyncMock.mockReturnValue({
+      status: "available",
+      value: "123456:original",
+    });
+    const refs = ["456:topic:77", "456:topic:78"].map((conversationId) => ({
+      channel: "telegram",
+      accountId,
+      conversationId,
+    }));
+    const targetSessionKey = "agent:main:fork:private-topic";
+    try {
+      await fixture.createManager({ cfg, accountId, enableSweeper: false });
+      for (const conversation of refs) {
+        await getSessionBindingService().bind({
+          conversation,
+          placement: "current",
+          targetKind: "session",
+          targetSessionKey,
+        });
+      }
+      read.mockClear();
+      const selected = await prepareConversationBindingInspections(refs);
+      try {
+        expect(read).toHaveBeenCalledOnce();
+        read.mockClear().mockReturnValue({ status: "available", value: "123456:renewed" });
+        expect(selected.inspect()).toMatchObject(
+          refs.map(() => ({ binding: { targetSessionKey } })),
+        );
+        expect(read).toHaveBeenCalledOnce();
+        read.mockClear().mockReturnValue({ status: "available", value: "654321:replacement" });
+        expect(() => selected.inspect()).toThrow("Telegram thread binding selection changed");
+        expect(read).toHaveBeenCalledOnce();
+      } finally {
+        selected.dispose();
+      }
     } finally {
       read.mockReset();
     }

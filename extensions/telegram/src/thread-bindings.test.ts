@@ -772,6 +772,62 @@ describe("telegram thread bindings", () => {
     },
   );
 
+  it.each(["session-reset", "session-delete", "rebind"])(
+    "does not revive a skipped forum binding after %s",
+    async (action) => {
+      const { openTelegramTopicProgress, telegramTopicDeletionKey } =
+        await import("./topic-discovery-state.js");
+      const accountId = "default";
+      const conversationId = "-1001:topic:77";
+      const targetSessionKey = "agent:main:earlier";
+      const legacy = {
+        accountId,
+        conversationId,
+        targetSessionKey,
+        targetKind: "session" as const,
+        boundAt: 1,
+        lastActivityAt: 1,
+      };
+      const sibling = {
+        ...legacy,
+        conversationId: "-1001:topic:78",
+        targetSessionKey: "agent:main:other",
+      };
+      for (const row of [legacy, sibling]) {
+        await fixture.store.register(resolveStoredBindingKey(row), row);
+      }
+      const progress = openTelegramTopicProgress();
+      const key = telegramTopicDeletionKey(accountId, "-1001", 77);
+      await progress.register(key, { displayUntil: 1 });
+      const manager = await createManager({ accountId });
+      expect(manager.getByConversationId(conversationId)).toBeUndefined();
+      expect(manager.getByConversationId(sibling.conversationId)).toMatchObject(sibling);
+      const service = getSessionBindingService();
+      expect(await service.unbind({ targetSessionKey, reason: "manual" })).toEqual([]);
+      expect(await fixture.store.lookup(resolveStoredBindingKey(legacy))).toEqual(legacy);
+      if (action === "rebind") {
+        await progress.delete(key);
+        await bind(accountId, "agent:main:current", {
+          conversation: conversationFor(accountId, conversationId),
+          placement: "current",
+          targetKind: "session",
+        });
+        expect(manager.getByConversationId(conversationId)?.targetSessionKey).toBe(
+          "agent:main:current",
+        );
+        await manager.unbindConversation({ conversationId });
+      } else {
+        await service.unbind({ targetSessionKey, reason: action });
+        await progress.delete(key);
+      }
+      await manager.stop();
+      const restored = await createManager({ accountId });
+      expect(restored.getByConversationId(conversationId)).toBeUndefined();
+      expect(restored.getByConversationId(sibling.conversationId)).toMatchObject(sibling);
+      expect(await storedBindings()).toEqual([sibling]);
+    },
+  );
+
   async function openLegacyBinding() {
     const accountId = "default";
     const conversationId = "-1001:topic:77";

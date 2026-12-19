@@ -1,9 +1,14 @@
 import { createHash } from "node:crypto";
-import { GrammyError } from "grammy";
+import { Bot, GrammyError } from "grammy";
 import { AsyncWorkScope, getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
 import { createPluginStateKeyedStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { getOrCreateAccountThrottler, releaseAccountThrottler } from "./account-throttler.js";
 import {
   appendAssistantMirrorMessageByIdentity,
   createBot,
@@ -15,6 +20,7 @@ import {
   generateTopicLabel,
   mockDefaultSessionEntry,
 } from "./bot-message-dispatch.test-harness.js";
+import { asTelegramClientFetch } from "./client-fetch.js";
 import { resolveTelegramForumTopicMetadata } from "./forum-topic-metadata.js";
 import { resetTelegramTopicNameCacheForTest } from "./runtime.test-support.js";
 import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
@@ -73,41 +79,161 @@ describeTelegramDispatch("DM topic label recovery", () => {
   });
   afterEach(() => vi.restoreAllMocks());
   const http = useTelegramHttpFixture();
-  it.each(["generation", "edit", "renewal"])(
-    "keeps automatic topic names with the receiving bot during %s",
-    async (phase) => {
-      const telegram = { botToken: "123456:original" };
+  it.each([
+    "admission",
+    "generation",
+    "endpoint",
+    "edit",
+    "shutdown",
+    "renewal",
+    "channel disable",
+    "account disable",
+    "in flight disable",
+  ])("keeps automatic topic names with the receiving bot during %s", async (phase) => {
+    const telegram = { botToken: "123456:original" };
+    const context = topicContext("Review invoice", "New Thread");
+    context.botUserId = 123456;
+    context.botApiEndpointId = "telegram";
+    const cfg = { channels: { telegram }, session: { store: context.turn.storePath } };
+    const publish = (botToken: string, apiRoot?: string) =>
+      setRuntimeConfigSnapshot({ ...cfg, channels: { telegram: { botToken, apiRoot } } });
+    const disable = (channel: boolean) =>
+      setRuntimeConfigSnapshot({
+        ...cfg,
+        channels: {
+          telegram: { ...telegram, enabled: !channel, accounts: { default: { enabled: channel } } },
+        },
+      });
+    setRuntimeConfigSnapshot(cfg);
+    onTestFinished(clearRuntimeConfigSnapshot);
+    if (phase === "admission") {
+      publish("654321:replacement");
+    }
+    const bot = createBot();
+    const edit = vi.spyOn(bot.api, "editForumTopic").mockImplementationOnce(async () => {
+      if (phase === "edit") {
+        publish("654321:replacement");
+      } else if (phase === "in flight disable") {
+        disable(false);
+      }
+      return true as const;
+    });
+    replyWith("Done");
+    generateTopicLabel.mockImplementationOnce(async () => {
+      if (phase === "generation") {
+        publish("654321:replacement");
+      } else if (phase === "endpoint") {
+        publish(telegram.botToken, "https://example.org/test");
+      } else if (phase === "channel disable" || phase === "account disable") {
+        disable(phase === "channel disable");
+      } else if (phase === "shutdown") {
+        clearRuntimeConfigSnapshot();
+      } else if (phase === "renewal") {
+        publish("123456:renewed");
+      }
+      return "Invoice review";
+    });
+    await dispatchAndSettle({ context, bot, cfg, streamMode: "off" });
+    expect(generateTopicLabel).toHaveBeenCalledTimes(phase === "admission" ? 0 : 1);
+    expect(edit).toHaveBeenCalledTimes(
+      ["edit", "in flight disable", "renewal"].includes(phase) ? 1 : 0,
+    );
+    const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
+    const cached = await getTopicMetadata(123, 777, scope);
+    if (phase === "renewal") {
+      expect(cached).toMatchObject({ name: "Invoice review", botUserId: 123456 });
+      expect(sessionRuntime.recordSessionMetaFromInbound).toHaveBeenCalledOnce();
+    } else {
+      expect(cached).toBeUndefined();
+      expect(sessionRuntime.recordSessionMetaFromInbound).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(["disable", "renewal"])("rechecks a queued automatic rename on %s", async (change) => {
+    const context = topicContext("Review invoice", "New Thread");
+    context.botUserId = 123456;
+    const botToken = "123456:queue";
+    const cfg = {
+      channels: { telegram: { botToken } },
+      session: { store: context.turn.storePath },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    onTestFinished(clearRuntimeConfigSnapshot);
+    const send = vi.fn(async () => new Response(JSON.stringify({ ok: true, result: true })));
+    const bot = new Bot(botToken, { client: { fetch: asTelegramClientFetch(send) } });
+    const queued: string[] = [];
+    const account = getOrCreateAccountThrottler(
+      botToken,
+      () => async (prev, method, payload, signal) => {
+        queued.push(method);
+        const telegram =
+          change === "disable" ? { botToken, enabled: false } : { botToken: "123456:renewed" };
+        setRuntimeConfigSnapshot({ ...cfg, channels: { telegram } });
+        return prev(method, payload, signal);
+      },
+    );
+    onTestFinished(async () => {
+      await releaseAccountThrottler(botToken);
+    });
+    bot.api.config.use(account.transformer);
+    replyWith("Done");
+    generateTopicLabel.mockResolvedValueOnce("Invoice review");
+    await dispatchAndSettle({ context, bot, cfg, streamMode: "off" });
+    expect(queued).toEqual(["editForumTopic"]);
+    const count = change === "disable" ? 0 : 1;
+    expect(send).toHaveBeenCalledTimes(count);
+    expect(sessionRuntime.recordSessionMetaFromInbound).toHaveBeenCalledTimes(count);
+    const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
+    const metadata = await getTopicMetadata(123, 777, scope);
+    if (change === "disable") {
+      expect(metadata).toBeUndefined();
+    } else {
+      expect(metadata).toMatchObject({ name: "Invoice review", botUserId: 123456 });
+    }
+  });
+
+  it.each(["bot", "endpoint"])(
+    "keeps a confirmed automatic rename independent of a different %s at the same address",
+    async (change) => {
       const context = topicContext("Review invoice", "New Thread");
       context.botUserId = 123456;
-      const cfg = { channels: { telegram }, session: { store: context.turn.storePath } };
+      const telegram = { botToken: "123456:current" };
+      const session = { store: context.turn.storePath };
+      const cfg = { channels: { telegram }, session };
+      const current = resolveTelegramTopicNameCacheScope({ cfg });
+      const previous = resolveTelegramTopicNameCacheScope({
+        cfg: {
+          session,
+          channels: {
+            telegram:
+              change === "bot"
+                ? { botToken: "654321:previous" }
+                : { ...telegram, apiRoot: "https://example.org/test" },
+          },
+        },
+      });
+      await updateTopicMetadata(123, 777, { name: "Earlier" }, previous);
+      expect(await getTopicMetadata(123, 777, current)).toBeUndefined();
       const bot = createBot();
-      const edit = vi.spyOn(bot.api, "editForumTopic").mockImplementationOnce(async () => {
-        if (phase === "edit") {
-          telegram.botToken = "654321:replacement";
-        }
-        return true as const;
-      });
+      const edit = vi.spyOn(bot.api, "editForumTopic").mockResolvedValueOnce(true);
+      generateTopicLabel.mockResolvedValueOnce("Invoice review");
       replyWith("Done");
-      generateTopicLabel.mockImplementationOnce(async () => {
-        if (phase === "generation") {
-          telegram.botToken = "654321:replacement";
-        } else if (phase === "renewal") {
-          telegram.botToken = "123456:renewed";
-        }
-        return "Invoice review";
-      });
       await dispatchAndSettle({ context, bot, cfg, streamMode: "off" });
-      expect(generateTopicLabel).toHaveBeenCalledOnce();
-      expect(edit).toHaveBeenCalledTimes(phase === "generation" ? 0 : 1);
-      const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
-      const cached = await getTopicMetadata(123, 777, scope);
-      if (phase === "renewal") {
-        expect(cached).toMatchObject({ name: "Invoice review", botUserId: 123456 });
-        expect(sessionRuntime.recordSessionMetaFromInbound).toHaveBeenCalledOnce();
-      } else {
-        expect(cached).toBeUndefined();
-        expect(sessionRuntime.recordSessionMetaFromInbound).not.toHaveBeenCalled();
-      }
+      expect(edit).toHaveBeenCalledExactlyOnceWith(123, 777, { name: "Invoice review" });
+      expect(sessionRuntime.recordSessionMetaFromInbound).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          ctx: expect.objectContaining({
+            ThreadLabel: "Invoice review",
+            ThreadLabelSource: "explicit",
+          }),
+        }),
+      );
+      resetTelegramTopicNameCacheForTest();
+      expect(await getTopicMetadata(123, 777, current)).toMatchObject({
+        name: "Invoice review",
+        botUserId: 123456,
+      });
+      expect((await getTopicMetadata(123, 777, previous))?.name).toBe("Earlier");
     },
   );
 

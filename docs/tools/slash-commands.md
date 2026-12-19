@@ -118,9 +118,11 @@ use the source room's tool policy. Forking leaves the workspace and external
 changes intact.
 
 OpenClaw checks the Bot API endpoint before creating the topic and binding
-the session. Changing `apiRoot` cannot redirect a queued recap. Recovery
-warns and skips older recaps without a verified endpoint. This can include
-an older reply if a hook rewrote it and the queue saved no requester.
+the session. Disabling the account or changing `apiRoot` stops a queued recap.
+Recovery warns and skips older recaps without a verified endpoint. An older
+reply that a hook rewrote can also be skipped if the queue saved no requester
+and the reply is indistinguishable from a recap. Plain text SDK replies
+without ambiguous-send retries remain eligible for recovery.
 
 The command reports which steps succeeded. A copied session or new topic
 survives a later failure. Check the result and thread list before retrying.

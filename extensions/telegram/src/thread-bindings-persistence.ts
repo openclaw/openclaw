@@ -26,6 +26,25 @@ function openThreadBindingStore(
   );
 }
 
+export async function lookupLegacyForumBinding(
+  runtime: TelegramRuntime,
+  accountId: string,
+  conversationId: string,
+) {
+  const key = resolveStoredBindingKey({ accountId, conversationId });
+  const row = await openThreadBindingStore(runtime).lookup(key);
+  if (
+    row &&
+    (row.accountId !== accountId ||
+      row.conversationId !== conversationId ||
+      row.topicEndpoint !== undefined ||
+      row.botUserId !== undefined)
+  ) {
+    throw new Error("Check the saved Telegram forum binding before replacing it.");
+  }
+  return row;
+}
+
 export async function selectStoredTelegramBindings(
   runtime: TelegramRuntime,
   accountId: string,

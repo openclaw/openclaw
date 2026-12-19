@@ -6,12 +6,13 @@ import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-run
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { runQueuedStoreWrite, type StoreWriterQueue } from "openclaw/plugin-sdk/sqlite-runtime";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { TelegramTopicNameOperations } from "../topic-name-operation-api.js";
 import { mergeTelegramAccountConfig } from "./account-config.js";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { resolveDefaultTelegramAccountId } from "./accounts.js";
 import type { TelegramThreadControl } from "./action-names.js";
-import { telegramApiEndpointId } from "./api-root.js";
+import { isTelegramApiEndpointId, telegramApiEndpointId } from "./api-root.js";
 import { getTelegramRuntime } from "./runtime.js";
 import type { TelegramThreadSpec } from "./thread-spec.js";
 import { resolveTelegramAccountBotId } from "./token.js";
@@ -57,7 +58,9 @@ type TopicDetails = Omit<
   "updatedAt" | "contentRevision" | "topicEndpoint" | "botUserId" | "observedByBotId"
 >;
 export type CachedTopic = TopicEntry & { retiredOn?: string[] };
-type TopicNameStore = Map<string, CachedTopic>;
+// Keep a damaged key occupied so a lookup cannot fall through to an older
+// private title. Healthy topics in the same namespace remain readable.
+type TopicNameStore = Map<string, CachedTopic | undefined>;
 
 type AccountTopicScope = {
   accountId: string;
@@ -176,8 +179,9 @@ function evictOldest(store: TopicNameStore): string | undefined {
   let oldestKey: string | undefined;
   let oldestTime = Infinity;
   for (const [key, entry] of store) {
-    if (entry.updatedAt < oldestTime) {
-      oldestTime = entry.updatedAt;
+    const time = entry?.updatedAt ?? 0;
+    if (time < oldestTime) {
+      oldestTime = time;
       oldestKey = key;
     }
   }
@@ -188,7 +192,7 @@ function evictOldest(store: TopicNameStore): string | undefined {
 }
 
 function isTopicEntry(value: unknown): value is TopicEntry {
-  if (!value || typeof value !== "object") {
+  if (!isRecord(value)) {
     return false;
   }
   const entry = value as Partial<TopicEntry>;
@@ -207,6 +211,26 @@ function isTopicEntry(value: unknown): value is TopicEntry {
     typeof entry.updatedAt === "number" &&
     Number.isFinite(entry.updatedAt)
   );
+}
+
+function storedTopic(value: CachedTopic | undefined) {
+  if (!isTopicEntry(value)) {
+    return undefined;
+  }
+  const validBot = (id?: number) => id === undefined || (Number.isSafeInteger(id) && id > 0);
+  if (
+    !validBot(value.botUserId) ||
+    !validBot(value.observedByBotId) ||
+    (value.botUserId !== undefined && value.observedByBotId !== undefined) ||
+    (value.topicEndpoint !== undefined && !isTelegramApiEndpointId(value.topicEndpoint)) ||
+    (value.retiredOn !== undefined &&
+      (!Array.isArray(value.retiredOn) || !value.retiredOn.every(isTelegramApiEndpointId))) ||
+    (value.contentRevision !== undefined &&
+      (typeof value.contentRevision !== "string" || !value.contentRevision))
+  ) {
+    return undefined;
+  }
+  return value;
 }
 
 function getTopicStoreState(scope?: string | TelegramTopicCacheObservation): TopicNameStoreState {
@@ -238,13 +262,11 @@ function hydrateTopicStoreState(state: TopicNameStoreState): Promise<void> {
   state.hydratePromise ??= (async () => {
     const entries = await state.persistentStore.entries();
     for (const { key, value } of entries) {
-      if (isTopicEntry(value)) {
-        state.store.set(key, value);
-      }
+      state.store.set(key, storedTopic(value));
     }
     state.lastUpdatedAt = Math.max(
       0,
-      ...Array.from(state.store.values(), (entry) => entry.updatedAt),
+      ...Array.from(state.store.values(), (entry) => entry?.updatedAt ?? 0),
     );
   })().catch((error: unknown) => {
     state.hydratePromise = undefined;
@@ -372,7 +394,10 @@ export async function updateTopicMetadata(
   threadId: number | string,
   patch: Partial<TopicDetails>,
   scope?: TelegramTopicCacheScope,
-  source: "edit" | "creation" | { generatedFrom: Readonly<TopicEntry> | undefined } = "edit",
+  source:
+    | "edit"
+    | "creation"
+    | { generatedFrom: Readonly<TopicEntry> | undefined; isCurrentBot: () => boolean } = "edit",
   observation?: "observe" | "direct-messages",
 ): Promise<Readonly<TopicEntry> | undefined> {
   return writeTopicStore(scope, async (state) => {
@@ -389,11 +414,11 @@ export async function updateTopicMetadata(
     if (previous && !existing && (typeof source === "object" || (!writesDetails && !observation))) {
       return undefined;
     }
-    // A service edit can arrive while a generated rename is in flight.
-    // Compare title facts here, before publishing, since reads also advance updatedAt.
+    // A rename can wait behind other writers. Check the receiving bot and its
+    // title here. Other bots and API roots may have the same numeric address.
     if (
       typeof source === "object" &&
-      ((!existing && [...state.store.keys()].some((id) => id.endsWith("/" + key))) ||
+      (!source.isCurrentBot() ||
         source.generatedFrom?.name !== existing?.name ||
         source.generatedFrom?.nameSource !== existing?.nameSource)
     ) {
@@ -551,8 +576,8 @@ export async function readTelegramSessionTopic(
         if (!row.ok) {
           throw row.error;
         }
-        if (isTopicEntry(row.value)) {
-          store.set(keys[index]!, row.value);
+        if (row.value !== undefined) {
+          store.set(keys[index]!, storedTopic(row.value));
           break;
         }
       }
@@ -675,7 +700,7 @@ export async function observeTelegramTopicForDeletion(
         : null;
     };
     const capture = async (address: string) => ({
-      stored: revision((await state.persistentStore.observe(address)).value),
+      stored: revision(storedTopic((await state.persistentStore.observe(address)).value)),
       memory: revision(state.store.get(address)),
     });
     return {
@@ -715,7 +740,7 @@ async function forgetTopicEntry(
   const retire = (row: CachedTopic) => snapshot && row.botUserId === undefined;
   if (!snapshot || snapshot.stored !== null) {
     const current = await state.persistentStore.observe(key);
-    const row = current.value;
+    const row = storedTopic(current.value);
     if (row && matches(row, false)) {
       const result = await state.persistentStore.compareAndApply(
         key,

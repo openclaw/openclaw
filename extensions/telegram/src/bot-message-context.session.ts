@@ -417,7 +417,9 @@ export async function buildTelegramInboundContextPayload(
   const replaysPersistedSessionTurns =
     previousTimestamp !== undefined && visibleReplyChain.length === 0 && !visibleReplyTarget;
   const shouldSuppressPersistedDmChatWindowContext =
-    !isGroup && (dmThreadId == null || dmThreadHasOwnSession) && replaysPersistedSessionTurns;
+    !isGroup &&
+    (dmThreadId == null || dmThreadHasOwnSession || params.dmTopicIsFork) &&
+    replaysPersistedSessionTurns;
   const sessionTranscriptDeliveryOnly =
     shouldSuppressPersistedDmChatWindowContext || (isGroup && replaysPersistedSessionTurns);
   const baseVisiblePromptContext = shouldSuppressPersistedDmChatWindowContext

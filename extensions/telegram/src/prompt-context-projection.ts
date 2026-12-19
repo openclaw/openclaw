@@ -241,6 +241,9 @@ export const telegramDurableFinalPolicy = {
       // session event on the same fork key can run the same hooks without one.
       queued.conversationType === "group" &&
       /^agent:[^:]+:fork:[^:]+$/u.test(queued.sessionKey ?? "") &&
+      // From v2026.11.10, /fork routed a final reply. If a hook left only
+      // plain text, it retained the retry flag. SDK sends could omit it.
+      queued.plainTextRetry !== false &&
       queued.entries.some(({ payload, replyHookChanged, messageHookChanged }) =>
         isUnattributedForkRecap(payload, replyHookChanged, messageHookChanged),
       )

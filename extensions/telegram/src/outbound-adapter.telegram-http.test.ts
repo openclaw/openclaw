@@ -18,6 +18,10 @@ import {
   setActivePluginRegistry,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { getSessionBindingService } from "openclaw/plugin-sdk/session-binding-runtime";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -25,7 +29,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "openclaw/plugin-sdk/test-state";
-import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { getOrCreateAccountThrottler } from "./account-throttler.js";
 import { apiThrottler } from "./bot.runtime.js";
 import { deliverReplies } from "./bot/delivery.js";
@@ -655,7 +659,10 @@ describe("Telegram registered adapter conformance over HTTP", () => {
 
     async function queueForRecovery(
       payload: PayloadOptions["payload"],
-      route: Pick<Parameters<typeof sendDurableMessageBatch>[0], "to" | "threadId" | "session">,
+      route: Pick<
+        Parameters<typeof sendDurableMessageBatch>[0],
+        "to" | "threadId" | "session" | "retryAmbiguousFinalText"
+      >,
     ) {
       const result = await sendDurableMessageBatch({
         cfg: actionCfg,
@@ -792,6 +799,71 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       },
     );
 
+    it.each(["account", "channel"] as const)(
+      "blocks a queued private recap after disabling its %s",
+      async (disabled) => {
+        const { account, prepared } = await preparePrivateRecap();
+        const entries = await queueForRecovery(prepared.formatRecap!("Private copy"), {
+          to: "123",
+          threadId: 89,
+        });
+        expect(entries).toHaveLength(1);
+        account.enabled = disabled !== "channel";
+        account.accounts = { default: { enabled: disabled !== "account" } };
+        const warn = await drainRecap();
+        expect(requests).toEqual([]);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining("Telegram account disabled"));
+        expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
+      },
+    );
+
+    it.each(["disable", "replacement", "shutdown", "renewal"] as const)(
+      "rechecks a throttled private recap on %s",
+      async (change) => {
+        const { account, prepared } = await preparePrivateRecap();
+        const entries = await queueForRecovery(prepared.formatRecap!("Private copy"), {
+          to: "123",
+          threadId: 89,
+        });
+        expect(entries).toHaveLength(1);
+        setRuntimeConfigSnapshot(actionCfg);
+        onTestFinished(clearRuntimeConfigSnapshot);
+        resetTelegramAccountThrottlersForTest();
+        const queued: string[] = [];
+        getOrCreateAccountThrottler(
+          cfg.channels.telegram.botToken,
+          () => async (prev, method, payload, signal) => {
+            queued.push(method);
+            if (change === "shutdown") {
+              clearRuntimeConfigSnapshot();
+            } else {
+              const telegram =
+                change === "disable"
+                  ? { ...account, enabled: false }
+                  : {
+                      ...account,
+                      botToken: change === "replacement" ? "654321:other" : "123456:renewed",
+                    };
+              setRuntimeConfigSnapshot({ ...actionCfg, channels: { telegram } });
+            }
+            return prev(method, payload, signal);
+          },
+        );
+        const warn = await drainRecap();
+        expect(queued).toEqual(["sendMessage"]);
+        if (change === "renewal") {
+          expectMethods("sendMessage");
+          expectFields({ chat_id: "123", message_thread_id: 89 });
+        } else {
+          expect(requests).toEqual([]);
+          expect(warn).toHaveBeenCalledWith(
+            expect.stringContaining("Telegram account disabled or changed"),
+          );
+        }
+        expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
+      },
+    );
+
     it.each(["renewed", "replacement", "unattributed", "changed endpoint"] as const)(
       "replays a queued Telegram recap with a %s bot identity",
       async (identity) => {
@@ -853,11 +925,52 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       );
     }
 
+    it("recovers an older plain SDK reply with a hook footer on a forum fork", async () => {
+      const registry = telegramRegistry();
+      const footer = vi.fn(({ payload }: { payload: { text?: string } }) => {
+        assert(payload.text === "Release notes");
+        return { payload: { text: payload.text + "\nSent from the bot" } };
+      });
+      addTestHook({
+        registry,
+        pluginId: "footer",
+        hookName: "reply_payload_sending",
+        handler: footer,
+      });
+      initializeGlobalHookRunner(registry);
+      const entries = await queueForRecovery(
+        { text: "Release notes" },
+        {
+          to: "-1001:topic:89",
+          threadId: "89",
+          session: {
+            key: "agent:main:fork:3aebec39-23f4-4a99-b77e-e53b8d5c4fdb",
+            agentId: "main",
+            conversationType: "group",
+            conversationKind: "group",
+          },
+        },
+      );
+      expect(entries).toMatchObject([{ preparedBatch: { entries: [{ replyHookChanged: true }] } }]);
+      expect(entries[0]).not.toHaveProperty("retryAmbiguousFinalText");
+      restorePreBindingBatch(entries[0]?.id);
+      await drainRecap();
+      expectMethods("sendMessage");
+      expectFields({
+        chat_id: "-1001",
+        message_thread_id: 89,
+        text: "Release notes\nSent from the bot",
+      });
+      expect(footer).toHaveBeenCalledOnce();
+      expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
+    });
+
     it.each([
       { kind: "old recap", blocked: true },
       { kind: "footer", hook: "footer", blocked: true },
       { kind: "rewritten", hook: "replace", blocked: true },
       { kind: "reply stripped header", hook: "strip", blocked: true },
+      { kind: "reply with channel data", hook: "data", blocked: true },
       { kind: "message stripped header", hook: "trim", blocked: true },
       { kind: "ordinary reply" },
       { kind: "scheduled rewrite", hook: "strip", scheduled: true },
@@ -896,9 +1009,10 @@ describe("Telegram registered adapter conformance over HTTP", () => {
           },
         };
         const messageHook = hook === "footer" || hook === "trim";
-        const replyHook = hook === "replace" || hook === "strip";
+        const replyHook = hook === "replace" || hook === "strip" || hook === "data";
         const stripped = "User: copied";
         const edited = hook === "strip" ? stripped : recap + "\nEdited";
+        const replacement = hook === "data" ? { ...payload, text: stripped } : { text: edited };
         const message = hook === "trim" ? stripped : recap + "\nSent from the bot";
         if (hook) {
           const registry = telegramRegistry();
@@ -916,12 +1030,14 @@ describe("Telegram registered adapter conformance over HTTP", () => {
               registry,
               pluginId: "replace",
               hookName: "reply_payload_sending",
-              handler: () => ({ payload: { text: edited } }),
+              handler: () => ({ payload: replacement }),
             });
           }
           initializeGlobalHookRunner(registry);
         }
         const entries = await queueForRecovery(payload, {
+          // Released /fork used the routed final reply path.
+          retryAmbiguousFinalText: true,
           to: "-1001:topic:89",
           threadId: "89",
           session: {
@@ -944,13 +1060,18 @@ describe("Telegram registered adapter conformance over HTTP", () => {
                   payload: messageHook
                     ? { ...payload, text: message }
                     : replyHook
-                      ? { text: edited }
+                      ? replacement
                       : payload,
                 },
               ],
             },
           },
         ]);
+        if (replyHook && hook !== "data") {
+          expect(entries[0]).toHaveProperty("retryAmbiguousFinalText", true);
+        } else {
+          expect(entries[0]).not.toHaveProperty("retryAmbiguousFinalText");
+        }
         if (scheduled) {
           expect(entries[0]?.session).not.toHaveProperty("conversationType");
           expect(entries[0]?.session).not.toHaveProperty("conversationKind");

@@ -288,6 +288,56 @@ it.each([
   },
 );
 
+it.each([
+  { name: "restored fork", fork: true, existing: true, reply: false, deliveryOnly: true },
+  { name: "fresh fork", fork: true, existing: false, reply: false, deliveryOnly: false },
+  { name: "reply in a fork", fork: true, existing: true, reply: true, deliveryOnly: false },
+  { name: "shared binding", fork: false, existing: true, reply: false, deliveryOnly: false },
+])("selects private topic history for a $name", async ({ fork, existing, reply, deliveryOnly }) => {
+  const bot = await inputBot();
+  const targetSessionKey = "agent:main:fork:target";
+  if (existing) {
+    await upsertSessionEntry({
+      storePath,
+      sessionKey: targetSessionKey,
+      entry: { sessionId: "topic-target", updatedAt: 1_700_000_000_000 },
+    });
+  }
+  const binding: conversationRuntime.SessionBindingRecord = {
+    bindingId: "topic-history",
+    targetSessionKey,
+    targetKind: "session",
+    status: "active",
+    boundAt: 1,
+    conversation: { channel: "telegram", accountId: "default", conversationId: "42001:topic:77" },
+    metadata: fork ? { privateTopicFork: true } : {},
+  };
+  conversationRuntime.registerSessionBindingAdapter({
+    channel: "telegram",
+    accountId: "default",
+    listBySession: () => [binding],
+    resolveByConversation: ({ conversationId }) =>
+      conversationId === binding.conversation.conversationId ? binding : null,
+  });
+  await receive(bot, {
+    ...textMessage("continue", false),
+    message_thread_id: 77,
+    is_topic_message: true,
+    ...(reply
+      ? {
+          reply_to_message: {
+            ...textMessage("original", false),
+            message_id: 11,
+            reply_to_message: undefined,
+          },
+        }
+      : {}),
+  });
+  expect(agentInput()?.SessionKey).toBe(targetSessionKey);
+  expect(agentInput()?.SessionTranscriptContext).toMatchObject({ chatWindow: true });
+  expect(agentInput()?.SessionTranscriptContext?.deliveryOnly).toBe(deliveryOnly || undefined);
+});
+
 it("routes an ordinary reply thread to the configured main session without a topic", async () => {
   const chatId = -100420020001;
   const routingChat = {
