@@ -167,6 +167,35 @@ it.each([
   expect(replies).toEqual(chunks.map((_, i) => (i === 0 ? "fixture-reply" : undefined)));
 });
 
+it.each([
+  ["> ", 200],
+  ["> > ", 200],
+  ["> ", 45],
+] as const)(
+  "balances a padded table inside %j under %i characters",
+  async (prefix, textChunkLimit) => {
+    const rows = Array.from({ length: 8 }, (_, i) => `| ${i + 1} | a |`);
+    const text = ["| K | V |", "| - | - |", `| A | ${"X".repeat(50)} |`, ...rows]
+      .map((line) => prefix + line)
+      .join("\n");
+    const { chunks } = await runDurableLineLimitScenario({
+      cfg: { channels: { discord: { token: "fixture-token", textChunkLimit } } },
+      text,
+    });
+
+    expect(chunks.length).toBeGreaterThan(1);
+    const body = chunks.flatMap((chunk) => {
+      expect(chunk.length).toBeLessThanOrEqual(textChunkLimit);
+      const lines = chunk.split("\n");
+      expect(lines[0]).toBe(prefix + "```");
+      expect(lines.at(-1)).toBe(prefix + "```");
+      expect(lines.every((line) => line.startsWith(prefix))).toBe(true);
+      return lines.slice(1, -1).map((line) => line.slice(prefix.length));
+    });
+    expect(body.join("").replaceAll(" ", "")).toContain(rows.join("").replaceAll(" ", ""));
+  },
+);
+
 it("keeps tables raw when the named default account disables conversion", async () => {
   const text = "| Day | Plan |\n| --- | --- |\n| Mon | Walk |";
   const { chunks } = await runDurableLineLimitScenario({

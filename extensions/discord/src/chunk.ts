@@ -14,6 +14,7 @@ type OpenFence = {
   marker: string;
   closeLine: string;
   reopenLine: string | null;
+  quotePrefix: string;
 };
 
 const DEFAULT_MAX_CHARS = 2000;
@@ -37,16 +38,43 @@ function countLines(text: string) {
   return count;
 }
 
-function parseFenceLine(line: string, maxChars = Number.POSITIVE_INFINITY): OpenFence | null {
-  const match = line.match(FENCE_RE);
+function quotedTablePrefix(lines: string[], index: number): string {
+  const line = lines[index];
+  if (!line?.endsWith("```") || !line.includes(">")) {
+    return "";
+  }
+  const prefix = /^([> \t]+)`{3,}$/u.exec(line)?.[1];
+  if (
+    !prefix ||
+    !lines[index + 1]?.startsWith(prefix + "| ") ||
+    !lines[index + 2]?.startsWith(prefix + "| ---")
+  ) {
+    return "";
+  }
+  for (let end = index + 3; end < lines.length; end++) {
+    const row = lines[end];
+    if (!row?.startsWith(prefix + "| ")) {
+      return row === line ? prefix : "";
+    }
+  }
+  return "";
+}
+
+function parseFenceLine(
+  line: string,
+  maxChars = Number.POSITIVE_INFINITY,
+  quotePrefix = "",
+): OpenFence | null {
+  const match = line.startsWith(quotePrefix) && line.slice(quotePrefix.length).match(FENCE_RE);
   if (!match) {
     return null;
   }
   const marker = match[2] ?? "";
-  const closeLine = (match[1] ?? "") + marker;
-  const canBalance = closeLine.length * 2 + 3 <= maxChars;
-  const reopenLine = line.length + closeLine.length + 3 <= maxChars ? line : closeLine;
-  return { marker, closeLine, reopenLine: canBalance ? reopenLine : null };
+  const closeLine = quotePrefix + (match[1] ?? "") + marker;
+  const overhead = closeLine.length + quotePrefix.length + 3;
+  const canBalance = closeLine.length + overhead <= maxChars;
+  const reopenLine = line.length + overhead <= maxChars ? line : closeLine;
+  return { marker, closeLine, reopenLine: canBalance ? reopenLine : null, quotePrefix };
 }
 
 function closesFence(open: OpenFence, close: OpenFence): boolean {
@@ -76,8 +104,12 @@ function chunkDiscordText(text: string, opts: ChunkDiscordTextOpts = {}): string
   let consumed = 0;
   let lineStart = 0;
   const raw = (frame: DiscordFrame, body = text.slice(frame.start, frame.end)) => {
-    const prefix = ranges.fenceAt(frame.start)?.reopenLine ?? "";
-    return prefix + (prefix ? "\n" : "") + body;
+    const fence = ranges.fenceAt(frame.start);
+    if (!fence?.reopenLine) {
+      return body;
+    }
+    const quote = text[frame.start - 1] === "\n" ? "" : fence.quotePrefix;
+    return fence.reopenLine + "\n" + quote + body;
   };
   const render = (frame: DiscordFrame) => {
     const body = ranges.render(frame.start, frame.end);
@@ -335,8 +367,13 @@ function createDiscordRanges(source: string, maxChars: number, maxLines: number)
       }
     }
   };
-  for (const line of source.split("\n")) {
-    const info = parseFenceLine(line, maxChars);
+  const lines = source.split("\n");
+  for (const [index, line] of lines.entries()) {
+    const info = parseFenceLine(
+      line,
+      maxChars,
+      fence?.quotePrefix ?? quotedTablePrefix(lines, index),
+    );
     if (info && !fence) {
       collect(offset);
       fence = {
@@ -435,6 +472,14 @@ function createDiscordRanges(source: string, maxChars: number, maxLines: number)
   const findEnd = createGraphemeChunkEndFinder(source);
   const boundary = (start: number, end: number) => {
     let safe = findEnd(start, end);
+    const quote = fenceAt(safe)?.quotePrefix;
+    if (quote) {
+      const left = Math.max(start, safe - quote.length);
+      const newline = source.slice(left, safe).lastIndexOf("\n");
+      if (newline >= 0) {
+        safe = left + newline + 1;
+      }
+    }
     const prefixSpan = firstPrefixEndingAfter(safe);
     if (prefixSpan && prefixSpan.base + prefixSpan.code.prefix.start < safe) {
       return prefixSpan.base + prefixSpan.code.prefix.start;
