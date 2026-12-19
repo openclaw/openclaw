@@ -91,7 +91,7 @@ struct OpenClawIDV2EnrollmentTests {
         let origin = try #require(URL(string: "https://discovery.example.test"))
         let discovery = OpenClawIDDiscoveryAccount(origin: origin, http: AccountRead(items: [item]))
         let session = OpenClawIDDiscoverySession(token: "ds_owner", accountID: "owner", email: nil, expiresAt: 300)
-        let claws = try await discovery.ownedClaws(session)
+        let claws = try await discovery.accessibleClaws(session)
         let claw = try #require(claws.first)
         #expect(claw.hostname == "claw.example.test")
         #expect(claw.route.checkpoint == route.checkpoint)

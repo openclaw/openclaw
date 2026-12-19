@@ -234,11 +234,6 @@ public struct OpenClawIDV2Enrollment: Sendable {
 
 extension OpenClawIDDiscoveryAccount {
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
-    public func ownedClaws(_ session: OpenClawIDDiscoverySession) async throws -> [OpenClawIDV2Claw] {
-        try await self.accessibleClaws(session).filter { $0.context.role == .owner }
-    }
-
-    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
     public func accessibleClaws(_ session: OpenClawIDDiscoverySession) async throws -> [OpenClawIDV2Claw] {
         let data = try await self.call("GET", "/v2/account/claws", bearer: session.token, expectedStatus: 200)
         return try OpenClawIDCanonicalJSON.parse(data).list().map {
