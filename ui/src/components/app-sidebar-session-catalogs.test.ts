@@ -57,6 +57,26 @@ it.each<[Partial<SessionCatalogSession>, "project" | "workspace", { branch?: str
   expect(row?.workContext).toEqual({ kind, name: "openclaw", path: "/work/openclaw", ...extra });
 });
 
+it("reads native thread IDs only for catalog hovercard keys", () => {
+  const threadId = vi.fn(() => "Thread:A/B");
+  const native = {
+    ...session("Thread:A/B", { name: "Native" }),
+    get threadId() {
+      return threadId();
+    },
+  };
+  const adopted = session("other", { sessionKey: "agent:main:chat", name: "Adopted" });
+  const catalogs = [catalog([native, adopted])];
+  const find = (sessionKey: string) => findCatalogSessionHovercardRow({ catalogs, sessionKey });
+
+  expect(find("agent:main:chat")?.label).toBe("Adopted");
+  expect(find("agent:main:missing")).toBeUndefined();
+  expect(threadId).not.toHaveBeenCalled();
+
+  expect(find("agent:main:catalog:codex:gateway%3Acodex:Thread%3AA%2FB")?.label).toBe("Native");
+  expect(threadId).toHaveBeenCalledTimes(1);
+});
+
 it("preserves adopted naming, activity and cleared color over catalog metadata", () => {
   const catalogs = [
     catalog([

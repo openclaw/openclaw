@@ -59,14 +59,7 @@ describe("prompt asynchronous binary preparation", () => {
     setActiveDegradedSecretOwners([]);
   });
 
-  async function fixture(
-    skills: Array<{ name: string; metadata: OpenClawSkillMetadata }>,
-    selection: {
-      agentId?: string;
-      skillFilter?: string[];
-      skillOverrides?: Record<string, boolean>;
-    } = {},
-  ) {
+  async function fixture(skills: Array<{ name: string; metadata: OpenClawSkillMetadata }>) {
     const workspaceDir = await createTempWorkspaceDir();
     const binDir = path.join(workspaceDir, "bin");
     const bundledSkillsDir = path.join(workspaceDir, ".bundled");
@@ -91,7 +84,6 @@ describe("prompt asynchronous binary preparation", () => {
     };
     const eligibility: SkillEligibilityContext = {};
     const options = {
-      ...selection,
       config,
       eligibility,
       bundledSkillsDir,
@@ -108,7 +100,7 @@ describe("prompt asynchronous binary preparation", () => {
       ).eligible;
       return entries.map((entry) => entry.skill.name);
     };
-    return { binDir, config, eligibility, resolve };
+    return { binDir, config, resolve };
   }
 
   function degrade(name: string) {

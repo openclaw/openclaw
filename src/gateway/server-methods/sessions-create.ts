@@ -15,6 +15,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { type ChatRef, chatRef } from "../../sessions/chat-ref.js";
 import { assertPreparedSkillLibrarySelection } from "../../skills/library/selection.js";
+import { resolveChatAttachmentMaxBytes } from "../chat-attachment-policy.js";
 import { buildDashboardSessionTitleSource } from "../dashboard-session-title.js";
 import {
   acceptGatewayDeviceSourceAuthority,
@@ -61,6 +62,7 @@ import {
 } from "../session-worktree-preparation.js";
 import { prepareSkillLibrarySessionCreation } from "../skill-library-session.js";
 import { gatewayClientUploadPolicyError } from "../upload-policy.js";
+import { INCOMPLETE_RECORDING_MESSAGE, recordingAdmissionError } from "./attachment-normalize.js";
 import {
   holdCreatedDashboardSessionTitle,
   scheduleCreatedDashboardSessionTitle,
@@ -275,11 +277,14 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       return;
     }
     const initialTurn = resolveSessionCreateInitialTurn(p);
+    const hasRecording = p.attachments?.some((item) => item.type === "native-audio") === true;
     if (!initialTurn) {
       respondError(
         respond,
         ErrorCodes.INVALID_REQUEST,
-        "sessions.create attachments require usable content",
+        hasRecording
+          ? INCOMPLETE_RECORDING_MESSAGE
+          : "sessions.create attachments require usable content",
       );
       return;
     }
@@ -313,6 +318,24 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           ErrorCodes.INVALID_REQUEST,
           "This request can’t run in the background.",
         );
+      }
+    }
+    const recordingError = recordingAdmissionError(cfg, hasRecording);
+    if (recordingError) {
+      respondError(respond, ErrorCodes.INVALID_REQUEST, recordingError);
+      return;
+    }
+    if (hasRecording && attachments) {
+      const { initialRecordingError } = await import("../chat-attachments.js");
+      const error = await initialRecordingError(
+        attachments,
+        resolveChatAttachmentMaxBytes(cfg),
+        signal,
+      );
+      commitGuard();
+      if (error) {
+        respondError(respond, ErrorCodes.INVALID_REQUEST, error);
+        return;
       }
     }
     const initialTitleSource = buildDashboardSessionTitleSource({

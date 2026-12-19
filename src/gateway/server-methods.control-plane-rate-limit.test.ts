@@ -143,3 +143,15 @@ it("admits current run tools during startup", async () => {
     },
   );
 });
+
+it("keeps membership reads and exact approval preparation outside the mutation budget", async () => {
+  const { request } = setup();
+  const run = (action: string) => request("openclawId.membership", { action });
+  for (let i = 0; i < CONTROL_PLANE_RATE_LIMIT_MAX_REQUESTS; i++) {
+    expectBudgetResult(await run("list"), true);
+    expectBudgetResult(await run("prepare"), true);
+    expectBudgetResult(await run("removeMember"), true);
+  }
+  expectBudgetResult(await run("approve"));
+  expectBudgetResult(await run("list"), true);
+});
