@@ -302,7 +302,8 @@ export function createToolAndSystemRecorders(
         cpu_total_ms: evt.cpuTotalMs,
         cpu_core_ratio: evt.cpuCoreRatio,
       });
-      for (const [key, value] of Object.entries(evt.details ?? {})) {
+      const { root, linkTraceId, linkSpanId, ...details } = evt.details ?? {};
+      for (const [key, value] of Object.entries(details)) {
         if (!runtime.captureContent && isOtelIdentityDetailKey(key)) {
           continue;
         }
@@ -310,6 +311,26 @@ export function createToolAndSystemRecorders(
           typeof value === "boolean" ? String(value) : value;
       }
       const endTimeMs = evt.endedAt ?? evt.ts;
+      const traceContext = metadata.trusted
+        ? runtime.internalOrTrustedTraceContext(evt, metadata)
+        : undefined;
+      if (traceContext && root === true) {
+        const span = runtime.spanWithDuration(
+          "openclaw.diagnostic.phase",
+          spanAttrs,
+          evt.durationMs,
+          { endTimeMs, parentContext: ROOT_CONTEXT },
+        );
+        runtime.completeTrackedLifecycleSpan(traceContext, span, endTimeMs);
+        return;
+      }
+      const linkedContext =
+        metadata.trusted && typeof linkTraceId === "string" && typeof linkSpanId === "string"
+          ? runtime.exportedSpanContextForDiagnosticTraceContext({
+              traceId: linkTraceId,
+              spanId: linkSpanId,
+            })
+          : undefined;
       // Phases measured after acknowledgement belong to the run, never the request's dispatch.
       // Known gap: a steer settlement with no run context of its own exports as a root span
       // (or under a supplied upstream parent).
@@ -321,6 +342,7 @@ export function createToolAndSystemRecorders(
         evt.durationMs,
         {
           endTimeMs,
+          ...(linkedContext ? { links: [{ context: linkedContext }] } : {}),
           ...(metadata.trusted
             ? {
                 parentContext:

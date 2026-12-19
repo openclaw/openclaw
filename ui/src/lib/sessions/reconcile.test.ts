@@ -7,6 +7,7 @@ import {
   reconcileRosterPresentationMetadata,
   reconcileSessionChanged,
   reconcileSessionHistory,
+  reconcileSessionRow,
 } from "./reconcile.ts";
 import { sessionsResult } from "./session-capability.test-support.ts";
 import * as sessionKeys from "./session-key.ts";
@@ -46,6 +47,29 @@ it("does not resolve unrelated row ownership while applying a targeted event", (
   }
 });
 
+it("skips incoming roster keys when the last matching rows have no presentation fields", () => {
+  const row = sessionRow({ sessionId: "same" });
+  const titled = { ...row, derivedTitle: "Earlier" };
+  let reads = 0;
+  const incoming = buildResult({
+    ...row,
+    get key() {
+      reads += 1;
+      return row.key;
+    },
+  });
+
+  expect(reconcileRosterPresentationMetadata(incoming, buildResult(row))).toBe(incoming);
+  expect(reconcileRosterPresentationMetadata(incoming, buildResult(titled, row))).toBe(incoming);
+  expect(reads).toBe(0);
+
+  const other = { ...titled, key: "agent:main:other" };
+  const mixed = buildResult(titled, other, row);
+  expect(reconcileRosterPresentationMetadata(incoming, mixed)).toBe(incoming);
+  const restored = reconcileRosterPresentationMetadata(incoming, buildResult(row, titled));
+  expect(restored?.sessions).toEqual([titled]);
+});
+
 it("resolves roster owners only when carrying presentation fields", () => {
   const row = sessionRow({ sessionId: "same", derivedTitle: "Current" });
   const incoming = buildResult(row);
@@ -64,6 +88,61 @@ it("resolves roster owners only when carrying presentation fields", () => {
   expect(next?.sessions).toEqual([{ ...row, ...details }]);
   expect(parse).toHaveBeenCalledTimes(2);
   expect(row.lastMessagePreview).toBeUndefined();
+});
+
+it("admits clean session rows without building field pairs", () => {
+  const rows = Array.from({ length: 200 }, (_, index) =>
+    sessionRow({ sessionId: String(index), label: "Task", snapshotAt: 1 }),
+  );
+  const incoming = new Set<unknown>(rows);
+  using entries = vi.spyOn(Object, "entries");
+  const reused = rows.every((row) => reconcileSessionRow(row, undefined).admittedRow === row);
+  const paired = entries.mock.calls.filter(([value]) => incoming.has(value)).length;
+
+  expect({ reused, paired }).toEqual({ reused: true, paired: 0 });
+});
+
+it("drops only undefined fields from a copy of a partial session row", () => {
+  const row = sessionRow({ sessionId: "same", updatedAt: null, label: "", totalTokens: 0 });
+  const partial = Object.freeze({
+    ...row,
+    derivedTitle: undefined,
+    hasActiveRun: false,
+    snapshotAt: undefined,
+  });
+  const admitted = reconcileSessionRow(partial, undefined).admittedRow;
+
+  expect(admitted).toStrictEqual({ ...row, hasActiveRun: false });
+});
+
+it("reuses unchanged session rows without filtering snapshot keys", () => {
+  const rows = Array.from({ length: 200 }, (_, index) =>
+    sessionRow({ sessionId: String(index), label: "Task", snapshotAt: 1 }),
+  );
+  const compare = () => {
+    using filter = vi.spyOn(Array.prototype, "filter");
+    const reused = rows.every((row) => {
+      const incoming = { ...row, snapshotAt: 2 };
+      return reconcileSessionRow(incoming, row).row === row;
+    });
+    const copied = filter.mock.contexts.some(
+      (keys) => Array.isArray(keys) && keys.includes("snapshotAt"),
+    );
+    return { reused, copied };
+  };
+
+  expect(compare()).toEqual({ reused: true, copied: false });
+});
+
+it("ignores a missing snapshot time without hiding a change in session fields", () => {
+  const plain = sessionRow({ sessionId: "same", childSessions: ["child"] });
+  const sampled = { ...plain, snapshotAt: 1 };
+  const labeled = { ...plain, label: "Task" };
+
+  expect(reconcileSessionRow(plain, sampled).row).toBe(sampled);
+  expect(reconcileSessionRow(sampled, plain).row).toBe(plain);
+  expect(reconcileSessionRow(labeled, sampled).row).toEqual(labeled);
+  expect(reconcileSessionRow(sampled, labeled).row).toEqual(sampled);
 });
 
 it("compares unchanged history once and only confirms fields received", () => {
@@ -181,6 +260,42 @@ test("enrichment survives omitted fields but not explicit transcript clearing re
   expect(cleared?.sessions[0]?.derivedTitle).toBeUndefined();
   expect(cleared?.sessions[0]?.lastMessagePreview).toBeUndefined();
   expect(cleared?.sessions[0]?.lastAssistantMessage).toBeUndefined();
+});
+
+it("projects session changes without building field pairs", () => {
+  const current = buildResult(sessionRow({ label: "Old", model: "old", thinkingDefault: "low" }));
+  const event = {
+    sessionKey: key,
+    reason: "patch",
+    label: null,
+    derivedTitle: undefined,
+    modelOverrideSource: null,
+    model: "new",
+    hasActiveRun: false,
+  };
+  const projected: (readonly string[])[] = [];
+  using entries = vi.spyOn(Object, "entries");
+  const next = reconcileSessionChanged(current, event, {}, (row, _previous, fields) => {
+    projected.push(fields);
+    return row;
+  });
+  const paired = entries.mock.calls.some(([value]) => Object.hasOwn(value, "model"));
+
+  expect(paired).toBe(false);
+  expect(projected).toEqual([
+    [
+      "label",
+      "modelOverrideSource",
+      "model",
+      "hasActiveRun",
+      "thinkingLevels",
+      "thinkingOptions",
+      "thinkingDefault",
+    ],
+  ]);
+  expect(next.row).toStrictEqual(
+    sessionRow({ model: "new", modelOverrideSource: null, hasActiveRun: false }),
+  );
 });
 
 test("reconciling the same sessions.changed twice keeps result identity on the second pass", () => {
