@@ -11,6 +11,7 @@ import {
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { supportsSqliteSubqueryOrderReuse } from "../../infra/sqlite-native-runtime.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
+import { readSqliteFreePageCount } from "../../infra/sqlite-wal-reclamation.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
@@ -109,11 +110,6 @@ function hasOldWindow(database: Pick<OpenClawAgentDatabase, "db">, beforeMs: num
   );
 }
 
-function readFreePages(database: Pick<OpenClawAgentDatabase, "db">) {
-  // sqlite-allow-raw -- Physical maintenance is needed only when SQLite owns free pages.
-  return Number(database.db.prepare("PRAGMA freelist_count").get()?.freelist_count ?? 0);
-}
-
 export function isColdStoreIdle(
   options: SessionColdBatchInput["databaseOptions"],
   beforeMs: number,
@@ -123,6 +119,7 @@ export function isColdStoreIdle(
       runSqliteReadSnapshotSync(
         database.db,
         () =>
+          !isPostgresSqlConnection(database.db) &&
           !hasOldWindow(database, beforeMs) &&
           !executeSqliteQueryTakeFirstSync(
             database.db,
@@ -131,7 +128,7 @@ export function isColdStoreIdle(
               .select("session_id")
               .limit(1),
           ) &&
-          readFreePages(database) === 0,
+          readSqliteFreePageCount(database.db) === 0,
         { databaseLabel: database.path, operationLabel: "cold transcript idle check" },
       ),
     options,
@@ -331,7 +328,7 @@ export function selectSessionColdBatch(input: SessionColdBatchInput, assertCurre
             plans.length + externalizations.length === 0 &&
             !isPostgresSqlConnection(database.db)
           ) {
-            freePages = readFreePages(database);
+            freePages = readSqliteFreePageCount(database.db);
           }
           const cleanupFingerprint = readSessionColdCleanupFingerprint(database);
           const cleanup: SessionColdCleanupSelection & { cleanupSkipped?: boolean } =
