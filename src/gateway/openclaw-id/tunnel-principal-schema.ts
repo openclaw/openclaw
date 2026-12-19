@@ -31,15 +31,9 @@ const identity = z
   .min(1)
   .max(256)
   .refine((value) => Boolean(value.trim()) && value.isWellFormed());
-export const generationLineageSchema = z.strictObject({
+const generationLineageSchema = z.strictObject({
   v: z.literal(2),
   clawId: identity,
   generation: identity,
 });
 export const scheduleLineageSchema = z.union([listingLineageSchema, generationLineageSchema]);
-const authority = generationLineageSchema.extend({ grantId: identity });
-export const operatorRecoveryPrincipalSchema = z.union([
-  openClawIdRecoveryPrincipalSchema,
-  owner.extend({ authority }),
-  member.extend({ authority }),
-]);
