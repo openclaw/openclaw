@@ -370,6 +370,24 @@ it("closes partial text before reporting a failed candidate", async () => {
   });
 });
 
+it.each([
+  "ESCALATION",
+  "MALFORMED_RESPONSE",
+  "MISSING_THOUGHT_SIGNATURE",
+  "MODEL_ARMOR",
+  "PUP_LIMITED_DISABLED",
+])("reports %s as a typed generation failure", async (reason) => {
+  const chunk = partialFinish(FinishReason.OTHER, "Model output could not be parsed");
+  Object.assign(chunk.candidates[0], { finishReason: reason });
+  const { result } = await runFixture([chunk]);
+  expect(result).toMatchObject({
+    stopReason: "error",
+    errorCode: reason,
+    errorType: "google_generation_failed",
+    errorMessage: `Google generation stopped (${reason}): Model output could not be parsed`,
+  });
+});
+
 it("preserves cancellation precedence over an observed candidate failure", async () => {
   const controller = new AbortController();
   const abortReason = Object.assign(new Error("Google run restarted"), { code: "GATEWAY_RESTART" });
