@@ -20,7 +20,7 @@ import {
   currentOwnerDevicePrincipal,
   type OpenClawIdTunnelPrincipal,
 } from "../openclaw-id/tunnel-principal.js";
-import { OperatorRefusalError } from "../operator-refusal.js";
+import { CronPermissionRefusal } from "../operator-refusal.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { authorizePreparedSessionMutation } from "../session-sharing-policy.js";
 import {
@@ -120,8 +120,6 @@ export function captureHumanCronAccess(client: GatewayClient | null | undefined)
 }
 
 export type HumanCronAccess = ReturnType<typeof captureHumanCronAccess>;
-
-export class CronPermissionRefusal extends OperatorRefusalError {}
 
 export function assertHumanCronJobAccess(
   human: HumanCronAccess,

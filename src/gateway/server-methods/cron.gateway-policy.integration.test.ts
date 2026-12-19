@@ -61,7 +61,7 @@ import {
   setOpenClawIdTunnelPrincipalLookup,
   type OpenClawIdTunnelPrincipal,
 } from "../openclaw-id/tunnel-principal.js";
-import { readOperatorRefusalCause } from "../operator-refusal.js";
+import { readOperatorRefusalCause, refuseMissingCronPinnedAccount } from "../operator-refusal.js";
 import { recoveryFixture } from "../operator-run-recovery.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
@@ -1582,6 +1582,20 @@ it("projects management for each viewer after sharing the full automation list",
     expect(accepted[0], accepted[2]?.message).toBe(true);
     expect((await readJobs()).jobs[0]).not.toHaveProperty("canManage");
   });
+});
+
+it("keeps account failures distinct from permission refusals on update and run", async () => {
+  await withSharedOwner(async ({ cron, admin, rpc, invoke, enqueue, source }) => {
+    const { id } = await cron.add(jobInput, {
+      createdActor: { type: "human", source: "profile", id: "gateway-owner" },
+      operatorSource: source,
+    });
+    const failure = refuseMissingCronPinnedAccount(new Error("missing account"));
+    vi.spyOn(cron, "updateWithPrecondition").mockRejectedValueOnce(failure);
+    enqueue.mockRejectedValueOnce(failure);
+    await expect(rpc(admin, { id, patch: { name: "Renamed" } })).rejects.toBe(failure);
+    await expect(invoke("cron.run", { id }, undefined, undefined, admin)).rejects.toBe(failure);
+  }, 1);
 });
 
 it("preserves the stored account and schedule until a Shared owner offer is accepted", async () => {

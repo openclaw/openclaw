@@ -7,10 +7,11 @@ import { isInvalidCronSessionTargetIdError } from "../../cron/session-target.js"
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isRecord } from "../../utils.js";
 import { getCronManagementAuthority } from "../cron-creator-authority-grant.js";
+import { CronPermissionRefusal } from "../operator-refusal.js";
 import { getGatewayProcessInstanceId } from "../process-instance.js";
 import { assertCronModelJobAllowed, resolveCronMutationCommitGuard } from "./cron-caller-scope.js";
 import { isCronInvalidRequestError } from "./cron-error-classification.js";
-import { assertHumanCronExecutionAccess, CronPermissionRefusal } from "./cron-human-owner.js";
+import { assertHumanCronExecutionAccess } from "./cron-human-owner.js";
 import { cronRunQueuesBehindCaller } from "./cron-input-validation.js";
 import {
   assertCronReadCurrent,

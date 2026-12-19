@@ -44,7 +44,11 @@ import {
   withCronManagementGrant,
 } from "../cron-creator-authority-grant.js";
 import { cronDeviceSignInEnded, retainCronControlSource } from "../cron-operator-source.js";
-import { AutomationEditError, operatorRefusalText } from "../operator-refusal.js";
+import {
+  AutomationEditError,
+  CronPermissionRefusal,
+  operatorRefusalText,
+} from "../operator-refusal.js";
 import { cronAcknowledgeFailureHandler } from "./cron-acknowledge-failure.js";
 import { cronAddHandler } from "./cron-add.js";
 import { cronBindHandler } from "./cron-bind.js";
@@ -67,7 +71,6 @@ import { cronHistoryHandler } from "./cron-history.js";
 import {
   assertHumanCronJobAccess,
   assertSharedOwnerAssignment,
-  CronPermissionRefusal,
   assertHumanCronExecutionAccess,
   assertHumanCronTargetAccess,
   captureHumanCronAccess,

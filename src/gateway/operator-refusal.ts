@@ -286,6 +286,8 @@ export class OperatorRefusalError extends Error {
   }
 }
 
+export class CronPermissionRefusal extends OperatorRefusalError {}
+
 export function refuseMissingCronPinnedAccount(cause: unknown): OperatorRefusalError {
   return new OperatorRefusalError("automation-account-missing", {
     action: "run this automation",
