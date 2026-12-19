@@ -249,7 +249,7 @@ export async function collectRetiredWorktreeArtifacts({
             orphansDeleted = await reconcileOrphans(
               context.environment,
               getConfig,
-              { defaultRoot, entries, retryDeferred },
+              { defaultRoot, entries, retryDeferred, automatic },
               currentRecords,
               pendingRecords,
               guard,
@@ -444,7 +444,8 @@ async function reconcileOrphans(
     defaultRoot,
     entries,
     retryDeferred,
-  }: { defaultRoot?: string; entries?: Dirent[]; retryDeferred?: boolean },
+    automatic,
+  }: { defaultRoot?: string; entries?: Dirent[]; retryDeferred?: boolean; automatic?: boolean },
   records: ManagedWorktreeRecord[],
   pendingRecords: readonly ManagedWorktreeRecord[],
   guard: WorktreeAllocationGuard,
@@ -455,6 +456,8 @@ async function reconcileOrphans(
   admitOrphanRemoval: ((alreadyRetired: boolean) => boolean | Promise<boolean>) | undefined,
 ): Promise<number> {
   const orphanFailures = orphanCleanup.failures;
+  const pressuredDevices =
+    automatic && admitOrphanRemoval && !retryDeferred ? new Map<number, string>() : undefined;
   const configuredRoot = getConfig?.().worktreeRoot;
   const protection = createOrphanPathProtection(env, defaultRoot, configuredRoot);
   const byId = await protection.refresh(records, pendingRecords);
@@ -652,6 +655,20 @@ async function reconcileOrphans(
         }
         orphanFailures.delete(candidate);
       }
+      // Like the cleanup worker, still try possible Btrfs subvolumes under pressure.
+      const pressure = pressuredDevices?.get(source.dev);
+      if (
+        pressure &&
+        alreadyRetired &&
+        !retirement &&
+        !previous &&
+        source.isDirectory() &&
+        source.ino !== 256
+      ) {
+        skip("host I/O pressure");
+        progress.record("orphans", "deferred", pressure, candidate);
+        continue;
+      }
       beforeRemoval();
       if (!alreadyRetired && admitOrphanRemoval && !(await admitOrphanRemoval(false))) {
         progress.record("orphans", "deferred", "Ordinary orphan removal is paced for host I/O");
@@ -796,6 +813,9 @@ async function reconcileOrphans(
           error instanceof RetiredCheckoutInUseError ||
           error instanceof RetiredCheckoutPressureError
         ) {
+          if (error instanceof RetiredCheckoutPressureError) {
+            pressuredDevices?.set(source.dev, error.message);
+          }
           if (alreadyRetired) {
             skip(
               error instanceof RetiredCheckoutPressureError
