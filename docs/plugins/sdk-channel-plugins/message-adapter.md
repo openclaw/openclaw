@@ -185,7 +185,11 @@ Use `directory.prepareThreadListing` when the channel can identify threads from 
 
 The Gateway resolves each route and inserts authorized missing addresses into the conversation registry without creating sessions. It checks access before pagination. An operator can request a scoped page with `conversations.list` and `threads: { accountId, parent, pageToken? }` alongside `agentId` and `channel`. A partial result may have no more pages.
 
-When a replacement account identity can reuse private thread IDs, return `threadOwnerId` from `prepareThreadListing`. If `listPeers` or `listGroups` also returns these threads, include the same ID on each thread entry. Use a stable, non-secret ID that survives credential rotation. The Gateway uses it to scope saved thread names and duplicate checks. The channel must check the same ID when resolving saved routes for general conversation searches.
+To support `message thread import`, return `resolveImport` from the same listing. Validate the whole batch against the selected account and parent, then return one directory entry per input in order. The Gateway checks each route before applying the batch. Preview and apply use `conversations.list` even when the plugin has no native `thread-list` action.
+
+When thread IDs can repeat on another server or under a replacement account, return a stable, non-secret `threadOwnerId` from `prepareThreadListing`. Include the endpoint identity if servers assign IDs independently. Include a bot ID only if the bot owns the thread. Keep private URLs out of the identifier. Rotating credentials for the same owner must preserve it.
+
+Use the same ID on entries returned by `listPeers` or `listGroups`, in the inbound `ConversationRouteThreadOwnerId` and on the route returned by `messaging.resolveOutboundSessionRoute`. When the outbound route is in the default namespace, return `null` to clear a previous owner. Omit the field when the namespace is unknown. The Gateway uses it to scope saved names, conversation references and duplicate checks. Check the same ID when resolving saved routes for general searches. When `fromRegistry` is true, reject a record missing a required owner ID.
 
 For a malformed parent or a disabled chat, throw `params.inputError(message)` from either directory callback. The Gateway returns `INVALID_REQUEST`. Let provider and storage failures propagate so callers receive `UNAVAILABLE` and can retry.
 

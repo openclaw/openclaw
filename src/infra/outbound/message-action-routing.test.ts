@@ -211,6 +211,48 @@ describe("runMessageAction plugin dispatch", () => {
     },
   );
 
+  it("forwards a Gateway-only account solely for live operator deletion", async ({
+    onTestFinished,
+  }) => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    setTestPlugin(telegramPlugin, "telegram", "bundled");
+    onTestFinished(() => setActivePluginRegistry(createTestRegistry([])));
+    mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true });
+    const params = { target: "-1001:topic:77", accountId: "remote-only" };
+    const invoke = (overrides: Partial<PluginActionInput>) =>
+      runPluginAction("telegram", {
+        action: "thread-delete",
+        cfg: { channels: { telegram: { botToken: "123456:topic-fixture" } } },
+        agentId: "main",
+        conversationReadOrigin: "direct-operator",
+        params,
+        gateway: {
+          clientName: GATEWAY_CLIENT_NAMES.CLI,
+          mode: GATEWAY_CLIENT_MODES.CLI,
+          localPortOverride: 23456,
+        },
+        ...overrides,
+      });
+    await expect(invoke({ gateway: undefined })).rejects.toThrow("Unknown account");
+    await expect(invoke({ dryRun: true })).rejects.toThrow("Unknown account");
+    await expect(invoke({ action: "thread-close" })).rejects.toThrow("Unknown account");
+    await expect(invoke({ conversationReadOrigin: undefined })).rejects.toThrow("Unknown account");
+    await expect(
+      invoke({
+        cfg: { channels: { telegram: { accounts: { "remote-only": { enabled: false } } } } },
+      }),
+    ).rejects.toThrow("disabled");
+    expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+    await invoke({});
+    expect(readLastPluginCall(mocks.callGatewayLeastPrivilege).params).toMatchObject({
+      action: "thread-delete",
+      params: { accountId: "remote-only" },
+    });
+  });
+
   it("forwards a single resolved topic identity for Gateway controls", async ({
     onTestFinished,
   }) => {
@@ -1384,6 +1426,51 @@ describe("runMessageAction plugin dispatch", () => {
         expect(rpc).toMatchObject({ agentId: "agent-b", action: "thread-close" });
       }
       expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledTimes(2);
+      expect(handleAction).not.toHaveBeenCalled();
+    });
+
+    it("checks the selected outbound-only account before a thread reply preview", async () => {
+      setGatewayAccountPlugin({
+        actions: undefined,
+        config: {
+          ...accountPlugin.config,
+          resolveAccount: (_cfg, id) => ({
+            configured: id !== "default",
+            enabled: id !== "disabled",
+          }),
+          isConfigured: async (account) => requireRecord(account).configured === true,
+        },
+        outbound: { deliveryMode: "gateway" },
+        threading: {
+          operations: {
+            reply: {
+              action: "send",
+              resolveTarget: ({ target, threadId }) => ({ target, threadId }),
+            },
+          },
+        },
+      });
+      const { prepareMessageRoute } = await import("./message-action-routing.js");
+      const preview = (accountId: string) =>
+        prepareMessageRoute({
+          input: {
+            cfg: {},
+            action: "send",
+            params: {},
+            dryRun: true,
+            cliThreadAction: "thread-reply",
+          },
+          actionParams: {
+            channel: "accountchat",
+            target: "channel:123",
+            threadId: "42",
+            accountId,
+          },
+        });
+      await expect(preview("default")).rejects.toThrow(/unavailable/);
+      await expect(preview("disabled")).rejects.toThrow(/disabled|unavailable/);
+      await expect(preview("ops")).resolves.toMatchObject({ accountId: "ops", dryRun: true });
+      expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
       expect(handleAction).not.toHaveBeenCalled();
     });
 

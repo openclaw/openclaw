@@ -19,6 +19,7 @@ import { asNonArrayRecord, readStringValue } from "openclaw/plugin-sdk/string-co
 import { extractToolSend } from "openclaw/plugin-sdk/tool-send";
 import { Type } from "typebox";
 import { captureTransportContext, resolveDeliveryPlacement } from "../thread-binding-api.js";
+import { mergeTelegramAccountConfig } from "./account-config.js";
 import { inspectTelegramAccount } from "./account-inspect.js";
 import {
   createTelegramActionGate,
@@ -34,10 +35,10 @@ import {
   readTelegramMessageEffectId,
   readTelegramThreadControlTarget,
   readTelegramThreadId,
-  assertTelegramTopicDeleteConfirmation,
   resolveTelegramChatIdDeliveryTarget,
   TELEGRAM_FORUM_TOPIC_ICON_COLORS,
 } from "./action-params.js";
+import { telegramApiEndpointId, telegramTopicOwnerId } from "./api-root.js";
 import { isTelegramInlineButtonsEnabled } from "./inline-buttons.js";
 import { rejectTelegramNativeButtonParams } from "./native-button-params.js";
 import {
@@ -224,17 +225,19 @@ export const resolveConfirmedTelegramThread: NonNullable<
     return undefined;
   }
   const direct = !chatId.startsWith("-");
-  const owner = direct ? resolveTelegramAccountBotId(cfg, accountId, "inspect") : undefined;
+  const scope = inbox ? "direct-messages" : direct ? "dm" : "forum";
+  const owner = telegramTopicOwnerId(
+    scope,
+    telegramApiEndpointId(mergeTelegramAccountConfig(cfg, accountId).apiRoot),
+    direct ? resolveTelegramAccountBotId(cfg, accountId, "inspect") : undefined,
+  );
   if (direct && !owner) {
     throw new Error("Check the Telegram bot identity before saving this private topic.");
   }
   return {
-    ...(owner ? { threadOwnerId: String(owner) } : {}),
+    ...(owner ? { threadOwnerId: owner } : {}),
     kind: direct ? "user" : "group",
-    id: buildTelegramConversationId({
-      chatId,
-      thread: { id, scope: inbox ? "direct-messages" : direct ? "dm" : "forum" },
-    }),
+    id: buildTelegramConversationId({ chatId, thread: { id, scope } }),
     threadId: String(id),
     name: readStringValue(value.name),
   };
@@ -451,23 +454,23 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
   },
   resolveCliActionRequest: ({ action, args }) => {
     if (action === "thread-delete") {
-      const target = readTelegramThreadControlTarget(args, action);
-      const account = normalizeOptionalAccountId(readStringParam(args, "account"));
-      if (!account) {
-        throw new Error("Select --account before deleting a Telegram topic.");
+      readTelegramThreadControlTarget(args, action);
+      const selected = readStringParam(args, "account");
+      const account = normalizeOptionalAccountId(selected);
+      // Slugging a typo could select a different bot for a destructive command.
+      if (!account || account !== selected?.toLowerCase()) {
+        throw new Error("Select the exact --account ID before deleting a Telegram topic.");
       }
-      if (!args.dryRun && target.chatId.startsWith("-")) {
-        assertTelegramTopicDeleteConfirmation(args, account, target);
-      }
+      // Only the executing Gateway knows the Bot API endpoint and private bot.
       return { action, args: { ...args, account } };
     }
     if (action === telegramThreadOperations.list) {
-      const target = telegramThreadParent(readStringParam(args, "target", { required: true }));
       if (args.guildId || args.channelId || args.includeArchived || args.before) {
         throw new Error(
           "Use a numeric parent chat as --target for Telegram thread list. Use --page-token for additional results.",
         );
       }
+      const target = telegramThreadParent(readStringParam(args, "target", { required: true }));
       return { action, args: { ...args, target } };
     }
     if (isTelegramThreadControl(action)) {

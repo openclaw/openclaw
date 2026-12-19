@@ -8,6 +8,8 @@ import {
 import { parseStrictInteger, parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { mergeTelegramAccountConfig } from "./account-config.js";
 import { resolveDefaultTelegramAccountSelection } from "./account-selection.js";
+import { telegramApiEndpointId, telegramTopicOwnerId } from "./api-root.js";
+import { resolveTelegramBotHasTopicsEnabled } from "./bot-info.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import { getOptionalTelegramRuntime } from "./runtime.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
@@ -45,8 +47,13 @@ async function visibleTopics(params: DirectoryConfigParams, chatId: string, ids:
   const accountId = params.accountId?.trim()
     ? normalizeAccountId(params.accountId)
     : resolveDefaultTelegramAccountSelection(params.cfg).accountId;
-  const { deleted, botUserId } = await readDeletedTelegramTopics(accountId, chatId, params.cfg);
-  return { ids: ids.filter((id) => !deleted.has(id)), botUserId };
+  const { deleted, unverified, botUserId } = await readDeletedTelegramTopics(
+    accountId,
+    chatId,
+    params.cfg,
+    ids,
+  );
+  return { ids: ids.filter((id) => !deleted.has(id) && !unverified.has(id)), botUserId };
 }
 
 function topicQuery(params: DirectoryConfigParams) {
@@ -84,14 +91,16 @@ export async function listTelegramDirectoryPeersFromConfig(params: DirectoryConf
   if (!chatId || chatId.startsWith("-")) {
     return listPeers(params);
   }
-  const ids = configuredTopicIds(
-    resolveTelegramDirectoryConfig(params.cfg, params.accountId),
-    chatId,
+  const config = resolveTelegramDirectoryConfig(params.cfg, params.accountId);
+  const visible = await visibleTopics(params, chatId, configuredTopicIds(config, chatId));
+  const threadOwnerId = telegramTopicOwnerId(
+    "dm",
+    telegramApiEndpointId(config.apiRoot),
+    visible.botUserId,
   );
-  const visible = await visibleTopics(params, chatId, ids);
   return visible.ids.slice(0, params.limit ?? undefined).map((id) => ({
     kind: "user" as const,
-    ...(visible.botUserId ? { threadOwnerId: String(visible.botUserId) } : {}),
+    threadOwnerId,
     id: buildTelegramConversationId({ chatId, thread: { id, scope: "dm" } }),
   }));
 }
@@ -118,14 +127,18 @@ export async function listTelegramDirectoryGroupsLive(params: DirectoryConfigPar
   if (!scope) {
     return [];
   }
+  const threadOwnerId = telegramTopicOwnerId(scope, telegramApiEndpointId(config.apiRoot));
   return (scope === "forum" ? (await visibleTopics(params, chatId, ids)).ids : ids)
     .map((id) => buildTelegramConversationId({ chatId, thread: { id, scope } }))
     .slice(0, params.limit ?? undefined)
-    .map((id) => ({ kind: "group" as const, id }));
+    .map((id) => ({ kind: "group" as const, id, threadOwnerId }));
 }
 
 export async function resolveTelegramThreadParent(
-  params: Pick<DirectoryConfigParams, "cfg" | "accountId">,
+  params: Pick<DirectoryConfigParams, "cfg" | "accountId"> & {
+    expectedBotUserId?: number;
+    expectedApiEndpointId?: string;
+  },
   chatId: string,
   ownerAgentId?: string,
 ) {
@@ -133,26 +146,36 @@ export async function resolveTelegramThreadParent(
     import("./send-context.js"),
     import("./account-throttler.js"),
   ]);
-  const chat = await withTelegramApiContext(
-    { cfg: params.cfg, accountId: params.accountId ?? undefined },
-    ({ api }) => runTelegramDirectoryRead(() => api.getChat(chatId)),
+  return withTelegramApiContext(
+    {
+      cfg: params.cfg,
+      accountId: params.accountId ?? undefined,
+      expectedBotUserId: params.expectedBotUserId,
+      expectedApiEndpointId: params.expectedApiEndpointId,
+    },
+    async ({ api, botUserId }) => {
+      const chat = await runTelegramDirectoryRead(() => api.getChat(chatId));
+      if (String(chat.id) !== chatId) {
+        return undefined;
+      }
+      if (chat.type === "private" && !chatId.startsWith("-")) {
+        const me = await runTelegramDirectoryRead(() => api.getMe());
+        return me.id === botUserId && resolveTelegramBotHasTopicsEnabled(me)
+          ? { scope: "dm" as const, username: undefined }
+          : undefined;
+      }
+      if (
+        !chatId.startsWith("-") ||
+        chat.type !== "supergroup" ||
+        (!chat.is_direct_messages && !chat.is_forum)
+      ) {
+        return undefined;
+      }
+      return {
+        scope: chat.is_direct_messages ? ("direct-messages" as const) : ("forum" as const),
+        username: chat.username,
+      };
+    },
     ownerAgentId,
   );
-  if (String(chat.id) !== chatId) {
-    return undefined;
-  }
-  if (chat.type === "private" && !chatId.startsWith("-")) {
-    return { scope: "dm" as const, username: undefined };
-  }
-  if (
-    !chatId.startsWith("-") ||
-    chat.type !== "supergroup" ||
-    (!chat.is_direct_messages && !chat.is_forum)
-  ) {
-    return undefined;
-  }
-  return {
-    scope: chat.is_direct_messages ? ("direct-messages" as const) : ("forum" as const),
-    username: chat.username,
-  };
 }

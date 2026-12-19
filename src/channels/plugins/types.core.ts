@@ -256,6 +256,8 @@ export type ChannelOutboundSessionRoute = {
   from: string;
   to: string;
   threadId?: string | number;
+  /** Opaque thread namespace. Use null for the default namespace and omit if unknown. */
+  threadOwnerId?: string | null;
 };
 
 export type { ChannelThreadActions };
@@ -418,6 +420,8 @@ export type ChannelMessagingAdapter = {
       target?: string;
       threadId?: string;
       threadOwnerId?: string;
+      /** A saved record can predate thread ownership. A live route need not be registered. */
+      fromRegistry?: true;
       nativeChannelId?: string;
       context?: {
         parentPeerId?: string;
@@ -599,7 +603,7 @@ export type ChannelDirectoryEntryKind = "user" | "group" | "channel";
 export type ChannelDirectoryEntry = {
   kind: ChannelDirectoryEntryKind;
   id: string;
-  /** Match the listing owner when a general search also returns a private thread. */
+  /** Match the listing owner when a general search also returns a scoped thread. */
   threadOwnerId?: string;
   name?: string;
   handle?: string;

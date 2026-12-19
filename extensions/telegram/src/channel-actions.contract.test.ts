@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { describe, expect, it } from "vitest";
 import { telegramPlugin } from "../api.js";
 
@@ -41,11 +42,32 @@ function expectActions(
 }
 
 describe("telegram actions contract", () => {
-  it("scopes confirmed private addresses to the selected bot", () => {
-    const project = (botToken: string) =>
+  it("scopes confirmed forum addresses to the selected endpoint across bots", () => {
+    const project = (botToken: string, apiRoot?: string) =>
       telegramPlugin.threading?.resolveConfirmedThread?.({
         cfg: telegramConfig({
-          accounts: { default: { botToken: "123456:fixture" }, work: { botToken } },
+          accounts: { default: { botToken: "123456:fixture" }, work: { botToken, apiRoot } },
+        }),
+        accountId: "work",
+        action: "topic-create",
+        params: { to: "-1001" },
+        result: { ok: true, chatId: "-1001", topicId: 7 },
+      });
+    const proxy = project("654321:work-fixture", "https://PROXY.example:443/api/");
+    expect(proxy).toMatchObject({
+      id: "-1001:topic:7",
+      threadOwnerId: sha256Hex("https://proxy.example/api/").slice(0, 32),
+    });
+    expect(project("123456:replacement", "https://proxy.example/api")).toEqual(proxy);
+    expect(project("654321:work-fixture", "https://proxy.example/test")).not.toEqual(proxy);
+    expect(project("654321:work-fixture")).not.toHaveProperty("threadOwnerId");
+  });
+
+  it("scopes confirmed private addresses to the selected bot", () => {
+    const project = (botToken: string, apiRoot?: string) =>
+      telegramPlugin.threading?.resolveConfirmedThread?.({
+        cfg: telegramConfig({
+          accounts: { default: { botToken: "123456:fixture" }, work: { botToken, apiRoot } },
         }),
         accountId: "work",
         action: "topic-create",
@@ -57,6 +79,11 @@ describe("telegram actions contract", () => {
       threadOwnerId: "654321",
     });
     expect(project("654321:rotated")).toEqual(project("654321:work-fixture"));
+    const proxy = project("654321:work-fixture", "https://PROXY.example:443/api/");
+    const endpoint = sha256Hex("https://proxy.example/api/").slice(0, 32);
+    expect(proxy?.threadOwnerId).toBe(`654321.${endpoint}`);
+    expect(project("654321:rotated", "https://proxy.example/api")).toEqual(proxy);
+    expect(project("654321:rotated", "https://proxy.example/test")).not.toEqual(proxy);
     expect(() => project("unknown")).toThrow(/bot identity/);
   });
 
@@ -154,7 +181,7 @@ describe("telegram actions contract", () => {
     },
   );
 
-  it("keeps topic deletion out of model discovery and binds the CLI confirmation to the account", () => {
+  it("keeps deletion out of model discovery and forwards confirmation to the executing Gateway", () => {
     const cfg = telegramConfig({ botToken: "tok-manager", actions: { deleteForumTopic: true } });
     expect(pluginActions?.describeOperatorThreadActions?.({ cfg, accountId: "default" })).toEqual([
       "thread-delete",
@@ -167,8 +194,9 @@ describe("telegram actions contract", () => {
         args: { ...args, ...extra },
       });
     expect(() => resolve({ account: undefined })).toThrow(/account/);
-    expect(() => resolve({})).toThrow(/every message.*--confirm-delete default:-1001:topic:77/);
-    expect(() => resolve({ confirmDelete: "other:-1001:topic:77" })).toThrow(/confirm-delete/);
+    expect(resolve({})).toEqual({ action: "thread-delete", args });
+    const copied = { confirmDelete: "other:-1001:topic:77" };
+    expect(resolve(copied)).toEqual({ action: "thread-delete", args: { ...args, ...copied } });
     expect(resolve({ dryRun: true })).toMatchObject({ action: "thread-delete" });
     expect(resolve({ confirmDelete: "default:-1001:topic:77" })).toMatchObject({
       action: "thread-delete",
@@ -188,16 +216,26 @@ describe("telegram actions contract", () => {
     }
   });
 
-  it("confirms deletion against the canonical Telegram account selected by the CLI", () => {
+  it("normalizes the CLI account without rewriting a copied confirmation", () => {
     const resolve = (account: string, confirmDelete?: string) =>
       pluginActions?.resolveCliActionRequest?.({
         action: "thread-delete",
         args: { target: "-1001:topic:77", account, confirmDelete },
       });
-    expect(() => resolve("Work")).toThrow(/--confirm-delete work:-1001:topic:77/);
-    expect(() => resolve("Work", "Work:-1001:topic:77")).toThrow(/confirm-delete/);
-    expect(() => resolve("Work", "other:-1001:topic:77")).toThrow(/confirm-delete/);
-    expect(() => resolve("work:other", "default:-1001:topic:77")).toThrow(/account/);
+    for (const confirmDelete of [
+      undefined,
+      "Work:-1001:topic:77",
+      "other:-1001:topic:77",
+      "work:-1001:topic:77:api:custom",
+    ]) {
+      expect(resolve("Work", confirmDelete)?.args).toEqual({
+        target: "-1001:topic:77",
+        account: "work",
+        confirmDelete,
+      });
+    }
+    expect(() => resolve("work:other", "default:-1001:topic:77")).toThrow(/--account/);
+    expect(() => resolve("work:other", "work-other:-1001:topic:77")).toThrow(/--account/);
     expect(resolve("Work", "work:-1001:topic:77")?.args.account).toBe("work");
   });
 
@@ -453,6 +491,12 @@ describe("telegram actions contract", () => {
     expect(() => reply?.resolveTarget({ target: "-1001:topic:0", threadId: "23" })).toThrow(
       /parent/,
     );
+  });
+
+  it("explains the Telegram parent target for guild-only CLI lists", () => {
+    expect(() =>
+      pluginActions?.resolveCliActionRequest?.({ action: "thread-list", args: { guildId: "123" } }),
+    ).toThrow(/--target/);
   });
 
   it("routes listing by chat without exposing a delivery action", () => {

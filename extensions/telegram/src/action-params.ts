@@ -151,25 +151,6 @@ export function readTelegramThreadControlTarget(
   return { chatId, threadId };
 }
 
-export function assertTelegramTopicDeleteConfirmation(
-  params: Record<string, unknown>,
-  accountId: string,
-  target: { chatId: string; threadId: number },
-  botUserId?: number,
-) {
-  const direct = !target.chatId.startsWith("-");
-  if (direct && !botUserId) {
-    throw new Error("Check the configured bot account before deleting a private topic.");
-  }
-  const actor = direct ? `${accountId}:bot:${botUserId}` : accountId;
-  const confirmation = `${actor}:${target.chatId}:topic:${target.threadId}`;
-  if (readStringParam(params, "confirmDelete") !== confirmation) {
-    throw new Error(
-      `Deleting this topic permanently removes every message in it. Verify the account and destination, then pass --confirm-delete ${confirmation}.`,
-    );
-  }
-}
-
 export function readTelegramReplyToMessageId(params: Record<string, unknown>) {
   return (
     readTelegramPositiveIntegerParam(params, "replyToMessageId") ??

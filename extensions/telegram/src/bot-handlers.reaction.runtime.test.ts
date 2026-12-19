@@ -507,6 +507,19 @@ describe("registerTelegramReactionHandler forum topic recovery", () => {
     },
   );
 
+  it("checks the receiving bot before routing a cached private reaction", async () => {
+    cacheThread("dm", true);
+    const cfg = buildPrivateTopicConfig();
+    const me = { id: 123456, has_topics_enabled: true };
+    cfg.channels!.telegram!.botToken = "654321:replacement";
+    await registerHandler(cfg)({ ...privateTopicReaction(), me });
+    expect(enqueueRoutedSystemEvent).not.toHaveBeenCalled();
+
+    cfg.channels!.telegram!.botToken = "123456:renewed";
+    await registerHandler(cfg)({ ...privateTopicReaction(), me });
+    expect(enqueueRoutedSystemEvent).toHaveBeenCalledOnce();
+  });
+
   it("rechecks DM access after the private-topic message was cached", async () => {
     cacheThread("dm", true);
     enqueueRoutedSystemEvent.mockImplementation(enqueueActualSystemEvent);
