@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { resolveStateDir } from "../config/paths.js";
+import { buildInboundMediaUriFromPath } from "./inbound-media-path.js";
 import {
   classifyMediaReferenceSource,
   MediaReferenceError,
@@ -65,6 +66,17 @@ it("parses inbound media URIs for sandbox-relative staging", () => {
   expect(resolveMediaReferenceSandboxPath("MEDIA: ./out.png")).toStrictEqual({
     resolved: "./out.png",
   });
+});
+
+it.each([
+  ["photo#1.png", "photo%231.png"],
+  ["file?v=1.png", "file%3Fv%3D1.png"],
+  ["100%done.png", "100%25done.png"],
+  ["a%20b.png", "a%2520b.png"],
+])("round-trips the literal inbound filename %s through a media URI", (id, encoded) => {
+  const uri = buildInboundMediaUriFromPath(inboundPath(id));
+  expect(uri).toBe(`media://inbound/${encoded}`);
+  expect(parseInboundMediaUri(uri ?? "")?.id).toBe(id);
 });
 
 it("maps canonical inbound media URIs to local paths for direct file readers", async () => {
