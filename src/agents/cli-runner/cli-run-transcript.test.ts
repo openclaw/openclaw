@@ -21,7 +21,11 @@ import {
 } from "../../sessions/transcript-events.js";
 import { latestRunCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
-import { createClaudeParser, claudeTextDelta, joinJsonlFrames } from "../cli-output.test-helpers.js";
+import {
+  createClaudeParser,
+  claudeTextDelta,
+  joinJsonlFrames,
+} from "../cli-output.test-helpers.js";
 import { isIntermediateAssistantTranscriptMessage } from "../embedded-agent-runner/message-visibility.js";
 import { resolveCliAssistantRows } from "./assistant-identity.js";
 import {
