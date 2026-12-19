@@ -438,7 +438,7 @@ export async function handleAgentExecutionError(params: {
     return await settleFailure(
       { text: sharedText },
       undefined,
-      failoverReason === "timeout" || failoverReason === "unknown",
+      !isBilling && (failoverReason === "timeout" || failoverReason === "unknown"),
     );
   }
   const selectedLoginCopy =
@@ -512,6 +512,6 @@ export async function handleAgentExecutionError(params: {
   return await settleFailure(
     failure ? { ...reply, failure } : reply,
     terminalMetadata,
-    failoverReason === "timeout" || failoverReason === "unknown",
+    !isBilling && (failoverReason === "timeout" || failoverReason === "unknown"),
   );
 }

@@ -140,7 +140,12 @@ export function createReplyTurnLedger(
     queuedTerminalDeliveries += Number(terminal);
     const outcome = capture.promise.then((settled) => {
       queuedTerminalDeliveries -= Number(terminal);
-      recordDelivery(kind, payload, settled, capture.hasPendingDelivery());
+      recordDelivery(
+        kind,
+        capture.getDeliveredPayload() ?? payload,
+        settled,
+        capture.hasPendingDelivery(),
+      );
       return settled;
     });
     return { queued: true, outcome, hasPendingDelivery: capture.hasPendingDelivery };

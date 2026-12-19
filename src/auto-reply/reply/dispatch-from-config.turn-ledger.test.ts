@@ -2,7 +2,11 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createMissingReplyNotice } from "../../agents/reply-completion.js";
 import { createIdleReplyDispatcher } from "../../plugins/reply-dispatch.test-support.js";
-import { setReplyPayloadMetadata } from "../reply-payload.js";
+import {
+  getReplyPayloadMetadata,
+  setReplyPayloadMetadata,
+  type ReplyPayload,
+} from "../reply-payload.js";
 import { createReplyTurnLedger } from "./dispatch-from-config.turn-ledger.js";
 import { isReplyDispatchDeliveryError } from "./reply-dispatch-outcome.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
@@ -140,3 +144,55 @@ it.each([false, true])(
     }
   },
 );
+
+it.each([
+  { kind: "answer-to-error", clears: false, terminal: "delivered" },
+  { kind: "bare-error-to-answer", clears: true, terminal: "delivered" },
+  { kind: "trusted-failure-to-answer", clears: false, terminal: "delivered" },
+  { kind: "held-answer", clears: false, terminal: "pending" },
+  { kind: "ambiguous-answer", clears: false, terminal: "pending" },
+  { kind: "cancelled-answer", clears: false, terminal: "missing" },
+] as const)("classifies actual post-hook delivery ($kind)", async ({ kind, clears, terminal }) => {
+  const original: ReplyPayload =
+    kind === "bare-error-to-answer"
+      ? { text: "Provider failed.", isError: true }
+      : kind === "trusted-failure-to-answer"
+        ? setReplyPayloadMetadata({ text: "Provider failed." }, { runFailureReply: true })
+        : { text: "The requested answer." };
+  const replacement: ReplyPayload =
+    kind === "answer-to-error"
+      ? { text: "The request failed.", isError: true, isStatusNotice: true }
+      : { text: "The delivered answer." };
+  const deliver = vi.fn(async (_payload: ReplyPayload) =>
+    kind === "held-answer"
+      ? { visibleReplySent: false, suppression: { reason: "adapter_returned_no_identity" } }
+      : kind === "ambiguous-answer"
+        ? { ambiguous: true }
+        : { visibleReplySent: true },
+  );
+  const dispatcher = createReplyDispatcher({
+    beforeDeliver: async () => (kind === "cancelled-answer" ? null : replacement),
+    deliver,
+  });
+  onTestFinished(async () => {
+    dispatcher.markComplete();
+    await dispatcher.waitForIdle();
+  });
+  const onTerminalDelivered = vi.fn();
+  const ledger = createReplyTurnLedger(dispatcher, { onTerminalDelivered });
+  const queued = ledger.sendQueued("final", original);
+  expect(queued.queued).toBe(true);
+  await queued.outcome;
+  await ledger.settleQueued();
+  expect(deliver).toHaveBeenCalledTimes(kind === "cancelled-answer" ? 0 : 1);
+  if (kind !== "cancelled-answer") {
+    expect(deliver.mock.calls[0]?.[0]).toBe(replacement);
+  }
+  if (kind === "trusted-failure-to-answer") {
+    expect(getReplyPayloadMetadata(replacement)?.runFailureReply).toBe(true);
+  }
+  expect(ledger.resolveTerminalDelivery()).toBe(terminal);
+  expect(onTerminalDelivered, "post-hook answer controls reply debt").toHaveBeenCalledTimes(
+    clears ? 1 : 0,
+  );
+});

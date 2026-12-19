@@ -7,6 +7,7 @@ import {
 import { createExecTool } from "../../agents/bash-tools.exec-run.js";
 import { fullGatewayExec, nodeCommand } from "../../agents/bash-tools.lifecycle.test-support.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
+import { FailoverError } from "../../agents/failover-error.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { loadSessionEntryForAdmission } from "../../config/sessions/session-accessor.sqlite-entry-admission.js";
@@ -576,6 +577,9 @@ describe("executeAgentTurn: lifecycle progress", () => {
     { kind: "auth", suppress: false },
     { kind: "cleared", suppress: false },
     { kind: "unobserved-timeout", suppress: true },
+    { kind: "thrown-billing", suppress: false },
+    { kind: "thrown-shared-billing", suppress: false },
+    { kind: "thrown-timeout", suppress: true },
   ] as const)(
     "preserves selected guidance with pending exec ($kind)",
     async ({ kind, suppress }) => {
@@ -633,6 +637,9 @@ describe("executeAgentTurn: lifecycle progress", () => {
           timeoutMs: 30_000,
         });
         followupRun.controllerInput = registration.entry.input;
+        if (kind === "thrown-shared-billing") {
+          followupRun.providerFailureAudience = "member";
+        }
         const guidance =
           kind === "cleared"
             ? "Compaction failed. Use /compact and try again."
@@ -689,6 +696,35 @@ describe("executeAgentTurn: lifecycle progress", () => {
               expect(hasPendingOrdinaryExecResult(owner), "ordinary result remains owed").toBe(
                 true,
               );
+              if (
+                kind === "thrown-billing" ||
+                kind === "thrown-shared-billing" ||
+                kind === "thrown-timeout"
+              ) {
+                const requested = {
+                  provider: "openai",
+                  model: "timeout-model",
+                  reason: "timeout",
+                  error: "Request timed out.",
+                } as const;
+                const billing = {
+                  provider: "anthropic",
+                  model: "unpaid-model",
+                  reason: "billing",
+                  status: 402,
+                  error: "Insufficient credits.",
+                } as const;
+                throw new FailoverError("All models failed.", {
+                  ...(kind === "thrown-billing" ? billing : requested),
+                  ...(kind === "thrown-shared-billing" ? {} : { requested }),
+                  attempts:
+                    kind === "thrown-timeout"
+                      ? [requested]
+                      : kind === "thrown-shared-billing"
+                        ? [billing, requested]
+                        : [requested, billing],
+                });
+              }
               await sendEvents({ runId: params.runId, onAgentEvent: params.onAgentEvent }, [
                 lifecycle({ phase: "start" }),
                 lifecycle({
@@ -715,12 +751,38 @@ describe("executeAgentTurn: lifecycle progress", () => {
               };
             },
           );
-          await executeTestTurn({ followupRun, opts: { runId } }, { sessionKey, storePath });
+          const result = await executeTestTurn(
+            {
+              followupRun,
+              opts: { runId },
+              ...(kind === "thrown-shared-billing"
+                ? { sessionCtx: { Provider: "discord", ChatType: "group", MessageSid: "message" } }
+                : {}),
+            },
+            { sessionKey, storePath },
+          );
           const terminal = terminalData(runId);
-          expectRecordFields(terminal, { phase: "error", error: guidance, stopReason: "timeout" });
+          if (kind === "thrown-billing" || kind === "thrown-shared-billing") {
+            expectRecordFields(terminal, { phase: "error" });
+            expect(terminal.errorNotice).toMatch(/billing|credit|payment|balance|paid/i);
+          } else if (kind === "thrown-timeout") {
+            expectRecordFields(terminal, { phase: "error" });
+          } else {
+            expectRecordFields(terminal, {
+              phase: "error",
+              error: guidance,
+              stopReason: "timeout",
+            });
+          }
           expect(terminal.suppressErrorNotice, "selected guidance must control suppression").toBe(
             suppress ? true : undefined,
           );
+          if (kind === "thrown-billing" || kind === "thrown-shared-billing") {
+            expect(result).toMatchObject({
+              kind: "final",
+              payload: { text: expect.stringMatching(/billing|credit|payment|balance|paid/i) },
+            });
+          }
         } finally {
           if (owners) {
             cancelExecRequestOwners(owners);
