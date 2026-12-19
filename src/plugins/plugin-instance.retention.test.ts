@@ -8,6 +8,7 @@ import { pluginInstanceInvocation } from "./plugin-instance-invocation.js";
 import { getPluginValueInstance, runPluginCleanup } from "./plugin-instance-scope.js";
 import {
   createOwnedInstance,
+  drainTimeout,
   readRegistryLabel,
   selectRegistry,
   throwing,
@@ -82,6 +83,39 @@ it("keeps owner work independent of its caller and follows adopted registry cust
     authority.release();
     await instance.dispose();
   }
+});
+
+it("settles dispose() promptly when only an unreleased owner-lifetime lease remains (#220026)", async () => {
+  // generationOverlap:true services retain ownership via retainOwnerWork() -> lease({
+  // joinDisposal: false, ownerLifetime: true }) and are not expected to release that lease
+  // before instance teardown. dispose()'s final settlement wait must exclude those entries,
+  // the same way the earlier drain wait already does, or every such shutdown stalls for the
+  // full SHUTDOWN_TIMEOUT_MS and reports a bogus forced-retirement error.
+  const { instance } = createOwnedInstance("owner-lifetime-only-shutdown");
+  const authority = instance.retainOwnerWork();
+  void authority; // intentionally never released, matching the real-world trigger
+
+  const start = performance.now();
+  const result = await instance.dispose();
+  const elapsed = performance.now() - start;
+
+  expect(elapsed).toBeLessThan(1000);
+  expect(result.errors).toEqual([]);
+});
+
+it("still forces retirement for a genuine stuck ordinary call (control for #220026 fix)", async () => {
+  const { instance } = createOwnedInstance("ordinary-call-shutdown");
+  const finish = createDeferredCore();
+  const pending = instance.run(() => finish.promise);
+  pending.catch(() => {});
+
+  const result = await instance.dispose();
+
+  expect(result.errors.length).toBeGreaterThan(0);
+  drainTimeout(result.errors[0]);
+
+  finish.resolve();
+  await pending.catch(() => {});
 });
 
 it("joins physical owner callbacks after their retained admission closes", async () => {

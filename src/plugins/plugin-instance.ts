@@ -692,7 +692,12 @@ export class PluginInstance {
             return { failures, hostFailure, moduleCleanups };
           });
           const { failures, hostFailure, moduleCleanups } = await cleanupCompletion;
-          await this.waitForCalls(() => false, new AbortController().signal);
+          // Owner-lifetime leases (generationOverlap:true services) never join this settlement:
+          // excluding them here matches how the earlier ordinary-drain wait already treats them.
+          await this.waitForCalls(
+            (token) => this.calls.get(token)?.ownerLifetime === true,
+            new AbortController().signal,
+          );
           this.moduleSourceExists &&= false;
           this.resolveModuleSource = undefined;
           for (const cleanup of moduleCleanups) {
