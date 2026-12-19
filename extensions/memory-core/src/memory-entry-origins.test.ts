@@ -171,6 +171,7 @@ describe("memory entry origins", () => {
 
     await upsertSessionEntry({
       agentId: "main",
+      storePath: databasePath(),
       sessionKey: "agent:main:synthetic-forgotten",
       entry: { sessionId: "session-1", updatedAt: 1 },
     });

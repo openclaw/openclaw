@@ -1398,6 +1398,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/plugin-sdk/memory-host-core.test.ts",
   "src/plugin-sdk/memory-host-event-export.test.ts",
   "src/plugin-sdk/memory-host-events.test.ts",
+  "src/plugin-sdk/memory-host-search.history.test.ts",
   "src/plugin-sdk/outbound-media.test.ts",
   "src/plugin-sdk/provider-auth.test.ts",
   "src/plugin-sdk/provider-auth-write-compat.test.ts",
