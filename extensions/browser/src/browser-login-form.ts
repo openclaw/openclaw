@@ -221,7 +221,7 @@ function trackManualEntry(id: string) {
       identity ||
       passwords.has(input) ||
       input.matches(
-        'input[type=password], [autocomplete~="current-password"], [autocomplete~="new-password"], [autocomplete~="username"], [autocomplete~="one-time-code"], [name="username" i], [name="otp" i], [name="code" i]:is([type=tel],[type=number],[inputmode=numeric])',
+        'input[type=password], [autocomplete~="current-password"], [autocomplete~="new-password"], [autocomplete~="username"], [autocomplete~="one-time-code"], [name="username" i], [name="otp" i], [name="code" i]:is([type=tel],[type=number],[inputmode=numeric],[maxlength])',
       )
     ) {
       edited.add(input);

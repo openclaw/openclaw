@@ -80,14 +80,15 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
             profiles: new Map(),
           });
           const capture = vi.fn<PluginRuntime["system"]["captureSessionEventTarget"]>();
-          vi.spyOn(state, "browserLoginForSession").mockReturnValue({
+          const login: state.BrowserLoginRequest = {
             id,
             origin: `http://127.0.0.1:${port}`,
             sessionKey,
             agentId: "main",
             expectedTarget: await capture("main", sessionKey),
             tab: { profile, targetId, target: "host" },
-          });
+          };
+          const currentLogin = vi.spyOn(state, "browserLoginForSession").mockReturnValue(login);
           await page.goto(`http://127.0.0.1:${port}/`);
           const request = (body?: unknown) =>
             browserLoginForm(sessionKey, body ? "submit" : "prepare", body, () => {});
@@ -179,7 +180,7 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
           await page.locator("[name=email]").fill("member@example.test");
           await page.locator("[name=identifier]").fill("member@example.test");
           await page.locator("[name=pass]").fill("test-only");
-          await state.browserLoginForSession(sessionKey)?.clearInputs?.();
+          await login.clearInputs?.();
           expect.soft(await page.locator("[name=username]").last().inputValue()).toBe("member");
           expect
             .soft(await page.locator("[name=contact]").inputValue())
@@ -202,7 +203,13 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
           expect(await page.getByText("Approve on your phone").isVisible()).toBe(true);
           await page.goto(`http://127.0.0.1:${port}/`);
           expect.soft(await request(await prepare("needs-code"))).toBeNull();
-          expect(await page.frameLocator("iframe").locator("[name=code]").isVisible()).toBe(true);
+          const verification: state.BrowserLoginRequest = { ...login, clearInputs: undefined };
+          currentLogin.mockReturnValue(verification);
+          await browserLoginForm(sessionKey, "view", undefined, () => {});
+          const code = page.frameLocator("iframe").locator("[name=code]");
+          await code.fill("123456");
+          await verification.clearInputs?.();
+          expect(await code.inputValue()).toBe("");
           await page.goto(`http://127.0.0.1:${port}/`);
           expect(await request(await prepare())).toEqual({ readyToCheck: true });
           expect(await page.getByRole("heading", { name: "Account" }).isVisible()).toBe(true);
