@@ -49,6 +49,7 @@ export type OpenClawSharedToolsOptions = {
   stagedMediaPaths?: ReadonlyMap<string, string>;
   runSessionKey?: string;
   sessionId?: string;
+  agentHarnessId?: string;
   oneShotCliRun?: boolean;
   runId?: string;
   computerTransport?: import("./tools/computer-tool.js").ComputerToolTransport | null;

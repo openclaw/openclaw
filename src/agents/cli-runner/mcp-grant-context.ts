@@ -140,6 +140,7 @@ export function buildCliMcpGrantContext(params: {
   config: OpenClawConfig;
   requireExplicitMessageTarget: boolean;
   agentId: string;
+  agentHarnessId?: string;
   runtimePolicyAgentId?: string;
   explicitToolsAllow?: ToolGrant;
   forceMessageTool?: boolean;
@@ -151,6 +152,7 @@ export function buildCliMcpGrantContext(params: {
     agentId: params.agentId,
     sessionKey: params.run.sessionKey?.trim() || "main",
   });
+  const agentHarnessId = normalizeOptionalString(params.agentHarnessId);
   const requester = buildHarnessHostRequester(params.run);
   const runtimePolicySessionKey = normalizeOptionalString(params.run.runtimePolicySessionKey);
   const clientCaps = uniqueStrings(
@@ -223,6 +225,7 @@ export function buildCliMcpGrantContext(params: {
     }),
     ...(params.runtimePolicyAgentId ? { runtimePolicyAgentId: params.runtimePolicyAgentId } : {}),
     agentId: params.agentId,
+    ...(agentHarnessId ? { agentHarnessId } : {}),
     sessionId: normalizeOptionalString(params.run.sessionId),
     ...(isSessionProjectMoveEligible(
       params.config,
