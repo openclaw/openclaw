@@ -64,26 +64,32 @@ export function resolveFlushTimerForDelay(setTimeoutSpy: MediaTimers, delayMs: n
 export function runHeldTelegramBufferTimers(
   timers: ReadonlyArray<() => unknown>,
   enqueueSpy: MockInstance<typeof enqueueKeyedTask>,
+  conversationKeys: readonly string[],
 ) {
+  expect(timers).toHaveLength(conversationKeys.length);
   timers.forEach((timer) => timer());
-  const work = enqueueSpy.mock.results.flatMap((queued, index) =>
-    enqueueSpy.mock.calls[index]?.[0].key.startsWith("media:") && queued.type === "return"
-      ? [Promise.resolve(queued.value)]
-      : [],
-  );
-  expect(work).toHaveLength(timers.length);
-  return work;
+  const work = enqueueSpy.mock.results.flatMap((queued, index) => {
+    const key = enqueueSpy.mock.calls[index]?.[0].key;
+    return key && conversationKeys.includes(key) && queued.type === "return"
+      ? [{ key, completion: Promise.resolve(queued.value) }]
+      : [];
+  });
+  expect(work.map(({ key }) => key).toSorted()).toEqual(conversationKeys.toSorted());
+  return work.map(({ completion }) => completion);
 }
 
 export async function flushChannelPostMediaGroup(
   setTimeoutSpy: MediaTimers,
   enqueueSpy: MockInstance<typeof enqueueKeyedTask>,
+  conversationKey: string,
   completionTimeoutMs = 75,
   delayMs = 20,
 ) {
   const flushTimer = resolveFlushTimerForDelay(setTimeoutSpy, delayMs);
   expect(flushTimer).toBeTypeOf("function");
-  const [completion] = runHeldTelegramBufferTimers(flushTimer ? [flushTimer] : [], enqueueSpy);
+  const [completion] = runHeldTelegramBufferTimers(flushTimer ? [flushTimer] : [], enqueueSpy, [
+    conversationKey,
+  ]);
   await withTimeout(Promise.resolve(completion), completionTimeoutMs, {
     message: `Telegram buffered flush for the ${delayMs} ms timer did not complete`,
   });

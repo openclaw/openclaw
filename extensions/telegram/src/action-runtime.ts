@@ -35,7 +35,6 @@ import {
   readTelegramThreadId,
   readTelegramTopicEditThreadId,
   readTelegramThreadControlTarget,
-  assertTelegramTopicDeleteConfirmation,
 } from "./action-params.js";
 import {
   appendTelegramDroppedControlFallback,
@@ -79,7 +78,6 @@ import {
 import { TELEGRAM_SUPPORTED_REACTION_EMOJI_LIST } from "./status-reaction-variants.js";
 import { getCacheStats, searchStickers } from "./sticker-cache.js";
 import { normalizeTelegramOutboundTarget } from "./targets.js";
-import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
 import { resolveTelegramToken } from "./token.js";
 import { formatTelegramDeliveryTarget } from "./topic-conversation.js";
 
@@ -745,14 +743,14 @@ export async function handleTelegramAction(
       );
     }
     const target = readTelegramThreadControlTarget(params, action);
-    const token = requireToken();
-    assertTelegramTopicDeleteConfirmation(
-      params,
-      accountId,
-      target,
-      resolveTelegramBotUserIdFromToken(token),
+    return jsonResult(
+      await deleteForumTopicTelegram(target, {
+        ...apiOptions,
+        accountId,
+        token: requireToken(),
+        confirmDelete: readStringParam(params, "confirmDelete"),
+      }),
     );
-    return jsonResult(await deleteForumTopicTelegram(target, { ...apiOptions, accountId, token }));
   }
 
   if (action === "createForumTopic" || action === "editForumTopic") {

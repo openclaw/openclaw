@@ -56,23 +56,33 @@ already includes the thread. Its peer is `456` and its thread is `77`.
 If the saved title belongs to a different conversation or its owner is unknown,
 the result omits the topic name, its source and any matching display name.
 Changing the delivery account does not transfer ownership of a saved title.
-A separate local label stays available. Saving a label through a scoped view
-keeps the session's active topic and the other accounts' titles intact.
+A separate local label stays available. To change only the label, pass
+`patch: { label: "Planning" }` to `applySessionEntryPatch`. Saving a full copy
+also writes its `delivery`. If the active account changed after the read,
+replaying that delivery selects the earlier account and its saved title.
 
 Patch `topicName` to override a topic title locally. Set it to `undefined` to
 remove the override. Telegram keeps its own title, which can reappear on the
 next message to the same bot. If the patch also switches `delivery`, the change
 applies to the selected account even when both accounts have the same title.
+Changing `sessionId` or `lifecycleRevision` keeps each account's title. If you omit
+`delivery`, a partial patch uses the current account. A full replacement leaves
+a new title unassigned.
+
 A private title is explicit unless you supply a different `topicNameSource`.
 This keeps a chosen name such as `New Thread` safe from automatic naming.
+A source-only patch updates the selected title. If that topic has no title,
+OpenClaw discards the source so the next message can still supply a name.
 
-The SDK includes `topicNameRoute` with a private title, or `null` when its
-owner is unknown. Saving that view preserves the stored private titles.
-For an intentional edit, send a patch with `topicName` and omit the read-only
-`topicNameRoute`. You can include `sessionId`, `updatedAt` and `delivery` in
-the same patch. The same rule applies to `upsertSessionEntry`. To clear a
-title, include `topicName: undefined` and omit `topicNameRoute`. Use
-`recordSessionMetaFromInbound` with the conversation owner for native title updates.
+You can edit a copy of a returned entry. For example,
+`upsertSessionEntry({ ...scope, entry: { ...entry, topicName: "Forecast" } })`
+renames the topic. Use `topicName: undefined` to clear it. Saving a copy
+without changing its title preserves any newer title or clear.
+
+Leave the read metadata (`topicNameRoute` and `topicNameSnapshot`) alone.
+If you read another account's title with `threadTitleFor`, select that
+destination in `delivery` before editing. Use `recordSessionMetaFromInbound`
+with the conversation owner for native title updates.
 
 ## Conversation route ownership
 
@@ -207,7 +217,25 @@ url is a continuation link, not an invitation; notice explains an explicit
 audience restriction. formatRecap may encode provider-native literal text and
 disable mentions/unfurls; it must not select different history or add media.
 
-Retain the supplied assertCurrent and call it after awaited preparation and
+Carry the receiving account and endpoint through preparation. If a recap
+depends on that identity, return `bindRecapDelivery(payload)` from `prepareFork`.
+It runs after reply hooks, before the queue accepts the final payload. Return
+the channel data to persist. Preserve presentation changes and restore the
+routing fields from the original request. A cancelled reply never reaches
+this step.
+
+During recovery, `message.durableFinal.admitDeferredDelivery` can check
+`threadId`, `queued.sessionKey`, and `queued.entries` before the first send.
+Each accepted entry includes its `payload`, `replyHookChanged`, and
+`messageHookChanged`. `queued.deliveryBindingsApplied` means the live producer
+applied any delivery bindings after hooks. Verify the resulting destination
+before sending. `queued.hasRequester` indicates a recorded sender or a
+requester account matching the destination account. For a single plain text
+reply, `queued.plainTextRetry` reports whether the producer requested retries
+after an ambiguous send. It is undefined for other payloads. If recovery is
+unsafe, return `permanent_rejection` and explain how to check the destination.
+
+Retain the supplied `assertCurrent` and call it after awaited preparation and
 immediately before native creation and binding publication. Respect cancellation
 and provider-owned account/access checks. Core closes this command capability
 when the invocation settles; do not retain it as a background service handle.
