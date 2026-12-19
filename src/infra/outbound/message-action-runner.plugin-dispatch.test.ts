@@ -350,6 +350,26 @@ describe("runMessageAction plugin dispatch", () => {
     expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledTimes(3);
   });
 
+  it("checks the scoped thread limit before a preview or a directory read", async () => {
+    const { channel, prepareThreadListing, run } = setupScopedThreadListing();
+    for (const dryRun of [false, true]) {
+      await expect(run(true, dryRun, { target: "chat", limit: "101" })).rejects.toThrow(
+        "between 1 and 100",
+      );
+    }
+    await expect(run(true, true, { target: "chat", limit: "100" })).resolves.toEqual({
+      kind: "action",
+      action: "thread-list",
+      channel,
+      accountId: "default",
+      to: "chat",
+      handledBy: "dry-run",
+      dryRun: true,
+      payload: { ok: true, dryRun: true, channel, action: "thread-list" },
+    });
+    expectUncalled(mocks.callGatewayLeastPrivilege, prepareThreadListing);
+  });
+
   it("requests an authorized scoped page and acknowledges only a displayed thread notice", async () => {
     const { channel, prepareThreadListing, run } = setupScopedThreadListing();
     const page = { conversations: [], threads: { parent: "chat", partial: true, hasMore: false } };

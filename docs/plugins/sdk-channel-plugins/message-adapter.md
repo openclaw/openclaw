@@ -169,9 +169,10 @@ Use `directory.prepareThreadListing` when the channel can identify threads from 
 
 With a configured Gateway, operators can preview a scoped listing with
 `message thread list --target <parent> --dry-run`. The preview checks the
-selected account without reading the directory. A plugin can supply this
-directory without a native listing action. Guild and delegated requests
-still require native support.
+selected account and validates `--limit` (1 to 100, default 50) without
+reading the directory. A plugin can supply this directory without a
+native listing action. Guild and delegated requests still require native
+support.
 
 The Gateway resolves each route and inserts authorized missing addresses into the conversation registry without creating sessions. It checks access before pagination. An operator can request a scoped page with `conversations.list` and `threads: { accountId, parent, pageToken? }` alongside `agentId` and `channel`. A partial result may have no more pages.
 
