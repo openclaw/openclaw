@@ -270,6 +270,30 @@ describe("DailyChartCompact", () => {
     expect(container.querySelector(".daily-chart-legend")).toBeNull();
   });
 
+  it("clears All after an end-only edit and restores today's date on reselect", () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-05-14T00:30:00Z") });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const { usage } = usageState({ timeZone: "utc" });
+    const view = mountView(() => renderUsage(usage));
+    const all = view.getByRole("button", { name: "All" });
+    const end = view.getByLabelText<HTMLInputElement>("End date");
+    all.click();
+    flush();
+    expect(all.getAttribute("aria-pressed")).toBe("true");
+
+    end.value = "2026-05-13";
+    end.dispatchEvent(new Event("change", { bubbles: true }));
+    flush();
+    expect(view.container.querySelector('.usage-presets [aria-pressed="true"]')).toBeNull();
+
+    all.click();
+    flush();
+    expect(end.value).toBe("2026-05-14");
+    expect(all.getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("keeps a range preset focused while applying its dates", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-05-14T12:00:00.000Z"));
