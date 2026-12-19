@@ -277,6 +277,7 @@ export function resolveProjectedRequestPressure(params: {
   model?: Model;
   previousRequest?: MeasuredRequestContext;
   fixedTokenPressure?: FixedRequestTokenPressure;
+  projectedPressure?: LlmBoundaryTokenPressure;
   contextTokenBudget: number;
   reserveTokens: number;
   toolResultMaxChars?: number;
@@ -286,7 +287,8 @@ export function resolveProjectedRequestPressure(params: {
     messages: params.context.messages,
     systemPrompt: params.context.systemPrompt,
     prompt: "",
-    llmBoundaryTokenPressure: () => estimateProjectedRequestTokenPressure(params),
+    llmBoundaryTokenPressure:
+      params.projectedPressure ?? (() => estimateProjectedRequestTokenPressure(params)),
   });
 }
 

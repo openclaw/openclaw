@@ -59,7 +59,16 @@ import {
   streamWithIdleTimeout,
 } from "./llm-idle-timeout.js";
 import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wrapper.js";
-import { resolvePersistedRequestAnchor } from "./preemptive-compaction.js";
+import {
+  resolvePersistedRequestAnchor,
+  type LlmBoundaryTokenPressure,
+} from "./preemptive-compaction.js";
+import { requestImagePressure } from "./request-image-pressure.js";
+
+export type RequestContextObservation = {
+  previousRequest?: MeasuredRequestContext;
+  projectedPressure?: LlmBoundaryTokenPressure;
+};
 
 export function installEmbeddedAttemptStreamGuards(
   input: EmbeddedAttemptExecutionPhaseInput,
@@ -485,10 +494,18 @@ export function installEmbeddedAttemptStreamGuards(
         measuredRequestPressure.set(
           args[0],
           args[1],
-          previousRequest && previousRequest.contextTokens > 0 ? pressure : undefined,
+          previousRequest && previousRequest.contextTokens > 0
+            ? pressure.estimatedPromptTokens
+            : undefined,
         );
       }
-      return previousRequest;
+      return {
+        previousRequest,
+        projectedPressure:
+          requestImagePressure(attempt.model) === requestImagePressure(args[0])
+            ? pressure
+            : undefined,
+      } satisfies RequestContextObservation;
     },
     onModelUsage: (
       usage: NormalizedUsage | undefined,
