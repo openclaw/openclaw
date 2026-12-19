@@ -75,6 +75,15 @@ const sessionId = (index: number) => `projection-${String(index).padStart(4, "0"
 const sessionKey = (index: number) => `agent:main:${sessionId(index)}`;
 
 async function measureRewind(databasePath: string) {
+  const sourceEntry = fileURLToPath(new URL("../src/entry.ts", import.meta.url));
+  if (!values.rewind || values["counts-only"] || path.resolve(values.entry) !== sourceEntry) {
+    return undefined;
+  }
+  const reader = new URL(
+    "../src/config/sessions/session-transcript-projection-rebuild.ts",
+    import.meta.url,
+  );
+  const readerSha256 = createHash("sha256").update(readFileSync(reader)).digest("hex");
   const { prepareSessionTranscriptProjection } =
     await import("../src/config/sessions/session-transcript-projection-rebuild.js");
   const { openOpenClawAgentDatabaseReadOnly } =
@@ -94,7 +103,7 @@ async function measureRewind(databasePath: string) {
       }
     }
     const id = sessionId(targetIndex);
-    return ["first", "repeat"].map((pass) => {
+    const samples = ["first", "repeat"].map((pass) => {
       const cpu = process.threadCpuUsage();
       const start = performance.now();
       const plan = prepareSessionTranscriptProjection(db, id);
@@ -105,6 +114,7 @@ async function measureRewind(databasePath: string) {
       const digest = createHash("sha256").update(JSON.stringify(plan.activeRows)).digest("hex");
       return { pass, digest, elapsedMs, cpuMs: (user + system) / 1000 };
     });
+    return { readerSha256, samples };
   } finally {
     opened.database.close();
   }
@@ -160,7 +170,7 @@ async function seed() {
       },
       { agentId: "main", path: databasePath },
     );
-    const preparation = values.rewind ? await measureRewind(databasePath) : undefined;
+    const preparation = await measureRewind(databasePath);
     writeFileSync(
       seedFile,
       JSON.stringify({ databasePath, sessions, messages, payloadBytes, preparation }),
