@@ -379,10 +379,12 @@ describe("update command admission with fresh state", () => {
     },
   );
 
-  it.each([
-    { kind: "unknown", reason: "unsafe-permissions", artifact: "service-file" } as const,
-    { kind: "writable" } as const,
-  ])("previews first release service definition capability $kind", async (capability) => {
+  it
+    .skipIf(process.platform === "win32")
+    .each([
+      { kind: "unknown", reason: "unsafe-permissions", artifact: "service-file" } as const,
+      { kind: "writable" } as const,
+    ])("previews first release service definition capability $kind", async (capability) => {
     writeFreshJson(path.join(fixture.root, "package.json"), {
       name: "openclaw",
       version: "2026.9.1",
