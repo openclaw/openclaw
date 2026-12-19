@@ -7,7 +7,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as cliInvocation from "../../cli-invocation.mjs";
 import { CLI_PARENT_BOUND_PRELOAD } from "../../cli-parent-lifetime.mjs";
-import { withNativeSecretService } from "../../test/helpers/native-secret-service.js";
+import {
+  nativeSecretServicePath,
+  withNativeSecretService,
+} from "../../test/helpers/native-secret-service.js";
 import { quotePowerShellArg } from "../cli/quote-cli-arg.js";
 import { buildCliRespawnPlan } from "../entry.respawn.js";
 import * as runtimeEntrypoints from "../infra/runtime-process-url.js";
@@ -348,10 +351,8 @@ describe.skipIf(!hasPowerShell)("GitHub launch PowerShell boundary", () => {
   );
 });
 
-const headlessGitHubAvailable =
+const headlessLinuxAvailable =
   process.platform === "linux" &&
-  spawnSync("gh", ["--version"]).status === 0 &&
-  spawnSync("dbus-launch", ["--version"]).status === 0 &&
   !(await fs.stat(`/run/user/${process.getuid?.()}/bus`).then(
     () => true,
     () => false,
@@ -360,6 +361,13 @@ const headlessGitHubAvailable =
     () => true,
     () => false,
   ));
+
+const headlessGitHubAvailable =
+  headlessLinuxAvailable &&
+  spawnSync("gh", ["--version"]).status === 0 &&
+  spawnSync("dbus-launch", ["--version"]).status === 0;
+
+const nativeSecretServiceCommandEnv = { PATH: nativeSecretServicePath };
 
 async function sessionDaemons(home: string): Promise<number[]> {
   const found: number[] = [];
@@ -444,11 +452,15 @@ it
 
 it
   .skipIf(
-    !headlessGitHubAvailable ||
-      spawnSync("/bin/sh", [
-        "-c",
-        "command -v gnome-keyring-daemon && command -v gdbus && command -v secret-tool",
-      ]).status !== 0,
+    !headlessLinuxAvailable ||
+      spawnSync(
+        "/bin/sh",
+        [
+          "-c",
+          "command -v gh && command -v dbus-daemon && command -v gnome-keyring-daemon && command -v gdbus && command -v secret-tool",
+        ],
+        { env: nativeSecretServiceCommandEnv },
+      ).status !== 0,
   )
   .for(
     (["managed", "native"] as const).flatMap((mode) =>
@@ -457,12 +469,18 @@ it
   )(
   "reads the existing $discovery keyring through $mode gh",
   async ({ mode, discovery }, { signal, skip }) => {
-    const loginHelp = spawnSync("gh", ["auth", "login", "--help"], { encoding: "utf8" });
+    const loginHelp = spawnSync("gh", ["auth", "login", "--help"], {
+      env: nativeSecretServiceCommandEnv,
+      encoding: "utf8",
+    });
     if (!/--(?:in)?secure-storage\b/u.test(loginHelp.stdout ?? "")) {
       skip("GitHub CLI does not support credential-store authentication");
     }
     if (mode === "managed") {
-      const tokenHelp = spawnSync("gh", ["auth", "token", "--help"], { encoding: "utf8" });
+      const tokenHelp = spawnSync("gh", ["auth", "token", "--help"], {
+        env: nativeSecretServiceCommandEnv,
+        encoding: "utf8",
+      });
       if (!/--user\b/u.test(tokenHelp.stdout ?? "")) {
         skip("GitHub CLI does not support per-user token lookup");
       }

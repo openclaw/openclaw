@@ -11,6 +11,10 @@ import {
 } from "../../scripts/lib/managed-child-process.mts";
 import { runQaGatewayFixture } from "./qa-gateway-cleanup.js";
 
+export const nativeSecretServicePath = [path.dirname(process.execPath), "/usr/bin", "/bin"].join(
+  path.delimiter,
+);
+
 export async function withNativeSecretService<T>(
   signal: AbortSignal,
   run: (env: Record<string, string>) => Promise<T>,
@@ -30,7 +34,7 @@ export async function withNativeSecretService<T>(
         .replace(/%[0-9A-F]{2}/g, (value) => value.toLowerCase())}`
     : "unix:abstract=p5-native-" + randomUUID();
   const env = {
-    PATH: [path.dirname(process.execPath), "/usr/bin", "/bin"].join(path.delimiter),
+    PATH: nativeSecretServicePath,
     HOME: root,
     XDG_CONFIG_HOME: path.join(root, "config"),
     XDG_DATA_HOME: path.join(root, "data"),
