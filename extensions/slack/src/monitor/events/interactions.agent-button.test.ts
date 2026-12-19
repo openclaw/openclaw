@@ -37,7 +37,7 @@ afterEach(() => {
 });
 
 let tapId = 0;
-function setup({ debounceMs = 0, agentView = false } = {}) {
+function setup({ debounceMs = 0, agentView = false, channelLookupFails = false } = {}) {
   const cfg: OpenClawConfig = {
     session: { store: store.makeTmpStorePath().storePath },
     messages: { inbound: { debounceMs } },
@@ -82,7 +82,10 @@ function setup({ debounceMs = 0, agentView = false } = {}) {
   ctx.readRuntimeContext = async () => ctx;
   ctx.isRuntimePolicyCurrent = () => true;
   ctx.resolveUserName = async (id) => ({ name: `name-${id}` });
-  ctx.resolveChannelName = async (id) => ({ name: id.toLowerCase(), type: "channel" });
+  ctx.resolveChannelName = async (id) =>
+    channelLookupFails
+      ? { lookupFailureCategory: "rate_limited" }
+      : { name: id.toLowerCase(), type: "channel" };
   ctx.isSlackAgentView = async () => agentView;
   const account = new AbortController();
   registerSlackInteractionEvents({
@@ -229,6 +232,26 @@ it("refuses a tap from someone the channel does not admit, and tells them", asyn
       text: "You are not authorized to use this control.",
     }),
   );
+});
+
+it("asks for a retry instead of running a channel tap whose conversation type is unknown", async () => {
+  const { tap, respond, update } = setup({ channelLookupFails: true });
+  await tap(OWNER, "C0OPEN");
+  expect(dispatched).not.toHaveBeenCalled();
+  expect(update).not.toHaveBeenCalled();
+  expect(respond).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      response_type: "ephemeral",
+      text: "Couldn't verify this conversation right now. Try again.",
+    }),
+  );
+});
+
+it("runs a DM tap even when the conversation lookup fails", async () => {
+  const { tap, respond } = setup({ channelLookupFails: true });
+  await tap(OWNER, "D0OWNER");
+  expect(dispatched).toHaveBeenCalledOnce();
+  expect(respond).not.toHaveBeenCalled();
 });
 
 it("runs one turn when Slack redelivers the same action", async () => {
