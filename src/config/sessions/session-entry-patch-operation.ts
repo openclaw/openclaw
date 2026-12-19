@@ -17,6 +17,7 @@ import {
   type PreparedSessionMetaPatch,
 } from "./metadata-projection.js";
 import { resolveSessionObserverDigestForLifecycle } from "./observer-digest.js";
+import type { ExpectedInboundSessionTitle } from "./runtime-types.js";
 import { preserveSqliteSameKeySessionRolloverLineage } from "./session-entry-lineage.js";
 import { projectCompactionAccountingPatch } from "./session-entry-projection.js";
 import type { buildSessionCreationStamp } from "./session-entry-provenance.js";
@@ -122,6 +123,7 @@ type SessionEntryPatchStep = (
     }
   | {
       kind: "inbound-metadata";
+      expectedTitle?: ExpectedInboundSessionTitle;
       metadata: PreparedSessionMetaPatch;
       sessionKey: string;
       creation: ReturnType<typeof buildSessionCreationStamp>;
@@ -421,6 +423,18 @@ export function reduceSessionEntryPatch(
       return projection.patch;
     }
     case "inbound-metadata": {
+      const expectedTitle = operation.expectedTitle;
+      if (
+        expectedTitle &&
+        (!existingEntry ||
+          existingEntry.sessionId !== expectedTitle.sessionId ||
+          (existingEntry.lifecycleRevision ?? null) !== expectedTitle.lifecycleRevision ||
+          (existingEntry.label ?? null) !== expectedTitle.label ||
+          (existingEntry.displayName ?? null) !== expectedTitle.displayName ||
+          (existingEntry.topicName ?? null) !== expectedTitle.topicName)
+      ) {
+        return null;
+      }
       const patch = projectSessionMetaPatch({
         prepared: operation.metadata,
         existing: existingEntry,

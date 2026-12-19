@@ -4,19 +4,15 @@ import {
   isChannelPartialDeliveryError,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { resolveChannelMessageSourceReplyDeliveryMode } from "openclaw/plugin-sdk/channel-outbound";
-import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-runtime";
 import { getGlobalHookRunner } from "openclaw/plugin-sdk/plugin-runtime";
 import {
-  generateConversationLabel as generateTopicLabel,
   hasReplyRestartResume,
   resolveChunkMode,
 } from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import { readReplyInputLane } from "openclaw/plugin-sdk/reply-reference";
 import { createSubsystemLogger, danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
-import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { runAuthorizedTelegramRequest } from "./account-throttler.js";
-import { resolveAutoTopicLabelConfig } from "./auto-topic-label-config.js";
 import type { TelegramMessageContext } from "./bot-message-context.js";
 import { resolveDispatchTelegramContext } from "./bot-message-dispatch-context.js";
 import {
@@ -37,6 +33,7 @@ import type {
   TelegramDispatchTurn,
   TelegramDispatchResult,
 } from "./bot-message-dispatch.types.js";
+import { createTelegramTopicLabelScheduler } from "./bot-topic-label-refinement.js";
 import { getTelegramTextParts, resolveTelegramReplyId } from "./bot/helpers.js";
 import {
   addTelegramNativeQuoteCandidate,
@@ -46,11 +43,7 @@ import {
 import { resolveTelegramRichMessages, resolveTelegramTableMode } from "./rich-messages-config.js";
 import { cacheSticker, describeStickerImage } from "./sticker-cache.js";
 import { resolveStickerVisionSupport } from "./sticker-vision.js";
-import {
-  getTopicName,
-  resolveTelegramTopicNameCacheScope,
-  updateTopicName,
-} from "./topic-name-cache.js";
+import { resolveTelegramTopicNameCacheScope } from "./topic-name-cache.js";
 
 const EMPTY_RESPONSE_FALLBACK = "No response generated. Please try again.";
 const silentReplyDispatchLogger = createSubsystemLogger("telegram/silent-reply-dispatch");
@@ -314,9 +307,10 @@ export const dispatchTelegramMessage = async (
     },
   };
 
-  let shouldLabelDmTopic = false;
   let topicNameScope: string | undefined;
   let topicNameBeforeLabel: string | undefined;
+  let initialSessionId: string | undefined;
+  let initialLifecycleRevision: string | undefined;
   let turnDispatched: boolean | undefined;
   const isDmTopic =
     !dispatchContext.isGroup &&
@@ -334,7 +328,8 @@ export const dispatchTelegramMessage = async (
           direct: true,
         });
         topicNameBeforeLabel = dispatchContext.ctxPayload.ThreadLabel ?? entry?.topicName;
-        shouldLabelDmTopic = !entry?.systemSent || topicNameBeforeLabel === "New Thread";
+        initialSessionId = entry?.sessionId;
+        initialLifecycleRevision = entry?.lifecycleRevision;
       } else {
         logVerbose("auto-topic-label: SessionKey is absent, skipping first-turn detection");
       }
@@ -350,8 +345,27 @@ export const dispatchTelegramMessage = async (
   if (statusReactionController && !isRoomEvent) {
     void statusReactionController.setThinking();
   }
+  const onApprovedChannelInput = createTelegramTopicLabelScheduler({
+    context,
+    cfg,
+    bot,
+    telegramCfg,
+    dispatchContext,
+    loadFreshSessionEntry,
+    isDmTopic,
+    isRoomEvent,
+    isDispatchSuperseded,
+    topicNameScope,
+    topicNameBeforeLabel,
+    initialSessionId,
+    initialLifecycleRevision,
+  });
   try {
-    turnDispatched = await runTelegramDispatchTurn(turn);
+    turnDispatched = await runTelegramDispatchTurn(
+      turn,
+      onApprovedChannelInput,
+      isDmTopic ? formatMediaPlaceholderText : undefined,
+    );
   } catch (err) {
     turn.previewLifecycle.observeFailure(
       isChannelPartialDeliveryError(err) ? err.deliveryResult : undefined,
@@ -499,71 +513,6 @@ export const dispatchTelegramMessage = async (
     return { kind: "completed" };
   }
 
-  const scheduleDmTopicLabel = () => {
-    if (!isDmTopic || !shouldLabelDmTopic || dispatchContext.ctxPayload.CommandSource) {
-      return;
-    }
-    const { RawBody, BodyForAgent, Body, media } = dispatchContext.ctxPayload;
-    const labelSource = RawBody?.trim() || BodyForAgent?.trim();
-    const userMessage = truncateUtf16Safe(
-      labelSource || formatMediaPlaceholderText(media ?? []) || Body || "",
-      500,
-    );
-    const autoTopicConfig = resolveAutoTopicLabelConfig(
-      dispatchContext.groupConfig && "autoTopicLabel" in dispatchContext.groupConfig
-        ? dispatchContext.groupConfig.autoTopicLabel
-        : undefined,
-      telegramCfg.autoTopicLabel,
-    );
-    if (!autoTopicConfig || !userMessage.trim()) {
-      return;
-    }
-    const topicThreadId = dispatchContext.threadSpec.id!;
-    void runInDetachedAsyncContext(async () => {
-      try {
-        const label = await generateTopicLabel({
-          userMessage,
-          prompt: autoTopicConfig.prompt,
-          maxLength: 128,
-          cfg,
-          agentId: dispatchContext.route.agentId,
-          agentDir: resolveAgentDir(cfg, dispatchContext.route.agentId),
-        });
-        if (!label) {
-          logVerbose("auto-topic-label: LLM returned empty label");
-          return;
-        }
-        logVerbose(`auto-topic-label: generated label (len=${label.length})`);
-        const observedName = await getTopicName(
-          dispatchContext.chatId,
-          topicThreadId,
-          topicNameScope,
-        );
-        if (observedName && observedName !== topicNameBeforeLabel) {
-          logVerbose("auto-topic-label: topic name changed, skipping rename");
-          return;
-        }
-        await bot.api.editForumTopic(dispatchContext.chatId, topicThreadId, { name: label });
-        await updateTopicName(
-          dispatchContext.chatId,
-          topicThreadId,
-          { name: label },
-          topicNameScope,
-        );
-        await context.turn.recordInboundSession({
-          storePath: context.turn.storePath,
-          sessionKey: dispatchContext.ctxPayload.SessionKey,
-          ctx: { ...dispatchContext.ctxPayload, ThreadLabel: label },
-          createIfMissing: false,
-          onRecordError: context.turn.record.onRecordError,
-        });
-        logVerbose(`auto-topic-label: renamed topic ${dispatchContext.chatId}/${topicThreadId}`);
-      } catch (err) {
-        logVerbose(`auto-topic-label: failed: ${String(err)}`);
-      }
-    });
-  };
-  scheduleDmTopicLabel();
   if (statusReactionController) {
     finalizeStatusInBackground(
       turn.agentRunFailed ||

@@ -52,7 +52,11 @@ import { telegramInboundEventDelivery } from "./inbound-event-delivery.js";
 
 const TELEGRAM_MAX_CONSECUTIVE_TYPING_FAILURES = 5;
 
-export async function runTelegramDispatchTurn(turn: Turn) {
+export async function runTelegramDispatchTurn(
+  turn: Turn,
+  onApprovedChannelInput?: DispatchReplyOptions["onApprovedChannelInput"],
+  formatApprovedChannelMedia?: DispatchReplyOptions["formatApprovedChannelMedia"],
+) {
   const { context } = turn;
   const hasRepliedRef = { value: false };
   const isRoomEvent = context.ctxPayload.InboundEventKind === "room_event";
@@ -155,13 +159,17 @@ export async function runTelegramDispatchTurn(turn: Turn) {
                 : undefined,
             onSkip: (payload, info) => handleReplySkip(turn, payload, info),
           },
-          replyOptions: createTelegramDispatchReplyOptions(turn, {
-            hasRepliedRef,
-            isRoomEvent,
-            toolProgressEnabled,
-            beginDeliveryCorrelation,
-            onModelSelected,
-          }),
+          replyOptions: {
+            onApprovedChannelInput,
+            formatApprovedChannelMedia,
+            ...createTelegramDispatchReplyOptions(turn, {
+              hasRepliedRef,
+              isRoomEvent,
+              toolProgressEnabled,
+              beginDeliveryCorrelation,
+              onModelSelected,
+            }),
+          },
         }),
       },
     });

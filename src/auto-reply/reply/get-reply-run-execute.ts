@@ -27,6 +27,7 @@ import { conversationIdentityFromMsgContext } from "../../config/sessions/conver
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
+import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../../media/media-facts.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
 import { readDirectChannelInputProvenance } from "../../sessions/channel-input-origin.js";
 import {
@@ -41,6 +42,7 @@ import {
   resolvePersistedUserTurnText,
 } from "../../sessions/user-turn-transcript.js";
 import { buildChannelUserTurnSender } from "../../sessions/user-turn-transcript.metadata.js";
+import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { readToolGrant } from "../../shared/tool-grant.js";
 import { isInternalMessageChannel, normalizeMessageChannel } from "../../utils/message-channel.js";
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
@@ -428,6 +430,40 @@ export async function executePreparedReplyRun(
           }),
           errorContext: "reply user turn transcript",
           beforeMessageWrite: runAgentHarnessBeforeMessageWriteHook,
+          onApprovedMessagePersisted:
+            opts?.onApprovedChannelInput && !isRoomEvent && sessionKey
+              ? (message) => {
+                  if (
+                    message["__openclaw"]?.beforeAgentRunBlocked !== undefined ||
+                    message.display === false ||
+                    message.excludeFromContext === true ||
+                    (message.provenance && message.provenance.kind !== "external_user")
+                  ) {
+                    return;
+                  }
+                  const approvedText = extractTextFromChatContent(message.content, {
+                    joinWith: "\n",
+                    normalizeText: (value) => value,
+                  })?.trim();
+                  const approvedMedia = approvedText
+                    ? []
+                    : (readPersistedMediaFacts(message) ?? []).filter(
+                        (media) => media.source !== "quote" && isMeaningfulMediaFact(media),
+                      );
+                  const text =
+                    approvedText ||
+                    (approvedMedia.length > 0
+                      ? opts.formatApprovedChannelMedia?.(approvedMedia)
+                      : undefined);
+                  if (text) {
+                    opts.onApprovedChannelInput?.({
+                      sessionKey,
+                      sessionId: preparedSessionState.sessionId,
+                      text,
+                    });
+                  }
+                }
+              : undefined,
           onMessagePersisted: isRoomEvent
             ? async () =>
                 await updateRoomEventAmbientTranscriptWatermark({

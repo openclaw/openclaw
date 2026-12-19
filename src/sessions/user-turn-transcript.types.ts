@@ -111,6 +111,8 @@ export type CreateUserTurnTranscriptRecorderParams = {
   trackInputCompletion?: boolean;
   pendingInputReplaySourceSessionKeys?: readonly string[];
   pendingInputSources?: readonly UserTurnTranscriptRecorder[];
+  /** Original source bytes remain represented in this collected input. */
+  pendingInputSourcesAreLossless?: true;
   input?: UserTurnInput;
   message?: PersistedUserTurnMessage;
   resolveInput?: UserTurnInputResolver;
@@ -122,6 +124,7 @@ export type CreateUserTurnTranscriptRecorderParams = {
   onPersistenceError?: (error: unknown) => void;
   onMessagePersisted?: (message: PersistedUserTurnMessage) => void | Promise<void>;
   onInputSubmitted?: () => void | Promise<void>;
+  onApprovedMessagePersisted?: (message: PersistedUserTurnMessage) => void | Promise<void>;
   onOriginalInputCommitted?: (commit: UserTurnOriginalInputCommit) => void;
   expectedSessionState?: SessionTranscriptTurnExpectedState;
   sessionLifecyclePatch?: SessionTranscriptTurnLifecyclePatch;
