@@ -1112,6 +1112,26 @@ it("ignores unknown activity fields in native chat failure markers", () => {
   expect(error.diagnostic.context).toEqual([]);
 });
 
+it("distinguishes XCTest assertion and lookup failures without retaining private messages", () => {
+  const location = "/private/build/OpenClawSnapshotUITests+Helpers.swift:350: error: ";
+  const error = new OperationError(
+    "native-test",
+    "exit",
+    65,
+    [
+      `${location}private XCTest: XCTAssertTrue failed`,
+      `${location}Failed to get matching snapshot: Multiple matching elements found for private`,
+      "unrelated log: application crashed",
+    ].join("\n"),
+  );
+  expect(error.diagnostic.context).toEqual([
+    "xctest-location:OpenClawSnapshotUITests+Helpers.swift:350",
+    "xctest-reason:assert-true",
+    "xctest-reason:multiple-matches",
+    "xctest-reason:snapshot-failed",
+  ]);
+});
+
 it("retains bounded Swift build locations without paths or diagnostic contents", () => {
   const error = new OperationError(
     "native-build",
