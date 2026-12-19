@@ -725,6 +725,104 @@ describe("loadSessionDiff", () => {
     }
   });
 
+  const captureAt = (base: string) =>
+    captureSessionDiffBaseline({
+      cwd: repoRoot,
+      workspaceRoot: repoRoot,
+      baseCommit: base,
+      sessionId: "s1",
+    });
+  const singleComparison = async (branch: string) => {
+    const current = repoGit("symbolic-ref", "HEAD").trim();
+    repoGit("symbolic-ref", "HEAD", "refs/heads/" + branch);
+    try {
+      return await captureAt(revision());
+    } finally {
+      repoGit("symbolic-ref", "HEAD", current);
+    }
+  };
+  const captureComparisons = async (baseCommit: string) => ({
+    original: await singleComparison("original"),
+    accepted: await singleComparison("accepted"),
+    fresh: await baseline(),
+    managed: await captureAt(baseCommit),
+  });
+
+  it("preserves a later removal when Git pairs its source with different destinations", async () => {
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+    await drainGlobalSingletonLifecycleState("restart");
+    const stateRoot = tempDir("openclaw-review-pairing-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateRoot);
+    try {
+      openOpenClawStateDatabase();
+      const lines = (count: number) =>
+        Array.from({ length: count }, (_, i) => String(i + 1).padStart(2, "0") + "\n").join("");
+      seedRepo({ "a.txt": lines(9), "b.txt": lines(10) });
+      repoGit("branch", "original");
+      repoGit("update-ref", "refs/remotes/origin/main", revision());
+      repoGit("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+      repoGit("rm", "-q", "a.txt");
+      write("b.txt", "replaced\n");
+      commitFiles("accepted base");
+      const baseCommit = revision();
+      repoGit("branch", "accepted");
+      repoGit("checkout", "-qb", "task");
+      write("b.txt", lines(10));
+      commitFiles("restore source");
+      write("c.txt", lines(9));
+      write("d.txt", lines(6));
+      repoGit("add", "c.txt", "d.txt");
+      const copies = await captureComparisons(baseCommit);
+      repoGit("rm", "-q", "b.txt");
+      const moves = await captureComparisons(baseCommit);
+      expect(copies.original).not.toEqual(moves.original);
+      const managed = { id: randomUUID(), repoRoot, branch: "task" };
+      await seedManagedReview(
+        managed,
+        { sessionKey: "agent:main:s1", sessionId: "s1" },
+        stateRoot,
+        baseCommit,
+      );
+      const check = async (
+        scope: "all" | "uncommitted",
+        change?: ReturnType<typeof changedFile> & { oldPath?: string },
+      ) => {
+        for (const summaryOnly of [false, true]) {
+          expect.soft(await readDiff({ scope, summaryOnly })).toMatchObject({
+            files: change ? [change] : [],
+            additions: change?.additions ?? 0,
+            deletions: change?.deletions ?? 0,
+          });
+        }
+      };
+      for (const worktree of [undefined, managed]) {
+        const removal = worktree
+          ? changedFile("b.txt", "deleted", 0, 1)
+          : { ...changedFile("d.txt", "renamed", 0, 4), oldPath: "b.txt" };
+        const rename = { ...changedFile("c.txt", "renamed", 0, 1), oldPath: "b.txt" };
+        for (const captured of [copies, moves]) {
+          for (const sessionDiffBaseline of worktree
+            ? Object.values(captured)
+            : [captured.original, captured.fresh]) {
+            mockSession(repoRoot, { worktree, sessionDiffBaseline });
+            await check("all", captured === copies ? removal : undefined);
+            await check("uncommitted", captured === copies ? rename : undefined);
+          }
+        }
+      }
+      append("c.txt", "x\n");
+      for (const sessionDiffBaseline of [moves.original, moves.fresh]) {
+        mockSession(repoRoot, { worktree: managed, sessionDiffBaseline });
+        await check("all", changedFile("c.txt", "added", 10));
+        await check("uncommitted", { ...changedFile("c.txt", "renamed", 1, 1), oldPath: "b.txt" });
+      }
+    } finally {
+      await closeOpenClawStateDatabaseAsync();
+      await drainGlobalSingletonLifecycleState("restart");
+    }
+  });
+
   it.each(["copies", "rewritten", "restored", "replaced", "existing destination"])(
     "keeps a later source removal across managed comparisons (%s)",
     async (history) => {
@@ -770,31 +868,10 @@ describe("loadSessionDiff", () => {
         commitFiles("task head");
         fs.copyFileSync(path.join(repoRoot, source), path.join(repoRoot, destination));
         repoGit("add", destination);
-        const capture = (base: string) =>
-          captureSessionDiffBaseline({
-            cwd: repoRoot,
-            workspaceRoot: repoRoot,
-            baseCommit: base,
-            sessionId: "s1",
-          });
-        const singleComparison = async (branch: string) => {
-          repoGit("symbolic-ref", "HEAD", "refs/heads/" + branch);
-          try {
-            return await capture(revision());
-          } finally {
-            repoGit("symbolic-ref", "HEAD", "refs/heads/task");
-          }
-        };
-        const snapshots = async () => ({
-          original: await singleComparison("original"),
-          accepted: await singleComparison("accepted"),
-          fresh: await baseline(),
-          managed: await capture(baseCommit),
-        });
-        const copies = await snapshots();
-        const priorCopy = rewritten ? await capture(revision()) : copies.accepted;
+        const copies = await captureComparisons(baseCommit);
+        const priorCopy = rewritten ? await captureAt(revision()) : copies.accepted;
         repoGit("rm", "-q", source);
-        const moves = await snapshots();
+        const moves = await captureComparisons(baseCommit);
         const ambiguousOriginal = history === "copies" || rewritten;
         expect(moves.original).toBeDefined();
         expect(moves.accepted).toBeDefined();

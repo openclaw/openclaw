@@ -682,40 +682,67 @@ export async function collectCheckoutDiffBaseline(
   };
 }
 
-async function readBaselineDescriptors(root: string, base: string | undefined) {
+type PendingBaselineFiles = Map<
+  string,
+  { file: SessionDiffFile; data: BaselineContent; saved: Set<string> }
+>;
+
+async function compareBaselineFiles(
+  root: string,
+  base: string | undefined,
+  pending: PendingBaselineFiles,
+) {
   const tracked = await readTrackedBaseline(root, base);
+  const matches = new Map<string, BaselineCandidate>();
+  const conflicts = new Set<string>();
+  for (const candidate of tracked?.slice(0, MAX_FILES) ?? []) {
+    const { path, oldPath, status } = candidate;
+    const current = pending.get(path);
+    conflicts.add(path);
+    if (
+      current &&
+      (status !== current.file.status || oldPath !== current.file.oldPath) &&
+      current.saved.has(hashBaselineDescriptor(candidate, current.data))
+    ) {
+      matches.set(path, candidate);
+    } else if (oldPath) {
+      conflicts.add(oldPath);
+    }
+  }
   return {
-    files: indexTracked(tracked),
+    matches,
+    conflicts,
     complete: Boolean(base) && tracked !== null && tracked.length <= MAX_FILES,
   };
 }
 
-async function readDefaultBaseDescriptors(
+async function compareDefaultBase(
   checkout: CheckoutRevision,
-  branch?: BaselineDescriptors,
+  pending: PendingBaselineFiles,
+  branch?: BaselineComparison,
 ) {
   const base = await resolveCheckoutBase({ ...checkout, baseCommit: undefined });
   if (base?.base === checkout.baseCommit) {
-    return branch ?? readBaselineDescriptors(checkout.root, undefined);
+    return branch ?? compareBaselineFiles(checkout.root, undefined, pending);
   }
-  return readBaselineDescriptors(checkout.root, base?.base);
+  return compareBaselineFiles(checkout.root, base?.base, pending);
 }
 
-type BaselineDescriptors = Awaited<ReturnType<typeof readBaselineDescriptors>>;
+type BaselineComparison = Awaited<ReturnType<typeof compareBaselineFiles>>;
 
 function provesEarlierMove(
   source: string,
-  original: BaselineDescriptors,
+  original: BaselineComparison,
   originalMatch: BaselineCandidate | undefined,
-  managed?: BaselineDescriptors,
+  managed?: BaselineComparison,
   managedMatch?: BaselineCandidate,
 ) {
   if (!original.complete || (managed && !managed.complete)) {
     return false;
   }
   if (
-    (originalMatch && original.files.has(source)) ||
-    (managedMatch && managed?.files.has(source))
+    (originalMatch && original.conflicts.has(source)) ||
+    (managedMatch && managed?.conflicts.has(source))
   ) {
     return false;
   }
@@ -776,19 +803,19 @@ async function applySessionDiffBaseline(params: {
       unchanged.add(deletion);
     }
   };
-  const pending = new Map<SessionDiffFile, BaselineContent>();
-  let working: BaselineDescriptors | undefined;
+  const pending: PendingBaselineFiles = new Map();
+  let working: ReturnType<typeof indexTracked> | undefined;
   const hideHeadSource = async (
     path: string,
     data: BaselineContent,
     saved: Set<string>,
-    original?: BaselineDescriptors,
+    original?: BaselineComparison,
     originalMatch?: BaselineCandidate,
   ) => {
-    working ??= await readBaselineDescriptors(params.checkout.root, params.checkout.head);
-    const other = working.files.get(path);
+    working ??= indexTracked(await readTrackedBaseline(params.checkout.root, params.checkout.head));
+    const other = working.get(path);
     if (other?.status !== "renamed" || !other.oldPath || !deletions.has(other.oldPath)) {
-      return;
+      return false;
     }
     if (
       saved.has(hashBaselineDescriptor(other, data)) ||
@@ -799,7 +826,9 @@ async function applySessionDiffBaseline(params: {
         provesEarlierMove(other.oldPath, original, originalMatch))
     ) {
       hideRenameSource(other);
+      return true;
     }
+    return false;
   };
   for (const file of diff.files) {
     const saved = fingerprints.get(file.path);
@@ -814,25 +843,30 @@ async function applySessionDiffBaseline(params: {
       unchanged.add(file);
       if (file.untracked && saved.size === 1) {
         fingerprints.delete(file.path);
-      } else if (compareHead && saved.size > 1 && !file.untracked && file.status !== "deleted") {
-        await hideHeadSource(file.path, data, saved);
       }
-    } else if (
+      if (!compareHead || saved.size === 1 || file.untracked || file.status === "deleted") {
+        continue;
+      }
+      if (await hideHeadSource(file.path, data, saved)) {
+        continue;
+      }
+    }
+    if (
       !file.untracked &&
       file.status !== "deleted" &&
       (compareBranch || params.checkout.baseCommit)
     ) {
-      pending.set(file, data);
+      pending.set(file.path, { file, data, saved });
     }
   }
-  let branch: BaselineDescriptors | undefined;
-  let previous: BaselineDescriptors | undefined;
-  for (const [file, data] of pending) {
-    const saved = fingerprints.get(file.path);
-    if (!saved) {
+  let branch: BaselineComparison | undefined;
+  let previous: BaselineComparison | undefined;
+  for (const { file, data, saved } of pending.values()) {
+    if (!fingerprints.has(file.path)) {
       continue;
     }
-    const source = file.oldPath;
+    const exact = unchanged.has(file);
+    const source = exact ? undefined : file.oldPath;
     const recorded = source ? fingerprints.get(source) : undefined;
     const missingSource = source && recorded === undefined;
     if (missingSource && (baseline.truncated || saved.size > 1)) {
@@ -845,28 +879,21 @@ async function applySessionDiffBaseline(params: {
     ) {
       continue;
     }
-    const matchIn = (inventory: BaselineDescriptors) => {
-      const other = inventory.files.get(file.path);
-      if (!other || (other.status === file.status && other.oldPath === source)) {
-        return undefined;
-      }
-      return saved.has(hashBaselineDescriptor(other, data)) ? other : undefined;
-    };
     let match: BaselineCandidate | undefined;
     if (compareBranch) {
-      branch ??= await readBaselineDescriptors(diff.root, base);
+      branch ??= await compareBaselineFiles(diff.root, base, pending);
       if (
         missingSource &&
         !params.checkout.baseCommit &&
-        (!branch.complete || branch.files.has(source))
+        (!branch.complete || branch.conflicts.has(source))
       ) {
         continue;
       }
-      match = matchIn(branch);
+      match = branch.matches.get(file.path);
     }
     if (params.checkout.baseCommit && (!match || missingSource)) {
-      previous ??= await readDefaultBaseDescriptors(params.checkout, branch);
-      const original = matchIn(previous);
+      previous ??= await compareDefaultBase(params.checkout, pending, branch);
+      const original = previous.matches.get(file.path);
       if (missingSource && !provesEarlierMove(source, previous, original, branch, match)) {
         continue;
       }
@@ -875,7 +902,7 @@ async function applySessionDiffBaseline(params: {
     if (match) {
       unchanged.add(file);
       hideRenameSource(match);
-      if (compareHead && (saved.size > 1 || match.status === "renamed")) {
+      if (!exact && compareHead && (saved.size > 1 || match.status === "renamed")) {
         await hideHeadSource(file.path, data, saved, previous, match);
       }
     }
