@@ -132,6 +132,32 @@ it.each([
   ).toEqual(expected);
 });
 
+it("indexes live rows only for eligible adopted threads and prefers the first match", () => {
+  const key = "agent:main:adopted";
+  const readKey = vi.fn(() => key);
+  const primary: GatewaySessionRow = {
+    kind: "direct",
+    get key() {
+      return readKey();
+    },
+  };
+  const rows: GatewaySessionRow[] = [primary, { key, kind: "direct", archived: true }];
+  const native = catalog([session("native")]);
+  const adopted = catalog([
+    session("first", { sessionKey: key }),
+    session("second", { sessionKey: "agent:main:other" }),
+  ]);
+
+  const [result] = projectSidebarSessionCatalogs([native], null, rows);
+  expect(result?.visibleHosts).toEqual(native.hosts);
+  expect(projectSidebarSessionCatalogs([adopted], null, rows, undefined, new Set())).toEqual([]);
+  expect(readKey).not.toHaveBeenCalled();
+
+  const [view] = projectSidebarSessionCatalogs([adopted], null, rows, (r) => Boolean(r.archived));
+  expect(view?.visibleHosts).toEqual(adopted.hosts);
+  expect(readKey).toHaveBeenCalledTimes(1);
+});
+
 it.each(["mine", "adopted"])("filters by effective %s owner", (id) => {
   const key = "agent:main:adopted";
   const source = catalog([
