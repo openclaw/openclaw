@@ -261,7 +261,7 @@
             typeof nativeAuth?.gatewayUrl === "string" && nativeAuth.gatewayUrl.trim();
           var selectedGateway =
             nativeGateway ||
-            (pageBound || devGateway
+            (pageBound || devGateway?.content
               ? defaultGateway
               : localStorage.getItem("openclaw.control.currentGateway.v1:" + scope(bootScope)));
           function readSettings(target) {
@@ -276,7 +276,8 @@
             }
           }
           s = readSettings(selectedGateway || defaultGateway);
-          if (!s && !nativeGateway && !pageBound && !devGateway) s = readSettings(defaultGateway);
+          if (!s && !nativeGateway && !pageBound && !devGateway?.content)
+            s = readSettings(defaultGateway);
           if (!s && !selectedGateway) {
             var legacySettings = JSON.parse(
               localStorage.getItem("openclaw.control.settings.v1") || "null",

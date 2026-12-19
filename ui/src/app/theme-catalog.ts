@@ -248,8 +248,14 @@ export function createThemeCatalog(
   }
 
   return {
-    get unavailableId() {
-      return gateway.connection.gatewayUrl === ownerScope ? snapshot.unavailableId : undefined;
+    isUnavailable(id: ThemeName) {
+      return (
+        gateway.connection.gatewayUrl === ownerScope &&
+        id.includes("/") &&
+        snapshot.error === null &&
+        snapshot.themes.length > 0 &&
+        !snapshot.themes.some((theme) => theme.id === id)
+      );
     },
     snapshot(theme: ThemeName): ThemeCatalogSnapshot {
       if (gateway.connection.gatewayUrl !== ownerScope) {

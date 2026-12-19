@@ -302,6 +302,16 @@ it("applies routed profile updates and plugin hot reloads, restoring an unavaila
     response = catalog();
     current().testOptions.onEvent?.(createGatewayEvent("plugins.changed", { generation: 3 }));
     await vi.waitFor(() => expect(document.documentElement.dataset.themeId).toBe(descriptor.id));
+    expect(localStorage.getItem(cacheKey)).not.toBeNull();
+    response = builtinCatalog([]);
+    current().testOptions.onEvent?.(createGatewayEvent("plugins.changed", { generation: 4 }));
+    await vi.waitFor(() => expect(document.documentElement.dataset.themeId).toBe("claw"));
+    expect(applicationTheme.settings.theme).toBe(descriptor.id);
+    expect(applicationTheme.catalog?.unavailableId).toBeUndefined();
+    expect(localStorage.getItem(cacheKey)).toBeNull();
+    response = catalog();
+    current().testOptions.onEvent?.(createGatewayEvent("plugins.changed", { generation: 5 }));
+    await vi.waitFor(() => expect(document.documentElement.dataset.themeId).toBe(descriptor.id));
     expect(clients).toHaveLength(1);
     expect(current().stopped).toBe(0);
     const origin = applicationTheme.settings.gatewayUrl;

@@ -96,6 +96,7 @@ const palette = {
 
 async function bootPage(options: {
   attributes?: string;
+  devGateway?: string;
   hash?: string;
   native?: boolean;
   settings?: object;
@@ -104,10 +105,17 @@ async function bootPage(options: {
 }) {
   const html = await readFile(new URL("../../index.html", import.meta.url), "utf8");
   return new JSDOM(
-    html.replace(
-      '<html lang="en">',
-      `<html lang="en" data-openclaw-control-ui-base-path="/control" ${options.attributes ?? ""}>`,
-    ),
+    html
+      .replace(
+        '<html lang="en">',
+        `<html lang="en" data-openclaw-control-ui-base-path="/control" ${options.attributes ?? ""}>`,
+      )
+      .replace(
+        "<head>",
+        options.devGateway === undefined
+          ? "<head>"
+          : `<head><meta name="openclaw-dev-gateway" content="${options.devGateway}">`,
+      ),
     {
       url: "https://gateway.example.test/control/" + (options.hash ?? ""),
       runScripts: "dangerously",
@@ -149,12 +157,14 @@ async function bootPage(options: {
 }
 
 it("uses the selected Gateway, but binds native and reader documents to their destination", async () => {
-  for (const options of [
-    {},
-    { hash: "#nativeControlAuth=" + encodeURIComponent(pageScope + "/?route=1") },
-    { attributes: "data-openclaw-public-reader" },
-    { attributes: 'data-openclaw-remote-ingress="true"' },
-  ]) {
+  for (const [options, expected] of [
+    [{}, "rose"],
+    [{ devGateway: "" }, "rose"],
+    [{ devGateway: pageScope }, "custom-light"],
+    [{ hash: "#nativeControlAuth=" + encodeURIComponent(pageScope + "/?route=1") }, "custom-light"],
+    [{ attributes: "data-openclaw-public-reader" }, "custom-light"],
+    [{ attributes: 'data-openclaw-remote-ingress="true"' }, "custom-light"],
+  ] as const) {
     const page = await bootPage({
       ...options,
       settings: { theme: "user/ink", themeMode: "light" },
@@ -162,9 +172,8 @@ it("uses the selected Gateway, but binds native and reader documents to their de
     });
     try {
       const root = page.window.document.documentElement;
-      const selected = Object.keys(options).length === 0;
-      expect(root.dataset.theme).toBe(selected ? "rose" : "custom-light");
-      if (!selected) {
+      expect(root.dataset.theme).toBe(expected);
+      if (expected === "custom-light") {
         expect(page.window.getComputedStyle(root).getPropertyValue("--accent")).toBe("#abcdef");
       }
     } finally {

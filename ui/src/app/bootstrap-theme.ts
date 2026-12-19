@@ -188,7 +188,7 @@ export function createApplicationTheme(
       const appliedMode = applyThemePresentation(
         presentation,
         catalogTheme,
-        catalog?.unavailableId === presentation.theme,
+        catalog?.isUnavailable(presentation.theme) ?? false,
       );
       const mode = catalogTheme?.mode ?? presentation.themeMode;
       appliedPalette = {
