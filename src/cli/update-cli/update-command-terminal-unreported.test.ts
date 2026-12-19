@@ -178,7 +178,12 @@ it.each(["new-error", "pending-aggregate"] as const)(
       expect(output).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(result));
     } else {
       expect(output).not.toHaveBeenCalled();
-      expectMessages(defaultRuntime.log, "EACCES", "Permission denied");
+      expectMessages(
+        defaultRuntime.log,
+        "Update failed before completion.",
+        "Permission denied",
+        "openclaw update status",
+      );
       expectMessages(
         defaultRuntime.error,
         "Update recovery remains pending (global-install-failed)",

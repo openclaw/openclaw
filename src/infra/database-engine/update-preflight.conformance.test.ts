@@ -510,7 +510,9 @@ describe.skipIf(!connection)("PostgreSQL updater preflight and exact recovery", 
                       {
                         directory: baseline.ref.directory,
                         status: "unreadable",
-                        message: expect.stringContaining("Update refused: configuration"),
+                        message: expect.stringContaining(
+                          "Update refused: openclaw.json has a JSON5 syntax error at line 1, column 2.",
+                        ),
                         nextAction: expect.any(String),
                       },
                     ]

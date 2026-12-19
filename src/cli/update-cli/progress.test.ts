@@ -324,7 +324,9 @@ describe("update progress", () => {
     await printResult({ ...result, status: "error", reason: "doctor-failed" }, { run: context });
     const text = printed();
     expect(text).toContain("OpenClaw couldn't finish updating.");
-    expect(text).toContain("doctor-failed");
+    expect(text).toContain("Update failed before completion.");
+    expect(text).toContain("openclaw triage");
+    expect(text).toContain("openclaw update status");
   });
 
   it("emits pending recovery without reopening retained history", async () => {
