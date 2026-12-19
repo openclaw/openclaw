@@ -1870,6 +1870,28 @@ describe("runPreparedReply media-only handling", () => {
     expect(call?.followupRun.currentInboundContext?.text).toContain("quoted status body");
   });
 
+  it("persists the external reply label separately from the inbound text and transport target", async () => {
+    const externalReply = { channelLabel: "Nextcloud", messageId: "41" };
+    await runPrepared({
+      ...turn("My reply", {
+        ...createProviderSurface("nextcloud-talk"),
+        OriginatingChannel: "nextcloud-talk",
+        MessageSid: "42",
+        ChatType: "group",
+        ExternalReply: externalReply,
+      }),
+    });
+    const { userTurnTranscriptRecorder } = requireRunReplyAgentCall(-1).followupRun;
+    const message = userTurnTranscriptRecorder?.message;
+    expect(message).toMatchObject({
+      role: "user",
+      content: "My reply",
+      __openclaw: { externalReply, transport: { channel: "nextcloud-talk", messageId: "42" } },
+    });
+    expect(message).not.toHaveProperty("__openclaw.replyToId");
+    expect(message).not.toHaveProperty("__openclaw.transport.replyToId");
+  });
+
   it("runs room events as contextual events instead of direct user prompts", async () => {
     mockInboundUserContext(
       [

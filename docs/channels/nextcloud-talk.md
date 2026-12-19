@@ -224,7 +224,9 @@ On Talk 21 and later, text-reply webhooks can include the quoted message's text
 and author. OpenClaw includes that immediate parent as untrusted reply context,
 subject to the existing context-visibility policy. The quote does not change the
 current sender, command text, mention requirements, session or outgoing reply
-target. No additional API credentials or history request are needed.
+target. For new incoming replies, the Control UI shows the visible parent’s Talk
+message ID above the reply. The label is not a link and does not include the quoted
+text. No additional API credentials or history request are needed.
 
 Quoted files contribute only their caption or filename, not a new download or
 transcription. Older webhooks and malformed optional quotes keep normal message

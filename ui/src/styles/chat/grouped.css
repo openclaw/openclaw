@@ -1123,6 +1123,12 @@ img.chat-avatar {
   white-space: nowrap;
 }
 
+.chat-reply-attribution.chat-reply-attribution--external {
+  grid-template-columns: minmax(0, 1fr);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 :root {
   --chat-reply-attribution-gap: 6px;
 }
