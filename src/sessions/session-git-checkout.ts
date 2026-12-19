@@ -100,9 +100,15 @@ export function runSessionGitDiscovery(
   });
 }
 
-async function probeSessionCheckout(directory: string, marker?: string, hasGitDir = false) {
+async function probeSessionCheckout(
+  directory: string,
+  marker?: string,
+  allowMetadataOverride = false,
+) {
   const markerArgs =
-    marker && hasGitDir ? ["--resolve-git-dir", path.join(marker, ".git")] : ["--absolute-git-dir"];
+    marker && allowMetadataOverride
+      ? ["--resolve-git-dir", path.join(marker, ".git")]
+      : ["--absolute-git-dir"];
   const result = await runSessionGitDiscovery(
     directory,
     [
@@ -162,7 +168,8 @@ export async function readSessionGitCheckout(
     if (bound && marker !== bound.root) {
       return undefined;
     }
-    const marked = await probeSessionCheckout(marker, marker, discovery.hasGitDir);
+    const allowMetadataOverride = discovery.hasGitDir && marker === (bound?.root ?? directory);
+    const marked = await probeSessionCheckout(marker, marker, allowMetadataOverride);
     if (!marked?.outsideWorktree || discovery.hasGitDir) {
       return marked?.checkout;
     }

@@ -988,6 +988,49 @@ describe("loadSessionDiff", () => {
     },
   );
 
+  it.each(["ordinary", "linked"])(
+    "requires an unbound GIT_DIR to match the %s ancestor's own metadata",
+    async (layout) => {
+      initRepo(repoRoot);
+      repoGit("remote", "add", "origin", "https://github.com/example/project.git");
+      repoGit("commit", "--allow-empty", "-qm", "initial");
+      const root = tempDir("openclaw-ancestor-");
+      if (layout === "linked") {
+        repoGit("worktree", "add", "-qb", "topic", root);
+      } else {
+        initRepo(root);
+        git(root, "remote", "add", "origin", "https://github.com/example/other.git");
+        git(root, "commit", "--allow-empty", "-qm", "other");
+      }
+      const cwd = path.join(root, "app");
+      fs.mkdirSync(cwd);
+      fs.writeFileSync(path.join(root, "sibling.txt"), "before\n");
+      mockSession(cwd);
+      const context = () => runGitReadOperation({ type: "checkout.context", input: { root: cwd } });
+      vi.stubEnv("GIT_DIR", git(root, "rev-parse", "--absolute-git-dir").trim());
+      const expected = { root, files: [{ path: "sibling.txt" }] };
+      expect(await readDiff({ summaryOnly: true })).toMatchObject(expected);
+      expect(await baseline("s1", cwd)).toMatchObject(expected);
+      expect(await context()).toMatchObject({
+        root,
+        branch: layout === "linked" ? "topic" : "main",
+      });
+
+      vi.stubEnv("GIT_DIR", path.join(repoRoot, ".git"));
+      for (const summaryOnly of [false, true]) {
+        expect
+          .soft(await readDiff({ summaryOnly }))
+          .toMatchObject({ unavailableReason: "not_git", files: [] });
+      }
+      expect.soft(await baseline("s1", cwd)).toBeUndefined();
+      expect.soft(await context()).toBeNull();
+
+      vi.stubEnv("GIT_WORK_TREE", cwd);
+      expect(await readDiff({ summaryOnly: true })).toMatchObject({ root: cwd, files: [] });
+      expect(await context()).toMatchObject({ root: cwd, branch: "main", repo: "project" });
+    },
+  );
+
   it("requires an explicit containing worktree when the Git directory is separate", async () => {
     seedRepo({ "note.txt": "initial\n" });
     repoGit("remote", "add", "origin", "https://github.com/example/project.git");
