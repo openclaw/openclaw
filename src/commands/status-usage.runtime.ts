@@ -6,8 +6,10 @@ import { resolveAgentDir } from "../agents/agent-scope.js";
 import { resolveAgentHarnessPolicy } from "../agents/harness/policy.js";
 import { resolveModelAuthLabelAsync } from "../agents/model-auth-label.js";
 import { resolveDefaultModelForAgent } from "../agents/model-selection.js";
+import { formatCliCommand } from "../cli/command-format.js";
+import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import type { OpenClawConfig } from "../config/types.js";
-import { normalizeAgentId } from "../routing/session-key.js";
+import { normalizeAgentIdStrict } from "../routing/session-key.js";
 import {
   buildCodexSyntheticUsageAuth,
   mergeUsageSummaries,
@@ -28,11 +30,17 @@ export async function resolveStatusUsageSummary(params: StatusUsageSummaryOption
   const { loadProviderUsageSummary } = await import("../infra/provider-usage.js");
   const rawAgentId = params.agentId?.trim();
   if (params.agentId !== undefined && !rawAgentId) {
-    throw new Error("--agent must not be blank");
+    throwExpectedCliError("--agent must not be blank");
   }
-  const agentId = rawAgentId ? normalizeAgentId(rawAgentId) : undefined;
-  if (agentId) {
-    resolveConfiguredAgentId(params.config, agentId);
+  let agentId: string | undefined;
+  if (rawAgentId) {
+    const normalized = normalizeAgentIdStrict(rawAgentId);
+    if (!normalized.ok) {
+      throwExpectedCliError(
+        `Invalid --agent id. Run ${formatCliCommand("openclaw agents list")} to see configured agents.`,
+      );
+    }
+    agentId = resolveConfiguredAgentId(params.config, normalized.value);
   }
   let resolvedAgentId = agentId;
   let agentDir = params.agentDir;

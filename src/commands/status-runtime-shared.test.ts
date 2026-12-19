@@ -1,5 +1,7 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ExpectedCliError } from "../cli/expected-cli-error.js";
+import { formatCliFailureLines } from "../cli/failure-output.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { createMockGatewayService } from "../daemon/service.test-helpers.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
@@ -157,14 +159,32 @@ describe("status-runtime-shared", () => {
   it.each([
     [undefined, "Set agents.defaults.systemAgent.agentId"],
     ["ghost", 'Unknown agent id "ghost"'],
+    ["客服", "Invalid --agent id"],
+    ["---", "Invalid --agent id"],
+    ["   ", "--agent must not be blank"],
   ] as const)("rejects ambiguous or unknown explicit usage owner %s", async (agentId, error) => {
-    await expect(
-      resolveStatusUsageSummary({
-        ...createStatusGatewayProbeBudget(),
-        config: explicitAgents({ main: {}, ops: {} }),
-        agentId,
-      }),
-    ).rejects.toThrow(error);
+    const failure = await resolveStatusUsageSummary({
+      ...createStatusGatewayProbeBudget(),
+      config: explicitAgents({ main: {}, ops: {} }),
+      agentId,
+    }).catch((cause: unknown) => cause);
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toContain(error);
+    if (typeof agentId === "string" && agentId.trim() !== "ghost") {
+      const guidance =
+        agentId.trim() === ""
+          ? "--agent must not be blank"
+          : "Invalid --agent id. Run openclaw agents list to see configured agents.";
+      expect(failure).toBeInstanceOf(ExpectedCliError);
+      expect(
+        formatCliFailureLines({
+          title: "The CLI command failed.",
+          error: failure,
+          argv: ["node", "openclaw", "status", "--usage", "--agent", agentId],
+          env: {},
+        }),
+      ).toEqual([guidance]);
+    }
     expect(mocks.loadProviderUsageSummary).not.toHaveBeenCalled();
   });
 
