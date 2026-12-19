@@ -77,7 +77,7 @@ export function projectRuntimeThinkingEntry(model: Model): ThinkingCatalogEntry 
     "thinkingLevelLabels",
   ] as const;
   // The generic transport union omits optional fields added by the provider runtime.
-  const compat = model.compat as Partial<Record<(typeof keys)[number], unknown>> | undefined;
+  const compat = asOptionalRecord(model.compat);
   const fields = keys.flatMap((key) => (compat?.[key] === undefined ? [] : [[key, compat[key]]]));
   return {
     provider,
