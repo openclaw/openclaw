@@ -17,10 +17,10 @@ function makeParams(
   };
 }
 
-const guilds = [
-  { id: "g1", name: "Guild 1" },
-  { id: "g2", name: "Guild 2" },
-];
+const fullGuildPage = Array.from({ length: 200 }, (_, index) => ({
+  id: `g${index + 1}`,
+  name: `Guild ${index + 1}`,
+}));
 
 function groupRow(id: string, name: string) {
   return { kind: "group", id: `channel:${id}`, name, handle: `#${name}`, raw: { id, name } };
@@ -33,14 +33,18 @@ function peerRow(raw: Member, name: string, rank: number) {
 }
 
 function mockDirectoryResponses(responses: Record<string, unknown>) {
-  const routes: Record<string, unknown> = { "/users/@me/guilds": guilds, ...responses };
+  const routes: Record<string, unknown> = {
+    "/users/@me/guilds": fullGuildPage.slice(0, 2),
+    ...responses,
+  };
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    const { pathname, searchParams } = new URL(urlToString(input));
+    const { pathname, search, searchParams } = new URL(urlToString(input));
     if (pathname.endsWith("/members/search")) {
       expect(searchParams.get("query")).toBe("alice");
       expect(searchParams.get("limit")).toBe(responses.limit ?? "25");
     }
-    return Response.json(routes[pathname.replace(/^\/api\/v\d+/u, "")] ?? []);
+    const path = pathname.replace(/^\/api\/v\d+/u, "");
+    return Response.json(routes[path === "/users/@me/guilds" ? path + search : path] ?? []);
   });
 }
 
@@ -113,12 +117,40 @@ describe("discord directory live lookups", () => {
     ]);
   });
 
-  it("returns ranked peer results and caps member search by limit", async () => {
+  it.each([
+    ["groups", listDiscordDirectoryGroupsLive, "channel:c1"],
+    ["peers", listDiscordDirectoryPeersLive, "user:u1"],
+  ] as const)("finds %s on the next guild page", async (_kind, lookup, id) => {
+    mockDirectoryResponses({
+      limit: "1",
+      "/users/@me/guilds": fullGuildPage,
+      "/users/@me/guilds?after=g200": [{ id: "g201", name: "Guild 201" }],
+      "/guilds/g201/channels": [{ id: "c1", name: "alice" }],
+      "/guilds/g201/members/search": [{ user: { id: "u1", username: "alice" } }],
+    });
+
+    const rows = await lookup(makeParams({ query: "alice", limit: 1 }));
+
+    expect(rows.map((row) => row.id)).toEqual([id]);
+  });
+
+  it("rejects partial results when a full guild page lacks a cursor", async () => {
+    mockDirectoryResponses({
+      "/users/@me/guilds": [...fullGuildPage.slice(0, -1), {}],
+      "/guilds/g1/channels": [{ id: "c1", name: "general" }],
+    });
+
+    await expect(listDiscordDirectoryGroupsLive(makeParams({ limit: 2 }))).rejects.toThrow(
+      /incomplete server directory/,
+    );
+  });
+
+  it("returns ranked peers without fetching another guild page once the limit is met", async () => {
     const alice = { user: { id: "u1", username: "alice", bot: false }, nick: "Ali" };
     const bot = { user: { id: "u2", username: "alice-bot", bot: true }, nick: null };
-    mockDirectoryResponses({
+    const fetchSpy = mockDirectoryResponses({
       limit: "2",
-      "/users/@me/guilds": guilds.slice(0, 1),
+      "/users/@me/guilds": fullGuildPage,
       "/guilds/g1/members/search": [
         alice,
         bot,
@@ -129,6 +161,7 @@ describe("discord directory live lookups", () => {
     const rows = await listDiscordDirectoryPeersLive(makeParams({ query: "alice", limit: 2 }));
 
     expect(rows).toEqual([peerRow(alice, "Ali", 1), peerRow(bot, "alice-bot", 0)]);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 
   it("does not turn one shared-guild user into ambiguous outbound matches", async () => {
