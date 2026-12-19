@@ -31,6 +31,7 @@ import {
 } from "./runtime.js";
 import {
   configureLmstudioNonInteractive as configureNonInteractive,
+  detectAppGuidedLmstudioAvailability,
   prepareAppGuidedLmstudioSetup as prepareGuided,
   promptAndConfigureLmstudioInteractive as configureInteractive,
 } from "./setup.js";
@@ -185,6 +186,17 @@ describe("lmstudio setup", () => {
         agents: { defaults: { model: { primary: `lmstudio/${selectedId}` } } },
       };
     });
+  });
+
+  it.each([
+    [200, true],
+    [404, false],
+    [401, true],
+    [403, true],
+    [503, true],
+  ] as const)("guided availability handles HTTP %i", async (status, available) => {
+    fetchModels.mockResolvedValueOnce({ reachable: true, status, models: [] });
+    expect(await detectAppGuidedLmstudioAvailability({ config: {}, env: {} })).toBe(available);
   });
 
   const loaded = (key: string, context = 32768) =>

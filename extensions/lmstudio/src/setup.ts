@@ -372,10 +372,9 @@ export async function detectAppGuidedLmstudioAvailability(
   ctx: ProviderAppGuidedSetupContext,
 ): Promise<boolean> {
   const connection = await resolveAppGuidedLmstudioConnection(ctx);
-  if (!connection) {
-    return false;
-  }
-  return (await fetchLmstudioModels(connection.discoveryRequest)).reachable;
+  const discovery = connection && (await fetchLmstudioModels(connection.discoveryRequest));
+  // Other servers share this port. Do not prompt to load a model on a missing native route.
+  return Boolean(discovery?.reachable && discovery.status !== 404);
 }
 
 /** Interactive LM Studio setup with connectivity and model-availability checks. */
