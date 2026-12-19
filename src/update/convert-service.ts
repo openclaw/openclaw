@@ -53,15 +53,19 @@ export async function stageReleaseService(params: {
   if (!command || (await gatewayServiceCommandMatchesRoot(params.runningRoot, command)) !== true) {
     return;
   }
+  const source = command.sourcePath?.replaceAll("\\", "/");
   if (
     (process.platform === "win32" &&
       probeScheduledTaskExists(resolveTaskName(params.env)) === false) ||
-    command.sourcePath?.startsWith("/Library/LaunchDaemons/")
+    source?.startsWith("/Library/LaunchDaemons/") ||
+    source?.startsWith("/etc/systemd/") ||
+    source?.startsWith("/usr/lib/systemd/") ||
+    source?.startsWith("/lib/systemd/")
   ) {
     return;
   }
   const seal = await service.readDefinitionMutationCapability?.({ env: params.env });
-  if (seal?.kind === "sealed" && (seal.reason === "system-owned" || !isNamedProfile(params.env))) {
+  if (seal?.kind === "sealed" && !isNamedProfile(params.env)) {
     return params.warn("Sealed service definition left unchanged; it starts the new release.");
   }
   const managed = resolveManagedGatewayServiceCommand(command)!;

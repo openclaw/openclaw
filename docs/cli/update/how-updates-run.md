@@ -168,7 +168,7 @@ hints when `update.checkOnStart` is on. These hints never apply an update.
 | Windows Scheduled Task          | Autostart stays suspended until the updated Gateway activates, and is restored if you cancel early.                                                                                                                                                           |
 | Shell installers                | If service refresh is denied, the code installs, the service is left alone, and guidance prints.                                                                                                                                                              |
 
-Code updates don't need permission to rewrite the service definition. On Linux, a sealed definition, such as a root-owned unit or drop-in, stays unchanged with a warning, and its existing command starts the new release.
+Code updates don't need permission to rewrite the service definition. On Linux, the default profile's sealed definition, such as a root-owned unit or drop-in, stays unchanged with a warning, and its existing command starts the new release. A named profile's sealed unit that runs the shared package still refuses the update.
 
 If the managed service's Node cannot run the target, the update refuses before
 staging and names the service Node path, version, and required range. Run

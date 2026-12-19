@@ -187,11 +187,7 @@ it("leaves system-owned and foreign definitions on their forwarding entries", as
     ...command,
     sourcePath: "/etc/systemd/system/openclaw.service",
   });
-  mocks.capability.mockResolvedValue({ kind: "sealed", reason: "system-owned" });
   await stageReleaseService(params);
-  expect(params.warn).toHaveBeenCalledWith(
-    "Sealed service definition left unchanged; it starts the new release.",
-  );
   mocks.readCommand.mockResolvedValue(command);
   mocks.matches.mockResolvedValue(false);
   await stageReleaseService(params);
