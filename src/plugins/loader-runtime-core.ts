@@ -17,8 +17,7 @@ import {
 } from "./loader-load-context.js";
 import { createPluginLoadLoopState } from "./loader-load-loop-state.js";
 import {
-  createDeferredGatewayNodesRuntime,
-  createDeferredGatewaySubagentRuntime,
+  createBorrowedGatewayRuntimeOptions,
   createLazyPluginRuntime,
   createPluginModuleLoader,
 } from "./loader-module-runtime.js";
@@ -258,13 +257,8 @@ export function* loadOpenClawPluginsSteps(
       bundledCodeReloadPluginIds: options.bundledCodeReloadPluginIds,
       ...overrides?.moduleLoader,
     });
-    const borrowedSubagent = context.borrowedGatewayRuntime
-      ? createDeferredGatewaySubagentRuntime(context.borrowedGatewayRuntime)
-      : undefined;
-    const borrowedNodes = context.borrowedGatewayRuntime
-      ? createDeferredGatewayNodesRuntime(context.borrowedGatewayRuntime)
-      : undefined;
-    const runtime =
+    let runtime!: PluginRuntime;
+    runtime =
       options.mode === "cli-metadata"
         ? createUnavailableRuntime("cli-metadata")
         : overrides?.runtime
@@ -273,15 +267,15 @@ export function* loadOpenClawPluginsSteps(
               inspectionResources,
               devSourceRoot: context.devSourceRoot,
               pluginSdkResolution: options.pluginSdkResolution,
-              runtimeOptions: {
-                ...options.runtimeOptions,
-                modelAuth: options.runtimeOptions?.modelAuth ?? { ...nativeBindings.modelAuth },
-                modelConfig: options.runtimeOptions?.modelConfig ?? {
-                  ...nativeBindings.modelConfig,
-                },
-                subagent: options.runtimeOptions?.subagent ?? borrowedSubagent,
-                nodes: options.runtimeOptions?.nodes ?? borrowedNodes,
-              },
+              runtimeOptions: createBorrowedGatewayRuntimeOptions({
+                borrowedGatewayRuntime: context.borrowedGatewayRuntime,
+                borrowedChannelRuntimeContextsRegistry:
+                  context.borrowedChannelRuntimeContextsRegistry,
+                getSelfRuntime: () => runtime,
+                runtimeOptions: options.runtimeOptions,
+                defaultModelAuth: nativeBindings.modelAuth,
+                defaultModelConfig: nativeBindings.modelConfig,
+              }),
             });
     registryBuilder = createPluginRegistry({
       logger,

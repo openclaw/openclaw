@@ -17,6 +17,7 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { pluginFixtureConfig, writeFixtureJson } from "./loader-fixture-builders.test-support.js";
 import { createLazyPluginRuntime } from "./loader-module-runtime.js";
 import {
+  acquirePluginRegistryForInspection,
   loadAndActivateRootPluginRegistry,
   loadPluginRegistryHandle,
   resolveCompatibleRuntimePluginRegistry,
@@ -28,17 +29,22 @@ import {
   writePlugin,
   writePluginMetadata,
 } from "./loader.test-fixtures.js";
+import { bindPluginRegistryGatewayOwner } from "./registry-lifecycle.js";
 import { bindPluginRegistryRuntime, getPluginRegistryRuntime } from "./registry-runtime-binding.js";
 import { createEmptyPluginRegistry } from "./registry.js";
 import {
   clearActivePluginRegistry,
+  createPluginRegistryOwner,
   getActivePluginRegistry,
   setActivePluginRegistry,
 } from "./runtime.js";
+import { createChannelRuntimeContextRegistry } from "./runtime/channel-runtime-contexts.js";
 import {
   bindGatewayContextResolver,
   getGatewayContextResolver,
+  withPluginRuntimeRegistryScope,
 } from "./runtime/gateway-request-scope.js";
+import { withPluginRuntimeGenerationRegistryScope } from "./runtime/generation-state.js";
 import type { PluginRuntime } from "./runtime/types.js";
 import * as sdkAlias from "./sdk-alias.js";
 
@@ -326,3 +332,394 @@ it.each(["missing manifest", "registration failure", "disabled", "loaded"] as co
     });
   },
 );
+
+it("binds prepared channel.runtimeContexts strictly to the admitted or lending Gateway", async () => {
+  useNoBundledPlugins();
+  const plugin = writePlugin({
+    id: "runtime-context-probe",
+    registration: `api.registerTool({
+      name: "runtime_context_probe",
+      description: "Read channel runtime contexts",
+      parameters: { type: "object", properties: {} },
+      async execute() {
+        const key = { channelId: "whatsapp", accountId: "default", capability: "controller" };
+        const extraKey = { channelId: "whatsapp", accountId: "default", capability: "prepared-only" };
+        const before = api.runtime.channel.runtimeContexts.get(key);
+        const extra = api.runtime.channel.runtimeContexts.get(extraKey);
+        const localLease = api.runtime.channel.runtimeContexts.register({
+          ...key,
+          context: { owner: "local" },
+        });
+        const shadowed = api.runtime.channel.runtimeContexts.get(key);
+        localLease.dispose();
+        const afterDispose = api.runtime.channel.runtimeContexts.get(key);
+        return { content: [], details: { before, extra, shadowed, afterDispose } };
+      },
+    });`,
+  });
+  writeFixtureJson(plugin.dir, "openclaw.plugin.json", {
+    id: plugin.id,
+    configSchema: { type: "object", additionalProperties: false, properties: {} },
+    contracts: { tools: ["runtime_context_probe"] },
+  });
+  const createGatewayDonor = (owner: string) => {
+    const registry = createEmptyPluginRegistry();
+    const runtimeContexts = createChannelRuntimeContextRegistry();
+    runtimeContexts.register({
+      channelId: "whatsapp",
+      accountId: "default",
+      capability: "controller",
+      context: { owner },
+    });
+    const runtime = {
+      channel: { runtimeContexts },
+    } as PluginRuntime;
+    bindPluginRegistryRuntime(registry, runtime);
+    return { registry, runtimeContexts };
+  };
+  const readProbe = async (
+    registry: ReturnType<typeof loadPluginRegistryHandle>,
+    config: OpenClawConfig,
+  ) => {
+    const tool = registry.tools[0]?.factory({ config });
+    if (!tool || Array.isArray(tool)) {
+      throw new Error("expected one runtime context probe tool");
+    }
+    return await tool.execute("probe", {});
+  };
+  const config = pluginFixtureConfig(plugin);
+  const gatewayA = createGatewayDonor("gateway-a");
+  const gatewayB = createGatewayDonor("gateway-b");
+
+  setActivePluginRegistry(gatewayB.registry, "gateway-b", "gateway-bindable");
+
+  const unscopedBindable = loadPluginRegistryHandle({
+    config,
+    runtimeOptions: { allowGatewaySubagentBinding: true },
+  });
+  expect(await readProbe(unscopedBindable, config)).toMatchObject({
+    details: { before: undefined, shadowed: { owner: "local" }, afterDispose: undefined },
+  });
+
+  const registryA = withPluginRuntimeRegistryScope(gatewayA.registry, () =>
+    loadPluginRegistryHandle({
+      config,
+      runtimeOptions: { allowGatewaySubagentBinding: true },
+    }),
+  );
+  expect(registryA).not.toBe(unscopedBindable);
+  expect(await readProbe(registryA, config)).toMatchObject({
+    details: {
+      before: { owner: "gateway-a" },
+      shadowed: { owner: "local" },
+      afterDispose: { owner: "gateway-a" },
+    },
+  });
+
+  const borrowedA = loadPluginRegistryHandle({
+    config,
+    borrowRegistry: gatewayA.registry,
+    runtimeOptions: { allowGatewaySubagentBinding: true },
+  });
+  expect(await readProbe(borrowedA, config)).toMatchObject({
+    details: {
+      before: { owner: "gateway-a" },
+      shadowed: { owner: "local" },
+      afterDispose: { owner: "gateway-a" },
+    },
+  });
+
+  const preparedLease = getPluginRegistryRuntime(registryA)!.channel.runtimeContexts.register({
+    channelId: "whatsapp",
+    accountId: "default",
+    capability: "prepared-only",
+    context: { owner: "prepared-a" },
+  });
+  try {
+    const defaultInsideScopes = await withPluginRuntimeRegistryScope(gatewayA.registry, () =>
+      withPluginRuntimeGenerationRegistryScope(registryA, async () => {
+        const handle = loadPluginRegistryHandle({ config });
+        const inspection = await acquirePluginRegistryForInspection({ config });
+        try {
+          return {
+            handle: await readProbe(handle, config),
+            inspection: await readProbe(inspection.registry, config),
+          };
+        } finally {
+          await inspection.release();
+        }
+      }),
+    );
+    expect(defaultInsideScopes.handle).toMatchObject({
+      details: {
+        before: undefined,
+        extra: undefined,
+        shadowed: { owner: "local" },
+        afterDispose: undefined,
+      },
+    });
+    expect(defaultInsideScopes.inspection).toMatchObject({
+      details: {
+        before: undefined,
+        extra: undefined,
+        shadowed: { owner: "local" },
+        afterDispose: undefined,
+      },
+    });
+  } finally {
+    preparedLease.dispose();
+  }
+
+  const ownedA = createGatewayDonor("owned-a");
+  const ownedB = createGatewayDonor("owned-b");
+  const ownerA = createPluginRegistryOwner(ownedA.registry);
+  const ownerB = createPluginRegistryOwner(ownedB.registry);
+  setActivePluginRegistry(ownedB.registry, "owned-b", "gateway-bindable");
+  try {
+    const supersededA = withPluginRuntimeRegistryScope(ownedA.registry, () =>
+      loadPluginRegistryHandle({
+        config,
+        runtimeOptions: { allowGatewaySubagentBinding: true },
+      }),
+    );
+    expect(await readProbe(supersededA, config)).toMatchObject({
+      details: { before: undefined, shadowed: { owner: "local" }, afterDispose: undefined },
+    });
+  } finally {
+    await ownerB.close();
+    await ownerA.close();
+  }
+
+  const rootA = await loadAndActivateRootPluginRegistry({
+    config,
+    cache: false,
+    runtimeOptions: { allowGatewaySubagentBinding: true },
+  });
+  const rootOwner = { current: () => rootA };
+  bindPluginRegistryGatewayOwner(rootA, rootOwner);
+  const rootRuntime = getPluginRegistryRuntime(rootA)!;
+  const rootShared = rootRuntime.channel.runtimeContexts.register({
+    channelId: "whatsapp",
+    accountId: "default",
+    capability: "controller",
+    context: { owner: "root-a-local" },
+  });
+  const preparedForRootA = withPluginRuntimeRegistryScope(rootA, () =>
+    loadPluginRegistryHandle({
+      config,
+      cache: false,
+      runtimeOptions: { allowGatewaySubagentBinding: true },
+    }),
+  );
+  bindPluginRegistryGatewayOwner(preparedForRootA, rootOwner);
+  const prepShared = getPluginRegistryRuntime(preparedForRootA)!.channel.runtimeContexts.register({
+    channelId: "whatsapp",
+    accountId: "default",
+    capability: "controller",
+    context: { owner: "prepared-a-local" },
+  });
+  const prepOnly = getPluginRegistryRuntime(preparedForRootA)!.channel.runtimeContexts.register({
+    channelId: "whatsapp",
+    accountId: "default",
+    capability: "prepared-only",
+    context: { owner: "prepared-a-only" },
+  });
+  try {
+    const rootRead = await withPluginRuntimeGenerationRegistryScope(preparedForRootA, () =>
+      readProbe(rootA, config),
+    );
+    expect(rootRead).toMatchObject({
+      details: {
+        before: { owner: "root-a-local" },
+        extra: undefined,
+        shadowed: { owner: "local" },
+        afterDispose: undefined,
+      },
+    });
+  } finally {
+    prepOnly.dispose();
+    prepShared.dispose();
+    rootShared.dispose();
+    await clearActivePluginRegistry(rootA);
+  }
+});
+
+it("reads retained channel runtime contexts across unrelated plugin reloads", async () => {
+  useNoBundledPlugins();
+  const channelPlugin = writePlugin({
+    id: "retained-channel",
+    registration: `api.registerChannel({
+      plugin: {
+        id: "whatsapp",
+        meta: {
+          id: "whatsapp",
+          label: "WhatsApp",
+          selectionLabel: "WhatsApp",
+          docsPath: "/channels/whatsapp",
+          blurb: "Fixture channel",
+        },
+        capabilities: { chatTypes: ["direct"] },
+        config: { listAccountIds: () => ["default"], resolveAccount: () => ({}) },
+      },
+    });`,
+  });
+  writeFixtureJson(channelPlugin.dir, "openclaw.plugin.json", {
+    id: channelPlugin.id,
+    channels: ["whatsapp"],
+    configSchema: { type: "object", additionalProperties: false, properties: {} },
+  });
+  const unrelatedPlugin = writePlugin({
+    id: "unrelated-plugin",
+    registration: "",
+  });
+  writeFixtureJson(unrelatedPlugin.dir, "openclaw.plugin.json", {
+    id: unrelatedPlugin.id,
+    configSchema: { type: "object", additionalProperties: false, properties: {} },
+  });
+  const probePlugin = writePlugin({
+    id: "reload-context-probe",
+    registration: `api.registerTool({
+      name: "reload_context_probe",
+      description: "Read retained channel context",
+      parameters: { type: "object", properties: {} },
+      async execute() {
+        return {
+          content: [],
+          details: {
+            retained: api.runtime.channel.runtimeContexts.get({
+              channelId: "whatsapp",
+              accountId: "default",
+              capability: "controller",
+            }),
+          },
+        };
+      },
+    });`,
+  });
+  writeFixtureJson(probePlugin.dir, "openclaw.plugin.json", {
+    id: probePlugin.id,
+    configSchema: { type: "object", additionalProperties: false, properties: {} },
+    contracts: { tools: ["reload_context_probe"] },
+  });
+  const config: OpenClawConfig = {
+    plugins: {
+      allow: [channelPlugin.id, unrelatedPlugin.id, probePlugin.id],
+      load: { paths: [channelPlugin.dir, unrelatedPlugin.dir, probePlugin.dir] },
+      slots: { memory: "none" },
+    },
+  };
+  const initialRoot = await loadAndActivateRootPluginRegistry({
+    config,
+    onlyPluginIds: [channelPlugin.id, unrelatedPlugin.id],
+    cache: false,
+    runtimeOptions: { allowGatewaySubagentBinding: true },
+  });
+  const owner = createPluginRegistryOwner(initialRoot);
+  const initialChannelRuntime = initialRoot.channels[0]!.resolveChannelRuntime!();
+  const retainedLease = initialChannelRuntime.runtimeContexts.register({
+    channelId: "whatsapp",
+    accountId: "default",
+    capability: "controller",
+    context: { owner: "retained-account-v1" },
+  });
+  try {
+    const reloadedRoot = await loadAndActivateRootPluginRegistry({
+      config,
+      onlyPluginIds: [channelPlugin.id, unrelatedPlugin.id],
+      previousRegistry: initialRoot,
+      replacePluginIds: [unrelatedPlugin.id],
+      cache: false,
+      runtimeOptions: { allowGatewaySubagentBinding: true },
+    });
+    owner.publish(reloadedRoot);
+    expect(
+      getPluginRegistryRuntime(reloadedRoot)!.channel.runtimeContexts.get({
+        channelId: "whatsapp",
+        accountId: "default",
+        capability: "controller",
+      }),
+    ).toBeUndefined();
+
+    const prepared = withPluginRuntimeRegistryScope(reloadedRoot, () =>
+      loadPluginRegistryHandle({
+        config,
+        onlyPluginIds: [probePlugin.id],
+        cache: false,
+        runtimeOptions: { allowGatewaySubagentBinding: true },
+      }),
+    );
+    const tool = prepared.tools[0]?.factory({ config });
+    if (!tool || Array.isArray(tool)) {
+      throw new Error("expected reload context probe tool");
+    }
+    expect(await tool.execute("probe", {})).toMatchObject({
+      details: { retained: { owner: "retained-account-v1" } },
+    });
+  } finally {
+    retainedLease.dispose();
+    await owner.close();
+  }
+});
+
+it("keys cached plugin loads by explicit channelRuntimeContexts donor callback", async () => {
+  useNoBundledPlugins();
+  const plugin = writePlugin({
+    id: "runtime-context-cache-probe",
+    registration: `api.registerTool({
+      name: "runtime_context_cache_probe",
+      description: "Read explicit runtime contexts",
+      parameters: { type: "object", properties: {} },
+      async execute() {
+        return {
+          content: [],
+          details: {
+            value: api.runtime.channel.runtimeContexts.get({
+              channelId: "whatsapp",
+              accountId: "default",
+              capability: "controller",
+            }),
+          },
+        };
+      },
+    });`,
+  });
+  writeFixtureJson(plugin.dir, "openclaw.plugin.json", {
+    id: plugin.id,
+    configSchema: { type: "object", additionalProperties: false, properties: {} },
+    contracts: { tools: ["runtime_context_cache_probe"] },
+  });
+  const config = pluginFixtureConfig(plugin);
+  const donorA = createChannelRuntimeContextRegistry();
+  donorA.register({
+    channelId: "whatsapp",
+    accountId: "default",
+    capability: "controller",
+    context: { owner: "donor-a" },
+  });
+  const donorB = createChannelRuntimeContextRegistry();
+  donorB.register({
+    channelId: "whatsapp",
+    accountId: "default",
+    capability: "controller",
+    context: { owner: "donor-b" },
+  });
+  const regDonorA = loadPluginRegistryHandle({
+    config,
+    runtimeOptions: { channelRuntimeContextsDonor: () => donorA },
+  });
+  const regDonorB = loadPluginRegistryHandle({
+    config,
+    runtimeOptions: { channelRuntimeContextsDonor: () => donorB },
+  });
+  expect(regDonorB).not.toBe(regDonorA);
+
+  const read = async (reg: ReturnType<typeof loadPluginRegistryHandle>) => {
+    const tool = reg.tools[0]?.factory({ config });
+    if (!tool || Array.isArray(tool)) {
+      throw new Error("expected probe tool");
+    }
+    return await tool.execute("probe", {});
+  };
+  expect(await read(regDonorA)).toMatchObject({ details: { value: { owner: "donor-a" } } });
+  expect(await read(regDonorB)).toMatchObject({ details: { value: { owner: "donor-b" } } });
+});
