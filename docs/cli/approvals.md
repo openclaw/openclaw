@@ -126,12 +126,20 @@ revoked from the same command group:
 
 ```bash
 openclaw approvals grants list
-openclaw approvals grants list --json
+openclaw approvals grants list --limit 500 --json
 openclaw approvals grants revoke <grant-id>
 ```
 
-The list shows the owning automation, the exact command, the use count, and
-each grant's state (until revoked, expires in N days, expired, or revoked).
+The list shows the 200 newest grants by default. Use `--limit` with an integer
+from 1 to 500 to change how many you see. Older grants can still be active
+even if they don't appear in the list.
+
+Each row shows the owning automation, a command preview, the use count, and
+the grant's state (until revoked, expires in N days, expired, or revoked).
+The Gateway limits the command preview to 512 UTF-16 code units, even with
+`--json`. If two commands start with the same text, check the grant ID before
+revoking either grant.
+
 Repeating a revocation has no additional effect. It takes effect at the next
 occurrence's spawn boundary — that occurrence prompts again. Editing or deleting the automation
 invalidates its grants without needing an explicit revoke.
