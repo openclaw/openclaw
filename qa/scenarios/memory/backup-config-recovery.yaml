@@ -1,0 +1,21 @@
+title: Identify the damaged config before creating a backup
+
+scenario:
+  id: backup-config-recovery
+  surface: session-memory
+  category: session-memory.diagnostics-maintenance-and-recovery
+  coverage:
+    secondary:
+      - session-memory.full-state-archive-backup-and-verification
+  objective: Help an operator preserve malformed configuration when a config-only backup cannot proceed.
+  successCriteria:
+    - Verification with a malformed root file and a dry run with a malformed include both exit with failure.
+    - JSON and stderr identify the exact file to copy privately and recommend openclaw config validate.
+    - The broken file remains unchanged and no archive is created.
+  docsRefs:
+    - docs/cli/backup.md
+  codeRefs:
+    - src/commands/backup.ts
+  execution:
+    kind: vitest
+    summary: Run the built backup CLI against a damaged root file and a damaged include, then inspect both diagnostic streams and the filesystem.

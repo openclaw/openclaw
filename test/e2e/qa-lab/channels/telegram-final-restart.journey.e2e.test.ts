@@ -4,11 +4,11 @@ import {
   listenLoopback,
   closeHttpServer,
   respondJson,
-} from "./helpers/gateway-integration-fixtures.js";
-import { createOpenAiResponsesModelConfig } from "./helpers/openai-responses-model-fixture.js";
-import { writeOpenAiResponsesText } from "./helpers/openai-responses-sse.js";
-import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js";
-import { readBody } from "./telegram-http.test-support.js";
+} from "../../../helpers/gateway-integration-fixtures.js";
+import { createOpenAiResponsesModelConfig } from "../../../helpers/openai-responses-model-fixture.js";
+import { writeOpenAiResponsesText } from "../../../helpers/openai-responses-sse.js";
+import { createOpenClawTestInstance } from "../../../helpers/openclaw-test-instance.js";
+import { readBody } from "../../../telegram-http.test-support.js";
 
 it(
   "replays the final Telegram reply once after crashing during an affirmed flood wait",

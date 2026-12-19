@@ -1,0 +1,22 @@
+title: Preserve a one-shot trigger when editing a cron job
+
+scenario:
+  id: cron-edit-trigger-preservation
+  surface: automation
+  category: automation.cron-jobs
+  coverage:
+    secondary:
+      - automation.create-edit-remove-jobs
+      - automation.scheduler-persistence
+  objective: Replace the trigger script on a recurring cron job without clearing its one-shot flag.
+  successCriteria:
+    - The CLI rejects an oversized script before contacting the Gateway.
+    - The scheduler reports SQLite storage in the isolated state directory.
+    - After restart, cron get returns the replacement script with once still true.
+  docsRefs:
+    - docs/cli/cron.md
+  codeRefs:
+    - src/cli/cron-cli/register.cron-edit.ts
+  execution:
+    kind: vitest
+    summary: Add a job with --trigger-once, edit only its script, restart the Gateway and inspect the saved trigger.
