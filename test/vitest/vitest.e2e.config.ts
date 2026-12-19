@@ -1,7 +1,7 @@
 import { defineConfig } from "vitest/config";
-import { BUNDLED_PLUGIN_E2E_TEST_GLOB } from "./vitest.bundled-plugin-paths.ts";
 import baseConfig from "./vitest.config.ts";
 import { RepoE2eSequencer } from "./vitest.e2e.sequencer.ts";
+import { nativeGatewayE2eIncludes } from "./vitest.native-e2e-paths.mjs";
 import { vitestE2eTestGlob } from "./vitest.pattern-file.ts";
 import { resolveRepoRootPath, sharedVitestConfig } from "./vitest.shared.config.ts";
 import { tuiPtyTestFiles } from "./vitest.test-shards.mjs";
@@ -52,13 +52,7 @@ export function createE2EVitestConfig(env: Record<string, string | undefined> = 
           ),
         ),
       ],
-      include: [
-        "test/**/*.e2e.test.ts",
-        "src/**/*.e2e.test.ts",
-        "packages/**/*.e2e.test.ts",
-        "src/gateway/gateway.test.ts",
-        BUNDLED_PLUGIN_E2E_TEST_GLOB,
-      ],
+      include: nativeGatewayE2eIncludes,
       exclude,
     },
   });

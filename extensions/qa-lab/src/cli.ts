@@ -373,6 +373,18 @@ export function registerQaLabCli(program: Command) {
       qaCliAction(async (opts) => (await loadQaLabReportRuntime()).runQaParityReportCommand(opts)),
     );
 
+  qa.command("discover")
+    .description("List native E2E files by runner without creating QA scenarios")
+    .option("--e2e", "List native E2E files")
+    .option("--surface <name>", "Filter by path substring")
+    .option("--repo-root <path>", "Source checkout root")
+    .option("--json", "Print JSON instead of runner and path columns", false)
+    .action(
+      qaCliAction(async (opts) =>
+        (await loadQaLabReportRuntime()).runQaNativeDiscoveryCommand(opts),
+      ),
+    );
+
   qa.command("coverage")
     .description("Print the YAML QA coverage inventory")
     .option("--repo-root <path>", "Repository root to target when writing --output")

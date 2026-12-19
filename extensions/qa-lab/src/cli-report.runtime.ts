@@ -1,5 +1,7 @@
+import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import { hasNodeErrorCode } from "openclaw/plugin-sdk/path-existence-runtime";
 import {
   buildQaAgenticParityComparison,
@@ -24,6 +26,7 @@ import {
   QA_FRONTIER_PARITY_BASELINE_LABEL,
   QA_FRONTIER_PARITY_CANDIDATE_LABEL,
 } from "./providers/live-frontier/parity.js";
+import { resolveQaRepoPath } from "./repo-path.js";
 import { readQaScenarioPack } from "./scenario-catalog.js";
 import {
   buildQaScorecardGapReport,
@@ -39,6 +42,31 @@ import {
   buildQaToolCoverageReport,
   renderQaToolCoverageMarkdownReport,
 } from "./tool-coverage-report.js";
+
+export async function runQaNativeDiscoveryCommand(opts: {
+  repoRoot?: string;
+  e2e?: boolean;
+  surface?: string;
+  json?: boolean;
+}) {
+  if (!opts.e2e) {
+    throw new Error("Specify --e2e to discover native E2E tests.");
+  }
+  const script = resolveQaRepoPath(import.meta.dirname, "scripts/qa/discover-native-e2e.mjs");
+  if (!script) {
+    throw new Error("Native E2E discovery is only available from an OpenClaw source checkout.");
+  }
+  const { stdout } = await promisify(execFile)(
+    process.execPath,
+    [
+      script,
+      ...(opts.json ? ["--json"] : []),
+      ...(opts.surface ? ["--surface=" + opts.surface] : []),
+    ],
+    { cwd: path.resolve(opts.repoRoot ?? process.cwd()) },
+  );
+  process.stdout.write(stdout);
+}
 
 export async function runQaParityReportCommand(opts: {
   repoRoot?: string;

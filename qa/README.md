@@ -15,6 +15,19 @@ Key workflow:
 - `qa manual` is the scoped personality and style check after the executable subset is green.
 - `qa coverage` prints the scenario coverage inventory from scenario YAML.
 
+Native E2E files stay with their owning test suites unless they prove a curated
+product journey. Run `pnpm openclaw qa discover --e2e` in a source checkout to list
+current tests by runner. Use `--surface gateway` to filter by path or `--json` to
+consume the inventory. Discovery does not create scenario IDs or select tests in
+smoke, scored, or release profiles. Use the native runner for uncurated tests.
+
+For new QA-owned Vitest journeys, name the test
+`test/e2e/qa-lab/<theme>/<name>.journey.e2e.test.ts` and pair it with
+`qa/scenarios/<theme>/<name>.yaml` using `execution.kind: vitest` and no path.
+The catalog derives the executable from the YAML location; CI checks that the
+paired test has exactly one curated owner. Existing explicit paths still work
+for shared tests and special runners. Use a stable, behavior-named scenario ID.
+
 Operator workflows:
 
 - Use the `openclaw-qa-testing` skill for QA Lab live lanes, Convex credential

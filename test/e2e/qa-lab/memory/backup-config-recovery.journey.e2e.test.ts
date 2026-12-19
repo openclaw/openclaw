@@ -1,8 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { runCliProcessChild } from "../../src/cli/cli-process-child.test-helpers.js";
-import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { runCliProcessChild } from "../../../../src/cli/cli-process-child.test-helpers.js";
+import { useAutoCleanupTempDirTracker } from "../../../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 

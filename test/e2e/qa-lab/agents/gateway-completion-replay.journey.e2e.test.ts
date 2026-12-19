@@ -5,26 +5,26 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   extractCurrentRuntimeContextTexts,
   isInternalRuntimeContextCarrierText,
-} from "../extensions/qa-lab/api.js";
-import { loadSubagentRegistryFromSqlite } from "../src/agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
-import type { OpenClawConfig } from "../src/config/types.openclaw.js";
-import { disconnectGatewayClient } from "../src/gateway/test-helpers.e2e.js";
-import { closeOpenClawStateDatabaseForTest } from "../src/state/openclaw-state-db.js";
-import { writeRestartToolCalls } from "./gateway-restart.test-support.js";
+} from "../../../../extensions/qa-lab/api.js";
+import { loadSubagentRegistryFromSqlite } from "../../../../src/agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
+import type { OpenClawConfig } from "../../../../src/config/types.openclaw.js";
+import { disconnectGatewayClient } from "../../../../src/gateway/test-helpers.e2e.js";
+import { closeOpenClawStateDatabaseForTest } from "../../../../src/state/openclaw-state-db.js";
+import { writeRestartToolCalls } from "../../../gateway-restart.test-support.js";
 import {
   closeHttpServer,
   connectProofClient,
   listenLoopback,
   readRequestText,
   respondJson,
-} from "./helpers/gateway-integration-fixtures.js";
-import { createOpenAiResponsesModelConfig } from "./helpers/openai-responses-model-fixture.js";
-import { writeOpenAiResponsesText } from "./helpers/openai-responses-sse.js";
+} from "../../../helpers/gateway-integration-fixtures.js";
+import { createOpenAiResponsesModelConfig } from "../../../helpers/openai-responses-model-fixture.js";
+import { writeOpenAiResponsesText } from "../../../helpers/openai-responses-sse.js";
 import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
-} from "./helpers/openclaw-test-instance.js";
-import { createDeferred } from "./helpers/promise.js";
+} from "../../../helpers/openclaw-test-instance.js";
+import { createDeferred } from "../../../helpers/promise.js";
 
 const SESSION_KEY = "agent:main:slack:channel:completion-replay";
 const CHILD_TASK = "Produce CHILD_REPLAY_RESULT.";

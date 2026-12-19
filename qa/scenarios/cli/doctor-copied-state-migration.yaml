@@ -1,0 +1,21 @@
+title: Repair copied shared state before Gateway startup
+
+scenario:
+  id: doctor-copied-state-migration
+  surface: cli
+  category: cli.doctor
+  coverage:
+    secondary:
+      - cli.config-migration
+      - session-memory.versioned-state-migrations-and-rollback-guards
+  objective: Start the Gateway on a copy of the historical 2026.6.1-beta.1 shared database after non-interactive Doctor repair.
+  successCriteria:
+    - Doctor exits successfully without reporting a shared state schema migration failure.
+    - The Gateway reaches readiness using the repaired state directory.
+  docsRefs:
+    - docs/cli/doctor.md
+  codeRefs:
+    - src/state/openclaw-state-schema.ts
+  execution:
+    kind: vitest
+    summary: Seed historical SQLite tables and indexes, run doctor --fix in an isolated home and start the Gateway against that same database.

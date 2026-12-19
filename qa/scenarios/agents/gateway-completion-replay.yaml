@@ -1,0 +1,22 @@
+title: Keep a completed child result from repeating requester work
+
+scenario:
+  id: gateway-completion-replay
+  surface: subagents
+  category: agent-runtime.agent-turn-execution
+  coverage:
+    secondary:
+      - agent-runtime.session-restart-recovery
+      - agent-runtime.subagent-turns-delivery
+  objective: Resume a requester after Gateway restart without repeating the tool action caused by a completed child.
+  successCriteria:
+    - The requester writes exactly one effect while the child result settles through fallback.
+    - The persisted delivery record survives restart with no pending requester wake.
+    - A follow-up succeeds without another tool call or a second write.
+  docsRefs:
+    - docs/tools/subagents.md
+  codeRefs:
+    - src/agents/subagents/completion/subagent-completion-delivery.ts
+  execution:
+    kind: vitest
+    summary: Complete a child turn, restart the Gateway and compare the durable delivery record and file contents after a follow-up.
