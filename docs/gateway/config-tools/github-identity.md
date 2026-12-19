@@ -229,11 +229,19 @@ whether this conversation had already published the PR before its first binding
 and preserves that fact through refresh and recovery. Existing bindings retain
 their continuation behavior.
 
-For a source update that must go to a specific PR, pass `pullRequestUrl` to
-`github_publish` from the same publishing checkout (with `workspacePath` when
-needed) or the prepared PR workspace. The URL checks the existing destination;
-it does not select an arbitrary branch or grant write access. An unmatched or
-closed PR does not trigger a replacement.
+To update a specific PR, pass `pullRequestUrl` to `github_publish` from its
+publishing workspace (`workspacePath` when needed). OpenClaw checks the PR and
+publisher's write access, then binds an unbound shared managed worktree.
+The URL selects no arbitrary branch, grants no access, and never creates a
+replacement for an unmatched or closed PR.
+
+Automatic binding of the selected shared publisher's PR also requires its
+publication marker to identify a retained published record for that exact PR and
+publisher, requested by your verified profile or a merged alias. Full operator
+write or linked branch-write access doesn't replace this check. Missing or
+unverifiable records block binding. Explicit `prepare_pr` and already-bound
+workspaces keep their existing rules. Before pushing, OpenClaw checks that the
+accepted workspace includes the PR's current head.
 
 To import your own existing PR into a local conversation, use `github_publish` with
 `action: "prepare_pr"` and `pullRequestUrl`. This action is offered only in

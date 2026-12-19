@@ -12,6 +12,7 @@ import { syncCanonicalGitHubIdentity } from "../state/user-profile-writes.js";
 import {
   createPublicationRepositories,
   createRequesterPublicationFixture,
+  holdWorkerTurn,
   readPublicationWorktreeState,
   useRealSessionReads,
 } from "./github-publication-requester.test-support.js";
@@ -262,6 +263,21 @@ async function fixture(fork = false, linked = true, maintainer = false, sameBran
   };
 }
 
+async function queueNamedWorkerPublication() {
+  const f = await fixture(false, true, false, true);
+  await f.unbind();
+  await useRealSessionReads();
+  await f.local.git("reset", "--hard", f.pr.base.sha);
+  const before = await readPublicationWorktreeState(f.local);
+  const claim = await holdWorkerTurn(f);
+  const requested = await f.coordinator.requestForSessionV2({
+    ...f.request("named-worker", f.guest),
+    pullRequestUrl: f.pr.html_url,
+    expectedRunId: claim.runId,
+  });
+  return { ...f, before, claim, requested };
+}
+
 describe("shared publication to a prepared original PR", () => {
   installGitHubPublicationTestHarness({
     creatorEmail: "publication-guest@example.test",
@@ -345,6 +361,59 @@ describe("shared publication to a prepared original PR", () => {
         "Original contribution",
       );
       expect(f.pushes).not.toEqual([]);
+      expect(f.mutations).toEqual([]);
+    },
+  );
+
+  it("queues a named worker PR before its source reaches the Gateway", async () => {
+    const f = await queueNamedWorkerPublication();
+    expect(f.requested.status).toBe("requested");
+    expect(f.readReceipt(f.requested.requestId)).toMatchObject({
+      claim_id: f.claim.claimId,
+      branch: f.pr.head.ref,
+    });
+    expect(await readPublicationWorktreeState(f.local)).toEqual(f.before);
+    await f.coordinator.resumeSessionRequests();
+    expect(await f.coordinator.readAsync(f.requested.requestId)).toMatchObject({
+      status: "requested",
+    });
+    expect(f.pushes).toEqual([]);
+    expect(f.mutations).toEqual([]);
+  });
+
+  it.each([true, false])(
+    "publishes a queued named worker PR only when accepted source includes its head: %s",
+    async (includesHead) => {
+      const f = await queueNamedWorkerPublication();
+      await f.placements.markWorkspaceResultPending(f.claim);
+      if (includesHead) {
+        await f.local.git("reset", "--hard", f.originalHead);
+      }
+      await f.coordinator.prepareClaimWorkspace(f.claim);
+      await f.placements.acceptWorkspaceResult(f.claim);
+      await f.coordinator.deferOrphanedRequestsAsync();
+      await f.coordinator.resumeSessionRequests();
+      expect(await f.coordinator.readAsync(f.requested.requestId)).toMatchObject({
+        status: "requested",
+      });
+      expect(f.pushes).toEqual([]);
+      await f.placements.completeWorkspaceResultAndReleaseTurn(f.claim);
+      await f.coordinator.deferOrphanedRequestsAsync();
+      await f.coordinator.resumeSessionRequests();
+      const result = await f.coordinator.readAsync(f.requested.requestId);
+      if (includesHead) {
+        f.expectPublished(result);
+        expect(f.pushes).not.toEqual([]);
+        expect(await f.local.git("merge-base", f.originalHead, f.pr.head.sha)).toBe(f.originalHead);
+      } else {
+        expect(result).toMatchObject({
+          status: "failed",
+          code: "push_rejected",
+          nextAction: expect.stringContaining("doesn’t include the pull request’s current commit"),
+        });
+        expect(f.pushes).toEqual([]);
+        expect(await readPublicationWorktreeState(f.local)).toEqual(f.before);
+      }
       expect(f.mutations).toEqual([]);
     },
   );

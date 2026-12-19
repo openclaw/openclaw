@@ -27,8 +27,6 @@ import {
   prepareGitHubPublicationSession,
 } from "./github-publication-availability.js";
 import { findGitHubPullRequestContributor } from "./github-publication-contributors.js";
-import { GitHubPublicationBranchCheckError } from "./github-publication-failure.js";
-import { runPublicationCommand } from "./github-publication-git-transport.js";
 import { captureOwnGitHubPullRequestReader } from "./github-publication-inspect-reader.js";
 import { createGitHubPublicationJsonReader } from "./github-publication-json-read.js";
 import { assertExistingPullRequestWriteAccess } from "./github-publication-pr-preflight.js";
@@ -336,16 +334,6 @@ export async function bindNamedGitHubPublication(params: {
     )
   ) {
     throw new Error("This workspace belongs to another repository; no PR was bound.");
-  }
-  const ancestry = await runPublicationCommand(
-    ["git", "merge-base", "--is-ancestor", head.commit, "HEAD"],
-    { cwd: owner.worktree.path },
-  );
-  if (ancestry.code !== 0) {
-    throw new GitHubPublicationBranchCheckError(
-      pr.url,
-      ancestry.code === 1 && !ancestry.error ? "not_included" : "inconclusive",
-    );
   }
   assertCurrent();
   inspected.assertCurrent();
