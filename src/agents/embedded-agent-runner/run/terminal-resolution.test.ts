@@ -1203,4 +1203,25 @@ describe("terminal resolution", () => {
       }
     },
   );
+
+  it.each([
+    { kind: "aborted", source: "external" },
+    { kind: "failed", source: "prompt", error: new Error("Provider failed") },
+  ] satisfies NonNullable<Parameters<typeof assistantAttempt>[1]>["terminal"][])(
+    "drops the rejected revise draft when an accepted revise ends in $kind",
+    async (terminal) => {
+      const resolved = await resolveTerminal({
+        assistant: textAssistant("Rejected draft."),
+        finalAssistantRawText: "Rejected draft.",
+        finalAssistantVisibleText: "Rejected draft.",
+        payloadsWithToolMedia: [{ text: "Rejected draft." }],
+        attemptOverrides: {
+          terminal,
+          beforeAgentFinalizeRevisionReason: "Rewrite the answer.",
+        },
+      });
+      expectComplete(resolved);
+      expect(JSON.stringify(resolved.result.payloads ?? [])).not.toContain("Rejected draft.");
+    },
+  );
 });

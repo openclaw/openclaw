@@ -449,10 +449,12 @@ Handlers have a 15s default budget; on timeout, OpenClaw logs the failure and
 keeps decisions from other handlers. With no revision decision, normal
 finalization continues. Multiple `revise` reasons are combined; any `finalize`
 decision overrides revision requests. This hook requires a finalization
-integration: the embedded runner and native hook relay provide it, but the
-Copilot harness does not dispatch it.
+integration: the embedded runner, the native hook relay, and the ACPX harness
+provide it, but the Copilot harness does not dispatch it.
 Codex native `Stop` hooks are relayed into this hook as OpenClaw
 `before_agent_finalize` decisions.
+On ACP (ACPX) turns, a registered `before_agent_finalize` hook holds the
+candidate text until the hook accepts it, so the reply does not stream live.
 
 #### Presentation on an accepted final
 
@@ -470,8 +472,8 @@ if it follows a revision, only its own presentation can accompany that decision.
 Later handlers cannot change an already-forced finalization. Timeout or failure
 does not accept a late handler result.
 
-Support currently covers natural final answers in the embedded runner. It does
-not create an answer for an empty, silent, failed, canceled or incomplete turn,
+Support currently covers natural final answers in the embedded runner and on ACP
+(ACPX) turns. It does not create an answer for an empty, silent, failed, canceled or incomplete turn,
 or decorate explicit tool/approval output. The native Codex relay, Copilot and
 settled-tool finalization do not advertise this capability. Missing support must
 not be treated as successful preparation. The flag describes the finalization

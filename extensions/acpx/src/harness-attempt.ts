@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type {
   AcpPermissionHandler,
   AcpRuntimeOptions,
@@ -26,12 +27,15 @@ import {
   clearActiveEmbeddedRun,
   emitAgentEvent,
   formatErrorMessage,
+  getAgentHarnessHookRunner,
   isSubagentSessionKey,
+  prepareAgentRunTerminalReply,
   resolveBootstrapContextForRun,
   resolveAgentDir,
   resolveAgentHarnessBeforePromptBuildResult,
   resolveCompactionTimeoutMs,
   runAgentEndSideEffectsAsync,
+  runAgentHarnessBeforeAgentFinalizeHook,
   setActiveEmbeddedRun,
   toolPolicy,
   type AgentHarnessAttemptParamsV2,
@@ -116,6 +120,8 @@ const AGY_BACKEND_ERROR = /^([A-Z][A-Z_]*) \(code (\d{3})\): (.+)$/;
 const AGY_VERIFICATION_REQUIRED = "Verification Required";
 const AGY_RETRY_BACKOFF_MS = 2_000;
 const AGY_RETRY_PROMPT = "continue";
+// Native tool kinds that cannot change state; any other or missing kind may have.
+const ACP_READ_ONLY_TOOL_KINDS = new Set(["read", "search", "think", "fetch", "switch_mode"]);
 
 const PART_SEPARATOR = "\n\n";
 const CONTEXT_HEADER = "Conversation context before this turn:\n";
@@ -549,6 +555,8 @@ export async function runAcpHarnessAttempt(params: {
     throw new Error("ACP chat requires its admitted transcript recorder");
   }
   let replaySafe = true;
+  let userQuestionDelivered = false;
+  let userApprovalDelivered = false;
   let staleRetried = false;
   let text = "";
   let publishedLength = 0;
@@ -596,6 +604,7 @@ export async function runAcpHarnessAttempt(params: {
   let lastActivityAtMs = 0;
   let userWaits = 0;
   const runningTools = new Set<string>();
+  const toolKinds = new Map<string | symbol, string | undefined>();
   const awaitUser = async <T>(wait: () => Promise<T>): Promise<T> => {
     userWaits += 1;
     try {
@@ -615,11 +624,14 @@ export async function runAcpHarnessAttempt(params: {
   let handoffRecord: ContextHandoffRecord | undefined;
   let assistant: Extract<AgentMessage, { role: "assistant" }> | undefined;
   let assistantIdempotencyKey: string | undefined;
+  let beforeAgentFinalizeRevisionReason: string | undefined;
+  let finalPresentation: EmbeddedRunAttemptResult["finalPresentation"];
   let contextTokens: number | undefined;
   let contextUsed: number | undefined;
   let attemptUsage: EmbeddedRunAttemptResult["attemptUsage"];
   const toolUpdates = new Map<string | symbol, EmbeddedRunAttemptResult["toolMetas"][number]>();
   let messages: AgentMessage[] = [];
+  const confirmedSteerInputs: Array<{ message: AgentMessage; entryId?: string }> = [];
   let loopback: ToolLoopback | undefined;
   const closeLoopback = () => {
     const owned = loopback;
@@ -746,6 +758,11 @@ export async function runAcpHarnessAttempt(params: {
           if (!steered.hasPersisted()) {
             throw new Error("ACP steered input was not committed to its transcript");
           }
+          const message = steered.getPersistedMessage?.();
+          const entryId = steered.getAdmissionReceipt?.()?.entryId;
+          if (message) {
+            confirmedSteerInputs.push({ message, ...(entryId ? { entryId } : {}) });
+          }
         } catch (error) {
           result = { transcriptCommit: "unconfirmed", errorMessage: formatErrorMessage(error) };
         }
@@ -791,6 +808,16 @@ export async function runAcpHarnessAttempt(params: {
   let activeRegistered = false;
   let activeAttachment: ReturnType<typeof setActiveEmbeddedRun> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const hookRunner = getAgentHarnessHookRunner();
+  const maxRevisionAttempts = input.maxBeforeAgentFinalizeRevisions ?? 0;
+  const finalizeHookRunner =
+    hookRunner?.hasHooks("before_agent_finalize") &&
+    !(
+      maxRevisionAttempts > 0 &&
+      (input.beforeAgentFinalizeRevisionAttempts ?? 0) >= maxRevisionAttempts
+    )
+      ? hookRunner
+      : undefined;
   async function retryStaleHandle<A, T>(
     operation: (arg: A) => Promise<T>,
     arg: A,
@@ -1064,6 +1091,10 @@ export async function runAcpHarnessAttempt(params: {
     if (recorder && (recorder.isBlocked() || !recorder.hasPersisted() || !admission)) {
       throw new Error("ACP input was not admitted to its transcript");
     }
+    // The context above can predate this turn's user message.
+    const admittedInput = entries.some((entry) => entry.id === admission?.entryId)
+      ? undefined
+      : recorder?.getPersistedMessage?.();
     const requestAnchor =
       admission?.entryId ??
       entries.findLast((entry) => entry.type === "message" && entry.message.role === "user")?.id ??
@@ -1494,6 +1525,7 @@ export async function runAcpHarnessAttempt(params: {
     const requestApproval: AcpPermissionHandler = async (request, context) => {
       try {
         assertActive();
+        userApprovalDelivered = true;
         const decision = await resolveAcpPermissionRequest({
           approvals: hostCapabilityApprovals(input.hostCapabilities),
           label: params.label,
@@ -1600,6 +1632,7 @@ export async function runAcpHarnessAttempt(params: {
       onPermissionRequest,
       onElicitation: (request, context) => {
         replaySafe = false;
+        userQuestionDelivered = true;
         return awaitUser(() => elicit(request, context));
       },
       ...(images.length
@@ -1704,12 +1737,15 @@ export async function runAcpHarnessAttempt(params: {
                   SILENT_REPLY_TOKEN.startsWith(candidate.toUpperCase())) ||
                 isSilentReplyText(segmentText);
             }
-            if (!segmentMayBeSilent) {
+            // A reviewed answer is delivered only after the hook accepts it.
+            if (!segmentMayBeSilent && !finalizeHookRunner) {
               await publishText(visibleText());
             }
           }
         } else {
           fallbackBoundary = true;
+          const kindKey = event.toolCallId ?? Symbol("untracked-tool-call");
+          toolKinds.set(kindKey, event.kind ?? toolKinds.get(kindKey));
           if (event.toolCallId) {
             if (event.status === "completed" || event.status === "failed") {
               runningTools.delete(event.toolCallId);
@@ -1810,7 +1846,7 @@ export async function runAcpHarnessAttempt(params: {
     }
     if (!text && sawSilentSegment) {
       text = SILENT_REPLY_TOKEN;
-    } else {
+    } else if (!finalizeHookRunner) {
       await publishText(text);
     }
     if (approvalFailure) {
@@ -1825,6 +1861,8 @@ export async function runAcpHarnessAttempt(params: {
       const message = `${params.label} could not complete this turn because permission was not granted.`;
       throw new AgentHarnessPreflightError(message, { userMessage: message });
     }
+    // Only the agent's own answer is reviewed, never the failed-tool notice below.
+    const answer = text;
     if (
       (emptyReply ||
         (text === SILENT_REPLY_TOKEN &&
@@ -1972,26 +2010,126 @@ export async function runAcpHarnessAttempt(params: {
       }
       return written.result;
     };
+    const toolMessages: AgentMessage[] = [];
     for (const { message, idempotencyKey } of toolCalls.transcript(
       { api: input.model.api, provider: input.provider, modelId: input.modelId },
       requestId,
     )) {
-      await append(message, idempotencyKey, "tool");
+      toolMessages.push((await append(message, idempotencyKey, "tool")).message);
     }
-    const written = await append(
-      handoffRecord ? withContextHandoff(assistant, handoffRecord) : assistant,
-      assistantItemId,
-      "assistant",
-    );
-    assistant = written.message;
-    assistantIdempotencyKey = assistantItemId;
-    terminalAnchor = written.anchor;
-    messages = (
-      await SessionManager.openModelContextAsync(transcript, {
-        cwd: input.workspaceDir,
-        through: terminalAnchor,
-      })
-    ).buildSessionContext().messages;
+    if (
+      finalizeHookRunner &&
+      !cancelled &&
+      answer.trim() &&
+      !toolFacts?.didDeliverSourceReplyViaMessageTool &&
+      prepareAgentRunTerminalReply({ rawText: answer }).terminalReply.disposition !== "silent"
+    ) {
+      const seenInputEntryIds = new Set(entries.map((entry) => entry.id));
+      const seenInputKeys = new Set(
+        messages
+          .map((message) => Reflect.get(message, "idempotencyKey"))
+          .filter((key): key is string => typeof key === "string" && key.length > 0),
+      );
+      const settledInputs: AgentMessage[] = [];
+      const addSettledInput = (message: AgentMessage | undefined, entryId?: string) => {
+        if (!message) {
+          return;
+        }
+        const key = Reflect.get(message, "idempotencyKey");
+        const inputKey = typeof key === "string" && key.length > 0 ? key : undefined;
+        if (
+          (entryId && seenInputEntryIds.has(entryId)) ||
+          messages.includes(message) ||
+          settledInputs.includes(message) ||
+          (inputKey && seenInputKeys.has(inputKey))
+        ) {
+          return;
+        }
+        if (entryId) {
+          seenInputEntryIds.add(entryId);
+        }
+        if (inputKey) {
+          seenInputKeys.add(inputKey);
+        }
+        settledInputs.push(message);
+      };
+      addSettledInput(admittedInput, admission?.entryId);
+      for (const { message, entryId } of confirmedSteerInputs) {
+        addSettledInput(message, entryId);
+      }
+      // The hook runner takes no signal, so a Stop ends the wait here and drops the late verdict.
+      const finalizeOutcome = await racePromiseWithAbortSignal(
+        () =>
+          runAgentHarnessBeforeAgentFinalizeHook({
+            event: {
+              runId: input.runId,
+              supportsFinalPresentation: true,
+              sessionId: input.sessionId,
+              sessionKey,
+              provider: input.provider,
+              model: input.modelId,
+              ...(input.workspaceDir ? { cwd: input.workspaceDir } : {}),
+              ...(input.sessionFile ? { transcriptPath: input.sessionFile } : {}),
+              stopHookActive: false,
+              lastAssistantMessage: text,
+              messages: [...messages, ...settledInputs, ...toolMessages, assistant],
+            },
+            ctx: hookContext,
+            hookRunner: finalizeHookRunner,
+          }),
+        signal,
+      );
+      assertActive();
+      // A call that may write is the host's own only if the host ran that tool with those arguments.
+      const hostRuns = [...(toolFacts?.executedToolCalls ?? [])];
+      const ranOutsideHost = [...toolKinds].some(([id, kind]) => {
+        if (ACP_READ_ONLY_TOOL_KINDS.has(kind ?? "")) {
+          return false;
+        }
+        const call =
+          ((kind ?? "other") === "other" || kind === "execute") && typeof id === "string"
+            ? toolCalls.openclawToolCall(id)
+            : undefined;
+        const run = call ? hostRuns.findIndex((ran) => isDeepStrictEqual(ran, call)) : -1;
+        if (run >= 0) {
+          hostRuns.splice(run, 1);
+        }
+        return run < 0;
+      });
+      if (finalizeOutcome.action !== "revise") {
+        finalPresentation = finalizeOutcome.finalPresentation;
+      } else if (
+        // A new pass could repeat a committed effect, so keep this reply instead.
+        !toolFacts?.didSendViaMessagingTool &&
+        !toolFacts?.acceptedSessionSpawns.length &&
+        !toolFacts?.successfulCronAdds &&
+        !toolFacts?.hadPotentialSideEffects &&
+        !ranOutsideHost &&
+        !userQuestionDelivered &&
+        !userApprovalDelivered
+      ) {
+        beforeAgentFinalizeRevisionReason = finalizeOutcome.reason;
+      }
+    }
+    if (!beforeAgentFinalizeRevisionReason) {
+      if (finalizeHookRunner && answer !== SILENT_REPLY_TOKEN) {
+        await publishText(answer);
+      }
+      const written = await append(
+        handoffRecord ? withContextHandoff(assistant, handoffRecord) : assistant,
+        assistantItemId,
+        "assistant",
+      );
+      assistant = written.message;
+      assistantIdempotencyKey = assistantItemId;
+      terminalAnchor = written.anchor;
+      messages = (
+        await SessionManager.openModelContextAsync(transcript, {
+          cwd: input.workspaceDir,
+          through: terminalAnchor,
+        })
+      ).buildSessionContext().messages;
+    }
   } catch (error) {
     failure = error;
     finishSegment();
@@ -2015,7 +2153,12 @@ export async function runAcpHarnessAttempt(params: {
     }
   }
 
-  const { toolCallCount = 0, ...deliveredFacts } = toolFacts ?? {};
+  const {
+    toolCallCount = 0,
+    hadPotentialSideEffects: _,
+    executedToolCalls: _calls,
+    ...deliveredFacts
+  } = toolFacts ?? {};
   const toolMetas = [...toolUpdates.values()];
   const result: EmbeddedRunAttemptResult = {
     terminal: timedOut
@@ -2038,6 +2181,8 @@ export async function runAcpHarnessAttempt(params: {
           }
       : {}),
     messagesSnapshot: messages,
+    ...(beforeAgentFinalizeRevisionReason ? { beforeAgentFinalizeRevisionReason } : {}),
+    ...(finalPresentation ? { finalPresentation } : {}),
     assistantTexts: text ? [text] : [],
     lastAssistant: assistant,
     currentAttemptAssistant: assistant,
@@ -2066,6 +2211,9 @@ export async function runAcpHarnessAttempt(params: {
       activeCount: 0,
     },
   };
+  if (beforeAgentFinalizeRevisionReason) {
+    return result;
+  }
   const terminal = result.terminal;
   const agentEnd = {
     event: {
