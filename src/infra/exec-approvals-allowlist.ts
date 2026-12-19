@@ -713,9 +713,16 @@ function hasIndependentLookup(segment: ExecCommandSegment, context: ExecAllowlis
 }
 
 function changesShellDirectory(segment: ExecCommandSegment): boolean {
-  const [head, ...args] = segment.argv;
-  const command =
-    head === "command" || head === "builtin" ? args.find((arg) => !arg.startsWith("-")) : head;
+  const argv = segment.argv;
+  let index = 0;
+  // `command`/`builtin` stack (e.g. `command builtin cd`), each with optional flags.
+  while (argv[index] === "command" || argv[index] === "builtin") {
+    index += 1;
+    while (argv[index]?.startsWith("-")) {
+      index += 1;
+    }
+  }
+  const command = argv[index];
   return command === "cd" || command === "pushd" || command === "popd";
 }
 
