@@ -1274,6 +1274,10 @@ openclaw-chat-tool-output {
   margin-inline-start: auto;
 }
 
+.chat-permission-card__heading {
+  overflow-wrap: anywhere;
+}
+
 .chat-permission-card__heading svg {
   width: 20px;
   height: 20px;
