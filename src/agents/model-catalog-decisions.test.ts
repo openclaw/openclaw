@@ -91,9 +91,15 @@ function catalogRegistry(run: ProviderPluginCatalog["run"]) {
 it("excludes audio profile availability and observations without hiding chat failures", () => {
   const cfg: OpenClawConfig = {
     tools: {
-      media: { models: [{ provider: "openai", profile: "audio", capabilities: ["audio"] }] },
+      media: {
+        models: [
+          { provider: "openai", profile: "audio", capabilities: ["audio"] },
+          { provider: "example", profile: "example:audio", capabilities: ["audio"] },
+        ],
+      },
     },
   };
+  const modeEntry = model("example", "chat");
   const audioEntry = model("openai", "gpt-5.4");
   const nativeEntry = model("openai", "gpt-5.5");
   const store = authStore({
@@ -103,17 +109,23 @@ it("excludes audio profile availability and observations without hiding chat fai
       keyRef: { source: "env", provider: "default", id: "MISSING_CATALOG_CHAT_KEY" },
     },
     audio: apiKey("openai"),
+    "example:chat": {
+      type: "api_key",
+      provider: "example",
+      keyRef: { source: "env", provider: "default", id: "MISSING_CATALOG_CHAT_KEY" },
+    },
+    "example:audio": apiKey("example"),
   });
   const selectedProfileIds = new Map<string, string>();
   const preparedRuntimeAuthModes = resolveUsableAgentCredentialModes(
     resolveAgentCredentialMapFromStore(store, { config: cfg, selectedProfileIds }),
   );
-  expect(selectedProfileIds.get("openai")).toBe("audio");
+  expect(selectedProfileIds.get("example")).toBe("example:audio");
   store.usageStats = {
     audio: { cooldownUntil: 1, errorCount: 2, failureCounts: { auth: 2 } },
   };
   const originalStore = JSON.stringify(store);
-  const snapshot = catalogSnapshot([audioEntry, nativeEntry], {
+  const snapshot = catalogSnapshot([modeEntry, audioEntry, nativeEntry], {
     providerOutcomes: [
       { provider: "openai", profileId: "audio", status: "auth-rejected" },
       { provider: "openai", profileId: "chat", status: "unavailable" },
@@ -126,7 +138,7 @@ it("excludes audio profile availability and observations without hiding chat fai
     routeResolverFactory: routeResolverFactory(dualRoutes),
   };
   const scoped = decisions({ ...input, preparedRuntimeAuthModes });
-  expect(scoped.evaluateEntry(audioEntry).availability).not.toBe(true);
+  expect(scoped.evaluateEntry(modeEntry).availability).not.toBe(true);
   expect(scoped.evaluateEntry(nativeEntry).availability).not.toBe(true);
   expect(scoped.snapshot.providerOutcomes).toEqual([snapshot.providerOutcomes![1]]);
   const rejected = decisions({ ...input, pinnedProfileId: "audio", profileProvider: "openai" });
