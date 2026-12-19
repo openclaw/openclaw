@@ -1080,10 +1080,26 @@ importers:
         version: link:../../packages/plugin-sdk
 
   extensions/crabbox:
+    dependencies:
+      '@solidjs/web':
+        specifier: 2.0.5
+        version: 2.0.5(solid-js@2.0.5)
+      solid-js:
+        specifier: 2.0.5
+        version: 2.0.5
     devDependencies:
+      '@openclaw/gateway-protocol':
+        specifier: workspace:*
+        version: link:../../packages/gateway-protocol
       '@openclaw/plugin-sdk':
         specifier: workspace:*
         version: link:../../packages/plugin-sdk
+      '@solidjs/compiler':
+        specifier: 2.0.4
+        version: 2.0.4
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
 
   extensions/cua-computer:
     dependencies:

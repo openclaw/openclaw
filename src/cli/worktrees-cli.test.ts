@@ -7,12 +7,16 @@ import { WorktreeRecordNotFoundError } from "../agents/worktrees/errors.js";
 import { ManagedWorktreeService } from "../agents/worktrees/service.js";
 import { makeWorktreeRecord } from "../agents/worktrees/service.test-support.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/config.js";
+import { UnstagedWorkspacePathError } from "../gateway/worker-environments/local-workspace-checkpoint.js";
+import { UnsafeWorkspaceManifestPathError } from "../gateway/worker-environments/workspace-manifest.js";
+import { WorkspaceStageCurrentPathError } from "../gateway/worker-environments/workspace-result-inventory.js";
 import { defaultRuntime } from "../runtime.js";
-import { formatCliFailureLines } from "./failure-output.js";
+import { formatCliFailureLines, formatCliJsonFailure } from "./failure-output.js";
 import { registerWorktreesCli } from "./worktrees-cli.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   resetConfigRuntimeState();
 });
 
@@ -102,6 +106,31 @@ describe("worktrees cli", () => {
       remove.mockResolvedValue({ removed: true });
       await run([...args, "--retry-preserved"]);
       expect(remove).toHaveBeenLastCalledWith(expect.objectContaining({ retryPreserved: true }));
+    },
+  );
+  it.each([false, true])(
+    "shows filename recovery guidance without changing JSON (debug: %s)",
+    async (debug) => {
+      setRuntimeConfigSnapshot({}, {});
+      vi.stubEnv("OPENCLAW_DEBUG", debug ? "1" : "");
+      const manifestError = new UnsafeWorkspaceManifestPathError();
+      const refusal = new UnstagedWorkspacePathError(
+        "refs/openclaw/worker-results/fixture",
+        new WorkspaceStageCurrentPathError(manifestError.message, { cause: manifestError }),
+      );
+      const originalMessage = formatCliJsonFailure(refusal).error.message;
+      vi.spyOn(owner, "remove").mockRejectedValue(refusal);
+      const error = await run(["remove", "worktree-id"]).catch((cause: unknown) => cause);
+      const output = formatCliFailureLines({
+        title: "The CLI command failed.",
+        error,
+        argv: ["node", "openclaw", "worktrees", "remove", "worktree-id"],
+        env: {},
+      }).join("\n");
+      expect(output).toContain("Your pending changes are kept.");
+      expect(output).toContain("Rename the unsupported entry");
+      expect(output).toContain("Learn more: https://docs.openclaw.ai/concepts/managed-worktrees");
+      expect(formatCliJsonFailure(error).error.message).toBe(originalMessage);
     },
   );
   it.each([
