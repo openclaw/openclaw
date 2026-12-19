@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { brotliCompress, constants as zlibConstants } from "node:zlib";
 import { buildSync, transformSync } from "esbuild";
 import { parse, serialize, type DefaultTreeAdapterMap } from "parse5";
+import postcss from "postcss";
 import {
   runnerImport,
   type Plugin,
@@ -59,20 +60,40 @@ function inlineControlUiThemePresentation(html: string, inputs: Set<string>): st
       .filter((name) => name.endsWith(".css"))
       .toSorted()
       .map((name) => path.join(themeDir, name)),
-    path.join(here, "src/styles/theme-colors.css"),
+    path.join(here, "src/styles/base.css"),
   ];
   const css = transformSync(
     styles
       .map((file) => {
         inputs.add(file);
-        return fs.readFileSync(file, "utf8");
+        const source = fs.readFileSync(file, "utf8");
+        if (!file.endsWith("/base.css")) return source;
+        const tokens = postcss.parse(source);
+        tokens.walkDecls((declaration) => {
+          if (!declaration.prop.startsWith("--")) declaration.remove();
+        });
+        tokens.walkRules((rule) => {
+          if (!rule.selector.startsWith(":root") || !rule.nodes.length) rule.remove();
+        });
+        tokens.walkAtRules((rule) => {
+          if (!rule.nodes?.length) rule.remove();
+        });
+        tokens.walkComments((comment) => {
+          comment.remove();
+        });
+        return tokens.toString();
       })
       .join("\n"),
     { loader: "css", minify: true, legalComments: "none" },
   ).code;
   const bundled = buildSync({
     absWorkingDir: here,
-    entryPoints: ["src/app/control-ui-theme-colors.ts"],
+    stdin: {
+      contents:
+        'export { applyControlUiAccent, clearControlUiThemeColors, syncControlUiThemeLinks } from "./src/app/control-ui-presentation.ts";',
+      resolveDir: here,
+      loader: "ts",
+    },
     bundle: true,
     write: false,
     metafile: true,
@@ -84,7 +105,7 @@ function inlineControlUiThemePresentation(html: string, inputs: Set<string>): st
     legalComments: "none",
   });
   for (const file of Object.keys(bundled.metafile.inputs)) {
-    inputs.add(path.resolve(here, file));
+    if (file !== "<stdin>") inputs.add(path.resolve(here, file));
   }
   const source = bundled.outputFiles[0]!.text;
   const cssLiteral = JSON.stringify(css).replaceAll("<", "\\u003c");

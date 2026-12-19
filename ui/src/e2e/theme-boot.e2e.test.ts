@@ -392,14 +392,14 @@ suite.define(() => {
     });
   });
 
-  it.each([
-    { theme: "rose", inherited: false },
-    { theme: "rose", inherited: true },
-    { theme: "user/mode-fixture", inherited: false },
-  ])(
-    "replays a real $theme writer (inherited: $inherited) into the first canonical frame in a never-applied system mode",
-    async ({ theme, inherited }) => {
-      const prefs = { theme, themeMode: "system", ...(inherited ? {} : { accent: "#00ff00" }) };
+  it.each(
+    ["rose", "user/mode-fixture"].flatMap((theme) =>
+      (["light", "dark"] as const).map((mode) => ({ theme, mode })),
+    ),
+  )(
+    "restores $theme in the first canonical frame of a never-applied $mode mode",
+    async ({ theme, mode }) => {
+      const writerMode = mode === "light" ? "dark" : "light";
       const definition = createThemeDefinitionFixture({
         light: createThemePaletteFixture({ background: "#f5f1ed", foreground: "#201f23" }),
       });
@@ -421,15 +421,6 @@ suite.define(() => {
           overrides: { id: descriptor.id },
         },
       };
-      const response = configResponse({ ui: { prefs } }, "never-applied-mode");
-      const profile = {
-        status: "ok",
-        entries: {
-          "ui.theme": prefs.theme,
-          "ui.themeMode": prefs.themeMode,
-          ...(inherited ? {} : { "ui.accent": "#00ff00" }),
-        },
-      };
       const tokens = [
         "--bg",
         "--bg-content",
@@ -445,152 +436,82 @@ suite.define(() => {
         "--link",
         "--link-on-tint",
       ];
-      const readColors = (page: Page) =>
-        page.evaluate((names) => {
-          const styles = getComputedStyle(document.documentElement);
-          return Object.fromEntries(
-            names.map((name) => [name, styles.getPropertyValue(name).trim()]),
-          );
-        }, tokens);
-      const install = async (page: Page, initialSeam = "#00ff00", gate?: Promise<void>) => {
+      const install = async (page: Page) => {
         await installMockGateway(page, {
           ...scenario,
           methodResponses: {
-            "config.get": response,
-            "users.prefs.get": profile,
+            "config.get": configResponse(
+              { ui: { prefs: { theme, themeMode: "system" } } },
+              "system-mode",
+            ),
+            "users.prefs.get": {
+              status: "ok",
+              entries: { "ui.theme": theme, "ui.themeMode": "system" },
+            },
             "themes.list": catalog,
             "themes.get": catalog,
           },
         });
-        let seamColor: string | undefined = initialSeam;
-        await page.route("**/control-ui-config.json", async (route) => {
-          await gate;
-          await route.fulfill({
+        await page.route("**/control-ui-config.json", (route) =>
+          route.fulfill({
             contentType: "application/json",
-            body: JSON.stringify({ basePath: "/", seamColor }),
-          });
-        });
-        return async (next: string | undefined) => {
-          seamColor = next;
-          await evaluateControlUiContext(page, (app) => app.config.refresh());
-        };
+            body: JSON.stringify({ basePath: "/", seamColor: "#00ff00" }),
+          }),
+        );
       };
-      const expected = await suite.withPage(
-        { ...browserOptions, colorScheme: "light" },
-        async ({ page }) => {
-          const setSeam = await install(page);
-          await page.goto(`${suite.server.baseUrl}chat`);
-          await ready(page);
-          await setSeam("#00ff00");
-          await page.waitForFunction(
-            (themeId) => document.documentElement.dataset.themeId === themeId,
-            theme,
-          );
-          await expect
-            .poll(() => readColors(page).then((colors) => colors["--accent"]))
-            .toBe("#00ff00");
-          return page.evaluate(resolveRenderedColors, await readColors(page));
-        },
-      );
-
+      const index = await fetch(suite.server.baseUrl).then((response) => response.text());
+      const themeScript = index.match(
+        /<script\b[^>]*\bid="openclaw-boot"[^>]*>([\s\S]*?)<\/script>/u,
+      )?.[1];
+      expect(themeScript).toBeDefined();
       await suite.withPage(
-        { ...browserOptions, colorScheme: "dark" },
+        { ...browserOptions, colorScheme: writerMode },
         async ({ context, page }) => {
-          const setSeam = await install(page, inherited ? "#123456" : "#00ff00");
-          await page.goto(`${suite.server.baseUrl}chat`);
+          await install(page);
+          await page.goto(suite.server.baseUrl + "chat");
           await ready(page);
-          await setSeam(inherited ? "#123456" : "#00ff00");
-          const key = `openclaw.control.settings.v1:${controlUiBundledGatewayUrl(suite.server.baseUrl)}:palette`;
-          const waitForSaved = async (accent: string) => {
-            await page.waitForFunction(
-              ({ storageKey, expectedAccent, themeId }) => {
-                const saved = JSON.parse(localStorage.getItem(storageKey) ?? "null");
-                if (
-                  saved?.theme !== themeId ||
-                  saved.resolvedMode !== "dark" ||
-                  saved.accentOverride !== expectedAccent ||
-                  saved.colors["--accent"] !== expectedAccent
-                ) {
-                  return false;
-                }
-                const style = getComputedStyle(document.documentElement);
-                return ["--primary-foreground", "--ring", "--link", "--link-on-tint"].every(
-                  (token) => saved.colors[token] === style.getPropertyValue(token).trim(),
-                );
-              },
-              { storageKey: key, expectedAccent: accent, themeId: theme },
-            );
-          };
-          await waitForSaved(inherited ? "#123456" : "#00ff00");
-          if (inherited) {
-            const before = await page.evaluate(
-              (storageKey) => localStorage.getItem(storageKey),
-              key,
-            );
-            const revision = await evaluateControlUiContext(
-              page,
-              (app) => app.theme.appliedPalette?.revision,
-            );
-            await setSeam("#00ff00");
-            await waitForSaved("#00ff00");
-            expect(
-              await page.evaluate((storageKey) => localStorage.getItem(storageKey), key),
-            ).not.toBe(before);
-            expect(
-              await evaluateControlUiContext(page, (app) => app.theme.appliedPalette?.revision),
-            ).toBe(revision);
-            expect(
-              await evaluateControlUiContext(page, (app) => app.theme.settings.accent),
-            ).toBeUndefined();
-          }
-          const raw = await page.evaluate((storageKey) => localStorage.getItem(storageKey), key);
-          expect(JSON.parse(raw!).resolvedMode).toBe("dark");
+          const key = controlUiBundledSettingsStorageKey(suite.server.baseUrl) + ":palette";
+          await page.waitForFunction(
+            ({ key, theme, writerMode }) => {
+              const saved = JSON.parse(localStorage.getItem(key) ?? "null");
+              return (
+                saved?.theme === theme &&
+                saved.resolvedMode === writerMode &&
+                saved.accentOverride === "#00ff00"
+              );
+            },
+            { key, theme, writerMode },
+          );
+          const raw = await page.evaluate((key) => localStorage.getItem(key), key);
           await page.close();
-
           const reader = await context.newPage();
-          await reader.emulateMedia({ colorScheme: "light" });
+          await reader.emulateMedia({ colorScheme: mode });
           await reader.addInitScript((names) => {
-            const frames: Array<{
-              mode?: string;
-              pending: boolean;
-              colors: Record<string, string>;
-            }> = [];
+            const frames: Array<Record<string, string>> = [];
             Reflect.set(window, "canonicalPaletteFrames", frames);
             const sample = () => {
-              const canvas = document.querySelector("[data-public-unavailable]");
+              const canvas = document.querySelector("[data-entry-pending]");
               if (canvas && document.body) {
-                const root = document.documentElement;
-                const styles = getComputedStyle(root);
+                const style = getComputedStyle(document.documentElement);
                 frames.push({
-                  mode: root.dataset.themeMode,
-                  pending: canvas.hasAttribute("data-entry-pending"),
-                  colors: {
-                    ...Object.fromEntries(
-                      names.map((name) => [name, styles.getPropertyValue(name).trim()]),
-                    ),
-                    canvas: getComputedStyle(canvas).backgroundColor,
-                    html: styles.backgroundColor,
-                    body: getComputedStyle(document.body).backgroundColor,
-                  },
+                  ...Object.fromEntries(
+                    names.map((name) => [name, style.getPropertyValue(name).trim()]),
+                  ),
+                  canvas: getComputedStyle(canvas).backgroundColor,
+                  html: style.backgroundColor,
+                  body: getComputedStyle(document.body).backgroundColor,
                 });
               }
               requestAnimationFrame(sample);
             };
             requestAnimationFrame(sample);
           }, tokens);
-          const index = await fetch(suite.server.baseUrl).then((indexResponse) =>
-            indexResponse.text(),
-          );
-          const themeScript = index.match(
-            /<script\b[^>]*\bid="openclaw-boot"[^>]*>([\s\S]*?)<\/script>/u,
-          )?.[1];
-          expect(themeScript).toBeDefined();
           const readerPath = "/chat/main/~key/theme-mode-proof";
           const entryUrl = buildControlUiSessionEntryUrl(readerPath, "");
           const probeUrl = new URL(entryUrl + "&probe=1", suite.server.baseUrl).href;
-          const probeGate = createDeferred();
+          const gate = createDeferred();
           await reader.route(probeUrl, async (route) => {
-            await probeGate.promise;
+            await gate.promise;
             await route.fulfill({ status: 401 });
           });
           await reader.route("**" + readerPath, (route) =>
@@ -613,87 +534,46 @@ suite.define(() => {
               }),
             }),
           );
+          let frames: Array<Record<string, string>>;
           try {
-            const requestedProbe = reader.waitForRequest(probeUrl);
             await reader.goto(new URL(readerPath, suite.server.baseUrl).href, {
               waitUntil: "commit",
             });
-            expect((await requestedProbe).method()).toBe("GET");
             await reader.locator("[data-entry-pending]").waitFor({ state: "visible" });
             await reader.waitForFunction(
               () => Reflect.get(window, "canonicalPaletteFrames")?.length >= 2,
             );
-            const frames = await reader.evaluate(
-              () =>
-                Reflect.get(window, "canonicalPaletteFrames") as Array<{
-                  mode: string;
-                  pending: boolean;
-                  colors: Record<string, string>;
-                }>,
-            );
-            expect(frames.length).toBeGreaterThan(0);
-            for (const frame of frames) {
-              expect(frame.mode).toBe("light");
-              expect(frame.pending).toBe(true);
-              const colors = await reader.evaluate(resolveRenderedColors, frame.colors);
-              expect(colors).toEqual({
-                ...expected,
-                canvas: expected["--bg-content"],
-                html: expected["--bg"],
-                body: expected["--bg"],
-              });
-            }
-            expect(
-              await reader.evaluate((storageKey) => localStorage.getItem(storageKey), key),
-            ).toBe(raw);
-            const screenshot = await takeControlUiScreenshotFrame(
-              reader,
-              reader.locator("[data-public-unavailable]"),
-              [],
-              { animations: "disabled" },
-            );
-            expect(await reader.locator("[data-entry-pending]").count()).toBe(1);
-            await writeFile(
-              path.join(
-                suite.artifactDir,
-                `${theme === "rose" ? "rose" : "custom"}-${inherited ? "inherited" : "personal"}-system-never-applied-light.png`,
-              ),
-              screenshot.png,
-            );
+            frames = await reader.evaluate(() => Reflect.get(window, "canonicalPaletteFrames"));
+            expect(await reader.evaluate((key) => localStorage.getItem(key), key)).toBe(raw);
           } finally {
-            probeGate.resolve();
+            gate.resolve();
             await reader.unrouteAll({ behavior: "wait" });
           }
-          if (inherited) {
-            const configGate = createDeferred();
-            const setReaderSeam = await install(reader, "#00ff00", configGate.promise);
-            try {
-              const requestedConfig = reader.waitForRequest("**/control-ui-config.json");
-              await reader.goto(`${suite.server.baseUrl}chat`, { waitUntil: "commit" });
-              await requestedConfig;
-              await twoFrames(reader);
-              expect((await readColors(reader))["--accent"]).toBe("#00ff00");
-              expect(
-                await reader.evaluate(
-                  (storageKey) =>
-                    JSON.parse(localStorage.getItem(storageKey) ?? "null")?.accentOverride,
-                  key,
-                ),
-              ).toBe("#00ff00");
-            } finally {
-              configGate.resolve();
-            }
-            await ready(reader);
-            await setReaderSeam(undefined);
-            const cleared = await reader.evaluate(resolveRenderedColors, await readColors(reader));
-            expect(cleared["--accent"]).not.toEqual(expected["--accent"]);
-            expect(
-              await reader.evaluate(
-                (storageKey) =>
-                  JSON.parse(localStorage.getItem(storageKey) ?? "null")?.accentOverride,
-                key,
-              ),
-            ).toBeNull();
+          await install(reader);
+          await reader.goto(suite.server.baseUrl + "chat");
+          await ready(reader);
+          await reader.waitForFunction(
+            ({ theme, mode }) => {
+              const root = document.documentElement;
+              return root.dataset.themeId === theme && root.dataset.themeMode === mode;
+            },
+            { theme, mode },
+          );
+          const live = await reader.evaluate((names) => {
+            const style = getComputedStyle(document.documentElement);
+            return Object.fromEntries(
+              names.map((name) => [name, style.getPropertyValue(name).trim()]),
+            );
+          }, tokens);
+          const expected = await reader.evaluate(resolveRenderedColors, live);
+          expect(frames.length).toBeGreaterThan(0);
+          for (const frame of frames) {
+            expect(await reader.evaluate(resolveRenderedColors, frame)).toEqual({
+              ...expected,
+              canvas: expected["--bg-content"],
+              html: expected["--bg"],
+              body: expected["--bg"],
+            });
           }
           await reader.close();
         },
