@@ -62,9 +62,14 @@ extension OpenClawChatViewModel {
                 guard let self, generation == self.agentCatalogGeneration,
                       !self.isTransportDetached, !Task.isCancelled
                 else { return }
+                let previousDefault = self.agentCatalog?.defaultId
+                let provisionalDraft = self.provisionalComposerKey
                 self.agentCatalog = catalog
                 self.isLoadingAgents = false
                 self.syncComposerDraftKey()
+                if previousDefault == nil || previousDefault == catalog?.defaultId {
+                    self.rekeyRejectedVideoTiles(from: provisionalDraft)
+                }
             }
         } catch {
             guard generation == self.agentCatalogGeneration,
