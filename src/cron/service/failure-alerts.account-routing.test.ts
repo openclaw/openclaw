@@ -319,12 +319,13 @@ it("routes required delivery failure outside the failed topic", async () => {
 });
 
 it.each([
-  [42, undefined, false],
-  [43, undefined, true],
-  [42, "other-bot", true],
+  [undefined, 42, undefined, false],
+  [undefined, 43, undefined, true],
+  [undefined, 42, "other-bot", true],
+  [43, 43, undefined, false],
 ] as const)(
-  "compares failure topic %s and account %s before alerting",
-  async (threadId, accountId, alerts) => {
+  "compares primary override %s with failure topic %s and account %s",
+  async (primaryThreadId, threadId, accountId, alerts) => {
     const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
       pluginId: "telegram",
       artifactBasename: "api.ts",
@@ -337,7 +338,7 @@ it.each([
       delivery: {
         ...primaryDelivery,
         to: "-1001234567890:topic:42",
-        threadId: undefined,
+        threadId: primaryThreadId,
         accountId: "default",
       },
       failureAlert: alert,

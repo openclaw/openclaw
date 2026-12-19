@@ -349,17 +349,23 @@ export function deliveryRoutesShareConversation(params: {
   channel: string;
   left: DeliveryRoute;
   right: DeliveryRoute;
+  mode?: "outbound";
 }): boolean | undefined {
   const channel = resolveChannelId(params.channel);
-  const resolve = channel ? getChannelPlugin(channel)?.messaging?.resolveInboundConversation : null;
-  if (!channel || !resolve) {
+  const messaging = channel ? getChannelPlugin(channel)?.messaging : undefined;
+  const resolve = messaging?.resolveInboundConversation;
+  const resolveOutbound = messaging?.resolveOutboundConversation;
+  if (!channel || (!resolve && !resolveOutbound)) {
     return undefined;
   }
   const conversationOf = (to: string, threadId?: string | number) =>
-    resolve({ to, conversationId: to, threadId, isGroup: true });
+    resolve?.({ to, conversationId: to, threadId, isGroup: true });
   const resolveRoute = (route: DeliveryRoute) => {
     const to = normalizeTargetForProvider(channel, route.to) ?? route.to.trim();
     const threadId = route.threadId ?? undefined;
+    if (params.mode === "outbound" && resolveOutbound) {
+      return resolveOutbound({ to, threadId });
+    }
     if (!route.transport || threadId === undefined) {
       return conversationOf(to, threadId);
     }

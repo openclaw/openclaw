@@ -268,6 +268,7 @@ export function resolveFailureAlert(
         primaryAnnounceRoute?.to !== undefined &&
         deliveryRoutesShareConversation({
           channel,
+          mode: "outbound",
           left: { to, threadId, transport: true },
           right: {
             to: primaryAnnounceRoute.to,

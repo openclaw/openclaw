@@ -191,13 +191,32 @@ it.each([
     { to: "-100:topic:462" },
     true,
   ],
-] as const)("Telegram delivery routes: %s", async (_name, left, right, expected) => {
-  const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
-    pluginId: "telegram",
-    artifactBasename: "api.ts",
-  });
-  setActivePluginRegistry(
-    createTestRegistry([{ pluginId: "telegram", plugin: telegramPlugin, source: "test" }]),
-  );
-  expect(deliveryRoutesShareConversation({ channel: "telegram", left, right })).toBe(expected);
-});
+  [
+    "outbound explicit thread overrides the encoded forum topic",
+    { to: "-100:topic:462", threadId: "111", transport: true },
+    { to: "-100", threadId: 111, transport: true },
+    true,
+    "outbound",
+  ],
+  [
+    "outbound Direct Messages topic keeps precedence over the explicit thread",
+    { to: "-100123:direct-topic:77", threadId: "111", transport: true },
+    { to: "-100123:direct-topic:77", transport: true },
+    true,
+    "outbound",
+  ],
+] as const)(
+  "Telegram delivery routes: %s",
+  async (_name, left, right, expected, mode?: "outbound") => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "api.ts",
+    });
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "telegram", plugin: telegramPlugin, source: "test" }]),
+    );
+    expect(deliveryRoutesShareConversation({ channel: "telegram", left, right, mode })).toBe(
+      expected,
+    );
+  },
+);

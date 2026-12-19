@@ -462,6 +462,10 @@ export type ChannelMessagingAdapter = {
     conversationId?: string;
     parentConversationId?: string;
   } | null;
+  resolveOutboundConversation?: (params: { to: string; threadId?: string | number }) => {
+    conversationId?: string;
+    parentConversationId?: string;
+  } | null;
   resolveDeliveryTarget?: (params: { conversationId: string; parentConversationId?: string }) => {
     to?: string;
     threadId?: string;

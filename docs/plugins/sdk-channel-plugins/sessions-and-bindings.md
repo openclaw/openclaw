@@ -46,6 +46,14 @@ Owner-derived heartbeat routes pass `deliveryPurpose: "heartbeat-owner"` to this
 resolver. Plugins can use it to resolve missing operator delivery context without
 relaxing destination requirements for other outbound callers.
 
+When outbound topic selection differs from inbound parsing, implement the pure,
+synchronous `messaging.resolveOutboundConversation({ to, threadId })` hook. Return
+the canonical `conversationId` and optional `parentConversationId` using the
+sender's precedence rules. Destination comparisons use this identity to avoid
+sending a failure alert back to its failed destination. Keep network requests and
+authorization checks out of this hook. Receipt comparisons continue using inbound
+conversation identity; channels without the hook retain the existing comparison.
+
 ## Conversation route ownership
 
 Implement `messaging.prepareConversationRouteOwnersAsync(...)` when generic route

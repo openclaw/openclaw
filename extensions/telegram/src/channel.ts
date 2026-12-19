@@ -384,6 +384,10 @@ export const telegramPlugin = createChatChannelPlugin({
       ...telegramDirectMessaging,
       resolveInboundConversation: ({ to, conversationId, threadId }) =>
         resolveTelegramInboundConversation({ to, conversationId, threadId }),
+      resolveOutboundConversation: ({ to, threadId }) =>
+        resolveTelegramInboundConversation({
+          to: formatTelegramDeliveryTarget(to, parseTelegramThreadId(threadId)),
+        }),
       resolveDeliveryTarget: resolveTelegramDeliveryTarget,
       resolveSessionConversation: resolveTelegramSessionConversation,
       resolveSessionTarget: resolveTelegramSessionTarget,
