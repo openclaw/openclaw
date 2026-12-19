@@ -341,6 +341,7 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                     error: attempted.error,
                     deadline: attempted.deadline,
                     ...(attempted.code ? { code: attempted.code } : {}),
+                    ...(attempted.billingInactive ? { billingInactive: true } : {}),
                   }
                 : { error: "memory search unavailable", deadline: false };
             if (!failure.deadline) {
@@ -431,6 +432,7 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
                       agentId,
                       deadline: memory.deadline,
                       code: memory.code,
+                      billingInactive: memory.billingInactive,
                     }),
                 );
               }
@@ -534,6 +536,7 @@ export function createMemorySearchTool(options: MemoryToolOptions) {
               agentId,
               deadline: failed.deadline,
               code: failed.code,
+              billingInactive: failed.billingInactive,
             }),
           );
         } finally {
