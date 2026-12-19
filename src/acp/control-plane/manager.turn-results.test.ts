@@ -390,6 +390,76 @@ describe("AcpSessionManager turn results", () => {
     expect(state.ensureSession).toHaveBeenCalledOnce();
   });
 
+  describe("turn usage", () => {
+    it("reports the tokens recorded for this request, not another turn's", async () => {
+      const { state } = setupPersistentRuntime();
+      state.getStatus.mockResolvedValue({
+        summary: "alive",
+        usage: {
+          perRequest: {
+            earlier: { inputTokens: 900, outputTokens: 90 },
+            "turn-a": { inputTokens: 120, outputTokens: 30, cachedReadTokens: 400 },
+          },
+        },
+      });
+      state.start();
+      const onTurnUsage = vi.fn();
+      await state.run({ requestId: "turn-a", onTurnUsage });
+      expect(onTurnUsage).toHaveBeenCalledOnce();
+      expect(onTurnUsage).toHaveBeenCalledWith({
+        inputTokens: 120,
+        outputTokens: 30,
+        cachedReadTokens: 400,
+      });
+    });
+
+    it("reports nothing when the backend recorded no usage for the request", async () => {
+      const { state } = setupPersistentRuntime();
+      state.getStatus.mockResolvedValue({
+        summary: "alive",
+        usage: { perRequest: { earlier: { inputTokens: 5 } } },
+      });
+      state.start();
+      const onTurnUsage = vi.fn();
+      await state.run({ requestId: "turn-a", onTurnUsage });
+      expect(onTurnUsage).not.toHaveBeenCalled();
+    });
+
+    it("reports nothing for a turn that failed or was cancelled", async () => {
+      for (const result of [
+        { status: "failed" as const, error: runtimeExit },
+        { status: "cancelled" as const },
+      ]) {
+        const { state } = setupPersistentRuntime();
+        state.getStatus.mockResolvedValue({
+          summary: "alive",
+          usage: { perRequest: { "turn-a": { inputTokens: 7 } } },
+        });
+        state.start(() => ({ promptStarted: Promise.resolve(), result: Promise.resolve(result) }));
+        const onTurnUsage = vi.fn();
+        await state.run({ requestId: "turn-a", onTurnUsage }).catch(() => {});
+        expect(onTurnUsage).not.toHaveBeenCalled();
+      }
+    });
+
+    it("finishes the turn when the usage observer throws", async () => {
+      const { state } = setupPersistentRuntime();
+      state.getStatus.mockResolvedValue({
+        summary: "alive",
+        usage: { perRequest: { "turn-a": { inputTokens: 7 } } },
+      });
+      state.start();
+      await expect(
+        state.run({
+          requestId: "turn-a",
+          onTurnUsage: () => {
+            throw new Error("observer unavailable");
+          },
+        }),
+      ).resolves.toBeUndefined();
+    });
+  });
+
   it.each(["authoritative", "legacy"])(
     "does not replay stale ownership after %s submission",
     async (kind) => {

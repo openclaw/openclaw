@@ -4,6 +4,7 @@ import {
   findTranscriptEvent,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { latestRunCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { SessionManager } from "../sessions/session-manager.js";
@@ -123,4 +124,154 @@ it.each(["CLI", "ACP"] as const)("recovers full %s answer after a later turn", a
   expect(found?.event).toMatchObject({
     message: { ...assistantMessage(finalText), __openclaw: { runId } },
   });
+});
+
+it("records the tokens an ACP backend reported for the turn on the assistant row", async () => {
+  const common = await createSession("Refactor the parser");
+  await persistAcpTurnTranscript({
+    ...common,
+    runId: "run-acp-usage",
+    finalText: "Done",
+    terminalOutcome: { reason: "completed", status: "ok" },
+    turnUsage: { inputTokens: 120, outputTokens: 30, cachedReadTokens: 400, cachedWriteTokens: 8 },
+  });
+  const message = SessionManager.open(common).buildSessionContext().messages.at(-1);
+  expect(message).toMatchObject({
+    ...assistantMessage("Done"),
+    provider: "openclaw",
+    model: "acp-runtime",
+    usage: { input: 120, output: 30, cacheRead: 400, cacheWrite: 8, totalTokens: 558 },
+  });
+});
+
+it("trusts the backend's own total over the sum of its parts", async () => {
+  const common = await createSession("Plan the migration");
+  await persistAcpTurnTranscript({
+    ...common,
+    runId: "run-acp-usage-total",
+    finalText: "Planned",
+    terminalOutcome: { reason: "completed", status: "ok" },
+    turnUsage: { inputTokens: 10, outputTokens: 5, totalTokens: 90 },
+  });
+  const message = SessionManager.open(common).buildSessionContext().messages.at(-1);
+  expect(message).toMatchObject({ usage: { input: 10, output: 5, totalTokens: 90 } });
+});
+
+it("keeps an empty usage record when the backend reported none", async () => {
+  const common = await createSession("Check the lockfile");
+  await persistAcpTurnTranscript({
+    ...common,
+    runId: "run-acp-no-usage",
+    finalText: "Checked",
+    terminalOutcome: { reason: "completed", status: "ok" },
+  });
+  const message = SessionManager.open(common).buildSessionContext().messages.at(-1);
+  expect(message).toMatchObject({ usage: { input: 0, output: 0, totalTokens: 0 } });
+});
+
+async function readSnapshot(common: Awaited<ReturnType<typeof createSession>>) {
+  return await readSessionEntryReadOnlyInWorker({
+    agentId: common.agentId,
+    sessionKey: common.sessionKey,
+    storePath: common.storePath,
+  });
+}
+
+it("publishes the ACP turn's tokens to the session entry that session lists read", async () => {
+  const common = await createSession("Refactor the parser");
+  const before = await readSnapshot(common);
+  await persistAcpTurnTranscript({
+    ...common,
+    runId: "run-acp-snapshot",
+    assistantIdempotencyKey: "run-acp-snapshot",
+    finalText: "Done",
+    terminalOutcome: { reason: "completed", status: "ok" },
+    turnUsage: { inputTokens: 120, outputTokens: 30, cachedReadTokens: 400, cachedWriteTokens: 8 },
+  });
+  const after = await readSnapshot(common);
+  expect(after).toMatchObject({
+    inputTokens: 120,
+    outputTokens: 30,
+    cacheRead: 400,
+    cacheWrite: 8,
+  });
+  // Only usage moves: the child's model, context size and run state stay as they were.
+  expect(after?.model).toBe(before?.model);
+  expect(after?.contextTokens).toBe(before?.contextTokens);
+  expect(after?.totalTokens).toBe(before?.totalTokens);
+  expect(after?.abortedLastRun).toBe(before?.abortedLastRun);
+});
+
+it("leaves the session entry's usage alone when the backend reported none", async () => {
+  const common = await createSession("Check the lockfile");
+  await persistAcpTurnTranscript({
+    ...common,
+    runId: "run-acp-snapshot-none",
+    assistantIdempotencyKey: "run-acp-snapshot-none",
+    finalText: "Checked",
+    terminalOutcome: { reason: "completed", status: "ok" },
+  });
+  const after = await readSnapshot(common);
+  expect(after?.inputTokens).toBeUndefined();
+  expect(after?.outputTokens).toBeUndefined();
+});
+
+it("does not let a retried turn overwrite the session entry's usage", async () => {
+  const common = await createSession("Plan the migration");
+  const turn = {
+    ...common,
+    runId: "run-acp-snapshot-retry",
+    assistantIdempotencyKey: "run-acp-snapshot-retry",
+    finalText: "Planned",
+    terminalOutcome: { reason: "completed", status: "ok" } as const,
+  };
+  await persistAcpTurnTranscript({ ...turn, turnUsage: { inputTokens: 10, outputTokens: 5 } });
+  await persistAcpTurnTranscript({ ...turn, turnUsage: { inputTokens: 999, outputTokens: 999 } });
+  expect(await readSnapshot(common)).toMatchObject({ inputTokens: 10, outputTokens: 5 });
+});
+
+it.each([
+  { name: "omitted", reported: {}, cacheRead: undefined, telemetry: { state: "unavailable" } },
+  {
+    name: "an explicit zero",
+    reported: { cachedReadTokens: 0 },
+    cacheRead: 0,
+    telemetry: undefined,
+  },
+])(
+  "tells a cache read that was $name apart in the transcript and the session entry",
+  async ({ reported, cacheRead, telemetry }) => {
+    const common = await createSession("Summarize the changelog");
+    await persistAcpTurnTranscript({
+      ...common,
+      runId: "run-acp-cache",
+      assistantIdempotencyKey: "run-acp-cache",
+      finalText: "Summarized",
+      terminalOutcome: { reason: "completed", status: "ok" },
+      turnUsage: { inputTokens: 120, outputTokens: 30, ...reported },
+    });
+    const message = SessionManager.open(common).buildSessionContext().messages.at(-1);
+    expect((message as { usage: { cacheTelemetry?: unknown } }).usage.cacheTelemetry).toEqual(
+      telemetry,
+    );
+    const entry = await readSnapshot(common);
+    expect(entry).toMatchObject({ inputTokens: 120, outputTokens: 30 });
+    expect(entry?.cacheRead).toBe(cacheRead);
+  },
+);
+
+it("replaces the previous turn's counters when a later turn measured zero", async () => {
+  const common = await createSession("Ping the worker");
+  const persistTurn = (runId: string, inputTokens: number, outputTokens: number) =>
+    persistAcpTurnTranscript({
+      ...common,
+      runId,
+      assistantIdempotencyKey: runId,
+      finalText: "Done",
+      terminalOutcome: { reason: "completed", status: "ok" },
+      turnUsage: { inputTokens, outputTokens, totalTokens: inputTokens + outputTokens },
+    });
+  await persistTurn("run-acp-first", 120, 30);
+  await persistTurn("run-acp-zero", 0, 0);
+  expect(await readSnapshot(common)).toMatchObject({ inputTokens: 0, outputTokens: 0 });
 });

@@ -342,6 +342,7 @@ export async function runManagerTurn(params: {
             let promptAuthoritative: boolean | undefined;
             let cached = params.runtimeHandles.get(params, true);
             let turnTerminal = false;
+            let turnCompletedNormally = false;
             let sawTurnOutput = false;
             let retryFreshHandle: boolean | "current-record" = false;
             let skipPostTurnCleanup = false;
@@ -631,6 +632,7 @@ export async function runManagerTurn(params: {
                 operation?.freezeAbort();
               }
               const cancelled = turnOutcome.terminalStatus === "cancelled";
+              turnCompletedNormally = !cancelled;
               if (!cancelled) {
                 if (cached) {
                   cached.eviction = undefined;
@@ -744,7 +746,7 @@ export async function runManagerTurn(params: {
                   meta &&
                   params.isCurrentActor()
                 ) {
-                  ({ handle, meta } = await params
+                  const reconciled = await params
                     .reconcileRuntimeSessionIdentifiers({
                       ...actor,
                       runtime,
@@ -758,7 +760,22 @@ export async function runManagerTurn(params: {
                           }
                         : {}),
                     })
-                    .catch(cancellationCleanupFailed));
+                    .catch(cancellationCleanupFailed);
+                  ({ handle, meta } = reconciled);
+                  // The status read above is the one a one-shot session gets before it
+                  // closes, so this turn's usage is taken from it rather than a second call.
+                  const turnUsage = turnCompletedNormally
+                    ? reconciled.runtimeStatus?.usage?.perRequest?.[input.requestId]
+                    : undefined;
+                  if (turnUsage) {
+                    try {
+                      input.onTurnUsage?.(turnUsage);
+                    } catch (error) {
+                      logVerbose(
+                        `acp-manager: turn usage observer failed for ${sessionKey}: ${String(error)}`,
+                      );
+                    }
+                  }
                 }
                 if (
                   !retryFreshHandle &&

@@ -2,6 +2,7 @@ import {
   isSessionIdentityPending,
   resolveSessionIdentityFromMeta,
 } from "@openclaw/acp-core/runtime/session-identity";
+import type { AcpRuntimeTurnUsage } from "@openclaw/acp-core/runtime/types";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
@@ -393,6 +394,7 @@ export async function tryDispatchAcpReplyCore(
   };
   let transcriptPromptText = "";
   let turnDispatched = false;
+  let turnUsage: AcpRuntimeTurnUsage | undefined;
   let transcriptPersistenceAttempted = false;
   const persistTranscript = async (finalText: string): Promise<void> => {
     if (transcriptPersistenceAttempted) {
@@ -417,6 +419,7 @@ export async function tryDispatchAcpReplyCore(
       userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
       prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
       assistantIdempotencyKey: existingRunId,
+      ...(turnUsage ? { turnUsage } : {}),
     });
   };
   const finishAbortedAttempt = async (): Promise<AcpDispatchAttemptResult> => {
@@ -711,6 +714,9 @@ export async function tryDispatchAcpReplyCore(
       approvals,
       toolLoopback,
       onLifecycle: recordUnsupportedNativeActionEvidence,
+      onTurnUsage: (usage) => {
+        turnUsage = usage;
+      },
       onEvent: async (event) => {
         auditRuntime.emitAcpRuntimeEvent({
           ...auditContext,

@@ -8,6 +8,7 @@ import type {
   AcpRuntimeSessionMode,
   AcpRuntimeStatus,
   AcpRuntimeTurnAttachment,
+  AcpRuntimeTurnUsage,
 } from "@openclaw/acp-core/runtime/types";
 import type {
   SessionAcpIdentity,
@@ -95,6 +96,12 @@ export type AcpRunTurnInput = {
   onBeforePrompt?: () => Promise<void> | void;
   onLifecycle?: (event: AcpTurnLifecycleEvent) => Promise<void> | void;
   onEvent?: (event: AcpRuntimeEvent) => Promise<void> | void;
+  /**
+   * Called once, after a turn completes normally, with the tokens the backend
+   * reported for this request id. Not called for cancelled or failed turns,
+   * or when the backend reports no usage for the request.
+   */
+  onTurnUsage?: (usage: AcpRuntimeTurnUsage) => void;
 };
 
 type AcpTurnLifecycleEvent = {

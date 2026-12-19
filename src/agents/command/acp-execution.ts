@@ -1,3 +1,4 @@
+import type { AcpRuntimeTurnUsage } from "@openclaw/acp-core/runtime/types";
 import { createAcpTurnApprovals } from "../../acp/turn-approvals.js";
 import { createAcpTurnToolLoopback } from "../../acp/turn-tool-loopback.js";
 import { createLazyAcpElicitationHandler } from "../../auto-reply/reply/acp-elicitation-handler-lazy.js";
@@ -106,6 +107,7 @@ export async function runAcpAgentCommand(params: {
   const visibleTextAccumulator = attemptExecutionRuntime.createAcpVisibleTextAccumulator();
   let stopReason: string | undefined;
   let resultStatus: "completed" | "cancelled" | undefined;
+  let turnUsage: AcpRuntimeTurnUsage | undefined;
   let terminalOutcome: "blocked" | undefined;
   try {
     const {
@@ -222,6 +224,9 @@ export async function runAcpAgentCommand(params: {
       onElicitation,
       approvals,
       toolLoopback,
+      onTurnUsage: (usage) => {
+        turnUsage = usage;
+      },
       onBeforePrompt: async () => {
         const recorder = params.opts.userTurnTranscriptRecorder;
         if (recorder && !recorder.hasPersisted() && !(await recorder.persistApproved())) {
@@ -338,6 +343,7 @@ export async function runAcpAgentCommand(params: {
           }
         : {}),
       finalText: finalTextRaw,
+      ...(turnUsage ? { turnUsage } : {}),
       terminalOutcome: buildAgentRunTerminalOutcomeFromLifecycleEvent({
         phase: "end",
         data: endFields,

@@ -1,9 +1,12 @@
+import type { AcpRuntimeTurnUsage } from "@openclaw/acp-core/runtime/types";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import {
+  patchSessionEntryCore,
   persistSessionTranscriptTurn,
   type TranscriptMessageAppendResult,
 } from "../../config/sessions/session-accessor.js";
+import { projectSessionUsageSnapshot } from "../../config/sessions/session-entry-usage.js";
 import type { PrepareAssistantTranscriptMessage } from "../../config/sessions/transcript-assistant-delivery.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -250,10 +253,44 @@ export function resolveCliTranscriptReplyText(result: EmbeddedAgentRunResult): s
     .join("\n\n");
 }
 
+/**
+ * Tokens the ACP backend reported for one turn, shaped for the assistant row. Cost is left
+ * out on purpose: the row is `openclaw/acp-runtime`, which has no price, so usage reports
+ * count the turn's tokens and list its cost as unknown instead of showing a made-up $0.
+ */
+function resolveAcpTranscriptUsage(
+  usage: AcpRuntimeTurnUsage | undefined,
+): CliTranscriptUsage | undefined {
+  if (!usage) {
+    return undefined;
+  }
+  const {
+    inputTokens: input,
+    outputTokens: output,
+    cachedReadTokens: cacheRead,
+    cachedWriteTokens: cacheWrite,
+    totalTokens,
+  } = usage;
+  const parts = [input, output, cacheRead, cacheWrite];
+  if (totalTokens === undefined && parts.every((count) => count === undefined)) {
+    return undefined;
+  }
+  // A counter the backend omitted stays absent: it is unknown, not a measured zero.
+  return {
+    ...(input !== undefined ? { input } : {}),
+    ...(output !== undefined ? { output } : {}),
+    ...(cacheRead !== undefined ? { cacheRead } : {}),
+    ...(cacheWrite !== undefined ? { cacheWrite } : {}),
+    total: totalTokens ?? parts.reduce<number>((sum, count) => sum + (count ?? 0), 0),
+  };
+}
+
 export async function persistAcpTurnTranscript(
   params: TextTurnTranscriptContext & {
     prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
     userInput?: UserTurnInput;
+    /** Usage the backend reported for this turn; absent when it reported none. */
+    turnUsage?: AcpRuntimeTurnUsage;
     userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
     assistantIdempotencyKey?: string;
     expectedSessionId?: string;
@@ -262,16 +299,64 @@ export async function persistAcpTurnTranscript(
   },
 ): Promise<PersistTextTurnTranscriptResult> {
   const outcome = classifyAgentRunTerminalOutcome(params.terminalOutcome);
-  return await persistTextTurnTranscript({
-    ...params,
+  const { turnUsage, ...transcript } = params;
+  const usage = resolveAcpTranscriptUsage(turnUsage);
+  const result = await persistTextTurnTranscript({
+    ...transcript,
     ...(params.userInput ? { userMessage: buildPersistedUserTurnMessage(params.userInput) } : {}),
     assistant: {
       api: "openai-responses",
       provider: "openclaw",
       model: "acp-runtime",
       stopReason: outcome === "success" ? "stop" : outcome === "failure" ? "error" : "aborted",
+      ...(usage ? { usage } : {}),
     },
   });
+  if (usage && result.kind === "persisted" && result.assistantTranscript?.appended) {
+    await publishAcpSessionUsageSnapshot({ ...params, usage });
+  }
+  return result;
+}
+
+/**
+ * Session lists read the token counters on the session entry, not the transcript, so the same
+ * turn usage goes through the existing snapshot reducer. Only the usage fields change: the
+ * model, context size and run state of the child stay as the ACP turn left them. A turn that was
+ * already recorded (a retry) does not write again, so an older retry cannot overwrite a newer turn.
+ */
+async function publishAcpSessionUsageSnapshot(
+  params: TextTurnTranscriptContext & { usage: CliTranscriptUsage },
+): Promise<void> {
+  if (!params.storePath) {
+    return;
+  }
+  const { input, output, cacheRead, cacheWrite, total } = params.usage;
+  const snapshot = {
+    // The backend reported this turn, so a turn that used nothing still replaces the last one.
+    ...projectSessionUsageSnapshot(
+      { input, output, cacheRead, cacheWrite, total, usageReport: { state: "available" } },
+      undefined,
+    ),
+    // The reducer writes 0 for a missing counter; an omitted one is cleared instead.
+    inputTokens: input,
+    outputTokens: output,
+    cacheRead,
+    cacheWrite,
+  };
+  await patchSessionEntryCore(
+    { agentId: params.sessionAgentId, storePath: params.storePath, sessionKey: params.sessionKey },
+    (currentEntry, context) =>
+      context.existingEntry && currentEntry.sessionId === params.sessionId ? snapshot : null,
+    {
+      workerGuard: {},
+      preserveActivity: true,
+      onCommitted: (committed) => {
+        if (params.sessionStore) {
+          params.sessionStore[params.sessionKey] = committed;
+        }
+      },
+    },
+  );
 }
 
 export async function persistCliTurnTranscript(
