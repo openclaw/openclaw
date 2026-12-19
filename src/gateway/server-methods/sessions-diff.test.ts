@@ -628,6 +628,12 @@ describe("loadSessionDiff", () => {
       ]);
       expect(committed.files[0]?.patch).toContain("+follow-up change");
       expect(committed.files[0]?.patch).not.toContain("+authored change");
+      const nested = path.join(repoRoot, "app");
+      fs.mkdirSync(nested);
+      mockSession(nested, { worktree, sessionRoot: repoRoot, sandbox: "required" });
+      expect(filePaths(await readDiff({ scope: "commit", commit: followUpCommit }))).toEqual([
+        "task.txt",
+      ]);
       mockSession(repoRoot, { worktree, archivedAt: 1 });
       const archived = await readDiff();
       expect(filePaths(archived)).toEqual(["task.txt"]);
@@ -649,7 +655,21 @@ describe("loadSessionDiff", () => {
       await worktreeRegistry.updateRegistryWorktree(process.env, id, { removedAt: 0 });
       await expect(requestDiff({ sessionKey })).rejects.toThrow(removedMessage);
       await worktreeRegistry.updateRegistryWorktree(process.env, id, { removedAt: undefined });
+      const inner = path.join(repoRoot, "package");
+      fs.mkdirSync(inner);
+      initRepo(inner);
+      git(inner, "commit", "--allow-empty", "-qm", "independent");
+      fs.writeFileSync(path.join(inner, "local.txt"), "local\n");
+      mockSession(inner, { worktree, sessionRoot: repoRoot, sandbox: "required" });
+      const independent = await readDiff();
+      expect(independent.root).toBe(inner);
+      expect(independent.baseRef).not.toBe(acceptedBase);
+      expect(filePaths(independent)).toEqual(["local.txt"]);
+      fs.rmSync(inner, { recursive: true });
+      mockSession(repoRoot, { worktree, archivedAt: 1 });
       await withLocalWorkspaceStore({ worktreeId: id }, (store) => store.delete(store.get()!));
+      expect(filePaths(await readDiff())).toEqual(["task.txt", "upstream.txt"]);
+      mockSession(nested, { worktree, sessionRoot: repoRoot, sandbox: "required" });
       expect(filePaths(await readDiff())).toEqual(["task.txt", "upstream.txt"]);
       await worktreeRegistry.deleteRegistryWorktree(process.env, id);
       await expect(requestDiff({ sessionKey })).rejects.toThrow(removedMessage);

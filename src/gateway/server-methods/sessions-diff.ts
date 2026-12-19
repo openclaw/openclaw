@@ -243,6 +243,7 @@ export async function loadSessionDiff(
       const input = {
         cwd,
         workspaceRoot:
+          managedBase?.workspaceRoot ??
           loaded.fileWorkspace.sandboxWorkspace?.hostRoot ??
           (loaded.fileWorkspace.unscopedHostRoot ? undefined : cwd),
         sessionKey: params.sessionKey,

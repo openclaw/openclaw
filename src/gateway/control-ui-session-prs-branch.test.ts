@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -18,8 +19,10 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as worktreeGit from "../agents/worktrees/git.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { createSessionDiffBaselineCaptureClaim } from "../config/sessions/session-diff-baseline-capture.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import { runGitReadOperation } from "../infra/git-read-cache.js";
+import { ensureSessionDiffBaseline } from "../sessions/session-diff-baseline.js";
 import { resetGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import {
   createSessionPullRequestsFixture,
@@ -28,6 +31,9 @@ import {
   routedFetch,
   testGitContext as context,
 } from "./control-ui-session-prs.test-support.js";
+import { loadSessionDiff } from "./server-methods/sessions-diff.js";
+import { seedManagedReview } from "./server-methods/sessions-diff.test-support.js";
+import { loadGatewaySessionEntryReadOnlyAsync } from "./session-utils-store.js";
 
 const { load: loadControlUiSessionPullRequests } = createSessionPullRequestsFixture();
 const branchIdentity = { ...context, branch: "feature" };
@@ -242,6 +248,59 @@ describe("session branch diff stats", () => {
     }));
     expect.soft(await read(nested, "off", "none")).toBeUndefined();
     expect(await read(root, "off", "none")).toEqual(repository);
+    expect.soft(await read(nested, "all", "none")).toBeUndefined();
+    expect(await read(root, "all", "none")).toEqual(repository);
+  });
+
+  it("keeps the managed checkout for a session running in a subdirectory", async () => {
+    await initializeRepo();
+    await trackRemote("main");
+    await connectGithub();
+    const cwd = path.join(root, "app");
+    await fs.mkdir(cwd);
+    const sessionKey = "agent:main:main";
+    const worktree = { id: randomUUID(), branch: "main", repoRoot: root };
+    setRuntimeConfigSnapshot({
+      agents: { defaults: { sandbox: { mode: "all", workspaceAccess: "none" } } },
+    });
+    const target = { agentId: "main", sessionKey };
+    await patchSessionEntryCore(target, () => ({
+      worktree,
+      sessionRoot: root,
+      spawnedCwd: cwd,
+      sessionDiffBaselineCapture: createSessionDiffBaselineCaptureClaim(),
+    }));
+    const { entry, cfg, storePath } = await loadGatewaySessionEntryReadOnlyAsync(sessionKey);
+    if (!entry?.worktree || !storePath) {
+      throw new Error("expected the bound session");
+    }
+    await seedManagedReview(
+      worktree,
+      { sessionKey, sessionId: entry.sessionId },
+      root,
+      await resolveRevision("HEAD"),
+    );
+    await writeFile("before.txt", "earlier\n");
+    const captured = await ensureSessionDiffBaseline({
+      ...target,
+      entry,
+      storePath,
+      cfg,
+      cwd,
+      isNewSession: false,
+    });
+    expect.soft(captured.sessionDiffBaseline?.root).toBe(root);
+    await writeFile("after.txt", "later\n");
+    for (const summaryOnly of [false, true]) {
+      expect.soft(await loadSessionDiff({ sessionKey, summaryOnly })).toMatchObject({
+        root,
+        files: [{ path: "after.txt" }],
+      });
+    }
+    const read = () => loadControlUiSessionPullRequests({ sessionKey });
+    expect.soft((await read()).repository).toEqual({ owner: "openclaw", repo: "openclaw" });
+    await patchSessionEntryCore(target, () => ({ worktree: { ...worktree, branch: "other" } }));
+    await expect(read()).rejects.toThrow(/owner changed/i);
   });
 
   it("recovers the PR repository after a failed checkout probe with unchanged metadata", async () => {

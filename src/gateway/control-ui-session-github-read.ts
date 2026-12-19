@@ -69,11 +69,13 @@ export async function withControlUiSessionGitHubRead<T>(
   }
   const sessionId = session.sessionId;
   return withControlUiSessionPrSource(session.readSource, async (assertSource) => {
-    const assertCurrent = () => {
+    const assertSession = () => {
       assertClient();
       session.assertCurrent?.();
       assertSource();
     };
+    const managed = session.readManaged ? await session.readManaged(assertSession) : undefined;
+    const assertCurrent = managed?.assertCurrent ?? assertSession;
     assertCurrent();
     const repository =
       typeof session.source === "string"
@@ -82,7 +84,7 @@ export async function withControlUiSessionGitHubRead<T>(
               type: "checkout.context",
               input: {
                 root: session.source,
-                workspaceRoot: session.workspaceRoot,
+                workspaceRoot: managed?.workspaceRoot ?? session.workspaceRoot,
                 githubHost: host,
               },
             },

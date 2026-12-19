@@ -60,7 +60,7 @@ async function gitOut(
 async function loadCheckoutRevision(
   location: GitCheckoutLocation,
   discovery?: GitCheckoutDiscovery,
-): Promise<{ root: string; head?: string; branch?: string; objectFormat?: string } | undefined> {
+) {
   const checkout = await readSessionGitCheckout(location, discovery).catch(() => undefined);
   if (!checkout) {
     return undefined;
@@ -350,8 +350,10 @@ export async function collectCheckoutDiff(
     params.worktreeStatus?.root === root && params.worktreeStatus.head === head
       ? params.worktreeStatus
       : undefined;
-  const branchBasePromise = params.baseCommit
-    ? Promise.resolve({ base: params.baseCommit, baseRef: params.baseCommit })
+  const baseCommit =
+    !checkout.workspaceRoot || checkout.workspaceRoot === root ? params.baseCommit : undefined;
+  const branchBasePromise = baseCommit
+    ? Promise.resolve({ base: baseCommit, baseRef: baseCommit })
     : head
       ? resolveSessionDiffBase({ branch, gitOut, head, root })
       : resolveSessionDiffEmptyTree(root, objectFormat);
@@ -492,7 +494,7 @@ export async function collectCheckoutDiff(
     ? await applySessionDiffBaseline({
         baseline: params.baseline,
         checkout,
-        defaultBase: params.baseCommit ? undefined : branchBase,
+        defaultBase: baseCommit ? undefined : branchBase,
         diff,
         scope,
         sessionId: params.sessionId,

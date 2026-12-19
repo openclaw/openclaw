@@ -51,12 +51,18 @@ export async function ensureSessionDiffBaseline(params: {
     captureInFlight,
     captureKey,
     async () => {
+      const workspace = resolveSessionGitWorkspace(params);
+      const managed = workspace?.readManaged ? await workspace.readManaged(() => {}) : undefined;
       let baseline: SessionDiffBaseline | undefined;
       try {
-        const workspace = resolveSessionGitWorkspace(params);
         if (workspace) {
           const { captureSessionDiffBaseline } = await import("./session-diff.js");
-          baseline = await captureSessionDiffBaseline({ ...workspace, sessionId: entry.sessionId });
+          managed?.assertCurrent();
+          baseline = await captureSessionDiffBaseline({
+            cwd: workspace.cwd,
+            workspaceRoot: managed?.workspaceRoot ?? workspace.workspaceRoot,
+            sessionId: entry.sessionId,
+          });
         }
       } catch (error) {
         if (isSessionWorkStartInvalidatedError(error)) {
@@ -67,6 +73,7 @@ export async function ensureSessionDiffBaseline(params: {
         );
       }
 
+      managed?.assertCurrent();
       const persisted = await patchSessionEntryCore(
         { agentId, sessionKey, storePath },
         (current) => {
@@ -77,6 +84,14 @@ export async function ensureSessionDiffBaseline(params: {
           ) {
             return null;
           }
+          if (
+            managed &&
+            (current.worktree?.id !== entry.worktree?.id ||
+              current.worktree?.branch !== entry.worktree?.branch ||
+              current.worktree?.repoRoot !== entry.worktree?.repoRoot)
+          ) {
+            throw new SessionWorkStartInvalidatedError("Session worktree owner changed");
+          }
           return baseline
             ? { sessionDiffBaseline: baseline, sessionDiffBaselineCapture: undefined }
             : {
@@ -86,7 +101,11 @@ export async function ensureSessionDiffBaseline(params: {
                 },
               };
         },
-        { preserveActivity: true, skipMaintenance: true, workerGuard: {} },
+        {
+          preserveActivity: true,
+          skipMaintenance: true,
+          workerGuard: { assertCurrent: managed?.assertCurrent },
+        },
       ).catch((error: unknown) => {
         if (isSessionWorkStartInvalidatedError(error)) {
           throw error;

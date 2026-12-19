@@ -182,6 +182,7 @@ export async function readSessionGitCheckout(
   const { directory, limit } = location;
   const explicit = discovery.hasGitDir ? await probeSessionCheckout(directory) : undefined;
   const bound = explicit?.checkout;
+  const selected = (checkout: typeof bound) => checkout && { ...checkout, workspaceRoot: limit };
   if (
     bound &&
     (!isPathInside(bound.root, directory) || (limit && !isPathInside(limit, bound.root)))
@@ -196,13 +197,13 @@ export async function readSessionGitCheckout(
     const allowMetadataOverride = discovery.hasGitDir && marker === (bound?.root ?? directory);
     const marked = await probeSessionCheckout(marker, marker, allowMetadataOverride);
     if (!marked?.outsideWorktree || discovery.hasGitDir) {
-      return marked?.checkout;
+      return selected(marked?.checkout);
     }
     const nested = (await probeSessionCheckout(marker))?.checkout;
     if (!nested || !isPathInside(marker, nested.root) || !isPathInside(nested.root, directory)) {
       return undefined;
     }
-    return (await probeSessionCheckout(nested.root, marker))?.checkout;
+    return selected((await probeSessionCheckout(nested.root, marker))?.checkout);
   }
   if (explicit?.missingWorktree && !warnedMissingWorktree) {
     warnedMissingWorktree = true;
@@ -210,5 +211,5 @@ export async function readSessionGitCheckout(
       "Git couldn’t identify the session’s worktree from GIT_DIR. Set GIT_WORK_TREE or the repository’s core.worktree to the worktree root that contains the session folder.",
     );
   }
-  return bound;
+  return selected(bound);
 }

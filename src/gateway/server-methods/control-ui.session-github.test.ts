@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from "node:crypto";
+import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
@@ -14,7 +14,7 @@ import {
   type FactoryGitHubProofVerdict,
 } from "../factory-github-proof.js";
 import { handleGatewayRequest } from "../server-methods.js";
-import { git, initRepo } from "./sessions-diff.test-support.js";
+import { git, initRepo, seedManagedReview } from "./sessions-diff.test-support.js";
 
 const host = "engineering.ghe.com";
 const apiBaseUrl = "https://api.engineering.ghe.com";
@@ -69,6 +69,8 @@ it.each([
   "included-origin",
   "rewritten-origin",
   "nested-workspace",
+  "node-workspace",
+  "managed-workspace",
   "admission-denied",
   "foreign-repository",
   "foreign-host",
@@ -95,9 +97,16 @@ it.each([
         setRuntimeConfigSnapshot({
           ...f.cfg,
           agents:
-            scenario === "nested-workspace"
-              ? { defaults: { sandbox: { workspaceAccess: "ro" } } }
-              : f.cfg.agents,
+            scenario === "node-workspace" || scenario === "managed-workspace"
+              ? {
+                  defaults: {
+                    workspace: workspaceDir,
+                    sandbox: { mode: "all", workspaceAccess: "none" },
+                  },
+                }
+              : scenario === "nested-workspace"
+                ? { defaults: { sandbox: { workspaceAccess: "ro" } } }
+                : f.cfg.agents,
           gateway: { ...f.cfg.gateway, github: { host, apiBaseUrl } },
           tools: {
             github: {
@@ -122,7 +131,33 @@ it.each([
         });
         const lifecycleRevision = "synthetic-lifecycle";
         let switchOrigin: (() => void) | undefined;
-        if (scenario === "nested-workspace") {
+        if (scenario === "node-workspace") {
+          switchOrigin = prepareOriginSwitch(workspaceDir, "switched-origin");
+          await f.seed(sessionKey, f.profile.id, {
+            execHost: "node",
+            execNode: "test-node",
+            execCwd: "/node/project",
+            spawnedCwd: undefined,
+            lifecycleRevision,
+          });
+        } else if (scenario === "managed-workspace") {
+          switchOrigin = prepareOriginSwitch(workspaceDir, "switched-origin");
+          const spawnedCwd = path.join(workspaceDir, "nested");
+          mkdirSync(spawnedCwd);
+          const worktree = { id: randomUUID(), repoRoot: workspaceDir, branch: "main" };
+          await f.seed(sessionKey, f.profile.id, {
+            spawnedCwd,
+            lifecycleRevision,
+            worktree,
+            sessionRoot: workspaceDir,
+          });
+          await seedManagedReview(
+            worktree,
+            { sessionKey, sessionId: f.sessionId, lifecycleRevision },
+            workspaceDir,
+            git(workspaceDir, "rev-parse", "HEAD").trim(),
+          );
+        } else if (scenario === "nested-workspace") {
           initRepo(workspaceDir);
           git(workspaceDir, "commit", "--allow-empty", "-qm", "initial");
           git(workspaceDir, "remote", "add", "origin", originUrl);

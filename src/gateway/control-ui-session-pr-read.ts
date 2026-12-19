@@ -4,7 +4,10 @@ import type { SessionGitHubPullRequestBinding } from "../config/sessions/types.j
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GitCheckoutContext } from "../infra/git-read-operations.js";
 import { isIncognitoSessionKey } from "../routing/session-key.js";
-import { resolveSessionGitWorkspace } from "../sessions/session-git-workspace.js";
+import {
+  resolveSessionGitWorkspace,
+  type SessionGitWorkspace,
+} from "../sessions/session-git-workspace.js";
 import { roleScopesAllow } from "../shared/operator-scope-compat.js";
 import { getOrCreateWeakOwnerMap } from "../shared/weak-owner-map.js";
 import { captureAgentDatabaseAdmission } from "../state/agent-database-admission.js";
@@ -77,6 +80,7 @@ export type ControlUiSessionPrTarget = {
   readSource: { agentId: string; path: string };
   source: string | GitCheckoutContext | null;
   workspaceRoot?: string;
+  readManaged?: SessionGitWorkspace["readManaged"];
   githubHost?: string;
   githubPullRequest?: SessionGitHubPullRequestBinding;
   ownGitHubProfileId?: string;
@@ -108,7 +112,7 @@ export function resolveControlUiSessionPrTarget(
     return undefined;
   }
   let source: ControlUiSessionPrTarget["source"];
-  let workspaceRoot: string | undefined;
+  let workspace: SessionGitWorkspace | undefined;
   const githubHost = resolveConfiguredGitHubHost(cfg);
   const binding = options.includeBoundPullRequest ? entry.worktree?.githubPullRequest : undefined;
   if (entry.repositoryWorkspaceId) {
@@ -122,11 +126,10 @@ export function resolveControlUiSessionPrTarget(
         : null;
   } else {
     const { diffCwd } = resolveSessionWorkspaceRoots(cfg, agentId, entry);
-    const workspace = diffCwd
+    workspace = diffCwd
       ? resolveSessionGitWorkspace({ cfg, agentId, sessionKey: canonicalKey, entry, cwd: diffCwd })
       : undefined;
     source = workspace?.cwd ?? null;
-    workspaceRoot = workspace?.workspaceRoot;
   }
   return {
     sessionId: entry.sessionId,
@@ -144,13 +147,17 @@ export function resolveControlUiSessionPrTarget(
       entry.lifecycleRevision,
       entry.repositoryWorkspaceId,
       entry.worktree?.id,
+      entry.worktree?.branch,
+      entry.worktree?.repoRoot,
       binding,
       source,
-      workspaceRoot,
+      workspace?.workspaceRoot,
+      Boolean(workspace?.readManaged),
       githubHost,
     ]),
     source,
-    workspaceRoot,
+    workspaceRoot: workspace?.workspaceRoot,
+    readManaged: workspace?.readManaged,
     githubPullRequest: binding,
     refreshIndex: Boolean(entry.worktree && !entry.repositoryWorkspaceId),
   };

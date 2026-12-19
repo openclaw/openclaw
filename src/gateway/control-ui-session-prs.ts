@@ -554,6 +554,10 @@ async function loadControlUiSessionBranchPullRequests(
       }
     }
     const source = target.source;
+    const managed = target.readManaged
+      ? await target.readManaged(assertCurrent, deps.read.retainReadAuthority)
+      : undefined;
+    const assertCheckout = managed?.assertCurrent ?? assertCurrent;
     recordSessionPrDiagnostic("context-started", target);
     const context =
       typeof source === "string"
@@ -562,7 +566,7 @@ async function loadControlUiSessionBranchPullRequests(
               type: "checkout.context",
               input: {
                 root: source,
-                workspaceRoot: target.workspaceRoot,
+                workspaceRoot: managed?.workspaceRoot ?? target.workspaceRoot,
                 githubHost: target.githubHost,
               },
             },
@@ -570,7 +574,7 @@ async function loadControlUiSessionBranchPullRequests(
           )
         : source;
     recordSessionPrDiagnostic("context-returned", target);
-    assertCurrent();
+    assertCheckout();
     if (!context) {
       branchCache.release(deps.cacheSignal);
       return { pullRequests: [], rateLimited: false };
@@ -591,7 +595,7 @@ async function loadControlUiSessionBranchPullRequests(
       JSON.stringify([target.branchIdentity ?? target.identity, deps.read.sourceIdentity]),
     ).catch(() => null);
     recordSessionPrDiagnostic("branch-cache-returned", target);
-    assertCurrent();
+    assertCheckout();
     if (!result) {
       return {
         pullRequests: [],
@@ -619,7 +623,7 @@ async function loadControlUiSessionBranchPullRequests(
             typeof source === "string" ? source : undefined,
           );
     recordSessionPrDiagnostic("branch-facts-returned", target);
-    assertCurrent();
+    assertCheckout();
     return {
       ...snapshot,
       pullRequests: projection === "publication" ? publicationCandidates : snapshot.pullRequests,

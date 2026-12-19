@@ -6,14 +6,46 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isUnscopedSessionHostWorkspace } from "../gateway/session-workspace-roots.js";
 import type { GitCheckoutLocation } from "../infra/git-read-operations.js";
 
+type ReadManagedWorkspace =
+  typeof import("../gateway/worker-environments/local-workspace-review.js").readLocalWorkspaceReviewBase;
+
+export type SessionGitWorkspace = GitCheckoutLocation & {
+  readManaged?: (
+    assertCurrent: () => void,
+    retainReadAuthority?: (assertOwner: () => void) => void,
+  ) => ReturnType<ReadManagedWorkspace>;
+};
+
 export function resolveSessionGitWorkspace(params: {
   cfg: OpenClawConfig;
   agentId: string;
   sessionKey: string;
-  entry: Partial<InternalSessionEntry>;
+  entry: InternalSessionEntry;
   cwd: string;
-}): GitCheckoutLocation | undefined {
+}): SessionGitWorkspace | undefined {
   const { cfg, agentId, sessionKey, entry, cwd } = params;
+  if (entry.execNode) {
+    return { cwd, workspaceRoot: cwd };
+  }
+  if (entry.worktree?.id) {
+    const { sessionId, worktree, label, displayName, createdAt, updatedAt } = entry;
+    return {
+      cwd,
+      workspaceRoot: cwd,
+      readManaged: async (assertCurrent, retainReadAuthority) => {
+        const { readLocalWorkspaceReviewBase } =
+          await import("../gateway/worker-environments/local-workspace-review.js");
+        return readLocalWorkspaceReviewBase({
+          agentId,
+          sessionKey,
+          cwd,
+          entry: { sessionId, worktree, label, displayName, createdAt, updatedAt },
+          assertCurrent,
+          retainReadAuthority,
+        });
+      },
+    };
+  }
   const sandboxed = isOwnedSessionSandboxed({
     cfg,
     agentId,
@@ -27,9 +59,6 @@ export function resolveSessionGitWorkspace(params: {
   }
   const workspace = normalizeOptionalString(entry.spawnedWorkspaceDir);
   const directory = normalizeOptionalString(entry.spawnedCwd);
-  if (entry.worktree?.id) {
-    return { cwd, workspaceRoot: workspace ?? directory ?? cwd };
-  }
   if (resolveSandboxConfigForAgent(cfg, agentId).workspaceAccess === "none") {
     return undefined;
   }
