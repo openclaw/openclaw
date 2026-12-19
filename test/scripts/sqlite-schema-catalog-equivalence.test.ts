@@ -12,11 +12,12 @@ import { fingerprintSqliteSchemaCatalog } from "../../src/infra/sqlite-schema-fi
 import { extractSqliteTableSchema } from "../../src/infra/sqlite-schema-sql.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../src/state/openclaw-agent-db-contract.js";
 import {
-  AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS,
   AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX,
   getOpenClawAgentMigrationSchema,
 } from "../../src/state/openclaw-agent-schema-history.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../src/state/openclaw-agent-schema.js";
+import { withoutAgentColdCleanupMarks } from "../../src/state/openclaw-agent-session-transcript-archive-schema.js";
+import { withoutAgentOptionalReferencesIndex } from "../../src/state/openclaw-agent-storage-schema.js";
 import { withLegacyWorkspaceBootstrapDeferred } from "../../src/state/openclaw-state-db-schema-v40-lazy-additions.js";
 import { withLegacyWorkerProvisionSource } from "../../src/state/openclaw-state-db-schema-v40-worker-provision-source.js";
 import {
@@ -135,18 +136,28 @@ describe("generated SQLite schema catalogs", () => {
     expect(readSqliteStateCatalog(hash)).toBeDefined();
   });
 
-  it("keeps the pre-cleanup-marks agent catalog readable after a build swap", () => {
-    const hash = "17c181664b539d35b50016dc2b1ffd8ec42a163ca32de3e58728dc7b5f6ca6ff";
-    const preMarks = readGeneratedSqliteFingerprint(AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS);
-    expect(preMarks).toBeDefined();
-    expect(readSqliteAgentFingerprint(hash)?.fingerprint).toBe(preMarks?.fingerprint);
-    expect(readSqliteAgentCatalog(hash)).toEqual(
-      readGeneratedSqliteCatalog(AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS),
-    );
-  });
+  // Continuation (karmaterminal): the fork's v48 and v49 builds shipped without both same-version
+  // additions; no fork build carried the index without the cleanup marks.
+  it.each([
+    [48, "c4271ef24258ea0af60ecb090554a6f2c58b3ac00ae648e0a7273f9ba080341e"],
+    [49, "a335fc03bc5916153a5740ab8efa3015c972982c7abfc797e7ec98e33cb430a9"],
+  ])(
+    "keeps the fork's pre-cleanup v%s agent catalog readable after a build swap",
+    (version, hash) => {
+      const sql = withoutAgentColdCleanupMarks(
+        withoutAgentOptionalReferencesIndex(getOpenClawAgentMigrationSchema(version)),
+      );
+      const preCleanup = readGeneratedSqliteFingerprint(sql);
+      expect(preCleanup).toBeDefined();
+      expect(readSqliteAgentFingerprint(hash)?.fingerprint).toBe(preCleanup?.fingerprint);
+      expect(readSqliteAgentCatalog(hash)).toEqual(readGeneratedSqliteCatalog(sql));
+    },
+  );
 
   it("keeps the pre-cleanup agent catalog readable after a build swap", () => {
-    const hash = "c4271ef24258ea0af60ecb090554a6f2c58b3ac00ae648e0a7273f9ba080341e";
+    // Continuation (karmaterminal): the fork's v50 layout before both additions; upstream's own
+    // pre-cleanup v48 layout hashes to c4271ef2….
+    const hash = "88156a45f09c1523190a19eac684b50fb3cc2328014b670dd4e5f01adb809291";
     const preIndex = readGeneratedSqliteFingerprint(AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX);
     expect(preIndex).toBeDefined();
     expect(readSqliteAgentFingerprint(hash)?.fingerprint).toBe(preIndex?.fingerprint);
