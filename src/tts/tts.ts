@@ -1,16 +1,8 @@
-import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
-import {
-  setSpeechRuntimeAvailabilityGuard,
-  setTtsMachinePrefsPathResolver,
-} from "./runtime-api.js";
+import { setTtsMachinePrefsPathResolver } from "./runtime-api.js";
 import { persistTtsAudioToMediaStore } from "./tts-audio-store.js";
 import { maybeApplyTtsToPayloadCore } from "./tts-payload.js";
 import { getPreparedTtsPreferences } from "./tts-preferences.js";
 import { textToSpeechCore } from "./tts-synthesis.js";
-
-setSpeechRuntimeAvailabilityGuard(() => {
-  assertSecretOwnerAvailable("capability", "tts");
-});
 
 setTtsMachinePrefsPathResolver(() => getPreparedTtsPreferences()?.machinePrefsPath);
 

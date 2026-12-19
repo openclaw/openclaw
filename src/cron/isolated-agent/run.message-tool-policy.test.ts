@@ -1,5 +1,5 @@
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
 import {
   buildDefaultTestCliBackend,
@@ -309,6 +309,63 @@ describe("runCronIsolatedAgentTurn delivery policy", () => {
         error: "webhook delivery has no chat target",
       });
     });
+
+    async function runSpeechAnnouncement(auto: "inbound" | "tagged", text: string) {
+      const destination = { channel: "topicchat", to: "room" };
+      mockAnnounce(destination);
+      h.resolveDeliveryTargetMock.mockResolvedValue(resolvedTarget(destination));
+      const { resolveCronPayloadOutcome } =
+        await vi.importActual<typeof import("./helpers.js")>("./helpers.js");
+      h.resolveCronPayloadOutcomeMock.mockImplementationOnce(resolveCronPayloadOutcome);
+      const final = { text: "Done." };
+      h.runEmbeddedAgentMock.mockResolvedValue({
+        payloads: [{ text }, final],
+        meta: {
+          agentMeta: { usage },
+          terminalReply: { disposition: "visible" },
+          finalAssistantVisibleText: final.text,
+        },
+      });
+      const params = makeParams(makeJob(announce));
+      params.cfg.tts = { auto };
+      await runCronIsolatedAgentTurn(params);
+      return final;
+    }
+
+    it("omits speech-only replies when inbound TTS has no audio to answer", async () => {
+      const final = await runSpeechAnnouncement("inbound", "[[tts:Three orders are due today.]]");
+      dispatch({ deliveryPayloads: [final], summary: final.text });
+    });
+
+    it.each([false, true])(
+      "hides audio-only text when tagged speech is unavailable (media: %s)",
+      async (withMedia) => {
+        const { listActiveDegradedSecretOwners, setActiveDegradedSecretOwners } =
+          await import("../../secrets/runtime-degraded-state.js");
+        const previous = listActiveDegradedSecretOwners();
+        onTestFinished(() => setActiveDegradedSecretOwners(previous));
+        setActiveDegradedSecretOwners([
+          {
+            ownerKind: "capability",
+            ownerId: "tts",
+            state: "unavailable",
+            paths: ["tts.providers.openai.apiKey"],
+            refKeys: ["env:default:MISSING_TTS_KEY"],
+            reason: "secret reference was not found",
+          },
+        ]);
+        const speech = "[[tts:text]]Three orders are due today.[[/tts:text]]";
+        const image = "MEDIA:https://example.com/orders.png";
+        const final = await runSpeechAnnouncement(
+          "tagged",
+          withMedia ? `${speech}\n${image}` : speech,
+        );
+        dispatch({
+          deliveryPayloads: withMedia ? [{ text: image }, final] : [final],
+          summary: final.text,
+        });
+      },
+    );
 
     it("skips cron delivery when output is heartbeat-only", async () => {
       mockAnnounce();

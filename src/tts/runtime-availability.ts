@@ -1,13 +1,8 @@
+import { assertSecretOwnerAvailable } from "../secrets/runtime-degraded-state.js";
 import { assertionSucceeds } from "../shared/assertion.js";
 
-let assertRuntimeAvailable: (() => void) | undefined;
-
-export function setSpeechRuntimeAvailabilityGuard(guard: (() => void) | undefined): void {
-  assertRuntimeAvailable = guard;
-}
-
 export function assertSpeechRuntimeAvailable(): void {
-  assertRuntimeAvailable?.();
+  assertSecretOwnerAvailable("capability", "tts");
 }
 
 export function isSpeechRuntimeAvailable(): boolean {

@@ -182,15 +182,13 @@ export async function shouldAttemptTtsPayload(params: {
   accountId?: string;
 }): Promise<boolean> {
   const sessionAuto = normalizeTtsAutoMode(params.ttsAuto);
-  return sessionAuto
-    ? sessionAuto !== "off"
-    : shouldAttemptConfiguredTtsPayload(params, resolveEffectiveTtsConfig(params.cfg, params));
+  return (sessionAuto ?? (await resolveConfiguredTtsAutoMode(params))) !== "off";
 }
 
-async function shouldAttemptConfiguredTtsPayload(
+async function resolveConfiguredTtsAutoMode(
   params: Parameters<typeof shouldAttemptTtsPayload>[0],
-  raw: TtsConfig,
-): Promise<boolean> {
+  raw = resolveEffectiveTtsConfig(params.cfg, params),
+): Promise<TtsAutoMode> {
   const scopedPrefsPath = (raw as TtsConfig & { prefsPath?: string }).prefsPath;
   const prefsAuto = resolveTtsAutoModeFromPrefs(
     await readTtsPrefsAsync(
@@ -200,19 +198,25 @@ async function shouldAttemptConfiguredTtsPayload(
       ),
     ),
   );
-  return (prefsAuto ?? resolveTtsAutoModeFromPrefs({ tts: raw }) ?? "off") !== "off";
+  return prefsAuto ?? resolveTtsAutoModeFromPrefs({ tts: raw }) ?? "off";
+}
+
+export async function resolveTtsDirectiveAutoMode(
+  params: Parameters<typeof shouldAttemptTtsPayload>[0],
+): Promise<TtsAutoMode> {
+  const sessionAuto = normalizeTtsAutoMode(params.ttsAuto);
+  if (sessionAuto === "off") {
+    return "off";
+  }
+  const raw = resolveEffectiveTtsConfig(params.cfg, params);
+  if (raw.modelOverrides?.enabled === false) {
+    return "off";
+  }
+  return sessionAuto ?? resolveConfiguredTtsAutoMode(params, raw);
 }
 
 export async function shouldCleanTtsDirectiveText(
   params: Parameters<typeof shouldAttemptTtsPayload>[0],
 ): Promise<boolean> {
-  const sessionAuto = normalizeTtsAutoMode(params.ttsAuto);
-  if (sessionAuto === "off") {
-    return false;
-  }
-  const raw = resolveEffectiveTtsConfig(params.cfg, params);
-  return (
-    (sessionAuto !== undefined || (await shouldAttemptConfiguredTtsPayload(params, raw))) &&
-    raw.modelOverrides?.enabled !== false
-  );
+  return (await resolveTtsDirectiveAutoMode(params)) !== "off";
 }

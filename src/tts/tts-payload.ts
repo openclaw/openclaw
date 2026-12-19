@@ -15,6 +15,7 @@ import { parseTtsDirectives, resolveTtsDirectiveFacts } from "./directives.js";
 import { canonicalizeSpeechProviderId, getSpeechProvider } from "./provider-registry.js";
 import { assertSpeechRuntimeAvailable, isSpeechRuntimeAvailable } from "./runtime-availability.js";
 import { isCodeHeavySpeechText, normalizeSpeechText } from "./speech-text.js";
+import { allowsAutomaticTts } from "./tts-auto-mode.js";
 import { summarizeText } from "./tts-core.js";
 import { prepareTtsPreferences, type PreparedTtsPreferences } from "./tts-preferences.js";
 import {
@@ -168,10 +169,13 @@ export async function maybeApplyTtsToPayloadCore(
           text: visibleText.length > 0 ? visibleText : undefined,
         };
 
-  if (!explicitTts && autoMode === "tagged" && !directives.hasDirective) {
-    return nextPayload;
-  }
-  if (!explicitTts && autoMode === "inbound" && params.inboundAudio !== true) {
+  if (
+    !explicitTts &&
+    !allowsAutomaticTts(autoMode, {
+      hasDirective: directives.hasDirective,
+      inboundAudio: params.inboundAudio,
+    })
+  ) {
     return nextPayload;
   }
 

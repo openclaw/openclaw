@@ -8,7 +8,12 @@ import { resolveCronPayloadOutcome } from "./isolated-agent/helpers.js";
 import { resolveCronRunTimeoutOverrideMs } from "./isolated-agent/run-timeout.js";
 
 function finalOutput(payloads: ReplyPayload[], text = "Final report") {
-  return { payloads, finalAssistantVisibleText: text, preferFinalAssistantVisibleText: true };
+  return {
+    payloads,
+    finalAssistantVisibleText: text,
+    preferFinalAssistantVisibleText: true,
+    ttsDirectiveMode: "tagged" as const,
+  };
 }
 
 function expectOutcome(
@@ -195,4 +200,118 @@ it("prefers typed failure signals over denial-token fallback", () => {
 });
 it("preserves explicit payload timeoutSeconds even when it equals the agent default", () => {
   expect(resolveCronRunTimeoutOverrideMs(300)).toBe(300_000);
+});
+
+it.each([
+  "[[tts:text]]Three orders are due today.[[/tts:text]]",
+  "[[tts]]Three orders are due today.[[/tts]]",
+  "MEDIA:https://example.com/orders.png",
+])("keeps %s for delivery before a preferred final message", (directive) => {
+  const payloads = [{ text: `${directive}\n\nDone.` }];
+  expectOutcome(
+    finalOutput([{ text: "Reading back." }, ...payloads], "Done."),
+    { summary: "Done.", outputText: "Done.", synthesizedText: "Done." },
+    payloads,
+  );
+});
+
+it.each([true, false])("omits speech when disabled (separate reply: %s)", (separate) => {
+  const speech = "[[tts:text]]Three orders are due today.[[/tts:text]]";
+  const final = { text: "Done." };
+  const replies = separate ? [{ text: speech }, final] : [{ text: `${speech}\n\n${final.text}` }];
+  expectOutcome(
+    { ...finalOutput(replies, final.text), ttsDirectiveMode: "off" },
+    { summary: final.text },
+    [final],
+  );
+});
+
+it("keeps media without exposing disabled speech from the same reply", () => {
+  const image = "MEDIA:https://example.com/orders.png";
+  const final = { text: "Done." };
+  const report = { text: `[[tts:text]]Private.[[/tts:text]]\n${image}` };
+  expectOutcome(
+    { ...finalOutput([report, final], final.text), ttsDirectiveMode: "off" },
+    { summary: final.text },
+    [{ text: image }, final],
+  );
+});
+
+it.each([true, false])(
+  "follows destination Markdown image extraction (%s)",
+  (extractMarkdownImages) => {
+    const final = { text: "Done." };
+    const report = { text: `![Orders](https://example.com/orders.png)\n\n${final.text}` };
+    expectOutcome(
+      {
+        ...finalOutput([{ text: "Reading back." }, report], final.text),
+        extractMarkdownImages,
+        ttsDirectiveMode: "off",
+      },
+      { summary: final.text },
+      [extractMarkdownImages ? report : final],
+    );
+  },
+);
+
+it("keeps authored speech but omits the recovered exec warning on a default route", () => {
+  const report = { text: "[[tts:text]]Three orders are due today.[[/tts:text]]\n\nDone." };
+  const warning = setReplyPayloadMetadata(
+    { text: "Exec failed", isError: true },
+    { toolErrorWarning: { toolName: "exec" } },
+  );
+  expectOutcome(
+    {
+      payloads: [{ text: "Reading back." }, report, warning],
+      finalAssistantVisibleText: "Done.",
+      ttsDirectiveMode: "tagged",
+    },
+    {
+      summary: "Done.",
+      outputText: "Done.",
+      synthesizedText: "Done.",
+      hasFatalErrorPayload: false,
+    },
+    [report],
+  );
+});
+
+it.each(["[[tts:Three orders are due today.]]", "MEDIA:https://example.com/orders.png"])(
+  "keeps a separate %s and the preferred answer without unrelated progress",
+  (text) => {
+    const directive = { text };
+    const final = { text: "Done." };
+    const payloads = [{ text: "Reading back." }, directive, final];
+    expectOutcome(finalOutput(payloads, final.text), { summary: final.text }, [directive, final]);
+    expect(
+      resolveCronPayloadOutcome({ payloads, finalAssistantVisibleText: final.text })
+        .deliveryPayloads,
+    ).toEqual(payloads);
+  },
+);
+
+it.each([
+  ["Reading back.", "Three orders are due today."],
+  ["`[[tts:example]]`", "Done."],
+  ["Reading back.", "[[tts:Three orders are due today.]]"],
+])("only shortens plain progress on routes that prefer final text (%s)", (before, final) => {
+  const payloads = [{ text: `${before}\n\n${final}` }];
+  expect(resolveCronPayloadOutcome(finalOutput(payloads, final)).deliveryPayloads).toEqual([
+    { text: final },
+  ]);
+  expect(
+    resolveCronPayloadOutcome({ payloads, finalAssistantVisibleText: final }).deliveryPayloads,
+  ).toEqual(payloads);
+});
+
+it("does not restore directives from a recovered warning", () => {
+  const warning = setReplyPayloadMetadata(
+    { text: "Exec failed: [[tts:diagnostic]]", isError: true },
+    { toolErrorWarning: { toolName: "exec" } },
+  );
+  expectOutcome(
+    { payloads: [warning], finalAssistantVisibleText: "Done." },
+    { summary: "Done.", hasFatalErrorPayload: false },
+    [{ text: "Done." }],
+  );
 });

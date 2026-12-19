@@ -9,11 +9,16 @@ import {
 } from "../../agents/agent-terminal-snapshot.js";
 import { isExecLikeToolName } from "../../agents/tool-error-summary.js";
 import {
+  copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
   shouldSuppressReasoningPayload,
   type ReplyPayload,
 } from "../../auto-reply/reply-payload.js";
+import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
+import type { TtsAutoMode } from "../../config/types.tts.js";
+import { extractTtsDirectiveFacts } from "../../tts/directive-facts.js";
+import { allowsAutomaticTts } from "../../tts/tts-auto-mode.js";
 import { truncateUtf16Safe } from "../../utils.js";
 
 type DeliveryPayload = Pick<
@@ -110,6 +115,55 @@ function payloadHasStructuredDeliveryContent(payload: DeliveryPayload | null | u
   );
 }
 
+type CronDirectivePolicy = {
+  ttsDirectiveMode?: TtsAutoMode;
+  extractMarkdownImages?: boolean;
+};
+
+function selectFinalDeliveryPayloads(
+  payloads: DeliveryPayload[],
+  finalPayload: { text: string },
+  policy: CronDirectivePolicy,
+): DeliveryPayload[] {
+  const mode = policy.ttsDirectiveMode ?? "off";
+  const selected: DeliveryPayload[] = [];
+  for (const [index, payload] of payloads.entries()) {
+    const { text } = payload;
+    if (!text) {
+      continue;
+    }
+    const includesFinal = index === payloads.length - 1 && text.endsWith(finalPayload.text);
+    const omitted = includesFinal ? text.slice(0, -finalPayload.text.length) : text;
+    if (!omitted) {
+      continue;
+    }
+    const speech = extractTtsDirectiveFacts(omitted);
+    const media = parseReplyDirectives(speech.cleanedText, {
+      extractMarkdownImages: policy.extractMarkdownImages,
+    });
+    if (
+      media.mediaUrls?.length ||
+      media.mediaFailures?.length ||
+      (speech.facts && allowsAutomaticTts(mode, { hasDirective: true }))
+    ) {
+      // Disabled TTS passes payloads through verbatim, including any hidden speech beside media.
+      selected.push(
+        mode === "off" && speech.facts
+          ? copyReplyPayloadMetadata(payload, {
+              ...payload,
+              text: (speech.cleanedText + (includesFinal ? finalPayload.text : "")).trim(),
+            })
+          : payload,
+      );
+      if (includesFinal) {
+        return selected;
+      }
+    }
+  }
+  selected.push(finalPayload);
+  return selected;
+}
+
 function payloadHasNonTextDeliveryContent(payload: DeliveryPayload): boolean {
   return hasOutboundReplyContent({ ...payload, text: undefined }, { trimText: true });
 }
@@ -159,14 +213,16 @@ export function pickLastCronTextErrorPayload(
   );
 }
 
-export function resolveCronPayloadOutcome(params: {
-  payloads: DeliveryPayload[];
-  runLevelError?: unknown;
-  failureSignal?: CronFailureSignal | undefined;
-  finalAssistantVisibleText?: string | undefined;
-  preferFinalAssistantVisibleText?: boolean;
-  terminalReplyDisposition?: "visible" | "silent" | "empty";
-}): CronPayloadOutcome {
+export function resolveCronPayloadOutcome(
+  params: CronDirectivePolicy & {
+    payloads: DeliveryPayload[];
+    runLevelError?: unknown;
+    failureSignal?: CronFailureSignal | undefined;
+    finalAssistantVisibleText?: string | undefined;
+    preferFinalAssistantVisibleText?: boolean;
+    terminalReplyDisposition?: "visible" | "silent" | "empty";
+  },
+): CronPayloadOutcome {
   const fallbackOutputText = pickLastNonEmptyTextFromPayloads(params.payloads);
   const fallbackSummary = pickSummaryFromOutput(fallbackOutputText);
   const deliveryPayload =
@@ -257,7 +313,7 @@ export function resolveCronPayloadOutcome(params: {
     }
   }
   const resolvedDeliveryPayloads = finalDeliveryPayload
-    ? [finalDeliveryPayload]
+    ? selectFinalDeliveryPayloads(successfulDeliveryPayloads, finalDeliveryPayload, params)
     : selectedDeliveryPayloads.length > 0
       ? selectedDeliveryPayloads
       : synthesizedText

@@ -8,3 +8,13 @@ export function normalizeTtsAutoMode(value: unknown): TtsAutoMode | undefined {
   const parsed = TtsAutoSchema.safeParse(normalizeOptionalLowercaseString(value));
   return parsed.success ? parsed.data : undefined;
 }
+
+export function allowsAutomaticTts(
+  mode: TtsAutoMode,
+  context: { hasDirective: boolean; inboundAudio?: boolean },
+): boolean {
+  if (mode === "inbound") {
+    return context.inboundAudio === true;
+  }
+  return mode === "always" || (mode === "tagged" && context.hasDirective);
+}
