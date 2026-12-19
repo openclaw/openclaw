@@ -1,5 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Page } from "playwright";
 import type { ViteDevServer } from "vite";
 import { expect, it } from "vitest";
@@ -44,13 +46,27 @@ async function startEchoInference() {
         response.writeHead(404).end();
         return;
       }
-      const question = Buffer.concat(chunks)
-        .toString("utf8")
-        .match(/Question [AB]\d/g)
-        ?.at(-1);
-      questions.push(question ?? "unknown");
-      const text = "Answer to " + (question ?? "unknown");
-      const id = "echo-" + questions.length;
+      const input = safeParseJsonRecord(Buffer.concat(chunks).toString("utf8"))?.input;
+      const user = Array.isArray(input)
+        ? asOptionalRecord(input.findLast((item) => asOptionalRecord(item)?.role === "user"))
+        : undefined;
+      const content = user?.content;
+      const userText =
+        typeof content === "string"
+          ? content
+          : Array.isArray(content)
+            ? content
+                .map((part) => asOptionalRecord(part)?.text)
+                .filter((text): text is string => typeof text === "string")
+                .join("")
+            : "";
+      const isTitle = typeof safeParseJsonRecord(userText)?.conversationLabelSource === "string";
+      const question = userText.match(/Question [AB]\d/g)?.at(-1);
+      if (!isTitle) {
+        questions.push(question ?? "unknown");
+      }
+      const text = isTitle ? "Private side question" : "Answer to " + (question ?? "unknown");
+      const id = "echo-" + requests.length;
       const message = {
         type: "message",
         id,
@@ -197,13 +213,18 @@ const suite = createControlUiE2eSuite({
 function sideChat(page: Page) {
   const fork = visibleChats(page).last();
   const text = (value: string) => fork.locator(".chat-thread").getByText(value, { exact: true });
+  const answer = (question: string) =>
+    fork
+      .locator(".chat-group.assistant .chat-text")
+      .getByText("Answer to " + question, { exact: true });
   return {
     text,
+    answer,
     async ask(question: string) {
       const composer = chatInputs(page).last();
       await composer.fill(question);
       await composer.press("Enter");
-      await text("Answer to " + question)
+      await answer(question)
         .waitFor({ timeout: 30_000 })
         .catch((error: unknown) => {
           throw new Error(
@@ -285,8 +306,8 @@ suite.define(() => {
               await page.reload();
               await waitForControlUiGatewayReady(page);
             }
-            await a.text("Answer to Question A1").waitFor();
-            await b.text("Answer to Question B1").waitFor();
+            await a.answer("Question A1").waitFor();
+            await b.answer("Question B1").waitFor();
             for (const [own, other] of [
               [a, "B1"],
               [b, "A1"],
@@ -298,9 +319,9 @@ suite.define(() => {
             await selectChatLayoutAction(visibleChats(bob).last(), "Close pane");
             await expect.poll(() => chatInputs(bob).count()).toBe(1);
             expect(await b.text("Answer to Question B1").count()).toBe(0);
-            await a.text("Answer to Question A1").waitFor();
+            await a.answer("Question A1").waitFor();
             await bob.goto(bobFork);
-            await b.text("Answer to Question B1").waitFor();
+            await b.answer("Question B1").waitFor();
           });
         });
       },

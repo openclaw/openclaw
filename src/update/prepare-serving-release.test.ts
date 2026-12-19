@@ -455,7 +455,7 @@ describe("preparing the selected Git release", () => {
     expect((await getUpdateRunAsync(runId))?.before.version).toBe(servingVersion);
   });
 
-  it("requires consent before preparing an older SHA, with or without restart", async () => {
+  it("requires consent before preparing an older SHA, with or without restart or a channel", async () => {
     const fixture = await selectedRelease();
     const newer = path.join(fixture.prefix, "releases", "newer", "openclaw");
     await fixture.git("worktree", "add", "--detach", newer, fixture.targetSha);
@@ -477,8 +477,13 @@ describe("preparing the selected Git release", () => {
         expect(rejected?.reason).toBe("no-target");
         expect(rejected?.before.version).toBeUndefined();
       }
-      for (const restart of [false, true]) {
-        await runReleaseUpdateCli({ ...options, restart, sha: fixture.servingSha });
+      const routes = [
+        { restart: false },
+        { restart: true },
+        { restart: true, channel: "dev" },
+      ] as const;
+      for (const route of routes) {
+        await runReleaseUpdateCli({ ...options, ...route, sha: fixture.servingSha });
         expect((await listUpdateRunsAsync())[0]).toMatchObject({
           reason: "downgrade-confirmation-required",
           before: { version: targetVersion },
