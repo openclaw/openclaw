@@ -68,6 +68,15 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
   const incomingThreadTs = message.thread_ts;
   let didSetStatus = false;
   let statusWasSet = false;
+  let threadWrites: Promise<void> = Promise.resolve();
+  const serializeThreadWrite = <T>(write: () => Promise<T>): Promise<T> => {
+    const run = threadWrites.then(write);
+    threadWrites = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  };
   let didAddTypingReaction = false;
   const statusReactionsEnabled =
     prepared.ctxPayload.InboundEventKind !== "room_event" &&
@@ -164,12 +173,14 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
           didSetStatus = false;
           const reportFailure = statusWasSet;
           statusWasSet = false;
-          const restored = await ctx.setSlackSessionStatus({
-            channelId: message.channel,
-            threadTs: statusThreadTs,
-            status: "active",
-            eventScope: prepared.eventScope,
-          });
+          const restored = await serializeThreadWrite(() =>
+            ctx.setSlackSessionStatus({
+              channelId: message.channel,
+              threadTs: statusThreadTs,
+              status: "active",
+              eventScope: prepared.eventScope,
+            }),
+          );
           if (reportFailure && !restored) {
             runtime.error?.(
               "Slack session status could not return to active after processing. " +
@@ -247,6 +258,7 @@ export async function createSlackDispatchSetup(prepared: PreparedSlackMessage) {
     statusReactions,
     hasRepliedRef,
     threadStatusGate,
+    serializeThreadWrite,
     replyPlan,
     onModelSelected,
     replyPipeline,
