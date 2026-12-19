@@ -160,6 +160,28 @@ it.each(["committed", "failed", "restored"] as const)(
         }
       }
       await withMaintenance(async () => {
+        if (source === "failed") {
+          expect(resolveSchemaMigrationBackupTables(migration)).toBeUndefined();
+          const preparedDiscovery = prepareAgentDatabaseMigrationDiscovery({
+            env: state.env,
+            configuredAgentDatabaseTargets: [{ agentId: migration.agentId, path: migration.path }],
+          });
+          const prepared = await prepareDoctorDatabaseMigrations(
+            migrationParams(state.env, migrations),
+          );
+          expect(prepared.warnings).toEqual([]);
+          expect(prepared.versionMigrations).toBeUndefined();
+          preparedDiscovery.versionMigrations = prepared.versionMigrations;
+          await expect(
+            migrateLegacyMediaPersistence({ env: state.env, preparedDiscovery }),
+          ).resolves.toMatchObject({
+            changes: [],
+            warnings: [
+              expect.stringContaining("column definitions differ for context_engine_turn_outbox"),
+            ],
+          });
+          return;
+        }
         const prepared = prepareDoctorDatabaseMigrations(migrationParams(state.env, migrations));
         if (source === "committed") {
           expect((await prepared).warnings).toEqual([]);
@@ -167,6 +189,15 @@ it.each(["committed", "failed", "restored"] as const)(
           await expect(prepared).rejects.toThrow(/context_engine_turn_outbox|last_error/);
         }
       });
+      if (source === "failed") {
+        expect(
+          fs
+            .readdirSync(path.dirname(migration.path))
+            .filter((name) => name.includes(".pre-startup-migration-")),
+        ).toEqual([expect.stringMatching(/\.pre-startup-migration-[a-f0-9-]{36}\.bak$/u)]);
+        using database = new DatabaseSync(migration.path, { readOnly: true });
+        expect(database.prepare("PRAGMA user_version").get()?.user_version).toBe(26);
+      }
       if (source === "restored") {
         const archive = fs
           .readdirSync(path.dirname(migration.path))
