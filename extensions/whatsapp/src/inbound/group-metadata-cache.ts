@@ -121,6 +121,26 @@ export function createWhatsAppGroupMetadataCacheOwner(params: GroupMetadataCache
     localCache.delete(jid);
   };
 
+  const readProviderRoster = (jid: string) => {
+    const meta = params.baileysCache && readWhatsAppBaileysCacheEntry(params.baileysCache, jid);
+    return meta?.participants?.length ? meta : undefined;
+  };
+
+  const fetchMetadata = async (jid: string, revision: number) => {
+    const updatedRoster = () =>
+      !closed && revision !== cacheRevision ? readProviderRoster(jid) : undefined;
+    try {
+      const meta = await (params.getCurrentSock() ?? params.sock).groupMetadata(jid);
+      return updatedRoster() ?? meta;
+    } catch (error) {
+      const updated = updatedRoster();
+      if (!updated) {
+        throw error;
+      }
+      return updated;
+    }
+  };
+
   const get = async (jid: string): Promise<LocalGroupMetadataCacheEntry> => {
     if (closed) {
       return { expires: performance.now() + GROUP_META_TTL_MS };
@@ -132,14 +152,8 @@ export function createWhatsAppGroupMetadataCacheOwner(params: GroupMetadataCache
     const revision = cacheRevision;
     try {
       const hydratedEntry = params.baileysCache?.get(jid);
-      const providerMetadata = params.baileysCache
-        ? readWhatsAppBaileysCacheEntry(params.baileysCache, jid)
-        : undefined;
-      const hydratedMetadata = providerMetadata?.participants?.length
-        ? providerMetadata
-        : undefined;
-      const meta =
-        hydratedMetadata ?? (await (params.getCurrentSock() ?? params.sock).groupMetadata(jid));
+      const hydratedMetadata = readProviderRoster(jid);
+      const meta = hydratedMetadata ?? (await fetchMetadata(jid, revision));
       const entry = await summarize(meta);
       if (closed) {
         return { expires: performance.now() + GROUP_META_TTL_MS };
