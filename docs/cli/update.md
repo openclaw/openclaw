@@ -1140,6 +1140,10 @@ launcher and an owned user service's definition is staged with its existing
 arguments, environment, runtime pin, and a definition backup. Staging does not
 start or restart the Gateway. System-owned definitions continue through the
 forwarding entries.
+A sealed default-profile systemd user unit stays unchanged with a warning. A
+sealed named-profile service using the shared package still refuses conversion.
+An effective `ExecStart` pinned directly to a release blocks the update before
+staging; restore the launcher first.
 
 Interactive updates show phase transitions, the current step, and elapsed time.
 The phases match the Control UI: requested, staging, validating, activating,

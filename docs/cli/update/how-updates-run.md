@@ -151,6 +151,10 @@ candidate it never builds. Stop the Gateway through its actual service manager,
 rebuild the checkout, and start the Gateway through that manager before retrying.
 Do not rebuild its installation while the old Gateway is still serving.
 
+A sealed default-profile systemd user definition keeps its existing command.
+This does not bypass refusal of an `ExecStart` pinned to a release or allow
+conversion of a sealed named-profile service using the shared package.
+
 Linux updates also refresh outdated OpenClaw-managed systemd policy when the core
 is already current or `--no-restart` is set. This policy-only refresh confirms
 `daemon-reload` without stopping the Gateway and preserves operator drop-ins.
