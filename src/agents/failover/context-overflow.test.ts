@@ -116,6 +116,10 @@ describe("HTTP 413 request bodies without token wording (#194854)", () => {
     ["nginx HTML", NGINX_413],
     ["serverless gateway", "413 Request Entity Too Large: FUNCTION_PAYLOAD_TOO_LARGE"],
     ["structured JSON", STRUCTURED_413],
+    [
+      "maximum size in bytes",
+      "413 Request too large: request exceeds the maximum size of 1048576 bytes",
+    ],
   ])("does not treat a %s body-size rejection as context overflow", (_label, message) => {
     expect(isContextOverflowError(message)).toBe(false);
     expect(isLikelyContextOverflowError(message)).toBe(false);
@@ -148,6 +152,10 @@ describe("HTTP 413 request bodies without token wording (#194854)", () => {
     { message: "413 Unsupported image input: image too large" },
     { message: "413 Request entity too large", code: "unknown_parameter" },
     { message: "413 Request entity too large", details: ["Unsupported image input"] },
+    {
+      message: "413 Request entity too large",
+      details: ["Unknown parameter: 'input[0].content[0].image_url'"],
+    },
   ])("preserves a specific format rejection on a size-related 413: %o", (signal) => {
     expect(
       classifyFailoverSignal(

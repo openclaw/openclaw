@@ -51,7 +51,7 @@ const FAILOVER_EXPLICIT_OVERFLOW_PATTERNS = [
   /context_overflow/i,
   CONFIGURED_CONTEXT_SIZE_OVERFLOW_RE,
   /invalid_argument[\s\S]*maximum number of tokens/i,
-  /request exceeds the maximum size/i,
+  /request exceeds the maximum size(?!\s*(?:of\s+|:\s*)?[\d,]+\s*bytes?\b)/i,
   /context length exceeded/i,
   /maximum context length/i,
   /prompt is too long/i,
