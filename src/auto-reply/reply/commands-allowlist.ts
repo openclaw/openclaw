@@ -165,15 +165,19 @@ export const handleAllowlistCommand: CommandHandler = async (params, allowTextCo
       "⚠️ Invalid account id. Reserved keys (__proto__, constructor, prototype) are blocked.",
     );
   }
-  const accountId =
-    normalizeOptionalAccountId(parsed.account) ||
-    normalizeOptionalString(getChannelPlugin(channelId)?.config.defaultAccountId?.(params.cfg)) ||
-    normalizeOptionalAccountId(params.ctx.AccountId) ||
-    DEFAULT_ACCOUNT_ID;
   const originChannelId =
     params.command.channelId ?? normalizeChatChannelId(resolveCommandSurfaceChannel(params));
   const originAccountId = resolveChannelAccountId(params);
   const plugin = getChannelPlugin(channelId);
+  const activeChannelAccountId =
+    channelId === originChannelId
+      ? normalizeOptionalAccountId(params.ctx.AccountId ?? params.command.accountId)
+      : undefined;
+  const accountId =
+    normalizeOptionalAccountId(parsed.account) ||
+    activeChannelAccountId ||
+    normalizeOptionalString(plugin?.config.defaultAccountId?.(params.cfg)) ||
+    DEFAULT_ACCOUNT_ID;
 
   if (parsed.action === "list") {
     const supportsStore = Boolean(plugin?.pairing);
