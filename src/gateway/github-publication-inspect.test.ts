@@ -293,6 +293,40 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
     async (raw) => {
       const f = await fixture();
       f.pr.user = { id: 42, login: "publisher" };
+      // The contributor lookup must ANSWER "not a contributor" (a real negative) for the terminal
+      // recovery copy to be legitimate. An errored lookup is no longer allowed to collapse into it;
+      // that case is covered separately by "contributor read unavailable".
+      overrideCommands((argv) => {
+        if (!argv.includes("graphql")) {
+          return undefined;
+        }
+        return commandResult(
+          JSON.stringify({
+            data: {
+              repository: {
+                pullRequest: {
+                  headRefOid: HEAD,
+                  commits: {
+                    nodes: [
+                      {
+                        commit: {
+                          id: "commit-node",
+                          authors: {
+                            nodes: [{ user: { databaseId: 999 } }],
+                            pageInfo: { hasNextPage: false, endCursor: null },
+                          },
+                          committer: null,
+                        },
+                      },
+                    ],
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                  },
+                },
+              },
+            },
+          }),
+        );
+      });
       const before = session();
       await expect(f.invoke({}, raw)).rejects.toThrow(
         "This PR is not authored by a GitHub account linked to you, no linked account was verified as a contributor to this publisher's PR, and no linked account has write access to its branch. Continue in the original publication conversation or ask a full-write maintainer to assist.",
@@ -313,6 +347,8 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
     "other publisher",
     "changed head",
     "API error",
+    "unavailable read",
+    "contributor read unavailable",
     "private base denied",
     "private head denied",
   ])("checks publisher PR contribution by account identity (%s)", async (kind) => {
@@ -323,6 +359,16 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
     const linked = { user: { databaseId: 101 } };
     const other = { user: { databaseId: 999 } };
     const lastPage = { hasNextPage: false, endCursor: null };
+    // "unavailable read" leaves the permission endpoint unanswered; "contributor read unavailable"
+    // keeps permission answers real but leaves only the contributor lookup unanswered; "API error"
+    // answers the contributor lookup with a GraphQL error body. None of these may collapse into the
+    // definitive "not a contributor" refusal, so all three reach the retryable unverified message.
+    const permissionUnavailable = kind === "unavailable read";
+    const expectsUnverified = [
+      "unavailable read",
+      "contributor read unavailable",
+      "API error",
+    ].includes(kind);
     let queries = 0;
     overrideCommands((argv, input) => {
       const endpoint = argv.at(-1)!;
@@ -333,14 +379,16 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
         const denied =
           kind === "private base denied" ||
           (kind === "private head denied" && endpoint.startsWith("repos/contributor/"));
-        return commandResult(
-          JSON.stringify({ permission: denied ? "none" : "read", user: { id: 101 } }),
-        );
+        const body = JSON.stringify({ permission: denied ? "none" : "read", user: { id: 101 } });
+        return permissionUnavailable ? commandResult("", 1) : commandResult(body);
       }
       if (!argv.includes("graphql")) {
         return undefined;
       }
       queries++;
+      if (kind === "contributor read unavailable") {
+        return commandResult("", 1);
+      }
       if (kind === "later author" && queries === 2) {
         expect(JSON.parse(String(input)).variables).toEqual({
           id: "commit-node",
@@ -368,7 +416,7 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
                         id: "commit-node",
                         authors: {
                           nodes:
-                            delayed || kind === "committer" || kind === "unlinked"
+                            delayed || ["committer", "unlinked", "unavailable read"].includes(kind)
                               ? [other, { user: null }, { user: { databaseId: null } }]
                               : kind === "author"
                                 ? [linked]
@@ -397,7 +445,7 @@ describe("own PR inspection through the admitted agent tool and Gateway", () => 
       ["author", "coauthor", "committer", "later commit", "later author", "private"].includes(kind)
     ) {
       expect(await f.invoke()).toMatchObject({ author: { accountId: 42 } });
-    } else if (kind === "private base denied" || kind === "private head denied") {
+    } else if (kind.endsWith("denied") || expectsUnverified) {
       await expect(f.invoke()).rejects.toThrow("current repository access");
     } else {
       await expect(f.invoke()).rejects.toThrow("no linked account was verified");

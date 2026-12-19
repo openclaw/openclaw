@@ -33,17 +33,18 @@ export async function findGitHubPullRequestContributor(params: {
   number: number;
   headCommit: string;
   accountIds: readonly number[];
+  onUnavailable?: () => void;
 }): Promise<number | undefined> {
   const [owner, name] = params.repository.split("/");
+  const noteUnavailable = params.onUnavailable;
   const linked = (value: z.infer<typeof contributor> | null) => {
     const id = value?.user?.databaseId;
     return typeof id === "number" && params.accountIds.includes(id) ? id : undefined;
   };
   let after: string | null = null;
   do {
-    const parsed = pullRequestResponse.safeParse(
-      await params.read("graphql", {
-        query: `query($owner: String!, $name: String!, $number: Int!, $after: String, $authorCursor: String) {
+    const answer = await params.read("graphql", {
+      query: `query($owner: String!, $name: String!, $number: Int!, $after: String, $authorCursor: String) {
         repository(owner: $owner, name: $name) {
           pullRequest(number: $number) {
             headRefOid
@@ -54,10 +55,18 @@ export async function findGitHubPullRequestContributor(params: {
           }
         }
       }`,
-        variables: { owner, name, number: params.number, after, authorCursor: null },
-      }),
-    );
+      variables: { owner, name, number: params.number, after, authorCursor: null },
+      ...(noteUnavailable ? { noteUnavailable } : {}),
+    });
+    // The reader answers with undefined only when the lookup never happened; a body it could not
+    // parse is the same gap, so both reach the caller as "no answer" rather than "not a contributor".
+    if (answer === undefined) {
+      noteUnavailable?.();
+      return undefined;
+    }
+    const parsed = pullRequestResponse.safeParse(answer);
     if (!parsed.success) {
+      noteUnavailable?.();
       return undefined;
     }
     const pr = parsed.data.data.repository.pullRequest;
@@ -83,15 +92,16 @@ export async function findGitHubPullRequestContributor(params: {
           break;
         }
         authorCursor = next;
-        const more = authorsResponse.safeParse(
-          await params.read("graphql", {
-            query: `query($id: ID!, $authorCursor: String) {
+        const moreAnswer = await params.read("graphql", {
+          query: `query($id: ID!, $authorCursor: String) {
             node(id: $id) { ... on Commit { ${authorsSelection} } }
           }`,
-            variables: { id: commit.id, authorCursor },
-          }),
-        );
-        if (!more.success) {
+          variables: { id: commit.id, authorCursor },
+          ...(noteUnavailable ? { noteUnavailable } : {}),
+        });
+        const more = authorsResponse.safeParse(moreAnswer);
+        if (moreAnswer === undefined || !more.success) {
+          noteUnavailable?.();
           return undefined;
         }
         page = more.data.data.node.authors;

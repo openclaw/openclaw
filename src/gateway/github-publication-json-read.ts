@@ -27,6 +27,7 @@ export function createGitHubPublicationJsonReader(params: {
       variables?: Record<string, unknown>;
       jq?: string;
       requireResponse?: boolean;
+      noteUnavailable?: () => void;
     },
   ): Promise<unknown> => {
     assertCurrent();
@@ -48,11 +49,14 @@ export function createGitHubPublicationJsonReader(params: {
     });
     assertCurrent();
     if (response.code !== 0 || response.error) {
-      if (
-        requireSuccess ||
-        (query?.requireResponse && !isGitHubPublicationRejection(response.stderr.toString("utf8")))
-      ) {
+      const stderr = response.stderr.toString("utf8");
+      // A rejection answered the question; every other failure means the lookup never happened.
+      const rejected = isGitHubPublicationRejection(stderr);
+      if (requireSuccess || (query?.requireResponse && !rejected)) {
         throw readFailure();
+      }
+      if (!rejected) {
+        query?.noteUnavailable?.();
       }
       return undefined;
     }

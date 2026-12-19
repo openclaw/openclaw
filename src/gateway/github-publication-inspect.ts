@@ -28,7 +28,10 @@ import {
 } from "./github-publication-availability.js";
 import { findGitHubPullRequestContributor } from "./github-publication-contributors.js";
 import { captureOwnGitHubPullRequestReader } from "./github-publication-inspect-reader.js";
-import { createGitHubPublicationJsonReader } from "./github-publication-json-read.js";
+import {
+  createGitHubPublicationJsonReader,
+  GitHubPublicationReadUnavailableError,
+} from "./github-publication-json-read.js";
 import { assertExistingPullRequestWriteAccess } from "./github-publication-pr-preflight.js";
 import {
   requestGitHubBranchRebase,
@@ -420,9 +423,21 @@ export async function readOwnGitHubPullRequest(params: {
     unavailable,
     requireSuccess: false,
   });
+  // An unavailable lookup is not a permission negative. Linked-account checks keep falling back
+  // to the next account, but the reason has to be remembered so the definitive refusals below
+  // cannot claim "no linked account has access" when GitHub only refused to answer.
+  let permissionUnverified = false;
+  const notePermissionUnverified = () => {
+    permissionUnverified = true;
+  };
+  const unverifiedRead = () => {
+    const cause = unavailable();
+    return new GitHubPublicationReadUnavailableError(cause.message, { cause });
+  };
   const hasAccess = async (repository: string, accountId: number, login: string, write = false) => {
     const permission = await read(
       `repos/${repository}/collaborators/${encodeURIComponent(login)}/permission`,
+      { noteUnavailable: notePermissionUnverified },
     );
     return (
       isRecord(permission) &&
@@ -435,7 +450,7 @@ export async function readOwnGitHubPullRequest(params: {
     );
   };
   const hasAccountAccess = async (repository: string, accountId: number, write = false) => {
-    const user = await read(`user/${accountId}`);
+    const user = await read(`user/${accountId}`, { noteUnavailable: notePermissionUnverified });
     return (
       isRecord(user) &&
       user.id === accountId &&
@@ -455,7 +470,7 @@ export async function readOwnGitHubPullRequest(params: {
       }
     }
     if (!linkedIds.length) {
-      throw unavailable();
+      throw permissionUnverified ? unverifiedRead() : unavailable();
     }
   }
   const pr = await readRequired(`repos/${baseRepository.name}/pulls/${target.number}`);
@@ -539,12 +554,15 @@ export async function readOwnGitHubPullRequest(params: {
             number: target.number,
             headCommit: pr.head.sha,
             accountIds: linkedIds,
+            onUnavailable: notePermissionUnverified,
           })
         : undefined;
     if (contributorAccountId !== undefined) {
       readsPrivateHead = (repository) => hasAccountAccess(repository, contributorAccountId);
     } else if (await canWriteBranch()) {
       readsPrivateHead = undefined;
+    } else if (permissionUnverified) {
+      throw unverifiedRead();
     } else {
       throw new Error(
         "This PR is not authored by a GitHub account linked to you, no linked account was verified as a contributor to this publisher's PR, and no linked account has write access to its branch. Continue in the original publication conversation or ask a full-write maintainer to assist.",
@@ -557,7 +575,7 @@ export async function readOwnGitHubPullRequest(params: {
     readsPrivateHead &&
     !(await readsPrivateHead(headRepository.name))
   ) {
-    throw unavailable();
+    throw permissionUnverified ? unverifiedRead() : unavailable();
   }
   const result: Inspection = {
     url: pr.html_url,
