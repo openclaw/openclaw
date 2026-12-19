@@ -4397,14 +4397,20 @@ export function createVitestArgs(
     nativeCommand?: string;
   },
 ) {
+  const watchCommand =
+    params.nativeCommand === "watch" || params.nativeCommand === "dev"
+      ? params.nativeCommand
+      : null;
   return [
     "exec",
     "node",
     ...resolveVitestNodeArgs(params.env),
     resolveVitestCliEntry(),
-    ...(params.watchMode || ["run", "watch", "dev", "list"].includes(params.nativeCommand ?? "")
-      ? []
-      : ["run"]),
+    ...(watchCommand
+      ? [watchCommand]
+      : params.watchMode || params.nativeCommand === "run" || params.nativeCommand === "list"
+        ? []
+        : ["run"]),
     "--config",
     params.config,
     ...(params.config === UI_E2E_VITEST_CONFIG ? ["--configLoader", "runner"] : []),
@@ -4434,10 +4440,10 @@ export function parseTestProjectsArgs(argv: string[], cwd = process.cwd()) {
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!;
     if (index === commandIndex) {
-      if (nativeCommand === "list") {
+      if (nativeCommand === "list" || nativeCommand === "watch" || nativeCommand === "dev") {
         continue;
       }
-      if (nativeCommand === "run" || nativeCommand === "watch" || nativeCommand === "dev") {
+      if (nativeCommand === "run") {
         forwardedArgs.push(arg);
         nonTargetArgs.push(arg);
         continue;
@@ -4464,7 +4470,7 @@ export function parseTestProjectsArgs(argv: string[], cwd = process.cwd()) {
     }
     const watch = resolveBooleanModeFlag(args, index, "watch", "-w");
     if (watch) {
-      watchMode = watch.value;
+      watchMode = nativeCommand === "watch" || nativeCommand === "dev" || watch.value;
     }
     const next = args[index + 1];
     if (arg === "--changed" && !passthrough && next === "--" && index + 1 !== nativeSeparator) {

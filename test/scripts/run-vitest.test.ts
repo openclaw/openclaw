@@ -607,7 +607,9 @@ registerHooks({resolve(specifier, context, nextResolve) {
     expect(resolveTestProjectsDelegationArgs(args)).toEqual(args);
     const [spec] = createVitestRunSpecs(args);
     expect(spec?.config).toBe(config);
-    const options = nativeCLI(spec!.pnpmArgs.slice(spec!.pnpmArgs.indexOf("--config"))).options;
+    const options = nativeCLI(
+      spec!.pnpmArgs.slice(spec!.pnpmArgs.indexOf(resolveVitestCliEntry()) + 1),
+    ).options;
     expect(options).toMatchObject({ config, watch: true });
   });
 
