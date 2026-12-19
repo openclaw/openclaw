@@ -46,7 +46,7 @@ export function artifactKey(record: Readonly<Record<string, unknown>> | undefine
     (spec === undefined ||
       (typeof spec === "string" && parseClawHubPluginSpec(spec)?.name === record.clawhubPackage))
   ) {
-    spec = record.clawhubPackage;
+    spec = `clawhub:${record.clawhubPackage}`;
   }
   return hashStableJson({
     ...record,

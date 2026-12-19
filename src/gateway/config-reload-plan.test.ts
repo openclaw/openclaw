@@ -460,6 +460,14 @@ describe("Gateway core reload policy", () => {
         const current = { ...previous, spec: `${prefix}telemetry` };
         const plan = planInstallChange({ telemetry: current }, { telemetry: previous });
         expect(isNoopGatewayReloadPlan(plan)).toBe(true);
+        if (source === "clawhub") {
+          expect(
+            planInstallChange(
+              { telemetry: { ...current, spec: "telemetry" } },
+              { telemetry: previous },
+            ).reloadPlugins,
+          ).toBe(true);
+        }
         expect(
           planInstallChange(
             { telemetry: { ...current, spec: `${prefix}other-telemetry@1.0.0` } },
