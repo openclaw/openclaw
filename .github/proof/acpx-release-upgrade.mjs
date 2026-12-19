@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { closeSync, existsSync, openSync, readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -107,7 +107,7 @@ function rpc(method, params) {
     ]),
   );
 }
-function agent(key, message, label) {
+function agent(sessionId, message, label) {
   const value = JSON.parse(
     cli(
       label,
@@ -115,8 +115,8 @@ function agent(key, message, label) {
         "agent",
         "--agent",
         "upgrade",
-        "--session-key",
-        key,
+        "--session-id",
+        sessionId,
         "--message",
         message,
         "--timeout",
@@ -374,27 +374,26 @@ try {
   };
   await fs.writeFile(configPath, JSON.stringify(cfg, null, 2));
   await start("release");
-  const created = rpc("sessions.create", {
-    agentId: "upgrade",
-    permissionMode: "full",
-    label: "retained-upgrade",
-  });
-  const key = created.key ?? created.sessionKey;
-  assert.ok(key, "released Gateway created session");
+  const sessionId = randomUUID();
   const marker = `cedar canoe ${["amber", "violet", "silver", "quiet"][randomBytes(1)[0] % 4]} ${randomBytes(3).toString("hex")}`;
   const first = agent(
-    key,
+    sessionId,
     `Remember this harmless phrase for our later conversation: ${marker}. Reply with only that phrase. Do not use tools.`,
     "release initial turn",
   );
   assert.ok(JSON.stringify(first).includes(marker), "release produced first reply");
+  const resolved = rpc("sessions.resolve", { sessionId, agentId: "upgrade" });
+  const key = resolved.key;
+  assert.ok(key, "released Gateway resolves its created session");
+  report.baseline.createdBy = "released Gateway-backed agent --session-id";
   const recall = agent(
-    key,
+    sessionId,
     "Repeat the harmless phrase I asked you to remember, with no other text. Do not use tools or read files.",
     "release recall",
   );
   assert.ok(JSON.stringify(recall).includes(marker), "release conversation works before upgrade");
   const beforeDescription = rpc("sessions.describe", { key }).session;
+  assert.equal(beforeDescription.sessionId, sessionId, "released named session identity");
   const beforeHistory = rpc("chat.history", { sessionKey: key, limit: 100 });
   assert.ok(JSON.stringify(beforeHistory).includes(marker));
   await stop();
@@ -489,7 +488,7 @@ try {
     "released mode metadata loads unchanged",
   );
   const continued = agent(
-    key,
+    sessionId,
     "Repeat the harmless phrase I asked you to remember before the restart, with no other text. Do not use tools or read files.",
     "candidate continuation",
   );
@@ -510,7 +509,7 @@ try {
   phase("real-adapter-continuation-after-upgrade-passed");
   await start("candidate-restart");
   const restarted = agent(
-    key,
+    sessionId,
     "Repeat our remembered harmless phrase once more, with no other text. Do not use tools or read files.",
     "candidate second restart",
   );
