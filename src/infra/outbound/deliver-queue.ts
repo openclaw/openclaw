@@ -152,6 +152,24 @@ async function runDelivery(
   }
 }
 
+function emitOutboundPreQueueFailure(
+  params: InternalDeliverOutboundPayloadsParams,
+  startedAt: number,
+): void {
+  if (params.deliveryQueueId !== undefined) {
+    return;
+  }
+  emitOutboundAuditTerminals({
+    context: params,
+    terminals: () =>
+      uniformOutboundAuditTerminals(params.payloads.length, {
+        outcome: "failed",
+        failureStage: "queue",
+      }),
+    startedAt,
+  });
+}
+
 async function runOutboundDeliveryWithIntent(
   input: InternalDeliverOutboundPayloadsParams,
   prepare: typeof prepareOutboundPayloadBatch,
@@ -160,6 +178,16 @@ async function runOutboundDeliveryWithIntent(
   const reply = normalizeOutboundReplyFacts({ reply: input.reply, replyToId, replyToMode });
   const params = { ...currentParams, ...(reply ? { reply } : {}) };
   const stableIntentId = params.deliveryIntentId?.trim();
+  if (
+    params.deliveryQueueId === undefined &&
+    params.completionRetention !== undefined &&
+    !parseDeliveryQueueCompletionRetention(params.completionRetention, stableIntentId ?? "")
+  ) {
+    emitOutboundPreQueueFailure(params, Date.now());
+    throw new Error(
+      `Invalid bounded delivery completion retention: ${stableIntentId ?? "(no delivery intent)"}`,
+    );
+  }
   if (stableIntentId) {
     params.deliveryIntentId = stableIntentId;
     const claim = await withActiveDeliveryClaim(stableIntentId, async () => {
@@ -267,20 +295,7 @@ async function runOutboundDeliveryWithQueue(
     params.deliveryQueueOwner?.signal?.throwIfAborted();
     params.deliveryQueueStateContext?.workerContext.admission.assertCurrent();
   };
-  const emitPreQueueFailure = (): void => {
-    if (params.deliveryQueueId !== undefined) {
-      return;
-    }
-    emitOutboundAuditTerminals({
-      context: params,
-      terminals: () =>
-        uniformOutboundAuditTerminals(params.payloads.length, {
-          outcome: "failed",
-          failureStage: "queue",
-        }),
-      startedAt: auditStartedAt,
-    });
-  };
+  const emitPreQueueFailure = (): void => emitOutboundPreQueueFailure(params, auditStartedAt);
   const emitPreparationFailure = (error: unknown): void => {
     emitPreQueueFailure();
     if (params.payloads.length > 0) {
@@ -308,19 +323,6 @@ async function runOutboundDeliveryWithQueue(
     emitPreQueueFailure();
     throw new Error(
       `Required durable message send is unsupported for ${channel}: unknown-send reconciliation requires exactly one payload`,
-    );
-  }
-  if (
-    params.deliveryQueueId === undefined &&
-    params.completionRetention !== undefined &&
-    !parseDeliveryQueueCompletionRetention(
-      params.completionRetention,
-      params.deliveryIntentId ?? "",
-    )
-  ) {
-    emitPreQueueFailure();
-    throw new Error(
-      `Invalid bounded delivery completion retention: ${params.deliveryIntentId ?? "(no delivery intent)"}`,
     );
   }
   if (params.deferredDeliveryAdmissionPassed !== true) {
