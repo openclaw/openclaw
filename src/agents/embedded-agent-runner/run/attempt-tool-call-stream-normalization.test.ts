@@ -5,7 +5,10 @@ import { createAssistantMessageEventStream } from "../../../llm/utils/event-stre
 import type { StreamFn } from "../../runtime/index.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
-import { sanitizeToolCallId, sanitizeToolCallIdsForCloudCodeAssist } from "../../tool-call-id.js";
+import {
+  resolveReplayToolCallIdBase,
+  sanitizeToolCallIdsForCloudCodeAssist,
+} from "../../tool-call-id.js";
 import { wrapStreamFnTrimToolCallNames } from "./attempt-tool-call-stream-normalization.js";
 
 const model = makeProviderModelFixture({
@@ -96,38 +99,63 @@ describe("tool-call ids reused across runs on a route that sanitizes ids", () =>
     return ids.at(-1);
   }
 
-  it("replays a reused id under the same outgoing id live and after a reload", async () => {
-    const stored = [
-      makeAgentAssistantMessage({
-        stopReason: "toolUse",
-        content: [{ type: "toolCall", id: "call-exec", name: "exec", arguments: {} }],
-      }),
-      {
-        role: "toolResult",
-        toolCallId: "call-exec",
-        toolName: "exec",
-        content: [{ type: "text", text: "ok" }],
-        isError: false,
-        timestamp: 0,
-      },
-    ] as AgentMessage[];
-    const reloaded = sanitizeToolCallIdsForCloudCodeAssist(stored, "strict");
-    expect(lastToolCallId(reloaded)).toBe("callexec");
+  it.each([
+    { label: "short id", id: "call-exec", mode: "strict", replayed: "callexec" },
+    {
+      label: "id over the 40-character replay cap",
+      id: "a".repeat(60),
+      mode: "strict",
+      replayed: "a".repeat(40),
+    },
+    { label: "strict9 id", id: "call_abc|item:123", mode: "strict9", replayed: "callabcit" },
+  ] as const)(
+    "replays a reused $label under one outgoing id live and after a reload",
+    async ({ id, mode, replayed }) => {
+      const stored = [
+        makeAgentAssistantMessage({
+          stopReason: "toolUse",
+          content: [{ type: "toolCall", id, name: "exec", arguments: {} }],
+        }),
+        {
+          role: "toolResult",
+          toolCallId: id,
+          toolName: "exec",
+          content: [{ type: "text", text: "ok" }],
+          isError: false,
+          timestamp: 0,
+        },
+      ] as AgentMessage[];
+      const reloaded = sanitizeToolCallIdsForCloudCodeAssist(stored, mode);
+      expect(lastToolCallId(reloaded)).toBe(replayed);
 
-    const wrapped = wrapStreamFnTrimToolCallNames(
-      toolCallStream,
-      new Set(["exec"]),
-      undefined,
-      (id) => sanitizeToolCallId(id, "strict"),
-    );
-    const stream = await wrapped(model, { messages: reloaded as Context["messages"] });
-    const next = (await stream.result()) as AgentMessage;
+      const reusingStream: StreamFn = () => {
+        const stream = createAssistantMessageEventStream();
+        stream.push({
+          type: "done",
+          reason: "toolUse",
+          message: makeAgentAssistantMessage({
+            stopReason: "toolUse",
+            content: [{ type: "toolCall", id, name: "exec", arguments: {} }],
+          }),
+        });
+        stream.end();
+        return stream;
+      };
+      const wrapped = wrapStreamFnTrimToolCallNames(
+        reusingStream,
+        new Set(["exec"]),
+        undefined,
+        (raw) => resolveReplayToolCallIdBase(raw, mode),
+      );
+      const stream = await wrapped(model, { messages: reloaded as Context["messages"] });
+      const next = (await stream.result()) as AgentMessage;
 
-    const live = sanitizeToolCallIdsForCloudCodeAssist([...reloaded, next], "strict");
-    const afterReload = sanitizeToolCallIdsForCloudCodeAssist([...stored, next], "strict");
-    expect(lastToolCallId(live)).not.toBe("callexec");
-    expect(lastToolCallId(afterReload)).toBe(lastToolCallId(live));
-  });
+      const live = sanitizeToolCallIdsForCloudCodeAssist([...reloaded, next], mode);
+      const afterReload = sanitizeToolCallIdsForCloudCodeAssist([...stored, next], mode);
+      expect(lastToolCallId(live)).not.toBe(replayed);
+      expect(lastToolCallId(afterReload)).toBe(lastToolCallId(live));
+    },
+  );
 
   it("keeps a reused raw id when the route does not sanitize ids", async () => {
     const wrapped = wrapStreamFnTrimToolCallNames(toolCallStream, new Set(["exec"]));

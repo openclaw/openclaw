@@ -41,7 +41,7 @@ export function wrapStreamFnTrimToolCallNames(
   baseFn: StreamFn,
   allowedToolNames?: Set<string>,
   guardOptions?: ToolCallGuard & { unknownToolThreshold?: number },
-  // The id form this route replays (its tool-call id sanitizer). History loaded for a new run already
+  // The id base this route replays (sanitized and length-capped). History loaded for a new run already
   // holds that form, so a reused raw id must be compared in it too.
   toReplayToolCallId?: (id: string) => string,
 ): StreamFn {

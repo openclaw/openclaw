@@ -19,7 +19,7 @@ import type { StreamFn } from "../../runtime/index.js";
 import type { FixedRequestTokenPressure } from "../../sessions/context-token-pressure.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { resolveAgentTimeoutMs } from "../../timeout.js";
-import { sanitizeToolCallId } from "../../tool-call-id.js";
+import { resolveReplayToolCallIdBase } from "../../tool-call-id.js";
 import type { NormalizedUsage } from "../../usage.js";
 import { log } from "../logger.js";
 import {
@@ -290,7 +290,9 @@ export function installEmbeddedAttemptStreamGuards(
     wrapStreamFnTrimToolCallNames,
     liveAllowedToolNames,
     toolCallGuard,
-    replayToolCallIdMode ? (id) => sanitizeToolCallId(id, replayToolCallIdMode) : undefined,
+    replayToolCallIdMode
+      ? (id) => resolveReplayToolCallIdBase(id, replayToolCallIdMode)
+      : undefined,
   );
 
   if (

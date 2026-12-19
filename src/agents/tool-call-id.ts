@@ -23,7 +23,7 @@ const OPENAI_TOOL_CALL_ID_RE = /^call_[A-Za-z0-9_-]+$/;
 
 const STRICT9_LEN = 9;
 
-export function sanitizeToolCallId(id: string, mode: ToolCallIdMode = "strict"): string {
+function sanitizeToolCallId(id: string, mode: ToolCallIdMode = "strict"): string {
   if (!id) {
     return mode === "strict9" ? "defaultid" : "defaulttoolid";
   }
@@ -107,6 +107,14 @@ function collectReplaySafeThinkingToolIds<Message, Block>(
   return { reservedIds: reserved, preservedIndexes };
 }
 
+const STRICT_MAX_LEN = 40;
+
+/** The id replay gives `id` when nothing collides with it; replay ids are allocated from this base. */
+export function resolveReplayToolCallIdBase(id: string, mode: ToolCallIdMode = "strict"): string {
+  const sanitized = sanitizeToolCallId(id, mode);
+  return mode === "strict9" ? sanitized : sanitized.slice(0, STRICT_MAX_LEN);
+}
+
 function makeUniqueToolId(params: { id: string; used: Set<string>; mode: ToolCallIdMode }): string {
   if (params.mode === "strict9") {
     const candidate = sanitizeToolCallId(params.id, params.mode);
@@ -124,9 +132,9 @@ function makeUniqueToolId(params: { id: string; used: Set<string>; mode: ToolCal
     return sha256HexPrefixCore(`${params.id}:${Date.now()}`, STRICT9_LEN);
   }
 
-  const MAX_LEN = 40;
+  const MAX_LEN = STRICT_MAX_LEN;
 
-  const base = sanitizeToolCallId(params.id, params.mode).slice(0, MAX_LEN);
+  const base = resolveReplayToolCallIdBase(params.id, params.mode);
   if (!params.used.has(base)) {
     return base;
   }
