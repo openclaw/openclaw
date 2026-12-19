@@ -13,6 +13,7 @@ type CacheSpec = {
   config: string;
   env: NodeJS.ProcessEnv;
   watchMode: boolean;
+  fsModuleCache?: boolean;
   cacheAssignment?: VitestCacheAssignment;
 };
 
@@ -46,18 +47,24 @@ async function withObservationCache<T extends CacheSpec, R extends { groupJoined
 ): Promise<R> {
   if (
     !spec.env.OPENCLAW_VITEST_OBSERVATION_DIR ||
-    !loadVitestPerformanceConfig(spec.env).fsModuleCache
+    !(spec.fsModuleCache ?? loadVitestPerformanceConfig(spec.env).fsModuleCache)
   ) {
     return run(spec);
   }
-  const directory = `${spec.env.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH}-observations`;
+  const cachePath = path.resolve(spec.env.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH!);
+  const directory = path.join(
+    findRepoRoot(process.cwd()) ?? process.cwd(),
+    ".artifacts",
+    "vitest-observation-cache",
+    createHash("sha256").update(cachePath).digest("hex"),
+  );
   let lock: FileLockHandle | undefined;
   try {
     const [{ acquireFileLock }, { root }] = await Promise.all([
       import("@openclaw/fs-safe/file-lock"),
       import("@openclaw/fs-safe/root"),
     ]);
-    mkdirSync(directory, { recursive: true });
+    mkdirSync(path.dirname(directory), { recursive: true });
     const lockPath = `${directory}.lock`;
     lock = await acquireFileLock(directory, {
       lockPath,
@@ -69,7 +76,8 @@ async function withObservationCache<T extends CacheSpec, R extends { groupJoined
       staleRecovery: "fail-closed",
       shouldReclaim: () => false,
     });
-    rmSync(path.join(directory, "dependencies.json"), { force: true });
+    rmSync(directory, { recursive: true, force: true });
+    mkdirSync(directory, { recursive: true });
   } catch {
     await lock?.release().catch(() => {});
     return run(spec);
@@ -90,9 +98,15 @@ export function createVitestCacheSlots(platform = process.platform) {
   const idleSlots = new Map<string, number[]>();
   const nextSlots = new Map<string, number>();
   return async <T extends CacheSpec, R extends { groupJoined: boolean }>(
-    spec: T,
+    input: T,
     run: (assigned: T) => Promise<R>,
   ): Promise<R> => {
+    let spec = input;
+    if (spec.env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR !== undefined) {
+      const env = { ...spec.env };
+      delete env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR;
+      spec = { ...spec, env };
+    }
     if (platform === "win32" || spec.watchMode || spec.cacheAssignment?.kind !== "scheduler") {
       return run(spec);
     }

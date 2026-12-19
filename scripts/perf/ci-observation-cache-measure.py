@@ -1,6 +1,7 @@
 """Compare isolated and scheduler-owned observation caches through the test runner."""
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -33,10 +34,22 @@ files = [
 ]
 rows = []
 expected = None
+expected_dependencies = None
+decode = f"""
+import {{ readFileSync }} from 'node:fs';
+import {{ decodeTestObservations }} from {json.dumps((source / 'scripts/lib/ci-test-observations.mjs').as_uri())};
+const capture = JSON.parse(readFileSync(process.argv[1], 'utf8'));
+const observations = decodeTestObservations(capture.observations);
+const rows = observations.invocations.flatMap(invocation => invocation.files.map(file => [
+  file.file, file.project, file.pool, file.complete, file.outcome,
+  file.dependencies?.toSorted() ?? null,
+])).toSorted((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
+process.stdout.write(JSON.stringify(rows));
+"""
 
 
 def measure(mode, sample):
-    global expected
+    global expected, expected_dependencies
     directory = output / f"{mode}-{sample}"
     directory.mkdir()
     cache = output / f"{mode}-transforms"
@@ -79,19 +92,23 @@ def measure(mode, sample):
         expected = identities
     if not result["success"] or identities != expected or len(identities) != len(files):
         raise RuntimeError(f"{mode} sample {sample}: test inventory or outcomes changed")
-    capture = json.loads((directory / "observations.json").read_text())
-    observed = [row for invocation in capture["observations"]["invocations"]
-                for row in invocation["files"]]
-    if (sorted(row["file"] for row in observed) != sorted(files)
-            or any(not row["complete"] or row["outcome"] != "passed"
-                   or (row.get("dependencies") is None and "dependencySet" not in row)
-                   for row in observed)):
+    observed = json.loads(subprocess.check_output(
+        [args.node, "--input-type=module", "--eval", decode,
+         str(directory / "observations.json")], cwd=source, text=True))
+    if (sorted(row[0] for row in observed) != sorted(files)
+            or any(not row[3] or row[4] != "passed" or not row[5] for row in observed)):
         raise RuntimeError(f"{mode} sample {sample}: dependency capture is incomplete")
+    if expected_dependencies is None:
+        expected_dependencies = observed
+    if observed != expected_dependencies:
+        raise RuntimeError(f"{mode} sample {sample}: captured dependency sets changed")
     after = {p for p in cache.rglob("*") if p.is_file() and len(p.name) == 40}
     row = dict(mode=mode, sample=sample, phase="cold" if sample == 0 else "warm",
                elapsed=elapsed, cpu=user+system, maxRssKiB=rss,
                newTransforms=len(after-before), tests=result["numTotalTests"],
-               capturedFiles=len(observed), load=load)
+               capturedFiles=len(observed),
+               dependencySha256=hashlib.sha256(json.dumps(observed).encode()).hexdigest(),
+               load=load)
     rows.append(row)
     print(json.dumps(row), flush=True)
 

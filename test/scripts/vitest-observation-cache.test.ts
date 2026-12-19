@@ -1,13 +1,29 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, expect, it } from "vitest";
+import {
+  clonePersistentCacheSlots,
+  pruneFsModuleCache,
+} from "../../scripts/ci-run-node-test-shard.mts";
 import { createVitestCacheSlots } from "../../scripts/lib/vitest-cache-slots.mts";
 import { createNodeEvalArgs } from "../../src/test-utils/node-process.ts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const temporary = useAutoCleanupTempDirTracker(afterEach);
 const owner = new URL("../../scripts/lib/vitest-cache-slots.mts", import.meta.url).href;
+const observationPaths = new Set<string>();
+const vitest = pathToFileURL(createRequire(import.meta.url).resolve("vitest/node")).href;
+
+afterEach(() => {
+  for (const directory of observationPaths) {
+    fs.rmSync(`${directory}.lock`, { force: true });
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+  observationPaths.clear();
+});
 
 function fixture() {
   const root = fs.realpathSync(temporary.make("vitest-observation-cache-"));
@@ -16,7 +32,7 @@ function fixture() {
     config: "test/vitest/vitest.unit-fast.config.ts",
     env,
     watchMode: false,
-    cacheAssignment: { kind: "scheduler" as const, root },
+    cacheAssignment: { kind: "scheduler" as const, root: path.join(root, "vitest-cache-1") },
   };
 }
 
@@ -33,20 +49,41 @@ await createVitestCacheSlots()(${JSON.stringify(spec)}, async ({ env }) => {
     { encoding: "utf8", timeout: 15_000 },
   );
   expect(result.status, `${result.error ?? ""}\n${result.stdout}\n${result.stderr}`).toBe(0);
-  return JSON.parse(result.stdout) as string | null;
+  const directory = JSON.parse(result.stdout) as string | null;
+  if (directory) {
+    observationPaths.add(directory);
+  }
+  return directory;
 }
 
 it.skipIf(process.platform === "win32")(
   "isolates a concurrent command and refreshes native records only after the owner joins",
   async () => {
     const spec = fixture();
+    spec.cacheAssignment.root = path.relative(process.cwd(), spec.cacheAssignment.root);
+    const persistentRoot = path.dirname(path.resolve(spec.cacheAssignment.root));
+    fs.mkdirSync(path.join(persistentRoot, "vitest-cache-0"), { recursive: true });
     let directory = "";
     await createVitestCacheSlots()(spec, async ({ env }) => {
       directory = env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR!;
       expect(directory).toBeTruthy();
+      expect(path.isAbsolute(directory)).toBe(true);
+      observationPaths.add(directory);
       expect(env.OPENCLAW_VITEST_OBSERVATION_DIR).toBe(spec.env.OPENCLAW_VITEST_OBSERVATION_DIR);
       fs.writeFileSync(path.join(directory, "dependencies.json"), "previous native record");
-      expect(visitInAnotherProcess(spec)).toBeNull();
+      fs.mkdirSync(env.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH!, { recursive: true });
+      fs.writeFileSync(
+        path.join(env.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH!, "old-transform"),
+        "old",
+      );
+      expect(pruneFsModuleCache(persistentRoot, 0).removedFiles).toBeGreaterThan(0);
+      expect(clonePersistentCacheSlots(persistentRoot, 2, "node")).toBe(1);
+      expect(
+        visitInAnotherProcess({
+          ...spec,
+          env: { ...spec.env, OPENCLAW_VITEST_OBSERVATION_CACHE_DIR: directory },
+        }),
+      ).toBeNull();
       expect(fs.readFileSync(path.join(directory, "dependencies.json"), "utf8")).toBe(
         "previous native record",
       );
@@ -54,6 +91,29 @@ it.skipIf(process.platform === "win32")(
     });
     expect(visitInAnotherProcess(spec)).toBe(directory);
     expect(fs.existsSync(path.join(directory, "dependencies.json"))).toBe(false);
+  },
+);
+
+it.each(["windows", "watch", "caller", "disabled"])(
+  "discards inherited capture ownership when using %s isolation",
+  async (mode) => {
+    const spec = fixture();
+    const env = { ...spec.env, OPENCLAW_VITEST_OBSERVATION_CACHE_DIR: "/unowned-capture" };
+    const result = await createVitestCacheSlots(mode === "windows" ? "win32" : process.platform)(
+      {
+        ...spec,
+        env,
+        watchMode: mode === "watch",
+        fsModuleCache: mode === "disabled" ? false : undefined,
+        cacheAssignment: mode === "caller" ? undefined : spec.cacheAssignment,
+      },
+      async (assigned) => ({
+        groupJoined: true,
+        directory: assigned.env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR,
+      }),
+    );
+    expect(result.directory).toBeUndefined();
+    expect(env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR).toBe("/unowned-capture");
   },
 );
 
@@ -70,3 +130,51 @@ it.skipIf(process.platform === "win32")(
     );
   },
 );
+
+it.skipIf(process.platform === "win32")("replaces native Vitest records for each capture", () => {
+  const spec = fixture();
+  const root = path.dirname(spec.cacheAssignment.root);
+  const receipt = path.join(root, "capture-directory.txt");
+  fs.writeFileSync(path.join(root, "package.json"), '{"type":"module","workspaces":[]}');
+  fs.mkdirSync(path.join(root, "node_modules"));
+  for (const name of ["first", "second"]) {
+    fs.writeFileSync(
+      path.join(root, `${name}.test.js`),
+      `test("${name}", () => expect(1).toBe(1));`,
+    );
+  }
+  const result = spawnSync(
+    process.execPath,
+    createNodeEvalArgs(`
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { createVitest } from ${JSON.stringify(vitest)};
+import { createVitestCacheSlots } from ${JSON.stringify(owner)};
+for (const name of ["first", "second"]) {
+  await createVitestCacheSlots()(${JSON.stringify(spec)}, async ({ env }) => {
+    fs.writeFileSync(${JSON.stringify(receipt)}, env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR);
+    const context = await createVitest("test", {
+      root: ${JSON.stringify(root)}, config: false, watch: false, globals: true,
+      pool: "threads", maxWorkers: 1, experimental: { recordDependencies: true },
+      fsModuleCache: true, fsModuleCachePath: env.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH,
+    }, { cacheDir: env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR });
+    try {
+      await context.start([name + ".test.js"]);
+      const native = JSON.parse(fs.readFileSync(path.join(context.vite.config.cacheDir, "dependencies.json"), "utf8"));
+      const files = Object.values(native.projects).flatMap(project => Object.keys(project.files));
+      assert.deepEqual(files, [name + ".test.js"], "native records must describe only the current capture");
+    } finally {
+      await context.close();
+    }
+    return { groupJoined: true };
+  });
+}
+`),
+    { encoding: "utf8", timeout: 20_000 },
+  );
+  if (fs.existsSync(receipt)) {
+    observationPaths.add(fs.readFileSync(receipt, "utf8"));
+  }
+  expect(result.status, `${result.error ?? ""}\n${result.stdout}\n${result.stderr}`).toBe(0);
+});

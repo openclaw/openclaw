@@ -87,6 +87,7 @@ type VitestRunSpec = BaseVitestRunSpec & {
   workerRun?: VitestWorkerRun;
   cliLaunch?: VitestCliLaunch;
   cacheAssignment?: VitestCacheAssignment;
+  fsModuleCache?: boolean;
 };
 type VitestCommandOutcome = Awaited<ReturnType<typeof runPnpmSpecCommand>>;
 
@@ -500,6 +501,7 @@ export async function runTestProjects(
     const admitted = runSpecs.map((spec) => {
       const cliArgs = spec.pnpmArgs.slice(spec.pnpmArgs.indexOf(resolveVitestCliEntry()) + 1);
       const execution = parseVitestExecutionArgs(cliArgs, parseCLI);
+      spec.fsModuleCache = execution?.options.fsModuleCache;
       if (!execution) {
         spec.preflightPnpmArgs = null;
       }
