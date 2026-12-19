@@ -89,20 +89,12 @@ optimizer and result caches. Windows, watch mode, caller-owned or disabled cache
 and unavailable leases retain per-capture isolation. Native dependency recording
 requested without OpenClaw export retains the caller's output location. Native
 non-run commands and ordinary local runs retain their native cache directory selection.
+A pending cancellation prevents launch after cache preparation and releases the unused lease.
 
 Compare complete paired job times, including cold misses, recording, and artifact
 upload. `capturePreparationMs` excludes final serialization and file writing as
 well as native recording and cache misses; it is not the complete collection
 overhead. Cache reuse across different workspace layouts is not guaranteed.
-
-Run the producer/consumer benchmark only in a dedicated disposable Linux
-workspace: it resets that workspace's Vite cache. It uses collection-only seeds,
-archives and restores the transform cache, and tests the real slot-cloning path.
-
-```bash
-python3 scripts/perf/ci-observation-cache-measure.py \
-  --isolated-workspace --output <new-directory>
-```
 
 The `ci-test-observations-*` artifacts retain sanitized exports for seven days.
 Each file is bounded to 8 MiB, with at most one invocation per Vitest runtime per
