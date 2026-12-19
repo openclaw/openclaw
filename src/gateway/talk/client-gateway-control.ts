@@ -29,7 +29,7 @@ import {
   createRealtimeVoiceSessionHarness,
   handleRealtimeVoiceHarnessBridgeEvent,
 } from "../../talk/realtime-session-harness.js";
-import type { TalkEvent } from "../../talk/talk-events.js";
+import type { TalkEvent, TalkEventInput } from "../../talk/talk-events.js";
 import type {
   TalkClientGatewayControlOptions,
   ReusableTalkAgentConsult,
@@ -191,10 +191,26 @@ export function createTalkClientGatewayControlOwner(
     };
   };
 
+  const emitConsultLifecycle = (
+    callId: string,
+    controller: AbortController,
+    turnId: string | undefined,
+    event: TalkEventInput,
+  ): void => {
+    if (!turnId || consultControllers.get(callId)?.controller !== controller) {
+      return;
+    }
+    try {
+      assertActive();
+      harness.emit({ ...event, callId, turnId });
+    } catch {}
+  };
+
   const runConsult = async (
     event: RealtimeVoiceToolCallEvent,
     controller: AbortController,
     reservedInput: SessionControllerInput | Promise<SessionControllerInput>,
+    turnId: string | undefined,
   ): Promise<void> => {
     let input: SessionControllerInput | undefined;
     try {
@@ -204,15 +220,29 @@ export function createTalkClientGatewayControlOwner(
         return;
       }
       await submit(event.callId, { result: result.text });
+      emitConsultLifecycle(event.callId, controller, turnId, {
+        type: "tool.result",
+        payload: { result: { ok: true } },
+        final: true,
+      });
     } catch (error) {
       if (signal.aborted) {
         return;
       }
-      const result =
-        (input?.abortSignal ?? controller.signal).aborted || readErrorName(error) === "AbortError"
-          ? buildRealtimeVoiceAgentCancelProviderResult()
-          : { error: formatError(error) };
-      await submit(event.callId, result);
+      const cancelled =
+        (input?.abortSignal ?? controller.signal).aborted || readErrorName(error) === "AbortError";
+      const result = cancelled
+        ? buildRealtimeVoiceAgentCancelProviderResult()
+        : { error: formatError(error) };
+      try {
+        await submit(event.callId, result);
+      } finally {
+        emitConsultLifecycle(event.callId, controller, turnId, {
+          type: "tool.error",
+          payload: cancelled ? { cancelled: true } : {},
+          final: true,
+        });
+      }
     } finally {
       retireUnadoptedReplySource(input);
       if (consultControllers.get(event.callId)?.controller === controller) {
@@ -343,12 +373,14 @@ export function createTalkClientGatewayControlOwner(
       };
       const input = reserve();
       consultControllers.set(event.callId, { controller, closeDisposition: "abort" });
-      const consult = runConsult(event, controller, input)
+      const turnId = harness.talk.activeTurnId;
+      const consult = runConsult(event, controller, input, turnId)
         .catch((error: unknown) => {
           warn(`talk Gateway control consult failed: ${formatError(error)}`);
         })
         .finally(() => consults.delete(consult));
       consults.add(consult);
+      emitConsultLifecycle(event.callId, controller, turnId, { type: "tool.call", payload: {} });
       return;
     }
     if (event.name === REALTIME_VOICE_AGENT_CONTROL_TOOL_NAME) {
