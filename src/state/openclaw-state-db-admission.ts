@@ -208,7 +208,9 @@ export function rememberStateSchemaVersionAdmission(
   facts: StateSchemaVersionFacts,
 ): void {
   const schema = getStateSchemaFacts(database);
-  if (!schema) {
+  // A sibling can finish bootstrap between the header read and this catalog lookup.
+  // Never attach the old version to the newly admitted catalog, even on this connection.
+  if (!schema || ("userVersion" in schema && schema.userVersion !== facts.userVersion)) {
     return;
   }
   rememberConnectionVersion(database, { schema, facts });
