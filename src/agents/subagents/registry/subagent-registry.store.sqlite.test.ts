@@ -872,11 +872,12 @@ describe("subagent registry sqlite store", () => {
           requester_session_key TEXT NOT NULL,
           requester_store_path TEXT,
           created_at INTEGER NOT NULL,
-          payload_json TEXT NOT NULL DEFAULT '{}'
+          payload_json TEXT NOT NULL DEFAULT '{}',
+          owner_lineage_id TEXT
         );
         INSERT INTO subagent_runs_legacy
-          (run_id, child_session_key, controller_session_key, controller_store_path, requester_session_key, requester_store_path, created_at, payload_json)
-          SELECT run_id, child_session_key, controller_session_key, controller_store_path, requester_session_key, requester_store_path, created_at, payload_json
+          (run_id, child_session_key, controller_session_key, controller_store_path, requester_session_key, requester_store_path, created_at, payload_json, owner_lineage_id)
+          SELECT run_id, child_session_key, controller_session_key, controller_store_path, requester_session_key, requester_store_path, created_at, payload_json, owner_lineage_id
           FROM subagent_runs;
         DROP TABLE subagent_runs;
         ALTER TABLE subagent_runs_legacy RENAME TO subagent_runs;

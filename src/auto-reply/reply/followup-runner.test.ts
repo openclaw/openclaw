@@ -219,7 +219,10 @@ describe("createFollowupRunner", () => {
         ...createExecution(),
         execution: createSettledExecution(),
       });
-      state.account.mockResolvedValueOnce(createAccounting());
+      state.account.mockResolvedValueOnce({
+        ...createAccounting(),
+        scheduleContinuation: async () => {},
+      });
       state.resolveDecision.mockImplementationOnce(resolveFollowupDeliveryDecision);
       const onQueuedFollowupSettled = vi.fn();
       await createRunner({ opts: { onQueuedFollowupSettled } })(turn.queued);
