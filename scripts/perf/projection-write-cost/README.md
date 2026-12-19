@@ -16,10 +16,21 @@ Pass absolute paths for a Node binary and pnpm's `bin/pnpm.mjs`; the recorded
 campaign used Node 26.10.0 and pnpm 12.15.0. Run with the repository's pinned
 fs-safe dependency available to `clone.mjs`. On a separate host, copy that helper
 to a task-owned tooling directory, install the pinned fs-safe version there with
-scripts disabled and a task-owned store, and pass `--tool-dir`. Pass the absolute
-path to `src/agents/sandbox/config-contract.ts` in the checkout being measured
-as `--owner`. Prepare that checkout with its workspace dependencies on the
-measurement host so Node can resolve `@openclaw/normalization-core/string-coerce`.
+scripts disabled and a task-owned store, and pass `--tool-dir`.
+
+From the root of the checkout being measured, bundle the owner with the
+checkout's pinned esbuild. Set `TOOL_DIR` to the absolute path of your tooling
+directory. This resolves workspace imports before copying the module to the
+Linux host and keeps the measured install free of loader instrumentation.
+
+```sh
+pnpm exec esbuild src/agents/sandbox/config-contract.ts --bundle --platform=node --format=esm --outfile="$TOOL_DIR/config-contract.mjs"
+node scripts/perf/projection-write-cost/owner-config.mjs "$TOOL_DIR/config-contract.mjs"
+```
+
+The preflight prints the owner's store configuration. Pass the resulting module's
+absolute path as `--owner` on the measurement host and record the source commit
+alongside the module hash that the campaign writes to its report.
 
 Every command takes `--root`, `--node`, and `--pnpm`. Run under
 `TMPDIR=<root>/tmp nice -n 10 ionice -c3`:
@@ -36,7 +47,7 @@ Cold template creation is measured once and reported separately. Each branch
 then runs native snapshot, real filtered fetch, checkout, frozen offline install,
 test, build, and diff. The build writes 16 MiB into disposable dist/.cache paths.
 The `default` arm uses pnpm's normal store selection. The `owner` arm imports
-`resolveSandboxDependencyStore`, records its source hash/configuration, and passes
+`resolveSandboxDependencyStore`, records the supplied module hash and configuration, and passes
 the returned environment through install, test, and build. Its fixed container
 store pathname maps to the fixture's private tmpfs builder-store namespace.
 Both stores start empty; this is identity reuse, not a warmed-store comparison.
