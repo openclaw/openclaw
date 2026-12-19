@@ -251,6 +251,41 @@ describe("GitHub publication branch history", () => {
     },
   );
 
+  it("negotiates a missing publication base from the workspace and cached base", async () => {
+    const head = await f.head();
+    const cached = await f.commit("Cached main", head);
+    await f.git("update-ref", "refs/remotes/origin/main", cached);
+    await f.git("push", f.remote, `${cached}:refs/heads/main`);
+    const remote = await f.git(
+      "-C",
+      f.remote,
+      "commit-tree",
+      `${cached}^{tree}`,
+      "-p",
+      cached,
+      "-m",
+      "Advance main",
+    );
+    await f.git("-C", f.remote, "update-ref", "refs/heads/main", remote);
+    interceptCommand((args) =>
+      args.includes("repos/openclaw/openclaw/git/ref/heads/main")
+        ? commandResult(JSON.stringify({ ref: "refs/heads/main", sha: remote }))
+        : undefined,
+    );
+
+    await f.published("advanced-base");
+    const fetches = f.calls.filter((args) => args.includes("fetch"));
+    expect(fetches).toHaveLength(1);
+    expect(fetches[0]?.filter((arg) => arg.startsWith("--negotiation-tip=")).toSorted()).toEqual(
+      [`--negotiation-tip=${head}`, `--negotiation-tip=${cached}`].toSorted(),
+    );
+    expect(await f.head(`${remote}^{commit}`)).toBe(remote);
+    expect(await f.head("refs/remotes/origin/main")).toBe(cached);
+    expect(
+      f.calls.some((args) => args.includes("rev-parse") && args.includes(`${head}^{tree}`)),
+    ).toBe(false);
+  });
+
   it("publishes initial work and fast-forward edits, then reuses an attributed published head across requests", async () => {
     const signedCommit = path.join(root, "signed-commit.txt");
     await fs.writeFile(
