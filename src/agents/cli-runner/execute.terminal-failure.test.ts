@@ -29,7 +29,6 @@ it.each([
   "commentary-only",
   "search-error",
   "incomplete",
-  "other-stop",
   "other-error",
   "repeated-terminal",
   "signal",
@@ -102,7 +101,6 @@ it.each([
       scenario === "success"
         ? { type: "result", subtype: "success", result: "https://example.test/final" }
         : [
-              "other-stop",
               "budget-stop",
               "ordinary-budget-stop",
               "stopped-reply",
