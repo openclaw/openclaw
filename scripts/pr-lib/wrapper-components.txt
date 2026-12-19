@@ -2182,6 +2182,7 @@ src/sessions/session-state-notice-text.ts
 src/sessions/session-title-source.ts
 src/sessions/session-upstream-links-publication.ts
 src/sessions/session-upstream-links.kernel.ts
+src/sessions/transcript-delivery-mirror.ts
 src/sessions/transcript-events.ts
 src/sessions/transcript-terminal-model.ts
 src/sessions/user-turn-transcript-admission.ts
@@ -2274,6 +2275,7 @@ src/state/config-machine-state.ts
 src/state/creator-namespace-migration.ts
 src/state/json-predicate-fields.ts
 src/state/openclaw-agent-board-schema.ts
+src/state/continuation-turn-context-store.ts
 src/state/openclaw-agent-canonical-validation-migration.ts
 src/state/openclaw-agent-canonical-validation-receipt.ts
 src/state/openclaw-agent-canonical-validation-schema.ts
@@ -2281,6 +2283,7 @@ src/state/openclaw-agent-cold-navigation-schema.ts
 src/state/late-subagent-bracket-fence.ts
 src/state/openclaw-agent-cold-archive-chunks-schema.ts
 src/state/openclaw-agent-context-engine-turn-outbox-schema.ts
+src/state/openclaw-agent-continuation-lineage-schema.ts
 src/state/openclaw-agent-db-additive-columns.ts
 src/state/openclaw-agent-db-admission.ts
 src/state/openclaw-agent-db-borrower.ts
@@ -2454,6 +2457,7 @@ src/state/openclaw-state-db-schema-v40-worker-provision-source.ts
 src/state/openclaw-state-db-schema-v40-lazy-additions.ts
 src/state/openclaw-state-db-schema-v41-approval-profile.ts
 src/state/openclaw-state-db-schema-v42-worker-loss-recovery.ts
+src/state/openclaw-state-db-schema-v43-continuation-lineage.ts
 src/state/openclaw-state-db-schema-v22-columns.ts
 src/state/openclaw-state-db-schema-v24-indexes.ts
 src/state/openclaw-state-db-schema-v26-layout.ts
