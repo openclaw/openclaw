@@ -12,6 +12,7 @@ import {
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { listDirectoryTreeStrict } from "../../infra/directory-walk.js";
 import type { ProvisionCopyDetails } from "../../infra/fs-safe-copy-worker-contract.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { copyProvisionedPaths } from "./provisioned-copy.js";
 
 const { copiedOptions } = vi.hoisted(() => ({ copiedOptions: vi.fn() }));
@@ -31,10 +32,7 @@ vi.mock("../../infra/fs-safe.js", async (importOriginal) => {
   };
 });
 beforeEach(() => copiedOptions.mockReset());
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 const directories = useAutoCleanupTempDirTracker(afterEach);
 
 function fixture(destinationParent?: string) {

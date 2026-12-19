@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
+import { expectBytesEqual } from "../../test/helpers/file-snapshots.js";
 import { createHotSqliteRollbackJournal } from "../../test/helpers/sqlite-hot-journal.js";
 import {
   prepareGatewayRunBootstrap,
@@ -85,13 +86,21 @@ it.each([
         ),
       ).rejects.toThrow(/readonly database/);
       expect(copies).not.toHaveBeenCalled();
-      expect(fs.readFileSync(databasePath)).toEqual(before);
-      expect(fs.readFileSync(`${databasePath}-journal`)).toEqual(journal);
+      expectBytesEqual(fs.readFileSync(databasePath), before, "state database");
+      expectBytesEqual(
+        fs.readFileSync(`${databasePath}-journal`),
+        journal ?? null,
+        "rollback journal",
+      );
     }
     expect(await prepareGatewayRunBootstrap({ opts: {}, runtime })).toBe(true);
-    expect(fs.readFileSync(databasePath)).toEqual(before);
+    expectBytesEqual(fs.readFileSync(databasePath), before, "state database");
     if (hot) {
-      expect(fs.readFileSync(`${databasePath}-journal`)).toEqual(journal);
+      expectBytesEqual(
+        fs.readFileSync(`${databasePath}-journal`),
+        journal ?? null,
+        "rollback journal",
+      );
     }
     const selectedSources = new Set<string>();
     let changedSource: Buffer | undefined;
@@ -130,11 +139,19 @@ it.each([
       await expect(ready).rejects.toThrow(
         scenario === "external-owner" ? /externally supervised/ : /selected config changed/,
       );
-      expect(fs.readFileSync(databasePath)).toEqual(before);
-      expect(fs.readFileSync(`${databasePath}-journal`)).toEqual(journal);
+      expectBytesEqual(fs.readFileSync(databasePath), before, "state database");
+      expectBytesEqual(
+        fs.readFileSync(`${databasePath}-journal`),
+        journal ?? null,
+        "rollback journal",
+      );
     } else {
       await expect(ready).rejects.toThrow(/source changed during startup admission/);
-      expect(fs.readFileSync(databasePath)).toEqual(changedSource);
+      expectBytesEqual(
+        fs.readFileSync(databasePath),
+        changedSource ?? null,
+        "changed state database",
+      );
     }
     expect(copies.mock.calls.filter(([pathname]) => pathname === databasePath)).toHaveLength(
       hot ? 1 : 0,

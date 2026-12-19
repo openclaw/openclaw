@@ -19,7 +19,7 @@ scenario:
     - docs/web/control-ui/offline-and-reconnect.md
     - docs/web/control-ui/chat.md
     - docs/concepts/qa-e2e-automation.md
-    - docs/help/testing/writing-tests.md
+    - contributing/help/testing/writing-tests.md
   codeRefs:
     - ui/src/e2e/chat-reconnect-continuity.real-gateway.e2e.test.ts
     - ui/src/pages/chat/chat-pane-state.ts

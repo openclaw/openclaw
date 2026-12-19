@@ -34,7 +34,7 @@ function seedSession(
   key: string,
   cwd: string,
   payloads: string[],
-  gap = 1,
+  gap: number,
   understated = false,
 ) {
   const events = payloads.map((json, index) => {

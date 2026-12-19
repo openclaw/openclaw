@@ -9,6 +9,7 @@ import type {
   BootstrapTruncationCause,
 } from "./bootstrap-budget.types.js";
 import {
+  type BootstrapProfileBudget,
   resolveBootstrapMaxChars,
   resolveBootstrapTotalMaxChars,
   USER_BOOTSTRAP_MAX_CHARS,
@@ -120,6 +121,7 @@ export function resolveBootstrapWarningSignaturesSeen(report?: {
 export function buildBootstrapInjectionStats(params: {
   bootstrapFiles: WorkspaceBootstrapFile[];
   injectedFiles: EmbeddedContextFile[];
+  profileBudget?: BootstrapProfileBudget;
 }): BootstrapInjectionStat[] {
   const injectedByPath = new Map<string, string>();
   for (const file of params.injectedFiles) {
@@ -138,6 +140,7 @@ export function buildBootstrapInjectionStats(params: {
     const injected = pathValue ? injectedByPath.get(pathValue) : undefined;
     const injectedChars = injected?.length ?? 0;
     const truncated = !file.missing && injectedChars < rawChars;
+    const profileBudget = params.profileBudget?.limits.get(pathValue);
     return {
       name,
       path: pathValue || name,
@@ -146,6 +149,7 @@ export function buildBootstrapInjectionStats(params: {
       rawChars,
       injectedChars,
       truncated,
+      ...(profileBudget ? { profileBudget } : {}),
     };
   });
 }
@@ -162,8 +166,14 @@ export function analyzeBootstrapBudget(params: {
   let injectedChars = 0;
   let remainingTotalChars = bootstrapTotalMaxChars;
   const files = params.files.map((file) => {
-    const effectiveFileLimit = effectiveBootstrapFileLimit(file.name, bootstrapMaxChars);
-    const availableTotalChars = remainingTotalChars;
+    const effectiveFileLimit = Math.min(
+      effectiveBootstrapFileLimit(file.name, bootstrapMaxChars),
+      file.profileBudget?.maxChars ?? bootstrapMaxChars,
+    );
+    const availableTotalChars = Math.min(
+      remainingTotalChars,
+      file.profileBudget?.remainingChars ?? remainingTotalChars,
+    );
     remainingTotalChars = Math.max(0, remainingTotalChars - file.injectedChars);
     if (file.missing) {
       return { ...file, effectiveFileLimit, nearLimit: false, causes: [] };

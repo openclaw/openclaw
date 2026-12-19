@@ -33,7 +33,7 @@ it.each(["unchanged", "published", "unknown", "missing", "receipt", "unknown-fac
     const assertCurrent = vi.fn();
     const prepared = await prepareSessionBindingSelection([conversation], {
       resolveAdapterForChannelAccount: () => adapter,
-      assertAdapterSelectionCurrent: assertCurrent,
+      assertAdapterRegistrationCurrent: assertCurrent,
       isAsyncAdapter: (value): value is SessionBindingAdapterV2 =>
         "version" in value && value.version === 2,
       availableBindingInspection: (_conversation, binding) => ({ status: "available", binding }),

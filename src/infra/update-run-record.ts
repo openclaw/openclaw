@@ -29,7 +29,7 @@ export function updateStepDiagnostics(
     step.failureFacts.flatMap((fact) => (fact.message ? [fact.message] : [])),
   );
   const reason =
-    /(?:^|\n)\[openclaw\] Reason: ([\s\S]*?)(?=\n\[openclaw\] (?:Debug: |Stack:|Try: |Help: )|$)/u.exec(
+    /(?:^|\n)\[openclaw\] Reason: ([\s\S]*?)(?=\n\[openclaw\] (?:Debug: |Stack:|Try: |Help: |For help)|$)/u.exec(
       stderr,
     )?.[1];
   const reasonDetails = reason

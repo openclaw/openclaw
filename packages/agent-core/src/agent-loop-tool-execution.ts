@@ -102,8 +102,8 @@ export async function prepareToolCallExecution(
     ...executionContext,
     pendingInput: pendingInput
       ? {
-          hasPending: () =>
-            acceptingUpdates && !signal?.aborted && pendingInput?.hasPending() === true,
+          hasPending: (kind) =>
+            acceptingUpdates && !signal?.aborted && pendingInput?.hasPending(kind) === true,
           subscribe: (listener) => {
             if (!acceptingUpdates || signal?.aborted || !pendingInput) {
               return () => {};
@@ -209,6 +209,8 @@ export async function prepareToolCallExecution(
           try {
             interruption?.ready(
               canInterrupt === true || (typeof canInterrupt === "function" && canInterrupt(args)),
+              args,
+              pendingInput,
             );
             const result = await run(() => {
               try {

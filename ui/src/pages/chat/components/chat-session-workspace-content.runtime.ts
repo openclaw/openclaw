@@ -11,6 +11,7 @@ import type { ArtifactDownloadResult, SessionWorkspaceGetResult } from "../../..
 import { hasOperatorAdminAccess } from "../../../app/operator-access.ts";
 import { t } from "../../../i18n/index.ts";
 import { registerFilePreviewEnglish } from "../../../i18n/locales/en-file-preview.ts";
+import { selectAssetPreview } from "../../../lib/asset-preview.ts";
 import { readBlobAsDataUrl } from "../../../lib/blob-data-url.ts";
 import { base64ToBytes } from "../../../lib/bytes-base64.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
@@ -161,7 +162,7 @@ function createSessionWorkspaceFileContent(
       root: result.root,
       download,
     };
-    if (file.mimeType === "application/pdf") {
+    if (selectAssetPreview({ title: name, mimeType: file.mimeType }, "workspace")) {
       return {
         kind: "attachment",
         attachmentKind: "document",

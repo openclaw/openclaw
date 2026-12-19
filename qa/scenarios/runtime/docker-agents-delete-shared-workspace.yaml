@@ -15,7 +15,7 @@ scenario:
     - The fixture assertion validates the JSON result and workspace state.
   docsRefs:
     - docs/install/docker.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - scripts/e2e/agents-delete-shared-workspace-docker.sh
     - scripts/e2e/lib/fixture.mjs

@@ -10,9 +10,6 @@ vi.mock("../plugins/plugin-metadata-snapshot-required.js", async (importOriginal
         plugins: [
           {
             id: "installed-conflict-fixture",
-            providerEndpoints: [
-              { endpointClass: "openai-public", hosts: ["coding.dashscope.aliyuncs.com"] },
-            ],
           },
         ],
       }),

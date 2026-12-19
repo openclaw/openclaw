@@ -22,6 +22,9 @@ Looking for chat channel docs (WhatsApp/Telegram/Discord/Slack/Mattermost (plugi
 }
 ```
 
+Hosted providers with an OpenAI-compatible API share one setup flow: see
+[OpenAI-compatible providers](/providers/openai-compatible).
+
 ## Provider docs
 
 - [Abliteration](/providers/abliteration)

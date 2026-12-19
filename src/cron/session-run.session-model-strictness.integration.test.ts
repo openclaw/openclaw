@@ -36,7 +36,10 @@ import {
   resetPluginRuntimeStateForTest,
   setActivePluginRegistry,
 } from "../plugins/runtime.js";
-import { closeSessionControllerAdmission } from "../sessions/session-controller.lifecycle.js";
+import {
+  captureSessionTarget,
+  closeSessionControllerAdmission,
+} from "../sessions/session-controller.lifecycle.js";
 import { resetSessionControllerStateForTest } from "../sessions/session-lifecycle-admission.test-support.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -604,7 +607,11 @@ describe("stored session model selections in scheduled session turns", () => {
           cfg,
           entry,
           patch: { key: sessionKey, model: pin ? `${pin.provider}/${pin.model}` : null },
-          sessionKey,
+          target: captureSessionTarget({
+            sessionKey,
+            storeScope: resolveSessionStorePathCore(cfg.session?.store, { agentId: "main" }),
+            agentId: "main",
+          }),
           agentId: "main",
         });
         if (params.retargetWhileAdmitting?.blocked) {

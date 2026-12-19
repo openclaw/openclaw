@@ -366,6 +366,7 @@ describe("realtime voice agent consult runtime", () => {
       senderId: "+15550001234",
       toolsAllow: ["read", "voice_call"],
       toolBindings,
+      toolPolicyCeilingSessionKey: "agent:main:telegram:group:-100500",
       fastMode: true,
       timeoutMs: 9_500,
       args: { question: "Tell the engineer the slab is poured." },
@@ -406,6 +407,7 @@ describe("realtime voice agent consult runtime", () => {
       extraSystemPrompt: expect.stringContaining("live voice bridge"),
       toolsAllow: ["read", "voice_call"],
       toolBindings,
+      toolPolicyCeilingSessionKey: "agent:main:telegram:group:-100500",
       deliver: false,
       abortSignal: expect.any(AbortSignal),
     });

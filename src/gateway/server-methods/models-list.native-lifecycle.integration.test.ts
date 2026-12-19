@@ -566,6 +566,32 @@ it("keeps the warm acpx menu on alias reload but not plugin disablement", async 
   await patch({ logging: { level: "debug" } });
   await expect.poll(() => current()?.logging?.level).toBe("debug");
   expect((await list(true)).models).toContainEqual(modelRow(provider, "selected"));
+  const other = `${provider}/initial`;
+  await patch({
+    agents: {
+      defaults: {
+        model: "quick",
+        models: { [ref]: { alias: "quick" }, [other]: { alias: "old" } },
+      },
+    },
+  });
+  await waitForCatalogPublication({
+    signal,
+    read: () => list(false),
+    ready: (r) =>
+      r.models.some(
+        (row) => row.provider === provider && row.id === "selected" && row.alias === "quick",
+      ),
+  });
+  await patch({ agents: { defaults: { models: { [other]: { alias: "new" } } } } });
+  await expect.poll(() => current()?.agents?.defaults?.models?.[other]?.alias).toBe("new");
+  const retained = await list(true);
+  expect(retained.models).toContainEqual(
+    expect.objectContaining({ provider, id: "selected", alias: "quick" }),
+  );
+  expect(retained.models).toContainEqual(
+    expect.objectContaining({ provider, id: "initial", alias: "new" }),
+  );
   await patch({ plugins: { entries: { acpx: { enabled: false } } } });
   await expect
     .poll(() => current()?.plugins?.entries?.acpx?.enabled, { timeout: 15_000 })

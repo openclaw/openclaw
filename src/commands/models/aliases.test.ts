@@ -152,7 +152,7 @@ it("removes every case-colliding user alias even when it shadows a built-in", as
 });
 
 it("reports removal of the last explicit alias even when a built-in alias still applies", async () => {
-  const target = "google/gemini-4-argon";
+  const target = "google/gemini-4-carbon";
   configureModels({ [target]: { alias: "Harbor" } });
   await modelsAliasesRemoveCommand("Harbor", runtime);
 
@@ -166,11 +166,11 @@ it.each([
   [
     "normalizes built-in keys",
     { "google/gemini-4": {} },
-    /built-in alias for "google\/gemini-4-argon"/,
+    /built-in alias for "google\/gemini-4-carbon"/,
   ],
   [
     "honors built-in opt-outs",
-    { "google/gemini-4-argon": { alias: "" } },
+    { "google/gemini-4-carbon": { alias: "" } },
     /Alias not found: gemini/,
   ],
 ])("rejects removal and %s", async (_label, models, error) => {

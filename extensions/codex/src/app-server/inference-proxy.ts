@@ -600,15 +600,21 @@ export async function createCodexInferenceProxy(
                     prepared.assertCurrent();
                     const frame = prepared;
                     const onAbort = () => close();
-                    frame.signal.addEventListener("abort", onAbort, { once: true });
-                    frame.contextSignal?.addEventListener("abort", onAbort, { once: true });
+                    let executionSignal: AbortSignal | undefined = frame.signal;
+                    let releaseExecution: (() => void) | undefined = frame.release;
+                    const contextSignal = frame.contextSignal;
+                    executionSignal.addEventListener("abort", onAbort, { once: true });
+                    contextSignal?.addEventListener("abort", onAbort, { once: true });
                     const releaseModel = () => {
-                      frame.signal.removeEventListener("abort", onAbort);
-                      frame.release();
+                      executionSignal?.removeEventListener("abort", onAbort);
+                      executionSignal = undefined;
+                      const release = releaseExecution;
+                      releaseExecution = undefined;
+                      release?.();
                     };
                     settleFrame = releaseModel;
                     releaseFrame = () => {
-                      frame.contextSignal?.removeEventListener("abort", onAbort);
+                      contextSignal?.removeEventListener("abort", onAbort);
                       releaseModel();
                     };
                     frame.signal.throwIfAborted();

@@ -137,6 +137,28 @@ describe("host-owned update notices", () => {
     },
   );
 
+  it.each([true, false])(
+    "uses the requester, not a selected chat stored by an older Gateway (chat: %s)",
+    async (chat) => {
+      await seedSession();
+      const run = createUpdateRun({
+        trigger: "control-ui",
+        origin: {
+          sessionKey: target().sessionKey,
+          deliveryContext: { channel: "webchat" },
+          ...(chat ? { requester: { channel: "webchat" } } : {}),
+        },
+      });
+      const verifying = recordUpdateRunPhase(run.runId, "verifying");
+      const notify = await createUpdateRunNotifier(verifying, () => ({}), {});
+      await notify(verifying, "verifying");
+      const finished = finishUpdateRun(run.runId, { status: "failed" })!;
+      const recovered = await createUpdateRunNotifier(finished, () => ({}), {});
+      await recovered(finished, "finished");
+      expect(await messages()).toHaveLength(chat ? 2 : 0);
+    },
+  );
+
   it("records a targetless milestone once across notifier recreation", async () => {
     const initial = createUpdateRun({ trigger: "cli" });
     const run = recordUpdateRunPhase(initial.runId, "verifying");
@@ -184,7 +206,7 @@ describe("host-owned update notices", () => {
 
   it("delivers a final notice after an intermediate destination skip", async () => {
     const initial = createUpdateRun({
-      trigger: "cli",
+      trigger: "chat",
       origin: { sessionKey: target().sessionKey },
     });
     const verifying = recordUpdateRunPhase(initial.runId, "verifying");

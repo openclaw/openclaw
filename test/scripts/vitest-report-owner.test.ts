@@ -234,6 +234,8 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
     "ignored-unhandled",
     "automatic",
     "config-load-once",
+    "async-plugin",
+    "batch-async-plugin",
     "nested-shared-leaf",
     "batch-real-home",
     "chunks",
@@ -325,6 +327,17 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
           project(root, "alpha", "vitest.unit-fast-isolated.config.ts", "forks"),
           project(root, "beta", "vitest.agents-embedded-agent.config.ts", "forks"),
         ]);
+      }
+      if (mode.endsWith("async-plugin")) {
+        expect(lines(root, "reports/async-plugin-loads.txt")).toEqual([
+          "alpha",
+          "alpha",
+          "beta",
+          "beta",
+        ]);
+        expect(serialized(aggregateOf(result).modules)).toEqual(
+          serialized(captures.flatMap((capture) => capture.modules)),
+        );
       }
       if (mode === "nested-shared-leaf") {
         const projects = captures.flatMap((capture) => capture.projects);

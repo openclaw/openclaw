@@ -589,3 +589,24 @@ it("omits a Claude login command and the redundant empty restriction note", asyn
   expect(view.container.textContent).toContain("No models are permitted by your admin.");
   expect(view.container.querySelector("[data-chat-model-policy]")).toBeNull();
 });
+
+it("gives each option behind an unbranded proxy its own maker's icon", async () => {
+  const { container } = mountPicker({
+    open: true,
+    selectedModelValue: "cliproxy/claude-opus-5-5",
+    modelOptions: [
+      option("cliproxy", "claude-opus-5-5", { family: "anthropic" }),
+      option("cliproxy", "gpt-6.3-astra", { family: "openai" }),
+      option("cliproxy", "house-model"),
+    ],
+  });
+  await waitForMenu(container);
+  const icon = (element: Element | null) => {
+    const brand = element?.querySelector<HTMLElement>(".provider-brand-icon");
+    return brand?.dataset.providerIcon ?? brand?.textContent;
+  };
+  expect(
+    [...container.querySelectorAll("[data-chat-model-option]")].map((element) => icon(element)),
+  ).toEqual(["claude", "codex", "C"]);
+  expect(icon(container.querySelector(".chat-controls__model-trigger"))).toBe("claude");
+});

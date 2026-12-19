@@ -6,14 +6,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { unstubEnvsAndRestoreMocks } from "../test-utils/mock-cleanup.js";
 import { auditDocsConfigExamples } from "./docs-config-examples.js";
 import { resolveRepoBundledPluginEnv } from "./repo-bundled-plugin-env.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-});
+afterEach(unstubEnvsAndRestoreMocks);
 const fence = (body: string, info = "json5") => `\`\`\`${info}\n${body}\n\`\`\``;
 const pluginFence = (key: string, value: string) =>
   fence(`{ plugins: { entries: { openai: { config: { ${key}: "${value}" } } } } }`);
@@ -30,6 +28,16 @@ function auditMarkdown(markdown: string): ReturnType<typeof auditDocsConfigExamp
 describe("docs config examples", () => {
   it.each<[string, SkipStat?, string?]>([
     [fence("{ agents: { defaults: { promptOverlays: {} } } }"), undefined, "agents.defaults"],
+    [
+      fence('{ models: { providers: { custom: { baseUrl: "https://example.com/v1" } } } }'),
+      undefined,
+      "models.providers.custom.models",
+    ],
+    [
+      fence("{ models: { providers: { custom: { models: [] } } } }"),
+      undefined,
+      "models.providers.custom.baseUrl",
+    ],
     [
       '<Accordion title="Agent roster">\n    ```json5\n    { agents: { entries: { main: {} } } }\n    ````\n</Accordion>',
     ],

@@ -205,11 +205,6 @@ function prepareSessionEntryReplacementChanges(
     entries: snapshot(replacement.current, true),
     fullEntries: replacement.fullEntries && snapshot(replacement.fullEntries, true),
     actorPostimages: replacement.actorPostimages && snapshot(replacement.actorPostimages),
-    sharing: new Map(
-      [...replacement.current]
-        .filter(([key]) => current(key))
-        .map(([key, entry]) => [key, projectSessionSharingEntry(entry)]),
-    ),
     projection: replacement.projection && snapshot(replacement.projection),
   };
 }
@@ -249,7 +244,6 @@ export function prepareSessionEntryPublicationFacts(params: {
       : undefined;
     return {
       entry,
-      sharing: prepared?.sharing?.get(key),
       fullEntry: prepared?.fullEntries?.get(key),
       actorPostimage: prepared?.actorPostimages?.get(key),
       projection,
@@ -687,10 +681,7 @@ export function readPreparedSessionEntryChange(change: object, sessionKey: strin
     actorPostimage: record.readCurrent
       ? current?.actorPostimage
       : prepared.actorPostimages?.get(sessionKey),
-    sharing: record.readCurrent
-      ? (current?.sharing ?? (current?.entry && projectSessionSharingEntry(current.entry)))
-      : (prepared.sharing?.get(sessionKey) ??
-        (entry ? projectSessionSharingEntry(entry) : undefined)),
+    sharing: record.readCurrent ? current?.sharing : prepared.sharing?.get(sessionKey),
     projection: record.readCurrent ? current?.projection : prepared.projection?.get(sessionKey),
   };
 }

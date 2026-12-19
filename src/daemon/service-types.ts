@@ -1,3 +1,4 @@
+import type { SystemdUserUnitIdentity } from "../infra/gateway-supervision.js";
 import type { DaemonRuntimePinUpdate } from "./runtime-pin-types.js";
 import type { ServiceInspectionReason } from "./service-inspection-error.js";
 import type { GatewayServiceRuntime } from "./service-runtime.js";
@@ -12,7 +13,7 @@ export type GatewayService = {
   unsupportedReason?: string;
   stage: (args: GatewayServiceInstallArgs) => Promise<void>;
   install: (args: GatewayServiceInstallArgs) => Promise<void>;
-  uninstall: (args: GatewayServiceManageArgs) => Promise<void>;
+  uninstall: (args: GatewayServiceManageArgs) => Promise<GatewayServiceUninstallResult>;
   start: (args: GatewayServiceControlArgs) => Promise<void>;
   stop: (args: GatewayServiceControlArgs) => Promise<void>;
   restart: (args: GatewayServiceControlArgs) => Promise<GatewayServiceRestartResult>;
@@ -56,12 +57,12 @@ export type GatewayServiceInstallArgs = {
   definitionTransaction?: GatewayServiceDefinitionTransactionHooks;
 };
 
-export type GatewayServiceManageArgs = {
-  env: GatewayServiceEnv;
-  stdout: NodeJS.WritableStream;
-};
+export type GatewayServiceManageArgs = Pick<GatewayServiceInstallArgs, "env" | "stdout" | "warn">;
+
+export type GatewayServiceUninstallResult = "legacy-running" | void;
 
 export type GatewayServiceControlArgs = {
+  updateUserUnit?: SystemdUserUnitIdentity;
   deadline?: { remainingMs: () => number; signal: AbortSignal };
   onRestartAttempted?: () => void;
   updateHandoff?: { root: string; runId: string };
@@ -187,6 +188,7 @@ export type GatewayServiceReadOptions = {
   systemdReadBinding?: SystemdServiceReadBinding;
   timeoutMs?: number;
   requireEffective?: boolean;
+  requireHostLauncher?: boolean;
   allowMissingDefinition?: boolean;
   commandInspection?: GatewayServiceCommandInspection;
   onCommandInspection?: (inspection: GatewayServiceCommandInspection) => void;
@@ -201,9 +203,13 @@ export type ReadGatewayServiceStateArgs = GatewayServiceEnvArgs & {
   systemdInstallation?: GatewayServiceState["systemdInstallation"];
   requireEffective?: boolean;
   requireLoadedCommand?: boolean;
+  requireExclusiveState?: true;
   loadForInspection?: GatewayServiceReadOptions["loadForInspection"];
   systemdReadBinding?: GatewayServiceReadOptions["systemdReadBinding"];
-  validateEnvBeforeStatusRead?: (env: GatewayServiceEnv) => void;
+  validateEnvBeforeStatusRead?: (
+    env: GatewayServiceEnv,
+    inspection?: Pick<GatewayServiceState, "systemdInstallation" | "command">,
+  ) => void;
 };
 
 export type GatewayServiceEnvironmentValueSource = "inline" | "file" | "inline-and-file";

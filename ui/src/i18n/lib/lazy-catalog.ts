@@ -39,6 +39,26 @@ export function createLazyLocaleCatalog(
   return base;
 }
 
+type CatalogOutline = { [key: string]: 0 | CatalogOutline };
+
+export function expandCatalog(
+  outline: CatalogOutline,
+  values: ReadonlyArray<string | 0>,
+): TranslationMap {
+  let index = 0;
+  const expand = (node: CatalogOutline): TranslationMap => {
+    const catalog: TranslationMap = {};
+    for (const [key, child] of Object.entries(node)) {
+      const value = child === 0 ? values[index++] : expand(child);
+      if (value) {
+        catalog[key] = value;
+      }
+    }
+    return catalog;
+  };
+  return expand(outline);
+}
+
 function hasMissingEnglish(
   english: string | TranslationMap | undefined,
   translated: string | TranslationMap | undefined,

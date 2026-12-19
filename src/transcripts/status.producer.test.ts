@@ -656,6 +656,58 @@ describe("configured transcript occupancy diagnostics", () => {
     }
   });
 
+  it("keeps one pending capture when occupants return within the grace period", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "performance"] });
+    const f = fixture({ transcripts: { autoStart: [{ ...room, whenOccupied: true }] } });
+    const entered = createDeferred<TranscriptStartRequest>();
+    const gate = createDeferred();
+    const unwatch = vi.fn();
+    const watch = vi.fn(async (request: TranscriptOccupancyWatchRequest) => {
+      request.onOccupied();
+      return { ok: true as const, value: { stop: unwatch } };
+    });
+    f.provider.watchOccupancy = watch;
+    const start = vi.fn(async (request: TranscriptStartRequest) => {
+      entered.resolve(request);
+      await gate.promise;
+      return { ok: true as const, session: request.session };
+    });
+    f.provider.start = start;
+    const stop = vi.spyOn(f.provider, "stop");
+    const append = vi.spyOn(TranscriptsStore.prototype, "appendUtteranceForSession");
+    const service = createTranscriptsAutoStartService(f.ctx);
+    try {
+      const starting = service.start().settled;
+      const request = await entered.promise;
+      const occupancy = watch.mock.calls[0]![0];
+      occupancy.onEmpty();
+      await vi.advanceTimersByTimeAsync(29_999);
+      occupancy.onOccupied();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(request.abortSignal?.aborted).toBe(false);
+
+      gate.resolve();
+      await starting;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(unwatch).not.toHaveBeenCalled();
+      expect((await f.read()).active).toMatchObject([
+        { sessionId: request.session.sessionId, activeSubscription: true },
+      ]);
+      const utterance = { id: "after-reconnect", text: "Back in the room", final: true };
+      await request.onUtterance(utterance);
+      expect(await f.store.readUtterancesForSession(request.session)).toMatchObject([utterance]);
+    } finally {
+      gate.resolve();
+      await service.stop();
+    }
+    expect(watch).toHaveBeenCalledOnce();
+    expect(start).toHaveBeenCalledOnce();
+    expect(append).toHaveBeenCalledOnce();
+    expect(stop).toHaveBeenCalledOnce();
+    expect(unwatch).toHaveBeenCalledOnce();
+    expect((await f.read()).active).toEqual([]);
+  });
+
   it.each(["retrying", "reopened", "starting", "reoccupied"] as const)(
     "settles a %s capture when its room becomes empty",
     async (mode) => {

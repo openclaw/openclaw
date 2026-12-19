@@ -1,16 +1,16 @@
-import { Worker } from "node:worker_threads";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint, createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createChannelIngressQueue } from "../channels/message/ingress-queue.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
+import * as sessionReaders from "../config/sessions/session-transcript-worker-resources.js";
+import { stopCronMaintenance } from "../cron/maintenance.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import * as stateRead from "../state/openclaw-state-db-readonly.js";
+import * as maintenanceRuntime from "./server-maintenance.js";
+import * as backgroundHealth from "./server/health-refresh-admission.js";
+import { watchRowFacts } from "./session-row-projection.read-fixture.test-support.js";
 import {
   connectOk,
   createGatewaySuiteHarness,
@@ -44,11 +44,26 @@ it("returns passive health, clean session descriptions, and PR subscription ackn
   const actual =
     await vi.importActual<typeof import("./health/collector.js")>("./health/collector.js");
   collector.mockImplementation(actual.collectGatewayHealthSnapshot);
+  const backgroundRefresh = vi
+    .spyOn(backgroundHealth, "shouldScheduleBackgroundHealthRefresh")
+    .mockReturnValue(false);
+  const startMaintenance = maintenanceRuntime.startGatewayMaintenanceTimers;
+  const maintenanceStarted = createDeferred<ReturnType<typeof startMaintenance>>();
+  const maintenanceSpy = vi
+    .spyOn(maintenanceRuntime, "startGatewayMaintenanceTimers")
+    .mockImplementation((params) => {
+      const maintenance = startMaintenance(params);
+      maintenanceStarted.resolve(maintenance);
+      return maintenance;
+    });
   const gateway = await createGatewaySuiteHarness({
     serverOptions: { bind: "loopback", auth: { mode: "token", token } },
   });
   try {
     await gateway.server.startupSettled;
+    const maintenance = await withinTest(maintenanceStarted.promise, signal);
+    await maintenance.stopPeriodicTasks();
+    await stopCronMaintenance();
     const ws = await gateway.openWs();
     await connectOk(ws, { token, scopes: ["operator.read"] });
     const describe = () => rpcReq(ws, "sessions.describe", { key }, signal);
@@ -60,40 +75,63 @@ it("returns passive health, clean session descriptions, and PR subscription ackn
     const warm = await describe();
     expect(warm).toMatchObject({ ok: true, payload: { session: { key, label: key } } });
 
-    const held = createDeferred();
-    const stalled: Array<() => void> = [];
-    const post = vi.spyOn(Worker.prototype, "postMessage");
-    Worker.prototype.postMessage = function (this: Worker, ...args) {
-      const request: unknown = args[0];
-      const kind = isRecord(request) && isRecord(request.input) ? request.input.kind : undefined;
-      if (kind === "session-row-facts" || kind === "session-target-inventory") {
-        stalled.push(() => this.postMessage(...args));
-        if (kind === "session-row-facts") {
-          held.resolve();
-        }
-        return;
+    const held = createTestCheckpoint();
+    const releaseRows = createDeferred();
+    const rowRead = watchRowFacts((owner) => async (input) => {
+      if (input.sessionKeys.includes(otherKey)) {
+        held.resolve();
       }
-      Reflect.apply(post, this, args);
-    };
+      await releaseRows.promise;
+      return owner.readRowFacts(input);
+    });
+    sessionChanges.emit({
+      agentId: "main",
+      sessionKey: otherKey,
+      storePath: resolveOpenClawAgentSqlitePath({ agentId: "main" }),
+      factsInvalidated: true,
+    });
+    const dirtyDescribe = rpcReq(ws, "sessions.describe", { key: otherKey }, signal);
     try {
-      sessionChanges.emit({
-        agentId: "main",
-        sessionKey: otherKey,
-        storePath: resolveOpenClawAgentSqlitePath({ agentId: "main" }),
-        factsInvalidated: true,
-      });
-      await withinTest(held.promise, signal);
-      const reply = await withinTest(describe(), signal);
-      expect(reply.ok).toBe(true);
-      expect(reply.payload).toEqual(warm.payload);
-      const ack = await withinTest(subscribe(), signal);
-      expect(ack).toMatchObject({ ok: true, payload: { subscribed: true } });
-    } finally {
-      post.mockRestore();
-      for (const resume of stalled) {
-        resume();
+      await held.waitBefore(dirtyDescribe, "Dirty session did not read row facts", signal);
+      const inventoryRead = vi.fn();
+      const readCandidates = sessionReaders.withSessionHistoryWorkerReadCandidates;
+      const inventorySpy = vi
+        .spyOn(sessionReaders, "withSessionHistoryWorkerReadCandidates")
+        .mockImplementation((candidates, operation, lane, requestSignal, pointRead) =>
+          readCandidates(
+            candidates,
+            (scope) =>
+              operation({
+                ...scope,
+                readTargetInventory(input) {
+                  inventoryRead();
+                  return scope.readTargetInventory(input);
+                },
+              }),
+            lane,
+            requestSignal,
+            pointRead,
+          ),
+        );
+      try {
+        const reply = await withinTest(describe(), signal);
+        expect(reply.ok).toBe(true);
+        expect(reply.payload).toEqual(warm.payload);
+        const ack = await withinTest(subscribe(), signal);
+        expect(ack).toMatchObject({ ok: true, payload: { subscribed: true } });
+        expect(inventoryRead).not.toHaveBeenCalled();
+      } finally {
+        inventorySpy.mockRestore();
       }
+    } finally {
+      releaseRows.resolve();
+      await Promise.allSettled([dirtyDescribe]);
+      rowRead.mockRestore();
     }
+    expect(await dirtyDescribe).toMatchObject({
+      ok: true,
+      payload: { session: { key: otherKey, label: otherKey } },
+    });
     expect((await describe()).payload).toEqual(warm.payload);
 
     const health = (probe = false) => rpcReq(ws, "health", { probe }, signal);
@@ -101,38 +139,36 @@ it("returns passive health, clean session descriptions, and PR subscription ackn
     expect(published.ok, JSON.stringify(published.error)).toBe(true);
     expect(published.payload).toHaveProperty("sessions");
     expect(published.payload?.ts).toBeGreaterThan(0);
-    const ingress = createChannelIngressQueue<{ text: string }>({
-      channelId: "telegram",
-      accountId: "synthetic",
-    });
-    await ingress.enqueue("queued", { text: "synthetic" });
-    const claim = await ingress.claim("queued", { ownerId: "fixture" });
-    if (!claim) {
-      throw new Error("Expected an ingress claim for the synthetic event");
-    }
-    await ingress.fail(claim, { reason: "handler-error", failedAt: 50_000 });
-    const reading = createDeferred();
-    const release = createDeferred();
+    const readingGate = createEnteredGate();
+    let probeStarted = false;
+    let readBeforeProbe = false;
     const execute = stateRead.executeExistingOpenClawStateRead;
     const read = vi
       .spyOn(stateRead, "executeExistingOpenClawStateRead")
       .mockImplementation(async (...args) => {
         if (args[1].type === "channelIngress.health") {
-          reading.resolve();
-          await release.promise;
+          readBeforeProbe ||= !probeStarted;
+          await readingGate.hold();
         }
         return execute(...args);
       });
-    const probe = health(true);
+    const probe = (async () => {
+      const ingress = createChannelIngressQueue<{ text: string }>({
+        channelId: "telegram",
+        accountId: "synthetic",
+      });
+      await ingress.enqueue("queued", { text: "synthetic" });
+      const claim = await ingress.claim("queued", { ownerId: "fixture" });
+      if (!claim) {
+        throw new Error("Expected an ingress claim for the synthetic event");
+      }
+      await ingress.fail(claim, { reason: "handler-error", failedAt: 50_000 });
+      probeStarted = true;
+      return health(true);
+    })();
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          reading.promise,
-          probe,
-          "Health probe did not read ingress SQLite",
-        ),
-        signal,
-      );
+      await readingGate.waitForEntry(probe, "Health probe did not read ingress SQLite", signal);
+      expect(readBeforeProbe, "Expected the explicit health probe").toBe(false);
       const passive = await withinTest(health(), signal);
       expect(passive).toMatchObject({
         ok: true,
@@ -141,7 +177,7 @@ it("returns passive health, clean session descriptions, and PR subscription ackn
       expect(passive.payload?.ts).toBeGreaterThan(0);
       expect(passive.payload?.deliveryQueues).toEqual(published.payload?.deliveryQueues);
     } finally {
-      release.resolve();
+      readingGate.release();
       await Promise.allSettled([probe]);
       read.mockRestore();
     }
@@ -155,7 +191,9 @@ it("returns passive health, clean session descriptions, and PR subscription ackn
     });
     expect(healthy.payload?.deliveryQueues).toEqual(refreshed.payload?.deliveryQueues);
   } finally {
+    maintenanceSpy.mockRestore();
     await gateway.close();
+    backgroundRefresh.mockRestore();
     collector.mockImplementation(originalCollector);
   }
 });

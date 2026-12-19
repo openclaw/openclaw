@@ -1,4 +1,4 @@
-export type ComposerEditorBridge = {
+type ComposerEditorBridge = {
   element: HTMLElement;
   focusElement: HTMLElement;
   scrollElement: HTMLElement;
@@ -14,8 +14,15 @@ export type ComposerEditorBridge = {
   replaceAll: (text: string) => void;
   undo: () => void;
 };
-const activations = new WeakMap<HTMLTextAreaElement, () => void>();
-export function registerComposerActivation(input: HTMLTextAreaElement, activate: () => void) {
+type ComposerActivation = {
+  request: () => void;
+  prepare: () => Promise<() => boolean>;
+};
+const activations = new WeakMap<HTMLTextAreaElement, ComposerActivation>();
+export function registerComposerActivation(
+  input: HTMLTextAreaElement,
+  activate: ComposerActivation,
+) {
   activations.set(input, activate);
   return () => activations.delete(input);
 }
@@ -26,6 +33,9 @@ export function registerComposerEditor(input: HTMLTextAreaElement, editor: Compo
 }
 export function readComposerEditor(input: HTMLTextAreaElement) {
   return editors.get(input);
+}
+export function prepareComposerInput(input: HTMLTextAreaElement) {
+  return activations.get(input)?.prepare();
 }
 export function composerInputElement(input: HTMLElement): HTMLElement {
   return input instanceof HTMLTextAreaElement ? (editors.get(input)?.element ?? input) : input;
@@ -38,7 +48,7 @@ export function syncComposerInput(input: HTMLTextAreaElement) {
   if (editor) {
     editor.requestSync();
   } else {
-    activations.get(input)?.();
+    activations.get(input)?.request();
   }
 }
 export function focusComposerInput(

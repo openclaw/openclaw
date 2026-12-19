@@ -85,12 +85,12 @@ Guard behavior for typed lifecycle hooks:
   rewrites only to the shell or `apply_patch` `command` and to MCP arguments
   within size, depth, and number-precision limits, and block on any other
   rewrite; see
-  [Codex hook boundaries](/plugins/codex-harness-runtime#hook-boundaries).
+  [Codex hook boundaries](/plugins/codex-harness/hooks#hook-boundaries).
 - `requireApproval` pauses the agent run and asks the user through plugin
   approvals. `/approve` can approve both exec and plugin approvals. In Codex
   app-server report-mode native `PreToolUse` relays, this defers to the
   matching app-server approval request; see
-  [Codex harness runtime](/plugins/codex-harness-runtime#hook-boundaries).
+  [Codex hook boundaries](/plugins/codex-harness/hooks#hook-boundaries).
 - A lower-priority `block: true` can still block after a higher-priority hook
   requested approval.
 - `onResolution` receives the resolved decision: `allow-once`, `allow-always`,
@@ -265,7 +265,11 @@ After editing the file itself, run `openclaw plugins reload maintenance-access`.
 Discord, a guild or channel `users`/`roles` allowlist can authorize the
 maintenance audience. Other channels can use stable sender ids. The hook then
 applies the finer per-tool decision on every tool call in the run, including
-Codex native `PreToolUse` calls. It can veto a tool the model sees, but cannot
+Codex native `PreToolUse` calls. Codex runs no `PreToolUse` for input typed into
+a command that is already running (`write_stdin`), so on a Codex agent a
+maintainer can type into a terminal an earlier turn left open; add
+`tools.deny: ["process"]` to that agent to close it
+([Codex hook boundaries](/plugins/codex-harness/hooks)). It can veto a tool the model sees, but cannot
 add a tool omitted by the host. Existing sandbox, exec approval, owner-only
 core-tool, and channel policies still apply; the hook cannot grant past them.
 
@@ -293,6 +297,24 @@ reserved workflow safety.
 
 Trusted policies may set `matcher` to the same standard tool-id list accepted
 by `before_tool_call`. Omit the matcher to retain match-all behavior.
+
+When an ordinary `before_tool_call` hook rewrites tool parameters, trusted tool
+policies re-evaluate the rewritten parameters once before execution (and before
+any ordinary-hook approval request). A trusted policy veto on the rewritten
+parameters blocks the call; on the allow path, a trusted policy can also require
+approval or adjust the rewritten parameters. Unchanged parameters do not trigger
+a second trusted-policy pass.
+
+Approval of the original parameters does not satisfy a new trusted approval
+request for the replacement. If both policies and ordinary hooks request
+approval for the replacement, both must approve, trusted first. Deferred
+requests preserve this order. If trusted review blocks the call or changes
+the arguments covered by the ordinary request, that request is cancelled and
+the call is blocked. Native relays that cannot apply the rewrite skip the
+first prompt and refuse the call. Decision-only callers such as the direct Codex
+app-server approval bridge set `requiresUnchangedParams: true` to reject
+changed arguments before prompting. PreToolUse calls that support updated
+input retain their existing behavior.
 
 When trusted-policy approval completes inline, ordinary `before_tool_call`
 hooks receive an isolated copy of the approved parameters. Calls with unchanged
@@ -442,7 +464,7 @@ that transcript write. Blocking persistence is not a tool-execution veto.
 
 These hooks operate on OpenClaw-owned transcript writes. They do not rewrite
 Codex-native tool records; see
-[Codex transcript boundaries](/plugins/codex-harness-runtime#compaction-and-transcript-mirror).
+[Codex transcript boundaries](/plugins/codex-harness/compaction#compaction-and-transcript-mirror).
 
 Tool results can include structured `details` for UI rendering, diagnostics,
 media routing, or plugin-owned metadata. Treat `details` as runtime metadata,

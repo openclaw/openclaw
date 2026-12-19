@@ -62,8 +62,28 @@ import { projectSessionPatchManyResult } from "./sessions-patch-response.js";
 import { getDeferredSelfSnoozeChat } from "./sessions-patch-self-snooze.js";
 import { requireSessionKey } from "./sessions-shared.js";
 import { sharingExpectedEntry } from "./sessions-sharing-authority.js";
-import type { GatewayRequestHandlers } from "./types.js";
+import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams, defineValidatedGatewayHandler } from "./validation.js";
+
+function filterSidebarParent(
+  entry: { $sidebarParentKey?: string },
+  agentId: string,
+  { context, client }: Pick<GatewayRequestHandlerOptions, "context" | "client">,
+) {
+  const parentKey = entry.$sidebarParentKey;
+  if (parentKey) {
+    const projection = getSessionRowProjection(context);
+    const parent = projection?.sharingTargetState({ key: parentKey, agentId });
+    const readable =
+      projection &&
+      parent?.status === "ready" &&
+      parent.target.canonicalKey === parentKey &&
+      prepareSessionRowSharing(projection.getPolicyConfig(), client).canReadTarget(parent.target);
+    if (!readable) {
+      delete entry.$sidebarParentKey;
+    }
+  }
+}
 
 function createSessionPatchHandler(
   method: "sessions.patch" | "sessions.patchMany",
@@ -270,6 +290,7 @@ function createSessionPatchHandler(
         modelCatalog: catalog?.entries,
         modelCatalogRouteVariants: catalog?.routeVariants,
       });
+      filterSidebarParent(result.entry, agentId, { context, client });
       if (!usesLegacySessionPins(client)) {
         delete result.entry.pinnedAt;
       }
@@ -711,6 +732,9 @@ export const sessionMutationHandlers: GatewayRequestHandlers = {
         return;
       }
       const deleted = "incognitoDeleted" in result;
+      if (!deleted) {
+        filterSidebarParent(result.entry, result.agentId, { context, client });
+      }
       respond(
         true,
         {

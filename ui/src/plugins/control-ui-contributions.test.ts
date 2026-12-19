@@ -98,8 +98,15 @@ it("renders customization inline and recovers reload controls after failure or s
     if (!select) {
       throw new Error("Missing replacement selector");
     }
+    expect(select.value).toBe("");
+    expect(plugins.selectReplacement).not.toHaveBeenCalled();
+    button("Keep on reload").click();
+    expect(plugins.selectReplacement).toHaveBeenCalledWith("composer", null);
     plugins.selectReplacement("composer", replacement.key);
     await vi.waitFor(() => expect(select.value).toBe(replacement.key));
+    plugins.selectReplacement.mockClear();
+    button("Keep on reload").click();
+    expect(plugins.selectReplacement).toHaveBeenCalledWith("composer", replacement.key);
     plugins.selectReplacement("composer", null);
     await vi.waitFor(() => expect(select.value).toBe(""));
 

@@ -1,4 +1,3 @@
-import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it } from "vitest";
 import { STALE_WORKER_BUILD_REASON } from "./admission.js";
 import { createStoppedTunnelManager } from "./environment-access.test-support.js";
@@ -35,25 +34,16 @@ describe("worker environment service", () => {
     `);
 
     await support.reopenWorkerEnvironmentStore();
-    const liveEvents = support.createLiveEvents();
-    const { identity, workerService: service } = await support.bindPlacementHarness(
-      {
-        ...newer,
-        sessionId,
-        turnClaim: {
-          ...expectDefined(newer.turnClaim, "surviving worker fixture turn claim"),
-          sessionId,
-        },
-      },
-      { liveEvents },
-    );
-    const event = { ...support.LIVE_EVENT, runEpoch: newer.ownerEpoch };
-    await expect(service.pushLiveEvent(older, event)).resolves.toEqual({
-      ok: false,
-      closeReason: "credential-replaced",
+    expect(testState.store.get(older.environmentId)).toMatchObject({
+      state: "idle",
+      attachedSessionIds: [],
     });
-    await expect(service.pushLiveEvent(identity, event)).resolves.toMatchObject({ ok: true });
-    expect(liveEvents.apply).toHaveBeenCalledOnce();
+    expect(testState.store.getCredential(older.environmentId)).toBeUndefined();
+    expect(testState.store.get(newer.environmentId)).toMatchObject({
+      state: "attached",
+      ownerEpoch: newer.ownerEpoch,
+      attachedSessionIds: [sessionId],
+    });
   });
 
   it("rejects attach before current bootstrap", async () => {

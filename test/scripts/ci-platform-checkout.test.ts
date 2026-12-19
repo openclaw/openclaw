@@ -102,6 +102,9 @@ for (const [jobId, job] of Object.entries(workflowDefinition.jobs)) {
 const platformCases = [
   { scenario: "timeouts-exhausted", attempts: 3, code: 124, checkout: false },
   { scenario: "receive-reset", attempts: 3, code: 0, checkout: true },
+  { scenario: "receive-eof", attempts: 3, code: 0, checkout: true },
+  { scenario: "receive-eof-exhausted", attempts: 3, code: 128, checkout: false },
+  { scenario: "receive-index-pack", attempts: 1, code: 128, checkout: false },
   { scenario: "recovery", attempts: 4, code: 0, checkout: true },
   { scenario: "early-leader-exit", attempts: 2, code: 0, checkout: true },
   { scenario: "harness-timeout", attempts: 2, code: 124, checkout: true },
@@ -287,6 +290,19 @@ syncFixtureBuiltinExports();
         expect(report.output.includes("refusing reuse or retry")).toBe(
           scenario === "cleanup-failure",
         );
+        if (scenario.startsWith("receive-eof")) {
+          const candidates = report.commands.filter(
+            ({ cwd, args }) => cwd === workspace && args.includes("fetch"),
+          );
+          expect(candidates).toHaveLength(scenario === "receive-eof" ? 2 : 3);
+          expect(candidates).toEqual(candidates.map(() => candidates[0]));
+          expect(report.output).toContain("fatal: early EOF");
+          expect(report.output).toContain("fatal: fetch-pack: invalid index-pack output");
+        }
+        if (scenario === "receive-index-pack") {
+          expect(report.output).toContain("fatal: fetch-pack: invalid index-pack output");
+          expect(report.output).not.toContain("fatal: early EOF");
+        }
         if (scenario.startsWith("cancel-")) {
           const alive = report.ownedProcesses.filter((entry) => entry.attempt === 1);
           expect(alive.map((entry) => entry.role).toSorted()).toEqual([

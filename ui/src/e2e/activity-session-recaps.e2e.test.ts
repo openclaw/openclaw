@@ -146,6 +146,21 @@ suite.define(() => {
         await expectAttribute(recap, "data-state").toBe("updating");
         expect(await nextLink.boundingBox()).toEqual(before);
         await recap.getByText("Updating recap…", { exact: true }).waitFor();
+
+        const text = "The first set of readings is complete. The second set is still in progress.";
+        const lastAssistantMessage = { text, timestamp: Date.now() };
+        await gateway.setSessionsListResponse(
+          chatSessionListResponse([
+            { ...session("unavailable", ""), hasMessages: true, lastAssistantMessage },
+            next,
+          ]),
+        );
+        await gateway.emitGatewayEvent("sessions.changed", {
+          sessionKey: key,
+          reason: "activity-summary",
+        });
+        await recap.getByText(text, { exact: true }).waitFor();
+        expect(await nextLink.boundingBox()).toEqual(before);
       },
     );
   });

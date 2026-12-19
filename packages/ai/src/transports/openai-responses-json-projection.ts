@@ -1,9 +1,57 @@
 import { isProxy } from "node:util/types";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { getAiTransportHost } from "../host.js";
+import { getAiTransportHost, type AiTransportHost } from "../host.js";
+import { readResponsesInputOrigin } from "./responses-image-input-sanitizer.js";
 import { isSanitizedFrozenResponsesInput } from "./responses-image-payload-sanitizer.js";
 
 const canonicalFrozenJson = new WeakSet<object>();
+
+function isImmutableInputItem(item: object, immutable: AiTransportHost["immutableData"]): boolean {
+  return isSanitizedFrozenResponsesInput(item) || Boolean(immutable?.isDeeplyFrozenPlainData(item));
+}
+
+export function getResponsesInputOrigin(item: unknown): object | undefined {
+  if (!item || typeof item !== "object") {
+    return undefined;
+  }
+  return (
+    readResponsesInputOrigin(item) ??
+    (isImmutableInputItem(item, getAiTransportHost().immutableData) ? item : undefined)
+  );
+}
+
+export function matchesResponsesInputOrigin(item: unknown, origin: unknown): boolean {
+  if (item === origin) {
+    return true;
+  }
+  if (
+    !item ||
+    !origin ||
+    typeof item !== "object" ||
+    typeof origin !== "object" ||
+    isProxy(item) ||
+    Object.getPrototypeOf(item) !== Object.getPrototypeOf(origin) ||
+    Array.isArray(item) !== Array.isArray(origin)
+  ) {
+    return false;
+  }
+  const keys = Object.getOwnPropertyNames(origin);
+  return (
+    keys.length === Object.getOwnPropertyNames(item).length &&
+    keys.every((key) => {
+      const expected = Object.getOwnPropertyDescriptor(origin, key);
+      const actual = Object.getOwnPropertyDescriptor(item, key);
+      return (
+        expected &&
+        actual &&
+        "value" in expected &&
+        "value" in actual &&
+        actual.enumerable === expected.enumerable &&
+        matchesResponsesInputOrigin(actual.value, expected.value)
+      );
+    })
+  );
+}
 
 export function projectJsonValue(
   value: unknown,
@@ -157,10 +205,7 @@ export function hasSameResponsesInputPrefix(
     if (!item || typeof item !== "object") {
       return false;
     }
-    if (
-      item !== next ||
-      !(isSanitizedFrozenResponsesInput(item) || immutable?.isDeeplyFrozenPlainData(item))
-    ) {
+    if (item !== next || !isImmutableInputItem(item, immutable)) {
       return false;
     }
   }

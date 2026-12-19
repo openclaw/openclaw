@@ -23,6 +23,7 @@ import {
   closeOpenClawStateDatabaseForTest,
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { getFreePort } from "../test-utils/ports.js";
 import { registerMcpCli } from "./mcp-cli.js";
 
@@ -42,6 +43,7 @@ const oauthTokens = (access_token: string, refresh_token?: string) => ({
   refresh_token,
   token_type: "Bearer",
   expires_in: 3600,
+  issuer: "https://auth.example.test",
 });
 const oauthServer = (url: string, oauth?: object) => ({
   url,
@@ -238,7 +240,11 @@ it("clears requester credentials when the same URL changes to shared OAuth", asy
       seedMcpOAuthStoreForTest(
         identity.storeKey,
         {
-          tokens: { access_token: identity.principal, token_type: "Bearer" },
+          tokens: {
+            access_token: identity.principal,
+            token_type: "Bearer",
+            issuer: "https://auth.example.test",
+          },
         },
         identity === requester ? "requester-state" : undefined,
       );
@@ -308,24 +314,29 @@ it("routes login and logout through a live Gateway owner and prints its sign-in 
   });
 });
 
-it("reports a rejected client registration before offering a sign-in URL", async () => {
-  await withTempHome("openclaw-mcp-registration-", async () => {
-    const fixture = await startOAuthFixture({ rejectRegistration: true });
-    try {
-      const { run, set } = createCli();
-      await set(oauthServer(`${fixture.issuer}/mcp`));
-      const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
-      const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
-      await expect(run("login", "fixture")).rejects.toMatchObject({ code: 1 });
-      expect(error).toHaveBeenCalledExactlyOnceWith(
-        `OAuth server rejected dynamic client registration for "fixture" (HTTP 400): invalid_client_metadata. Check the provider's client registration settings before retrying.`,
-      );
-      expect(log).not.toHaveBeenCalled();
-    } finally {
-      await fixture.close();
-    }
-  });
-});
+it.each([undefined, "1"])(
+  "reports only safe registration details before offering a sign-in URL (debug=%s)",
+  async (debug) => {
+    await withTempHome("openclaw-mcp-registration-", async () => {
+      const fixture = await startOAuthFixture({ rejectRegistration: true });
+      try {
+        const { run, set } = createCli();
+        await set(oauthServer(`${fixture.issuer}/mcp`));
+        const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+        const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+        await withEnvAsync({ OPENCLAW_DEBUG: debug }, async () => {
+          await expect(run("login", "fixture")).rejects.toMatchObject({ code: 1 });
+        });
+        expect(error).toHaveBeenCalledExactlyOnceWith(
+          "The service declined OpenClaw's registration (HTTP 400, invalid_client_metadata). There is no sign-in link to open yet. Ask the provider which app registration settings OpenClaw needs.",
+        );
+        expect(log).not.toHaveBeenCalled();
+      } finally {
+        await fixture.close();
+      }
+    });
+  },
+);
 
 it("logs in and probes through the CLI with a portless loopback registration", async () => {
   await withTempHome(`openclaw-mcp-login-${randomUUID()}-`, async () => {

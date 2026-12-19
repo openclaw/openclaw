@@ -221,14 +221,63 @@ describe("Goal continuation eligibility", () => {
     f.params.result = cliSuccess;
     expect(await enqueueTurnSuccessor(f.params)).toBe(false);
   });
-  it("observes fresh token exhaustion before scheduling another turn", () => {
+  it("checks committed spend rather than context before scheduling another turn", () => {
     const current = entry();
     current.goal!.tokenBudget = 50;
     current.totalTokens = 50;
     current.totalTokensFresh = true;
     current.totalTokensVersion = SESSION_TOTAL_TOKENS_VERSION;
+    expect(isAutomaticSuccessorCurrent({ goalContinuation: identity }, current)).toBe(true);
+    current.goal!.tokensUsed = 50;
     expect(isAutomaticSuccessorCurrent({ goalContinuation: identity }, current)).toBe(false);
     expect(current.goal!.status).toBe("active");
+  });
+  it("does not start a CLI successor after settlement limits the Goal", async () => {
+    const f = fixture();
+    const current = entry();
+    current.goal!.tokenBudget = 50;
+    current.goal!.status = "usage_limited";
+    vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue(current);
+    f.params.result = {
+      ...normal,
+      meta: { ...normal.meta, executionTrace: { runner: "cli", fallbackUsed: false } },
+    };
+    expect(await enqueueTurnSuccessor(f.params)).toBe(false);
+    expect(enqueueFollowupRun).not.toHaveBeenCalled();
+  });
+  it("starts the first continuation for a Goal created during an unmetered CLI fallback", async () => {
+    const f = fixture();
+    const current = entry();
+    current.goal!.tokenBudget = 50;
+    vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue(current);
+    f.params.result = {
+      ...normal,
+      meta: { ...normal.meta, executionTrace: { runner: "cli", fallbackUsed: true } },
+    };
+    expect(await enqueueTurnSuccessor(f.params)).toBe(true);
+    expect(enqueueFollowupRun).toHaveBeenCalledTimes(1);
+  });
+  it("continues a budgeted Goal after a CLI turn that reports usage", async () => {
+    const f = fixture();
+    const current = entry();
+    current.goal!.tokenBudget = 50_000;
+    current.goal!.tokensUsed = 12_000;
+    vi.mocked(readSessionEntryReadOnlyInWorker).mockResolvedValue(current);
+    f.params.result = {
+      ...normal,
+      meta: {
+        ...normal.meta,
+        executionTrace: { runner: "cli", fallbackUsed: false },
+        agentMeta: {
+          sessionId: "cli-session",
+          provider: "anthropic",
+          model: "claude",
+          usage: { input: 9_000, output: 3_000 },
+        },
+      },
+    };
+    expect(await enqueueTurnSuccessor(f.params)).toBe(true);
+    expect(enqueueFollowupRun).toHaveBeenCalledTimes(1);
   });
   it.each([
     { meta: { aborted: true } },
@@ -574,6 +623,25 @@ describe("Goal parked behind a command turn", () => {
     expect(await enqueueTurnSuccessor(f.params)).toBe(false);
     expect(readGoalStarter({ sessionKey: f.params.sessionKey, goalId: identity.goalId })).toBe(
       undefined,
+    );
+  });
+
+  it("preserves a waiting goal across a standalone progress refresh", async () => {
+    const f = parked();
+    await enqueueTurnSuccessor(f.params);
+    f.operation.complete();
+    const refresh = fixture();
+    refresh.params.base.run.inputProvenance = {
+      kind: "internal_system",
+      sourceTool: "progress_card_refresh",
+    };
+    await enqueueTurnSuccessor(refresh.params);
+    refresh.operation.complete();
+    expect(enqueueFollowupRun).not.toHaveBeenCalled();
+    await settleCommand(f.params.sessionKey);
+    await resumeParkedGoal(f.params.sessionKey, "settle-run");
+    expect(vi.mocked(enqueueFollowupRun).mock.calls[0]?.[1].messageId).toBe(
+      `goal:${identity.sessionId}:${identity.goalId}:settle-run`,
     );
   });
 

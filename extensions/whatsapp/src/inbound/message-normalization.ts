@@ -89,7 +89,11 @@ export function createWhatsAppInboundMessageNormalizer(options: {
     }
 
     const participantJid = msg.key?.participant ?? undefined;
-    const from = group ? remoteJid : await socketSession.resolveInboundJid(remoteJid);
+    // A LID chat without a known phone mapping can still name the phone JID as its alternate.
+    const from = group
+      ? remoteJid
+      : ((await socketSession.resolveInboundJid(remoteJid)) ??
+        (await socketSession.resolveInboundJid(msg.key?.remoteJidAlt)));
     if (!from) {
       if (remoteJid.endsWith("@lid") || remoteJid.endsWith("@hosted.lid")) {
         throw new Error("WhatsApp inbound LID identity unavailable");
@@ -101,6 +105,16 @@ export function createWhatsAppInboundMessageNormalizer(options: {
         ? await socketSession.resolveInboundJid(participantJid)
         : null
       : from;
+    // Primary identity is the participant (groups) or the resolved phone (DMs), as admission uses.
+    // The provider's other addresses for the sender (never the group room) are aliases only.
+    const alternateJids = (
+      group ? [msg.key?.participantAlt] : [remoteJid, msg.key?.remoteJidAlt]
+    ).filter((jid): jid is string => Boolean(jid));
+    const sender = resolveComparableIdentity(
+      { jid: participantJid, e164: senderE164, alternateJids },
+      undefined,
+      false,
+    );
 
     let groupSubject: string | undefined;
     let groupParticipants: string[] | undefined;
@@ -132,9 +146,7 @@ export function createWhatsAppInboundMessageNormalizer(options: {
       log: (message) => logWhatsAppVerbose(options.verbose, message),
     });
     const conversationId = group ? remoteJid : from;
-    const accessSenderId = group
-      ? (senderE164 ?? resolveComparableIdentity({ jid: participantJid }, undefined, false).lid)
-      : from;
+    const accessSenderId = group ? (sender.e164 ?? sender.lid) : from;
     const admissionSenderId = group ? (senderE164 ?? participantJid ?? from) : from;
     const resolveChannelIngress = async (
       contextBinding?: import("openclaw/plugin-sdk/channel-ingress-runtime").ChannelIngressContextBinding,
@@ -244,6 +256,7 @@ export function createWhatsAppInboundMessageNormalizer(options: {
       remoteJid,
       group,
       participantJid,
+      sender,
       from,
       senderE164,
       groupSubject,

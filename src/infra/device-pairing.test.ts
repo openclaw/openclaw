@@ -37,24 +37,18 @@ import {
 } from "./device-pairing.js";
 import { loadApnsRegistration, registerApnsRegistration } from "./push-apns.js";
 
-function requestPairing(
-  request: Partial<Parameters<typeof requestDevicePairing>[0]>,
-  stateDir = baseDir,
-) {
-  return requestPairingInStateDir(request, stateDir);
+function requestPairing(request: Partial<Parameters<typeof requestDevicePairing>[0]>) {
+  return requestPairingInStateDir(request, baseDir);
 }
 
 function requestBootstrap(patch: Partial<Parameters<typeof requestDevicePairing>[0]> = {}) {
-  return requestPairing(
-    { role: "node", roles: ["node"], scopes: [], silent: true, ...patch },
-    baseDir,
-  );
+  return requestPairing({ role: "node", roles: ["node"], scopes: [], silent: true, ...patch });
 }
 
 type RotateDeviceTokenResult = Awaited<ReturnType<typeof rotateDeviceToken>>;
 
 function requestOperator(scopes: string[]) {
-  return requestPairing({ role: "operator", scopes }, baseDir);
+  return requestPairing({ role: "operator", scopes });
 }
 
 const nodeIdentity = { deviceId: "node-1", publicKey: "public-key-node-1", role: "node" };
@@ -69,7 +63,7 @@ async function pairDevice(
   scopes: string[],
   identity: Partial<Parameters<typeof requestDevicePairing>[0]> = {},
 ) {
-  const { request } = await requestPairing({ role: "operator", scopes, ...identity }, baseDir);
+  const { request } = await requestPairing({ role: "operator", scopes, ...identity });
   await approveRequest(request, scopes);
 }
 

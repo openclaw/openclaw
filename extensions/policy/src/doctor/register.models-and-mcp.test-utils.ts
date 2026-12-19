@@ -4,6 +4,7 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/health";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { collectPolicyEvidence } from "../policy-state.js";
 import {
+  expectFindingsToInclude,
   workspaceDir,
   cfgWithPolicy,
   cfgWithWorkspaceRepairs,
@@ -25,6 +26,7 @@ import {
   runPolicyChecks,
   runPolicyDoctorLint,
   runPolicyRepairCheck,
+  runPolicyChecksFixture,
   setupPolicyDoctorTest,
   teardownPolicyDoctorTest,
   writePolicyFixture,
@@ -259,27 +261,26 @@ describe("registerPolicyDoctorChecks", () => {
     const result = await runToolMetadataFixture(["risk", "sensitivity", "owner"], toolsRaw);
 
     expect(result.findings).toHaveLength(3);
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/tools-missing-risk-level",
-          severity: "error",
-          path: "AGENTS.md",
-          ocPath: "oc://AGENTS.md/tools/deploy",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-missing-sensitivity-token",
-          severity: "error",
-          path: "AGENTS.md",
-          ocPath: "oc://AGENTS.md/tools/deploy",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-missing-owner",
-          severity: "error",
-          path: "AGENTS.md",
-          ocPath: "oc://AGENTS.md/tools/deploy",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/tools-missing-risk-level",
+        severity: "error",
+        path: "AGENTS.md",
+        ocPath: "oc://AGENTS.md/tools/deploy",
+      },
+      {
+        checkId: "policy/tools-missing-sensitivity-token",
+        severity: "error",
+        path: "AGENTS.md",
+        ocPath: "oc://AGENTS.md/tools/deploy",
+      },
+      {
+        checkId: "policy/tools-missing-owner",
+        severity: "error",
+        path: "AGENTS.md",
+        ocPath: "oc://AGENTS.md/tools/deploy",
+      },
     );
   });
 
@@ -320,17 +321,16 @@ describe("registerPolicyDoctorChecks", () => {
     );
 
     expect(result.findings).toHaveLength(2);
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/tools-missing-sensitivity-token",
-          ocPath: "oc://AGENTS.md/tools/tools",
-        }),
-        expect.objectContaining({
-          checkId: "policy/tools-missing-owner",
-          ocPath: "oc://AGENTS.md/tools/tools",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/tools-missing-sensitivity-token",
+        ocPath: "oc://AGENTS.md/tools/tools",
+      },
+      {
+        checkId: "policy/tools-missing-owner",
+        ocPath: "oc://AGENTS.md/tools/tools",
+      },
     );
   });
 
@@ -680,33 +680,32 @@ describe("registerPolicyDoctorChecks", () => {
     const result = await runPolicyDoctorLint(ctx(configPath, cfg));
 
     expect(result.findings).toHaveLength(4);
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/ingress-dm-scope-unapproved",
-          severity: "error",
-          ocPath: "oc://openclaw.config/session/dmScope",
-          requirement: "oc://policy.jsonc/ingress/session/requireDmScope",
-        }),
-        expect.objectContaining({
-          checkId: "policy/ingress-dm-policy-unapproved",
-          severity: "error",
-          ocPath: "oc://openclaw.config/channels/telegram/dmPolicy",
-          requirement: "oc://policy.jsonc/ingress/channels/allowDmPolicies",
-        }),
-        expect.objectContaining({
-          checkId: "policy/ingress-open-groups-denied",
-          severity: "error",
-          ocPath: "oc://openclaw.config/channels/telegram/groupPolicy",
-          requirement: "oc://policy.jsonc/ingress/channels/denyOpenGroups",
-        }),
-        expect.objectContaining({
-          checkId: "policy/ingress-group-mention-required",
-          severity: "error",
-          ocPath: "oc://openclaw.config/channels/telegram/groups/ops/requireMention",
-          requirement: "oc://policy.jsonc/ingress/channels/requireMentionInGroups",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/ingress-dm-scope-unapproved",
+        severity: "error",
+        ocPath: "oc://openclaw.config/session/dmScope",
+        requirement: "oc://policy.jsonc/ingress/session/requireDmScope",
+      },
+      {
+        checkId: "policy/ingress-dm-policy-unapproved",
+        severity: "error",
+        ocPath: "oc://openclaw.config/channels/telegram/dmPolicy",
+        requirement: "oc://policy.jsonc/ingress/channels/allowDmPolicies",
+      },
+      {
+        checkId: "policy/ingress-open-groups-denied",
+        severity: "error",
+        ocPath: "oc://openclaw.config/channels/telegram/groupPolicy",
+        requirement: "oc://policy.jsonc/ingress/channels/denyOpenGroups",
+      },
+      {
+        checkId: "policy/ingress-group-mention-required",
+        severity: "error",
+        ocPath: "oc://openclaw.config/channels/telegram/groups/ops/requireMention",
+        requirement: "oc://policy.jsonc/ingress/channels/requireMentionInGroups",
+      },
     );
   });
 
@@ -742,46 +741,46 @@ describe("registerPolicyDoctorChecks", () => {
         },
       },
     });
-    const configPath = await writePolicyFixture({
-      ingress: {
-        session: { requireDmScope: "per-channel-peer" },
-      },
-      scopes: {
-        telegramIngress: {
-          channelIds: ["telegram"],
-          ingress: {
-            channels: {
-              allowDmPolicies: ["pairing"],
-              denyOpenGroups: true,
-              requireMentionInGroups: true,
+    const result = await runPolicyChecksFixture(
+      {
+        ingress: {
+          session: { requireDmScope: "per-channel-peer" },
+        },
+        scopes: {
+          telegramIngress: {
+            channelIds: ["telegram"],
+            ingress: {
+              channels: {
+                allowDmPolicies: ["pairing"],
+                denyOpenGroups: true,
+                requireMentionInGroups: true,
+              },
             },
           },
         },
       },
-    });
+      cfg,
+    );
 
-    const result = await runPolicyChecks(ctx(configPath, cfg));
-
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/ingress-dm-scope-unapproved",
-          requirement: "oc://policy.jsonc/ingress/session/requireDmScope",
-        }),
-        expect.objectContaining({
-          checkId: "policy/ingress-dm-policy-unapproved",
-          requirement: "oc://policy.jsonc/scopes/telegramIngress/ingress/channels/allowDmPolicies",
-        }),
-        expect.objectContaining({
-          checkId: "policy/ingress-open-groups-denied",
-          requirement: "oc://policy.jsonc/scopes/telegramIngress/ingress/channels/denyOpenGroups",
-        }),
-        expect.objectContaining({
-          checkId: "policy/ingress-group-mention-required",
-          requirement:
-            "oc://policy.jsonc/scopes/telegramIngress/ingress/channels/requireMentionInGroups",
-        }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      {
+        checkId: "policy/ingress-dm-scope-unapproved",
+        requirement: "oc://policy.jsonc/ingress/session/requireDmScope",
+      },
+      {
+        checkId: "policy/ingress-dm-policy-unapproved",
+        requirement: "oc://policy.jsonc/scopes/telegramIngress/ingress/channels/allowDmPolicies",
+      },
+      {
+        checkId: "policy/ingress-open-groups-denied",
+        requirement: "oc://policy.jsonc/scopes/telegramIngress/ingress/channels/denyOpenGroups",
+      },
+      {
+        checkId: "policy/ingress-group-mention-required",
+        requirement:
+          "oc://policy.jsonc/scopes/telegramIngress/ingress/channels/requireMentionInGroups",
+      },
     );
   });
 
@@ -795,32 +794,29 @@ describe("registerPolicyDoctorChecks", () => {
         },
       },
     });
-    const configPath = await writePolicyFixture({
-      scopes: {
-        telegramIngress: {
-          channelIds: ["telegram"],
-          agents: {},
-          ingress: {
-            channels: {
-              allowDmPolicies: ["pairing"],
-              denyOpenGroups: true,
-              requireMentionInGroups: true,
+    const result = await runPolicyChecksFixture(
+      {
+        scopes: {
+          telegramIngress: {
+            channelIds: ["telegram"],
+            agents: {},
+            ingress: {
+              channels: {
+                allowDmPolicies: ["pairing"],
+                denyOpenGroups: true,
+                requireMentionInGroups: true,
+              },
             },
           },
         },
       },
-    });
-
-    const result = await runPolicyChecks(ctx(configPath, cfg));
-
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/policy-jsonc-invalid",
-          target: "oc://policy.jsonc/scopes/telegramIngress",
-        }),
-      ]),
+      cfg,
     );
+
+    expectFindingsToInclude(result.findings, {
+      checkId: "policy/policy-jsonc-invalid",
+      target: "oc://policy.jsonc/scopes/telegramIngress",
+    });
     expect(result.findings).not.toEqual(
       expect.arrayContaining([
         expect.objectContaining({ checkId: "policy/ingress-dm-policy-unapproved" }),
@@ -866,11 +862,10 @@ describe("registerPolicyDoctorChecks", () => {
         }),
       ]),
     );
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ checkId: "policy/ingress-open-groups-denied" }),
-        expect.objectContaining({ checkId: "policy/ingress-group-mention-required" }),
-      ]),
+    expectFindingsToInclude(
+      result.findings,
+      { checkId: "policy/ingress-open-groups-denied" },
+      { checkId: "policy/ingress-group-mention-required" },
     );
   });
 
@@ -1164,13 +1159,9 @@ describe("registerPolicyDoctorChecks", () => {
         }),
       ]),
     );
-    expect(result.findings).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          checkId: "policy/ingress-open-groups-denied",
-          ocPath: "oc://openclaw.config/channels/slack/groupPolicy",
-        }),
-      ]),
-    );
+    expectFindingsToInclude(result.findings, {
+      checkId: "policy/ingress-open-groups-denied",
+      ocPath: "oc://openclaw.config/channels/slack/groupPolicy",
+    });
   });
 });

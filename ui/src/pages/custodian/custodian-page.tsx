@@ -349,20 +349,16 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
   );
 }
 
-export const CustodianPage = defineSolidBridge<Props>(
-  "openclaw-custodian-page",
-  CustodianPageContent,
-  {
-    properties: {
-      onboarding: { default: false, attribute: false },
-      newAgentIntent: { default: false, attribute: false },
-      store: { default: custodianSessionStore, attribute: false },
-    },
-    propertyChanged: (host, key) => {
-      propertyReceipts.get(host)?.(key);
-    },
+const CustodianPage = defineSolidBridge<Props>("openclaw-custodian-page", CustodianPageContent, {
+  properties: {
+    onboarding: { default: false, attribute: false },
+    newAgentIntent: { default: false, attribute: false },
+    store: { default: custodianSessionStore, attribute: false },
   },
-);
+  propertyChanged: (host, key) => {
+    propertyReceipts.get(host)?.(key);
+  },
+});
 
 declare global {
   interface HTMLElementTagNameMap {

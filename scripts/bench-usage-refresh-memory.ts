@@ -99,6 +99,7 @@ function errorChain(error: unknown): string {
 const { openOpenClawAgentDatabase, closeOpenClawAgentDatabasesAsync } =
   await import("../src/state/openclaw-agent-db.js");
 const { closeOpenClawStateDatabaseAsync } = await import("../src/state/openclaw-state-db.js");
+const { retireFileLogForStateRemoval } = await import("../src/logging/logger.js");
 const { prepareTranscriptPayload } = await import("../src/config/sessions/transcript-payload.js");
 const { createSessionEntryWithTranscript } =
   await import("../src/config/sessions/session-accessor.entry-mutation.js");
@@ -110,8 +111,11 @@ const { formatSqliteSessionFileMarker } =
   await import("../src/config/sessions/legacy-sqlite-marker.js");
 const { prepareUsageCostWorker, runUsageCostWorker } =
   await import("../src/infra/session-cost-usage-worker-runtime.js");
-const { decodeUsageCostRollup, decodeUsageCostRollupEnvelope, USAGE_COST_ROLLUP_SCOPE } =
-  await import("../src/infra/session-cost-usage-rollup-codec.js");
+const { readSessionUsageSourceRowsInDatabase } =
+  await import("../src/infra/session-cost-usage-partitions.worker.js");
+const { resolveUsageCostPricingFingerprint } =
+  await import("../src/infra/session-cost-usage-pricing-context.js");
+const { sessionUsageRollupFromRows } = await import("../src/infra/session-cost-usage-rows.js");
 const { rotateDatabaseWorkers, costRefreshLane } =
   await import("../src/config/sessions/session-transcript-worker-resources.js");
 
@@ -210,30 +214,39 @@ try {
     storePath: database.path,
     sessionFiles: [marker, referenceFile],
   });
+  const pricingFingerprint = await resolveUsageCostPricingFingerprint(
+    prepared.config,
+    prepared.agentDir,
+  );
   function readRollup(key: string) {
-    const row = database.db
-      .prepare("SELECT value_json, blob FROM cache_entries WHERE scope = ? AND key = ?")
-      .get(USAGE_COST_ROLLUP_SCOPE, key);
-    assert.ok(
-      row && typeof row.value_json === "string" && row.blob instanceof Uint8Array,
-      "Worker must persist a rollup",
-    );
-    const envelope = decodeUsageCostRollupEnvelope(row.value_json);
-    assert.ok(envelope);
-    const entry = decodeUsageCostRollup(row.value_json, envelope.pricingFingerprint, row.blob);
-    assert.ok(entry);
-    return entry;
+    const source = readSessionUsageSourceRowsInDatabase(database.db, {
+      rollupKeys: [key],
+      pricingFingerprint,
+      includeUntimestamped: true,
+    }).get(key);
+    assert.ok(source, "Worker must persist the usage source");
+    const rollup = sessionUsageRollupFromRows(source.rows);
+    const buckets = Object.values(rollup.buckets);
+    assert.equal(buckets.length, 1);
+    const [bucket] = buckets;
+    assert.ok(bucket);
+    assert.equal(bucket.messageCounts.assistant, count);
+    assert.equal(bucket.messageCounts.total, count);
+    assert.equal(bucket.totals.totalTokens, count * 10);
+    assert.equal(bucket.totals.totalCost, count);
+    return {
+      rollup,
+      checkpoint: source.facts.checkpoint,
+      countedRecords: bucket.messageCounts.total,
+    };
   }
   assert.equal(
     (await runUsageCostWorker(prepared, { kind: "refresh", sessionFiles: [referenceFile] })).kind,
     "refresh",
   );
   const reference = readRollup(referenceFile);
-  assert.equal(reference.parsedRecords, count);
-  assert.equal(reference.countedRecords, count);
-  const bucket = Object.values(reference.rollup.buckets)[0];
-  assert.equal(bucket?.totals.totalTokens, count * 10);
-  assert.equal(bucket?.totals.totalCost, count);
+  assert.equal(reference.checkpoint.kind, "jsonl");
+  assert.equal(reference.checkpoint.parsedOffset, fs.statSync(referenceFile).size);
   await rotateDatabaseWorkers(costRefreshLane);
   measuring = true;
   const sampler = setInterval(sampleHeaps, 10);
@@ -277,8 +290,6 @@ try {
     assert.ifError(failure);
     const actual = readRollup(marker);
     assert.deepEqual(actual.rollup, reference.rollup);
-    assert.equal(actual.parsedRecords, reference.parsedRecords);
-    assert.equal(actual.countedRecords, reference.countedRecords);
     assert.equal(actual.checkpoint.kind, "sqlite");
     if (actual.checkpoint.kind === "sqlite") {
       assert.equal(actual.checkpoint.maxSeq, count);
@@ -304,5 +315,6 @@ try {
   await closeSessionTranscriptReconcileWorkerPool();
   await closeOpenClawAgentDatabasesAsync(root);
   await closeOpenClawStateDatabaseAsync();
+  await retireFileLogForStateRemoval(root, root);
   fs.rmSync(root, { recursive: true, force: true });
 }

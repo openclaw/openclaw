@@ -45,6 +45,7 @@ export function createTerminalReleaseHarness(options?: {
   const activeTurnItemIds = new Set<string>();
   const client = {
     request,
+    getCloseError: () => undefined,
     addNotificationHandler: (handler: (notification: unknown) => void) => {
       notificationHandlers.add(handler);
       return () => notificationHandlers.delete(handler);

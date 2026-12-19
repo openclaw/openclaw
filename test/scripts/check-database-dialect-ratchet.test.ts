@@ -1,13 +1,17 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { main } from "../../scripts/check-database-dialect-ratchet.mts";
 import { changedProductionFiles, inventory } from "../../scripts/database-dialect-inventory.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => vi.restoreAllMocks());
+beforeEach(() => vi.stubEnv("GITHUB_ACTIONS", ""));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
 function expectConstructs(root: string, expected: Record<string, string>) {
   const rows = inventory(root);
   expect(rows.map(({ file }) => file)).toEqual(Object.keys(expected).toSorted());
@@ -228,6 +232,17 @@ it("distinguishes PostgreSQL staging from SQLite temporary schemas", () => {
     "extensions/memory-core/src/memory/manager-publication-postgres.ts": "rowid",
     "src/sqlite.ts": "temp-schema",
   });
+});
+
+it("limits transcript maintenance to TEMP pager settings in the index worker", () => {
+  const { root, write } = fixture();
+  const sql = 'db.exec("PRAGMA temp.cache_size = -16384; PRAGMA main.journal_mode = MEMORY;");';
+  write("src/config/sessions/session-transcript-index-status.worker.ts", sql);
+  write("src/consumer.ts", sql);
+  expect(inventory(root).map((row) => row.matches.map((match) => match.owner))).toEqual([
+    [true, true, false],
+    [false, false, false],
+  ]);
 });
 
 it("excludes generated PostgreSQL SQL and captured catalogs while retaining SQLite JSON debt", () => {
