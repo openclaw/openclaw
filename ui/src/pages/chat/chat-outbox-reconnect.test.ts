@@ -1504,6 +1504,31 @@ it("keeps an unbound legacy attempt held until its saved thread is reviewed", as
   expect(listStoredChatOutboxes(host)).toEqual([]);
 });
 
+it("keeps the original unbound submission key after a local payload rejection", async () => {
+  const history = { ...idleChatHistory(), sessionId: "original" };
+  history.sessionInfo.sessionId = history.sessionId;
+  const send = vi.fn(ack("ok")).mockRejectedValueOnce(new GatewayPayloadLimitError(1000, 500));
+  const host = makeChatHost({
+    chatQueue: [
+      queued("unbound", "Lost receipt", 1, "held", {
+        sendAttempts: 1,
+        sendRunId: "original-key",
+      }),
+    ],
+    requestHandlers: { "chat.history": history, "chat.send": send },
+  });
+  admitAndSubscribe(host);
+  await loadChatHistory(host, { deferBranches: true });
+  await retryQueuedChatMessage(host, "unbound", { source: "user" });
+  expect(host.chatQueue[0]).toMatchObject({ sendState: "held", sendRunId: "original-key" });
+  await retryQueuedChatMessage(host, "unbound", { source: "user" });
+  expect(send).toHaveBeenCalledTimes(2);
+  for (const [params] of send.mock.calls) {
+    expect(params).toMatchObject({ sessionId: "original", idempotencyKey: "original-key" });
+  }
+  expect(listStoredChatOutboxes(host)).toEqual([]);
+});
+
 it("holds unbound attempted sends until review has a conversation identity", async () => {
   const host = makeChatHost({
     currentSessionId: "reviewed-physical-session",

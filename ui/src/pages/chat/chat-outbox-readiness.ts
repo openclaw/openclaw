@@ -115,8 +115,15 @@ export async function retryChatDelivery(
   const canDispatch = userInitiated ? undefined : intent.canDispatch;
   const retriesFailedDelivery = item.sendState === "failed" && !item.localCommandName;
   const retriesAttempted = hasAttemptedChatDelivery(item);
+  const needsReviewedBinding =
+    retriesAttempted &&
+    !item.sessionId &&
+    !item.intent &&
+    (item.sendState === "held" || Boolean(item.attachmentStorageError));
+  const reviewedSessionId = needsReviewedBinding ? review.sessionId?.trim() : undefined;
   const confirmingHeldRetry =
-    item.sendState === "held" && item.retryLifecycleRevision !== undefined;
+    item.sendState === "held" &&
+    (item.retryLifecycleRevision !== undefined || Boolean(reviewedSessionId));
   const manualRetry =
     userInitiated && !item.localCommandName && (isFailedChatInput(item) || confirmingHeldRetry);
   const needsReview =
@@ -198,12 +205,6 @@ export async function retryChatDelivery(
   if (!userInitiated && parkedChatQueueRows(host, located.scope)?.has(id)) {
     return;
   }
-  const needsReviewedBinding =
-    retriesAttempted &&
-    !item.sessionId &&
-    !item.intent &&
-    (item.sendState === "held" || Boolean(item.attachmentStorageError));
-  const reviewedSessionId = needsReviewedBinding ? review.sessionId?.trim() : undefined;
   if (
     needsReviewedBinding &&
     (!visibleStoredSessionMatches(host, located.scope.sessionKey, located.scope.agentId) ||

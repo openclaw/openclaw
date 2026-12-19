@@ -3950,6 +3950,174 @@ describe("handleSendChat", () => {
     },
   );
 
+  it.each([true, false])(
+    "settles a new picker change during post-repair history before Retry (accepted: %s)",
+    async (accepted) => {
+      const opened = retryHistory("original", "Previous turn");
+      const session = {
+        ...opened.sessionInfo,
+        modelProvider: "openai",
+        model: "sample-model",
+        cyberAccessProgram: "daybreak_blue" as const,
+      };
+      const repaired = { ...session, cyberAccessProgram: "standard" as const };
+      const repair = createDeferred<unknown>();
+      const picker = createDeferred<unknown>();
+      const history = createDeferred<ChatHistoryResult>();
+      const patch = vi.fn(() => picker.promise).mockImplementationOnce(() => repair.promise);
+      const host = makeChatHost({
+        sessionsResult: createSessionsResult([session]),
+        currentSessionId: session.sessionId,
+        chatQueue: [
+          queuedMessage("retry", "Use the selected model", {
+            sessionKey: session.key,
+            sendRunId: "rejected",
+            sendState: "failed",
+          }),
+        ],
+        requestHandlers: {
+          "chat.startup": { ...opened, sessionInfo: session },
+          "chat.history": () => history.promise,
+          "sessions.patch": patch,
+          "sessions.list": createSessionsResult([repaired]),
+          "chat.send": (params: unknown) => sendAck(params, "late picker retry", "started"),
+        },
+      });
+      admitHostQueueItems(host);
+      onTestFinished(chatOutboxOwner(host).subscribe(host));
+      await loadChatHistory(host, startupOptions);
+      host.chatModelCatalog = [
+        {
+          id: session.model,
+          provider: session.modelProvider,
+          name: "Sample model",
+          available: true,
+          availableAccessPrograms: { cyber: ["standard"] },
+          cyberAccessProgramDefault: "daybreak_blue",
+        },
+      ];
+      const retry = retryQueuedChatMessage(host, "retry", { source: "user" });
+      await waitForFast(() => expect(patch).toHaveBeenCalledOnce());
+      const refresh = loadChatHistory(host, { deferBranches: true });
+      repair.resolve({ ok: true, path: "", key: session.key, entry: repaired });
+      await waitForFast(() => expect(getPendingChatPickerPatch(host, session.key)).toBeUndefined());
+      expect(await raceWithMacrotask(retry)).toBe("pending");
+      const selection = patchChatSessionSettings(host, session.key, { model: "next" });
+      try {
+        await waitForFast(() => expect(patch).toHaveBeenCalledTimes(2));
+        history.resolve(retryHistory("original", "Next turn"));
+        await refresh;
+        const afterHistory = await raceWithMacrotask(retry);
+        expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+        expect(afterHistory).toBe("pending");
+      } finally {
+        picker.resolve(
+          accepted
+            ? { ok: true, path: "", key: session.key, entry: { ...repaired, model: "next" } }
+            : null,
+        );
+        await Promise.all([selection, retry]);
+      }
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(accepted ? 1 : 0);
+      if (accepted) {
+        expect(
+          findRequestPayload(host.request, "chat.send", "late picker retry").expectedLeafEntryId,
+        ).toBe("new-leaf");
+      } else {
+        expectItems(host.chatQueue, {
+          sendState: "failed",
+          sendError: expect.stringContaining("settings"),
+        });
+      }
+    },
+  );
+
+  it("keeps the first review of an unbound attempt through a settings wait and reset", async () => {
+    const settings = createDeferred<boolean>();
+    const host = makeChatHost({
+      chatQueue: [
+        queuedMessage("legacy", "Lost receipt", {
+          sessionKey: "agent:main",
+          sendRunId: "uncertain",
+          sendAttempts: 1,
+          sendState: "held",
+        }),
+      ],
+      pendingSettingsPatches: { "agent:main": settings.promise },
+      requestHandlers: {
+        "chat.startup": retryHistory("original", "Previous turn"),
+        "chat.history": retryHistory("replacement", "Next turn"),
+        "chat.send": (params: unknown) => sendAck(params, "legacy retry", "started"),
+      },
+    });
+    admitHostQueueItems(host);
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    await loadChatHistory(host, startupOptions);
+    expect(host.chatQueue[0]?.sessionId).toBeUndefined();
+    const retry = retryQueuedChatMessage(host, "legacy", { source: "user" });
+    try {
+      await waitForFast(() => expect(host.chatQueue[0]?.sessionId).toBe("same-id"));
+      await loadChatHistory(host, { deferBranches: true });
+    } finally {
+      settings.resolve(true);
+      await retry;
+    }
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+    expectItems(host.chatQueue, { sendState: "held", sendRunId: "uncertain" });
+    await retryQueuedChatMessage(host, "legacy", { source: "user" });
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+    expect(findRequestPayload(host.request, "chat.send", "legacy retry")).toMatchObject({
+      idempotencyKey: "uncertain",
+      expectedLeafEntryId: "new-leaf",
+    });
+  });
+
+  it("keeps a reviewed Retry ahead of later messages when another run starts during settings", async () => {
+    const settings = createDeferred<boolean>();
+    const host = makeChatHost({
+      chatQueue: [
+        queuedMessage("older", "Discard me", { sendState: "held", sendRunId: "older" }),
+        queuedMessage("retry", "First", {
+          sendState: "failed",
+          sendRunId: "rejected",
+          createdAt: 2,
+        }),
+        queuedMessage("later", "Second", {
+          sendState: "waiting-idle",
+          sendRunId: "later",
+          createdAt: 3,
+        }),
+      ],
+      pendingSettingsPatches: { "agent:main": settings.promise },
+      requestHandlers: {
+        "chat.startup": retryHistory("original", "Previous turn"),
+        "chat.history": retryHistory("original", "Next turn"),
+        "chat.send": (params: unknown) => sendAck(params, "ordered retry", "ok"),
+      },
+    });
+    admitHostQueueItems(host);
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    await loadChatHistory(host, startupOptions);
+    await retryQueuedChatMessage(host, "retry", { source: "user" });
+    const key = expectDefined(host.chatQueue[1]?.sendRunId, "reviewed retry");
+    removeQueuedMessage(host, "older", { discard: true });
+    const drain = resumeStoredChatOutboxes(host);
+    try {
+      await waitForFast(() => expect(host.chatQueue[0]?.sendState).toBe("waiting-model"));
+      host.chatRunId = "other-run";
+    } finally {
+      settings.resolve(true);
+      await drain;
+    }
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+    host.chatRunId = null;
+    await flushChatQueueForEvent(host);
+    expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toEqual([
+      expect.objectContaining({ message: "First", idempotencyKey: key }),
+      expect.objectContaining({ message: "Second", idempotencyKey: "later" }),
+    ]);
+  });
+
   it("keeps a held Retry and its submission key when the Gateway pauses during the click", async () => {
     const host = makeChatHost({
       chatQueue: [

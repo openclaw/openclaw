@@ -8,6 +8,7 @@ import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
+import { INTERRUPTED_SETTINGS_WAIT_ERROR } from "../../lib/chat/outbox-store-codec.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
   isUiGlobalSessionKey,
@@ -26,6 +27,10 @@ import { chatProviderReviewRow, storedChatProviderReviewRow } from "./chat-provi
 import { normalizeChatSendAck, type ChatSendAck } from "./chat-send-ack.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { reconcileChatAccessProgram } from "./chat-session.ts";
+import {
+  getPendingChatPickerPatch,
+  getPendingStoredChatPickerPatch,
+} from "./chat-settings-patches.ts";
 import type { ChatState } from "./chat-state-contract.ts";
 
 export async function requestChatSend(
@@ -52,6 +57,7 @@ export async function requestChatSend(
     expectedLeafEntryId?: string | null;
     widgetPrompt?: true;
   },
+  readPending = getPendingChatPickerPatch,
 ): Promise<ChatSendAck> {
   if (params.attachments?.length) {
     assertUploadsEnabled(state.uploadConfig);
@@ -107,9 +113,20 @@ export async function requestChatSend(
         request.signal.throwIfAborted();
         if (params.retryLifecycleRevision !== undefined) {
           let history = getChatHistoryLoadState(state);
-          if (history.phase === "in-flight") {
-            await history.promise;
-            request.signal.throwIfAborted();
+          for (;;) {
+            const pending = readPending(state, sessionKey, selectedAgentId);
+            if (pending) {
+              const ready = await pending;
+              request.signal.throwIfAborted();
+              if (!ready) {
+                throw new Error(INTERRUPTED_SETTINGS_WAIT_ERROR);
+              }
+            } else if (history.phase === "in-flight") {
+              await history.promise;
+              request.signal.throwIfAborted();
+            } else {
+              break;
+            }
             history = getChatHistoryLoadState(state);
           }
           if (history.phase === "failed" && history.retryable) {
@@ -119,7 +136,11 @@ export async function requestChatSend(
               retryable: true,
             });
           }
-          if (state.chatLoading || !reviewedChatRetryMatches(state, params)) {
+          if (
+            state.chatLoading ||
+            !visibleSessionMatches(state, sessionKey, selectedAgentId) ||
+            !reviewedChatRetryMatches(state, params)
+          ) {
             throw new Error(t("chat.sendErrors.activeLeafChanged"));
           }
           if (expectedLeafEntryId !== undefined && !params.expectedSessionId) {
@@ -181,7 +202,7 @@ export async function requestStoredChatSend(
   if (storedChatProviderReviewRow(state, key, params.agentId)?.providerReview) {
     throw new Error(t("chat.providerReview.pausedBody"));
   }
-  return requestChatSend(state, params);
+  return requestChatSend(state, params, getPendingStoredChatPickerPatch);
 }
 
 export function resolveDisplayedLeafEntryId(state: ChatState): string | null | undefined {

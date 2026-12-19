@@ -421,9 +421,10 @@ export async function settleDeliverySettings(
     pendingSettings = readPending(host, route, current.agentId);
   }
   if (consumed.size && !options?.retryAbortedAttempt && !unconfirmedRetry) {
-    current = checkRetry
-      ? setState("failed", item.sendError)
-      : setState(reconnectSafeQueuedSendState(host));
+    current =
+      checkRetry && host.gatewayWorkPaused
+        ? setState("failed", item.sendError)
+        : setState(reconnectSafeQueuedSendState(host));
   }
   if (!current) {
     return reportStorageFailure();
