@@ -57,6 +57,7 @@ export class CodexAssistantProjection {
   private assistantStarted = false;
   private responseModel: string | undefined;
   private persistableAssistantBarrier = 0;
+  private readonly rejectedDraftIds = new Set<string>();
   private persistedAssistantBarrier = 0;
   private persistedAssistantBoundary = false;
   private readonly steeringSegments = new CodexSteeringAssistantSegments();
@@ -339,7 +340,9 @@ export class CodexAssistantProjection {
 
   collectTerminalAssistantItemIds(): string[] {
     return this.steeringSegments.collectOccurrenceIds(
-      this.assistantItemOrder.filter((itemId) => !this.isNonTerminalAssistantItem(itemId)),
+      this.assistantItemOrder.filter(
+        (itemId) => !this.isCommentaryAssistantItem(itemId) && !this.isAsyncAssistantItem(itemId),
+      ),
     );
   }
 
@@ -407,6 +410,13 @@ export class CodexAssistantProjection {
   }
 
   finalizeAnswerCandidate(turn: { status?: string; items?: CodexThreadItem[] }): void {
+    const turnItems = turn.items ?? [];
+    const lastHook = turnItems.findLastIndex((item) => item.type === "hookPrompt");
+    for (const item of turnItems.slice(0, Math.max(lastHook, 0))) {
+      if (item.type === "agentMessage") {
+        this.rejectDraft(item.id);
+      }
+    }
     if (turn.status !== "completed" || this.hasDeliveredFinal?.()) {
       this.supersedeVisibleAnswerCandidate();
       return;
@@ -424,10 +434,10 @@ export class CodexAssistantProjection {
         this.assistantTextByItem.delete(itemId);
       }
     }
-    const turnItems = turn.items ?? [];
     const authoritativeIndex = turnItems.findLastIndex((item) => {
       if (
         item.type !== "agentMessage" ||
+        this.rejectedDraftIds.has(item.id) ||
         this.suppressItem(item.id) ||
         typeof item.text !== "string" ||
         item.text.trim().length === 0
@@ -439,6 +449,9 @@ export class CodexAssistantProjection {
       return delivery !== "async" && (phase === "final_answer" || phase === undefined);
     });
     const authoritative = authoritativeIndex >= 0 ? turnItems[authoritativeIndex] : undefined;
+    if (this.rejectedDraftIds.size > 0 && this.collectAssistantTexts().length === 0) {
+      this.clearRejectedDraftStreams();
+    }
     const invalidatedByLaterTool = turnItems
       .slice(authoritativeIndex + 1)
       .some(shouldClearTerminalPresentationForNativeItem);
@@ -543,6 +556,9 @@ export class CodexAssistantProjection {
     const phase = readString(item, "phase");
     if (phase) {
       this.assistantPhaseByItem.set(item.id, phase);
+      if (phase === "partial_answer") {
+        this.rejectedDraftIds.delete(item.id);
+      }
     }
     const delivery = readString(item, "delivery");
     if (delivery) {
@@ -567,7 +583,35 @@ export class CodexAssistantProjection {
   }
 
   private isNonTerminalAssistantItem(itemId: string): boolean {
-    return this.isCommentaryAssistantItem(itemId) || this.isAsyncAssistantItem(itemId);
+    return (
+      this.isCommentaryAssistantItem(itemId) ||
+      this.isAsyncAssistantItem(itemId) ||
+      this.rejectedDraftIds.has(itemId)
+    );
+  }
+
+  private clearRejectedDraftStreams(): void {
+    for (const itemId of this.rejectedDraftIds) {
+      const occurrenceId = this.steeringSegments.collectOccurrenceIds([itemId]).at(-1);
+      if (occurrenceId) {
+        this.emitAgentEvent({
+          stream: "assistant",
+          data: { itemId, occurrenceId, text: "", delta: "", replace: true, replaceable: true },
+        });
+      }
+    }
+  }
+
+  private rejectDraft(itemId: string): void {
+    if (
+      !this.isNonTerminalAssistantItem(itemId) &&
+      this.assistantPhaseByItem.get(itemId) !== "partial_answer"
+    ) {
+      this.rejectedDraftIds.add(itemId);
+      if (itemId === this.visibleAnswerCandidateItemId) {
+        this.supersedeVisibleAnswerCandidate();
+      }
+    }
   }
 
   private hasScopedScribeReport(): boolean {
@@ -719,6 +763,11 @@ export class CodexAssistantProjection {
       this.steeringSegments.recordHandoff(item.id)
     ) {
       this.persistableAssistantBarrier = this.assistantItemOrder.length;
+      if (item.type === "hookPrompt") {
+        for (const itemId of this.assistantItemOrder) {
+          this.rejectDraft(itemId);
+        }
+      }
     }
   }
 
