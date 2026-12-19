@@ -1345,6 +1345,8 @@ export const databaseWorkerCoreTestFiles = [
   "src/auto-reply/reply/session.reset-scope.proof.test.ts",
   // /new preemption cancels continuation custody; F3 (a669f3eaba) fails that read closed without the broker.
   "src/auto-reply/reply/session-rollover-preemption.test.ts",
+  // Upstream's /new cleanup isolation case resets through the same continuation custody read.
+  "src/auto-reply/reply/session.native-cleanup-isolation.test.ts",
   "src/auto-reply/reply/session-system-events.recipient-authority.test.ts",
   "src/config/sessions/session-recipient-authority.test.ts",
   "src/config/sessions/session-recipient-authority.decision.test.ts",
