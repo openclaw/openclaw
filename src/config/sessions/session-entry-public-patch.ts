@@ -38,6 +38,7 @@ function generationValidPrivateFieldsForSameSession(
     ...(existingEntry.lifecycleRunId !== undefined
       ? { lifecycleRunId: existingEntry.lifecycleRunId }
       : {}),
+    ...(existingEntry.pendingWorktree ? { pendingWorktree: existingEntry.pendingWorktree } : {}),
     ...(existingEntry.pendingProjectGitUrl !== undefined
       ? { pendingProjectGitUrl: existingEntry.pendingProjectGitUrl }
       : {}),
@@ -94,7 +95,11 @@ export function preserveGenerationPrivateFields(
   persistedEntry: InternalSessionEntry,
   inputPatch: Partial<SessionEntry>,
 ): Partial<InternalSessionEntry> {
-  const publicPatch = preserveForkConversationScope(persistedEntry, inputPatch);
+  let publicPatch = preserveForkConversationScope(persistedEntry, inputPatch);
+  if (Object.hasOwn(publicPatch, "pendingWorktree")) {
+    publicPatch = { ...publicPatch };
+    delete publicPatch.pendingWorktree;
+  }
   const nextSessionId = Object.hasOwn(publicPatch, "sessionId")
     ? publicPatch.sessionId
     : persistedEntry.sessionId;

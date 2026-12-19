@@ -18,6 +18,7 @@ import {
   admitStoredChatComposerQueueItemResult,
   updateStoredChatComposerQueueItems,
 } from "../pages/chat/composer-queue-persistence.ts";
+import { gatewayRequestError } from "../test-helpers/gateway-errors.test-support.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { createUpdateRunFixture } from "../test-helpers/update-run.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
@@ -865,9 +866,7 @@ describe("sidebar attention source publication", () => {
           retry();
           throw new GatewayRequestError({ code: "UNAVAILABLE", message: "Try again" });
         }
-        throw new GatewayRequestError({
-          code: "INVALID_REQUEST",
-          message: "Automation not found",
+        throw gatewayRequestError("INVALID_REQUEST", "Automation not found", {
           details: { code: "CRON_JOB_NOT_FOUND", jobId: id },
         });
       },
@@ -921,9 +920,7 @@ describe("sidebar attention source publication", () => {
       localStorage.setItem(deferredKey, newerTimestamp);
     }
     acknowledgement.reject(
-      new GatewayRequestError({
-        code: "INVALID_REQUEST",
-        message: "Automation not found",
+      gatewayRequestError("INVALID_REQUEST", "Automation not found", {
         details: { code: "CRON_JOB_NOT_FOUND", jobId: id },
       }),
     );

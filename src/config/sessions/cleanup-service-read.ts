@@ -18,7 +18,7 @@ import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-
 type SessionCleanupStoreOwner = {
   resolved: ResolvedSqliteScope & { env: NodeJS.ProcessEnv; path: string };
   assertCurrent: () => void;
-  read: (fixMissing?: boolean) => Promise<SessionCleanupReadResult>;
+  read: (fixMissing?: boolean, purpose?: "removal") => Promise<SessionCleanupReadResult>;
 };
 type SessionCleanupStoreOptions = { assertCurrent?: () => void };
 
@@ -62,14 +62,15 @@ export function withSessionCleanupStore<T>(
           ownerStorePath: target.storePath,
         },
         assertCurrent,
-        read: async (fixMissing = false) => {
+        read: async (fixMissing, purpose) => {
           assertCurrent();
           const snapshot = await reader.readCleanup({
             target,
             env: database.env,
             expectedIdentity: identity && { ...identity, canonicalPath: database.path },
             continuation,
-            fixMissing,
+            fixMissing: fixMissing ?? false,
+            forRemoval: purpose === "removal",
           });
           if (!identity && snapshot.source) {
             identity = {

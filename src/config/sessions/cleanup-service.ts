@@ -432,7 +432,7 @@ export async function runSessionsCleanup(params: {
             let missingRemovals: SessionEntryLifecycleRemoval[] = [];
             const dmScopeRetiredRemovals: SessionEntryLifecycleRemoval[] = [];
             if (opts.fixMissing || opts.fixDmScope) {
-              const snapshot = await owner.read(Boolean(opts.fixMissing));
+              const snapshot = await owner.read(Boolean(opts.fixMissing), "removal");
               const applyStore = snapshot.store;
               if (opts.fixMissing) {
                 missingRemovals = snapshot.missing;

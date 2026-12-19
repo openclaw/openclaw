@@ -436,17 +436,28 @@ async function handleDeviceEnrollment(opts: GatewayRequestHandlerOptions) {
   const principal = opts.client?.internal?.openclawIdPrincipal;
   const enrolled =
     channel === "tunnel" &&
-    principal?.kind === "owner" &&
+    (principal?.kind === "owner" || principal?.kind === "member") &&
     principal.peerKey === resolveOpenClawIdClientPeerKey(opts.client)
       ? browserChannelGuard(principal)
       : undefined;
   const local =
-    channel === "local_operator" && !principal && !opts.client?.internal?.remoteIngressPrincipal;
+    channel === "local_operator" &&
+    !principal &&
+    !opts.client?.internal?.remoteIngressPrincipal &&
+    opts.client?.connect?.scopes?.includes("operator.admin") === true;
   if (!local && !enrolled?.()) {
     refuse(opts, {
       code: "not_owner",
       detail: "Use this claw’s computer or an enrolled owner device",
     });
+    return;
+  }
+  const member =
+    principal?.kind === "member"
+      ? { accountId: principal.accountId, peerKey: principal.peerKey }
+      : undefined;
+  if (!member && !opts.client?.connect?.scopes?.includes("operator.admin")) {
+    refuse(opts, { code: "not_owner", detail: "Administrator access required." });
     return;
   }
   const live =
@@ -460,33 +471,102 @@ async function handleDeviceEnrollment(opts: GatewayRequestHandlerOptions) {
     return;
   }
   const authority = readGatewayRequestMutationAuthority(opts);
+  let signedCurrent: (() => void) | undefined;
   const assertCurrent = () => {
+    signedCurrent?.();
     authority.assertCurrent();
     if (enrolled && !enrolled()) {
       throw new Error("Owner device disconnected");
     }
   };
   assertCurrent();
-  if (opts.req.method === "openclawId.enrollment.pending") {
-    opts.respond(true, { pending: live.enrollment.pending() });
+  const actor = member
+    ? { kind: "member" as const, ...member }
+    : { kind: "owner" as const, peerKey: principal?.peerKey };
+  const { authorization, ...params } = opts.params;
+  const membership = opts.req.method === "openclawId.membership";
+  try {
+    if (membership && params.action === "prepare") {
+      const statement = local ? null : live.approvals.prepare(actor, params);
+      opts.respond(true, { statement });
+      return;
+    }
+    if (
+      !local &&
+      ((membership && params.action !== "list") ||
+        opts.req.method === "openclawId.enrollment.approve")
+    ) {
+      signedCurrent = await live.approvals.consume(actor, opts.req.method, params, authorization);
+      assertCurrent();
+    }
+  } catch {
+    refuse(opts, {
+      code: "approval_required",
+      detail: "Review and sign this change on your enrolled device.",
+    });
     return;
   }
-  const { operationId, code } = opts.params;
+  if (membership) {
+    try {
+      if (opts.params.action === "list" && Object.keys(opts.params).length === 1) {
+        const roles =
+          actor.kind === "owner"
+            ? (await service.linkStatus({ includeRoleReadiness: true })).roles
+            : undefined;
+        const inventory = await live.membership.list(
+          actor,
+          assertCurrent,
+          service.describeMemberActivity,
+        );
+        assertCurrent();
+        opts.respond(true, { ...inventory, roles });
+      } else {
+        const result = await live.membership.mutate(actor, params, assertCurrent);
+        opts.respond(
+          true,
+          params.action === "inviteNode"
+            ? {
+                ...result,
+                version: VERSION,
+                discoveryUrl:
+                  opts.context.getRuntimeConfig().gateway?.openclawId?.discoveryUrl ?? null,
+              }
+            : result,
+        );
+      }
+    } catch (error) {
+      refuse(opts, {
+        code: "membership_changed",
+        detail: error instanceof Error ? error.message : "Refresh membership and try again.",
+      });
+    }
+    return;
+  }
+  if (opts.req.method === "openclawId.enrollment.pending") {
+    opts.respond(true, { pending: live.enrollment.pending(member?.accountId) });
+    return;
+  }
+  const { operationId, code, deny } = params;
   if (
     typeof operationId !== "string" ||
     typeof code !== "string" ||
-    Object.keys(opts.params).length !== 2
+    (deny !== undefined && deny !== true) ||
+    Object.keys(params).length !== (deny === true ? 3 : 2)
   ) {
     refuse(opts, { code: "malformed", detail: "Confirm the matching device code" });
     return;
   }
   opts.respond(true, {
-    ok: await live.enrollment.approve(operationId, code, assertCurrent, opts.signal),
+    ok:
+      deny === true
+        ? await live.enrollment.deny(operationId, code, assertCurrent, member?.accountId)
+        : await live.enrollment.approve(operationId, code, assertCurrent, opts.signal, actor),
   });
 }
 
 export const openclawIdHandlers: GatewayRequestHandlers = {
   "openclawId.account": handleDeviceAccount,
+  "openclawId.membership": handleDeviceEnrollment,
   "openclawId.enrollment.pending": handleDeviceEnrollment,
   "openclawId.enrollment.approve": handleDeviceEnrollment,
   "openclawId.reset": async (opts) => {
@@ -516,7 +596,9 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
         : undefined;
     const publication =
       setup && !("ok" in setup) ? (await service.linkStatus()).publication : undefined;
-    const owner = ownerCheck();
+    const principal = opts.client?.internal?.openclawIdPrincipal;
+    const owner =
+      ownerCheck() || (principal?.kind === "owner" && browserChannelGuard(principal)?.() === true);
     opts.respond(true, {
       remoteAccessSetup,
       ...(publication && setup && !("ok" in setup) && isCurrent(setup) ? { publication } : {}),
