@@ -3,8 +3,14 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, test, vi } from "vitest";
 import type { WebSocket } from "ws";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { seedUnindexedTranscriptForTest } from "../config/sessions/session-accessor.sqlite-import.test-support.js";
+import {
+  resolveSqliteScope,
+  toDatabaseOptions,
+} from "../config/sessions/session-accessor.sqlite-scope.js";
 import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
 import { extractFirstTextBlock } from "../shared/chat-message-content.js";
+import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
 import { drainOpenClawAgentWriteQueuesForTest } from "../state/openclaw-agent-write-admission.test-support.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { writeMainChatSessionTranscript } from "./server.chat-session-store.test-support.js";
@@ -292,6 +298,92 @@ describe("gateway server chat", () => {
       ]);
     });
   });
+
+  test.each(["NUL", "overdepth", "type-only", "type-only-after-prefix", "NUL-ID"])(
+    "chat.history preserves imported inheritance after %s legacy rows",
+    async (kind) => {
+      await withMainSessionStore(async (dir) => {
+        const sessionId = "sess-main";
+        const copiedId = kind === "NUL-ID" ? "legacy\0answer" : "legacy-answer";
+        const scope = {
+          agentId: "main",
+          sessionKey: "agent:main:main",
+          storePath: path.join(dir, "sessions.json"),
+        };
+        const invalidHeader = { type: "session", inheritedThrough: ["local-answer"] };
+        const prefix =
+          kind === "type-only"
+            ? [invalidHeader]
+            : kind === "type-only-after-prefix"
+              ? [null, invalidHeader]
+              : [null];
+        await seedUnindexedTranscriptForTest({
+          ...scope,
+          entry: { sessionId, updatedAt: Date.now() },
+          events: [
+            ...prefix,
+            {
+              type: "session",
+              version: 3,
+              id: sessionId,
+              inheritedThrough: [copiedId],
+            },
+            {
+              type: "message",
+              id: copiedId,
+              parentId: null,
+              message: assistantContent("Readable imported history", 1),
+            },
+            {
+              type: "message",
+              id: "local-answer",
+              parentId: copiedId,
+              message: assistantContent("Local answer", 2),
+            },
+          ].map((event, seq) => ({
+            session_id: sessionId,
+            seq,
+            event_json: JSON.stringify(event),
+            created_at: seq,
+          })),
+        });
+        if (kind === "NUL" || kind === "overdepth" || kind === "NUL-ID") {
+          runOpenClawAgentWriteTransaction(
+            ({ db }) => {
+              db.prepare(
+                "UPDATE transcript_events SET event_json = ? WHERE session_id = ? AND seq = 0",
+              ).run(
+                kind === "overdepth" ? "[".repeat(1001) + "0" + "]".repeat(1001) : "null\0",
+                sessionId,
+              );
+            },
+            toDatabaseOptions(resolveSqliteScope(scope)),
+          );
+        }
+
+        const history = await rpcReq<{ messages: unknown[] }>(ws, "chat.history", {
+          sessionKey: "main",
+        });
+        expect(history.ok, JSON.stringify(history.error)).toBe(true);
+        expect(collectHistoryTextValues(history.payload?.messages ?? [])).toEqual([
+          "Readable imported history",
+          "Local answer",
+        ]);
+        expect(history.payload?.messages).toMatchObject([
+          {
+            __openclaw: {
+              id: copiedId,
+              transcriptPosition: { rawSeq: prefix.length + 1, inherited: true },
+            },
+          },
+          { __openclaw: { id: "local-answer", transcriptPosition: { rawSeq: prefix.length + 2 } } },
+        ]);
+        expect(history.payload?.messages[1]).not.toHaveProperty(
+          "__openclaw.transcriptPosition.inherited",
+        );
+      });
+    },
+  );
 
   const contextOverflowCopy =
     "Context overflow: prompt too large for the model. Try /reset (or /new) to start a fresh session, or use a larger-context model.";
