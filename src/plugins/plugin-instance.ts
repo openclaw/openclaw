@@ -64,7 +64,7 @@ const log = createSubsystemLogger("plugins/cleanup");
 const callTraces = new WeakMap<object, DiagnosticTraceContext>();
 
 function blocksServiceStop(call: PluginInstanceCall): boolean {
-  return !call.ownerLifetime && !call.joinedByServiceStop;
+  return !call.ownerLifetime && !call.joinedByServiceStop && !call.timedOut;
 }
 
 export class PluginInstance {
@@ -639,10 +639,6 @@ export class PluginInstance {
             }
             const failures: unknown[] = [];
             let hostFailure: { error: unknown } | undefined;
-            const runCleanup = (cleanup: () => void | Promise<void>) =>
-              work.track(() =>
-                this.invoke(cleanup, this.lease({ cleanup: true }), terminalFailures),
-              );
             try {
               await this.waitForCalls((token) => this.calls.get(token)?.ownerJoined === true);
             } catch (error) {
@@ -662,9 +658,15 @@ export class PluginInstance {
               new AbortController().signal,
             );
             if (beforeCleanup) {
+              // Host hooks own their bounds; explicit cleanup starts its budget after they settle.
               try {
-                await runCleanup(beforeCleanup);
+                // This internal lease cannot join the disposal promise awaiting these hooks.
+                // Wrap in work.track() to keep the host prelude inside the instance cleanup work scope.
+                await work.track(() =>
+                  this.invoke(beforeCleanup, this.lease({ cleanup: true }), terminalFailures),
+                );
               } catch (error) {
+                // Host admission/persistence guards are not plugin cleanup callbacks.
                 hostFailure = { error };
               }
             }
@@ -676,16 +678,29 @@ export class PluginInstance {
                 moduleCleanups.push(cleanup);
                 continue;
               }
+              // Lease captured outside runCleanup so a timed-out race can still release it below.
+              const cleanupLease = this.lease({ cleanup: true });
               try {
-                await raceWithTimeout(
-                  runCleanup(cleanup),
-                  Math.max(0, deadline - performance.now()),
-                  () => {
-                    throw new Error(`Plugin ${this.pluginId} cleanup did not settle`);
-                  },
-                );
+                // Track the raw cleanup call in `work` so its actual completion releases resources.
+                // Race it separately for timeout reporting without cancelling the raw operation.
+                const rawCleanup = this.invoke(cleanup, cleanupLease, terminalFailures);
+                // Track raw operation so work.drain() waits for its actual completion
+                work.track(() => rawCleanup);
+                // Race for timeout reporting
+                await raceWithTimeout(rawCleanup, Math.max(0, deadline - performance.now()), () => {
+                  throw new Error(`Plugin ${this.pluginId} cleanup did not settle`);
+                });
               } catch (error) {
                 failures.push(error);
+                // A cleanup hook that never settles would otherwise leave its lease in
+                // this.calls forever, blocking every later settlement wait (including any
+                // retried dispose() call on this same instance).
+                // Mark the call as timed out instead of deleting it
+                const call = this.calls.get(cleanupLease.token);
+                if (call) {
+                  call.timedOut = true;
+                  this.waiters.forEach((wake) => wake());
+                }
               }
             }
             await work.drain();
