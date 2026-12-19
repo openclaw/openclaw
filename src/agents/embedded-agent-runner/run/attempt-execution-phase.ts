@@ -67,6 +67,7 @@ export async function runEmbeddedAttemptExecutionPhase(
 
   const idleTimeoutTriggerRef: { current?: (error: Error) => void } = {};
   const toolBoundaryRef: { current?: () => boolean } = {};
+  const streamGuardStartedAt = Date.now();
   const {
     normalizeToolCallIds,
     measureRequestBoundaryCompaction,
@@ -87,6 +88,7 @@ export async function runEmbeddedAttemptExecutionPhase(
     },
     diagnosticOwner,
   });
+  input.setup.recordPrepWait?.("stream-setup.stream-guard-install", streamGuardStartedAt);
   input.setup.prepStages.mark("stream-setup");
   input.setup.emitPrepStageSummary("stream-ready");
 
