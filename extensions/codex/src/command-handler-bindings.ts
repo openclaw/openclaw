@@ -322,7 +322,7 @@ export async function resumeThread(
   ctx: CodexCommandContext,
   pluginConfig: CodexPluginConfig | undefined,
   args: string[],
-): Promise<string> {
+): Promise<string | PluginCommandResult> {
   const parsed = parseResumeArgs(args);
   const normalizedThreadId = parsed.threadId?.trim();
   if (parsed.help) {
@@ -529,7 +529,7 @@ async function bindCodexCliNodeSession(
   deps: CodexCommandDeps,
   ctx: CodexCommandContext,
   parsed: ParsedResumeArgs,
-): Promise<string> {
+): Promise<string | PluginCommandResult> {
   if (!parsed.threadId || !parsed.host || parsed.bindHere !== true) {
     return "Usage: /codex resume <session-id> --host <node> --bind here";
   }
@@ -580,7 +580,7 @@ async function bindCodexCliNodeSession(
     )} on ${formatCodexDisplayText(nodeId)}.`;
   }
   if (request.status === "pending") {
-    return request.reply.text ?? "Codex CLI session binding is pending approval.";
+    return request.reply;
   }
   return formatCodexDisplayText(request.message);
 }
