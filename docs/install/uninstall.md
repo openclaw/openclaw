@@ -174,6 +174,8 @@ If you used a profile, replace the label and plist name with `ai.openclaw.<profi
 
 Default unit name is `openclaw-gateway.service` (or `openclaw-gateway-<profile>.service`). A pre-rename `clawdbot-gateway.service` unit may still exist on machines upgraded from very old installs. For the default Gateway, `openclaw uninstall` and `openclaw gateway uninstall` also remove the old service and its adjacent backup when systemd identifies a matching Gateway under your home directory. A backup with no service file stays in place.
 
+Older default installations may instead use `openclaw.service`. If the uninstall shell cannot find the service because its `XDG_CONFIG_HOME` differs from the user manager’s, uninstall checks the manager for that older name when the current unit is absent. It removes a verified matching Gateway. If it cannot verify the old service, it reports a failure and leaves that service unchanged.
+
 For an original Clawdbot installation, uninstall checks that `~/.clawdbot` and `~/.openclaw` point to the same directory after migration. It leaves separate folders and custom Clawdbot settings for manual inspection.
 
 If you edited the old service or a drop-in after it started, uninstall leaves it running. Reloading systemd alone does not apply a new data folder to a running process. Check which installation the service belongs to before stopping it.

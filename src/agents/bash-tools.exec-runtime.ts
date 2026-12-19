@@ -211,6 +211,7 @@ export async function runExecProcess({
   approvalTransport?: ExecApprovalTransport;
   workdir: string;
   env: Record<string, string>;
+  shellPathBaseline?: string;
   secretEgressBindings?: readonly SecretEgressSentinelBinding[];
   githubProfileDir?: string;
   pathPrepend?: string[];
@@ -227,6 +228,7 @@ export async function runExecProcess({
   sessionsYieldAvailable?: boolean;
   notifyOnExitEmptySuccess?: boolean;
   requestOwners?: readonly ExecRequestOwner[];
+  wakeOwners?: readonly ExecRequestOwner[];
   scopeKey?: string;
   sessionKey?: string;
   startedByRunId?: string;
@@ -323,6 +325,7 @@ export async function runExecProcess({
         ...(opts.independentService ? { independentService: true as const } : {}),
         ...(opts.runWaitsForExit ? { runWaitsForExit: true as const } : {}),
         accessLossOwners: opts.accessLossOwners,
+        wakeOwners: opts.notifyOnExit ? opts.wakeOwners : undefined,
         cursorKeyMode: opts.usePty ? "unknown" : "normal",
         bracketedPasteEnabled: opts.usePty ? false : undefined,
       },
@@ -556,6 +559,14 @@ export async function runExecProcess({
       assertSandboxCurrent = backendExecSpec.assertCurrent;
       prepareSandboxCurrent = backendExecSpec.prepareCurrent;
       sandboxPrepared = true;
+      if (backendExecSpec.launch) {
+        return {
+          mode: "adapter" as const,
+          launch: backendExecSpec.launch,
+          env: backendExecSpec.env,
+          cwd: backendExecSpec.cwd,
+        };
+      }
       return {
         mode: "child" as const,
         argv: backendExecSpec.argv,
@@ -718,13 +729,17 @@ export async function runExecProcess({
       }
     }
     if (!managedRun) {
-      managedRun = await spawn({
-        ...spawnBase,
-        mode: "child",
-        argv: spawnSpec.argv,
-        stdinMode: spawnSpec.stdinMode,
-        ...(opts.sandbox ? {} : { releaseOnRootExit: true as const }),
-      });
+      managedRun = await spawn(
+        spawnSpec.mode === "adapter"
+          ? { ...spawnBase, mode: "adapter", start: spawnSpec.launch }
+          : {
+              ...spawnBase,
+              mode: "child",
+              argv: spawnSpec.argv,
+              stdinMode: spawnSpec.stdinMode,
+              ...(opts.sandbox ? {} : { releaseOnRootExit: true as const }),
+            },
+      );
     }
     if (durable && requestSignal?.aborted) {
       onRequestCancelled();

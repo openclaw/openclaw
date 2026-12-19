@@ -1195,6 +1195,43 @@ printf '%s|%s\\n' "\${OPENCLAW_UPDATE_PACKAGE_SPEC-unset}" "$*"
     },
   );
 
+  it.each([
+    [1, 0, 0, "index download index download install"],
+    [3, 0, 1, "index download index download index download"],
+    [0, 7, 7, "index download install"],
+  ] as const)(
+    "refreshes stale non-root package indexes without retrying installation (%i, %i)",
+    (failures, installStatus, status, trace) => {
+      const dockerfile = readFileSync(NONROOT_DOCKERFILE_PATH, "utf8");
+      const start = dockerfile.indexOf("  set -eux;");
+      const layer = dockerfile
+        .slice(start, dockerfile.indexOf("\n\n", start))
+        .replace(/\\\r?\n/gu, " ");
+      const result = spawnSync(
+        "bash",
+        [
+          "-c",
+          `
+      downloads=0
+      apt-get() {
+        case " $* " in
+          *" update "*) echo index ;;
+          *" --download-only "*) echo download; downloads=$((downloads + 1)); ((downloads > ${failures})) ;;
+          *" --no-download "*) echo install; return ${installStatus} ;;
+          *) return 90 ;;
+        esac
+      }
+      sleep() { :; }
+      ${layer}
+    `,
+        ],
+        { encoding: "utf8" },
+      );
+      expect(result.status).toBe(status);
+      expect(result.stdout.trim().split("\n").join(" ")).toBe(trace);
+    },
+  );
+
   it("does not execute or retain a non-root installer after curl fails", () => {
     const fixture = runFailedInstallerDownload(true);
     const outputPath = readFileSync(fixture.outputPathCapture, "utf8");

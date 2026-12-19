@@ -13,6 +13,13 @@ export type {
   ResponseFrame,
 } from "./schema/frames.js";
 
+export function computerUseForGateway<T>(descriptor: T, supportsWindowSteps: boolean) {
+  if (supportsWindowSteps || !isProtocolRecord(descriptor) || !Array.isArray(descriptor.actions)) {
+    return descriptor;
+  }
+  return { ...descriptor, actions: descriptor.actions.filter((action) => action !== "run_steps") };
+}
+
 function isGatewayErrorShape(value: unknown): boolean {
   if (!isProtocolRecord(value)) {
     return false;

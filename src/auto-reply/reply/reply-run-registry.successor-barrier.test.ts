@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { resetDiagnosticRunActivityForTest } from "../../logging/diagnostic-run-activity.js";
@@ -10,6 +11,7 @@ import { captureSessionTarget } from "../../sessions/session-controller.lifecycl
 import { waitForReplyBarrierSettlement } from "../../sessions/session-controller.settlement.js";
 import { testing } from "../../sessions/session-controller.test-support.js";
 import { waitForReplyRunSuccessorAdmission } from "../../sessions/session-controller.wait.js";
+import { expectCollected } from "../../test-utils/retention.js";
 import { createTestReplyOperation } from "./reply-run-registry.test-helpers.js";
 
 function barrier(
@@ -146,6 +148,32 @@ describe("reply run successor barriers", () => {
       }
     },
   );
+
+  it("releases a cancelled wait context while a successor is still fenced", async () => {
+    const operation = createTestReplyOperation();
+    const release = barrier(operation);
+    operation.complete();
+    const requestContext = new AsyncLocalStorage<object>();
+    const cancelWait = async () => {
+      const context = {};
+      const controller = new AbortController();
+      const waiting = requestContext.run(context, () =>
+        waitForReplyRunSuccessorAdmission(operation.key, 30_000, { signal: controller.signal }),
+      );
+      controller.abort();
+      await expect(waiting).resolves.toEqual({ settled: false });
+      return new WeakRef(context);
+    };
+    try {
+      await expectCollected(await cancelWait());
+      expectBlocked(operation.key);
+      const admitted = waitForReplyRunSuccessorAdmission(operation.key, null);
+      release.resolve();
+      await expect(admitted).resolves.toEqual(settledSource(operation, operation.sessionId));
+    } finally {
+      release.resolve();
+    }
+  });
 
   it.each([-60_000, 60_000])(
     "keeps the extendable barrier deadline after a %s ms wall-clock step",

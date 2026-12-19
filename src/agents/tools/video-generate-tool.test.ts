@@ -499,7 +499,7 @@ describe("createVideoGenerateTool", () => {
     expect(saveMediaBuffer).not.toHaveBeenCalled();
   });
 
-  it("starts background generation and wakes the session with URL and saved video names", async () => {
+  it("wakes background video generation with media and geometry adjustments", async () => {
     const url = "https://example.com/generated-lobster.mp4";
     const name = "saved-lobster.mp4";
     taskExecutorMocks.createOperation.mockReturnValue({ taskId: "task-123" });
@@ -519,6 +519,10 @@ describe("createVideoGenerateTool", () => {
         videoAsset(savedVideo, name),
       ],
       metadata: { taskId: "task-1" },
+      normalization: {
+        resolution: { requested: "1080P", applied: "720p" },
+        aspectRatio: { applied: "1:1", derivedFrom: "size" },
+      },
     });
 
     const tool = createConfiguredVideoTool("vydra/veo3", {
@@ -527,7 +531,10 @@ describe("createVideoGenerateTool", () => {
     });
 
     await withHeldMediaGenerationResult(generate, taskExecutorMocks, async (complete) => {
-      const { result, text, details } = await executeVideo(tool);
+      const { result, text, details } = await executeVideo(tool, {
+        resolution: "1080P",
+        size: "1024x1024",
+      });
 
       expect(text).toContain("Background task started for video generation (task-123).");
       expect(text).toContain("Do not call video_generate again for this request.");
@@ -549,11 +556,20 @@ describe("createVideoGenerateTool", () => {
       expect(wake.result).toContain(`mediaUrl="${url}"`);
       expect(wake.result).toContain(`path="${savedPath}"`);
       expect(wake.result).toContain(`name="${name}"`);
+      expect(wake.result).toContain("Used 720p instead of the requested 1080P.");
+      expect(wake.result).toContain(
+        "Used aspect ratio 1:1 instead of the requested size 1024x1024.",
+      );
       expect(wake.result).not.toContain("MEDIA:");
     });
   });
 
-  it("attributes a detached fallback result to its successful provider through delivery", async () => {
+  it.each(["qa-primary/primary-v1", "primary-v1"])(
+    "tries %s before attributing detached fallback delivery to the successful provider",
+    verifyFallbackDelivery,
+  );
+
+  async function verifyFallbackDelivery(primaryRef: string) {
     const sessionKey = "agent:main:discord:direct:123";
     const primaryStarted = createDeferred();
     const releasePrimary = createDeferred();
@@ -599,7 +615,7 @@ describe("createVideoGenerateTool", () => {
       });
     const config = configWithDefaults({
       mediaModels: {
-        video: { primary: "qa-primary/primary-v1", fallbacks: ["qa-fallback/fallback-v1"] },
+        video: { primary: primaryRef, fallbacks: ["qa-fallback/fallback-v1"] },
       },
     });
     const tool = createTool({
@@ -674,7 +690,7 @@ describe("createVideoGenerateTool", () => {
     });
     expect(primary.generateVideo).toHaveBeenCalledOnce();
     expect(fallback.generateVideo).toHaveBeenCalledOnce();
-  });
+  }
 
   defineMediaGenerationCancellationTests({
     kind: "video",
@@ -760,9 +776,10 @@ describe("createVideoGenerateTool", () => {
     { key: "resolution", value: "720P" },
     { key: "audio", value: false },
     { key: "watermark", value: false },
+    { key: "durationSeconds", value: 8 },
   ] satisfies VideoResult["ignoredOverrides"];
   const warning =
-    "Ignored unsupported overrides for openai/sora-2: resolution=720P, audio=false, watermark=false.";
+    "Ignored unsupported overrides for openai/sora-2: resolution=720P, audio=false, watermark=false, durationSeconds=8.";
   it.each<{
     name: string;
     output: Partial<VideoResult>;
@@ -785,6 +802,18 @@ describe("createVideoGenerateTool", () => {
       message: "Duration normalized: requested 5s; used 6s.",
     },
     {
+      name: "provider duration adjustment",
+      output: { metadata: { requestedDurationSeconds: 12, normalizedDurationSeconds: 10 } },
+      args: { durationSeconds: 12 },
+      details: {
+        durationSeconds: 10,
+        requestedDurationSeconds: 12,
+        attachments: [expect.objectContaining({ durationMs: 10000 })],
+      },
+      absent: ["supportedDurationSeconds"],
+      message: "Duration normalized: requested 12s; used 10s.",
+    },
+    {
       name: "changed aspect ratio",
       output: { normalization: { aspectRatio: { requested: "1:1", applied: "16:9" } } },
       args: { aspectRatio: "1:1" },
@@ -798,14 +827,25 @@ describe("createVideoGenerateTool", () => {
       args: { size: "1280x720" },
       details: { aspectRatio: "16:9", normalization: { aspectRatio }, metadata: geometryMetadata },
       absent: ["size"],
-      message: "Generated 1 video",
+      message: "Used aspect ratio 16:9 instead of the requested size 1280x720.",
     },
     {
       name: "ignored provider overrides",
       output: { provider: "openai", model: "sora-2", ignoredOverrides },
-      args: { size: "1280x720", resolution: "720P", audio: false, watermark: false },
-      details: { size: "1280x720", warning, ignoredOverrides },
-      absent: ["resolution", "audio", "watermark"],
+      args: {
+        size: "1280x720",
+        resolution: "720P",
+        durationSeconds: 8,
+        audio: false,
+        watermark: false,
+      },
+      details: {
+        size: "1280x720",
+        warning,
+        ignoredOverrides,
+        attachments: [expect.not.objectContaining({ durationMs: expect.anything() })],
+      },
+      absent: ["resolution", "audio", "watermark", "durationSeconds"],
       message: `Warning: ${warning}`,
     },
   ])("surfaces $name", async ({ output, args, details: expected, absent, message }) => {
@@ -881,6 +921,35 @@ describe("createVideoGenerateTool", () => {
     expect(text).toContain(
       "model image-video: modes=imageToVideo, maxInputImages=1, maxDurationSeconds=15, supportedDurationSeconds=5/10/15, resolution, aspectRatio",
     );
+  });
+
+  it("lists only the input limits and options accepted by each video mode", async () => {
+    mockProvider({
+      defaultModel: "text",
+      models: ["text", "image", "video"],
+      capabilities: {
+        providerOptions: { draft: "boolean" },
+        generate: { maxVideos: 3, maxInputAudios: 2, providerOptions: {} },
+        imageToVideo: { enabled: true, maxInputImages: 1, providerOptions: { seed: "number" } },
+        videoToVideo: { enabled: true, maxInputVideos: 1 },
+      },
+      catalogByModel: {
+        text: { modes: ["generate"] },
+        image: { modes: ["imageToVideo"] },
+        video: { modes: ["videoToVideo"] },
+      },
+    });
+
+    const { text } = await executeVideo("video-plugin/text", { action: "list" });
+    const models = text
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith("model "));
+    expect(models).toEqual([
+      "model text: modes=generate, maxVideos=3, maxInputAudios=2",
+      "model image: modes=imageToVideo, maxInputImages=1, providerOptions={seed:number}",
+      "model video: modes=videoToVideo, maxInputVideos=1, providerOptions={draft:boolean}",
+    ]);
   });
 
   const invalidProviderOptions =

@@ -36,6 +36,8 @@ export class WorktreeBranchMovedError extends Error {}
 
 export class RetiredCheckoutInUseError extends Error {}
 
+export class RetiredCheckoutPressureError extends Error {}
+
 export function isWorktreeRepositoryCorruptionError(error: unknown): boolean {
   for (let cause = error; cause instanceof Error; cause = cause.cause) {
     if (

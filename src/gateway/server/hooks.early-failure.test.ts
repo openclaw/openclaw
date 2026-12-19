@@ -88,7 +88,8 @@ function createPluginHookDispatcher(options: { admissionTimeoutMs?: number } = {
   return { dispatcher, logHooks };
 }
 
-function queueHookRunner(onStart = vi.fn()) {
+function queueHookRunner() {
+  const onStart = vi.fn();
   mocks.runCronIsolatedAgentTurn.mockImplementationOnce(
     async (params: { lane: string; onExecutionStarted?: () => void }) =>
       await enqueueCommandInLane(params.lane, async () => {

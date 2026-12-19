@@ -5,14 +5,16 @@ import { createSpeechDirectivePolicy } from "../test-support/speech-directive-po
 import { createClosedChunkStream } from "../test-support/streaming-error-response.js";
 
 const transcodeMock = vi.hoisted(() => vi.fn());
-const profileFixture = vi.hoisted(() => vi.fn<() => { voice: string } | undefined>());
+const profileFixture = vi.hoisted(() =>
+  vi.fn<() => { voice?: string; outputFormat?: "mp3" | "wav" } | undefined>(),
+);
 
 vi.mock("./model-profiles/speech.generated.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./model-profiles/speech.generated.js")>();
   return {
     ...actual,
     get XIAOMI_SPEECH_DEFAULTS() {
-      return profileFixture() ?? actual.XIAOMI_SPEECH_DEFAULTS;
+      return { ...actual.XIAOMI_SPEECH_DEFAULTS, ...profileFixture() };
     },
   };
 });
@@ -74,6 +76,7 @@ it("warns on invalid format", () => {
 beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn());
   transcodeMock.mockReset();
+  profileFixture.mockReset();
 });
 
 afterEach(() => {
@@ -84,7 +87,7 @@ afterEach(() => {
 
 it("uses the generated voice on the wire without changing the advertised voices", async () => {
   vi.stubEnv("XIAOMI_TTS_VOICE", "");
-  profileFixture.mockReturnValueOnce({ voice: "fixture-voice" });
+  profileFixture.mockReturnValue({ voice: "fixture-voice" });
   mockAudioResponse();
   await synthesize({ providerConfig: { apiKey: "sk-test", model: "mimo-v2.5-tts" } });
   expect(JSON.parse(requestInit()!.body as string).audio.voice).toBe("fixture-voice");
@@ -148,6 +151,107 @@ it.each([
     expect(config).toEqual(configBefore);
   },
 );
+
+it.each([
+  [{}, "", {}, "wav"],
+  [{ xiaomi: {}, mimo: { format: "mp3" } }, "", {}, "wav"],
+  [{ mimo: { format: " MP3 " } }, "wav", {}, "mp3"],
+  [{ xiaomi: { format: " " } }, " Mp3 ", { format: "opus" }, "mp3"],
+  [{ xiaomi: { format: "ogg" } }, "flac", { format: " " }, "wav"],
+  [{ xiaomi: { format: "wav" } }, "mp3", {}, "wav"],
+  [{ xiaomi: { format: "wav" } }, "wav", { format: " MP3 " }, "mp3"],
+] as const)(
+  "preserves format precedence over the generated WAV default %#",
+  async (providers, envFormat, overrides, format) => {
+    for (const name of ["XIAOMI_BASE_URL", "XIAOMI_TTS_MODEL", "XIAOMI_TTS_VOICE"]) {
+      vi.stubEnv(name, "");
+    }
+    vi.stubEnv("XIAOMI_TTS_FORMAT", envFormat);
+    profileFixture.mockReturnValue({ outputFormat: "wav" });
+    mockAudioResponse("fixture-audio");
+    const result = await synthesize({
+      providerConfig: { ...resolveConfig(providers), apiKey: "sk-test" },
+      providerOverrides: overrides,
+    });
+    expect(JSON.parse(requestInit()!.body as string).audio).toEqual({
+      format,
+      voice: "mimo_default",
+    });
+    expect(result).toEqual({
+      audioBuffer: Buffer.from("fixture-audio"),
+      outputFormat: format,
+      fileExtension: `.${format}`,
+      voiceCompatible: false,
+    });
+    expect(transcodeMock).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  [
+    "mimo-v2.5-tts-voicedesign",
+    undefined,
+    undefined,
+    "Warm, natural, and friendly voice with clear pronunciation and conversational pacing.",
+  ],
+  ["mimo-v2.5-tts-voicedesign", "Slow", undefined, "Slow"],
+  ["mimo-v2.5-tts-voicedesign", "Slow", "Quiet", "Quiet"],
+  ["mimo-v2.5-tts", undefined, undefined, undefined],
+  ["mimo-v2.5-tts-voicedesign-preview", undefined, undefined, undefined],
+  ["mimo-v2.5-tts", undefined, "Quiet", "Quiet"],
+] as const)(
+  "serializes the complete style and audio request for %s %#",
+  async (model, style, override, expected) => {
+    mockAudioResponse();
+    await synthesize({
+      providerConfig: { apiKey: "sk-test", model, style, format: "wav", voice: "Mia" },
+      providerOverrides: { style: override },
+    });
+    expect(requestInit()!.body).toBe(
+      JSON.stringify({
+        model,
+        messages: [
+          ...(expected === undefined ? [] : [{ role: "user", content: expected }]),
+          { role: "assistant", content: "Hello from OpenClaw." },
+        ],
+        audio:
+          model === "mimo-v2.5-tts-voicedesign"
+            ? { format: "wav" }
+            : { format: "wav", voice: "Mia" },
+      }),
+    );
+  },
+);
+
+it.each([
+  [{}, "wav"],
+  [{ format: "mp3" }, "mp3"],
+] as const)("converts the voice design wire format to Opus %#", async (overrides, format) => {
+  vi.stubEnv("XIAOMI_BASE_URL", "");
+  vi.stubEnv("XIAOMI_TTS_FORMAT", "");
+  profileFixture.mockReturnValue({ outputFormat: "wav" });
+  mockAudioResponse("fixture-audio");
+  transcodeMock.mockResolvedValueOnce(Buffer.from("fixture-opus"));
+  const result = await synthesize({
+    target: "voice-note",
+    providerConfig: { apiKey: "sk-test", model: "mimo-v2.5-tts-voicedesign" },
+    providerOverrides: overrides,
+  });
+  expect(JSON.parse(requestInit()!.body as string).audio).toEqual({ format });
+  expect(transcodeMock).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      audioBuffer: Buffer.from("fixture-audio"),
+      inputExtension: format,
+      timeoutMs: 30000,
+    }),
+  );
+  expect(result).toEqual({
+    audioBuffer: Buffer.from("fixture-opus"),
+    outputFormat: "opus",
+    fileExtension: ".opus",
+    voiceCompatible: true,
+  });
+});
 
 it.each(["audio-file", "voice-note"] as const)("synthesizes %s", async (target) => {
   const voiceNote = target === "voice-note";

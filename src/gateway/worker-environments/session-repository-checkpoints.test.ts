@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { expectBytesEqual } from "../../../test/helpers/file-snapshots.js";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import type { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
 import * as processExec from "../../process/exec.js";
@@ -440,7 +441,11 @@ it("reuses accepted blobs while preserving cumulative provenance, deletions and 
   expect(await hasRef(f.artifact, workerWorkspaceResultRef("unchanged-claim"))).toBe(true);
   await closeOpenClawStateDatabaseByPathAsync(f.database.path);
   await withCheckpoint(f.read(), async (snapshot) => {
-    expect(await fs.readFile(path.join(snapshot.stagingRoot, "first.bin"))).toEqual(large);
+    expectBytesEqual(
+      await fs.readFile(path.join(snapshot.stagingRoot, "first.bin")),
+      large,
+      "restored checkpoint blob",
+    );
     expect(await readText(snapshot.stagingRoot, "second.sh")).toContain("echo second");
     expect(snapshot.base.entries.some((entry) => entry.path === "remove.txt")).toBe(true);
     expect(snapshot.current.entries.some((entry) => entry.path === "remove.txt")).toBe(false);

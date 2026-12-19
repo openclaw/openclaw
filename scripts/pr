@@ -275,10 +275,13 @@ pr_read_current_workflow_request() {
     PR_WORKFLOW_RECOVERY_OUTCOME="$3"
     shift 4
   fi
-  local admin=false confirmed=false body=false current=false cancel=false
+  local admin=false confirmed=false body=false current=false cancel=false retain=false
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --current-workflow) [ "$current" = false ] || return 2; current=true; shift ;;
+      --retain-resources)
+        [ "$PR_WORKFLOW_ADMISSION" = 0 ] && [ "$retain" = false ] || return 2
+        retain=true; PR_WORKFLOW_RECOVERY_ACTION=retained-graphql; shift ;;
       --replacement-head)
         [ "$PR_WORKFLOW_ADMISSION" = 0 ] && [ -z "$PR_WORKFLOW_RECOVERY_HEAD" ] && [[ "${2-}" =~ ^[0-9a-f]{40}$ ]] || return 2
         PR_WORKFLOW_RECOVERY_HEAD="$2"; shift 2 ;;
@@ -292,14 +295,15 @@ pr_read_current_workflow_request() {
     esac
   done
   [ "$current" = true ] && [ "$admin" = "$confirmed" ] &&
-    if [ "$cancel" = true ]; then
-      [ -z "$PR_WORKFLOW_RECOVERY_HEAD" ] && [ "$admin" = false ] && [ "$body" = false ]
+    if [ "$cancel" = true ] || [ "$retain" = true ]; then
+      [ "$cancel" != "$retain" ] && [ -z "$PR_WORKFLOW_RECOVERY_HEAD" ] && [ "$admin" = false ] &&
+        { [ "$retain" = true ] || [ "$body" = false ]; }
     else
       [ -n "$PR_WORKFLOW_RECOVERY_HEAD" ] || [ "$admin" = true ]
     fi
 }
 pr_read_current_workflow_request "$@" || {
-  echo "--current-workflow requires confirmed merge-recover with an exact outcome and --replacement-head, --cancel-auto, or admin evidence; or merge-run with --admin-evidence and --confirmed-operator-admin." >&2
+  echo "--current-workflow requires confirmed merge-recover with an exact outcome and --replacement-head, --cancel-auto, --retain-resources, or admin evidence; or merge-run with --admin-evidence and --confirmed-operator-admin." >&2
   exit 2
 }
 
@@ -531,7 +535,7 @@ try {
     };
     const requireRecovery = (source, outcome, replacementHead, anchor = "refs/remotes/origin/main", action = "merge") => {
       requireCurrent(source, anchor);
-      if (!["merge", "cancel-auto"].includes(action) || !oid.test(outcome) || (replacementHead !== "" && !oid.test(replacementHead))) throw new Error("Invalid recovery identity");
+      if (!["merge", "cancel-auto", "retained-graphql"].includes(action) || !oid.test(outcome) || (replacementHead !== "" && !oid.test(replacementHead))) throw new Error("Invalid recovery identity");
       const outcomeRef = `refs/openclaw/pr-merge-outcomes/${revision}`;
       const symbolic = spawnSync(binary, ["-C", repository, "symbolic-ref", "--quiet", outcomeRef], { stdio: "ignore" });
       if (symbolic.error || symbolic.signal || symbolic.status !== 1 ||
@@ -550,10 +554,14 @@ try {
       const rejectedAdmin = action === "merge" && replacementHead === "" && record.route === "admin" &&
         record.accepted === false &&
         record.priorCiAdmin?.dispatchTransport === "rest";
-      if (record.version !== 1 || record.pr !== Number(revision) ||
-          record.base !== "main" || record.phase !== "intent" ||
-          record.method !== "squash" || record.landed !== null || !(retiringAuto || cancelledAuto || rejectedAdmin)) {
-        throw new Error("Current workflow recovery requires nonqueue auto retirement, confirmed cancelled auto replacement, or an unaccepted same-head REST admin intent");
+      const retainedGraphql = action === "retained-graphql" && replacementHead === "" && record.version === 2 &&
+        record.route === "immediate" && !Object.hasOwn(record, "transport") && record.retention?.binding?.oid === current.oid;
+      if (retainedGraphql && record.pr === Number(revision) && record.base === "main" && record.method === "squash" &&
+          record.workflowRecovery?.binding === current.oid && record.recovery?.providerRejection?.kind === "github-base-modified-graphql") return;
+      if (record.pr !== Number(revision) || record.base !== "main" || record.phase !== "intent" ||
+          record.method !== "squash" || record.landed !== null ||
+          !((retainedGraphql && record.accepted === false) || (record.version === 1 && (retiringAuto || cancelledAuto || rejectedAdmin)))) {
+        throw new Error("Current workflow recovery requires nonqueue auto retirement, confirmed cancelled auto replacement, or an unaccepted same-head REST admin or retained GraphQL intent");
       }
     };
     if (operation === "workflow-ready-snapshot") {
@@ -1704,6 +1712,9 @@ Usage:
   scripts/pr workspace <PR>
     Report physical checkout/artifact paths before review-init; no PR state changes.
   scripts/pr gc [--pr <number>] [--dry-run]
+  scripts/pr gc --pr <number> --orphan-refs --expected-outcome <oid>
+    --expected-ref refs/heads/pr-<number>=<sha> --expected-ref refs/heads/pr-<number>-prep=<sha>
+    --expected-ref refs/heads/temp/pr-<number>=<sha> [--dry-run]
   scripts/pr gc --pr <number> --finalized-task <codex-thread-id> --expected-head <sha>
     [--worktree <path>] [--artifact <directory> ...] [--known-thread <id> ...]
     [--codex-socket <path>] [--dry-run]
@@ -1755,7 +1766,7 @@ Usage:
   scripts/pr prepare-run <PR>
   scripts/pr ci-dispatch <PR> [--backend crabbox]
   scripts/pr merge-verify <PR>
-  scripts/pr merge-run <PR> [--retain-resources] [--auto-merge] [--body-file <path>] [--admin-evidence <path> --confirmed-operator-admin [--current-workflow]]
+  scripts/pr merge-run <PR> [--retain-resources] [--auto-merge | --reviewed-head <SHA>] [--body-file <path>] [--admin-evidence <path> --confirmed-operator-admin [--current-workflow]]
     OPENCLAW_PR_MERGE_METHOD=merge|rebase preserves the PR commit series.
     For a fork PR, default routes verify the exact fork branch/SHA and require the fork to disable
     auto-delete or enforce deletion protection. Only eligible local resources are cleaned up.
@@ -1763,8 +1774,8 @@ Usage:
     It requires ordinary immediate exact-head squash. Only this mode accepts a verified read-only
     fork merge writer when the setting is omitted, and only with synchronous GraphQL dispatch.
     --auto-merge selects pinned immediate squash for CLEAN, auto for BEHIND/BLOCKED (MERGEABLE only).
-    OPENCLAW_PR_GATES_REMOTE=github prepare-run defers required CI to this auto-merge handoff.
-    OPENCLAW_PR_AUTO_MERGE=1 is equivalent.
+    --reviewed-head <SHA> requires passing GitHub gates and immediate CLEAN squash at that SHA; never queues or arms auto-merge.
+    OPENCLAW_PR_AUTO_MERGE=1 is equivalent to --auto-merge and conflicts with --reviewed-head.
     --body-file snapshots a regular UTF-8 file relative to the caller, replacing squash prose.
     Empty files are valid. Explicit/source co-authors and preview credit backed by tree-changing PR commits or PR authorship are retained; known machine credit is excluded. Queue merges reject it.
     --admin-evidence admits reviewed prior-green conflict repairs or attributed pre-existing CI failures, with active organization-admin authority.
@@ -1775,7 +1786,8 @@ Usage:
     Repeated merge-run reconciles retained outcomes; it never retries an uncertain dispatch.
   scripts/pr merge-recover <PR> <OUTCOME_OID> --confirmed-operator-recovery [--retain-resources] [--replacement-head <SHA> [--auto-merge]] [--current-workflow] [--merged-head <SHA>] [--cancel-auto [--observed-head <SHA>]] [--body-file <path>] [--legacy-refusal <evidence-directory>] [--pre-dispatch-refusal <evidence-directory>] [--admin-evidence <path> --confirmed-operator-admin]
     Explicitly authorize one new attempt after inspecting the retained outcome and remote history.
-    Version-2 resource-retention outcomes reconcile only; recovery never dispatches a successor.
+    Version-2 outcomes reconcile only unless --retain-resources and --current-workflow select a verified
+    GraphQL base-change rejection. Use both flags with a successor OID to finish interrupted completion.
     Defaults to the retained head; replacement requires an explicitly selected full lowercase 40-character SHA,
     freshly authored exact-head review/preparation and completed CI proof. Standing landing authority covers
     a replacement repairing the same scope; new scope or another method needs authorization. Never rebases automatically.
@@ -1784,7 +1796,8 @@ Usage:
     They also permit same-head recovery for a native fork refusal recorded before dispatch, or the known prior-CI REST base-modified HTTP 405 rejection.
     This reruns current admin admission and retains the original captures; other admin failures remain fenced.
     --current-workflow explicitly selects current official main for cancelled-auto replacement,
-    qualified same-head admin recovery, or --cancel-auto retirement; the retained binding remains unchanged.
+    qualified same-head admin recovery, --retain-resources after an exact GraphQL base-modified rejection,
+    or --cancel-auto retirement. The retained binding remains unchanged.
     Fork admin admission and recovery must be completable by that binding without deleting the contributor branch.
     --replacement-head <SHA> --auto-merge retires an unaccepted prior-CI REST admin intent fenced by a different
     exact current head, then requests ordinary current-head auto-merge. It requires exact-head github_pending
@@ -1896,6 +1909,7 @@ main() {
       ;;
     gc)
       local gc_dry_run=false gc_pr="" gc_worktree="" gc_head="" gc_task="" gc_socket=""
+      local gc_orphan_refs=false gc_outcome="" gc_refs=()
       local gc_artifacts=() gc_threads=()
       while [ "$#" -gt 0 ]; do
         case "$1" in
@@ -1907,6 +1921,21 @@ main() {
           --pr)
             [ -z "$gc_pr" ] && [ "$#" -ge 2 ] && is_canonical_pr_number "$2" || { usage; exit 2; }
             gc_pr="$2"
+            shift 2
+            ;;
+          --orphan-refs)
+            [ "$gc_orphan_refs" = false ] || { usage; exit 2; }
+            gc_orphan_refs=true
+            shift
+            ;;
+          --expected-outcome)
+            [ -z "$gc_outcome" ] && [ "$#" -ge 2 ] && [[ "$2" =~ ^[0-9a-f]{40}$ ]] || { usage; exit 2; }
+            gc_outcome="$2"
+            shift 2
+            ;;
+          --expected-ref)
+            [ "$#" -ge 2 ] && [[ "$2" =~ ^refs/heads/(temp/)?pr-[1-9][0-9]*(-prep)?=[0-9a-f]{40}$ ]] || { usage; exit 2; }
+            gc_refs+=("$2")
             shift 2
             ;;
           --worktree | --expected-head | --finalized-task | --codex-socket)
@@ -1927,6 +1956,19 @@ main() {
           *) usage; exit 2 ;;
         esac
       done
+      if [ "$gc_orphan_refs" = true ] || [ -n "$gc_outcome" ] || [ "${#gc_refs[@]}" -gt 0 ]; then
+        [ "$gc_orphan_refs" = true ] && [ -n "$gc_pr" ] && [ -n "$gc_outcome" ] &&
+          [ "${#gc_refs[@]}" -eq 3 ] && [ -z "$gc_task$gc_worktree$gc_head$gc_socket" ] &&
+          [ "${#gc_artifacts[@]}" -eq 0 ] && [ "${#gc_threads[@]}" -eq 0 ] || { usage; exit 2; }
+        local gc_ref gc_selection gc_count
+        for gc_ref in "refs/heads/pr-$gc_pr" "refs/heads/pr-$gc_pr-prep" "refs/heads/temp/pr-$gc_pr"; do
+          gc_count=0
+          for gc_selection in "${gc_refs[@]}"; do
+            [ "${gc_selection%=*}" != "$gc_ref" ] || gc_count=$((gc_count + 1))
+          done
+          [ "$gc_count" -eq 1 ] || { usage; exit 2; }
+        done
+      fi
       if [ -n "$gc_task$gc_worktree$gc_head$gc_socket" ] || [ "${#gc_artifacts[@]}" -gt 0 ] || [ "${#gc_threads[@]}" -gt 0 ]; then
         [ -n "$gc_task" ] && [ -n "$gc_pr" ] && [ -n "$gc_head" ] &&
           { [ -n "$gc_worktree" ] || [ "${#gc_artifacts[@]}" -gt 0 ]; } || { usage; exit 2; }
@@ -1949,7 +1991,7 @@ main() {
         [[ "$2" =~ ^[0-9a-f]{40}$ ]] && [ "$3" = --confirmed-operator-completion ] || { usage; exit 2; }
       ;;
     merge-run | merge-recover)
-      local retain_resources=false
+      local retain_resources=false reviewed_head=""
       local merge_pr="${1-}" auto_merge=false recovery_oid="" merged_head="" observed_head="" replacement_head="" body_path="" legacy_directory="" cancel_auto=false refusal_directory="" admin_evidence="" confirmed_admin=false
       [ -n "$merge_pr" ] || { usage; exit 2; }
       shift
@@ -1992,6 +2034,12 @@ main() {
             confirmed_admin=true
             shift
             ;;
+          --reviewed-head)
+            [ "$cmd" = merge-run ] && [ "$#" -ge 2 ] && [ -z "$reviewed_head" ] &&
+              [[ "$2" =~ ^[0-9a-f]{40}$ ]] || { usage; exit 2; }
+            reviewed_head="$2"
+            shift 2
+            ;;
           --auto-merge)
             [ "$auto_merge" = false ] || { usage; exit 2; }
             auto_merge=true
@@ -2029,6 +2077,10 @@ main() {
       done
       if [ "$cmd" = merge-run ] && [ "${OPENCLAW_PR_AUTO_MERGE:-}" = 1 ]; then
         auto_merge=true
+      fi
+      if [ -n "$reviewed_head" ]; then
+        [ "$auto_merge" = false ] && [ -z "$admin_evidence" ] && [ "$confirmed_admin" = false ] &&
+          [ "${OPENCLAW_PR_MERGE_METHOD:-squash}" = squash ] || { usage; exit 2; }
       fi
       if [ -n "$admin_evidence" ] || [ "$confirmed_admin" = true ]; then
         [ -n "$admin_evidence" ] && [ "$confirmed_admin" = true ] && [ "$auto_merge" = false ] &&
@@ -2135,7 +2187,9 @@ main() {
       list_pr_worktrees
       ;;
     gc)
-      if [ -n "$gc_task" ]; then
+      if [ "$gc_orphan_refs" = true ]; then
+        gc_orphan_pr_refs "$gc_dry_run" "$gc_pr" "$gc_outcome" "${gc_refs[@]}"
+      elif [ -n "$gc_task" ]; then
         gc_finalized_task "$gc_dry_run" "$gc_pr" "$gc_worktree" "$gc_head" "$gc_task" "$gc_socket" \
           "${#gc_threads[@]}" ${gc_threads[@]+"${gc_threads[@]}"} ${gc_artifacts[@]+"${gc_artifacts[@]}"}
       else
@@ -2255,7 +2309,7 @@ main() {
       merge_verify "$pr" '{"replacementHead":"","autoMergeRequested":false,"qualifiedRefusal":false,"observation":null}'
       ;;
     merge-run | merge-recover)
-      merge_run "$merge_pr" "$auto_merge" "$recovery_oid" "$replacement_head" "$body_path" "$legacy_directory" "$cancel_auto" "$refusal_directory" "$admin_evidence" "$confirmed_admin" "$merged_head" "$observed_head" "$retain_resources"
+      merge_run "$merge_pr" "$auto_merge" "$recovery_oid" "$replacement_head" "$body_path" "$legacy_directory" "$cancel_auto" "$refusal_directory" "$admin_evidence" "$confirmed_admin" "$merged_head" "$observed_head" "$retain_resources" ${reviewed_head:+"$reviewed_head"}
       ;;
     merge-complete)
       merge_complete "$1" "$2"

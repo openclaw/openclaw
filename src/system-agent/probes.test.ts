@@ -1,11 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { restoreMocksAndGlobals } from "../test-utils/mock-cleanup.js";
 import { probeGatewayUrl, probeLocalCommand } from "./probes.js";
 
 describe("openclaw probes", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  });
+  afterEach(restoreMocksAndGlobals);
 
   it("bounds noisy local command probe output", async () => {
     const result = await probeLocalCommand(

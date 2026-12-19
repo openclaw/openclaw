@@ -27,6 +27,8 @@ Tool scaffolds use
 `defineToolPlugin` and generate `package.json` scripts `plugin:build` and
 `plugin:validate` that build then call `openclaw plugins build`/`validate`.
 
+All three starters declare [`reload.turnHandover`](/plugins/sdk-runtime#reload-safe-plugins) so running turns can switch versions at the next model step. Remove it before adding in-memory state that later calls in the same turn need. Building an existing plugin does not opt it in.
+
 `plugins build` imports the built entry, reads its static tool metadata, writes
 `openclaw.plugin.json`, and keeps `package.json`'s `openclaw.extensions` aligned.
 `plugins validate` checks that the generated manifest, package metadata, and

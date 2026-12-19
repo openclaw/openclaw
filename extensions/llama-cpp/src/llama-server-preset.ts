@@ -152,6 +152,16 @@ function readServiceSettingKeys(service: LlamaServerPresetOptions["serviceSettin
   return new Set(keys.map((key) => PRESET_KEY_ALIASES[key] ?? key));
 }
 
+function appendSettings(contents: string, lines: readonly string[], newline: string): string {
+  let end = contents.length;
+  while (end > 0 && (contents[end - 1] === "\n" || contents[end - 1] === "\r")) {
+    end -= 1;
+  }
+  const first =
+    end === contents.length ? newline : contents.startsWith("\r\n", end) ? "\r\n" : contents[end];
+  return contents.slice(0, end) + first + lines.map((line) => line + newline).join("");
+}
+
 function draftSettings(draft: LlamaCppDraftRecipe, draftPath: string): Record<string, string> {
   return {
     "spec-type": draft.type,
@@ -287,7 +297,7 @@ function updateModelSection(
   }
   const name = resolveModelSectionName(sections, id);
   const pending = new Set(Object.keys(values));
-  let contents = (sections.get(name) ?? `[${id}]${newline}`).replace(
+  const contents = (sections.get(name) ?? `[${id}]${newline}`).replace(
     PRESET_SETTING_PATTERN,
     (line, key: string, separator: string, _value: string, comment: string, ending: string) => {
       const canonical = PRESET_KEY_ALIASES[key] ?? key;
@@ -298,19 +308,15 @@ function updateModelSection(
       return `${canonical}${separator}${values[canonical]}${comment}${ending}`;
     },
   );
-  for (const key of pending) {
-    contents += `${/[\r\n]$/u.test(contents) ? "" : newline}${key} = ${values[key]}${newline}`;
-  }
+  const added = [...pending].map((key) => `${key} = ${values[key]}`);
   if (draft) {
-    contents += [
+    added.push(
       `${CATALOG_DRAFT_MARKER}: ${draft["spec-draft-model"]}`,
       ...Object.entries(draft).map(([key, value]) => `${key} = ${value}`),
       CATALOG_DRAFT_END_MARKER,
-    ]
-      .map((line) => `${/[\r\n]$/u.test(contents) ? "" : newline}${line}${newline}`)
-      .join("");
+    );
   }
-  sections.set(name, contents);
+  sections.set(name, appendSettings(contents, added, newline));
 }
 
 export function buildLlamaServerPreset(

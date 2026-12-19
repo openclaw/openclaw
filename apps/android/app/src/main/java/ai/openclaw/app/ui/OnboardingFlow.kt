@@ -2604,7 +2604,7 @@ internal enum class GatewayRecoveryUiState(
   ),
   Failed(
     title = nativeText("Connection issue"),
-    message = nativeText("We could not reach your Gateway.\nLet's fix this."),
+    message = nativeText("Check the Gateway connection and try again."),
   ),
 }
 

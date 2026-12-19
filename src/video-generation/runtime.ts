@@ -202,6 +202,17 @@ async function runVideoGeneration(
         inputImageCount,
         inputVideoCount,
       });
+      const supportedImageRoles =
+        modeCapabilities?.supportedImageRoles ?? activeProvider.capabilities.supportedImageRoles;
+      const inputImages =
+        supportedImageRoles === undefined
+          ? params.inputImages
+          : params.inputImages?.map((image) => {
+              const role = image.role?.trim().toLowerCase();
+              return role && ["first_frame", "last_frame", "reference_image"].includes(role)
+                ? { ...image, role }
+                : image;
+            });
       const buildCapabilityFailure = (): string | undefined => {
         const label =
           activeProvider.catalogByModel?.[candidate.model]?.label ||
@@ -235,6 +246,12 @@ async function runVideoGeneration(
             return limit === 0
               ? `${label} does not support reference ${kind} inputs; skipping to avoid silent ${kind} drop`
               : `${label} supports at most ${limit} reference ${kind}(s), ${count} requested; skipping`;
+          }
+        }
+        for (const image of inputImages ?? []) {
+          const role = image.role;
+          if (role?.trim() && supportedImageRoles && !supportedImageRoles.includes(role)) {
+            return `${label} does not support image role ${role}. Choose a video model that supports this role.`;
           }
         }
         return undefined;
@@ -292,8 +309,14 @@ async function runVideoGeneration(
         inputImageCount,
         inputVideoCount,
       });
+      const supportsDuration =
+        modeCapabilities?.supportsDuration ?? activeProvider.capabilities.supportsDuration;
       const requestedDuration = params.durationSeconds;
-      if (typeof requestedDuration === "number" && Number.isFinite(requestedDuration)) {
+      if (
+        supportsDuration !== false &&
+        typeof requestedDuration === "number" &&
+        Number.isFinite(requestedDuration)
+      ) {
         const maxDuration =
           modeCapabilities?.maxDurationSeconds ?? activeProvider.capabilities.maxDurationSeconds;
         if (
@@ -331,13 +354,16 @@ async function runVideoGeneration(
           ignoredOverrides.push({ key: "watermark", value: watermark });
           watermark = undefined;
         }
-        const requestedDurationSeconds = normalizeVideoGenerationDuration({
-          durationSeconds: params.durationSeconds,
+        const requestedDurationSeconds = params.durationSeconds;
+        let durationSeconds = normalizeVideoGenerationDuration({
+          durationSeconds: requestedDurationSeconds,
         });
-        const durationSeconds =
-          requestedDurationSeconds !== undefined && supportedDurations
-            ? selectSupportedVideoDuration(requestedDurationSeconds, supportedDurations)
-            : requestedDurationSeconds;
+        if (params.durationSeconds !== undefined && supportsDuration === false) {
+          ignoredOverrides.push({ key: "durationSeconds", value: params.durationSeconds });
+          durationSeconds = undefined;
+        } else if (durationSeconds !== undefined && supportedDurations) {
+          durationSeconds = selectSupportedVideoDuration(durationSeconds, supportedDurations);
+        }
         if (
           typeof requestedDurationSeconds === "number" &&
           typeof durationSeconds === "number" &&
@@ -365,7 +391,7 @@ async function runVideoGeneration(
           durationSeconds,
           audio,
           watermark,
-          inputImages: params.inputImages,
+          inputImages,
           inputVideos: params.inputVideos,
           inputAudios: params.inputAudios,
           providerOptions: params.providerOptions,

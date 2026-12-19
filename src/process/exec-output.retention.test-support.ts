@@ -61,6 +61,11 @@ for (const mode of ["head", "combined-head", "tail", "combined-tail"] as const) 
     ]);
     assert.ok(discardedSources.length, "The child must emit output beyond the capture boundary");
     assert.ok(pool);
+    const slabTurnover = await runUtf8CommandWithTimeout(
+      [process.execPath, "-e", 'process.stdout.write("slab-marker")'],
+      { baseEnv: {}, timeoutMs: 10_000 },
+    );
+    assert.equal(slabTurnover.stdout, "slab-marker");
     advancePool();
     for (let pass = 0; pass < 8; pass += 1) {
       await setImmediate();

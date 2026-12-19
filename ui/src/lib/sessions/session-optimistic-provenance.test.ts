@@ -11,6 +11,7 @@ import {
   createTestSessionCapability,
   sessionsResult,
 } from "./session-capability.test-support.ts";
+import { optimisticSessionRowFields } from "./session-pending-rows.ts";
 import { patchReceipt, sessionRow } from "./session-rpc.test-support.ts";
 
 const sidebarQuery = {
@@ -56,6 +57,17 @@ function fixture(handlers: Record<string, (params?: unknown) => unknown>, releas
     );
   return { client, sessions, emitEvent, track, patch };
 }
+
+it("skips pending field selection for idle sidebar reads", async () => {
+  const rows = Array.from({ length: 200 }, (_, i) =>
+    sessionRow(String(i), { rowMode: "sidebar", agentId: "main" }),
+  );
+  const h = fixture({ "sessions.list": () => sessionsResult(rows) }, () => {});
+  using selection = vi.spyOn(optimisticSessionRowFields, "filter");
+  await h.sessions.refresh({ agentId: "main", force: true, rowMode: "sidebar", limit: 200 });
+  expect(h.sessions.state.result?.sessions).toHaveLength(200);
+  expect(selection.mock.calls.length).toBe(0);
+});
 
 it.each([
   { name: "permission and read overlap", permission: true, read: true, primary: "main" },

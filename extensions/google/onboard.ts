@@ -4,7 +4,7 @@ import {
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/provider-onboard";
 
-export const GOOGLE_GEMINI_DEFAULT_MODEL = "google/gemini-4-argon";
+export const GOOGLE_GEMINI_DEFAULT_MODEL = "google/gemini-4-carbon";
 
 export function applyGoogleGeminiModelDefault(cfg: OpenClawConfig): {
   next: OpenClawConfig;

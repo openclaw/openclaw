@@ -106,6 +106,13 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     sendTrackedMessage,
     socketOperations,
   } = socketSession;
+  // Baileys resends whatever getMessage returns for a retry receipt, as this account.
+  // Only this account's own messages may be resent; other senders' messages stay out.
+  const rememberOwnBaileysMessage = (msg: WAMessage) => {
+    if (msg.key?.fromMe) {
+      rememberBaileysMessage(msg.key.remoteJid, msg.key.id, msg.message);
+    }
+  };
   const durableInboundQueue =
     options.durableInboundQueue ?? createWhatsAppDurableInboundQueue(options.accountId);
   const pendingMessageHandlers = new Set<Promise<void>>();
@@ -254,7 +261,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
     lifecycle: WhatsAppIngressLifecycle,
   ): Promise<"completed" | "deferred"> => {
     const { message: msg, ...context } = admission;
-    rememberBaileysMessage(msg.key?.remoteJid, msg.key?.id, msg.message);
+    rememberOwnBaileysMessage(msg);
     const remoteJid = msg.key?.remoteJid;
     const id = msg.key?.id;
     const durableId =
@@ -482,7 +489,7 @@ export function createWhatsAppMessageDeliveryCoordinator(options: WhatsAppMessag
       if (!msg.message && msg.messageStubType === WAMessageStubType.CIPHERTEXT) {
         continue;
       }
-      rememberBaileysMessage(msg.key?.remoteJid, msg.key?.id, msg.message);
+      rememberOwnBaileysMessage(msg);
 
       const receiveOrder = nextReceiveOrder++;
       const skipRecentOutboundEcho = shouldSkipRecentOutboundEcho(msg);

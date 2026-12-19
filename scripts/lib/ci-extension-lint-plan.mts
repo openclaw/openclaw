@@ -41,9 +41,7 @@ export async function resolveCiExtensionLintSelection(
       /^scripts\/(?:run-oxlint|oxlint|check-changed|ci-check-plan|changed-lanes)(?:[./-]|$)/u.test(
         file,
       ) ||
-      /^scripts\/lib\/(?:oxlint|ci-extension-lint|local-oxlint|extension-import|native-typescript)/u.test(
-        file,
-      ) ||
+      /^scripts\/lib\/(?:oxlint|ci-extension-lint|local-oxlint|native-typescript)/u.test(file) ||
       [
         "scripts/lib/local-check-runtime.mts",
         "scripts/generate-kysely-types.mts",

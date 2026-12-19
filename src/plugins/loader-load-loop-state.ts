@@ -1,4 +1,3 @@
-import { resolveMemorySlotDecision } from "./config-state.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import { slotOwnerRequestsMemoryBackends } from "./memory-backend.js";
 import type { PluginRecord } from "./registry.js";
@@ -22,13 +21,4 @@ export function createPluginLoadLoopState(
     memoryBackendsRequested: slotOwnerRequestsMemoryBackends(manifests, memorySlot),
     pluginLoadAttemptCount: 0,
   };
-}
-
-export function resolveLoopMemorySlotDecision(
-  state: PluginLoadLoopState,
-  id: string,
-  slot: string | null | undefined,
-  kind: PluginRecord["kind"],
-) {
-  return resolveMemorySlotDecision({ id, kind, slot, selectedId: state.selectedMemoryPluginId });
 }

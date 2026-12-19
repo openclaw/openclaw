@@ -17,8 +17,10 @@ import {
   setCurrentPluginMetadataSnapshot,
 } from "./current-plugin-metadata.test-support.js";
 import type { PluginDiscoveryResult } from "./discovery.js";
+import { getInstalledPluginIndexFacts } from "./installed-plugin-index-facts.js";
 import { resolveInstalledPluginIndexPolicyHash } from "./installed-plugin-index-policy.js";
 import { normalizeManifestProviderEndpoints } from "./manifest-capability-normalizers.js";
+import { resolveInstalledManifestRegistryIndexFingerprint } from "./manifest-registry-installed.js";
 import { loadPluginManifestRegistryCore } from "./manifest-registry.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
 import {
@@ -419,6 +421,10 @@ describe("plugin metadata snapshot", () => {
       }));
       loadPluginManifestRegistryForInstalledIndex.mockReturnValue(registry);
       const loaded = loadPluginMetadataSnapshot({ config: {}, env: {}, index });
+      expect(getInstalledPluginIndexFacts(loaded.index)?.fingerprint).toBe(
+        resolveInstalledManifestRegistryIndexFingerprint(index),
+      );
+      expect(getInstalledPluginIndexFacts(index)).toBeUndefined();
       const { normalizePluginId: _normalizePluginId, ...transfer } = loaded;
       const snapshot = worker ? restorePluginMetadataSnapshot(structuredClone(transfer)) : loaded;
       expect(snapshot.normalizePluginId(" DEMO ")).toBe("demo");

@@ -53,6 +53,8 @@ export type ReportFixtureMode =
   | "publish-write"
   | "identity"
   | "config-load-once"
+  | "async-plugin"
+  | "batch-async-plugin"
   | "pool-identity"
   | "config-error"
   | "suite-error"
@@ -137,7 +139,14 @@ export default config;`,
   ) => {
     const deadline = performance.now() + 45000;
     if (
-      ["config-load-once", "serial", "grouped", "grouped-conflict"].includes(mode) ||
+      [
+        "config-load-once",
+        "async-plugin",
+        "batch-async-plugin",
+        "serial",
+        "grouped",
+        "grouped-conflict",
+      ].includes(mode) ||
       mode.startsWith("nested-shared-leaf")
     ) {
       const modules = path.join(root, "node_modules");
@@ -222,6 +231,14 @@ if(output&&path.basename(path.dirname(output))==='1'&&process.argv.some(arg=>arg
           ]
         : ["alpha.test.ts", "beta.test.ts"];
     const mergeAfterJoins = path.join(evidence, "merge-after-joins");
+    const asyncPlugin = mode.endsWith("async-plugin");
+    if (asyncPlugin) {
+      write(path.join(root, "async-plugin-name.mjs"), "export const suffix = 'fixture';");
+      write(
+        path.join(root, "async-plugin.mjs"),
+        `import fs from 'node:fs';import {suffix} from './async-plugin-name.mjs';export function pluginFor(name){return {name:'async-'+suffix,configResolved(){fs.appendFileSync(${JSON.stringify(path.join(evidence, "async-plugin-loads.txt"))},name+'\\n');}};}`,
+      );
+    }
     for (const [index, name] of ["alpha", "beta"].entries()) {
       const prelude = `import fs from 'node:fs';
 ${mode === "watchdog" ? "import path from 'node:path';" : ""}
@@ -243,7 +260,7 @@ ${["missing", "corrupt"].includes(mode) && index === 0 ? `if(!merging)process.on
         path.join(root, configs[index]!),
         name,
         prelude +
-          `const config = {root:${JSON.stringify(root)},${mode === "config-load-once" ? `plugins:[{name:'derive-project-name',config(){return {test:{name:${JSON.stringify(name)}}}}}],` : ""}test:{name:${mode === "config-load-once" ? "undefined" : mode === "identity" ? `merging?'changed-${name}':'${name}'` : JSON.stringify(name)},include:[${mode === "empty" ? "'absent.test.ts'" : JSON.stringify(testFiles[index])}],${mode === "empty" ? "passWithNoTests:true," : ""}${mode === "ignored-unhandled" ? "dangerouslyIgnoreUnhandledErrors:true," : ""}pool:${mode === "pool-identity" ? "merging?'threads':'forks'" : "'forks'"},maxWorkers:1,fileParallelism:false,teardownTimeout:1000,${["metadata", "coverage-missing"].includes(mode) ? "coverage:{provider:'v8',include:['covered.ts'],reporter:['json','lcov']}," : ""}${options.configOutput ? `coverage:{enabled:true,provider:'v8',reportsDirectory:${JSON.stringify(path.join(root, "config-coverage"))}},reporters:[['json',{outputFile:${JSON.stringify(path.join(evidence, "config-output.json"))}}]],` : ""}${mode === "tuple" ? `reporters:[['json',{outputFile:${JSON.stringify(path.join(evidence, "tuple.json"))}}]],` : ""}}};`,
+          `const config = {root:${JSON.stringify(root)},${asyncPlugin ? `plugins:[import('../../async-plugin.mjs').then(({pluginFor})=>pluginFor(${JSON.stringify(name)}))],` : mode === "config-load-once" ? `plugins:[{name:'derive-project-name',config(){return {test:{name:${JSON.stringify(name)}}}}}],` : ""}test:{name:${mode === "config-load-once" ? "undefined" : mode === "identity" ? `merging?'changed-${name}':'${name}'` : JSON.stringify(name)},include:[${mode === "empty" ? "'absent.test.ts'" : JSON.stringify(testFiles[index])}],${mode === "empty" ? "passWithNoTests:true," : ""}${mode === "ignored-unhandled" ? "dangerouslyIgnoreUnhandledErrors:true," : ""}pool:${mode === "pool-identity" ? "merging?'threads':'forks'" : "'forks'"},maxWorkers:1,fileParallelism:false,teardownTimeout:1000,${["metadata", "coverage-missing"].includes(mode) ? "coverage:{provider:'v8',include:['covered.ts'],reporter:['json','lcov']}," : ""}${options.configOutput ? `coverage:{enabled:true,provider:'v8',reportsDirectory:${JSON.stringify(path.join(root, "config-coverage"))}},reporters:[['json',{outputFile:${JSON.stringify(path.join(evidence, "config-output.json"))}}]],` : ""}${mode === "tuple" ? `reporters:[['json',{outputFile:${JSON.stringify(path.join(evidence, "tuple.json"))}}]],` : ""}}};`,
         mode === "config-load-once",
       );
       const failure =

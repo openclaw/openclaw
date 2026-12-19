@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -175,9 +175,9 @@ describe("users model-account control plane", () => {
   it("orders pending selection before disconnect without cancelling a newer sign-in", async ({
     signal,
   }) => {
-    const lookupEntered = createDeferredCore();
+    const lookupEntered = createTestCheckpoint();
     const releaseLookup = createDeferredCore<{ provider: string; authProfileId: string }>();
-    const unlinkEntered = createDeferredCore();
+    const unlinkEntered = createTestCheckpoint();
     const authProfileId = "personal:profile-1:saved";
     readUserModelAccountSummary.mockImplementationOnce(() => {
       lookupEntered.resolve();
@@ -191,24 +191,18 @@ describe("users model-account control plane", () => {
     });
     const selecting = rpc("users.selectModelAccount", { authProfileId });
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(
-          lookupEntered.promise,
-          selecting,
-          "Selection completed before its account lookup",
-        ),
+      await lookupEntered.waitBefore(
+        selecting,
+        "Selection completed before its account lookup",
         signal,
       );
       const disconnecting = rpc("users.unlinkAuthProfile", {
         profileId: "profile-1",
         provider: "openai",
       });
-      await withinTest(
-        awaitGateBeforeSettlement(
-          unlinkEntered.promise,
-          disconnecting,
-          "Disconnect completed before reaching the service",
-        ),
+      await unlinkEntered.waitBefore(
+        disconnecting,
+        "Disconnect completed before reaching the service",
         signal,
       );
       const newerFlow = await startFlow();

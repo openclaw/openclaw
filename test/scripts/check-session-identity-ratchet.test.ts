@@ -1,12 +1,16 @@
 import { execFileSync } from "node:child_process";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { countSessionIdentityPins, main } from "../../scripts/check-session-identity-ratchet.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv } from "../helpers/temp-repo.js";
 import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => vi.restoreAllMocks());
+beforeEach(() => vi.stubEnv("GITHUB_ACTIONS", ""));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
 
 it("distinguishes ID presence and type checks from identity comparisons", () => {
   const cases: [string, number][] = [
@@ -73,6 +77,14 @@ it.each([
   write(adjacentFile, comparison);
   expect(main(root, ["--base", "HEAD"])).toBe(1);
   expect(errors).toHaveBeenCalledWith(expect.stringContaining(`${adjacentFile}: 2 > 0`));
+});
+
+it("distinguishes the updater rollback trial from chat session identity", () => {
+  const path = "src/update/cli.ts";
+  const rollback = 'if (!rollback && trial?.runId === runId && trial.phase === "rolled-back") {';
+  expect(countSessionIdentityPins(rollback, path)).toBe(0);
+  expect(countSessionIdentityPins(rollback, "src/agents/cli.ts")).toBe(2);
+  expect(countSessionIdentityPins("session.runId === runId", path)).toBe(2);
 });
 
 it("exempts only the Claude SDK task receipt comparisons in their parser", () => {

@@ -225,7 +225,7 @@ async function prepareSessionEntryRepairs(params: PreparedSessionEntryRepairPara
           repaired += rewriteDoctorSessionEntries({
             scope,
             sessionKeys,
-            integrityCheck: params.integrityCheck ?? "quick",
+            integrityCheck: params.integrityCheck,
             ...(params.source === "raw"
               ? { rawTransform: params.rawTransform }
               : {

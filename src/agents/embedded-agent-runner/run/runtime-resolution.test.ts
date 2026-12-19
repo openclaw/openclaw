@@ -8,6 +8,8 @@ import {
   userMessage,
 } from "../../../../packages/ai/src/provider-transport-parity.test-support.js";
 import { resolveSupportedThinkingLevel } from "../../../auto-reply/thinking.js";
+import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { prepareProviderManifestModelDefaults } from "../../../plugins/provider-manifest-defaults.js";
 import * as providerThinking from "../../../plugins/provider-thinking.js";
 import { prepareCandidateModelProfile } from "../../model-profile-selection.js";
 import {
@@ -20,22 +22,6 @@ import {
   resolveInitialThinkLevel,
   resolveRequestStreamTransportOverrides,
 } from "./runtime-resolution.js";
-
-vi.mock("../../../plugins/provider-manifest-defaults.generated.js", async (importOriginal) => ({
-  ...(await importOriginal<
-    typeof import("../../../plugins/provider-manifest-defaults.generated.js")
-  >()),
-  PROVIDER_MANIFEST_MODEL_DEFAULTS: [
-    {
-      profileId: "fixture/catalog-default",
-      pluginId: "fixture",
-      providerCatalogEntry: "catalog.ts",
-      provider: "fixture",
-      model: "model",
-      defaultThinkingLevel: "medium",
-    },
-  ],
-}));
 
 describe("resolveRequestStreamTransportOverrides", () => {
   it("keeps an empty request stream parameter record on the implicit runtime route", () => {
@@ -129,6 +115,86 @@ describe("resolveInitialThinkLevel", () => {
       },
     );
   });
+
+  it.each([
+    ["deepseek-v4-pro", "medium", "low"],
+    ["deepseek-v4-flash", "high", "high"],
+  ] as const)(
+    "preserves catalog and standalone defaults for %s",
+    (modelId, standalone, restricted) => {
+      const provider = "deepseek";
+      const profileId = `openclaw/${modelId}`;
+      const { defaults } = prepareProviderManifestModelDefaults({
+        pluginId: provider,
+        origin: "bundled",
+        providerCatalogEntry: "./provider-discovery.ts",
+        providerDiscoverySource: "/plugins/deepseek/provider-discovery.ts",
+        modelCatalog: { providers: { deepseek: { models: [{ id: modelId }] } } },
+      });
+      const model = {
+        provider,
+        id: modelId,
+        api: "openai-completions" as const,
+        reasoning: true,
+        compat: defaults?.deepseek?.models[0]?.compat,
+        thinkingLevelMap: { xhigh: "high", max: "max" },
+      };
+      const route = { provider, modelId, agentId: "main", agentRuntime: "openclaw" };
+      const prepare = (config: OpenClawConfig) => ({
+        ...route,
+        config,
+        model,
+        preparedModelProfile: prepareCandidateModelProfile({
+          ...route,
+          config,
+          wireModelId: modelId,
+          runtime: route.agentRuntime,
+        }),
+      });
+      using policy = vi
+        .spyOn(providerThinking, "resolveEffectiveThinkingProfile")
+        .mockReturnValue(undefined);
+      const input = prepare({});
+      const selection = {
+        ...route,
+        model: modelId,
+        preparedModelProfile: input.preparedModelProfile,
+      };
+      const selected = resolveThinkingSelection({ ...selection, cfg: {}, catalog: [model] });
+      expect(selected).toMatchObject({ level: "high", requestedProfileDefault: true });
+      expect(resolveInitialThinkLevel({ ...input, requested: selected.level })).toBe("high");
+      expect(policy).not.toHaveBeenCalled();
+      expect(resolveInitialThinkLevel(input)).toBe(standalone);
+
+      const capped = { ...model, thinkingLevelMap: { ...model.thinkingLevelMap, medium: null } };
+      const level = resolveInitialThinkLevel({ ...input, model: capped });
+      expect(level).toBe(standalone);
+      expect(
+        resolveSupportedThinkingLevel({ ...selection, catalogResolver: () => capped, level }),
+      ).toBe(restricted);
+
+      for (const [defaultProfile, agentProfile, source, expected] of [
+        [profileId, undefined, "defaults-explicit", "high"],
+        ["openclaw/base", profileId, "agent-explicit", "high"],
+        [profileId, "auto", "model", standalone],
+      ] as const) {
+        const named = prepare({
+          agents: {
+            defaults: { modelProfile: defaultProfile },
+            entries: { main: { modelProfile: agentProfile } },
+          },
+        });
+        expect(named.preparedModelProfile.modelProfile.resolved).toMatchObject({
+          profileId,
+          selection: { source },
+        });
+        expect(resolveInitialThinkLevel(named)).toBe(expected);
+      }
+      const configured = prepare({ agents: { defaults: { thinkingDefault: "low" } } });
+      expect(resolveInitialThinkLevel(configured)).toBe("low");
+      expect(resolveInitialThinkLevel({ ...configured, requested: "off" })).toBe("off");
+    },
+  );
 
   it.each(["low", "high"] as const)(
     "uses the marked row's prepared %s intent while retaining explicit overrides",

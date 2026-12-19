@@ -52,6 +52,7 @@ export type McpCurrentConversationOrigin = "run-bound-grant" | "server-session" 
 export type McpLoopbackRequestContext = {
   requester?: PluginHookToolRequesterContext;
   requesterOrigin?: RequesterOrigin;
+  toolPolicyCeilingOrigin?: RequesterOrigin;
   operatorProfileId?: string;
   conversationId?: string | null;
   chatType?: ChatType;
@@ -91,6 +92,9 @@ export type McpLoopbackRequestContext = {
   taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
   requireExplicitMessageTarget?: boolean;
   toolsAllow?: string[];
+  toolsAllowCatalogOnly?: true;
+  /** Present only for native agent runs. Empty still opts into the agent's Lean policy. */
+  localModelLeanPreserveToolNames?: string[];
   webSearchDisabled?: true;
   excludedToolNames?: string[];
   toolSurfacePresentation?: AgentToolSurfacePresentation;

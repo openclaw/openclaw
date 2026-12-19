@@ -1,5 +1,6 @@
 import {
   PROVIDER_DEFERRED_TOOL_NAMES,
+  type ProviderStreamOptions,
   PROVIDER_MODEL_INPUT,
   PROVIDER_STATE_SCOPE,
   PROVIDER_STATE_SOURCE,
@@ -13,6 +14,11 @@ import { createCodexNativeWebSearchWrapper } from "../../../llm/providers/stream
 import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import type { ProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
 import { resolveProviderTextTransforms } from "../../../plugins/provider-runtime.js";
+import {
+  toolGrantNames,
+  readToolGrant,
+  createExactToolMatcher,
+} from "../../../shared/tool-grant.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
 import type { AgentRunAttemptFailureSource } from "../../agent-run-terminal-outcome.js";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agent-runtime-id.js";
@@ -27,6 +33,7 @@ import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
 import { registerProviderStreamForModel } from "../../provider-stream.js";
 import { resolveModelCallUrgency } from "../../run-trigger.js";
 import type { SandboxContext } from "../../sandbox/types.js";
+import { agentSessionDeferredToolNames } from "../../sessions/agent-session-types.js";
 import type { AgentSession, SessionManager, SettingsManager } from "../../sessions/index.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
@@ -501,10 +508,12 @@ export async function prepareEmbeddedAttemptTransport(input: {
   const {
     streamFn,
     strategy: streamStrategy,
+    resolveOutputTokens: transportOutputTokens,
     wrapApiKey,
   } = selectEmbeddedAgentStream({
     currentStreamFn: defaultSessionStreamFn,
     providerStreamFn,
+    providerOutputTokens: input.getProviderRuntimeHandle().plugin?.resolveRequestOutputTokens,
     sessionId: attempt.sessionId,
     promptCacheKey: attempt.promptCacheKey,
     signal: input.abortSignal,
@@ -564,17 +573,24 @@ export async function prepareEmbeddedAttemptTransport(input: {
     : undefined;
   let deferredToolEntries: readonly { name: string }[] | undefined;
   let deferredToolNames: ReadonlySet<string> | undefined;
-  session.agent.streamFn = (model, context, options) => {
+  const readDeferredToolNames = () => {
     const entries = input.getDeferredToolEntries?.();
     if (entries !== deferredToolEntries) {
       deferredToolEntries = entries;
       deferredToolNames = entries && new Set(entries.map((entry) => entry.name));
     }
+    return deferredToolNames;
+  };
+  session[agentSessionDeferredToolNames] = readDeferredToolNames;
+  session.agent.streamFn = (model, context, options) => {
+    // A cold checkpoint pins the catalog it paired history against.
+    const names =
+      (options as ProviderStreamOptions | undefined)?.[PROVIDER_DEFERRED_TOOL_NAMES] ??
+      readDeferredToolNames();
     const providerOptions = {
       ...options,
-      openclawThinkingExplicit: attempt.thinkingExplicit,
       ...(providerInput ? { [PROVIDER_MODEL_INPUT]: providerInput } : {}),
-      ...(deferredToolNames ? { [PROVIDER_DEFERRED_TOOL_NAMES]: deferredToolNames } : {}),
+      ...(names ? { [PROVIDER_DEFERRED_TOOL_NAMES]: names } : {}),
       ...(attempt.providerStateScope ? { [PROVIDER_STATE_SCOPE]: attempt.providerStateScope } : {}),
       ...(attempt.sessionForkRequest?.pin?.sessionId
         ? { [PROVIDER_STATE_SOURCE]: attempt.sessionForkRequest.pin.sessionId }
@@ -638,7 +654,10 @@ export async function prepareEmbeddedAttemptTransport(input: {
       (!attempt.toolExecutionAllow ||
         attempt.sessionForkRequest !== undefined ||
         isToolExecutionAllowed(attempt.toolExecutionAllow, "web_search")),
-    runtimeToolAllowlist: attempt.toolsAllow,
+    runtimeToolAllowlist:
+      attempt.exactToolGrant && !createExactToolMatcher(attempt.exactToolGrant)("web_search")
+        ? []
+        : toolGrantNames(readToolGrant(attempt)),
     sessionKey: input.sandboxSessionKey,
     sandboxToolPolicy: input.sandbox?.tools,
     messageProvider: attempt.messageProvider ?? attempt.messageChannel,
@@ -676,7 +695,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
         : undefined,
     );
   }
-  const { nativeWebSearchAllowedByToolPolicy } = await withPreparedSessionCapabilityRead(() =>
+  const applied = await withPreparedSessionCapabilityRead(() =>
     applyExtraParamsToAgent(
       session.agent,
       attempt.config,
@@ -690,6 +709,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
       input.agentDir,
       resolvedTransport,
       {
+        resolveOutputTokens: transportOutputTokens,
         preparedExtraParams: effectiveExtraParams,
         cachePreference: attempt.runtimePlan?.transport?.resolveCachePreference?.({
           provider: attempt.provider,
@@ -704,6 +724,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
       },
     ),
   );
+  const { nativeWebSearchAllowedByToolPolicy, resolveOutputTokens } = applied;
   if (input.codeModeControlsEnabled) {
     session.agent.streamFn = createCodexNativeWebSearchWrapper(session.agent.streamFn, {
       config: attempt.config,
@@ -737,7 +758,13 @@ export async function prepareEmbeddedAttemptTransport(input: {
       return baseStreamFn(model, context, requestOptions);
     };
   }
-  session.agent.streamFn = wrapApiKey(session.agent.streamFn);
+  // Wrappers must distinguish a default effort from the same level selected
+  // explicitly before turning the level into provider-specific request fields.
+  const configuredStream = session.agent.streamFn;
+  session.agent.streamFn = wrapApiKey((model, context, options) => {
+    const providerOptions = { ...options, openclawThinkingExplicit: attempt.thinkingExplicit };
+    return configuredStream(model, context, providerOptions);
+  });
   return {
     serverToolClearingEnabled,
     effectiveAgentTransport,
@@ -745,6 +772,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
     effectivePromptCacheRetention,
     providerTextTransforms,
     streamStrategy,
+    ...(resolveOutputTokens ? { resolveOutputTokens } : {}),
     ultrafastFallback,
   };
 }

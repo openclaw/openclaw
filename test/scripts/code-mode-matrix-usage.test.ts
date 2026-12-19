@@ -207,15 +207,15 @@ describe("matrix logical model accounting", () => {
 });
 const rootIdentity = { storeId: "qa", sessionId: "root", sessionKey: ROOT };
 
-function usage(scale = 1, total = 0.012, totalOrigin?: "provider-billed") {
+function usage() {
   return {
-    input: 10 * scale,
-    output: 4 * scale,
-    cacheRead: 8 * scale,
-    cacheWrite: 2 * scale,
-    totalTokens: 24 * scale,
-    reasoningTokens: 3 * scale,
-    cost: { total, totalOrigin },
+    input: 10,
+    output: 4,
+    cacheRead: 8,
+    cacheWrite: 2,
+    totalTokens: 24,
+    reasoningTokens: 3,
+    cost: { total: 0.012, totalOrigin: undefined },
   };
 }
 

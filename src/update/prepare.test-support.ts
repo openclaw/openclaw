@@ -44,7 +44,7 @@ beforeEach(async () => {
     }
     return access(file, mode);
   });
-  for (const key of ["container", "DOCKER_CONTAINER", "OPENCLAW_CONTAINER", "IN_NIX_SHELL"]) {
+  for (const key of ["container", "DOCKER_CONTAINER", "OPENCLAW_CONTAINER", "OPENCLAW_NIX_MODE"]) {
     vi.stubEnv(key, "");
   }
   const tmp = path.join(root, "tmp");
@@ -255,7 +255,6 @@ ${pnpmSource}
       expect(result, result.ok ? undefined : result.stderrTail).toMatchObject({
         ok: true,
         version: "2026.11.21",
-        buildId: "fixture-build",
       });
       expect(await fs.readFile(path.join(staging, "openclaw", "dist", "ui-built"), "utf8")).toBe(
         "ready",
