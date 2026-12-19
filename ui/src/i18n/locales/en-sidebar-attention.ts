@@ -36,6 +36,30 @@ const enSidebarAttention = {
       nodeTitle: "Gateway Node.js security patch",
       nodeDetail: "Running Node.js {version} · Upgrade recommended",
       nodeRecommendation: "Running {version} · Recommended {recommended}+",
+      stateDiskTitle: "Gateway disk space is critical",
+      stateDiskDetail: "{free} free on the state volume",
+      stateDiskFact:
+        "Check what’s using space on the Gateway state volume. Identify safe ways to free space without deleting sessions, backups, or configuration.",
+      overloadTitle: "Gateway overload",
+      overloadDetail: "High event loop load for at least 1 minute",
+      overloadFact:
+        "Check which work is delaying the Gateway event loop. Review active tasks and CPU usage before interrupting any work.",
+      watcherTitle: "Configuration watcher failed",
+      watcherDetail: "File changes may not take effect",
+      watcherFact:
+        "Check why the Gateway stopped watching its configuration file. Verify the file is accessible and watch limits aren’t exhausted.",
+      channelAuth: "{channel} authentication failed",
+      channelAuthDetail: "A configured credential is unavailable",
+      channelAuthFact:
+        "Check which {channel} accounts need authentication. Verify credential availability without printing secrets.",
+      channelIngress: "{channel} can’t receive messages",
+      channelIngressDetail: "Incoming message processing is unavailable",
+      channelIngressFact:
+        "Check the {channel} incoming message queue and storage access. Preserve pending messages and verify delivery after recovery.",
+      channelRecovery: "{channel} recovery stopped",
+      channelRecoveryDetail: "Automatic reconnect is no longer running",
+      channelRecoveryFact:
+        "Check why {channel} stopped reconnecting. Verify account access and the connection before retrying.",
       pluginsTitle: "Gateway plugin problems",
       pluginsDetail: "Some plugins failed or are unavailable",
       pluginsFact:

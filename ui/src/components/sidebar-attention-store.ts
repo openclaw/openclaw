@@ -158,6 +158,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       sources.gateway.subscribeEvents((event) => {
         if (event.event === "health") {
           this.#gatewayHealth?.receive(event.payload);
+          this.#gatewayHealth?.refresh();
+        } else if (event.event === "tick") {
+          this.#gatewayHealth?.refresh();
         } else if (event.event === "openclawId.people.changed") {
           this.refreshOpenClawId();
         } else if (event.event === "cron") {

@@ -29,7 +29,7 @@ suite.define(() => {
               reply: "I will check the Gateway runtime.",
               action: "none",
             },
-            "system.info": { ...systemInfo, nodeVersion: "v26.15.0" },
+            "system.info": { ...systemInfo, runtime: "node", nodeVersion: "v26.15.0" },
           },
         });
         const messages = async () =>

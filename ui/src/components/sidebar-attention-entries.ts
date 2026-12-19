@@ -25,7 +25,13 @@ export type SidebarAttentionItem = SidebarInboxEntryBase<"system"> & {
     | Exclude<SidebarAttentionKind, "outbox">
     | "automationReset"
     | "nodeSecurity"
-    | "pluginHealth";
+    | "pluginHealth"
+    | "channelAuth"
+    | "channelIngress"
+    | "channelRecovery"
+    | "configWatcher"
+    | "gatewayOverload"
+    | "stateDisk";
   icon: IconName;
   label: string;
   detail: string;
