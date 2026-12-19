@@ -730,10 +730,10 @@ archived worktrees and retire recovery snapshots after 30 days. When all
 records for a repository retire, cleanup checks for unowned managed branches
 first, while it can still find them.
 
-Skipping discovery keeps the ready template. New worktrees start from its
-commit. If the sandbox can no longer write the repository, idle default-branch
-discovery resumes on the next idle pass. A skipped post-create refresh is
-not retried. The next successful accelerated creation requests a new one.
+Skipping discovery keeps the ready template. Git still selects the revision
+for each new worktree. If the sandbox can no longer write the repository,
+discovery resumes on the next idle pass. The next successful accelerated
+checkout requests a new refresh.
 
 Repos under the checkout's disposable `.openclaw/tmp` directory are excluded from scheduled Git maintenance. Empty pack directories skip pack mutation admission; threshold-gated commit-graph and loose-object maintenance still runs. Packs arriving after that inventory are handled by the next maintenance pass.
 
