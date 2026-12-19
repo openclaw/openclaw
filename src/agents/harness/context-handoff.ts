@@ -1016,9 +1016,11 @@ export function selectSwitchView(params: {
   }
   // A ready idle summary is newer than any compaction summary at the start of the history.
   const { historyTool, ...pointerFacts } = params.pointer();
-  const answered = (message: AgentMessage) =>
-    messageRoute(message) !== undefined && replayedAnswers(message);
-  const lastAnswer = messages.slice(first, historyEnd).findLast(answered);
+  const isAnswer = (message: AgentMessage, index: number, end: number) =>
+    index < end && messageRoute(message) !== undefined && replayedAnswers(message);
+  const lastAnswer = messages.findLast(
+    (message, index) => index >= first && isAnswer(message, index, historyEnd),
+  );
   const lastModel = lastAnswer && messageRoute(lastAnswer);
   const previousModel = lastModel === route ? undefined : lastModel;
   const timestamp = Reflect.get(messages[first] ?? {}, "timestamp");
@@ -1105,7 +1107,8 @@ export function selectSwitchView(params: {
   };
   // The prompt the view replaced: the latest reply before this route's first of the request.
   const firstOwn = pendingReplies[0];
-  const before = messages.slice(0, firstOwn && messages.indexOf(firstOwn)).findLast(answered);
+  const end = firstOwn ? messages.indexOf(firstOwn) : messages.length;
+  const before = messages.findLast((message, index) => isAnswer(message, index, end));
   const promptTokensBefore =
     before?.role === "assistant" && before.timestamp > compactedAt
       ? deriveContextPromptTokens({ lastCallUsage: normalizeUsage(before.usage) })
