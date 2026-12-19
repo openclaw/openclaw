@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { createComponent } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
+import { attachmentBlob } from "../../lib/chat/attachment-storage.ts";
 import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import * as videoPosters from "../../lib/media/video-poster.ts";
@@ -219,7 +220,9 @@ it("keeps recorded audio when a goal edit stores its originals separately", asyn
     [],
   )?.[0];
   assert(stored && typeof stored === "object", "Missing rollback recording");
-  const [restored] = await hydrateDurableComposerAttachments([stored]);
+  const [restored] = await hydrateDurableComposerAttachments([
+    { ...stored, blob: attachmentBlob(stored.blob, stored.mimeType) },
+  ]);
   assert(restored, "Missing restored recording");
   owned.push(restored);
   expect(restored).toMatchObject({ recordedAudio: true, fileName: recording.fileName });

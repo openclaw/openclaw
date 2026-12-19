@@ -509,6 +509,33 @@ describe("chat attachment read failures", () => {
     },
   );
 
+  it.each(["abort", "remove"] as const)(
+    "skips PNG reads and encoding on %s before asynchronous preparation starts",
+    async (outcome) => {
+      const created = mockResizeWorker(() => {});
+      const source = resizePngFixture();
+      const read = vi.spyOn(source, "slice");
+      const registered = vi.spyOn(payloads, "registerChatAttachmentPayload");
+      const h = readFixture();
+      const pending = vi.fn(h.props.onPendingReadsChange);
+      h.paste([source], { onPendingReadsChange: pending });
+      expect(h.reads.pendingReads).toBe(1);
+      if (outcome === "abort") {
+        h.reads.abortReads();
+      } else {
+        h.reads.remove(expectDefined(h.reads.project([])[0], "pending tile"));
+      }
+      await vi.dynamicImportSettled();
+      expect(h.reads.pendingReads).toBe(0);
+      expect(h.reads.project([])).toHaveLength(0);
+      expect(pending.mock.calls).toEqual([[1], [-1]]);
+      expect(read).not.toHaveBeenCalled();
+      expect(created).not.toHaveBeenCalled();
+      expect(h.props.onAttachmentsChange).not.toHaveBeenCalled();
+      expect(registered).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["abort", "remove", "timeout"] as const)(
     "settles pending image preparation on %s and discards a late worker result",
     async (outcome) => {
