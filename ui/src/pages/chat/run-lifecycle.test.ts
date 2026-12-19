@@ -571,6 +571,25 @@ describe("reconcileChatRunFromCurrentSessionRow stale-active suppression (#87875
     }
   });
 
+  it.each(["", "   "])(
+    "clears a silent successful run's empty stream instead of preserving it (%j)",
+    (stream) => {
+      const host = makeHost({
+        chatRunId: "r1",
+        chatStream: stream,
+        chatStreamStartedAt: 1,
+        sessionsResult: sessionRow({ hasActiveRun: false, lastRunId: "r1", status: "done" }),
+      });
+
+      expect(
+        reconcileChatRunAfterSessionStatePublication(host, { preserveVisibleStream: true }),
+      ).toBe(true);
+      expect(host.chatRunId).toBeNull();
+      expect(host.chatStream).toBeNull();
+      expect(host.chatStreamStartedAt).toBeNull();
+    },
+  );
+
   it("shows and redacts a recovered rejection as plain text before the receipt arrives", () => {
     const host = liveRunWithSettledRow({
       status: "failed",

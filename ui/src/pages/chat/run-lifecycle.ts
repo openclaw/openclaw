@@ -543,7 +543,7 @@ function applyChatRunLifecycle(host: RunLifecycleHost, options: ReconcileOptions
     retireToolStreamLiveState(host, runId);
   }
   if (options.clearLocalRun) {
-    if (!options.preserveVisibleStream) {
+    if (!options.preserveVisibleStream || !host.chatStream?.trim()) {
       host.chatStream = null;
       host.chatStreamStartedAt = null;
     }
