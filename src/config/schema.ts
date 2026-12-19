@@ -42,7 +42,7 @@ function rebaseLocalSchemaRefs(schema: JsonSchemaNode, path: string[]): JsonSche
     )
       ? { ...node, $ref: `#${base}${node.$ref.slice(1)}` }
       : node,
-  ) as JsonSchemaNode;
+  ) as JsonSchemaNode; // SAFETY: mapJsonSchema maps an object schema to an object schema.
 }
 
 function isObjectSchema(schema: JsonSchemaObject): boolean {
