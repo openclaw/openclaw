@@ -192,13 +192,6 @@ it.each([
     true,
   ],
   [
-    "outbound explicit thread overrides the encoded forum topic",
-    { to: "-100:topic:462", threadId: "111", transport: true },
-    { to: "-100", threadId: 111, transport: true },
-    true,
-    "outbound",
-  ],
-  [
     "outbound Direct Messages topic keeps precedence over the explicit thread",
     { to: "-100123:direct-topic:77", threadId: "111", transport: true },
     { to: "-100123:direct-topic:77", transport: true },

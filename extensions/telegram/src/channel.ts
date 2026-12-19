@@ -107,6 +107,7 @@ import { withTelegramStartupProbeSlot } from "./startup-probe-limiter.js";
 import { collectTelegramStatusIssues } from "./status-issues.js";
 import {
   normalizeTelegramChatId,
+  normalizeTelegramOutboundTarget,
   parseTelegramTarget,
   telegramDirectMessaging,
 } from "./targets.js";
@@ -386,7 +387,10 @@ export const telegramPlugin = createChatChannelPlugin({
         resolveTelegramInboundConversation({ to, conversationId, threadId }),
       resolveOutboundConversation: ({ to, threadId }) =>
         resolveTelegramInboundConversation({
-          to: formatTelegramDeliveryTarget(to, parseTelegramThreadId(threadId)),
+          to: formatTelegramDeliveryTarget(
+            normalizeTelegramOutboundTarget(to),
+            parseTelegramThreadId(threadId),
+          ),
         }),
       resolveDeliveryTarget: resolveTelegramDeliveryTarget,
       resolveSessionConversation: resolveTelegramSessionConversation,

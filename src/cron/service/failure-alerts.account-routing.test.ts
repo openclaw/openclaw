@@ -319,13 +319,14 @@ it("routes required delivery failure outside the failed topic", async () => {
 });
 
 it.each([
-  [undefined, 42, undefined, false],
-  [undefined, 43, undefined, true],
-  [undefined, 42, "other-bot", true],
-  [43, 43, undefined, false],
+  [undefined, 42, undefined, false, ""],
+  [undefined, 43, undefined, true, ""],
+  [undefined, 42, "other-bot", true, ""],
+  ["43", 43, undefined, false, ""],
+  [undefined, 43, "default", true, "group:"],
 ] as const)(
-  "compares primary override %s with failure topic %s and account %s",
-  async (primaryThreadId, threadId, accountId, alerts) => {
+  "compares primary override %s, failure topic %s, account %s, alerts %s and prefix %s",
+  async (primaryThreadId, threadId, accountId, alerts, prefix) => {
     const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
       pluginId: "telegram",
       artifactBasename: "api.ts",
@@ -333,11 +334,17 @@ it.each([
     setActivePluginRegistry(
       createTestRegistry([{ pluginId: "telegram", plugin: telegramPlugin, source: "test" }]),
     );
-    const alert = { channel: "telegram", to: "-1001234567890", threadId, accountId };
+    const primaryTo = `${prefix}-1001234567890:topic:42`;
+    const alert = {
+      channel: "telegram",
+      to: prefix ? primaryTo : "-1001234567890",
+      threadId,
+      accountId,
+    };
     const { job, send, apply, drain } = routingFixture({
       delivery: {
         ...primaryDelivery,
-        to: "-1001234567890:topic:42",
+        to: primaryTo,
         threadId: primaryThreadId,
         accountId: "default",
       },
