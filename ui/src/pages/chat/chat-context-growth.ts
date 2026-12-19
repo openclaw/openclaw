@@ -1,4 +1,5 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { isTranscriptArtifactProvider } from "../../../../packages/agent-core/src/harness/session/transcript-model.js";
 import type { ToolCard } from "../../lib/chat/chat-types.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import { isContextCompactionMessage } from "./chat-progress.ts";
@@ -8,17 +9,12 @@ export type ContextGrowthStep = { cards: ToolCard[]; tokens: number; latest: boo
 type ContextGrowth = ReadonlyMap<string, { tokens: number; shared: boolean }>;
 const growthIndex = createTranscriptMemo<ContextGrowth>();
 
-/** Prompt size of the request that produced a reply, as its usage reports it. */
+/** Prompt size of the request that produced a reply, from its recorded context snapshot. */
 export function promptTokens(message: Record<string, unknown>): number | undefined {
-  const usage = asNullableRecord(message.usage);
-  const context = asNullableRecord(usage?.contextUsage);
-  if (context) {
-    return context.state === "available" && typeof context.promptTokens === "number"
-      ? context.promptTokens
-      : undefined;
-  }
-  const count = (key: string) => (typeof usage?.[key] === "number" ? usage[key] : 0);
-  return count("input") + count("cacheRead") + count("cacheWrite") || undefined;
+  const context = asNullableRecord(asNullableRecord(message.usage)?.contextUsage);
+  return context?.state === "available" && typeof context.promptTokens === "number"
+    ? context.promptTokens
+    : undefined;
 }
 
 export function contextGrowthSteps(messages: readonly unknown[]): ContextGrowthStep[] {
@@ -37,7 +33,8 @@ export function contextGrowthSteps(messages: readonly unknown[]): ContextGrowthS
       for (const step of steps) {
         step.latest = false;
       }
-    } else if (record?.role === "assistant") {
+    } else if (record?.role === "assistant" && !isTranscriptArtifactProvider(record.provider)) {
+      // A transcript notice made no model call, so growth spans it.
       const prompt = promptTokens(record);
       if (prompt === undefined) {
         open = undefined;

@@ -217,9 +217,6 @@ identity is incompatible, human output warns that matches may be incomplete;
 authoritative only when `stale` is absent. The Control UI's Memories tab shows
 the same warning.
 
-If recording the search for promotion fails, search still returns matches with a
-warning.
-
 ## `memory forget`
 
 Remove identifiable memory artifacts derived from selected sessions and record

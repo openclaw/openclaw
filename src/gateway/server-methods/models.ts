@@ -8,6 +8,7 @@ import {
   errorShape,
   validateModelsListParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { gatewayStartupUnavailableDetails } from "../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { tryResolveAmbientOwnerAgentId } from "../../agents/agent-scope-config.js";
 import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-runtime-ownership.js";
 import { getPublishedPreparedModelCatalogOwnerSnapshot } from "../../agents/prepared-model-catalog.js";
@@ -23,6 +24,7 @@ import { sessionModelRevision } from "../session-model-revision.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
 import { resolveAgentIdOrRespondError } from "./agent-id-shared.js";
 import type { ChatMetadataReadParams } from "./chat-metadata-contract.js";
+import { ChatMetadataStartingError } from "./chat-metadata-facts.js";
 import { resolveChatMetadataReadParams } from "./chat-metadata-handler.js";
 import { projectSessionModelCatalog } from "./chat-metadata-session-projection.js";
 import { UnknownModelCatalogProviderError } from "./models-list-capabilities.js";
@@ -234,7 +236,7 @@ export const modelsHandlers: GatewayRequestHandlers = {
         throw error;
       }
     },
-    (error, { respond }) => {
+    (error, { req, respond }) => {
       let failure: ErrorShape;
       if (error instanceof UnknownModelCatalogProviderError) {
         failure = errorShape(ErrorCodes.INVALID_REQUEST, error.message);
@@ -244,6 +246,9 @@ export const modelsHandlers: GatewayRequestHandlers = {
         failure = errorShape(ErrorCodes.UNAVAILABLE, error.message, {
           retryable: true,
           retryAfterMs: 0,
+          ...(error instanceof ChatMetadataStartingError
+            ? { details: { ...gatewayStartupUnavailableDetails(), method: req.method } }
+            : {}),
         });
       } else if (error instanceof ModelAccountConnectAuthorityError) {
         failure = errorShape(ErrorCodes.FORBIDDEN, error.message);

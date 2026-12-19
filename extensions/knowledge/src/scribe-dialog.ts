@@ -460,23 +460,12 @@ function memoryFields(
       toggle("daily-notes"),
       sources.has("daily-notes"),
     ),
-    choice(
-      "checkbox",
-      "scribe-memory-dreams",
-      t("knowledge.scribeDialog.memory.dreams"),
-      t("knowledge.scribeDialog.memory.dreamsHint"),
-      false,
-      toggle("dreams"),
-      sources.has("dreams"),
-    ),
   );
   return {
     nodes: [picks],
     valid: () => sources.size > 0,
     options: () => ({
-      sources: (["memory-md", "lancedb", "daily-notes", "dreams"] as const).filter((s) =>
-        sources.has(s),
-      ),
+      sources: (["memory-md", "lancedb", "daily-notes"] as const).filter((s) => sources.has(s)),
     }),
   };
 }
