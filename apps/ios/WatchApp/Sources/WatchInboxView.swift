@@ -19,6 +19,7 @@ private enum WatchTextValue {
 
 struct WatchInboxView: View {
     @Binding var navigationPath: [WatchDestination]
+    let launch: WatchTalkLaunchDelegate
     var store: WatchInboxStore
     var directNode: WatchDirectNode
     var onAction: ((WatchPromptAction) -> Void)?
@@ -37,6 +38,8 @@ struct WatchInboxView: View {
                     switch destination {
                     case .standaloneVoice:
                         WatchRealtimeCallView(directNode: self.directNode)
+                    case .chat:
+                        self.chatTimelineDestination(launch: self.launch)
                     }
                 }
         }
@@ -102,7 +105,7 @@ struct WatchInboxView: View {
             .accessibilityIdentifier("watch-standalone-voice")
 
             NavigationLink {
-                self.chatTimelineDestination
+                self.chatTimelineDestination()
             } label: {
                 WatchPrimaryLabel(title: "Talk to Claw")
             }
@@ -168,7 +171,7 @@ struct WatchInboxView: View {
     @ViewBuilder private var inboxChatLink: some View {
         if self.chatCount > 0 {
             NavigationLink {
-                self.chatTimelineDestination
+                self.chatTimelineDestination()
             } label: {
                 WatchStackCard(
                     label: .localized("Chat"),
@@ -388,8 +391,9 @@ struct WatchInboxView: View {
         self.store.appSnapshot?.chatItems ?? []
     }
 
-    private var chatTimelineDestination: some View {
+    private func chatTimelineDestination(launch: WatchTalkLaunchDelegate? = nil) -> some View {
         WatchChatTimelineView(
+            launch: launch,
             store: self.store,
             items: self.chatItems,
             statusText: self.chatStatusText,
@@ -408,7 +412,7 @@ struct WatchInboxView: View {
                 record: record,
                 onDecision: self.onExecApprovalDecision)
         } else {
-            self.chatTimelineDestination
+            self.chatTimelineDestination()
         }
     }
 
@@ -645,7 +649,7 @@ private enum WatchAvatarSource {
     }
 }
 
-private struct WatchClawAvatar: View {
+struct WatchClawAvatar: View {
     var size: CGFloat
     var imageSource: String?
     var text: String?
@@ -1105,6 +1109,7 @@ extension WatchChatItem {
 
 private struct WatchChatTimelineView: View {
     @Environment(\.scenePhase) private var scenePhase
+    let launch: WatchTalkLaunchDelegate?
     var store: WatchInboxStore
     let items: [WatchChatItem]
     let statusText: String
@@ -1116,6 +1121,7 @@ private struct WatchChatTimelineView: View {
     @State private var speechPlayback = WatchSpeechPlayback()
     @State private var voiceReplyTimeout: Task<Void, Never>?
     @State private var isVisible = false
+    @State private var inputNotice: String?
 
     var body: some View {
         VStack(spacing: 7) {
@@ -1187,28 +1193,41 @@ private struct WatchChatTimelineView: View {
         }
         .background(WatchClawStyle.background.ignoresSafeArea())
         .navigationTitle("Chat")
-        .onChange(of: self.store.chatCompletion) { _, _ in
-            self.handleCompletedVoiceTurn()
+        .alert("Can’t open message input", isPresented: Binding(
+            get: { self.inputNotice != nil },
+            set: { if !$0 { self.inputNotice = nil } }))
+        {
+            Button("OK") {}
+        } message: {
+            Text(verbatim: self.inputNotice ?? "")
         }
-        .onChange(of: self.scenePhase) { _, phase in
-            if phase == .active {
+        .onChange(of: self.launch?.request) {
+                self.handleDictationRequest()
+            }
+            .onChange(of: self.store.chatCompletion) { _, _ in
+                self.handleCompletedVoiceTurn()
+            }
+            .onChange(of: self.scenePhase) { _, phase in
+                if phase == .active {
+                    self.handleDictationRequest()
+                    self.handleCompletedVoiceTurn()
+                    self.scheduleVoiceReplyTimeout()
+                } else if phase == .background {
+                    self.voiceReplyTimeout?.cancel()
+                    self.speechPlayback.stop()
+                }
+            }
+            .onAppear {
+                self.isVisible = true
+                self.handleDictationRequest()
                 self.handleCompletedVoiceTurn()
                 self.scheduleVoiceReplyTimeout()
-            } else if phase == .background {
+            }
+            .onDisappear {
+                self.isVisible = false
                 self.voiceReplyTimeout?.cancel()
                 self.speechPlayback.stop()
             }
-        }
-        .onAppear {
-            self.isVisible = true
-            self.handleCompletedVoiceTurn()
-            self.scheduleVoiceReplyTimeout()
-        }
-        .onDisappear {
-            self.isVisible = false
-            self.voiceReplyTimeout?.cancel()
-            self.speechPlayback.stop()
-        }
     }
 
     private var voiceStatusText: String? {
@@ -1221,10 +1240,24 @@ private struct WatchChatTimelineView: View {
         return nil
     }
 
+    private func handleDictationRequest() {
+        guard self.isVisible, self.scenePhase == .active, self.launch?.takeRequest(.dictate) == true else { return }
+        guard !self.store.isAwaitingVoiceReply else {
+            self.inputNotice = String(localized: "Wait for the spoken reply or cancel it first.")
+            return
+        }
+        guard self.store.chatDeliveryContext != nil else {
+            self.inputNotice = String(localized: "Open a chat on your iPhone, then tap Refresh on your watch.")
+            self.onRefresh?()
+            return
+        }
+        self.presentMessageInput(spokenReply: true)
+    }
+
     private func presentMessageInput(spokenReply: Bool) {
         let chatSession = self.store.appSnapshot?.chatSessionIdentity
         self.speechPlayback.stop()
-        WatchNativeTextInput.present(suggestions: []) { text in
+        let presented = WatchNativeTextInput.present(suggestions: []) { text in
             guard self.store.appSnapshot?.chatSessionIdentity == chatSession else {
                 self.store.markAppCommandBlocked(
                     .sendChat,
@@ -1242,6 +1275,9 @@ private struct WatchChatTimelineView: View {
                     self.scheduleVoiceReplyTimeout()
                 }
             }
+        }
+        if !presented {
+            self.inputNotice = String(localized: "Try again from the Chat screen on your watch.")
         }
     }
 

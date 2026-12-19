@@ -106,6 +106,14 @@ final class WatchDirectNode {
     private(set) var endpointText: String?
     private(set) var voiceConnection: WatchVoiceConnection?
 
+    var preferredVoiceAgentID: String? {
+        self.configuration?.preferredVoiceAgentID
+    }
+
+    var useVoiceAvatar: Bool {
+        self.configuration?.useVoiceAvatar == true
+    }
+
     var isConfigured: Bool {
         self.configuration != nil
     }
@@ -134,7 +142,50 @@ final class WatchDirectNode {
                 ? String(localized: "Ready to connect")
                 : String(localized: "Direct connection is off")
         }
-        self.refreshVoiceConnection()
+        self.voiceConnection = self.resolveVoiceConnection()
+    }
+
+    func setGatewayAudio(_ enabled: Bool, for connection: WatchVoiceConnection) -> Bool {
+        !self.voiceCall.hasCall && self.updateVoicePreferences(for: connection) {
+            $0.useGatewayAudio = enabled
+        }
+    }
+
+    @discardableResult
+    func setVoiceFavorite(_ agentID: String?, for connection: WatchVoiceConnection) -> Bool {
+        if let agentID, !self.voiceCall.agents.contains(where: { $0.id.utf8.elementsEqual(agentID.utf8) }) {
+            return false
+        }
+        return self.updateVoicePreferences(for: connection) { $0.preferredVoiceAgentID = agentID }
+    }
+
+    @discardableResult
+    func setVoiceAvatar(_ enabled: Bool, for connection: WatchVoiceConnection) -> Bool {
+        self.updateVoicePreferences(for: connection) { $0.useVoiceAvatar = enabled }
+    }
+
+    private func updateVoicePreferences(
+        for connection: WatchVoiceConnection,
+        _ update: (inout WatchGatewayConfiguration) -> Void) -> Bool
+    {
+        guard self.voiceConnection == connection,
+              var configuration = self.configuration, configuration.link.bootstrapToken == nil,
+              configuration.voiceConnection == connection else { return false }
+        update(&configuration)
+        guard Self.saveConfiguration(configuration) else { return false }
+        self.configuration = configuration
+        self.voiceConnection = configuration.voiceConnection
+        return true
+    }
+
+    func startVoiceCall(useFavorite: Bool = false) {
+        guard !self.voiceCall.hasCall, let connection = self.voiceConnection else { return }
+        self.voiceCall.start(
+            connection: connection,
+            preferredAgentID: useFavorite ? self.preferredVoiceAgentID : nil)
+        { [weak self] in
+            self?.voiceConnection == connection
+        }
     }
 
     func configure(setupCode: String, sentAtMs: Int64) {

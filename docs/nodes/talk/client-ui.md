@@ -37,12 +37,44 @@ On macOS, **Phase sounds** keeps the Tink cue.
 
 ## Apple Watch UI
 
-Tap **Connect Apple Watch** in iPhone **Settings → Apple Watch**, then open
+Tap **Connect Apple Watch** in iPhone **Settings → Accessories → Apple Watch**, then open
 **Talk on Watch** and tap **Start**. Voice is included without a separate enable
 setting; setup alone does not activate the microphone. The Watch asks you to choose an agent when
 more than one is available, creates a separate chat for the call, and shows
 the latest speech transcripts with **Mute** and **End** controls. It does not run
 the agent or stock Codex runtime locally.
+
+On the **X-Large** face, put **OpenClaw → Lobster** in the middle slot
+to start a call with one tap. During a call, the lobster reacts to the
+microphone while listening and to the reply as it plays. The status text
+stays visible with Reduce Motion on. Tap the microphone to mute or unmute
+and the red phone to hang up.
+
+To skip the picker when you tap **Lobster**, start a call from **Talk on Watch**
+and tap the star beside an agent. Tap the agent's name to continue the call.
+Starting from the app still lets you choose between multiple agents. If the
+favorite is missing, the Watch asks you to choose instead of calling another
+agent. To reset this shortcut, tap **Clear favorite** between calls.
+
+Turn on **Agent avatar** between calls to see the selected agent's picture or
+emoji during a call. If no avatar is available, the lobster stays on screen.
+The complication always shows the lobster.
+
+The Watch shows **Working** when it receives an agent task update. With
+direct audio, this requires a Gateway that reports task progress for the
+current voice turn. After a confirmed success, the lobster jumps. If the
+call is in the background and Watch notifications are enabled, a quiet
+notification tells you a reply is ready without showing your request or
+the reply.
+
+Audio goes directly to the voice provider by default. To send microphone
+and reply audio through your paired Gateway, turn on **Gateway audio** in
+**Talk on Watch** between calls. This choice also applies to the **Lobster**
+complication. The Watch never switches paths on its own.
+
+To check the paired Gateway between calls, scroll to the bottom of **Talk on
+Watch** and tap **Show Gateway address**. Tap the address to hide it. Starting
+a call or leaving the screen hides it again.
 
 Keep the app in the foreground until connected. Established calls use
 background audio; an unfinished startup stops if backgrounded. See [Watch setup and limits](/platforms/ios#standalone-voice).

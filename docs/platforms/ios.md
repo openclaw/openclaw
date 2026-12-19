@@ -236,15 +236,33 @@ If delivery stalls, open **Settings → Accessories → Apple Watch → Message 
 
 ### Standalone voice
 
-Standalone voice needs Gateway-controlled WebRTC Talk, an iPhone connection with `operator.admin` for setup, and a secure Gateway URL the Watch can reach on its own (see [direct Watch node](#optional-direct-apple-watch-node) requirements).
+Standalone voice requires realtime [Talk mode](/nodes/talk), `operator.admin` on iPhone for setup, and a [secure Gateway URL reachable directly from the Watch](#optional-direct-apple-watch-node).
 
-1. Configure realtime [Talk mode](/nodes/talk) with `webrtc` transport and a provider/authentication combination that supports `gateway-control-v1` and returns an ICE-lite answer with UDP candidates.
+1. Configure a realtime voice provider. For the default direct path, use WebRTC with `gateway-control-v1` and an ICE-lite answer with UDP candidates. For **Gateway audio**, use a provider that supports `gateway-relay` with 24 kHz mono PCM16 input and output.
 2. On iPhone, open **Settings → Accessories → Apple Watch → Connect Apple Watch**.
-3. Open OpenClaw on the Watch before the setup code expires. Open **Talk on Watch** and wait for **Ready to talk**.
-4. Tap **Start**, allow microphone access, and keep OpenClaw on screen until it shows **Connected**.
-5. Use **Mute** or **Unmute** as needed, and tap **End** to finish.
+3. Before the code expires, open **Talk on Watch** in OpenClaw and wait for **Ready to talk**.
+4. If you want your paired Gateway to handle microphone and reply audio, turn on **Gateway audio** before starting the call. Leave it off to exchange audio directly with the voice provider.
+5. Tap **Start**. Allow microphone access, choose an agent if prompted, and keep OpenClaw onscreen until the call connects.
+6. Tap the microphone to mute or unmute. Tap the red phone to end the call.
 
-The Watch gets its own node credential and an operator credential with exactly `operator.read` and `operator.talk`. Audio is WebRTC with Opus over UDP between the Watch and provider; UDP must be reachable, with no TURN relay or TCP fallback. OpenAI calls have a 30-minute session limit, after which the Watch shows **Call unavailable**; tap **Try Again** to start a new call.
+For a large Talk button under the time, open **Settings → Accessories → Apple Watch** on iPhone. The preview shows the finished **X-Large** face. Tap **Open red X-Large in Watch** and confirm in Apple's Watch app. You can also add **X-Large** directly from the Face Gallery.
+
+On Apple Watch, touch and hold the face, tap **Edit**, swipe to **Complications**, and choose **OpenClaw → Lobster** in the middle slot. Press the Digital Crown to save, then tap the face. You can also use a circular slot on another face.
+
+Tap the lobster to start **Talk on Watch** without tapping **Start** again. Adding the face never starts the microphone. The lobster stays still on the face and reacts to speech inside the app.
+
+For three shortcuts on one face, choose **Infograph** in the Face Gallery.
+Edit its corners on your watch and choose **OpenClaw** in each:
+
+- **Chat** (top left) opens the chat synced from your iPhone.
+- **Lobster** (top right) starts a separate Watch call. You can [star an agent](/nodes/talk/client-ui) to skip the picker.
+- **Dictate** (bottom right) opens the system message input for the synced chat. Use the microphone or keyboard and confirm the message to request a spoken reply.
+
+If Dictate asks you to refresh, open the chat in OpenClaw on iPhone, then tap **Refresh** in Chat on your watch.
+
+The Watch receives a node credential and an operator credential limited to `operator.read` and `operator.talk`. By default, WebRTC sends Opus directly between Watch and provider over UDP, without TURN or TCP fallback. If UDP is unavailable, you can choose **Gateway audio** to send audio through the secure WebSocket connection to your Gateway instead. Only enable it for a Gateway you trust with call audio.
+
+The setting applies to **Start** and **Lobster** for this pairing. You can change it between calls. The Watch never switches paths automatically, and pairing again restores direct audio. OpenAI calls show **Call unavailable** at the 30-minute limit; tap **Try Again** for a new call.
 
 ## Optional direct Apple Watch node
 

@@ -105,7 +105,7 @@ import { GATEWAY_CLIENT_CAPS } from "@openclaw/gateway-protocol/client-info";
 const caps = [GATEWAY_CLIENT_CAPS.TOOL_EVENTS];
 ```
 
-The current registry contains `agent-kind`, `approvals`, `exec-approvals`,
+The registry includes `agent-kind`, `agent-list-compact`, `approvals`, `exec-approvals`,
 `inline-widgets`, `plugin-approvals`, `run-tool-bindings`, `session-scoped-events`,
 `session-scoped-stream-deltas`, `task-suggestions`, `terminal-offset-seq`, `tool-events`, `ui-commands`, and
 `usage-refreshing`.

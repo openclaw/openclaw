@@ -1473,18 +1473,32 @@ extension WatchInboxStore {
         }
     }
 
+    func notifyTalkTaskCompleted() {
+        guard WKApplication.shared().applicationState != .active else { return }
+        Task {
+            await self.postLocalNotification(
+                identifier: "watch.talk.replyReady",
+                title: String(localized: "Talk on Watch"),
+                body: String(localized: "Your agent has a reply ready."),
+                risk: nil,
+                silent: true,
+                stillCurrent: { WKApplication.shared().applicationState != .active })
+        }
+    }
+
     private func postLocalNotification(
         identifier: String,
         title: String,
         body: String,
         risk: String?,
+        silent: Bool = false,
         stillCurrent: @MainActor @Sendable () -> Bool = { true }) async
     {
         guard stillCurrent() else { return }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
-        content.sound = .default
+        if !silent { content.sound = .default }
         content.threadIdentifier = "openclaw-watch"
 
         let request = UNNotificationRequest(
@@ -1498,7 +1512,7 @@ extension WatchInboxStore {
             self.removeLocalNotifications(identifiers: [identifier])
             return
         }
-        WKInterfaceDevice.current().play(self.mapHapticRisk(risk))
+        if !silent { WKInterfaceDevice.current().play(self.mapHapticRisk(risk)) }
     }
 
     private static func nowMs() -> Int64 {

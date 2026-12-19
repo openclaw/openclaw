@@ -216,6 +216,28 @@ function avatarRosterClient(): GatewayClient {
   return client;
 }
 
+test("compact agents.list returns only visible selector fields without loading avatars or catalogs", async () => {
+  const config = avatarRosterConfig(["research"]);
+  const client = avatarRosterClient();
+  client.connect.caps = [GATEWAY_CLIENT_CAPS.AGENT_LIST_COMPACT];
+  const avatar = vi.spyOn(avatarRuntime, "prepareLocalAgentAvatar");
+  const catalog = vi.fn(async () => ({ entries: [] }));
+  const batch = vi.fn(async () => []);
+  const result = await listAgentsViaRpc(
+    false,
+    {
+      getRuntimeConfig: () => config,
+      readPreparedGatewayModelCatalog: catalog,
+      readPreparedGatewayModelCatalogBatch: batch,
+    },
+    client,
+  );
+  expect(result.agents).toStrictEqual([{ id: "research", name: "Research" }]);
+  expect(avatar).not.toHaveBeenCalled();
+  expect(catalog).not.toHaveBeenCalled();
+  expect(batch).not.toHaveBeenCalled();
+});
+
 test.each(["hidden", "revoked"] as const)(
   "agents.list respects avatar-time visibility (%s)",
   async (visibility) => {
