@@ -93,13 +93,9 @@ describe("grouped chat rendering", () => {
       onRewind: vi.fn(),
     });
   it.each([
-    { tools: ["upload"], canSteer: true, label: "Waiting for the current step to finish" },
-    {
-      tools: [],
-      canSteer: false,
-      label: "Waiting for the current step to finish",
-      available: true,
-    },
+    { tools: [], canSteer: true, label: "Steering…" },
+    { tools: ["upload"], canSteer: true, label: "Steering…" },
+    { tools: [], canSteer: false, label: "Steering…", available: true },
     { tools: [], canSteer: true, label: "Queued", queued: true },
   ])(
     "labels each waiting steer in its footer slot (%j)",

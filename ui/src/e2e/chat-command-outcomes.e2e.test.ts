@@ -23,6 +23,7 @@ suite.define(() => {
     {
       command: "steer",
       mode: "steer",
+      requested: "Steering…",
       completed: "Steered.",
     },
     {
@@ -108,8 +109,9 @@ suite.define(() => {
         await expect.poll(() => replies.count()).toBe(1);
         expect(await correction.count()).toBe(1);
         expect(await page.getByText(second, { exact: true }).count()).toBe(1);
-        expect(await page.locator(".chat-steer-now [role=status]").count()).toBe(0);
-        expect(await page.getByText("Steering…", { exact: true }).count()).toBe(0);
+        await expect
+          .poll(() => page.locator(".chat-steer-now [role=status]").allTextContents())
+          .toEqual([requested, requested]);
       }
       const notice = page.getByText(requested ?? message, { exact: true }).first();
       await notice.waitFor();

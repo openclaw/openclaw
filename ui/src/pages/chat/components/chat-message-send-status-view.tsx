@@ -146,7 +146,7 @@ export function ChatSteerNow(props: { input?: PendingSteer; onSend?: (runId: str
             {t("chat.pendingInputs.sendNow")}
           </button>
         ) : (
-          <span role="status">{queued() || t("chat.pendingInputs.steerBlocked")}</span>
+          <span role="status">{queued() || t("chat.pendingInputs.steering")}</span>
         )}
       </div>
     </Show>
