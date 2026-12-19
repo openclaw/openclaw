@@ -10,7 +10,6 @@ import {
   getOfficialExternalPluginCatalogManifest,
   resolveOfficialExternalPluginId,
 } from "../plugins/official-external-plugin-catalog.js";
-import type { PluginPackageChannelDoctorCapabilities } from "../plugins/package-manifest.types.js";
 import type { PluginOrigin } from "../plugins/plugin-origin.types.js";
 import { collectPluginProviderRequestOwners } from "../plugins/plugin-provider-request-policy.js";
 import { groupPluginRecords, PLUGIN_ORIGIN_PRIORITIES } from "../plugins/record-groups.js";
@@ -30,12 +29,9 @@ export type ChannelDmPolicyMetadata = {
   id: string;
   dmAllowFromMode?: ChannelDmAllowFromMode;
   dmAllowFromKey?: string;
+  dmInheritsDefaultAccount?: boolean;
   dmSupportsPairing?: boolean;
   openDmRequiresAllowFromWildcard?: boolean;
-};
-
-type ChannelDmPolicyMetadataRecord = ChannelDmPolicyMetadata & {
-  originRank: number;
 };
 
 const CHANNEL_CONFIG_SCHEMA_MAX_TRAVERSAL_DEPTH = 256;
@@ -257,66 +253,42 @@ export function collectChannelDmPolicyMetadata(
   registry: PluginManifestRegistry,
   selectedPluginIds?: ReadonlySet<string>,
 ): ReadonlyMap<string, ChannelDmPolicyMetadata> {
-  const byChannelId = new Map<string, ChannelDmPolicyMetadataRecord>();
+  const byChannelId = new Map<string, ChannelDmPolicyMetadata & { originRank: number }>();
   const selectedOwners = collectSelectedChannelOwners(registry, selectedPluginIds);
-
-  const put = (
-    channelId: string | undefined,
-    originRank: number,
-    pluginId: string,
-    capabilities?: PluginPackageChannelDoctorCapabilities,
-  ): void => {
-    const id = channelId?.trim();
-    if (!id) {
-      return;
-    }
-    const selectedOwner = selectedOwners.get(id);
-    if (selectedOwner !== undefined && selectedOwner !== pluginId) {
-      return;
-    }
-    const current = byChannelId.get(id);
-    if (current && current.originRank < originRank) {
-      return;
-    }
-    const { dmAllowFromMode, openDmRequiresAllowFromWildcard, dmAllowFromKey, dmSupportsPairing } =
-      capabilities ?? {};
-    byChannelId.set(id, {
-      id,
+  for (const record of registry.plugins) {
+    const originRank = PLUGIN_ORIGIN_PRIORITIES[record.origin]?.explicit ?? Number.MAX_SAFE_INTEGER;
+    const packageChannelId = record.packageChannel?.id?.trim() ?? "";
+    const entry = getOfficialExternalPluginCatalogEntryForPackage(record.packageName);
+    const channel =
+      entry && resolveOfficialExternalPluginId(entry) === record.id
+        ? getOfficialExternalPluginCatalogManifest(entry)?.channel
+        : undefined;
+    const official =
+      packageChannelId && channel?.id?.trim() === packageChannelId ? channel : undefined;
+    const caps = { ...official?.doctorCapabilities, ...record.packageChannel?.doctorCapabilities };
+    const { dmAllowFromMode, dmAllowFromKey, dmSupportsPairing, openDmRequiresAllowFromWildcard } =
+      caps;
+    const policy = {
       ...(dmAllowFromMode ? { dmAllowFromMode } : {}),
       ...(dmAllowFromKey ? { dmAllowFromKey } : {}),
+      ...(official?.dmInheritsDefaultAccount ? { dmInheritsDefaultAccount: true } : {}),
       ...(typeof dmSupportsPairing === "boolean" ? { dmSupportsPairing } : {}),
       ...(typeof openDmRequiresAllowFromWildcard === "boolean"
         ? { openDmRequiresAllowFromWildcard }
         : {}),
-      originRank,
-    });
-  };
-
-  for (const record of registry.plugins) {
-    const originRank = PLUGIN_ORIGIN_PRIORITIES[record.origin]?.explicit ?? Number.MAX_SAFE_INTEGER;
-    const packageChannelId = record.packageChannel?.id?.trim();
-    const officialEntry = getOfficialExternalPluginCatalogEntryForPackage(record.packageName);
-    const officialChannel =
-      officialEntry && resolveOfficialExternalPluginId(officialEntry) === record.id
-        ? getOfficialExternalPluginCatalogManifest(officialEntry)?.channel
-        : undefined;
-    const officialCapabilities =
-      packageChannelId && officialChannel?.id?.trim() === packageChannelId
-        ? officialChannel.doctorCapabilities
-        : undefined;
-    const doctorCapabilities = {
-      ...officialCapabilities,
-      ...record.packageChannel?.doctorCapabilities,
     };
-    for (const channelId of [
-      ...record.channels,
-      packageChannelId,
-      ...Object.keys(record.channelConfigs ?? {}),
-    ]) {
-      const isPackageChannel =
-        channelId === packageChannelId ||
-        (channelId !== undefined && record.packageChannel?.aliases?.includes(channelId));
-      put(channelId, originRank, record.id, isPackageChannel ? doctorCapabilities : undefined);
+    const ids = [...record.channels, packageChannelId, ...Object.keys(record.channelConfigs ?? {})];
+    for (const rawId of ids) {
+      const id = rawId.trim();
+      if (!id || (selectedOwners.has(id) && selectedOwners.get(id) !== record.id)) {
+        continue;
+      }
+      const current = byChannelId.get(id);
+      if (current && current.originRank < originRank) {
+        continue;
+      }
+      const matches = rawId === packageChannelId || record.packageChannel?.aliases?.includes(rawId);
+      byChannelId.set(id, { id, originRank, ...(matches ? policy : undefined) });
     }
   }
 

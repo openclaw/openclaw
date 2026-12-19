@@ -49,6 +49,7 @@
       "docsLabel": "whatsapp",
       "blurb": "works with your own number; recommend a separate phone + eSIM.",
       "systemImage": "message",
+      "dmInheritsDefaultAccount": true,
       "doctorCapabilities": {
         "dmAllowFromMode": "topOnly",
         "groupModel": "sender",
