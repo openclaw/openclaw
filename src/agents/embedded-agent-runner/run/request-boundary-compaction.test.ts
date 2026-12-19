@@ -69,6 +69,7 @@ import { withSessionManagerWrite } from "../../sessions/session-manager-write-ad
 import { SessionManager } from "../../sessions/session-manager.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
 import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
+import { wrapStreamFnWithModelRequestGate } from "../model-request-hook.js";
 import { createPromptCacheRequestObserver } from "../prompt-cache-request-observer.js";
 import {
   createToolResultPromptProjectionState,
@@ -1316,6 +1317,35 @@ describe("warm text compaction at the request boundary", () => {
     expect(requests.map(isSummaryRequest)).toEqual([false]);
     expect(JSON.stringify(requests[0]?.messages)).toContain("Keep the codeword copper.");
     expect(completedCompactions(f.events)).toHaveLength(0);
+  });
+
+  it("labels warm and cold checkpoint requests without changing the following tool turn", async () => {
+    const f = await fixture();
+    const policy = vi.fn((_event: unknown) => {});
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "before_model_request", handler: policy }]),
+    );
+    try {
+      f.session.agent.streamFn = wrapStreamFnWithModelRequestGate(
+        f.session.agent.streamFn!,
+        { sessionId: f.session.sessionId },
+        "turn",
+      );
+      replies = ["length", "summary", "tool", "done"];
+      await f.submit();
+      expect(completedCompactions(f.events)).toHaveLength(1);
+      await f.submit();
+      expect(f.session.getLastAssistantText()).toBe("done");
+      expect(requests.map(isSummaryRequest)).toEqual([true, true, false, false]);
+      expect(policy.mock.calls.map(([event]) => event)).toMatchObject([
+        { requestKind: "compaction" },
+        { requestKind: "compaction" },
+        { requestKind: "turn" },
+        { requestKind: "turn" },
+      ]);
+    } finally {
+      resetGlobalHookRunner();
+    }
   });
 
   it("sends the cached prefix unchanged plus one unmarked summarize item", async () => {

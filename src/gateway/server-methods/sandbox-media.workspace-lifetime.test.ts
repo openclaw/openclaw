@@ -1,11 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import * as localWorkspace from "../../agents/sandbox/local-workspace.js";
 import * as workspaceFilesystem from "../../agents/workspace-filesystem.js";
 import { WorktreeRemovalContentionError } from "../../agents/worktrees/errors.js";
@@ -68,7 +65,7 @@ it.for(["staged", "read-failed", "aborted", "retired"] as const)(
       const prepare = vi.spyOn(localWorkspace, "prepareLocalSandboxWorkspace");
       const controller = new AbortController();
       const failure = new Error("attachment source read failed");
-      const staging = createDeferred();
+      const staging = createTestCheckpoint();
       const releaseStaging = createDeferred();
       const run = workspaceFilesystem.runWorkspaceFilesystemOperation;
       vi.spyOn(workspaceFilesystem, "runWorkspaceFilesystemOperation").mockImplementation(
@@ -111,14 +108,7 @@ it.for(["staged", "read-failed", "aborted", "retired"] as const)(
       });
       void pending.catch(() => {});
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            staging.promise,
-            pending,
-            "attachment worker handoff not reached",
-          ),
-          signal,
-        );
+        await staging.waitBefore(pending, "attachment worker handoff not reached", signal);
         const owner = await prepare.mock.results[0]?.value;
         expect(() => owner!.assertCurrent()).not.toThrow();
         const projection = await readLocalWorkspaceProjection(worktree.id);

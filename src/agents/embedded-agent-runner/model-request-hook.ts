@@ -9,7 +9,10 @@ import type { PluginHookModelRequestKind } from "../../plugins/hook-model.types.
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { PluginHookAgentContext } from "../../plugins/hook-types.js";
 import type { StreamFn } from "../runtime/index.js";
-import { wrapStreamFnWithProviderPromptState } from "./provider-prompt-state.js";
+import {
+  checkpointSummaryRequest,
+  wrapStreamFnWithProviderPromptState,
+} from "./provider-prompt-state.js";
 import { buildEmbeddedAgentHookContext } from "./run/agent-hook-context.js";
 import type { EmbeddedRunAttemptParams } from "./run/types.js";
 
@@ -86,7 +89,10 @@ function createModelRequestTransformer(
     const result = await hooks.runBeforeModelRequest(
       {
         runtime: "embedded",
-        requestKind,
+        requestKind:
+          requestKind === "turn" && checkpointSummaryRequest.getStore()
+            ? "compaction"
+            : requestKind,
         payload,
         provider: model.provider,
         model: model.id,
