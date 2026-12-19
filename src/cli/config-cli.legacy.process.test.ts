@@ -85,7 +85,7 @@ it.each([
 );
 
 it(
-  "keeps distinct setting keys from real config validation in the recorded summary",
+  "omits recorder labels while preserving setting subjects from real config validation",
   async () => {
     const home = fixtures.createTempDir("config-validation-keys-");
     const configPath = path.join(home, "openclaw.json");

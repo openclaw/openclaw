@@ -1,8 +1,7 @@
 import { UPDATE_RUN_PHASES } from "../../packages/gateway-protocol/src/update-run-vocabulary.js";
-import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import {
   formatSharedInstallGatewayFailure,
-  UPDATE_DESTINATION_RECOVERY,
+  formatUpdateFailureCause,
   selectUpdateFailureReportSteps,
 } from "./update-failure-facts-format.js";
 import {
@@ -65,6 +64,10 @@ export const UNKNOWN_FAILED_PHASE = "before completion";
 export const UPDATE_RUN_DETAILS =
   "For details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.";
 const PLUGIN_RETRY_FACT = "plugin-maintenance-retry";
+const ERROR_LINE =
+  /^(?:\s*ERROR\s+|\[openclaw\] Reason: *|(?:\w*Error|error)(?: \[[^\]]+\])?: *)+/u;
+const NOISE_LINE =
+  /^\s+at |^(?:Node\.js|Bun) v\d|^\s*\^+\s*$|^\s*(?:path|syscall|errno|code):|^\s*\}\s*$|^::error(?: |::)|%0A\s+at |^…$|^\s*(?:openclaw: )?warning\b|^\[openclaw\] (?!Reason:|error:)/iu;
 
 export function createPluginMaintenanceRetry(
   action: "update" | "reload",
@@ -96,53 +99,6 @@ export function createPluginMaintenanceRetry(
   return { command, fact: { check: "plugins", code: PLUGIN_RETRY_FACT, message } };
 }
 
-function updateRunDiagnosticDetail(step: UpdateRunRecord["steps"][number]): string | undefined {
-  const outcome = {
-    name: step.step,
-    exitCode: step.exitCode ?? null,
-    termination: step.termination,
-    signal: step.signal,
-  };
-  const prefix = summarizeUpdateStepFailure(outcome);
-  const summarized = summarizeUpdateStepFailure({ ...outcome, failureFacts: step.failureFacts });
-  if (step.detail === prefix && step.termination && step.termination !== "exit") {
-    return step.detail;
-  }
-  if (step.detail === summarized || step.detail === prefix) {
-    return undefined;
-  }
-  if (!step.detail?.startsWith(`${prefix}; `)) {
-    return step.detail;
-  }
-  const detail = step.detail.slice(prefix.length + 2);
-  const excerpt = summarized.slice(prefix.length + 2);
-  return excerpt && detail.endsWith(`; ${excerpt}`) ? detail.slice(0, -excerpt.length - 2) : detail;
-}
-
-function formatUpdateRunDiagnostic(value: string): string {
-  const lines = stripAnsi(value)
-    .trim()
-    .split(/\r?\n/u)
-    .map((line) => line.replace(/^npm (?:error|ERR!)(?: |$)/u, ""));
-  const error = lines.findIndex((line) =>
-    /^(?:\w*Error|error|E[A-Z0-9_]+)(?: \[[^\]]+\])?:/u.test(line),
-  );
-  if (error !== -1) {
-    lines.splice(0, error);
-  }
-  const frame = lines.findIndex((line) =>
-    /^\s+(?:at |(?:path|syscall|errno|code):)|^(?:Bun|Node\.js) v\d/u.test(line),
-  );
-  if (frame !== -1) {
-    lines.splice(frame);
-  }
-  return lines
-    .join(" ")
-    .replace(/^(?:\w*Error|error)(?: \[[^\]]+\])?:\s*/u, "")
-    .replace(/\s+/gu, " ")
-    .trim();
-}
-
 export function renderUpdateRunSummary(
   run: NoticeRun,
   options: { manualCommand?: string } = {},
@@ -168,7 +124,7 @@ export function renderUpdateRunSummary(
   const headline = success
     ? `✅ ${success}.`
     : repairRun && run.status === "failed"
-      ? "⚠️ OpenClaw couldn’t finish the repair."
+      ? "⚠️ OpenClaw couldn't finish the repair."
       : run.status === "running" && run.phase
         ? `⬆️ OpenClaw update in progress: ${run.phase}.`
         : run.status !== "skipped"
@@ -183,42 +139,52 @@ export function renderUpdateRunSummary(
         : UPDATE_RUN_DETAILS;
   const selected = updateFailureReportSteps(run.steps);
   const failedStep = lastFailedReportStep(selected);
-  const diagnostics = new Set<string>();
+  const values: string[] = run.reason?.includes(" ") ? [run.reason] : [];
   for (const step of selected) {
     if (step.step === "plugins") {
       continue;
     }
     const observed = updateStepDiagnostics(step);
-    for (const value of [
-      updateRunDiagnosticDetail(step),
-      observed.reasonDetails,
-      ...observed.tails,
-      ...(step.failureFacts?.map(
-        (fact) => fact.message ?? (fact.destination ? UPDATE_DESTINATION_RECOVERY : undefined),
-      ) ?? []),
-    ]) {
-      const text = value ? formatUpdateRunDiagnostic(value) : undefined;
-      if (text) {
-        diagnostics.add(text);
-      }
-    }
-    for (const fact of step.failureFacts ?? []) {
-      if (fact.affectedKey && fact.affectedKey !== "<root>" && fact.message) {
-        const message = formatUpdateRunDiagnostic(fact.message);
-        if (message) {
-          diagnostics.delete(message);
-          diagnostics.add(
-            message.startsWith(`${fact.affectedKey}:`)
-              ? message
-              : `${fact.affectedKey}: ${message}`,
-          );
+    const detail =
+      step.failureFacts?.length &&
+      !step.signal &&
+      (!step.termination || step.termination === "exit") &&
+      step.detail ===
+        summarizeUpdateStepFailure({
+          name: step.step,
+          exitCode: step.exitCode ?? null,
+          termination: step.termination,
+          stderrTail: step.stderrTail,
+          failureFacts: step.failureFacts,
+        })
+        ? undefined
+        : step.detail;
+    const raw = [detail, observed.reasonDetails, ...observed.tails].map((value) => {
+      const lines = (value ?? "")
+        .split(/\r?\n/u)
+        .map((line) => line.replace(/^npm (?:error|ERR!) ?/u, ""));
+      const cause = lines.findIndex((line) => ERROR_LINE.test(line) || /^E[A-Z0-9_]+:/u.test(line));
+      const locations = lines
+        .slice(0, Math.max(0, cause))
+        .filter((line) => /^(?:file:\/\/|\/|[A-Za-z]:[\\/]|~[\\/]).*:\d+(?::\d+)?$/u.test(line));
+      return [...locations, ...lines.slice(Math.max(0, cause))]
+        .filter((line) => !NOISE_LINE.test(line))
+        .map((line) => line.replace(ERROR_LINE, ""))
+        .join(" ");
+    });
+    values.push(...raw, ...(step.failureFacts ?? []).map(formatUpdateFailureCause));
+  }
+  const diagnostics = new Set<string>();
+  for (const value of [...values, run.verification?.rollbackOutcome?.reason ?? ""]) {
+    const text = value.replace(/\s+/gu, " ").trim();
+    if (text && ![...diagnostics].some((seen) => seen.includes(text))) {
+      for (const seen of diagnostics) {
+        if (text.includes(seen)) {
+          diagnostics.delete(seen);
         }
       }
+      diagnostics.add(text);
     }
-  }
-  const rollbackReason = run.verification?.rollbackOutcome?.reason?.replace(/\s+/gu, " ").trim();
-  if (rollbackReason) {
-    diagnostics.add(rollbackReason);
   }
   const detail = [...diagnostics].join(" ");
   const migrations =
@@ -249,7 +215,7 @@ export function renderUpdateRunSummary(
         : undefined;
     return [
       success ? `⚠️ ${success}.` : headline,
-      `${failedStep.step === "plugins" ? "Plugin maintenance didn’t finish." : "Some update work didn’t finish."}${detail ? ` ${detail}` : ""}`,
+      `${failedStep.step === "plugins" ? "Plugin maintenance" : "Some update work"} didn't finish.${detail ? ` ${detail}` : ""}`,
       ...settingsChanges,
       run.origin?.nextAction
         ? `Next: ${run.origin.nextAction}`
@@ -272,7 +238,7 @@ export function renderUpdateRunSummary(
         : []),
       sharedGatewayBlocker
         ? `${repairRun ? "Repair" : "Update"} failed ${FAILED_PHASE_DESCRIPTIONS.get(phase) ?? UNKNOWN_FAILED_PHASE}. ${sharedGatewayBlocker}`
-        : `${repairRun ? "Repair" : "Update"} failed ${FAILED_PHASE_DESCRIPTIONS.get(phase) ?? UNKNOWN_FAILED_PHASE}.${detail ? ` ${detail}` : ""}`,
+        : `${repairRun ? "Repair" : "Update"} failed ${FAILED_PHASE_DESCRIPTIONS.get(phase) ?? UNKNOWN_FAILED_PHASE}${detail ? `. ${detail}` : run.reason ? ` (${run.reason}).` : "."}`,
       sharedGatewayBlocker && !options.manualCommand
         ? UPDATE_RUN_DETAILS
         : run.origin?.nextAction && !options.manualCommand

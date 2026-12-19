@@ -31,6 +31,7 @@ import { cleanupSessionStateForTest } from "../../test-utils/session-state-clean
 import { waitForAgentJob } from "../agent-turn/agent-job.js";
 import { dispatchAgentRunFromGateway } from "../agent-turn/agent-run-dispatch.js";
 import { createAgentTurnIo } from "../agent-turn/io.js";
+import { sessionParams } from "./agent.session-fixtures.test-support.js";
 import {
   observeAgentSubagentCleanup,
   withPluginSubagentTestState,
@@ -75,11 +76,7 @@ export function registerSuccessfulAgentSettlementCase() {
         const commandCallCount = mocks.agentCommand.mock.calls.length;
 
         const respond = await invokeAgent(
-          {
-            message: "background cli task",
-            sessionKey: "agent:main:main",
-            idempotencyKey: "gateway-agent-run",
-          },
+          sessionParams("background cli task", "agent:main:main", "gateway-agent-run"),
           { reqId: "gateway-agent-run", context },
         );
         expect(respond.mock.calls).toContainEqual([

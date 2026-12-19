@@ -34,7 +34,7 @@ scenario:
     config:
       requiredProviderMode: live-frontier
       requiredProvider: openai
-      pluginSpec: npm:@openclaw/kitchen-sink@latest
+      pluginSpec: npm:@openclaw/kitchen-sink@0.4.2
       pluginId: openclaw-kitchen-sink-fixture
       pluginPersonality: conformance
       adversarialPersonality: adversarial
@@ -128,47 +128,35 @@ flow:
               - install
               - expr: config.pluginSpec
               - --force
+              - --no-enable
               - --accept-capabilities
             - timeoutMs: 180000
+        # Stage conformance while disabled. Do not race the running Gateway's config watcher.
+        - call: env.gateway.restartAfterStateMutation
+          args:
+            - lambda:
+                async: true
+                params: [ctx]
+                expr: |-
+                  (async () => {
+                    const cfg = JSON.parse(await fs.readFile(ctx.configPath, "utf8"));
+                    cfg.plugins ??= {};
+                    cfg.plugins.allow = [...new Set([...(cfg.plugins.allow ?? []), config.pluginId])];
+                    cfg.plugins.entries ??= {};
+                    const entry = cfg.plugins.entries[config.pluginId] ??= {};
+                    entry.enabled = false;
+                    entry.config = { ...entry.config, personality: config.pluginPersonality };
+                    entry.hooks = { ...entry.hooks, allowConversationAccess: true };
+                    await fs.writeFile(ctx.configPath, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
+                  })()
         - call: runQaCli
           args:
             - ref: env
             - - plugins
               - enable
               - expr: config.pluginId
+              - --accept-capabilities
             - timeoutMs: 60000
-        - set: configuredPluginPath
-          value:
-            expr: |-
-              (async () => {
-                const raw = await fs.readFile(env.gateway.configPath, "utf8").catch(() => "{}");
-                const cfg = JSON.parse(raw || "{}");
-                cfg.plugins = cfg.plugins || {};
-                cfg.plugins.allow = [...new Set([...(cfg.plugins.allow || []), config.pluginId])];
-                cfg.plugins.entries = cfg.plugins.entries || {};
-                cfg.plugins.entries[config.pluginId] = {
-                  ...(cfg.plugins.entries[config.pluginId] || {}),
-                  enabled: true,
-                  config: {
-                    ...(cfg.plugins.entries[config.pluginId]?.config || {}),
-                    personality: config.pluginPersonality,
-                  },
-                  hooks: {
-                    ...(cfg.plugins.entries[config.pluginId]?.hooks || {}),
-                    allowConversationAccess: true,
-                  },
-                };
-                cfg.channels = {
-                  ...(cfg.channels || {}),
-                  [config.channelId]: { enabled: true, token: "kitchen-sink-qa" },
-                };
-                cfg.tools = {
-                  ...(cfg.tools || {}),
-                  alsoAllow: [...new Set([...(cfg.tools?.alsoAllow || []), ...config.expectedToolAny])],
-                };
-                await fs.writeFile(env.gateway.configPath, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
-                return env.gateway.configPath;
-              })()
         - call: runQaCli
           saveAs: pluginList
           args:
@@ -462,47 +450,30 @@ flow:
 
     - name: verifies adversarial diagnostics personality
       actions:
-        - call: env.gateway.restartAfterStateMutation
-          args:
-            - lambda:
-                async: true
-                params: [ctx]
-                expr: |-
-                  (async () => {
-                    const raw = await fs.readFile(ctx.configPath, "utf8").catch(() => "{}");
-                    const cfg = JSON.parse(raw || "{}");
-                    cfg.plugins = cfg.plugins || {};
-                    cfg.plugins.allow = [...new Set([...(cfg.plugins.allow || []), config.pluginId])];
-                    cfg.plugins.entries = cfg.plugins.entries || {};
-                    cfg.plugins.entries[config.pluginId] = {
-                      ...(cfg.plugins.entries[config.pluginId] || {}),
-                      enabled: true,
-                      config: {
-                        ...(cfg.plugins.entries[config.pluginId]?.config || {}),
-                        personality: config.adversarialPersonality,
-                      },
-                      hooks: {
-                        ...(cfg.plugins.entries[config.pluginId]?.hooks || {}),
-                        allowConversationAccess: true,
-                      },
-                    };
-                    await fs.writeFile(ctx.configPath, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
-                  })()
+        # Inspect intentionally invalid registrations while the Gateway is stopped.
+        # Restore conformance before restarting so real Gateway contract errors stay fatal.
+        - set: adversarialInspect
+          value:
+            expr: |-
+              (async () => {
+                let inspect;
+                await env.gateway.restartAfterStateMutation(async ({ configPath }) => {
+                  const raw = await fs.readFile(configPath, "utf8");
+                  const cfg = JSON.parse(raw);
+                  cfg.plugins.entries[config.pluginId].config.personality = config.adversarialPersonality;
+                  try {
+                    await fs.writeFile(configPath, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
+                    inspect = await runQaCli(env, ["plugins", "inspect", config.pluginId, "--runtime", "--json"], { json: true, timeoutMs: 60000 });
+                  } finally {
+                    await fs.writeFile(configPath, raw, "utf8");
+                  }
+                });
+                return inspect;
+              })()
         - call: waitForGatewayHealthy
           args:
             - ref: env
             - 120000
-        - call: runQaCli
-          saveAs: adversarialInspect
-          args:
-            - ref: env
-            - - plugins
-              - inspect
-              - expr: config.pluginId
-              - --runtime
-              - --json
-            - json: true
-              timeoutMs: 60000
         - set: adversarialDiagnostics
           value:
             expr: |-

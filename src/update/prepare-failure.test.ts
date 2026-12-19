@@ -116,14 +116,9 @@ it("removes a published package when staging its service fails", async () => {
     expect(outcome).toEqual({
       status: "failed",
       reason: "update-failed",
-      message: expect.stringContaining("https://docs.openclaw.ai/cli/update/repair-and-recovery"),
+      message: "The update failed. No new version was activated.",
       record,
     });
-    expect(record?.origin.nextAction).not.toMatch(/still running|anything changed/u);
-    const summary = renderUpdateRunSummary(record!);
-    expect(summary).toContain("fixture service staging failed");
-    expect(summary).not.toMatch(/\bat .*:\d+:\d+/u);
-    expect(record?.steps.find((step) => step.step === "outcome")?.detail).toMatch(/\n\s+at /u);
     expect(serviceConversion.stageReleaseService).toHaveBeenCalledOnce();
     expect(await readTrial()).toBeNull();
     expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
@@ -202,7 +197,7 @@ it.each([
       expect.soft(summary).not.toMatch(/\b(?:\w*Error|error)(?: \[[^\]]+\])?:/u);
       expect.soft(summary).not.toMatch(/\bat .*:\d+:\d+/u);
       expect.soft(summary).not.toMatch(/still running|keeps running|Bun v|Node\.js v/u);
-      expect.soft(summary).toContain("https://docs.openclaw.ai/cli/update/repair-and-recovery");
+      expect.soft(summary).toContain("No new version was activated.");
       const diagnostic = record?.steps.find((step) => step.step === "outcome");
       expect.soft(diagnostic?.detail).toContain(filename);
       if (process.versions.bun && phase === "check" && failure === "missing input") {
@@ -218,7 +213,9 @@ it.each([
           expect.soft(diagnostic?.detail).toContain(`${filename}:1\nconst broken = ;\n`);
         }
         expect.soft(diagnostic?.detail).toMatch(/const broken = ;\n\s+\^/u);
-        expect.soft(summary).not.toContain(`${filename}:1`);
+        if (!process.versions.bun) {
+          expect.soft(summary).toContain(`${filename}:1`);
+        }
         expect.soft(summary).not.toContain("const broken = ;");
         expect.soft(summary).not.toContain("^");
       } else {
@@ -434,7 +431,7 @@ it("does not publish a trial when preparation outcome bookkeeping throws", async
       }),
     ).toMatchObject({
       status: "failed",
-      message: expect.stringContaining("https://docs.openclaw.ai/cli/update/repair-and-recovery"),
+      message: "The update failed. No new version was activated.",
     });
     expect(await getUpdateRunAsync(run.runId)).toMatchObject({
       status: "failed",

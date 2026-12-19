@@ -29,7 +29,7 @@ export function updateStepDiagnostics(
     step.failureFacts.flatMap((fact) => (fact.message ? [fact.message] : [])),
   );
   const reason =
-    /(?:^|\n)\[openclaw\] Reason: ([\s\S]*?)(?=\n\[openclaw\] (?:Debug: |Stack:|Try: |Help: )|$)/u.exec(
+    /(?:^|\n)\[openclaw\] Reason: ([\s\S]*?)(?=\n\[openclaw\] (?:Debug: |Stack:|Try: |Help: |For help)|$)/u.exec(
       stderr,
     )?.[1];
   const reasonDetails = reason
@@ -60,8 +60,8 @@ export function updateStepDiagnostics(
 export function summarizeUpdateStepFailure(
   step: Pick<
     UpdateStepResult,
-    "name" | "exitCode" | "termination" | "stdoutTail" | "stderrTail" | "failureFacts"
-  > & { signal?: string | null },
+    "name" | "exitCode" | "termination" | "signal" | "stdoutTail" | "stderrTail" | "failureFacts"
+  >,
 ): string {
   const diagnostics = updateStepDiagnostics(step);
   const excerpts =
