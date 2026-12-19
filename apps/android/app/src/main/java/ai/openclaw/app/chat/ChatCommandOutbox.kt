@@ -322,8 +322,10 @@ interface ChatCommandOutbox {
 
   suspend fun delete(id: String)
 
-  /** Deletes only an undispatched row; false means another lane already claimed or retired it. */
-  suspend fun deleteIfQueued(id: String): Boolean
+  suspend fun withdrawForComposer(
+    id: String,
+    includeFailed: Boolean = false,
+  ): Boolean
 
   /** Retires only the delivery attempts proven by canonical history; returns the removal count. */
   suspend fun confirmDeliveredAttempts(ids: Map<String, Int>): Int
@@ -983,11 +985,17 @@ class RoomChatCommandOutbox internal constructor(
     }
   }
 
-  override suspend fun deleteIfQueued(id: String): Boolean {
+  override suspend fun withdrawForComposer(
+    id: String,
+    includeFailed: Boolean,
+  ): Boolean {
     val database = openDatabase()
     return database.withWriteTransaction {
       val dao = database.outboxDao()
-      if (dao.status(id) != ChatOutboxStatus.Queued.dbValue) return@withWriteTransaction false
+      val status = dao.status(id)
+      if (status != ChatOutboxStatus.Queued.dbValue && !(includeFailed && status == ChatOutboxStatus.Failed.dbValue)) {
+        return@withWriteTransaction false
+      }
       val deleted = deleteCommandRowLocked(id, dao) > 0
       if (deleted) dao.deleteAdmissionReceipt(id)
       deleted

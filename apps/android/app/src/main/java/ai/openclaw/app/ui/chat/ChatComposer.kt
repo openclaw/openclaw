@@ -26,6 +26,7 @@ internal data class PendingChatComposerSend(
   val commandId: String,
   val owner: ChatComposerOwner,
   val inputSnapshot: String?,
+  val memoryOnly: Boolean = false,
 )
 
 internal data class ChatComposerDraftSnapshot(
@@ -41,6 +42,7 @@ internal class ChatComposerTextDraftStore(
   initial: ChatComposerDraftSnapshot = ChatComposerDraftSnapshot(),
   private val onSnapshotChanged: (ArrayList<String>) -> Unit = {},
 ) {
+  private val memoryOnlyDrafts = mutableMapOf<ChatComposerOwner, String?>()
   private val drafts = mutableStateListOf<Pair<ChatComposerOwner, String>>()
 
   // Only in-flight rewind/fork requests retain a guard.
@@ -63,7 +65,20 @@ internal class ChatComposerTextDraftStore(
 
   fun takeRestoreOwner(guard: ChatDraftTextGuard): ChatComposerOwner? = synchronized(restoreGuards) { restoreGuards.remove(guard)?.takeIf { this[it] == guard.text } }
 
+  fun retainSideChatDraft(
+    owner: ChatComposerOwner,
+    text: String,
+    commandId: String? = null,
+  ) {
+    if (text.isBlank() || this[owner].isNotEmpty()) return
+    memoryOnlyDrafts[owner] = commandId
+    this[owner] = text
+  }
+
+  fun retainedCommandId(owner: ChatComposerOwner): String? = memoryOnlyDrafts[owner]
+
   private fun publishSnapshot() {
+    if (memoryOnlyDrafts.isNotEmpty()) memoryOnlyDrafts.keys.retainAll(drafts.map { it.first }.toSet())
     synchronized(restoreGuards) { restoreGuards.entries.removeAll { (guard, owner) -> this[owner] != guard.text } }
     onSnapshotChanged(snapshot())
   }
@@ -74,6 +89,7 @@ internal class ChatComposerTextDraftStore(
     owner: ChatComposerOwner,
     value: String,
   ) {
+    if (owner in memoryOnlyDrafts && draftText(owner)?.let { it != value } == true) memoryOnlyDrafts[owner] = null
     val existed = drafts.removeAll { it.first == owner }
     if (value.isEmpty()) {
       publishSnapshot()
@@ -108,6 +124,7 @@ internal class ChatComposerTextDraftStore(
       if (changed) publishSnapshot()
       return
     }
+    if (from in memoryOnlyDrafts) memoryOnlyDrafts[to] = memoryOnlyDrafts[from].takeIf { existing == null }
     this[to] =
       requireNotNull(mergeChatComposerDraftText(existing, draft))
   }
@@ -133,9 +150,9 @@ internal class ChatComposerTextDraftStore(
   ): Boolean {
     check(commandId !in pendingSends)
     if (inputSnapshot.length > CHAT_COMPOSER_MAX_SEND_CHARS) return false
-    val pending = PendingChatComposerSend(commandId, owner, inputSnapshot)
+    val pending = PendingChatComposerSend(commandId, owner, inputSnapshot, memoryOnly = owner in memoryOnlyDrafts)
     val checkpointChars =
-      (pendingSends.values + pending).sumOf { pendingSendCheckpointEntry(it, includeInput = true).sumOf(String::length) }
+      (pendingSends.values + pending).sumOf { pendingSendCheckpointEntry(it, includeInput = !it.memoryOnly).sumOf(String::length) }
     if (checkpointChars > CHAT_COMPOSER_DRAFT_SNAPSHOT_MAX_CHARS) return false
     pendingSends[commandId] = pending
     if (draftText(owner) == inputSnapshot) {
@@ -156,6 +173,7 @@ internal class ChatComposerTextDraftStore(
       val restored = mergeChatComposerDraftText(pending.inputSnapshot, current)
       if (restored != null) {
         drafts.removeAll { it.first == pending.owner }
+        if (pending.memoryOnly) memoryOnlyDrafts[pending.owner] = commandId.takeIf { current == null }
         drafts.add(pending.owner to restored)
       }
     }
@@ -182,7 +200,7 @@ internal class ChatComposerTextDraftStore(
     // Pending ids are the crash-consistency boundary. Always checkpoint the marker; keep its
     // draft too when it fits, so restart can restore it only after proving no outbox row exists.
     pendingSends.values.forEach { pending ->
-      val fullEntry = pendingSendCheckpointEntry(pending, includeInput = true)
+      val fullEntry = pendingSendCheckpointEntry(pending, includeInput = !pending.memoryOnly)
       val entry =
         if (fullEntry.sumOf(String::length) <= remainingChars) {
           fullEntry
@@ -196,6 +214,7 @@ internal class ChatComposerTextDraftStore(
     // SavedStateHandle is written into the Activity transaction. Keep the full in-memory drafts,
     // but checkpoint only the newest complete entries that fit the bounded process-death budget.
     for ((owner, text) in drafts.asReversed()) {
+      if (owner in memoryOnlyDrafts) continue
       val entry = listOf(CHAT_COMPOSER_DRAFT_RECORD) + owner.toCheckpointValues() + listOf("", text)
       val entryChars = entry.sumOf(String::length)
       if (entryChars > remainingChars) continue

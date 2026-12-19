@@ -5576,6 +5576,19 @@ class NodeRuntime internal constructor(
     return image.takeIf { isGatewayDataScopeCurrent(gatewayScope) && _gatewaySourcePreviewConfig.value === config }
   }
 
+  private fun canWriteSideChat(): Boolean = operatorConnected && operatorScopesAllowWrite(_operatorScopes.value)
+
+  internal fun canOpenSideChat(): Boolean = canWriteSideChat() && chat.canOpenSideChat()
+
+  internal suspend fun openSideChat(): ChatController? =
+    chat.openSideChat(::canWriteSideChat) { childScope ->
+      val storage = AndroidClientDatabases.inMemory(appContext)
+      checkNotNull(childScope.coroutineContext[Job]).invokeOnCompletion { storage.close() }
+      storage.commandOutbox()
+    }
+
+  internal fun closeSideChat(child: ChatController) = chat.closeSideChat(child)
+
   fun loadCurrentChat(): Unit = chat.loadCurrent(resolveMainSessionKey())
 
   suspend fun rewindChatAtEntry(entryId: String): SessionRewindResult? = chat.rewindSessionAtEntryResult(chat.sessionKey.value, entryId)

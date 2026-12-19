@@ -1080,13 +1080,14 @@ class RoomChatCommandOutboxTest {
     runTest {
       val first = store.enqueueQueued(text = "delete queued", nowMs = 1, idempotencyKey = "rollback-receipt")
       assertTrue(store.wasAdmitted("rollback-receipt"))
-      assertTrue(store.deleteIfQueued(first.id))
+      assertTrue(store.withdrawForComposer(first.id))
       assertTrue(store.load("gateway-a").isEmpty())
       assertFalse(store.wasAdmitted("rollback-receipt"))
 
       val claimed = store.enqueueQueued(text = "already claimed", nowMs = 2)
       assertEquals(1, store.claimForSendingIfAttempt(claimed.id, claimed.attemptVersion, retryCount = 0, lastError = null))
-      assertFalse(store.deleteIfQueued(claimed.id))
+      assertFalse(store.withdrawForComposer(claimed.id))
+      assertFalse(store.withdrawForComposer(claimed.id, includeFailed = true))
       assertEquals(ChatOutboxStatus.Sending, store.load("gateway-a").single().status)
     }
 

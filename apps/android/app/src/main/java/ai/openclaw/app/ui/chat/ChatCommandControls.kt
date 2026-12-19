@@ -3,6 +3,14 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.chat.ChatCommandEntry
 import java.util.Locale
 
+private val sideChatCommand = Regex("""^/(?:side|btw)(?=\s|:|$):?""", RegexOption.IGNORE_CASE)
+
+internal fun sideChatQuestion(input: String): String? {
+  val text = input.trim()
+  val command = sideChatCommand.find(text) ?: return null
+  return text.substring(command.range.last + 1).trim()
+}
+
 internal fun slashCommandQuery(input: String): String? {
   val trimmed = input.trimStart()
   if (!trimmed.startsWith("/")) return null
