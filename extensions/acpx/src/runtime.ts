@@ -36,6 +36,7 @@ import {
   isClaudeAcpCommand,
   isCodexAcpCommand,
   isOpenClawBridgeCommand,
+  matchesExecutableName,
   resolveAgentCommand,
   splitCommandParts,
   withNpmPackagePrefix,
@@ -46,6 +47,7 @@ import {
   withAcpxSessionOptions,
   withOpenClawModelRef,
 } from "./model-ref.js";
+import { createAcpxAgentRegistry } from "./native-agents.js";
 import {
   hasAgentWarning,
   resolveAcpPermissionRequest,
@@ -78,6 +80,7 @@ import {
   recordBelongsToBackendSession,
   acpxGenerationKey,
   type GenerationHandle,
+  type PiLauncherMigration,
   acpxOperationScope,
   readRecordAgentCommand,
   extractGeneratedWrapperPath,
@@ -794,7 +797,14 @@ export class AcpxRuntime implements CompleteAcpRuntime {
   private async readReusableSession(
     input: OpenClawRuntimeEnsureInput,
     command: AcpxAgentCommand | undefined,
-  ): Promise<{ reusableCommand?: AcpxAgentCommand; resumeSessionId?: string } | undefined> {
+  ): Promise<
+    | {
+        reusableCommand?: AcpxAgentCommand;
+        resumeSessionId?: string;
+        piLauncherMigration?: PiLauncherMigration;
+      }
+    | undefined
+  > {
     const { persistedHandle, sessionKey, resumeSessionId } = input;
     const oneShot = input.mode === "oneshot";
     const decoded =
@@ -856,6 +866,41 @@ export class AcpxRuntime implements CompleteAcpRuntime {
         })
       : command;
     if (!isDeepStrictEqual(splitCommandParts(recordCommand), splitCommandParts(expectedCommand))) {
+      const previous = splitCommandParts(recordCommand);
+      if (
+        !oneShot &&
+        resolveBridgeSession(input)?.native === true &&
+        normalizeAgentName(input.agent) === "pi" &&
+        record.name === sessionKey &&
+        record.acpxRecordId === sessionKey &&
+        record.acpSessionId &&
+        ((previous.length === 1 && matchesExecutableName(previous[0] ?? "", "pi-acp")) ||
+          (previous.length === 2 &&
+            previous[1]?.replaceAll("\\", "/").endsWith("/pi-acp/dist/index.js")))
+      ) {
+        const defaults = createAcpxAgentRegistry(undefined);
+        const registeredDefault = this.wrapperRoot
+          ? withNpmPackagePrefix(defaults.resolve("pi"), this.wrapperRoot)
+          : defaults.resolve("pi");
+        const bundled = defaults.inspect("pi")?.launch;
+        if (
+          bundled?.kind === "installed" &&
+          isDeepStrictEqual(splitCommandParts(command), bundled.argv) &&
+          isDeepStrictEqual(
+            splitCommandParts(this.agentRegistry.resolve("pi")),
+            splitCommandParts(registeredDefault),
+          )
+        ) {
+          return {
+            resumeSessionId: record.acpSessionId,
+            piLauncherMigration: {
+              backendSessionId: record.acpSessionId,
+              lastRequestId: record.lastRequestId,
+              sessionOrigin: record.acpx?.session_origin,
+            },
+          };
+        }
+      }
       return undefined;
     }
     return {
@@ -1192,32 +1237,42 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     const restoredInput = restoration?.resumeSessionId
       ? { ...ensureInput, resumeSessionId: restoration.resumeSessionId }
       : ensureInput;
-    const handle = await this.runWithLaunchLease({
-      agent: restoredInput.agent,
-      sessionKey: ensureInput.sessionKey,
-      command: stableLaunchCommand,
-      reusableCommand: restoration?.reusableCommand,
-      run: () =>
-        this.withCodexWrapperDiagnostics({
-          command: stableLaunchCommand,
-          fallbackCode: "ACP_SESSION_INIT_FAILED",
-          run: () => {
-            this.generationRegistry.assertCurrentGeneration(generation);
-            return codexModelOverride
-              ? delegate.ensureSession(withAcpxSessionOptions(restoredInput))
-              : ensureSessionWithModelRef((request) => {
-                  this.generationRegistry.assertCurrentGeneration(generation);
-                  return delegate.ensureSession(request);
-                }, restoredInput);
-          },
-        }),
-    });
-    return {
-      ...handle,
-      ...logicalTarget,
-      ...(appliedModel ? { appliedModel } : {}),
-      ...(dropInheritedCodexMax ? { appliedThinking: { kind: "dropped" as const } } : {}),
-    };
+    const scope = acpxOperationScope.getStore();
+    if (scope && restoration?.piLauncherMigration) {
+      scope.piLauncherMigration = restoration.piLauncherMigration;
+    }
+    try {
+      const handle = await this.runWithLaunchLease({
+        agent: restoredInput.agent,
+        sessionKey: ensureInput.sessionKey,
+        command: stableLaunchCommand,
+        reusableCommand: restoration?.reusableCommand,
+        run: () =>
+          this.withCodexWrapperDiagnostics({
+            command: stableLaunchCommand,
+            fallbackCode: "ACP_SESSION_INIT_FAILED",
+            run: () => {
+              this.generationRegistry.assertCurrentGeneration(generation);
+              return codexModelOverride
+                ? delegate.ensureSession(withAcpxSessionOptions(restoredInput))
+                : ensureSessionWithModelRef((request) => {
+                    this.generationRegistry.assertCurrentGeneration(generation);
+                    return delegate.ensureSession(request);
+                  }, restoredInput);
+            },
+          }),
+      });
+      return {
+        ...handle,
+        ...logicalTarget,
+        ...(appliedModel ? { appliedModel } : {}),
+        ...(dropInheritedCodexMax ? { appliedThinking: { kind: "dropped" as const } } : {}),
+      };
+    } finally {
+      if (scope) {
+        delete scope.piLauncherMigration;
+      }
+    }
   }
 
   async *runTurn(input: Parameters<AcpRuntime["runTurn"]>[0]): AsyncIterable<AcpRuntimeEvent> {

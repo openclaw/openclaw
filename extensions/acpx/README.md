@@ -32,7 +32,7 @@ Completion releases the worker; reset and deletion prevent reuse.
 
 ## Native agents in the model picker
 
-Install GitHub Copilot CLI, Google Antigravity CLI, Grok Build, Kilo Code, Mistral Vibe, OpenCode, Pi ACP, Qoder CLI, or Qwen Code and complete its login on the Gateway host,
+Install GitHub Copilot CLI, Google Antigravity CLI, Grok Build, Kilo Code, Mistral Vibe, OpenCode, Pi CLI, Qoder CLI, or Qwen Code and complete its login on the Gateway host,
 then refresh the model catalog. Choose one of its models to use that agent in ordinary chat.
 The agent owns its credentials; OpenClaw keeps the conversation transcript and asks for approval
 when the agent requests permission. Pi does not request tool approval unless an extension adds it.

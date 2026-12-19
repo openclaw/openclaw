@@ -3,15 +3,21 @@ import type {
   AcpRuntimeHandle,
   AcpRuntimeTurnResult,
 } from "@openclaw/acp-core/runtime/types";
-import { describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { resolveEmbeddedRunTerminal } from "../../agents/embedded-agent-runner/run/terminal-resolution.js";
+import { makeTerminalInput } from "../../agents/embedded-agent-runner/run/terminal-resolution.test-support.js";
+import { resolveDeferredLifecycleTerminal } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
+import { projectSessionRunFailurePresentation } from "../../sessions/session-run-error-presentation.js";
+import { readProviderRunFailurePresentation } from "../../shared/provider-run-failure-presentation.js";
+import { AcpRuntimeError } from "../runtime/errors.js";
 import { consumeAcpTurnStream } from "./manager.turn-stream.js";
 
 describe("ACP prompt notification settlement", () => {
-  it("joins an accepted prompt notification before publishing a completed result", async () => {
+  it("settles accepted prompts and preserves native model-failure recovery", async () => {
     const binding = createDeferred();
     const entered = createDeferred();
-    const result = createDeferred<AcpRuntimeTurnResult>();
+    let result = createDeferred<AcpRuntimeTurnResult>();
     const handle: AcpRuntimeHandle = {
       sessionKey: "agent:main:acp:binding",
       backend: "fixture",
@@ -62,5 +68,64 @@ describe("ACP prompt notification settlement", () => {
     }
     await expect(operation).resolves.toEqual({ sawOutput: false, terminalStatus: "completed" });
     expect(onEvent).toHaveBeenCalledWith({ type: "done", status: "completed" });
+
+    const nativeError = {
+      code: "RUNTIME",
+      message: `Internal error: ${JSON.stringify({
+        error: {
+          code: 404,
+          message: "This model is no longer available to new users.",
+          status: "NOT_FOUND",
+        },
+      })}`,
+    };
+    result = createDeferred<AcpRuntimeTurnResult>();
+    result.resolve({ status: "failed", error: nativeError });
+    const failure: unknown = await consumeAcpTurnStream({
+      runtime,
+      turn: { handle, text: "fixture", mode: "prompt", requestId: "provider-failure" },
+      eventGate: { open: true },
+    }).catch((error: unknown) => error);
+    assert(failure instanceof AcpRuntimeError);
+    const resolved = await resolveEmbeddedRunTerminal(
+      makeTerminalInput({
+        assistant: undefined,
+        attemptOverrides: {
+          terminal: { kind: "failed", source: "prompt", error: failure },
+          replayMetadata: { hadPotentialSideEffects: false, replaySafe: false },
+        },
+      }),
+    );
+    assert(resolved.action === "complete");
+    expect(resolved.result.meta.error?.reason).toBe("model_not_found");
+    const failedResult = {
+      ...resolved.result,
+      meta: {
+        ...resolved.result.meta,
+        agentMeta: { sessionId: "binding", provider: "fallback-provider", model: "fallback-model" },
+      },
+    };
+    const terminal = resolveDeferredLifecycleTerminal(
+      failedResult,
+      nativeError.message,
+      resolved.result.payloads?.find((payload) => payload.isError)?.text,
+    );
+    expect(terminal.metadata.errorObservation).toEqual({ failoverReason: "model_not_found" });
+    const presentation = readProviderRunFailurePresentation(terminal.metadata.errorObservation);
+    expect(presentation).toMatchObject({
+      recoveries: ["choose_model"],
+      description: expect.any(String),
+    });
+    const storedPresentation = projectSessionRunFailurePresentation({
+      summary: terminal.error,
+      observation: terminal.metadata.errorObservation,
+    });
+    expect(storedPresentation).toEqual(presentation);
+    expect(projectSessionRunFailurePresentation({ storedPresentation })).toEqual(presentation);
+    expect(
+      resolveDeferredLifecycleTerminal(failedResult, undefined, terminal.error, {
+        errorObservation: undefined,
+      }).metadata,
+    ).toEqual({ errorObservation: undefined });
   });
 });

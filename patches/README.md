@@ -2,6 +2,26 @@
 
 Keep existing insertion anchors when extending these patches: pnpm 12 can apply a zero-context, zero-length insertion one line early. After regeneration and installation, verify installed files against the patch's target blob hashes before testing.
 
+`pi-acp@0.0.33` carries a temporary failed-prompt backport so native Pi retains
+its existing Pi >=0.80.4 requirement. It preserves the original provider
+diagnostic in failed ACP prompts instead of returning empty success. The acpx
+plugin explicitly bundles the patched CLI.
+
+The patch SHA-256 is
+`c4aba8576a16042fbd249ea9d4bbdf0b5acd3dd0c288623681905bed3f6361a1`.
+
+| Target | Patched SHA-256 |
+| --- | --- |
+| `dist/index.js` | `6b1e786380031cd09be10ee2bd76007c3a18c0d7e7c94e8649769bcd82f0ae6d` |
+| `dist/index.js.map` | `ad329eab9788cc5fd3b6ee4f60ac15aa7aedbb5ec354e5b5f8632205cb1b50fc` |
+
+Remove this patch, its registration and exact-version guard entry when a
+published adapter preserving the supported Pi floor passes the packaged
+provider-error and healthy-follow-up scenario in
+`extensions/acpx/src/native-agents.test.ts`, the migration/replay scenario in
+`extensions/acpx/src/harness-attempt.replay.test.ts`, and actual same-ID
+reload/history continuation on Pi 0.80.10 and 0.87.1 without the patch.
+
 `@discord/embedded-app-sdk@2.5.0` has an approved patch for its vendored Zod 3
 runtime in both ESM and CJS. The upstream release backport is `0c38cbb44b5e`.
 Configured array and set upper bounds reject before traversing elements; valid

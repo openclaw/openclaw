@@ -3,7 +3,11 @@ import os from "node:os";
 import path from "node:path";
 import { AGENT_ARGV_REGISTRY } from "acpx/agent-registry";
 import { afterEach, expect, it, vi } from "vitest";
-import { isOpenClawBridgeCommand, withNpmPackagePrefix } from "./command-line.js";
+import {
+  isOpenClawBridgeCommand,
+  matchesExecutableName,
+  withNpmPackagePrefix,
+} from "./command-line.js";
 
 it.each([
   ["openclaw acp", true],
@@ -23,6 +27,14 @@ it.each([
 
 afterEach(() => {
   vi.unstubAllEnvs();
+});
+
+it("recognizes standard Windows executable suffixes without matching other launchers", () => {
+  for (const suffix of ["", ".EXE", ".CMD", ".BAT", ".COM"]) {
+    expect(matchesExecutableName(`C:/tools/PI-ACP${suffix}`, "pi-acp")).toBe(true);
+  }
+  expect(matchesExecutableName("pi-acp.bat.backup", "pi-acp")).toBe(false);
+  expect(matchesExecutableName("custom-pi-acp.com", "pi-acp")).toBe(false);
 });
 
 it.each([

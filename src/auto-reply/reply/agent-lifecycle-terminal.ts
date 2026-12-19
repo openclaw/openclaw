@@ -93,18 +93,22 @@ export function resolveDeferredLifecycleTerminal(
   selectedFallback: string | undefined,
   metadata: Record<string, unknown> = resolveAgentLifecycleTerminalMetadata(result.meta),
 ): { error: string | undefined; metadata: Record<string, unknown> } {
+  const terminalMetadata =
+    result.meta.error?.reason === "model_not_found" && !Object.hasOwn(metadata, "errorObservation")
+      ? { ...metadata, errorObservation: { failoverReason: "model_not_found" } }
+      : metadata;
   const recoveryError = resolveCompactionRecoveryLifecycleError(result, deferredError);
   const selectedError = deferredError ?? selectedFallback;
   return recoveryError
     ? {
         error: recoveryError,
-        metadata: { ...metadata, errorNotice: recoveryError, errorObservation: undefined },
+        metadata: { ...terminalMetadata, errorNotice: recoveryError, errorObservation: undefined },
       }
     : {
         error:
           resolveSettledProviderRefusalNotice(result.meta.error?.message, selectedError) ??
           selectedError,
-        metadata,
+        metadata: terminalMetadata,
       };
 }
 
