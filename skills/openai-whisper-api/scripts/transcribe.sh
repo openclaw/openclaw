@@ -78,6 +78,11 @@ fi
 mkdir -p -- "$(dirname -- "$out")"
 
 # Reject predictable output failures before making a paid request.
+if [[ "$in" -ef "$out" ]]; then
+  echo "Output would overwrite the input audio. Choose a different file with --out." >&2
+  exit 1
+fi
+
 if [[ -d "$out" || ( -e "$out" && ! -w "$out" ) || ( ! -e "$out" && ! -w "$(dirname -- "$out")" ) ]]; then
   echo "Cannot write output to $out. Choose a writable file with --out." >&2
   exit 1
