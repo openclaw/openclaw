@@ -175,6 +175,15 @@ export async function authorizeGatewayConnectDevice(
   };
   const roleConfiguredHumanOperator =
     role === "operator" && isNamedOperatorRoleEnforcementEnabled(configSnapshot);
+  if (roleConfiguredHumanOperator && authMethod === "bootstrap-token") {
+    // The signed setup request is already staged. Pair only on an identity-authenticated connect.
+    failPairingHandshake({
+      message:
+        "device setup is pending: sign in through the trusted proxy or Tailscale and reconnect without the setup credential",
+      details: { code: ConnectErrorDetailCodes.AUTH_VERIFIED_USER_REQUIRED },
+    });
+    return undefined;
+  }
   const sharedSecretOwner =
     authMethod === "token" ||
     authMethod === "password" ||
