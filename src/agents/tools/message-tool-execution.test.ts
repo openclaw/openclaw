@@ -400,7 +400,7 @@ describe("message tool queued gateway delivery", () => {
   it.each([true, false])("preserves retry ownership for queued=%s", async (queued) => {
     const error = new GatewayClientRequestError({
       code: ErrorCodes.UNAVAILABLE,
-      message: "connect ECONNREFUSED",
+      message: "The connection is reconnecting; retry the send.",
       ...(queued ? { details: { code: GatewayErrorDetailCodes.OUTBOUND_DELIVERY_QUEUED } } : {}),
     });
     const { tool, runMessageAction } = createFailingMessageTool(error);
@@ -413,8 +413,7 @@ describe("message tool queued gateway delivery", () => {
       details: {
         status: "delivery_queued",
         delivered: false,
-        message:
-          "Delivery is pending: connect ECONNREFUSED. The gateway owns retry or reconciliation; delivery is not yet confirmed. Do not resend it.",
+        message: "Delivery is pending. Do not resend it.",
       },
     });
     await tool.execute("send-again", { action: "send", message: "hello" });
