@@ -87,6 +87,11 @@ defineDiscordVoiceTests((h) => {
               apiModel,
             ];
       const cfg = {
+        // The voice harness disables plugins by default. Admit only the fixture STT owner.
+        plugins:
+          opening === "empty CLI"
+            ? { enabled: false }
+            : { allow: [audioId], entries: { [audioId]: { enabled: true } } },
         tools: { media: { audio: { maxBytes: 1_048_576 }, models } },
         models: { providers: { [audioId]: audioEndpoint() } },
       };
