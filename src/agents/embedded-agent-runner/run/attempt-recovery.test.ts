@@ -803,10 +803,10 @@ describe("recoverEmbeddedRunAttempt", () => {
       });
     });
 
-    it.each([false, true])(
-      "hands settled tools to the next model (async: %s)",
-      async (asyncStarted) => {
-        const fixture = await recoverAfterTransportDrop({ ...overCap, asyncStarted });
+    it.each([{}, { asyncStarted: true }, { replaySafe: true, preToolText: "Checking now." }])(
+      "hands settled tools to the next model: %j",
+      async (scenario) => {
+        const fixture = await recoverAfterTransportDrop({ ...overCap, ...scenario });
         expect(fixture.recovery).toEqual({
           action: "proceed",
           settledToolContinuation: "model_fallback",

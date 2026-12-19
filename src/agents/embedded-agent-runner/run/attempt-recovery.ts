@@ -681,18 +681,24 @@ export async function recoverEmbeddedRunAttempt(input: {
     );
   }
   let keepPromptFailureOnModel = false;
-  if (!currentAttemptReplaySafe || !attempt.replayMetadata.replaySafe) {
-    const runContext = getAgentRunContext(params.runId);
-    const canFallback =
-      runInput.fallbackConfigured &&
-      params.isFinalFallbackAttempt === false &&
-      runContext !== undefined;
+  const runContext = getAgentRunContext(params.runId);
+  const canFallback =
+    runInput.fallbackConfigured &&
+    params.isFinalFallbackAttempt === false &&
+    runContext !== undefined;
+  const quotaHandoff =
+    canFallback && (failureReason === "rate_limit" || failureReason === "billing");
+  if (
+    !currentAttemptReplaySafe ||
+    !attempt.replayMetadata.replaySafe ||
+    (quotaHandoff && settledRunTools && canContinueTranscript && canContinueToolResults)
+  ) {
     const canRepairCurrentStep =
       currentAttemptReplaySafe &&
       failureReason !== "rate_limit" &&
       (Boolean(promptError) || attemptAssistant?.stopReason === "error");
     const canRecoverRejection =
-      ((failureReason === "rate_limit" || failureReason === "billing") && canFallback) ||
+      quotaHandoff ||
       (!promptError &&
         (failureReason === "auth" || failureReason === "billing") &&
         (canFallback || Boolean(runtime.lastProfileId || runtime.runtimeAuthState)));
