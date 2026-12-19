@@ -1214,8 +1214,8 @@ export class CodexNativeSubagentSubmissionOwner {
       return;
     }
     const { childThreadId } = custody.receipt;
-    const { turn, completion } = history;
-    if (completion && !isNoFinalCompletion(completion)) {
+    const { turn, completion, fallbackCompletion } = history;
+    if (fallbackCompletion || (completion && !isNoFinalCompletion(completion))) {
       await this.dependencies.completeChild(
         { method: "turn/completed", params: { threadId: childThreadId, turn } },
         child,

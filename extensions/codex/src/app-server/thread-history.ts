@@ -8,12 +8,7 @@ import {
 import type { CodexSessionCatalogControl } from "../session-catalog-types.js";
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexCursorPage } from "./protocol-json.js";
-import {
-  isJsonObject,
-  type CodexThread,
-  type CodexTurn,
-  type CodexThreadItem,
-} from "./protocol.js";
+import { isJsonObject, type CodexThread, type CodexTurn } from "./protocol.js";
 import { isMissingCodexParentThreadError } from "./rpc-error.js";
 
 const PAGE_SIZE = 100;
@@ -334,14 +329,7 @@ export class CodexThreadHistory {
     return { turns: turns.toReversed(), reachedStart };
   }
 
-  async withItems<T extends CodexTurn>(thread: CodexThread, turn: T): Promise<T> {
-    if (thread.historyMode !== "paginated") {
-      return turn;
-    }
-    const items: CodexThreadItem[] = [];
-    for await (const data of this.reader.itemPages(turn.id)) {
-      items.push(...data);
-    }
-    return { ...turn, items: items.toReversed() };
+  itemPages(turnId: string) {
+    return this.reader.itemPages(turnId);
   }
 }

@@ -1248,7 +1248,7 @@ async function submitFollowups(
     expect(consume).toHaveBeenCalledTimes(2);
     expect(await submissionStore.read()).toEqual([]);
   };
-  const expectBothDelivered = async () => {
+  const expectBothDelivered = async (resultC = "result C") => {
     const { runtime, consume, submissionStore } = fixture;
     expect(
       runtime.deliverAgentHarnessCompletion.mock.calls.map(([event]) => [
@@ -1257,7 +1257,7 @@ async function submitFollowups(
       ]),
     ).toEqual([
       [followupRunId, "result B"],
-      ["codex-thread:child-thread:turn:turn-c", "result C"],
+      ["codex-thread:child-thread:turn:turn-c", resultC],
     ]);
     expect(consume).toHaveBeenCalledTimes(2);
     expect(await submissionStore.read()).toEqual([]);
@@ -2057,8 +2057,8 @@ it.each(["notification", "history"] as const)(
   },
 );
 
-it.each(["predecessor", "successor", "empty", "interrupted", "paged"] as const)(
-  "applies only a current final reply across promotion (%s)",
+it.each(["predecessor", "successor", "empty", "interrupted", "paged", "paged failure"] as const)(
+  "applies only a current terminal result across promotion (%s)",
   async (during) => {
     const {
       client,
@@ -2081,7 +2081,7 @@ it.each(["predecessor", "successor", "empty", "interrupted", "paged"] as const)(
       await vi.advanceTimersByTimeAsync(4000);
       expect(read.mock.calls.length).toBeGreaterThan(1);
       client.setThreadRead("child-thread", new Error("Worker unloaded"));
-    } else if (during === "paged") {
+    } else if (during === "paged" || during === "paged failure") {
       const headers = createDeferred<void>();
       const requested = vi.fn();
       const items = vi.fn();
@@ -2097,14 +2097,20 @@ it.each(["predecessor", "successor", "empty", "interrupted", "paged"] as const)(
           return {
             data: ["turn-c", "turn-b", "turn-a"].map((id) => ({
               id,
-              status: "completed",
+              ...(id === "turn-c" && during === "paged failure"
+                ? { status: "failed", error: { message: "" } }
+                : { status: "completed" }),
               items: [],
             })),
           };
         }
         if (method === "thread/items/list") {
           items((params as { turnId: string }).turnId);
+          if (during === "paged failure" || (params as { cursor?: string }).cursor) {
+            throw new Error("Worker unloaded");
+          }
           return {
+            nextCursor: "older",
             data: [{ turnId: "turn-c", item: agentMessage("c", "result C", "final_answer") }],
           };
         }
@@ -2155,9 +2161,20 @@ it.each(["predecessor", "successor", "empty", "interrupted", "paged"] as const)(
       expect(readWorkerStatus()).not.toBe("completed");
       await completeTurn(client, "turn-c", "result C");
     }
+    if (during === "paged failure") {
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalledWith(
+        expect.objectContaining({ childSessionKey: "codex-thread:child-thread:turn:turn-c" }),
+      );
+    }
     await vi.advanceTimersByTimeAsync(7_000);
 
-    await expectBothDelivered();
+    await expectBothDelivered(during === "paged failure" ? "Subagent failed." : "result C");
+    if (during === "paged failure") {
+      expect(runtime.deliverAgentHarnessCompletion).toHaveBeenLastCalledWith(
+        expect.objectContaining({ status: "failed" }),
+      );
+    }
     expect(custody.live()).toEqual([]);
   },
 );

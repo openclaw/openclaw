@@ -133,9 +133,20 @@ describe("native child history", () => {
             };
       }
       if (method === "thread/items/list") {
+        if (cursor === "unavailable") {
+          throw new Error("Older item page unavailable");
+        }
         return cursor
-          ? { data: [message("b", "answer"), message("a", "stale")] }
-          : { data: [message("c", "note", "commentary")], nextCursor: "items" };
+          ? { data: [message("b", "answer"), message("a", "stale")], nextCursor: "unavailable" }
+          : {
+              data: [
+                message("f", " ", "final_answer"),
+                message("e", "note", "commentary"),
+                message("d", "partial", "partial_answer"),
+                { turnId: "second", item: { type: "agentMessage", id: "c", text: "legacy" } },
+              ],
+              nextCursor: "items",
+            };
       }
       throw new Error(method);
     });
@@ -350,7 +361,7 @@ describe("native child history", () => {
         if ((params as { cursor?: string }).cursor) {
           throw new Error("missing items");
         }
-        return { data: [message("part", "unverified")], nextCursor: "tail" };
+        return { data: [message("part", "unverified", "partial_answer")], nextCursor: "tail" };
       });
       const recordedCompletion = {
         childThreadId,

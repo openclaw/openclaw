@@ -493,7 +493,16 @@ export async function readHistoryCompletion(
     (turn.status === "completed" || (turn.status === "failed" && !readTurnErrorMessage(turn.error)))
   ) {
     try {
-      detailed = await history.withItems(thread, turn);
+      const items: CodexTurn["items"] = [];
+      for await (const page of history.itemPages(turn.id)) {
+        items.push(...page);
+        // Pages arrive newest first. Older items cannot replace an explicit
+        // final answer, but can still outrank a message without a phase.
+        if (page.some((item) => readAgentReply(item)?.final)) {
+          break;
+        }
+      }
+      detailed = { ...turn, items: items.reverse() };
     } catch (error) {
       if (!options.retryMissingItems) {
         throw error;
@@ -650,28 +659,28 @@ export function readTurnCompletion(
   return undefined;
 }
 
+function readAgentReply(item: unknown) {
+  if (!isJsonObject(item) || normalizeIdentifier(readString(item, "type")) !== "agentmessage") {
+    return undefined;
+  }
+  const text = readString(item, "text")?.trim();
+  const phase = normalizeIdentifier(readString(item, "phase"));
+  const final = phase === "finalanswer";
+  if (!text || (phase && !final)) {
+    return undefined;
+  }
+  return { text, final };
+}
+
 function readLastAgentMessage(turn: CodexTurn | JsonObject): string | undefined {
   const items = Array.isArray(turn.items) ? turn.items : [];
   let legacyResult: string | undefined;
   for (let index = items.length - 1; index >= 0; index -= 1) {
-    const item = items[index];
-    if (!isJsonObject(item)) {
-      continue;
+    const reply = readAgentReply(items[index]);
+    if (reply?.final) {
+      return reply.text;
     }
-    if (normalizeIdentifier(readString(item, "type")) !== "agentmessage") {
-      continue;
-    }
-    const text = readString(item, "text")?.trim();
-    if (!text) {
-      continue;
-    }
-    const phase = normalizeIdentifier(readString(item, "phase"));
-    if (phase === "finalanswer") {
-      return text;
-    }
-    if (!phase) {
-      legacyResult ??= text;
-    }
+    legacyResult ??= reply?.text;
   }
   return legacyResult;
 }
