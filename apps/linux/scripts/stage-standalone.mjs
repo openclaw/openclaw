@@ -77,7 +77,6 @@ function verifyMacosSignature(executable) {
   }
 }
 
-/** Consume the immutable executable/sidecar contract; this never invokes the compiler. */
 export async function stageAotRuntime(work, target, artifact, version) {
   assert.ok(artifact, "Set OPENCLAW_DESKTOP_AOT_ARTIFACT to a prebuilt standalone artifact directory");
   assert.ok(target && ["linux", "darwin"].includes(target.platform), "Desktop AOT supports Linux glibc and macOS arm64");
