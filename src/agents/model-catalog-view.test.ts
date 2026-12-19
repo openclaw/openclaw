@@ -469,6 +469,29 @@ describe("prepared native catalog readiness", () => {
     expect(read(host, "native-test")).toMatchObject({ availability: false });
   });
 
+  it("keeps native readiness when provider config sets canonical thinkingLevels and defaultThinkingLevel", () => {
+    const cfg = providerConfig("custom", {
+      baseUrl: "",
+      models: [
+        {
+          ...model("native-model"),
+          compat: {
+            thinkingLevels: ["low", "medium", "high", "xhigh"],
+            defaultThinkingLevel: "high",
+          },
+        },
+      ],
+    });
+    const read = nativeReader(nativeEntry, {
+      cfg,
+      snapshot: snapshot([nativeEntry]),
+      pluginRegistry: nativeRegistry(() => ({ accountType: "apiKey", authMode: "oauth" })),
+    });
+    expect(read(host, "native-test")).toMatchObject(
+      nativeResult(true, { selectedAuthMode: "oauth" }),
+    );
+  });
+
   it.each([
     { name: "required worker", cfg: { cloudWorkers: { requiredProfile: "worker" } } },
     {
@@ -476,6 +499,13 @@ describe("prepared native catalog readiness", () => {
       cfg: providerConfig("custom", { baseUrl: "https://host.example/v1", models: [] }),
     },
     { name: "request parameters", cfg: { agents: { defaults: { params: { temperature: 0.2 } } } } },
+    {
+      name: "disabled thinkingLevels",
+      cfg: providerConfig("custom", {
+        baseUrl: "",
+        models: [{ ...model("native-model"), compat: { thinkingLevels: ["off"] } }],
+      }),
+    },
   ])("keeps $name under host authentication", ({ cfg, name }) => {
     const read = nativeReader(apiEntry, { cfg });
     expect(read(host, name === "required worker" ? undefined : "native-test")).toEqual(host);

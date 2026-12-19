@@ -2323,6 +2323,8 @@ describe("selectAgentHarness", () => {
                   compat: {
                     supportsReasoningEffort: true,
                     supportedReasoningEfforts: "none,low,medium,high,xhigh,max,ultra".split(","),
+                    thinkingLevels: ["off", "low", "medium", "high", "xhigh"],
+                    defaultThinkingLevel: "high",
                   },
                 },
               ],

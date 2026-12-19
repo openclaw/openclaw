@@ -193,13 +193,16 @@ parameters, timeouts, or payload compatibility switches. It preserves those
 settings instead of silently dropping them. Once a harness starts executing,
 its failures are not replayed through another runtime.
 
-Affirmative `compat.supportsReasoningEffort: true` and a
+Affirmative `compat.supportsReasoningEffort: true`, a
 `compat.supportedReasoningEfforts` list containing only `none`, `minimal`,
-`low`, `medium`, `high`, `xhigh`, `max`, or `ultra`, with at least one effort
-other than `none`, describe native reasoning capabilities; they do not opt an
-otherwise compatible route out of Codex. Disabling reasoning (including a list
-of only `none`), custom effort labels, and other compatibility switches
-remain request behavior. Model-level runtime controls such as `fastMode` and
+`low`, `medium`, `high`, `xhigh`, `max`, `ultra`, or `persistent` (with at
+least one effort other than `none`), a `compat.thinkingLevels` list containing
+only canonical thinking levels (with at least one level other than `off`), and
+a canonical `compat.defaultThinkingLevel` describe native reasoning
+capabilities; they do not opt an otherwise compatible route out of a native
+runtime. Disabling reasoning (including a list of only `none` or `off`), custom
+effort or thinking labels, and other compatibility switches remain request
+behavior. Model-level runtime controls such as `fastMode` and
 `thinking` also preserve native selection when their values are valid.
 
 CLI backend aliases differ from embedded harness ids. Preferred Claude CLI form:
