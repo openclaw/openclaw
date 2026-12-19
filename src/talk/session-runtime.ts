@@ -312,7 +312,7 @@ export function createRealtimeVoiceBridgeSession(
       }
     },
     onError: params.onError,
-    onClose: (reason) => {
+    onClose: (...args) => {
       if (!bridgeRef.current) {
         terminalBeforeBridgeAdoption = true;
       }
@@ -323,7 +323,7 @@ export function createRealtimeVoiceBridgeSession(
         return;
       }
       closeReported = true;
-      params.onClose?.(reason);
+      params.onClose?.(...args);
     },
   };
   const bridge = params.provider.createBridge({
