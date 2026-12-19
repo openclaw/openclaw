@@ -124,7 +124,7 @@ export function preparePublicationWorktreeRead(
     if (!worktree) {
       if (!selection && !workspaceId && !current.entry.worktree?.id) {
         throw new Error(
-          "This conversation has no publication workspace. To publish a committed local checkout, call github_publish with workspacePath set to the checkout's absolute path.",
+          "This conversation has no publication workspace. To publish a committed local checkout from a chat session, call github_publish with workspacePath set to the checkout's absolute path.",
         );
       }
       throw new GitHubPublicationSessionChangedError();
