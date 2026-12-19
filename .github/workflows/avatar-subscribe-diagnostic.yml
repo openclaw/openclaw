@@ -1,0 +1,57 @@
+name: Avatar subscription diagnostic
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+    paths:
+      - .github/workflows/avatar-subscribe-diagnostic.yml
+      - scripts/diagnostics/avatar-subscribe/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: avatar-subscribe-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  replay:
+    if: github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        attempt: [1, 2, 3, 4, 5, 6, 7, 8]
+    name: Hosted shard replay ${{ matrix.attempt }}
+    steps:
+      - name: Checkout original failing revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: d8c456001c10d87403c14768fdef671616f1fcb9
+          persist-credentials: false
+      - name: Checkout only diagnostics from the draft head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: .avatar-probe
+          sparse-checkout: /scripts/diagnostics/avatar-subscribe/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          node-version: "24.22.1"
+          install-bun: "false"
+          cache-mode: restore
+          semantic-checks: "true"
+          vitest-fs-cache: "true"
+          vitest-worker-cache: "true"
+          node-compile-cache: "true"
+      - uses: ./.github/actions/setup-test-bun
+        with:
+          cache-mode: restore
+      - name: Replay original five groups without test retries
+        run: bash .avatar-probe/scripts/diagnostics/avatar-subscribe/replay.sh
