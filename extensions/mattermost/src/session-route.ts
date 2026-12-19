@@ -45,10 +45,12 @@ export function resolveMattermostOutboundSessionRoute(params: ChannelOutboundSes
   }
   const hasExplicitUserKind = resolvedKind === "user" || lower.startsWith("user:");
   const recipientSessionExact = isUser && hasExplicitUserKind && /^[a-z0-9]{26}$/.test(rawId);
+  const providerConfirmedChannel =
+    resolvedKind === "channel" && params.resolvedTarget?.source === "directory";
   const isGroup =
     !isUser &&
     (resolvedKind === "group" ||
-      (resolvedKind !== "channel" &&
+      (!providerConfirmedChannel &&
         (lower.startsWith("group:") ||
           mattermostSessionKeyPeerKind(params.currentSessionKey, rawId) === "group")));
   const kind: "direct" | "group" | "channel" = isUser ? "direct" : isGroup ? "group" : "channel";
