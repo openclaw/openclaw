@@ -117,3 +117,66 @@ it.each([false, true])(
     expect(reload).toHaveBeenLastCalledWith({ sessions: publication, provider: true });
   },
 );
+
+it("lets a visible unfocused window fetch the first overview from a committed publication", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  policy = new UsageRefreshPolicy({
+    isSessionLoading: () => loading,
+    isProviderLoading: () => false,
+    reload,
+    hasUsableReport: () => false,
+  });
+  policy.markSessionsLoaded(null);
+  policy.markProviderLoaded(NOW_MS);
+
+  await policy.request("publication");
+
+  expect(reload).toHaveBeenCalledExactlyOnceWith({ sessions: true, provider: false });
+});
+
+it.each([
+  { name: "hidden", focus: false, visible: false, usable: false },
+  { name: "already usable", focus: false, visible: true, usable: true },
+])(
+  "keeps a committed publication throttled when the window is $name",
+  async ({ focus, visible, usable }) => {
+    vi.spyOn(document, "hasFocus").mockReturnValue(focus);
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue(visible ? "visible" : "hidden");
+    policy = new UsageRefreshPolicy({
+      isSessionLoading: () => loading,
+      isProviderLoading: () => false,
+      reload,
+      hasUsableReport: () => usable,
+    });
+    policy.markSessionsLoaded(NOW_MS);
+    policy.markProviderLoaded(NOW_MS);
+
+    await policy.request("publication");
+    await policy.flushPending();
+
+    expect(reload).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps a queued provider poll behind the focus gate while fetching the first report", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  policy = new UsageRefreshPolicy({
+    isSessionLoading: () => loading,
+    isProviderLoading: () => false,
+    reload,
+    hasUsableReport: () => false,
+  });
+  policy.markSessionsLoaded(null);
+  policy.markProviderLoaded(null);
+  await policy.request("poll");
+  expect(reload).not.toHaveBeenCalled();
+
+  await policy.request("publication");
+  expect(reload).toHaveBeenCalledExactlyOnceWith({ sessions: true, provider: false });
+
+  policy.beginSessionsLoad();
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  await policy.flushPending();
+  expect(reload).toHaveBeenCalledTimes(2);
+  expect(reload).toHaveBeenLastCalledWith({ sessions: false, provider: true });
+});

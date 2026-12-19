@@ -25,6 +25,7 @@ import {
   unpricedCostLabel,
 } from "./metrics.ts";
 import type { UsageInsightStats } from "./metrics.ts";
+import { isUsageAwaitingFirstReport } from "./usage-overview-facts.ts";
 import type { UsageAggregates, UsageProps, UsageSessionEntry, UsageTotals } from "./types.ts";
 
 function SummaryStat(props: {
@@ -483,17 +484,7 @@ export function renderProviderUsage(
 type UsageOverviewData = Pick<UsageProps["data"], "totals" | "sessions" | "costDaily" | "overview">;
 
 export function usageOverview(data: UsageOverviewData, complete: boolean) {
-  const awaitingUsage =
-    !complete &&
-    !data.totals?.totalTokens &&
-    !data.totals?.totalCost &&
-    !data.sessions.some(
-      (session) =>
-        session.usage?.computedAt !== undefined ||
-        session.usage?.totalTokens ||
-        session.usage?.totalCost,
-    ) &&
-    !data.costDaily.some((day) => day.totalTokens || day.totalCost);
+  const awaitingUsage = !complete && isUsageAwaitingFirstReport(data);
   return {
     awaitingUsage,
     hasOverviewData:
