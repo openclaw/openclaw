@@ -91,12 +91,17 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     { tokens: 2_500, pendingImageCount: 0, toolChars: 0, full: true, competing: true },
     { tokens: 3_500, pendingImageCount: 1, toolChars: 0, full: false },
     { tokens: 1_000, pendingImageCount: 0, toolChars: 0, full: false },
+    { tokens: 3_600, pendingImageCount: 0, toolChars: 0, full: true, reserve: 3_000 },
+    { tokens: 3_700, pendingImageCount: 0, toolChars: 0, full: true, trimmed: true },
     { tokens: 3_000, pendingImageCount: 0, toolChars: 5_000, full: false },
   ])(
     "fits handoff results around $pendingImageCount images and $toolChars tool characters in $tokens tokens",
-    async ({ tokens, pendingImageCount, toolChars, full, competing }) => {
+    async ({ tokens, pendingImageCount, toolChars, full, competing, reserve, trimmed }) => {
       const { input, promptState } = createFixture({ pendingImageCount });
-      const { activeSession } = input.prepared.sessionRuntime.agentSession;
+      const { activeSession, settingsManager } = input.prepared.sessionRuntime.agentSession;
+      if (reserve) {
+        vi.spyOn(settingsManager, "getCompactionReserveTokens").mockReturnValue(reserve);
+      }
       const goal = { role: "user" as const, content: "Check staging only.", timestamp: 1 };
       const receipt = {
         role: "toolResult" as const,
@@ -122,10 +127,20 @@ describe("runEmbeddedAttemptPromptPhase", () => {
           tools: [{ name: "read", description: "x".repeat(toolChars), parameters: {} }],
         });
       }
+      const later = {
+        ...receipt,
+        toolCallId: "later",
+        content: [{ type: "text" as const, text: "y".repeat(14_000) }],
+      };
+      const projected = [...activeSession.messages];
+      if (trimmed) {
+        activeSession.agent.state.messages.push(later);
+        projected.push({ ...later, content: [{ type: "text", text: "trimmed" }] });
+      }
       mocks.preparePromptContext.mockReturnValue({
         ...mocks.preparePromptContext(),
         contextTokenBudget: tokens,
-        hookMessagesForCurrentPrompt: activeSession.messages,
+        hookMessagesForCurrentPrompt: projected,
         projectHistoryForCurrentPrompt: (messages: typeof activeSession.messages) => messages,
       });
       await runEmbeddedAttemptPromptPhase(input, promptState);
@@ -134,6 +149,7 @@ describe("runEmbeddedAttemptPromptPhase", () => {
         goal,
         ...(competing ? [olderStub] : []),
         full ? receipt : stub,
+        ...(trimmed ? [later] : []),
       ]);
     },
   );

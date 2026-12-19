@@ -1,5 +1,6 @@
 import { resolveMaxTokensParam } from "@openclaw/ai/transports";
 import { scheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
+import { resolveEffectiveCompactionReserveTokens } from "../../agent-compaction-constants.js";
 import {
   mergeAgentRunAttemptTerminal,
   projectAgentRunAttemptTerminal,
@@ -12,6 +13,7 @@ import {
   runBeforeAgentRunGate,
 } from "../../harness/before-agent-run.js";
 import { resolvePendingRuntimeContextReplay } from "../../internal-runtime-context.js";
+import type { AgentMessage } from "../../runtime/index.js";
 import type { CompactionRequestBudget } from "../../sessions/compaction/preparation.types.js";
 import {
   createCompactionRequestBudget,
@@ -411,46 +413,58 @@ export async function runEmbeddedAttemptPromptPhase(
           : undefined,
       );
       const { explicitChatFork, handoffStubs } = preparedStreamRuntime.history;
-      if (explicitChatFork || handoffStubs) {
-        const projected = promptContext.projectHistoryForCurrentPrompt(activeSession.messages);
-        let history = activeSession.messages;
-        if (handoffStubs) {
-          const available =
-            compactionRequestBudget.contextWindow - compactionRequestBudget.reserveTokens;
-          if (estimateCompactedRequestTokens(projected, compactionRequestBudget) > available) {
-            const compact = history.map((message) => handoffStubs.get(message) ?? message);
-            const cost = estimateCompactedRequestTokens(
-              promptContext.projectHistoryForCurrentPrompt(compact),
-              compactionRequestBudget,
-            );
-            let remaining = Math.floor((available - cost) / SAFETY_MARGIN);
-            for (let index = history.length - 1; index >= 0; index--) {
-              const full = history[index]!;
-              const stub = compact[index]!;
-              if (stub === full) {
-                continue;
-              }
-              const extra = estimateMessageTokenPressure(full) - estimateMessageTokenPressure(stub);
-              if (extra <= remaining) {
-                compact[index] = full;
-                remaining -= extra;
-              }
+      if (handoffStubs) {
+        const available =
+          compactionRequestBudget.contextWindow -
+          resolveEffectiveCompactionReserveTokens({
+            contextTokenBudget: compactionRequestBudget.contextWindow,
+            reserveTokens,
+          });
+        const projected = promptContext.hookMessagesForCurrentPrompt;
+        const budget = {
+          ...compactionRequestBudget,
+          pendingTokens:
+            compactionRequestBudget.pendingTokens -
+            (compactionRequestBudget.pendingQueuedContextTokens ?? 0),
+        };
+        if (estimateCompactedRequestTokens(projected, budget) > available) {
+          const compact = projected.map((message) => handoffStubs.get(message) ?? message);
+          const cost = estimateCompactedRequestTokens(compact, budget);
+          let remaining = Math.floor((available - cost) / SAFETY_MARGIN);
+          const replacements = new Map<AgentMessage, AgentMessage>();
+          for (let index = projected.length - 1; index >= 0; index--) {
+            const full = projected[index]!;
+            const stub = compact[index]!;
+            if (stub === full) {
+              continue;
             }
-            history = compact;
+            const extra = estimateMessageTokenPressure(full) - estimateMessageTokenPressure(stub);
+            if (extra <= remaining) {
+              compact[index] = full;
+              remaining -= extra;
+            } else {
+              replacements.set(full, stub);
+            }
           }
-        } else {
-          history = boundForkWorkingContext(
-            history,
-            compactionRequestBudget,
-            Math.min(
-              attempt.model.maxTokens,
-              resolveMaxTokensParam(effectiveExtraParams) ?? attempt.model.maxTokens,
-            ),
-            projected,
-          );
+          if (replacements.size) {
+            activeSession.agent.state.messages = activeSession.messages.map(
+              (message) => replacements.get(message) ?? message,
+            );
+            promptContext.hookMessagesForCurrentPrompt = compact;
+          }
         }
+      } else if (explicitChatFork) {
+        const history = boundForkWorkingContext(
+          activeSession.messages,
+          compactionRequestBudget,
+          Math.min(
+            attempt.model.maxTokens,
+            resolveMaxTokensParam(effectiveExtraParams) ?? attempt.model.maxTokens,
+          ),
+          promptContext.projectHistoryForCurrentPrompt(activeSession.messages),
+        );
         if (history !== activeSession.messages) {
-          forkHistoryBounded = Boolean(explicitChatFork);
+          forkHistoryBounded = true;
           activeSession.agent.state.messages = history;
           sessionRuntimeState.prePromptMessageCount = history.length;
           promptContext.hookMessagesForCurrentPrompt = promptContext.projectHistoryForCurrentPrompt(
