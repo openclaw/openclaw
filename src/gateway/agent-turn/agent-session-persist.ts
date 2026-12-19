@@ -14,6 +14,7 @@ import { composeSessionSourceAssertion } from "../../config/sessions/session-sou
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { chatRef } from "../../sessions/chat-ref.js";
 import { resolveSendPolicy } from "../../sessions/send-policy.js";
 import { withSessionControllerSource } from "../../sessions/session-controller.context.js";
 import type { SessionControllerInput } from "../../sessions/session-controller.contracts.js";
@@ -273,26 +274,17 @@ export async function persistAgentSessionPhase(
           afterEntryMutation: ({ nextEntry }) => params.onSessionCommitted?.(nextEntry),
         });
         persisted = reset.nextEntry;
-        if (persisted?.sessionId) {
+        if (persisted) {
           commitGuard.onSessionResetCommitted?.(
-            {
-              ...(reset.previousEntry?.sessionId
-                ? {
-                    previous: {
-                      sessionId: reset.previousEntry.sessionId,
-                      lifecycleRevision: reset.previousEntry.lifecycleRevision,
-                    },
-                  }
-                : {}),
-              current: {
-                sessionId: persisted.sessionId,
-                lifecycleRevision: persisted.lifecycleRevision,
-              },
-            },
+            chatRef({
+              agentId: params.sessionAgentId,
+              storePath: params.storePath,
+              sessionKey: params.canonicalSessionKey,
+            }),
             persisted,
           );
-          // The reset moved this session's revision; a constraint on another session id still fails.
-          if (params.expectedSession?.sessionId === persisted.sessionId) {
+          // The reset moved this chat's revision; a constraint on another session id still fails.
+          if (params.expectedSession) {
             params.expectedSession.lifecycleRevision = persisted.lifecycleRevision ?? null;
           }
         }

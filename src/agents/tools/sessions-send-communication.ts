@@ -518,18 +518,12 @@ export async function prepareSessionsSendCommunication(params: {
       endpoints = [...source, ...target];
       bindings = endpoints.map(communicationEndpointBinding);
     };
-    assertCurrent.onSessionResetCommitted = (transition, entry) => {
+    assertCurrent.onSessionResetCommitted = (chat, entry) => {
       const previous = target[0]!;
-      const expected = previous.entry;
-      // A reset in place keeps the session id; only a reset of the admitted incarnation advances it.
-      if (
-        !expected ||
-        entry.sessionId !== transition.current.sessionId ||
-        entry.lifecycleRevision !== transition.current.lifecycleRevision ||
-        entry.sessionId !== expected.sessionId ||
-        transition.previous?.sessionId !== expected.sessionId ||
-        transition.previous.lifecycleRevision !== expected.lifecycleRevision
-      ) {
+      // A reset keeps the chat's key; only a reset of the admitted chat advances its target.
+      // The chat names its store scope and the endpoint its physical store, so the agent and
+      // key address the chat, as they do for the change notices above.
+      if (chat.sessionKey !== previous.sessionKey || chat.agentId !== previous.agentId) {
         throw new Error("Reset no longer names the admitted communication target.");
       }
       const previousBinding = communicationEndpointBinding(previous);
@@ -595,8 +589,8 @@ export async function prepareSessionsSendCommunication(params: {
           throw new Error("Approved communication input changed before admission.");
         }
       };
-      assertAdmission.onSessionResetCommitted = (transition, entry) =>
-        assertCurrent.onSessionResetCommitted?.(transition, entry);
+      assertAdmission.onSessionResetCommitted = (chat, entry) =>
+        assertCurrent.onSessionResetCommitted?.(chat, entry);
       const dispatch = () =>
         params.callGateway<T>(
           bindInProcessSubagentResume(
