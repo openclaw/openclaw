@@ -494,6 +494,71 @@ describe("config.patch hash-free ui.prefs LWW", () => {
   });
 });
 
+describe("config.patch nested array replacement", () => {
+  const modelsPath = "models.providers.custom.models";
+  const inputPath = `${modelsPath}[].input`;
+  const m1 = modelDefinition("m1", { input: ["text"] });
+  const m2 = modelDefinition("m2");
+  const raw = modelsPatch([m1, m2]);
+
+  beforeEach(() => {
+    storedConfig = configFor("custom", "https://example.invalid", {
+      models: [modelDefinition("m1", { input: ["text", "image"] }), m2],
+    });
+  });
+
+  it("allows shrinking input when replacing models with the same IDs", async () => {
+    const { respond } = await invokeConfigPatch({
+      raw,
+      baseHash: storedHash,
+      replacePaths: [modelsPath],
+    });
+
+    expectSuccess(respond);
+    expect(storedConfig.models?.providers?.custom?.models).toEqual([m1, m2]);
+  });
+
+  it("rejects shrinking input without replacement intent", async () => {
+    const { respond } = await invokeConfigPatch({ raw, baseHash: storedHash });
+
+    expectFailure(respond, expect.stringContaining(inputPath));
+    expect(configWriteMocks.commitGatewayConfigWrite).not.toHaveBeenCalled();
+  });
+
+  it("reports only the unconfirmed sidebar removal when replacing models", async () => {
+    storedConfig.ui = { prefs: { sidebarEntries: ["route:usage", "route:tasks"] } };
+    const { respond } = await invokeConfigPatch({
+      raw: { ...raw, ui: { prefs: { sidebarEntries: ["route:usage"] } } },
+      baseHash: storedHash,
+      replacePaths: [modelsPath],
+    });
+
+    expectFailure(respond, expect.stringContaining("ui.prefs.sidebarEntries"));
+    expectFailure(respond, expect.not.stringContaining(inputPath));
+    expect(configWriteMocks.commitGatewayConfigWrite).not.toHaveBeenCalled();
+  });
+
+  it("allows replacing input by ID while protecting siblings from array deletion", async () => {
+    const replacePaths = [inputPath];
+    const { respond } = await invokeConfigPatch({
+      raw: modelsPatch([m1]),
+      baseHash: storedHash,
+      replacePaths,
+    });
+
+    expectSuccess(respond);
+    expect(storedConfig.models?.providers?.custom?.models).toEqual([m1, m2]);
+
+    const deletion = await invokeConfigPatch({
+      raw: { models: { providers: { custom: { models: null } } } },
+      baseHash: storedHash,
+      replacePaths,
+    });
+    expectFailure(deletion.respond, expect.stringContaining(`${modelsPath}.`));
+    expect(configWriteMocks.commitGatewayConfigWrite).toHaveBeenCalledOnce();
+  });
+});
+
 it.each([false, true])(
   "requires explicit replacement of duplicate model IDs (replace=%s)",
   async (replace) => {
