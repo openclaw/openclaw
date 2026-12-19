@@ -20,7 +20,7 @@ const OPENAI_HTTP_RESPONSE_MAX_BYTES = 256 * 1024;
 const DEFAULT_OPENAI_AUDIO_CYCLES = 1;
 const MAX_OPENAI_AUDIO_CYCLES = 10;
 const OPENAI_AUDIO_CHUNK_BYTES = 960;
-const OPENAI_AUDIO_CHUNK_DELAY_MS = 5;
+const OPENAI_PCM_BYTES_PER_MS = (24_000 * 2) / 1_000;
 const OPENAI_AUDIO_ROUNDTRIP_TIMEOUT_MS = 60_000;
 const OPENAI_AUDIO_TRAILING_SILENCE_MS = 750;
 const OPENAI_BROWSER_SPEECH_MIN_RMS = 10 ** (-50 / 20);
@@ -39,6 +39,7 @@ type SmokeResult = {
   name: string;
   ok: boolean;
   details?: Record<string, unknown>;
+  audioFailure?: string;
 };
 
 type TimeoutOptions<T> = {
@@ -155,8 +156,9 @@ async function withTimeout<T>(options: TimeoutOptions<T>): Promise<T> {
 }
 
 function printResult(result: SmokeResult): void {
+  const failure = result.audioFailure ? ` audioFailure=${result.audioFailure}` : "";
   console.log(
-    `${result.name}: ${result.ok ? "ok" : "failed"}`,
+    `${result.name}: ${result.ok ? "ok" : "failed"}${failure}`,
     redactJsonValueForDevToolLog(result.details ?? {}),
   );
 }
@@ -192,7 +194,7 @@ async function sendPcmAudioInChunks(
   options: { chunkBytes?: number; delayMs?: number } = {},
 ): Promise<number> {
   const chunkBytes = options.chunkBytes ?? OPENAI_AUDIO_CHUNK_BYTES;
-  const delayMs = options.delayMs ?? OPENAI_AUDIO_CHUNK_DELAY_MS;
+  const delayMs = options.delayMs ?? chunkBytes / OPENAI_PCM_BYTES_PER_MS;
   if (!Number.isSafeInteger(chunkBytes) || chunkBytes < 1) {
     throw new Error(`PCM audio chunk size must be a positive integer; got ${chunkBytes}`);
   }
@@ -374,6 +376,7 @@ async function smokeOpenAIBackendBridge(apiKey: string): Promise<SmokeResult> {
 
 async function smokeOpenAIAudioRoundtrip(apiKey: string, cycleCount: number): Promise<SmokeResult> {
   const cycles: Array<Record<string, unknown>> = [];
+  let audioFailure = "synthesis";
   try {
     const [
       { buildOpenAIRealtimeVoiceProvider },
@@ -410,6 +413,7 @@ async function smokeOpenAIAudioRoundtrip(apiKey: string, cycleCount: number): Pr
     const inputAudio = Buffer.concat([synthesized.audioBuffer, Buffer.alloc(trailingSilenceBytes)]);
 
     for (let cycle = 1; cycle <= cycleCount; cycle += 1) {
+      audioFailure = "connect";
       const provider = buildOpenAIRealtimeVoiceProvider();
       const events: string[] = [];
       const finalUserTranscripts: string[] = [];
@@ -443,6 +447,7 @@ async function smokeOpenAIAudioRoundtrip(apiKey: string, cycleCount: number): Pr
           prefixPaddingMs: 300,
         },
         audioFormat: REALTIME_VOICE_AUDIO_FORMAT_PCM16_24KHZ,
+        language: "en",
         instructions:
           "Follow the speaker's request exactly. Reply briefly and do not add commentary.",
         onAudio: (audio) => {
@@ -473,6 +478,11 @@ async function smokeOpenAIAudioRoundtrip(apiKey: string, cycleCount: number): Pr
             maybeResolveRoundtrip();
           }
         },
+        onResponseDone: ({ status }) => {
+          if (status !== "completed") {
+            resolveRoundtrip?.(new Error(`OpenAI audio response ${status}`));
+          }
+        },
         onError: (error) => resolveRoundtrip?.(error),
         onClose: (reason) => {
           if (!closed && reason === "error") {
@@ -491,11 +501,24 @@ async function smokeOpenAIAudioRoundtrip(apiKey: string, cycleCount: number): Pr
           run: () => roundtrip,
         });
         void boundedRoundtrip.catch(() => undefined);
+        audioFailure = "send";
         chunksSent = await sendPcmAudioInChunks(bridge, inputAudio);
-        const roundtripError = await boundedRoundtrip;
+        audioFailure = "response";
+        const roundtripError = await boundedRoundtrip.catch((error: unknown) => {
+          if (responseDone) {
+            audioFailure =
+              outputAudioBytes <= 512
+                ? "output-audio"
+                : !transcriptIncludesMarker(finalUserTranscripts, "glacier")
+                  ? "input-marker"
+                  : "output-marker";
+          }
+          throw error;
+        });
         if (roundtripError) {
           throw roundtripError;
         }
+        audioFailure = "close";
       } catch (error) {
         resolveRoundtrip?.(error instanceof Error ? error : new Error(String(error)));
         throw error;
@@ -515,8 +538,8 @@ async function smokeOpenAIAudioRoundtrip(apiKey: string, cycleCount: number): Pr
         inputAudioBytes: inputAudio.byteLength,
         chunksSent,
         outputAudioBytes,
-        userTranscript: finalUserTranscripts.join(" "),
-        assistantTranscript: finalAssistantTranscripts.join(" "),
+        userMarker: transcriptIncludesMarker(finalUserTranscripts, "glacier"),
+        assistantMarker: transcriptIncludesMarker(finalAssistantTranscripts, "glacier"),
         responseDone,
         lateAudioBytes,
         events,
@@ -531,14 +554,14 @@ async function smokeOpenAIAudioRoundtrip(apiKey: string, cycleCount: number): Pr
         cycles,
       },
     };
-  } catch (error) {
+  } catch {
     return {
       name: "openai-backend-audio-roundtrip",
       ok: false,
+      audioFailure,
       details: {
         model: OPENAI_REALTIME_MODEL,
         completedCycles: cycles.length,
-        error: shortError(error),
       },
     };
   }
