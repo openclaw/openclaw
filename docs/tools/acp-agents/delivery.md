@@ -81,15 +81,15 @@ work. The delivery path depends on that shape.
     settings.
 
     While a delegated task or caller owns completion, OpenClaw skips the
-    A2A follow-up to avoid returning the same result twice. Persistent ACP
-    children retain their delegated completion path. After a completed run-mode
-    ACP child receives a new follow-up from its parent, a one-way completion
-    returns the result to the parent without a parent/child echo loop.
-    Accepted `sessions_send` results report target admission separately
+    A2A follow-up to avoid returning the same result twice. When a parent sends
+    a new follow-up to its own ACP child, either a completed run-mode child or a
+    persistent `mode: "session"` child, a one-way completion returns the result
+    to the parent without a parent/child echo loop, also when `timeoutSeconds`
+    is `0`. Accepted `sessions_send` results report target admission separately
     from announcement delivery: `targetDisposition` is `queued` or `steered`,
-    while `delivery.status` is `pending` or `skipped`. A follow-up to a completed
-    run-mode child reports `delivery.status="pending"` until its reply is returned;
-    `skipped` applies when another completion owner is already responsible.
+    while `delivery.status` is `pending` or `skipped`. Such a follow-up reports
+    `delivery.status="pending"` until its reply is returned; `skipped` applies
+    when another completion owner is already responsible.
 
   </Accordion>
   <Accordion title="Resume an existing session">
