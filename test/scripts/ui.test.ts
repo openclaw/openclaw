@@ -25,11 +25,7 @@ import { isPidDefinitelyDead } from "../../src/shared/pid-alive.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { normalizeControlUiBuildInfo } from "../../ui/src/build-info-normalizers.ts";
 import { createFixtureLifetime } from "../helpers/fixture-lifetime.js";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../helpers/fixture-receipts.js";
+import { fixtureReceiptClientSource, useFixtureReceipts } from "../helpers/fixture-receipts.js";
 import { withinTest } from "../helpers/promise.js";
 import { runQaGatewayFixture } from "../helpers/qa-gateway-cleanup.js";
 import { runNodeScript } from "../helpers/run-node-script.js";
@@ -47,13 +43,7 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
     cleanup();
   }),
 );
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 
 let uiFixtureSources: string[] | undefined;
 function copyUiFixture(root: string, extra: string[] = []): void {
@@ -244,7 +234,7 @@ function fixtureReadyBeforeExit(
       throw error;
     }
   });
-  return Promise.race([receipts.waitFor(file, "ready"), settled]);
+  return Promise.race([getReceipts().waitFor(file, "ready"), settled]);
 }
 
 async function withUiProcessCleanup(
@@ -750,7 +740,7 @@ require("node:module").syncBuiltinESMExports();
         "setInterval(() => { if (fs.existsSync(process.env.RELEASE_FILE)) process.exit(0); }, 20);";
       const descendantSource = [
         "import fs from 'node:fs';",
-        fixtureReceiptClientSource(receipts.endpoint),
+        fixtureReceiptClientSource(getReceipts().endpoint),
         "process.on('SIGTERM', () => {});",
         "fs.writeFileSync(process.env.DESCENDANT_PID_FILE, String(process.pid));",
         "sendReceipt(process.env.DESCENDANT_PID_FILE, 'ready');",
@@ -772,7 +762,7 @@ require("node:module").syncBuiltinESMExports();
         [
           "import { spawn } from 'node:child_process';",
           "import fs from 'node:fs';",
-          ...(descendant ? [] : [fixtureReceiptClientSource(receipts.endpoint)]),
+          ...(descendant ? [] : [fixtureReceiptClientSource(getReceipts().endpoint)]),
           ...handlerLines,
           "fs.writeFileSync(process.env.RUNNER_PID_FILE, String(process.pid));",
           ...(descendant

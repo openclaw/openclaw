@@ -23,11 +23,7 @@ import {
 import { isPidAlive } from "../../src/shared/pid-alive.js";
 import { withEnv, withEnvAsync } from "../../src/test-utils/env.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../helpers/fixture-receipts.js";
+import { fixtureReceiptClientSource, useFixtureReceipts } from "../helpers/fixture-receipts.js";
 import { startProcessWatchdogFixture } from "../helpers/process-watchdog.js";
 import { awaitGateBeforeSettlement, createDeferred, withinTest } from "../helpers/promise.js";
 import { runQaGatewayFixture } from "../helpers/qa-gateway-cleanup.js";
@@ -47,13 +43,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 
 const { createTempDir } = createScriptTestHarness();
 const posixIt = process.platform === "win32" ? it.skip : it;
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 const joinedTestBodies = new WeakMap<TestContext, Promise<unknown>>();
 function runJoinedManagedTest(context: TestContext, body: () => Promise<void>) {
   const run = Promise.resolve().then(() => {
@@ -119,7 +109,7 @@ fs.renameSync(pidPath + ".tmp", pidPath);
 
 async function fixturePidBeforeSettlement(file: string, operation: PromiseLike<unknown>) {
   await Promise.race([
-    receipts.waitFor(file, "ready"),
+    getReceipts().waitFor(file, "ready"),
     Promise.resolve(operation).then(
       () => {
         if (!fs.existsSync(file)) {
@@ -301,7 +291,7 @@ assertFixtureProcessGroupStopped(pgid);
         "leaf.mjs",
         `
 import fs from "node:fs";
-${fixtureReceiptClientSource(receipts.endpoint)}
+${fixtureReceiptClientSource(getReceipts().endpoint)}
 process.on("SIGTERM", () => {});
 setInterval(() => {}, 1_000);
 fs.writeFileSync(process.argv[2], String(process.pid));
@@ -931,7 +921,7 @@ if (mode === "waiter") {
         `
 import { spawn } from "node:child_process";
 import fs from "node:fs";
-${fixtureReceiptClientSource(receipts.endpoint)}
+${fixtureReceiptClientSource(getReceipts().endpoint)}
 
 process.on("SIGTERM", () => fs.writeFileSync(process.argv[4], "SIGTERM\\n"));
 setInterval(() => {}, 1_000);
@@ -1305,7 +1295,7 @@ try {
       const failPath = path.join(dir, "fail");
       const leaf = `
 import fs from 'node:fs';
-${fixtureReceiptClientSource(receipts.endpoint)}
+${fixtureReceiptClientSource(getReceipts().endpoint)}
 process.on('SIGTERM', () => {});
 setInterval(() => {}, 1000);
 process.once('disconnect', () => {
@@ -1666,7 +1656,7 @@ child.once("message", () => ${typeof exit === "string" ? `process.kill(process.p
         `
 	import { spawn } from "node:child_process";
 	import fs from "node:fs";
-${fixtureReceiptClientSource(receipts.endpoint)}
+${fixtureReceiptClientSource(getReceipts().endpoint)}
 
 	const descendant = spawn(process.execPath, [
 	  "-e",

@@ -23,11 +23,7 @@ import {
 import { parseArgs, runCase } from "../../scripts/profile-extension-memory.mts";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { killPidIfAlive } from "../../src/test-utils/process-tree.js";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../helpers/fixture-receipts.js";
+import { fixtureReceiptClientSource, useFixtureReceipts } from "../helpers/fixture-receipts.js";
 import { isProcessAlive } from "../helpers/process-wait.js";
 import { awaitGateBeforeSettlement, createDeferred, withinTest } from "../helpers/promise.js";
 import { runQaGatewayFixture } from "../helpers/qa-gateway-cleanup.js";
@@ -37,13 +33,7 @@ const TSX_PRELOAD = pathToFileURL(path.resolve("scripts/tsx.mjs")).href;
 const SOURCE_TSCONFIG_PATH = path.resolve("tsconfig.json");
 const testNodeExecPath = resolveTestNodeExecPath();
 
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 
 function readDescendantPid(file: string): number {
   const pid = Number(readFileSync(file, "utf8"));
@@ -1164,7 +1154,7 @@ describe("scripts/profile-extension-memory", () => {
           writeFileSync(hookPath, "", "utf8");
           const descendantScript = [
             "import { renameSync, writeFileSync } from 'node:fs';",
-            fixtureReceiptClientSource(receipts.endpoint),
+            fixtureReceiptClientSource(getReceipts().endpoint),
             "process.on('SIGTERM', () => {});",
             "setInterval(() => {}, 1000);",
             `const pidPath = ${JSON.stringify(descendantPidPath)};`,
@@ -1214,7 +1204,7 @@ describe("scripts/profile-extension-memory", () => {
           await withinTest(once(runner, "spawn"), signal);
           await withinTest(
             Promise.race([
-              receipts.waitFor(descendantPidPath, "ready"),
+              getReceipts().waitFor(descendantPidPath, "ready"),
               runnerClosed.then(() => {
                 if (!existsSync(descendantPidPath)) {
                   throw new Error(`timeout waiting for pid in ${descendantPidPath}`);

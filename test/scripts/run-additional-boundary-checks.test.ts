@@ -14,11 +14,7 @@ import {
   runSingleCheck,
   selectChecksForShard,
 } from "../../scripts/run-additional-boundary-checks.mts";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../helpers/fixture-receipts.js";
+import { fixtureReceiptClientSource, useFixtureReceipts } from "../helpers/fixture-receipts.js";
 import { startProcessWatchdogFixture } from "../helpers/process-watchdog.js";
 import { awaitGateBeforeSettlement, withinTest } from "../helpers/promise.js";
 import { runQaGatewayFixture } from "../helpers/qa-gateway-cleanup.js";
@@ -28,13 +24,7 @@ import {
   waitForProcessObservation,
 } from "./run-process.test-support.js";
 
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 
 function runCli(...args: string[]) {
   return spawnSync(
@@ -82,7 +72,7 @@ function isProcessZombie(pid: number): boolean {
 
 const waitForReady = (file: string, operation: PromiseLike<unknown>) =>
   fixtureReadyBeforeSettlement(
-    receipts,
+    getReceipts(),
     file,
     operation,
     () => fs.existsSync(file) && fs.readFileSync(file, "utf8").length > 0,
@@ -91,7 +81,7 @@ const waitForReady = (file: string, operation: PromiseLike<unknown>) =>
 function descendantScript(exitOnTerm = false) {
   const child = [
     "import fs from 'node:fs';",
-    fixtureReceiptClientSource(receipts.endpoint),
+    fixtureReceiptClientSource(getReceipts().endpoint),
     "process.on('SIGTERM', () => {});",
     "setInterval(() => {}, 1000);",
     "const file = process.env.OPENCLAW_TEST_CHILD_PID;",
