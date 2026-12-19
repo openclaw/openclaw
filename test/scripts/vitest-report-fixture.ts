@@ -330,8 +330,10 @@ ${index === 0 ? "test('alpha/two',()=>expect(2).toBe(2));" : "test.skip('beta/sk
     }
     if (mode === "empty-selection") {
       targets = [];
+      write(path.join(root, ".gitignore"), "*\n");
       for (const gitArgs of [
         ["init", "--quiet"],
+        ["add", "--force", ".gitignore"],
         [
           "-c",
           "user.name=Fixture",
