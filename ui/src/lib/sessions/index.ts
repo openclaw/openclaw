@@ -29,7 +29,6 @@ import {
   isSessionListInvalidation,
 } from "./session-list-query.ts";
 import { createSessionMutations } from "./session-mutations.ts";
-import { optimisticSessionRowFields } from "./session-pending-rows.ts";
 import { createSessionPermissionProjection } from "./session-permission-projection.ts";
 import { createSessionReconciliation } from "./session-reconciliation.ts";
 import { sessionRetryDelayMs } from "./session-retry.ts";
@@ -246,6 +245,7 @@ export function createSessionCapability(
   const permissions = createSessionPermissionProjection(gateway, () => roster);
 
   const roster = createSessionRosterRefresh({
+    initialRosterVisible: cacheOptions.initialRosterVisible,
     background,
     connection,
     snapshot: () => gateway.snapshot,
@@ -272,13 +272,7 @@ export function createSessionCapability(
       const projected = permissions.reconcileList(admitted, revision, agentId);
       roster.observations.inherit(projected, admitted);
       for (const row of admitted?.sessions ?? []) {
-        mutations.observePendingFields(
-          row,
-          row.rowMode
-            ? optimisticSessionRowFields.filter((field) => Object.hasOwn(row, field))
-            : optimisticSessionRowFields,
-          agentId,
-        );
+        mutations.observePendingFields(row, agentId);
       }
       return projected;
     },
@@ -516,26 +510,20 @@ export function createSessionCapability(
         return;
       }
       void sessionEventSubscription.ensure(scope);
-      const refresh = () =>
-        roster
-          .bootstrap(
-            {
-              ...roster.lastOptions(),
-              agentId: agentSelection.state.selectedId ?? undefined,
-            },
-            canonicalListScopeKey === presentationScope.key,
-          )
-          .then(() => {
-            if (connection.isCurrent(scope)) {
-              void roster.refreshManagedLists();
-            }
-          })
-          .catch(() => undefined);
-      if (pendingReconnectReply(scope.client)) {
-        void background(roster, refresh);
-      } else {
-        void refresh();
-      }
+      void roster
+        .bootstrap(
+          {
+            ...roster.lastOptions(),
+            agentId: agentSelection.state.selectedId ?? undefined,
+          },
+          canonicalListScopeKey === presentationScope.key && !pendingReconnectReply(scope.client),
+        )
+        .then(() => {
+          if (connection.isCurrent(scope)) {
+            void roster.refreshManagedLists();
+          }
+        })
+        .catch(() => undefined);
     }
   });
 
@@ -669,10 +657,19 @@ export function createSessionCapability(
     list: roster.list,
     observeList: roster.observeList,
     listSnapshot: roster.listSnapshot,
-    subscribeList: (scope, listener) =>
-      roster.isPrimaryList(scope)
-        ? registerListener(listeners, () => listener(roster.listSnapshot(scope)))
-        : roster.subscribeList(scope, listener),
+    setNavigationRosterVisible: roster.setNavigationRosterVisible,
+    subscribeList: (scope, listener) => {
+      if (!roster.isPrimaryList(scope)) {
+        return roster.subscribeList(scope, listener);
+      }
+      const notify = () => listener(roster.listSnapshot(scope));
+      const stop = registerListener(listeners, notify);
+      roster.setPrimaryDemand(notify, true);
+      return () => {
+        stop();
+        roster.setPrimaryDemand(notify, false);
+      };
+    },
     refreshList: roster.refreshList,
     wakeList: roster.wakeList,
     reconcile,

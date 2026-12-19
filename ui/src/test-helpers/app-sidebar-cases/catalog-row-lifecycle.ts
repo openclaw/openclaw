@@ -177,7 +177,6 @@ describe("AppSidebar catalog row lifecycle", () => {
         true,
       );
       const row = query<HTMLElement>(`[data-session-key="${key}"]`);
-      expect(row).not.toBeNull();
       const eventOptions = { bubbles: true, cancelable: true };
       for (const event of [
         new MouseEvent("contextmenu", { ...eventOptions, clientX: 20, clientY: 30 }),

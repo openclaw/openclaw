@@ -15,56 +15,85 @@ import { modelPicker, runtimeModel } from "./chat-runtime-fixtures.test-support.
 const suite = createChatFlowE2eSuite();
 
 suite.define(() => {
-  it("gives a queued message priority until its own answer, not just its acknowledgment", async () => {
-    await suite.withPage({ viewport: { width: 412, height: 860 } }, async ({ page }) => {
-      const prompt = "Check the train schedule.";
-      const reply = "The train leaves at noon.";
-      const gateway = await installMockGateway(page, {
-        sessionKey: "agent:main:main",
-        sessions: [{ key: "agent:main:main", sessionId: "train" }],
-        historyMessages: [{ role: "assistant", content: "Ready to check." }],
+  it.each([412, 1280])(
+    "gives a queued message priority until its own answer, not just its acknowledgment (%d px)",
+    async (width) => {
+      await suite.withPage({ viewport: { width, height: 860 } }, async ({ page }) => {
+        const mobile = width === 412;
+        const roster = {
+          rowMode: "sidebar",
+          source: "sidebar",
+          agentId: "main",
+          includeLastMessage: true,
+        };
+        const prompt = "Check the train schedule.";
+        const reply = "The train leaves at noon.";
+        const gateway = await installMockGateway(page, {
+          sessionKey: "agent:main:main",
+          sessions: [
+            { key: "agent:main:main", sessionId: "train" },
+            { key: "agent:main:platform", sessionId: "platform", label: "Platform changes" },
+          ],
+          historyMessages: [{ role: "assistant", content: "Ready to check." }],
+        });
+        const reads = async () =>
+          Promise.all(
+            ["models.list", "models.authStatus", "talk.catalog", "sessions.list"].map(
+              async (method) => (await gateway.getRequests(method)).length,
+            ),
+          );
+        await page.goto(suite.server.baseUrl + "chat");
+        await page.locator(".chat-group.assistant").getByText("Ready to check.").waitFor();
+        await gateway.waitForRequest("models.list");
+        if (mobile) {
+          expect(await gateway.getRequests("sessions.list", roster)).toHaveLength(0);
+        } else {
+          await gateway.waitForRequest("sessions.list", { match: roster });
+        }
+        await page.locator(".agent-chat__composer-combobox textarea").fill(prompt);
+        await gateway.setOnline(false);
+        await waitForControlUiGatewayReconnecting(page);
+        await exactButton(page, "Send message").click();
+        await page.getByText("Waiting for reconnect", { exact: true }).first().waitFor();
+        const before = await reads();
+        const rosterBefore = (await gateway.getRequests("sessions.list", roster)).length;
+        const subscriptions = (await gateway.getRequests("sessions.messages.subscribe")).length;
+        await gateway.deferNext("chat.send");
+        await gateway.setOnline(true);
+        const sent = requireRecord((await gateway.waitForRequest("chat.send")).params);
+        const runId = requireString(sent.idempotencyKey, "queued send identity");
+        expect(sent.message).toBe(prompt);
+        await gateway.waitForRequest("sessions.messages.subscribe", { after: subscriptions });
+        expect(await reads()).toEqual(before);
+        await gateway.resolveDeferred("chat.send", { status: "started", runId });
+        await gateway.emitChatFinal({ runId: "other-turn", text: "Another train." });
+        await gateway.emitGatewayEvent("chat", {
+          runId,
+          sessionKey: "agent:main:main",
+          state: "delta",
+          message: { role: "assistant", content: "Checking departure times" },
+        });
+        await page.getByText("Checking departure times", { exact: true }).first().waitFor();
+        expect(await reads()).toEqual(before);
+        if (mobile) {
+          expect(await gateway.getRequests("sessions.list", roster)).toHaveLength(0);
+          await exactButton(page, "Expand sidebar").click();
+          const drawer = page.getByRole("dialog", { name: "Navigation", exact: true });
+          await drawer.locator('[data-session-key="agent:main:platform"]').first().waitFor();
+          expect(await gateway.getRequests("sessions.list", roster)).toHaveLength(1);
+          expect(await gateway.getRequests("models.list")).toHaveLength(before[0]!);
+          await page.locator(".shell-nav-backdrop").click({ position: { x: 388, y: 420 } });
+          await drawer.waitFor({ state: "hidden" });
+        }
+        await gateway.emitChatFinal({ runId, text: reply });
+        await expectBrowser(page.locator(".chat-group.assistant").getByText(reply)).toBeVisible();
+        await gateway.waitForRequest("models.list", { after: before[0] });
+        await gateway.waitForRequest("sessions.list", { match: roster, after: rosterBefore });
+        expect(await gateway.getRequests("sessions.list", roster)).toHaveLength(rosterBefore + 1);
+        expect(await gateway.getRequests("chat.send")).toHaveLength(1);
       });
-      const reads = async () =>
-        Promise.all(
-          ["models.list", "models.authStatus", "talk.catalog", "sessions.list"].map(
-            async (method) => (await gateway.getRequests(method)).length,
-          ),
-        );
-      await page.goto(suite.server.baseUrl + "chat");
-      await page.locator(".chat-group.assistant").getByText("Ready to check.").waitFor();
-      await gateway.waitForRequest("models.list");
-      await gateway.waitForRequest("sessions.list");
-      await page.locator(".agent-chat__composer-combobox textarea").fill(prompt);
-      await gateway.setOnline(false);
-      await waitForControlUiGatewayReconnecting(page);
-      await exactButton(page, "Send message").click();
-      await page.getByText("Waiting for reconnect", { exact: true }).first().waitFor();
-      const before = await reads();
-      const subscriptions = (await gateway.getRequests("sessions.messages.subscribe")).length;
-      await gateway.deferNext("chat.send");
-      await gateway.setOnline(true);
-      const sent = requireRecord((await gateway.waitForRequest("chat.send")).params);
-      const runId = requireString(sent.idempotencyKey, "queued send identity");
-      expect(sent.message).toBe(prompt);
-      await gateway.waitForRequest("sessions.messages.subscribe", { after: subscriptions });
-      expect(await reads()).toEqual(before);
-      await gateway.resolveDeferred("chat.send", { status: "started", runId });
-      await gateway.emitChatFinal({ runId: "other-turn", text: "Another train." });
-      await gateway.emitGatewayEvent("chat", {
-        runId,
-        sessionKey: "agent:main:main",
-        state: "delta",
-        message: { role: "assistant", content: "Checking departure times" },
-      });
-      await page.getByText("Checking departure times", { exact: true }).first().waitFor();
-      expect(await reads()).toEqual(before);
-      await gateway.emitChatFinal({ runId, text: reply });
-      await expectBrowser(page.locator(".chat-group.assistant").getByText(reply)).toBeVisible();
-      await gateway.waitForRequest("models.list", { after: before[0] });
-      await gateway.waitForRequest("sessions.list", { after: before[3] });
-      expect(await gateway.getRequests("chat.send")).toHaveLength(1);
-    });
-  });
+    },
+  );
 
   it.each([true, false])(
     "keeps an accepted turn stoppable and serves a requested model while automatic reads wait (session Stop: %s)",

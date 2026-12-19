@@ -1,6 +1,7 @@
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
 import type { ApplicationConfigCapability } from "./config.ts";
 import type { ApplicationGateway } from "./gateway.ts";
+import { ignoreOptionalImportFailure } from "./stale-chunk-reload.ts";
 
 /** Relay method registered by the diagnostics-otel plugin. */
 export const BROWSER_TELEMETRY_EXPORT_METHOD = "diagnostics.otel.controlUi.export";
@@ -35,6 +36,24 @@ export function startBrowserTelemetryWhenEnabled(
     }
     stopTelemetry?.();
   };
+  const start = async (sampleRate: number) => {
+    try {
+      const { startBrowserTelemetry } = await import("./browser-telemetry.runtime.ts");
+      if (!stopped) {
+        stopTelemetry = startBrowserTelemetry({
+          gateway,
+          basePath,
+          sampleRate,
+          appVersion: config.current.serverVersion,
+          onTracingOff: stop,
+        });
+      }
+    } catch (error) {
+      ignoreOptionalImportFailure(error);
+      stop();
+      console.warn("[telemetry] Control UI tracing failed to start:", error);
+    }
+  };
   const check = () => {
     if (stopped) {
       return;
@@ -63,23 +82,7 @@ export function startBrowserTelemetryWhenEnabled(
     }
     revision = gateway.connectionRevision;
     started = true;
-    void import("./browser-telemetry.runtime.ts").then(
-      ({ startBrowserTelemetry }) => {
-        if (!stopped) {
-          stopTelemetry = startBrowserTelemetry({
-            gateway,
-            basePath,
-            sampleRate: telemetry.sampleRate,
-            appVersion: config.current.serverVersion,
-            onTracingOff: stop,
-          });
-        }
-      },
-      (error: unknown) => {
-        // Telemetry is optional; the Control UI keeps working without it.
-        console.warn("[telemetry] Control UI tracing failed to load:", error);
-      },
-    );
+    void start(telemetry.sampleRate);
   };
   unsubscribe.push(gateway.subscribe(check), config.subscribe(check));
   check();

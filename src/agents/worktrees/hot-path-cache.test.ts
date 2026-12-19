@@ -5,10 +5,7 @@ import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js"
 import * as commandRunner from "../../process/exec.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import { withWorktreeGitConfig } from "./checkout-git-config.js";
-import {
-  readCachedWorktreeAutoSetupMerge,
-  resolveWorktreeCheckoutKey,
-} from "./checkout-policy-key.js";
+import { resolveWorktreeCheckoutKey } from "./checkout-policy-key.js";
 import { readWorktreeGitInventory } from "./service-preparation.js";
 import { git, useManagedWorktreeTestRepository } from "./service.test-support.js";
 
@@ -33,9 +30,7 @@ describe("worktree hot-path caching and O(1) inventory", () => {
     const repoA = await createRepo(tempDirs.make("openclaw-hot-path-a-"));
     const repoB = await createRepo(tempDirs.make("openclaw-hot-path-b-"));
     await git(repoA, "config", "core.autocrlf", "false");
-    await git(repoA, "config", "branch.autoSetupMerge", "always");
     await git(repoB, "config", "core.autocrlf", "true");
-    await git(repoB, "config", "branch.autoSetupMerge", "false");
 
     const commitA = await git(repoA, "rev-parse", "HEAD");
     const commitB = await git(repoB, "rev-parse", "HEAD");
@@ -83,19 +78,44 @@ describe("worktree hot-path caching and O(1) inventory", () => {
     expect(configCallsA).toBe(1);
     expect(configCallsB).toBe(1);
 
-    expect(await readCachedWorktreeAutoSetupMerge(commonA, false)).toBe("always");
-    expect(await readCachedWorktreeAutoSetupMerge(commonB, false)).toBe("false");
-
     await git(repoA, "config", "core.autocrlf", "true");
-    await git(repoA, "config", "branch.autoSetupMerge", "simple");
 
-    expect(await readCachedWorktreeAutoSetupMerge(commonA, false)).toBeUndefined();
     const keyA3 = await resolveKey(repoA, commonA, commitA, () => configCallsA++);
     expect(keyA3).toBeTruthy();
     expect(keyA3).not.toBe(keyA1);
     expect(configCallsA).toBe(2);
     expect(configCallsB).toBe(1);
-    expect(await readCachedWorktreeAutoSetupMerge(commonA, false)).toBe("simple");
+  });
+
+  it("shares the filter check for a commit but declines snapshots when a tracked file starts using it", async () => {
+    const repo = await createRepo(tempDirs.make("openclaw-hot-path-filter-"));
+    await git(repo, "config", "filter.lfs.required", "false");
+    await fs.mkdir(path.join(repo, "assets"));
+    await fs.writeFile(path.join(repo, "assets/.gitattributes"), "*.bin filter=lfs\n");
+    await git(repo, "add", "assets");
+    await git(repo, "commit", "-m", "track binary assets");
+    const unused = await git(repo, "rev-parse", "HEAD");
+    await fs.writeFile(path.join(repo, "assets/file.bin"), "content");
+    await git(repo, "add", "assets");
+    await git(repo, "commit", "-m", "add filtered file");
+    const active = await git(repo, "rev-parse", "HEAD");
+    const commands = vi.spyOn(commandRunner, "runCommandWithTimeout");
+    await withWorktreeGitConfig(repo, false, {}, async (policy) => {
+      const resolve = (commit: string) =>
+        resolveWorktreeCheckoutKey({
+          destination: repo,
+          commonDir: path.join(repo, ".git"),
+          commit,
+          git: policy,
+          gitOptions: {},
+        });
+      const [first, concurrent] = await Promise.all([resolve(unused), resolve(unused)]);
+      expect(first).toBeTruthy();
+      expect(concurrent).toBe(first);
+      expect(await resolve(active)).toBeUndefined();
+      expect(await resolve(unused)).toBe(first);
+      expect(commands.mock.calls.filter(([argv]) => argv.includes("ls-files"))).toHaveLength(2);
+    });
   });
 
   it("checks branch existence with O(1) show-ref without for-each-ref and memoizes lookups", async () => {
@@ -124,7 +144,7 @@ describe("worktree hot-path caching and O(1) inventory", () => {
     expect(await fs.stat(path.join(repo, ".git"))).toBeTruthy();
   });
 
-  it("bypasses checkout policy cache when include.path is configured and never returns cached autoSetupMerge for sourceOnly", async () => {
+  it("bypasses checkout policy cache when include.path is configured", async () => {
     const repo = await createRepo(tempDirs.make("openclaw-hot-path-include-"));
     const included = path.join(path.dirname(repo), "extra.gitconfig");
     await fs.writeFile(included, "[core]\n\tautocrlf = false\n");
@@ -149,6 +169,5 @@ describe("worktree hot-path caching and O(1) inventory", () => {
     expect(keyBefore).toBeTruthy();
     expect(keyAfter).toBeTruthy();
     expect(keyAfter).not.toBe(keyBefore);
-    expect(await readCachedWorktreeAutoSetupMerge(commonDir, true)).toBeUndefined();
   });
 });
