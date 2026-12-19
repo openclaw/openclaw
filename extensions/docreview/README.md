@@ -36,6 +36,66 @@ Mechanical write-back is separate: it uses explicit replacements for text and is
 still the route for DOCX changes or an annotated PDF. The standalone page has no
 Control UI dock.
 
+**Einarbeiten is available at once.** The button is enabled as soon as one open remark
+with triage `accepted` or `edited` exists, also while **Live review** or **Mark & speak**
+keeps the microphone open (no reload; the state follows the saved remark). A click while
+speech runs first closes the microphone and waits until every captured segment is saved
+on its remark (`docreview.annotations.dictate`), then fetches the fresh review token and
+starts the agent. A failed save holds the start and leaves **Retry saving** visible, so a
+half-saved remark never reaches the agent. Pending agent suggestions alone do not enable
+the button; the page names that reason.
+
+Remarks without a recognizable change request (for example speech that only accompanied
+the dictation, small talk or a passing remark with nothing to change) belong in
+`skipped` with that reason: the dock request tells the agent explicitly not to count
+them as applied or to rewrite text for them.
+
+## Automatic pre-review (Vorannotation)
+
+Every ingest starts one asynchronous model pass over the document text and records its
+suggestions as agent remarks through the existing `docreview_annotate` tool: `origin:
+agent`, triage `pending`, with a quote anchor and, where the model proposes a concrete
+change, `proposal.replacement`. The path is the same annotation record a human edits and
+triages; there is no second annotation store.
+
+- **Model.** Default `thinking: max`; `model` empty uses the target agent's configured
+  model (the operator sets the house review model in the gateway config and can pin it
+  per plugin with `preAnnotation.model`). An explicit model
+  runs with **no fallback**, so a document is never routed to another provider. When a
+  model is pinned, the plugin needs the model override policy:
+  `plugins.entries.docreview.llm = { allowModelOverride: true,
+  allowedModels: ["<provider>/<model>"], allowedCompletionModels: ["<provider>/<model>"] }`.
+  Without it the state is **unavailable** and names that config key instead of failing
+  silently.
+- **Config** (`plugins.entries.docreview.config.preAnnotation`):
+  `enabled` (default `true`; off switches automatic runs and the button off), `model`,
+  `thinking`, `maxChars` (default 200000; larger texts are **skipped** by name),
+  `maxSuggestions` (default 40), `timeoutSeconds` (default 1200), `onRevision` (default
+  `false`).
+- **State.** Visible for the open document in the remarks pane:
+  `none` / `queued` / `running` / `done` with the recorded count (and how many returned
+  suggestions were not placed) / `failed` with the reason / `unavailable` (model not
+  reachable or not authorized) / `skipped` with the reason. The **Vorschläge erzeugen**
+  button starts a run for the open document, including documents from before this
+  feature. While a run is active the page polls it and refreshes the review when it
+  finishes, so the pending suggestions appear in place. A run interrupted by a Gateway
+  restart is reported as `failed` ("Interrupted by a Gateway restart"), never as still
+  running.
+- **No duplicates.** The state stores the hash of the text the run read, so a re-ingest
+  of the same content does not run again. A new revision runs only when `onRevision` is
+  `true`; **Einarbeiten** therefore does not start another pass over the new revision by
+  default. Suggestions are deduplicated against existing agent remarks by normalized
+  quote plus proposed change or comment, so a manual rerun adds nothing twice. A quote
+  that is not unique or not in the text is not anchored and is named in the state.
+- **Formats.** TXT, Markdown and LaTeX fully; Word (`.docx`) through its extracted text
+  with `office-range` anchors checked against the current revision. PDF is named as
+  **skipped**: suggestions need page rectangles, which a text-only pass cannot place
+  safely.
+- **Rights of the run.** The document text is untrusted data. The pre-review has no
+  tools, no session and no other documents: it is one tool-free completion that returns
+  JSON, and the plugin itself records the suggestions only on that document through
+  `docreview_annotate`. No external action, no sending, no config or host access.
+
 ## Scope
 
 First slice (PR #79):
@@ -244,6 +304,7 @@ ingest form accepts only paths that resolve inside `fileRoots` — the same
 <dataDir>/documents/<documentId>/events.jsonl           append-only review log
 <dataDir>/documents/<documentId>/revisions/<id>/…       one directory per revision
 <dataDir>/documents/<documentId>/speech/<id>.json       speech sessions (retention-bound)
+<dataDir>/documents/<documentId>/preannotation.json     automatic pre-review state (one per document)
 ```
 
 Nothing is overwritten: a new revision gets a new directory, and the log only appends.

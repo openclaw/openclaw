@@ -10,7 +10,10 @@
   "activation": {
     "onStartup": true
   },
-  "uiCapabilities": ["page", "navigation"],
+  "uiCapabilities": [
+    "page",
+    "navigation"
+  ],
   "contracts": {
     "tools": [
       "docreview_list",
@@ -71,6 +74,59 @@
       "preAnnotationRequired": {
         "type": "boolean",
         "description": "When true, a review whose document has no agent pre-annotation is reported as not prepared."
+      },
+      "preAnnotation": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Automatic pre-review after each ingest: one model pass records pending agent suggestions through docreview_annotate. The model gets the document text as data and no tools.",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "default": true,
+            "description": "Run the automatic pre-review after each ingest and allow the Generate suggestions button. Off switches pre-review off."
+          },
+          "model": {
+            "type": "string",
+            "description": "Provider/model ref for the pre-review. Empty uses the target agent's configured model (the operator sets this in the gateway config). The run never falls back to another model. When set, it needs plugins.entries.docreview.llm (allowModelOverride, allowedModels, allowedCompletionModels)."
+          },
+          "thinking": {
+            "type": "string",
+            "enum": [
+              "off",
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "default": "max",
+            "description": "Requested reasoning effort, normalized by the host for the model."
+          },
+          "maxChars": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 200000,
+            "description": "Documents with more characters of text are not sent; the review names the limit."
+          },
+          "maxSuggestions": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 40,
+            "description": "Most suggestions recorded per run."
+          },
+          "timeoutSeconds": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1200,
+            "description": "Deadline for one model pass."
+          },
+          "onRevision": {
+            "type": "boolean",
+            "default": false,
+            "description": "Also pre-review a new revision (re-ingest or Einarbeiten). Off by default: applying remarks does not start another pass over the new revision."
+          }
+        }
       }
     }
   },
@@ -90,6 +146,10 @@
     "preAnnotationRequired": {
       "label": "Require Agent Pre-Annotation",
       "help": "Report a review as not prepared until the agent has pre-annotated the document."
+    },
+    "preAnnotation": {
+      "label": "Automatic Pre-Review",
+      "help": "Model (empty = the agent's configured model), size limit and switch for suggestions created after an ingest. Default thinking: max."
     }
   },
   "recommendedPrompts": [

@@ -18,6 +18,9 @@ export function mountReviewEditor(
   let loadingList = false;
   let refreshList = false;
   let writing = false;
+  // Shown while speech is being saved before "Einarbeiten" starts the agent.
+  let revising = "";
+  let prePoll = null;
   const active = () => !signal.aborted && !listeners.signal.aborted;
   const el = (id) => root.querySelector("#" + id);
   const slot = (name) => root.querySelector('[data-slot="' + name + '"]');
@@ -72,6 +75,8 @@ export function mountReviewEditor(
     verdictChoice: null,
     editingId: null,
     statusTimer: null,
+    // Last pre-review state of the open document (docreview.preannotation.status).
+    preannotation: null,
   };
   // The rendered pages of the open PDF. Images load as pages scroll into view and
   // never outlive the document they were requested for.
@@ -387,6 +392,9 @@ export function mountReviewEditor(
     }
     generation++;
     stopWaiting();
+    stopPrePoll();
+    state.preannotation = null;
+    revising = "";
     writing = false;
     stopSpeech();
     state.documentId = id;
@@ -477,6 +485,7 @@ export function mountReviewEditor(
       if (after) {
         after();
       }
+      void loadPreannotation(true);
     } catch (error) {
       if (active() && reviewRequest === request) {
         setReviewFailure(errorMessage(error));
@@ -787,6 +796,8 @@ export function mountReviewEditor(
       "No remarks yet. Select text in the document and add one.",
     );
     decorateLive();
+    // The first saved remark enables "Einarbeiten" at once, with no reload.
+    updateRevisionControls();
   }
 
   function buildRemarkCard(annotation) {
@@ -1192,6 +1203,169 @@ export function mountReviewEditor(
     );
   }
 
+  // ---- Automatic pre-review ------------------------------------------------
+  // The state belongs to the document. It is polled while a run is active, and a
+  // finished run refreshes the review so its pending suggestions appear in place.
+
+  function stopPrePoll() {
+    if (prePoll) {
+      window.clearTimeout(prePoll);
+      prePoll = null;
+    }
+  }
+
+  function preannotationText(entry) {
+    if (!entry || !entry.status) {
+      return "";
+    }
+    if (entry.enabled === false) {
+      return "Automatic suggestions are off in the plugin config.";
+    }
+    const model = entry.model || "the configured agent model";
+    switch (entry.status) {
+      case "none":
+        return "No automatic suggestions yet.";
+      case "queued":
+        return "Suggestions are queued\u2026";
+      case "running":
+        return "Suggestions are running with " + model + "\u2026";
+      case "done": {
+        const placed = typeof entry.count === "number" ? entry.count : 0;
+        const rest = entry.dropped > 0 ? " \u00b7 " + entry.dropped + " not placed" : "";
+        return "Suggestions ready: " + placed + rest;
+      }
+      case "failed":
+        return "Suggestions failed: " + (entry.reason || "unknown error");
+      case "unavailable":
+        return "Suggestions unavailable: " + (entry.reason || model + " not reachable");
+      case "skipped":
+        return "Suggestions skipped: " + (entry.reason || "not possible for this file");
+      default:
+        return "";
+    }
+  }
+
+  function renderPreannotation() {
+    const box = slot("preannotation");
+    if (!box) {
+      return;
+    }
+    const supported = typeof client.preAnnotationStatus === "function";
+    show(box, Boolean(state.review) && supported);
+    if (!state.review || !supported) {
+      return;
+    }
+    const entry = state.preannotation;
+    const text = preannotationText(entry);
+    const node = slot("preannotation-state");
+    node.textContent = text;
+    node.title = Array.isArray(entry?.droppedReasons) ? entry.droppedReasons.join("\n") : "";
+    const button = el("preannotate");
+    const busy = Boolean(entry) && ["queued", "running"].includes(entry.status);
+    const off = Boolean(entry) && entry.enabled === false;
+    const reason = !canWrite
+      ? "Requires write access."
+      : off
+        ? "Automatic suggestions are off in the plugin config."
+        : busy
+          ? "Suggestions are already being generated."
+          : !entry
+            ? "Loading the suggestion state\u2026"
+            : "";
+    button.disabled = Boolean(reason) || writing || Boolean(waiting);
+    button.title =
+      reason ||
+      "Generate pending suggestions for this document with " +
+        ((entry && entry.model) || "the configured model");
+  }
+
+  async function loadPreannotation(follow) {
+    const documentId = state.documentId;
+    if (!documentId || !active() || typeof client.preAnnotationStatus !== "function") {
+      return;
+    }
+    try {
+      const next = await client.preAnnotationStatus(documentId);
+      if (!active() || state.documentId !== documentId) {
+        return;
+      }
+      const before = state.preannotation;
+      state.preannotation = next && next.status ? next : { status: "none" };
+      renderPreannotation();
+      if (["queued", "running"].includes(state.preannotation.status)) {
+        watchPreannotation();
+        return;
+      }
+      if (follow && before && ["queued", "running"].includes(before.status) && state.review) {
+        if (state.preannotation.status === "done") {
+          status("Suggestions ready: " + (state.preannotation.count ?? 0) + ".");
+        }
+        refreshReview();
+      }
+    } catch {
+      if (!active() || state.documentId !== documentId) {
+        return;
+      }
+      if (!state.preannotation) {
+        // Nothing loaded yet: name the failure and keep the button usable instead of
+        // leaving a dead "Loading the suggestion state…".
+        state.preannotation = {
+          status: "failed",
+          enabled: true,
+          reason: "The suggestion state could not be loaded.",
+        };
+        renderPreannotation();
+        return;
+      }
+      if (follow) {
+        watchPreannotation();
+      }
+    }
+  }
+
+  function watchPreannotation() {
+    stopPrePoll();
+    const entry = state.preannotation;
+    const documentId = state.documentId;
+    if (!entry || !["queued", "running"].includes(entry.status) || !active()) {
+      return;
+    }
+    prePoll = window.setTimeout(function () {
+      prePoll = null;
+      if (!active() || state.documentId !== documentId) {
+        return;
+      }
+      void loadPreannotation(true);
+    }, 2000);
+  }
+
+  function generateSuggestions() {
+    if (!state.review || !canWrite || writing || !active()) {
+      return;
+    }
+    const documentId = state.documentId;
+    const error = slot("writeback-error");
+    error.textContent = "";
+    void write(
+      () => client.requestPreAnnotation(documentId),
+      (next) => {
+        if (state.documentId !== documentId) {
+          return;
+        }
+        state.preannotation = next && next.status ? next : { status: "queued" };
+        renderPreannotation();
+        watchPreannotation();
+        status("Generating suggestions\u2026");
+      },
+      (reason) => {
+        if (state.documentId !== documentId) {
+          return;
+        }
+        error.textContent = "Suggestions could not start: " + reason;
+      },
+    );
+  }
+
   function updateRevisionControls() {
     const review = state.review;
     const origin = review?.origin;
@@ -1206,8 +1380,6 @@ export function mountReviewEditor(
       reason = "Word and PDF: use Write back revision for an annotated copy.";
     } else if (waiting) {
       reason = "Waiting for a revision. See the dock for progress.";
-    } else if (live.mode !== "manual" || live.phase !== "idle" || live.open.size) {
-      reason = "Stop speech and finish saving remarks first.";
     } else if (
       !review.annotations.some(
         (entry) => isOpen(entry) && ["accepted", "edited"].includes(entry.triage),
@@ -1216,10 +1388,12 @@ export function mountReviewEditor(
       reason = "No open accepted or edited remarks.";
     }
     const button = el("revise");
+    // Available during live review and Mark & speak too; a click settles the speech first.
     button.disabled = Boolean(reason) || writing;
     button.title = reason || "Apply remarks in a new revision with " + origin.agentId;
     slot("agent-note").textContent = [
       origin && "Agent: " + origin.agentId + (origin.fallback ? " (fallback)" : ""),
+      revising,
       reason,
     ]
       .filter(Boolean)
@@ -1273,6 +1447,35 @@ export function mountReviewEditor(
     job.timer = window.setTimeout(check, 1500);
   }
 
+  // Closes the microphone and waits until every spoken segment is saved on its remark.
+  // A failed save holds the start: nothing half-saved goes into the agent's remark list.
+  async function settleSpeech() {
+    if (!speech) {
+      return;
+    }
+    if (live.mode !== "manual" || live.phase !== "idle" || live.open.size) {
+      revising = "Saving speech before applying remarks\u2026";
+      status("Saving speech before applying remarks\u2026");
+      updateRevisionControls();
+    }
+    stopSpeech();
+    await speech.stop();
+    const deadline = Date.now() + 30_000;
+    while (active() && (live.open.size || live.phase === "saving")) {
+      if (live.blocked.size) {
+        throw new Error(
+          "What you said could not be saved. Use Retry in the live bar before applying remarks.",
+        );
+      }
+      if (Date.now() >= deadline) {
+        throw new Error("The speech is still being saved. Wait a moment and retry.");
+      }
+      await new Promise(function (resolve) {
+        window.setTimeout(resolve, 100);
+      });
+    }
+  }
+
   function startRevision() {
     if (el("revise").disabled) {
       return;
@@ -1281,11 +1484,18 @@ export function mountReviewEditor(
     const current = () => active() && state.review === review;
     const error = slot("writeback-error");
     error.textContent = "";
+    let started = false;
     void write(
       async () => {
+        await settleSpeech();
+        if (!current()) {
+          revising = "";
+          return;
+        }
         // Speech saves update cards in place. Fetch their new review token before dispatch.
         const snapshot = review.speechChanged ? await client.review(review.document.id) : review;
         if (!current()) {
+          revising = "";
           return;
         }
         if (
@@ -1295,14 +1505,18 @@ export function mountReviewEditor(
         ) {
           throw new Error("Review changed. Refresh before starting.");
         }
-        return client.startRevision(snapshot, current);
+        started = (await client.startRevision(snapshot, current)) === true;
+        revising = "";
+        updateRevisionControls();
       },
-      (started) => {
+      () => {
         if (started && current()) {
           watchRevision(review);
         }
       },
       (reason) => {
+        revising = "";
+        renderLive();
         error.textContent = reason + " Check the dock before retrying.";
       },
     );
@@ -1863,6 +2077,7 @@ export function mountReviewEditor(
           control.getAttribute("aria-pressed") === "true");
     }
     renderLive();
+    renderPreannotation();
   }
 
   let activeInfo = null;
@@ -1976,6 +2191,7 @@ export function mountReviewEditor(
     on(el("annotate"), "click", annotate);
     on(el("writeback"), "click", writeBack);
     on(el("revise"), "click", startRevision);
+    on(el("preannotate"), "click", generateSuggestions);
     on(el("stop-waiting"), "click", () => {
       stopWaiting();
       updateControls();
@@ -2002,7 +2218,7 @@ export function mountReviewEditor(
     each(root.querySelectorAll("[data-action]"), function (button) {
       on(button, "click", function () {
         if (button.dataset.action === "documents-retry") {
-          loadDocuments();
+          void loadDocuments();
         }
         if (
           button.dataset.action === "review-retry" ||
@@ -2010,7 +2226,7 @@ export function mountReviewEditor(
           button.dataset.action === "verdict-retry"
         ) {
           if (state.documentId) {
-            loadReview(state.documentId);
+            void loadReview(state.documentId);
           }
         }
       });
@@ -2046,6 +2262,7 @@ export function mountReviewEditor(
     },
     dispose() {
       stopWaiting();
+      stopPrePoll();
       speech?.dispose();
       disposePages();
       listeners.abort();

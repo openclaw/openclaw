@@ -168,6 +168,8 @@ async function setup(options: { word?: boolean } = {}) {
   };
   const failing = new Set<string>();
   const calls: { method: string; params: Record<string, unknown> }[] = [];
+  // Captured agent requests, with the remarks that were stored when chat.send arrived.
+  const chatSent: { params: Record<string, unknown>; annotations: unknown[] }[] = [];
   const request = vi.fn(async (method: string, params: Record<string, unknown> = {}) => {
     calls.push({ method, params });
     const handler = handlers.get(method);
@@ -197,6 +199,11 @@ async function setup(options: { word?: boolean } = {}) {
           audio: { inputEncoding: "g711_ulaw", inputSampleRateHz: 8000 },
         };
       }
+      case "chat.send":
+        chatSent.push({ params, annotations: await service.listAnnotations(documentId) });
+        return {};
+      case "sessions.describe":
+        return { session: null };
       case "talk.session.appendAudio":
         relay.audio.set(id, (relay.audio.get(id) ?? 0) + atob(String(params.audioBase64)).length);
         return {};
@@ -231,9 +238,12 @@ async function setup(options: { word?: boolean } = {}) {
   const dom = new JSDOM("<main></main>", { url: "http://127.0.0.1/" });
   const microphone = installMicrophone(dom.window);
   const registerPage = vi.fn((_page: ControlUiPage) => () => {});
+  const openSession = vi.fn();
   const host = {
     signal: new AbortController().signal,
     connection: { canWrite: true },
+    dock: { openSession },
+    sessions: { create: vi.fn(async () => "agent:main:new") },
     request,
     onEvent: (event: string, listener: (payload: unknown) => void) => {
       if (event === "talk.event") {
@@ -313,6 +323,8 @@ async function setup(options: { word?: boolean } = {}) {
     otherId,
     failNext: (method: string) => failing.add(method),
     relay,
+    chatSent,
+    openSession,
     emit,
     query,
     select,
@@ -452,6 +464,8 @@ it("mark & speak opens the microphone on a selection, saves after a pause and st
     await vi.waitFor(() => expect(ui.state()).toBe("Armed: select text, then speak"));
     expect(ui.released()).toBe(true);
   }
+  // A saved remark enables Einarbeiten while Mark & speak stays armed.
+  expect((ui.query("#revise") as HTMLButtonElement).disabled).toBe(false);
   expect(await annotationAt(ui, FIRST.start)).toMatchObject({
     body: "Cut this.",
     via: "dictation",
@@ -462,6 +476,79 @@ it("mark & speak opens the microphone on a selection, saves after a pause and st
   });
   ui.click("#mark-toggle");
   expect(ui.state()).toBe("Microphone off");
+});
+
+it("enables Einarbeiten during live speech and saves the open segment before sending the agent", async () => {
+  const ui = await setup();
+  await ui.ready();
+  expect((ui.query("#revise") as HTMLButtonElement).disabled).toBe(true);
+  ui.click("#live-toggle");
+  await vi.waitFor(() => expect(ui.state()).toBe("Listening"));
+
+  ui.relay.heard.push("Overall the tone is fine.");
+  ui.speak();
+  await vi.waitFor(() => expect(ui.relay.audio.get("talk-0")).toBeGreaterThan(0));
+  ui.pause();
+  await vi.waitFor(() =>
+    expect(ui.cards()).toEqual([["General note", "Overall the tone is fine."]]),
+  );
+  // Still listening: the first saved remark is enough, no reload.
+  expect(ui.state()).toBe("Listening");
+  expect((ui.query("#revise") as HTMLButtonElement).disabled).toBe(false);
+  expect(ui.query("#revise").title).not.toContain("Stop speech");
+
+  ui.select(FIRST);
+  await vi.waitFor(async () => expect(await annotationAt(ui, FIRST.start)).toBeDefined());
+  ui.relay.heard.push("The second sentence should change.");
+  ui.speak();
+  await vi.waitFor(() => expect(ui.relay.created).toHaveLength(2));
+  expect(ui.dictated()).toHaveLength(1);
+
+  // The microphone is still open with an unfinished segment when Einarbeiten is clicked.
+  ui.click("#revise");
+  await vi.waitFor(() => expect(ui.chatSent).toHaveLength(1));
+  expect(ui.released()).toBe(true);
+  expect(ui.state()).toBe("Microphone off");
+  expect((await annotationAt(ui, FIRST.start))?.body).toBe("The second sentence should change.");
+  const sent = chatSentOf(ui);
+  const bodies = sent.map((entry) => (entry as { body?: string }).body);
+  expect(bodies).toContain("Overall the tone is fine.");
+  expect(bodies).toContain("The second sentence should change.");
+  // The open segment was stored before the agent request left.
+  expect(
+    ui.dictated().filter((call) => call.text === "The second sentence should change."),
+  ).toHaveLength(1);
+  expect(ui.openSession).toHaveBeenCalledOnce();
+  expect(ui.chatSent[0]!.params.message).toEqual(expect.stringContaining("docreview_revise"));
+});
+
+function chatSentOf(ui: Awaited<ReturnType<typeof setup>>) {
+  return ui.chatSent[0]!.annotations as { body?: string }[];
+}
+
+it("does not start Einarbeiten when speech could not be saved and keeps the retry visible", async () => {
+  const ui = await setup();
+  await ui.ready();
+  ui.click("#live-toggle");
+  await vi.waitFor(() => expect(ui.state()).toBe("Listening"));
+  ui.relay.heard.push("This first remark saves.");
+  ui.speak();
+  await vi.waitFor(() => expect(ui.relay.audio.get("talk-0")).toBeGreaterThan(0));
+  ui.pause();
+  await vi.waitFor(() => expect(ui.cards()).toHaveLength(1));
+
+  ui.select(FIRST);
+  await vi.waitFor(async () => expect(await annotationAt(ui, FIRST.start)).toBeDefined());
+  ui.relay.heard.push("This one fails to save.");
+  ui.speak();
+  await vi.waitFor(() => expect(ui.relay.created).toHaveLength(2));
+  ui.failNext("docreview.annotations.dictate");
+  ui.click("#revise");
+  await vi.waitFor(() =>
+    expect(ui.query('[data-slot="writeback-error"]').textContent).toContain("could not be saved"),
+  );
+  expect(ui.chatSent).toHaveLength(0);
+  expect(ui.query("#live-retry").hidden).toBe(false);
 });
 
 it("names a blocked microphone and a refused transcription session and releases the microphone", async () => {

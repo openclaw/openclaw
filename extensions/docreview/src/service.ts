@@ -1,5 +1,5 @@
 import { validateOutcomes, type AgentRevision } from "./agent-revision.js";
-import { DEFAULT_AUTHOR, type DocReviewConfig } from "./config.js";
+import { DEFAULT_AUTHOR, DEFAULT_PRE_ANNOTATION, type DocReviewConfig } from "./config.js";
 import {
   countByTriage,
   createAnnotation,
@@ -48,6 +48,12 @@ import { sha256Hex } from "./hash.js";
 import { decodeText, resolveWithinRoots, sniffFormat, type DocumentFormat } from "./ingress.js";
 import { asNonEmptyString } from "./json.js";
 import {
+  PreAnnotator,
+  type PreAnnotationCompletion,
+  type PreAnnotationSource,
+  type PreAnnotationState,
+} from "./preannotation.js";
+import {
   DocReviewStore,
   reviewOrigin,
   type DocumentRecord,
@@ -56,6 +62,7 @@ import {
   type DocumentSourceKind,
   type IngestOrigin,
 } from "./store.js";
+import { createDocReviewTools } from "./tools.js";
 
 const TEXT_FORMATS = new Set<DocumentFormat>(["text", "markdown", "latex"]);
 
@@ -65,6 +72,9 @@ export const REVIEW_UI_PATH = "/plugins/docreview";
 export type DocReviewServiceOptions = Partial<DocReviewConfig> & {
   dataDir: string;
   controlUiBasePath?: string;
+  /** The model call for automatic pre-review; absent means "unavailable", never a silent skip. */
+  complete?: PreAnnotationCompletion;
+  log?: (message: string) => void;
 };
 
 export type CreateAnnotationRequest = {
@@ -114,6 +124,7 @@ export type ReviewStatus = {
   triage: Record<TriageState, number>;
   openAnnotations: number;
   verdicts: number;
+  preAnnotation: PreAnnotationState;
 };
 
 /**
@@ -127,7 +138,9 @@ export class DocReviewService {
   private readonly defaultAuthor: string;
   private readonly preAnnotationRequired: boolean;
   private readonly now: () => Date;
+  private readonly log: (message: string) => void;
   private writeQueue: Promise<unknown> = Promise.resolve();
+  private readonly preAnnotator: PreAnnotator;
 
   constructor(options: DocReviewServiceOptions & { now?: () => Date }) {
     this.store = new DocReviewStore(options.dataDir);
@@ -137,6 +150,83 @@ export class DocReviewService {
     this.defaultAuthor = options.defaultAuthor ?? DEFAULT_AUTHOR;
     this.preAnnotationRequired = options.preAnnotationRequired ?? true;
     this.now = options.now ?? (() => new Date());
+    this.log = options.log ?? (() => {});
+    // The pre-review records suggestions through the agent tool itself: one annotation path.
+    const annotateTool = createDocReviewTools(() => this).find(
+      (tool) => tool.name === "docreview_annotate",
+    );
+    if (!annotateTool) {
+      throw new Error("docreview_annotate is not registered");
+    }
+    const annotate = annotateTool.execute as (id: string, params: unknown) => Promise<unknown>;
+    this.preAnnotator = new PreAnnotator({
+      config: options.preAnnotation ?? { ...DEFAULT_PRE_ANNOTATION },
+      complete: options.complete,
+      now: this.now,
+      log: this.log,
+      port: {
+        source: (documentId) => this.preAnnotationSource(documentId),
+        annotations: (documentId) => this.listAnnotations(documentId),
+        annotate: (params) => annotate("preannotation", params),
+        readState: async (documentId) => {
+          const document = await this.store.getDocument(documentId);
+          return this.store.readPreAnnotation<PreAnnotationState>(document.id);
+        },
+        writeState: async (state) => {
+          const document = await this.store.getDocument(state.documentId);
+          await this.store.writePreAnnotation(document.id, state);
+        },
+      },
+    });
+  }
+
+  /** Starts the automatic pre-review in the background; an ingest never waits for or fails on it. */
+  private afterIngest(documentId: string, trigger: "ingest" | "revision"): void {
+    void this.preAnnotator.afterIngest(documentId, trigger).catch((error: unknown) => {
+      this.log(`pre-review for ${documentId} did not start: ${docReviewErrorMessage(error)}`);
+    });
+  }
+
+  /** The text a pre-review reads: the current revision, the same bytes an anchor is checked against. */
+  private async preAnnotationSource(documentId: string): Promise<PreAnnotationSource> {
+    const document = await this.store.getDocument(documentId);
+    const revision = await this.currentRevision(document);
+    const base = {
+      documentId: document.id,
+      name: document.name,
+      format: document.format,
+      revisionId: revision.id,
+      sha256: revision.sha256,
+    };
+    if (TEXT_FORMATS.has(document.format)) {
+      const payload = await this.store.readRevisionPayload(document.id, revision);
+      return { ...base, text: decodeText(payload) };
+    }
+    if (document.format === "docx") {
+      const payload = await this.store.readRevisionPayload(document.id, revision);
+      return { ...base, text: (await extractDocxText(payload)).text, part: DOCX_DOCUMENT_PART };
+    }
+    return {
+      ...base,
+      unsupported:
+        "PDF: suggestions need page rectangles, which a text-only pass cannot place safely. Add remarks by hand.",
+    };
+  }
+
+  /** Resolves when every automatic pre-review started so far has settled. */
+  async settlePreAnnotation(): Promise<void> {
+    await this.preAnnotator.idle();
+  }
+
+  async preAnnotationStatus(documentId: string): Promise<PreAnnotationState> {
+    const document = await this.store.getDocument(documentId);
+    return this.preAnnotator.status(document.id);
+  }
+
+  /** "Generate suggestions": runs now, for new and existing documents alike. */
+  async requestPreAnnotation(documentId: string): Promise<PreAnnotationState> {
+    const document = await this.store.getDocument(documentId);
+    return this.preAnnotator.request(document.id);
   }
 
   async init(): Promise<void> {
@@ -205,7 +295,7 @@ export class DocReviewService {
       bytes: input.bytes,
     });
     const at = this.timestamp();
-    return this.store.createDocument({
+    const created = await this.store.createDocument({
       name,
       format,
       bytes: input.bytes,
@@ -218,6 +308,8 @@ export class DocReviewService {
         at,
       },
     });
+    this.afterIngest(created.document.id, "ingest");
+    return created;
   }
 
   /** The one deep link the review surfaces share; callers must not rebuild it. */
@@ -242,9 +334,11 @@ export class DocReviewService {
   }): Promise<{ document: DocumentRecord; revision: RevisionRecord; link: string }> {
     const sha256 = sha256Hex(input.bytes);
     const at = this.timestamp();
-    return this.serialize(async () => {
+    let trigger: "ingest" | "revision" | undefined;
+    const result = await this.serialize(async () => {
       const existing = await this.store.findDocumentByReference(input.reference);
       if (!existing) {
+        trigger = "ingest";
         const { document, revision } = await this.store.createDocument({
           name: input.name,
           format: input.format,
@@ -289,8 +383,13 @@ export class DocReviewService {
         sha256,
         reference: input.reference,
       });
+      trigger = "revision";
       return { document, revision, link: this.reviewLink(existing.id) };
     });
+    if (trigger) {
+      this.afterIngest(result.document.id, trigger);
+    }
+    return result;
   }
 
   /**
@@ -411,6 +510,15 @@ export class DocReviewService {
   }
 
   async revise(input: AgentRevision, actor: string | undefined): Promise<RevisionRecord> {
+    const revision = await this.serializeRevise(input, actor);
+    this.afterIngest(revision.documentId, "revision");
+    return revision;
+  }
+
+  private async serializeRevise(
+    input: AgentRevision,
+    actor: string | undefined,
+  ): Promise<RevisionRecord> {
     return this.serialize(async () => {
       const {
         document,
@@ -852,6 +960,16 @@ export class DocReviewService {
     author?: string;
     note?: string;
   }): Promise<RevisionRecord> {
+    const revision = await this.writeRevision(input);
+    this.afterIngest(revision.documentId, "revision");
+    return revision;
+  }
+
+  private async writeRevision(input: {
+    documentId: string;
+    author?: string;
+    note?: string;
+  }): Promise<RevisionRecord> {
     return this.serialize(async () => {
       const document = await this.store.getDocument(input.documentId);
       if (document.format === "docx" || document.format === "pdf") {
@@ -1278,6 +1396,7 @@ export class DocReviewService {
       triage: countByTriage(stored.annotations),
       openAnnotations: stored.annotations.filter(isOpen).length,
       verdicts: stored.verdicts.length,
+      preAnnotation: await this.preAnnotator.status(document.id),
     };
   }
 }

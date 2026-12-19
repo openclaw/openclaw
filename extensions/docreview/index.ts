@@ -32,6 +32,29 @@ export default definePluginEntry({
           controlUiBasePath: ctx.config.gateway?.controlUi?.basePath,
           defaultAuthor: config.defaultAuthor,
           preAnnotationRequired: config.preAnnotationRequired,
+          preAnnotation: config.preAnnotation,
+          log: (message) => api.logger?.warn?.(`docreview: ${message}`),
+          // The pre-review reads the document as data and answers JSON; the runtime gives it no tools.
+          complete: async (input) => {
+            const result = await api.runtime.llm.complete({
+              ...(input.model === undefined ? {} : { model: input.model }),
+              reasoning: input.thinking as Parameters<
+                typeof api.runtime.llm.complete
+              >[0]["reasoning"],
+              systemPrompt: input.systemPrompt,
+              messages: [{ role: "user", content: input.prompt }],
+              maxTokens: input.maxTokens,
+              signal: input.signal,
+              purpose: "docreview.preannotation",
+            });
+            return {
+              text: result.text,
+              model:
+                result.provider && result.model
+                  ? `${result.provider}/${result.model}`
+                  : result.model,
+            };
+          },
         });
         await next.init();
         service = next;

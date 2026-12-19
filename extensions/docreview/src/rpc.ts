@@ -131,6 +131,9 @@ export function registerDocReviewMethods(
   read("docreview.review.snapshot", async (params) =>
     service().snapshot(stringParam(params, "documentId")),
   );
+  read("docreview.preannotation.status", async (params) =>
+    service().preAnnotationStatus(stringParam(params, "documentId")),
+  );
   read("docreview.speech.mode.get", async (params) => {
     const documentId = stringParam(params, "documentId");
     return { documentId, mode: await service().speechMode(documentId) };
@@ -290,6 +293,9 @@ export function registerDocReviewMethods(
       ...(typeof params.author === "string" ? { author: params.author } : {}),
       ...(typeof params.note === "string" ? { note: params.note } : {}),
     }),
+  );
+  write("docreview.preannotation.run", async (params) =>
+    service().requestPreAnnotation(stringParam(params, "documentId")),
   );
   write("docreview.export", async (params) =>
     service().exportReview({

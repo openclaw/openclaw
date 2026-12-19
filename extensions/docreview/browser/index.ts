@@ -13,7 +13,7 @@ const mount: ControlUiView = (container, context) => {
   const lifetime = new AbortController();
   const signal = AbortSignal.any([context.signal, lifetime.signal]);
   if (signal.aborted) {
-    return;
+    return undefined;
   }
   const wrapper = container.ownerDocument.createElement("div");
   const root = wrapper.attachShadow({ mode: "open" });
