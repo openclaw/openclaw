@@ -64,7 +64,7 @@ flow:
             senderId: alice
             senderName: Alice
             text:
-              expr: '`@openclaw ${config.progressSnippet}. Use message(action=send, final=false) exactly once to post "${config.progressText}". After the tool succeeds, end with empty output. Only when asked to finalize without tools, reply exactly \`${config.finalReply}\`.`'
+              expr: '`@openclaw ${config.progressSnippet}. Use message(action=send, final=false) exactly once to post "${config.progressText}". That post is progress only; it does not answer my request. After the tool succeeds, return zero characters (no text, no NO_REPLY token, no more tools). I still need a separate final answer. When asked to finalize without tools, reply exactly \`${config.finalReply}\`.`'
           saveAs: progressInbound
         - call: waitForQaInboundCompletion
           args:
