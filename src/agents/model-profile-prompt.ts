@@ -97,7 +97,7 @@ export function prepareModelProfilePrompt(
 export function resolveModelProfilePrompt(
   prompt: PreparedModelProfilePrompt | undefined,
   config: OpenClawConfig | undefined,
-  providerId: string,
+  providerId: string | undefined,
 ): ProviderSystemPromptContribution | undefined {
   const contribution = prompt?.contribution;
   if (
@@ -109,5 +109,5 @@ export function resolveModelProfilePrompt(
   }
   const sectionOverrides = { ...contribution.sectionOverrides };
   delete sectionOverrides.interaction_style;
-  return { ...contribution, sectionOverrides };
+  return Object.freeze({ ...contribution, sectionOverrides: Object.freeze(sectionOverrides) });
 }

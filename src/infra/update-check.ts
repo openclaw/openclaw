@@ -29,7 +29,7 @@ import type { UpdateInstallKind } from "./update-install-kind.js";
 import { updateInstallRootsMatch } from "./update-install-root.js";
 import { describeUnavailableMacosSystemGit } from "./update-macos-git.js";
 import { UPDATE_NETWORK_TIMEOUT_MS } from "./update-network-budget.js";
-import { resolveServingNpmFrontend } from "./update-npm-frontend.js";
+import { resolveServingPackageFrontend } from "./update-npm-frontend.js";
 import { createUpdatePreflightFailure } from "./update-preflight-details.js";
 import type { UpdateFetchFailure } from "./update-run-record.js";
 import { UPDATE_RUNNER_TIMEOUT_MS } from "./update-run-timeouts.js";
@@ -662,13 +662,16 @@ export async function checkUpdateStatus(params: {
         killProcessTree: true,
       });
     };
-    const frontend = await resolveServingNpmFrontend(root, timeoutMs, runCommand).catch(() => {
-      params.signal?.throwIfAborted();
-      return undefined;
-    });
-    packageManager = frontend
-      ? "npm"
-      : ((await detectGlobalInstallManagerForRoot(runCommand, root, timeoutMs)) ?? "unknown");
+    const servingFrontend = await resolveServingPackageFrontend(root, timeoutMs, runCommand).catch(
+      () => {
+        params.signal?.throwIfAborted();
+        return undefined;
+      },
+    );
+    packageManager =
+      servingFrontend?.manager ??
+      (await detectGlobalInstallManagerForRoot(runCommand, root, timeoutMs)) ??
+      "unknown";
   }
   params.signal?.throwIfAborted();
 

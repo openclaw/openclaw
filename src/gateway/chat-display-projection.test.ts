@@ -582,11 +582,49 @@ it.each([
   );
 });
 
-const execStatus = { exitCode: 7, durationMs: 12.5, cwd: "/workspace", ok: false };
+it("keeps the local exec destination through history projection but not for pending approval", () => {
+  const row = (status: string) => ({
+    role: "toolResult",
+    toolName: "exec",
+    toolCallId: status,
+    content: [text("output")],
+    details: { status, host: "gateway" },
+  });
+  const [failed, pending, bound] = projectStable([
+    row("failed"),
+    row("approval-pending"),
+    {
+      ...row("completed"),
+      toolName: "node_exec",
+      details: { status: "completed", nodeId: "ssh:Lab" },
+    },
+  ]);
+  expect(bound?.details).toMatchObject({ nodeId: "ssh:Lab" });
+  expect(failed?.details).toMatchObject({ host: "gateway" });
+  expect(pending?.details).toBeUndefined();
+});
+
+const execStatus = {
+  exitCode: 7,
+  durationMs: 12.5,
+  cwd: "/workspace",
+  ok: false,
+  bridgeDispatchStarted: true,
+};
 it.each([
   ["exec", { ...execStatus, sessionKey: "agent:helper:main" }, {}],
   ["exec", {}, { exitCode: Number.NaN, durationMs: Infinity, sessionKey: " padded ", ok: "true" }],
-  ["exec", {}, { exitCode: "0", durationMs: -Infinity, sessionKey: "s".repeat(33), ok: 1 }],
+  [
+    "exec",
+    {},
+    {
+      exitCode: "0",
+      durationMs: -Infinity,
+      sessionKey: "s".repeat(33),
+      ok: 1,
+      bridgeDispatchStarted: "true",
+    },
+  ],
 ] as const)(
   "preserves valid %s status and strips malformed fields (%j, %j)",
   (toolName, valid, invalid) => {

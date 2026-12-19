@@ -553,7 +553,7 @@ function stubPullRequestPreparation(sessionKey: string) {
   vi.spyOn(availability, "prepareCurrentGitHubPublicationIdentity").mockResolvedValue(identity);
   vi.spyOn(availability, "matchesCurrentGitHubPublicationIdentity").mockReturnValue(true);
   vi.spyOn(preflight, "assertExistingPullRequestWriteAccess").mockResolvedValue(undefined);
-  const resolveSandbox = vi.spyOn(sandboxContext, "resolveSandboxContext").mockImplementation(
+  vi.spyOn(sandboxContext, "resolveSandboxContext").mockImplementation(
     async (params) =>
       ({
         ...createSandboxTestContext({
@@ -584,7 +584,7 @@ function stubPullRequestPreparation(sessionKey: string) {
         review: { mode: "local", base: "b".repeat(40) },
       };
     });
-  return { resolveSandbox, integrate };
+  return { integrate };
 }
 
 function createPreparationContext(cfg: OpenClawConfig) {

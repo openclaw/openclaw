@@ -1,5 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import type { EmbeddedForegroundPromptContext } from "./embedded-agent-runner/run/params.js";
+import { isTranscriptArtifactProvider } from "../../packages/agent-core/src/harness/session/transcript-model.js";
+import { isSteeredTurnInput } from "../sessions/user-turn-transcript.metadata.js";
+import type { SessionEntry } from "./sessions/session-manager-types.js";
 
 const REQUESTER_FIELDS = [
   "agentAccountId",
@@ -16,10 +18,14 @@ const REQUESTER_FIELDS = [
   "senderIsOwner",
 ] as const;
 
-export type SessionForkRequester = Pick<
-  EmbeddedForegroundPromptContext,
-  (typeof REQUESTER_FIELDS)[number]
->;
+export type SessionForkRequester = Partial<
+  Record<Exclude<(typeof REQUESTER_FIELDS)[number], "senderIsOwner">, string>
+> & { senderIsOwner?: boolean };
+
+export type SessionForkTurn = {
+  requester?: SessionForkRequester;
+  model?: { provider: string; model: string };
+};
 
 function projectSessionForkRequester(context: SessionForkRequester): SessionForkRequester {
   const requester: SessionForkRequester = {};
@@ -31,7 +37,7 @@ function projectSessionForkRequester(context: SessionForkRequester): SessionFork
   return requester;
 }
 
-export function readSessionForkRequesterFromTurn(meta: unknown): SessionForkRequester | undefined {
+function readSessionForkRequesterFromTurn(meta: unknown): SessionForkRequester | undefined {
   const record = asOptionalRecord(meta);
   const origin = asOptionalRecord(record?.requesterOrigin);
   if (!record || (!origin && !record.senderId)) {
@@ -51,4 +57,31 @@ export function readSessionForkRequesterFromTurn(meta: unknown): SessionForkRequ
     senderUsername: text(origin?.senderUsername) ?? text(record.senderUsername),
     senderE164: text(origin?.senderE164),
   });
+}
+
+export function findSessionForkTurn(branch: readonly SessionEntry[]): SessionForkTurn | undefined {
+  let model: SessionForkTurn["model"];
+  for (let index = branch.length - 1; index >= 0; index--) {
+    const entry = branch[index]!;
+    if (entry.type !== "message") {
+      continue;
+    }
+    const message: { role?: unknown; provider?: unknown; model?: unknown } = entry.message;
+    if (
+      !model &&
+      message.role === "assistant" &&
+      typeof message.provider === "string" &&
+      typeof message.model === "string" &&
+      message.provider &&
+      message.model &&
+      !isTranscriptArtifactProvider(message.provider)
+    ) {
+      model = { provider: message.provider, model: message.model };
+    }
+    if (message.role === "user" && !isSteeredTurnInput(message)) {
+      const requester = readSessionForkRequesterFromTurn(Reflect.get(message, "__openclaw"));
+      return { ...(requester ? { requester } : {}), ...(model ? { model } : {}) };
+    }
+  }
+  return undefined;
 }

@@ -13,13 +13,17 @@ import {
   GetFunctions,
   HasUnevaluated,
   Intern,
+  IsAdditionalProperties,
+  IsId,
   IsProperties,
+  IsRef,
   ResetExternal,
   ResetFunctions,
   ResetUnique,
   Stack,
   type XSchema,
 } from "typebox/schema";
+import { Memory } from "typebox/system";
 
 export type StandaloneValidatorEntry = {
   name: string;
@@ -301,6 +305,91 @@ export function emitStandaloneValidatorSource(
   };
 }
 
+function hasNestedScope(schema: unknown, visited: WeakSet<object>): boolean {
+  if (typeof schema !== "object" || schema === null || visited.has(schema)) {
+    return false;
+  }
+  visited.add(schema);
+  return (
+    ("$id" in schema && typeof schema.$id === "string") ||
+    ("$dynamicRef" in schema && typeof schema.$dynamicRef === "string") ||
+    ("$recursiveRef" in schema && typeof schema.$recursiveRef === "string") ||
+    Object.values(schema).some((value) => hasNestedScope(value, visited))
+  );
+}
+
+function sharedValidatorEntries(entries: readonly StandaloneValidatorEntry[]) {
+  const resources = entries[0]?.context;
+  if (entries.some(({ context }) => context !== resources)) {
+    throw new Error("Shared standalone checks require the same schema context for every entry");
+  }
+  if (resources !== undefined) {
+    // TypeBox caches functions by schema identity and lexical base. Share only
+    // named static resources whose retrieval URL matches their declared base.
+    const roots: Array<[string | undefined, XSchema]> = entries.map(({ schema }) => [
+      undefined,
+      schema,
+    ]);
+    const ids = new Set<string>();
+    const visited = new WeakSet<object>();
+    for (const [uri, schema] of [...Object.entries(resources), ...roots]) {
+      if (
+        typeof schema !== "object" ||
+        !IsId(schema) ||
+        URL.parse(schema.$id)?.href !== schema.$id ||
+        (uri !== undefined && uri !== schema.$id) ||
+        ids.has(schema.$id) ||
+        "$dynamicRef" in schema ||
+        "$recursiveRef" in schema ||
+        Object.values(schema).some((value) => hasNestedScope(value, visited))
+      ) {
+        return undefined;
+      }
+      ids.add(schema.$id);
+    }
+    return {
+      useUnevaluated: entries.some(({ schema }) => HasUnevaluated(resources, schema)),
+      checks: entries.map(({ name, schema }) => ({
+        name,
+        schema,
+        stack: Stack(resources, schema),
+      })),
+    };
+  }
+  const shared = {
+    ...Intern({
+      type: "object",
+      properties: Object.fromEntries(entries.map(({ name, schema }) => [name, schema])),
+    }),
+    // Intern resolves source resources into local $defs references. The flattened
+    // graph needs no legacy base-URI search for every compiled reference.
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+  };
+  // Intern puts boolean schemas behind refs, which makes TypeBox call a predicate
+  // for every unknown key. Literal additionalProperties retains its native fast paths.
+  for (const [key, definition] of Object.entries(shared.$defs)) {
+    if (typeof definition !== "object" || !IsAdditionalProperties(definition)) {
+      continue;
+    }
+    const rule = definition.additionalProperties;
+    if (typeof rule === "object" && IsRef(rule)) {
+      const target = shared.$defs[rule.$ref.slice("#/$defs/".length)];
+      if (typeof target === "boolean") {
+        shared.$defs[key] = Memory.Assign(definition, { additionalProperties: target });
+      }
+    }
+  }
+  const root = shared.$defs[shared.$ref.slice("#/$defs/".length)];
+  if (!root || !IsProperties(root)) {
+    throw new Error("Shared standalone checks require an object schema");
+  }
+  const stack = Stack({}, shared);
+  return {
+    useUnevaluated: HasUnevaluated({}, shared),
+    checks: Object.entries(root.properties).map(([name, schema]) => ({ name, schema, stack })),
+  };
+}
+
 export async function compileStandaloneValidators(
   entries: readonly StandaloneValidatorEntry[],
   options: StandaloneValidatorOptions = {},
@@ -325,30 +414,17 @@ export async function compileStandaloneValidators(
   const optimizeFunctions = (source: string) =>
     stringEnumsOnly ? removeStringEnumHashing(source) : source;
   let checks: string[];
-  if (options.shareSchemaFunctions) {
-    if (entries.some(({ context }) => context !== undefined)) {
-      throw new Error(
-        "Shared standalone checks require one schema scope without per-entry contexts",
-      );
-    }
-    const shared = Intern({
-      type: "object",
-      properties: Object.fromEntries(entries.map(({ name, schema }) => [name, schema])),
-    });
-    const root = shared.$defs[shared.$ref.slice("#/$defs/".length)];
-    if (!root || !IsProperties(root)) {
-      throw new Error("Shared standalone checks require an object schema");
-    }
+  const shared = options.shareSchemaFunctions ? sharedValidatorEntries(entries) : undefined;
+  if (shared) {
+    const { useUnevaluated, checks: sharedChecks } = shared;
     ResetUnique();
     ResetExternal();
     ResetFunctions();
-    const useUnevaluated = HasUnevaluated({}, shared);
     const context = new BuildContext(useUnevaluated);
-    const stack = Stack({}, shared);
     if (useUnevaluated) {
       imports.add(`import { CheckContext } from "typebox/schema";`);
     }
-    const entryPoints = Object.entries(root.properties).map(([name, schema]) => {
+    const entryPoints = sharedChecks.map(({ name, schema, stack }) => {
       const expression = CreateFunction(stack, context, schema, "value");
       const check = useUnevaluated
         ? `value => { const context = new CheckContext(); return ${expression}; }`

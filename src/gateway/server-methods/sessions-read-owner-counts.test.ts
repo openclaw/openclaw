@@ -26,6 +26,7 @@ import { mergeProfiles } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
+import { appendProjectionMessages } from "../session-row-projection.test-support.js";
 import { listProjectedSessions } from "../session-utils-list.js";
 import {
   identifiedClient,
@@ -736,7 +737,7 @@ it("updates personal membership after owner, participant, and archive publicatio
     await expectMembership(["owned", "reassigned"], [count(ada, 2)]);
   }));
 
-it("summarizes visible unread agents before pagination without returning session rows", () =>
+it("summarizes caller-visible unread, working and reply facts before pagination", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const ada = ensureProfileForEmail("unread-ada@example.test").id;
     const bob = ensureProfileForEmail("unread-bob@example.test").id;
@@ -750,17 +751,21 @@ it("summarizes visible unread agents before pagination without returning session
     ) => {
       const scope = { agentId, sessionKey: `agent:${agentId}:${name}` };
       replaceSessionEntrySync(scope, { ...profileEntry(name, updatedAt, ada), ...extra });
-      return scope;
+      return { ...scope, sessionId: name };
     };
     const old = seed("work", "old", 10, { markedUnreadAt: 10 });
     const second = seed("work", "second", 20, { markedUnreadAt: 20 });
     seed("main", "new", 50, {});
     seed("main", "archived", 40, { archivedAt: 40, markedUnreadAt: 40 });
-    seed("main", "private", 30, {
+    const hidden = seed("main", "private", 30, {
       visibility: "draft",
       createdActor: actor(bob),
       markedUnreadAt: 30,
     });
+    const reply = (scope: typeof second, text: string, timestamp: number) =>
+      appendProjectionMessages(scope, { role: "assistant", content: text, timestamp });
+    await reply(second, "First", 10);
+    await reply(hidden, "Private", 30);
     const client = identifiedClient(ada);
     const read = (overrides: Partial<SessionsListParams> = {}) =>
       listSessions({
@@ -792,11 +797,57 @@ it("summarizes visible unread agents before pagination without returning session
       ownerSessionCounts,
       activityPulse,
     });
+    const options = {
+      includeAgentActivity: true,
+      archived: "all",
+      unreadAgentsOnly: false,
+    } as const;
+    const work = async () =>
+      (await read(options)).agentActivity?.find((item) => item.agentId === "work");
+    startRun("work-run", second.sessionKey, "work");
+    try {
+      const page = await read(options);
+      expect(page.sessions.map((row) => row.key)).toEqual(["agent:main:new"]);
+      expect(page.agentActivity?.find((item) => item.agentId === "main")?.reply).toBeUndefined();
+      expect(await work()).toEqual({
+        agentId: "work",
+        activeKeys: [second.sessionKey],
+        reply: { key: second.sessionKey, text: "First", timestamp: 10 },
+      });
+      expect((await read({ ...options, archived: true })).agentActivity).toEqual([]);
+      expect((await read({ ...options, archived: false })).agentActivity).toEqual(
+        page.agentActivity,
+      );
+      const combined = await read({ includeAgentActivity: true, archived: "all" });
+      expect(combined).toMatchObject({
+        sessions: [],
+        unreadAgentIds: ["work"],
+        agentActivity: page.agentActivity,
+      });
+      const personal = await listSessions({
+        client: identifiedClient(bob),
+        context,
+        request: { ...options, involvingMe: true },
+      });
+      expect(personal.agentActivity?.some((item) => item.agentId === "work")).toBe(false);
+      const projection = getSessionRowProjection(context)!;
+      const before = projection.materializedCount;
+      using sql = vi.spyOn(DatabaseSync.prototype, "prepare");
+      expect((await work())?.reply?.text).toBe("First");
+      expect(sql).not.toHaveBeenCalled();
+      expect(projection.materializedCount).toBe(before);
+    } finally {
+      clearAgentRunContext("work-run");
+    }
+    expect((await work())?.activeKeys).toBeUndefined();
+    await reply(second, "Second", 20);
+    expect((await work())?.reply?.text).toBe("Second");
     const prepares = vi.spyOn(DatabaseSync.prototype, "prepare");
     expect((await read()).unreadAgentIds).toEqual(["work"]);
     expect(prepares).not.toHaveBeenCalled();
     prepares.mockRestore();
     await patchSessionEntryCore(second, () => ({ archivedAt: 55 }));
+    expect((await work())?.reply).toBeUndefined();
     expect((await read()).unreadAgentIds).toEqual(["work"]);
     await patchSessionEntryCore(old, () => ({ markedUnreadAt: undefined, lastReadAt: 60 }));
     expect((await read()).unreadAgentIds).toEqual([]);

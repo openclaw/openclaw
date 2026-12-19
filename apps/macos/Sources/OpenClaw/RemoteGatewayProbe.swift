@@ -201,6 +201,7 @@ enum RemoteGatewayProbe {
             }
         }
 
+        await GatewayEndpointStore.shared.retryRemoteSignIn()
         return await self.probeGateway(
             connection: GatewayConnection.shared,
             timeoutMs: self.gatewayProbeTimeoutMs)

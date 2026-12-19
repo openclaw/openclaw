@@ -9,6 +9,7 @@ import type {
 } from "openclaw/plugin-sdk/provider-model-types";
 import { resolveEffortThinkingProfile } from "openclaw/plugin-sdk/provider-thinking-runtime";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { MISTRAL_API_REASONING_DEFAULT_THINKING_LEVELS } from "./model-profiles/api-reasoning.generated.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 export const MISTRAL_SMALL_LATEST_ID = "mistral-small-latest";
@@ -130,7 +131,9 @@ export function resolveThinkingProfile(
     )?.compat;
     const bundledMap = BUNDLED_REASONING_EFFORT_MAPS.get(context.modelId);
     if (bundledMap) {
-      const defaultLevel = bundled?.defaultThinkingLevel ?? "high";
+      // These routes share a default but keep their distinct provider effort ladders.
+      const fallback = MISTRAL_API_REASONING_DEFAULT_THINKING_LEVELS.get(context.modelId);
+      const defaultLevel = bundled?.defaultThinkingLevel ?? fallback;
       const configured = readEffortMap(context.compat?.reasoningEffortMap);
       const mapping = reasoningEffortMap ?? bundledMap;
       const adaptive = context.compat?.adaptiveThinking ?? bundled?.adaptiveThinking;
@@ -163,9 +166,15 @@ export function resolveThinkingProfile(
       if (!levels.length) {
         return { levels: [{ id: "off" }], defaultLevel: "off" };
       }
+      const requested = context.modelProfileDefaultThinkingLevel;
       return {
         levels,
         defaultLevel: levels.find(({ id }) => id === defaultLevel)?.id ?? levels.at(-1)?.id,
+        ...(fallback !== undefined &&
+        requested !== undefined &&
+        levels.some(({ id }) => id === requested)
+          ? { requestedDefaultLevel: requested }
+          : {}),
       };
     }
     if (accepted?.length) {

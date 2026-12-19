@@ -12,6 +12,7 @@ import { CliArgumentError, ExpectedCliError } from "./expected-cli-error.js";
 import { formatHelpExamples } from "./help-format.js";
 import { isJsonOutputModeActive } from "./json-output-mode.js";
 import { requestOneShotSettledExitWatchdog } from "./one-shot-exit.js";
+import { parseUpdateTimeoutMs } from "./parse-timeout.js";
 import { setCommandJsonMode } from "./program/json-mode.js";
 import { getProgramContext } from "./program/program-context.js";
 import { hasCliProcessScope } from "./runtime-cleanup-scope.js";
@@ -111,12 +112,10 @@ function registerPluginMaintenanceCommand(update: Command, boot = false) {
     .option("--accept-capabilities", "Accept widened plugin capabilities", false)
     .option("--json", "Output result as JSON", false)
     .action(async (opts: { channel: string; timeout: string; acceptCapabilities: boolean }) => {
-      const [{ maintainPlugins }, { normalizeUpdateChannel }, { parseUpdateTimeoutMs }] =
-        await Promise.all([
-          import("../update/plugins.js"),
-          import("../infra/update-channels.js"),
-          import("./update-cli/shared.js"),
-        ]);
+      const [{ maintainPlugins }, { normalizeUpdateChannel }] = await Promise.all([
+        import("../update/plugins.js"),
+        import("../infra/update-channels.js"),
+      ]);
       const channel = normalizeUpdateChannel(opts.channel);
       if (!channel) {
         throw new Error(`Unknown update channel: ${opts.channel}`);
@@ -199,7 +198,7 @@ export function registerUpdateCli(program: Command) {
   update
     .addHelpText("after", () => {
       const examples = [
-        ["openclaw update", "Update a source checkout (git)"],
+        ["openclaw update", "Update OpenClaw on the current channel"],
         [
           "openclaw update --channel extended-stable",
           "Switch to the monthly supported npm channel",
@@ -219,8 +218,9 @@ export function registerUpdateCli(program: Command) {
       const fmtExamples = formatHelpExamples(examples, true);
       return `
 ${theme.heading("What this does:")}
-  - Git checkouts: fetches, rebases, installs deps, builds, and runs doctor
-  - npm installs: updates via detected package manager
+  - Git checkouts and npm/pnpm/Bun global installs: builds and checks the new release beside the current one
+  - Then restarts the Gateway into it (--no-restart waits for the next start); a release that cannot start rolls back
+  - Node-only package installs without a local Gateway update through their package manager
   - Adopted immutable installs: prepares sealed generations and activates only when adoption enables it
 
 ${theme.heading("Switch channels:")}
@@ -240,9 +240,9 @@ ${fmtExamples}
 
 ${theme.heading("Notes:")}
   - Switch channels with --channel stable|extended-stable|beta|dev
-  - For global installs: auto-updates via detected package manager when possible (see docs/install/updating.md)
+  - Git updates leave your checkout's uncommitted changes and HEAD untouched
+  - Plugin problems are warnings and never roll back the core update
   - Downgrades require confirmation (can break configuration)
-  - Skips update if the working directory has uncommitted changes
 
 ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/update")}`;
     })
@@ -282,7 +282,6 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/update", "docs.openclaw.ai/cli/up
     .description("Check a staged release without changing configuration or state")
     .option("--json", "Output result as JSON", false)
     .action(async (opts: { timeout?: string }, command: Command) => {
-      const { parseUpdateTimeoutMs } = await import("./update-cli/shared.js");
       const timeoutMs = parseUpdateTimeoutMs(inheritedUpdateTimeout(opts, command)) ?? 3 * 60_000;
       const controller = new AbortController();
       const expired = new Error("check-release-timeout");

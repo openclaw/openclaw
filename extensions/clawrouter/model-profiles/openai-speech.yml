@@ -17,3 +17,4 @@ spec:
     behavior:
       synthesis:
         voice: alloy
+        outputFormat: mp3

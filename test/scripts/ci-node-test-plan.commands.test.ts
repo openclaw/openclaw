@@ -184,14 +184,23 @@ it("keeps hosted timing changes out of native command partitions", async () => {
 
 it.each(["hybrid", "blacksmith", "github"])(
   "plans measured and fallback command allocations on %s",
-  (runnerBackend) => {
-    const commands = createNodeTestShardBundles({ ...planOptions, runnerBackend }).flatMap(
-      commandGroups,
+  async (runnerBackend) => {
+    const owner = "agentic-commands-agent-channel";
+    const memoryOwner = "agentic-commands-doctor-sessions-cron-memory";
+    const files = ["agent-one", "agent-two", "doctor-session-sqlite.memory"].map(commandFile);
+    await withCommandInventory(
+      files,
+      [fixtureShard(), fixtureShard("ordinary", "test/vitest/vitest.gateway-core.config.ts")],
+      () => ({ [owner]: 120, [memoryOwner]: 1000, ordinary: 50 }),
+      async ({ createNodeTestShardBundles: create }) => {
+        const commands = create({ ...planOptions, runnerBackend }).flatMap(commandGroups);
+        expect(commands.length).toBeGreaterThan(0);
+        expect(includedFiles(commands)).toEqual(files.toSorted());
+        const measured = commands.filter((group) => group.timing_key?.includes("#file-parallel-8"));
+        expect(measured.length > 0).toBe(runnerBackend !== "github");
+        expect(commands.some((group) => group.timing_key?.includes("#file-parallel-2"))).toBe(true);
+      },
     );
-    expect(commands.length).toBeGreaterThan(0);
-    const measured = commands.filter((group) => group.timing_key?.includes("#file-parallel-8"));
-    expect(measured.length > 0).toBe(runnerBackend !== "github");
-    expect(commands.some((group) => group.timing_key?.includes("#file-parallel-2"))).toBe(true);
   },
 );
 

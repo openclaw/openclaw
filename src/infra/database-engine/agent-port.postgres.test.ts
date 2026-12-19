@@ -45,6 +45,7 @@ import { getOpenClawAgentMigrationSchema } from "../../state/openclaw-agent-db-s
 import { readExistingAgentSchemaMeta } from "../../state/openclaw-agent-db-schema-read.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "../../state/openclaw-state-db-contract.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { publishTrajectoryLog, trajectoryLogPath } from "../../trajectory/runtime-log.js";
 import {
   prepareTrajectoryPayload,
   readTrajectoryPayload,
@@ -285,6 +286,29 @@ describe.skipIf(!connection)("agent database port", () => {
             { navigation_type: null, navigation_display: 0 },
           ]);
         }
+        const logPath = trajectoryLogPath(agentPath, "lazy-session");
+        const payload = JSON.stringify({
+          type: "session.ended",
+          sessionId: "lazy-session",
+          runId: "ported",
+        });
+        await publishTrajectoryLog(
+          logPath,
+          {
+            sessionId: "lazy-session",
+            records: [
+              {
+                seq: 0,
+                runId: "ported",
+                at: 1,
+                observed: 1,
+                bytes: Buffer.byteLength(payload) + 1,
+                payload,
+              },
+            ],
+          },
+          () => {},
+        );
         try {
           const result = await doctorDatabasePort({ family: "agent", to: "postgres" });
           expect(result).toMatchObject({
@@ -307,6 +331,10 @@ describe.skipIf(!connection)("agent database port", () => {
           if (intended.engine !== "postgres") {
             throw new Error("Expected a PostgreSQL destination");
           }
+          expect(
+            await rows(`SELECT event_json FROM "${intended.namespace}".trajectory_runtime_events`),
+          ).toEqual([{ event_json: payload }]);
+          expect(fs.existsSync(logPath)).toBe(false);
           expect(
             await rows(
               `SELECT c.reltuples FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace

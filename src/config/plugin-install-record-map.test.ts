@@ -63,9 +63,6 @@ describe("plugin install record maps", () => {
 
     expect(Object.getPrototypeOf(records)).toBeNull();
     expect(Object.keys(records ?? {})).toEqual(["__proto__", "constructor", "toString"]);
-    expect(Object.hasOwn(records ?? {}, "__proto__")).toBe(true);
-    expect(Object.hasOwn(records ?? {}, "constructor")).toBe(true);
-    expect(Object.hasOwn(records ?? {}, "toString")).toBe(true);
     expect(Object.getOwnPropertyDescriptor(records, "__proto__")?.value).toEqual({
       source: "npm",
     });

@@ -113,8 +113,10 @@ it.each([390, 2048])("fits skill rows at %ipx", async (width) => {
     }),
   );
   await click(".agent-chat__attach-menu .agent-chat__input-btn--attach");
+  await import("./components/chat-composer-plus-menu-content.tsx");
   await expect.poll(() => container.querySelector('[data-value="open-skills"]')).not.toBeNull();
   await click('[data-value="open-skills"]');
+  await import("./components/chat-composer-plus-menu-subview.tsx");
   await expect
     .poll(() => container.querySelector('.agent-chat__capability-menu [data-value^="skill:"]'))
     .not.toBeNull();

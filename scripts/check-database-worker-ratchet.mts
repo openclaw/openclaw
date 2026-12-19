@@ -13,6 +13,8 @@ import {
 import {
   compareRatchetCounts,
   parseRatchetArgs,
+  reportRatchetWarnings,
+  reportsMainRatchets,
   reportRatchetFailures,
   resolveRatchetBase,
 } from "./lib/shrink-ratchet.mts";
@@ -73,26 +75,30 @@ export async function main(
     );
     const { increased } = compareRatchetCounts(after, before);
     reportNativeTypeScriptPhase(trace, "ratchet.compare");
-    if (
-      total(after) > total(before) &&
-      reportRatchetFailures(
-        [
-          {
-            title: `Main-thread SQLite T1 comparison total grew: ${total(before)} -> ${total(after)}`,
-            entries: increased.flatMap(({ entry, allowed, current }) =>
-              [`${entry}: ${allowed} -> ${current}`].concat(
-                head
-                  .filter((row) => row.file === entry)
-                  .flatMap((row) => row.calls)
-                  .map((call) => `${entry}:${call.line}:${call.column} ${call.primitive}`),
-              ),
+    if (total(after) > total(before)) {
+      const failures = [
+        {
+          title: `Main-thread SQLite T1 comparison total grew: ${total(before)} -> ${total(after)}`,
+          entries: increased.flatMap(({ entry, allowed, current }) =>
+            [`${entry}: ${allowed} -> ${current}`].concat(
+              head
+                .filter((row) => row.file === entry)
+                .flatMap((row) => row.calls)
+                .map((call) => `${entry}:${call.line}:${call.column} ${call.primitive}`),
             ),
-          },
-        ],
-        "Move SQL behind the owner's worker operation: docs/reference/database-schemas/worker-access.md\n" +
+          ),
+        },
+      ];
+      if (reportsMainRatchets(args)) {
+        reportRatchetWarnings("scripts/check-database-worker-ratchet.mts", failures);
+        outcome = "warning";
+        return 0;
+      }
+      reportRatchetFailures(
+        failures,
+        "Move SQL behind the owner's worker operation: contributing/reference/database-schemas/worker-access.md\n" +
           "If the file only executes inside a worker, name it *.worker.ts or add it to workerModules in scripts/database-worker-inventory.mjs with caller evidence.",
-      )
-    ) {
+      );
       outcome = "rejected";
       return 1;
     }

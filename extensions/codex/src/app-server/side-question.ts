@@ -466,6 +466,7 @@ export async function runCodexAppServerSideQuestion(
         sandboxSessionKey,
         sandbox,
         nativeToolSurfaceEnabled,
+        hostedWebSearchSurfaceEnabled: nativeToolSurfaceEnabled,
         nativeExecutionPolicy,
         nativeProviderWebSearchSupport,
         sessionPermissionPolicy,

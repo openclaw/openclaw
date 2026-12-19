@@ -56,7 +56,7 @@ interface BrowserPanelInputHost extends BrowserPanelStateWriter<
   readonly stream: Pick<BrowserPanelStream, "ownsView">;
   readonly operations: Pick<
     BrowserPanelOperations,
-    "beginInspection" | "captureClient" | "epoch" | "isLive"
+    "beginInspection" | "beginSnapshot" | "captureClient" | "epoch" | "isLive"
   >;
   readonly pendingInput: Pick<
     BrowserPanelPendingInput,
@@ -66,6 +66,11 @@ interface BrowserPanelInputHost extends BrowserPanelStateWriter<
     action: (client: BrowserRequestClient) => Promise<void>,
     refreshView?: boolean,
   ): Promise<boolean>;
+  followOpenedTab(
+    targetId: string,
+    client: BrowserRequestClient,
+    current: () => boolean,
+  ): Promise<void>;
   reportError(error: unknown): void;
   exitCaptureModes(): void;
 }
@@ -426,13 +431,15 @@ export class BrowserPanelInputOwner {
       if (inputs.length === 0) {
         return;
       }
-      const epoch = this.host.operations.epoch;
+      const invocation = this.host.operations.beginSnapshot(client);
+      const epoch = invocation.epoch;
       const current = () =>
         this.inputGeneration === generation &&
-        this.host.operations.isLive(epoch, client) &&
+        invocation.isCurrent() &&
         this.host.activeTargetId === targetId &&
         this.host.mode === "interact";
       let outcome: {
+        openedTargetId?: string;
         navigated: boolean;
         blockedByDialog: boolean;
         unsent: number;
@@ -458,13 +465,16 @@ export class BrowserPanelInputOwner {
           }
         });
       };
-      if (!current()) {
-        dismiss();
-        return;
-      }
       const isClick = (input: BrowserOperatorInput) => input.kind === "clickCoords";
       const sentCount = inputs.length - outcome.unsent;
       const clicked = inputs.slice(0, sentCount).some(isClick);
+      if (!current()) {
+        dismiss();
+        if (outcome.openedTargetId) {
+          await this.host.followOpenedTab(outcome.openedTargetId, client, current);
+        }
+        return;
+      }
       if (outcome.blockedByDialog) {
         const droppedClick =
           inputs.slice(sentCount).some(isClick) ||
@@ -476,10 +486,13 @@ export class BrowserPanelInputOwner {
           this.focusUncertain = false;
         }
         this.host.setState("noticeText", t("browser.inputBlockedByDialog"));
-      } else if (outcome.navigated) {
+      } else if (outcome.navigated || outcome.openedTargetId) {
         if (outcome.unsent > 0 || this.queuedInputs.length > 0) {
           this.queuedInputs = [];
           this.host.setState("noticeText", t("browser.inputDroppedAfterNavigation"));
+        }
+        if (outcome.openedTargetId) {
+          await this.host.followOpenedTab(outcome.openedTargetId, client, current);
         }
       } else if (opened) {
         const click = inputs[sentCount - 1];
@@ -515,6 +528,7 @@ export class BrowserPanelInputOwner {
     inputs: BrowserOperatorInput[],
     current: () => boolean,
   ): Promise<{
+    openedTargetId?: string;
     navigated: boolean;
     blockedByDialog: boolean;
     unsent: number;
@@ -524,6 +538,7 @@ export class BrowserPanelInputOwner {
       try {
         const result = await sendBrowserOperatorInput(client, { targetId, inputs });
         return {
+          openedTargetId: result.openedTargetId,
           navigated: result.navigated,
           blockedByDialog: result.blockedByDialog,
           unsent: inputs.length - result.sent,

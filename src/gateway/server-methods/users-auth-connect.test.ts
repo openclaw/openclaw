@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AuthProfileCredential } from "../../agents/auth-profiles/types.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { ProviderAuthResult } from "../../plugins/types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -306,13 +307,11 @@ describe("users model-account connection lifecycle", () => {
     if (phase === "during") {
       exchange.mockReturnValueOnce(deferred.promise);
     }
-    const ready = createDeferredCore();
-    const beforeIo = createDeferredCore();
+    const gate = createEnteredGate();
     if (phase === "before") {
       runAuth.mockImplementationOnce(async (ctx) => {
         const value = await ctx.prompter.text({ message: "Provider credential", sensitive: true });
-        ready.resolve();
-        await beforeIo.promise;
+        await gate.hold();
         ctx.assertCurrent?.();
         return exchange(value, ctx.signal);
       });
@@ -321,7 +320,7 @@ describe("users model-account connection lifecycle", () => {
     const answerer = change === "answerer disconnect" ? createClient() : self;
     await complete(flow, "profile-1", answerer);
     if (phase === "before") {
-      await ready.promise;
+      await gate.entered;
     } else {
       await vi.waitFor(() => expect(exchange).toHaveBeenCalledOnce());
     }
@@ -340,7 +339,7 @@ describe("users model-account connection lifecycle", () => {
     if (change === "answerer disconnect") {
       clients.delete(answerer);
     }
-    beforeIo.resolve();
+    gate.release();
     deferred.resolve(authorized);
     await Promise.allSettled([runAuth.mock.results[0]!.value]);
     if (phase === "before") {

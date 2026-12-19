@@ -100,6 +100,11 @@ describe("scripts/run-vitest-profile", () => {
         preload,
         `import fs from 'node:fs';
 import {getVitestWorkerDescriptor} from ${JSON.stringify(pathToFileURL(path.join(repoRoot, "scripts/lib/vitest-worker-descriptor.mts")).href)};
+if(process.argv[1]?.endsWith('run-vitest-profile-child.mts')){
+  fs.writeFileSync(${JSON.stringify(path.join(root, "native.json"))},JSON.stringify([
+    process.env.RAYON_NUM_THREADS,process.env.TOKIO_WORKER_THREADS
+  ]));
+}
 process.on('exit',()=>{
   const owner=getVitestWorkerDescriptor();
   if(owner) fs.appendFileSync(${JSON.stringify(owners)},JSON.stringify(owner)+'\\n');
@@ -139,6 +144,7 @@ process.on('exit',()=>{
         numPassedTests: 1,
         numFailedTests: 0,
       });
+      expect(scriptFiles(root).json("native.json")).toEqual(["1", "1"]);
       const descriptors: Array<{ directory: string }> = scriptFiles(root).jsonLines("owners.jsonl");
       expect(descriptors.length).toBeGreaterThan(0);
       for (const owner of descriptors) {
@@ -260,7 +266,7 @@ registerHooks({load(url,context,next){
     lifetime.run(async () => {
       const root = createTempDir("oc-profile-native-pair-");
       const report = path.join(root, "report.json");
-      const targets = ["packages/net-policy/src/ip.test.ts", "src/acp/secret-file.test.ts"];
+      const targets = ["packages/net-policy/src/ip.test.ts", "src/acp/runtime/errors.test.ts"];
       const result = await runProfileProcess(
         profileArgs(root, "runner", ...targets, "--reporter=json", `--outputFile=${report}`),
         repoRoot,
@@ -437,7 +443,7 @@ registerHooks({load(url,context,next){
       const include = path.join(root, "include.json");
       fs.writeFileSync(include, JSON.stringify(["packages/net-policy/src/ip.test.ts"]));
       const result = await runProfileProcess(
-        profileArgs(root, "runner", "src/acp/secret-file.test.ts"),
+        profileArgs(root, "runner", "src/acp/runtime/errors.test.ts"),
         repoRoot,
         signal,
         { HOME: root, USERPROFILE: root, OPENCLAW_VITEST_INCLUDE_FILE: include },
@@ -490,7 +496,23 @@ cp.spawn=function(command,args,options){
   }
   return spawn.call(this,command,args,options);
 };
-syncBuiltinESMExports();`,
+syncBuiltinESMExports();
+if(process.argv[1]===${JSON.stringify(path.join(repoRoot, "scripts/lib/vitest-worker-compiler.mts"))}) {
+  const {fixtureSourceFileFilter,registerFixtureSourceTransform}=await import(${JSON.stringify(new URL("./fixtures/ci-fixture-runtime.cjs", import.meta.url).href)});
+  const entries=${JSON.stringify(pathToFileURL(path.join(repoRoot, "scripts/lib/vitest-worker-build-entries.mts")).href)};
+  const declarations=${JSON.stringify(pathToFileURL(path.join(repoRoot, "scripts/lib/vitest-worker-declarations.mts")).href)};
+  registerFixtureSourceTransform({
+    name:'routed-profile-compiler',
+    filter:fixtureSourceFileFilter([entries,declarations]),
+    transform(url) {
+      const original=JSON.stringify(url+'?fixture-original');
+      return 'export * from '+original+';import * as original from '+original+';'+(url===entries
+        ? 'export const vitestWorkerBuildEntries={"logging/diagnostic-cpu-profile":original.vitestWorkerBuildEntries["logging/diagnostic-cpu-profile"]};'+
+          'export const preservedModuleBuildSources=original.preservedModuleBuildSources.filter(source=>source==="src/infra/runtime-process-entrypoints.ts");'
+        : 'export const vitestWorkerDeclarationEntries={"infra/runtime-process-entrypoints":original.vitestWorkerDeclarationEntries["infra/runtime-process-entrypoints"],"logging/diagnostic-profile-runtime.test-support":original.vitestWorkerDeclarationEntries["logging/diagnostic-profile-runtime.test-support"]};');
+    }
+  });
+}`,
         );
         const result = await runProfileProcess(
           profileArgs(

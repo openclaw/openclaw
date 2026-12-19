@@ -49,7 +49,7 @@ Keep final captures separate from the evolving gallery; allocate them with the
 - Default current-frame mode + existing viewport/element helpers preserve recording + sampled animation behavior. Static preparation stays active through bounds measurement + unclipped capture; full-page proofs must fit viewport-frame dimensions.
 - For interactive inspection without an existing test, run the actual mocked
   Control UI with `pnpm dev:ui:mock -- --port <port>` and drive visible controls.
-- Session-host command-state proof uses viewport-only captures. Verify other recording owners' required screenshot content and finalized video independently; see [the verified capture path and upstream limitation](https://docs.openclaw.ai/reference/test#screenshots-during-chromium-recordings).
+- Session-host command-state proof uses viewport-only captures. Verify other recording owners' required screenshot content and finalized video independently; see [the verified capture path and upstream limitation](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test.md#screenshots-during-chromium-recordings).
 - Recording = validation, not only demo capture. Recorder fails/shows surprising behavior: stop, fix behavior, add/update regression test, rerecord.
 
 ### Annotate the captured frame

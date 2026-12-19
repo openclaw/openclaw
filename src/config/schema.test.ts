@@ -2,7 +2,13 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeAll, describe, expect, it } from "vitest";
 import { forceFullGc } from "../test-utils/retention.js";
-import { buildConfigSchemaCore, lookupConfigSchema, type PluginUiMetadata } from "./schema.js";
+import {
+  buildConfigSchemaCore,
+  isConfigSchemaPureRecordPath,
+  isConfigSchemaStructuredValueMismatch,
+  lookupConfigSchema,
+  type PluginUiMetadata,
+} from "./schema.js";
 import { asSchemaObject } from "./schema.shared.js";
 import { validateConfigObjectRaw } from "./validation.js";
 import { ToolsSchema } from "./zod-schema.agent-runtime.js";
@@ -411,6 +417,244 @@ describe("config schema", () => {
       );
       expect(acceptsTools({ toolSearch: { [key]: "mcp" } })).toBe(false);
     }
+  });
+
+  it("classifies container-only parsed paths without rejecting string alternatives", () => {
+    const response = {
+      ...tupleSchema,
+      schema: objectSchema({
+        records: {
+          type: "object",
+          additionalProperties: { type: "object", properties: { text: { type: "string" } } },
+        },
+        array: { type: "array", items: { type: "string" } },
+        nullable: { anyOf: [{ type: "object" }, { type: "null" }] },
+        union: { oneOf: [{ type: "string" }, { type: "object" }] },
+        combined: { allOf: [{ description: "metadata" }, { type: "object" }] },
+        mixed: { type: ["string", "object"] },
+        number: { type: "number" },
+        unknown: {},
+      }),
+    } as Parameters<typeof lookupConfigSchema>[0];
+    for (const path of [
+      ["records"],
+      ["records", "name.with.dots"],
+      ["array"],
+      ["nullable"],
+      ["combined"],
+    ]) {
+      expect(
+        isConfigSchemaStructuredValueMismatch(response, path, "synthetic-shape-value"),
+        path.join("/"),
+      ).toBe(true);
+    }
+    for (const path of [
+      ["records", "name.with.dots", "text"],
+      ["array", "0"],
+      ["union"],
+      ["mixed"],
+      ["number"],
+      ["unknown"],
+      ["absent"],
+      ["constructor"],
+    ]) {
+      expect(
+        isConfigSchemaStructuredValueMismatch(response, path, "synthetic-shape-value"),
+        path.join("/"),
+      ).toBe(false);
+    }
+    for (const path of [
+      ["mcp", "servers", "docs"],
+      ["nodeHost", "mcp", "servers", "docs"],
+      ["security", "installPolicy", "exec"],
+    ]) {
+      expect(
+        isConfigSchemaStructuredValueMismatch(baseSchema, path, "synthetic-shape-value"),
+        path.join("/"),
+      ).toBe(true);
+    }
+    expect(
+      isConfigSchemaStructuredValueMismatch(baseSchema, ["messages", "usageTemplate"], "ordinary"),
+    ).toBe(false);
+    expect(isConfigSchemaStructuredValueMismatch(response, ["records"], [])).toBe(true);
+    expect(isConfigSchemaStructuredValueMismatch(response, ["records"], {})).toBe(false);
+    expect(isConfigSchemaStructuredValueMismatch(response, ["array"], {})).toBe(true);
+    expect(isConfigSchemaStructuredValueMismatch(response, ["array"], [])).toBe(false);
+    expect(isConfigSchemaStructuredValueMismatch(response, ["nullable"], null)).toBe(false);
+    expect(isConfigSchemaStructuredValueMismatch(response, ["nullable"], [])).toBe(true);
+    expect(isConfigSchemaStructuredValueMismatch(response, ["union"], "ordinary")).toBe(false);
+    expect(
+      isConfigSchemaStructuredValueMismatch(baseSchema, ["messages", "responsePrefix"], {
+        source: "exec",
+        provider: "default",
+        id: "synthetic",
+      }),
+    ).toBe(true);
+  });
+
+  it("retains every reachable structural-shape alternative", () => {
+    const object = { type: "object" };
+    const string = { type: "string" };
+    const branch = (value: unknown) => objectSchema({ settings: value });
+    const mismatch = (schema: unknown, path: string[], value: unknown) =>
+      isConfigSchemaStructuredValueMismatch(
+        { ...tupleSchema, schema } as Parameters<typeof lookupConfigSchema>[0],
+        path,
+        value,
+      );
+    for (const key of ["anyOf", "oneOf"]) {
+      for (const variants of [
+        [branch(object), branch(string)],
+        [branch(string), branch(object)],
+      ]) {
+        expect(mismatch({ [key]: variants }, ["settings"], "ordinary")).toBe(false);
+        expect(mismatch({ [key]: variants }, ["settings"], {})).toBe(false);
+      }
+      expect(mismatch({ [key]: [branch(object), {}] }, ["settings"], "ordinary")).toBe(false);
+      expect(
+        mismatch({ [key]: [branch(object), branch({ type: "null" })] }, ["settings"], null),
+      ).toBe(false);
+      expect(
+        mismatch({ [key]: [branch(object), branch({ type: "array" })] }, ["settings"], "invalid"),
+      ).toBe(true);
+    }
+    for (const variants of [
+      [branch({ type: ["object", "string"] }), branch(object)],
+      [branch(object), branch({ type: ["object", "string"] })],
+    ]) {
+      expect(mismatch({ allOf: variants }, ["settings"], "invalid")).toBe(true);
+      expect(mismatch({ allOf: variants }, ["settings"], {})).toBe(false);
+    }
+    const nested = {
+      anyOf: [
+        objectSchema({ records: { type: "object", additionalProperties: branch(object) } }),
+        objectSchema({
+          records: { type: "object", patternProperties: { "^safe": branch(string) } },
+        }),
+      ],
+    };
+    expect(mismatch(nested, ["records", "safe.name", "settings"], "ordinary")).toBe(false);
+    expect(
+      mismatch(
+        {
+          allOf: [
+            objectSchema({ item: object }),
+            { patternProperties: { "^item$": { type: "array" } } },
+          ],
+        },
+        ["item"],
+        "invalid",
+      ),
+    ).toBe(true);
+    expect(
+      mismatch(
+        {
+          anyOf: [
+            objectSchema({ list: { type: "array", items: branch(object) } }),
+            objectSchema({ list: { type: "array", items: [branch(string)] } }),
+          ],
+        },
+        ["list", "0", "settings"],
+        "ordinary",
+      ),
+    ).toBe(false);
+    expect(mismatch({ anyOf: [branch(object), branch(string)] }, ["constructor"], "ordinary")).toBe(
+      false,
+    );
+    expect(mismatch(objectSchema({ nested: object }), Array(33).fill("nested"), "ordinary")).toBe(
+      false,
+    );
+    expect(
+      lookupConfigSchema(
+        { ...tupleSchema, schema: { oneOf: [branch(object), branch(string)] } } as Parameters<
+          typeof lookupConfigSchema
+        >[0],
+        "settings",
+      )?.schema.type,
+    ).toBe("object");
+  });
+
+  it("keeps numeric record keys separate from array item constraints", () => {
+    const object = { type: "object" };
+    const string = { type: "string" };
+    const mismatch = (schema: unknown, value: unknown) =>
+      isConfigSchemaStructuredValueMismatch(
+        { ...tupleSchema, schema } as Parameters<typeof lookupConfigSchema>[0],
+        ["0"],
+        value,
+      );
+    for (const type of [
+      ["array", "object"],
+      ["object", "array"],
+    ]) {
+      const schema = { type, items: object, additionalProperties: string };
+      expect(mismatch(schema, "ordinary-record")).toBe(false);
+      expect(mismatch(schema, {})).toBe(false);
+    }
+    expect(mismatch({ type: "object", items: object, additionalProperties: string }, "label")).toBe(
+      false,
+    );
+    expect(mismatch({ type: "array", items: object, additionalProperties: string }, "label")).toBe(
+      true,
+    );
+    expect(mismatch({ type: "array", items: object, additionalProperties: string }, {})).toBe(
+      false,
+    );
+    expect(
+      mismatch(
+        {
+          type: "object",
+          properties: { "0": { type: ["object", "string"] } },
+          patternProperties: { "^0$": object },
+        },
+        "label",
+      ),
+    ).toBe(true);
+    expect(mismatch({ items: object, additionalProperties: string }, "ordinary-record")).toBe(
+      false,
+    );
+  });
+
+  it("classifies pure record parents without building config help", () => {
+    const response = {
+      ...tupleSchema,
+      schema: objectSchema({
+        records: {
+          type: "object",
+          additionalProperties: { type: "object", properties: { token: { type: "string" } } },
+        },
+        mixed: {
+          type: "object",
+          properties: { fixed: { type: "string" } },
+          additionalProperties: { type: "string" },
+        },
+        empty: { type: "object", additionalProperties: {} },
+        unrenderable: { type: "object", additionalProperties: { $ref: "#/definitions/value" } },
+        boolean: { type: "object", additionalProperties: true },
+        composed: {
+          anyOf: [
+            {
+              type: "object",
+              properties: { child: { type: "object", additionalProperties: { type: "string" } } },
+            },
+          ],
+        },
+      }),
+    } as Parameters<typeof lookupConfigSchema>[0];
+    expect(isConfigSchemaPureRecordPath(response, ["records"])).toBe(true);
+    for (const path of [
+      [],
+      ["mixed"],
+      ["empty"],
+      ["unrenderable"],
+      ["boolean"],
+      ["constructor"],
+      ["records", "__proto__"],
+    ]) {
+      expect(isConfigSchemaPureRecordPath(response, path)).toBe(false);
+    }
+    expect(isConfigSchemaPureRecordPath(response, ["composed", "child"])).toBe(true);
+    expect(isConfigSchemaPureRecordPath(response, ["records", "name.with.dots"])).toBe(false);
   });
 
   it("looks up root config schema children without returning the full schema tree", () => {

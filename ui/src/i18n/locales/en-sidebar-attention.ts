@@ -34,6 +34,7 @@ const enSidebarAttention = {
     },
     scriptOffer: "Can run as a script without the model",
     scriptOfferSavings: "Can run as a script and save about {count} tokens per run",
+    promptOffer: "Has suggested instructions from its daily review",
     mentions: {
       from: "{sender} mentioned you",
       open: "Open",

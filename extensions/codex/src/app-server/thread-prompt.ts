@@ -9,6 +9,7 @@ import {
   resolveMainSessionDelegationMode,
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { ToolGrantOptions } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { listRegisteredPluginAgentPromptGuidance } from "openclaw/plugin-sdk/plugin-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { readCodexConfigValue } from "./config-layer-policy.js";
@@ -78,7 +79,8 @@ export type CodexThreadPromptContext = Pick<
   | "gitCoauthorPrompt"
   | "runtimePlan"
 > &
-  Partial<Pick<EmbeddedRunAttemptParams, "workspaceDir">>;
+  Partial<Pick<EmbeddedRunAttemptParams, "workspaceDir">> &
+  ToolGrantOptions;
 
 const CODEX_RUNTIME_GUIDANCE = [
   "## Codex Runtime",
@@ -131,10 +133,9 @@ function buildCodexBaseInstructions(
     feature !== false &&
     !(isJsonObject(feature) && feature.enabled === false);
   const promptMode = params.promptMode ?? "full";
-  const toolNames = [
-    ...listDynamicToolNames(options.dynamicTools),
-    ...(codeModeEnabled ? ["exec"] : []),
-  ];
+  // Native exec runs JavaScript. Only an actual dynamic shell tool should
+  // enable OpenClaw's shell guidance; native instructions are added below.
+  const toolNames = listDynamicToolNames(options.dynamicTools);
   const promptPlan =
     options.preparedRuntimePrompt && Object.hasOwn(options.preparedRuntimePrompt, "prompt")
       ? options.preparedRuntimePrompt
@@ -177,6 +178,11 @@ function buildCodexBaseInstructions(
           ...CODEX_RUNTIME_GUIDANCE,
           ...(codeModeEnabled ? [CODEX_CODE_MODE_READ_GUIDANCE] : []),
           ...(nativeToolsEnabled ? CODEX_NATIVE_TOOL_GUIDANCE : []),
+          ...(nativeToolsEnabled && !toolNames.includes("exec")
+            ? [
+                "Before remote work, verify the target is not this Gateway. Follow normal approvals. When available, the `openclaw` control tool targets only this Gateway. Local Gateway setup does not block remote work.",
+              ]
+            : []),
         ].join("\n"),
   );
 }
@@ -333,7 +339,7 @@ export function buildDeveloperInstructions(
     params.promptMode === "none" || isCodexRingZeroThread(params, options.hostSystemAgentActive);
   const delegationGuidanceAvailable =
     params.disableTools !== true &&
-    params.toolsAllow?.length !== 0 &&
+    (params.exactToolGrant?.allow ?? params.toolsAllow)?.length !== 0 &&
     params.delegationCapability !== "report_only" &&
     !isMessageOnlyCodexSourceReply(params);
   const deferredToolDiscoveryGuidance = (

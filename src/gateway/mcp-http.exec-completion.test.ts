@@ -31,6 +31,7 @@ import { withExecRequestTurn } from "../infra/exec-request-context.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import { getProcessSupervisor } from "../process/supervisor/index.js";
+import { exactToolGrant, projectToolGrant } from "../shared/tool-grant.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import * as testState from "../test-utils/openclaw-test-state.js";
 import { closeMcpLoopbackServer, ensureMcpLoopbackServer } from "./mcp-http.js";
@@ -140,19 +141,27 @@ async function readMcpToolNames(call: Awaited<ReturnType<typeof connectPreparedT
     .toSorted();
 }
 
-it.for<[string, string, string, string, string[] | undefined, boolean?]>([
+it.for<[string, string, string, string, string[] | undefined, ("native" | "exact")?]>([
   ["no caller cap", "exec-full", "text", "completed", undefined],
   ["a finite caller cap", "exec-capped", "text", "failed", ["exec", "process", "session_status"]],
   ["an empty CLI final", "exec-empty", "empty", "completed", undefined],
   ["a failed CLI final", "exec-failed", "failed", "failed", undefined],
-  ["an uncapped native harness", "native-full", "text", "completed", undefined, true],
+  ["an uncapped native harness", "native-full", "text", "completed", undefined, "native"],
   [
     "a capped native harness",
     "native-capped",
     "text",
     "failed",
     ["exec", "process", "session_status"],
-    true,
+    "native",
+  ],
+  [
+    "an exact native harness",
+    "native-exact",
+    "text",
+    "failed",
+    ["exec", "process", "session_status"],
+    "exact",
   ],
 ])(
   "retains the tool surface and enforces completion effects with %s",
@@ -202,6 +211,9 @@ it.for<[string, string, string, string, string[] | undefined, boolean?]>([
         await openHarnessToolLoopback({
           attempt: {
             ...attempt,
+            ...(nativeHarness === "exact" &&
+              toolsAllow &&
+              projectToolGrant(exactToolGrant([...toolsAllow]))),
             modelId: model,
             admittedRunContext: await preparedRunAdmission.admit("embedded"),
           },

@@ -11,7 +11,9 @@ import { hasErrnoCode, isMissingPathError } from "../infra/errno.js";
 import { withFileLock } from "../infra/file-lock.js";
 import { canonicalPathFromExistingAncestor, findExistingAncestor } from "../infra/fs-safe.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
+import { resolveLegacyGatewayProfileUnit } from "./constants.js";
 import { withServiceInspectionBudget } from "./service-inspection-budget.js";
+import { ServiceOwnershipRefusalError } from "./service-inspection-error.js";
 import {
   readServiceFileState,
   type GatewayServiceDefinitionTransactionHooks,
@@ -31,14 +33,20 @@ import {
   withGatewayServiceInstallationRecovery,
 } from "./service-update-authority.js";
 import { execSystemctlUser, readSystemctlDetail } from "./systemd-exec.js";
-import { assertNoSystemGatewayOwnership } from "./systemd-scope.js";
+import {
+  assertNoSystemGatewayOwnership,
+  assertSystemdGatewayUnitUnowned,
+  systemdGatewayOwnershipUnits,
+  systemdLifecycleOperation,
+} from "./systemd-scope.js";
 import {
   isNodeSystemdEnvironment,
   readSystemdServiceExecStart,
   resolveSystemdEnvironmentFilePath,
+  resolveSystemdServiceName,
   resolveSystemdUnitPath,
 } from "./systemd-service-files.js";
-import { assertNoSystemSystemdOwnership, isSystemSystemdOwnershipError } from "./systemd-system.js";
+import { isSystemSystemdOwnershipError } from "./systemd-system.js";
 import { splitSystemdLogicalLines } from "./systemd-unit.js";
 
 type Snapshot = { contents: Buffer; mode: number; requiresRegeneration?: boolean } | null;
@@ -46,6 +54,7 @@ type SystemdDefinitionMutation = {
   snapshots: Map<string, Snapshot>;
   publish: (file: string, contents: string | Buffer, mode: number) => Promise<void>;
   restore: (file: string, snapshot: Snapshot) => Promise<boolean>;
+  assertRestoreAllowed: () => Promise<void>;
   restoreAll: () => Promise<boolean>;
   remove: (file: string) => Promise<void>;
 };
@@ -239,6 +248,7 @@ export async function readSystemdDefinitionMutationCapability(
   env: GatewayServiceEnv,
   options?: {
     environment?: GatewayServiceEnv;
+    operation?: "write" | "lifecycle";
     timeoutMs?: number;
     requireLoaded?: boolean;
     systemdReadBinding?: SystemdServiceReadBinding;
@@ -252,9 +262,11 @@ export async function readSystemdDefinitionMutationCapability(
       }
       const selected =
         options?.systemdReadTarget?.unitName ?? path.basename(resolveSystemdUnitPath(env));
-      const { environment = env, ...readOptions } = options ?? {};
+      const { environment = env, operation, ...readOptions } = options ?? {};
       const names =
-        selected === "openclaw-gateway.service" ? [selected, "openclaw.service"] : [selected];
+        selected === "openclaw-gateway.service"
+          ? [selected, "openclaw.service"]
+          : systemdGatewayOwnershipUnits(env, selected, operation);
       const budget =
         options?.timeoutMs && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
           ? options.timeoutMs
@@ -272,53 +284,61 @@ export async function readSystemdDefinitionMutationCapability(
         }
         return value;
       };
+      const unverified = { kind: "unknown", reason: "system-ownership-unverified" } as const;
+      let unverifiedOwnership = false;
       for (const name of names) {
         try {
-          await assertNoSystemSystemdOwnership(
+          await assertSystemdGatewayUnitUnowned(
+            env,
+            selected,
             name,
             remaining(),
-            ...(options?.requireLoaded ? [{ requireLoaded: true }] : []),
+            options?.requireLoaded ? { requireLoaded: true } : undefined,
           );
         } catch (error) {
           if (hasCommandProcessCleanupError(error)) {
             throw error;
           }
-          const owned =
-            isSystemSystemdOwnershipError(error) && error.ownership.status !== "unverifiable";
+          const owned = isSystemSystemdOwnershipError(error)
+            ? error.ownership.status !== "unverifiable"
+            : error instanceof ServiceOwnershipRefusalError &&
+              error.reason === "systemd-competing-managers";
           if (owned) {
             return { kind: "sealed", reason: "system-owned" };
           }
-          const unverified = { kind: "unknown", reason: "system-ownership-unverified" } as const;
           if (!options?.requireLoaded || !isSystemSystemdOwnershipError(error)) {
             return unverified;
           }
-          const loaded = await inspect(env, environment, {
-            ...readOptions,
-            timeoutMs: remaining(),
-            requireLoaded: true,
-          }).then(
-            (inspection) => inspection.capability,
-            (inspectionError: unknown) => {
-              if (hasCommandProcessCleanupError(inspectionError)) {
-                throw inspectionError;
-              }
-              return undefined;
-            },
-          );
-          return loaded?.kind === "writable" ? loaded : unverified;
+          unverifiedOwnership = true;
         }
       }
       try {
-        return (await inspect(env, environment, { ...readOptions, timeoutMs: remaining() }))
-          .capability;
+        const { capability } = await inspect(env, environment, {
+          ...readOptions,
+          timeoutMs: remaining(),
+        });
+        return unverifiedOwnership && capability.kind !== "writable" ? unverified : capability;
       } catch (error) {
         if (hasCommandProcessCleanupError(error)) {
           throw error;
         }
-        return { kind: "unknown", reason: "inspection-failed" };
+        return unverifiedOwnership ? unverified : { kind: "unknown", reason: "inspection-failed" };
       }
     },
   );
+}
+
+export async function assertSystemdInstallAllowed(
+  env: GatewayServiceEnv,
+  stagedUnit?: string,
+  operation = systemdLifecycleOperation(),
+  timeoutMs?: number,
+) {
+  const legacy = resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE);
+  if (legacy && legacy !== stagedUnit && `${resolveSystemdServiceName(env)}.service` === legacy) {
+    await assertNoSystemGatewayOwnership({ ...env, OPENCLAW_SYSTEMD_UNIT: undefined }, timeoutMs);
+  }
+  await assertNoSystemGatewayOwnership(env, timeoutMs, stagedUnit ? "write" : operation);
 }
 
 export async function withSystemdDefinitionMutation<T>(
@@ -335,6 +355,7 @@ export async function withSystemdDefinitionMutation<T>(
     options?.timeoutMs && options.timeoutMs > 0 ? performance.now() + options.timeoutMs : undefined;
   const remainingTimeoutMs = () =>
     deadlineAt === undefined ? undefined : Math.max(1, deadlineAt - performance.now());
+  const recoveryOperation = systemdLifecycleOperation();
   const { unit, generated } = resolveMutationTargets(env, environment);
   const canonicalTargets = () =>
     Promise.all([unit, generated].map(canonicalPathFromExistingAncestor));
@@ -408,12 +429,16 @@ export async function withSystemdDefinitionMutation<T>(
     const snapshots = initial.snapshots;
     const publications = new Map<string, string>();
     let reloadPending = false;
+    const assertRestoreAllowed = () =>
+      options?.definitionTransaction
+        ? assertNoSystemGatewayOwnership(env, remainingTimeoutMs())
+        : assertSystemdInstallAllowed(env, undefined, recoveryOperation, remainingTimeoutMs());
     const reloadRestoredDefinition = async () => {
       if (!reloadPending) {
         return;
       }
       try {
-        await assertNoSystemGatewayOwnership(env, remainingTimeoutMs());
+        await assertRestoreAllowed();
         const result = await execSystemctlUser(
           env,
           ["daemon-reload"],
@@ -559,6 +584,7 @@ export async function withSystemdDefinitionMutation<T>(
       snapshots,
       publish,
       restore,
+      assertRestoreAllowed,
       restoreAll: async () => {
         let restored = false;
         let failure: Error | undefined;

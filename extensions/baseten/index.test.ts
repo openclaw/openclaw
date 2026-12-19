@@ -81,7 +81,7 @@ async function liveModel(modelId = FLASH) {
 
 function capture(
   { provider, model }: Awaited<ReturnType<typeof registerModel>>,
-  thinkingLevel?: "off" | "high" | "adaptive",
+  thinkingLevel?: "off" | "low" | "high" | "adaptive",
   simple = false,
 ) {
   let body: Record<string, unknown> = {};
@@ -171,6 +171,7 @@ it.each([undefined, "replace"] as const)(
   },
 );
 
+const nemotron = "nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B";
 const glmIds = ["zai-org/GLM-5.2", "zai-org/GLM-5.2-Fast"];
 
 it.each(
@@ -200,6 +201,23 @@ it.each(
     }
   },
 );
+
+it.each(["static", "sparse"])("uses a binary switch for %s Nemotron requests", async (kind) => {
+  const registered = kind === "static" ? await registerModel(nemotron) : await liveModel(nemotron);
+  for (const simple of [false, true]) {
+    for (const thinkingLevel of [undefined, "low"] as const) {
+      const send = capture(registered, thinkingLevel, simple);
+      for (const reasoning of [undefined, "low", "off", undefined] as const) {
+        const { body } = await send({ ...preserveTemplate, reasoning }, { messages: [] });
+        expect(body.chat_template_args).toEqual({
+          preserve_me: true,
+          enable_thinking: (reasoning ?? thinkingLevel) === "low",
+        });
+        expect(body).not.toHaveProperty("reasoning_effort");
+      }
+    }
+  }
+});
 
 it.each(glmIds)("omits unsupported effort on sparse %s listings", async (modelId) => {
   const registered = await liveModel(modelId);
@@ -426,7 +444,7 @@ it("keeps the native Flash ladder separate from the prepared default", async () 
       resolveThinkingProfile?.({ ...route, ...other, modelProfileDefaultThinkingLevel: "low" }),
     ).toStrictEqual(native);
   }
-  for (const modelId of [PRO, "nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B"]) {
+  for (const modelId of [PRO, "moonshotai/Kimi-K2.6"]) {
     const sibling = { ...route, modelId };
     expect(
       resolveThinkingProfile?.({ ...sibling, modelProfileDefaultThinkingLevel: "low" }),

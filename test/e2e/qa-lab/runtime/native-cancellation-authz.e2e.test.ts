@@ -28,7 +28,7 @@ import {
 } from "../../../../src/agents/subagents/registry/subagent-registry.js";
 import { resetSubagentRegistryForTests } from "../../../../src/agents/subagents/registry/subagent-registry.test-helpers.js";
 import { createSubagentsTool } from "../../../../src/agents/tools/subagents-tool.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../../../../src/config/config.js";
+import { clearRuntimeConfigSnapshot } from "../../../../src/config/config.js";
 import { resolveSessionStorePathCore } from "../../../../src/config/sessions/paths.js";
 import {
   loadSessionEntry,
@@ -52,7 +52,6 @@ const ROUTE_OWNER = "agent:main:native-authority-proof";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 afterEach(async () => {
-  clearConfigCache();
   clearRuntimeConfigSnapshot();
   acpManagerTesting.resetAcpSessionManagerForTests();
   await resetSubagentRegistryForTests({ persist: false });
@@ -170,7 +169,6 @@ it("allows the owner and rejects foreign or replaced backing runs before termina
       OPENCLAW_STATE_DIR: stateDir,
     },
     async () => {
-      clearConfigCache();
       clearRuntimeConfigSnapshot();
       const activationEntered = createDeferred();
       const releaseActivation = createDeferred();

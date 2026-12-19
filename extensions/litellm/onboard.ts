@@ -30,32 +30,36 @@ export function buildLitellmModelDefinition(): ModelDefinitionConfig {
   };
 }
 
-export async function applyLitellmModelConfig(
-  cfg: OpenClawConfig,
-  modelId: string,
-): Promise<OpenClawConfig> {
+export async function buildManualLitellmModel(id: string): Promise<ModelDefinitionConfig> {
+  if (id === LITELLM_DEFAULT_MODEL_ID) {
+    return buildLitellmModelDefinition();
+  }
   const {
     SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
     SELF_HOSTED_DEFAULT_COST,
     SELF_HOSTED_DEFAULT_MAX_TOKENS,
   } = await import("openclaw/plugin-sdk/provider-setup");
-  const modelRef = `litellm/${modelId}`;
+  return {
+    id,
+    name: id,
+    reasoning: false,
+    input: ["text"],
+    cost: SELF_HOSTED_DEFAULT_COST,
+    contextWindow: SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
+    maxTokens: SELF_HOSTED_DEFAULT_MAX_TOKENS,
+  };
+}
+
+export function applyLitellmModelConfig(
+  cfg: OpenClawConfig,
+  defaultModel: ModelDefinitionConfig,
+): OpenClawConfig {
+  const modelRef = `litellm/${defaultModel.id}`;
   return applyProviderConfigWithDefaultModelPreset(cfg, {
     providerId: "litellm",
     api: "openai-completions",
     baseUrl: cfg.models?.providers?.litellm?.baseUrl ?? LITELLM_BASE_URL,
-    defaultModel:
-      modelId === LITELLM_DEFAULT_MODEL_ID
-        ? buildLitellmModelDefinition()
-        : {
-            id: modelId,
-            name: modelId,
-            reasoning: false,
-            input: ["text"],
-            cost: SELF_HOSTED_DEFAULT_COST,
-            contextWindow: SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
-            maxTokens: SELF_HOSTED_DEFAULT_MAX_TOKENS,
-          },
+    defaultModel,
     aliases: [{ modelRef, alias: "LiteLLM" }],
     primaryModelRef: modelRef,
   });

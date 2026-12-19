@@ -34,6 +34,8 @@ describe("model provider labels", () => {
     expect(hasProviderBrandIcon("llmman")).toBe(true);
     expect(hasProviderBrandIcon("acp-opencode")).toBe(true);
     expect(hasProviderBrandIcon("acp-copilot")).toBe(true);
+    expect(resolveProviderIconName("vibe")).toBe("mistral");
+    expect(resolveProviderIconName("acp-vibe")).toBe("mistral");
     expect(hasProviderBrandIcon("acp-example")).toBe(false);
   });
 });

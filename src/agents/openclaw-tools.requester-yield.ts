@@ -1,4 +1,5 @@
 import type { ScheduledToolTargets } from "../cron/execution-context-registry.js";
+import { captureExecRequestOwners } from "../infra/exec-request-context.js";
 import { claimSteeredUserInputAcknowledgmentGate } from "../sessions/reply-operation-steered-input.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import {
@@ -57,6 +58,7 @@ export function createRequesterYieldCallback(params: {
   requesterSessionKey?: string;
   requesterAgentId: string;
   requesterTurnRunId?: string;
+  sessionId?: string;
   processScopeKey?: string;
   swarmCollector?: boolean;
   pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
@@ -102,6 +104,7 @@ export function createRequesterYieldCallback(params: {
   if (!params.claimYieldCompletion && !requesterSessionKey) {
     return undefined;
   }
+  const wakeOwners = captureExecRequestOwners({ runId, sessionId: params.sessionId });
   const withCronAuthority = bindRequesterYieldCronAuthority(params.requesterTurnRunId);
   const processScopeKey = resolveProcessToolScopeKey({
     scopeKey: params.processScopeKey,
@@ -159,7 +162,7 @@ export function createRequesterYieldCallback(params: {
     }
     const execs = listYieldAwaitableExecs(requesterChat);
     if (execs.length > 0) {
-      await awaitExecsForYield(execs, params.requesterTurnRunId);
+      await awaitExecsForYield(execs, runId, wakeOwners);
       return { execWakeArmed: true };
     }
     if (completionClaimed) {

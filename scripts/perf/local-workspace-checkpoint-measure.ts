@@ -2092,17 +2092,15 @@ measurement: try {
   }
   const sweep = async () => {
     const progress = new WorktreeGcProgress();
-    const orphanFailures = new Map();
-    const options = {
+    const result = await collectRetiredWorktreeArtifacts({
       env: process.env,
       records: maintained,
       expiresBefore: 0,
       progress,
-      orphanFailures,
-      orphanCleanup: { failures: orphanFailures },
+      orphanCleanup: { failures: new Map() },
+      reserveForSnapshots: false,
       guard: {},
-    };
-    const result = await collectRetiredWorktreeArtifacts(options);
+    });
     assert.equal(
       progress.result.outcome,
       "completed",

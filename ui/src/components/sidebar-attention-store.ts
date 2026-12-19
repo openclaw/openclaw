@@ -58,10 +58,12 @@ type SidebarAttentionOwner = {
   dismissalKey: string | null;
 };
 
+type CronJobReview = NonNullable<CronJob["state"]["review"]>;
+
 type SidebarCronJob = Pick<CronCompactJob, "id" | "name" | "enabled"> & {
   state: Pick<
     CronJob["state"],
-    "lastRunStatus" | "lastStatus" | "autoDisabled" | "lastMeaningfulResult" | "scriptOffer"
+    "lastRunStatus" | "lastStatus" | "autoDisabled" | "lastMeaningfulResult" | "review"
   >;
 };
 
@@ -76,9 +78,9 @@ function isSidebarCronJob(job: unknown): job is SidebarCronJob {
   ) {
     return false;
   }
-  const { lastRunStatus, lastStatus, autoDisabled, lastMeaningfulResult, scriptOffer } = job.state;
+  const { lastRunStatus, lastStatus, autoDisabled, lastMeaningfulResult, review } = job.state;
   return (
-    (scriptOffer === undefined || isRecord(scriptOffer)) &&
+    (review === undefined || isRecord(review)) &&
     [lastRunStatus, lastStatus].every(
       (value) => value === undefined || value === "ok" || value === "error" || value === "skipped",
     ) &&
@@ -107,7 +109,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   readonly mentions: MentionsCapability;
   readonly #healthyCronJobIds = new Set<string>();
   readonly #failedCronJobIds = new Set<string>();
-  readonly #scriptOffers = new Map<string, { name: string; tokensPerRun?: number }>();
+  readonly #automationOffers = new Map<string, { name: string; review: CronJobReview }>();
   #buildAccountEntries?: typeof buildSidebarAttentionEntries;
   #modelAuthStatus: ModelAuthStatusResult | null = null;
   #modelAuthAgentId: string | null = null;
@@ -229,7 +231,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #clearCronJobs(): void {
     this.#healthyCronJobIds.clear();
     this.#failedCronJobIds.clear();
-    this.#scriptOffers.clear();
+    this.#automationOffers.clear();
   }
 
   #clearHealth(): void {
@@ -318,30 +320,44 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         modelAuthAgentId: this.#modelAuthAgentId,
         now,
       }) ?? [];
-    const scriptOffers = [...this.#scriptOffers].map(([id, offer]): SidebarAttentionItem => ({
-      type: "attention",
-      category: "system",
-      kind: "automationScriptOffer",
-      dismissal: { kind: "automationScriptOffer", signature: id },
-      requiresAction: true,
-      severity: "warning",
-      icon: "zap",
-      label: offer.name,
-      detail: offer.tokensPerRun
-        ? t("attention.scriptOfferSavings", {
-            count: formatCompactTokenCount(offer.tokensPerRun),
-          })
-        : t("attention.scriptOffer"),
-      action: { kind: "navigate", routeId: "cron", search: `?job=${encodeURIComponent(id)}` },
-      signature: id,
-    }));
+    const automationOffers = [...this.#automationOffers].flatMap(
+      ([id, { name, review }]): SidebarAttentionItem[] => {
+        const offer = review.offer;
+        if (!offer) {
+          return [];
+        }
+        const signature = `${id}:${review.reviewedAtMs}`;
+        return [
+          {
+            type: "attention",
+            category: "system",
+            kind: "automationOffer",
+            dismissal: { kind: "automationOffer", signature },
+            requiresAction: true,
+            severity: "warning",
+            icon: "zap",
+            label: name,
+            detail:
+              offer.kind === "prompt"
+                ? t("attention.promptOffer")
+                : offer.tokensPerRun
+                  ? t("attention.scriptOfferSavings", {
+                      count: formatCompactTokenCount(offer.tokensPerRun),
+                    })
+                  : t("attention.scriptOffer"),
+            action: { kind: "navigate", routeId: "cron", search: `?job=${encodeURIComponent(id)}` },
+            signature,
+          },
+        ];
+      },
+    );
     const { items: mentions, dismissing } = this.mentions.snapshot;
     const pending = mentions.length && dismissing.length ? new Set(dismissing) : null;
     return buildSidebarInboxEntries({
       approvals: overlay.approvalQueue,
       attention: [
         ...attention,
-        ...scriptOffers,
+        ...automationOffers,
         ...(historicalUpdate ? [historicalUpdate] : []),
         ...(this.#healthAttention?.items(now) ?? []),
       ],
@@ -370,7 +386,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
       document.visibilityState === "hidden" ||
       !isRecord(payload) ||
       typeof payload.action !== "string" ||
-      !["removed", "started", "finished", "scheduled"].includes(payload.action) ||
+      !["removed", "started", "finished", "scheduled", "updated"].includes(payload.action) ||
       !isSidebarCronJob(payload.job) ||
       payload.jobId !== payload.job.id
     ) {
@@ -380,9 +396,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     if (!this.#failedCronJobIds.delete(job.id) && !this.#healthyCronJobIds.delete(job.id)) {
       return;
     }
-    this.#scriptOffers.delete(job.id);
-    if (job.state.scriptOffer && payload.action !== "removed") {
-      this.#scriptOffers.set(job.id, { name: job.name, ...job.state.scriptOffer });
+    this.#automationOffers.delete(job.id);
+    if (job.state.review?.offer && payload.action !== "removed") {
+      this.#automationOffers.set(job.id, { name: job.name, review: job.state.review });
     }
     if (payload.action !== "removed") {
       (resolveCronJobAttention(job) ? this.#failedCronJobIds : this.#healthyCronJobIds).add(job.id);
@@ -443,14 +459,8 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
               if (inventory && !this.#cronRefreshNeeded) {
                 this.#clearCronJobs();
                 for (const job of inventory.jobs) {
-                  const {
-                    id,
-                    scriptOffer,
-                    enabled,
-                    lastRunStatus,
-                    autoDisabled,
-                    lastMeaningfulResult,
-                  } = job;
+                  const { id, review, enabled, lastRunStatus, autoDisabled, lastMeaningfulResult } =
+                    job;
                   const failed = resolveCronJobAttention({
                     enabled,
                     state: {
@@ -460,8 +470,8 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
                     },
                   });
                   (failed ? this.#failedCronJobIds : this.#healthyCronJobIds).add(id);
-                  if (scriptOffer) {
-                    this.#scriptOffers.set(id, { name: job.name, ...scriptOffer });
+                  if (review?.offer) {
+                    this.#automationOffers.set(id, { name: job.name, review });
                   }
                 }
               }
