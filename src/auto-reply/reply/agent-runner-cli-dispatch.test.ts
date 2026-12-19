@@ -509,8 +509,6 @@ describe("createCliToolSummaryTracker", () => {
     expect(deliver).toHaveBeenCalledTimes(1);
     const payload = deliver.mock.calls[0]?.[0] as { text: string; isError?: boolean };
     expect(payload.text).toBe("Exec");
-    expect(payload.text).not.toContain("date -u");
-    expect(payload.text).not.toContain("Wed Jun 10 2026");
     expect(payload.isError).toBeUndefined();
   });
 

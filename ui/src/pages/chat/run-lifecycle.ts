@@ -13,6 +13,7 @@ import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import type { SessionCapability, SessionRunTerminal } from "../../lib/sessions/index.ts";
 import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
 import {
+  createUiSessionRowMatcher,
   normalizeDefaultMainSessionAliasForUi,
   resolveUiSelectedSessionAgentId,
   resolveUiConversationIdentity,
@@ -471,11 +472,12 @@ function clearRunIndicators(host: RunLifecycleHost, runId?: string | null) {
 function sessionKeysFor(host: RunLifecycleHost, options: ReconcileOptions): Set<string> {
   const primary = normalizeNullableString(options.sessionKey) ?? host.sessionKey;
   const keys = new Set(primary ? [primary] : []);
-  if (uiSessionRowMatchesSelectedChat(host, "global", primary)) {
+  const matches = createUiSessionRowMatcher(host, primary);
+  if (matches("global")) {
     keys.add("global");
   }
   for (const row of host.sessionsResult?.sessions ?? []) {
-    if (uiSessionRowMatchesSelectedChat(host, row.key, primary, row.agentId)) {
+    if (matches(row.key, row.agentId)) {
       keys.add(row.key);
     }
   }
@@ -592,9 +594,12 @@ function applyChatRunLifecycle(host: RunLifecycleHost, options: ReconcileOptions
 }
 
 function currentSessionRow(host: RunLifecycleHost) {
-  return host.sessionsResult?.sessions.find((row) =>
-    uiSessionRowMatchesSelectedChat(host, row.key, host.sessionKey, row.agentId),
-  );
+  const rows = host.sessionsResult?.sessions;
+  if (!rows?.length) {
+    return undefined;
+  }
+  const matches = createUiSessionRowMatcher(host, host.sessionKey);
+  return rows.find((row) => matches(row.key, row.agentId));
 }
 
 function reconcileStaleSelectedSessionRunAfterLocalCompletion(host: RunLifecycleHost): boolean {

@@ -21,11 +21,36 @@ export async function retainMemberRecoveryUses(
   );
   const next = retained.record;
   const state = next.authority;
-  if (!state) {
-    return retained;
-  }
   const uses: MemberRecoveryUse[] = [];
-  for (const [accountId, member] of Object.entries(state.members)) {
+  if (!state && next.client_trust) {
+    for (const s of next.client_trust.subjects) {
+      if (!s.member) {
+        continue;
+      }
+      const { accountId } = s.registration;
+      for (const device of s.devices) {
+        if (
+          device.approvedBy !== "kit" ||
+          previous?.client_trust?.subjects.some((old) =>
+            old.devices.some((d) => d.operationId === device.operationId),
+          )
+        ) {
+          continue;
+        }
+        const profile = (await profiles.read([accountId]))[accountId];
+        uses.push({
+          seq: next.client_trust.revision,
+          accountId,
+          memberName: profile?.displayName || profile?.email || accountId,
+          deviceLabel: device.label ?? "Device",
+          peerKey: device.peerKey,
+          peerFp: await fingerprint(device.peerKey),
+          usedAt: Math.floor(device.enrolledAtMs / 1000),
+        });
+      }
+    }
+  }
+  for (const [accountId, member] of Object.entries(state?.members ?? {})) {
     const recoveredPeers = member.peer_keys.filter(
       (peerKey) =>
         member.devices?.[peerKey]?.approved_by?.kind === "member_recovery_kit" &&
@@ -45,7 +70,7 @@ export async function retainMemberRecoveryUses(
       }
       const profile = (await profiles.read([accountId]))[accountId];
       uses.push({
-        seq: state.seq,
+        seq: state!.seq,
         accountId,
         memberName: profile?.displayName || profile?.email || accountId,
         deviceLabel: device.label,

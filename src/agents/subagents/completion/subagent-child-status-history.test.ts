@@ -2,6 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import * as sessionAccessor from "../../../config/sessions/session-accessor.js";
+import * as sessionEntryRead from "../../../config/sessions/session-entry-read-runtime.js";
 import type { Message } from "../../../llm/types.js";
 import { withSessionTurn } from "../../../sessions/session-controller.admission.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
@@ -177,18 +178,36 @@ it.for(["missing", "current", "stable"])("recovers once with a %s notice", (noti
     child.delivery = { status: "pending", generation: 1 };
     seedSubagentCompletionOwner({ subagent: child });
     const append = sessionAccessor.appendSessionTranscriptReport;
-    using writer = vi.spyOn(sessionAccessor, "appendSessionTranscriptReport");
-    if (notice !== "current") {
-      writer.mockImplementationOnce(append).mockRejectedValueOnce(new Error("Gateway stopped"));
-    }
+    let written = 0;
+    let rejectNotice = notice !== "current";
+    using writer = vi
+      .spyOn(sessionAccessor, "appendSessionTranscriptReport")
+      .mockImplementation(async (...args) => {
+        if (
+          rejectNotice &&
+          args[1].kind === "custom" &&
+          args[1].customTypes.includes("subagent-completion-notice")
+        ) {
+          rejectNotice = false;
+          throw new Error("Gateway stopped");
+        }
+        const result = await append(...args);
+        if (result.ok) {
+          written += 1;
+        }
+        return result;
+      });
     await expect(
       settleSubagentCompletionInHistory({
         subagent: child,
         assertCurrent() {
-          throw new Error("Gateway stopped");
+          if (written >= 2) {
+            throw new Error("Gateway stopped");
+          }
         },
       }),
     ).rejects.toThrow("Gateway stopped");
+    writer.mockRestore();
     expect(await customRows(scope, "subagent-completion")).toHaveLength(1);
     const stable =
       'Child "Fix the parser" finished, but its result couldn\'t reach this chat. Send a message to continue.';
@@ -227,14 +246,28 @@ it("keeps one result and notice per child when a sibling settles before a retry"
     };
     seedSubagentCompletionOwner({ subagent: child });
     seedSubagentCompletionOwner({ subagent: sibling });
+    const append = sessionAccessor.appendSessionTranscriptReport;
+    let written = 0;
+    using writer = vi
+      .spyOn(sessionAccessor, "appendSessionTranscriptReport")
+      .mockImplementation(async (...args) => {
+        const result = await append(...args);
+        if (result.ok) {
+          written += 1;
+        }
+        return result;
+      });
     await expect(
       settleSubagentCompletionInHistory({
         subagent: child,
         assertCurrent() {
-          throw new Error("Registry write interrupted");
+          if (written >= 2) {
+            throw new Error("Registry write interrupted");
+          }
         },
       }),
     ).rejects.toThrow("Registry write interrupted");
+    writer.mockRestore();
     expect(await customRows(scope, "subagent-completion")).toHaveLength(1);
     expect(await customRows(scope, "subagent-completion-notice")).toHaveLength(1);
     await settleSubagentCompletionInHistory({ subagent: sibling });
@@ -582,4 +615,61 @@ it("keeps the parent's next request an append-only extension of the turn a child
     expect(() =>
       request([...next, { role: "user", content: "Any news?", timestamp: 3 }]),
     ).not.toThrow();
+  }));
+
+it("does not append a failed batch after Stop during requester lookup", () =>
+  withOpenClawTestState({ label: "child-status-batch-stop" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const input = armRequesterWake({ subagent: completedChild(scope) });
+    seedSubagentCompletionOwner(input);
+    using driver = requesterWakeDriver([input]);
+    const read = sessionEntryRead.readSessionEntryReadOnlyInWorker;
+    using lookup = vi
+      .spyOn(sessionEntryRead, "readSessionEntryReadOnlyInWorker")
+      .mockImplementationOnce(async (...args) => {
+        const result = await read(...args);
+        await driver.controller.retireSubagentObligations(
+          subagentRuns.get(input.subagent.runId)!,
+          () => {},
+          { requesterNotified: true },
+        );
+        return result;
+      });
+    await expect(
+      settleRequesterCompletionBatch({
+        entries: [input.subagent],
+        outcome: { delivered: false, path: "direct", error: "delivery unavailable" },
+      }),
+    ).rejects.toThrow("owner changed");
+    lookup.mockRestore();
+    expect(await customRows(scope, "subagent-completion")).toEqual([]);
+    expect(await customRows(scope, "subagent-completion-notice")).toEqual([]);
+  }));
+
+it("does not restore a notice withdrawn after its hidden status was saved", () =>
+  withOpenClawTestState({ label: "child-status-withdrawn-notice" }, async (state) => {
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const input = armRequesterWake({ subagent: completedChild(scope) });
+    seedSubagentCompletionOwner(input);
+    using driver = requesterWakeDriver([input]);
+    const append = sessionAccessor.appendSessionTranscriptReport;
+    const writer = vi
+      .spyOn(sessionAccessor, "appendSessionTranscriptReport")
+      .mockImplementationOnce(append)
+      .mockRejectedValueOnce(new Error("Gateway stopped"));
+    await expect(settleSubagentCompletionInHistory({ subagent: input.subagent })).rejects.toThrow(
+      "Gateway stopped",
+    );
+    writer.mockRestore();
+    expect(await customRows(scope, "subagent-completion")).toHaveLength(1);
+    await driver.controller.retireSubagentObligations(
+      subagentRuns.get(input.subagent.runId)!,
+      () => {},
+      { requesterNotified: true },
+    );
+    await restartRegistry(scope);
+    expect(await customRows(scope, "subagent-completion-notice")).toEqual([]);
+    expect(subagentRuns.get(input.subagent.runId)?.delivery?.status).toBe("pending");
   }));
