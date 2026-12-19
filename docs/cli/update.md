@@ -268,10 +268,10 @@ Every admitted update has a durable `runId`, including updates from chat, the
 Control UI, the CLI, and automatic campaigns. The same ID follows the detached
 updater and the restarted Gateway.
 
-The run settles when the new core is ready, so the CLI and completion notice can
-come before plugin maintenance finishes. Plugin maintenance records its result
-on the same run without a second notice; `openclaw update status` shows any
-failed plugin step and its recovery command.
+In the update dialog or **Settings → Updates** history, choose **Investigate**
+for a failure or **Repair** beside a supported warning. Each opens a new chat
+with a draft for that run. Review it before sending. Neither action retries
+the update or changes your installation.
 
 | Phase        | Status        |
 | ------------ | ------------- |
@@ -291,8 +291,9 @@ interrupts it; [restart recovery](/gateway/restart-recovery) resumes it.
 
 The run settles when the new core is ready, so the CLI and completion notice can
 finish before plugin maintenance does. Plugin maintenance records its result on
-the same run; `openclaw update status` shows any failed plugin step and its
-recovery command. Plugin failures never fail the core update or trigger rollback.
+the same run without a second notice; `openclaw update status` shows any failed
+plugin step and its recovery command. Plugin failures never fail the core update
+or trigger rollback.
 
 `openclaw update --json` returns the run record. Without an observed status it
 returns `{ "status": "unknown", "runId": "..." }`; an ID alone does not confirm

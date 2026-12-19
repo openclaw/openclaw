@@ -88,7 +88,9 @@
 }
 
 .update-run-view__step--failed,
-.update-run-view__report--rollback > h4 .update-run-view__headline-mark,
+.update-run-view__report--rollback
+  > .update-run-view__report-heading
+  .update-run-view__headline-mark,
 .update-run-view__oracle--fail > span:first-child {
   color: var(--danger);
 }
@@ -201,7 +203,15 @@
   margin-top: 0.75em;
 }
 
-.update-run-view__advisory h4 {
+.update-run-view__report-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.update-run-view__advisory .update-run-view__report-heading {
   margin-bottom: 0.5em;
 }
 

@@ -47,7 +47,8 @@ function nodeWarningDetail(step: UpdateRunStep) {
 
 export function updateAdvisories(steps: UpdateRunStep[], historical = false) {
   const warnings = updateRunWarningMessages(steps.filter((step) => !nodeWarningDetail(step)));
-  const advisories = warnings.map((message) => ({ title: t("updates.run.warning"), message }));
+  const advisories: { title: string; message: string; repair?: "node" | "plugins" }[] =
+    warnings.map((message) => ({ title: t("updates.run.warning"), message }));
   for (const step of steps) {
     const node =
       (step.stderrTail && readNodeSecurityWarning(step.stderrTail)) ||
@@ -58,6 +59,7 @@ export function updateAdvisories(steps: UpdateRunStep[], historical = false) {
     if (node) {
       advisories.unshift({
         title: t("updates.run.nodeSecurityWarning"),
+        repair: node.version ? "node" : undefined,
         message: node.version
           ? t("updates.run.nodeSecurityRecommendation", {
               version: node.version,
@@ -72,6 +74,7 @@ export function updateAdvisories(steps: UpdateRunStep[], historical = false) {
     advisories.push({
       title: t("updates.run.warning"),
       message: t("updates.run.maintenanceFailed"),
+      repair: "plugins",
     });
   }
   return advisories;
