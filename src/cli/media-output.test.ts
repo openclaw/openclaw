@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { publishOutputAssetFile } from "./media-output.js";
+import { publishOutputAssetFile, writeOutputAssets } from "./media-output.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
@@ -33,3 +33,40 @@ it.each(["auto", "off"])(
     expect(await fs.readdir(dir)).toEqual(["clip.mp4"]);
   },
 );
+
+it("leaves earlier batch outputs unwritten when a later derived output already exists", async () => {
+  const dir = tempDirs.make("batch-output-collision-");
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+yf7kAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const requested = path.join(dir, "poster.png");
+  const existingSecond = path.join(dir, "poster-2.png");
+  await fs.writeFile(existingSecond, "keep-poster-2");
+
+  await expect(
+    writeOutputAssets([
+      {
+        buffer: png,
+        mimeType: "image/png",
+        outputPath: requested,
+        outputIndex: 0,
+        outputCount: 2,
+        subdir: "generated",
+        noClobberDerived: true,
+      },
+      {
+        buffer: png,
+        mimeType: "image/png",
+        outputPath: requested,
+        outputIndex: 1,
+        outputCount: 2,
+        subdir: "generated",
+        noClobberDerived: true,
+      },
+    ]),
+  ).rejects.toThrow("Refusing to overwrite existing file at derived output path");
+
+  expect(await fs.readFile(existingSecond, "utf8")).toBe("keep-poster-2");
+  expect(await fs.readdir(dir)).toEqual(["poster-2.png"]);
+});

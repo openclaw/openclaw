@@ -66,24 +66,30 @@ export async function resolveOutputAssetTarget(params: {
   };
 }
 
+function existingDerivedOutputError(filePath: string, outputPath: string): Error {
+  return new Error(
+    `Refusing to overwrite existing file at derived output path ${filePath} (requested --output ${outputPath}).`,
+  );
+}
+
+async function assertDerivedOutputAbsent(filePath: string, outputPath: string): Promise<void> {
+  const exists = await fs
+    .lstat(filePath)
+    .then(() => true)
+    .catch(() => false);
+  if (exists) {
+    throw existingDerivedOutputError(filePath, outputPath);
+  }
+}
+
 export async function publishOutputAssetFile<T>(params: {
   outputPath: string;
   filePath: string;
   noClobber: boolean;
   writeTemp: (tempPath: string) => Promise<T>;
 }): Promise<T> {
-  const existingDerivedError = () =>
-    new Error(
-      `Refusing to overwrite existing file at derived output path ${params.filePath} (requested --output ${params.outputPath}).`,
-    );
-  if (
-    params.noClobber &&
-    (await fs
-      .lstat(params.filePath)
-      .then(() => true)
-      .catch(() => false))
-  ) {
-    throw existingDerivedError();
+  if (params.noClobber) {
+    await assertDerivedOutputAbsent(params.filePath, params.outputPath);
   }
   try {
     return await publishOutputFileAtomically({
@@ -99,7 +105,7 @@ export async function publishOutputAssetFile<T>(params: {
       "code" in error &&
       error.code === "EEXIST"
     ) {
-      throw existingDerivedError();
+      throw existingDerivedOutputError(params.filePath, params.outputPath);
     }
     throw error;
   }
@@ -108,15 +114,18 @@ export async function publishOutputAssetFile<T>(params: {
 async function prepareOutputAsset(params: OutputAssetParams) {
   const outputPath = params.outputPath;
   if (!outputPath) {
-    return async () => {
-      const saved = await saveMediaBuffer(
-        params.buffer,
-        params.mimeType,
-        params.subdir,
-        Number.MAX_SAFE_INTEGER,
-        params.originalFilename,
-      );
-      return { path: saved.path, mimeType: saved.contentType, size: saved.size };
+    return {
+      checkDerivedCollision: undefined,
+      write: async () => {
+        const saved = await saveMediaBuffer(
+          params.buffer,
+          params.mimeType,
+          params.subdir,
+          Number.MAX_SAFE_INTEGER,
+          params.originalFilename,
+        );
+        return { path: saved.path, mimeType: saved.contentType, size: saved.size };
+      },
     };
   }
 
@@ -146,30 +155,39 @@ async function prepareOutputAsset(params: OutputAssetParams) {
       );
     }
   }
-  return async () => {
-    await publishOutputAssetFile({
-      outputPath,
-      filePath: target.filePath,
-      noClobber: Boolean(params.noClobberDerived && target.isDerivedTarget),
-      writeTemp: async (tempPath) => {
-        await fs.writeFile(tempPath, params.buffer, { flag: "wx" });
-      },
-    });
-    return {
-      path: target.filePath,
-      mimeType: target.mimeType,
-      size: params.buffer.byteLength,
-    };
+  const noClobber = Boolean(params.noClobberDerived && target.isDerivedTarget);
+  return {
+    checkDerivedCollision: noClobber
+      ? () => assertDerivedOutputAbsent(target.filePath, outputPath)
+      : undefined,
+    write: async () => {
+      await publishOutputAssetFile({
+        outputPath,
+        filePath: target.filePath,
+        noClobber,
+        writeTemp: async (tempPath) => {
+          await fs.writeFile(tempPath, params.buffer, { flag: "wx" });
+        },
+      });
+      return {
+        path: target.filePath,
+        mimeType: target.mimeType,
+        size: params.buffer.byteLength,
+      };
+    },
   };
 }
 
 export async function writeOutputAsset(params: OutputAssetParams) {
-  const write = await prepareOutputAsset(params);
-  return write();
+  const prepared = await prepareOutputAsset(params);
+  await prepared.checkDerivedCollision?.();
+  return prepared.write();
 }
 
 export async function writeOutputAssets(items: readonly OutputAssetParams[]) {
-  // Check the whole batch first so a later collision leaves earlier outputs untouched.
-  const writes = await Promise.all(items.map(prepareOutputAsset));
-  return Promise.all(writes.map((write) => write()));
+  // Check the whole batch first (protected inputs, then derived no-clobber targets)
+  // so a later collision leaves earlier outputs untouched.
+  const prepared = await Promise.all(items.map(prepareOutputAsset));
+  await Promise.all(prepared.map((item) => item.checkDerivedCollision?.()));
+  return Promise.all(prepared.map((item) => item.write()));
 }
