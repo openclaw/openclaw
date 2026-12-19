@@ -235,7 +235,7 @@ it.each(["reply", "cap", "replacement"] as const)(
       await f.paintFrame();
       const reads = (method: string) =>
         f.request.mock.calls.filter(([name]) => name === method).length;
-      const details = () => [reads("session.discussion.info"), reads("sessions.companion.state")];
+      const details = () => [reads("session.discussion.info"), reads("system.info")];
       expect(details()).toEqual([0, 0]);
       const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
       f.pane.presented = false;
