@@ -265,7 +265,7 @@ it("retries dependency preparation after startup pressure and a failed idle pass
   expect(mocks.prewarmLocalWorkspaceTemplates).not.toHaveBeenCalled();
 
   lowMemory.mockReturnValue(false);
-  await vi.advanceTimersByTimeAsync(60_000);
+  await vi.advanceTimersByTimeAsync(2_000);
   await vi.dynamicImportSettled();
   expect(options.log.warn).toHaveBeenCalledWith(expect.stringContaining("fixture failure"));
 
@@ -322,7 +322,7 @@ it("skips handler warmups when readiness arrives under pressure and retries temp
   expect(mocks.prewarmLocalWorkspaceTemplates).not.toHaveBeenCalled();
 
   lowMemory.mockReturnValue(false);
-  await vi.advanceTimersByTimeAsync(60_000);
+  await vi.advanceTimersByTimeAsync(2_000);
   await vi.dynamicImportSettled();
   expect(mocks.prewarmLocalWorkspaceTemplates).toHaveBeenCalledOnce();
   expect(mocks.prewarmGatewaySessionHistory).not.toHaveBeenCalled();

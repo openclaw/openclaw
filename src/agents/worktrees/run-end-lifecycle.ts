@@ -27,7 +27,8 @@ type RunEndOperation = {
 };
 const current = new AsyncLocalStorage<RunEndOperation>();
 const lifetimes = new Map<string, ReturnType<typeof createLifetime>>();
-const MAX_RECENT_TEMPLATES = 32;
+export const MAX_RECENT_TEMPLATES = 32;
+export const RECENT_TEMPLATE_MAX_AGE_MS = 24 * 60 * 60_000;
 
 export type WorktreeRegistryField =
   | "identity"
@@ -90,7 +91,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
   const owner = {
     foregroundSweep,
     recentTemplates() {
-      const expiresBefore = Date.now() - 24 * 60 * 60_000;
+      const expiresBefore = Date.now() - RECENT_TEMPLATE_MAX_AGE_MS;
       for (const [key, recipe] of recentTemplates) {
         if (recipe.usedAt <= expiresBefore) {
           recentTemplates.delete(key);
