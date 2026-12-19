@@ -11,6 +11,7 @@ import {
   HISTORY_CONTEXT_MARKER,
   RECENT_HISTORY_CONTEXT_MARKER,
 } from "./history.js";
+import { stripCommandDetectionMentions } from "./mention-command-detection.js";
 import { stripMentions } from "./mentions.js";
 
 type ResolvedSessionResetCommand = {
@@ -23,7 +24,7 @@ type ResolvedSessionResetCommand = {
 type SessionResetCommandContext = {
   ctx: MsgContext;
   cfg: OpenClawConfig;
-  agentId: string;
+  agentId?: string;
   isGroup: boolean;
 };
 
@@ -262,6 +263,16 @@ export function resolveSessionResetCommand(
   }
 
   return result;
+}
+
+export function resolveCommandDetectionBody(
+  params: SessionResetCommandContext & {
+    triggerBodyNormalized: string;
+  },
+): string {
+  return params.isGroup
+    ? stripCommandDetectionMentions(params.triggerBodyNormalized, params.cfg, params.agentId)
+    : params.triggerBodyNormalized;
 }
 
 export async function resolveAuthorizedSessionResetCommand(

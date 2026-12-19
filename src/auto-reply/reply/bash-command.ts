@@ -16,13 +16,14 @@ import type { SessionEntry } from "../../config/sessions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { readChannelCommandSource } from "../command-source.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { MsgContext } from "../templating.js";
 import type { ReplyPayload } from "../types.js";
-import { isBangCommandInput } from "./bash-command-input.js";
+import { isBangCommandInput, stripAdjacentLeadingBang } from "./bash-command-input.js";
 import { buildDisabledCommandReply } from "./command-gates.js";
 import { formatElevatedUnavailableMessage } from "./elevated-unavailable.js";
-import { stripMentions } from "./mentions.js";
+import { stripCommandDetectionMentions } from "./mention-command-detection.js";
 import type { resolveElevatedPermissions } from "./reply-elevated.js";
 
 const CHAT_BASH_SCOPE_KEY = "chat:bash";
@@ -59,13 +60,41 @@ function formatOutputBlock(text: string) {
   return `\`\`\`txt\n${trimmed}\n\`\`\``;
 }
 
+function isAdjacentBangInput(trimmed: string): boolean {
+  return trimmed.startsWith("!") && isBangCommandInput(trimmed);
+}
+
+export function resolveBashRequestSource(
+  params: Pick<MsgContext, "commandText" | "ChannelContext">,
+  isGroup: boolean,
+  cfg: OpenClawConfig,
+  agentId?: string,
+): string {
+  const strip = (text: string) =>
+    (isGroup ? stripCommandDetectionMentions(text, cfg, agentId) : text).trim();
+  const rawBody = strip(params.commandText ?? "");
+  const source = readChannelCommandSource(params);
+  if (!source) {
+    return rawBody;
+  }
+  const invocation = params.ChannelContext?.chat?.commandInvocationText;
+  const candidates = typeof invocation === "string" ? [invocation, source.text] : [source.text];
+  for (const candidate of candidates) {
+    const stripped = strip(candidate);
+    if (parseBashRequest(stripped)) {
+      return stripped;
+    }
+  }
+  return rawBody;
+}
+
 function parseBashRequest(trimmed: string): BashRequest | null {
   const match = trimmed.match(/^\/bash(?:\s*:\s*|\s+|$)([\s\S]*)$/i);
   let restSource;
   if (match) {
     restSource = match[1] ?? "";
-  } else if (isBangCommandInput(trimmed)) {
-    restSource = trimmed.slice(1);
+  } else if (isAdjacentBangInput(trimmed)) {
+    restSource = stripAdjacentLeadingBang(trimmed);
     if (restSource.trimStart().startsWith(":")) {
       restSource = restSource.trimStart().slice(1);
     }
@@ -146,10 +175,7 @@ export async function handleBashChatCommand(params: {
     };
   }
 
-  const raw = params.ctx.commandText ?? "";
-  const rawBody = (
-    params.isGroup ? stripMentions(raw, params.ctx, params.cfg, agentId) : raw
-  ).trim();
+  const rawBody = resolveBashRequestSource(params.ctx, params.isGroup, params.cfg, agentId);
   const request = parseBashRequest(rawBody);
   if (!request) {
     return { text: "⚠️ Unrecognized bash request." };

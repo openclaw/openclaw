@@ -118,19 +118,16 @@ export async function hasExecutableCommand(
     })();
     return workspaceSkills;
   };
-  const { resolveSessionResetCommand } = await import("./reply/session-reset-command.js");
+  const { resolveSessionResetCommand, resolveCommandDetectionBody } =
+    await import("./reply/session-reset-command.js");
+  const { stripCommandDetectionMentions } = await import("./reply/mention-command-detection.js");
   for (const candidate of typeof text === "string" ? [text] : text) {
     const raw = stripInboundMetadata(candidate.trim());
     if (options.groupContext && hasControlCommand(raw, undefined, options)) {
       return true;
     }
     const prepared = options.groupContext
-      ? (await import("./reply/mentions.js")).stripMentions(
-          raw,
-          options.groupContext,
-          cfg,
-          options.agentId,
-        )
+      ? stripCommandDetectionMentions(raw, cfg, options.agentId)
       : raw;
     const commandText = normalizeCommandBody(prepared, { ...options, preserveArguments: true });
     const agentId =
@@ -151,11 +148,17 @@ export async function hasExecutableCommand(
     if (reset.matchedResetTriggerLower || reset.softResetMatched) {
       return true;
     }
-    const body = normalizeCommandBody(reset.triggerBodyNormalized, {
-      ...options,
-      preserveArguments: true,
-    });
-    if (isAbortRequestText(body, options) || isBangCommandInput(body)) {
+    const body = normalizeCommandBody(
+      resolveCommandDetectionBody({
+        ctx: options.groupContext ?? {},
+        cfg,
+        agentId,
+        isGroup: Boolean(options.groupContext),
+        triggerBodyNormalized: reset.triggerBodyNormalized,
+      }),
+      { ...options, preserveArguments: true },
+    );
+    if (isAbortRequestText(body, options) || (body.startsWith("!") && isBangCommandInput(body))) {
       return true;
     }
     if (!body.startsWith("/")) {

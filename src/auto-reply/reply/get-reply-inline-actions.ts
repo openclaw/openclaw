@@ -560,7 +560,8 @@ export async function handleInlineActions(
       directiveAck !== undefined ||
       inlineStatusRequested ||
       command.commandBodyNormalized.trimStart().startsWith("/") ||
-      isBangCommandInput(command.commandBodyNormalized));
+      (command.commandBodyNormalized.startsWith("!") &&
+        isBangCommandInput(command.commandBodyNormalized)));
   if (shouldRunCommandHandlers) {
     const strippedBody = stripStructuralPrefixes(cleanedBody);
     const remainingBodyAfterInlineStatus = (

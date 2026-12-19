@@ -267,6 +267,16 @@ function resolveMentionPatterns(cfg: OpenClawConfig | undefined, agentId?: strin
   return { patterns: derived, unicode: derived.length > 0 };
 }
 
+export function buildMentionStripRegexes(cfg: OpenClawConfig | undefined, agentId?: string) {
+  const resolved = resolveMentionPatterns(cfg, agentId);
+  return compileMentionPatternsCached({
+    patterns: resolved.patterns,
+    flags: resolved.unicode ? "giu" : "gi",
+    cache: mentionStripRegexCompileCache,
+    warnRejected: true,
+  });
+}
+
 export function buildMentionRegexes(
   cfg: OpenClawConfig | undefined,
   agentId?: string,
@@ -345,13 +355,7 @@ export function stripMentions(
   const providerMentions = providerId
     ? getLoadedChannelPluginById(providerId)?.mentions
     : undefined;
-  const resolvedPatterns = resolveMentionPatterns(cfg, agentId);
-  const configRegexes = compileMentionPatternsCached({
-    patterns: resolvedPatterns.patterns,
-    flags: resolvedPatterns.unicode ? "giu" : "gi",
-    cache: mentionStripRegexCompileCache,
-    warnRejected: true,
-  });
+  const configRegexes = buildMentionStripRegexes(cfg, agentId);
   const providerRegexes =
     providerMentions?.stripRegexes?.({ ctx, cfg, agentId }) ??
     compileMentionPatternsCached({

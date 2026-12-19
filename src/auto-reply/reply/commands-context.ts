@@ -10,6 +10,7 @@ import { normalizeCommandBody } from "../commands-registry-normalize.js";
 import type { MsgContext } from "../templating.js";
 import type { CommandContext, HandleCommandsParams } from "./commands-types.js";
 import { stripMentions } from "./mentions.js";
+import { resolveCommandDetectionBody } from "./session-reset-command.js";
 
 export function resolveCommandChannel(ctx: MsgContext): string {
   return normalizeLowercaseStringOrEmpty(ctx.OriginatingChannel ?? ctx.Provider ?? ctx.Surface);
@@ -91,7 +92,7 @@ export function buildCommandContext(
     (channel ? (channel as CommandContext["channelId"]) : undefined);
   const rawBodyNormalized = triggerBodyNormalized;
   const commandBodyNormalized = normalizeCommandBody(
-    isGroup ? stripMentions(rawBodyNormalized, ctx, cfg, agentId) : rawBodyNormalized,
+    resolveCommandDetectionBody({ ctx, cfg, agentId, isGroup, triggerBodyNormalized }),
     { botUsername: ctx.BotUsername },
   );
 

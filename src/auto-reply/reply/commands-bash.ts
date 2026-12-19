@@ -8,7 +8,7 @@ export const handleBashCommand: CommandHandler = defineAuthorizedTextCommand(
     label: "/bash",
     match: (body, params) =>
       matchCommandPrefix(body, "/bash") !== null ||
-      (isBangCommandInput(body) && params.command.isAuthorizedSender)
+      (body.startsWith("!") && isBangCommandInput(body) && params.command.isAuthorizedSender)
         ? true
         : null,
   },

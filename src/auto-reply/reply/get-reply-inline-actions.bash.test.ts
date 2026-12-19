@@ -24,17 +24,20 @@ beforeEach(() => {
 
 function bashInput(
   body: string,
-  options: { authorized?: boolean; group?: boolean; literal?: boolean; enabled?: boolean } = {},
+  options: {
+    authorized?: boolean;
+    group?: boolean;
+    literal?: boolean;
+    enabled?: boolean;
+    mentionPattern?: string;
+  } = {},
 ) {
-  const {
-    authorized = true,
-    group = body.startsWith("@bot"),
-    literal = false,
-    enabled = true,
-  } = options;
+  const { authorized = true, literal = false, enabled = true } = options;
+  const mentionPattern = options.mentionPattern ?? "@bot";
+  const group = options.group ?? body.startsWith(mentionPattern);
   const cfg = {
     commands: { bash: enabled, text: true },
-    messages: { groupChat: { mentionPatterns: ["@bot"] } },
+    messages: { groupChat: { mentionPatterns: [mentionPattern] } },
   };
   const ctx = buildTestCtx({
     Body: body,
@@ -118,6 +121,9 @@ it.each([
   { body: "explain !poll" },
   { body: "! printf fixture", authorized: false },
   { body: "! printf fixture", literal: true },
+  { body: "Bot! What happened?", mentionPattern: "\\bBot\\b" },
+  { body: "Bot!printf fixture", mentionPattern: "\\bBot\\b" },
+  { body: "Bot ! printf fixture", mentionPattern: "\\bBot\\b" },
 ])("keeps non-command or gated input out of the shell: $body", async ({ body, ...options }) => {
   const params = bashInput(body, options);
   const thinkingCatalog = vi.fn(() => []);
@@ -126,5 +132,12 @@ it.each([
   if (body === "ordinary message") {
     expect(thinkingCatalog).not.toHaveBeenCalled();
   }
+  expect(execute).not.toHaveBeenCalled();
+});
+
+it("keeps a mention directly followed by a bang in the same message body", async () => {
+  const params = bashInput("Bot! printf fixture", { mentionPattern: "\\bBot\\b" });
+  expect(params.command?.commandBodyNormalized).toBe("Bot! printf fixture");
+  await handleInlineActions(params);
   expect(execute).not.toHaveBeenCalled();
 });

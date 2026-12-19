@@ -30,7 +30,10 @@ import {
 import { resolveRuntimePolicySessionKey } from "./runtime-policy-session-key.js";
 import { createReplySessionEntryHandle } from "./session-entry-handle.js";
 import type { SessionInitResult } from "./session-init.types.js";
-import { resolveSessionResetCommand } from "./session-reset-command.js";
+import {
+  resolveCommandDetectionBody,
+  resolveSessionResetCommand,
+} from "./session-reset-command.js";
 
 function isSlowReplyTestAllowed(env: NodeJS.ProcessEnv = process.env): boolean {
   return (
@@ -122,7 +125,7 @@ export async function initFastReplySessionState(params: {
   });
   const triggerBodyNormalized = isFormattedGoalContinuationPrompt(commandSource)
     ? commandSource.trim()
-    : resetCommand.triggerBodyNormalized;
+    : resolveCommandDetectionBody({ ...resetCommand, ctx, cfg, agentId, isGroup });
   const resetTriggered = resetCommand.matchedResetTriggerLower !== undefined;
   if (resetTriggered && isModelSelectionLocked(existingEntry)) {
     throw new ModelSelectionLockedError(MODEL_SELECTION_LOCKED_RESET_MESSAGE);
