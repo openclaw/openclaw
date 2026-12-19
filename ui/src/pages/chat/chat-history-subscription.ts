@@ -161,17 +161,15 @@ export function syncSelectedSessionMessageSubscription(
       state.chatSessionMessageSubscription != null,
   );
   requests.subscriptionReady = ready;
-  if (recoverLiveToolOutput || requests.resumeOutboxOnSubscription) {
+  const resume = requests.resumeOutboxOnSubscription;
+  delete requests.resumeOutboxOnSubscription;
+  resume?.();
+  if (recoverLiveToolOutput) {
     void ready.then((admitted) => {
-      if (!admitted || requests.subscriptionReady !== ready) {
-        return undefined;
+      if (admitted && requests.subscriptionReady === ready) {
+        return loadChatHistory(state, { deferBranches: true, supersedeInFlight: true });
       }
-      const resume = requests.resumeOutboxOnSubscription;
-      delete requests.resumeOutboxOnSubscription;
-      resume?.();
-      return recoverLiveToolOutput
-        ? loadChatHistory(state, { deferBranches: true, supersedeInFlight: true })
-        : undefined;
+      return undefined;
     });
   }
   return ready;
