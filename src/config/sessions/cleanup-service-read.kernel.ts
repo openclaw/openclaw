@@ -7,7 +7,7 @@ import type {
   SessionCleanupReadResult,
 } from "./cleanup-service-read.types.js";
 import { readSessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete-snapshot.js";
-import { listSqliteSessionEntriesFromDatabase } from "./session-accessor.sqlite-entry-list.read.js";
+import { listSqliteSessionEntriesForCleanup } from "./session-accessor.sqlite-entry-list.read.js";
 import { findTranscriptEventInDatabase } from "./session-accessor.sqlite-read.js";
 import { readWithCanonicalSessionReaderContinuation } from "./session-canonical-key.js";
 
@@ -40,20 +40,11 @@ function isTranscriptMessageRecord(entry: unknown): boolean {
 }
 
 export function readSessionCleanupSnapshotInDatabase(
-  database: Parameters<typeof listSqliteSessionEntriesFromDatabase>[0],
-  request: Pick<SessionCleanupReadInput, "env" | "fixMissing" | "continuation">,
+  database: Parameters<typeof listSqliteSessionEntriesForCleanup>[0],
+  request: Pick<SessionCleanupReadInput, "forRemoval" | "fixMissing" | "continuation">,
 ): Omit<SessionCleanupReadResult, "retainedArtifactPaths"> {
   const read = () => {
-    const entries = listSqliteSessionEntriesFromDatabase(
-      database,
-      {
-        agentId: database.agentId,
-        path: database.path,
-        env: request.env,
-        sessionKey: "",
-      },
-      {},
-    );
+    const entries = listSqliteSessionEntriesForCleanup(database, request.forRemoval);
     const store = Object.fromEntries(entries.map(({ sessionKey, entry }) => [sessionKey, entry]));
     const missing: SessionCleanupReadResult["missing"] = [];
     if (request.fixMissing) {
