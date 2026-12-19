@@ -30,6 +30,10 @@ on:
         required: false
         default: false
         type: boolean
+      journal_xz:
+        description: Digest-pinned public synthetic journal for offline evidence checks only
+        required: false
+        type: string
   workflow_call:
     inputs:
       runner_group:
@@ -131,7 +135,7 @@ jobs:
           script: |
             const job = JSON.parse(process.env.JOB_CONTEXT ?? "{}");
             const callerWorkflowRef = process.env.CALLER_WORKFLOW_REF ?? "";
-            if (["chaos-claw-healthy","chaos-claw-compare","chaos-claw-lineage","chaos-claw-monitor"].includes(process.env.CHECK_PROFILE) &&
+            if (["chaos-claw-healthy","chaos-claw-compare","chaos-claw-lineage","chaos-claw-monitor","chaos-claw-evidence"].includes(process.env.CHECK_PROFILE) &&
                 (context.eventName !== "workflow_dispatch" ||
                  context.ref !== "refs/heads/validation/chaos-claw-healthy-abe3dc4a" ||
                  callerWorkflowRef !== "openclaw/openclaw/.github/workflows/qa-profile-evidence.yml@" + context.ref ||
@@ -232,6 +236,7 @@ jobs:
             763c91b61d432c45b8b903bd85e36d80bcc08c00f615c1b5862e333c5cc9466a "$reader" | sha256sum -c -
           jq -nc --arg file "$testFile" '[$file]' > "$out/files.json"
           sha256sum "$prior" "$reader" "$testFile" "$qa/storage-driver.ts" "$qa/lineage-planner.ts" \
+            "$qa/storage-exploration-evidence.mjs" "$qa/storage-replay-boundary.ts" \
             .github/workflows/qa-profile-evidence.yml test/vitest/vitest.tooling-isolated.config.ts \
             src/config/sessions/session-accessor.sqlite-transcript-mirror.ts "$out/files.json" pnpm-lock.yaml > "$out/inputs.sha256"
           manifest=$(sha256sum "$out/inputs.sha256")
@@ -312,7 +317,12 @@ jobs:
             assert.equal(digest(manifest),process.env.INPUT_MANIFEST_SHA);
             const pins=manifest.toString().trimEnd().split("\n").filter(l=>l.slice(66)===planner);
             assert.equal(pins.length,1);assert.equal(pins[0],digest(readFileSync(planner))+"  "+planner);
-            const {verifyAblation}=await import(pathToFileURL(resolve(planner)).href);
+            const verifier="scripts/qa/chaos-claw/storage-exploration-evidence.mjs";
+            for (const path of [verifier,"scripts/qa/chaos-claw/storage-replay-boundary.ts"]) {
+              assert.deepEqual(manifest.toString().trimEnd().split("\n").filter(l=>l.slice(66)===path),
+                [digest(readFileSync(path))+"  "+path]);
+            }
+            const {decodeJournal,assessDiscoveryJournal}=await import(pathToFileURL(resolve(verifier)).href);
             const names=["explores witnessed branch membership and replays retained choices on fresh stores","does not qualify reversed arms, a missing value, a wrong value or agreement","deletes a redundant read without demanding its old ranking or replacing its operand","covers every known support with an inclusion-minimal structural cut without closing unknowns","selects one safe affordable action and distinguishes new support from replay"];
             try {
             const report=JSON.parse(readFileSync(out+"/report.json","utf8"));
@@ -324,16 +334,9 @@ jobs:
             assert.ok(suite.assertionResults.every(x=>x.status==="passed"));
             result.controls="passed";
             } catch (error) { console.error("named controls:",error.message); }
-            const lines=readFileSync(trace,"utf8").split("\n");
-            let chainComplete=lines.pop()==="" && lines.length<=900;
-            const records=new Map(),rows=[];let prev="root";
-            for(const line of lines.slice(0,900)){
-              try {
-                const row=JSON.parse(line);assert.equal(row.seq,rows.length+1);assert.equal(row.prev,prev);
-                prev=createHash("sha256").update(line+"\n").digest("hex");row.ref=prev;rows.push(row);records.set(prev,row);
-              } catch(error){chainComplete=false;console.error("trace prefix:",error.message);break;}
-            }
-            result.chainComplete=chainComplete;
+            const journal=decodeJournal(readFileSync(trace,"utf8"));
+            const {rows}=journal;
+            result.chainComplete=journal.complete;
             const profile=rows[0]; assert.equal(profile.kind,"profile"); assert.equal(profile.value.harness,process.env.GITHUB_SHA);
             assert.equal(profile.value.run,process.env.GITHUB_RUN_ID);assert.equal(profile.value.seed,"CC-BRANCH-01");
             const branch="refs/heads/validation/chaos-claw-lineage-e2511ca3";
@@ -365,200 +368,12 @@ jobs:
                 cleanups:b.map(x=>({ref:x.ref,session:x.value.S,attempt:x.value.attempt,...x.value.value})),
                 state:joined?"joined":"unconfirmed"});
             }
-            const joined=(pass,S)=>result.fixtures.some(f=>f.pass===pass&&f.state==="joined"&&f.starts[0].session===S);
-            const discovery=one("discovery"),full=one("prefix-replay"),deletion=one("deletion-replay");
-            const settled=(pass,r)=>r&&joined(pass,r.value.session)&&closes.find(x=>x.value.pass===pass).seq<r.seq;
-            const choices=(pass,S)=>all("choice").filter(x=>x.value.pass===pass&&x.value.S===S).map(x=>{
-              const {actor,cursor,from,chosen,makes}=x.value.value;return {actor,cursor,from,chosen,...(makes?{makes}:{})};
-            });
-            if(!passes.includes(1)&&!all("prefix-replay").length)result.replay="not-attempted";
-            else try {
-              assert.ok(settled(0,discovery)&&settled(1,full));assert.ok(full.seq>discovery.seq);
-              const o=discovery.value,f=full.value;assert.notEqual(o.session,f.session);
-              if(f.status!=="incomplete"&&f.sameFirstAndFinal===false)result.replay="not-reproduced";
-              else {
-                assert.equal(f.sameFirstAndFinal,true);assert.ok(["candidate","counterexample"].includes(o.status));assert.equal(o.status,f.status);
-                assert.ok(o.signature&&o.first?.signature);assert.equal(f.signature,o.signature);
-                assert.equal(f.first.signature,o.first.signature);assert.equal(f.first.kind,o.first.kind);
-                assert.deepEqual(f.first.prefix,o.first.prefix);assert.deepEqual(f.prefix,o.prefix);
-                for(const [pass,x] of [[0,o],[1,f]]){
-                  assert.deepEqual(choices(pass,x.session),x.prefix);assert.ok(x.first.prefix.length>0);
-                  assert.deepEqual(x.first.prefix,x.prefix.slice(0,x.first.prefix.length));
-                  const cleanup=closes.find(y=>y.value.pass===pass);
-                  for(const ids of [x.proof,x.first.proof]){
-                    assert.ok(ids.length>=3);for(const id of ids){const row=records.get(id);
-                      assert.ok(row&&row.value.S===x.session&&row.value.pass===pass&&row.value.attempt===cleanup.value.attempt&&row.seq<cleanup.seq);}
-                  }
-                }
-                result.replay=o.status==="candidate"?"rediscovered":"reproduced-counterexample";
-              }
-            }catch(error){console.error("full replay:",error.message);}
-            if(!passes.includes(2)&&!all("deletion-replay").length&&terminal?.deletion==="not-attempted")result.deletion="not-attempted";
-            else if(settled(2,deletion)&&full&&deletion.value.fullReceipt===full.ref&&deletion.seq>full.seq&&
-               terminal?.deletionReceipt===deletion.ref&&terminal.deletion===deletion.value.outcome&&
-               ["ineligible","not-reproduced","reproduced","new-contradiction","unconfirmed"].includes(deletion.value.outcome))
-              result.deletion=deletion.value.outcome;
-            // Influence depends on discovery closure only, not a replay or deletion verdict.
-            if(settled(0,discovery)&&!discovery.value.influenceReceipt&&!all("planner-influence").some(x=>x.value.pass===0))
-              result.plannerInfluence="not-demonstrated";
-            else if(settled(0,discovery)&&discovery.value.influenceReceipt) {
-              const row=records.get(discovery.value.influenceReceipt);assert.equal(row?.kind,"planner-influence");
-              const begin=starts.find(x=>x.value.pass===0),closed=closes.find(x=>x.value.pass===0);
-              assert.equal(row.value.pass,0);assert.equal(row.value.S,discovery.value.session);assert.equal(row.value.attempt,begin.value.attempt);
-              assert.ok(begin.seq<row.seq&&row.seq<closed.seq);
-              function prior(ref,kind,limit=row.seq){
-                const x=records.get(ref); assert.ok(x&&x.seq<limit&&x.seq>begin.seq&&x.value.S===row.value.S&&x.value.attempt===row.value.attempt&&x.value.pass===0);
-                assert.equal(x.kind,kind);return x;
-              }
-              const hit=row.value.value, eff=prior(hit.effect,"decision"), choice=prior(hit.choice,"choice",eff.seq),
-                input=prior(hit.inputRef,"decision-input",choice.seq), s=prior(hit.support,"known-support",input.seq);
-              const c=choice.value.value,i=input.value.value, e=eff.value.value, support=s.value.value;
-              assert.equal(i.replay,false);assert.equal(i.withheld,hit.support);assert.equal(c.minus,hit.support);
-              assert.equal(i.input.step,i.input.history.length);assert.equal(i.input.step,c.step);
-              // Calls the pinned planner twice on the frozen input; deep equality covers every rank and winner.
-              assert.equal(verifyAblation(i.input,hit.support,c.live,c.baseline),true,"frozen rerank mismatch");
-              assert.equal(verifyAblation(i.input,hit.support,c.live,{...c.live,chosen:c.baseline.chosen}),false,
-                "a fabricated winner cannot turn the unchanged full-support ranks into the ablation");
-              for (const w of i.input.witnesses){
-                const decision=prior(w.receipt,"decision",input.seq).value.value;
-                assert.equal(decision.outcome.kind,"observed");assert.equal(decision.outcome.edge,w.transition);
-                assert.equal(w.id,JSON.stringify([decision.binding.op,decision.binding.alias]));
-              }
-              assert.equal(c.inputRef,hit.inputRef);assert.equal(c.live.chosen,hit.live);assert.equal(c.baseline.chosen,hit.without);
-              assert.equal(c.live.ranks[0].id,hit.live);assert.equal(c.baseline.ranks[0].id,hit.without);
-              assert.notEqual(hit.live,hit.without);assert.ok(c.live.ranks[0].outstanding.includes(hit.support));
-              assert.equal(hit.live,JSON.stringify([c.chosen.op,c.chosen.alias]));assert.equal(e.receipt,hit.choice);
-              assert.deepEqual(e.binding,c.binding);assert.equal(e.outcome.kind,"observed");assert.equal(e.outcome.edge,hit.edge);
-              assert.equal(i.input.menu.find(o=>o.id===hit.live)?.observes,support.fact);
-              assert.ok(i.input.menu.find(o=>o.id===hit.live&&o.safe&&o.cost<=i.input.remaining));
-              assert.equal(i.input.supports.filter(x=>x.receipt===hit.support).length,1);
-              const surv=prior(support.survival,"mirror-survival",s.seq), v=surv.value.value;
-              const app=prior(v.effect,"decision",surv.seq), ac=prior(v.choice,"choice",app.seq);
-              const post=prior(v.after,"append-witness",app.seq), ack=prior(v.ack,"append-ack",post.seq),
-                intent=prior(v.intent,"append-intent",ack.seq),pre=prior(v.before,"before-append",intent.seq);
-              assert.ok(ac.seq<pre.seq);assert.equal(ac.value.value.chosen.op,"append");
-              assert.equal(app.value.value.receipt,v.choice);assert.equal(app.value.value.outcome.kind,"observed");
-              for(const stage of [pre,intent,ack,post])assert.equal(stage.value.value.choiceRef,v.choice);
-              assert.equal(ack.value.value.event,v.appended);assert.notEqual(v.appended,v.right.event);
-              assert.equal(pre.value.value.connection===post.value.value.connection,false);
-              assert.deepEqual(v.left,pre.value.value.mirror);assert.deepEqual(v.right,post.value.value.mirror);
-              for(const k of ["key","event","seq","digest","alias","file","session","activeAncestors","matchedKey","mirrorDigest"])
-                assert.deepEqual(v.left[k],v.right[k]);
-              assert.equal(v.right.session,row.value.S);assert.equal(v.right.mirrorDigest,v.right.digest);
-              assert.equal(v.left.route,"current-identities");assert.equal(v.left.projection.dirty,0);
-              assert.equal(v.left.projection.high,v.left.projection.indexed);assert.equal(v.right.route,"loaded-events");
-              assert.equal(v.right.projection.dirty,1);assert.ok(v.right.projection.high>v.left.projection.high);
-              assert.equal(support.snapshot,v.after);assert.equal(support.fact,v.right.alias);
-              for (const opt of i.input.supports){
-                const origin=prior(opt.receipt,"known-support",input.seq).value.value;
-                assert.equal(origin.fact,opt.fact);assert.deepEqual(origin.members,opt.members);
-              }
-              const stages=e.stages;
-              assert.deepEqual(stages.map(x=>x.kind),["choice","before-pair","reader-calls","after-pair","store-transition","paired-read"]);
-              assert.deepEqual(e.refs,stages.map(x=>x.ref));assert.equal(e.refs[0],hit.choice);
-              let last=null,lastSeq=0;
-              for (const stage of stages){
-                const witness=prior(stage.ref,stage.kind,eff.seq);
-                assert.ok(witness.seq>lastSeq);lastSeq=witness.seq;
-                assert.equal(witness.value.value.previous,last);
-                if(last)assert.equal(witness.value.value.choiceRef,hit.choice);
-                assert.deepEqual(witness.value.value.binding,c.binding); last=stage.ref;
-              }
-              const evidence=prior(last,"paired-read",eff.seq).value.value;
-              assert.equal(evidence.reference.key,c.binding.key);assert.equal(evidence.reference.event,c.binding.event);
-              assert.equal(evidence.reference.session,row.value.S);assert.equal(c.binding.alias,v.right.alias);
-              assert.equal(evidence.reference.key,v.right.key);assert.equal(evidence.reference.event,v.right.event);
-              assert.equal(evidence.reference.digest,v.right.mirrorDigest);assert.equal(evidence.reference.file,v.right.file);
-              assert.deepEqual([evidence.before,evidence.calls,evidence.after,evidence.storeRef],e.refs.slice(1,-1));
-              assert.deepEqual(support.members,[v.right.route]);assert.ok(i.input.supports.some(x=>x.fact===support.fact&&x.members.includes(v.left.route)));
-              for (const side of [pre,post]){
-                const {state,mirror}=side.value.value;assert.ok(state.path.includes(mirror.event));
-                assert.ok(state.facts.some(f=>f.event===mirror.event&&f.key===mirror.key&&f.digest===mirror.digest&&f.seq===mirror.seq));
-              }
-              // Use these same joins for the negative control: the outer wrappers are left intact.
-              function performedRead(data){
-                const [,beforeRef,callsRef,afterRef,storeRef,pairRef]=e.refs;
-                const b=prior(beforeRef,"before-pair",eff.seq),k=prior(callsRef,"reader-calls",eff.seq),
-                  a=prior(afterRef,"after-pair",eff.seq),st=prior(storeRef,"store-transition",eff.seq),rr=prior(pairRef,"paired-read",eff.seq);
-                assert.ok(b.seq<k.seq&&k.seq<a.seq&&a.seq<st.seq&&st.seq<rr.seq);
-                const before=b.value.value,after=a.value.value,call=k.value.value,transition=st.value.value,state=after.state;
-                const binding=c.binding;assert.equal(binding.attempt,row.value.attempt);
-                assert.equal(data.attempt,binding.attempt);assert.equal(data.alias,binding.alias);
-                assert.equal(c.chosen.op,"read");assert.equal(c.chosen.alias,binding.alias);
-                assert.deepEqual(before.state,state);assert.ok(before.connection&&after.connection&&before.connection!==after.connection);
-                assert.equal(state.session,row.value.S);assert.equal(call.key,binding.key);assert.equal(call.event,binding.event);
-                assert.equal(transition.receipt,hit.choice);assert.equal(transition.alias,binding.alias);
-                assert.equal(transition.before,beforeRef);assert.equal(transition.after,afterRef);
-                assert.equal(data.receipt,hit.choice);assert.deepEqual(data.mark,transition.current);
-                function matchMark(mark,snapshot,ref){
-                  assert.equal(mark.ref,ref);assert.equal(snapshot.session,row.value.S);assert.equal(mark.session,row.value.S);assert.equal(mark.file,snapshot.file);
-                  assert.equal(mark.key,binding.key);assert.equal(mark.event,binding.event);
-                  const facts=snapshot.facts.filter(f=>f.key===mark.key||f.event===mark.event);
-                  assert.equal(facts.length,1);const [f]=facts;assert.equal(f.alias,binding.alias);
-                  assert.equal(f.key,mark.key);assert.equal(f.event,mark.event);assert.equal(f.seq,mark.seq);
-                  assert.match(f.digest,/^[a-f0-9]{64}$/u);assert.equal(f.digest,mark.digest);
-                  assert.equal(mark.active,snapshot.path.includes(f.event));
-                  assert.deepEqual(mark.path,snapshot.path.map(id=>snapshot.facts.find(x=>x.event===id).alias));
-                }
-                const mark=data.mark;matchMark(mark,state,afterRef);matchMark({...mark,ref:beforeRef},before.state,beforeRef);
-                const pm=transition.prior;assert.ok(pm,"missing prior focus mark");const priorRow=records.get(pm.ref);
-                assert.ok(priorRow&&priorRow.value.attempt===binding.attempt&&priorRow.value.pass===0&&
-                  priorRow.value.S===row.value.S&&priorRow.seq<b.seq);
-                const previousFocus=rows.filter(x=>x.seq<b.seq&&x.value?.pass===0&&x.value.S===row.value.S&&
-                  x.value.attempt===binding.attempt&&((x.kind==="after-pair"&&x.value.value.binding?.event===mark.event)||
-                  (x.kind==="append-witness"&&x.value.value.state.path.at(-1)===mark.event))).at(-1);
-                assert.equal(previousFocus?.ref,pm.ref);
-                matchMark(pm,priorRow.value.value.state,pm.ref);
-                assert.equal(pm.seq,mark.seq);assert.equal(pm.digest,mark.digest);assert.equal(pm.file,mark.file);
-                if(priorRow.kind==="after-pair"){
-                  assert.equal(priorRow.value.value.binding.event,mark.event);assert.equal(priorRow.value.value.binding.op,"read");
-                }else{
-                  assert.equal(priorRow.kind,"append-witness");assert.equal(priorRow.value.value.state.path.at(-1),mark.event);
-                  if(priorRow.value.value.binding)assert.equal(priorRow.value.value.binding.makes,binding.alias);
-                  else assert.ok(all("initial").some(x=>x.value.S===row.value.S&&x.value.attempt===binding.attempt&&
-                    x.value.value.witness===pm.ref&&x.seq<b.seq));
-                }
-                const previous=all("store-transition").filter(x=>x.value.pass===0&&x.value.S===row.value.S&&x.seq<b.seq).at(-1);
-                const lastAfter=previous&&records.get(previous.value.value.after);
-                const repeated=previous?.value.value.alias===binding.alias&&lastAfter?.value.value.state.high===state.high&&
-                  JSON.stringify(previous.value.value.current.path)===JSON.stringify(mark.path)&&pm.active===mark.active;
-                const edge=repeated?"read-unchanged":pm.active&&!mark.active?"active-to-off":!pm.active&&mark.active?"reactivated":mark.active?"read-active":"read-inactive";
-                assert.equal(transition.edge,edge);assert.equal(hit.edge,edge);
-                const ref=data.reference,byId=id=>state.facts.find(f=>f.event===id);
-                const path=state.path.map(id=>{const f=byId(id);return {event:id,seq:f.seq,parent:f.parent===null?null:state.facts.find(x=>x.alias===f.parent).event};});
-                assert.deepEqual(ref.path,path);assert.equal(ref.leaf,state.path.at(-1));assert.equal(ref.high,state.high);
-                assert.equal(ref.seq,mark.seq);assert.equal(ref.file,mark.file);assert.equal(ref.digest,mark.digest);
-                assert.ok(data.pair&&Object.keys(data.pair).length===2&&data.pair[oldPin]&&data.pair[fixedPin],"missing pinned arms");
-                assert.equal(typeof call.oldRequest,"string");assert.equal(typeof call.fixedRequest,"string");
-                assert.ok(call.oldRequest.length&&call.fixedRequest.length&&call.oldRequest!==call.fixedRequest);
-                const connections=new Set([before.connection,after.connection]);let values=0;
-                for(const [pin,id] of [[oldPin,call.oldRequest],[fixedPin,call.fixedRequest]]){
-                  const arm=data.pair[pin];assert.equal(arm.request,id);
-                  assert.equal(all("reader-calls").filter(x=>x.value.attempt===binding.attempt&&
-                    [x.value.value.oldRequest,x.value.value.fixedRequest].includes(id)).length,1);
-                  if(arm.kind==="refusal"){
-                    const supported=state.dirty===1?"history-incomplete":state.redirectedLeaf?"leaf-or-parent-mismatch":null;
-                    assert.ok(supported&&arm.reason===supported);continue;
-                  }
-                  assert.equal(arm.kind,"value");assert.ok(arm.connection&&!connections.has(arm.connection));connections.add(arm.connection);
-                  for(const key of ["session","file","key","event","seq"])assert.equal(arm[key],ref[key]);
-                  assert.match(arm.digest,/^[a-f0-9]{64}$/u);assert.equal(typeof arm.onBranch,"boolean");
-                  assert.ok(typeof arm.leaf==="string"&&arm.leaf.length&&Number.isSafeInteger(arm.high)&&arm.high>=0);
-                  assert.ok(Array.isArray(arm.path)&&arm.path.every(v=>typeof v.event==="string"&&v.event.length&&
-                    (v.parent===null||typeof v.parent==="string")&&Number.isSafeInteger(v.seq)&&v.seq>=0));
-                  const samePath=arm.path.length===path.length&&arm.path.every((v,i)=>v.event===path[i].event&&v.seq===path[i].seq&&v.parent===path[i].parent);
-                  const difference=arm.digest!==ref.digest?"digest":arm.onBranch!==mark.active?"membership":
-                    arm.leaf!==ref.leaf||!samePath?"lineage":arm.high!==ref.high?"high-water":null;
-                  assert.equal(arm.difference,difference);values++;
-                }
-                assert.ok(values>0,"no bound value");
-              }
-              performedRead(evidence);
-              assert.throws(()=>performedRead({...evidence,pair:{}}),/missing pinned arms/u);
-              result.plannerInfluence="demonstrated";
-            }
+            const discovery=one("discovery"),full=one("prefix-replay");
+            const assessed=assessDiscoveryJournal(journal);
+            Object.assign(result,{replay:assessed.replay,deletion:assessed.deletion,plannerInfluence:assessed.plannerInfluence});
+            if (assessed.issues.length) console.error("discovery evidence:",assessed.issues);
             // These dimensions do not reset one another. Only the final release gate conjoins them.
-            linked=!!terminal&&terminal.discoveryReceipt===discovery?.ref&&terminal.replayReceipt===(full?.ref??null)&&
+            linked=assessed.issues.length===0&&!!terminal&&terminal.discoveryReceipt===discovery?.ref&&terminal.replayReceipt===(full?.ref??null)&&
               terminal.influenceReceipt===(discovery?.value.influenceReceipt??null)&&
               terminal.fullReplayConfirmed===(result.replay==="rediscovered"||result.replay==="reproduced-counterexample");
                     } finally {
@@ -1046,10 +861,133 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  verify_replay_evidence:
+    name: Verify archived discovery evidence
+    needs: authorize_actor
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chaos-claw-evidence' &&
+      needs.authorize_actor.outputs.authorized == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Pin this check and the existing synthetic discovery journal
+        env:
+          REQUESTED: ${{ inputs.ref }}
+          EXPECTED: ${{ inputs.expected_sha }}
+          PARENT: ${{ inputs.trusted_ref }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
+          [[ "$GITHUB_SHA" == "$EXPECTED" && "$EXPECTED" == "$REQUESTED" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
+          [[ "$PARENT" == 84e8a2e2963f4933da2fd08d62158e06dfc4b96f && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
+          out="$RUNNER_TEMP/cc-evidence"
+          mkdir -m 0700 "$out"
+          printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$out/job"
+          git diff --name-only "$PARENT" HEAD > "$out/changed"
+          printf '%s\n' .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/storage-exploration-evidence.mjs scripts/qa/chaos-claw/storage-exploration-evidence.test.mjs scripts/qa/chaos-claw/storage-exploration.test.ts scripts/qa/chaos-claw/storage-replay-boundary.ts | cmp - "$out/changed"
+          echo '0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501  scripts/qa/chaos-claw/lineage-planner.ts' | sha256sum --check
+          sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/storage-exploration-evidence.mjs scripts/qa/chaos-claw/storage-exploration-evidence.test.mjs scripts/qa/chaos-claw/storage-exploration.test.ts scripts/qa/chaos-claw/storage-replay-boundary.ts scripts/qa/chaos-claw/lineage-planner.ts pnpm-lock.yaml > "$out/inputs.sha256"
+          python3 -I -S - "$GITHUB_EVENT_PATH" "$RUNNER_TEMP" <<'PY'
+          import base64,hashlib,json,lzma,pathlib,sys
+          event=json.loads(pathlib.Path(sys.argv[1]).read_bytes())
+          compressed=base64.b64decode(event["inputs"]["journal_xz"],validate=True)
+          if hashlib.sha256(compressed).hexdigest()!="b0daade889bc2a915282a5b00823ccf225e7812fa5dd03d22f2c24e9cf53fc41":
+              sys.exit("Unexpected archive payload")
+          data=lzma.decompress(compressed,memlimit=67108864)
+          digest=hashlib.sha256(data).hexdigest()
+          if digest!="72dbaf15cd3976a60a4dd6df01eb53e6c58369424ca42888911131949561bfd8" or len(data.splitlines())!=306:
+              sys.exit("Unexpected journal")
+          work=pathlib.Path(sys.argv[2])
+          with (work/"discovery.jsonl").open("xb") as f:f.write(data)
+          (work/"discovery.jsonl").chmod(0o400)
+          (work/"cc-evidence"/"journal.sha256").write_text(digest+"\n")
+          PY
+      - uses: ./.github/actions/setup-node-env
+        with:
+          node-version: "24.24.0"
+          install-bun: "false"
+          frozen-lockfile: "true"
+          cache-mode: "off"
+      - name: Verify retained proof and negative controls without running the application
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/cc-evidence"
+          work=$(mktemp -d)
+          sha256sum --check "$out/inputs.sha256"
+          code=0
+          env -i PATH="$PATH" HOME="$work" CI=true RUNNER_TEMP="$work" \
+            CC_DISCOVERY_JOURNAL="$RUNNER_TEMP/discovery.jsonl" \
+            node --test --test-reporter=tap scripts/qa/chaos-claw/storage-exploration-evidence.test.mjs > "$work/report.tap" 2>&1 || code=$?
+          printf '%s\n' "$code" > "$out/exit"
+          python3 -I -S - "$work/report.tap" "$out" <<'PY'
+          import json,pathlib,re,sys
+          lines=pathlib.Path(sys.argv[1]).read_text().splitlines()
+          out=pathlib.Path(sys.argv[2])
+          expected=["reconstructs the archived 16-action witness and retains it after the four-action miss", "rejects agreeing summary signatures not supported by either pair", "rejects duplicate and substituted same-pass proof references at either discrepancy", "rejects reversed pinned reader direction even with distinct bound requests", "rejects substituted snapshots, reader requests, keyed digests, leaves and ordered ancestors", "rejects invented, missing, reordered and future planner evidence despite internally reranked choices", "rejects an unchanged prefix, reordered deletion and substituted operand", "rejects a valid deletion request if different actions were performed", "keeps a cursor-only attempt out of the observed transition list", "rejects reuse of the previous store or reader handle even with fresh outer receipts", "rejects copied full-replay proof and a forged reduction success while preserving the full witness", "distinguishes a fully witnessed full-replay miss from a shortened full replay", "classifies a complete joined agreement as a miss without erasing the full witness", "does not classify a truncated pair, a lost effect, a deadline or a failed cleanup as a miss", "prefix exhaustion requires every requested action, witnessed completion and positive cleanup", "retains the joined full witness without qualifying a truncated reduction tail", "retains a different wrong digest on the last full-replay read without crediting reproduction", "retains an early full-replay contradiction with its witnessed prefix and proof", "credits a synthetic strict deletion only with a separate pass and matching first and final evidence"]
+          found=[re.fullmatch(r"(ok|not ok) (\d+) - (.+)",line) for line in lines]
+          cases=[dict(index=int(m[2]),name=m[3] if m[3] in expected else "unexpected",passed=m[1]=="ok") for m in found if m]
+          (out/"cases.json").write_text(json.dumps(cases)+"\n")
+          if cases!=[dict(index=i+1,name=name,passed=True) for i,name in enumerate(expected)]:
+              sys.exit("Failed or missing journal controls")
+          for name,n in (("tests",len(expected)),("pass",len(expected)),("fail",0),("cancelled",0),("skipped",0),("todo",0)):
+              if lines.count(f"# {name} {n}")!=1:sys.exit("Incomplete test run")
+          PY
+          test "$code" = 0
+          sha256sum --check "$out/inputs.sha256"
+          git diff --check "$GITHUB_SHA^" HEAD
+          echo "$GITHUB_SHA" > "$out/checked"
+      - name: Check the four existing explorer controls without starting discovery
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/cc-evidence"
+          work=$(mktemp -d)
+          sha256sum --check "$out/inputs.sha256"
+          file=scripts/qa/chaos-claw/storage-exploration.test.ts
+          printf '["%s"]\n' "$file" > "$work/files.json"
+          env -i PATH="$PATH" HOME="$work" CI=true TMPDIR="$work" RUNNER_TEMP="$work" \
+            OPENCLAW_VITEST_INCLUDE_FILE="$work/files.json" \
+            node scripts/run-vitest.mjs run --config test/vitest/vitest.tooling-isolated.config.ts \
+            --pool=forks --isolate --testNamePattern '^(?:does not qualify reversed arms, a missing value, a wrong value or agreement|deletes a redundant read without demanding its old ranking or replacing its operand|covers every known support with an inclusion-minimal structural cut without closing unknowns|selects one safe affordable action and distinguishes new support from replay)$' "$file" --configLoader=runner \
+            --maxWorkers=1 --no-file-parallelism --reporter=json --outputFile.json="$work/report.json"
+          python3 -I -S - "$work/report.json" "$file" "$out" <<'PY'
+          import json,pathlib,sys
+          doc=json.loads(pathlib.Path(sys.argv[1]).read_bytes())
+          row,=doc["testResults"]
+          assert doc["success"] and doc["numPassedTests"]==4 and row["status"]=="passed"
+          assert pathlib.Path(row["name"]).resolve()==pathlib.Path(sys.argv[2]).resolve()
+          locked="explores witnessed branch membership and replays retained choices on fresh stores"
+          expected=["does not qualify reversed arms, a missing value, a wrong value or agreement","deletes a redundant read without demanding its old ranking or replacing its operand","covers every known support with an inclusion-minimal structural cut without closing unknowns","selects one safe affordable action and distinguishes new support from replay"]
+          names=sorted(t["title"] for t in row["assertionResults"] if t["status"]=="passed")
+          other=[t for t in row["assertionResults"] if t["status"]!="passed"]
+          assert names==sorted(expected) and len(other)<=1 and doc["numTotalTests"]==4+len(other)
+          assert all(t["title"]==locked and t["status"] in ("pending","skipped") for t in other)
+          (pathlib.Path(sys.argv[3])/"compatibility.json").write_text(json.dumps(names)+"\n")
+          PY
+          sha256sum --check "$out/inputs.sha256"
+          echo "$GITHUB_SHA" > "$out/verified"
+      - name: Retain verified test names and provenance only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chaos-evidence-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cc-evidence/
+          if-no-files-found: error
+          retention-days: 7
+
   validate_selected_ref:
     name: Validate selected ref
     needs: authorize_actor
-    if: needs.authorize_actor.outputs.authorized == 'true' && inputs.qa_profile != 'chaos-claw-checks' && inputs.qa_profile != 'chaos-claw-healthy' && inputs.qa_profile != 'chaos-claw-compare' && inputs.qa_profile != 'chaos-claw-lineage' && inputs.qa_profile != 'chaos-claw-monitor'
+    if: needs.authorize_actor.outputs.authorized == 'true' && inputs.qa_profile != 'chaos-claw-checks' && inputs.qa_profile != 'chaos-claw-healthy' && inputs.qa_profile != 'chaos-claw-compare' && inputs.qa_profile != 'chaos-claw-lineage' && inputs.qa_profile != 'chaos-claw-monitor' && inputs.qa_profile != 'chaos-claw-evidence'
     runs-on: *linux_runner_ubuntu
     outputs:
       protocol_base_revision: ${{ steps.validate.outputs.protocol_base_revision }}
