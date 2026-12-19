@@ -11,7 +11,8 @@ const assertCanonicalPathWithinBaseMock = vi.hoisted(() => vi.fn());
 vi.mock("./fs-safe.js", () => ({ pathExists: pathExistsMock }));
 
 // mock-isolation: exercise admission sequencing independently of the path-security implementation.
-vi.mock("./install-safe-path.js", () => ({
+vi.mock(import("./install-safe-path.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
   resolveSafeInstallDir: resolveSafeInstallDirMock,
   assertCanonicalPathWithinBase: assertCanonicalPathWithinBaseMock,
 }));
@@ -26,9 +27,10 @@ beforeEach(() => {
 
 const withInstallDir = (run: (baseDir: string) => Promise<void>) =>
   withTestDir({ prefix: "openclaw-install-target-" }, run);
-const resolveTarget = (baseDir: string, id = "demo") =>
+const resolveTarget = (baseDir: string, id = "demo", sourceDir?: string) =>
   resolveCanonicalInstallTarget({
     baseDir,
+    sourceDir,
     id,
     invalidNameMessage: "bad id",
     boundaryLabel: "plugin dir",
@@ -39,6 +41,18 @@ const available = (mode: "install" | "update") =>
     targetDir: "/tmp/demo",
     alreadyExistsError: "already there",
   });
+
+it("rejects staging inside the source before creating the base dir", async () => {
+  await withInstallDir(async (sourceDir) => {
+    const baseDir = path.join(sourceDir, "plugins");
+    await expect(resolveTarget(baseDir, "demo", sourceDir)).resolves.toEqual({
+      ok: false,
+      error: `source ${sourceDir} contains ${baseDir}, where the install is staged`,
+    });
+    await expect(fs.stat(baseDir)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(resolveSafeInstallDirMock).not.toHaveBeenCalled();
+  });
+});
 
 it("creates the base dir and returns early for invalid install ids", async () => {
   await withInstallDir(async (root) => {
