@@ -3,10 +3,21 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as worktreeGit from "../agents/worktrees/git.js";
 import { runGitReadOperation } from "../infra/git-read-cache.js";
+import { resetGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import {
   createSessionPullRequestsFixture,
   githubJson,
@@ -17,6 +28,8 @@ import {
 
 const { load: loadControlUiSessionPullRequests } = createSessionPullRequestsFixture();
 const branchIdentity = { ...context, branch: "feature" };
+const resetGitWorkers = () =>
+  resetGlobalSingletonLifecycleState(Symbol.for("openclaw.gitOperations"));
 
 describe("session branch diff stats", () => {
   const execFileAsync = promisify(execFile);
@@ -187,6 +200,89 @@ describe("session branch diff stats", () => {
     await expect(readContext()).resolves.toMatchObject({ root, branch: "main" });
   });
 
+  it("retries an interrupted origin lookup and distinguishes a missing origin", async () => {
+    await initializeRepo();
+    await connectGithub();
+    const nested = path.join(root, "nested");
+    await fs.mkdir(nested);
+    const readContext = () =>
+      runGitReadOperation({ type: "checkout.context", input: { root: nested } });
+    const { runGitBytes } = worktreeGit;
+    let interrupt = true;
+    vi.spyOn(worktreeGit, "runGitBytes").mockImplementation(async (cwd, args, options) => {
+      const result = await runGitBytes(cwd, args, options);
+      if (interrupt && args.includes("get-url") && args.includes("origin")) {
+        interrupt = false;
+        return {
+          ...result,
+          code: null,
+          signal: "SIGTERM",
+          termination: "signal",
+          stdout: Buffer.alloc(0),
+        };
+      }
+      return result;
+    });
+    await expect(readContext()).rejects.toThrow();
+    await expect(readContext()).resolves.toMatchObject({ root, repo: "openclaw" });
+    await git("remote", "remove", "origin");
+    await expect(readContext()).resolves.toBeNull();
+  });
+
+  it.each(["included", "global", "system"])(
+    "refreshes a nested subscription when only the %s origin changes",
+    async (source) => {
+      await initializeRepo();
+      await trackRemote("main");
+      const origin = "https://github.com/example/checkout.git";
+      await git("remote", "add", "origin", origin);
+      await git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+      const nested = path.join(root, "nested");
+      await fs.mkdir(nested);
+      const external = path.join(root, "external.config");
+      if (source === "included") {
+        await git("config", "include.path", external);
+      } else if (source === "global") {
+        vi.stubEnv("GIT_CONFIG_GLOBAL", external);
+      } else {
+        vi.stubEnv("GIT_CONFIG_NOSYSTEM", "0");
+        vi.stubEnv("GIT_CONFIG_SYSTEM", external);
+      }
+      const select = async (repo: string) => {
+        const url = `https://github.com/example/${repo}.git`;
+        await fs.writeFile(external, `[url "${url}"]\n\tinsteadOf = ${origin}\n`);
+        expect((await git("remote", "get-url", "origin")).stdout.trim()).toBe(url);
+      };
+      const load = () =>
+        loadControlUiSessionPullRequests(
+          { sessionKey: `agent:main:${source}-origin` },
+          { resolveGitRoot: async () => nested },
+        );
+      vi.stubGlobal("fetch", routedFetch([]));
+      await select("project");
+      expect((await load()).repository?.repo).toBe("project");
+      await select("other");
+      expect((await load()).repository?.repo).toBe("other");
+      expect(globalThis.fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rechecks the pushed tip on ordinary subscriptions with indexed Git settings", async () => {
+    await initializeFeatureWork({ trackFeature: true });
+    await connectGithub();
+    stubGithub();
+    vi.stubEnv("GIT_CONFIG_COUNT", "1");
+    onTestFinished(resetGitWorkers);
+    vi.stubEnv("GIT_CONFIG_KEY_0", "safe.directory");
+    vi.stubEnv("GIT_CONFIG_VALUE_0", root.replaceAll(path.sep, "/"));
+    const load = () => loadCheckout("indexed-ref");
+    expect((await load()).branch?.createUrl).toBe(expectedBranch(1, 0, 1).createUrl);
+    await trackRemote("feature", "refs/remotes/origin/main");
+    const changed = await load();
+    expect(changed.branch).toMatchObject({ additions: 1, changedFiles: 1 });
+    expect(changed.branch?.createUrl).toBeUndefined();
+  });
+
   it("keeps relative Git paths bound to the session folder when counting the whole branch", async () => {
     await initializeFeatureWork({ trackFeature: true });
     await connectGithub();
@@ -195,6 +291,7 @@ describe("session branch diff stats", () => {
     await fs.mkdir(nested);
     await writeFile("new.txt", "new\n");
     vi.stubEnv("GIT_DIR", "../.git");
+    onTestFinished(resetGitWorkers);
     vi.stubEnv("GIT_WORK_TREE", "..");
     const result = await loadControlUiSessionPullRequests(
       { sessionKey: "agent:main:main" },

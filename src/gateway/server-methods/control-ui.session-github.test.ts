@@ -1,4 +1,6 @@
 import { generateKeyPairSync } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { afterEach, expect, it, vi } from "vitest";
@@ -27,6 +29,33 @@ const repo = { id: 404, fullName: "example/project" };
 const apiRepo = { id: repo.id, full_name: repo.fullName };
 const target = { owner: "example", repo: "project", number: 7 };
 const preview = { ...target, title: "Private session pull request" };
+const originUrl = `https://${host}/example/project`;
+const nextUrl = `https://${host}/example/other`;
+
+function prepareOriginSwitch(
+  root: string,
+  scenario: "switched-origin" | "included-origin" | "rewritten-origin",
+) {
+  initRepo(root);
+  git(root, "commit", "--allow-empty", "-qm", "initial");
+  const external = path.join(root, "external.config");
+  if (scenario === "included-origin") {
+    git(root, "config", "include.path", external);
+    const setOrigin = (value: string) =>
+      git(root, "config", "--file", external, "remote.origin.url", value);
+    setOrigin(originUrl);
+    return () => setOrigin(nextUrl);
+  }
+  git(root, "remote", "add", "origin", originUrl);
+  if (scenario === "rewritten-origin") {
+    vi.stubEnv("GIT_CONFIG_GLOBAL", external);
+    return () => git(root, "config", "--file", external, `url.${nextUrl}.insteadOf`, originUrl);
+  }
+  vi.stubEnv("GIT_CONFIG_COUNT", "1");
+  vi.stubEnv("GIT_CONFIG_KEY_0", "safe.directory");
+  vi.stubEnv("GIT_CONFIG_VALUE_0", root);
+  return () => git(root, "remote", "set-url", "origin", nextUrl);
+}
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -37,6 +66,8 @@ it.each([
   "allowed",
   "multiple-repositories",
   "switched-origin",
+  "included-origin",
+  "rewritten-origin",
   "admission-denied",
   "foreign-repository",
   "foreign-host",
@@ -80,16 +111,18 @@ it.each([
             },
           },
         });
-        const originUrl = `https://${host}/example/project`;
         const lifecycleRevision = "synthetic-lifecycle";
-        if (scenario === "switched-origin") {
-          initRepo(workspaceDir);
-          git(workspaceDir, "commit", "--allow-empty", "-qm", "initial");
-          git(workspaceDir, "remote", "add", "origin", originUrl);
-          vi.stubEnv("GIT_CONFIG_COUNT", "1");
-          vi.stubEnv("GIT_CONFIG_KEY_0", "safe.directory");
-          vi.stubEnv("GIT_CONFIG_VALUE_0", workspaceDir);
-          await f.seed(sessionKey, f.profile.id, { spawnedCwd: workspaceDir, lifecycleRevision });
+        let switchOrigin: (() => void) | undefined;
+        if (
+          scenario === "switched-origin" ||
+          scenario === "included-origin" ||
+          scenario === "rewritten-origin"
+        ) {
+          switchOrigin = prepareOriginSwitch(workspaceDir, scenario);
+          const spawnedCwd =
+            scenario === "switched-origin" ? workspaceDir : path.join(workspaceDir, "nested");
+          mkdirSync(spawnedCwd, { recursive: true });
+          await f.seed(sessionKey, f.profile.id, { spawnedCwd, lifecycleRevision });
         } else {
           const repository = await getSessionRepositoryWorkspaceStore().create({
             agentId: "main",
@@ -206,11 +239,7 @@ it.each([
             respond,
           });
         await readPreview();
-        if (
-          scenario === "allowed" ||
-          scenario === "multiple-repositories" ||
-          scenario === "switched-origin"
-        ) {
+        if (scenario === "allowed" || scenario === "multiple-repositories" || switchOrigin) {
           expect(respond).toHaveBeenCalledExactlyOnceWith(
             true,
             expect.objectContaining(preview),
@@ -231,8 +260,9 @@ it.each([
             },
           });
           expect(requests.at(-1)).toBe(`${apiBaseUrl}/installation/token`);
-          if (scenario === "switched-origin") {
-            git(workspaceDir, "remote", "set-url", "origin", `https://${host}/example/other`);
+          if (switchOrigin) {
+            switchOrigin();
+            expect(git(workspaceDir, "remote", "get-url", "origin").trim()).toBe(nextUrl);
             respond.mockClear();
             fetcher.mockClear();
             await readPreview();

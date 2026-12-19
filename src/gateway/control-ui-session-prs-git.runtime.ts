@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import nodePath from "node:path";
 import { readRegularFile } from "@openclaw/fs-safe/advanced";
 import { unavailableDiffRevision, type DiffReadTiming } from "../infra/diff-read-timing.js";
@@ -44,7 +45,7 @@ export async function readCheckoutGitRevision(
     defaultBranch,
     summaryOnly = false,
     refreshIndex = false,
-    paths: diffPaths,
+    paths: revisionPaths,
   }: GitReadOperations["checkout.revision"]["input"],
   timing?: DiffReadTiming,
 ): Promise<GitReadOperations["checkout.revision"]["output"]> {
@@ -53,7 +54,7 @@ export async function readCheckoutGitRevision(
   }
   try {
     if (scope === "diff") {
-      return await readCheckoutDiffRevision(cwd, diffPaths, summaryOnly, timing, refreshIndex);
+      return await readCheckoutDiffRevision(cwd, revisionPaths, summaryOnly, timing, refreshIndex);
     }
     const root = scope === "context" ? findSessionGitRoot(fs.realpathSync.native(cwd)) : cwd;
     if (!root) {
@@ -71,12 +72,16 @@ export async function readCheckoutGitRevision(
       return null;
     }
     const gitDir = nodePath.dirname(head.headPath);
-    const paths = [
-      nodePath.join(root, ".git"),
+    const configs = [
       nodePath.join(checkout.refsBase, "config"),
       nodePath.join(gitDir, "config.worktree"),
     ];
+    const paths = [nodePath.join(root, ".git")];
     if (scope === "context") {
+      if (revisionPaths?.some((file) => !nodePath.isAbsolute(file))) {
+        return null;
+      }
+      configs.push(...(revisionPaths ?? []).filter((file) => file !== os.devNull));
       paths.push(
         nodePath.join(checkout.refsBase, "objects"),
         nodePath.join(checkout.refsBase, "refs"),
@@ -133,8 +138,16 @@ export async function readCheckoutGitRevision(
         [...tips],
         packedReplacements,
         trackingRemotes,
-        paths.toSorted().map((file) => {
+        [...paths, ...configs].toSorted().map((file) => {
           const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+          if (
+            stat &&
+            scope === "context" &&
+            configs.includes(file) &&
+            (!stat.isFile() || /\[\s*include/i.test(readGitMetadataFile(file).toString("utf8")))
+          ) {
+            throw new Error("External Git configuration requires Git discovery");
+          }
           if (
             stat?.isSymbolicLink() ||
             (stat?.isFile() &&

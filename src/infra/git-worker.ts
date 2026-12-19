@@ -228,6 +228,19 @@ export type GitWorkerOperationOptions = {
   ) => Promise<GitWorktreeEffectResult> | GitWorktreeEffectResult;
 };
 
+function checkoutConfigPaths(env: NodeJS.ProcessEnv) {
+  const globalConfig = resolveEnvironmentValue(env, "GIT_CONFIG_GLOBAL");
+  const home = resolveEnvironmentValue(env, "HOME") || os.homedir();
+  const xdg = resolveEnvironmentValue(env, "XDG_CONFIG_HOME") || path.join(home, ".config");
+  const paths = globalConfig
+    ? [globalConfig]
+    : [path.join(home, ".gitconfig"), path.join(xdg, "git", "config")];
+  if (!/^(?:1|true|yes|on)$/i.test(resolveEnvironmentValue(env, "GIT_CONFIG_NOSYSTEM") ?? "")) {
+    paths.push(resolveEnvironmentValue(env, "GIT_CONFIG_SYSTEM") || "/etc/gitconfig");
+  }
+  return paths;
+}
+
 export async function runGitWorkerOperation<Command extends GitWorkerCommand>(
   command: Command,
   options: GitWorkerOperationOptions = {},
@@ -258,6 +271,7 @@ export async function runGitWorkerOperation<Command extends GitWorkerCommand>(
           key,
         ) ||
           (admitted.type === "checkout.revision" &&
+            (admitted.input.scope === "diff" || admitted.input.scope === "context") &&
             /^GIT_CONFIG_COUNT$/i.test(key) &&
             Number(value) !== 0) ||
           (/^(HOME|XDG_CONFIG_HOME|GIT_CONFIG_GLOBAL|GIT_CONFIG_SYSTEM)$/i.test(key) &&
@@ -273,6 +287,9 @@ export async function runGitWorkerOperation<Command extends GitWorkerCommand>(
           )
           .digest("hex")
       : undefined;
+  if (admitted.type === "checkout.revision" && admitted.input.scope === "context") {
+    admitted.input.paths = checkoutConfigPaths(baseEnv);
+  }
   const operation = executeOperation(state, admitted, baseEnv, {
     ...options,
     git: options.git ? { text: options.git.text, buffered: options.git.buffered } : undefined,

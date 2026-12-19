@@ -4,7 +4,7 @@ import {
   resolveConfiguredGitHubHost,
 } from "../agents/github-host.js";
 import { resolveConfiguredGitHubToolIdentity } from "../agents/github-tool-identity.js";
-import { runGitReadOperation } from "../infra/git-read-cache.js";
+import { runGitWorkerOperation } from "../infra/git-worker.js";
 import { assertionSucceeds } from "../shared/assertion.js";
 import { createControlUiSessionPrRead } from "./control-ui-session-pr-read.js";
 import { withControlUiSessionPrSource } from "./control-ui-session-pr-source.js";
@@ -77,10 +77,13 @@ export async function withControlUiSessionGitHubRead<T>(
     assertCurrent();
     const repository =
       typeof session.source === "string"
-        ? await runGitReadOperation({
-            type: "checkout.context",
-            input: { root: session.source, githubHost: host },
-          })
+        ? await runGitWorkerOperation(
+            {
+              type: "checkout.context",
+              input: { root: session.source, githubHost: host },
+            },
+            { signal },
+          )
         : session.source;
     assertCurrent();
     if (
