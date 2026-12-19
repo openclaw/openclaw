@@ -137,11 +137,33 @@ check_published_unit() {
   [[ " $command " == *" --port $port "* ]]
   test "$(field FragmentPath)" = "$HOME/.config/systemd/user/$unit"
 }
-explain_published_starts() {
-  node --input-type=module - "$unit" "$(id -u)" "$before" "$before_pid" "$(field InvocationID)" "$(field MainPID)" "$build" "$predecessor_build" <<'NODE'
+published_endpoint() {
+  local pid="$1" expected_version="$2" expected_build="$3"
+  rpc | jq -sce --argjson pid "$pid" --arg unit "$unit" --argjson port "$port" \
+    --arg root "${build_info%/dist/build-info.json}" --slurpfile disk "$build_info" \
+    --arg version "$expected_version" --arg build "$expected_build" '
+    select(length == 1) | .[0] |
+    select(.rpc.ok == true and .rpc.server.version == $version and
+      (.rpc.server.buildId | type == "string" and length > 0) and
+      ($build == "" or .rpc.server.buildId == $build)) |
+    {build: .rpc.server.buildId, owned: (
+      $pid > 0 and .service.loaded == true and .service.runtime.state == "active" and
+      .service.runtime.status == "running" and .service.runtime.pid == $pid and
+      .service.runtime.systemd.scope == "user" and .service.runtime.systemd.unit == $unit and
+      (.service.runtime.inspectionFailure | not) and (.service.command.foreignServiceAccount | not) and
+      (.service.installationDrift | not) and .service.layout.packageRootReal == $root and
+      ($disk | length) == 1 and $disk[0].version == $version and $disk[0].buildId == .rpc.server.buildId and
+      .gateway.port == $port and .gateway.portSource == "service args" and
+      .port.port == $port and .port.status == "busy" and (.port.listeners | type) == "array" and
+      (.port.listeners | length) > 0 and all(.port.listeners[]; .pid == $pid))}'
+}
+verify_published_handoff() {
+  node --input-type=module - "$unit" "$(id -u)" "$before" "$before_pid" "$after" "$after_pid" "$build" "$old_endpoint" "$new_endpoint" <<'NODE'
 import { readFileSync, statSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-const [unit, uid, before, oldPid, after, newPid, build, previous] = process.argv.slice(2);
+const [unit, uid, before, oldPid, after, newPid, build, oldEndpoint, newEndpoint] = process.argv.slice(2);
+const { build: previous, owned: oldOwned } = JSON.parse(oldEndpoint);
+const { owned: newOwned } = JSON.parse(newEndpoint);
 function bounded(name) {
   const file = `${process.env.HOME}/${name}`;
   if (statSync(file).size > 4 * 1024 * 1024) throw new Error('Oversize published-running evidence');
@@ -156,12 +178,20 @@ db.close();
 const [old, replacement, current] = boots;
 const invocations = starts.map(row => row.USER_INVOCATION_ID);
 const ids = [before, ...invocations];
-const linked = (pid, id) => rows.some(row => row._SYSTEMD_USER_UNIT === unit && row._UID === uid &&
-  row._SYSTEMD_INVOCATION_ID === id && row._PID === String(pid));
+function linked(pid, id) {
+  const matches = row => row._SYSTEMD_USER_UNIT === unit && row._PID === String(pid);
+  if (rows.some(row => matches(row) && (row._UID !== uid || row._SYSTEMD_INVOCATION_ID !== id))) return -1;
+  return rows.findIndex(matches);
+}
+const [first, second] = starts.map(row => rows.indexOf(row));
+const middle = linked(replacement?.pid, invocations[0]);
 const native = starts.length === 2 && starts.every(row => row.USER_UNIT === unit && row._UID === uid) &&
   ids.every(id => typeof id === 'string' && /^[a-f0-9]{32}$/.test(id)) && new Set(ids).size === 3 &&
-  invocations[1] === after && linked(replacement?.pid, invocations[0]) && linked(newPid, after);
+  invocations[1] === after && first < middle && middle < second && second < linked(newPid, after);
 const failures = [];
+const prefix = 'gateway.installation_replaced: Installation replaced: running ';
+const expected = `${prefix}2026.11.33 build ${previous}; on-disk `;
+const chunks = `${expected}runtime chunks unavailable.`;
 function outcome(label, actual, expected) {
   if (actual === expected) return;
   const known = ['planned_restart', 'clean_stop', 'forced_stop', 'startup_failed', 'startup_failure_repaired'];
@@ -183,12 +213,10 @@ if (boots.length !== 3) {
   if (String(current.pid) !== newPid) failures.push('current-pid:mismatch');
   outcome('old', old.outcome, 'planned_restart');
   outcome('middle', replacement.outcome, 'clean_stop');
-  const prefix = 'gateway.installation_replaced: Installation replaced: running ';
-  const expected = `${prefix}2026.11.33 build ${previous}; on-disk `;
   if (!old.reason) failures.push('reason:missing');
   else if (!old.reason.startsWith(prefix)) failures.push('reason:unexpected');
   else if (!old.reason.startsWith(expected)) failures.push('running:mismatch');
-  else if (old.reason.startsWith(`${expected}runtime chunks unavailable.`)) failures.push('disk:chunks-unavailable');
+  else if (old.reason.startsWith(chunks)) failures.push('disk:chunks-unavailable');
   else if (!old.reason.startsWith(`${expected}2026.11.34 build ${build}.`)) failures.push('disk:mismatch');
   if (!boots.every(row => Number.isSafeInteger(row.started_at_ms))) failures.push('start:invalid');
   timing('old', old, replacement);
@@ -207,18 +235,36 @@ const markers = [
 ];
 const doctor = markers.every((line, i) => log.indexOf(line) > (i ? log.indexOf(markers[i-1]) : -1) &&
   log.indexOf(line) === log.lastIndexOf(line));
-const observed = ids.map(id => typeof id === 'string' && /^[a-f0-9]{32}$/.test(id) ? id.slice(0, 8) : 'unknown');
-console.error(`Published-running: invocations=${observed.join('->')} starts=${starts.length} boots=${boots.length} native=${native} lifecycle=${lifecycle} lifecycle-failures=${failures.join(',') || 'none'} doctor=${doctor} replacement-correlated=${native && lifecycle && doctor}`);
+function startedBetween(start, exited, booted) {
+  if (typeof start.__REALTIME_TIMESTAMP !== 'string' || !/^[0-9]+$/.test(start.__REALTIME_TIMESTAMP)) return false;
+  const at = Number(start.__REALTIME_TIMESTAMP);
+  return Number.isSafeInteger(at) && exited.completed_at_ms <= Math.floor(at / 1000) &&
+    Math.floor(at / 1000) <= booted.started_at_ms;
+}
+const endpoints = oldOwned && newOwned && previous !== build &&
+  [previous, build].every(value => typeof value === 'string' && /^[a-z0-9._-]+$/i.test(value) && value !== 'unknown');
+const triggered = failures.length === 1 && failures[0] === 'disk:chunks-unavailable' &&
+  old.reason === `${chunks}; restart (SIGUSR2: ${chunks})` && replacement.reason === 'stop (SIGTERM)';
+const ordered = native && boots.length === 3 && startedBetween(starts[0], old, replacement) &&
+  startedBetween(starts[1], replacement, current);
+const handoff = ordered && endpoints && triggered && doctor &&
+  log.filter(line => /^(?:Started|Restarted) systemd service:/.test(line)).length === 1 &&
+  !log.some(line => /Gateway daemon detected; restarting|Gateway restart failed|Could not confirm Gateway restoration/.test(line));
+console.error(`Published-running: starts=${starts.length} boots=${boots.length} native=${native} endpoints=${endpoints} triggered=${triggered} ordered=${ordered} lifecycle=${lifecycle} lifecycle-failures=${failures.join(',') || 'none'} doctor=${doctor} replacement-correlated=${native && lifecycle && doctor} handoff-evidence=${handoff}`);
+if (!handoff) process.exitCode = 1;
 NODE
 }
 running() {
   systemctl --user start "$unit"
   ready
-  local cursor before_pid predecessor_build starts
+  local cursor before_pid after_pid after old_endpoint new_endpoint starts
   if [[ $baseline == 2026.11.33 ]]; then
     check_published_unit
+    local initial_invocation
+    initial_invocation="$(field InvocationID)"
     before_pid="$(field MainPID)"
-    predecessor_build="$(rpc | jq -er --arg version "$baseline" 'select(.rpc.ok and .rpc.server.version == $version) | .rpc.server.buildId | select(type == "string" and length > 0)')"
+    old_endpoint="$(published_endpoint "$before_pid" "$baseline" "")" || return 1
+    test "$(field MainPID)" = "$before_pid"
     cursor="$(journalctl --user -u "$unit" -n 1 --show-cursor -o cat | sed -n 's/^-- cursor: //p')"
     test -n "$cursor"
   else
@@ -227,11 +273,14 @@ running() {
   local before
   before="$(field InvocationID)"
   test -n "$before"
+  if [[ $baseline == 2026.11.33 ]]; then test "$before" = "$initial_invocation"; fi
   reinstall --no-prompt --no-onboard --verify
   candidate_cli
   ready
   if [[ $baseline == 2026.11.33 ]]; then
-    rpc | jq -e --arg build "$build" --arg version "$version" '.rpc.ok and .rpc.server.buildId == $build and .rpc.server.version == $version'
+    after_pid="$(field MainPID)"
+    after="$(field InvocationID)"
+    new_endpoint="$(published_endpoint "$after_pid" "$version" "$build")" || return 1
   else
     rpc | jq -e --arg build "$build" '.rpc.ok and .rpc.server.buildId == $build'
   fi
@@ -244,13 +293,19 @@ running() {
       return 1
     fi
     journalctl --user -u "$unit" --after-cursor "$cursor" --no-pager -o json \
-      --output-fields=_COMM,_UID,_PID,USER_UNIT,USER_INVOCATION_ID,_SYSTEMD_USER_UNIT,_SYSTEMD_INVOCATION_ID,MESSAGE_ID | \
+      --output-fields=__REALTIME_TIMESTAMP,_COMM,_UID,_PID,USER_UNIT,USER_INVOCATION_ID,_SYSTEMD_USER_UNIT,_SYSTEMD_INVOCATION_ID,MESSAGE_ID | \
       head -n 4097 > "$HOME/starts.json"
     test "$(wc -l < "$HOME/starts.json")" -le 4096
     starts="$(jq -s '[.[] | select(._COMM == "systemd" and .MESSAGE_ID == "39f53479d3a045ac8e11786248231fbf")] | length' "$HOME/starts.json")"
-    if [[ $starts == 2 ]]; then explain_published_starts; fi
-    if [[ $starts != 1 ]]; then echo "Expected one published-running systemd start, observed $starts" >&2; fi
-    test "$starts" = 1
+    if [[ $starts != 1 ]]; then
+      if [[ $starts != 2 ]] || ! verify_published_handoff; then
+        echo "Expected one published-running systemd start, observed $starts" >&2
+        return 1
+      fi
+      test "$(field InvocationID)" = "$after"
+      test "$(field MainPID)" = "$after_pid"
+      echo "Published-running: supervisor-handoff=true" >&2
+    fi
   fi
   if grep -F 'Gateway restart failed' "$HOME/installer.log"; then
     echo 'Installer reported restart failure although the replacement Gateway is ready and serving RPC.' >&2
