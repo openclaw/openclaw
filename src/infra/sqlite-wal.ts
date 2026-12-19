@@ -422,7 +422,7 @@ function configureSqliteWalMaintenanceInternal(
   let nextPageBudget = 0;
   let completedTickRevision: number | undefined;
   let localTickDeadline = 0;
-  let yieldedToWriter = false;
+  let yieldedAfterCompletion: number | undefined;
   const deadline = (state: BigInt64Array | undefined) =>
     Math.max(localTickDeadline, state ? Number(Atomics.load(state, NEXT_PASSIVE_TICK_MS)) : 0);
   const maintainPeriodic = (
@@ -443,12 +443,12 @@ function configureSqliteWalMaintenanceInternal(
     const writeRevision = checkpointOnly ? readSqliteDatabaseWriteRevision(db) : undefined;
     const sharedState =
       writeRevision === undefined ? undefined : sharedCheckpointState(db, writeRevision);
-    const completedBySibling =
-      sharedState !== undefined &&
-      Number(Atomics.load(sharedState, COMPLETED_REVISION)) === writeRevision;
+    const sharedCompletion = sharedState
+      ? Number(Atomics.load(sharedState, COMPLETED_REVISION))
+      : undefined;
     if (
       writeRevision !== undefined &&
-      (completedBySibling ||
+      (sharedCompletion === writeRevision ||
         (writeRevision === completedTickRevision && checkpointOwner.health?.state === "complete"))
     ) {
       return {
@@ -465,16 +465,16 @@ function configureSqliteWalMaintenanceInternal(
         return { reclaimedPages: 0 };
       }
       // A passive checkpoint can still block this worker on I/O during a sibling commit.
-      // Leave this revision pending for one tick, even if the writer rolls back.
+      // A new write cannot postpone the retry. A completed checkpoint starts a new window.
       if (
-        !yieldedToWriter &&
-        writeRevision !== undefined &&
+        sharedCompletion !== undefined &&
+        yieldedAfterCompletion !== sharedCompletion &&
         readSqliteDatabaseWriteRevision(db, { requireSettled: true }) === undefined
       ) {
-        yieldedToWriter = true;
+        yieldedAfterCompletion = sharedCompletion;
         return { reclaimedPages: 0 };
       }
-      yieldedToWriter = false;
+      yieldedAfterCompletion = undefined;
     }
     const runTickCheckpoint = (mode: SqliteWalCheckpointMode) =>
       checkpointOwner.checkpoint(mode, { quiet });
