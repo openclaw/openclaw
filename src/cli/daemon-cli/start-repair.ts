@@ -1,4 +1,3 @@
-// Start-time service repair: rebuilds stale service definitions before starting Gateway.
 import path from "node:path";
 import { buildGatewayInstallPlan } from "../../commands/daemon-install-helpers.js";
 import { resolveGatewayDaemonRuntime } from "../../commands/daemon-runtime.js";
@@ -86,8 +85,6 @@ function normalizeTargetPath(value: string): string {
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
-// Start/restart may rewrite a stale service. Refuse before planning when that
-// rewrite would adopt a different state, config, or port from the invoking shell.
 function assertGatewayRepairTargetMatches(params: {
   action: "restart" | "start";
   config: Parameters<typeof resolveGatewayPort>[0];
@@ -147,7 +144,6 @@ function assertGatewayRepairTargetMatches(params: {
   );
 }
 
-/** Repair a loaded but stale Gateway service definition and report the start result. */
 export function repairLoadedGatewayServiceForStart(
   params: GatewayServiceRepairParams & { action: "restart" },
 ): Promise<GatewayServiceRepairResult<"restarted">>;
@@ -158,7 +154,6 @@ export async function repairLoadedGatewayServiceForStart(
   params: GatewayServiceRepairParams & { action?: "restart" | "start" },
 ): Promise<GatewayServiceRepairResult<"restarted" | "started">> {
   assertGatewayServiceMutationAllowed("repair the gateway service");
-  // Repair can persist a generated token; check definition authority before planning it.
   const capability = await params.service
     .readDefinitionMutationCapability?.({ env: process.env, environment: params.state.env })
     .catch(() => ({ kind: "unknown", reason: "inspection-failed" }) as const);
@@ -221,7 +216,6 @@ export async function repairLoadedGatewayServiceForStart(
   if (runtimeInfo?.status === "probe-failed") {
     throw runtimeInfo.error;
   }
-  // An invalid OPENCLAW_SQLITE_LIBRARY is operator state to fix, not grounds to rewrite the service to Node.
   if (runtimeInfo?.status === "unsupported" && runtimeInfo.sqliteSelectionError) {
     throw new Error(runtimeInfo.sqliteSelectionError);
   }
@@ -316,7 +310,6 @@ export async function repairLoadedGatewayServiceForStart(
     };
   }
   const env = mergeGatewayServiceEnv(installEnv, command);
-  // Token preparation can persist fresh auth; capture it before install activates the Gateway.
   const config = await createConfigIO({
     env,
     observe: false,

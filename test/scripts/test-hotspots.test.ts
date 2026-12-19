@@ -1,4 +1,3 @@
-// Test Hotspots tests cover hotspot report evidence validation.
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

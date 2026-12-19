@@ -7,8 +7,7 @@ const expectedProvider = {
   type: "openai",
   wireApi: "responses",
   baseUrl,
-  modelId: "proxy-model",
-  wireModel: "proxy-model",
+  name: "openclaw",
 };
 function resolveModel(model: Partial<Input["model"]> = {}, auth: Omit<Input, "model"> = {}) {
   return resolveCopilotProvider({
@@ -31,8 +30,7 @@ const azureModel = {
 const azureExpected = {
   type: "azure",
   wireApi: "responses",
-  modelId: "deployment-gpt",
-  wireModel: "deployment-gpt",
+  name: "openclaw",
 };
 
 describe("resolveCopilotProvider", () => {
@@ -69,6 +67,12 @@ describe("resolveCopilotProvider", () => {
         ...expectedProvider,
         bearerToken: "secret-key",
         headers: { "X-Trace": "test" },
+      },
+      model: {
+        provider: "openclaw",
+        id: "proxy-model",
+        wireModel: "proxy-model",
+        modelId: "proxy-model",
         maxPromptTokens: 12_000,
         maxOutputTokens: 512,
       },
@@ -93,14 +97,16 @@ describe("resolveCopilotProvider", () => {
           authHeader: true,
         },
         { resolvedApiKey: "secret-key" },
-      ).provider,
+      ),
     ).toMatchObject({
-      type: "openai",
-      wireApi: "completions",
-      baseUrl: "https://tokenplan.example/v1",
-      modelId: "hy3",
-      wireModel: "hy3",
-      bearerToken: "secret-key",
+      provider: {
+        name: "openclaw",
+        type: "openai",
+        wireApi: "completions",
+        baseUrl: "https://tokenplan.example/v1",
+        bearerToken: "secret-key",
+      },
+      model: { id: "hy3", provider: "openclaw", modelId: "hy3", wireModel: "hy3" },
     });
   });
 
@@ -135,12 +141,20 @@ describe("resolveCopilotProvider", () => {
       resolveModel(
         { ...azureModel, azureApiVersion: "2025-01-01-preview" },
         { resolvedApiKey: "azure-key" },
-      ).provider,
-    ).toEqual({
-      ...azureExpected,
-      baseUrl: "https://example.openai.azure.com",
-      apiKey: "azure-key",
-      azure: { apiVersion: "2025-01-01-preview" },
+      ),
+    ).toMatchObject({
+      model: {
+        id: "deployment-gpt",
+        modelId: "deployment-gpt",
+        wireModel: "deployment-gpt",
+        provider: "openclaw",
+      },
+      provider: {
+        ...azureExpected,
+        baseUrl: "https://example.openai.azure.com",
+        apiKey: "azure-key",
+        azure: { apiVersion: "2025-01-01-preview" },
+      },
     });
     const cognitive = resolveModel({
       ...azureModel,
@@ -178,8 +192,6 @@ describe("resolveCopilotProvider", () => {
     ).toEqual({
       ...expectedProvider,
       wireApi: "completions",
-      modelId: "local-model",
-      wireModel: "local-model",
       headers: { "X-Local": "true" },
     });
   });

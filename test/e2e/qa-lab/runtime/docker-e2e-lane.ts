@@ -1,4 +1,3 @@
-// Runs an existing Docker E2E lane through the QA Lab script scenario contract.
 import {
   formatQaDockerE2eLaneUsage,
   listQaDockerE2eLaneNames,

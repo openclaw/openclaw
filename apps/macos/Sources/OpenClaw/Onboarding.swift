@@ -40,6 +40,7 @@ final class OnboardingFinishState {
 enum OnboardingDashboardHandoff: Equatable {
     /// Fresh primary activation: the default agent's conversation, ready for input.
     case chat
+    case welcome
     /// Utility-only activation cannot run the agent; OpenClaw help adds a primary model.
     case custodianOnboarding
     /// Live-verified pre-existing setup: reopen the normal dashboard.
@@ -805,9 +806,6 @@ struct OnboardingView: View {
     }
 
     var buttonTitle: String {
-        if self.activePageIndex == self.welcomePageIndex, self.selectedConnectionMode == .local {
-            return "Use this Mac"
-        }
         if self.activePageIndex == self.reachabilityPageIndex { return "Not now" }
         // A passing AI test finishes onboarding itself, so AI setup never offers "Finish".
         let finishes = self.currentPage == self.pageCount - 1 && self.activePageIndex != self.aiPageIndex
@@ -937,6 +935,7 @@ struct OnboardingView: View {
         gatewaySelectionPersister: (@MainActor () -> Bool)? = nil,
         dashboardHandoffOpener: @escaping @MainActor (OnboardingDashboardHandoff) -> Void = {
             switch $0 {
+            case .welcome: AppNavigationActions.openFirstRunChat()
             case .chat: AppNavigationActions.openChat(focusComposer: true)
             case .custodianOnboarding: AppNavigationActions.openDashboardOnboarding()
             case .dashboard: AppNavigationActions.openDashboard()

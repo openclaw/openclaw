@@ -10,6 +10,7 @@ import { runUtf8CommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import { z } from "zod";
 import { buildOpenShellBaseArgv } from "./cli.js";
 import { resolveOpenShellPluginConfig } from "./config.js";
+import { withOpenShellCreationSource } from "./creation-source.js";
 import {
   createOpenShellWorkerNodeConfig,
   OPEN_SHELL_WORKER_BOOTSTRAP,
@@ -71,8 +72,6 @@ async function runOpenShellWorker(config: OpenClawConfig, sandbox: string, optio
   requireName(sandbox);
   const target = await readPairingTarget(options.targetFile);
   const argv = buildOpenShellBaseArgv(plugin);
-  // OpenShell owns attachment epochs, readiness, and the bounded wait. A failure
-  // stops before creating the node process; no alternate inference route exists.
   for (const provider of plugin.providers) {
     const attached = await runUtf8CommandWithTimeout(
       [...argv, "sandbox", "provider", "attach", sandbox, provider, "--wait"],
@@ -122,8 +121,6 @@ async function runOpenShellWorker(config: OpenClawConfig, sandbox: string, optio
     failures.push(error);
   }
   try {
-    // Piped exec has no remote cancellation. OpenShell stop joins the dedicated
-    // sandbox's authoritative Stopped phase, even after an ambiguous exec error.
     const stopped = await runUtf8CommandWithTimeout([...argv, "sandbox", "stop", sandbox], {
       timeoutMs: plugin.timeoutMs,
       killProcessTree: true,
@@ -209,14 +206,17 @@ async function configureWorkerProfile(sandbox: string, options: WorkerOptions) {
     );
   }
   const previous = source.cloudWorkers?.profiles?.[profile];
-  if (
-    previous &&
-    (previous.provider !== "device" ||
-      previous.settings?.device !== device ||
-      previous.settings?.inference !== "worker")
-  ) {
+  if (previous && (previous.provider !== "device" || previous.settings?.device !== device)) {
     throw new Error(
       "That profile already has a different worker binding. Reclaim its sessions and choose a new profile name; existing placements are not rewritten.",
+    );
+  }
+  // Sessions run on Gateway inference; any other value would make the saved
+  // (and possibly required) profile unplaceable.
+  const inference: unknown = previous?.settings?.inference;
+  if (inference !== undefined && inference !== "gateway") {
+    throw new Error(
+      `That profile uses worker-local inference (settings.inference ${JSON.stringify(inference)}), which OpenClaw sessions no longer support. Remove its settings.inference or set it to "gateway", or choose a new profile name; existing placements are not rewritten.`,
     );
   }
   if (
@@ -228,7 +228,7 @@ async function configureWorkerProfile(sandbox: string, options: WorkerOptions) {
       "Another required worker profile is configured. Preserve it or remove it explicitly before changing the required destination.",
     );
   }
-  const nextProfile = previous ?? { provider: "device", settings: { device, inference: "worker" } };
+  const nextProfile = previous ?? { provider: "device", settings: { device } };
   const agentWorkspace = worker.agentWorkspace;
   const fileTransfer = agentWorkspace
     ? prepareOpenShellAgentWorkspace(
@@ -332,25 +332,37 @@ export function registerOpenShellWorkerCli(program: Command, config: OpenClawCon
     .action(async (sandbox: string) => {
       const { plugin } = requireWorker(config);
       requireName(sandbox);
-      const result = await runUtf8CommandWithTimeout(
-        [
-          ...buildOpenShellBaseArgv(plugin),
-          "sandbox",
-          "create",
-          "--name",
-          sandbox,
-          "--from",
-          plugin.from,
-          "--detach",
-          "--no-auto-providers",
-          ...(plugin.policy ? ["--policy", plugin.policy] : []),
-          ...plugin.providers.flatMap((provider) => ["--provider", provider]),
-          "--",
-          "sleep",
-          "infinity",
-        ],
-        { timeoutMs: Math.max(plugin.timeoutMs, 300000), killProcessTree: true },
-      );
+      const result = await withOpenShellCreationSource({
+        config,
+        pluginConfig: plugin,
+        run: (source) =>
+          runUtf8CommandWithTimeout(
+            [
+              ...buildOpenShellBaseArgv(plugin),
+              "sandbox",
+              "create",
+              "--name",
+              sandbox,
+              "--from",
+              source.from,
+              "--detach",
+              "--no-auto-providers",
+              ...(source.policy ? ["--policy", source.policy] : []),
+              "--annotation",
+              source.annotation,
+              ...plugin.providers.flatMap((provider) => ["--provider", provider]),
+              "--",
+              "sleep",
+              "infinity",
+            ],
+            {
+              cwd: source.cwd,
+              env: source.env,
+              timeoutMs: Math.max(plugin.timeoutMs, 300000),
+              killProcessTree: true,
+            },
+          ),
+      });
       if (result.code !== 0) {
         throw new Error(
           "OpenShell worker sandbox creation did not complete. Inspect the named sandbox before retrying; it has not been deleted or replaced.",
@@ -372,7 +384,7 @@ export function registerOpenShellWorkerCli(program: Command, config: OpenClawCon
     );
   worker
     .command("configure <sandbox>")
-    .description("Preview or apply a paired-device worker-inference profile on this Gateway")
+    .description("Preview or apply a paired-device worker profile on this Gateway")
     .requiredOption("--worker-profile <id>", "New Gateway worker profile name")
     .option("--device <id>", "Optional expected paired device ID; rejects a sandbox mismatch")
     .option("--required", "Require this profile for all sessions; unavailable workers block turns")

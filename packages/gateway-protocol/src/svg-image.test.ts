@@ -19,8 +19,6 @@ describe("startsWithSvgRootElement", () => {
     ["an unterminated XML declaration", '<?xml version="1.0"'],
     ["an unterminated comment", "<!-- never closed <svg>"],
     ["markup between a comment and the root element", "<!-- a --> junk <svg>"],
-    // A comment ends at its first `-->`; the replaced pattern instead let one
-    // comment absorb this text, so keep the stricter reading pinned.
     ["markup between two comments", "<!-- a --> junk <!-- b --><svg>"],
   ])("rejects %s", (_label, text) => {
     expect(startsWithSvgRootElement(text)).toBe(false);

@@ -59,6 +59,9 @@ describe("plugin session-event boundary", () => {
       ...address,
       contextKey: "plugin:notice",
       deliveryContext: { channel: "discord", to: "channel:123" },
+      groupSpace: "guild-1",
+      groupParentId: "parent-1",
+      groupChannel: "#general",
       abortSignal: new AbortController().signal,
       createIfMissing: true as const,
     };
@@ -82,6 +85,13 @@ describe("plugin session-event boundary", () => {
       expectedTarget: target,
       source: "plugin",
     });
+  });
+
+  it("rejects internal presentation for an unbound event", () => {
+    expect(() =>
+      system().enqueueSessionEvent("Check result", { ...address, presentation: "internal" }),
+    ).toThrow("captured existing session");
+    expect(host.enqueue).not.toHaveBeenCalled();
   });
 
   it("redeems handles across runtime copies and rejects copied handles", async () => {

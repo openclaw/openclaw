@@ -92,7 +92,6 @@ export function ChatBranchActions(props: {
     content: <div class="chat-pr-menu__caption">{t("githubPublication.publishAsLabel")}</div>,
   };
 
-  // Account selection must not remount an open recovery disclosure.
   const publicationContent = (
     <>
       <Show when={props.publication}>

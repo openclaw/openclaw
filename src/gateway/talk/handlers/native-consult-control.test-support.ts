@@ -1,11 +1,11 @@
 import { describe, expect, it, vi, type Mock } from "vitest";
-import { awaitGateBeforeSettlement } from "../../../../test/helpers/promise.js";
 import type { RunEmbeddedAgentParams } from "../../../agents/embedded-agent-runner/run/params.js";
 import {
   clearTestEmbeddedRun as clearActiveEmbeddedRun,
   createEmbeddedRunHandle,
   registerTestEmbeddedRun as setActiveEmbeddedRun,
 } from "../../../agents/embedded-agent-runner/runs.test-support.js";
+import { createTestCheckpoint } from "../../../agents/entered-gate.test-support.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { createReplyOperation } from "../../../sessions/session-controller.js";
 import {
@@ -78,7 +78,7 @@ export function registerNativeConsultExactControlTests(harness: NativeControlHar
     it.each(replacements)("keeps %s control within its declared scope", async (replacement) => {
       const answer = "Synthetic consult answer";
       harness.getConfig().session = { scope: "global" };
-      const started = createDeferredCore<RunEmbeddedAgentParams>();
+      const started = createTestCheckpoint<RunEmbeddedAgentParams>();
       const finish = createDeferredCore();
       let aborted = false;
       const abortOwned = vi.fn(() => {
@@ -113,11 +113,7 @@ export function registerNativeConsultExactControlTests(harness: NativeControlHar
       const consult = harness.getCallback()({ prompt: "Keep working" });
       let foreignOperation: ReturnType<typeof createReplyOperation> | undefined;
       try {
-        const active = await awaitGateBeforeSettlement(
-          started.promise,
-          consult,
-          "consult ended before model dispatch",
-        );
+        const active = await started.waitBefore(consult, "consult ended before model dispatch");
         expect(getRpcSourceIdentity(rpcSourceTesting.get(active.runId)!)).toMatchObject({
           agentId: "voice",
           sessionKey: "global",

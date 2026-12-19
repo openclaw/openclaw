@@ -10,7 +10,6 @@ export function resolveAssistantMediaFilename(
 }
 
 export function buildAssistantMediaContentDisposition(filename: string, mime?: string): string {
-  // Keep the RFC 6266 fallback ASCII; filename* carries the exact UTF-8 name.
   const sanitizedInput = truncateFilenamePreservingExtension(
     toUSVString(filename.replace(/[\r\n]/g, "_")),
   );
@@ -39,7 +38,6 @@ function truncateFilenamePreservingExtension(value: string): string {
     return value;
   }
   const lastDot = chars.lastIndexOf(".");
-  // Preserve normal save-dialog type hints without retaining an oversized suffix.
   const extension =
     lastDot > 0 && lastDot < chars.length - 1 && chars.length - lastDot <= 32
       ? chars.slice(lastDot)

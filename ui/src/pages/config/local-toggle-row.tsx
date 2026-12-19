@@ -8,7 +8,6 @@ registerEnglishCatalog(registerPreferencesEnglish);
 
 export function LocalToggleRow(props: {
   config: ConfigProps;
-  /** The browser preference the row edits; its setting ID is `local.<preference>`. */
   preference:
     | "chatShowTaskProgress"
     | "chatCollapseTaskProgress"
@@ -58,7 +57,6 @@ export function LocalToggleRow(props: {
         }
         preserveFocus = false;
         if (event.relatedTarget === null) {
-          // Settings can detach and reinsert the same control during a save.
           queueMicrotask(() => {
             if (
               control.isConnected &&

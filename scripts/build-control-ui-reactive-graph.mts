@@ -7,7 +7,6 @@ import { build, type Plugin, type PluginOption, type UserConfig } from "vite";
 const virtualId = "virtual:openclaw-reactive-graph";
 const resolvedId = `\0${virtualId}`;
 
-// Isolated diagnostic build: never use its bytes or timings for production comparisons.
 const { values } = parseArgs({ options: { "out-dir": { type: "string" } } });
 if (!values["out-dir"]) {
   throw new Error("Provide --out-dir under .artifacts for this diagnostic-only build");

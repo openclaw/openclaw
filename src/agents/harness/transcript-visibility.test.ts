@@ -8,7 +8,7 @@ const scheduled = { kind: "internal_system", sourceTool: "cron_execution" } as c
 const project = (message: AgentMessage, inputProvenance?: InputProvenance) =>
   projectAgentHarnessTranscriptMessageForDisplay({ hidden: false, inputProvenance, message });
 
-it("hides scheduled artifacts without a run registry, but preserves errors and ordinary replies", () => {
+it("hides scheduled and internal plugin artifacts without a run registry, but preserves errors and ordinary replies", () => {
   const input = { role: "user", content: "Check the queue", timestamp: 1 } as const;
   const reply = makeAgentAssistantMessage({ content: [{ type: "text", text: "Still waiting." }] });
   const call = makeAgentAssistantMessage({
@@ -24,9 +24,18 @@ it("hides scheduled artifacts without a run registry, but preserves errors and o
     isError: false,
     timestamp: 0,
   };
+  const internal = {
+    kind: "internal_system",
+    sourceTool: "plugin",
+    internalPluginId: "fixture",
+  } as const;
   for (const message of [input, reply, call, result]) {
     expect(project(message, scheduled)).toMatchObject({ display: false });
+    expect(project(message, internal)).toMatchObject({ display: false });
   }
+  const human = { ...input, provenance: { kind: "external_user" } };
+  expect(project(human, internal)).toBe(human);
+  expect(project(reply, { kind: "internal_system", sourceTool: "plugin" })).toBe(reply);
   expect(Reflect.get(reply, "display")).toBeUndefined();
   for (const stopReason of ["error", "aborted"] as const) {
     const error = makeAgentAssistantMessage({
@@ -34,6 +43,9 @@ it("hides scheduled artifacts without a run registry, but preserves errors and o
       stopReason,
     });
     expect(project(error, scheduled)).toBe(error);
+    expect(project(error, internal)).toBe(error);
+    const failedCall = { ...call, stopReason };
+    expect(project(failedCall, internal)).toBe(failedCall);
   }
   const errorResult = { ...result, isError: true };
   expect(project(errorResult, scheduled)).toBe(errorResult);

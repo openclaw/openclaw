@@ -1,8 +1,3 @@
-// Inworld voice list timeout proof.
-// fetchWithSsrFGuard treats a vi.fn fetch stub as hermetic (no DNS pinning, no
-// dispatcher) and passes its timeout abort signal via init.signal, so a
-// never-resolving signal-honoring stub plus fake timers exercises the real
-// abort path with no live sockets or wall-clock bounds to flake on loaded CI.
 import "openclaw/plugin-sdk/compiled-subprocess-testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { listInworldVoices } from "./tts.js";
@@ -43,7 +38,6 @@ describe("listInworldVoices timeout", () => {
       timeoutMs: 250,
     });
     try {
-      // Cold SDK imports must finish before the guarded fetch deadline starts.
       await Promise.race([fetchStarted, request]);
       expect(fetchMock).toHaveBeenCalledTimes(1);
 
@@ -54,7 +48,6 @@ describe("listInworldVoices timeout", () => {
       expect(fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
       await expect(request).rejects.toThrow(/aborted|timeout|timed out/i);
     } finally {
-      // Cleanup must not depend on the production timeout working.
       rejectFetch?.(new Error("test cleanup"));
       await request.catch(() => undefined);
     }

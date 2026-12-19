@@ -42,6 +42,7 @@ import {
   normalizeBrowserScreenshot,
   type ScreenshotCapture,
 } from "../screenshot.js";
+import { SensitiveSnapshotValues } from "../sensitive-field-values.js";
 import { resolveProfileHeadless } from "../server-context.availability.js";
 import type { BrowserRouteContext } from "../server-context.js";
 import {
@@ -82,7 +83,6 @@ async function saveBrowserScreenshot(capture: ScreenshotCapture, type: "png" | "
   const originalBuffer = capture.buffer;
   if (annotations?.length) {
     const orig = normalized.sourceDimensions;
-    // Preserve coordinates when dimensions are unavailable or identical bytes cannot rescale boxes.
     if (originalBuffer !== normalized.buffer && orig?.width && orig?.height) {
       const next = await getImageMetadata(normalized.buffer);
       if (
@@ -106,6 +106,7 @@ async function saveBrowserScreenshot(capture: ScreenshotCapture, type: "png" | "
   return {
     imagePath,
     ...(capture.closedSelectMenuId && { closedSelectMenuId: capture.closedSelectMenuId }),
+    ...(capture.viewport && { viewport: capture.viewport }),
     imageType: normalized.contentType?.includes("jpeg") ? "jpeg" : type,
     ...(typeof capture.labels === "number" ? { labels: true, labelsCount: capture.labels } : {}),
     ...(typeof capture.skipped === "number" ? { labelsSkipped: capture.skipped } : {}),
@@ -346,19 +347,17 @@ export function registerBrowserAgentSnapshotRoutes(
             ? await pw.screenshotWithLabelsViaPlaywright({ ...screenshotOptions, refs: snap?.refs })
             : await pw.takeScreenshotViaPlaywright(screenshotOptions);
         } else {
-          capture = {
-            buffer: await captureScreenshot({
-              wsUrl: tab.wsUrl ?? "",
-              ...(tab.wsLookup ? { lookup: tab.wsLookup } : {}),
-              fullPage,
-              format: type,
-              quality: type === "jpeg" ? 85 : undefined,
-              timeoutMs,
-              signal,
-              assertCurrentUrlAllowed,
-              headless: await resolveProfileHeadless(ctx.state(), profileCtx.profile),
-            }),
-          };
+          capture = await captureScreenshot({
+            wsUrl: tab.wsUrl ?? "",
+            ...(tab.wsLookup ? { lookup: tab.wsLookup } : {}),
+            fullPage,
+            format: type,
+            quality: type === "jpeg" ? 85 : undefined,
+            timeoutMs,
+            signal,
+            assertCurrentUrlAllowed,
+            headless: await resolveProfileHeadless(ctx.state(), profileCtx.profile),
+          });
         }
 
         jsonScreenshot(await saveBrowserScreenshot(capture, type));
@@ -420,7 +419,6 @@ export function registerBrowserAgentSnapshotRoutes(
           await req.assertCurrent?.(profileCtx.profile);
           await snapshotTarget.assertTabNotCrashed(ctx, profileCtx.profile.name, tab, signal);
           const jsonSnapshot = (snapshot: Record<string, unknown>) => {
-            // Labels write an image.
             if (!plan.labels && !usesChromeMcp) {
               noteBrowserPageAccess("read");
             }
@@ -467,7 +465,9 @@ export function registerBrowserAgentSnapshotRoutes(
               signal,
               assertCurrentUrlAllowed,
             };
-            const snapshot = await takeChromeMcpSnapshot(operation);
+            const sensitive = new SensitiveSnapshotValues();
+            const maskedAnchorRefs = plan.urls ? new Set<string>() : undefined;
+            const snapshot = await takeChromeMcpSnapshot(operation, sensitive, maskedAnchorRefs);
             if (plan.format === "aria") {
               return jsonSnapshot(flattenChromeMcpSnapshotToAriaResult(snapshot, plan.limit));
             }
@@ -480,13 +480,15 @@ export function registerBrowserAgentSnapshotRoutes(
                   ...built,
                   snapshot: appendSnapshotUrls(
                     built.snapshot,
-                    await collectChromeMcpSnapshotUrls(operation),
+                    await collectChromeMcpSnapshotUrls(operation, maskedAnchorRefs),
+                    sensitive,
                   ),
                 }
               : built;
             const finalizedBase = finalizeRoleSnapshot({
               ...builtWithUrls,
               maxChars: plan.resolvedMaxChars,
+              limit: plan.limit,
             });
             const finalized =
               built.truncated && !finalizedBase.truncated
@@ -602,6 +604,7 @@ export function registerBrowserAgentSnapshotRoutes(
               timeoutMs: plan.timeoutMs,
               signal,
               delta,
+              limit: plan.limit,
               ...(plan.wantsRoleSnapshot
                 ? {
                     selector: plan.selectorValue,
@@ -642,6 +645,7 @@ export function registerBrowserAgentSnapshotRoutes(
                   : {}),
                 timeoutMs: plan.timeoutMs,
                 maxChars: plan.resolvedMaxChars,
+                limit: plan.limit,
                 options: snapshotOptions,
                 delta,
               });

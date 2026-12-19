@@ -21,10 +21,9 @@ import { assertCompleteToolResult, resolveToolResultBudget } from "./tool-result
 
 export type PluginToolExecutionCapabilities = Pick<
   OpenClawPluginToolContext<2>,
-  "sandbox" | "modelExecution" | "assertCompleteResult" | "runtimeContext"
+  "sessionExec" | "sandbox" | "modelExecution" | "assertCompleteResult" | "runtimeContext"
 >;
 
-/** Capture once at assembly; a retained plugin never resolves a later run's sandbox or identity. */
 export function preparePluginToolExecutionCapabilities(params: {
   sandbox?: SandboxContext | null;
   skillsSnapshot?: SkillSnapshot;
@@ -63,7 +62,6 @@ export function preparePluginToolExecutionCapabilities(params: {
       ) {
         continue;
       }
-      // Prompt preparation remaps filePath; selection retains the canonical source identity.
       const source = snapshot?.skills.find((entry) => entry.name === skill.name)?.source;
       if (source?.fileHost === "workspace") {
         continue;
@@ -241,6 +239,56 @@ export function preparePluginToolExecutionCapabilities(params: {
                   await runOutsideCommandProcessScope(() => cleanup.terminate());
                 }
               });
+              if (spec.launch) {
+                await spec.prepareCurrent?.();
+                assertCurrent();
+                spec.assertCurrent?.();
+                const remote = await spec.launch(combined);
+                resources.defer(() => remote.dispose());
+                const output = { stdout: "", stderr: "" };
+                let outputBytes = 0;
+                let outputLimitExceeded = false;
+                const capture = (stream: keyof typeof output) => (chunk: string) => {
+                  if (outputLimitExceeded) {
+                    return;
+                  }
+                  outputBytes += Buffer.byteLength(chunk);
+                  if (outputBytes > maxOutputBytes) {
+                    outputLimitExceeded = true;
+                    remote.kill("SIGKILL");
+                    return;
+                  }
+                  output[stream] += chunk;
+                };
+                remote.onStdout(capture("stdout"));
+                remote.onStderr(capture("stderr"));
+                const stdin = remote.stdin;
+                if (input !== undefined) {
+                  if (!stdin) {
+                    throw new Error("This sandbox backend does not support piped command input.");
+                  }
+                  await new Promise<void>((resolve, reject) => {
+                    stdin.write(input, (error) => {
+                      if (error) {
+                        reject(error);
+                      } else {
+                        resolve();
+                      }
+                    });
+                  });
+                }
+                stdin?.end();
+                const exit = await remote.wait();
+                exitCode = exit.code;
+                completed = !outputLimitExceeded && exit.code !== null;
+                assertCurrent();
+                if (!completed) {
+                  throw new Error(
+                    `Sandbox command did not complete (${outputLimitExceeded ? "output-limit" : "signal"}).`,
+                  );
+                }
+                return { ...output, code: exit.code ?? 1 };
+              }
               if (input !== undefined && spec.stdinMode !== "pipe-open") {
                 throw new Error("This sandbox backend does not support piped command input.");
               }

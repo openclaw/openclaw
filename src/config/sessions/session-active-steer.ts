@@ -5,7 +5,6 @@ import { getSessionControllerOperation } from "../../sessions/session-controller
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
 
-/** Read only the physical controller owner, never a catalog projection or successor. */
 export function captureSessionSteeringTarget(input: {
   activeRunScopeKey?: string;
   storePath: string;
@@ -28,7 +27,6 @@ export function captureSessionSteeringTarget(input: {
     : undefined;
 }
 
-/** Bind steering to one existing backend, never its successor. */
 export function captureSessionActiveSteerTarget(
   input: Parameters<typeof captureSessionSteeringTarget>[0] & { runId: string },
 ) {
@@ -49,7 +47,6 @@ export function matchesSessionSteeringSource(
     | undefined,
   admitted: { storePath: string } | null | undefined,
 ) {
-  // The committed read names its physical database; a configured alias path is the same store.
   return Boolean(
     admitted &&
     current &&
@@ -63,7 +60,6 @@ export function matchesSessionSteeringTarget(target: { sessionId?: string }, ses
   return target.sessionId === sessionId;
 }
 
-/** Retained input proves only the original operation, not permission to replay it. */
 export function compareSessionActiveSteerInput(input: {
   submitted: PersistedUserTurnMessage;
   intent?: { profileId: string; sessionId?: string; runId: string };

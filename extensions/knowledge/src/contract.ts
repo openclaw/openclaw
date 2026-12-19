@@ -42,6 +42,7 @@ import { MaintenanceStatus } from "./maintenance-contract.js";
 import {
   MemoryImportProgressInput,
   MemoryImportProgressOutput,
+  SavedMemoryImportInput,
 } from "./memory-import-progress-contract.js";
 import { text } from "./model.js";
 import {
@@ -50,7 +51,7 @@ import {
   SavePage,
   ClaimInput,
   RelationshipInput,
-  CorrectToolInput,
+  CorrectAgentInput,
   WithdrawInput,
   MergeInput,
   UnmergeInput,
@@ -67,6 +68,7 @@ import { RecentInput, RecentOutput } from "./recent.js";
 import { RelinkInput, RelinkOutput } from "./relink-contract.js";
 import { conversationTools, RememberInput, RememberOutput } from "./remember-contract.js";
 import { SearchInput, SearchOutput, LookupInput, LookupOutput } from "./retrieval-contract.js";
+import { ScribeCheckpointInput, ScribeCheckpointOutput } from "./scribe-checkpoint-contract.js";
 import { SessionActivityInput, SessionActivityOutput } from "./session-activity.js";
 import {
   AgentProxyInput,
@@ -184,13 +186,9 @@ const RecordsOutput = Type.Object({
     }),
   ),
 });
-// Agent tool inputs select data, never response shape: the UI-only *_detail
-// operations keep the presentation options.
 const AgentRecordsInput = Type.Omit(RecordsInput, ["includeCards", "includeEndpoints"], {
   additionalProperties: false,
 });
-// Agent tools return a lean projection by default (see tool-results.ts); every
-// other caller, and an agent asking for full detail, gets the complete output.
 const receipt = Type.Union([LeanReceipt, Receipt]);
 const chroniclePage = Type.Union([LeanChronicleOutput, ChronicleOutput]);
 const lastSeen = Type.Union([LeanLastSeenOutput, LastSeenOutput]);
@@ -231,7 +229,6 @@ export const contract = defineFeatureContract({
       kind: "query",
       description:
         "List records by structured date. Filter by entity, since/until, order, or group=source. Default timeField is occurred_at; use recorded_at/updated_at for Knowledge changes or due_at for commitments. For events since a date use since and order=asc. mode=day takes date, optional week (Monday–Sunday) and timezone; date-only events stay on their authored day. mode=last_seen takes entity and optional occurredOnOrBefore; a mention is not proof of contact and null means no eligible dated record. Use knowledge_records for month/year-only claims. Follow nextOffset with unchanged filters and snapshot.",
-      // The selected-agent proxy calls service operations by name, without tool selectors.
       direct: { input: TimelineInput, output: ChronicleOutput },
       input: Type.Object(
         {
@@ -388,16 +385,25 @@ export const contract = defineFeatureContract({
       description:
         "Learn from Memory. Start with check for the selected workspace files. Follow nextAction and nextCursor. Complete saves cited items and checkpoints the source. Use save for partial batches.",
       input: MemoryImportProgressInput,
+      direct: { input: SavedMemoryImportInput, output: MemoryImportProgressOutput },
       output: MemoryImportProgressOutput,
       tool: {
         name: "knowledge_memory_import_progress",
-        label: "Save or check Memory import progress",
+        label: "Check or save memory import progress",
       },
+    },
+    scribe_checkpoint: {
+      kind: "action",
+      description:
+        "Knowledge scribe runs only: per-source progress for this agent, kept in the store's database rather than on pages. read returns the given keys, or entries in key order (optional prefix; pass next as after). record upserts up to 100 entries {key, state, expiresAt?}: state is a flat object of short values; an entry is dropped after its expiresAt date (YYYY-MM-DD) in timezone (IANA; default UTC). Pass the scribe’s configured timezone on reads and records. remove deletes keys. Record an entry only after its source's ingestion is verified.",
+      input: ScribeCheckpointInput,
+      output: ScribeCheckpointOutput,
+      tool: { name: "knowledge_scribe_checkpoint", label: "Read or save scribe progress" },
     },
     remember: {
       kind: "action",
       description:
-        "Cheapest durable save: 1–20 claims (decision, preference, commitment, fact, event, belief) in one call, no search or readback needed. Give short attribution and the supporting conversation excerpt; it is retained as their evidence. Optional subject (exact page ID, title or alias) links each claim to a uniquely matching page; otherwise it is saved unlinked and reported. Never creates pages. Exact repeats return duplicate with the saved claim. One claim per item; never agent inference. Save outcomes, not progress toward them, and prefer the user's words over your observations. Commitments are not scheduled. Use knowledge-capture to revise page prose.",
+        "Save 1–20 new claims from one verbatim passage. If the user updates an earlier assignment or other saved fact, correct the current claim; saving it here leaves both active. For user quotes, attribution is the speaker. For file quotes, attribution is an object with filePath and inclusive start_line/end_line. This save retains and verifies the original. Exact repeats return the saved claim. Skip guesses and work in progress. Commitments do not schedule actions.",
       input: RememberInput,
       output: Type.Union([LeanRememberOutput, RememberOutput]),
       tool: { name: "knowledge_remember", label: "Remember knowledge" },
@@ -413,7 +419,7 @@ export const contract = defineFeatureContract({
     create_claim: {
       kind: "action",
       description:
-        "Publish one evidence-backed claim (fact, preference, decision, commitment, event or belief). Agent chooses what the source supports; no automatic extraction or semantic deduplication. Required current ontology fingerprint comes from knowledge_ontology. Explicit attribution and assertion_origin distinguish source statements, user beliefs and agent inference. Unknown owner/dates remain absent. occurred_at can be a year, month, day or offset timestamp. due_at preserves a day or offset timestamp; validity/expiry are UTC instants. No task is scheduled. Reuse the exact request and payload for retries; no claim overwrite or lifecycle mutation.",
+        "Publish one evidence-backed claim (fact, preference, decision, commitment, event or belief). Agent chooses what the source supports; no automatic extraction or semantic deduplication. Required current ontology fingerprint comes from knowledge_ontology. Explicit attribution and assertion_origin distinguish source statements, user beliefs and agent inference. Unknown owner/dates remain absent. occurred_at can be a year, month, day or offset timestamp. due_at preserves a day or offset timestamp; validity/expiry are UTC instants. No task is scheduled. No claim overwrite or lifecycle mutation. Only the agent tool may omit requestId. Redelivery of the same tool call in the same run reuses the generated ID. A new call can duplicate the claim. To retry after a lost receipt, supply a fresh lowercase UUID on the first call and reuse it with identical input.",
       input: ClaimInput,
       output: receipt,
       tool: { name: "knowledge_create_claim", label: "Create knowledge claim" },
@@ -429,8 +435,8 @@ export const contract = defineFeatureContract({
     correct: {
       kind: "action",
       description:
-        "Correct a claim or relationship with authorization, reason, record revision/hash and ontology fingerprint (knowledge_status). For a claim date change send only kind and occurred_at in replacement. Its body and evidence are retained; supply evidence only to change citations. Other corrections require a complete same-kind create payload. Read authored text at offset 0; omit excerpt, excerptTruncated and verified from forwarded citations. Missing assertionOrigin means source. One publication supersedes the original. Exact retries recover its receipt.",
-      input: CorrectToolInput,
+        "Correct one active claim or relationship with authorization. Copy its search correctionRef unchanged and omit id and expected fields, or supply verified fields individually. A verbatim userExcerpt keeps kind and subjects. A date edit keeps text and evidence unless replaced. Use a full replacement for beliefs or structured fields. Read authored text at offset 0. Strip excerpt, excerptTruncated and verified from citations. Missing assertionOrigin means source. One write supersedes the original. Exact retries recover the receipt.",
+      input: CorrectAgentInput,
       output: receipt,
       tool: { name: "knowledge_correct", label: "Correct knowledge" },
     },
@@ -578,7 +584,7 @@ export const contract = defineFeatureContract({
     grep: {
       kind: "query",
       description:
-        "Find authorized records by title, alias, or body (SQLite FTS5; no embeddings). Default: active records, all words; on a miss, any non-stopword (queryMode=any). Stopwords alone give no default hits. English inflections match. Explicit all/any/phrase never retry; phrase requires adjacent words in order. No raw FTS or regex. Saved pages need no approval. lifecycle=superseded/all includes history, never withdrawn records. Active searches list replacements matched by superseded wording after direct hits; via identifies the earlier revision. Filters apply before ranking. Compact hits: id, page title, type, revision, 16-character hash, snippet; default limit 10. index and total=null mean retrieval failed, not zero hits. Restart pagination if the snapshot changes. For exhaustive inventory, use knowledge_records.",
+        "Find authorized records by title, alias, or body (SQLite FTS5; no embeddings). Default: active records, all words; on a miss, any non-stopword (queryMode=any), preferring hits that match every non-stopword. Stopwords alone give no default hits. English inflections match. Explicit all/any/phrase never retry; phrase requires adjacent words in order. No raw FTS or regex. Saved pages need no approval. lifecycle=superseded/all includes history, never withdrawn records. Active searches list replacements matched by superseded wording after direct hits; via identifies the earlier revision. Filters apply before ranking. Compact hits: id, page title, type, revision, 16-character hash, snippet; default limit 10. index and total=null mean retrieval failed, not zero hits. Restart pagination if the snapshot changes. For exhaustive inventory, use knowledge_records.",
       input: SearchInput,
       output: Type.Union([LeanSearchOutput, SearchOutput]),
       tool: { name: "knowledge_grep", label: "Search knowledge" },
@@ -615,6 +621,24 @@ export const contract = defineFeatureContract({
       output: LeanRecordOutput,
       tool: { name: "knowledge_record", label: "Inspect knowledge" },
     },
+    notify_record: {
+      kind: "action",
+      description:
+        "Mention a person in a conversation and open this Knowledge record from their Inbox.",
+      input: Type.Object(
+        {
+          id: RecordInput.properties.id,
+          sessionKey: Type.String({ minLength: 1, maxLength: 512 }),
+          profileId: Type.String({ minLength: 1, maxLength: 256 }),
+          requestId,
+        },
+        { additionalProperties: false },
+      ),
+      output: Type.Object(
+        { messageId: text(256), replayed: Type.Boolean() },
+        { additionalProperties: false },
+      ),
+    },
     record_detail: {
       kind: "query",
       description:
@@ -637,6 +661,13 @@ export const contract = defineFeatureContract({
         "Read current authorized-scope validation findings and merge candidates. mergeCandidates groups current pages of one type that share an identity-key alias such as discord:<id> (strong) or a title (weak); confirm identity before calling knowledge_merge. Not a mutation or ingestion history. Files are never repaired or rewritten.",
       input: empty,
       output: DiagnosticsOutput,
+    },
+    scribe_preflight: {
+      kind: "query",
+      description:
+        "Check the selected agent's required Scribe tools without starting work or changing policy.",
+      input: Type.Object({ agent: text(64), scribe: text(64) }, { additionalProperties: false }),
+      output: Type.Object({ missing: Type.Array(text(128)) }, { additionalProperties: false }),
     },
     maintenance_status: {
       kind: "query",
@@ -718,13 +749,7 @@ type FullOutputs = {
   lookup: typeof LookupOutput;
   ontology: typeof OntologyOutput;
 };
-// Agent-only reads; the Control UI uses their *_detail operations.
 type AgentOnly = "record" | "records" | "connections";
-/**
- * The contract as the service implements it and as Control UI, operator and
- * command callers receive it: every operation returns its complete output.
- * Only agent tool calls are projected to the lean shapes.
- */
 export type FullOutputContract = Omit<typeof contract, "operations"> & {
   operations: {
     [K in Exclude<keyof Operations, AgentOnly>]: Operations[K] extends { direct: infer S }

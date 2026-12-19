@@ -61,7 +61,6 @@ export async function withConfiguredCatalogLoopback(
       const origin = `http://127.0.0.1:${claim.port}`;
       const actualGuard = ssrfRuntime.fetchWithSsrFGuard;
       const guard = vi.spyOn(ssrfRuntime, "fetchWithSsrFGuard").mockImplementation((params) => {
-        // A wrong configured destination must fail before any external request.
         if (!params.url.startsWith(`${origin}/`)) {
           throw new Error("Catalog selected a foreign destination");
         }

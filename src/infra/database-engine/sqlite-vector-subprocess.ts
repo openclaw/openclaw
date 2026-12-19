@@ -76,7 +76,6 @@ function setChildReferenced(child: ChildProcess, referenced: boolean) {
     if (!pipe) {
       continue;
     }
-    // Node and Bun expose different pipe classes and optional ref methods.
     if (referenced && "ref" in pipe && typeof pipe.ref === "function") {
       pipe.ref();
     }
@@ -137,7 +136,6 @@ type VectorKnnSubprocessParams<Row> = {
   signal?: AbortSignal;
 };
 
-/** Run one file-backed KNN query in a bounded, OS-killable child process. */
 export async function runVectorKnnInSubprocess<Row>(
   params: VectorKnnSubprocessParams<Row>,
 ): Promise<VectorKnnResponse<Row>> {
@@ -252,7 +250,6 @@ async function runAdmittedVectorKnn<Row>(
         if (children.get(params.databasePath) !== ownedWorker) {
           return;
         }
-        // A waiter can arrive after any retirement, including the idle timer.
         setChildReferenced(child, true);
         children.delete(params.databasePath);
         clearTimeout(ownedWorker.idleTimer);
@@ -304,14 +301,9 @@ async function runAdmittedVectorKnn<Row>(
         return;
       }
       terminationReason = reason;
-      // This read-only Node child creates no descendants. Kill the owned handle:
-      // native SQLite cannot service graceful shutdown while its query is busy.
       ownedWorker.retire();
       killExitTimer = setTimeout(() => {
         if (!closed) {
-          // The caller may return, but this child keeps its admission slot until
-          // close. Destroying pipes and unref'ing prevents one unkillable OS task
-          // from pinning the Gateway while the slot bounds future accumulation.
           stdin.destroy();
           stdout.destroy();
           stderr.destroy();
@@ -405,8 +397,6 @@ async function runAdmittedVectorKnn<Row>(
     child.once("error", onError);
     const finishClose = async (code: number | null, signal: NodeJS.Signals | null) => {
       closed = true;
-      // close is the authoritative process/stdio completion; a recycled numeric
-      // PID must not turn a successful query into a false cleanup failure.
       if (killExitTimer) {
         clearTimeout(killExitTimer);
         killExitTimer = undefined;

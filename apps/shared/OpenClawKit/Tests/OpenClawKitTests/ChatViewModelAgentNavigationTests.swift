@@ -95,6 +95,10 @@ private actor AgentNavigationTransport: OpenClawChatTransport {
         self.sentTargets.append(target)
     }
 
+    func abortRun(sessionKey: String, runId _: String) async throws {
+        await self.recordAbort(.init(sessionKey: sessionKey, agentID: nil))
+    }
+
     func recordAbort(_ target: OpenClawChatSessionTarget) async {
         self.abortTargets.append(target)
         await self.abortRequestsGate.arrive()
@@ -556,6 +560,60 @@ struct ChatViewModelAgentNavigationTests {
         #expect(await transport.abortTargets.allSatisfy {
             $0 == OpenClawChatSessionTarget(sessionKey: "global", agentID: "research")
         })
+    }
+
+    @Test(arguments: [
+        ("per-agent|main|main", "main", "agent:main:main"),
+        ("per-sender|inbox|main", "agent:research:main", "agent:research:inbox"),
+        ("global|inbox|main", "agent:research:inbox", "global"),
+    ])
+    func `reopening a chat by an alias keeps a single Stop pending`(
+        contract: String, original: String, alias: String) async
+    {
+        let gate = AgentNavigationGate()
+        let transport = AgentNavigationTransport(
+            catalogs: [.success(self.catalog(contract: contract))], firstAbortGate: gate)
+        let fixture = AgentNavigationFixture(transport: transport, sessionKey: original, routingContract: contract)
+        defer { fixture.close() }
+        let vm = fixture.viewModel
+        vm.updateActiveSessionRunIDs(["same-run"])
+        vm.abort()
+        await gate.waitUntilStarted()
+
+        vm.switchSession(to: alias, agentID: alias == "global" ? "research" : nil)
+        await vm.bootstrapTask?.value
+        vm.updateActiveSessionRunIDs(["same-run"])
+        let pending = vm.isAborting
+        #expect(pending)
+        vm.abort()
+        await gate.release()
+        await waitForObservedState { !vm.isAborting }
+        let requests = await transport.abortTargets.map(\.sessionKey)
+        #expect(requests == [original])
+    }
+
+    @Test func `stopping a reply leaves Stop available for another agent`() async throws {
+        let gate = AgentNavigationGate()
+        let transport = AgentNavigationTransport(catalogs: [.success(self.catalog())], firstAbortGate: gate)
+        let fixture = AgentNavigationFixture(transport: transport)
+        defer { fixture.close() }
+        let vm = fixture.viewModel
+        vm.switchSession(to: "global", agentID: "research")
+        await vm.bootstrapTask?.value
+        vm.pendingRuns = ["first"]
+        vm.abort()
+        await gate.waitUntilStarted()
+
+        vm.switchSession(to: "global", agentID: "main")
+        await vm.bootstrapTask?.value
+        vm.pendingRuns = ["second"]
+        let blocked = vm.isAborting
+        vm.abort()
+        await gate.release()
+
+        try #require(!blocked)
+        await transport.abortRequestsGate.waitUntilStarted(count: 2)
+        #expect(await transport.abortTargets.map(\.agentID) == ["research", "main"])
     }
 
     @Test func `row mutations retain the global owner while another agent is selected`() async throws {

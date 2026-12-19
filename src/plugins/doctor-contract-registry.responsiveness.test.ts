@@ -91,8 +91,6 @@ it.each(["success", "cancellation", "retirement", "authority", "failure"] as con
         ...rest,
       ),
     );
-    // This worker only prevents the known-bad synchronous baseline from deadlocking the test.
-    // The host timer below must release the candidate before this watchdog does.
     const watchdog = new Worker(
       `const { workerData } = require("node:worker_threads");
     const signal = workerData;

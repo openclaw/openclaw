@@ -292,12 +292,16 @@ describe("mcp-app-view localization", () => {
     const dialog = confirmation(view);
     expect(dialog!.textContent).toContain("Parts library");
     expect(dialog!.textContent).toContain("Send this message to the agent?");
-    const previewElement = [...dialog!.querySelectorAll<HTMLElement>("[title]")].find(
-      (element) => element.title === preview,
-    )!;
-    expect(previewElement.title).toBe(preview);
-    expect(previewElement.textContent).toContain(preview.slice(0, 200));
-    expect(previewElement.textContent).not.toContain(preview);
+    expect(dialog!.querySelector(".mcp-app-confirm__excerpt")?.textContent).toBe(
+      preview.slice(0, 200) + "…",
+    );
+    expect(dialog!.querySelector(".mcp-app-confirm__preview")).toBeNull();
+    dialog!.querySelector<HTMLButtonElement>(".mcp-app-confirm__review")!.click();
+    await waitForSolid(() =>
+      expect(dialog!.querySelector(".mcp-app-confirm__preview")).not.toBeNull(),
+    );
+    const previewElement = dialog!.querySelector(".mcp-app-confirm__preview");
+    expect(previewElement?.textContent).toBe(JSON.stringify([{ type: "text", text: preview }]));
     await waitForSolid(() => expect(document.activeElement).toBe(dialog));
     clickButton(dialog, "Cancel");
     expect(await cancelled).toEqual({ isError: true });
@@ -342,7 +346,6 @@ describe("mcp-app-view localization", () => {
     const first = sendText(bridge, "First request");
     await view.updateComplete;
     const dialog = confirmation(view);
-    // A second app click can refocus its frame while the first prompt is pending.
     frame.focus();
     expect(
       await bridge.messageHandler!({
@@ -760,7 +763,7 @@ describe("mcp-app-view localization", () => {
       { signal: expect.any(AbortSignal) },
     );
   });
-  it("keeps the frame connected through teardown and installs only the latest replacement", async () => {
+  it("hides retiring controls while keeping the frame connected for teardown", async () => {
     const pending = deferred<Record<string, never>>();
     const { bridge, frame, request, transport, view } = await mountBridge(
       `view-teardown-${crypto.randomUUID()}`,
@@ -770,6 +773,7 @@ describe("mcp-app-view localization", () => {
     await view.updateComplete;
     await expect.poll(() => bridge.teardownResource).toHaveBeenCalledOnce();
     expect(frame.isConnected).toBe(true);
+    expect(getComputedStyle(frame).visibility).toBe("hidden");
     expect(transport.close).not.toHaveBeenCalled();
     const latestViewId = `view-latest-${crypto.randomUUID()}`;
     view.viewId = latestViewId;

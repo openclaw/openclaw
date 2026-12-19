@@ -181,10 +181,6 @@ export const modelsProbeHandlers: GatewayRequestHandlers = {
         return;
       }
       const workspaceDir = resolveAgentWorkspaceDir(cfg, scope.agentId);
-      // Probe under the requested provider so model selection, catalog rows, and
-      // a models.providers.<id> override resolve against the surface the client
-      // asked about. The probe planner resolves credentials separately through
-      // the provider's auth alias, matching normal agent runtime planning.
       const summary = await runAuthProbes({
         cfg,
         agentId: scope.agentId,

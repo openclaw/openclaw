@@ -110,11 +110,14 @@ struct AgentAvatarPresentationTests {
                 Self.agent(id: "ops", name: "Operations", identity: nil),
             ]
             #expect(model.chatAgentName == "main")
+            #expect(model.chatAgentKnownName(for: "unlisted") == nil)
+            #expect(model.chatAgentKnownName(for: "ops") == "Operations")
             await model.refreshAgentAvatars(model.agentAvatarRequest)
 
             let live = try #require(model.agentAvatarImage(for: "main"))
             #expect(model.cachedAgentIdentities.images["main"] === live)
             #expect(model.chatAgentName == "Molty")
+            #expect(model.chatAgentKnownName(for: "main") == "Molty")
             #expect(model.chatPresentation.presentationAgentName == "Molty")
             // The Gateway's "Assistant" placeholder is not an identity; the roster name stays.
             #expect(model.chatAgentDisplayName(for: "ops") == "Operations")
@@ -150,7 +153,7 @@ struct AgentAvatarPresentationTests {
         }
         let previousLaunch = NodeAppModel()
         previousLaunch.connectedGatewayID = gatewayID
-        let store = try #require(previousLaunch.makeChatOfflineStore())
+        let store = try #require(await previousLaunch.prepareChatOfflineStore())
         await store.storeAgentIdentities([
             OpenClawChatCachedAgentIdentity(
                 agentID: "main",
@@ -170,6 +173,7 @@ struct AgentAvatarPresentationTests {
 
         let model = NodeAppModel()
         model.connectedGatewayID = gatewayID
+        await model.restoreChatSessionRoutingIdentityIfNeeded()
 
         // Nothing has come from the Gateway yet, so nothing may draw a placeholder.
         #expect(model.gatewayAgents.isEmpty)
@@ -189,7 +193,7 @@ struct AgentAvatarPresentationTests {
         let gatewayID = "manual|portrait-count-\(UUID().uuidString)|1"
         let previousLaunch = NodeAppModel()
         previousLaunch.connectedGatewayID = gatewayID
-        let store = try #require(previousLaunch.makeChatOfflineStore())
+        let store = try #require(await previousLaunch.prepareChatOfflineStore())
         let portrait = UIGraphicsImageRenderer(size: CGSize(width: 48, height: 48)).pngData { context in
             UIColor.magenta.setFill()
             context.fill(CGRect(x: 0, y: 0, width: 48, height: 48))
@@ -205,6 +209,7 @@ struct AgentAvatarPresentationTests {
         })
         let model = NodeAppModel()
         model.connectedGatewayID = gatewayID
+        await model.restoreChatSessionRoutingIdentityIfNeeded()
         #expect(model.gatewayAgents.isEmpty)
         #expect(model.displayAgents.count == 30)
         #expect(model.agentIdentityName(for: "agent-0") == "Agent 0")

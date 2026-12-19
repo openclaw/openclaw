@@ -67,16 +67,12 @@ export class AcpTranslatorSessionUpdates {
   private stopped = false;
   private readonly pending = new Set<Promise<unknown>>();
   private readonly track = createPendingPromiseTracker(this.pending);
-  // Queue each ledger session at emission time so a detached disconnect notice
-  // cannot overtake its older update or block unrelated session settlement.
   private ledgerMutationTails = new Map<string, Promise<void>>();
 
   constructor(private options: AcpTranslatorSessionUpdatesOptions) {}
 
   async stop(): Promise<void> {
     this.stopped = true;
-    // Revoking admission cannot retire the database or transport while an
-    // already-admitted ledger write, replay read, or delivery still uses it.
     await Promise.allSettled([...this.pending, ...this.ledgerMutationTails.values()]);
   }
 
@@ -201,7 +197,6 @@ export class AcpTranslatorSessionUpdates {
     if (this.stopped) {
       return Promise.resolve();
     }
-    // Shutdown blocks new work, but already-queued mutations must still settle.
     const ledgerSessionId = resolveLedgerSessionId(session);
     return enqueueKeyedTask({
       tails: this.ledgerMutationTails,

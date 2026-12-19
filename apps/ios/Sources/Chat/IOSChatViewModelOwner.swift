@@ -95,6 +95,7 @@ final class IOSChatViewModelOwner {
     }
 
     func sync(appModel: NodeAppModel) {
+        guard appModel.chatTranscriptCacheGatewayID == nil || appModel.hasPreparedClientDatabases else { return }
         self.viewModel?.attachmentOwnerActivityChanged()
         let ownerID = appModel.chatViewModelOwnerID
         let agentID = Self.transportAgentID(appModel.chatDeliveryAgentId)
@@ -124,8 +125,12 @@ final class IOSChatViewModelOwner {
             if reconnected { viewModel.refresh() }
             return
         }
-        // Recording, staging, and delivery retain their captured route until the owner releases it.
-        guard self.viewModel?.isAttachmentOwnerPinned != true else { return }
+        let verifiedOffline = self.hasVerifiedOfflineRoutingIdentity && appModel.hasVerifiedChatOfflineRoutingIdentity
+        let previousPresentation = self.isCurrent(appModel: appModel) && (controlUIInputs != nil || verifiedOffline)
+            ? self.viewModel : nil
+        let carriesDraft = previousPresentation?.sessionKey == appModel.chatSessionKey &&
+            previousPresentation?.canCarryNewChatDraft == true
+        guard carriesDraft || self.viewModel?.isAttachmentOwnerPinned != true else { return }
         let isDefaultAgentHydration = self.viewModel?.isQuestionAuthorityRetired == false &&
             self.ownerID == ownerID && self.controlUIInputs == controlUIInputs &&
             self.transportAgentID.isEmpty && !agentID.isEmpty &&
@@ -140,8 +145,6 @@ final class IOSChatViewModelOwner {
         }
         // Resolving the default agent replaces its transport without changing the draft's owner.
         let previousComposer = isDefaultAgentHydration ? self.viewModel : nil
-        let previousPresentation = self.ownerID == ownerID && controlUIInputs != nil &&
-            self.controlUIInputs == controlUIInputs ? self.viewModel : nil
         // Initial route hydration changes transport, but the same draft keeps its native editor.
         if previousComposer == nil { self.presentationID = UUID() }
         self.infoCatalogs.removeAll()
@@ -158,6 +161,10 @@ final class IOSChatViewModelOwner {
             transport: appModel.makeChatTransport(outboxGatewayID: offlineStore?.gatewayID),
             activeAgentId: appModel.chatDeliveryAgentId,
             sessionRoutingContract: appModel.chatSessionRoutingContract,
+            displayProfileID: { [weak appModel] in
+                guard let appModel, appModel.chatViewModelOwnerID == ownerID else { return nil }
+                return appModel.sidebarProfileID
+            },
             attachmentOwnerIsActive: { [weak voiceNoteRecorder] in
                 voiceNoteRecorder?.ownsPendingChatAttachment == true
             },
@@ -170,8 +177,12 @@ final class IOSChatViewModelOwner {
                 appModel?.focusChatSession(sessionKey)
             },
             diagnosticsLog: { message in GatewayDiagnostics.log(message) })
-        if let previousPresentation { viewModel.inheritTranscriptPresentation(from: previousPresentation) }
+        if let previousPresentation {
+            viewModel.inheritNewChatDraft(from: previousPresentation)
+            if controlUIInputs != nil { viewModel.inheritTranscriptPresentation(from: previousPresentation) }
+        }
         viewModel.statusStrip.toasts = appModel.toasts
+        viewModel.openNewChat = { [weak appModel] in appModel?.requestNewChat() }
         self.viewModel = viewModel
         self.observeActiveSessionPresentation(viewModel)
         self.hydratedComposerModel = previousComposer?.handOffComposerDraft(to: viewModel)

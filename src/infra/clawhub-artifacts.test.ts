@@ -65,7 +65,6 @@ function createArchiveResponse(headers?: HeadersInit): Response {
     "X-ClawHub-Npm-Integrity": `sha512-${digest("sha512", "base64")}`,
     "X-ClawHub-Npm-Shasum": digest("sha1"),
     "X-ClawHub-Npm-Tarball-Name": "NUL.tgz",
-    "X-ClawHub-ClawPack-Spec-Version": "3",
     ...Object.fromEntries(new Headers(headers)),
   });
 }

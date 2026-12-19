@@ -1,5 +1,3 @@
-// Gateway E2E test helpers.
-// Starts gateway servers, connects test clients, and handles device-auth fixtures.
 import { writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -24,7 +22,7 @@ import {
   closeGatewayTestWebSocket,
 } from "../../test/helpers/gateway-websocket.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../config/config.js";
+import { clearRuntimeConfigSnapshot } from "../config/config.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 import {
   type DeviceIdentity,
@@ -46,7 +44,6 @@ import { startGatewayServer, type GatewayServer, type GatewayServerOptions } fro
 import { GATEWAY_STARTUP_MUTATED_ENV_KEYS } from "./test-helpers.env.js";
 import { reserveGatewayTestListener, startClaimedGateway } from "./test-helpers.listener.js";
 
-/** Connect a GatewayClient with test defaults and resolve after hello-ok. */
 export async function connectGatewayClient(params: {
   url: string;
   token?: string;
@@ -141,9 +138,9 @@ export async function connectGatewayClient(params: {
       onClose: params.onClose,
     },
     {
-      // The Gateway answers or closes an unfinished handshake at its preauth deadline.
-      // Wait past that verdict instead of racing it with a shorter fixture timer.
-      timeoutMs: params.timeoutMs ?? resolvePreauthHandshakeTimeoutMs() + 5_000,
+      timeoutMs:
+        params.timeoutMs ??
+        (params.signal ? undefined : resolvePreauthHandshakeTimeoutMs() + 5_000),
       timeoutMessage: params.timeoutMessage ?? "gateway connect timeout",
       closeMessage: "gateway closed during connect",
       unrefTimeout: true,
@@ -153,12 +150,10 @@ export async function connectGatewayClient(params: {
   );
 }
 
-/** Join a connected GatewayClient's bounded stop contract. */
 export async function disconnectGatewayClient(client: GatewayClient): Promise<void> {
   await client.stopAndWait();
 }
 
-/** A bare timeout ends one observation, not the accepted chat turn. */
 export async function waitForTestChatRun(
   client: GatewayClient,
   runId: string,
@@ -168,7 +163,7 @@ export async function waitForTestChatRun(
     const result = await client.request<{ runId: string; status: string; error?: string }>(
       "agent.wait",
       { runId, timeoutMs: 30_000 },
-      { timeoutMs: 35_000, signal },
+      { timeoutMs: null, signal },
     );
     if (!isDeepStrictEqual(result, { runId, status: "timeout" })) {
       return result;
@@ -217,8 +212,6 @@ function waitForDeviceAuthMessage<T>(
     ws.once("close", onClose);
     ws.once("error", onError);
   });
-  // The challenge starts before open; retain the original waiter even when
-  // another acquisition fails first, then join it during socket cleanup.
   void message.catch(() => {});
   return message;
 }
@@ -248,7 +241,6 @@ export async function connectDeviceAuthReq(params: { url: string; token?: string
   const opening = acquireGatewayTestWebSocket(ws, 5_000);
   let connectResponsePromise: Promise<DeviceAuthConnectResponse> | undefined;
   const response = (async () => {
-    // The challenge budget starts at construction, including time spent opening.
     const [, connectNonce] = await Promise.all([opening, connectNoncePromise]);
     const identity = loadOrCreateDeviceIdentity();
     const signedAtMs = Date.now();
@@ -334,7 +326,9 @@ export async function startGatewayWithClient(
     caps?: string[];
     onEvent?: (evt: { event?: string; payload?: unknown }) => void;
     beforeConnect?: (server: GatewayServer) => void | Promise<void>;
+    connectSignal?: AbortSignal;
     sidecarStartup?: GatewayServerOptions["sidecarStartup"];
+    dangerouslyAllowWorkerMessagesAsUser?: GatewayServerOptions["dangerouslyAllowWorkerMessagesAsUser"];
     hotReloadRecovery?: GatewayServerOptions["hotReloadRecovery"];
     channelAutostartSuppression?: GatewayServerOptions["channelAutostartSuppression"];
     tryRecoverChannelAutostartSuppression?: GatewayServerOptions["tryRecoverChannelAutostartSuppression"];
@@ -350,10 +344,8 @@ export async function startGatewayWithClient(
     await writeFile(params.configPath, `${JSON.stringify(params.cfg, null, 2)}\n`);
     process.env.OPENCLAW_CONFIG_PATH = params.configPath;
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     clearSessionStoreCacheForTest();
 
-    // The retained listener is HTTP-only; TLS must create its own secure server.
     const secureClaim = params.secure
       ? (params.portClaim ??
         (await acquireTestPortBlock({ port: params.port, offsets: [0, 1, 2, 3, 4] })))
@@ -368,6 +360,7 @@ export async function startGatewayWithClient(
         auth: params.auth ?? { mode: "token", token: params.token },
         controlUiEnabled: false,
         sidecarStartup: params.sidecarStartup,
+        dangerouslyAllowWorkerMessagesAsUser: params.dangerouslyAllowWorkerMessagesAsUser,
         hotReloadRecovery: params.hotReloadRecovery,
         channelAutostartSuppression: params.channelAutostartSuppression,
         tryRecoverChannelAutostartSuppression: params.tryRecoverChannelAutostartSuppression,
@@ -390,6 +383,7 @@ export async function startGatewayWithClient(
       scopes: params.scopes,
       caps: params.caps,
       onEvent: params.onEvent,
+      signal: params.connectSignal,
     });
 
     return {
@@ -398,7 +392,6 @@ export async function startGatewayWithClient(
       server: {
         startupSettled: startedServer.startupSettled,
         close: async (...args: Parameters<typeof startedServer.close>) => {
-          // Failed shutdown retains selectors needed by the still-owned server.
           await startedServer.close(...args);
           await listener?.closeUnadopted();
           await params.portClaim?.release();
@@ -419,7 +412,6 @@ export async function startGatewayWithClient(
           )
         ) {
           await listener?.closeUnadopted();
-          // Failed kernel cleanup retains selectors, but cannot own an unadopted listener.
           return;
         }
         await server?.close({ reason: "gateway E2E client setup failed" });

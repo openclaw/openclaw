@@ -8,10 +8,12 @@ import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { NodeRegistry } from "../node-registry.js";
 import { makeClient, registerNodeSession } from "../node-registry.test-helpers.js";
+import { gatewayHandlerRequest } from "../request-frame.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { createTerminalLaunchPolicy } from "../terminal/launch.js";
 import { TerminalSessionManager } from "../terminal/session-manager.js";
 import type { GatewayClient } from "./client-types.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import { terminalUploadHandlers } from "./terminal-upload.js";
 import { openTerminalSession } from "./terminal.js";
 
@@ -52,7 +54,10 @@ describe.each(["codex.terminal.start.v1", "anthropic.claude.terminal.resume.v1"]
       });
       const respond = vi.fn();
       const isConnectionActive = vi.fn(() => true);
+      const requireCliAgents = command.includes(".start.");
+      const method = requireCliAgents ? "sessions.catalog.startTerminal" : "terminal.open";
       const opts = {
+        ...gatewayHandlerRequest(method, {}),
         client: { connId: "conn-1", connect: {} },
         respond,
         context: {
@@ -65,7 +70,6 @@ describe.each(["codex.terminal.start.v1", "anthropic.claude.terminal.resume.v1"]
           logGateway: { info: vi.fn() },
         },
       } as unknown as Parameters<typeof openTerminalSession>[0];
-      const requireCliAgents = command.includes(".start.");
       const opening = openTerminalSession(opts, {
         agentId: "main",
         cols: 80,
@@ -257,11 +261,7 @@ it.each([
       await uploading;
       if (disabled && !trusted) {
         expect.soft(uploads).toEqual([]);
-        expect(respond).toHaveBeenCalledWith(
-          false,
-          undefined,
-          expect.objectContaining({ code: "FORBIDDEN", details: { code: "UPLOADS_DISABLED" } }),
-        );
+        expectRpcError(respond, { code: "FORBIDDEN", details: { code: "UPLOADS_DISABLED" } });
       } else {
         expect(uploads).toHaveLength(1);
         expect(JSON.stringify(uploads[0])).not.toContain("assertCommitAllowed");

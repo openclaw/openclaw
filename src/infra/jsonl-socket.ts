@@ -18,9 +18,6 @@ type JsonlSocketRequest<T> = {
   accept: (msg: unknown) => T | null | undefined;
 };
 
-/**
- * Sends one JSONL request line, half-closes the write side, and waits for an accepted response line.
- */
 export async function requestJsonlSocket<T>(params: JsonlSocketRequest<T>): Promise<T | null> {
   const { socketPath, requestLine, accept, signal } = params;
   const timeoutMs = params.timeoutMs === 0 ? 0 : resolveTimerTimeoutMs(params.timeoutMs, 1);
@@ -29,8 +26,6 @@ export async function requestJsonlSocket<T>(params: JsonlSocketRequest<T>): Prom
     let settled = false;
     let requestSent = false;
     let timer: ReturnType<typeof setNodeTimeout> | undefined;
-    // Keep raw bytes until a line is complete so chunk boundaries cannot split
-    // a UTF-8 code point before JSON parsing.
     const lineChunks: Buffer[] = [];
     let lineBytes = 0;
 
@@ -78,8 +73,6 @@ export async function requestJsonlSocket<T>(params: JsonlSocketRequest<T>): Prom
       );
     }
     const abortListener = signal ? addAbortListener(signal, () => finish(null)) : undefined;
-    // Preparation may have yielded before reaching the transport. Never connect
-    // or send for an invocation that has already lost its lifetime.
     if (signal?.aborted) {
       finish(null);
       return;
@@ -112,8 +105,6 @@ export async function requestJsonlSocket<T>(params: JsonlSocketRequest<T>): Prom
           appendLineChunk(data.subarray(offset));
           return;
         }
-        // Bound bytes before concatenating or parsing; both complete and unterminated
-        // peer-controlled lines must stay below the same allocation ceiling.
         if (!appendLineChunk(data.subarray(offset, newlineIndex))) {
           return;
         }
@@ -135,9 +126,7 @@ export async function requestJsonlSocket<T>(params: JsonlSocketRequest<T>): Prom
           }
           finish(result);
           return;
-        } catch {
-          // ignore
-        }
+        } catch {}
       }
     });
   });

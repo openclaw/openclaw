@@ -21,7 +21,6 @@ describe("resolveSidebarSessionSubtitle", () => {
     const params = {
       session: { ...workSession(), hasActiveRun: true, activeRunIds: ["run-1"] },
       hasDisplay: false,
-      displaySubtitle: undefined,
       sidebarLiveActivity: true,
       showPreview: true,
       narrationLine: "Earlier assistant narration",
