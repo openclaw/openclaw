@@ -102,7 +102,8 @@ it.skipIf(process.platform === "win32")(
     const pruner = new URL("../../scripts/ci-run-node-test-shard.mts", import.meta.url).href;
     const result = spawnSync(
       process.execPath,
-      createNodeEvalArgs(`
+      createNodeEvalArgs(
+        `
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -125,7 +126,9 @@ await createVitestCacheSlots()({
 });
 assert.ok(!fs.existsSync(directory), "joined capture must remove native records");
 assert.ok(!fs.existsSync(directory + ".lock"));
-`),
+`,
+        { imports: [new URL("../../scripts/tsx.mjs", import.meta.url).href] },
+      ),
       { cwd: root, encoding: "utf8", timeout: 15_000 },
     );
     expect(result.status, `${result.error ?? ""}\n${result.stdout}\n${result.stderr}`).toBe(0);
