@@ -9,6 +9,7 @@ import { stagedInputPathDirectory } from "../../media/staged-inputs.js";
 import { shellEscape } from "../../shared/shell-quote.js";
 import type { DB } from "../../state/openclaw-state-db.generated.js";
 import {
+  decodeLocalWorkspaceSourcePathSet,
   decodeLocalWorkspaceTree,
   localWorkspaceDigestBytes,
   localWorkspaceDigestReference,
@@ -16,7 +17,7 @@ import {
   prepareLocalWorkspaceTreeUpdate,
 } from "./local-workspace-cas.js";
 import {
-  readLocalWorkspaceSourcePaths,
+  readLocalWorkspaceSourcePathsZstd,
   readLocalWorkspaceTree,
 } from "./local-workspace-cas.kernel.js";
 import {
@@ -119,15 +120,16 @@ function readManifestRowsInSnapshot(db: EngineConnection, input: LocalWorkspaceM
   if (!row || row.revision !== input.revision) {
     throw new Error("Local workspace binding changed");
   }
-  if (needsSourcePaths && row.source_paths_digest) {
-    row.source_paths_json = readLocalWorkspaceSourcePaths(db, row.source_paths_digest);
-  }
+  const snapshot: { row: typeof row; sourcePathsZstd?: Uint8Array } =
+    needsSourcePaths && row.source_paths_digest
+      ? { row, sourcePathsZstd: readLocalWorkspaceSourcePathsZstd(db, row.source_paths_digest) }
+      : { row };
   if (
     row.tree_root_digest &&
     input.knownTreeRoot === localWorkspaceDigestReference(row.tree_root_digest) &&
     ["scan", "probe", "materialize", "archive"].includes(input.action.kind)
   ) {
-    return { row, records: undefined, knownPacks: undefined };
+    return { ...snapshot, records: undefined, knownPacks: undefined };
   }
   let records: string[] = [];
   const replacing =
@@ -156,7 +158,7 @@ function readManifestRowsInSnapshot(db: EngineConnection, input: LocalWorkspaceM
           allowMissing: true,
         })
       : undefined;
-  return { row, records, ...(knownPacks ? { knownPacks } : {}) };
+  return { ...snapshot, records, ...(knownPacks ? { knownPacks } : {}) };
 }
 
 function prepareBaselineReplacement(
@@ -211,6 +213,10 @@ export async function executeLocalWorkspaceManifestRead(
   const { row } = snapshot;
   if (!preparedRecords && !snapshot.records) {
     throw new Error("Local workspace prepared baseline is unavailable");
+  }
+  if (snapshot.sourcePathsZstd !== undefined) {
+    row.source_paths_json = decodeLocalWorkspaceSourcePathSet(snapshot.sourcePathsZstd);
+    snapshot.sourcePathsZstd = undefined;
   }
   const baselineRecords =
     preparedRecords ?? decodeLocalWorkspaceTree(snapshot.records!, !row.tree_root_digest);
