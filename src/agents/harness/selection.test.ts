@@ -79,6 +79,7 @@ import {
 import { configFor, createPlatformAuthRoute } from "../model-auth.fixtures.test-support.js";
 import * as pluginTools from "../openclaw-plugin-tools.js";
 import { createAgentRunRestartAbortError } from "../run-termination.js";
+import { guardSessionManager } from "../session-tool-result-guard-wrapper.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
@@ -532,7 +533,8 @@ describe("runAgentHarnessAttempt", () => {
           ctx.provider === "codex" ? { supported: true, priority: 100 } : { supported: false },
         runAttempt,
       });
-      const manager = SessionManager.inMemory();
+      const params = createAttemptParams(providerRuntimeConfig("codex", "codex"));
+      const manager = guardSessionManager(SessionManager.inMemory(), { runId: params.runId });
       const instructions = "Keep the notebook decisions.\nPreserve uncertainty.";
       const admission = createTranscriptAdmission("memory-import");
       const recorder: UserTurnTranscriptRecorder = {
@@ -546,7 +548,7 @@ describe("runAgentHarnessAttempt", () => {
         }),
       };
       const result = await runAgentHarnessAttempt({
-        ...createAttemptParams(providerRuntimeConfig("codex", "codex")),
+        ...params,
         prompt: "Assembled runtime context.",
         sessionKey: admission.sessionKey,
         userTurnTranscriptRecorder: recorder,
@@ -574,6 +576,7 @@ describe("runAgentHarnessAttempt", () => {
         });
         expect(manager.buildSessionContext().messages.at(-1)).toMatchObject({
           role: "assistant",
+          __openclaw: { runId: params.runId },
           content: [{ type: "text", text: result.preparedTerminalReply?.text }],
         });
       } else {

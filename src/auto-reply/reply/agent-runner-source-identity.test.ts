@@ -217,9 +217,11 @@ it.each(["approved", "handled"])("commits %s input and writer handoff", async (o
       await stageQueuedInput("Approved user turn after gate");
     await using actor = createActor();
     await actor.bind();
+    const executionRunId = `${runId}-execution`;
     const publishedEntries: unknown[] = [];
     const input = createReplyInputAdmission({
       ...admission,
+      runId: executionRunId,
       setEntry(entry) {
         publishedEntries.push(entry);
       },
@@ -240,8 +242,8 @@ it.each(["approved", "handled"])("commits %s input and writer handoff", async (o
       expect((await listSessionPendingInputs(target)).items).toEqual([]);
       const entryAfterApprove = loadSessionEntry(target);
       expect(entryAfterApprove).toMatchObject({
-        lifecycleRunId: runId,
-        activeWriterRunId: runId,
+        lifecycleRunId: executionRunId,
+        activeWriterRunId: executionRunId,
         abortedLastRun: false,
       });
       expect(entryAfterApprove?.status).toBeUndefined();
@@ -253,11 +255,32 @@ it.each(["approved", "handled"])("commits %s input and writer handoff", async (o
             message: expect.objectContaining({
               role: "user",
               content: "Approved user turn after gate",
+              idempotencyKey: `${runId}:user`,
+              __openclaw: expect.objectContaining({ runId: executionRunId }),
               ...(outcome === "handled" ? { excludeFromContext: true } : {}),
             }),
           }),
         ]),
       );
+      recorder.releasePendingInput?.();
+      for (const text of ["Approved user turn after gate", "Changed replay content"]) {
+        const replay = createUserTurnTranscriptRecorder({
+          input: { text, idempotencyKey: `${runId}:user` },
+          target: { ...target, sessionEntry: entryAfterApprove },
+        });
+        try {
+          await replay.stageApproved!({ runId, assertCurrent() {} });
+          if (text === "Approved user turn after gate") {
+            await expect(replay.validateCommittedReplay!()).resolves.toBeUndefined();
+          } else {
+            await expect(replay.validateCommittedReplay!()).rejects.toThrow(
+              "Input completion retry conflicts with the committed input",
+            );
+          }
+        } finally {
+          replay.releasePendingInput?.();
+        }
+      }
     } finally {
       recorder.finishPendingInput?.("interrupted", "failed");
       await recorder.waitForPendingInputSettlement?.();

@@ -39,6 +39,7 @@ export function fixture(world: {
   pendingInputs?: unknown[];
   fullMessages?: Record<string, { ok: boolean; message?: unknown } | Error>;
   inFlightRun?: { runId: string; startedAt: number };
+  continuation?: { source: string; runId: string; sourceRunIds: string[] };
   runs?: unknown[];
   missingTools?: string[];
   canWrite?: boolean;
@@ -82,6 +83,7 @@ export function fixture(world: {
           olderCursor: world.olderHistory ? "older" : undefined,
           pendingInputs: { items: world.pendingInputs ?? [] },
           inFlightRun: world.inFlightRun,
+          continuation: world.continuation,
           messages:
             typeof params?.sessionKey === "string"
               ? (world.history?.[params.sessionKey] ?? [])

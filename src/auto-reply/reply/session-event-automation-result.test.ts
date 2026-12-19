@@ -1,7 +1,7 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, it, vi } from "vitest";
+import { assert, expect, it, vi } from "vitest";
 import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
 import {
   createCronRegressionState,
@@ -25,6 +25,9 @@ import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
 } from "../../agents/run-termination.js";
+import { guardSessionManager } from "../../agents/session-tool-result-guard-wrapper.js";
+import { SessionManager } from "../../agents/sessions/index.js";
+import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { createStubTool } from "../../agents/test-helpers/agent-tool-stubs.js";
 import { createCronTool } from "../../agents/tools/cron-tool.js";
 import { WorkspaceAccessUnavailableError } from "../../agents/workspace-access.js";
@@ -63,13 +66,20 @@ import {
   pairedOperator,
 } from "../../gateway/operator-run-recovery.test-support.js";
 import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gateway-context.js";
+import { createDirectChatContext } from "../../gateway/server-chat.agent-events.test-helpers.js";
 import { runGatewayCronSessionEvent } from "../../gateway/server-cron-event-dispatch.js";
 import { createGatewayCronTargetResolver } from "../../gateway/server-cron-targets.js";
+import {
+  expectHistorySuccess,
+  requestHistory,
+} from "../../gateway/server-methods/chat-history-fixtures.test-support.js";
+import { initializeSessionReadContext } from "../../gateway/server-methods/sessions-read-cache.test-support.js";
 import { createContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import {
   persistRunningSessionsForRestart,
   resumeMarkedSessions,
 } from "../../gateway/session-restart-resume.js";
+import { getSessionRowProjection } from "../../gateway/session-row-projection-access.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import {
   enqueueAutomationSystemEvent,
@@ -1225,6 +1235,8 @@ it.for(["retained", "missing"] as const)(
     await runEventFixture("memory-restart-input", onTestFinished, async (state) => {
       const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
       const context = createContext([], () => cfg);
+      Object.assign(context, createDirectChatContext(context));
+      let activeContext = context;
       const profile = ensureProfileForEmail("memory-restart@example.test");
       const fixture = await createOperatorRecoveryFixture({
         stateDir: state.stateDir,
@@ -1331,15 +1343,42 @@ it.for(["retained", "missing"] as const)(
           },
         },
       }));
-      let attempts = 0;
-      const entered = createDeferred();
-      const release = createDeferred();
+      const executionRunIds: string[] = [];
+      const entered = [createDeferred(), createDeferred()];
+      const release = [createDeferred(), createDeferred()];
+      const readHistory = async () => {
+        await initializeSessionReadContext(activeContext);
+        await expectDefined(
+          getSessionRowProjection(activeContext),
+          "history projection",
+        ).ensureMaterialized();
+        return expectHistorySuccess(
+          await requestHistory(
+            "chat.history",
+            { sessionKey: fixture.target.sessionKey },
+            activeContext,
+            fixture.client,
+            undefined,
+            true,
+          ),
+        );
+      };
       model.mockReset().mockImplementation(async (params) => {
         await startEmbeddedTurn(params, "Memory restart turn");
         expect(params.toolBindings?.knowledge_scribe).toEqual(selection);
         const recorder = expectDefined(params.userTurnTranscriptRecorder, "restart recorder");
         expect(recorder.message?.content).toBe(instructions);
-        expect(recorder.getPersistedMessage?.()?.content).toBe("Hook-rewritten restart context.");
+        expect(recorder.getPersistedMessage?.()).toMatchObject({
+          content: "Hook-rewritten restart context.",
+          __openclaw: { runId: params.runId },
+          provenance: {
+            kind: "internal_system",
+            sourceTool: "restart",
+            runId: executionRunIds.at(-1) ?? originalRunId,
+          },
+        });
+        expect(recorder.message?.__openclaw?.runId).toBeUndefined();
+        executionRunIds.push(params.runId);
         const current = await readSessionEntryInWorker(fixture.target);
         expect(current?.resumeAfterRestart).toMatchObject({
           sourceRunId: params.runId,
@@ -1352,13 +1391,30 @@ it.for(["retained", "missing"] as const)(
           tools: [{ ...createStubTool("knowledge_memory_import_progress"), execute }],
           signal: params.abortSignal,
         });
-        if (++attempts === 1) {
-          entered.resolve();
-          await release.promise;
+        const index = executionRunIds.length - 1;
+        entered[index]!.resolve();
+        await release[index]!.promise;
+        if (index === 0) {
           throw createAgentRunRestartAbortError();
         }
+        const report = expectDefined(text, "import report");
+        const transcript = guardSessionManager(
+          await SessionManager.openAsync(fixture.target, state.workspaceDir),
+          {
+            agentId: fixture.target.agentId,
+            sessionKey: fixture.target.sessionKey,
+            runId: params.runId,
+          },
+        );
+        await transcript.appendMessageAsync(
+          makeAgentAssistantMessage({
+            content: [{ type: "text", text: report }],
+            stopReason: "stop",
+            timestamp: Date.now(),
+          }),
+        );
         return {
-          payloads: [{ text: expectDefined(text, "import report") }],
+          payloads: [{ text: report }],
           meta: { durationMs: 1 },
         };
       });
@@ -1378,24 +1434,87 @@ it.for(["retained", "missing"] as const)(
           const firstReceipt = expectDefined(receipts[0], "first restart execution");
           await withinTest(
             awaitGateBeforeSettlement(
-              entered.promise,
+              entered[0]!.promise,
               firstReceipt.settled,
               "import never resumed",
             ),
             signal,
           );
+          const running = await readHistory();
+          expect(running.continuation).toEqual({
+            source: "restart",
+            runId: executionRunIds[0],
+            sourceRunIds: [originalRunId],
+          });
+          assert(Array.isArray(running.messages));
+          expect(running.messages).toMatchObject([
+            {
+              role: "user",
+              content: instructions,
+              provenance: { kind: "external_user" },
+              __openclaw: {
+                knowledgeMemorySources: selection.sources,
+                knowledgeMemoryAutomatic: true,
+                knowledgeMemoryInstructionsFromInput: true,
+              },
+            },
+          ]);
+          const humanInput = running.messages[0];
+          expect(asOptionalRecord(asOptionalRecord(humanInput)?.__openclaw)?.runId).toBeUndefined();
           await persistRunningSessionsForRestart({ cfg });
           const first = await readSessionEntryInWorker(fixture.target);
           expect(first?.resumeAfterRestart?.inputIdempotencyKey).toBe(inputIdempotencyKey);
           expect(first?.resumeAfterRestart?.sourceRunId).not.toBe(originalRunId);
-          release.resolve();
+          release[0]!.resolve();
           await withinTest(firstReceipt.settled, signal);
           const restartedContext = createContext([], () => cfg);
+          Object.assign(restartedContext, createDirectChatContext(restartedContext));
           restartedContext.resolveGatewayContext = () => restartedContext;
+          activeContext = restartedContext;
           recovering = resumeMarkedSessions({ context: restartedContext, signal, log: { warn } });
           await withinTest(recovering, signal);
           const secondReceipt = expectDefined(receipts[1], "second restart execution");
+          await withinTest(
+            awaitGateBeforeSettlement(
+              entered[1]!.promise,
+              secondReceipt.settled,
+              "second import never resumed",
+            ),
+            signal,
+          );
+          expect(executionRunIds[1]).not.toBe(executionRunIds[0]);
+          const resumed = await readHistory();
+          expect(resumed.continuation).toMatchObject({
+            source: "restart",
+            runId: executionRunIds[1],
+            sourceRunIds: expect.arrayContaining([executionRunIds[0]]),
+          });
+          expect(resumed.messages).toEqual(running.messages);
+          release[1]!.resolve();
           await withinTest(secondReceipt.settled, signal);
+          const completed = await readHistory();
+          assert(Array.isArray(completed.messages));
+          expect(completed.messages).toMatchObject([
+            humanInput,
+            {
+              role: "assistant",
+              content: [
+                {
+                  type: "text",
+                  text: "Scribe status: done — Read 1 sources. Saved 0 facts. Already known: 1. Skipped: 0. Unfinished: 0.",
+                },
+              ],
+              __openclaw: {
+                runId: executionRunIds[1],
+                continuation: {
+                  source: "restart",
+                  runId: executionRunIds[1],
+                  sourceRunIds: [executionRunIds[0], originalRunId],
+                },
+              },
+            },
+          ]);
+          expect(completed.messages[0]).toEqual(humanInput);
           expect(handoff).toHaveBeenCalledTimes(2);
           expect(model).toHaveBeenCalledTimes(2);
           expect(execute.mock.calls.map((call) => call.slice(1, 2))).toEqual([
@@ -1409,7 +1528,9 @@ it.for(["retained", "missing"] as const)(
           expect(messages.filter((message) => message.content === instructions)).toHaveLength(1);
         }
       } finally {
-        release.resolve();
+        for (const gate of release) {
+          gate.resolve();
+        }
         await recovering?.catch(() => {});
         for (const receipt of receipts) {
           receipt.cancel();

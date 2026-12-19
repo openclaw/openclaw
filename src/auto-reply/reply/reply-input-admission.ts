@@ -21,6 +21,7 @@ import {
   acquireReplyOperationSessionActor,
   getReplyOperationSessionTarget,
 } from "../../sessions/session-controller.state.js";
+import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { bindDeferredUserTurnAdmission } from "../../sessions/user-turn-transcript.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { DeliveryContext } from "../../utils/delivery-context.shared.js";
@@ -111,6 +112,10 @@ export function createReplyInputAdmission(params: {
         readEntry: read,
         assertCurrent,
       });
+      const admissionOwner = getUserTurnTranscriptAdmissionOwner(recorder);
+      if (admissionOwner) {
+        admissionOwner.executionRunId = params.runId;
+      }
       const input = followupRun.controllerInput;
       const provenance = followupRun.run.inputProvenance;
       const recoveryStart =

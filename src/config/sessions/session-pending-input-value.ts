@@ -44,13 +44,21 @@ export function projectSessionPendingInputCustody(
   };
 }
 
-export function withPendingInputContextExclusion(
+export function withPendingInputOperationalMetadata(
   accepted: PersistedUserTurnMessage,
   projection: unknown,
 ): PersistedUserTurnMessage {
-  return accepted.excludeFromContext !== true &&
-    asOptionalRecord(projection)?.excludeFromContext === true
-    ? { ...accepted, excludeFromContext: true }
+  const projected = asOptionalRecord(projection);
+  const runId = asOptionalRecord(projected?.["__openclaw"])?.runId;
+  const excludeFromContext =
+    accepted.excludeFromContext !== true && projected?.excludeFromContext === true;
+  const bindRun = typeof runId === "string" && runId !== accepted.__openclaw?.runId;
+  return excludeFromContext || bindRun
+    ? {
+        ...accepted,
+        ...(excludeFromContext ? { excludeFromContext: true as const } : {}),
+        ...(bindRun ? { __openclaw: { ...accepted.__openclaw, runId } } : {}),
+      }
     : accepted;
 }
 
@@ -58,7 +66,7 @@ export function pendingInputWithStoredProjection(
   admitted: PersistedUserTurnMessage,
   stored: unknown,
 ): PersistedUserTurnMessage {
-  const message = withPendingInputContextExclusion(admitted, stored);
+  const message = withPendingInputOperationalMetadata(admitted, stored);
   const projection = readModelPromptProjection(stored);
   return projection === undefined
     ? message

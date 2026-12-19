@@ -86,6 +86,7 @@ export type UserTurnTranscriptTargetResolver =
   | (() => UserTurnTranscriptTarget | undefined | Promise<UserTurnTranscriptTarget | undefined>);
 
 export type PersistUserTurnTranscriptParams = UserTurnTranscriptTarget & {
+  executionRunId?: string;
   prepareMentionInvitation?: (
     message: PersistedUserTurnMessage,
   ) => PreparedSessionMentionInvitation | undefined;

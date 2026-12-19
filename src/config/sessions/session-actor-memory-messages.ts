@@ -17,7 +17,7 @@ import {
   projectSessionPendingInputCustody,
   pendingInputWithStoredProjection,
   resolvePendingInputRelocation,
-  withPendingInputContextExclusion,
+  withPendingInputOperationalMetadata,
 } from "./session-pending-input-value.js";
 import type {
   SessionPendingInputWorkerFacts,
@@ -225,7 +225,7 @@ export function createSessionActorMemoryMessages(
       );
     }
     const acceptedForContext =
-      acceptedMessage && withPendingInputContextExclusion(acceptedMessage, input.message);
+      acceptedMessage && withPendingInputOperationalMetadata(acceptedMessage, input.message);
     let approvedMessage =
       acceptedForContext ?? (input.preparedMessage ? input.preparedMessage.message : input.message);
     if (relocating && acceptedMessage) {

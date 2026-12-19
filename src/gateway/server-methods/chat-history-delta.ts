@@ -223,10 +223,18 @@ async function projectChatHistoryDelta(
     ).values(),
   ];
   const activityBytes = chatHistoryActivityBytes(activity);
+  const continuation =
+    typeof projectionState.turnBoundaryPending === "object"
+      ? projectionState.turnBoundaryPending
+      : undefined;
+  if (continuation) {
+    messagesBytes += jsonUtf8BytesOrInfinity({ continuation });
+  }
   if (messagesBytes + activityBytes > maxBytes) {
     return { kind: "reset" as const };
   }
   return {
+    ...(continuation ? { continuation } : {}),
     activeLeafEntryId: result.activeLeafEntryId,
     deltaCursor: result.cursor,
     kind: "delta" as const,

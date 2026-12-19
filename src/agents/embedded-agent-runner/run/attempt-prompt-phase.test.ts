@@ -96,7 +96,9 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     "dispatches automatic=$automatic with edited instructions=$instructionsFromInput",
     async ({ automatic, instructionsFromInput }) => {
       const { input, promptState } = createFixture({ pendingImageCount: 0 });
-      const manager = SessionManager.inMemory();
+      const manager = guardSessionManager(SessionManager.inMemory(), {
+        runId: input.attempt.runId,
+      });
       const instructions = "Keep the notebook decisions.\nPreserve uncertainty.";
       const recorder = createUserTurnTranscriptRecorder({
         input: { text: instructions },
@@ -158,6 +160,7 @@ describe("runEmbeddedAttemptPromptPhase", () => {
         expect(mocks.submitPrompt).not.toHaveBeenCalled();
         expect(manager.buildSessionContext().messages.at(-1)).toMatchObject({
           role: "assistant",
+          __openclaw: { runId: input.attempt.runId },
           content: [{ type: "text", text: expect.stringMatching(/^Scribe status: done/) }],
         });
       } else {

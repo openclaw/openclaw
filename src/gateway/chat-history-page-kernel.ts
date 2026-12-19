@@ -206,6 +206,9 @@ export async function readChatHistoryPageKernel(
     const oldestSeq = readSequence(cursorMessages[0]);
     return {
       messages: await attachReplyMessages(projected),
+      ...(typeof projection.turnBoundaryPending === "object"
+        ? { continuation: projection.turnBoundaryPending }
+        : {}),
       ...(projection.activity.length ? { activity: projection.activity } : {}),
       ...(source
         ? {
@@ -257,6 +260,9 @@ export async function readChatHistoryPageKernel(
       ? { deltaCursor: readPage.deltaCursor }
       : {}),
     messages: await attachReplyMessages(incrementalTail.projected),
+    ...(typeof incrementalTail.projection.turnBoundaryPending === "object"
+      ? { continuation: incrementalTail.projection.turnBoundaryPending }
+      : {}),
     ...(incrementalTail.projection.activity.length
       ? { activity: incrementalTail.projection.activity }
       : {}),

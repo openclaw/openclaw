@@ -361,9 +361,16 @@ export function projectedHistoryTurnBoundary(message: unknown): PendingTurnBound
   if (!record || isForwardedUserMessage(record) || asRoleContentMessage(record)?.role !== "user") {
     return false;
   }
-  const { kind, sourceTool } = normalizeInputProvenance(record.provenance) ?? {};
+  const {
+    kind,
+    sourceTool,
+    runId: sourceRunId,
+  } = normalizeInputProvenance(record.provenance) ?? {};
   if (kind === "internal_system" && (sourceTool === "exec" || sourceTool === "restart")) {
-    return sourceTool;
+    const runId = readRecord(record["__openclaw"])?.runId;
+    return sourceTool === "restart" && typeof runId === "string" && sourceRunId
+      ? { source: sourceTool, runId, sourceRunIds: [sourceRunId] }
+      : sourceTool;
   }
   return kind === "inter_session" && sourceTool === "subagent_settle" ? "subagent" : false;
 }
@@ -485,7 +492,19 @@ export function filterVisibleProjectedHistoryMessages(
     }
     if (isHiddenChatMessage(current, currentRoleContent, heartbeatUser)) {
       changed = true;
-      pendingTurnBoundary = projectedHistoryTurnBoundary(current) || pendingTurnBoundary;
+      const boundary = projectedHistoryTurnBoundary(current);
+      if (
+        typeof boundary === "object" &&
+        typeof pendingTurnBoundary === "object" &&
+        boundary.source === "restart" &&
+        pendingTurnBoundary.source === "restart" &&
+        boundary.sourceRunIds.includes(pendingTurnBoundary.runId)
+      ) {
+        boundary.sourceRunIds = [
+          ...new Set([...boundary.sourceRunIds, ...pendingTurnBoundary.sourceRunIds]),
+        ];
+      }
+      pendingTurnBoundary = boundary || pendingTurnBoundary;
       continue;
     }
     const mirrorSourceId = readRecord(current.openclawDeliveryMirror)?.sourceAssistantMessageId;

@@ -338,12 +338,21 @@ export function prepareChatHistoryResponsePage(
       }
     }
   }
+  const messagesBytes =
+    (capped.length ? 1 + cost : 2) +
+    (selectedActivity.length ? CHAT_HISTORY_ACTIVITY_FRAMING_BYTES : 0);
+  const continuationBytes = historyPage.continuation
+    ? jsonUtf8Bytes({ continuation: historyPage.continuation })
+    : 0;
+  const continuation =
+    messagesBytes + continuationBytes <= responseHistoryBytes
+      ? historyPage.continuation
+      : undefined;
   return {
+    ...(continuation ? { continuation } : {}),
     messages: composeTranscriptDisplay(capped),
     ...(selectedActivity.length ? { activity: selectedActivity } : {}),
-    messagesBytes:
-      (capped.length ? 1 + cost : 2) +
-      (selectedActivity.length ? CHAT_HISTORY_ACTIVITY_FRAMING_BYTES : 0),
+    messagesBytes: messagesBytes + (continuation ? continuationBytes : 0),
     ...(omittedCount > 0
       ? {
           omission: {
