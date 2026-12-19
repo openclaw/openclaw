@@ -101,13 +101,12 @@ async function createStoredSession(params: {
   prefix: string;
   sessionKey: string;
   sessionId: string;
-  updatedAt?: number;
 }) {
   const storePath = await createStorePath(params.prefix);
   await writeStore(storePath, {
     [params.sessionKey]: {
       sessionId: params.sessionId,
-      updatedAt: params.updatedAt ?? Date.now(),
+      updatedAt: Date.now(),
     },
   });
   return { storePath };
