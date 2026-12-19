@@ -22,8 +22,7 @@ For the broader model/provider/runtime split, start with
 
 - Mistral Vibe installed on the Gateway host, with `vibe-app-server` on the
   Gateway's `PATH` or set in `binaryPath`.
-- A Mistral API key in OpenClaw (`MISTRAL_API_KEY` or a `mistral` auth profile).
-  OpenClaw passes it to Vibe.
+- The Mistral provider plugin and either a Vibe browser sign-in or a Mistral API key.
 - If your config uses `plugins.allow`, allow `vibe` (the manifest id), not the
   npm package name.
 
@@ -33,7 +32,14 @@ For the broader model/provider/runtime split, start with
 openclaw plugins install @openclaw/vibe
 ```
 
-Pin the runtime on a Mistral model:
+In **Models**, choose **Mistral AI → Mistral Vibe** and confirm the device code in
+your browser. Vibe saves its sign-in under the Gateway state directory in
+`vibe/login`, separate from your terminal's Vibe login. OpenClaw does not
+copy the token into a Mistral API profile.
+
+An explicitly selected Mistral API profile or `MISTRAL_API_KEY` on the Gateway
+takes priority. Remove the environment key before starting browser sign-in.
+To use an API key instead, pin the runtime on a Mistral model:
 
 ```json5
 {
@@ -79,8 +85,6 @@ OpenClaw runtime.
 
 ## Limitations
 
-- Signing in through Vibe itself (`vibe` login) isn't used yet: OpenClaw needs a
-  Mistral API key.
 - Plugin tool-result middleware doesn't run on Vibe turns.
 
 ## Vibe over ACP

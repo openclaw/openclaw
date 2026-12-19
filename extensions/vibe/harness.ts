@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
+import { join } from "node:path";
 import {
   buildCurrentInboundPrompt,
   createAgentHarnessAttemptLifecycle,
@@ -40,6 +41,7 @@ import {
   appendSessionTranscriptMessagesByIdentity,
   publishSessionTranscriptUpdateByIdentity,
 } from "openclaw/plugin-sdk/session-transcript-runtime";
+import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-runtime";
 import vibePackage from "./package.json" with { type: "json" };
@@ -175,7 +177,9 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         ...process.env,
         VIBE_ENABLE_CONNECTORS: "false",
         VIBE_ENABLE_AUTO_UPDATE: "false",
-        ...(input.apiKey ? { MISTRAL_API_KEY: input.apiKey } : {}),
+        ...(input.apiKey
+          ? { MISTRAL_API_KEY: input.apiKey }
+          : { VIBE_HOME: join(resolveStateDir(), "vibe", "login"), VIBE_TOKEN_STORE: "file" }),
       },
     });
     const { channel } = server;
@@ -226,12 +230,15 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
       throw new Error(`Unsupported Vibe request: ${method}`);
     });
     try {
-      await initializeChannel(channel, {
+      const initialized = await initializeChannel(channel, {
         version: vibePackage.version,
         pluginRoot: root.pluginRoot,
         tools: input.tools.definitions,
         signal: input.signal,
       });
+      if (!input.apiKey && initialized.cliAuthMechanism !== "oidc") {
+        throw vibeRefusal("Sign in to Mistral Vibe in Models or select a Mistral API key.");
+      }
       const agentConfig = { cwd: input.workspace, approvalPolicy: input.approvalPolicy };
       let result: Record<string, unknown> | undefined;
       let fresh = true;
@@ -462,6 +469,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         }
         apiKey = auth.apiKey;
       }
+      apiKey ??= process.env.MISTRAL_API_KEY?.trim() || undefined;
       params.hostCapabilities.assertActive();
       const workspace = await realpath(params.workspaceDir);
       const { sessionAgentId } = resolveSessionAgentIdsStrict({

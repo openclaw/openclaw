@@ -526,6 +526,7 @@
     "providers": [
       {
         "id": "mistral",
+        "authMethods": ["api-key", "vibe"],
         "envVars": ["MISTRAL_API_KEY"]
       }
     ]
@@ -539,11 +540,22 @@
       "choiceLabel": "Mistral API key",
       "groupId": "mistral",
       "groupLabel": "Mistral AI",
-      "groupHint": "API key",
+      "groupHint": "API key or Vibe sign-in",
       "optionKey": "mistralApiKey",
       "cliFlag": "--mistral-api-key",
       "cliOption": "--mistral-api-key <key>",
       "cliDescription": "Mistral API key"
+    },
+    {
+      "provider": "mistral",
+      "method": "vibe",
+      "choiceId": "mistral-vibe",
+      "appGuidedAuth": "device-code",
+      "choiceLabel": "Mistral Vibe",
+      "choiceHint": "Sign in to Vibe in your browser",
+      "groupId": "mistral",
+      "groupLabel": "Mistral AI",
+      "groupHint": "API key or Vibe sign-in"
     }
   ],
   "contracts": {

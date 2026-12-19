@@ -269,7 +269,7 @@ export async function initializeChannel(
   const result = await channel.request(
     "initialize",
     {
-      clientInfo: { name: "openclaw", version: options.version },
+      clientInfo: { name: "openclaw", version: options.version, entrypoint: "programmatic" },
       capabilities: {
         callbackKinds: ["approval"],
         ...(options.tools.length

@@ -189,6 +189,7 @@ async function handle(state, message) {
     case "initialize":
       return reply({
         serverInfo: { name: "vibe", version: "0.0.0-test" },
+        cliAuthMechanism: process.env.MISTRAL_API_KEY ? "api_key" : "oidc",
         protocolVersion: Number(process.env.VIBE_FAKE_PROTOCOL ?? 1),
       });
     case "initialized":
