@@ -119,10 +119,48 @@ final class AudioInputDeviceObserver: @unchecked Sendable {
                 "\(context, privacy: .public) selected input binding failed status=\(status); using system default")
             return self.defaultFallback(for: selection)
         }
+        self.matchClientSampleRateToBoundDevice(input, audioUnit: audioUnit, logger: logger, context: context)
         logger
             .info(
                 "\(context, privacy: .public) selected input bound uid=\(selectedUID, privacy: .private(mask: .hash))")
         return selection
+    }
+
+    /// The input unit does not resample. After CurrentDevice changes, the client side keeps the
+    /// rate of the device the node was built for, and a mismatch delivers no buffers at all.
+    /// Only the rate changes, so any channel count and the client's sample layout are kept.
+    static func clientStreamDescriptionAfterBinding(
+        client: AVAudioFormat,
+        hardware: AVAudioFormat) -> AudioStreamBasicDescription?
+    {
+        guard hardware.sampleRate > 0, client.channelCount > 0, client.sampleRate != hardware.sampleRate else {
+            return nil
+        }
+        var description = client.streamDescription.pointee
+        description.mSampleRate = hardware.sampleRate
+        return description
+    }
+
+    private static func matchClientSampleRateToBoundDevice(
+        _ input: AVAudioInputNode,
+        audioUnit: AudioUnit,
+        logger: Logger,
+        context: String)
+    {
+        guard var description = self.clientStreamDescriptionAfterBinding(
+            client: input.outputFormat(forBus: 0),
+            hardware: input.inputFormat(forBus: 0))
+        else { return }
+        let status = AudioUnitSetProperty(
+            audioUnit,
+            kAudioUnitProperty_StreamFormat,
+            kAudioUnitScope_Output,
+            1,
+            &description,
+            UInt32(MemoryLayout<AudioStreamBasicDescription>.size))
+        if status != noErr {
+            logger.warning("\(context, privacy: .public) selected input sample rate update failed status=\(status)")
+        }
     }
 
     private static func defaultFallback(for selection: AudioInputDeviceResolution) -> AudioInputDeviceResolution {

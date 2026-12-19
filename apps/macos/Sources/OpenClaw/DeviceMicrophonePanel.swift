@@ -162,7 +162,8 @@ final class DeviceMicrophoneTestModel {
         await self.meter.stop()
         guard !Task.isCancelled, self.isActive else { return }
         do {
-            try await self.meter.start { [weak self] level in
+            let micID = self.state.voiceWakeMicID
+            try await self.meter.start(inputUID: micID.isEmpty ? nil : micID) { [weak self] level in
                 guard let self, self.isActive else { return }
                 self.meterLevel = level
             }

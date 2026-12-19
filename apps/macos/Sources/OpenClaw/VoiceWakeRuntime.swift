@@ -143,6 +143,7 @@ actor VoiceWakeRuntime {
 
             try self.capture.start(
                 localeID: config.localeID ?? Locale.current.identifier,
+                inputUID: config.micID,
                 onAudioLevel: { [weak self] rms in
                     Task.detached { [weak self] in
                         await self?.noteAudioLevel(rms: rms)
