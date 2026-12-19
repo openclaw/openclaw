@@ -178,7 +178,7 @@ describe("memory entry origins", () => {
         config: {},
         agentId: "main",
         readOnly: true,
-        target: { sessionId: "session-1" },
+        selectTargets: (entries) => entries.filter((entry) => entry.sessionId === "session-1"),
         onExcluded: (entry) => excluded.push(entry.sessionId),
       });
     expect(await selectedCorpus()).toMatchObject([{ sessionId: "session-1" }]);

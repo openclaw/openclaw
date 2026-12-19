@@ -69,14 +69,12 @@ export async function openMemoryHistoryReader(
       ? sessionPathForSessionIdentity(entry.agentId, entry.sessionId)
       : sessionPathForFile(entry.sessionFile);
   type Source = Awaited<ReturnType<typeof listMemorySessionCorpusEntries>>[number];
-  let listedSources: Map<string, Source> | undefined;
   const historyEnabled = () => {
     const config = resolveMemorySearchSourceConfig(cfg, agentId);
     return config.enabled && config.sources.includes("sessions");
   };
   const selected = async (
     sourcePath?: string,
-    target?: Source,
     onExcluded?: (entry: Source) => void,
   ) => {
     await readCurrent();
@@ -89,16 +87,6 @@ export async function openMemoryHistoryReader(
         agentId,
         readOnly: true,
         onExcluded,
-        ...(target
-          ? {
-              target: {
-                sessionId: target.sessionId,
-                ...(target.transcriptSource === "sqlite"
-                  ? {}
-                  : { artifactPath: target.sessionFile }),
-              },
-            }
-          : {}),
         ...(sourcePath
           ? {
               selectTargets: (
@@ -138,8 +126,7 @@ export async function openMemoryHistoryReader(
     signal: context.signal,
     assertCurrent,
     async listSources() {
-      listedSources = new Map((await selected()).map((entry) => [pathOf(entry), entry]));
-      return [...listedSources.values()].map((entry) => ({
+      return (await selected()).map((entry) => ({
         providerId: "memory-core",
         id: pathOf(entry),
         revision: entry.contentRevision,
@@ -150,10 +137,9 @@ export async function openMemoryHistoryReader(
       if (!historyEnabled()) {
         return null;
       }
-      let target = listedSources?.get(sourcePath);
       const select = async () => {
         let excluded = false;
-        const [source] = await selected(sourcePath, target, (entry) => {
+        const [source] = await selected(sourcePath, (entry) => {
           excluded ||= pathOf(entry) === sourcePath;
         });
         if (!source && excluded) {
@@ -170,7 +156,6 @@ export async function openMemoryHistoryReader(
       if (!source) {
         return null;
       }
-      target = source;
       const assertUnchanged = async () => {
         const current = await select();
         if (current?.contentRevision !== source.contentRevision) {
@@ -190,7 +175,6 @@ export async function openMemoryHistoryReader(
         assertUnchanged,
         async read(onPage) {
           await assertUnchanged();
-          let stopped = false;
           const result = await readMemorySessionSource(
             {
               entry: source,
@@ -198,10 +182,7 @@ export async function openMemoryHistoryReader(
             },
             async (page) => {
               assertCurrent();
-              if (!stopped) {
-                stopped =
-                  (await racePromiseWithAbortSignal(() => onPage(page), context.signal)) === false;
-              }
+              await racePromiseWithAbortSignal(() => onPage(page), context.signal);
               assertCurrent();
             },
           );
@@ -212,9 +193,7 @@ export async function openMemoryHistoryReader(
           if (!result.indexable) {
             return null;
           }
-          return stopped
-            ? { complete: false as const }
-            : { complete: true as const, lineCount: result.summary.lineCount };
+          return { lineCount: result.summary.lineCount };
         },
       };
     },

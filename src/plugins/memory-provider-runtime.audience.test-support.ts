@@ -33,7 +33,7 @@ export async function withChildAudience(
     const entry = (fields: Partial<SessionEntry>): SessionEntry => ({
       sessionId: randomUUID(),
       lifecycleRevision: randomUUID(),
-      updatedAt: Date.now(),
+      updatedAt: 1,
       ...fields,
     });
     const root = entry({ chatType: "direct" });

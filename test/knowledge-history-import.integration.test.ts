@@ -68,7 +68,7 @@ it("retains rendered history provenance across reopen and missing-timestamp appe
         origins.push(...page.lineProvenance);
         expect(page.messageTimestampsMs.every((stamp) => stamp === 0)).toBe(true);
       }),
-    ).toEqual({ complete: true, lineCount: 95 });
+    ).toEqual({ lineCount: 95 });
     expect(Math.max(...rendered.map((line) => line.length))).toBeLessThanOrEqual(811);
     expect(origins.slice(0, 4)).toEqual(
       ["owner", "agent", "untrusted", "system"].map((originClass) => ({
@@ -228,7 +228,7 @@ it("retains rendered history provenance across reopen and missing-timestamp appe
       expect(complete).not.toHaveBeenCalled();
       expect((await f.service.records_detail({ kind: "claim" }, f.tool)).total).toBe(6);
     } finally {
-      reader.close?.();
+      reader.close();
       await live.stop();
     }
   }));

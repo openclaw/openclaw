@@ -11,7 +11,6 @@ export type SessionTranscriptCorpusOptions = {
   includeRetainedSqlite?: boolean;
   includeContentRevision?: boolean;
   readOnly?: boolean;
-  target?: { sessionId: string; artifactPath?: string };
 };
 
 export type SessionTranscriptCorpusEntry = {

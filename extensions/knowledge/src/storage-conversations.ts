@@ -11,11 +11,7 @@ import type { BatchInput } from "./ingestion-contract.js";
 import type { LoadedRecord } from "./model.js";
 import { requestId as requestIdSchema, type Receipt } from "./mutation-contract.js";
 import { PublicationFiles } from "./publication-files.js";
-import {
-  conversationRequestId,
-  publicationRequestId,
-  type ConversationSourceWindow,
-} from "./publication-request-id.js";
+import { publicationRequestId } from "./publication-request-id.js";
 import {
   type ConversationPlan,
   ConversationPlanInput,
@@ -27,14 +23,7 @@ import { planRemember, claimPayload } from "./remember.js";
 import { exactLookup, withdrawnIds, eligible } from "./retrieval.js";
 import { StorageIngestion } from "./storage-ingestion.js";
 import type { StorageTables } from "./storage-tables.js";
-import {
-  blocked,
-  canonical,
-  scopeKey,
-  type Plan,
-  type Prepared,
-  type Row,
-} from "./storage-types.js";
+import { blocked, canonical, scopeKey, type Plan, type Row } from "./storage-types.js";
 import { digest } from "./vault.js";
 
 const conversationCheckpointTitle = "Knowledge scribe checkpoint · Learn from conversations";
@@ -186,10 +175,17 @@ function historySourceOwned(sourcePath: string, agentId: string) {
   );
 }
 
+export type ConversationSourceWindow = {
+  revision: string;
+  start: number;
+  end: number;
+  prefixHash: string;
+  complete: boolean;
+};
+
 type PublishedHistoryWindow = {
-  requestId: string;
   through: number;
-  sourceWindow: ConversationSourceWindow;
+  sourceWindow: NonNullable<NonNullable<Plan["conversationWindow"]>["sourceWindow"]>;
 };
 type HistoryProgress = {
   published?: PublishedHistoryWindow;
@@ -249,7 +245,6 @@ function historyProgress(
       .where((eb) => eb.or([eb("state", "!=", "published"), eb("rowid", "in", latest)])),
   ).rows;
   const progress: HistoryProgress = {};
-  let pendingWindow: ConversationSourceWindow | undefined;
   for (const row of rows) {
     const window: Plan["conversationWindow"] = row.conversation
       ? JSON.parse(row.conversation)
@@ -266,7 +261,6 @@ function historyProgress(
     }
     if (row.state === "published") {
       const published = {
-        requestId: row.request,
         through: window.through,
         sourceWindow: window.sourceWindow,
       };
@@ -277,51 +271,14 @@ function historyProgress(
       }
     } else if (row.state === "accepted" && !progress.pendingRequestId) {
       progress.pendingRequestId = row.request;
-      pendingWindow = window.sourceWindow;
     } else {
       throw blocked();
     }
   }
-  if (pendingWindow && sourcePath !== undefined) {
-    assertHistoryContinuation({ published: progress.published }, pendingWindow);
-  }
   return progress;
 }
 
-function assertHistoryContinuation(progress: HistoryProgress, window: ConversationSourceWindow) {
-  if (progress.pendingRequestId) {
-    throw blocked();
-  }
-  if (
-    progress.published?.requestId !== window.previousRequestId ||
-    (progress.published?.sourceWindow.end ?? 0) !== window.start
-  ) {
-    throw new Error("History continuation changed; refresh saved progress.");
-  }
-}
-
 export class StorageConversations extends StorageIngestion {
-  protected override accept(
-    requestId: string,
-    intent: string,
-    prepared: Prepared,
-    access: VaultAccess,
-    actor: string,
-  ): Receipt {
-    const conversation = prepared.batch?.conversationWindow;
-    if (conversation?.sourceWindow) {
-      this.store.withDatabase((db) => {
-        if (!this.row(db, scopeKey(access.scope), requestId)) {
-          assertHistoryContinuation(
-            historyProgress(db, access, conversation.sessionKey),
-            conversation.sourceWindow!,
-          );
-        }
-      });
-    }
-    return super.accept(requestId, intent, prepared, access, actor);
-  }
-
   async historyImportProgress(input: { sourcePath?: string }, access: VaultAccess) {
     access.assertCurrent();
     if (
@@ -442,10 +399,7 @@ export class StorageConversations extends StorageIngestion {
           sourceWindow.end < sourceWindow.start ||
           typeof sourceWindow.complete !== "boolean" ||
           (sourceWindow.start === sourceWindow.end &&
-            (!sourceWindow.complete || input.lessons.length !== 0)) ||
-          (sourceWindow.start > 0 && !sourceWindow.previousRequestId) ||
-          (sourceWindow.previousRequestId !== undefined &&
-            !Check(requestIdSchema, sourceWindow.previousRequestId)))) ||
+            (!sourceWindow.complete || input.lessons.length !== 0)))) ||
       (lessonAttributions !== undefined &&
         (!sourceWindow ||
           !Array.isArray(lessonAttributions) ||
@@ -468,12 +422,24 @@ export class StorageConversations extends StorageIngestion {
       );
     }
     const scope = scopeKey(access.scope);
-    const requestId = conversationRequestId(
+    const source = canonical([
+      "finishConversation",
       this.config.vaultId,
       access.agentId,
-      input,
-      sourceWindow,
-    );
+      input.sessionKey,
+      input.through,
+      ...(sourceWindow
+        ? [sourceWindow.start, sourceWindow.end, sourceWindow.prefixHash, sourceWindow.complete]
+        : []),
+    ]);
+    const hex = digest(source);
+    const requestId = [
+      hex.slice(0, 8),
+      hex.slice(8, 12),
+      "8" + hex.slice(13, 16),
+      "a" + hex.slice(17, 20),
+      hex.slice(20, 32),
+    ].join("-");
     const intent = digest(
       canonical({
         operation: "finishConversation",
@@ -526,7 +492,13 @@ export class StorageConversations extends StorageIngestion {
       const data = await vault.scan();
       return this.store.withDatabase((db) => {
         if (sourceWindow) {
-          assertHistoryContinuation(historyProgress(db, access, input.sessionKey), sourceWindow);
+          const progress = historyProgress(db, access, input.sessionKey);
+          if (progress.pendingRequestId) {
+            throw blocked();
+          }
+          if ((progress.published?.sourceWindow.end ?? 0) !== sourceWindow.start) {
+            throw new Error("History continuation changed; refresh saved progress.");
+          }
         }
         const withdrawn = withdrawnIds(db, this.retrievalBinding(access));
         const plan = published
@@ -681,7 +653,15 @@ export class StorageConversations extends StorageIngestion {
         conversationWindow: {
           sessionKey: input.sessionKey,
           through: input.through,
-          ...(sourceWindow ? { sourceWindow } : {}),
+          ...(sourceWindow
+            ? {
+                sourceWindow: {
+                  end: sourceWindow.end,
+                  prefixHash: sourceWindow.prefixHash,
+                  complete: sourceWindow.complete,
+                },
+              }
+            : {}),
         },
       },
     );

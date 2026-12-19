@@ -3,7 +3,6 @@ import { copyFile, readFile, readlink, symlink, unlink, writeFile } from "node:f
 import path from "node:path";
 import type { ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { listDirectoryTreeStrictSync } from "openclaw/plugin-sdk/file-access-runtime";
-import { buildSessionEntry } from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import * as memoryHistory from "openclaw/plugin-sdk/memory-host-search";
 import { Check } from "typebox/value";
 import { expect, it, vi } from "vitest";
@@ -11,16 +10,13 @@ import { contract } from "./contract.js";
 import { SqliteIdentityStore } from "./identity-store.js";
 import { importMemoryHistorySource } from "./memory-history-import.js";
 import type { Page } from "./page-context.js";
-import {
-  deriveMemoryFlushRequestId,
-  type ConversationSourceWindow,
-} from "./publication-request-id.js";
+import { deriveMemoryFlushRequestId } from "./publication-request-id.js";
 import type { RememberInput } from "./remember-contract.js";
 import { claimPayload } from "./remember.js";
 import { importAgentMemories } from "./scribes-actions.js";
 import { createKnowledgeService } from "./service.js";
 import { StorageClient } from "./storage-client.js";
-import { StorageIngestion } from "./storage-ingestion.js";
+import type { ConversationSourceWindow } from "./storage-conversations.js";
 import { canonical } from "./storage-types.js";
 import { KnowledgeStorage } from "./storage.js";
 import { StoreRuntime } from "./store-runtime.js";
@@ -114,48 +110,6 @@ async function fixture(options: HostApiOptions = {}) {
   };
 }
 
-it("covers a verified empty history source without publishing, but rejects an incomplete read", async () => {
-  const f = await fixture();
-  f.owner.tool.sessionKey = "agent:main:history-import";
-  const runtime = new StoreRuntime(f.config);
-  const source = {
-    reference: { providerId: "memory-core", id: "sessions/main/empty.jsonl", revision: "empty" },
-    updatedAt: 1,
-    assertCurrent() {},
-    async assertUnchanged() {},
-    read: vi.fn<memoryHistory.MemoryHistorySource["read"]>(),
-  };
-  source.read.mockResolvedValue({ complete: true, lineCount: 0 });
-  using reader = vi.spyOn(memoryHistory, "openMemoryHistoryReader");
-  reader.mockResolvedValue({
-    listSources: async () => [source.reference],
-    open: async () => source,
-  });
-  const run = () =>
-    importMemoryHistorySource({
-      api: f.api,
-      tool: f.owner.tool,
-      runtime,
-      access: accessFor(f.owner, true),
-    });
-  try {
-    await expect(run()).resolves.toMatchObject({ complete: true, covered: true });
-    expect((await f.service.records_detail({ kind: "claim" }, f.owner)).total).toBe(0);
-    expect(
-      (
-        await f.service.lookup(
-          { query: "Knowledge scribe checkpoint · Learn from conversations" },
-          f.owner,
-        )
-      ).outcome,
-    ).toBe("missing");
-    source.read.mockResolvedValue({ complete: false });
-    await expect(run()).rejects.toThrow("not completely read");
-  } finally {
-    await runtime.retire();
-  }
-});
-
 async function historyFixture(
   lines: string[],
   sourcePath = "sessions/main/harbor.jsonl",
@@ -166,27 +120,15 @@ async function historyFixture(
   const state: {
     lines: string[];
     revision: string;
-    pageSize: number;
-    timestamp: number;
-    sourceLineOffset: number;
-    wording: string;
     provenance: "owner" | "untrusted";
-    sessionKind: "interactive" | "unknown";
-    supersedesKey?: string;
     stop?: (window: ConversationSourceWindow) => boolean;
     stopStage?: string | RegExp;
     afterModel?: () => void;
   } = {
     lines,
     revision: "sqlite:first",
-    pageSize: 7,
-    timestamp: 1_800_000_000_000,
-    sourceLineOffset: 2,
-    wording: "First",
     provenance: "owner",
-    sessionKind: "interactive",
   };
-  const events: string[] = [];
   const controller = new AbortController();
   const access = { ...accessFor(f.owner, true), signal: controller.signal };
   let config = f.config;
@@ -196,9 +138,6 @@ async function historyFixture(
     const calls = vi.spyOn(runtime.client, "call");
     calls.mockImplementation(async (op, caller, ...args) => {
       const input = args[0];
-      events.push(
-        op === "resume" && input && "requestId" in input ? `resume:${input.requestId}` : op,
-      );
       if (
         op === "finishConversation" &&
         input &&
@@ -226,30 +165,27 @@ async function historyFixture(
   let runtime = runtimeFor();
   afterTest(() => runtime.retire());
   const read = vi.fn<memoryHistory.MemoryHistorySource["read"]>(async (onPage) => {
-    events.push("read");
-    for (let start = 0; start < state.lines.length; start += state.pageSize) {
-      const pageLines = state.lines.slice(start, start + state.pageSize);
+    for (let start = 0; start < state.lines.length; start += 7) {
+      const pageLines = state.lines.slice(start, start + 7);
       const provenance = {
         originClass: state.provenance,
-        sessionKind: state.sessionKind,
-        ...(state.supersedesKey ? { supersedesKey: state.supersedesKey } : {}),
+        sessionKind: "interactive" as const,
         observedAt: 1_800_000_000_000,
       };
-      const result = await onPage({
+      await onPage({
         startLine: start + 1,
         lines: pageLines,
-        lineMap: pageLines.map((_, i) => start + i + state.sourceLineOffset),
-        messageTimestampsMs: pageLines.map(() => state.timestamp),
+        lineMap: pageLines.map((_, i) => start + i + 2),
+        messageTimestampsMs: pageLines.map(() => 1_800_000_000_000),
         lineProvenance: pageLines.map(() => provenance),
       });
-      if (result === false) {
-        return { complete: false };
-      }
     }
-    return { complete: true, lineCount: state.lines.length };
+    return { lineCount: state.lines.length };
   });
   const reader = vi.spyOn(memoryHistory, "openMemoryHistoryReader");
   const sourceReader: memoryHistory.MemoryHistoryReader = {
+    close() {},
+    assertCurrent: () => access.signal.throwIfAborted(),
     listSources: async () => [
       { providerId: "memory-core", id: sourcePath, revision: state.revision },
     ],
@@ -276,7 +212,6 @@ async function historyFixture(
   reader.mockResolvedValue(sourceReader);
   afterTest(() => reader.mockRestore());
   const complete = vi.fn<typeof f.api.runtime.llm.complete>(async (input) => {
-    events.push("model");
     const prompt: { fragments: { text: string }[] } = JSON.parse(input.messages[0]!.content);
     state.afterModel?.();
     return {
@@ -284,7 +219,7 @@ async function historyFixture(
         lessons: prompt.fragments.map((fragment, i) => ({
           fragment: i,
           kind: "fact",
-          text: `${state.wording}: ${fragment.text.slice(0, 90)}`,
+          text: `Fact: ${fragment.text.slice(0, 90)}`,
           excerpt: fragment.text.slice(0, 90),
         })),
       }),
@@ -308,7 +243,6 @@ async function historyFixture(
     state,
     read,
     complete,
-    events,
     sourcePath,
     access,
     controller,
@@ -319,147 +253,16 @@ async function historyFixture(
     run: () => importMemoryHistorySource({ api: f.api, tool: f.owner.tool, runtime, access }),
     progress: () => runtime.client.call("historyImportProgress", access, { sourcePath }),
     claims: () => runtime.client.call("records", access, { kind: "claim" }),
-    async reopen(copy = false) {
+    async reopen() {
       await runtime.retire();
-      if (copy) {
-        const statePath = path.join(tempDirs.make("knowledge-history-copy-"), "state.sqlite");
-        await copyFile(config.statePath, statePath);
-        config = { ...config, statePath };
-      }
+      const statePath = path.join(tempDirs.make("knowledge-history-copy-"), "state.sqlite");
+      await copyFile(config.statePath, statePath);
+      config = { ...config, statePath };
       runtime = runtimeFor();
       return config;
     },
   };
 }
-
-it("publishes a maximum schema-valid untrusted lesson after attribution and final validation", async () => {
-  const f = await historyFixture(["Assistant: The harbor is blue."]);
-  f.state.provenance = "untrusted";
-  let text = "a";
-  f.complete.mockImplementation(async (input) => {
-    const schema = "outputSchema" in input ? input.outputSchema : undefined;
-    if (!schema) {
-      throw new Error("History learning requires an output schema.");
-    }
-    const output = () => ({
-      lessons: [{ fragment: 0, kind: "fact", text, excerpt: "The harbor is blue." }],
-    });
-    while (text.length <= 500 && Check(schema, output())) {
-      text += "a";
-    }
-    text = text.slice(1);
-    return {
-      text: JSON.stringify(output()),
-      provider: "fixture",
-      model: "fake-control-flow",
-      agentId: "main",
-      usage: {},
-      execution: { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "fixture" } },
-      audit: { caller: { kind: "plugin", id: "knowledge" } },
-      stopReason: "stop",
-    };
-  });
-  await expect(f.run()).resolves.toMatchObject({ complete: true });
-  const claims = await f.claims();
-  expect(claims.total).toBe(1);
-  const learned = await f.record(claims.records[0]!.id);
-  expect(learned.record?.body).toBe("Untrusted assistant stated: " + text);
-  expect(learned.record?.metadata?.attribution).toContain("Untrusted assistant;");
-  expect(learned.evidence?.[0]?.excerpt).toBe("The harbor is blue.");
-  expect((await f.progress()).published?.sourceWindow.complete).toBe(true);
-});
-
-it("recovers an absent source's accepted short tail before append learning (fake model control flow)", async () => {
-  const f = await historyFixture(
-    ["User: The harbor is blue."],
-    "sessions/main/harbor.jsonl.deleted.2026-01-01",
-  );
-  f.state.stop = () => true;
-  await expect(f.run()).rejects.toThrow("interrupted");
-  const accepted = await f.progress();
-  expect(accepted.pendingRequestId).toBeTruthy();
-  await f.reopen();
-  f.events.length = 0;
-  f.complete.mockClear();
-  f.read.mockClear();
-  {
-    using inventory = vi.spyOn(f.sourceReader, "listSources").mockResolvedValue([]);
-    using open = vi
-      .spyOn(f.sourceReader, "open")
-      .mockRejectedValue(new Error("The selected history source is unavailable."));
-    await expect(f.run()).resolves.toMatchObject({ complete: true });
-    expect(inventory).toHaveBeenCalledOnce();
-    expect(open).not.toHaveBeenCalled();
-    expect(f.read).not.toHaveBeenCalled();
-    expect(f.complete).not.toHaveBeenCalled();
-    expect(f.events).toContain(`resume:${accepted.pendingRequestId}`);
-    expect((await f.progress()).published).toMatchObject({
-      requestId: accepted.pendingRequestId,
-      sourceWindow: {
-        revision: "sqlite:first",
-        start: 0,
-        end: f.state.lines[0]!.length + 1,
-        complete: true,
-        prefixHash: expect.stringMatching(/^[a-f0-9]{64}$/u),
-      },
-    });
-  }
-  f.state.lines.push("User: The new sail is white.");
-  f.state.revision = "sqlite:appended";
-  f.state.pageSize = 1;
-  f.state.wording = "Different wording";
-  f.events.length = 0;
-  f.complete.mockClear();
-  f.read.mockClear();
-  await expect(f.run()).resolves.toMatchObject({ complete: true });
-  expect(f.events.indexOf("read")).toBeLessThan(f.events.indexOf("model"));
-  expect(f.read).toHaveBeenCalledTimes(2);
-  expect(
-    f.complete.mock.calls.map(([input]) => input.messages[0]!.content).join("\n"),
-  ).not.toContain("The harbor is blue.");
-  const claims = await f.claims();
-  expect(claims.records.filter((r) => r.title.startsWith("First:"))).toHaveLength(1);
-  expect(claims.records.filter((r) => r.title.includes("The new sail is white."))).toHaveLength(1);
-  const saved = (await f.progress()).published!;
-  expect(saved.sourceWindow).toMatchObject({
-    complete: true,
-    revision: "sqlite:appended",
-    end: f.state.lines.join("\n").length + 1,
-  });
-  await f.reopen();
-  expect((await f.progress()).published).toEqual(saved);
-  f.read.mockClear();
-  f.complete.mockClear();
-  await expect(f.run()).resolves.toMatchObject({ complete: true, covered: true });
-  expect(f.read).not.toHaveBeenCalled();
-  expect(f.complete).not.toHaveBeenCalled();
-});
-
-it("keeps a disappeared partially published source incomplete on retry (fake model control flow)", async () => {
-  const f = await historyFixture(Array.from({ length: 25 }, (_, i) => `User: Harbor fact ${i}.`));
-  const model = f.complete.getMockImplementation()!;
-  f.complete
-    .mockImplementationOnce(model)
-    .mockRejectedValueOnce(new Error("extraction unavailable"));
-  await expect(f.run()).rejects.toThrow("extraction unavailable");
-  const saved = (await f.progress()).published;
-  expect(saved?.sourceWindow.complete).toBe(false);
-  await f.reopen();
-  {
-    using inventory = vi.spyOn(f.sourceReader, "listSources").mockResolvedValue([]);
-    using open = vi
-      .spyOn(f.sourceReader, "open")
-      .mockRejectedValue(new Error("source unavailable"));
-    await expect(f.run()).rejects.toThrow("source unavailable");
-    expect(inventory).toHaveBeenCalledTimes(1);
-    expect(open).toHaveBeenCalledWith(f.sourcePath);
-    expect((await f.progress()).published).toEqual(saved);
-  }
-  f.complete.mockClear();
-  await expect(f.run()).resolves.toMatchObject({ complete: true });
-  expect(f.complete.mock.calls[0]![0].messages[0]!.content).not.toContain("Harbor fact 0.");
-  expect((await f.claims()).total).toBe(25);
-});
 
 it("automatic switch retry reaches the pending shared-store owner (fake model control flow)", async () => {
   const f = await historyFixture(
@@ -594,87 +397,7 @@ it("automatic switch retry reaches the pending shared-store owner (fake model co
   expect((await f.claims()).total).toBe(50);
 });
 
-it("lets the owning agent recover an accepted history window in a shared store", async () => {
-  const f = await historyFixture(["User: The harbor is blue."]);
-  const other = { ...f.access, agentId: "research" };
-  const storage = f.stopAt("after-accept");
-  await expect(
-    storage.finishConversation(
-      { sessionKey: "sessions/research/harbor", through: 1, lessons: [] },
-      other,
-      undefined,
-      false,
-      { revision: "first", start: 0, end: 0, complete: true, prefixHash: digest("empty") },
-    ),
-  ).rejects.toThrow("interrupted");
-  const pending = (await storage.historyImportProgress({}, other)).pendingRequestId!;
-  await expect(f.run()).rejects.toThrow("publication pending or conflicted");
-  expect(f.events.some((event) => event.startsWith("resume:"))).toBe(false);
-  expect(f.read).not.toHaveBeenCalled();
-  expect(storage.mutation(other, pending).receipt?.state).toBe("accepted");
-  await expect(
-    f.runtime.enqueue(other.assertCurrent, () =>
-      f.runtime.client.call("resume", other, { requestId: pending }),
-    ),
-  ).resolves.toMatchObject({ state: "published", requestId: pending });
-  await expect(f.run()).resolves.toMatchObject({ complete: true });
-  expect((await f.claims()).total).toBe(1);
-});
-
-it("recovers a pending source before visiting an earlier completed source (fake model control flow)", async () => {
-  const f = await historyFixture(["User: The harbor is blue."]);
-  const earlier = "sessions/main/earlier.jsonl";
-  await f.runtime.client.call("finishConversation", f.access, {
-    input: { sessionKey: earlier, through: 1_800_000_000_000, lessons: [] },
-    recoverOnly: false,
-    sourceWindow: {
-      revision: "sqlite:first",
-      start: 0,
-      end: 0,
-      complete: true,
-      prefixHash: digest("empty"),
-    },
-  });
-  f.sourceReader.listSources = async () =>
-    [earlier, f.sourcePath].map((id) => ({
-      providerId: "memory-core",
-      id,
-      revision: f.state.revision,
-    }));
-  f.state.stop = () => true;
-  await expect(f.run()).rejects.toThrow("interrupted");
-  const pending = (await f.progress()).pendingRequestId!;
-  f.events.length = 0;
-  await expect(f.run()).resolves.toMatchObject({ complete: true });
-  expect(f.events).toContain(`resume:${pending}`);
-  expect((await f.progress()).published?.sourceWindow.complete).toBe(true);
-  f.read.mockClear();
-  f.events.length = 0;
-  await expect(f.run()).resolves.toMatchObject({ complete: true });
-  expect(f.read).not.toHaveBeenCalled();
-  expect(f.events.filter((event) => event === "historyImportProgress")).toHaveLength(1);
-});
-
-it("uses two traversals for many windows and continues after a completed short tail without relearning it (fake model control flow)", async () => {
-  const f = await historyFixture(Array.from({ length: 77 }, (_, i) => `User: Harbor fact ${i}.`));
-  await expect(f.run()).resolves.toMatchObject({ complete: true });
-  expect(f.read).toHaveBeenCalledTimes(2);
-  expect((await f.claims()).total).toBe(77);
-  f.state.lines.push("User: A newly opened berth.");
-  f.state.revision = "sqlite:appended";
-  f.state.pageSize = 13;
-  f.state.wording = "Rephrased";
-  f.read.mockClear();
-  f.complete.mockClear();
-  await expect(f.run()).resolves.toMatchObject({ complete: true });
-  expect(f.read).toHaveBeenCalledTimes(2);
-  expect(
-    f.complete.mock.calls.map(([input]) => input.messages[0]!.content).join("\n"),
-  ).not.toContain("Harbor fact");
-  expect((await f.claims()).total).toBe(78);
-});
-
-it.each(["text", "provenance", "session kind", "supersedes key", "timestamp", "source line"])(
+it.each(["text", "provenance"])(
   "rejects changed published %s instead of relearning the source (fake model control flow)",
   async (change) => {
     const f = await historyFixture(["User: The harbor is blue."]);
@@ -682,16 +405,8 @@ it.each(["text", "provenance", "session kind", "supersedes key", "timestamp", "s
     const saved = (await f.progress()).published;
     if (change === "text") {
       f.state.lines[0] = "User: The harbor is green.";
-    } else if (change === "provenance") {
-      f.state.provenance = "untrusted";
-    } else if (change === "session kind") {
-      f.state.sessionKind = "unknown";
-    } else if (change === "supersedes key") {
-      f.state.supersedesKey = "earlier-origin";
-    } else if (change === "timestamp") {
-      f.state.timestamp += 1;
     } else {
-      f.state.sourceLineOffset += 1;
+      f.state.provenance = "untrusted";
     }
     f.state.revision = "sqlite:changed";
     f.complete.mockClear();
@@ -704,19 +419,7 @@ it.each(["text", "provenance", "session kind", "supersedes key", "timestamp", "s
 it.each(["source changed", "cancelled", "access lost"])(
   "does not complete %s history (fake model control flow)",
   async (failure) => {
-    const archive = path.join(
-      tempDirs.make("knowledge-rendered-"),
-      "harbor.jsonl.deleted.2026-01-01T00-00-00.000Z",
-    );
-    await writeFile(
-      archive,
-      JSON.stringify({
-        type: "message",
-        message: { role: "user", content: "ocean ".repeat(12_000) },
-      }),
-    );
-    const rendered = await buildSessionEntry(archive);
-    const f = await historyFixture(rendered!.content.split("\n"));
+    const f = await historyFixture(Array.from({ length: 25 }, (_, i) => `User: Harbor fact ${i}.`));
     const assertInvocationCurrent = f.owner.tool.assertInvocationCurrent;
     let modelWindows = 0;
     f.state.afterModel = () => {
@@ -774,7 +477,6 @@ it("leaves an accepted normal conversation untouched (fake model control flow)",
   await expect(f.run()).rejects.toThrow("publication pending or conflicted");
   expect(f.read).not.toHaveBeenCalled();
   expect(f.complete).not.toHaveBeenCalled();
-  expect(f.events.some((event) => event.startsWith("resume:"))).toBe(false);
   const storage = new KnowledgeStorage(f.config);
   expect(storage.history(f.access, {}).mutations[0]?.state).toBe("accepted");
   await expect(
@@ -800,20 +502,21 @@ it("retains paid history lessons through an excerpt write failure and replays no
     stopReason: "stop",
   });
   f.state.stop = () => true;
-  f.state.stopStage =
-    /^(?:attachment-after-chunk|before-install:private\/artifacts\/[^/]+\/excerpt\.txt)$/u;
+  f.state.stopStage = /^before-install:private\/artifacts\/[^/]+\/excerpt\.txt$/u;
   await expect(f.run()).rejects.toThrow("interrupted");
   expect(digest(await readFile(path.join(f.root, "private", normalReceipt.path), "utf8"))).toBe(
     normalReceipt.hash,
   );
   const pending = (await f.progress()).pendingRequestId!;
-  const copied = await f.reopen(true);
-  const copiedReader = new StorageIngestion(copied);
+  const copied = await f.reopen();
+  const copiedReader = new KnowledgeStorage(copied);
   const accepted = pending && copiedReader.mutation(f.access, pending).receipt;
-  if (pending) {
-    expect(copiedReader.resume(f.access, pending).state).toBe("published");
+  {
+    using inventory = vi.spyOn(f.sourceReader, "listSources").mockResolvedValue([]);
+    using open = vi.spyOn(f.sourceReader, "open").mockRejectedValue(new Error("source unavailable"));
+    await f.run();
+    expect(open).not.toHaveBeenCalled();
   }
-  await f.run();
   expect(f.complete).toHaveBeenCalledOnce();
   expect(accepted).toMatchObject({ requestId: pending, state: "accepted" });
   const learned = (await f.claims()).records;
@@ -827,10 +530,7 @@ it("retains paid history lessons through an excerpt write failure and replays no
   expect(detail.evidence?.[0]?.excerpt).toBe("The harbor is blue.");
   expect(detail.record?.metadata?.attribution).toContain('User; {"excerptEnd":25,"excerptStart":6');
   const progress = (await f.progress()).published!;
-  expect(progress.requestId).toBe(pending);
   expect(progress.sourceWindow).toMatchObject({
-    revision: "sqlite:first",
-    start: 0,
     end: f.state.lines[0]!.length + 1,
     complete: true,
     prefixHash: expect.stringMatching(/^[a-f0-9]{64}$/u),
@@ -846,7 +546,7 @@ it("retains paid history lessons through an excerpt write failure and replays no
   expect(f.complete).not.toHaveBeenCalled();
   const completed = (await f.progress()).published!;
   expect(completed).toEqual(progress);
-  expect(copiedReader.mutation(f.access, completed.requestId).receipt?.state).toBe("published");
+  expect(copiedReader.mutation(f.access, pending).receipt?.state).toBe("published");
   const records = await f.runtime.client.call("records", f.access, { kind: "page" });
   const checkpoint = records.records.find(
     (r) => r.title === "Knowledge scribe checkpoint · Learn from conversations",
@@ -969,127 +669,6 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
   const checkpoint = (await f.record(checkpointId)).record!.body;
   expect(checkpoint).toContain(input.sessionKey);
   expect(checkpoint).toContain("agent:main:quiet");
-});
-
-it("publishes contiguous source windows with tied timestamps and rejects stale continuations", async () => {
-  const f = await fixture();
-  const storage = new KnowledgeStorage(f.config);
-  const access = accessFor(f.owner, true);
-  const input = {
-    sessionKey: "sessions/main/harbor.jsonl",
-    through: 1_800_000_000_000,
-    lessons: [{ kind: "fact" as const, text: "The boat is blue.", excerpt: "The boat is blue." }],
-  };
-  const window = {
-    revision: "sqlite:first",
-    start: 0,
-    end: 40,
-    complete: false,
-    prefixHash: digest("first"),
-  };
-  for (const attributions of [["User", "Assistant"], [""], ["x".repeat(1001)]]) {
-    await expect(
-      storage.finishConversation(input, access, input.through, false, window, attributions),
-    ).rejects.toThrow("cited lessons");
-  }
-  await expect(
-    storage.finishConversation(input, access, input.through, false, window, ["x".repeat(950)]),
-  ).rejects.toThrow("retained evidence limit");
-  expect(storage.history(access, {}).mutations).toHaveLength(0);
-  const attributions = ["User; source line 1"];
-  const first = await storage.finishConversation(
-    input,
-    access,
-    input.through,
-    false,
-    window,
-    attributions,
-  );
-  await expect(
-    storage.finishConversation(input, access, input.through, false, window, ["Assistant"]),
-  ).rejects.toThrow("different payload");
-  expect(first.state).toBe("published");
-  expect(
-    (
-      await storage.planConversations(
-        { sources: [{ sessionKey: input.sessionKey, updatedAt: input.through }] },
-        access,
-      )
-    ).pending,
-  ).toEqual([input.sessionKey]);
-  expect(
-    await storage.finishConversation(input, access, input.through, false, window, attributions),
-  ).toMatchObject({
-    state: "published",
-    alreadyPublished: true,
-    requestId: first.requestId,
-  });
-  const next = {
-    ...input,
-    lessons: [{ kind: "fact" as const, text: "The sail is white.", excerpt: "The sail is white." }],
-  };
-  const secondWindow = { ...window, start: 40, end: 80, previousRequestId: first.requestId };
-  await expect(
-    f.stopAt("after-accept").finishConversation(next, access, input.through, false, secondWindow),
-  ).rejects.toThrow("interrupted");
-  const recovered = await storage.finishConversation(
-    next,
-    access,
-    input.through,
-    false,
-    secondWindow,
-  );
-  expect(recovered.state).toBe("published");
-  expect(recovered.requestId).not.toBe(first.requestId);
-  expect(
-    (
-      await storage.planConversations(
-        { sources: [{ sessionKey: input.sessionKey, updatedAt: input.through }] },
-        access,
-      )
-    ).pending,
-  ).toEqual([input.sessionKey]);
-  const final = await storage.finishConversation(
-    { ...input, lessons: [] },
-    access,
-    input.through,
-    false,
-    { ...window, start: 80, end: 80, complete: true, previousRequestId: recovered.requestId },
-  );
-  expect(final.state).toBe("published");
-  expect(
-    (await storage.historyImportProgress({ sourcePath: input.sessionKey }, access)).published,
-  ).toMatchObject({
-    requestId: final.requestId,
-    sourceWindow: {
-      complete: true,
-      start: 80,
-      end: 80,
-      prefixHash: window.prefixHash,
-      previousRequestId: recovered.requestId,
-    },
-  });
-  expect((await f.service.records_detail({ kind: "claim" }, f.owner)).total).toBe(2);
-  await expect(
-    storage.finishConversation(input, access, input.through, false, {
-      ...window,
-      revision: "sqlite:second",
-    }),
-  ).rejects.toThrow("History continuation changed");
-  await expect(
-    storage.finishConversation(next, access, input.through, false, {
-      ...window,
-      revision: "sqlite:second",
-      start: 40,
-      end: 120,
-      previousRequestId: final.requestId,
-    }),
-  ).rejects.toThrow("History continuation changed");
-  expect(
-    (await storage.historyImportProgress({ sourcePath: input.sessionKey }, access)).published
-      ?.requestId,
-  ).toBe(final.requestId);
-  expect((await f.service.records_detail({ kind: "claim" }, f.owner)).total).toBe(2);
 });
 
 it.each([

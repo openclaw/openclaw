@@ -8,6 +8,7 @@ import {
 } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import {
   streamSessionEntries,
+  listSessionTranscriptCorpusEntriesForAgent,
   sessionPathForFile,
   sessionPathForSessionIdentity,
   statSessionEntrySync,
@@ -20,8 +21,8 @@ import {
   type MemorySyncParams,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
+import { findForgottenMemorySessionIds } from "../memory-entry-origins.js";
 import { readMemoryTranscriptStatsInWorker } from "./manager-cpu-worker-runtime.js";
-import { listMemorySessionCorpusEntries } from "./manager-session-corpus.js";
 import {
   isMemorySessionIndexable,
   resolveMemorySessionStartupState,
@@ -90,32 +91,38 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
     targets?: Pick<MemorySyncParams, "sessions" | "archiveFiles">,
   ): Promise<SessionTranscriptCorpusEntry[]> {
     this.cliSignal?.throwIfAborted();
-    return listMemorySessionCorpusEntries({
-      agentId: this.agentId,
+    let entries = await listSessionTranscriptCorpusEntriesForAgent(this.agentId, {
       config: this.cfg,
       includeContentRevision: false,
       readOnly: this.database.readOnly,
-      selectTargets: (entries) => {
-        this.cliSignal?.throwIfAborted();
-        if (!targets) {
-          return entries;
-        }
-        const files = new Set([
-          ...(this.normalizeTargetArchiveFiles(targets.archiveFiles, entries) ?? []),
-          ...this.resolveArchiveFilesForSyncTargets(targets.sessions, entries),
-        ]);
-        const sessionIds = new Set(
-          entries
-            .filter(
-              (entry) =>
-                files.has(entry.sessionFile) ||
-                (entry.transcriptSource !== "sqlite" && files.has(path.resolve(entry.sessionFile))),
-            )
-            .map((entry) => entry.sessionId),
-        );
-        return entries.filter((entry) => sessionIds.has(entry.sessionId));
-      },
     });
+    this.cliSignal?.throwIfAborted();
+    entries = entries.filter((entry) => {
+      const archivedSessionKey =
+        entry.artifactKind === "archive-artifact" ? entry.sessionKey : undefined;
+      return isMemorySessionIndexable(entry, archivedSessionKey);
+    });
+    if (targets) {
+      const files = new Set([
+        ...(this.normalizeTargetArchiveFiles(targets.archiveFiles, entries) ?? []),
+        ...this.resolveArchiveFilesForSyncTargets(targets.sessions, entries),
+      ]);
+      const sessionIds = new Set(
+        entries
+          .filter(
+            (entry) =>
+              files.has(entry.sessionFile) ||
+              (entry.transcriptSource !== "sqlite" && files.has(path.resolve(entry.sessionFile))),
+          )
+          .map((entry) => entry.sessionId),
+      );
+      entries = entries.filter((entry) => sessionIds.has(entry.sessionId));
+    }
+    const forgottenSessions = await findForgottenMemorySessionIds({
+      agentId: this.agentId,
+      sessionIds: entries.map((entry) => entry.sessionId),
+    });
+    return entries.filter((entry) => !forgottenSessions.has(entry.sessionId));
   }
 
   protected sessionPathForCorpusEntry(entry: SessionTranscriptCorpusEntry): string {

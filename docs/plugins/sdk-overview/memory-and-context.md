@@ -505,9 +505,10 @@ existing operator-memory admission. Pass the destination agent and
 `MemoryCallerContext`. Use `listSources()`, then `open(id)`.
 
 Pages preserve provenance, timestamps, and source coordinates. Validate final
-eligibility before publication, including exclusions and Forget. `false` stops
-page delivery, not verification. Propagate the reader's signal and always
-`close()`. Closed, revoked, or changed sources reject further reads.
+eligibility before publication, including exclusions and Forget. A completed read
+returns its line count; an excluded source returns `null`, and unavailable or
+incomplete reads reject. Propagate the reader's signal and always `close()`.
+Closed, revoked, or changed sources reject further reads.
 
 Owner callbacks can await model and publication work. Ordinary readers keep their
 deadlines.

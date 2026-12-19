@@ -12,8 +12,6 @@ export async function listMemorySessionCorpusEntries(params: {
   config: OpenClawConfig;
   agentId: string;
   readOnly?: boolean;
-  includeContentRevision?: boolean;
-  target?: NonNullable<Parameters<typeof listSessionTranscriptCorpusEntriesForAgent>[1]>["target"];
   selectTargets?: (entries: SessionTranscriptCorpusEntry[]) => SessionTranscriptCorpusEntry[];
   onExcluded?: (entry: SessionTranscriptCorpusEntry) => void;
 }) {

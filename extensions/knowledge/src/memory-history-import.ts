@@ -10,7 +10,7 @@ import type {
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
-import type { ConversationSourceWindow } from "./publication-request-id.js";
+import type { ConversationSourceWindow } from "./storage-conversations.js";
 import {
   FinishConversationInput,
   RememberItem,
@@ -166,7 +166,7 @@ export async function importMemoryHistorySource(params: {
       signal: access.signal,
     },
   });
-  using _ = { [Symbol.dispose]: () => reader.close?.() };
+  using _ = { [Symbol.dispose]: () => reader.close() };
   const importSource = async (selectedPath: string) => {
     const source = await reader.open(selectedPath);
     if (!source) {
@@ -186,43 +186,29 @@ export async function importMemoryHistorySource(params: {
       throw new Error("The history source has no revision.");
     }
     let saved = imported.sources?.[source.reference.id];
-    if (saved?.sourceWindow.complete && saved.sourceWindow.revision === revision) {
-      await source.assertUnchanged();
-      return { complete: true, covered: true };
-    }
     const changed = () =>
       new Error("The published history prefix changed; no new history was learned.");
     const validation = historyPrefix();
     let scanned = 0;
-    let verified = !saved;
+    let verified: boolean | undefined = saved ? undefined : true;
     if (saved?.sourceWindow.end === 0) {
-      if (validation.digest() !== saved.sourceWindow.prefixHash) {
-        throw changed();
-      }
-      verified = true;
+      verified = validation.digest() === saved.sourceWindow.prefixHash;
     }
     const validationRead = await source.read(async (page) => {
       assertCurrent();
       for (const line of historyLines(page)) {
         validation.append(line);
         scanned += line.text.length;
-        if (!verified && saved && scanned >= saved.sourceWindow.end) {
-          if (
-            scanned !== saved.sourceWindow.end ||
-            validation.digest() !== saved.sourceWindow.prefixHash
-          ) {
-            throw changed();
-          }
-          verified = true;
+        if (verified === undefined && saved && scanned >= saved.sourceWindow.end) {
+          verified =
+            scanned === saved.sourceWindow.end &&
+            validation.digest() === saved.sourceWindow.prefixHash;
         }
       }
     });
     assertCurrent();
     if (validationRead === null) {
       return { complete: true, covered: true };
-    }
-    if (!validationRead.complete) {
-      throw new Error("The selected history source was not completely read.");
     }
     if (!verified) {
       throw changed();
@@ -231,6 +217,9 @@ export async function importMemoryHistorySource(params: {
       return { complete: true, covered: true };
     }
     await source.assertUnchanged();
+    if (saved?.sourceWindow.complete && scanned === saved.sourceWindow.end) {
+      return { complete: true, covered: true };
+    }
     const prefix = historyPrefix();
     let start = saved?.sourceWindow.end ?? 0;
     let end = 0;
@@ -251,7 +240,6 @@ export async function importMemoryHistorySource(params: {
         end,
         complete,
         prefixHash: prefix.digest(),
-        ...(saved ? { previousRequestId: saved.requestId } : {}),
       };
       if (fragments.length) {
         const result = await api.runtime.llm.complete({
@@ -341,7 +329,7 @@ export async function importMemoryHistorySource(params: {
           "History lessons and checkpoint are not published; retry the original window.",
         );
       }
-      saved = { requestId: receipt.requestId, through, sourceWindow: window };
+      saved = { through, sourceWindow: { end, prefixHash: window.prefixHash, complete } };
       start = end;
       fragments = [];
       return receipt;
@@ -367,7 +355,7 @@ export async function importMemoryHistorySource(params: {
       });
       assertCurrent();
       if (
-        !read?.complete ||
+        !read ||
         read.lineCount !== validationRead.lineCount ||
         prefix.digest() !== validation.digest()
       ) {
@@ -397,20 +385,12 @@ export async function importMemoryHistorySource(params: {
     }
   }
   for (const reference of references.values()) {
-    const saved = imported.sources?.[reference.id];
-    reader.assertCurrent?.();
-    if (
-      reference.revision &&
-      saved?.sourceWindow.complete &&
-      saved.sourceWindow.revision === reference.revision
-    ) {
-      continue;
-    }
+    reader.assertCurrent();
     const result = await importSource(reference.id);
     if (!result.complete) {
       return result;
     }
   }
-  reader.assertCurrent?.();
+  reader.assertCurrent();
   return { complete: true, covered: true };
 }
