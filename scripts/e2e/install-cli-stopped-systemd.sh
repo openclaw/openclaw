@@ -141,13 +141,18 @@ running() {
     (umask 077; : > "$HOME/resident-phases")
     # shellcheck disable=SC2016 # Expand only when the instrumented installer executes.
     sed '
-      3986i echo "$mode" >> "$HOME/resident-phases"
-      4646i echo "$EPOCHREALTIME" >> "$HOME/resident-phases"
-      4646a echo "$EPOCHREALTIME" >> "$HOME/resident-phases"
-      4671i echo "$EPOCHREALTIME" >> "$HOME/resident-phases"
-      4671a echo "$EPOCHREALTIME" >> "$HOME/resident-phases"
-      4714i echo "$EPOCHREALTIME" >> "$HOME/resident-phases"
-      4718a echo "$EPOCHREALTIME" >> "$HOME/resident-phases"
+      3968a printf "%s\\n" "$EPOCHREALTIME refresh_decision $mode" >> "$HOME/resident-phases"
+      4619i printf "%s\\n" "$EPOCHREALTIME npm_begin" >> "$HOME/resident-phases"
+      4619a printf "%s\\n" "$EPOCHREALTIME npm_end" >> "$HOME/resident-phases"
+      4646i printf "%s\\n" "$EPOCHREALTIME refresh_probe" >> "$HOME/resident-phases"
+      4646a printf "%s\\n" "$EPOCHREALTIME after_refresh" >> "$HOME/resident-phases"
+      4671i printf "%s\\n" "$EPOCHREALTIME doctor" >> "$HOME/resident-phases"
+      4671a printf "%s\\n" "$EPOCHREALTIME after_doctor" >> "$HOME/resident-phases"
+      4705i printf "%s\\n" "$EPOCHREALTIME final_probe" >> "$HOME/resident-phases"
+      4708i printf "%s\\n" "$EPOCHREALTIME final_decision $final_mode" >> "$HOME/resident-phases"
+      4714i printf "%s\\n" "$EPOCHREALTIME restart" >> "$HOME/resident-phases"
+      4718a printf "%s\\n" "$EPOCHREALTIME after_restart" >> "$HOME/resident-phases"
+      4722i printf "%s\\n" "$EPOCHREALTIME verify" >> "$HOME/resident-phases"
     ' "$installer" > "$HOME/resident-installer.sh"
     installer="$HOME/resident-installer.sh"
     command="$(field ExecStart)"
@@ -178,22 +183,57 @@ running() {
     }
     echo 'Resident: invocation_changed=true' >&2
     journalctl --user -u "$unit" --after-cursor "$cursor" -o json | \
-      jq -se --rawfile phases "$HOME/resident-phases" --arg unit "$unit" '
-        [.[] | select(._COMM == "systemd" and .MESSAGE_ID == "39f53479d3a045ac8e11786248231fbf")] |
-        # User manager job records: never count the sending managers _SYSTEMD_INVOCATION_ID.
-        [.[] | select(.USER_UNIT == $unit) | .USER_INVOCATION_ID | strings |
-          select(test("^[0-9a-f]{32}$") and . != "00000000000000000000000000000000")] as $ids |
+      jq -se --rawfile phases "$HOME/resident-phases" --arg unit "$unit" --arg before "$before" '
+        def valid_id: type == "string" and test("^[0-9a-f]{32}$") and . != "00000000000000000000000000000000";
+        def started: ._COMM == "systemd" and .MESSAGE_ID == "39f53479d3a045ac8e11786248231fbf";
+        [.[] | select(started)] as $starts |
+        [$starts[] | select(.USER_UNIT == $unit) | .USER_INVOCATION_ID | select(valid_id)] as $ids |
         ("Resident: unit_id_records=\($ids|length) distinct_unit_ids=\($ids|unique|length)\n" | stderr | empty),
-        # Journal receipt wall time, not causality. Incomplete/out-of-order markers are inconclusive.
-        ($phases | split("\n") | map(select(length > 0))) as $p |
-        ([$p[0]] + $p[2:]) as $t |
-        (if ($p|length) == 7 and ($p[1] == "stage-running" or $p[1] == "stage" or $p[1] == "restart") and
-            (all($t[]; test("^[0-9]{10}[.][0-9]{6}$")) and $t == ($t|sort))
-          then ($t | map(gsub("[.]"; "") | tonumber)) as $edges |
-            [.[] | .__REALTIME_TIMESTAMP | if type == "string" then (tonumber? // null) else null end |
-              . as $ts | if . == null then 7 else [$edges[] | select(. <= $ts)] | length end] as $bins |
-            "Resident: mode=\($p[1]) wall_records[pre,refresh,gap,doctor,plugins_and_check,restart,post,unknown]=\([range(8) as $i | [$bins[] | select(. == $i)] | length])\n"
-          else "Resident: wall_records=unknown\n" end | stderr | empty),
+        # Named boundaries survive skipped calls. Journal receipt time is not causality.
+        ("npm_begin npm_end refresh_probe refresh_decision after_refresh doctor after_doctor final_probe final_decision restart after_restart verify" | split(" ")) as $order |
+        ($phases | split("\n") | map(select(length > 0) | split(" "))) as $rows |
+        ($rows | map(.[1])) as $names |
+        (if $names[:2] == ["npm_begin","npm_end"] and $names == [$order[] | select(. as $n | $names | index($n))] and
+            all($rows[]; .[0] | test("^[0-9]{10}[.][0-9]{6}$")) and ($rows == ($rows|sort_by(.[0])))
+          then [$rows[] | {time:(.[0]|sub("[.]";"")|tonumber), phase:.[1]}] else [] end) as $edges |
+        def mode($key):
+          if ($edges|length) == 0 or ($names|index($key)) == null then "unobserved"
+          else $rows[$names|index($key)][2] | if . == "stage-running" or . == "stage" or . == "restart" or
+            . == "restored" or . == "unknown" or . == "unloaded" then . else "unrecognized" end end;
+        def wall:
+          if ($edges|length) == 0 or (.__REALTIME_TIMESTAMP | type != "string" or (test("^[0-9]{16}$")|not)) then "unknown"
+          else (.__REALTIME_TIMESTAMP|tonumber) as $ts | ([$edges[] | select(.time <= $ts)][-1].phase // "pre") end;
+        ("Resident: refresh=\(mode("refresh_decision")) final=\(mode("final_decision")) boundaries=\($edges|map(.phase))\n" | stderr | empty),
+        # Only service output carries the process invocation; manager records describe a USER_UNIT.
+        def owner($id):
+          if ($id|valid_id|not) then "unknown" elif $id == $before then "predecessor"
+          elif ($ids|index($id)) != null then "start_\(($ids|index($id))+1)" else "unmatched" end;
+        # Distinguish a quiet invocation from missing service output. Never print journal text or IDs.
+        ([.[] | select(._SYSTEMD_USER_UNIT == $unit) | owner(._SYSTEMD_INVOCATION_ID)] |
+          group_by(.)[] | "Resident: invocation=\(.[0]) service_records=\(length)\n" | stderr | empty),
+        def event:
+          (.MESSAGE | if type == "string" then . else "" end) as $m |
+          if ._COMM == "systemd" and .USER_UNIT == $unit then
+            if started then "started"
+            elif ($m|contains("Scheduled restart job, restart counter is at ")) then "scheduled_restart"
+            elif .EXIT_CODE == "exited" and .EXIT_STATUS == "0" then "exit_zero"
+            elif .EXIT_CODE == "exited" and (.EXIT_STATUS | tostring | test("^[1-9][0-9]{0,2}$")) then "exit_nonzero"
+            elif .EXIT_CODE == "killed" or .EXIT_CODE == "dumped" then "signal_exit"
+            else empty end
+          elif ._SYSTEMD_USER_UNIT == $unit then
+            if ($m|test("Installation replaced: running [^ ]+ build [^ ]+; on-disk runtime chunks unavailable[.]")) then "chunks_missing"
+            elif ($m|test("Installation replaced: running [^ ]+ build [^ ]+; on-disk [^ ]+ build [^ ]+[.]")) then "install_changed"
+            elif ($m|contains("received SIGUSR2; restarting")) then "restart_request"
+            elif ($m|contains("restart mode: full process restart (supervisor restart)")) then "supervisor_restart"
+            elif ($m|contains("received SIGTERM; shutting down")) then "term_stop"
+            else empty end
+          else empty end;
+        # Preserve first occurrence order, including events within a single wall interval.
+        ([.[] | event as $event |
+          [owner(if ._COMM == "systemd" then .USER_INVOCATION_ID else ._SYSTEMD_INVOCATION_ID end), wall, $event]] |
+          to_entries | group_by(.value) | sort_by(.[0].key)[] | .[0].value as $v |
+          "Resident: invocation=\($v[0]) wall=\($v[1]) event=\($v[2]) count=\(length)\n" | stderr | empty),
+        $starts |
         length |
         ("Resident: post_cursor_starts=\(.)\n" | stderr | empty), (. == 1)' >/dev/null || {
       status=$?
