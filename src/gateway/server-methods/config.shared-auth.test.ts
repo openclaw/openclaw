@@ -156,6 +156,22 @@ beforeEach(() => {
   );
 });
 
+it.each(["config.patch", "config.set", "config.apply"])(
+  "%s keeps the saved SSH machine when its replacement fails verification",
+  async (method) => {
+    const ssh = await import("../../agents/bash-tools.exec-ssh.js");
+    using verify = vi.spyOn(ssh, "runSshMachineCommand");
+    verify.mockResolvedValue({ success: false, timedOut: true });
+    const machine = { host: "lab.example", user: "operator", port: 22 };
+    mockPreviousConfig({ gateway: { nodes: { ssh: { Lab: machine } } } });
+    const { respond } = await runWrite(method, {
+      gateway: { nodes: { ssh: { Lab: { ...machine, port: 2222 } } } },
+    });
+    expectRpcError(respond, { message: expect.stringContaining("Couldn’t connect over SSH") });
+    expect(writeConfigFileMock).not.toHaveBeenCalled();
+  },
+);
+
 describe("config shared auth disconnects", () => {
   it.each([
     { method: "config.patch", claimed: true },

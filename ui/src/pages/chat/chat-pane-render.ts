@@ -272,6 +272,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       selectedSessionArchived,
       selectedSessionId: selectedSession?.sessionId?.trim() || undefined,
       selectedSession,
+      parentSessionTitle: this.displayedParentSession(selectedSession)?.title,
       sessionKey: state.sessionKey,
       unarchiveAccess: mutationAccess.unarchive,
       cached: cachedSession?.unarchiveAllowed === true,

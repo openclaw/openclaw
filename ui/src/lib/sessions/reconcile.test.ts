@@ -298,6 +298,34 @@ it("projects session changes without building field pairs", () => {
   );
 });
 
+it("projects omitted snapshot fields in order without filtering the previous keys", () => {
+  const previous = sessionRow({
+    sessionId: "same",
+    label: "Old",
+    derivedTitle: "Kept",
+    childSessions: ["child"],
+  });
+  const event = { session: sessionRow({ sessionId: "same" }), ancestorSessions: [] };
+  const projected: (readonly string[])[] = [];
+  const apply = (result: SessionsListResult | null) =>
+    reconcileSessionChanged(result, event, {}, (row, _previous, fields) => {
+      projected.push(fields);
+      return row;
+    });
+  using filter = vi.spyOn(Array.prototype, "filter");
+  const first = apply(buildResult(previous));
+  const replay = apply(first.result);
+  const copied = filter.mock.contexts.some(
+    (keys) => Array.isArray(keys) && keys.includes("childSessions"),
+  );
+
+  expect(copied).toBe(false);
+  const supplied = ["kind", "updatedAt", "sessionId", "childSessions"];
+  expect(projected).toEqual([[...supplied, "label", "childSessions"], supplied]);
+  expect(first.row).toEqual({ ...event.session, derivedTitle: "Kept" });
+  expect(replay.result).toBe(first.result);
+});
+
 test("reconciling the same sessions.changed twice keeps result identity on the second pass", () => {
   const result = buildResult(sessionRow());
   const payload = {

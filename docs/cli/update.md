@@ -97,7 +97,9 @@ service Node.
 (the `v` is optional). A missing tag stops the update. To prepare an exact
 commit without a tracking branch, run `openclaw update --sha <commit>`; the CLI
 prepares it, then restarts the Gateway (`--no-restart` keeps the serving
-release until the next start). An older commit needs confirmation or `--yes`.
+release until the next start). A commit whose package version is older than
+the serving release, or unknown, needs confirmation or `--yes`, with or without
+`--channel dev`; an earlier commit with the same version does not.
 `--sha` cannot be combined with `--channel stable` or `--channel beta`; the
 update and its `--dry-run` stop before any change.
 
@@ -605,7 +607,7 @@ an older updater's first hop. Use these workarounds:
 | An unrelated Git remote fails the fetch.                                                                                                                               | Set `remote.<name>.skipFetchAll=true` for that command, or use the manual method.                                                                                     |
 | `already-current` with `runtime-verification-failed` on a checkout.                                                                                                    | Stop the Gateway, rebuild the checkout, start it, then retry.                                                                                                         |
 | Exits with `ERR_MODULE_NOT_FOUND` after a dev-build update.                                                                                                            | Check `openclaw update status` with the new CLI to see the real outcome.                                                                                              |
-| `SERVICE_DEFINITION_SEALED: [foreign-owner]` at `validating` for a root-owned systemd unit or drop-in (2026.12.4 to 2026.12.15).                                       | Install the release manually, for example `npm i -g openclaw@latest`, and restart the Gateway. Later updates leave the default profile's sealed definition unchanged. |
+| `SERVICE_DEFINITION_SEALED` at `validating` for a systemd user unit or drop-in that another account owns or that sits on a read-only mount (2026.12.4 to 2026.12.15).  | Install the release manually, for example `npm i -g openclaw@latest`, and restart the Gateway. Later updates leave the default profile's sealed definition unchanged. |
 | Service-less Linux update refused (2026.8.2).                                                                                                                          | Confirm no Gateway runs, then use `openclaw update --no-restart`.                                                                                                     |
 | `device identity required` during drain.                                                                                                                               | Wait for the drain deadline; later updates are not affected.                                                                                                          |
 | A stale running row (2026.9.2).                                                                                                                                        | Upgrade, then run `openclaw update repair`. See [Stale update history](/install/updating#stale-update-history).                                                       |
