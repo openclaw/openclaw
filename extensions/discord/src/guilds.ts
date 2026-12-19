@@ -42,12 +42,13 @@ export function searchDiscordGuildMembers(
   );
 }
 
-export async function listGuilds(
+type ListGuildsOptions = { timeoutMs?: number; allPages?: boolean };
+
+export async function* iterateGuilds(
   token: string,
   fetcher: typeof fetch,
-  options?: { timeoutMs?: number; allPages?: boolean },
-): Promise<DiscordGuildSummary[]> {
-  const guilds: DiscordGuildSummary[] = [];
+  options?: ListGuildsOptions,
+): AsyncGenerator<DiscordGuildSummary> {
   let after: string | undefined;
   for (;;) {
     const page = await fetchDiscord<Array<{ id?: string; name?: string }>>(
@@ -58,11 +59,11 @@ export async function listGuilds(
     );
     for (const guild of page) {
       if (typeof guild.id === "string" && typeof guild.name === "string") {
-        guilds.push({ id: guild.id, name: guild.name, slug: normalizeDiscordSlug(guild.name) });
+        yield { id: guild.id, name: guild.name, slug: normalizeDiscordSlug(guild.name) };
       }
     }
     if (!options?.allPages || page.length < 200) {
-      return guilds;
+      return;
     }
     const cursor = page.at(-1)?.id;
     if (!cursor || cursor === after) {
@@ -70,4 +71,16 @@ export async function listGuilds(
     }
     after = cursor;
   }
+}
+
+export async function listGuilds(
+  token: string,
+  fetcher: typeof fetch,
+  options?: ListGuildsOptions,
+): Promise<DiscordGuildSummary[]> {
+  const guilds: DiscordGuildSummary[] = [];
+  for await (const guild of iterateGuilds(token, fetcher, options)) {
+    guilds.push(guild);
+  }
+  return guilds;
 }
