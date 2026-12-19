@@ -84,6 +84,8 @@ it.each([
   ["implicit blank context", "a\n\nz\n", " \n+inserted", "a\n\ninserted\nz\n"],
   ["implicit whitespace context", "a\n  \nz\n", "   \n+inserted", "a\n  \ninserted\nz\n"],
   ["separator before explicit hunk", "a\nz\n", " \n@@\n a\n+inserted", "a\ninserted\nz\n"],
+  ["bare tab resets leading blank context", "a\n\nz\n", " \n\t\n+x", "a\n\nz\nx\n"],
+  ["implicit blank context after bare tab", "a\n\nz\n", "\t\n \n+inserted", "a\n\ninserted\nz\n"],
   ["source-coordinate insertions", "a\nb\nc\n", "@@ a\n+x\n@@ b\n+y", "a\nx\nb\ny\nc\n"],
   ["EOF insertion", "line1\n", "@@\n+line2\n*** End of File", "line1\nline2\n"],
   ["unterminated EOF insertion", "line1", "@@\n+line2\n*** End of File", "line1\nline2"],
@@ -107,6 +109,12 @@ it.each([
 it("rejects an implicit insertion when its blank context is missing", async () => {
   await expect(runUpdate("a\nz\n", " \n+inserted")).rejects.toThrow(
     /Failed to find expected lines/,
+  );
+});
+
+it("reports an unexpected line directly when an invalid line follows leading spaces", async () => {
+  await expect(runUpdate("a\n\nz\n", " \nfoo\n+x")).rejects.toThrow(
+    /Unexpected line found in update hunk: 'foo'/,
   );
 });
 

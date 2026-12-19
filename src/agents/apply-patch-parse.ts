@@ -113,6 +113,8 @@ function parseOneHunk(lines: string[], lineNumber: number): { hunk: Hunk; consum
       if (firstRemaining.trim() === "") {
         if (chunks.length === 0 && firstRemaining.startsWith(" ")) {
           blankContextStart ??= consumed;
+        } else {
+          blankContextStart = undefined;
         }
         consumed += 1;
         continue;
@@ -120,7 +122,8 @@ function parseOneHunk(lines: string[], lineNumber: number): { hunk: Hunk; consum
       if (firstRemaining.startsWith("***")) {
         break;
       }
-      if (blankContextStart !== undefined && !firstRemaining.startsWith("@@")) {
+      const marker = firstRemaining[0];
+      if (blankContextStart !== undefined && (marker === " " || marker === "+" || marker === "-")) {
         consumed = blankContextStart;
       }
       blankContextStart = undefined;
