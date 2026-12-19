@@ -1,6 +1,6 @@
 import type { SessionCatalog } from "../../../packages/gateway-protocol/src/index.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
-import { uiConversationMatches } from "../lib/sessions/session-key.ts";
+import { createUiConversationMatcher } from "../lib/sessions/session-key.ts";
 import { findCatalogSessionHovercardRow } from "./app-sidebar-session-catalogs.ts";
 import {
   findProjectedSidebarSession,
@@ -27,20 +27,32 @@ export function findActiveSidebarLineageRow(
   sessionData: SidebarSessionLookupData,
   sessionKey: string,
 ): GatewaySessionRow | undefined {
-  return [
+  let matches: ReturnType<typeof createUiConversationMatcher> | undefined;
+  const matchesRow = (row: GatewaySessionRow | null): row is GatewaySessionRow => {
+    if (!row) {
+      return false;
+    }
+    // Resolve the selected identity once per lookup, and only when there are rows.
+    matches ??= createUiConversationMatcher(
+      sessionLineageIdentityHost(sessionData.context),
+      sessionKey,
+    );
+    return matches(row.key, row.agentId);
+  };
+  const direct = [
     sessionData.activeSessionLineageSelectedRow,
     sessionData.activeSessionLineageRoot,
-    ...Object.values(sessionData.childSessionRowsByParent).flat(),
-  ].find(
-    (row): row is GatewaySessionRow =>
-      row != null &&
-      uiConversationMatches(
-        sessionLineageIdentityHost(sessionData.context),
-        sessionKey,
-        row.key,
-        row.agentId,
-      ),
-  );
+  ].find(matchesRow);
+  if (direct) {
+    return direct;
+  }
+  for (const rows of Object.values(sessionData.childSessionRowsByParent)) {
+    const child = rows.find(matchesRow);
+    if (child) {
+      return child;
+    }
+  }
+  return undefined;
 }
 
 export function findSidebarHovercardRow(
