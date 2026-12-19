@@ -1,3 +1,4 @@
+import { isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { loadVoiceWakeConfig, setVoiceWakeTriggers } from "../../infra/voicewake.js";
 import { normalizeVoiceWakeTriggers } from "../server-utils.js";
@@ -12,7 +13,7 @@ export const voicewakeHandlers: GatewayRequestHandlers = {
     });
   },
   "voicewake.set": async ({ params, respond, context }) => {
-    if (!Array.isArray(params.triggers)) {
+    if (!isStringArray(params.triggers)) {
       respond(
         false,
         undefined,
