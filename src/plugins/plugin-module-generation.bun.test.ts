@@ -48,6 +48,7 @@ it.runIf(process.env.OPENCLAW_TEST_BUN_LAUNCHER === "1")(
       path.join(root, "index.js"),
       `import { createRequire } from "node:module";
       const require = createRequire(import.meta.url);
+      export const help = "Some operations require a cursor.";
       export { join } from "node:path";`,
     );
     fs.writeFileSync(
@@ -55,6 +56,12 @@ it.runIf(process.env.OPENCLAW_TEST_BUN_LAUNCHER === "1")(
       `import { createRequire } from "node:module";
       const local = createRequire(import.meta.url);
       export const dep = local.resolve("./dep.cjs");`,
+    );
+    fs.writeFileSync(
+      path.join(root, "grouped.js"),
+      `import { createRequire } from "node:module";
+      const require = createRequire(import.meta.url);
+      export const dep = (require /* keep the condition */).resolve("./dep.cjs");`,
     );
     fs.writeFileSync(path.join(root, "dep.cjs"), "module.exports = 1;");
     const result = spawnSync(
@@ -76,7 +83,13 @@ it.runIf(process.env.OPENCLAW_TEST_BUN_LAUNCHER === "1")(
         delete globalThis.openclawStandaloneLoadJitiFactory;
         const alias = artifact.resolve(root + "/alias.js");
         artifact.prepareModule(alias);
-        console.log(JSON.stringify({ imports, required: artifact.moduleFacts(alias).isRequireReference("./dep.cjs") }));
+        const grouped = artifact.resolve(root + "/grouped.js");
+        artifact.prepareModule(grouped);
+        console.log(JSON.stringify({
+          imports,
+          required: artifact.moduleFacts(alias).isRequireReference("./dep.cjs"),
+          grouped: artifact.moduleFacts(grouped).isRequireReference("./dep.cjs"),
+        }));
       } finally {
         artifact.dispose();
       }
@@ -92,6 +105,7 @@ it.runIf(process.env.OPENCLAW_TEST_BUN_LAUNCHER === "1")(
     expect(JSON.parse(result.stdout)).toEqual({
       imports: ["node:module", "node:path"],
       required: true,
+      grouped: true,
     });
   },
 );
