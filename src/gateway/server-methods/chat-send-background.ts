@@ -4,6 +4,7 @@ import { runWithGatewayIndependentRootWorkContinuation } from "../../process/gat
 import {
   buildDashboardSessionTitleSource,
   isDashboardSessionTitleCandidate,
+  isThinTitleOpening,
   maybeGenerateDashboardSessionTitle,
 } from "../dashboard-session-title.js";
 import type { CreatedGatewaySession } from "../session-create-service.types.js";
@@ -54,7 +55,12 @@ export function scheduleCreatedDashboardSessionTitle(
   context: GatewayRequestContext,
   titleSource?: string,
 ): void {
-  if (!created.isNew || created.entry.incognito || !titleSource) {
+  if (
+    !created.isNew ||
+    created.entry.incognito ||
+    !titleSource ||
+    isThinTitleOpening(titleSource)
+  ) {
     return;
   }
   scheduleChatDashboardSessionTitle({

@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { markdownToIR } from "@openclaw/markdown-core/ir";
 import { isValidBase64 } from "@openclaw/media-core/base64";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
@@ -9,6 +10,7 @@ import { createCrustaceanSlug } from "../agents/session-slug.js";
 import { resolveUtilityModelSelectionForAgent } from "../agents/utility-model.js";
 import { withWorktreeSourceWait } from "../agents/worktrees/allocation.js";
 import type { WorktreeSourceStage, WorktreeWaitBudget } from "../agents/worktrees/types.js";
+import { stripInboundMetadata } from "../auto-reply/reply/strip-inbound-meta.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { captureSessionActorStorageOwner } from "../config/sessions/session-actor-storage-binding.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
@@ -29,12 +31,14 @@ import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 import { getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.js";
 import type { SkillCommandSpec } from "../skills/types.js";
 import type { ChatAttachment } from "./chat-attachments.js";
+import { projectSessionDisplayMessage } from "./session-display-projection.js";
 import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
 import {
   hasExplicitSessionName,
   resolveExplicitSessionName,
   sessionTitleRequests,
 } from "./session-title-state.js";
+import { readRecentSessionMessagesWithStatsAsync } from "./session-transcript-readers.js";
 import { readSessionTitleFieldsFromTranscriptAsync } from "./session-transcript-title-reader.js";
 import { resolveSessionUtilityPrimary } from "./session-utility-route.js";
 
@@ -134,6 +138,25 @@ export function isDashboardSessionTitleCandidate(params: {
 }): boolean {
   const sourceText = params.userMessage.trim();
   return Boolean(sourceText && autoTitleSessionKind(params.sessionKey));
+}
+
+export function isThinTitleOpening(message: string): boolean {
+  const source = stripInboundMetadata(message).trim();
+  if (!source || source.startsWith("/")) {
+    return false;
+  }
+  const { text, links } = markdownToIR(source);
+  if (!links.length) {
+    return source.split(/\s+/u).length < 4;
+  }
+  let end = 0;
+  for (const link of links) {
+    if (text.slice(end, link.start).trim()) {
+      return false;
+    }
+    end = link.end;
+  }
+  return !text.slice(end).trim();
 }
 
 const TITLE_LEAD_IN =
@@ -414,7 +437,11 @@ export async function generateWorktreeSessionTitle(
     storePath: params.storePath,
   };
   const { waitBudget, ...titleParams } = params;
-  const request = maybeGenerateSessionTitle(titleParams);
+  const request =
+    autoTitleSessionKind(scope.sessionKey) &&
+    isThinTitleOpening(params.currentUserMessage ?? params.userMessage)
+      ? Promise.resolve(false)
+      : maybeGenerateSessionTitle(titleParams);
   try {
     await withTimeout(request, WORKTREE_SESSION_TITLE_WAIT_MS, "worktree title generation");
   } catch (error) {
@@ -558,17 +585,64 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       return false;
     }
 
+    const currentPreview = params.retryAfter
+      ? projectSessionDisplayMessage({
+          role: "user",
+          content: params.currentUserMessage ?? params.userMessage,
+        })?.text
+      : undefined;
+    const deferred =
+      Boolean(params.retryAfter) &&
+      (!transcriptText ||
+        resolveSessionTitleSource(currentPreview ?? "", skillCommands) === transcriptText) &&
+      isThinTitleOpening(params.currentUserMessage ?? params.userMessage);
+    let titleSource = sourceText;
+    if (deferred) {
+      await params.retryAfter;
+      const current = await readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent);
+      if (current?.sessionId !== params.sessionId || hasExplicitSessionName(current)) {
+        return false;
+      }
+      const { messages } = await readRecentSessionMessagesWithStatsAsync(transcriptScope, {
+        maxMessages: 40,
+        maxLines: 1_000,
+      });
+      let reply: string | undefined;
+      let openingSeen = false;
+      for (const message of messages) {
+        const projected = projectSessionDisplayMessage(message);
+        if (projected?.role === "user") {
+          if (openingSeen) {
+            break;
+          }
+          openingSeen = projected.text === currentPreview;
+        } else if (openingSeen && projected?.role === "assistant") {
+          reply = projectSessionDisplayMessage(message, { maxChars: 800 })?.text;
+        }
+      }
+      titleSource = resolveSessionTitleSource(params.userMessage, skillCommands) ?? sourceText;
+      if (entry.pendingWorktree?.titleSource) {
+        titleSource = sourceText;
+      }
+      if (reply) {
+        titleSource = truncateUtf16Safe(
+          `User: ${truncateUtf16Safe(titleSource, 500)}\nAssistant: ${reply}`,
+          SESSION_TITLE_SOURCE_MAX_CHARS,
+        );
+      }
+    }
+
     const generate = (abortSignal?: AbortSignal) =>
       generateDashboardSessionTitle({
         cfg: params.cfg,
         agentId: params.agentId,
         entry: params.entry ?? entry,
-        sourceText,
+        sourceText: titleSource,
         streamParamsMode:
           autoTitleSessionKind(sessionKey) === "dashboard" ? "preferred" : undefined,
         operatorAuthority: params.operatorAuthority,
         ...(abortSignal ? { abortSignal } : {}),
-        ...(params.retryAfter ? { retryAfter: params.retryAfter } : {}),
+        ...(!deferred && params.retryAfter ? { retryAfter: params.retryAfter } : {}),
         onFallback: params.onFallback,
         ...(memory ? { assertCurrent: assertMemoryCurrent } : {}),
       });

@@ -162,13 +162,16 @@ until the move recovers.
 In **New session**, after you pause typing for one second, the selected agent's
 utility model prepares a session name. It starts after 12 characters, sends at most
 the first 1,000 characters to that provider, and sends no attachments. It is
-disabled in incognito and for slash commands. A missing or failed utility model does
-not fall back to the primary model or block the session. A utility model on the
+disabled in incognito and for slash commands. Messages containing only links, or
+fewer than four words with no links, wait until the first reply finishes so naming
+can use the message and the start of the reply. A missing or failed utility model
+does not fall back to the primary model or block the session. A utility model on the
 same provider uses the selected personal account unless it has its own auth
 profile.
 
 **Start session** uses a ready prepared name; otherwise naming runs after
-submission. While the name is pending, the header and sidebar show a loading bar.
+submission, with those brief openings deferred until the first reply finishes.
+While the name is pending, the header and sidebar show a loading bar.
 If naming fails, they show a shortened first message, the worktree checkout, or
 "New session", and the next message tries again. Once a title or custom name is
 saved, it is not regenerated. Automatic titles follow the language of the first
