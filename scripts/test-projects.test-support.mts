@@ -4418,10 +4418,8 @@ export function createVitestPreflightPnpmArgs(config: string) {
   return ["exec", "node", "--import", "tsx", "scripts/ensure-playwright-chromium.mts"];
 }
 
-export function parseTestProjectsArgs(args: string[], cwd = process.cwd()) {
-  if (args[0] === "--") {
-    args = args.slice(1);
-  }
+export function parseTestProjectsArgs(argv: string[], cwd = process.cwd()) {
+  const args = argv[0] === "--" ? argv.slice(1) : argv;
   const forwardedArgs: string[] = [];
   const nonTargetArgs: string[] = [];
   const targetArgs: string[] = [];
