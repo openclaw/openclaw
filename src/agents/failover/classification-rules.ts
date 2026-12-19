@@ -1,3 +1,4 @@
+import { hasExplicitRetryText } from "@openclaw/ai/internal/retry-after";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { isTransientNetworkError } from "../../infra/retryable-network-errors.js";
 import {
@@ -389,11 +390,28 @@ const FAILOVER_ERROR_TYPE_REASONS = new Map<string, FailoverReason>([
   ["upstream_error", "server_error"],
   ["overloaded_error", "overloaded"],
 ]);
+const TEMPORARILY_UNAVAILABLE_RE = /temporarily[_ ]unavailable/i;
+export function hasTemporaryServerOutageEvidence(
+  signal: FailoverSignal,
+  status: number | undefined,
+): boolean {
+  return (
+    status !== undefined &&
+    status >= 500 &&
+    status < 600 &&
+    (signal.retryAfterMs !== undefined ||
+      [signal.code, signal.message, ...(signal.details ?? [])].some((text) =>
+        Boolean(text && (TEMPORARILY_UNAVAILABLE_RE.test(text) || hasExplicitRetryText(text))),
+      ))
+  );
+}
 export function classifyCoreFailoverReasonFromErrorType(
   raw: string | undefined,
+  temporaryServerOutage = false,
 ): FailoverReason | null {
   const normalized = normalizeOptionalLowercaseString(raw);
-  return normalized ? (FAILOVER_ERROR_TYPE_REASONS.get(normalized) ?? null) : null;
+  const reason = normalized ? (FAILOVER_ERROR_TYPE_REASONS.get(normalized) ?? null) : null;
+  return temporaryServerOutage && reason === "format" ? null : reason;
 }
 function hasStructuredBilling429Signal(raw: string): boolean {
   if (hasBillingApiErrorType(raw)) {

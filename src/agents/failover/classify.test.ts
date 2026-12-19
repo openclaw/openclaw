@@ -34,6 +34,11 @@ const validationError = {
   code: validation.code,
   message: "Unsupported parameter: context_length_exceeded",
 };
+const catalogMiss = {
+  type: validation.errorType,
+  code: "model_temporarily_unavailable",
+  message: "Model synthetic-model is not in its catalog right now",
+};
 
 describe("failover classification", () => {
   it.each([
@@ -82,6 +87,57 @@ describe("failover classification", () => {
     const classification = classifyFailoverSignal(signal, noPlugin);
     expect(classification).toEqual({ kind: "reason", reason: "server_error" });
     expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
+  });
+
+  it.each([
+    {
+      status: 503,
+      retryAfterMs: 15_000,
+      errorType: catalogMiss.type,
+      code: catalogMiss.code,
+      message: `${catalogMiss.message}. It was being served moments ago, so its host is probably restarting; retry in 15 s.`,
+      details: [JSON.stringify({ error: catalogMiss })],
+    },
+    {
+      status: 503,
+      retryAfterMs: 15_000,
+      errorType: catalogMiss.type,
+      message: catalogMiss.message,
+    },
+    {
+      status: 503,
+      errorType: catalogMiss.type,
+      message: `503 ${catalogMiss.message}; Retry-After: 15 seconds`,
+    },
+    {
+      status: 503,
+      errorType: catalogMiss.type,
+      code: catalogMiss.code,
+      message: catalogMiss.message,
+    },
+    { message: `503 ${JSON.stringify({ error: catalogMiss })}` },
+    {
+      status: 503,
+      message: catalogMiss.message,
+      details: [JSON.stringify({ error: catalogMiss })],
+    },
+  ])("retries a 5xx with outage evidence despite a generic invalid-request type: %j", (signal) => {
+    const classification = classifyFailoverSignal(signal, noPlugin);
+    expect(classification).toEqual({ kind: "reason", reason: "server_error" });
+    expect(shouldRetryFailoverSignal({ signal, classification })).toBe(true);
+  });
+
+  it("keeps a 5xx validation code carried only in a detail body terminal", () => {
+    const signal = {
+      status: 502,
+      retryAfterMs: 15_000,
+      errorType: validation.errorType,
+      message: `502 ${rejected.message}; Retry-After: 15 seconds`,
+      details: [JSON.stringify({ error: { ...validationError, message: rejected.message } })],
+    };
+    const classification = classifyFailoverSignal(signal, noPlugin);
+    expect(classification).toEqual({ kind: "reason", reason: "format" });
+    expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
   });
 
   it.each([400, 429, 503])("does not retry an unavailable provider route on HTTP %i", (status) => {
@@ -138,6 +194,18 @@ describe("failover classification", () => {
     [
       "format",
       '404 {"error":{"type":"invalid_request_error","message":"Unsupported parameter: logprobs"}}',
+    ],
+    [
+      "format",
+      '500 {"error":{"type":"invalid_request_error","message":"Unsupported parameter: logprobs"}}',
+    ],
+    [
+      "format",
+      '502 {"error":{"type":"invalid_request_error","message":"Unrecognized request argument supplied: logprobs"}}',
+    ],
+    [
+      "format",
+      '502 {"error":{"type":"invalid_request_error","message":"The \'logprobs\' parameter is not supported by this model"}}',
     ],
     [
       null,
