@@ -413,7 +413,7 @@ describe("gateway server chat", () => {
     });
   });
 
-  test("chat.history reads imported messages after a non-object legacy row", async () => {
+  test("chat.history preserves imported inheritance after non-object legacy rows", async () => {
     await withMainSessionStore(async (dir) => {
       const sessionId = "sess-main";
       const scope = {
@@ -430,12 +430,34 @@ describe("gateway server chat", () => {
             session_id: sessionId,
             seq: 1,
             event_json: JSON.stringify({
+              type: "session",
+              version: 3,
+              id: sessionId,
+              inheritedThrough: ["legacy-answer"],
+            }),
+            created_at: 1,
+          },
+          {
+            session_id: sessionId,
+            seq: 2,
+            event_json: JSON.stringify({
               type: "message",
               id: "legacy-answer",
               parentId: null,
               message: assistantContent("Readable imported history", 1),
             }),
-            created_at: 1,
+            created_at: 2,
+          },
+          {
+            session_id: sessionId,
+            seq: 3,
+            event_json: JSON.stringify({
+              type: "message",
+              id: "local-answer",
+              parentId: "legacy-answer",
+              message: assistantContent("Local answer", 2),
+            }),
+            created_at: 3,
           },
         ],
       });
@@ -455,13 +477,15 @@ describe("gateway server chat", () => {
       expect(history.ok, JSON.stringify(history.error)).toBe(true);
       expect(collectHistoryTextValues(history.payload?.messages ?? [])).toEqual([
         "Readable imported history",
+        "Local answer",
       ]);
       expect(history.payload?.messages).toMatchObject([
-        { __openclaw: { id: "legacy-answer", transcriptPosition: { rawSeq: 1 } } },
+        { __openclaw: { id: "legacy-answer", transcriptPosition: { rawSeq: 2, inherited: true } } },
+        { __openclaw: { id: "local-answer", transcriptPosition: { rawSeq: 3 } } },
       ]);
-      expect(history.payload?.messages).not.toMatchObject([
-        { __openclaw: { transcriptPosition: { inherited: true } } },
-      ]);
+      expect(history.payload?.messages[1]).not.toHaveProperty(
+        "__openclaw.transcriptPosition.inherited",
+      );
     });
   });
 

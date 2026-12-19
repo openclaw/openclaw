@@ -125,7 +125,7 @@ it("resolves large anchor sets without parsing unrelated non-object legacy rows"
   expectNoIdentities();
 });
 
-it("rejects malformed session headers with inherited history", async () => {
+it.each(["indexed", "unclassified"])("rejects malformed %s session headers", async (kind) => {
   const rows = await seedRows([
     JSON.stringify({
       type: "session",
@@ -136,9 +136,14 @@ it("rejects malformed session headers with inherited history", async () => {
     JSON.stringify(messageEvent("inherited", null, "Copied question.")),
     JSON.stringify(messageEvent("local", "inherited", "Local question.")),
   ]);
-  const eventJson = `${rows[0]!.event_json}\0`;
+  const eventJson =
+    kind === "indexed" ? `${rows[0]!.event_json}\0` : rows[0]!.event_json.slice(0, -1);
   const { db } = openDatabase();
-  expect(db.prepare("SELECT json_valid(?) AS valid").get(eventJson)).toEqual({ valid: 1 });
+  if (kind === "unclassified") {
+    db.prepare(
+      "UPDATE transcript_events SET navigation_type = NULL, navigation_last_type = NULL, navigation_valid = 0 WHERE session_id = ? AND seq = 0",
+    ).run(scope.sessionId);
+  }
   db.prepare("UPDATE transcript_events SET event_json = ? WHERE session_id = ? AND seq = 0").run(
     eventJson,
     scope.sessionId,

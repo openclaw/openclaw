@@ -1,4 +1,3 @@
-import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { sql } from "kysely";
 import type { TranscriptDisplayPosition } from "../../chat/transcript-display-position.js";
@@ -57,28 +56,26 @@ export function positionTranscriptDisplayEvents<
     projection.database.db,
     getActiveTranscriptKysely(projection.database)
       .selectFrom("transcript_events")
-      .select([
-        "seq",
-        "event_json",
-        "event_zstd",
-        "event_utf8_bytes",
-        transcriptPredicateSql(projection.database.db, "navigation_last_type").as("event_type"),
-        transcriptPredicateSql(projection.database.db, "navigation_valid").as("navigation_valid"),
-      ])
+      .select(["seq", "event_json", "event_zstd", "event_utf8_bytes"])
       .where("session_id", "=", projection.resolved.sessionId)
+      .where((eb) =>
+        eb.or([
+          eb(
+            transcriptPredicateSql(projection.database.db, "navigation_last_type"),
+            "=",
+            "session",
+          ),
+          eb(transcriptPredicateSql(projection.database.db, "navigation_valid"), "=", 0),
+        ]),
+      )
       .orderBy("seq", "asc")
       .limit(1),
   );
-  let through: string | undefined;
-  if (
-    header &&
-    (header.navigation_valid !== 1 || header.event_type == null || header.event_type === "session")
-  ) {
-    const payload = readProjectionTranscriptPayload(projection, header, header.seq);
-    [through] = readInheritedThrough(
-      header.event_type === "session" ? JSON.parse(payload) : safeParseJsonRecord(payload),
-    );
-  }
+  const [through] = header
+    ? readInheritedThrough(
+        JSON.parse(readProjectionTranscriptPayload(projection, header, header.seq)),
+      )
+    : [];
   if (through) {
     anchors.push(through);
   }
