@@ -1,13 +1,27 @@
-import { afterEach, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { wakeOwedExec } from "../../agents/bash-tools.exec-notify.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
+  claimSystemEventTurn,
   consumeSelectedSystemEventEntries,
   enqueueRequiredSystemEventEntry,
+  peekSystemEventEntries,
+  peekSystemEvents,
   resetSystemEventsForTest,
 } from "../../infra/system-events.js";
+import {
+  bindGatewayContextResolver,
+  getGatewayContextResolver,
+} from "../../plugins/runtime/gateway-request-scope.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import * as owedStore from "../../sessions/owed.js";
+import { createDeferredCore } from "../../shared/deferred.js";
+import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
+import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import {
+  createOpenClawTestState,
+  type OpenClawTestState,
+} from "../../test-utils/openclaw-test-state.js";
 import type { SessionEventOptions, SessionEventReceipt } from "./session-event-contract.js";
 
 const mocks = vi.hoisted(() => ({ enqueue: vi.fn() }));
@@ -15,10 +29,20 @@ const mocks = vi.hoisted(() => ({ enqueue: vi.fn() }));
 vi.mock("./session-event-handoff.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./session-event-handoff.js")>()),
   enqueueSessionEventForHost: mocks.enqueue,
-  combineSessionEventTargetsForHost: (targets: unknown[]) => targets[0],
 }));
 
 const { enqueueBatchedSessionEventForHost } = await import("./session-event-batch.js");
+
+let state: OpenClawTestState;
+
+beforeAll(async () => {
+  // Combining targets checks the same owner status that the Gateway loads at capture.
+  state = await createOpenClawTestState({ label: "session-event-batch" });
+  openOpenClawStateDatabase();
+  await readAgentDeletionJournalStatusInWorker("main");
+});
+
+afterAll(() => state?.cleanup());
 
 afterEach(() => {
   vi.useRealTimers();
@@ -30,7 +54,7 @@ function completion(text: string): SessionEventReceipt {
     agentId: "main",
     sessionKey: "agent:main:long-task",
     source: "exec",
-    expectedTarget: { sessionId: "long-task", generation: "g", storePath: "/tmp/long-task" },
+    expectedTarget: target,
   } satisfies SessionEventOptions);
 }
 
@@ -65,7 +89,7 @@ const item: owedStore.Owed = {
   kind: "exec",
   text: "extra result",
 };
-const target = { sessionId: "long-task", generation: "g", storePath };
+const target = { agentId: "main", sessionKey, sessionId: "long-task", generation: "g", storePath };
 
 test.each([false, true])(
   "holds one stored retry through batch admission, stopped=%s",
@@ -251,6 +275,248 @@ test("does not repeat a refused admission while all wake slots are still occupie
   expect(read).toHaveBeenCalledTimes(1);
   expect(withheld).toHaveBeenCalledWith(item, "failed");
   expect(mocks.enqueue).not.toHaveBeenCalled();
+});
+
+test.each([true, false])(
+  "keeps a fresh retry separate from a final attempt, exhaustedFirst=%s",
+  async (exhaustedFirst) => {
+    prepareBatch();
+    const spent = { ...item, id: "exec:spent", text: "final attempt" };
+    const pending = new Set([item.id, spent.id]);
+    using read = vi
+      .spyOn(owedStore, "readPendingOwed")
+      .mockImplementation(async (entry) => (pending.delete(entry.id) ? entry : undefined));
+    using withheld = vi.spyOn(owedStore, "withhold").mockResolvedValue(undefined);
+    using fold = vi.spyOn(owedStore, "fold").mockResolvedValue(undefined);
+    const refuse = () => {
+      throw new Error("refused before admission");
+    };
+    mocks.enqueue.mockImplementationOnce(refuse).mockImplementationOnce(refuse);
+    const ordered = exhaustedFirst ? [spent, item] : [item, spent];
+    const wakes = ordered.map((entry) =>
+      wakeOwedExec(entry, { expectedTarget: target }, undefined, entry === spent ? 0 : 1),
+    );
+    await vi.advanceTimersByTimeAsync(2_000);
+    await Promise.all(wakes);
+    expect(fold).not.toHaveBeenCalled();
+    expect(read).toHaveBeenCalledWith(item);
+    expect(mocks.enqueue.mock.calls.map(([text]) => text)).toEqual([
+      ...ordered.map((entry) => entry.text),
+      item.text,
+    ]);
+    expect(withheld).toHaveBeenCalledExactlyOnceWith(spent, "failed");
+    expect(peekSystemEvents(sessionKey)).toEqual([]);
+  },
+);
+
+function storedCompletion(text: string) {
+  return enqueueBatchedSessionEventForHost(text, {
+    agentId: "main",
+    sessionKey,
+    source: "exec",
+    execResultStored: true,
+    sourceTurnId: `exec:${text}`,
+    expectedTarget: target,
+  });
+}
+
+test("keeps both results when a poll acknowledges the first during storage", async () => {
+  prepareBatch();
+  const stored = createDeferredCore();
+  using fold = vi.spyOn(owedStore, "fold").mockReturnValue(stored.promise);
+  const first = storedCompletion("first");
+  const second = storedCompletion("second");
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(fold).toHaveBeenCalledTimes(1);
+  stored.resolve(undefined);
+  expect(first.cancel()).toBe(false);
+  expect(peekSystemEvents(sessionKey)).toEqual(["first", "second"]);
+  await expect(second.settled).resolves.toMatchObject({ status: "completed" });
+  expect(mocks.enqueue).toHaveBeenCalledExactlyOnceWith("first\nsecond", expect.anything());
+  expect(peekSystemEvents(sessionKey)).toHaveLength(0);
+});
+
+test.each([
+  { removeFirst: false, pollSecond: false },
+  { removeFirst: false, pollSecond: true },
+  { removeFirst: true, pollSecond: false },
+  { removeFirst: true, pollSecond: true },
+])(
+  "settles the shared retry after one acknowledgement, removeFirst=$removeFirst pollSecond=$pollSecond",
+  async ({ removeFirst, pollSecond }) => {
+    prepareBatch();
+    const stored = createDeferredCore();
+    using fold = vi.spyOn(owedStore, "fold").mockReturnValue(stored.promise);
+    const second = { ...item, id: "exec:second", text: "second result" };
+    const combined = { ...item, text: `${item.text}\n${second.text}` };
+    using read = vi
+      .spyOn(owedStore, "readPendingOwed")
+      .mockImplementation(async (entry) =>
+        entry.id === item.id && mocks.enqueue.mock.calls.length < 2 ? combined : undefined,
+      );
+    using withheld = vi.spyOn(owedStore, "withhold").mockResolvedValue(undefined);
+    const assertSecond = vi.fn();
+    const resolveSecond = vi.fn(() => undefined);
+    const head = { ...target, toolsAllow: ["read", "write"] };
+    const sibling = { ...target, toolsAllow: ["read"], assertCurrent: assertSecond };
+    bindGatewayContextResolver(head, () => undefined);
+    bindGatewayContextResolver(sibling, resolveSecond);
+    let shared: SessionEventOptions["expectedTarget"];
+    mocks.enqueue.mockImplementationOnce((_text: string, options: SessionEventOptions) => {
+      shared = options.expectedTarget;
+      assertSecond.mockClear();
+      throw new Error("refused before admission");
+    });
+    const remove = new Map<string, () => boolean>();
+    const completed = vi.fn();
+    let polled = false;
+    const wakes = [item, second].map((entry) =>
+      wakeOwedExec(
+        entry,
+        { expectedTarget: entry === item ? head : sibling },
+        (cancel) => {
+          if (polled && entry === item) {
+            cancel();
+          } else {
+            remove.set(entry.id, cancel);
+          }
+        },
+        1,
+        () => completed(entry.id),
+      ).finally(() => remove.delete(entry.id)),
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fold).toHaveBeenCalledTimes(1);
+    stored.resolve(undefined);
+    if (removeFirst) {
+      const first = peekSystemEventEntries(sessionKey).slice(0, 1);
+      expect(consumeSelectedSystemEventEntries(sessionKey, first)).toHaveLength(1);
+    } else {
+      polled = true;
+      expect(remove.get(item.id)?.()).toBe(false);
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledWith(item);
+    expect(peekSystemEvents(sessionKey)).toEqual([combined.text]);
+    if (pollSecond) {
+      expect(remove.get(second.id)?.()).toBe(true);
+    }
+    await vi.advanceTimersByTimeAsync(1_000);
+    await Promise.all(wakes);
+    expect(remove.size).toBe(0);
+    expect(peekSystemEvents(sessionKey)).toHaveLength(0);
+    if (pollSecond) {
+      expect(mocks.enqueue).toHaveBeenCalledTimes(1);
+      expect(withheld).toHaveBeenCalledExactlyOnceWith(combined, "user-stop");
+      expect(completed).not.toHaveBeenCalled();
+    } else {
+      expect(mocks.enqueue).toHaveBeenCalledTimes(2);
+      const retry: SessionEventOptions = mocks.enqueue.mock.calls[1]![1];
+      expect(mocks.enqueue.mock.calls[1]?.[0]).toBe(combined.text);
+      expect(retry.expectedTarget).toBe(shared);
+      expect(retry.expectedTarget?.toolsAllow).toEqual(["read"]);
+      expect(assertSecond).toHaveBeenCalled();
+      getGatewayContextResolver(retry.expectedTarget!)?.();
+      expect(resolveSecond).toHaveBeenCalled();
+      expect(withheld).not.toHaveBeenCalled();
+      expect(completed).toHaveBeenCalledWith(item.id);
+      expect(completed).toHaveBeenCalledWith(second.id);
+    }
+  },
+);
+
+test.each([false, true])(
+  "protects a shared turn with no retries left, removeBeforeHandoff=%s",
+  async (removeBeforeHandoff) => {
+    prepareBatch();
+    const stored = createDeferredCore();
+    using fold = vi.spyOn(owedStore, "fold").mockReturnValue(stored.promise);
+    using read = vi.spyOn(owedStore, "readPendingOwed").mockResolvedValue(undefined);
+    const second = { ...item, id: "exec:second", text: "second result" };
+    const aborted = vi.fn();
+    const completed = vi.fn();
+    let pollFirst: (() => boolean) | undefined;
+    const wakes = [item, second].map((entry) =>
+      wakeOwedExec(
+        entry,
+        { expectedTarget: target },
+        (cancel) => {
+          if (entry === item) {
+            pollFirst = cancel;
+          }
+        },
+        0,
+        completed,
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fold).toHaveBeenCalledTimes(1);
+    const first = peekSystemEventEntries(sessionKey).slice(0, 1);
+    if (removeBeforeHandoff) {
+      expect(consumeSelectedSystemEventEntries(sessionKey, first)).toHaveLength(1);
+    } else {
+      expect(pollFirst?.()).toBe(false);
+    }
+    mocks.enqueue.mockImplementationOnce((_text: string, options: SessionEventOptions) => {
+      const owner = claimSystemEventTurn(sessionKey, options.occurrences ?? [], aborted, "main");
+      if (!owner) {
+        throw new Error("missing shared occurrence");
+      }
+      consumeSelectedSystemEventEntries(sessionKey, first);
+      owner.start();
+      return {
+        id: "turn",
+        cancel: owner.cancel,
+        accepted: Promise.resolve({ ok: true }),
+        settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: true }),
+      };
+    });
+    stored.resolve(undefined);
+    await Promise.all(wakes);
+    expect(aborted).not.toHaveBeenCalled();
+    expect(mocks.enqueue).toHaveBeenCalledExactlyOnceWith(
+      `${item.text}\n${second.text}`,
+      expect.anything(),
+    );
+    expect(completed).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(peekSystemEvents(sessionKey)).toHaveLength(0);
+  },
+);
+
+test("releases the lane when every stored result is acknowledged", async () => {
+  prepareBatch();
+  const stored = createDeferredCore();
+  using fold = vi.spyOn(owedStore, "fold").mockReturnValue(stored.promise);
+  const first = storedCompletion("first");
+  const second = storedCompletion("second");
+  const later = completion("later");
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(fold).toHaveBeenCalledTimes(1);
+  expect(first.cancel()).toBe(false);
+  expect(first.cancel()).toBe(false);
+  expect(second.cancel()).toBe(true);
+  stored.resolve(undefined);
+  await expect(first.settled).resolves.toMatchObject({ status: "cancelled" });
+  await expect(second.settled).resolves.toMatchObject({ status: "cancelled" });
+  await expect(later.settled).resolves.toMatchObject({ status: "completed" });
+  expect(mocks.enqueue).toHaveBeenCalledExactlyOnceWith("later", expect.anything());
+});
+
+test("honors individual acknowledgements if combining stored results fails", async () => {
+  prepareBatch();
+  const stored = createDeferredCore();
+  using fold = vi.spyOn(owedStore, "fold").mockReturnValue(stored.promise);
+  const first = storedCompletion("first");
+  const second = storedCompletion("second");
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(fold).toHaveBeenCalledTimes(1);
+  expect(second.cancel()).toBe(false);
+  stored.reject(new Error("storage refused"));
+  await expect(first.settled).resolves.toMatchObject({ status: "failed", executionStarted: false });
+  await expect(second.settled).resolves.toMatchObject({ status: "cancelled" });
+  expect(mocks.enqueue).not.toHaveBeenCalled();
+  expect(peekSystemEvents(sessionKey)).toHaveLength(0);
 });
 
 test("coalesces close completions and keeps waking a long task without a human message", async () => {
