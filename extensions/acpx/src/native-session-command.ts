@@ -4,11 +4,11 @@ import type {
   PluginCommandContext,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { getSessionEntryAsync } from "openclaw/plugin-sdk/session-store-runtime";
+import { resolveUserPath } from "openclaw/plugin-sdk/state-paths";
 import {
   escapeChatDisplayText,
   sanitizeChatDisplayText,
 } from "openclaw/plugin-sdk/string-normalization-runtime";
-import { resolveUserPath } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { OpenClawPluginApi } from "../runtime-api.js";
 import type { AcpNativeSessionChat, createAcpNativeSessionControls } from "./harness.js";
 
