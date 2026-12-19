@@ -21,6 +21,7 @@ import { TemplateAddMutationError } from "./add.js";
 import { withResolvedClawHubSource, type PrefetchedClawHubSource } from "./clawhub-source.js";
 import { readTemplateSetupDeclarations, type TemplateSetupReport } from "./conversation.js";
 import {
+  resumeTemplateCheckpoint,
   templateInitializationCheckpoints,
   type AdmittedTemplateAgent,
 } from "./gateway-add-continuation.js";
@@ -39,14 +40,8 @@ type VerifiedTemplateSource = Extract<TemplateReadResult, { ok: true }>;
 type TemplateAgentConfig = TemplateAddPlan["agent"]["config"];
 
 const MANIFEST_FILE = "CLAW.md";
-/** The agent reads its manifest and finishes setup in its own conversation. */
 const SETUP_TOOLS = ["read", "automations", "plugins", "message"];
 
-/**
- * The planner freezes declared profiles into full + allow. Extend that bounded
- * policy, or extend the inherited profile additively when no allowlist exists.
- * Global allow/deny and the Template's explicit denies still intersect these grants.
- */
 function allowSetupTools(
   tools: TemplateAgentConfig["tools"],
   inheritedTools: OpenClawConfig["tools"],
@@ -75,7 +70,6 @@ function withoutAgent(config: OpenClawConfig, agentId: string): OpenClawConfig {
   return { ...config, agents: { ...config.agents, entries } };
 }
 
-/** The installer settled with the agent kept; its own result already says why. */
 class KeptTemplateAgentError extends Error {
   constructor(readonly failure: { code: string; message: string }) {
     super(failure.message);
@@ -83,11 +77,6 @@ class KeptTemplateAgentError extends Error {
   }
 }
 
-/**
- * The id chat-based Add admits. A taken preferred id yields the next unused one,
- * unless it is this release's own unfinished Add, which the request resumes. Two
- * concurrent Adds of one Template may pick the same id; creation refuses the second.
- */
 export async function selectChatTemplateAgentId(
   admissionContext: Promise<
     { ok: true; value: GatewayTemplateAddPlanningContext } | { ok: false; error: unknown }
@@ -122,15 +111,6 @@ export async function selectChatTemplateAgentId(
   return candidate;
 }
 
-/**
- * Chat-based Add: turn an admitted agent into the Template's agent in code, then
- * hand what is left to that agent's first turn. There is no reviewed plan, so
- * nothing here asks: clean skills and bundled plugins install, and anything that
- * would need a decision is reported instead. Plugins the Template references on
- * ClawHub and its automations are left to the conversation.
- *
- * Throws only when no agent or chat remains. Every kept state is a result.
- */
 export async function createTemplateAgentFromChat(
   input: ChatTemplateAddInput,
   admitted: AdmittedTemplateAgent | undefined,
@@ -166,16 +146,10 @@ export async function createTemplateAgentFromChat(
   };
   const agentLease = { scope: "core:agent-deletion", key: agentId, leaseMs: 60_000, waitMs: 5_000 };
 
-  const configure = async (
+  const buildPlan = async (
     source: VerifiedTemplateSource,
-    lease: OpenClawStateAsyncLeaseContext,
-  ): Promise<StatelessTemplateAddOptions> => {
-    const assertCurrent = () => {
-      input.assertCurrent();
-      lease.assertCurrent();
-    };
-    // Only the agent and its files decide whether creation proceeds, and only they
-    // are bound into the retry checkpoint. Dependencies are planned once it exists.
+    assertCurrent: () => void,
+  ): Promise<TemplateAddPlan> => {
     const planningContext = await input.getPlanningContext();
     const { config } = planningContext;
     const planned = await buildGatewayTemplateAddPlan(
@@ -201,7 +175,7 @@ export async function createTemplateAgentFromChat(
         `${MANIFEST_FILE} is reserved for the unchanged Template manifest in chat-based Add.`,
       );
     }
-    const plan: TemplateAddPlan = {
+    return {
       ...planned,
       agent: {
         ...planned.agent,
@@ -211,8 +185,6 @@ export async function createTemplateAgentFromChat(
         },
       },
       actions: [
-        // The planner turns a legacy heartbeat declaration and its HEARTBEAT.md into an
-        // automation. Creation makes none, so that retired file is not written either.
         ...planned.actions.filter((action) => action.kind !== "cronJob"),
         {
           kind: "workspaceFile",
@@ -227,6 +199,20 @@ export async function createTemplateAgentFromChat(
         },
       ],
     };
+  };
+  const configure = async (
+    source: VerifiedTemplateSource,
+    lease: OpenClawStateAsyncLeaseContext,
+  ): Promise<StatelessTemplateAddOptions> => {
+    const assertCurrent = () => {
+      input.assertCurrent();
+      lease.assertCurrent();
+    };
+    const plan = await buildPlan(source, assertCurrent);
+    const checkpoint = await resumeTemplateCheckpoint(admitted, plan, input.stateDir, (original) =>
+      buildPlan(original, assertCurrent),
+    );
+    assertCurrent();
     const options: StatelessTemplateAddOptions = {
       stateMode: "worker",
       assertCurrent,
@@ -241,8 +227,7 @@ export async function createTemplateAgentFromChat(
       admittedAgent: {
         config: admitted.config,
         workspaceIdentity: admitted.workspaceIdentity,
-        preparing: admitted.preparing,
-        ...(admitted.configured ? { phase: "configured" as const, ...admitted.configured } : {}),
+        ...checkpoint,
         assertCurrent: async () => {
           input.assertCurrent();
           await admitted.chat.assertCurrent?.();
@@ -251,9 +236,7 @@ export async function createTemplateAgentFromChat(
       },
       ...templateInitializationCheckpoints(admitted, input.source),
       ...(input.waitForAgentRuntime ? { waitForAgentRuntime: input.waitForAgentRuntime } : {}),
-      // Finalize only workspace preparation; dependency setup continues alongside the opening.
       ...(input.configWriteOptions ? { configWriteOptions: input.configWriteOptions } : {}),
-      // No digest was reviewed in this path; the installer only requires its own plan's.
       consentPlanIntegrity: plan.planIntegrity,
     };
     const core = await applyTemplateAddPlanStateless(plan, options);
@@ -307,7 +290,6 @@ export async function createTemplateAgentFromChat(
                 await admitted.chat.complete?.({
                   source: input.source,
                   requiredAutomationIds: source.manifest.automations.map(({ id }) => id),
-                  // The first turn acts on these; handing them over saves it a manifest read.
                   ...(declared ? { declared } : {}),
                   ...(admitted.deviceTimeZone ? { deviceTimeZone: admitted.deviceTimeZone } : {}),
                   report,
@@ -333,8 +315,6 @@ export async function createTemplateAgentFromChat(
           : `${coerceErrorMessage(error)} The ordinary agent and conversation were kept; do not add another copy.`,
       });
     } else {
-      // Nothing of the Template was kept: remove this request's own agent, then its
-      // pending chat and empty workspace. A directory that is no longer empty is not ours.
       try {
         await withOpenClawStateLeaseAsync(
           {

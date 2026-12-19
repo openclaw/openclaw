@@ -36,7 +36,6 @@ import {
 import type { WorkerTunnelHandle, WorkerTunnelManager } from "./tunnel.js";
 import { boundedWorkerError as boundedError } from "./worker-error.js";
 
-// Keep the persisted discriminated record named instead of expanding it in every service method.
 type WorkerEnvironmentProjection = WorkerEnvironmentRecord & {
   startStatus?: WorkerEnvironmentStartStatus;
   inference?: "worker";
@@ -52,15 +51,14 @@ type WorkerEnvironmentProjection = WorkerEnvironmentRecord & {
 };
 
 const TUNNEL_START_TIMEOUT_MS = 3 * 60_000;
-// Allow one normal 30-second node command to settle, then one native close command.
 const COMPUTER_CLEANUP_TIMEOUT_MS = 2 * 30_000;
 
 export type WorkerEnvironmentNodeTunnel = Pick<
   NodeWorkerTunnelManager,
   "status" | "start" | "stop" | "stopAll" | "beginClose" | "observeProcesses"
->;
+> &
+  Partial<Pick<NodeWorkerTunnelManager, "openSandboxProcess">>;
 
-/** Lease teardown joins every transport sharing that environment owner. */
 export function createWorkerEnvironmentTransportLifecycle(options: {
   store: Pick<WorkerEnvironmentStore, "get">;
   tunnelManager?: WorkerTunnelManager;
@@ -96,8 +94,6 @@ export function createWorkerEnvironmentTransportLifecycle(options: {
     } catch (error) {
       const record = options.store.get(environmentId);
       const providerOwnsMachine = record?.sharedHost === false && record.nodeDeviceId !== null;
-      // A teardown reason does not establish host isolation. Shared or unknown
-      // hosts still need cleanup acknowledgement before their worker can retire.
       if (reason === undefined || !providerOwnsMachine) {
         throw error;
       }
@@ -282,7 +278,6 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
       provider,
       record.leaseId,
     )(record.sshEndpoint.keyRef, {
-      // Direct lookup has no tunnel; its service and exact lease own the invocation.
       assertCurrent: () => {
         if (options.isStopping()) {
           throw serviceError("invalid_state", "Worker environment service is stopping");
@@ -298,7 +293,6 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
       admittedIntent?: WorkerProviderPreparedIntent;
     },
   ) => {
-    // Repository admission belongs to this host owner, not the node transport payload.
     const { readNativeCredential, retainCredentialCleanup, admittedIntent, ...binding } = request;
     const bind = options.bindPreparedWorkspace;
     const assertCurrent = () => {
@@ -331,8 +325,6 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
       if (!options.projectNamespace) {
         throw new Error("Prepared repository namespace is unavailable");
       }
-      // A live dispatch already admitted this user's source before claiming capacity.
-      // Recovery has no live intent and must admit the persisted source anew.
       admittedRepository = admittedIntent
         ? options.getPreparedRepositorySource?.(record.profileId, admittedIntent)
         : undefined;
@@ -392,8 +384,6 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
     if (!tunnels && !nodeTunnels) {
       throw serviceError("invalid_state", "Worker tunnel runtime is unavailable");
     }
-    // Prepare process-stable metadata outside the lock, then validate the durable
-    // owner once. Credential revocation may happen while this await is pending.
     let currentBundle: ExpectedWorkerBuild;
     try {
       currentBundle = await options.prepareCurrentBundle();
@@ -470,8 +460,6 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
         throw serviceError("invalid_state", "Worker SSH tunnel runtime is unavailable");
       }
       const provider = providerFor(record.providerId);
-      // Workspace ownership is registered synchronously by the manager. Release the durable-state
-      // lock while SSH identity material is prepared so drain/destroy can fence initialization.
       return {
         startup: tunnels.start({
           ...request,
@@ -495,9 +483,6 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
       if (error !== timeoutError) {
         throw error;
       }
-      // Stop can itself block on an unkillable transport child; detach it (rejection observed,
-      // entry stays manager-tracked) so the deadline error is returned on time. Epoch-fenced
-      // so a stale timed-out attempt can never tear down a newer owner's tunnel.
       void stopStartup().catch(() => undefined);
       throw timeoutError;
     }
@@ -529,8 +514,6 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
     const prepared = await withLock(request.environmentId, async () => {
       assertPolicy();
       const { record, desktop, leaseId } = requireDesktopRecord(request.environmentId);
-      // Node observation remains usable without its provisioning plugin. Missing
-      // optional permission disables resizing, not the established transport.
       const canResize =
         options.resolveProvider(record.providerId)?.allowsDesktopResize === true &&
         desktop.allowsResize !== false;
@@ -602,7 +585,6 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
     const { startup, launchEpoch } = await withLock(request.environmentId, async () => {
       const { app, record, leaseId } = requireLaunchable();
       const transport = desktopTransport(record, leaseId);
-      // Queued launches need current request authority; admitted launches may finish.
       authorize?.();
       return {
         launchEpoch: record.ownerEpoch,
@@ -632,8 +614,6 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
           "desktop app launch is not supported on Windows gateway hosts",
         );
       }
-      // A teardown aborts the SSH child before mutating the durable row. Wait for the
-      // environment lock, then report the authoritative lifecycle state instead of a launch error.
       await withLock(request.environmentId, assertLaunchOwner);
       throw serviceError(
         "launcher_failure",
@@ -670,7 +650,6 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
     if (!enabled) {
       desktopPolicy.abort();
       materializeErrorStack(desktopPolicy.signal.reason);
-      // The registry also owns host and paired-node desktops; stop only worker sources.
       await joinWorkerTunnelStops([
         ...store.list().map((record) => tunnels?.desktop.stop(record.environmentId)),
         nodeDesktop?.stopAll(),
@@ -704,13 +683,16 @@ export function createWorkerEnvironmentAccess(options: WorkerEnvironmentAccessOp
     reconcileDesktopPolicy,
     resolveSshIdentity,
     startTunnel,
-    stopAllTunnels: () =>
-      joinWorkerTunnelStops([tunnels?.stopAll(), nodeTunnels?.stopAll(), nodeDesktop?.stopAll()]),
+    stopAllTunnels: (retryPendingAfter?: Promise<void>) =>
+      joinWorkerTunnelStops([
+        tunnels?.stopAll(),
+        nodeTunnels?.stopAll(retryPendingAfter),
+        nodeDesktop?.stopAll(),
+      ]),
     stopTunnel,
   };
 }
 
-/** Owns build-qualified process observation for one environment-service lifetime. */
 export function createWorkerEnvironmentProcessObservation(options: {
   store: Pick<WorkerEnvironmentStore, "get">;
   prepareCurrentBundle: () => Promise<ExpectedWorkerBuild>;
@@ -718,7 +700,6 @@ export function createWorkerEnvironmentProcessObservation(options: {
   getNodeTunnel: () => Pick<WorkerEnvironmentNodeTunnel, "observeProcesses"> | undefined;
   trackOperation: <T>(operation: Promise<T>) => Promise<T>;
 }) {
-  // The bundle producer owns its immutable artifact; panel refreshes only reuse its identity.
   const prepareBuild = createLazyPromise(options.prepareCurrentBundle);
   return async (
     input: Omit<NodeWorkerProcessInput, "gatewayNamespace" | "expectedBundleHash">,
@@ -730,7 +711,6 @@ export function createWorkerEnvironmentProcessObservation(options: {
     assertCurrent();
     const record = options.store.get(input.environmentId);
     const nodeTunnel = options.getNodeTunnel();
-    // An older retained worker must not receive an unknown input that would terminate its turn.
     if (
       options.isStopping() ||
       !record?.bootstrapReceipt ||

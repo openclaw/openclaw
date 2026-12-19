@@ -8,9 +8,9 @@ read_when:
 ---
 
 The external `@openclaw/copilot` plugin runs embedded subscription Copilot
-agent turns through the GitHub Copilot CLI (`@github/copilot-sdk`) instead of
+agent turns through the GitHub Copilot CLI (`@microsoft/copilot-sdk`) instead of
 OpenClaw's built-in harness. The Copilot CLI session owns the low-level
-agent loop: native tool execution, native compaction (`infiniteSessions`), and
+agent loop: native tool execution, native compaction (`state.infiniteSessions`), and
 CLI-managed thread state under `copilotHome`. OpenClaw still owns chat
 channels, session files, model selection, dynamic tools (bridged), approvals,
 media delivery, the visible chat transcript, `/btw` side questions (see
@@ -52,8 +52,8 @@ tiers are excluded from discovery; account policy still applies to each request.
 ## Install
 
 The Copilot runtime ships as an external plugin so the core `openclaw`
-package does not carry `@github/copilot-sdk` or its platform-specific
-`@github/copilot-sdk-<platform>-<arch>` runtime package. Keep optional
+package does not carry `@microsoft/copilot-sdk` or its platform-specific
+`@microsoft/copilot-sdk-<platform>-<arch>` runtime package. Keep optional
 dependencies enabled during installation so the native runtime is included.
 Install it only for agents that opt into this runtime:
 
@@ -69,7 +69,7 @@ GitHub Copilot provider and never installs this plugin.
 
 The runtime resolves the SDK in this order:
 
-1. `import("@github/copilot-sdk")` from the installed `@openclaw/copilot`
+1. `import("@microsoft/copilot-sdk")` from the installed `@openclaw/copilot`
    package.
 2. The fallback dir `~/.openclaw/npm-runtime/copilot/` (legacy on-demand
    install target).
@@ -160,10 +160,10 @@ Studio, or LAN model servers.
 
 ## BYOK
 
-Copilot BYOK uses the SDK's session-level custom provider contract. OpenClaw
-passes the resolved model endpoint, API key, bearer-token mode, headers, model
-id, and context/output limits; provider transport logic stays in the SDK, not
-core.
+OpenClaw registers the prepared endpoint and credentials in the Copilot SDK's
+`inference.providers`. It sets the wire model and token limits in
+`inference.models`. The SDK uses a provider-qualified model ID for these
+requests. Keep your OpenClaw provider and model IDs unchanged.
 
 ```json5
 {
@@ -246,15 +246,15 @@ false skips without leaking into unrelated suites.
 The harness reads config from per-attempt input (`runCopilotAttempt({...})`)
 plus a small set of env defaults inside `extensions/copilot/src/`:
 
-| Field                    | Purpose                                                                                                                                                                                                                                                                                         |
-| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `copilotHome`            | Per-agent CLI state directory (defaults above).                                                                                                                                                                                                                                                 |
-| `model`                  | String or `{ provider, id, api?, baseUrl?, headers?, authHeader? }`. Omit to use the agent's normal model selection; the harness verifies the resolved provider is supported.                                                                                                                   |
-| `reasoningEffort`        | `"low" \| "medium" \| "high" \| "xhigh"`. Maps from OpenClaw's `ThinkLevel` / `ReasoningLevel` resolution in `auto-reply/thinking.ts`.                                                                                                                                                          |
-| `infiniteSessionConfig`  | Optional override for the SDK `infiniteSessions` block driven by `harness.compact`. Safe to leave as-is.                                                                                                                                                                                        |
-| `hooksConfig`            | Optional native Copilot SDK `SessionHooks` config for tool/MCP, user-prompt, session, and error callbacks. Separate from OpenClaw's portable lifecycle hooks.                                                                                                                                   |
-| `permissionPolicy`       | Optional override for the SDK's `onPermissionRequest` handler for built-in SDK tool kinds (`shell`, `write`, `read`, `url`, `mcp`, `memory`, `hook`). Defaults to `rejectAllPolicy` as a safety net; see [Permissions and ask_user](#permissions-and-ask_user) for why it never actually fires. |
-| `enableSessionTelemetry` | Optional SDK session telemetry flag.                                                                                                                                                                                                                                                            |
+| Field                    | Purpose                                                                                                                                                                                                                                           |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `copilotHome`            | Per-agent CLI state directory (defaults above).                                                                                                                                                                                                   |
+| `model`                  | String or `{ provider, id, api?, baseUrl?, headers?, authHeader? }`. Omit to use the agent's normal model selection; the harness verifies the resolved provider is supported.                                                                     |
+| `reasoningEffort`        | `"low" \| "medium" \| "high" \| "xhigh"`. Maps from OpenClaw's `ThinkLevel` / `ReasoningLevel` resolution in `auto-reply/thinking.ts`.                                                                                                            |
+| `infiniteSessionConfig`  | Optional override for the SDK `state.infiniteSessions` block driven by `harness.compact`. Safe to leave as-is.                                                                                                                                    |
+| `hooksConfig`            | Optional native Copilot SDK `SessionHooks` config for tool/MCP, user-prompt, session, and error callbacks. Separate from OpenClaw's portable lifecycle hooks.                                                                                     |
+| `permissionPolicy`       | Optional override for the SDK's `permissions.onRequest` handler for built-in SDK tool kinds (`shell`, `write`, `read`, `url`, `mcp`, `memory`, `hook`). Defaults to `rejectAllPolicy`. See [Permissions and ask_user](#permissions-and-ask_user). |
+| `enableSessionTelemetry` | Controls the SDK's `github.telemetryEnabled` flag.                                                                                                                                                                                                |
 
 OpenClaw plugin hooks need no Copilot-specific attempt configuration. The
 harness runs `before_prompt_build`, `llm_input`, `llm_output`, and `agent_end` through the
@@ -354,7 +354,7 @@ doctor contract:
 ## Permissions and ask_user
 
 Permission enforcement for bridged OpenClaw tools happens **inside the tool
-wrapper**, not via the SDK's `onPermissionRequest` callback. The same
+wrapper**, not via the SDK's `permissions.onRequest` callback. The same
 `wrapToolWithBeforeToolCallHook` that PI uses
 (`src/agents/agent-tools.before-tool-call.ts`) is applied by
 `createOpenClawCodingToolsAsync` to every coding tool: loop detection, trusted
@@ -368,7 +368,7 @@ Each SDK tool returned by the Copilot tool bridge is marked with:
   the same name (edit, read, write, bash, ...) so every tool call routes back
   to OpenClaw.
 - `skipPermission: true` — tells the SDK not to fire
-  `onPermissionRequest({kind: "custom-tool"})` before invoking the tool. The
+  `permissions.onRequest({kind: "custom-tool"})` before invoking the tool. The
   wrapped `execute()` already performs the richer OpenClaw policy check; an
   SDK-level prompt would either short-circuit OpenClaw's enforcement
   (allow-all) or block every tool call (reject-all) — neither matches PI
@@ -380,10 +380,9 @@ codex-app-server's own native approval kinds
 (`item/commandExecution/requestApproval`, `item/fileChange/requestApproval`,
 `item/permissions/requestApproval`) route through `plugin.approval.request`
 (`extensions/codex/src/app-server/approval-bridge.ts`). The Copilot SDK
-equivalent — `rejectAllPolicy` that denies any non-`custom-tool` kind
-that ever reaches `onPermissionRequest` — is the same safety net, and it
-never fires in practice because `overridesBuiltInTool: true` displaces every
-built-in.
+calls `permissions.onRequest` for requests outside the OpenClaw tool wrapper.
+The default policy rejects those requests. Isolated completions and settled
+turns always use that policy.
 
 The embedded, Codex, and Copilot harnesses share
 `buildEmbeddedAttemptToolRunContext` for originating client capabilities,
@@ -414,18 +413,17 @@ filtering, and catalog cleanup stay in the shared helper.
 For Copilot, `tools.toolSearch.mode: "directory"` uses structured `tools`
 semantics: discover with `tool_search` or `tool_describe`, then execute through
 `dispatch_action` with `id` and `args`. Hidden OpenClaw catalog names are not registered
-as SDK tool handlers and cannot be called directly. The pinned Copilot SDK
-1.0.13 supports native deferral of registered tool declarations through
-`Tool.defer`; that is a separate SDK catalog, not a resolver for omitted
-OpenClaw tools. OpenClaw keeps its compact bridge rather than registering every
-hidden schema with the SDK. The agent configuration is not rewritten, and the
-embedded harness retains its direct directory-name hydration.
+as SDK tool handlers and cannot be called directly. The Copilot SDK can defer
+loading a registered tool with `Tool.defer`. That setting only affects tools
+in the SDK catalog. OpenClaw keeps hidden schemas in its compact bridge,
+leaves the agent configuration intact, and preserves direct directory-name
+hydration in the embedded harness.
 
 ### Session-level GitHub token
 
 The Copilot SDK contract distinguishes the **client-level** GitHub token
-(`CopilotClientOptions.gitHubToken`, authenticates the CLI process itself)
-from the **session-level** token (`SessionConfig.gitHubToken`, determines
+(`CopilotClientOptions.github.token`, authenticates the CLI process itself)
+from the **session-level** token (`CreateSessionOptions.github.token`, determines
 content exclusion, model routing, and quota for that session; honored on
 both `createSession` and `resumeSession`). The harness resolves auth once via
 `resolveCopilotAuth` and sets both fields when the auth mode is `gitHubToken`
@@ -434,7 +432,7 @@ a configured `github-copilot` auth profile). When the resolved mode is
 `useLoggedInUser`, the session-level field is omitted so the SDK keeps
 deriving identity from the logged-in identity.
 
-`ask_user` uses `SessionConfig.onUserInputRequest`. The bridge registers SDK
+`ask_user` uses `CreateSessionOptions.interaction.onUserInputRequest`. The bridge registers SDK
 choices or option-less free-text prompts as gateway questions, accepts choice
 indexes or labels for fixed-choice requests, and accepts free-form answers
 when the SDK request allows them. Aborting the OpenClaw attempt cancels the

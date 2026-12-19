@@ -1,4 +1,3 @@
-// Real WebSocket coverage for failures returned before any agent runtime lifecycle exists.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -6,7 +5,6 @@ import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { git, initializeGitFixture } from "../agents/worktrees/git-fixture.test-support.js";
 import { buildKnownAgentRunFailureReplyPayload } from "../auto-reply/reply/agent-runner-failure-reply.js";
-import { clearConfigCache } from "../config/config.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry-replace.js";
 import * as gitExec from "../infra/git-exec.js";
@@ -42,11 +40,8 @@ afterEach(async () => {
   }
   dispatchInboundMessageMock.mockReset();
   testState.sessionStorePath = undefined;
-  clearConfigCache();
 });
 
-// Memory flush/preflight compaction failed during preparation: the runner returns
-// its failure payload without ever starting a runtime lifecycle.
 const failure = expectDefined(
   buildKnownAgentRunFailureReplyPayload({
     err: new Error("Preflight compaction required but failed: Aborted"),
@@ -76,7 +71,6 @@ test.each(["direct", "queued"] as const)(
         await dispatcher.waitForIdle();
         return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
       }
-      // The queued runner reports its rejected preparation through the batch completion.
       expect(replyOptions?.turnAdoptionLifecycle?.onDeferred?.()).toBe(true);
       await replyOptions?.userTurnTranscriptRecorder?.persistApproved();
       await replyOptions?.onQueuedFollowupReplyBatch?.({
@@ -99,7 +93,6 @@ test.each(["direct", "queued"] as const)(
           frame.payload?.runId === runId &&
           frame.payload?.state === "error",
       );
-      // Observe early rejection while the RPC settles; the await below still checks it.
       void terminal.catch(() => undefined);
       const started = await rpcReq(socket, "chat.send", {
         sessionKey: scope.sessionKey,
@@ -117,7 +110,6 @@ test.each(["direct", "queued"] as const)(
       await settled;
       socket.close();
     }
-    // A client that missed the live broadcast still sees what failed and the next step.
     const reader = await gateway.openWs();
     try {
       await connectOk(reader);

@@ -1,6 +1,6 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 
-const SENSITIVE_KEY_WHITELIST_SUFFIXES = [
+const TOKEN_COUNT_FIELDS = [
   "maxtokens",
   "maxoutputtokens",
   "maxinputtokens",
@@ -10,8 +10,14 @@ const SENSITIVE_KEY_WHITELIST_SUFFIXES = [
   "tokencount",
   "tokenlimit",
   "tokenbudget",
-  "passwordfile",
 ] as const;
+
+const SENSITIVE_KEY_WHITELIST_SUFFIXES = [...TOKEN_COUNT_FIELDS, "passwordfile"];
+
+export function isConfigTokenCountField(key: string): boolean {
+  const lowerKey = normalizeLowercaseStringOrEmpty(key);
+  return TOKEN_COUNT_FIELDS.some((field) => field === lowerKey);
+}
 
 const SENSITIVE_PATTERNS = [
   /token$/i,

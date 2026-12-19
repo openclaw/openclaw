@@ -35,7 +35,6 @@ import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-w
 import { loadIncognitoGatewaySessionEntryReadOnly } from "./session-utils-store.js";
 import type { GatewaySessionStoreTarget } from "./session-utils-store.types.js";
 
-/** Select and retain the agent's admission through creation, finalization, and rollback. */
 export async function withSessionCreateAdmission(
   params: CreateGatewaySessionParams,
   create: (
@@ -112,7 +111,6 @@ async function createAdmittedGatewaySession(
         return await create(params, agentId, generatedKey);
       } finally {
         const captured = captureSessionActorStorageOwner({ sessionActor: memory });
-        // Failed creation may outlive its caller's authority; only empty state is discarded.
         const entry = captured?.owner?.readSession(memory.actor.target.sessionKey, {
           assertCurrent() {},
           authorize() {},
@@ -146,7 +144,6 @@ export async function validateSessionCreateIncognitoTarget(
       return invalidSessionRequest("incognito sessions are web-only");
     }
     const durableStorePath = resolveSessionStorePathCore(params.cfg.session?.store, { agentId });
-    // A legacy durable collision contains user data and must still block creation.
     const durableEntry = await withSessionEntriesFromStoresInWorker(
       [
         {
@@ -186,7 +183,6 @@ export async function readRequestedSessionCreateTarget(
     : undefined;
 }
 
-// The caller holds target lifecycle custody from this reread through commit and rollback.
 export async function readSessionCreateTarget(
   params: CreateGatewaySessionParams,
   target: GatewaySessionStoreTarget,
@@ -205,7 +201,6 @@ export async function readSessionCreateTarget(
     currentTargetEntry: InternalSessionEntry | undefined,
   ): Result<InternalSessionEntry | undefined, ErrorShape> => {
     assertCurrent();
-    // Lifecycle custody keeps this owner stable through naming and filesystem preparation.
     const existingOwnershipError = resolvePluginSessionOwnershipError({
       action: "adopt",
       entry: currentTargetEntry,
@@ -231,8 +226,6 @@ export async function readSessionCreateTarget(
             requestedNode !== currentTargetEntry.execNode ||
             (requestedExecCwd !== undefined && requestedExecCwd !== currentTargetEntry.execCwd)));
       if (changesFilesystemBinding) {
-        // The fence queues new work; it cannot move a checkout underneath an admitted turn.
-        // Preparation can allocate before returning, so reject before invoking it.
         if (currentTargetEntry.sessionId !== expectedSessionId) {
           return unavailableSessionRequest(
             `Session ${target.canonicalKey} changed before workspace preparation; retry.`,
@@ -317,7 +310,6 @@ export async function finalizeSessionCreateTarget(
   return finalized;
 }
 
-/** Persist a verified continuation without releasing this exact pending incarnation. */
 export async function checkpointSessionCreateTarget(
   target: Pick<CreatedGatewaySession, "key" | "storePath">,
   expectedEntry: InternalSessionEntry,

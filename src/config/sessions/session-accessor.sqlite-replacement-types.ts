@@ -47,6 +47,7 @@ export type SessionEntryReplacementCommit = {
     events: readonly TranscriptEvent[];
   };
   validationKeys: string[];
+  skipChangedExactRows?: true;
   replacements: SqliteSessionEntryReplacement[];
   checkPendingArchiveRecovery?: boolean;
   consumePendingReset?: boolean;

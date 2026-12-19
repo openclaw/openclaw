@@ -15,16 +15,12 @@ import { progressCardStore } from "../progress-card-store.js";
 import { gatewayHandlerRequest } from "../request-frame.test-support.js";
 import { sharingPolicyClient } from "../session-sharing.test-utils.js";
 import { progressCardHandlers } from "./progress-card.js";
-import { expectRpcResult } from "./rpc-response.test-support.js";
+import { expectRpcError, expectRpcResult } from "./rpc-response.test-support.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js";
 
 const defaultSessionKey = "agent:main:main";
 function expectError(respond: ReturnType<typeof vi.fn>, message: string, code = "INVALID_REQUEST") {
-  expect(respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({ message: expect.stringContaining(message), code }),
-  );
+  expectRpcError(respond, { message: expect.stringContaining(message), code });
 }
 function createHarness() {
   const config = { agents: { entries: { main: {}, work: {} } } };

@@ -9,10 +9,6 @@ import {
 } from "openclaw/plugin-sdk/runtime-doctor-migrations";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-// Disabled `channels.imessage.catchup` blocks are retired. Enabled blocks stay
-// as a compatibility contract: older configs that opted into replay still get
-// downtime recovery, while new/default installs use the always-on recovery
-// cursor plus stale-backlog fence.
 function isEnabledCatchup(value: unknown): boolean {
   return isRecord(value) && value.enabled === true;
 }
@@ -34,8 +30,6 @@ function imessageEntryHasRetiredCatchup(entry: unknown): boolean {
   );
 }
 
-// iMessage's nested streaming schema is delivery-only ({chunkMode, block}); it
-// has no preview mode, so only the delivery flat aliases are legal legacy input.
 const streamingAliasMigration = defineChannelAliasMigration({
   channelId: "imessage",
   streaming: { defaultMode: "partial", deliveryOnly: true },

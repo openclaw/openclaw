@@ -256,7 +256,6 @@ describe("snapshot write serialization and scheduling", () => {
       writeSnapshotFixture(store, sessionKey, value);
       const stringify = vi.spyOn(JSON, "stringify");
       await store.flush();
-      // One transcript serialization plus its small record envelope; no per-message remeasurement.
       expect(
         stringify.mock.calls.filter(([input]) => input !== null && typeof input === "object"),
       ).toHaveLength(2);

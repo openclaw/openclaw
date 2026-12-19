@@ -4,7 +4,10 @@ import type { AgentMessage, QueueMode } from "./types.js";
 export class PendingMessageQueue {
   private messages: AgentMessage[] = [];
   onChange: (() => void) | undefined;
-  private readonly inputListeners = new Set<() => void>();
+  private readonly inputListeners = new Set<
+    (message: AgentMessage, timing?: "after-tool") => void
+  >();
+  private readonly afterTool = new WeakSet<AgentMessage>();
   private readonly submitted = new Set<AgentMessage>();
   private inFlight: AgentMessage[] = [];
   private cancelled = new WeakSet<AgentMessage>();
@@ -18,16 +21,22 @@ export class PendingMessageQueue {
     this.admit(message)();
   }
 
-  admit(message: AgentMessage): () => void {
+  admit(message: AgentMessage, timing?: "after-tool"): () => void {
     this.messages.push(message);
+    if (timing === "after-tool") {
+      this.afterTool.add(message);
+    } else {
+      this.afterTool.delete(message);
+    }
     return () => {
       const errors: unknown[] = [];
-      const listeners = this.onChange
-        ? [this.onChange, ...this.inputListeners]
-        : [...this.inputListeners];
+      const listeners =
+        !timing && this.onChange
+          ? [this.onChange, ...this.inputListeners]
+          : [...this.inputListeners];
       for (const listener of listeners) {
         try {
-          listener();
+          listener(message, timing);
         } catch (error) {
           errors.push(error);
         }
@@ -41,7 +50,7 @@ export class PendingMessageQueue {
     };
   }
 
-  subscribe(listener: () => void): () => void {
+  subscribe(listener: (message: AgentMessage, timing?: "after-tool") => void): () => void {
     this.inputListeners.add(listener);
     return () => {
       this.inputListeners.delete(listener);
@@ -52,7 +61,9 @@ export class PendingMessageQueue {
     const messages = (this.inFlight.length > 0 ? this.inFlight : this.messages).filter(
       (message) => !isOpenClawSystemUpdateMessage(message),
     );
-    return messages.slice(0, this.mode === "all" ? undefined : 1);
+    const boundary = messages.findIndex((message) => this.afterTool.has(message));
+    const end = boundary < 0 ? messages.length : boundary;
+    return messages.slice(0, this.mode === "all" ? end : Math.min(1, end));
   }
 
   reserve(messages: readonly AgentMessage[]): () => void {

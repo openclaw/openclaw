@@ -24,71 +24,175 @@ import {
   runGit,
   WORKTREE_CHECKOUT_TIMEOUT_MS,
 } from "./git.js";
-import { canonicalPathKey, retiredCheckoutName } from "./orphan-paths.js";
-import { WorktreeBranchMovedError } from "./removal-errors.js";
+import {
+  canonicalPathKey,
+  defaultWorktreeRootKey,
+  retiredCheckoutName,
+  worktreePathKey,
+} from "./orphan-paths.js";
+import {
+  RetiredCheckoutInUseError,
+  RetiredCheckoutPressureError,
+  WorktreeBranchMovedError,
+} from "./removal-errors.js";
+import {
+  RETIRED_CHECKOUT_COMPLETE_WITH_PRESSURE,
+  RETIRED_CHECKOUT_IN_USE,
+  RETIRED_CHECKOUT_PRESSURE,
+  RETIRED_CHECKOUT_YIELD,
+  type RetiredCheckoutBacklog,
+} from "./retired-worktree-cleanup-contract.js";
+import { BTRFS_SUPER_MAGIC } from "./retired-worktree-process-use.js";
 import type { ExactStateRetirement } from "./snapshot-exact-state-contract.js";
 import type { ExactStateSnapshot } from "./snapshot-exact-state.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 type GitOptions = Parameters<typeof runGit>[2];
 const log = createSubsystemLogger("agents/worktrees");
+const PRESSURED_SUBVOLUME_INTERVAL_MS = 8_000;
 let checkoutDeletion = Promise.resolve();
 const deletingCheckouts = new Set<string>();
 
 export function isRetiredCheckoutDeletionPending(directory: string): boolean {
-  return deletingCheckouts.has(path.resolve(directory));
+  return deletingCheckouts.has(worktreePathKey(directory));
 }
 
-/** One serialized deletion owner for retired checkouts and orphan recovery. */
+function runRetiredCheckoutWorker(
+  directory: string,
+  mode: "resume" | "backlog" | "preflight" | undefined,
+  signal?: AbortSignal,
+) {
+  const argv = [
+    process.execPath,
+    ...resolveRuntimeWorkerArgv(
+      resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.retiredWorktreeCleanup),
+    ),
+    directory,
+    ...(mode ? [mode] : []),
+  ];
+  return runOutsideCommandProcessScope(() =>
+    withChildProcessOperation("worktree.cleanup", () =>
+      runCommandWithTimeout(process.platform === "win32" ? argv : ["nice", "-n", "10", ...argv], {
+        timeoutMs:
+          mode === "backlog"
+            ? 5_000
+            : mode === "preflight"
+              ? WORKTREE_CHECKOUT_TIMEOUT_MS
+              : 30 * 60_000,
+        killProcessTree: true,
+        signal,
+      }),
+    ),
+  );
+}
+
+export async function readRetiredCheckoutBacklog(
+  root: string,
+  signal?: AbortSignal,
+): Promise<RetiredCheckoutBacklog | undefined> {
+  try {
+    await fs.access(root);
+    const result = await runRetiredCheckoutWorker(root, "backlog", signal);
+    if (result.termination === "exit" && result.code === 0) {
+      const backlog: RetiredCheckoutBacklog = JSON.parse(result.stdout);
+      return backlog;
+    }
+  } catch {
+    signal?.throwIfAborted();
+  }
+  return undefined;
+}
+
 export async function deleteRetiredCheckout(
   directory: string,
-  onMarkerRemoved?: () => void,
+  {
+    onQueued,
+    beforePass,
+    env = process.env,
+  }: {
+    onQueued?: () => void;
+    beforePass?: () => void | Promise<void>;
+    env?: NodeJS.ProcessEnv;
+  } = {},
 ): Promise<void> {
   const retired = path.resolve(directory);
-  deletingCheckouts.add(retired);
+  const marker = path.join(retired, ".git");
+  const key = worktreePathKey(retired);
+  deletingCheckouts.add(key);
   try {
-    await fs.unlink(path.join(retired, ".git")).catch(missingPathOrThrow);
-    onMarkerRemoved?.();
-    const argv = [
-      process.execPath,
-      ...resolveRuntimeWorkerArgv(
-        resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.retiredWorktreeCleanup),
-      ),
-      retired,
-    ];
-    let complete = false;
-    let firstPass = true;
-    while (!complete) {
+    if (process.platform === "linux" && (await fs.lstat(marker).catch(missingPathOrThrow))) {
+      await beforePass?.();
+      const preflight = await runRetiredCheckoutWorker(retired, "preflight");
+      if (preflight.termination !== "exit" || preflight.code !== 0) {
+        const reason = preflight.stderr.trim() || "Cannot verify that the retired checkout is idle";
+        if (preflight.termination === "exit" && preflight.code === RETIRED_CHECKOUT_IN_USE) {
+          throw new RetiredCheckoutInUseError(reason);
+        }
+        throw new Error(reason);
+      }
+    }
+    const defaultRoot = await defaultWorktreeRootKey(env).catch(() => undefined);
+    if (path.dirname(path.dirname(key)) === defaultRoot) {
+      await fs.unlink(marker).catch(missingPathOrThrow);
+    }
+    onQueued?.();
+    let mode: "resume" | undefined;
+    for (;;) {
       const pass = checkoutDeletion.then(async () => {
-        const args = firstPass ? argv : [...argv, "resume"];
-        firstPass = false;
-        const deleted = await runOutsideCommandProcessScope(() =>
-          withChildProcessOperation("worktree.cleanup", () =>
-            runCommandWithTimeout(
-              process.platform === "win32" ? args : ["nice", "-n", "10", ...args],
-              { timeoutMs: 30 * 60_000, killProcessTree: true },
-            ),
-          ),
-        );
-        if (deleted.termination !== "exit" || (deleted.code !== 0 && deleted.code !== 75)) {
+        await beforePass?.();
+        const deleted = await runRetiredCheckoutWorker(retired, mode);
+        if (deleted.termination === "exit" && deleted.code === RETIRED_CHECKOUT_IN_USE) {
+          throw new RetiredCheckoutInUseError(
+            deleted.stderr.trim() || "Cannot verify that the retired checkout is idle",
+          );
+        }
+        const completeWithPressure = deleted.code === RETIRED_CHECKOUT_COMPLETE_WITH_PRESSURE;
+        if (
+          deleted.termination !== "exit" ||
+          (deleted.code !== 0 &&
+            !completeWithPressure &&
+            deleted.code !== RETIRED_CHECKOUT_YIELD &&
+            deleted.code !== RETIRED_CHECKOUT_PRESSURE)
+        ) {
           throw new Error(deleted.stderr || "Retired checkout deletion did not complete");
         }
-        if (deleted.code === 75) {
-          // Keep the whole deletion queue quiet for a commit interval, then let
-          // queued siblings run before continuing this tree's remaining files.
-          await pause(30_000);
+        if (completeWithPressure) {
+          await pause(PRESSURED_SUBVOLUME_INTERVAL_MS);
         }
-        return deleted.code === 0;
+        return deleted.code;
       });
       checkoutDeletion = pass.then(
         () => {},
         () => {},
       );
-      complete = await pass;
+      const outcome = await pass;
+      if (outcome === 0 || outcome === RETIRED_CHECKOUT_COMPLETE_WITH_PRESSURE) {
+        return;
+      }
+      if (outcome === RETIRED_CHECKOUT_PRESSURE) {
+        const reason = "Host I/O pressure paused recursive deletion";
+        if (!onQueued) {
+          throw new RetiredCheckoutPressureError(reason);
+        }
+        if (!mode) {
+          log.info(`Retired checkout deletion deferred at ${retired}: ${reason}`);
+        }
+        await pause(30_000);
+      }
+      mode = "resume";
     }
   } finally {
-    deletingCheckouts.delete(retired);
+    deletingCheckouts.delete(key);
   }
+}
+
+export async function isBtrfsSubvolume(directory: string): Promise<boolean> {
+  const stat = await fs.lstat(directory).catch(missingPathOrThrow);
+  return (
+    stat?.isDirectory() === true &&
+    stat.ino === 256 &&
+    (await fs.statfs(directory).catch(missingPathOrThrow))?.type === BTRFS_SUPER_MAGIC
+  );
 }
 
 function missingPathOrThrow(error: unknown): undefined {
@@ -150,7 +254,6 @@ export async function requireManagedWorktreeHead(
   return head;
 }
 
-/** Keep native branch deletion's ancestry and checked-out-elsewhere checks. */
 export async function prepareSnapshotBranchDeletion(
   record: ManagedWorktreeRecord,
   snapshotRef: string,
@@ -168,9 +271,6 @@ export async function prepareSnapshotBranchDeletion(
   const source = merges.code === 0 ? merges.stdout.split("\n")[0]! : snapshotRef;
   await requireGit(record.repoRoot, ["check-ref-format", source], options);
   const remote = `openclaw-removal-${randomUUID()}`;
-  // branch.merge is multi-valued; appending an upstream cannot replace it.
-  // A command-local fetch mapping resolves its first value to our snapshot.
-  // No fetch or config write occurs, and args[0] stays "branch" for ref admission.
   const config = [
     `branch.${record.branch}.remote=${remote}`,
     `remote.${remote}.fetch=+${source}:${snapshotRef}`,
@@ -180,7 +280,6 @@ export async function prepareSnapshotBranchDeletion(
     ...options,
     env: {
       ...options?.env,
-      // Replace inherited parameters: they must not undo hooks/fsmonitor policy.
       GIT_CONFIG_PARAMETERS: config.map((value) => `'${value.replaceAll("'", "'\\''")}'`).join(" "),
     },
   };
@@ -195,7 +294,6 @@ export async function prepareSnapshotBranchDeletion(
   return deletionOptions;
 }
 
-/** Join admitted deletion through its own deadline, independently of caller cancellation. */
 export async function removeManagedCheckout(
   record: ManagedWorktreeRecord,
   git: WorktreeGitPolicy,
@@ -203,6 +301,7 @@ export async function removeManagedCheckout(
   budget: "bounded" | "recovery",
   assertCurrent?: () => void,
   queueSignal?: AbortSignal,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
   await withContentGitSlot(
     () =>
@@ -225,7 +324,6 @@ export async function removeManagedCheckout(
             throw commandError("git worktree remove", result);
           }
         };
-        // Non-force removal and explicit recovery rely on Git's final workfile check.
         if (requireLossless || budget === "recovery") {
           return await remove();
         }
@@ -240,8 +338,6 @@ export async function removeManagedCheckout(
           await fs.mkdir(record.path);
           stub = true;
           await fs.writeFile(path.join(record.path, ".git"), link, { flag: "wx" });
-          // Git unregisters the original path and owns its metadata/branch checks.
-          // Only the large, already-snapshotted file tree leaves the foreground path.
           await remove();
         } catch (error) {
           if (renamed) {
@@ -253,20 +349,19 @@ export async function removeManagedCheckout(
           }
           throw error;
         }
-        // Serialize deletion to avoid a sweep starting many simultaneous filesystem walks.
-        // The original .git marker protects rollback from concurrent orphan cleanup.
         await new Promise<void>((resolve) => {
-          void deleteRetiredCheckout(retired, resolve).catch((error: unknown) => {
-            log.warn(`Retired checkout cleanup failed at ${retired}: ${String(error)}`);
-            resolve();
-          });
+          void deleteRetiredCheckout(retired, { onQueued: resolve, env }).catch(
+            (error: unknown) => {
+              log.warn(`Retired checkout cleanup failed at ${retired}: ${String(error)}`);
+              resolve();
+            },
+          );
         });
       }),
     queueSignal,
   );
 }
 
-/** Explicit detached retirement never grants ownership of another symbolic branch. */
 export async function requireExactManagedWorktreeHead(
   record: ManagedWorktreeRecord,
   expected: ExactStateRetirement,
@@ -304,7 +399,6 @@ export function assertExactStateOwner(
   }
 }
 
-/** Hold Git's own file-ref/index exclusion points through verification and deletion. */
 export async function withExactStateGitLocks<T>(
   record: ManagedWorktreeRecord,
   assertCurrent: () => void,
@@ -324,8 +418,6 @@ export async function withExactStateGitLocks<T>(
   try {
     for (const name of ["index", "HEAD", `refs/heads/${record.branch}`, ...additionalRefs]) {
       const target = (await resolveGitMetadataPath(record.path, name, options)) + ".lock";
-      // Packed branches can have no loose-ref parent yet. Git still locks this
-      // exact loose-ref path before updating or deleting a packed branch.
       assertCurrent();
       await fs.mkdir(path.dirname(target), { recursive: true });
       assertCurrent();
@@ -339,8 +431,6 @@ export async function withExactStateGitLocks<T>(
     for (const lock of held.toReversed()) {
       await lock.handle.close();
       const current = await fs.lstat(lock.path).catch(missingPathOrThrow);
-      // Native checkout deletion may have removed its own administrative files.
-      // Never unlink a lock whose incarnation has been replaced by another writer.
       if (current?.dev === lock.dev && current.ino === lock.ino) {
         await fs.unlink(lock.path);
       }
@@ -348,7 +438,6 @@ export async function withExactStateGitLocks<T>(
   }
 }
 
-/** Archive the original inode tree: Git locks cannot revoke pre-existing workfile writers. */
 export async function retireExactWorktree<T>(params: {
   record: ManagedWorktreeRecord;
   retirementName: string;
@@ -388,17 +477,12 @@ export async function retireExactWorktree<T>(params: {
       await params.verify(quarantined);
       params.signal?.throwIfAborted();
       params.assertCurrent();
-      // A process can still hold a cwd, directory handle, hard link or writable
-      // descriptor into this tree. Do not delete it. Native recovery retains the
-      // original checkout alongside the immutable snapshot for the retention period.
       retired = true;
       return await params.finalize(destination);
     });
   } catch (error) {
     if (!retired) {
       try {
-        // Caller cancellation cannot abandon a complete source at a temporary name.
-        // Allocation ownership, not the revoked caller, owns this joined rollback.
         for (const args of [
           ["worktree", "move", "--", destination, record.path],
           ["update-ref", "-d", `refs/openclaw/removals/${record.id}`, params.snapshot],
@@ -420,7 +504,6 @@ export async function retireExactWorktree<T>(params: {
   }
 }
 
-/** Synchronous admission/finalization fence after asynchronous native checks. */
 export function assertExactStateSourceIdentity(
   target: string,
   metadata: Pick<ExactStateSnapshot, "sourceIdentity">,
@@ -479,7 +562,6 @@ export async function hasExactWorktreeIndex(
   return true;
 }
 
-/** Both restore routes verify repository and detached HEAD while retaining native Git locks. */
 export async function withExactSnapshotRestore<T>(
   record: ManagedWorktreeRecord,
   metadata: ExactStateSnapshot,
@@ -495,7 +577,6 @@ export async function withExactSnapshotRestore<T>(
   });
 }
 
-/** Prefer the retained original tree, preserving even writes through old descriptors. */
 export async function restoreRetiredExactWorktree<T>(params: {
   record: ManagedWorktreeRecord;
   metadata: ExactStateSnapshot;
@@ -555,8 +636,6 @@ export async function restoreRetiredExactWorktree<T>(params: {
       };
       await params.admitCapacity([record.repoRoot, record.path, sourcePath]);
       beforeMove();
-      // Native move never overlays a recreated live path. Once admitted, join it;
-      // cancellation must not strand a partially completed filesystem rename.
       if (!alreadyMoved) {
         await requireGit(record.repoRoot, ["worktree", "move", "--", retained, record.path], {
           beforeRun: beforeMove,
@@ -565,7 +644,6 @@ export async function restoreRetiredExactWorktree<T>(params: {
       }
       assertCurrent();
       assertExactStateSourceIdentity(record.path, metadata);
-      // Native writers remain excluded until the registry publishes the restored lifecycle.
       return await params.finalize();
     },
   );

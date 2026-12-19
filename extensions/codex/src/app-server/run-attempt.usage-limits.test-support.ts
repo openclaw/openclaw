@@ -181,7 +181,6 @@ export function registerCodexUsageLimitTests() {
         source === "rpc-overload" ? -32001 : source === "rpc-invalid" ? -32602 : undefined;
       const message =
         'unexpected status 403 Forbidden: {"error":"middleware_denied","reason_code":"request_credential_denied","layer":"l7"}';
-      // Identical text must not let a prior notice replace an explicit RPC rejection.
       const rpcMessage = source === "rpc-invalid" ? message : "ordinary RPC refusal";
       const harness: Harness = createStartedThreadHarness(async (method) => {
         if (method === "turn/start") {

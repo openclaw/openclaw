@@ -1,7 +1,9 @@
 import type { Model, OpenAICompletionsCompat } from "@openclaw/llm-core";
+import { resolveOpenAIThinkingApi } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeOpenRouterModelFamilyId } from "@openclaw/model-catalog-core/provider-model-id-normalize";
 import type { AiProviderRequestCapabilities, AiProviderRequestPolicyInput } from "../host.js";
 import {
+  resolveOpenAIModelReasoningEfforts,
   resolveOpenAIReasoningEffortMapping,
   supportsOpenAIReasoningEffort,
 } from "../providers/openai-reasoning-effort.js";
@@ -36,10 +38,14 @@ type OpenAICompletionsCompatDefaults = {
   cacheControlSharedSystem: boolean;
   sessionAffinityFormat: Exclude<OpenAICompletionsSessionAffinity, "none">;
   supportsLongCacheRetention: boolean;
+  /** Returns a reply cut short by its output cap; OpenAI fails a cut-short reasoning reply (400). */
+  returnsTruncatedOutput: boolean;
 };
 
 export type ResolvedOpenAICompletionsCompat = Omit<
   Required<OpenAICompletionsCompat>,
+  // Tool support comes from the model before endpoint defaults and also gates simple requests.
+  | "supportsTools"
   | "cacheControlFormat"
   | "openRouterRouting"
   | "sendSessionAffinityHeaders"
@@ -53,6 +59,7 @@ export type ResolvedOpenAICompletionsCompat = Omit<
     sessionAffinity: OpenAICompletionsSessionAffinity;
     visibleReasoningDetailTypes: string[];
     configuredSupportsLongCacheRetention?: boolean;
+    returnsTruncatedOutput: boolean;
     thinkingOffControlUndeclared: boolean;
     seedField?: OpenAICompletionsSeedField;
   };
@@ -83,6 +90,25 @@ export function isKnownOpenAIEndpoint(model: { provider?: string; baseUrl?: stri
   }
   const endpoint = URL.parse(model.baseUrl);
   return endpoint !== null && isAzureOpenAICompatibleHost(endpoint.hostname.toLowerCase());
+}
+
+export function resolveOpenAIRequestReasoningEfforts(
+  model: {
+    id?: string;
+    provider?: string;
+    baseUrl?: string;
+    api?: string | null;
+    compat?: unknown;
+  },
+  requested: string,
+) {
+  return resolveOpenAIModelReasoningEfforts(
+    (requested === "off" || requested === "none") &&
+      resolveOpenAIThinkingApi(model.api) !== "openai-chatgpt-responses" &&
+      !isKnownOpenAIEndpoint(model)
+      ? { compat: model.compat }
+      : model,
+  );
 }
 
 export function isOpenAICodexResponsesModel(model: {
@@ -141,7 +167,7 @@ export function resolveOpenAIPromptCacheKeySupport(model: {
 
 export function detectOpenAICompletionsCompat(
   model: Pick<Model<"openai-completions">, "provider" | "baseUrl" | "id" | "reasoning"> & {
-    compat?: { supportsStore?: boolean } | null;
+    compat?: Model["compat"] | null;
   },
   resolveCapabilities?: (input: AiProviderRequestPolicyInput) => AiProviderRequestCapabilities,
 ) {
@@ -174,6 +200,9 @@ export function detectOpenAICompletionsCompat(
     ...capabilities,
   };
   const isDefaultRoute = endpointClass === "default";
+  const publicOpenAIRoute =
+    endpointClass === "openai-public" ||
+    (isDefaultRoute && isDefaultRouteProvider(provider, "openai"));
   const usesConfiguredNonOpenAIEndpoint =
     endpointClass !== "default" && endpointClass !== "openai-public";
   const isMoonshot = knownProviderFamily === "moonshot" || endpointClass === "moonshot-native";
@@ -263,15 +292,9 @@ export function detectOpenAICompletionsCompat(
               : "openai",
     visibleReasoningDetailTypes: isOpenRouterLike ? ["response.output_text", "response.text"] : [],
     supportsStrictMode:
-      endpointClass === "openai-public" ||
-      endpointClass === "azure-openai" ||
-      endpointClass === "openrouter" ||
-      (isDefaultRoute && isDefaultRouteProvider(provider, "openai")),
+      publicOpenAIRoute || endpointClass === "azure-openai" || endpointClass === "openrouter",
     requiresTypedUnionBranches: isMoonshot,
-    supportsJsonSchemaResponseFormat:
-      (endpointClass === "openai-public" ||
-        (isDefaultRoute && isDefaultRouteProvider(provider, "openai"))) &&
-      !lacksOpenAIJsonSchemaSupport(modelId),
+    supportsJsonSchemaResponseFormat: publicOpenAIRoute && !lacksOpenAIJsonSchemaSupport(modelId),
     requiresReasoningContentOnAssistantMessages: isDeepSeek || isXiaomi,
     requiresNonEmptyUserOrAssistantMessage: isModelStudioLike,
     cacheControlFormat:
@@ -284,6 +307,9 @@ export function detectOpenAICompletionsCompat(
     cacheControlSystemOnly: isOpenRouterGemini,
     cacheControlSharedSystem: isOpenRouterAnthropic,
     sessionAffinityFormat: isOpenRouterLike ? "openrouter" : "openai",
+    returnsTruncatedOutput:
+      usesConfiguredNonOpenAIEndpoint ||
+      (isDefaultRoute && !isDefaultRouteProvider(provider, "openai")),
     supportsLongCacheRetention:
       !isOpenRouterGemini &&
       !isModelStudioLike &&
@@ -373,6 +399,7 @@ export function resolveOpenAICompletionsCompat(
       configured?.supportsLongCacheRetention ??
       (usesNativeOpenAICodexResponsesBackend(model) ? false : defaults.supportsLongCacheRetention),
     configuredSupportsLongCacheRetention: configured?.supportsLongCacheRetention,
+    returnsTruncatedOutput: defaults.returnsTruncatedOutput,
     visibleReasoningDetailTypes:
       configured && "visibleReasoningDetailTypes" in configured
         ? ((configured as { visibleReasoningDetailTypes?: string[] }).visibleReasoningDetailTypes ??
@@ -382,4 +409,13 @@ export function resolveOpenAICompletionsCompat(
       configured?.requiresNonEmptyUserOrAssistantMessage ??
       defaults.requiresNonEmptyUserOrAssistantMessage,
   };
+}
+
+export function clearOpenAICompletionsToolFields(payload: Record<string, unknown>): void {
+  delete payload.tools;
+  delete payload.tool_choice;
+  delete payload.parallel_tool_calls;
+  delete payload.tool_stream;
+  delete payload.functions;
+  delete payload.function_call;
 }

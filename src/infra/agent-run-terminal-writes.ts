@@ -13,7 +13,6 @@ type TerminalWrites = {
 };
 
 const terminalWrites = new WeakMap<AgentRunContext, TerminalWrites>();
-// Execution cleanup cannot discard terminal work already accepted by the lifecycle owner.
 const operationalTerminalWrites = new WeakMap<OperationalRunInstance, TerminalWrites>();
 
 function prepareTerminalWrites(
@@ -57,7 +56,6 @@ function trackTerminalWrite(current: TerminalWrites, persistence: Promise<void>)
   void persistence.then(settled, settled);
 }
 
-/** Capture accepted-work settlement independently of permission to perform a write. */
 export function captureAgentRunTerminalPersistence(
   runId: string,
   owner = getAgentRunContext(runId),
@@ -81,7 +79,6 @@ export type CapturedAgentRunTerminalWriteContext = TerminalWriteContext & {
   track: (persistence: Promise<void>) => void;
 };
 
-/** Capture before async session resolution; a replaced candidate revokes this exact capture. */
 function captureAgentRunTerminalWriteContext(
   runId: string,
   owner: AgentRunContext | undefined,
@@ -99,8 +96,6 @@ function captureAgentRunTerminalWriteContext(
   if (!current) {
     return undefined;
   }
-  // Execution may already be revoked. Settlement retains only this run's
-  // lifecycle/candidate binding; the session writer checks its durable target.
   const lifecycleGeneration = owner.lifecycleGeneration;
   const captured = current;
   const assertCurrent = () => {
@@ -127,7 +122,6 @@ function captureAgentRunTerminalWriteContext(
   };
 }
 
-/** Join accepted terminal writes, then retire their binding; execution close stays immediate. */
 export async function drainAgentRunTerminalWrites(instance: OperationalRunInstance): Promise<void> {
   const current = operationalTerminalWrites.get(instance);
   if (current) {

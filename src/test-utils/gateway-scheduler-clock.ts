@@ -20,7 +20,6 @@ export function createTestGatewayScheduler(
   return new GatewayScheduler({ clock: schedulerClock });
 }
 
-/** A host wake is explicit; advancing the wall clock never replays missed ticks. */
 export function createGatewaySchedulerClock(initialNowMs = 0) {
   let nowMs = initialNowMs;
   let elapsedMs = 0;

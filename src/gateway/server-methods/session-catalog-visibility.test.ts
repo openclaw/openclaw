@@ -14,6 +14,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import type { UserProfileIdentity } from "../../state/user-profiles.types.js";
 import { bindSessionRowProjection } from "../session-row-projection-access.js";
 import { createSessionRowProjectionFixture } from "../session-row-projection.test-support.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 
 type TestPluginRegistry = Omit<PluginRegistry, "sessionCatalogs"> & {
   sessionCatalogs: Array<{ provider: SessionCatalogProvider }>;
@@ -138,14 +139,10 @@ function locator(threadId: string, extra: Record<string, unknown> = {}) {
 }
 
 function expectForbidden(respond: ReturnType<typeof vi.fn>, message?: unknown) {
-  expect(respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({
-      code: ErrorCodes.FORBIDDEN,
-      ...(message ? { message } : {}),
-    }),
-  );
+  expectRpcError(respond, {
+    code: ErrorCodes.FORBIDDEN,
+    ...(message ? { message } : {}),
+  });
 }
 
 function expectCatalog(respond: ReturnType<typeof vi.fn>, listedHost: ReturnType<typeof host>) {
@@ -465,6 +462,30 @@ describe("session catalog caller visibility", () => {
     expect(continueSession).not.toHaveBeenCalled();
     expectForbidden(respond, expect.stringContaining('did not start a session with agent "main"'));
   });
+
+  it.each(["unrelated", "removed"] as const)(
+    "rechecks the requested native thread after publication (%s)",
+    async (kind) => {
+      let listed = true;
+      const list = vi.fn(async () => [host(listed ? [session("native")] : [])]);
+      const read = vi.fn(async () => {
+        for (const projection of projections) {
+          projection.setEntry("agent:main:other", { sessionId: "another", updatedAt: 2 });
+        }
+        listed = kind === "unrelated";
+        return page("native", "test response");
+      });
+      install({ list, read });
+      const respond = await call("read", locator("native"));
+      expect(read).toHaveBeenCalledOnce();
+      expect(list).toHaveBeenCalledTimes(2);
+      if (kind === "removed") {
+        expectForbidden(respond, expect.stringContaining("not visible"));
+      } else {
+        expect(respond).toHaveBeenCalledWith(true, expect.objectContaining({ threadId: "native" }));
+      }
+    },
+  );
 
   it("keeps operator.admin unrestricted despite a configured none role", async () => {
     hoisted.hasMultipleSessionSharingIdentities.mockReturnValue(true);

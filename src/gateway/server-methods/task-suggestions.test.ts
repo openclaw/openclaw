@@ -116,10 +116,7 @@ function expectFailure(result: Awaited<ReturnType<typeof call>>, error: Record<s
 }
 
 type InspectParams = (params: GatewayRequestHandlerOptions["params"]) => void;
-function mockCreatedSession(
-  payload: Record<string, unknown> = { runStarted: true },
-  inspect?: InspectParams,
-) {
+function mockCreatedSession(payload: Record<string, unknown>, inspect?: InspectParams) {
   const session = { key: "" };
   const spy = vi
     .spyOn(sessionCreateHandlers, "sessions.create")
@@ -142,7 +139,7 @@ const mockDeletedSession = (
       respond(true, payload, undefined);
     });
 
-async function createTaskRoleScenario(role: TaskOperatorRole, ownsSource = false) {
+async function createTaskRoleScenario(role: TaskOperatorRole, ownsSource: boolean) {
   setRuntimeConfigSnapshot(taskRoleConfig(role));
   const profile = ensureProfileForEmail(`task-${role}@example.test`);
   const owner = ownsSource ? profile : ensureProfileForEmail(`task-${role}-owner@example.test`);

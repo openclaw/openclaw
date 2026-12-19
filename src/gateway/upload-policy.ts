@@ -10,7 +10,6 @@ export const GATEWAY_UPLOADS_DISABLED_CODE = "UPLOADS_DISABLED";
 export const GATEWAY_UPLOADS_DISABLED_MESSAGE =
   "File and image uploads are disabled by gateway.uploads.enabled";
 
-/** Client ingress policy, not a restriction on generated media or agent filesystem tools. */
 export function areGatewayUploadsEnabled(config: OpenClawConfig | undefined): boolean {
   return config?.gateway?.uploads?.enabled !== false;
 }
@@ -21,7 +20,6 @@ function disabledUploadError() {
   });
 }
 
-/** Pure policy guard suitable for native write admission; it performs no database reads. */
 export function assertGatewayUploadsEnabled(config: OpenClawConfig | undefined): void {
   if (!areGatewayUploadsEnabled(config)) {
     throw new SessionMutationAuthorizationChangedError(disabledUploadError());
@@ -51,7 +49,6 @@ function hasInlineMessageMedia(params: Record<string, unknown>): boolean {
   );
 }
 
-/** Classify bytes accepted from clients, without confusing text edits or downloads with uploads. */
 export function isGatewayUploadRequest(method: string, params: unknown): boolean {
   switch (method) {
     case "chat.videoUpload":
@@ -103,7 +100,6 @@ type GatewayClientUploadPolicyRequest = {
   context: Pick<GatewayRequestContext, "getCommittedRuntimeConfig" | "getRuntimeConfig">;
 };
 
-/** Trusted in-process media delivery is not client ingress; wire params cannot grant this. */
 export function gatewayClientUploadPolicyError(params: GatewayClientUploadPolicyRequest) {
   if (!isGatewayUploadRequest(params.method, params.requestParams)) {
     return null;
@@ -129,7 +125,6 @@ function currentClientUploadPolicyError(
   return areGatewayUploadsEnabled(config) ? null : disabledUploadError();
 }
 
-/** Carry only client-upload policy into worker commits, never opaque SDK guards that may read SQL. */
 export function captureGatewayClientUploadCommitGuard(
   params: Parameters<typeof gatewayClientUploadPolicyError>[0],
 ): (() => void) | undefined {
@@ -138,7 +133,6 @@ export function captureGatewayClientUploadCommitGuard(
   if (!hasUploads && !assertInheritedInput) {
     return undefined;
   }
-  // Hydration replaces client buffers with stored paths; that cannot erase the original admission.
   return () => {
     assertInheritedInput?.();
     const error = hasUploads ? currentClientUploadPolicyError(params) : null;

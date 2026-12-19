@@ -45,7 +45,7 @@ export function historyRecord(
   storePath: string,
   agentId: string,
   runId: string,
-): CronRunHistoryWrite {
+): CronRunHistoryWrite & { endedAt: number } {
   const storeKey = cronStoreKey(storePath);
   return {
     storeKey,

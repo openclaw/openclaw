@@ -1,4 +1,3 @@
-// Compare-and-swap session patches must reject reset replacements atomically.
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, test, vi } from "vitest";
@@ -36,7 +35,6 @@ async function seedSession(
   const { storePath } = await createSessionStoreDir();
   await writeSessionStore({ entries: { [sessionKey]: sessionStoreEntry(sessionId, entry) } });
   return {
-    sessionKey,
     storePath,
     read: () => loadSessionEntry({ sessionKey, storePath }),
     patch: (params: Record<string, unknown>) =>
@@ -324,8 +322,6 @@ test.each([
   });
 
   const authorizePatch = createDeferred();
-  // Register outside the handler so this independent writer cannot borrow its
-  // reentrant admission context when authorization releases the gate.
   const lifecycleWrite = authorizePatch.promise.then(() =>
     patchSessionEntryCore({ sessionKey, storePath }, () => ({
       startedAt: 100,

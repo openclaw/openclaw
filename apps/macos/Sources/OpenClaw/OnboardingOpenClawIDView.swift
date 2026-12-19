@@ -48,7 +48,13 @@ struct OnboardingOpenClawIDView: View {
                     action: { self.model.perform($0) })
                     .disabled(self.model.busy || self.model.unavailableReason != nil)
             }
-            if self.model.busy { ProgressView("Working…") }
+            if self.model.busy {
+                if case .compareV2 = self.model.step {
+                    ProgressView("Waiting for approval…")
+                } else {
+                    ProgressView("Working…")
+                }
+            }
             if let error = self.model.error {
                 Text(error).foregroundStyle(.orange).font(.callout)
                 if self.model.step.isJoined {
@@ -125,6 +131,47 @@ struct OnboardingOpenClawIDContent: View {
             if let unavailableReason {
                 Text(unavailableReason).font(.callout).foregroundStyle(.secondary)
             }
+        case let .requestV2(claw):
+            self.heading(
+                "Connect to \(claw)",
+                subtitle: "Use chat and the dashboard without running tools on this Mac.")
+            self.choice(
+                "Request access",
+                detail: "Compare a code in the Control UI on the Gateway or a device that already has access.",
+                icon: "laptopcomputer.and.iphone",
+                action: .approveFromDevice)
+            self.choice(
+                "Use your recovery kit",
+                detail: "Choose the kit you saved for \(claw). It stays on this Mac.",
+                icon: "key",
+                action: .useRecoveryKit)
+            Button("Choose another claw") { self.action(.back) }.buttonStyle(.link)
+        case let .compareV2(claw, code):
+            self.heading("Compare the code", subtitle: "Open the request in the Control UI for \(claw).")
+            Text(verbatim: code).font(.system(size: 42, weight: .semibold, design: .monospaced))
+            self.note("Check all eight characters. Confirm on both devices only if the codes match.")
+            HStack {
+                Button("They don’t match") { self.action(.confirmCode(matches: false)) }
+                Button("The codes match") { self.action(.confirmCode(matches: true)) }
+                    .buttonStyle(.borderedProminent)
+            }
+        case let .outstandingV2(claw):
+            self.heading("Access request still open", subtitle: "An earlier request for \(claw) may still be active.")
+            self.note("Wait up to two minutes for it to expire before you request access again or use your kit.")
+            Button("Back to claws") { self.action(.back) }.buttonStyle(.borderedProminent)
+        case let .kitV2(claw):
+            self.heading(
+                "Use your recovery kit",
+                subtitle: "Choose the kit you saved for \(claw). It stays on this Mac.")
+            Button("Choose kit file…") { self.action(.chooseKitFile) }.buttonStyle(.borderedProminent)
+            Button("Back") { self.action(.back) }.buttonStyle(.link)
+        case let .pendingV2(claw):
+            self.heading("Check access to \(claw)", subtitle: "This Mac saved its keys but hasn’t confirmed access.")
+            self.note("Sign in to check this Mac’s access without sending another request.")
+            Button("Check access") { self.action(.resumeV2) }.buttonStyle(.borderedProminent)
+            Button("Forget pending keys and start over", role: .destructive) { self.action(.discardV2) }
+        case let .connectedV2(claw):
+            self.heading("Opening \(claw)", subtitle: "This Mac can use chat and the dashboard without running tools.")
         case let .claws(account, claws):
             self.heading("Which claw?", subtitle: "Signed in as \(account).")
             if claws.isEmpty {
@@ -135,10 +182,12 @@ struct OnboardingOpenClawIDContent: View {
                 Button { self.action(.selectClaw(claw.id)) } label: {
                     self.row(
                         claw.name,
-                        detail: "\(claw.relationship) · \(claw.online ? "Online" : "Offline — turn it on to continue")",
+                        detail: claw.online.map {
+                            "\(claw.relationship) · \($0 ? "Online" : "Offline — turn it on to continue")"
+                        } ?? claw.relationship,
                         icon: "desktopcomputer")
                 }
-                .buttonStyle(.plain).disabled(!claw.online)
+                .buttonStyle(.plain).disabled(claw.online == false)
             }
             Button("Join with an invite link") { self.action(.joinWithInvite) }
             Button("Use a different account") { self.action(.switchAccount) }

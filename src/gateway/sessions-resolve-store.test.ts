@@ -25,7 +25,7 @@ import {
 type ResolveParams = Parameters<typeof resolveSessionKeyFromResolveParamsWithClient>[0];
 const mainWork = (): OpenClawConfig => ({ agents: { entries: { main: {}, work: {} } } });
 const opsOnly = (): OpenClawConfig => ({ agents: { entries: { ops: {} } } });
-const resolved = (key: string, agentId = "main") => ({ ok: true, key, agentId });
+const resolved = (key: string, agentId: string) => ({ ok: true, key, agentId });
 
 const projections = new Map<OpenClawConfig, Promise<SessionRowProjection>>();
 const resolve = async (cfg: OpenClawConfig, p: ResolveParams["p"]) => {
@@ -124,11 +124,14 @@ describe("resolveSessionKeyFromResolveParams store canonicalization", () => {
       async (state) => {
         const key = "agent:main:target";
         const replacementKey = "agent:main:replacement";
-        const entry = { sessionId: "target-id", updatedAt: 1, label: "original" };
+        const targetEntry = { sessionId: "target-id", updatedAt: 1, label: "original" };
         const cfg: OpenClawConfig = { agents: { ownership: "explicit", entries: { main: {} } } };
         const storePath = state.statePath("replacement.sqlite");
-        replaceSessionEntrySync({ agentId: "main", sessionKey: key }, entry);
-        replaceSessionEntrySync({ agentId: "main", storePath, sessionKey: replacementKey }, entry);
+        replaceSessionEntrySync({ agentId: "main", sessionKey: key }, targetEntry);
+        replaceSessionEntrySync(
+          { agentId: "main", storePath, sessionKey: replacementKey },
+          targetEntry,
+        );
         let currentConfig = cfg;
         const projection = await createSessionRowProjection({
           cfg,
@@ -146,13 +149,13 @@ describe("resolveSessionKeyFromResolveParams store canonicalization", () => {
         const prepared = (p: ResolveParams["p"]) =>
           withPreparedSessionResolve({ client: null, projection, p }, (result) => result);
         try {
-          const ambiguous = await prepared({ label: entry.label });
+          const ambiguous = await prepared({ label: targetEntry.label });
           expect(ambiguous).toMatchObject({
             ok: false,
             error: {
               code: ErrorCodes.INVALID_REQUEST,
               message: expect.stringContaining(
-                `Multiple sessions found with label: ${entry.label}`,
+                `Multiple sessions found with label: ${targetEntry.label}`,
               ),
             },
           });

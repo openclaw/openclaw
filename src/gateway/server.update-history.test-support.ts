@@ -63,7 +63,6 @@ export function registerGatewayUpdateHistoryTests(getPort: () => number, snapsho
       const methods =
         shape === "fresh" ? ["update.runs.get", "update.runs.list"] : ["update.runs.get"];
       for (const method of methods) {
-        // Exercise expiry cold first, before a warm read could reconcile the row.
         for (const cache of ["closed", "warm"] as const) {
           database.openOpenClawStateDatabase();
           if (cache === "closed") {

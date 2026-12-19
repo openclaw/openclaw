@@ -4,8 +4,13 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import type { NodeWorkerProcessInput } from "../../worker/worker-process-observation.js";
 import { stopWorkStartedBy } from "../chat-abort-stop-work.js";
+import { bindSessionRowProjection } from "../session-row-projection-access.js";
+import type { SessionRowProjection } from "../session-row-projection.js";
 import { stopWorkerProcessesStartedBy } from "../worker-environments/stop-requester-processes.js";
-import { requestStopForCommittedSessionAudience } from "./session-audience-stop.js";
+import {
+  requestStopForCommittedSessionAudience,
+  stopForCommittedSourcePolicy,
+} from "./session-audience-stop.js";
 import type { GatewayRequestContext } from "./types.js";
 
 const fixture = vi.hoisted(() => ({
@@ -163,18 +168,25 @@ it.each(["revision", "session", "access", "physical"] as const)(
   },
 );
 
-it("fails closed when a legacy row has no incarnation revision", async () => {
+it("retains an exact foreground fence for a legacy row without claiming worker cancellation", async () => {
   const legacy = { ...before, lifecycleRevision: undefined };
   const legacyAfter = { ...after, lifecycleRevision: undefined };
   fixture.entry = legacyAfter;
+  fixture.stop.mockResolvedValue({ status: "unconfirmed" });
   await requestStopForCommittedSessionAudience({
     ...change(),
     session: { ...session, lifecycleRevision: undefined },
     before: legacy,
     after: legacyAfter,
   });
-  expect(stopWorkStartedBy).not.toHaveBeenCalled();
-  expect(warn).toHaveBeenCalled();
+  const alice = argsFor("alice");
+  expect(alice.session).toEqual({ ...session, lifecycleRevision: undefined });
+  const fence = alice.sessionLifecycleFence!;
+  expect(fence.lifecycleRevision).toBeUndefined();
+  expect(() => fence.assertCurrent()).not.toThrow();
+  fixture.entry = { ...legacyAfter, lifecycleRevision: "successor" };
+  expect(() => fence.assertCurrent()).toThrow();
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining("worker termination is not fenced"));
 });
 
 it("finds a loss from an unrestricted preimage without stopping a retained member", async () => {
@@ -292,3 +304,45 @@ it.each(["retained", "missing-facts"] as const)(
     ]);
   },
 );
+
+it("stops only a removed source writer after a committed policy change without a session patch", async () => {
+  const policy = (profileIds: string[]) => ({
+    session: {
+      sharing: {
+        accessPolicy: {
+          default: "creator" as const,
+          groups: [
+            { agentId: "main", channel: "telegram" as const, peerId: "-123456", profileIds },
+          ],
+        },
+      },
+    },
+  });
+  const row = { ...before, access: { mode: "source" as const } };
+  fixture.entry = row;
+  const key = "agent:main:telegram:group:-123456:topic:9";
+  const projection = {
+    needsSelectionPreparation: () => false,
+    selectEntries: () => [
+      { agentId: "main", key, storeTarget: { storePath: session.storePath }, entry: row },
+    ],
+  } as unknown as SessionRowProjection;
+  const initial = policy(["alice", "bob"]);
+  const reduced = policy(["bob"]);
+  let active = reduced;
+  const ctx = bindSessionRowProjection(
+    { ...context, getCommittedRuntimeConfig: () => active },
+    () => projection,
+  );
+  await stopForCommittedSourcePolicy(ctx, initial, reduced);
+  expect(argsFor("alice").session?.sessionKey).toBe(key);
+  expect(fixture.stop.mock.calls.some(([, args]) => args.profileId === "bob")).toBe(false);
+  const affected = argsFor("alice").lostWriteAccess!;
+  const run = createTestOperatorAuthority({ profileId: "alice", scopes: [] });
+  expect(affected(run)).toBe(true);
+  active = initial;
+  expect(affected(run)).toBe(false);
+  fixture.stop.mockClear();
+  await stopForCommittedSourcePolicy(ctx, reduced, initial);
+  expect(fixture.stop).not.toHaveBeenCalled();
+});

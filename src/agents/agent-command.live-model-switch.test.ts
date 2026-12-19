@@ -1,4 +1,3 @@
-/** Tests live model switching behavior in active agent command sessions. */
 import path from "node:path";
 import { expectDefined, toStringifiedError } from "@openclaw/normalization-core";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
@@ -242,7 +241,6 @@ vi.mock("./command/cli-compaction.js", () => ({
 }));
 
 vi.mock("../auto-reply/reply/agent-runner-memory.js", () => ({
-  // Model-switch fixtures have no context pressure; required preflight preserves their session.
   runSessionCompactionIfNeeded: async (params: { sessionEntry?: SessionEntry }) =>
     params.sessionEntry,
   runMemoryFlushIfNeeded: (params: { sessionEntry?: SessionEntry }) =>
@@ -275,7 +273,6 @@ vi.mock("./runtime-plugins.js", async () => {
   return createTestRuntimePlugins(createEmptyPluginRegistry);
 });
 
-// Harness selection has dedicated coverage; this command suite registers no auto harnesses.
 vi.mock("./harness/support.js", () => ({
   resolveAutoAgentHarnessId: () => undefined,
 }));
@@ -447,8 +444,6 @@ vi.mock("../logging/subsystem.js", async (importOriginal) => {
 });
 
 afterAll(() => {
-  // This suite runs in a shared worker; do not leak its module-level logger
-  // mock into later files that verify real warning diagnostics.
   vi.doUnmock("../logging/subsystem.js");
 });
 
@@ -552,7 +547,6 @@ vi.mock("./auth-profiles/store-runtime.js", async () => {
 });
 
 vi.mock("./auth-profiles/store.js", async (importOriginal) => ({
-  // Native loader bootstrap still needs the real auth-store factory exports.
   ...(await importOriginal<typeof import("./auth-profiles/store.js")>()),
   getRuntimeAuthProfileStoreSnapshot: () => state.authProfileStoreMock,
   findPersistedAuthProfileCredential: ({ profileId }: { profileId: string }) =>
@@ -564,13 +558,13 @@ vi.mock("./auth-profiles/session-override.js", () => ({
     state.clearSessionAuthProfileOverrideMock(...args),
 }));
 
-vi.mock("./defaults.js", () => ({
+vi.mock("./defaults.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./defaults.js")>()),
   DEFAULT_CONTEXT_TOKENS: 200_000,
   DEFAULT_MODEL: "claude",
   DEFAULT_PROVIDER: "anthropic",
 }));
 
-// Exec eligibility is outside model-switch scope; avoid loading its policy graph.
 // mock-isolation: Model-switch tests isolate exec-policy storage and node discovery.
 vi.mock("./exec-defaults.js", () => ({
   resolveNodeExecEligibilityAsync: () => ({ canExec: false }),
@@ -585,7 +579,6 @@ vi.mock("./model-catalog.js", () => ({
 }));
 
 vi.mock("./model-catalog.runtime.js", () => ({
-  // The scoped thinking catalog hydrates from the same runtime snapshot the test controls.
   loadProviderScopedThinkingCatalog: async (params: unknown) => {
     const scoped = await state.loadProviderScopedThinkingCatalogMock(params);
     if (scoped !== undefined) {
@@ -679,7 +672,6 @@ vi.mock("../acp/control-plane/manager.js", () => ({
   }),
 }));
 
-/** Explicit store paths travel with session scope into database Workers. */
 function createCommandSessionPaths(root: string) {
   return {
     sessions: path.join(root, "visible", "agents", "default", "sessions", "sessions.json"),
@@ -1071,7 +1063,6 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     );
     state.resolveMessageChannelSelectionMock.mockRejectedValue(new Error("channel required"));
     await resetTestSessionReaders(state);
-    // Keep command metadata writes on the fixture's persistence owner, including native recovery cases.
     vi.spyOn(sessionEntryRuntime, "applySessionEntryOperation").mockImplementation(
       async (scope, operation, options) => {
         if (operation.kind !== "fields") {
@@ -1136,7 +1127,6 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       sessionEntry: { sessionId: "internal-session", updatedAt: 1 },
     });
     state.applySessionEntryLifecycleMutationMock.mockReset().mockResolvedValue(undefined);
-    // Keep tracking and deletion planning real; restore the storage fault boundary after each case.
     vi.spyOn(sessionAccessor, "applySessionEntryLifecycleMutation").mockImplementation((...args) =>
       state.applySessionEntryLifecycleMutationMock(...args),
     );
@@ -1281,8 +1271,6 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
         defaults: { ...state.defaultRuntimeConfig.agents.defaults, cwd: "/tmp/task-repo" },
       },
     };
-    // Ordinary sessions resolve to a truthy { kind: "none" }; only a real ACP
-    // placement may keep the configured cwd away from the run.
     state.acpResolveSessionMock.mockReturnValue({ kind: "none" });
     setupAdmittedSuccessfulAttempt();
 
@@ -1752,7 +1740,6 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
   });
 
   it("passes explicit timeout overrides into agent attempts", async () => {
-    // Freeze preflight elapsed time to keep the forwarding assertions exact.
     const now = Date.now();
     vi.spyOn(Date, "now").mockReturnValue(now);
     vi.spyOn(performance, "now").mockReturnValue(0);

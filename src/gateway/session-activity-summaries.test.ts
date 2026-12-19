@@ -460,7 +460,6 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       const writeEntered = createDeferred();
       const releaseWrite = createDeferred();
       let terminalWrite: Promise<void> | undefined;
-      // Hold the worker's staged write before SQLite COMMIT, after generation has finished.
       const createAdmission = workerAdmission.createSqliteWorkerOperationAdmission;
       const heldWrite = vi
         .spyOn(workerAdmission, "createSqliteWorkerOperationAdmission")
@@ -587,7 +586,9 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     expect(match({ ...admitted, sessionId: "another-session" }, authority)).toBe(false);
     expect(match({ ...admitted, storePath: "/another/store" }, authority)).toBe(false);
     expect(match(admitted, { ...authority, profileId: "another-profile" })).toBe(false);
-    expect(match(admitted, { ...authority, grant: { ...authority.grant, owner: true } })).toBe(false);
+    expect(match(admitted, { ...authority, grant: { ...authority.grant, owner: true } })).toBe(
+      false,
+    );
 
     completion.resolve(result("Revoked recap must not be stored."));
     await work.drain();
@@ -596,9 +597,9 @@ describe("Activity recap lifecycle with the canonical session store", () => {
     // Global access-loss Stop has no incarnation fence and retains its released behavior.
     await stopWorkStartedBy(context, { profileId: profile.id, stopReason: "access-removed" });
     expect(stopMatching).toHaveBeenCalledTimes(2);
-    expect(stopMatching.mock.calls[1]![0]({ ...admitted, lifecycleRevision: "other" }, authority)).toBe(
-      true,
-    );
+    expect(
+      stopMatching.mock.calls[1]![0]({ ...admitted, lifecycleRevision: "other" }, authority),
+    ).toBe(true);
   });
 
   it("does not stop an older recap when an audience Stop selects the replacement lifecycle", async () => {
@@ -741,7 +742,6 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       owner: { type: "agent", id: "main" },
       assignedBy: { type: "human", id: profile.id },
     });
-    // A nonhuman assignee cannot erase the creator's operator model restriction.
     expect(read(operatorSession.scope)?.owner?.actor.type).toBe("agent");
     const serviceSession = makeConversation("agent:main:service-recap", "service-recap-session");
     await seedConversation(serviceSession.scope, "Completed scheduled maintenance.", {
@@ -864,6 +864,9 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       model: "utility",
       provider: "test",
       purpose: "session-activity-summary",
+      answerTokenBudget: 240,
+      streamParams: { temperature: 0.2 },
+      streamParamsMode: "preferred",
     });
     const [firstPrompt, secondPrompt] = [first, second].map((request) =>
       JSON.parse(request!.prompt),
@@ -1265,7 +1268,6 @@ describe("Activity recap lifecycle with the canonical session store", () => {
       expect(complete).not.toHaveBeenCalled();
     } finally {
       const disposal = service.dispose();
-      // A source read already in flight can still reach a mock during disposal.
       firstPreparations.resolve(prepared);
       nextPreparation.resolve(prepared);
       try {

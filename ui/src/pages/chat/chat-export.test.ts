@@ -8,6 +8,7 @@ import { createSessionContext } from "./chat-application-context.test-support.ts
 import { exportCurrentChat } from "./chat-export.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 
 vi.mock("../../lib/clipboard.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/clipboard.ts")>()),
@@ -35,11 +36,7 @@ function fixture(
     },
   );
 }
-const message = (seq: number) => ({
-  role: "assistant",
-  content: `Message ${seq}`,
-  __openclaw: { seq },
-});
+const message = (seq: number) => untimedMessage("assistant", `Message ${seq}`, { seq });
 const page = (messages: unknown[], extra: Partial<ChatHistoryResult> = {}): ChatHistoryResult => ({
   messages,
   sessionId: "export-session",
@@ -96,11 +93,11 @@ it.each(["session", "connection", "instance", "presentation"] as const)(
   },
 );
 
-const oversized = {
-  role: "assistant",
-  content: [{ type: "text", text: "[chat.history omitted: message too large]" }],
-  __openclaw: { id: "large", seq: 2, truncated: true, reason: "oversized" },
-};
+const oversized = untimedMessage(
+  "assistant",
+  [{ type: "text", text: "[chat.history omitted: message too large]" }],
+  { id: "large", seq: 2, truncated: true, reason: "oversized" },
+);
 
 function copyMarkdown(host: ReturnType<typeof fixture>) {
   const context = createSessionContext(host.client!);

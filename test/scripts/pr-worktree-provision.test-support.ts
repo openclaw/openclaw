@@ -9,7 +9,6 @@ type CheckoutFault =
   | "slow-cleanup"
   | "external-cancel";
 
-/** Clock control starts only after the real owner admits a materializing Git child. */
 export function installCheckoutDeadline(
   f: { root: string; env: NodeJS.ProcessEnv },
   fault?: CheckoutFault,

@@ -9,8 +9,6 @@ it("keeps both fragments when their overlap ends inside a lowercase expansion", 
     return choices[Math.floor((state / 0x1_0000_0000) * choices.length)]!;
   }
 
-  // The first fragment ends in plain i; the matching İ in the second folds to i + a dot.
-  // Short words cover the short-fragment threshold; longer phrases also allow wider overlaps.
   const words = [
     ["ked", "LER"],
     ["ver", "LER"],

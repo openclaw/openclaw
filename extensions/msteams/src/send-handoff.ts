@@ -31,8 +31,6 @@ export function withMSTeamsConnectorHandoff<T>(
   handoff: MSTeamsSendHandoff,
   send: (current: MSTeamsSendHandoff) => Promise<T>,
 ): Promise<T> {
-  // Replayed turn contexts enter the proactive helper again with routing options
-  // only. Keep their caller's operation; explicit callbacks start their own scope.
   const current =
     handoff.assertDirectAdapterHandoff || handoff.onPlatformSendDispatch
       ? handoff
@@ -40,7 +38,6 @@ export function withMSTeamsConnectorHandoff<T>(
   return connectorHandoff.run(current, () => send(current));
 }
 
-/** Called only by a Connector transport, after its asynchronous token preparation. */
 export async function prepareMSTeamsConnectorRequest(): Promise<(() => void) | undefined> {
   const handoff = connectorHandoff.getStore();
   if (!handoff) {
@@ -58,21 +55,16 @@ export async function prepareMSTeamsConnectorRequest(): Promise<(() => void) | u
   return assertCurrent;
 }
 
-// Common clones middleware into per-reference clients. Its continuation owns
-// token resolution, interceptors, and HTTP after this SDK handoff.
 export const msteamsConnectorEffectMiddleware: Middleware = {
   invoke: (_context, next) => captureEffectAuthority().initiate(next),
 };
 
-// App clones this permanent interceptor into its API and per-reference clients.
 export const msteamsConnectorHandoffInterceptor: Interceptor = {
   request: async ({ config }) => {
     const assertCurrent = await prepareMSTeamsConnectorRequest();
     if (!assertCurrent) {
       return config;
     }
-    // Common's interceptors are asynchronous even when options.synchronous is set.
-    // Axios runs transforms synchronously immediately before its JSON HTTP adapter.
     const transforms = config.transformRequest;
     config.transformRequest = [
       ...(Array.isArray(transforms) ? transforms : transforms ? [transforms] : []),

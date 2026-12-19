@@ -8,6 +8,7 @@ import {
   createTestGatewayClient,
   type GatewayRequestHandler,
 } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { createAgentIdentityCapability, fetchAgentIdentity } from "./identity.ts";
 
@@ -123,7 +124,6 @@ it.each([undefined, 7_000])(
     request.mockResolvedValueOnce(recovered);
     await capability.ensure(["main"]);
     expect(capability.get("main")).toBe(recovered);
-    // Another agent owns a separate retry window.
     await capability.ensure(["other"]);
     expect(request).toHaveBeenCalledTimes(8);
 
@@ -208,11 +208,7 @@ it.each(["local", "Gateway", "reconnect"])(
       update({ phase: "reconnecting" });
       update({ phase: "connected" });
     } else if (source === "Gateway") {
-      publishEvent({
-        type: "event",
-        event: "agent.identity.changed",
-        payload: { agentId: "main" },
-      });
+      publishEvent(gatewayEventFrame("agent.identity.changed", { agentId: "main" }));
     } else {
       capability.invalidate(["main"]);
     }
@@ -288,7 +284,6 @@ it.each(["sidebar", "chat"])(
     capability.invalidate(["main"]);
     const firstRefresh =
       first === "sidebar" ? capability.ensure(["main"]) : fetchAssistantIdentity(client, "main");
-    // A slow refresh stays shared regardless of elapsed time.
     clock.mockReturnValue(1_200_000);
     const waitingChat = fetchAssistantIdentity(client, "main");
     expect(request).toHaveBeenCalledTimes(2);
@@ -296,7 +291,6 @@ it.each(["sidebar", "chat"])(
     refresh.resolve(replacement);
     await firstRefresh;
     expect((await waitingChat)?.avatar).toBe(replacement.avatar);
-    // A chat-first completion must update the sidebar's older projection too.
     await capability.ensure(["main"]);
     expect(capability.get("main")?.avatar).toBe(replacement.avatar);
     expect(request).toHaveBeenCalledTimes(2);

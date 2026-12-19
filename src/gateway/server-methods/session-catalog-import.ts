@@ -51,7 +51,6 @@ export async function importAuthorizedSessionCatalog(params: {
 > {
   const { request, provider, agentId, context, client } = params;
   const { displayName, ...locator } = request;
-  // Resolve the receiver identity once for the entire paged import.
   locator.profileRelation = await resolveSessionCatalogProfileRelation(
     request.profileRelation,
     client?.authenticatedUserProfile?.profileId,
@@ -127,7 +126,6 @@ export async function importAuthorizedSessionCatalog(params: {
         projection && getSessionRowProjection(context) === projection
           ? readProjectedSessionMutationTarget(sourceRef, currentConfig, projection)
           : undefined;
-      // Access facts survive ordinary appends; identity, privacy and store changes do not.
       if (
         sourceState?.status !== "ready" ||
         current?.status !== "ready" ||

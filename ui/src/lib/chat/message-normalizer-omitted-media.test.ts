@@ -1,5 +1,4 @@
 // @vitest-environment node
-// Control UI tests cover omitted historical media normalization.
 import { describe, expect, it } from "vitest";
 import { normalizeMessage } from "./message-normalizer.ts";
 

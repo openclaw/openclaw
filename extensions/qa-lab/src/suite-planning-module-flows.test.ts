@@ -1,4 +1,3 @@
-// Qa Lab tests cover module-flow-aware suite selection.
 import { describe, expect, it } from "vitest";
 import { selectQaFlowSuiteScenarios } from "./suite-planning.js";
 import { makeQaSuiteTestScenario } from "./suite-test-helpers.js";

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
@@ -66,8 +66,8 @@ first_hop_timing() {
   printf 'first-hop timing: %s %ss\n' "$1" "$((SECONDS - $2))"
 }
 
-# Shipped extended-stable updaters refuse explicit --tag targets on their
-# inferred channel, so a tag update first selects stable as an operator would.
+
+
 update_channel_args() {
   local version version_pattern='^[1-9][0-9]{3}\.([1-9]|1[0-2])\.([1-9][0-9]*)$'
   version="$(node -p 'require(process.argv[1]).version' "$(package_root)/package.json")"
@@ -302,8 +302,8 @@ setup_lane() {
   first_hop_timing "$lane install" "$install_started"
   openclaw --version >"$ARTIFACT_DIR/$lane-source-version.txt"
   assert_installed_build "$source_package" "$ARTIFACT_DIR/$lane-source-build-info.json"
-  # This lane owns a synthetic service outside a delegated unit cgroup. Keep
-  # process-group custody here; the survivor membership lanes cover cgroup stops.
+
+
   install_update_restart_systemctl_shim absent
   openclaw config set gateway.mode local >"$ARTIFACT_DIR/$lane-config.log" 2>&1
   openclaw config set gateway.port "$port" >>"$ARTIFACT_DIR/$lane-config.log" 2>&1
@@ -399,13 +399,18 @@ run_positive_hops() {
   local completed_receipts=()
   local service_pids
   service_pids=("$(cat "$ARTIFACT_DIR/$lane-before.pid")")
+  local first_target="$CANDIDATE_PACKAGE" bridge_free
+  bridge_free="$(node -p 'require(process.argv[1]).bridgeFreeFirstHop === true' "$ARTIFACT_DIR/source.json")"
+  if [ "$bridge_free" = true ]; then
+    first_target="$NEGATIVE_PACKAGE"
+  fi
   local hops=(first second)
   if [ "$ADMISSION_PROTOCOL" = "1" ]; then
     hops+=(unsupported-admission)
   fi
   for hop in "${hops[@]}"; do
     case "$hop" in
-      first) target="$CANDIDATE_PACKAGE" ;;
+      first) target="$first_target" ;;
       second) target="$FUTURE_PACKAGE" ;;
       unsupported-admission) target="$UNSUPPORTED_ADMISSION_PACKAGE" ;;
     esac
@@ -491,7 +496,7 @@ run_missing_path_admission() {
     2>"$OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT/missing-load-path/doctor-lint.err" || lint_exit=$?
   [ "$lint_exit" -eq 1 ]
   node scripts/e2e/lib/upgrade-survivor/missing-load-path.mjs missing-load-path post-doctor
-  # Standalone Doctor can restart an offline service; join it before hashing profile artifacts.
+
   systemctl --user stop openclaw-gateway.service
   node scripts/e2e/lib/upgrade-survivor/update-admission-entry-probe.mjs \
     "$(package_root)" "$ARTIFACT_DIR/$lane-entry-probe.json" "$route"

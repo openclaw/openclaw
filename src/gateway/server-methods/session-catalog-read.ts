@@ -19,6 +19,7 @@ export async function readAuthorizedSessionCatalog(params: {
   client: GatewayClient | null;
   context: Pick<GatewayRequestContext, "getRuntimeConfig">;
   isCurrent: () => boolean;
+  refreshUnboundRead?: () => Promise<void>;
 }): Promise<{ ok: true; page: SessionsCatalogReadResult } | { ok: false; error: ErrorShape }> {
   const {
     catalogId: _catalogId,
@@ -47,6 +48,7 @@ export async function readAuthorizedSessionCatalog(params: {
     agentId: params.agentId,
     allowProcessHomeFallback: params.allowProcessHomeFallback,
   });
+  await params.refreshUnboundRead?.();
   // Source IO can outlive the caller's role grant; current policy owns data release.
   if (!params.isCurrent()) {
     return {

@@ -1,7 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
-import { createReplyOperation } from "../../sessions/session-controller.js";
 import { SESSION_WATCHDOG_CLEANUP_MS } from "../../sessions/session-controller.watchdog-state.js";
 import { cleanupReplyAgentRun } from "./agent-runner-core.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
@@ -14,6 +13,7 @@ import {
 import { createQueueSettings, createQueueTestRun } from "./queue.test-helpers.js";
 import { enqueueFollowupRun } from "./queue/enqueue.js";
 import { clearFollowupQueue, getExistingFollowupQueue } from "./queue/state.js";
+import { createTestReplyOperation } from "./reply-run-registry.test-helpers.js";
 import { createMockTypingController } from "./test-helpers.js";
 
 const key = "followup-cleanup-drain";
@@ -73,11 +73,10 @@ it("cleanup wakes the registered source runner only after its operation clears",
     },
     { sessionKey: key },
   );
-  const operation = createReplyOperation({
+  const operation = createTestReplyOperation({
     sessionKey: key,
     sessionId: queued.run.sessionId,
     agentId: queued.run.agentId,
-    resetTriggered: false,
   });
   try {
     expect(

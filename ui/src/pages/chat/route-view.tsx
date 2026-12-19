@@ -49,7 +49,6 @@ export function ChatRouteView(props: { data?: unknown; presented?: boolean }) {
     if (textarea?.value) {
       return textarea;
     }
-    // A terminal route has no chat pane to take the early composer; empty, it has nothing to keep.
     if (textarea) {
       retireBootComposer();
     }
@@ -118,7 +117,7 @@ export function ChatRouteView(props: { data?: unknown; presented?: boolean }) {
   );
   return (
     <Show when={terminalDraft()} fallback={renderRoute()}>
-      {/* A terminal route result has no chat pane to take the early input. */}
+      {}
       <div class="lazy-view-state lazy-view-state--loading lazy-view-state--route" data-chat="">
         <LoadingSkeleton
           composer

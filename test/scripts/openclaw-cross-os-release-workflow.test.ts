@@ -113,10 +113,10 @@ describe("cross-OS release checks workflow", () => {
       include.length,
     );
     for (const [suite, versions] of [
-      ["packaged-fresh", ["24.22.1", "26.12.1"]],
-      ["packaged-upgrade", ["24.22.1", "26.12.1"]],
-      ["installer-fresh", ["24.22.1"]],
-      ["dev-update", ["24.22.1"]],
+      ["packaged-fresh", ["24.24.0", "26.15.1"]],
+      ["packaged-upgrade", ["24.24.0", "26.15.1"]],
+      ["installer-fresh", ["24.24.0"]],
+      ["dev-update", ["24.24.0"]],
     ] as const) {
       expect([
         ...new Set(
@@ -178,12 +178,12 @@ describe("cross-OS release checks workflow", () => {
           expect.objectContaining({
             os_id: "windows",
             suite: "packaged-upgrade",
-            node_version: "24.22.1",
+            node_version: "24.24.0",
           }),
           expect.objectContaining({
             os_id: "windows",
             suite: "packaged-upgrade",
-            node_version: "26.12.1",
+            node_version: "26.15.1",
           }),
         ]);
       } else {
@@ -236,14 +236,13 @@ describe("cross-OS release checks workflow", () => {
       expect(step(prepare, setupName).with?.["node-version"]).toBe("${{ env.NODE_VERSION }}");
       const expression = String(step(consumer, setupName).with?.["node-version"]);
       for (const [osId, suite, nodeVersion, expected] of [
-        ["windows", "packaged-fresh", "26.12.1", "26.12.1"],
-        // The public workflow_ref input can select a pre-field tooling revision.
-        ["windows", "packaged-fresh", undefined, "24.22.1"],
+        ["windows", "packaged-fresh", "26.15.1", "26.15.1"],
+        ["windows", "packaged-fresh", undefined, "24.24.0"],
       ]) {
         expect(
           runInNewContext(expression.replace(/^\$\{\{(.*)\}\}$/u, "$1"), {
             matrix: { os_id: osId, suite, node_version: nodeVersion },
-            env: { NODE_VERSION: "24.22.1" },
+            env: { NODE_VERSION: "24.24.0" },
           }),
           `${setupName}: ${osId}/${suite}/${nodeVersion ?? "legacy"}`,
         ).toBe(expected);
@@ -395,8 +394,6 @@ describe("cross-OS release checks workflow", () => {
   });
 
   it("executes the release harness directly with Node without installed packages", () => {
-    // Lane tooling has no installed packages. Keep the fixture outside the checkout
-    // so a developer's node_modules cannot satisfy an accidental runtime import.
     const fixture = tempDirs.make("cross-os-no-packages-");
     for (const source of ["package.json", "scripts", "packages/normalization-core"]) {
       const target = join(fixture, source);
@@ -434,12 +431,12 @@ describe("cross-OS release checks workflow", () => {
         expect.objectContaining({
           os_id: "windows",
           runner: expectedRunner,
-          node_version: "24.22.1",
+          node_version: "24.24.0",
         }),
         expect.objectContaining({
           os_id: "windows",
           runner: expectedRunner,
-          node_version: "26.12.1",
+          node_version: "26.15.1",
         }),
       ]);
     }

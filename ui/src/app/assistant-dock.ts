@@ -13,9 +13,9 @@ export type AssistantDockOwner = {
   closeSession: (activation?: object) => void;
   readonly openSessionKey: string | null;
   readonly homeOpen?: boolean;
+  openHomePage: () => void;
 };
 
-/** Application-local adapter. The mounted assistant panel owns all dock state. */
 export class AssistantDock {
   private owner: AssistantDockOwner | undefined;
   private homeSelectionTarget: HomeSelectionTarget | undefined;
@@ -48,6 +48,10 @@ export class AssistantDock {
       throw new Error("Couldn’t open the session dock. Reopen the Control UI and try again.");
     }
     this.owner.openSession(params, activation);
+  }
+
+  openHomePage(): void {
+    this.owner?.openHomePage();
   }
 
   close(activation?: object): void {

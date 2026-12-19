@@ -6,7 +6,6 @@ import { resolveDatabaseFamilyEngines } from "./registry.js";
 import type { DatabaseEngineInput, DatabaseEngineSelection } from "./types.js";
 export type { DatabaseEngineInput } from "./types.js";
 
-/** External stores follow the default engine, independent of built-in family overrides. */
 export async function resolveDatabaseEngineInput(
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv = process.env,
@@ -30,7 +29,6 @@ export async function resolveDatabaseEngineSelection(
   });
 }
 
-/** Resolve on the host; the existing broker transport carries the captured connection. */
 async function resolveDatabasePostgresInput(
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,

@@ -82,18 +82,28 @@ export function bindCronSelfRemovalCommitGuard(
   return selfRemovalGuard;
 }
 
+export type WatcherMatch = {
+  completion: "blocked" | "current" | "transfer";
+  retryReplacement: boolean;
+};
+
 export type CronActiveJobMarker = {
   jobId: string;
   agentId?: string;
   sessionKey?: string;
   stateIdentityKey?: string;
+  storeKey?: string;
   generation: number;
   token: number;
   cancellation?:
     | { kind: "bound"; cancel: (reason: string) => void }
     | { kind: "requested"; reason: string };
   scheduleMutated?: true;
+  deferredNoticeIds?: Set<string>;
+  unreadNoticeThroughMs?: number;
+  exposedNoticeThroughMs?: number;
   onceIntervalChangeId?: string;
+  onceNonTimingEdit?: WatcherMatch;
   triggerMutated?: true;
   messageSourceAuthorityRevoked?: true;
   jobRemoved?: true;
@@ -172,6 +182,7 @@ export function markCronJobActive(
     agentId?: string;
     sessionKey?: string;
     stateIdentityKey?: string;
+    storeKey?: string;
     preserveAcrossGenerationAdvance?: boolean;
   },
 ): CronActiveJobMarker | undefined {
@@ -186,6 +197,7 @@ export function markCronJobActive(
     ...(opts?.agentId ? { agentId: opts.agentId } : {}),
     ...(opts?.sessionKey ? { sessionKey: opts.sessionKey } : {}),
     ...(opts?.stateIdentityKey ? { stateIdentityKey: opts.stateIdentityKey } : {}),
+    ...(opts?.storeKey ? { storeKey: opts.storeKey } : {}),
     generation: state.generation,
     token,
     ...(opts?.preserveAcrossGenerationAdvance ? { preserveAcrossGenerationAdvance: true } : {}),
@@ -214,14 +226,47 @@ export function clearCronJobActive(jobId: string, marker?: CronActiveJobMarker) 
   notifyGatewayWorkMetricsChanged();
 }
 
+export function activeCronJobNoticeIds(jobId: string): Set<string> | undefined {
+  const marker = getCurrentCronActiveJobMarker(jobId);
+  if (!marker) {
+    return undefined;
+  }
+  marker.deferredNoticeIds ??= new Set();
+  return marker.deferredNoticeIds;
+}
+
 export function noteActiveCronJobScheduleMutation(
   jobId: string,
   onceIntervalChangeId?: string,
 ): void {
   const marker = getCurrentCronActiveJobMarker(jobId);
   if (marker) {
-    marker.onceIntervalChangeId = marker.scheduleMutated ? undefined : onceIntervalChangeId;
+    marker.onceIntervalChangeId =
+      (marker.scheduleMutated && marker.onceIntervalChangeId === undefined) ||
+      (marker.onceNonTimingEdit?.completion ?? "transfer") !== "transfer"
+        ? undefined
+        : onceIntervalChangeId;
     marker.scheduleMutated = true;
+  }
+}
+
+export function noteActiveCronJobNonTimingEdit(jobId: string, match: WatcherMatch): void {
+  const marker = getCurrentCronActiveJobMarker(jobId);
+  if (marker) {
+    const previous = marker.onceNonTimingEdit;
+    const completion =
+      previous?.completion === "blocked" || match.completion === "blocked"
+        ? "blocked"
+        : previous?.completion === "current" || match.completion === "current"
+          ? "current"
+          : "transfer";
+    marker.onceNonTimingEdit = {
+      completion,
+      retryReplacement: previous?.retryReplacement === true || match.retryReplacement,
+    };
+    if (completion !== "transfer") {
+      marker.onceIntervalChangeId = undefined;
+    }
   }
 }
 
@@ -280,11 +325,28 @@ function requestCronActiveJobMarkerCancellation(marker: CronActiveJobMarker, rea
   cancellation?.cancel(reason);
 }
 
-export function requestActiveCronJobCancellation(jobId: string, reason: string): void {
+export function requestActiveCronJobCancellation(
+  jobId: string,
+  reason: string,
+  revokedSchedule?: { stateIdentityKey: string; storeKey: string },
+): boolean {
   const marker = getCurrentCronActiveJobMarker(jobId);
-  if (marker) {
-    requestCronActiveJobMarkerCancellation(marker, reason);
+  if (!marker) {
+    return false;
   }
+  if (revokedSchedule) {
+    if (
+      marker.stateIdentityKey !== revokedSchedule.stateIdentityKey ||
+      marker.storeKey !== revokedSchedule.storeKey
+    ) {
+      return false;
+    }
+    marker.messageSourceAuthorityRevoked = true;
+    marker.scheduleMutated = true;
+    marker.triggerMutated = true;
+  }
+  requestCronActiveJobMarkerCancellation(marker, reason);
+  return true;
 }
 
 export function captureActiveCronJobAgentDeletion(

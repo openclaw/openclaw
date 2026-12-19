@@ -52,7 +52,6 @@ const ownershipError = "Another debugger is already attached";
 
 type Background = Awaited<ReturnType<typeof loadBackground>>;
 function nativeDebugger(h: Background, targetIdFor: (tab: number) => string) {
-  // Tab lookup and native client ownership have independent lifetimes.
   const tabs = new Map<number, string>();
   const clients = new Map<string, { runtimeEnabled: boolean }>();
   const seed = (tab: number, runtimeEnabled = false) => {

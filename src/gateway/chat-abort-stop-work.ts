@@ -12,6 +12,7 @@ import {
   matchesSessionTranscriptAddress,
   sameSessionTranscriptStorePath,
 } from "../config/sessions/transcript-store-identity.js";
+import { requestActiveCronJobCancellation } from "../cron/active-jobs.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   matchesOperatorStartedWork,
@@ -49,30 +50,49 @@ import type { GatewayRequestContext } from "./server-methods/types.js";
 import { captureGatewayScopeMatcher } from "./session-runtime-scope.js";
 import { stopWorkerProcessesStartedBy } from "./worker-environments/stop-requester-processes.js";
 
-/** Stop labels on the aborted run; its partial output shows as interrupted. */
 type AccessLossStopReason = "access-removed" | "access-reduced";
 
-/** The conversation a stopped run belonged to: its key and the incarnation reset retires. */
 type StoppedConversation = { chat: ChatRef; pin: TranscriptPin & { sessionId: string } };
 
-/**
- * Stops the work one person started, because a permission writer removed or lowered that
- * person's access (AGENTS.md "Decide authority once"). Only permission writers call it, after
- * their write commits. It selects work by the requester that admission recorded when the work
- * started, and never reads roles, membership or admission, so it cannot become a re-check.
- *
- * Accepted edge: admission records the requester after awaited preparation. A run admitted with
- * the old access in the same instant as the write is not recorded yet, so it finishes.
- */
-export async function stopWorkStartedBy(
+type ScheduledWorkSelector = {
+  stateIdentityKey: string;
+  storeKey: string;
+  scheduledJobs: readonly { id: string }[];
+  reason: string;
+};
+
+type OperatorStopParams = OperatorStartedWorkSelector & {
+  session?: ChatRef & { sessionId: string };
+  stopReason: AccessLossStopReason;
+  lostWriteAccess?: (initiator: AdmittedRunOperatorAuthority) => boolean;
+  lostWorkerWriteAccess?: (facts: SessionWriteStartFacts) => boolean;
+  sessionLifecycleFence?: { lifecycleRevision?: string; assertCurrent: () => void };
+};
+
+export function stopWorkStartedBy(selector: ScheduledWorkSelector): { stopRequested: number };
+export function stopWorkStartedBy(
   context: GatewayRequestContext,
-  params: OperatorStartedWorkSelector & {
-    session?: ChatRef & { sessionId: string };
-    stopReason: AccessLossStopReason;
-    lostWriteAccess?: (initiator: AdmittedRunOperatorAuthority) => boolean;
-    lostWorkerWriteAccess?: (facts: SessionWriteStartFacts) => boolean;
-    sessionLifecycleFence?: { lifecycleRevision?: string; assertCurrent: () => void };
-  },
+  params: OperatorStopParams,
+): Promise<GatewayAccessGrantTerminationResult>;
+export function stopWorkStartedBy(
+  ...args: [ScheduledWorkSelector] | [GatewayRequestContext, OperatorStopParams]
+) {
+  if (args.length === 1) {
+    const [selector] = args;
+    let stopRequested = 0;
+    for (const { id } of selector.scheduledJobs) {
+      if (requestActiveCronJobCancellation(id, selector.reason, selector)) {
+        stopRequested++;
+      }
+    }
+    return { stopRequested };
+  }
+  return stopOperatorWork(...args);
+}
+
+async function stopOperatorWork(
+  context: GatewayRequestContext,
+  params: OperatorStopParams,
 ): Promise<GatewayAccessGrantTerminationResult> {
   const { session: selectedSession } = params;
   params.sessionLifecycleFence?.assertCurrent();
@@ -84,7 +104,6 @@ export async function stopWorkStartedBy(
     (!params.lostWriteAccess || Boolean(initiator && params.lostWriteAccess(initiator))) &&
     (selectedSession === undefined || matchesSessionTranscriptAddress(identity, selectedSession));
   const matchesGateway = captureGatewayScopeMatcher(context.resolveGatewayContext);
-  // Queued input is not started work; its own start is admitted again.
   const registered = listRpcSourceEntries();
   const registeredInputs = new Set(registered.map(([, entry]) => entry.input));
   const runs = registered.filter(
@@ -93,7 +112,6 @@ export async function stopWorkStartedBy(
       !isEnqueuedRpcSource(entry) &&
       startedBy(getRpcSourceIdentity(entry), entry.adapter.initiatingPersonalOperator),
   );
-  // Ordinary channel turns have the same controller owner without an RPC projection.
   const direct = [
     ...new Set(
       captureSessionControllerStopCandidates({
@@ -194,7 +212,6 @@ export async function stopWorkStartedBy(
       };
       bySession.set(groupKey, group);
     }
-    // Runs in one session share its conversation; keep the first snapshot that resolved it.
     group.conversation ??= session.conversation;
     group.runs++;
     if (session.deferredSave) {
@@ -209,7 +226,6 @@ export async function stopWorkStartedBy(
     conversation,
     profileId,
   } of bySession.values()) {
-    // A stopped run recorded this profile when it started, so its display entry exists.
     const name =
       (profileId && getResidentUserProfileDisplay(profileId).displayName) || "a former member";
     const warn = (message: string) =>
@@ -223,12 +239,6 @@ export async function stopWorkStartedBy(
         warn("the stopped run's physical conversation is unavailable");
         return;
       }
-      // Reset keeps the transcript id and starts a new conversation; the notice belongs to the
-      // one these runs were stopped in, so it holds that conversation's incarnation.
-      // Accepted edges: an incognito session's lease checks only at acquire, so a reset (a
-      // delete) after it logs a warning instead of the info line, and a re-created incognito
-      // session under the same key is not fenced. A reset racing an unrelated inject failure
-      // is logged as a reset.
       let lease: TranscriptLease | undefined;
       try {
         lease = await acquireTranscriptLease(conversation.chat, conversation.pin, {
@@ -250,7 +260,6 @@ export async function stopWorkStartedBy(
           lease.assertCurrent,
         );
         if (!notice.ok) {
-          // The inject reports a revoked hold as an ordinary failure; ask the hold itself.
           lease.assertCurrent();
           warn(notice.error.message);
         }
@@ -266,8 +275,6 @@ export async function stopWorkStartedBy(
         lease?.release();
       }
     };
-    // A producer can retain execution after cancellation. Only its session notice waits for it,
-    // and a producer that never finishes still gets its notice at the Stop acknowledgment bound.
     if (saves.length) {
       void context
         .trackExecution(() =>
@@ -287,7 +294,6 @@ export async function stopWorkStartedBy(
     : { status: "stopped" };
 }
 
-/** The ordinary exact-run Stop: partial output, its children, then transcript settlement. */
 async function stopRun(
   context: GatewayRequestContext,
   runId: string,
@@ -298,7 +304,6 @@ async function stopRun(
 ) {
   const { sessionKey, agentId, sessionId, storePath } = getRpcSourceIdentity(active);
   const cfg = context.getRuntimeConfig();
-  // Reset joins this source before rotating its incarnation. Cancel before transcript I/O.
   const snapshot = prepareChatAbortSessionSnapshot({ cfg, key: sessionKey, agentId });
   trackSessionControllerSourceWork(active.input, snapshot);
   const directStop = rpc
@@ -350,7 +355,6 @@ async function stopRun(
           },
         }
       : undefined;
-  // The run's producer saves its partial; the notice orders after that save.
   return aborted
     ? {
         sessionKey,
@@ -362,7 +366,6 @@ async function stopRun(
     : undefined;
 }
 
-/** The controller owns cancellation even when a channel has no protocol run index. */
 async function stopDirectSource(
   context: GatewayRequestContext,
   active: RpcSourceRef,

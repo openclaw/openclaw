@@ -70,7 +70,6 @@ function fixture(runs = [run()]) {
           head_sha: sha,
           check_suite: { id: candidate.check_suite_id },
           details_url: candidate.html_url,
-          // Neither a successful check nor its title establishes run success.
           name: "arbitrary check title",
           conclusion: "success",
         },

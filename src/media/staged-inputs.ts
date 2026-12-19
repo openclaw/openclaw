@@ -6,10 +6,8 @@ import { root as fsRoot, sanitizeUntrustedFileName, type Root } from "../infra/f
 import type { MediaFact } from "./media-facts.js";
 import { formatExactMediaSize, formatMediaSize } from "./store.shared.js";
 
-/** Existing per-file allowance for staging task inputs. */
 export const STAGED_INPUT_MAX_BYTES = 50 * 1024 * 1024;
 
-/** Names an input whose size was already above the buffered remote-workspace copy limit. */
 export function formatRemoteStagingUnavailable(
   fileName: string,
   sizeBytes: number,
@@ -38,8 +36,6 @@ const STAGED_INPUT_GITIGNORE_SHA256 = createHash("sha256")
   .update(STAGED_INPUT_GITIGNORE)
   .digest("hex");
 
-// Host and remote inventories execute this same source, independent of the
-// module loader's import rewriting and function-name helpers.
 export const STAGED_INPUT_PATHS_JS = String.raw`
 const STAGED_INPUT_DIRECTORY_PREFIX = ${JSON.stringify(STAGED_INPUT_DIRECTORY_PREFIX)};
 const STAGED_INPUT_GITIGNORE = ${JSON.stringify(STAGED_INPUT_GITIGNORE)};
@@ -94,7 +90,6 @@ export const {
   `${STAGED_INPUT_PATHS_JS}\nreturn { stagedInputPathDirectory, isStagedInputPath, stagedInputDirectoriesFromEntries };`,
 )();
 
-/** Capture-scoped, including negative results: never read the marker once per file. */
 export function createStagedInputPathMatcher(
   root: Root,
 ): (relativePath: string) => Promise<boolean> {
@@ -123,11 +118,9 @@ export function stagedInputDirectory(identity: string): string {
 }
 
 export function stagedInputFileName(name: string): string {
-  // A generic prefix keeps uploaded Git control filenames ordinary input files.
   return sanitizeUntrustedFileName(`input-${name}`, "input-attachment");
 }
 
-/** Maps producer-stamped upload handles to exact private paths for the current turn. */
 export function resolveStagedInputMediaPaths(
   media: readonly MediaFact[] | undefined,
 ): ReadonlyMap<string, string> {
@@ -154,7 +147,6 @@ export function resolveStagedInputMediaPaths(
       }
       const existing = paths.get(alias);
       if (existing && existing !== fact.path) {
-        // A duplicate alias has no authoritative target; input order must not select one.
         paths.delete(alias);
         ambiguous.add(alias);
       } else {
@@ -188,7 +180,6 @@ export async function ensureStagedInputDirectory(
     }
     return;
   }
-  // Never add an exclusion to an existing project directory or replace its files.
   signal?.throwIfAborted();
   await root.create(ignorePath, STAGED_INPUT_GITIGNORE, {
     mode: 0o600,

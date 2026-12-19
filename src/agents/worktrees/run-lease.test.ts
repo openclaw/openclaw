@@ -119,7 +119,6 @@ describe("worktree run lease", () => {
   }
 
   it("shares concurrent runs with SQL-free admission and refcounted Git custody", async () => {
-    // A running Gateway already has an ordered cleanup group before its first worktree turn.
     const unregister = registerProcessExitCleanup(() => {});
     const exitListeners = process.listenerCount("exit");
     let parent: Awaited<ReturnType<typeof acquireWorktreeRunLease>> | undefined;
@@ -257,7 +256,6 @@ describe("worktree run lease", () => {
     } finally {
       release.resolve();
       await outcome;
-      // A baseline failure retains real custody; release it outside the retired plugin frame.
       await runLeaseTesting.drainPendingCleanupsForTest();
       await runEnd.drain().catch(() => {});
       await host.close();
@@ -315,7 +313,6 @@ describe("worktree run lease", () => {
                     admitting
                       ? {
                           settled: retained.settled.then((native) => {
-                            // Keep the real write; fault only delivery and its settlement evidence.
                             accepted.resolve(native);
                             return reported.promise;
                           }),
@@ -393,7 +390,6 @@ describe("worktree run lease", () => {
         }
         if (settlement === "unknown") {
           await incumbent.release().catch(() => {});
-          // The real native write settled; discard only this fixture's injected uncertainty.
           runLeaseTesting.resetForTest();
         } else {
           await incumbent.release().catch(() => {});
@@ -593,7 +589,6 @@ describe("worktree run lease", () => {
           await successor.drain();
         }
       } finally {
-        // An uncertain release must never be replayed by fixture teardown.
         if (unknown) {
           runLeaseTesting.resetForTest();
         }

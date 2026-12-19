@@ -30,9 +30,6 @@ import {
   withCommandPlugin,
 } from "./commands-plugin.scheduled-turns.test-support.js";
 
-// Every test doubles as a no-fallback guard: no scheduled occurrence may reach an ordinary
-// session prompt or the embedded model runner. Model choice is stubbed only for the child
-// lineage case, whose isolated state has no provider catalog; it is not the behavior under test.
 const guards = vi.hoisted(() => ({ embeddedRuns: 0, stubModelChoice: false }));
 vi.mock("../../agents/embedded-agent.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../agents/embedded-agent.js")>()),
@@ -93,7 +90,6 @@ describe("requester-admitted scheduled commands", () => {
       let accepted: { jobId: string } | undefined;
       let schedulingError: unknown;
       fixture.handler.mockImplementation(async (ctx) => {
-        // Scheduling stays outside the native helpers, which keep their optional list.
         const native = expectDefined(ctx.runtimeContext?.subagents, "native helpers");
         expect(Object.keys(native).toSorted()).toEqual(["collect", "list", "spawn"]);
         await expect(expectDefined(native.list, "native child list")()).resolves.toEqual([]);
@@ -175,7 +171,6 @@ describe("requester-admitted scheduled commands", () => {
     const original = agentTools.createOpenClawCodingToolsInternalAsync;
     const required = new Set(["automations", "sessions_spawn", "agents_wait"]);
     let refused: string | undefined;
-    // A listed tool this turn refuses must not become authority stored for later runs.
     using _ = vi
       .spyOn(agentTools, "createOpenClawCodingToolsInternalAsync")
       .mockImplementation(async (...args) => {
@@ -248,7 +243,6 @@ describe("requester-admitted scheduled commands", () => {
         const schedules = scheduledTurns(ctx);
         const request = scheduleRequest();
         await expect(schedules.schedule(request)).rejects.toThrow(/not accepted|denied|blocked/i);
-        // The failed request is not pinned to its rejection; the retry reaches the scheduler.
         const retried = await schedules.schedule(request);
         expect(await schedules.schedule(request)).toEqual(retried);
         for (const requestId of ["second", "third", "fourth"]) {
@@ -291,7 +285,6 @@ describe("native scheduled command execution", () => {
     guards.stubModelChoice = true;
     await withCommandPlugin(async (fixture) => {
       const id = await createContinuation(fixture);
-      // Hold swarm capacity so the accepted child stays queued and never reaches a model.
       const capacity = holdScheduledChildCapacity(fixture);
       let childRunId: string | undefined;
       let childSessionKey: string | undefined;
@@ -342,7 +335,6 @@ describe("native scheduled command execution", () => {
       expect(child?.inheritedToolAllow).toEqual(["read", "sessions_spawn", "agents_wait"]);
     });
   });
-  /** A queued child keeps custody until capacity releases it to fresh turn admission. */
   async function releaseQueuedScheduledChild(
     change: "none" | "demotion" | "identity removal" | "unannounced narrowing",
   ) {
@@ -351,7 +343,6 @@ describe("native scheduled command execution", () => {
     await withCommandPlugin(async (fixture) => {
       fixture.installAgentTurnFacade();
       const id = await createContinuation(fixture);
-      // Hold swarm capacity so the child is still queued when its occurrence settles.
       const capacity = holdScheduledChildCapacity(fixture);
       let childRunId: string | undefined;
       fixture.handler.mockImplementation(async (ctx) => {
@@ -382,7 +373,6 @@ describe("native scheduled command execution", () => {
         } else if (change === "identity removal") {
           fixture.removeOwner();
         } else if (change === "unannounced narrowing") {
-          // A committed role change that no policy notification announced.
           const admin = expectDefined(fixture.cfg.gateway?.roles?.definitions.admin, "admin role");
           admin.scopes = ["operator.read"];
           await delay(50);
@@ -398,9 +388,6 @@ describe("native scheduled command execution", () => {
     return outcome;
   }
   it("admits a queued scheduled child's agent turn while its requester stays authorized", async () => {
-    // After its occurrence settled, the child passed the real agent turn's admission
-    // revalidation. This harness publishes no reply runtime, so the turn stops at that next
-    // seam, still before the model runner (the fixture's no-embedded-run guard).
     await expect(releaseQueuedScheduledChild("none")).resolves.toMatchObject({
       status: "error",
       error: "published reply runtime missing for main",
@@ -460,7 +447,6 @@ describe("native scheduled command execution", () => {
       expect(fixture.handler).not.toHaveBeenCalled();
       expect(await fixture.userInputs()).toEqual(before);
       expect(await fixture.assistantOutputs()).toEqual([]);
-      // The first refusal retires it; it never errors on toward generic auto-disable.
       const [retired] = await fixture.readJobs();
       expect(retired).toMatchObject({ enabled: false });
       expect(retired?.state.nextRunAtMs).toBeUndefined();

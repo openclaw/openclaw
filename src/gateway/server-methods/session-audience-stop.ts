@@ -10,7 +10,7 @@ import type { CapturedSessionEntryReadSource } from "../../config/sessions/sessi
 import { sameSessionTranscriptStorePath } from "../../config/sessions/transcript-store-identity.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { ChatRef } from "../../sessions/chat-ref.js";
+import { chatRef, type ChatRef } from "../../sessions/chat-ref.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import {
   listResidentUserProfileDisplayFacts,
@@ -19,11 +19,13 @@ import {
 } from "../../state/user-profile-list.js";
 import { stopWorkStartedBy } from "../chat-abort-stop-work.js";
 import { prepareSessionCreatorProfile } from "../session-creator.js";
+import { requireSessionRowProjection } from "../session-row-projection-access.js";
 import type { GatewayRequestContext } from "./types.js";
 
 export type CommittedAudienceChange = {
   context: GatewayRequestContext;
   cfg: OpenClawConfig;
+  previousConfig?: OpenClawConfig;
   session: ChatRef & { sessionId: string; lifecycleRevision?: string };
   before: SessionEntry;
   after: SessionEntry;
@@ -37,7 +39,7 @@ export function hasNamedAudienceReduction(change: CommittedAudienceChange): bool
   if (!next || next.mode === "unrestricted") {
     return false;
   }
-  const previous = resolveSessionAccess(cfg, session.sessionKey, before);
+  const previous = resolveSessionAccess(change.previousConfig ?? cfg, session.sessionKey, before);
   if (!previous || previous.mode === "unrestricted") {
     return true;
   }
@@ -56,10 +58,8 @@ export async function requestStopForCommittedSessionAudience(
   const before = structuredClone(change.before);
   const after = structuredClone(change.after);
   const lifecycleRevision = session.lifecycleRevision ?? null;
-  if (!session.lifecycleRevision?.trim()) {
-    context.logGateway.warn("Audience Stop unconfirmed: the session has no lifecycle revision.");
-    return;
-  }
+  // Legacy rows still have an exact foreground session and store. Pass the
+  // fence through so the worker owner can decline an unversioned cancellation.
   const sameIncarnation = (entry: SessionEntry | undefined) =>
     entry?.sessionId === session.sessionId &&
     (entry.lifecycleRevision ?? null) === lifecycleRevision;
@@ -96,7 +96,7 @@ export async function requestStopForCommittedSessionAudience(
       pinnedSource ??= source;
     };
     assertCurrent();
-    const previous = resolveSessionAccess(cfg, session.sessionKey, before);
+    const previous = resolveSessionAccess(change.previousConfig ?? cfg, session.sessionKey, before);
     const candidates =
       !previous || previous.mode === "unrestricted"
         ? listResidentUserProfileDisplayFacts().map(({ id }) => id)
@@ -121,7 +121,7 @@ export async function requestStopForCommittedSessionAudience(
       }
       const matches = prepareSessionCreatorProfile(profileId);
       if (
-        !canReadSessionAccess(cfg, session.sessionKey, before, matches) ||
+        !canReadSessionAccess(change.previousConfig ?? cfg, session.sessionKey, before, matches) ||
         canReadSessionAccess(cfg, session.sessionKey, after, matches)
       ) {
         continue;
@@ -171,4 +171,49 @@ export async function requestStopForCommittedSessionAudience(
     );
     await Promise.allSettled(pending);
   }
+}
+
+/** Compare the two committed audiences over source-bound metadata only. */
+export async function stopForCommittedSourcePolicy(
+  context: GatewayRequestContext,
+  previousConfig: OpenClawConfig,
+  cfg: OpenClawConfig,
+) {
+  const projection = requireSessionRowProjection(context);
+  if (projection.needsSelectionPreparation({ metadataOnly: true })) {
+    await projection.prepareSelection({ metadataOnly: true });
+  }
+  if (
+    projection !== requireSessionRowProjection(context) ||
+    projection.needsSelectionPreparation({ metadataOnly: true })
+  ) {
+    throw new Error("Session projection changed during source policy reconciliation.");
+  }
+  const pending: Promise<void>[] = [];
+  for (const row of projection.selectEntries({ sortBy: null }, true)) {
+    const entry = row.storedEntry ?? row.entry;
+    if (entry.access?.mode !== "source" || !entry.sessionId) {
+      continue;
+    }
+    const change: CommittedAudienceChange = {
+      context,
+      cfg,
+      previousConfig,
+      session: {
+        ...chatRef({
+          agentId: row.agentId,
+          sessionKey: row.key,
+          storePath: row.storeTarget.storePath,
+        }),
+        sessionId: entry.sessionId,
+        lifecycleRevision: entry.lifecycleRevision,
+      },
+      before: entry,
+      after: entry,
+    };
+    if (hasNamedAudienceReduction(change)) {
+      pending.push(requestStopForCommittedSessionAudience(change));
+    }
+  }
+  await Promise.all(pending);
 }

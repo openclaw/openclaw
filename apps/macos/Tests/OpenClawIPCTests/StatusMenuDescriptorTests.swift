@@ -55,6 +55,7 @@ struct StatusMenuDescriptorTests {
             (.unconfigured, "Gateway not configured"),
             (.disconnected, "Gateway disconnected"),
             (.connecting, "Connecting…"),
+            (.dashboardOnly, "Connected"),
             (.degraded, "Gateway needs attention"),
         ]
 

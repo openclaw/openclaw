@@ -33,7 +33,6 @@ const MSTEAMS_SENDER_NAME_KIND = "plugin:msteams-sender-name" as const;
 const MSTEAMS_CONVERSATION_ID_KIND = "plugin:msteams-conversation-id" as const;
 const msteamsIngressIdentity = {
   key: "sender-id",
-  // The Teams SDK validates the Bot Framework JWT before dispatch; the connector supplies from.id.
   authentication: "verified",
   normalize: normalizeIngressValue,
   aliases: [
@@ -72,7 +71,6 @@ function normalizeSenderNameIngressValue(value?: string | null): string | null {
   if (!normalized) {
     return null;
   }
-  // Conversation allowlist entries must never become spoofable display-name principals.
   return looksLikeMSTeamsConversationId(normalizeMSTeamsConversationId(normalized))
     ? null
     : normalized;
@@ -80,7 +78,6 @@ function normalizeSenderNameIngressValue(value?: string | null): string | null {
 
 function normalizeAllowlistConversationId(value?: string | null): string | null {
   const trimmed = value?.trim();
-  // Microsoft Graph conversation IDs are opaque; case-folding would authorize a different chat.
   return trimmed ? normalizeMSTeamsConversationId(trimmed) : null;
 }
 
@@ -132,8 +129,6 @@ export async function resolveMSTeamsSenderAccess(params: {
   const conversationId = normalizeMSTeamsConversationId(activity.conversation?.id ?? "unknown");
   const convType = normalizeOptionalLowercaseString(activity.conversation?.conversationType);
   const isDirectMessage = convType === "personal" || (!convType && !activity.conversation?.isGroup);
-  // Bot Framework uses non-personal types and group/team/channel markers for shared scopes.
-  // Consumers fail closed when those asserted facts contradict direct-message classification.
   const hasConflictingConversationScope =
     isDirectMessage &&
     (activity.conversation?.isGroup === true ||
@@ -181,7 +176,6 @@ export async function resolveMSTeamsSenderAccess(params: {
             id: aadId.toLowerCase(),
           };
         }
-        // Bot Framework sender ids are scoped to the receiving application, not local accountId.
         return msteamsCfg?.appId && activity.from?.id
           ? {
               domain: `bot:${msteamsCfg.appId.toLowerCase()}`,

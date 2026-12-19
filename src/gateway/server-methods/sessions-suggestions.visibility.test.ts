@@ -56,7 +56,6 @@ const mocks = getSessionSuggestionTestMocks();
 registerSessionSuggestionTestLifecycle(mocks);
 
 beforeEach(() => mocks.afterSuggestionClaim.mockReset());
-// Register shared mocks before the handlers capture their presence dependency.
 const { sessionSuggestionHandlers } = await import("./sessions-suggestions.js");
 
 const withState = (run: Parameters<typeof withSuggestionState>[0]) =>
@@ -334,7 +333,6 @@ it.each([
       const nativeTarget = resolveSqliteTargetFromSessionStorePath(physicalStorePath, scope);
       await closeOpenClawAgentDatabaseByPathAsync(nativeTarget.path, nativeTarget.agentId);
       symlinkSync(state.statePath("original"), state.statePath("selected"), "junction");
-      // Gateway startup registers its writable store before capturing request authority.
       const aliasTarget = resolveSqliteTargetFromSessionStorePath(aliasStorePath, scope);
       if (!aliasTarget.agentId) {
         throw new Error("expected the seeded alias database owner");
@@ -430,7 +428,6 @@ it.for(["add", "edit", "dismiss", "queue"] as const)(
         });
         await wait(entered.promise);
         const reviewQueued = createDeferred();
-        // Target discovery yields before review admission; unrelated writers are not this gate.
         const reviewScope = new AsyncLocalStorage<boolean>();
         const enqueueWrite = agentWriteAdmission.runOpenClawAgentWorkerWrite;
         const observeReview = vi
@@ -443,7 +440,6 @@ it.for(["add", "edit", "dismiss", "queue"] as const)(
             return pending;
           });
         try {
-          // A real maintenance writer must not release the review-specific queue barrier.
           maintenance = Promise.resolve(scheduled.periodic());
           review = reviewScope.run(true, () =>
             compareSessionProviderReview(
@@ -469,7 +465,6 @@ it.for(["add", "edit", "dismiss", "queue"] as const)(
         const add = metadataWrites.addSessionSuggestionInWorker;
         vi.spyOn(metadataWrites, "addSessionSuggestionInWorker").mockImplementation(
           async (...args) => {
-            // Capture lifecycle facts before introducing the preceding writer.
             await queueReviewBeforeNextWrite();
             const pending = add(...args);
             metadataQueued.resolve();

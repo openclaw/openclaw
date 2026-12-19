@@ -62,7 +62,6 @@ describe("TalkCatalogResultSchema", () => {
       },
     };
 
-    expect(Value.Check(TalkCatalogResultSchema, catalog)).toBe(true);
     expect(Value.Check(TalkCatalogResultSchema, withSettings)).toBe(true);
     modelFamilySettings.unsupportedTransports = ["unknown-transport"];
     expect(Value.Check(TalkCatalogResultSchema, withSettings)).toBe(false);

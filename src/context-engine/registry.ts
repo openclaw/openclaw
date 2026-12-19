@@ -1,4 +1,3 @@
-// Context-engine registry owns engine registration, resolution, compatibility, and quarantine.
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { hasSessionTranscriptReadFence } from "../config/sessions/session-transcript-read-fence.js";
 import { cloneTranscriptView } from "../config/sessions/transcript-snapshot.js";
@@ -67,7 +66,6 @@ const GUARDED_CONTEXT_ENGINE_METHODS = new Set<PropertyKey>(
     " ",
   ),
 );
-// Subagent lifecycle hooks report failures to their callers; one hook failure must not downgrade turns.
 const SUBAGENT_LIFECYCLE_METHODS = new Set<PropertyKey>([
   "prepareSubagentSpawn",
   "onSubagentEnded",
@@ -83,7 +81,6 @@ type ResolvedContextEngineMetadata = {
   fallbackLifetime?: AbortController;
 };
 
-// Built SDK artifacts and the host must read the same admitted engine facts.
 const resolvedEngineMetadata = resolveGlobalSingleton(
   Symbol.for("openclaw.contextEngine.resolvedMetadata"),
   () => new WeakMap<ContextEngine, ResolvedContextEngineMetadata>(),
@@ -103,7 +100,6 @@ function wrapResolvedContextEngine(
   const prepareParams = (methodName: PropertyKey, params: Record<string, unknown>) => {
     const projected = projectContextEngineHostParams(engine, methodName, params);
     const key = methodName === "ingest" ? "message" : "messages";
-    // Registration ownership, not the engine's display ID, defines the writable SDK boundary.
     return metadata.owner !== CORE_CONTEXT_ENGINE_OWNER && key in projected
       ? {
           ...projected,
@@ -135,7 +131,6 @@ function wrapResolvedContextEngine(
             fallback.factoryCtx,
             beforeFactory ? { completion: beforeFactory } : undefined,
           );
-        // Failed factories return before cleanup; capture that work in this engine's source owner.
         return await (fallbackEnginePromise ??= (source ? source.run(resolve) : resolve()).then(
           (resolved) => {
             resolvedFallbackEngine = resolved;
@@ -158,7 +153,6 @@ function wrapResolvedContextEngine(
     disposal = completion.promise;
     fallbackLifetime?.abort();
     void (async () => {
-      // Join only a fallback already admitted before closure; disposal must never create one.
       const fallbackResult: PromiseSettledResult<ContextEngine | undefined> =
         fallbackEnginePromise && !resolvedFallbackEngine
           ? (await Promise.allSettled([fallbackEnginePromise]))[0]!
@@ -171,13 +165,11 @@ function wrapResolvedContextEngine(
       if (shared && fallbackSource) {
         sources.push(fallbackSource);
       }
-      // The fallback is a child of this factory; start its disposer before closing the parent signal.
       const fallbackCleanup = (async () => {
         if (!shared) {
           await fallbackEngine?.dispose?.();
         }
       })();
-      // Shared raw engines dispose once with both source claims held; independent cleanup all runs.
       const results = await Promise.allSettled([
         (async () => {
           if (source && !metadata.ownsSource) {
@@ -200,7 +192,6 @@ function wrapResolvedContextEngine(
     })().then(completion.resolve, completion.reject);
     return disposal;
   };
-  // A fresh target keeps Proxy invariants compatible with frozen engines and private getters.
   const wrapped = new Proxy(
     Object.create(engine, { info: { get: () => engine.info } }) as ContextEngine,
     {
@@ -226,7 +217,6 @@ function wrapResolvedContextEngine(
           );
         }
 
-        // Disposal keeps its registered owner while ordinary methods retain their normal fences.
         const invokeMember = <T>(run: () => T): T =>
           property === "dispose" ? runPluginCleanup(metadata.factory, run) : run();
         const method = invokeMember(() => Reflect.get(engine, property, engine));
@@ -311,7 +301,6 @@ function wrapResolvedContextEngine(
               isContextEngineAbortRejection(error, abortSignal) ||
               SUBAGENT_LIFECYCLE_METHODS.has(methodName)
             ) {
-              // Abort is caller intent and lifecycle hooks report to their callers; neither quarantines.
               throw error;
             }
             const recording = recordContextEngineQuarantine({
@@ -370,9 +359,6 @@ const CORE_CONTEXT_ENGINE_OWNER = "core";
 
 const getContextEngines = () => requireActivePluginRegistry().contextEngines;
 
-/**
- * Register a context engine implementation under an explicit trusted owner.
- */
 export async function registerContextEngineForOwner(
   id: string,
   factory: ContextEngineFactory,
@@ -387,13 +373,11 @@ export async function registerContextEngineForOwner(
         throw new Error("Context engine registration was superseded");
       }
     };
-    // Health cleanup cannot turn the already-applied registration into a refusal.
     await clearContextEngineRuntimeQuarantine(id, assertCurrent);
   }
   return result;
 }
 
-/** Registers an engine in a registry value while that value is being assembled. */
 export function registerContextEngineInRegistry(
   pluginRegistry: PluginRegistry,
   id: string,
@@ -414,7 +398,6 @@ export function registerContextEngineInRegistry(
     id === defaultSlotIdForKey("contextEngine") &&
     normalizedOwner !== CORE_CONTEXT_ENGINE_OWNER
   ) {
-    // The default fallback id is core-owned; plugins can select other ids through slots.
     return { ok: false, existingOwner: CORE_CONTEXT_ENGINE_OWNER };
   }
   const selectedOwner = getSelectedContextEngineOwner(pluginRegistry, id);
@@ -425,8 +408,6 @@ export function registerContextEngineInRegistry(
     return { ok: false, existingOwner: existing.owner };
   }
   if (existing?.lifecycle === "runtime" && lifecycle === "readOnlyDiscovery") {
-    // Read-only discovery may re-run after live activation. It can collect metadata, but it must
-    // not replace the runtime-safe factory with a closure that captured a read-only plugin mode.
     return { ok: true };
   }
   if (existing && opts?.allowSameOwnerRefresh !== true) {
@@ -440,7 +421,6 @@ export function registerContextEngineInRegistry(
 
 export { adoptRuntimeContextEngineRegistrations } from "./registry-adoption.js";
 
-/** Clear runtime quarantine only after a complete builder-local registry becomes active. */
 export function activateContextEngineRegistrations(
   pluginRegistry: PluginRegistry,
   activation?: {
@@ -459,7 +439,6 @@ export function activateContextEngineRegistrations(
           } else if (!authority?.()) {
             throw new Error("Context engine activation was superseded");
           }
-          // An RPC can retain its predecessor registry while publishing this one.
           if (pluginRegistry.contextEngines.get(id) !== registration) {
             throw new Error("Context engine registration changed during activation cleanup");
           }
@@ -469,26 +448,19 @@ export function activateContextEngineRegistrations(
       activation?.trackCleanup(completion);
     }
   }
-  // Legacy synchronous loaders publish immediately; their host work scope owns settlement.
   return Promise.allSettled(cleanup).then(() => {});
 }
 
-/** Returns registration metadata so callers can distinguish discovery snapshots from runtime entries. */
 export function getContextEngineRegistration(id: string): ContextEngineRegistration | undefined {
   return getContextEngines().get(id);
 }
 
 const listContextEngineIds = () => [...getContextEngines().keys()].toSorted();
 
-/**
- * Return the trusted plugin id that registered a resolved context engine.
- * Downgraded engines intentionally report no plugin owner.
- */
 export function resolveContextEngineOwnerPluginId(
   engine: ContextEngine | undefined | null,
 ): string | undefined {
   const metadata = engine ? resolvedEngineMetadata.get(engine) : undefined;
-  // Downgraded work belongs to its core-owned fallback, never the disabled plugin.
   const owner =
     metadata &&
     metadata.logicalTurn?.configuredFailure === undefined &&
@@ -530,7 +502,6 @@ export type ResolveContextEngineOptions = {
   agentDir?: string;
   workspaceDir?: string;
   onCleanupFailure?: () => void;
-  /** Publishes built-ins synchronously; persistence settles after source capture. */
   initialize?: () => Promise<void>;
 };
 
@@ -620,10 +591,6 @@ async function resolveRawContextEngineRef(
   });
 }
 
-/**
- * Resolve fresh engines for one logical turn without consulting or mutating
- * process quarantine. A failed configured engine is retried by the next turn.
- */
 export async function resolveLogicalTurnContextEngines(
   config?: OpenClawConfig,
   options?: ResolveContextEngineOptions & {
@@ -724,18 +691,6 @@ export async function resolveLogicalTurnContextEngines(
   }
 }
 
-/**
- * Resolve which ContextEngine to use based on plugin slot configuration.
- *
- * Resolution order:
- *   1. `config.plugins.slots.contextEngine` when its plugin policy permits it
- *   2. Default slot value ("legacy")
- *
- * Non-default engines that fail (unregistered, factory throw, or contract
- * violation) are logged and silently replaced by the default engine.
- * Host admission/resource failures and owner cancellation propagate without quarantine.
- * Default-engine failures also propagate.
- */
 export async function resolveContextEngine(
   config?: OpenClawConfig,
   options?: ResolveContextEngineOptions,
@@ -758,7 +713,6 @@ export async function resolveContextEngine(
 
     const quarantine = !isDefaultEngine ? getContextEngineQuarantine(engineId) : undefined;
     if (quarantine) {
-      // Previously failed custom engines stay downgraded until explicit quarantine clear/restart.
       return await resolveDefaultContextEngine(defaultEngineId, factoryCtx, preparation);
     }
 
@@ -797,7 +751,6 @@ export async function resolveContextEngine(
         requireActivePluginRegistry(),
         entry,
         (source) => {
-          // Admission and source retention belong to the host, not the plugin factory.
           operation = "factory";
           return createOwnedContextEngine(engineId, entry, factoryCtx, {
             source,
@@ -811,7 +764,6 @@ export async function resolveContextEngine(
         preparation,
       );
     } catch (error) {
-      // A reload refusing admission is not an engine defect; its caller may wait it out.
       if (
         isDefaultEngine ||
         !operation ||
@@ -827,7 +779,6 @@ export async function resolveContextEngine(
         error,
         defaultEngineId,
       });
-      // Recovery continues the admitted factory operation; recording is not new admission.
       return await resolveDefaultContextEngine(defaultEngineId, factoryCtx, {
         completion: recording,
       });
@@ -837,7 +788,6 @@ export async function resolveContextEngine(
   }
 }
 
-/** Default-engine failures propagate; they cannot select another fallback. */
 async function resolveDefaultContextEngine(
   defaultEngineId: string,
   factoryCtx: ContextEngineFactoryContext,
