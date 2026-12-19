@@ -17,7 +17,7 @@ import { subscribeStoredChatOutboxChanges } from "../lib/chat/outbox-store.ts";
 import { resolveCronJobAttention } from "../lib/cron-status.ts";
 import { isCronInventoryInvalidation } from "../lib/cron/inventory-connection.ts";
 import { readCompactCronInventory } from "../lib/cron/inventory.ts";
-import type { automationRecovery } from "../lib/cron/reset-recovery.ts";
+import type { automationResetAttention } from "../lib/cron/reset-recovery.ts";
 import { formatCompactTokenCount } from "../lib/format.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { modelAuthEventInvalidates } from "../lib/model-auth-request-state.ts";
@@ -133,7 +133,7 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #modelAuthRefresh: { generation: number; agentId: string; requested: boolean } | null = null;
   readonly #stopSubscriptions: Array<() => void>;
   #listChatOutboxAttention: typeof listChatOutboxAttention | null = null;
-  #automationRecovery: ReturnType<typeof automationRecovery> | null = null;
+  #automationResetAttention: typeof automationResetAttention | null = null;
   #automationRecoveryRequested = false;
   #disposed = false;
   #healthAttention: SidebarHealthAttention | null = null;
@@ -206,16 +206,14 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   }
 
   async #loadAutomationRecovery() {
-    const { automationRecovery } = await import("../lib/cron/reset-recovery.ts");
+    const { automationRecovery, automationResetAttention } =
+      await import("../lib/cron/reset-recovery.ts");
     if (this.#disposed) {
       return;
     }
-    const recovery = automationRecovery(this.sources.gateway);
-    this.#automationRecovery = recovery;
-    this.#stopSubscriptions.push(recovery.subscribe(this.onChange));
-    if (recovery.state.jobs.length) {
-      this.onChange();
-    }
+    this.#automationResetAttention = automationResetAttention;
+    this.#stopSubscriptions.push(automationRecovery(this.sources.gateway).subscribe(this.onChange));
+    this.onChange();
   }
 
   get entries(): readonly SidebarInboxEntry[] {
@@ -385,23 +383,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         ];
       },
     );
-    const paused = this.#automationRecovery?.state.jobs.length ?? 0;
-    if (paused) {
-      attention.push({
-        type: "attention",
-        category: "system",
-        kind: "automationReset",
-        dismissal: null,
-        requiresAction: true,
-        severity: "warning",
-        icon: "automations",
-        label: t(paused === 1 ? "attention.resetPausedOne" : "attention.resetPaused", {
-          count: String(paused),
-        }),
-        detail: t("attention.resetReview"),
-        action: { kind: "navigate", routeId: "cron", search: "?paused" },
-        signature: "automationReset",
-      });
+    const reset = this.#automationResetAttention?.(this.sources.gateway);
+    if (reset) {
+      attention.push(reset);
     }
     const { items: mentions, dismissing } = this.mentions.snapshot;
     const pending = mentions.length && dismissing.length ? new Set(dismissing) : null;

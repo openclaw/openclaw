@@ -2,6 +2,8 @@ import { operatorScopeSatisfied } from "../../../../src/shared/operator-scope-co
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
+import type { SidebarAttentionItem } from "../../components/sidebar-attention-entries.ts";
+import { t } from "../../i18n/index.ts";
 import { isGatewayAvailable } from "../gateway-availability.ts";
 
 type SuspendedAutomation = {
@@ -189,4 +191,26 @@ function createRecovery(gateway: ApplicationGateway) {
       }
     },
   };
+}
+
+/** The sidebar entry announcing automations paused by an OpenClaw ID reset, if any remain. */
+export function automationResetAttention(gateway: ApplicationGateway): SidebarAttentionItem | null {
+  const paused = automationRecovery(gateway).state.jobs.length;
+  return paused
+    ? {
+        type: "attention",
+        category: "system",
+        kind: "automationReset",
+        dismissal: null,
+        requiresAction: true,
+        severity: "warning",
+        icon: "automations",
+        label: t(paused === 1 ? "attention.resetPausedOne" : "attention.resetPaused", {
+          count: String(paused),
+        }),
+        detail: t("attention.resetReview"),
+        action: { kind: "navigate", routeId: "cron", search: "?paused" },
+        signature: "automationReset",
+      }
+    : null;
 }
