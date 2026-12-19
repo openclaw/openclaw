@@ -1,5 +1,6 @@
 import { StateEffect, StateField, type Text } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType } from "@codemirror/view";
+import type { IconName } from "../../../components/icon-data.ts";
 import { createIconElement } from "../../../components/markdown-icon.ts";
 import { SLASH_COMMANDS } from "../../../lib/chat/commands.ts";
 import {
@@ -14,17 +15,18 @@ class SkillChip extends WidgetType {
   constructor(
     readonly name: string,
     readonly label: string,
+    readonly icon: IconName = "sparkles",
   ) {
     super();
   }
   override eq(other: SkillChip) {
-    return this.name === other.name && this.label === other.label;
+    return this.name === other.name && this.label === other.label && this.icon === other.icon;
   }
   toDOM() {
     const node = document.createElement("span");
     node.className = "chat-composer-skill";
     node.dataset.skillName = this.name;
-    node.append(createIconElement("sparkles", node.ownerDocument), this.label);
+    node.append(createIconElement(this.icon, node.ownerDocument), this.label);
     return node;
   }
   override ignoreEvent() {
@@ -74,12 +76,14 @@ function decorations(value: string, editingAt?: number, maxCommandNameLength?: n
   let editing: ComposerSkillReference | undefined;
   const ranges = Decoration.set(
     readComposerSkillReferences(value).flatMap((reference) => {
-      const { start, end, name, label } = reference;
+      const { start, end, name, label, icon } = reference;
       if (editingAt !== undefined && start < editingAt && editingAt <= end) {
         editing = reference;
         return [];
       }
-      return [Decoration.replace({ widget: new SkillChip(name, label) }).range(start, end)];
+      return [
+        Decoration.replace({ widget: new SkillChip(name, label, icon) }).range(start, end),
+      ];
     }),
   );
   return {
