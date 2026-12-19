@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+﻿import { createHash } from "node:crypto";
 import { redactCdpUrl } from "openclaw/plugin-sdk/browser-cdp";
 import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
 import { readProviderJsonResponse } from "openclaw/plugin-sdk/provider-http";
@@ -159,6 +159,13 @@ export function normalizeCdpWsUrl(wsUrl: string, cdpUrl: string): string {
     ws.username = cdp.username;
     ws.password = cdp.password;
   }
+  // The advertised browser socket belongs to the endpoint itself, so forwarding the
+  // configured query there sends it to a socket the endpoint never asked for.
+  if (!ws.pathname.startsWith("/devtools/page/")) {
+    return ws.toString();
+  }
+  // Native page sockets are dialed directly, so a configured ?token= is the only
+  // credential they can carry.
   for (const [key, value] of cdp.searchParams.entries()) {
     if (!ws.searchParams.has(key)) {
       ws.searchParams.append(key, value);
