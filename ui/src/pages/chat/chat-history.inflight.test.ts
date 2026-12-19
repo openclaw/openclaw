@@ -10,10 +10,12 @@ import {
 import { jsonUtf8Bytes } from "../../../../src/infra/json-utf8-bytes.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { extractText } from "../../lib/chat/message-extract.ts";
+import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import type { ChatHistoryDeltaResult, ChatHistoryResult } from "./chat-history-snapshot.ts";
 import {
   activeHistory,
+  buildStateItems,
   createState,
   delayed,
   emit,
@@ -184,9 +186,10 @@ function swatchRows(...texts: string[]) {
   ];
 }
 
-it.each(["full", "bounded", "without input"])(
+it.each(["full", "bounded", "without input", "partial", "partial reload"])(
   "restores both native tool boundaries on a %s page",
   async (page) => {
+    const partial = page === "partial" || page === "partial reload";
     const parts = [SWATCH_OPENING, "Cobalt marks the next swatch."];
     const runId = SWATCH_RUN;
     const chatRunState = createChatRunState();
@@ -197,7 +200,9 @@ it.each(["full", "bounded", "without input"])(
       const start = toolEvent("read-" + i);
       start.seq += i;
       start.data.textLengthBeforeTool = chatRunState.resolveBuffer(runId).text.length;
-      chatRunState.recordProgressEvent(runId, start);
+      if (!partial || i > 0) {
+        chatRunState.recordProgressEvent(runId, start);
+      }
     }
     const text = [...parts, "Final result."].join("\n\n");
     buffer(text);
@@ -212,10 +217,42 @@ it.each(["full", "bounded", "without input"])(
       expect(run?.events).toEqual([]);
       expect(jsonUtf8Bytes(rows) + jsonUtf8Bytes(run)).toBeLessThanOrEqual(maxBytes);
     }
-    const state = createState({ ...activeHistory(runId), messages: rows, inFlightRun: run });
+    const history = {
+      ...activeHistory(runId),
+      messages: rows,
+      inFlightRun: run,
+      ...(page === "full" && { olderCursor: "before-input" }),
+    };
+    const state = createState(history);
+    const request = vi.spyOn(state.client!, "request");
+    if (page === "partial reload") {
+      state.currentSessionId = "swatches";
+    }
+    if (partial) {
+      history.sessionInfo!.sessionId = "swatches";
+      request
+        .mockResolvedValueOnce({
+          ...history,
+          messages: rows.slice(-2),
+          hasMore: true,
+          olderCursor: "before-cobalt",
+        })
+        .mockResolvedValueOnce({ messages: rows.slice(0, -2), sessionInfo: history.sessionInfo });
+    }
     vi.stubGlobal("window", globalThis);
     try {
       await loadChatHistory(state);
+      expect(request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(
+        partial ? 2 : 1,
+      );
+      const tools = buildStateItems(state).flatMap((item) =>
+        item.kind === "group"
+          ? item.messages.flatMap(({ message: entry }) =>
+              extractToolCardsCached(entry).map((card) => card.callId),
+            )
+          : [],
+      );
+      expect(tools).toEqual(["read-0", "read-1"]);
       expect(renderedText(state).filter(Boolean)).toEqual(
         [page !== "without input" && "Read the swatches.", ...parts, "Final result."].filter(
           Boolean,

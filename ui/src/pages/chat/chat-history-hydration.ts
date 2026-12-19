@@ -253,26 +253,35 @@ export async function hydrateChatHistory(
     const runResponse = response;
     const run = runResponse.inFlightRun;
     let applyStream: ReturnType<typeof prepareLiveHistoryStream> | undefined;
+    let openingCursor: string | undefined;
     if (run) {
-      const { prepareHistoryStream } =
-        run.events?.length === 0
-          ? await import("./chat-history-live-stream.ts")
-          : await import("./chat-history-progress.ts");
+      const progress =
+        run.events?.length === 0 ? undefined : await import("./chat-history-progress.ts");
+      const { prepareHistoryStream } = progress ?? (await import("./chat-history-live-stream.ts"));
       applyStream = await prepareHistoryStream(run, runResponse.messages);
+      if (
+        !requests.acceptedHistory &&
+        !isHistoryCursor(response) &&
+        !response.windowReset &&
+        response.olderCursor &&
+        progress?.needsNativeToolHistory(run, response.messages)
+      ) {
+        openingCursor = response.olderCursor;
+      }
     }
     const {
       fillHeldHistoryGap,
       reconcileHistoryTail,
       resetHistoryVisibility,
     }: Partial<typeof import("./chat-history-held-gap.ts")> =
-      !isHistoryCursor(response) && state.currentSessionId
+      !isHistoryCursor(response) && (state.currentSessionId || openingCursor)
         ? await import("./chat-history-held-gap.ts")
         : {};
     if (!isCurrent()) {
       return undefined;
     }
     if (
-      cursorReset &&
+      (cursorReset || openingCursor) &&
       !isHistoryCursor(response) &&
       !requests.windowReset?.isCurrent() &&
       fillHeldHistoryGap
@@ -285,6 +294,7 @@ export async function hydrateChatHistory(
         response,
         isCurrent,
         read.signal,
+        openingCursor,
       );
       if (!isCurrent()) {
         return undefined;
