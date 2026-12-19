@@ -161,6 +161,50 @@ describe("approved OpenClaw ID account menu", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [2, 2],
+    [undefined, 1],
+  ] as const)(
+    "rereads link status on People changes only for a v2 link (version %s)",
+    async (version, reads) => {
+      const current = status({ link: { ...linked, ...(version ? { version } : {}) } });
+      const request = vi.fn(async (method: string) => {
+        if (method === "openclawId.status") {
+          return current;
+        }
+        return { link: current.link };
+      });
+      const h = createGatewayHarness(createTestGatewayClient(request));
+      const context = createContext(h.gateway, createSessions("main", []));
+      mountSolid(
+        () => (
+          <OpenClawIdIdentityMenu
+            position={{ x: 0, bottom: 400, width: 280 }}
+            nativeGatewaySnapshot={null}
+            basePath=""
+            gatewayVersion={null}
+            updateAvailable={false}
+            canRetryConnection={false}
+            themeMode="system"
+            triggerWidth={280}
+            onClose={() => {}}
+            onNavigate={() => {}}
+          />
+        ),
+        { wrapper: createSolidApplicationContextProvider(context).wrapper },
+      );
+      const statusReads = () =>
+        request.mock.calls.filter(([method]) => method === "openclawId.status").length;
+      await waitForSolid(() => expect(statusReads()).toBe(1));
+      await request.mock.results[0]?.value;
+      await flushMicrotasks();
+      flush();
+      h.emitEvent("openclawId.people.changed", {});
+      flush();
+      await waitForSolid(() => expect(statusReads()).toBe(reads));
+    },
+  );
+
   it("offers reset to a signed-in local v2 operator instead of legacy key operations", async () => {
     const current = status({ link: linked });
     await signIn(current);
