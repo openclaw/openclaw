@@ -365,6 +365,7 @@ export async function runPortableResearch(
       } catch (error) {
         current();
         if (error instanceof BudgetReached) {
+          usage.searches--;
           gaps.push(error.message);
           break;
         }

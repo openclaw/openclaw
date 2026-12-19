@@ -260,7 +260,7 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
       if (isolatedRequest) {
         const executionProfile = normalizeOptionalString(params.execution.authProfileId);
         let conversationSelection:
-          | { provider: string; modelId: string; profileId?: string; runtime: string }
+          | { provider: string; modelId: string; profileId?: string; runtime?: string }
           | undefined;
         if (source.nativeSearch) {
           const binding = source.agentBinding;
@@ -278,11 +278,11 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
           }
           const [
             { resolveSessionSelectedModelRefAsync },
-            { resolveEffectiveAgentRuntime },
+            { resolveSessionRuntimeOverrideForProvider },
             { resolveSessionAuthProfilePreference },
           ] = await Promise.all([
             import("../../gateway/session-utils-model-selection.js"),
-            import("../../agents/thinking-runtime.js"),
+            import("../../agents/session-runtime-compat.js"),
             import("../../agents/auth-profiles/selection-preference.js"),
           ]);
           const selected = await resolveSessionSelectedModelRefAsync({
@@ -303,13 +303,10 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
           conversationSelection = {
             provider: selected.provider,
             modelId: selected.model,
-            runtime: resolveEffectiveAgentRuntime({
+            runtime: resolveSessionRuntimeOverrideForProvider({
               cfg,
-              agentId,
-              sessionKey: binding.sessionKey,
-              sessionEntry: entry,
+              entry,
               provider: selected.provider,
-              modelId: selected.model,
             }),
             profileId: resolveSessionAuthProfilePreference({
               cfg,

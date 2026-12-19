@@ -17,6 +17,8 @@ it.each([
   "success",
   "empty-hits",
   "ordinary",
+  "ordinary-budget-stop",
+  "budget-stop",
   "failed",
   "unmatched",
   "missing",
@@ -37,13 +39,14 @@ it.each([
   const classifyErrorCode = vi.fn(() => {
     throw new Error("terminal stops must bypass backend error classification");
   });
-  if (scenario === "ordinary") {
+  const native = !scenario.startsWith("ordinary");
+  if (!native) {
     context.backendResolved.classifyErrorCode = classifyErrorCode;
   }
   const receive = vi.fn();
-  context.params.isolatedCompletion = scenario === "ordinary" ? undefined : true;
+  context.params.isolatedCompletion = native ? true : undefined;
   context.params.outputTextPolicy = "strict-visible";
-  if (scenario !== "ordinary") {
+  if (native) {
     context.params.onWebSearchResults = receive;
   }
   const hits =
@@ -96,8 +99,12 @@ it.each([
     records.push(
       scenario === "success"
         ? { type: "result", subtype: "success", result: "https://example.test/final" }
-        : scenario === "other-stop"
-          ? { type: "result", terminal_reason: "hook_stopped", result: "" }
+        : ["other-stop", "budget-stop", "ordinary-budget-stop"].includes(scenario)
+          ? {
+              type: "result",
+              terminal_reason: scenario === "other-stop" ? "hook_stopped" : "budget_exhausted",
+              result: "",
+            }
           : {
               type: "result",
               subtype: scenario === "other-error" ? "error_during_execution" : "error_max_turns",
@@ -115,13 +122,18 @@ it.each([
   supervisorSpawnMock.mockResolvedValueOnce(
     createManagedRun({
       ...createSuccessfulProcessExit(),
-      exitCode: scenario === "success" || scenario === "incomplete" ? 0 : 1,
+      exitCode: ["success", "incomplete", "budget-stop", "ordinary-budget-stop"].includes(scenario)
+        ? 0
+        : 1,
       exitSignal: scenario === "signal" ? "SIGTERM" : null,
       stdout: records.map((record) => JSON.stringify(record)).join("\n") + "\n",
     }),
   );
   const run = wrapPreparedCliRunWithTestAdmission(executePreparedCliRun)(context);
-  if (["max-turns", "success", "empty-hits"].includes(scenario)) {
+  if (scenario === "ordinary-budget-stop") {
+    await expect(run).resolves.not.toHaveProperty("terminalFailure");
+    expect(receive).not.toHaveBeenCalled();
+  } else if (["max-turns", "success", "empty-hits"].includes(scenario)) {
     await expect(run).resolves.not.toHaveProperty("terminalFailure");
     expect(receive).toHaveBeenCalledExactlyOnceWith(hits);
   } else {

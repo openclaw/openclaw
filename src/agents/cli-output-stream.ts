@@ -491,7 +491,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       };
       if (!stoppedTurn || nextText) {
         settled.text = text;
-        if (stoppedTurn) {
+        if (stoppedTurn && !params.preserveTerminalFailure) {
           delete settled.errorText;
           delete settled.terminalFailure;
         }

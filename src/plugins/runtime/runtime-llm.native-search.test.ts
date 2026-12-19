@@ -51,6 +51,7 @@ async function withResearch(
     search: () => Promise<unknown>;
     checkRemainingTools: () => Promise<unknown>;
   }) => Promise<void>,
+  runtime: "claude-cli" | "auto" = "claude-cli",
 ) {
   await withOpenClawTestState(
     { scenario: "minimal", prepareProfileCatalog: true },
@@ -82,7 +83,7 @@ async function withResearch(
         providerOverride: "anthropic",
         modelOverride: "claude-sonnet-4-5-20250929",
         modelOverrideSource: "user",
-        agentRuntimeOverride: "claude-cli",
+        agentRuntimeOverride: runtime === "auto" ? undefined : runtime,
         authProfileOverride: "anthropic:research",
         authProfileOverrideSource: "user",
       });
@@ -187,21 +188,24 @@ it("denies the next recovered native search under current tools.deny before any 
   });
 });
 
-it("uses the conversation model, runtime and account rather than the agent primary on recovery", async () => {
-  await withResearch(async (fixture) => {
-    await expect(fixture.search()).resolves.toMatchObject({
-      status: "completed",
-      value: { webSearchResults: [{ url: "https://example.test/survey" }] },
-    });
-    expect(isolated).toHaveBeenCalledTimes(1);
-    expect(isolated).toHaveBeenCalledWith(
-      expect.objectContaining({
-        provider: "anthropic",
-        model: "claude-sonnet-4-5-20250929",
-        agentHarnessRuntimeOverride: "claude-cli",
-        authProfileId: "anthropic:research",
-        webSearch: true,
-      }),
-    );
-  });
-});
+it.each(["claude-cli", "auto"] as const)(
+  "uses the conversation selection on recovery (%s)",
+  async (runtime) => {
+    await withResearch(async (fixture) => {
+      await expect(fixture.search()).resolves.toMatchObject({
+        status: "completed",
+        value: { webSearchResults: [{ url: "https://example.test/survey" }] },
+      });
+      expect(isolated).toHaveBeenCalledTimes(1);
+      expect(isolated).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: "anthropic",
+          model: "claude-sonnet-4-5-20250929",
+          agentHarnessRuntimeOverride: runtime === "auto" ? undefined : runtime,
+          authProfileId: "anthropic:research",
+          webSearch: true,
+        }),
+      );
+    }, runtime);
+  },
+);

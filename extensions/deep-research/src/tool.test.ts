@@ -204,7 +204,11 @@ describe("deep research tool", () => {
     expect(output.gaps).toContain(
       "Remaining modelCalls budget is reserved for extraction and audit.",
     );
-    expect(output.usage).toMatchObject({ modelCalls: calls, reportedTokens: calls * 30 });
+    expect(output.usage).toMatchObject({
+      modelCalls: calls,
+      reportedTokens: calls * 30,
+      searches: limit === 3 ? 0 : 1,
+    });
     expect(complete).toHaveBeenCalledTimes(calls);
     expect(complete.mock.calls.filter(([input]) => input.execution?.webSearch)).toHaveLength(
       limit === 3 ? 0 : 1,
