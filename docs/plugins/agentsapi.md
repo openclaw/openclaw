@@ -300,8 +300,8 @@ into your existing configuration:
   the policy unchanged to the hosted session environment.
 - `restricted` allows only the exact hostnames in `allowed_domains`. The API
   accepts 1-100 entries without wildcards, protocols, paths, or ports; include
-  subdomains and redirect destinations separately. Domain validation errors
-  surface through the normal attempt failure path.
+  subdomains and redirect destinations separately. If the API rejects a domain,
+  the turn fails with the API's error.
 - Hosted stdio MCP servers currently require `enabled` access. Service-origin
   remote MCP connections do not use the hosted environment's network policy.
 - Omitting `network` or setting it to `null` keeps the API default and existing
