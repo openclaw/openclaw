@@ -424,6 +424,7 @@ export function installModelPromptProjection(params: {
   recorder?: UserTurnTranscriptRecorder;
   getUserTranscriptContexts?: () => readonly UserTranscriptContext[] | undefined;
   withTranscriptWrite?: <T>(write: () => Promise<T>) => Promise<T>;
+  recordPromptProjectionWait?: (startedAt: number) => void;
   assertCurrent?: SessionSourceAssertion;
 }): () => void {
   if (
@@ -579,10 +580,14 @@ export function installModelPromptProjection(params: {
           let { text } = projection;
           const captureProjection = recorder?.captureModelPromptProjection;
           if (frozen === undefined && captureProjection) {
+            const startedAt = params.recordPromptProjectionWait ? Date.now() : undefined;
             const capture = () => captureProjection(text, assertCurrent);
             const captured = await (params.withTranscriptWrite
               ? params.withTranscriptWrite(capture)
               : capture());
+            if (startedAt !== undefined) {
+              params.recordPromptProjectionWait?.(startedAt);
+            }
             assertCurrent();
             const capturedText = readModelPromptProjection(captured);
             if (capturedText === undefined) {

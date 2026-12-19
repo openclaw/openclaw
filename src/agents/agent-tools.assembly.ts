@@ -405,8 +405,12 @@ export function* assembleOpenClawCodingTools(
                 {
                   bridge: sandboxFsBridge,
                   workspaceDir: sandbox
-                    ? (sandbox.workspaceCwd ?? ".")
-                    : (fsPolicy.root ?? workspaceRoot),
+                    ? isMemoryScribeSelection(scribe)
+                      ? sandbox.agentWorkspaceDir
+                      : (sandbox.workspaceCwd ?? ".")
+                    : isMemoryScribeSelection(scribe)
+                      ? workspaceRoot
+                      : (fsPolicy.root ?? workspaceRoot),
                   sources: isMemoryScribeSelection(scribe) ? scribe.sources : undefined,
                 },
               ),

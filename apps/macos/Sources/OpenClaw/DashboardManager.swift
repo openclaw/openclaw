@@ -898,6 +898,9 @@ extension DashboardManager {
         }
         let retiringNavigationIntent = self.navigationIntents[target]?.id
         return Task { @MainActor in
+            if target == .primary, forceReload, source.isShowingFailurePage {
+                await GatewayEndpointStore.shared.retryRemoteSignIn()
+            }
             guard self.controller(in: window, for: currentTarget)?.pendingGatewaySwitch === intent else { return }
             do {
                 let (configuration, endpoint) = try await self.windowConfiguration(
