@@ -11,7 +11,10 @@ import type {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { AuthStorage, ModelRegistry, SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import type * as ExecApprovalsRuntime from "openclaw/plugin-sdk/exec-approvals-runtime";
-import { runInHarnessToolAuthorityForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  loadUserTurnTranscriptRecorderFactoryForTest,
+  runInHarnessToolAuthorityForTest,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import { isPidDefinitelyDead } from "openclaw/plugin-sdk/process-runtime";
 import type * as TranscriptRuntime from "openclaw/plugin-sdk/session-transcript-runtime";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -155,6 +158,16 @@ function setup(
       .split("\n")
       .map((line) => JSON.parse(line) as { method: string; params: Record<string, unknown> });
   return { harness, params, run, requests, events, bindings, requestApproval };
+}
+
+async function correctionRecorder(text: string) {
+  const create = await loadUserTurnTranscriptRecorderFactoryForTest();
+  const recorder = create({ input: { text }, target: () => undefined });
+  const persistApproved = vi.spyOn(recorder, "persistApproved").mockResolvedValue(undefined);
+  vi.spyOn(recorder, "hasPersisted").mockImplementation(
+    () => persistApproved.mock.calls.length > 0,
+  );
+  return { recorder, persistApproved };
 }
 
 function terminal(result: AgentHarnessAttemptResult) {
@@ -416,6 +429,14 @@ describe("Vibe app-server harness", () => {
     expect(reportOutputTokens.mock.calls).toEqual([[12], [8], [12], [8]]);
   });
 
+  it("reports a failed native read and its successful retry in live activity", async () => {
+    const { run, events } = setup();
+    await run({ prompt: "read-retry" });
+    expect(
+      events.filter((e) => e.stream === "item" && e.data.phase === "end").map((e) => e.data.status),
+    ).toEqual(["failed", "completed"]);
+  });
+
   it("runs OpenClaw tools that Vibe calls through the turn's tool surface", async () => {
     const { tool, execute } = lookupTool();
     const { run, requests } = setup({ tools: [tool] });
@@ -536,15 +557,7 @@ describe("Vibe app-server harness", () => {
     if (!injection?.isAvailable() || !injection.queueMessageAsync) {
       throw new Error("Missing asynchronous steering");
     }
-    let persisted = false;
-    const recorder = {
-      resolveMessage: async () => ({ role: "user", content: "also this", timestamp: Date.now() }),
-      hasPersisted: () => persisted,
-      persistApproved: vi.fn(async () => {
-        persisted = true;
-      }),
-      markSentToProvider: vi.fn(),
-    } as unknown as NonNullable<AgentHarnessAttemptParamsV2["userTurnTranscriptRecorder"]>;
+    const { recorder } = await correctionRecorder("also this");
     const onQueueAccepted = vi.fn();
     const onQueueSettled = vi.fn();
     const authority = {
@@ -597,6 +610,96 @@ describe("Vibe app-server harness", () => {
       ],
     );
     expect(injection.isAvailable()).toBe(false);
+  });
+
+  it.each(["mid-sentence", "two-corrections", "stop-with-steer"])(
+    "keeps transcript order during %s",
+    async (prompt) => {
+      let handle: Parameters<typeof AgentHarnessRuntime.setActiveEmbeddedRun>[1] | undefined;
+      vi.spyOn(AgentHarnessRuntime, "setActiveEmbeddedRun").mockImplementation(
+        (_id, registered) => {
+          handle = registered;
+          return undefined;
+        },
+      );
+      const { run } = setup();
+      const started = Promise.withResolvers<void>();
+      const running = run({
+        prompt,
+        onAgentEvent: async (event) => {
+          if (event.stream === "assistant") {
+            started.resolve();
+          }
+        },
+      });
+      await Promise.race([started.promise, running]);
+      const injection = handle?.messageInjectionV2;
+      const queueMessage = injection?.queueMessageAsync?.bind(injection);
+      if (!queueMessage) {
+        throw new Error("Missing steering");
+      }
+      const send = async (text: string) => {
+        const { recorder, persistApproved } = await correctionRecorder(text);
+        const accepted = Promise.withResolvers<void>();
+        const saved = queueMessage(
+          text,
+          { userTurnTranscriptRecorder: recorder, onQueueAccepted: () => accepted.resolve() },
+          {
+            prepareCurrent: async () => {},
+            assertCurrent: () => {},
+            compatAssertCurrent: () => {},
+          },
+          "run",
+        );
+        await Promise.race([accepted.promise, running]);
+        return { persistApproved, saved };
+      };
+      const first = await send("change");
+      const corrections = [first];
+      if (prompt === "two-corrections") {
+        corrections.push(await send("again"));
+      }
+      if (prompt === "stop-with-steer") {
+        handle?.cancel?.();
+      }
+      const result = await running;
+      await Promise.all(corrections.map((c) => c.saved));
+      let previous = writes.append.mock.invocationCallOrder[0];
+      for (const { persistApproved } of corrections) {
+        expect(persistApproved).toHaveBeenCalledOnce();
+        expect(persistApproved.mock.invocationCallOrder[0]).toBeGreaterThan(previous);
+        previous = persistApproved.mock.invocationCallOrder[0];
+      }
+      if (prompt === "stop-with-steer") {
+        expect(result.lastAssistant?.stopReason).toBe("aborted");
+        return;
+      }
+      expect(writes.append.mock.calls.map(([p]) => p.messages)).toMatchObject([
+        [{ message: { content: [{ text: "Before correction." }] } }],
+        [{ message: { content: [{ text: "After correction." }] } }],
+      ]);
+      expect(previous).toBeLessThan(writes.append.mock.invocationCallOrder[1]);
+    },
+  );
+
+  it("records a stopped partial reply as interrupted, not a successful answer", async () => {
+    const { run } = setup();
+    const controller = new AbortController();
+    const result = await run({
+      prompt: "stop-partial",
+      abortSignal: controller.signal,
+      onAgentEvent: async (event) => {
+        if (event.stream === "assistant") {
+          controller.abort();
+        }
+      },
+    });
+    expect(terminal(result).kind).toBe("aborted");
+    expect(result.lastAssistant).toMatchObject({
+      stopReason: "aborted",
+      content: [{ text: "Before" }],
+    });
+    expect(result.currentAttemptCompletedAssistant).toBeUndefined();
   });
 
   it("completes a turn that Vibe finishes in the same write as accepting it", async () => {

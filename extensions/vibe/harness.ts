@@ -718,6 +718,44 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
       timer?.unref();
       signal.addEventListener("abort", onAbort, { once: true });
 
+      const projection = projectVibeTurn(
+        params,
+        () => turnId,
+        async (entryId, group) => {
+          const entries = group.map((message, index) => {
+            const idempotencyKey = `vibe:${open?.vibeSessionId}:${entryId}:${index}`;
+            if (message.role === "assistant" && message.stopReason !== "toolUse") {
+              finalKey = idempotencyKey;
+            }
+            return {
+              message: { ...message, idempotencyKey, __openclaw: { runId: params.runId } },
+              idempotencyLookup: "scan" as const,
+            };
+          });
+          params.hostCapabilities.assertActive();
+          const written = await appendSessionTranscriptMessagesByIdentity({
+            ...transcriptTarget,
+            messages: entries,
+            config: params.config,
+          });
+          const committed = written.at(-1);
+          if (committed) {
+            await publishSessionTranscriptUpdateByIdentity({
+              ...transcriptTarget,
+              update: {
+                message: committed.message,
+                messageId: committed.messageId,
+                ...(committed.anchor
+                  ? { messageSeq: committed.anchor.activeMessagePosition + 1 }
+                  : {}),
+                runId: params.runId,
+                ...(committed.message.role === "assistant" ? { assistantItemIds: [entryId] } : {}),
+              },
+            });
+          }
+          messages.push(...group);
+        },
+      );
       const steer = async (
         text: string,
         injection: Parameters<ActiveRunInjection["queueMessage"]>[1],
@@ -776,7 +814,9 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           if (recorder) {
             recorder.markSentToProvider?.();
             try {
-              await recorder.persistApproved();
+              await projection.persistSteer(async () => {
+                await recorder.persistApproved();
+              });
               if (!recorder.hasPersisted()) {
                 throw new Error("Vibe steered input was not committed to its transcript");
               }
@@ -849,46 +889,6 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         const resumable =
           stored?.compatibility === compatibility && !params.initialReplayState?.replayInvalid;
 
-        const projection = projectVibeTurn(
-          params,
-          () => turnId,
-          async (entryId, group) => {
-            const entries = group.map((message, index) => {
-              const idempotencyKey = `vibe:${open?.vibeSessionId}:${entryId}:${index}`;
-              if (message.role === "assistant" && message.stopReason !== "toolUse") {
-                finalKey = idempotencyKey;
-              }
-              return {
-                message: { ...message, idempotencyKey, __openclaw: { runId: params.runId } },
-                idempotencyLookup: "scan" as const,
-              };
-            });
-            params.hostCapabilities.assertActive();
-            const written = await appendSessionTranscriptMessagesByIdentity({
-              ...transcriptTarget,
-              messages: entries,
-              config: params.config,
-            });
-            const committed = written.at(-1);
-            if (committed) {
-              await publishSessionTranscriptUpdateByIdentity({
-                ...transcriptTarget,
-                update: {
-                  message: committed.message,
-                  messageId: committed.messageId,
-                  ...(committed.anchor
-                    ? { messageSeq: committed.anchor.activeMessagePosition + 1 }
-                    : {}),
-                  runId: params.runId,
-                  ...(committed.message.role === "assistant"
-                    ? { assistantItemIds: [entryId] }
-                    : {}),
-                },
-              });
-            }
-            messages.push(...group);
-          },
-        );
         const hooks: AttemptHooks = {
           tools,
           approve: createApprovalHandler(params, readOnly, signal, assertCurrent),
@@ -1008,12 +1008,12 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           })),
         ]);
         settled = true;
-        await projection.flush(attemptUsage);
-        if (turn.status === "failed" && !aborted) {
-          throw turnError(turn, params.authProfileId);
-        }
-        if ((turn.status === "cancelled" || turn.status === "interrupted") && !failure) {
-          aborted = true;
+        aborted ||= turn.status === "cancelled" || turn.status === "interrupted";
+        const error =
+          turn.status === "failed" && !aborted ? turnError(turn, params.authProfileId) : undefined;
+        await projection.flush(attemptUsage, aborted, error);
+        if (error) {
+          throw error;
         }
         lifecycle.emitLifecycleTerminal({ phase: "end" });
         return finish(projection.visibleTexts(), projection.lastToolError);
@@ -1099,7 +1099,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           messagesSnapshot: messages,
           lastAssistant,
           currentAttemptAssistant: lastAssistant,
-          currentAttemptCompletedAssistant: failure ? undefined : lastAssistant,
+          currentAttemptCompletedAssistant: failure || aborted ? undefined : lastAssistant,
           assistantTranscriptOwned: finalKey !== undefined,
           assistantTranscriptIdempotencyKey: finalKey,
           toolMetas,

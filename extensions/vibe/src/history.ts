@@ -123,7 +123,8 @@ function assistantMessage(
 
 type VibeTurnProjection = {
   handle: (method: string, params: Record<string, unknown>) => void;
-  flush: (usage?: NormalizedUsage) => Promise<void>;
+  persistSteer: (save: () => Promise<void>) => Promise<void>;
+  flush: (usage?: NormalizedUsage, aborted?: boolean, error?: Error) => Promise<void>;
   visibleTexts: () => string[];
   readonly lastToolError: AgentHarnessAttemptResult["lastToolError"];
 };
@@ -140,7 +141,7 @@ export function projectVibeTurn(
   const texts: string[] = [];
   let lastToolError: AgentHarnessAttemptResult["lastToolError"];
   let pendingText: { id: string; text: string } | undefined;
-  async function commitText(tokenUsage?: NormalizedUsage) {
+  async function commitText(tokenUsage?: NormalizedUsage, aborted = false, promptError?: Error) {
     if (!pendingText) {
       return;
     }
@@ -150,12 +151,23 @@ export function projectVibeTurn(
       createAgentHarnessAssistantMessage(
         { api: params.model.api, provider: params.provider, modelId: params.modelId },
         text,
-        { aborted: false, tokenUsage },
+        { aborted, tokenUsage, promptError },
       ),
     ]);
   }
   let messageStarted = false;
   let queue = Promise.resolve();
+  const streaming = new Set<string>();
+  const steers: Array<{ save: () => Promise<void>; done: PromiseWithResolvers<void> }> = [];
+  async function drainSteers() {
+    if (!steers.length || streaming.size) {
+      return;
+    }
+    await commitText();
+    for (const { save, done } of steers.splice(0)) {
+      await save().then(done.resolve, done.reject);
+    }
+  }
   const emit = (event: Parameters<NonNullable<AgentHarnessAttemptParamsV2["onAgentEvent"]>>[0]) =>
     emitAgentHarnessAttemptEvent(params, event, { label: "Vibe", log: embeddedAgentLog });
 
@@ -166,9 +178,13 @@ export function projectVibeTurn(
     const type = entry.type;
     const status = entry.generationStatus;
     if (type === "message" && entry.role === "assistant") {
+      if (settled.has(id)) {
+        return;
+      }
       const text = entryText(entry);
       const offset = emitted.get(id) ?? 0;
       if (text.length > offset) {
+        streaming.add(id);
         emitted.set(id, text.length);
         if (!messageStarted) {
           messageStarted = true;
@@ -176,12 +192,14 @@ export function projectVibeTurn(
         }
         await emit({ stream: "assistant", data: { itemId: id, delta: text.slice(offset), text } });
       }
-      if (status === "completed" && !settled.has(id)) {
+      if (status === "completed") {
+        streaming.delete(id);
         settled.add(id);
         if (text) {
           texts.push(text);
           pendingText = { id, text };
         }
+        await drainSteers();
       }
       return;
     }
@@ -240,7 +258,7 @@ export function projectVibeTurn(
     }
     await emit({
       stream: "item",
-      data: projectAgentToolActivity({ toolCallId, name: toolName, phase: "result" }),
+      data: projectAgentToolActivity({ toolCallId, name: toolName, phase: "result", isError }),
     });
     await record(id, [
       assistantMessage(
@@ -279,23 +297,47 @@ export function projectVibeTurn(
       if (!entry || !Array.isArray(event.patch)) {
         return;
       }
-      applyPatch(entry, event.patch.filter(isRecord) as PatchOp[]);
-      queue = queue.then(() => visit(id, entry));
+      const patch = event.patch.filter(isRecord) as PatchOp[];
+      queue = queue.then(() => {
+        applyPatch(entry, patch);
+        return visit(id, entry);
+      });
     }
   };
 
   return {
     handle,
-    flush: async (usage) => {
-      await queue;
-      for (const [id, entry] of entries) {
-        if (entry.type === "message" && entry.role === "assistant" && !settled.has(id)) {
-          entry.generationStatus = "completed";
-          queue = queue.then(() => visit(id, entry));
+    persistSteer: (save) => {
+      const done = Promise.withResolvers<void>();
+      queue = queue.then(async () => {
+        steers.push({ save, done });
+        await drainSteers();
+      });
+      void queue.catch(done.reject);
+      return done.promise;
+    },
+    flush: async (usage, aborted, error) => {
+      try {
+        await queue;
+        for (const id of streaming) {
+          const entry = entries.get(id);
+          if (!entry) {
+            continue;
+          }
+          await commitText();
+          const text = entryText(entry);
+          texts.push(text);
+          pendingText = { id, text };
         }
+        streaming.clear();
+        await commitText(usage, aborted, error);
+        await drainSteers();
+      } catch (cause) {
+        for (const { done } of steers) {
+          done.reject(cause);
+        }
+        throw cause;
       }
-      await queue;
-      await commitText(usage);
     },
     visibleTexts: () => texts,
     get lastToolError() {

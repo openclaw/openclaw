@@ -103,6 +103,50 @@ async function runTurn(state, sessionId, turnId, text) {
     return;
   }
   let reply = `echo: ${text.split("\n").at(-1)}`;
+  if (text.includes("read-retry")) {
+    for (const status of ["failed", "completed"]) {
+      notify("history/entryAdded", {
+        sessionId,
+        entry: historyEntry(sessionId, turnId, `read-${status}`, {
+          type: "effect",
+          detail: { toolName: "file_system.read_file" },
+          state: { status },
+        }),
+      });
+    }
+  }
+  if (/mid-sentence|stop-partial|two-corrections|stop-with-steer/u.test(text)) {
+    state.requiredSteers = text.includes("two-corrections")
+      ? 2
+      : text.includes("stop-with-steer")
+        ? Infinity
+        : 1;
+    const entryId = `prefix-${turnId}`;
+    notify("history/entryAdded", {
+      sessionId,
+      entry: historyEntry(sessionId, turnId, entryId, {
+        type: "message",
+        role: "assistant",
+        content: [{ type: "text", text: "Before" }],
+      }),
+    });
+    await new Promise((resolve) => {
+      state.release = resolve;
+    });
+    if (state.turn.cancelled) {
+      return;
+    }
+    notify("history/entryUpdated", {
+      sessionId,
+      turnId,
+      entryId,
+      patch: [
+        { op: "append", path: "/content/0/text", value: " correction." },
+        { op: "replace", path: "/generationStatus", value: "completed" },
+      ],
+    });
+    reply = "After correction.";
+  }
   if (text.includes("delayed")) {
     await delay(1200);
   }
@@ -297,7 +341,9 @@ async function handle(state, message) {
     case "turn/steer":
       state.turn?.steers.push(params.message.map((part) => part.text).join(""));
       reply({ accepted: true });
-      state.release?.();
+      if (state.turn.steers.length >= (state.requiredSteers ?? 1)) {
+        state.release?.();
+      }
       return;
     case "turn/interrupt":
       reply({});
