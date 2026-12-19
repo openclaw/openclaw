@@ -431,6 +431,7 @@ function* createOpenClawToolsSteps(
   });
   options?.recordToolPrepStage?.("openclaw-tools:nodes-tool");
   const embedded = isEmbeddedMode();
+  const headlessUiUnavailable = embedded || options?.oneShotCliRun === true;
   const { includeMessageTool, scheduledWidgetExplicitlyAllowed } =
     resolveOptionalToolRegistrationPolicy(options, embedded);
   const widgetBoardSessionKey = scheduledTargets?.boardSessionKey ?? sessionKey;
@@ -499,12 +500,14 @@ function* createOpenClawToolsSteps(
     ...createInstalledSkillTools(options?.installedSkills ?? [], {
       modelContextWindowTokens: options?.modelContextWindowTokens,
     }),
-    createDashboardTool({
-      agentSessionKey:
-        scheduledTargets?.boardSessionKey ?? options?.runSessionKey ?? options?.agentSessionKey,
-      assertTargetCurrent: scheduledTargets?.assertCurrent,
-      agentId: sessionAgentId,
-    }),
+    headlessUiUnavailable
+      ? null
+      : createDashboardTool({
+          agentSessionKey:
+            scheduledTargets?.boardSessionKey ?? options?.runSessionKey ?? options?.agentSessionKey,
+          assertTargetCurrent: scheduledTargets?.assertCurrent,
+          agentId: sessionAgentId,
+        }),
     ...(embedded
       ? []
       : [
@@ -541,12 +544,14 @@ function* createOpenClawToolsSteps(
             requesterAgentIdOverride: sessionAgentId,
             config: sessionConfig,
           }),
-          createScreenTool({
-            agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
-            agentId: sessionAgentId,
-            githubIdentitySettingsAvailable:
-              options?.clientCaps?.includes("ui-agent-github-settings") === true,
-          }),
+          headlessUiUnavailable
+            ? null
+            : createScreenTool({
+                agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
+                agentId: sessionAgentId,
+                githubIdentitySettingsAvailable:
+                  options?.clientCaps?.includes("ui-agent-github-settings") === true,
+              }),
           resolvedConfig?.gateway?.controlUi?.enabled === false ? null : createThemeTool(),
           ...(options?.sandboxed
             ? []
@@ -558,7 +563,7 @@ function* createOpenClawToolsSteps(
                       agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
                     })
                   : null,
-                ...createAvailablePortalTools(options),
+                ...(headlessUiUnavailable ? [] : createAvailablePortalTools(options)),
               ]),
         ]),
     ...(!embedded &&
@@ -580,7 +585,8 @@ function* createOpenClawToolsSteps(
     includeMessageTool && (messageToolAvailable || options?.retainUnavailableMessageTool)
       ? messageTool
       : null,
-    !isCoreCanvasHostEnabled(resolvedConfig) && !currentChannelWidgetPresenter
+    !currentChannelWidgetPresenter &&
+    (headlessUiUnavailable || !isCoreCanvasHostEnabled(resolvedConfig))
       ? null
       : createShowWidgetTool({
           sessionId: options?.sessionId,
