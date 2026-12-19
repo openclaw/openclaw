@@ -1,5 +1,6 @@
 import { hasFlag } from "./argv.js";
 import type { CliCommandCatalogEntry, CliCommandPathPolicy } from "./command-catalog-types.js";
+import { approvalsCommandPolicies } from "./command-catalog.approvals.js";
 
 const PASSIVE_STARTUP_POLICY = {
   configGuard: "skip",
@@ -339,7 +340,7 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
     exact: true,
     policy: { ownsProtocolStdout: true },
   },
-  { commandPath: ["approvals"], policy: { networkProxy: "bypass" } },
+  ...approvalsCommandPolicies,
   {
     commandPath: ["approvals", "pending"],
     exact: true,
@@ -384,7 +385,7 @@ export const cliCommandCatalog: readonly CliCommandCatalogEntry[] = [
     commandPath: ["triage"],
     policy: { configGuard: "skip", loadPlugins: "never" },
   },
-  { commandPath: ["exec-approvals"], policy: { networkProxy: "bypass" } },
+
   { commandPath: ["exec-policy"], policy: { networkProxy: "bypass" } },
   { commandPath: ["hooks"], policy: { networkProxy: "bypass" } },
   ...[["hooks"], ["hooks", "list"], ["hooks", "info"], ["hooks", "check"]].map(
