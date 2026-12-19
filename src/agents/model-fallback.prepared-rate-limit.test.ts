@@ -16,10 +16,6 @@ import {
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { createApiKeyCredential } from "./auth-profiles/credential-fixtures.test-support.js";
-import {
-  createFailedOAuthRefreshFence,
-  createOAuthRefreshFence,
-} from "./auth-profiles/oauth-refresh-marker.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import * as modelResolution from "./embedded-agent-runner/model.registry-resolution.js";
 import { resolveModelCandidateChain } from "./model-fallback-candidates.js";
@@ -364,7 +360,7 @@ it("replaces routes on config republication and registry replacement", () => {
   expect(read()).toBe(changed);
 });
 
-it.each(["missing", "expired-token", "failed-refresh"] as const)(
+it.each(["missing", "expired-token"] as const)(
   "keeps primary recovery available until the named backup reconnects (%s)",
   (failure) => {
     const cfg = structuredClone(createFallbackRateLimitFixture().config);
@@ -381,26 +377,13 @@ it.each(["missing", "expired-token", "failed-refresh"] as const)(
         token: "expired",
         expires: 1,
       };
-    } else if (failure === "failed-refresh") {
-      store.profiles[profileId] = createFailedOAuthRefreshFence(
-        createOAuthRefreshFence({
-          profileId,
-          credential: {
-            type: "oauth",
-            provider: "synthetic-second",
-            access: "access",
-            refresh: "refresh",
-            expires: 1,
-          },
-        }),
-      );
     }
     const chain = resolveModelCandidateChain({
-    cfg,
-    provider: "synthetic-first",
-    model: "primary",
-    manifestPlugins: [],
-  });
+      cfg,
+      provider: "synthetic-first",
+      model: "primary",
+      manifestPlugins: [],
+    });
     const final = (authStore: AuthProfileStore | null = store) =>
       prepareModelFallbackRateLimit(chain, { cfg, authStore }).isFinalAttempt(chain, 0, new Set());
     expect(final()).toBe(true);

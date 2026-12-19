@@ -1770,6 +1770,34 @@ describe("fallback recovery eligibility", () => {
     expect(visits).toEqual(["A1", "A2", "backup"]);
   });
 
+  it("uses an available native backup after A2 despite unrelated API-profile cooldowns", async () => {
+    const cfg = recoveryConfig([`${backup}/m1`]);
+    const harness = registerFallbackHarness("forecast-native");
+    cfg.models!.providers![backup]!.agentRuntime = { id: harness.id };
+    const store = apiKeyStore([primary, backup], {
+      [`${backup}:default`]: {
+        cooldownReason: "auth",
+        cooldownUntil: Date.now() + 60_000,
+      },
+    });
+    const visits: string[] = [];
+    const result = await runWithModelFallback({
+      cfg,
+      provider: primary,
+      model: "m1",
+      agentDir: installAuthStore(store),
+      run: async (provider, _model, options) => {
+        if (provider === primary) {
+          return recover(options, visits);
+        }
+        visits.push("native backup");
+        return "native backup reply";
+      },
+    });
+    expect(result.result).toBe("native backup reply");
+    expect(visits).toEqual(["A1", "A2", "native backup"]);
+  });
+
   it("leaves a pending subscription backup eligible without consuming its quota preparation", async () => {
     const cfg = recoveryConfig(["openai/m1"]);
     Object.assign(cfg.models!.providers!.openai!, {

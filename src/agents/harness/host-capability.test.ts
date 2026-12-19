@@ -1106,7 +1106,11 @@ describe("agent harness host capability", () => {
   });
 });
 
-it("shows the active native fallback without replacing its channel-selected backup policy", async () => {
+it.each([
+  { policy: "admitted own backup", fallbacks: ["fixture/own"], expected: "fixture/own" },
+  { policy: "explicit empty", fallbacks: [], expected: undefined },
+  { policy: "inherited", fallbacks: undefined, expected: "fixture/global, fixture/default" },
+])("shows the active native model with $policy fallback policy", async ({ fallbacks, expected }) => {
   const { withOpenClawTestState } = await import("../../test-utils/openclaw-test-state.js");
   const { upsertSessionEntryCore, loadSessionEntry } =
     await import("../../config/sessions/session-accessor.js");
@@ -1121,7 +1125,7 @@ it("shows the active native fallback without replacing its channel-selected back
         defaults: {
           workspace: state.workspaceDir,
           sandbox: { mode: "off" as const },
-          model: { primary: "fixture/default", fallbacks: ["fixture/channel"] },
+          model: { primary: "fixture/default", fallbacks: ["fixture/global"] },
         },
       },
       models: {
@@ -1130,7 +1134,7 @@ it("shows the active native fallback without replacing its channel-selected back
             api: "openai-completions" as const,
             baseUrl: "https://status.example.test/v1",
             agentRuntime: { id: "openclaw" },
-            models: ["default", "channel"].map((id) => modelDefinition(id)),
+            models: ["default", "selected", "own", "global"].map((id) => modelDefinition(id)),
           },
         },
       },
@@ -1139,7 +1143,12 @@ it("shows the active native fallback without replacing its channel-selected back
     await state.writeConfig(config);
     setRuntimeConfigSnapshot(config);
     const target = { agentId: "main", sessionKey: "agent:main:native-status" };
-    await upsertSessionEntryCore(target, { sessionId: "native-status", updatedAt: 1 });
+    await upsertSessionEntryCore(target, {
+      sessionId: "native-status",
+      updatedAt: 1,
+      modelProvider: "fixture",
+      model: "selected",
+    });
     const before = loadSessionEntry(target);
     const host = await createAdmittedHostCapabilityTestFixture({
       runId: "native-status-run",
@@ -1151,14 +1160,16 @@ it("shows the active native fallback without replacing its channel-selected back
       workspaceDir: state.workspaceDir,
       modelRoutingProvenance: {
         requestedProvider: "fixture",
-        requestedModel: "channel",
+        requestedModel: "selected",
         stage: "fallback",
       },
       modelFallbackAvailability: resolveModelFallbackAvailability({
         cfg: config,
         agentId: "main",
         sessionKey: target.sessionKey,
-        selectedModel: { provider: "fixture", model: "channel" },
+        selectedModel: { provider: "fixture", model: "selected" },
+        hasSessionModelOverride: false,
+        modelFallbacksOverride: fallbacks,
         selectionContext: "chat",
       }),
     });
@@ -1179,7 +1190,7 @@ it("shows the active native fallback without replacing its channel-selected back
         .flatMap((part) => (part.type === "text" ? [part.text] : []))
         .join("\n");
       expect(text).toContain("Model: fixture/default");
-      expect(text.match(/Fallback chain: ([^\n]+)/)?.[1]).toBe("fixture/default");
+      expect(text.match(/Fallback chain: ([^\n]+)/)?.[1]).toBe(expected);
       expect(loadSessionEntry(target)).toEqual(before);
     } finally {
       host.closeHost();

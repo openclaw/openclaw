@@ -5,11 +5,14 @@ import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
 import { cleanupSessionResources } from "@openclaw/ai/internal/runtime";
 import { expect, it } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/io.js";
-import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadAndActivateRootPluginRegistry } from "../plugins/loader.js";
 import { clearActivePluginRegistry } from "../plugins/runtime.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
+import { disposeAllSessionMcpRuntimes } from "./agent-bundle-mcp-manager-api.js";
+import { bindSessionMcpRuntimeTestScheduler } from "./agent-bundle-mcp-manager.test-support.js";
 import { runEmbeddedAgent } from "./embedded-agent-runner.js";
 import {
   cacheRunnerConfig,
@@ -17,6 +20,7 @@ import {
   type WireApi,
 } from "./embedded-agent-runner.wire.test-support.js";
 import { clearEmbeddedSessionPromptStates } from "./embedded-agent-runner/session-prompt-state.js";
+import { modelDefinition } from "./model-auth.fixtures.test-support.js";
 
 type Payload = Record<string, unknown> & { messages?: unknown[]; input?: unknown[] };
 type Reply = "tool" | "silent" | "answer";
@@ -225,3 +229,126 @@ it.each([
     expect(result.payloads?.map((payload) => payload.text)).toEqual(["Recovered final answer."]);
   },
 );
+
+it("forwards admitted fallback policy through embedded dispatch to the actual status tool", async () => {
+  await withOpenClawTestState({ label: "embedded-status-policy" }, async (state) => {
+    const provider = "status-fixture";
+    const model = "active";
+    const config: OpenClawConfig = {
+      agents: {
+        entries: { main: { workspace: state.workspaceDir } },
+        defaults: {
+          skipBootstrap: true,
+          model: { primary: `${provider}/${model}`, fallbacks: [`${provider}/global`] },
+          sandbox: { mode: "off" },
+        },
+      },
+      models: {
+        providers: {
+          [provider]: {
+            api: "openai-completions",
+            apiKey: "synthetic-status-key",
+            auth: "api-key",
+            baseUrl: "https://status.example.test/v1",
+            agentRuntime: { id: "openclaw" },
+            models: [model, "selected", "own", "global"].map((id) =>
+              modelDefinition(id, { reasoning: false, contextWindow: 64_000, maxTokens: 1024 }),
+            ),
+          },
+        },
+      },
+      plugins: { enabled: false, slots: { memory: "none" } },
+      skills: { load: { watch: false } },
+      tools: { allow: ["session_status"], codeMode: false, toolSearch: false },
+    };
+    await bindSessionMcpRuntimeTestScheduler();
+    await state.writeConfig(config);
+    setRuntimeConfigSnapshot(config);
+    await loadAndActivateRootPluginRegistry({
+      config,
+      workspaceDir: state.workspaceDir,
+      throwOnLoadError: true,
+    });
+    const sessionId = "embedded-status-policy";
+    const target = {
+      agentId: "main",
+      sessionId,
+      sessionKey: `agent:main:${sessionId}`,
+      storePath: path.join(state.agentDir(), "openclaw-agent.sqlite"),
+    };
+    await upsertSessionEntryCore(target, {
+      sessionId,
+      updatedAt: 1,
+      modelProvider: provider,
+      model: "selected",
+    });
+    const host = getAiTransportHost();
+    let requests = 0;
+    let statusText: unknown;
+    configureAiTransportHost({
+      ...host,
+      buildModelFetch: () => async (input, init) => {
+        const payload = (await new Request(input, init).json()) as {
+          messages: Array<{ role: string; content: unknown }>;
+        };
+        statusText = payload.messages.findLast((message) => message.role === "tool")?.content;
+        return providerResponse({
+          api: "openai-completions",
+          model,
+          id: `status-${++requests}`,
+          messageId: `status-message-${requests}`,
+          text: "Status checked.",
+          calls: requests === 1 ? [{ id: "status-call", name: "session_status" }] : [],
+        }).response;
+      },
+    });
+    const runId = `${sessionId}-run`;
+    const admission = prepareSystemAgentRunAdmission(config, runId, "main", "status-proof");
+    try {
+      const result = await runEmbeddedAgent({
+        preparedRunAdmission: admission,
+        agentId: "main",
+        sessionId,
+        sessionKey: target.sessionKey,
+        sessionTarget: target,
+        agentDir: state.agentDir(),
+        workspaceDir: state.workspaceDir,
+        config,
+        provider,
+        model,
+        agentHarnessRuntimeOverride: "openclaw",
+        modelRoutingProvenance: {
+          requestedProvider: provider,
+          requestedModel: "selected",
+          stage: "fallback",
+        },
+        modelFallbackAvailability: {
+          kind: "active",
+          models: [`${provider}/selected`, `${provider}/own`],
+          source: "explicit",
+        },
+        codeModeOverride: false,
+        thinkLevel: "off",
+        toolsAllow: ["session_status"],
+        terminalReplyExpectation: "result-required",
+        runId,
+        timeoutMs: 120_000,
+        prompt: "Report the current session status.",
+      });
+      expect(statusText).toEqual(expect.stringContaining("Model: status-fixture/active"));
+      expect(
+        typeof statusText === "string" ? statusText.match(/Fallback chain: ([^\n]+)/)?.[1] : undefined,
+      ).toBe("status-fixture/own");
+      expect(result.payloads?.map((payload) => payload.text)).toEqual(["Status checked."]);
+      expect(loadSessionEntry(target)?.modelOverride).toBeUndefined();
+      expect(loadSessionEntry(target)?.providerOverride).toBeUndefined();
+    } finally {
+      admission.close();
+      cleanupSessionResources(sessionId);
+      configureAiTransportHost(host);
+      clearEmbeddedSessionPromptStates([sessionId]);
+      await disposeAllSessionMcpRuntimes();
+      await clearActivePluginRegistry();
+    }
+  });
+});
