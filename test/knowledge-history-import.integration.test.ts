@@ -283,7 +283,9 @@ it("batches ordinary history and narrows ambiguous excerpts before publishing (f
       expect(Buffer.byteLength(prompt.text)).toBeLessThanOrEqual(16 * 1024);
       let lessons: Array<{ kind: "fact"; text: string; excerpt: string }>;
       if (prompt.text.includes(ordinary[0]!)) {
-        for (const text of ordinary) expect(prompt.text).toContain(text);
+        for (const text of ordinary) {
+          expect(prompt.text).toContain(text);
+        }
         lessons = ordinary.slice(0, 2).map((text) => ({ kind: "fact", text, excerpt: text }));
       } else if (
         prompt.text.includes(`User: ${repeated}`) &&
@@ -481,6 +483,7 @@ it("imports a canonical multi-source corpus from one inventory without growing a
       ].join("\t") + "\n";
     const body = Array.from({ length: Math.floor(24_000 / row().length) }, row).join("");
     using inventory = vi.spyOn(memoryCore, "listMemorySessionCorpusEntries");
+    using readSource = vi.spyOn(memoryCore, "readMemorySessionSource");
     using stats = vi.spyOn(fs, "stat");
     try {
       const checkpoint = await f.save(
@@ -495,9 +498,10 @@ it("imports a canonical multi-source corpus from one inventory without growing a
       const targets = inventory.mock.calls.flatMap(([options]) =>
         options.target ? [options.target] : [],
       );
-      expect(new Set(targets.map((target) => target.artifactPath ?? target.sessionId)).size).toBe(
-        sourceCount,
-      );
+      const targetIds = [
+        ...new Set(targets.map((target) => target.artifactPath ?? target.sessionId)),
+      ];
+      expect(targetIds).toHaveLength(sourceCount);
       expect(
         stats.mock.calls.filter(
           ([file, options]) =>
@@ -507,11 +511,22 @@ it("imports a canonical multi-source corpus from one inventory without growing a
       expect((await f.claims()).total).toBe(sourceCount);
       expect(f.complete).toHaveBeenCalledTimes(sourceCount);
       inventory.mockClear();
+      readSource.mockClear();
       await expect(f.run()).resolves.toMatchObject({
         completed: [],
         importSummary: { complete: true, saved: 0 },
       });
-      expect(inventory).toHaveBeenCalledTimes(1);
+      expect(inventory.mock.calls.filter(([options]) => !options.target)).toHaveLength(1);
+      const revalidatedTargetIds = inventory.mock.calls.flatMap(([options]) =>
+        options.target ? [options.target.artifactPath ?? options.target.sessionId] : [],
+      );
+      expect([...new Set(revalidatedTargetIds)].toSorted()).toEqual(targetIds.toSorted());
+      for (const id of targetIds) {
+        expect(
+          revalidatedTargetIds.filter((targetId) => targetId === id).length,
+        ).toBeLessThanOrEqual(2);
+      }
+      expect(readSource).not.toHaveBeenCalled();
       expect(f.complete).toHaveBeenCalledTimes(sourceCount);
       await persistSessionTranscriptTurn(
         { agentId: "main", sessionId: root.sessionId, sessionKey: AUDIENCE_ROOT_KEY, storePath },

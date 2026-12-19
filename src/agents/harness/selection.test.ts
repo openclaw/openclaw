@@ -522,7 +522,7 @@ describe("runAgentHarnessAttempt", () => {
           },
         },
       }));
-      using _tools = vi
+      using resolvePluginTools = vi
         .spyOn(pluginTools, "resolveOpenClawPluginToolsForOptionsAsync")
         .mockResolvedValue([{ ...createStubTool("knowledge_memory_import_progress"), execute }]);
       const runAttempt = vi.fn(async () => createAttemptResult("codex"));
@@ -534,7 +534,7 @@ describe("runAgentHarnessAttempt", () => {
       });
       const manager = SessionManager.inMemory();
       const result = await runAgentHarnessAttempt({
-        ...createAttemptParams(),
+        ...createAttemptParams(providerRuntimeConfig("codex", "codex")),
         sessionKey: "agent:main:memory-import",
         sessionManager: manager,
         toolExecutionAllow: Object.freeze(["knowledge_memory_import_progress"]),
@@ -560,6 +560,7 @@ describe("runAgentHarnessAttempt", () => {
         });
       } else {
         expect(runAttempt).toHaveBeenCalledOnce();
+        expect(resolvePluginTools).not.toHaveBeenCalled();
         expect(execute).not.toHaveBeenCalled();
       }
     },

@@ -1981,9 +1981,11 @@ it("recovers a rejected legacy date beside a reconstructable published preferenc
   const complete = vi.fn<typeof f.f.api.runtime.llm.complete>(async (input) => {
     const batch = JSON.parse(input.messages[0]!.content);
     const correction = { text: datedDelivery, occurred_at: "2026-11-08", excerpt: datedDelivery };
-    if (batch.proposal)
+    if (batch.proposal) {
       expect(batch.proposal).toEqual({ kind: proposal.kind, text: proposal.text });
-    else expect(batch.text).toBe(excerpt);
+    } else {
+      expect(batch.text).toBe(excerpt);
+    }
     return {
       text: JSON.stringify({
         lessons: batch.proposal
@@ -2069,7 +2071,9 @@ it("recovers a rejected legacy date beside a reconstructable published preferenc
   expect(claims).toHaveLength(1);
   expect(claims[0]).toMatchObject({ claimKind: "event", text: datedDelivery });
   const recovered = expectDefined(await checkpoints.lookup(pendingKey), "recovered date progress");
-  if (typeof recovered === "string") throw new Error("Expected pending date progress");
+  if (typeof recovered === "string") {
+    throw new Error("Expected pending date progress");
+  }
   expect(recovered.excerpts).toBeUndefined();
   expect(recovered.pendingDates).toMatchObject([
     { settled: true, number: 1, claimId: claims[0].id },
@@ -2291,7 +2295,9 @@ it("rejects extractor metadata and stale note batches without publishing or chec
   const complete = vi.fn<typeof f.f.api.runtime.llm.complete>(async (input) => {
     const batch = JSON.parse(input.messages[0]!.content);
     expect(batch).toEqual({ text });
-    if (stale) await writeFile(path.join(workspace, file.path), text + " Revised source.");
+    if (stale) {
+      await writeFile(path.join(workspace, file.path), text + " Revised source.");
+    }
     return {
       text: JSON.stringify({
         lessons: [
@@ -2344,7 +2350,7 @@ it.each(["publication", "completion"])(
       expect(JSON.parse(input.messages[0]!.content).text).toBe(text);
       return {
         text: JSON.stringify({
-          lessons: facts.map((text) => ({ kind: "fact", text, excerpt: text })),
+          lessons: facts.map((fact) => ({ kind: "fact", text: fact, excerpt: fact })),
         }),
         provider: "fixture",
         model: "fake-control-flow",
@@ -2367,7 +2373,7 @@ it.each(["publication", "completion"])(
       .spyOn(f.f.api.runtime.state, "openKeyedStoreV2")
       .mockImplementation(<T>(...args: Parameters<typeof open<T>>) => {
         const store = open<T>(...args);
-        const register = store.register.bind(store);
+        const registerCheckpoint = store.register.bind(store);
         store.register = async (source, value, options) => {
           const published =
             typeof value === "object" &&
@@ -2384,7 +2390,7 @@ it.each(["publication", "completion"])(
             interrupted = true;
             throw new Error("checkpoint interrupted");
           }
-          return register(source, value, options);
+          return registerCheckpoint(source, value, options);
         };
         return store;
       });
@@ -2488,7 +2494,8 @@ it("keeps a boundary-spanning note event intact and leaves indivisible passages 
   expect(supplied.join("")).toBe(text);
   expect(supplied.some((batch) => batch.includes(event))).toBe(true);
   const [claim] = (await f.tool("knowledge_records", { kind: "claim" })).records;
-  expect(claim).toMatchObject({ text: event, occurredAt: "2026-11-09" });
+  expect(claim.text).toBe(event);
+  expect((await f.detail(claim.id)).metadata.occurred_at).toBe("2026-11-09");
   expect(await checkpoints.lookup(key)).toBe(file.sha256);
 
   await writeFile(path.join(workspace, file.path), text + "\n" + "unsplit ".repeat(4096));
@@ -2508,8 +2515,9 @@ it("covers all inventory pages and rereads no unchanged automatic sources", asyn
     { length: 101 },
     (_, i) => `memory/archive-${String(i).padStart(3, "0")}.md`,
   );
-  for (const sourcePath of sources)
+  for (const sourcePath of sources) {
     await writeFile(path.join(workspace, sourcePath), "Routine check.");
+  }
   Object.assign(f.context, { sessionKey: "agent:main:import-fixture" });
   Object.assign(f.context.toolBindings, {
     knowledge_scribe: { kind: "memory", sources: ["memory-md", "daily-notes"], automatic: true },
@@ -2561,7 +2569,9 @@ it("corrects an automatic note proposal with app-held identity and prior wording
       batch.proposal ? ["proposal", "referenceDate", "text"] : ["referenceDate", "text"],
     );
     expect(batch.text).toBe(text);
-    if (batch.proposal) expect(batch.proposal).toEqual({ kind: "event", text: proposal });
+    if (batch.proposal) {
+      expect(batch.proposal).toEqual({ kind: "event", text: proposal });
+    }
     return {
       text: JSON.stringify({
         lessons: [

@@ -169,7 +169,7 @@ async function historyFixture(lines: string[], sourcePath = "sessions/main/harbo
     sessionKind: "interactive" | "unknown";
     supersedesKey?: string;
     stop?: (window: ConversationSourceWindow) => boolean;
-    afterModel?: () => void;
+    afterModel?: () => Promise<void>;
   } = {
     lines,
     revision: "sqlite:first",
@@ -272,7 +272,7 @@ async function historyFixture(lines: string[], sourcePath = "sessions/main/harbo
   const complete = vi.fn<typeof f.api.runtime.llm.complete>(async (input) => {
     events.push("model");
     const prompt: { text: string; speaker: string } = JSON.parse(input.messages[0]!.content);
-    state.afterModel?.();
+    await state.afterModel?.();
     return {
       text: JSON.stringify({
         lessons: [
@@ -521,11 +521,14 @@ it.each(["source changed", "cancelled"])(
     );
     const rendered = await buildSessionEntry(archive);
     const f = await historyFixture(rendered!.content.split("\n"));
-    let modelWindows = 0;
-    f.state.afterModel = () => {
-      if (++modelWindows === 1) {
+    let publishedBeforeFailure: Awaited<ReturnType<typeof f.progress>>["published"];
+    f.state.afterModel = async () => {
+      const { published } = await f.progress();
+      if (!published) {
         return;
       }
+      expect(published.sourceWindow.complete).toBe(false);
+      publishedBeforeFailure = published;
       if (failure === "source changed") {
         f.state.revision = "sqlite:changed";
       } else {
@@ -540,6 +543,7 @@ it.each(["source changed", "cancelled"])(
     );
     expect(progress.pendingRequestId).toBeUndefined();
     expect(progress.published?.sourceWindow.complete).toBe(false);
+    expect(progress.published).toEqual(publishedBeforeFailure);
   },
 );
 

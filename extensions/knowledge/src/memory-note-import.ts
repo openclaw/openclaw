@@ -51,7 +51,9 @@ export type NoteImportCoverage = {
 
 function noteTextPrefix(text: string, eof: boolean) {
   const bounded = importTextPrefix(text);
-  if (bounded === text && eof) return text;
+  if (bounded === text && eof) {
+    return text;
+  }
   let end = 0;
   for (const match of bounded.matchAll(/\r?\n[\t ]*\r?\n/gu)) {
     end = match.index + match[0].length;
@@ -60,11 +62,15 @@ function noteTextPrefix(text: string, eof: boolean) {
     const sentences = new Intl.Segmenter(undefined, { granularity: "sentence" }).segment(text);
     for (const { index, segment } of sentences) {
       const next = index + segment.length;
-      if (next > bounded.length || (next === text.length && !eof)) break;
+      if (next > bounded.length || (next === text.length && !eof)) {
+        break;
+      }
       end = next;
     }
   }
-  if (!end && !bounded.trim()) return bounded;
+  if (!end && !bounded.trim()) {
+    return bounded;
+  }
   if (!end) {
     throw new Error(
       "A note passage is too long to import without splitting a paragraph or sentence. This note is unfinished; nothing from that passage was saved.",
@@ -102,10 +108,14 @@ export async function prepareMemoryNotes(context: MemoryImportContext) {
     const state = await call(() => store.lookup(key(sourcePath + ":pending-dates")));
     const staged = typeof state === "object" ? state.coverage?.inFlight?.prepared : undefined;
     if (!staged) {
-      if (sourcePath === "DREAMS.md" || (typeof state === "object" && state.coverage)) continue;
+      if (sourcePath === "DREAMS.md" || (typeof state === "object" && state.coverage)) {
+        continue;
+      }
       const completed = await call(() => store.lookup(key(sourcePath)));
       const source = await resolveMemoryImportFile({ path: sourcePath }, tool, access.signal);
-      if (source?.sha256 && completed === source.sha256) continue;
+      if (source?.sha256 && completed === source.sha256) {
+        continue;
+      }
       const dates: PendingImportDates =
         typeof state === "object"
           ? state
@@ -121,24 +131,28 @@ export async function prepareMemoryNotes(context: MemoryImportContext) {
         recoverNotePublications(context, sourcePath, key(sourcePath), dates),
       );
       if (result.originals.length || typeof state === "object") {
-        if (!result.unresolved && result.originals.length)
+        if (!result.unresolved && result.originals.length) {
           dates.coverage = { offset: 0, originals: result.originals };
+        }
         await call(() => store.register(key(sourcePath + ":pending-dates"), dates));
         recovered.set(sourcePath, result);
       }
       continue;
     }
     const requestId = "note" in staged ? staged.note.input?.requestId : staged.dream.requestId;
-    if (!requestId) continue;
+    if (!requestId) {
+      continue;
+    }
     await call(async () => {
       const { receipt } = await runtime.client.call("mutation", access, {
         requestId,
         includeFiles: false,
       });
       if (receipt && receipt.state !== "published") {
-        const recovered = await runtime.client.call("resume", access, { requestId });
-        if (recovered.state !== "published")
+        const resumed = await runtime.client.call("resume", access, { requestId });
+        if (resumed.state !== "published") {
           throw new Error("The original note publication remains pending.");
+        }
       }
     });
   }
@@ -205,7 +219,9 @@ export async function* memoryNoteSources(
         };
         const settle = async () => {
           const flight = dates.coverage?.inFlight;
-          if (!flight) return;
+          if (!flight) {
+            return;
+          }
           for (; flight.index < flight.steps.length;) {
             const step = flight.steps[flight.index]!;
             if (!flight.prepared) {
@@ -331,15 +347,20 @@ export async function* memoryNoteSources(
               if (saved.state !== "published") {
                 throw new Error("The Dreaming claim is still pending.");
               }
-              if (dates.settledClaims.includes(saved.id)) counts.alreadyKnown++;
-              else counts.saved++;
-              if (!dates.settledClaims.includes(saved.id)) dates.settledClaims.push(saved.id);
+              if (dates.settledClaims.includes(saved.id)) {
+                counts.alreadyKnown++;
+              } else {
+                counts.saved++;
+              }
+              if (!dates.settledClaims.includes(saved.id)) {
+                dates.settledClaims.push(saved.id);
+              }
             }
             flight.index++;
             delete flight.prepared;
             await write();
           }
-          if (!flight.steps.length) {
+          if (!flight.steps.length || !flight.prefixHash) {
             const checked = await verifyMemoryImportSource(
               tool,
               { path: sourcePath, sha256: dates.sourceHash },
@@ -383,25 +404,25 @@ export async function* memoryNoteSources(
           pending?: number,
         ) => {
           const retained = dates.coverage?.originals ?? [];
-          lessons = lessons.filter((lesson) => {
+          const unsavedLessons = lessons.filter((lesson) => {
             const start = offset + Buffer.byteLength(text.slice(0, text.indexOf(lesson.excerpt)));
-            const end = start + Buffer.byteLength(lesson.excerpt);
+            const excerptEnd = start + Buffer.byteLength(lesson.excerpt);
             const row =
               pending === undefined
                 ? undefined
-                : dates.pendingDates.find((row) => row.number === pending);
-            const { excerpt: _excerpt, ...item } = lesson;
+                : dates.pendingDates.find((candidate) => candidate.number === pending);
+            const { excerpt: _excerpt, ...proposalItem } = lesson;
             const corrected =
               pending === undefined
                 ? undefined
                 : correctImportDates(
                     dates,
-                    { excerpt: lesson.excerpt, items: [{ ...item, pending }] },
+                    { excerpt: lesson.excerpt, items: [{ ...proposalItem, pending }] },
                     row &&
                       !row.settled &&
                       row.span &&
-                      ((row.span[0] <= start && end <= row.span[1]) ||
-                        (start <= row.span[0] && row.span[1] <= end))
+                      ((row.span[0] <= start && excerptEnd <= row.span[1]) ||
+                        (start <= row.span[0] && row.span[1] <= excerptEnd))
                       ? [pending]
                       : [],
                   );
@@ -419,7 +440,7 @@ export async function* memoryNoteSources(
                       (item) =>
                         item.proposal === proposalHash &&
                         item.span[0] <= start &&
-                        end <= item.span[1],
+                        excerptEnd <= item.span[1],
                     ).length === 1,
                 )
               : [];
@@ -427,7 +448,7 @@ export async function* memoryNoteSources(
               original.claims.filter(
                 (item) =>
                   start < item.span[1] &&
-                  end > item.span[0] &&
+                  excerptEnd > item.span[0] &&
                   !(
                     rejectedBy.length === 1 &&
                     rejectedBy[0] === original &&
@@ -446,23 +467,25 @@ export async function* memoryNoteSources(
                 "This lesson overlaps an original imported claim whose wording or identity changed. Reconcile that publication before continuing; the original claim has not been recreated.",
               );
             }
-            if (matches.size && !prepared.recovered.has(sourcePath)) counts.alreadyKnown++;
+            if (matches.size && !prepared.recovered.has(sourcePath)) {
+              counts.alreadyKnown++;
+            }
             return !matches.size;
           });
-          const passages = lessons.map(({ excerpt }) => ({
+          const passages = unsavedLessons.map(({ excerpt }) => ({
             start: text.indexOf(excerpt),
             end: text.indexOf(excerpt) + excerpt.length,
             offset: offset + Buffer.byteLength(text.slice(0, text.indexOf(excerpt))),
             ...(pending !== undefined && { supported: [pending] }),
           }));
-          const items = lessons.map(({ excerpt: _excerpt, ...item }) => ({
+          const items = unsavedLessons.map(({ excerpt: _excerpt, ...item }) => ({
             ...item,
             ...(pending !== undefined && { pending }),
           }));
           const steps =
             sourcePath === "DREAMS.md"
               ? items.map((item, index) => ({
-                  learning: { excerpt: lessons[index]!.excerpt, items: [item] },
+                  learning: { excerpt: unsavedLessons[index]!.excerpt, items: [item] },
                   offset: passages[index]!.offset,
                 }))
               : [{ learning: { excerpt: text, items }, offset, passages }];
@@ -483,12 +506,16 @@ export async function* memoryNoteSources(
         const corrections = async () => {
           const pending = dates.pendingDates.filter((row) => !row.settled);
           for (const row of pending) {
-            if (row.settled || row.number === undefined || !row.proposal) continue;
+            if (row.settled || row.number === undefined || !row.proposal) {
+              continue;
+            }
             let text = row.excerptKey ? dates.excerpts?.[row.excerptKey] : undefined;
             const offset = row.span?.[0] ?? 0;
             if (row.span) {
               const size = row.span[1] - row.span[0];
-              if (size > REMEMBER_EXCERPT_MAX_BYTES) continue;
+              if (size > REMEMBER_EXCERPT_MAX_BYTES) {
+                continue;
+              }
               const read = await resolveMemoryImportFile(
                 { path: sourcePath },
                 tool,
@@ -502,7 +529,9 @@ export async function* memoryNoteSources(
               }
               text = read.page.text;
             }
-            if (!text || importTextPrefix(text) !== text) continue;
+            if (!text || importTextPrefix(text) !== text) {
+              continue;
+            }
             const end = dates.coverage?.offset ?? 0;
             await consume({
               input: {
@@ -548,10 +577,14 @@ export async function* memoryNoteSources(
             });
           }
           offset = end;
-          if (offset === read.page.size) break;
+          if (offset === read.page.size) {
+            break;
+          }
         }
         await corrections();
-        if (pendingImportDates(sourcePath, dates).length) return { complete: false, ...counts };
+        if (pendingImportDates(sourcePath, dates).length) {
+          return { complete: false, ...counts };
+        }
         await verifyMemoryImportSource(
           tool,
           { path: sourcePath, sha256 },
@@ -559,7 +592,9 @@ export async function* memoryNoteSources(
           access.signal,
         );
         await call(async () => {
-          if (dates.coverage?.inFlight) throw new Error("An import publication is still pending.");
+          if (dates.coverage?.inFlight) {
+            throw new Error("An import publication is still pending.");
+          }
           await store.register(sourceKey, sha256);
         });
         covered.set(sourcePath, sha256);
