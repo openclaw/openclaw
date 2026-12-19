@@ -41,6 +41,7 @@ suite.define(() => {
         const link = {
           linked: true,
           clawId: "12".repeat(16),
+          rootPub: "ed25519:root",
           hostname: "synthetic.claw.example",
           seq: 8,
           ownerDevices: [],
@@ -90,7 +91,12 @@ suite.define(() => {
               status: { state: "on" },
               owner: true,
               channel: "local_operator",
-              link: { linked: true, clawId: link.clawId, hostname: link.hostname },
+              link: {
+                linked: true,
+                clawId: link.clawId,
+                hostname: link.hostname,
+                rootPub: link.rootPub,
+              },
               services: { issuerUrl: null, discoveryUrl: null, loaderDomain: null },
             },
             "openclawId.people": { link },

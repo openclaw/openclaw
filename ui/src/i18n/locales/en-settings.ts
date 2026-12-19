@@ -1603,6 +1603,7 @@ const enSettings = {
     installKind: {
       package: "Package",
       git: "Git checkout",
+      host: "Host-managed",
       immutable: "Immutable release",
       unknown: "Unknown",
     },
@@ -1644,6 +1645,9 @@ const enSettings = {
       checksDisabledAutomaticHint: "Turn on Check for updates to resume automatic updates.",
       statusTitle: "Update status",
       hostManaged: "Updates are managed by the app or host that runs this Gateway.",
+      managedBy: "Managed by {name}",
+      managedByHost: "Managed by your host",
+      hostUpdateHint: "Update this Gateway through the app or host that runs it.",
       commits: "Commits",
       statusUnavailable: "Update status unavailable",
       gitCommitAhead: "{count} commit ahead of tracked upstream",
