@@ -20,20 +20,20 @@ const MEDIA_TOKEN_RE = /\bMEDIA:\s*`?([^\n]+)`?/i;
 function mediaDirectiveLine(
   line: string,
   offset: number,
-  inlineEnds: ReadonlyMap<number, number>,
+  region: ReturnType<typeof findCodeRegions>[number] | undefined,
 ): string | undefined {
-  if (/^\s*MEDIA:/i.test(line)) {
-    return line;
-  }
   const trimmed = line.trim();
-  if (trimmed.startsWith("`")) {
-    const start = offset + line.length - line.trimStart().length;
-    if (inlineEnds.get(start) !== start + trimmed.length) {
+  const start = offset + line.length - line.trimStart().length;
+  if (region && region.start <= start && start < region.end) {
+    if (region.block || region.start !== start || region.end !== start + trimmed.length) {
       return undefined;
     }
     const width = trimmed.search(/[^`]/u);
     const content = trimmed.slice(width, -width).trim();
     return /^MEDIA:/i.test(content) ? content : undefined;
+  }
+  if (/^MEDIA:/i.test(trimmed)) {
+    return line;
   }
   const marker = /^(\*{1,2}|_{1,2})MEDIA:/i.exec(trimmed)?.[1];
   if (!marker) {
@@ -439,11 +439,6 @@ export function splitMediaOutput(
   };
 
   const codeRegions = findCodeRegions(trimmedRaw);
-  const codeBlocks = codeRegions.filter((region) => region.block);
-  const inlineEnds = new Map(
-    codeRegions.filter((region) => !region.block).map(({ start, end }) => [start, end]),
-  );
-
   const lines = trimmedRaw.split(/(\r\n|\r|\n)/);
   const keptLines: string[] = [];
   let keptSeparator = "";
@@ -463,13 +458,17 @@ export function splitMediaOutput(
   let inlineMediaIndex = 0;
 
   let lineOffset = 0;
-  let codeBlockIndex = 0;
+  let regionIndex = 0;
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 2) {
     let line = expectDefined(lines[lineIndex], "media output line");
     lineSeparator = lines[lineIndex + 1] ?? "";
     let lineEnd = lineOffset + line.length;
+    let region = codeRegions[regionIndex];
+    while (region && lineOffset >= region.end) {
+      region = codeRegions[++regionIndex];
+    }
     const directive = extractMediaDirectives
-      ? mediaDirectiveLine(line, lineOffset, inlineEnds)
+      ? mediaDirectiveLine(line, lineOffset, region)
       : undefined;
     const lineMedia: InlineMediaMatch[] = [];
     for (; inlineMediaIndex < inlineMedia.length; inlineMediaIndex += 1) {
@@ -510,12 +509,7 @@ export function splitMediaOutput(
         });
       }
     }
-    let codeBlock = codeBlocks[codeBlockIndex];
-    while (codeBlock && lineOffset >= codeBlock.end) {
-      codeBlockIndex += 1;
-      codeBlock = codeBlocks[codeBlockIndex];
-    }
-    if ((codeBlock && lineEnd > codeBlock.start) || (!directive && lineMedia.length === 0)) {
+    if ((region?.block && lineEnd > region.start) || (!directive && lineMedia.length === 0)) {
       keepLine(line);
       pushTextSegment(line);
       lineOffset += line.length + lineSeparator.length;

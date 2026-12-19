@@ -92,6 +92,9 @@ describe("splitMediaFromOutput", () => {
       "**MEDIA:deliveries/clip.mp4*",
       "*MEDIA:deliveries/clip.mp4**",
       "    **MEDIA:deliveries/clip.mp4**",
+      "``example\n**MEDIA:deliveries/clip.mp4**\n``",
+      "``example\nMEDIA:deliveries/clip.mp4\n``",
+      "``example\n`MEDIA:deliveries/clip.mp4`\n``",
       "```md\n`MEDIA:deliveries/clip.mp4`\n**MEDIA:deliveries/clip.mp4**\n```",
     ]) {
       expectUnrecognizedMediaTextCase(line);
