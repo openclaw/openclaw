@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomInt } from "node:crypto";
 
 export function buildMentionPrompt(sutUserId: string, token: string) {
   return `${sutUserId} reply with only this exact marker: ${token}`;
@@ -9,7 +9,9 @@ export function buildExactMarkerPrompt(token: string) {
 }
 
 export function buildMatrixQaToken(prefix: string) {
-  return `${prefix}_${randomUUID().slice(0, 8).toUpperCase()}`;
+  // The live model can drop a trailing letter from a mixed hex suffix. Keep the
+  // marker fresh without asking it to copy across digit/letter boundaries.
+  return `${prefix}_${randomInt(1_000_000_000, 10_000_000_000)}`;
 }
 
 export function buildMatrixQuietStreamingPrompt(sutUserId: string, text: string) {
