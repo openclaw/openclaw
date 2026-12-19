@@ -355,6 +355,16 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             boundClientGrant?.admittedRunContext.operationalRunInstance,
           );
           const frozen = grantRow && grantTools.get(grantRow);
+          const frozenTools =
+            frozen?.cfg === toolCfg &&
+            frozen.registry === registry &&
+            frozen.mixedInput === mixedInput
+              ? frozen.tools
+              : undefined;
+          const reuseFrozenTools =
+            frozenTools?.pairedComputerUseAvailabilityKey !== undefined ? frozenTools : undefined;
+          // Revalidate paired-computer tools through normal tool resolution so the
+          // live node catalog check runs in the grant's caller scope.
           let scopedTools: McpLoopbackScopedTools;
           try {
             const restoreExecRequest = boundClientGrant?.withExecRequestTurn;
@@ -380,6 +390,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                   authProfileStoreAgentDir: boundClientGrant?.toolAuth?.agentDir || undefined,
                   isGrantCurrent: authorizeToolCall,
                   onYield: yieldContext?.onYield,
+                  ...(reuseFrozenTools ? { reuseTools: reuseFrozenTools } : {}),
                   ...(boundClientGrant?.skillLibraryAuthoring
                     ? { skillLibraryAuthoring: boundClientGrant.skillLibraryAuthoring }
                     : {}),
@@ -389,12 +400,8 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                 }),
               );
             const withManagementScope = boundClientGrant?.withCronManagementToolConstruction;
-            if (
-              frozen?.cfg === toolCfg &&
-              frozen.registry === registry &&
-              frozen.mixedInput === mixedInput
-            ) {
-              scopedTools = frozen.tools;
+            if (frozenTools && !reuseFrozenTools) {
+              scopedTools = frozenTools;
             } else if (boundClientGrant && withManagementScope) {
               const agentId = resolveSessionAgentIds({
                 config: boundClientGrant.toolPolicyConfig,
@@ -429,7 +436,10 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             writeJsonWithoutCharset(res, 401, { error: "unauthorized" });
             return;
           }
-          if (grantRow && scopedTools.reusable) {
+          if (
+            grantRow &&
+            (scopedTools.reusable || scopedTools.pairedComputerUseAvailabilityKey !== undefined)
+          ) {
             grantTools.set(grantRow, { cfg: toolCfg, registry, mixedInput, tools: scopedTools });
           }
 
