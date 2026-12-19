@@ -31,7 +31,11 @@ import {
   normalizeOptionalStringifiedId,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
-import { createDiscordActionGate, resolveDefaultDiscordAccountId } from "./accounts.js";
+import {
+  createDiscordActionGate,
+  mergeDiscordAccountConfig,
+  resolveDefaultDiscordAccountId,
+} from "./accounts.js";
 import { formatDiscordApprovalDisplayValue } from "./approval-message-safety.js";
 import { isDiscordThreadChannelType } from "./channel-type.js";
 import { resolveDiscordAttachedOutboundTarget } from "./channel.conversation.js";
@@ -227,15 +231,19 @@ type DiscordPayloadPlan = Pick<DiscordOutboundContext, "replyToId"> & {
 
 const createDiscordOutbound = (payloadPlan?: DiscordPayloadPlan): ChannelOutboundAdapter => ({
   deliveryMode: "direct",
-  chunker: payloadPlan?.renderedTableChunkMode
-    ? null
-    : (text, limit, ctx) =>
-        !payloadPlan && needsDiscordTableContext(text, ctx?.formatting)
-          ? [text]
-          : chunkDiscordTextWithMode(text, {
-              maxChars: limit,
-              maxLines: ctx?.formatting?.maxLinesPerMessage ?? DISCORD_PRECHUNK_MAX_LINES,
-            }),
+  chunker:
+    payloadPlan?.renderedTableChunkMode && payloadPlan.textChunkLimit === undefined
+      ? null
+      : (text, limit, ctx) =>
+          !payloadPlan && needsDiscordTableContext(text, ctx?.formatting)
+            ? [text]
+            : chunkDiscordTextWithMode(text, {
+                maxChars: limit,
+                chunkMode: payloadPlan?.renderedTableChunkMode,
+                maxLines:
+                  ctx?.formatting?.maxLinesPerMessage ??
+                  (payloadPlan?.renderedTableChunkMode ? undefined : DISCORD_PRECHUNK_MAX_LINES),
+              }),
   textChunkLimit: payloadPlan?.textChunkLimit ?? DISCORD_TEXT_CHUNK_LIMIT,
   pollMaxOptions: 10,
   normalizePayload: ({ payload }) => normalizeDiscordApprovalPayload(payload),
@@ -262,16 +270,16 @@ const createDiscordOutbound = (payloadPlan?: DiscordPayloadPlan): ChannelOutboun
     const mediaUrls = resolvePayloadMediaUrls(payload);
     const payloadContext = { ...ctx, payload };
     const deliveredResults: DiscordSendResult[] = [];
-    let createdThreadId: string | undefined;
+    let receiptThreadId: string | undefined;
     payloadContext.onDeliveryResult = async (result) => {
       await ctx.onDeliveryResult?.(result);
       const threadId = result.receipt?.threadId;
       if (threadId && payloadContext.threadId == null) {
         payloadContext.threadId = threadId;
         sendContext.target = `channel:${threadId}`;
-        createdThreadId = threadId;
+        receiptThreadId = threadId;
       }
-      if (createdThreadId && result.target?.kind === "channel" && result.receipt) {
+      if (receiptThreadId && result.target?.kind === "channel" && result.receipt) {
         deliveredResults.push({
           messageId: result.messageId,
           channelId: result.target.id,
@@ -281,12 +289,12 @@ const createDiscordOutbound = (payloadPlan?: DiscordPayloadPlan): ChannelOutboun
     };
     const sendContext = await createDiscordOutboundSendContext(payloadContext, payloadPlan);
     const completeResult = <T extends { receipt?: DiscordSendResult["receipt"] }>(result: T): T =>
-      createdThreadId
+      receiptThreadId && deliveredResults.length
         ? {
             ...result,
             receipt: createDiscordSendReceiptFromResults({
               results: deliveredResults,
-              threadId: createdThreadId,
+              threadId: receiptThreadId,
             }),
           }
         : result;
@@ -388,6 +396,18 @@ const createDiscordOutbound = (payloadPlan?: DiscordPayloadPlan): ChannelOutboun
           payloadContext.formatting = { ...formatting, textLimit, tableMode: "off" };
           plan.renderedTableChunkMode =
             formatting?.chunkMode ?? resolveChunkMode(cfg, "discord", accountId);
+          if (
+            ctx.threadId != null &&
+            !ctx.silent &&
+            resolveDiscordReplyReference(ctx)?.scope === "first"
+          ) {
+            plan.textChunkLimit = textLimit;
+            payloadContext.formatting.maxLinesPerMessage ??= mergeDiscordAccountConfig(
+              cfg,
+              accountId,
+            ).maxLinesPerMessage;
+            receiptThreadId = String(ctx.threadId);
+          }
         } else if (ctx.deliveryPartIndex !== undefined) {
           plan.textChunkLimit = textLimit;
         }

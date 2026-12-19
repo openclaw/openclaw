@@ -114,7 +114,20 @@ async function runDurableLineLimitScenario(params: {
     const posted = posts.map((request) => JSON.parse(request.body) as PostedMessage);
     const chunks = posted.map((body) => body.content ?? "");
     const replies = posted.map((body) => body.message_reference?.message_id);
-    if (params.webhook && !replyToId) {
+    if (params.webhook && params.replyToIdSource === "implicit" && params.replyToMode === "first") {
+      expect(posts[0]?.path).toContain("/channels/789/messages");
+      expect(posts.length).toBeGreaterThan(1);
+      expect(result).toMatchObject({
+        receipt: { platformMessageIds: posts.map((_, index) => `message-${index + 1}`) },
+      });
+      for (const [index, post] of posts.slice(1).entries()) {
+        expect(post.path).toContain("/webhooks/fixture-webhook/");
+        expect(posted[index + 1]).toMatchObject({
+          username: persona.name,
+          avatar_url: persona.avatarUrl,
+        });
+      }
+    } else if (params.webhook && !replyToId) {
       expect(posts.every((request) => request.path?.includes("/webhooks/fixture-webhook/"))).toBe(
         true,
       );
@@ -231,6 +244,19 @@ it("honors newline grouping for a converted bullet table in a bound thread", asy
     formatting: { textLimit: 30 },
   });
   expect(chunks).toEqual(["**Mon**\n• Plan: Walk", "**Tue**\n• Plan: Rest"]);
+});
+
+it("resumes the bound persona after the first native reply in a rendered table", async () => {
+  const { chunks, replies } = await runDurableLineLimitScenario({
+    cfg: { channels: { discord: { token: "fixture-token" } } },
+    webhook: true,
+    replyToIdSource: "implicit",
+    replyToMode: "first",
+    text: planTable,
+    formatting: { tableMode: "bullets", textLimit: 30, chunkMode: "newline" },
+  });
+  expect(chunks).toEqual(["**Mon**\n• Plan: Walk", "**Tue**\n• Plan: Rest"]);
+  expect(replies).toEqual(["fixture-reply", undefined]);
 });
 
 it("renders structured fallback text in the requested mode before line splits", async () => {
