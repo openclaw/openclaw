@@ -193,7 +193,7 @@ function readLlamaServerParameterCount(row: LlamaServerModelWire) {
     : undefined;
 }
 
-export function isLlamaServerCatalogModel(
+function isLlamaServerCatalogModel(
   row: LlamaServerModelWire,
 ): row is LlamaServerModelWire & { id: string } {
   return (

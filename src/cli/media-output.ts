@@ -7,7 +7,7 @@ import { publishOutputFileAtomically } from "./output-file.runtime.js";
 
 export { publishOutputFileAtomically };
 
-export async function resolveOutputAssetTarget(params: {
+async function resolveOutputAssetTarget(params: {
   outputPath: string;
   buffer?: Buffer;
   mimeType?: string;

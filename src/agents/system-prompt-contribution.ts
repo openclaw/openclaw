@@ -12,9 +12,7 @@ export type ProviderSystemPromptContribution = {
 };
 
 /** Keep section identity in resume fingerprints even when two blocks contain identical prose. */
-export function nativeModelProfilePromptBlocks(
-  contribution: Readonly<ProviderSystemPromptContribution>,
-) {
+function nativeModelProfilePromptBlocks(contribution: Readonly<ProviderSystemPromptContribution>) {
   return [
     normalizeProviderPromptBlock(contribution.sectionOverrides?.interaction_style),
     normalizeProviderPromptBlock(contribution.sectionOverrides?.execution_bias),

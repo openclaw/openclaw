@@ -50,7 +50,7 @@ export const THINKING_COMPAT_FIELDS = [
   "reasoningEffortMap",
 ] as const;
 
-export function projectCatalogThinkingFields(
+function projectCatalogThinkingFields(
   compat: ModelCompatConfig | undefined,
   scope: "profile" | "request",
 ): ModelCompatConfig | undefined {
