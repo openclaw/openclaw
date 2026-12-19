@@ -57,6 +57,7 @@ type MaterializeVisibleStreamOptions = {
   requirePersistedTool?: boolean;
   replacementMessages?: unknown[];
   persistCommentary?: boolean;
+  showLiveText?: boolean;
   isHiddenAssistantMessage: AssistantMessageVisibility;
   isHiddenStreamText: StreamVisibility;
 };
@@ -292,7 +293,12 @@ export function materializeVisibleStreamState(
   const replacementMessages = opts.replacementMessages;
   const liveToolRefs = resolveLiveToolStreamRefs(state);
   for (const part of visibleAssistantStreamParts(state, opts, liveToolRefs)) {
-    if (!persistCommentary && part.itemId) {
+    // Text closed before more work was never shown with live text off, so without
+    // commentary retention it must not appear when the run ends either.
+    if (
+      !persistCommentary &&
+      (part.itemId || (opts.showLiveText === false && part.source === "segment"))
+    ) {
       continue;
     }
     const replacementCandidates = replacementMessages?.length

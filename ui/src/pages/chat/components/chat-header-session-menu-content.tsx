@@ -65,6 +65,7 @@ const COMPACT_MENU_VIEW_BY_VALUE: Record<string, CompactMenuView> = {
 const VIEW_SETTINGS = [
   ["reasoning", "chatShowThinking", "chat.view.reasoning", false, true],
   ["tool-calls", "chatShowToolCalls", "chat.view.toolCalls", true, true],
+  ["live-text", "chatShowLiveText", "chat.view.liveText", undefined, true],
   ["commentary", "chatPersistCommentary", "chat.view.commentary", undefined, true],
   ["inline-commands", "chatInlineCommands", "chat.view.inlineCommands", false, false],
 ] as const;

@@ -44,6 +44,7 @@ export function historyStreamVisibility(
 ) {
   return {
     persistCommentary,
+    showLiveText: state.settings?.chatShowLiveText !== false,
     isHiddenAssistantMessage: isAssistantHeartbeatAckForDisplay,
     isHiddenStreamText: isHiddenAssistantStreamText,
   };

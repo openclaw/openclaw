@@ -317,6 +317,10 @@ export const OpenClawSchemaShape = {
             .boolean()
             .optional()
             .meta({ default: UI_PREFERENCE_DEFAULTS.chatPersistCommentary }),
+          chatShowLiveText: z
+            .boolean()
+            .optional()
+            .meta({ default: UI_PREFERENCE_DEFAULTS.chatShowLiveText }),
           chatSendShortcut: z
             .union([z.literal("enter"), z.literal("modifier-enter")])
             .optional()

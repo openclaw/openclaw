@@ -72,6 +72,7 @@ export type HeaderMenuProps = {
     | "chatShowToolCalls"
     | "chatInlineCommands"
     | "chatPersistCommentary"
+    | "chatShowLiveText"
     | "chatBubbleSessionKeys"
     | "chatBubbleDisabledSessionKeys"
   >;

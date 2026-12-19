@@ -29,8 +29,9 @@ import {
 } from "./chat-pending-inputs.ts";
 import type { ChatProviderReviewOwner } from "./chat-provider-review-controller.tsx";
 import { chatStartupStatusLabel } from "./chat-run-startup.ts";
-import { isChatRunWorking } from "./chat-run-working.ts";
+import { isChatRunWorking, hasTerminalRunStatus } from "./chat-run-working.ts";
 import type { ChatState } from "./chat-state-contract.ts";
+import { hidesLiveReplyText } from "./chat-thread-facts.ts";
 import type { ChatPlacementStartupNoticeProps } from "./chat-view-notices.tsx";
 import type { AsyncQuestionPresentation } from "./components/chat-async-question.types.ts";
 import { createChatAttachmentDropHandlers } from "./components/chat-attachments.ts";
@@ -272,6 +273,10 @@ export function createChatViewFrame(
     queue = cached.queue;
   }
   const runWorking = Boolean(placementStartup) || isChatRunWorking(props);
+  // Hidden text leaves the indicator as the only sign of progress until the run ends.
+  const hidesLiveText =
+    !hasTerminalRunStatus(props.runStatus) &&
+    hidesLiveReplyText({ showLiveText: props.showLiveText, runActive: props.runActive });
   const startupLabel = createMemo(() =>
     chatStartupStatusLabel(props.startupStatus, placementStartup, props.environmentStartStatus),
   );
@@ -285,8 +290,8 @@ export function createChatViewFrame(
     pendingInputs: displayedPendingInputs,
     canResend: props.canSend && !props.suggestionComposer,
     runActive: props.runActive === true,
-    runWorking,
-    runFinalizing: !isSessionRunVisuallyActive(true, props.startupStatus?.phase),
+    runWorking: runWorking || hidesLiveText,
+    runFinalizing: !hidesLiveText && !isSessionRunVisuallyActive(true, props.startupStatus?.phase),
     get startupLabel() {
       return startupLabel();
     },

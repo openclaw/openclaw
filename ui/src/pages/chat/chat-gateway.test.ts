@@ -933,6 +933,31 @@ describe("handleChatGatewayEvent", () => {
     ]);
   });
 
+  it.each([
+    ["stopped", { state: "aborted" }],
+    ["failed", { state: "error", errorMessage: "agent provider timeout" }],
+  ] as const)("keeps the text a %s run had written when live text was off", (_name, event) => {
+    const run = (chatPersistCommentary: boolean) => {
+      const state = createState({
+        chatRunId: "run-1",
+        chatMessages: [userText("Ask", undefined, 1)],
+        settings: { chatPersistCommentary, chatShowLiveText: false },
+      });
+      state.chatStreamSegments = [{ text: "Checking the orders.", ts: 2, runId: "run-1" }];
+      state.chatStream = "Two are overdue";
+      state.chatStreamStartedAt = 3;
+      handleChatGatewayEvent(state, { runId: "run-1", sessionKey: "main", ...event });
+      return state;
+    };
+    expectTranscript(run(false), ["user", "Ask"], ["assistant", "Two are overdue"]);
+    expectTranscript(
+      run(true),
+      ["user", "Ask"],
+      ["assistant", "Checking the orders."],
+      ["assistant", "Two are overdue"],
+    );
+  });
+
   it("clears keyed commentary when chatPersistCommentary is false", () => {
     const user = userText("Ask", undefined, 1);
     const state = createState({

@@ -610,6 +610,7 @@ exports[`config tier coverage > keeps the curated common leaf set reviewable 1`]
   "ui.prefs.chatFollowUpMode",
   "ui.prefs.chatPersistCommentary",
   "ui.prefs.chatSendShortcut",
+  "ui.prefs.chatShowLiveText",
   "ui.prefs.chatShowThinking",
   "ui.prefs.chatShowToolCalls",
   "ui.prefs.locale",

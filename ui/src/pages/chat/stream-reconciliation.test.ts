@@ -425,3 +425,30 @@ it("sequentially consumes incremental tool fallbacks before one terminal", () =>
   const next = appendTerminal(materialized, terminal);
   expectTexts(next, "latest ask", "A B Final");
 });
+
+it("drops unkeyed text written before a tool call when live text is off", () => {
+  const state = {
+    chatRunId: "run-notes",
+    chatStream: "None is overdue.",
+    chatStreamStartedAt: 3,
+    chatStreamSegments: [{ text: "Checking the orders.", ts: 2, runId: "run-notes" }],
+    chatToolMessages: [],
+    toolStreamById: new Map(),
+    toolStreamOrder: [],
+  } as unknown as Parameters<typeof materializeVisibleStreamState>[1];
+  const texts = (showLiveText: boolean) =>
+    materializeVisibleStreamState(
+      [{ role: "user", content: "Any overdue?", timestamp: 1 }],
+      state,
+      {
+        persistCommentary: false,
+        showLiveText,
+        isHiddenAssistantMessage: () => false,
+        isHiddenStreamText: () => false,
+      },
+    )
+      .slice(1)
+      .map((message) => (message as { content: Array<{ text: string }> }).content[0]?.text);
+  expect(texts(true)).toEqual(["Checking the orders.", "None is overdue."]);
+  expect(texts(false)).toEqual(["None is overdue."]);
+});

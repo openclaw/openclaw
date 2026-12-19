@@ -64,7 +64,9 @@ import {
 import { groupChatDisplayItems, prepareChatStreamOnset } from "./chat-thread-display.ts";
 import {
   displayChatHistory,
+  hidesLiveReplyText,
   isHiddenChatCommentary,
+  withoutToolCallText,
   type ChatItemsFacts,
 } from "./chat-thread-facts.ts";
 import { placeChatInputs, type ChatInputOrderState } from "./chat-thread-inputs.ts";
@@ -94,6 +96,7 @@ import {
   optionalRunIdentity,
   resolveRunInsertionBounds,
   createCompactionRunLookup,
+  transcriptRunId,
 } from "./chat-thread-run-identity.ts";
 import {
   createRecordedToolKeyLookup,
@@ -137,13 +140,25 @@ export function buildChatItems(
     );
     return progress;
   };
+  const hideLiveText = mode !== "history" && hidesLiveReplyText(props);
   const activeCommentaryRunId =
-    mode !== "history" && props.persistCommentary === false && (props.runWorking || props.runActive)
+    hideLiveText ||
+    (mode !== "history" &&
+      props.persistCommentary === false &&
+      (props.runWorking || props.runActive))
       ? normalizeOptionalString(resolveProgress().runId)
       : undefined;
-  const history = facts?.history ?? displayChatHistory(props);
+  const savedHistory = facts?.history ?? displayChatHistory(props);
+  const history =
+    hideLiveText && activeCommentaryRunId
+      ? savedHistory.map((message) =>
+          transcriptRunId(message) === activeCommentaryRunId
+            ? withoutToolCallText(message)
+            : message,
+        )
+      : savedHistory;
   if (facts) {
-    facts.history = history;
+    facts.history = savedHistory;
   }
   const matchSource = props.searchOpen ? props.searchQuery?.matches : undefined;
   const searchFiltering = Boolean(matchSource);
@@ -341,7 +356,7 @@ export function buildChatItems(
     }
     if (
       !props.revealedMessageKeys?.has(itemKey) &&
-      isHiddenChatCommentary(props, msg, activeCommentaryRunId)
+      isHiddenChatCommentary(props, msg, activeCommentaryRunId, hideLiveText)
     ) {
       items.push(buildActivityBoundary(item));
       continue;
@@ -722,7 +737,7 @@ export function buildChatItems(
         previousAccumulatedStreamText,
         text,
       );
-      if (visibleText.length > 0 && segment.persisted !== true) {
+      if (visibleText.length > 0 && segment.persisted !== true && !hideLiveText) {
         appendToolPreamble(segment, i, visibleText);
       }
     }
@@ -734,7 +749,7 @@ export function buildChatItems(
   }
   for (const segment of keyedSegments) {
     const text = sanitizeStreamText(segment.text);
-    if (text) {
+    if (text && !hideLiveText) {
       appendToolPreamble(segment, segment.itemId!, text);
     }
   }
