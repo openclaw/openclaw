@@ -1550,7 +1550,7 @@ describe("test-projects build admission", () => {
     },
   );
 
-  it.each([[], ["--experimental.recordDependencies=true"]])(
+  it.for([[], ["--experimental.recordDependencies=true"]])(
     "keeps native cache clearing outside scheduler capture state: %j",
     async (recordingArgs) => {
       vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE", "1");
