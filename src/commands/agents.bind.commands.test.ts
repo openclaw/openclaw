@@ -22,10 +22,11 @@ vi.mock("../channels/plugins/index.js", () => ({ getLoadedChannelPlugin: () => u
 type BindingPlugin = Pick<ChannelPlugin, "id" | "meta" | "capabilities" | "config"> & {
   setupContract?: Pick<NonNullable<ChannelPlugin["setupContract"]>, "resolveBindingAccountId">;
 };
+// mock-isolation: Synthetic channel setup plugins keep account inference independent of bundled adapters.
 vi.mock("../channels/plugins/bundled.js", () => ({
   getBundledChannelSetupPlugin: (channel: string): BindingPlugin | undefined => {
     const id = channel.trim().toLowerCase();
-    if (!["telegram", "signal", "whatsapp"].includes(id)) {
+    if (!["telegram", "discord", "signal", "whatsapp"].includes(id)) {
       return undefined;
     }
     return {
@@ -33,7 +34,29 @@ vi.mock("../channels/plugins/bundled.js", () => ({
       meta: { id, label: id, selectionLabel: id, docsPath: `/channels/${id}`, blurb: "Fixture" },
       capabilities: { chatTypes: ["direct"] },
       config: {
-        listAccountIds: () => (id === "whatsapp" ? ["default", "biz"] : []),
+        listAccountIds: (cfg: OpenClawConfig) =>
+          id === "whatsapp"
+            ? ["default", "biz"]
+            : [
+                ...new Set([
+                  ...Object.keys(
+                    (cfg.channels as Record<string, { accounts?: object }> | undefined)?.[id]
+                      ?.accounts ?? {},
+                  ),
+                  ...(id === "telegram"
+                    ? (cfg.bindings ?? []).flatMap((binding) =>
+                        binding.match.channel === id &&
+                        binding.match.accountId &&
+                        binding.match.accountId !== "*"
+                          ? [binding.match.accountId]
+                          : [],
+                      )
+                    : []),
+                ]),
+              ],
+        defaultAccountId: (cfg: OpenClawConfig) =>
+          (cfg.channels as Record<string, { defaultAccount?: string }> | undefined)?.[id]
+            ?.defaultAccount ?? "default",
         resolveAccount: () => ({}),
       },
       ...(id === "signal"
@@ -147,6 +170,146 @@ describe("agents bind/unbind commands", () => {
     await update("unbind", { agent: "ops", bind: ["telegram:work"] });
     expect(writeConfigFileMock).toHaveBeenLastCalledWith({ ...config, bindings: undefined });
   });
+
+  it("binds a bare channel to its only configured account when that account is not default", async () => {
+    const config = {
+      agents: explicitAgents,
+      channels: {
+        telegram: {
+          enabled: true,
+          defaultAccount: "work",
+          accounts: { work: { enabled: true, name: "Work" } },
+        },
+      },
+    } as OpenClawConfig;
+    setConfig(config);
+    await update("bind", { agent: "ops", bind: ["telegram"] });
+    const bound = { ...config, bindings: [route("telegram", "work", "ops")] };
+    expect(writeConfigFileMock).toHaveBeenLastCalledWith(bound);
+
+    setConfig(bound);
+    await update("unbind", { agent: "ops", bind: ["telegram"] });
+    expect(writeConfigFileMock).toHaveBeenLastCalledWith({ ...config, bindings: undefined });
+    expect(runtime.exit).not.toHaveBeenCalled();
+  });
+
+  const workOnlyChannels = {
+    telegram: { enabled: true, defaultAccount: "work", accounts: { work: { enabled: true } } },
+    discord: { enabled: true, defaultAccount: "work", accounts: { work: { enabled: true } } },
+  } as OpenClawConfig["channels"];
+
+  it.each([[["telegram:default", "telegram"]], [["telegram", "telegram:default"]]])(
+    "keeps a saved bare rule when the batch also requests default (%j)",
+    async (bind) => {
+      const config = {
+        agents: explicitAgents,
+        channels: workOnlyChannels,
+        bindings: [route("telegram", undefined, "ops")],
+      } as OpenClawConfig;
+      setConfig(config);
+      await update("bind", { agent: "ops", bind });
+      expect(writeConfigFileMock).toHaveBeenLastCalledWith({
+        ...config,
+        bindings: [route("telegram", undefined, "ops"), route("telegram", "work", "ops")],
+      });
+      expect(runtime.exit).not.toHaveBeenCalled();
+    },
+  );
+
+  it("still upgrades a saved bare rule when only the bare channel is requested", async () => {
+    const config = {
+      agents: explicitAgents,
+      channels: workOnlyChannels,
+      bindings: [route("telegram", undefined, "ops")],
+    } as OpenClawConfig;
+    setConfig(config);
+    await update("bind", { agent: "ops", bind: ["telegram"] });
+    expect(writeConfigFileMock).toHaveBeenLastCalledWith({
+      ...config,
+      bindings: [route("telegram", "work", "ops")],
+    });
+  });
+
+  it("removes a legacy bare rule with a bare unbind when no inferred rule exists", async () => {
+    const config = { agents: explicitAgents, channels: workOnlyChannels } as OpenClawConfig;
+    setConfig({
+      ...config,
+      bindings: [route("telegram", undefined, "ops"), route("discord", undefined, "ops")],
+    });
+    await update("unbind", { agent: "ops", bind: ["telegram", "discord"] });
+    expect(writeConfigFileMock).toHaveBeenLastCalledWith({ ...config, bindings: undefined });
+    expect(runtime.exit).not.toHaveBeenCalled();
+  });
+
+  it("removes only the inferred rule when a legacy bare rule also exists", async () => {
+    const config = { agents: explicitAgents, channels: workOnlyChannels } as OpenClawConfig;
+    setConfig({
+      ...config,
+      bindings: [route("telegram", undefined, "ops"), route("telegram", "work", "ops")],
+    });
+    await update("unbind", { agent: "ops", bind: ["telegram"] });
+    expect(writeConfigFileMock).toHaveBeenLastCalledWith({
+      ...config,
+      bindings: [route("telegram", undefined, "ops")],
+    });
+  });
+
+  it("keeps a legacy bare rule when a bare unbind selects all of several accounts", async () => {
+    const config = {
+      agents: explicitAgents,
+      channels: {
+        discord: {
+          enabled: true,
+          accounts: { default: { enabled: true }, work: { enabled: true } },
+        },
+      },
+      bindings: [route("discord", undefined, "ops")],
+    } as OpenClawConfig;
+    setConfig(config);
+    await update("unbind", { agent: "ops", bind: ["discord"], json: true });
+    expect(writeConfigFileMock).not.toHaveBeenCalled();
+    expect(json.mock.lastCall?.[0]).toEqual(
+      expect.objectContaining({ removed: [], missing: ["discord accountId=*"] }),
+    );
+  });
+
+  it.each([[["discord:work", "discord"]], [["discord", "discord:work"]]])(
+    "removes only work when one batch names work twice (%j)",
+    async (bind) => {
+      const config = { agents: explicitAgents, channels: workOnlyChannels } as OpenClawConfig;
+      setConfig({
+        ...config,
+        bindings: [route("discord", "work", "ops"), route("discord", undefined, "ops")],
+      });
+      await update("unbind", { agent: "ops", bind });
+      expect(writeConfigFileMock).toHaveBeenLastCalledWith({
+        ...config,
+        bindings: [route("discord", undefined, "ops")],
+      });
+    },
+  );
+
+  it.each(["telegram", "discord"])(
+    "binds default and the bare %s in one batch, then a bare unbind removes only work",
+    async (channel) => {
+      const config = { agents: explicitAgents, channels: workOnlyChannels } as OpenClawConfig;
+      setConfig(config);
+      await update("bind", { agent: "ops", bind: [`${channel}:default`, channel] });
+      const bound = {
+        ...config,
+        bindings: [route(channel, "default", "ops"), route(channel, "work", "ops")],
+      };
+      expect(writeConfigFileMock).toHaveBeenLastCalledWith(bound);
+
+      setConfig(bound);
+      await update("unbind", { agent: "ops", bind: [channel] });
+      expect(writeConfigFileMock).toHaveBeenLastCalledWith({
+        ...config,
+        bindings: [route(channel, "default", "ops")],
+      });
+      expect(runtime.exit).not.toHaveBeenCalled();
+    },
+  );
 
   it("binds a mixed batch using one manifest inventory per invocation", async () => {
     await update("bind", {
