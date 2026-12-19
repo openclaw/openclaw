@@ -13,7 +13,7 @@ import type { ResetImpact } from "../../shared/openclaw-id-reset.js";
 import type { DeliveryHead as Head, ResetPublication } from "./client-trust.js";
 import type { ResetApproval } from "./publication-reset.js";
 type Sign = (message: Bytes) => Promise<Bytes>;
-export type RelayedKeys = {
+type RelayedKeys = {
   generation: string;
   ownerKey: string;
   rootPin: string;
@@ -64,7 +64,7 @@ export type CeremonyRelay = {
   } | null>;
 };
 
-export type ResetRelayState =
+type ResetRelayState =
   | "idle"
   | "waiting_keys"
   | "keys"

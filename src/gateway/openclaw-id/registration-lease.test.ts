@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  createRegistrationLease,
-  type LeaseAnswer,
-  type LeasePin,
-  type LeaseTransport,
-} from "./registration-lease.js";
+import { createRegistrationLease } from "./registration-lease.js";
+
+type LeaseParams = Parameters<typeof createRegistrationLease>[0];
+type LeasePin = NonNullable<ReturnType<LeaseParams["signer"]["pin"]>>;
+type LeaseTransport = LeaseParams["transport"];
+type LeaseAnswer = Awaited<ReturnType<LeaseTransport["lease"]>>;
 
 const pin: LeasePin = { clawId: "claw-1", bindingDigest: "d".repeat(43) };
 const binding = {
