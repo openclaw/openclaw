@@ -332,9 +332,10 @@ ClawHub attempts separately, without holding core recovery.
 The release plan checks the public version publication-state endpoint: pending
 and failed versions are excluded from republishing, while only absent versions become
 candidates. Reconcile pending attempts with their original publication owner;
-failed attempts appear in the workflow summary with a recovery command when
-eligible, or an operator-action notice otherwise. Edit the pinned-checkout and reason placeholders
-before running recovery with a human publisher token. Recovery eligibility is
+failed attempts appear in the workflow summary with the checked recovery route
+when eligible, or an operator-action notice otherwise. Generate commands from the
+original receipts immediately before use. If the beta tag has advanced, reconcile
+that package instead of restoring the older tag. Recovery eligibility is
 advisory and is revalidated by ClawHub. A version 404 alone does not prove absence;
 older servers fall back to that probe until the publication endpoint is deployed.
 
