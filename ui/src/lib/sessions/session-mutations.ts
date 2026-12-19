@@ -28,6 +28,7 @@ import {
   createOptimisticRowField,
   createOptimisticPinPatches,
   createOptimisticSettingsPatches,
+  optimisticSessionRowFields,
   resolvePendingConversation,
   resolvePendingRowTarget,
   resolvePredecessorRowTarget,
@@ -479,8 +480,8 @@ export function createSessionMutations(host: SessionMutationsHost) {
       applyPendingRow(archiveState.applyRow(row), sourceAgentId),
     observePendingFields(
       row: GatewaySessionRow,
-      names: readonly string[],
-      sourceAgentId?: string | null,
+      sourceAgentId: string | null | undefined,
+      fields?: readonly string[],
     ) {
       if (!hasPendingRowPatches()) {
         return;
@@ -499,6 +500,11 @@ export function createSessionMutations(host: SessionMutationsHost) {
       ) {
         return;
       }
+      const names =
+        fields ??
+        (row.rowMode
+          ? optimisticSessionRowFields.filter((field) => Object.hasOwn(row, field))
+          : optimisticSessionRowFields);
       for (const owner of rowPatches) {
         owner.observe(row, names, identity);
       }
