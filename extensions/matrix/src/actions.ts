@@ -155,6 +155,11 @@ function describeMatrixMessageTool(
       'Matrix room id to inspect, for example "!room:example.org". Required for member-info and channel-info; roomId and chatId are accepted aliases.';
     schema.push({
       actions: ["member-info", "channel-info"],
+      // Keep these room-parameter hints discoverable outside Matrix turns:
+      // the default "current-channel" visibility would gate member-info and
+      // channel-info out of cross-channel discovery (e.g. WebChat), where both
+      // actions were advertised before.
+      visibility: "all-configured",
       properties: {
         channelId: Type.Optional(Type.String({ description: roomDescription })),
         roomId: Type.Optional(Type.String({ description: roomDescription })),
@@ -174,6 +179,17 @@ function describeMatrixMessageTool(
 
 export const matrixMessageActions: ChannelMessageActionAdapter = {
   providerOwnedReadGates: true,
+  // Resolve explicit Matrix room parameters before shared target normalization
+  // infers the current conversation, so chatId/roomId are not overridden by an
+  // implicit channelId pointing at the current room.
+  messageActionTargetAliases: {
+    // member-info has no target mode; keep the room params untouched.
+    "member-info": { aliases: ["roomId", "chatId"], deliveryTargetAliases: [] },
+    // channel-info resolves the explicit room through the delivery alias so
+    // normalization writes it as the target before any implicit current-room
+    // inference can override it.
+    "channel-info": { aliases: ["roomId", "chatId"], deliveryTargetAliases: ["roomId", "chatId"] },
+  },
   readAuthorityActions: [
     "read",
     "reactions",
