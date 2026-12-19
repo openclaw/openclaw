@@ -326,6 +326,11 @@ export type SessionTranscriptTurnPersistOptions = {
   expectedSessionId?: string;
   initialSessionEntry?: SessionEntry;
   expectedLifecycleRevision?: SessionLifecycleRevisionExpectation;
+  /** Caller-selected row, which can share a transcript with a different writer. */
+  expectedRequestedRow?: {
+    sessionKey: string;
+    lifecycleRevision?: SessionLifecycleRevisionExpectation;
+  };
   expectedWriterRunId?: SessionTranscriptTurnExpectedState["expectedWriterRunId"];
   expectedSessionState?: SessionTranscriptTurnExpectedState;
   sessionLifecyclePatch?: SessionTranscriptTurnLifecyclePatch;
