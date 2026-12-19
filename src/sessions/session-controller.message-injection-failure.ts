@@ -18,7 +18,7 @@ import {
 } from "../auto-reply/reply/message-injection-authority.js";
 import { SessionPendingInputCustodyError } from "../config/sessions/session-pending-input-custody-error.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
-import { hasPromptImageInput } from "../media/prompt-image-input.js";
+import { promptInputMedia } from "../media/prompt-image-input.js";
 import type {
   ReplyBackendHandle,
   ReplyBackendQueueMessageMismatch,
@@ -33,13 +33,14 @@ export function resolveReplyBackendQueueMessageMismatch(
     | "sourceReplyDeliveryMode"
     | "terminalReplyExpectation"
     | "supportsUserReplyPromotion"
+    | "supportsQueueMessageAudio"
     | "supportsQueueMessageImages"
     | "taskSuggestionDeliveryMode"
     | "toolAuthorityFingerprint"
     | "runId"
   >,
   options?: ReplyMessageInjectionOptions,
-  authority?: { toolAuthorityFingerprint?: string },
+  authority?: { toolAuthorityFingerprint?: string; directTurn?: boolean },
 ): ReplyBackendQueueMessageMismatch | "guarded_injection_unsupported" | undefined {
   if (options?.currentInboundContext?.consumeForSubmission && !backend.messageInjectionV2) {
     return "guarded_injection_unsupported";
@@ -71,7 +72,11 @@ export function resolveReplyBackendQueueMessageMismatch(
   ) {
     return "reply_expectation_mismatch";
   }
-  if (hasPromptImageInput(options) && backend.supportsQueueMessageImages !== true) {
+  const media = promptInputMedia(options);
+  if (media.audio && (authority?.directTurn || backend.supportsQueueMessageAudio !== true)) {
+    return "audio_input_unsupported";
+  }
+  if (media.image && backend.supportsQueueMessageImages !== true) {
     return "image_input_unsupported";
   }
   if (
