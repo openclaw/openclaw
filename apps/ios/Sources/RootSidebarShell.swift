@@ -76,7 +76,9 @@ struct RootSidebarShell<Sidebar: View, Detail: View>: View {
             isDrawerLayout: self.isDrawerLayout,
             openingRegion: self.openingRegion,
             reduceMotion: self.reduceMotion,
-            onChanged: { self.dragOffset = $0 },
+            onChanged: { offset in
+                withTransaction(\.tracksVelocity, true) { self.dragOffset = offset }
+            },
             onEnded: self.settleDrag))
         .background {
             if self.isDrawerLayout {

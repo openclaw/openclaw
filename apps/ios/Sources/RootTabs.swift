@@ -252,8 +252,11 @@ struct RootTabs: View {
                 onShow: self.showSidebar,
                 onHide: self.hideSidebar,
                 sidebar: self.sidebarColumn(drawerSafeAreaInsets: isDrawerLayout ? proxy.safeAreaInsets : nil),
-                detail: self.sidebarDetailNavigationShell(
-                    chatWidth: isDrawerLayout && self.selectedSidebarDestination == .chat ? proxy.size.width : nil)
+                detail: self.sidebarDetailNavigationShell
+                    .padding(
+                        .trailing,
+                        isDrawerLayout && self.selectedSidebarDestination == .chat
+                            ? -proxy.safeAreaInsets.trailing : 0)
                     .environment(\.openClawChatStatusBarInset, isDrawerLayout ? proxy.safeAreaInsets.top : 0)
                     .modifier(RootSidebarObscuredEnvironment(
                         presentation: self.sidebarPresentation,
@@ -445,15 +448,13 @@ struct RootTabs: View {
         }
     }
 
-    private func sidebarDetailNavigationShell(chatWidth: CGFloat?) -> some View {
+    private var sidebarDetailNavigationShell: some View {
         Group {
             if case .dashboard = self.selectedSidebarDestination.rootScreen {
                 self.sidebarDetailShell
             } else {
                 NavigationStack(path: self.$sidebarNavigationPath) {
                     self.sidebarDetailShell
-                        .frame(width: chatWidth)
-                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                         .background(SidebarNavigationMarginAnchor())
                         // Every page starts on the chat's background, not the system's black or white.
                         // Lists draw their own; they use `OpenClawPageList` to show this one.
