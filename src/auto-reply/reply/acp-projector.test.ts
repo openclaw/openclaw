@@ -149,6 +149,25 @@ describe("createAcpReplyProjector", () => {
     },
   );
 
+  it.each(["", " \t"])(
+    "flushes a complete live sentence on idle with suffix %j",
+    async (suffix) => {
+      vi.useFakeTimers();
+      const { deliveries, projector } = createStreamHarness("live");
+      const text = "Sure, I'll check that file for you." + suffix;
+
+      await emitText(projector, text);
+      expect(deliveries).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(1200);
+      const expected = [{ kind: "block", text }];
+      expect(deliveries).toEqual(expected);
+
+      await projector.flush();
+      expect(deliveries).toEqual(expected);
+    },
+  );
+
   it("does not flush short live fragments mid-phrase on idle", async () => {
     vi.useFakeTimers();
     const { deliveries, projector } = createStreamHarness("live");
@@ -169,6 +188,43 @@ describe("createAcpReplyProjector", () => {
       },
     ]);
   });
+
+  it.each([
+    { name: "word", tail: "chang", rest: "ed in the implementation." },
+    { name: "inline code", tail: "`public/", rest: "v2` for the implementation." },
+    { name: "inline code ending in punctuation", tail: "`public?  ", rest: "v2`." },
+    { name: "fenced code", tail: "\n\n```text\npartial", rest: " line\n```" },
+  ])("retains an unfinished $name when live output goes idle", async ({ tail, rest }) => {
+    vi.useFakeTimers();
+    const { deliveries, projector } = createStreamHarness("live");
+    const prefix =
+      "This streaming reply describes the changes in detail and points to the following ";
+
+    await emitText(projector, prefix + tail);
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(combinedBlockText(deliveries)).toBe(tail.startsWith("\n") ? prefix + "\n\n" : prefix);
+
+    await emitText(projector, rest);
+    await projector.flush();
+    expect(combinedBlockText(deliveries)).toBe(prefix + tail + rest);
+  });
+
+  it.each([24, 54, 400])(
+    "retains an unfinished inline span after %s complete words",
+    async (count) => {
+      vi.useFakeTimers();
+      const { deliveries, projector } = createStreamHarness("live");
+      const prefix = "complete ".repeat(count);
+
+      await emitText(projector, prefix + "`1 - ");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(combinedBlockText(deliveries)).toBe(prefix);
+
+      await emitText(projector, "1`");
+      await projector.flush();
+      expect(combinedBlockText(deliveries)).toBe(prefix + "`1 - 1`");
+    },
+  );
 
   it("supports deliveryMode=final_only by buffering all projected output until done", async () => {
     const { deliveries, projector } = createStreamHarness("final_only", {
