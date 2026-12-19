@@ -285,6 +285,7 @@ export function resolveCronSession(
     : undefined;
   const sessionEntry: SessionEntry = {
     ...baseEntry,
+    communication: structuredClone(targetEntry?.communication),
     skillLibrarySelections: structuredClone(
       targetEntry?.skillLibrarySelections ??
         params.skillLibrarySelections ??
