@@ -11,7 +11,10 @@ import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { isMainThread, parentPort, type MessagePort } from "node:worker_threads";
-import type { TranscriptEvent } from "../../src/config/sessions/session-accessor.sqlite-contract.js";
+import type {
+  SessionTranscriptContextVersion,
+  TranscriptEvent,
+} from "../../src/config/sessions/session-accessor.sqlite-contract.js";
 import { summarizeBenchmarkTimings } from "../lib/benchmark-harness.mts";
 import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { registerPerfOwnerReplacement } from "../lib/perf-owner-replacement.ts";
@@ -41,12 +44,15 @@ const { values } = parseArgs({
 assert(values.output, "--output is required and must be a new directory");
 assert(values.mode === "timing" || values.mode === "allocation", "Invalid --mode");
 const { reader } = values;
-assert(reader === "model" || reader === "messages" || reader === "seed", "Invalid --reader");
+assert(
+  reader === "model" || reader === "messages" || reader === "seed" || reader === "prefix",
+  "Invalid --reader",
+);
 const iterations = Number(values.iterations);
 const sessions = Number(values.sessions);
 const turns = Number(values.turns);
 const prefixTurns = Number(values["compacted-prefix-turns"]);
-if (reader !== "model" && prefixTurns > 0) {
+if ((reader === "messages" || reader === "seed") && prefixTurns > 0) {
   assert.equal(
     Boolean(values["owner-file"]),
     Boolean(values["navigation-file"]),
@@ -92,6 +98,7 @@ const {
   readSessionTranscriptModelContext,
   readSessionTranscriptContextMessages,
   readSessionTranscriptContextSeed,
+  validateSessionTranscriptContextVersion,
 } = await import("../../src/config/sessions/session-accessor.sqlite-model-context.js");
 assert(!values["owner-file"] || wasOwnerReplaced(), "Baseline owner substitution was not loaded");
 assert(
@@ -189,7 +196,13 @@ const seed = {
   admittedKey: `send-${turns + prefixTurns - 1}`,
   beforeAdmittedUser: true,
 };
+const versions = new Map<string, SessionTranscriptContextVersion>();
+const appendedEvents = 3;
 function read(scope: (typeof scopes)[number]) {
+  if (reader === "prefix") {
+    validateSessionTranscriptContextVersion(scope, versions.get(scope.sessionId));
+    return [];
+  }
   if (reader === "messages") {
     return readSessionTranscriptContextMessages(scope, (messages) => [...messages]);
   }
@@ -228,6 +241,25 @@ try {
       },
     })),
   );
+  if (reader === "prefix") {
+    const { appendTranscriptMessage, waitForSessionTranscriptProjection } =
+      await import("../../src/config/sessions/session-accessor.js");
+    for (const scope of scopes) {
+      const { version } = readSessionTranscriptModelContext(scope, undefined, limits);
+      assert(version?.generation && version.rawSeq !== null);
+      versions.set(scope.sessionId, version);
+      for (let i = 0; i < appendedEvents; i++) {
+        await appendTranscriptMessage(scope, {
+          eventId: `append-${i}`,
+          message: { role: "user", content: `Follow-up ${i}`, timestamp: turns + prefixTurns + i },
+        });
+      }
+      await waitForSessionTranscriptProjection(scope);
+      const current = readSessionTranscriptModelContext(scope, undefined, limits).version;
+      assert.equal(current?.generation, version.generation);
+      assert.equal(current?.rawSeq, version.rawSeq + appendedEvents);
+    }
+  }
   await closeOpenClawAgentDatabasesAsync();
   const admission = new Promise<MessagePort>((resolve) => {
     parentPort!.once("message", resolve);
@@ -308,6 +340,7 @@ try {
         sessions,
         turns,
         prefixTurns,
+        appendedEvents: reader === "prefix" ? appendedEvents : undefined,
         resultBytes,
         sqliteReadSamples: probe ? sqliteReadSamples : undefined,
         limits: reader === "model" ? limits : reader === "seed" ? seed : undefined,

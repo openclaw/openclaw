@@ -22,6 +22,7 @@ import { readSessionTranscriptBoundedActiveContextCore } from "./session-accesso
 import {
   readSessionTranscriptContextMessages,
   readSessionTranscriptModelContext,
+  validateSessionTranscriptContextVersion,
 } from "./session-accessor.sqlite-model-context.js";
 import { loadTranscriptEventsSync } from "./session-accessor.sqlite-read.js";
 import {
@@ -30,6 +31,8 @@ import {
 } from "./session-accessor.sqlite-scope.js";
 import { touchTranscriptMutationInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
+import { SessionTranscriptReadFenceError } from "./session-transcript-read-fence.js";
+import * as transcriptTree from "./transcript-tree.js";
 
 async function seedScope(state: { statePath(name: string): string }, sessionId: string) {
   const scope = {
@@ -318,6 +321,79 @@ it("retains model context navigation snapshots across interleaved sessions on on
     } finally {
       sql.restore();
     }
+  }));
+
+it("checks an appended context prefix without rebuilding tool-call facts and rejects a leaf switch", () =>
+  withOpenClawTestState({ label: "context-prefix-tree" }, async (state) => {
+    const scope = await seedScope(state, "prefix");
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      {
+        type: "message",
+        id: "root",
+        parentId: null,
+        message: { role: "user", content: "question ".repeat(2048), timestamp: 1 },
+      },
+      {
+        type: "message",
+        id: "call",
+        parentId: "root",
+        message: makeAgentAssistantMessage({
+          content: [{ type: "toolCall", id: "read", name: "read", arguments: {} }],
+          timestamp: 2,
+        }),
+      },
+      {
+        type: "message",
+        id: "result",
+        parentId: "call",
+        message: {
+          role: "toolResult",
+          toolCallId: "read",
+          toolName: "read",
+          content: [{ type: "text", text: "done" }],
+          details: JSON.parse("[".repeat(1001) + "0" + "]".repeat(1001)),
+          isError: false,
+          timestamp: 3,
+        },
+      },
+    ]);
+    const { version } = readSessionTranscriptModelContext(scope);
+    expect(version?.rawSeq).toBe(3);
+    await appendTranscriptMessage(scope, {
+      eventId: "tail",
+      message: { role: "user", content: "follow-up", timestamp: 4 },
+    });
+    await waitForSessionTranscriptProjection(scope);
+    using trees = vi.spyOn(transcriptTree, "scanSessionTranscriptTree");
+    const sql = observeHostDataSql();
+    try {
+      validateSessionTranscriptContextVersion(scope, version);
+      const scan = sql.queries.find(
+        (query) =>
+          query.includes('as "navigation_json"') && query.includes('from "transcript_events"'),
+      );
+      expect(scan).toBeDefined();
+      expect(scan).not.toContain("$.message.content");
+      expect(trees.mock.lastCall?.[0]).toContainEqual({
+        seq: 3,
+        id: "result",
+        type: "message",
+        parentId: "call",
+      });
+    } finally {
+      sql.restore();
+    }
+    await appendTranscriptEvent(scope, {
+      type: "leaf",
+      id: "switch",
+      parentId: "tail",
+      targetId: "root",
+    });
+    await waitForSessionTranscriptProjection(scope);
+    expect(() => validateSessionTranscriptContextVersion(scope, version)).toThrow(
+      SessionTranscriptReadFenceError,
+    );
   }));
 
 it("reuses fixed prepared SQL across varying model-context batch sizes and tool-result omissions", () =>
