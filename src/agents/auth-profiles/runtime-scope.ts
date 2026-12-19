@@ -57,7 +57,6 @@ const workerAuthProfileWrites = resolveGlobalSingleton(
   () => new AsyncLocalStorage<WorkerAuthProfileWrites>(),
 );
 
-/** The request's work owner admits writes and closes this adapter after settlement. */
 export function withWorkerAuthProfileWrites<T>(
   env: NodeJS.ProcessEnv,
   work: AsyncWorkScope,
@@ -78,8 +77,6 @@ export function withWorkerAuthProfileWrites<T>(
           throw new Error("Native auth write differs from its worker state owner");
         }
       },
-      // Closing still admits an OAuth claim's settlement; closed work rejects retained callers.
-      // The refresh owner separately retains its native section before publishing the claim.
       run: (operation) => work.track(operation),
       runSync: (currentPath, operation) => {
         if (currentPath !== databasePath && currentPath !== canonicalPath) {

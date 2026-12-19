@@ -71,7 +71,6 @@ function reserve(
       storeScope: scope.storePath ?? storePath,
       sessionKey,
       agentId: scope.agentId ?? "main",
-      // Unrelated requester keys must not alias the same physical session.
       incarnation: `requester-session:${sessionKey}`,
     }),
   });
@@ -89,21 +88,31 @@ afterEach(async () => {
   resetSessionControllerStateForTest();
 });
 
-it("retires only the exact legacy completion source in its physical requester", () => {
-  const entry = child({ generation: undefined });
-  const completionId = "subagent-completion:child-a:0";
-  const unrelated = [
-    reserve("subagent-completion:other-child:4"),
-    reserve("subagent-completion:child-a:3"),
-    reserve(completionId, { storePath: "/private/tmp/other/sessions.json" }),
-    reserve(completionId, { sessionKey: "other-requester" }),
-    reserve(completionId, { agentId: "research" }),
-  ];
-  expect(hasInput(entry)).toBe(false);
+it.each(["completion", "correction"] as const)(
+  "retires only the exact %s source in its physical requester",
+  (kind) => {
+    const entry = child({
+      generation: undefined,
+      ...(kind === "correction" ? { lateExecCompletion: { runId: "command-result" } } : {}),
+    });
+    const completionId =
+      kind === "correction"
+        ? "subagent-completion:child-a:0:late-exec:command-result"
+        : "subagent-completion:child-a:0";
+    const unrelated = [
+      reserve("subagent-completion:other-child:4"),
+      reserve("subagent-completion:child-a:0:late-exec:other-result"),
+      reserve("subagent-completion:child-a:3"),
+      reserve(completionId, { storePath: "/private/tmp/other/sessions.json" }),
+      reserve(completionId, { sessionKey: "other-requester" }),
+      reserve(completionId, { agentId: "research" }),
+    ];
+    expect(hasInput(entry)).toBe(false);
 
-  const exact = reserve(completionId);
-  expectRetired(entry, exact, ...unrelated);
-});
+    const exact = reserve(completionId);
+    expectRetired(entry, exact, ...unrelated);
+  },
+);
 
 it.each(["default", "custom", "memory"] as const)(
   "retires a real completion reservation with its %s requester store",
@@ -136,7 +145,6 @@ it.each(["default", "custom", "memory"] as const)(
         expect(input.target?.storeScope).toBe(layout === "memory" ? physicalStore : logicalStore);
         expect(hasInput(entry)).toBe(true);
         const target = expectDefined(input.target, "Requester reservation target");
-        // A later binding can change the mailbox observation, but not this source's store.
         bindSessionControllerEntryTarget(
           input.mailbox.owner,
           captureSessionTarget({ ...target, physicalStorePath: physicalStore + ".other" }),

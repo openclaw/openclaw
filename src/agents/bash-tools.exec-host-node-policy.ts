@@ -1,6 +1,11 @@
+import { isDeepStrictEqual } from "node:util";
+import { readRuntimeConfig } from "../config/runtime-snapshot.js";
+import { resolveSshNodeCommands } from "../gateway/node-command-policy.js";
 import type { ExecAsk, ExecSecurity } from "../infra/exec-approvals.js";
 import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.types.js";
 import * as execHostShared from "./bash-tools.exec-host-shared.js";
+import type { ExecMachine } from "./bash-tools.exec-ssh.js";
+import { resolveAgentSshNodes } from "./tools/ssh-nodes.js";
 
 export type NodeGatewayDispatchAuthority =
   | "current-policy"
@@ -16,10 +21,23 @@ export type NodeGatewayPolicyCheckpoint = {
 
 export async function assertCurrentNodeGatewayPolicyAllowsDispatch(params: {
   request: ExecuteNodeHostCommandParams;
+  machine?: ExecMachine;
   authority: NodeGatewayDispatchAuthority;
   currentPolicyAllows?: (policy: { hostSecurity: ExecSecurity; hostAsk: ExecAsk }) => boolean;
   fallbackPolicy?: NodeGatewayPolicyCheckpoint;
 }): Promise<void> {
+  if (params.machine) {
+    const config = readRuntimeConfig();
+    const current = resolveAgentSshNodes(config, params.request.agentId)?.[params.machine.name];
+    if (
+      !isDeepStrictEqual(current, params.machine.settings) ||
+      !resolveSshNodeCommands(config).includes("system.run")
+    ) {
+      throw execHostShared.execDeniedError(
+        "exec denied: SSH destination or command access changed",
+      );
+    }
+  }
   if (params.request.bypassHostApprovalFloors) {
     return;
   }
@@ -29,8 +47,6 @@ export async function assertCurrentNodeGatewayPolicyAllowsDispatch(params: {
     ask: params.request.ask,
     host: "node",
   });
-  // A human grant may bypass ask/allowlist, but never a later deny. Auto-review
-  // additionally cannot stand in for a newly required human decision.
   if (current.hostSecurity === "deny") {
     throw execHostShared.execDeniedError("exec denied: host=node security=deny");
   }

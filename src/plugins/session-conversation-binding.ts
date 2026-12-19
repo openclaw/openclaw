@@ -19,12 +19,8 @@ import type {
 
 const log = createSubsystemLogger("plugins/binding");
 
-// Serializes bind+finalize+rollback per session so a failing older attempt
-// can never unbind or restore over a newer successful one (all session binds
-// go through this in-process seam).
 const pluginSessionBindQueue = new KeyedAsyncQueue();
 
-/** Binds a plugin-owned runtime to one authenticated Control UI session. */
 export async function bindPluginSessionConversation(params: {
   pluginId: string;
   pluginName?: string;
@@ -88,8 +84,6 @@ export async function bindPluginSessionConversation(params: {
           await bindingService.bind(restoreInput);
         }
       } catch (rollbackError) {
-        // The finalize failure is superseded by the rollback failure on the
-        // throw path; keep it observable for diagnosis.
         log.warn("plugin session binding finalization failed before rollback", { error });
         throw new Error(
           "plugin session binding finalization failed and its previous binding could not be restored",

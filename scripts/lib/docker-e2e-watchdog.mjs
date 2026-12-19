@@ -1,4 +1,3 @@
-// Shared Node fallback for host Docker and in-container E2E command timeouts.
 import { realpathSync } from "node:fs";
 import { isDirectRunUrl } from "./direct-run.mjs";
 
@@ -31,8 +30,6 @@ export async function runWatchdog(kind, timeoutValue, [command, ...args]) {
     process.exit(1);
   }
 
-  // The scheduler's retained CID requires the launcher to share its group;
-  // otherwise a killed wrapper could publish before this child writes the CID.
   const detached =
     process.platform !== "win32" && !(docker && process.env.DOCKER_E2E_CONTAINER_CIDFILE);
   const child = spawn(command, args, {
@@ -89,7 +86,6 @@ export async function runWatchdog(kind, timeoutValue, [command, ...args]) {
   process.once("SIGINT", forwardSignal);
   process.once("SIGTERM", forwardSignal);
   process.once("SIGHUP", forwardSignal);
-  // In-container commands settle their inherited streams; host Docker wrappers settle on exit.
   child.on(docker ? "exit" : "close", (code, signal) => {
     clearTimeout(timer);
     if (parentSignalTimer) {
@@ -124,7 +120,6 @@ function isDirectInvocation(directPath) {
     return false;
   }
   try {
-    // Node resolves the entry module through path aliases while argv retains the caller's spelling.
     return isDirectRunUrl(realpathSync(directPath), import.meta.url);
   } catch {
     return false;

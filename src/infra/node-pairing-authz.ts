@@ -1,4 +1,3 @@
-// Maps node pairing command declarations to required operator scopes.
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import {
   NODE_EXEC_APPROVALS_COMMANDS,
@@ -6,7 +5,6 @@ import {
   isAdminOnlyNodeInvokeCommand,
 } from "./node-commands.js";
 
-/** Operator scopes required to approve a pending node pairing surface. */
 export type NodeApprovalScope = "operator.pairing" | "operator.write" | "operator.admin";
 
 function isAdminPairApprovalCommand(command: string): boolean {
@@ -17,7 +15,6 @@ function isAdminPairApprovalCommand(command: string): boolean {
   );
 }
 
-/** Resolve recorded approval scopes, or derive them from declared commands. */
 export function resolveNodePairApprovalScopes(
   commands: unknown,
   declaredScopes?: unknown,
@@ -31,7 +28,6 @@ export function resolveNodePairApprovalScopes(
   if (scopes.size > 1) {
     return [...scopes];
   }
-  // Older requests can record only the default pairing scope alongside commands.
   const normalized = filterStringEntries(commands);
   if (normalized.some(isAdminPairApprovalCommand)) {
     return ["operator.pairing", "operator.admin"];

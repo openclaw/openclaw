@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import { setImmediate } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -34,7 +33,6 @@ import {
 import { runOpenClawAgentWorkerWrite } from "../state/openclaw-agent-write-admission.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
-// Trajectory runtime tests cover event recording and runtime file handling.
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import { createLargeTrajectoryUsage } from "./export.test-helpers.js";
 import { TRAJECTORY_RUNTIME_EVENT_MAX_BYTES } from "./paths.js";
@@ -241,7 +239,7 @@ describe("trajectory runtime", () => {
     expect(JSON.stringify(parsed.data)).toContain("abcd-efgh-ijkl-mnop");
   });
 
-  it("records SQLite marker runtime events without active JSONL sidecars", async () => {
+  it("records marker runtime events without adding rows to the agent database", async () => {
     const { recorder: runtimeRecorder, storePath, sessionKey } = await createMarkerRecorder();
     runtimeRecorder.recordEvent("context.compiled", {
       prompt: "hello",
@@ -261,6 +259,9 @@ describe("trajectory runtime", () => {
     try {
       await runtimeRecorder.flush();
       expect.soft(statements.counts.trajectory).toBe(0);
+      expect(
+        database.db.prepare("SELECT count(*) AS rows FROM trajectory_runtime_events").get()?.rows,
+      ).toBe(0);
     } finally {
       statements.restore();
     }
@@ -279,9 +280,6 @@ describe("trajectory runtime", () => {
   it.each(["committed", "uncommitted"])(
     "prepares a %s canonical target without caller-thread SQL",
     async (state) => {
-      // Attempt dispatch stopped passing legacy `sqlite:` markers and now hands
-      // the canonical session key plus a complete target. Recording must not
-      // depend on the marker, or every harness capture silently disappears.
       const tempDir = tempDirs.make("openclaw-trajectory-runtime-");
       const storePath = path.join(tempDir, "agents", "main", "sessions", "sessions.json");
       const sessionKey = "agent:main:main";
@@ -370,11 +368,10 @@ describe("trajectory runtime", () => {
           } else {
             env.OPENCLAW_STATE_DIR = otherState;
           }
-          await setImmediate();
-          expect(recorder.describeFlushState()).toContain("pendingRows=2");
+          await flush;
+          expect(recorder.describeFlushState()).toBeUndefined();
           release.resolve();
           await reservation;
-          await flush;
         } finally {
           release.resolve();
           await reservation;

@@ -285,7 +285,6 @@ it("stages a directory-only v2 result above 25,000 reconciliation records", asyn
 });
 
 it("stages, applies, and recovers modified files across Git tree batches", async () => {
-  // Cross writeRawWorkspaceTree's 256-entry batches with the smallest physical fixture.
   const paths = numberedPaths("changed", 257, 3).map((name) => `${name}.txt`);
   const baseManifest = fileManifest(paths, "base\n");
   const currentManifest = fileManifest(paths, "worker\n");

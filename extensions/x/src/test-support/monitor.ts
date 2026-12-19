@@ -5,7 +5,6 @@ import type {
 } from "openclaw/plugin-sdk/channel-outbound";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 
-// Host boundary double: retains rows across monitor instances, but does not claim SQLite proof.
 export function createQueue<T>(
   options: {
     beforeEnqueue?: (id: string) => Promise<void>;
@@ -138,7 +137,6 @@ export function createKeyedState(
     namespaces.set(namespace, rows);
     const read = (key: string): T | undefined => {
       const serialized = rows.get(key);
-      // The host store's JSON boundary is represented without sharing mutable fixture objects.
       return serialized === undefined ? undefined : (JSON.parse(serialized) as T);
     };
     const observe = (key: string) => ({

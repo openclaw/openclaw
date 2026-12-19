@@ -426,7 +426,6 @@ describe("worker creation source recovery", () => {
     expect(destroy).not.toHaveBeenCalled();
     expect(support.testState.bootstrapWorker).toHaveBeenCalledOnce();
     const environment = expectDefined(support.testState.store.list()[0], "admitted allocation");
-    // Explicit release remains authoritative after the original person grant is gone.
     await service.destroy(environment.environmentId);
     expect(destroy).toHaveBeenCalledOnce();
     expect(destroy.mock.calls[0]?.[0]).toMatchObject({ leaseId: "lease-live-revoked" });

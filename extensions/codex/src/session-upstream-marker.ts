@@ -6,9 +6,6 @@ export type CodexUpstreamBaseline = {
   userMessageCount: number;
 };
 
-// Baseline must include an ACTIVE adoption-time turn: its already-present user
-// items are history, and skipping back to the last terminal turn would replay
-// them as external activity once that turn completes.
 function lastIdentifiableTurn(
   thread: CodexThread,
   normalizeTurnId: (value: unknown) => string | undefined,
@@ -34,8 +31,6 @@ export function codexUpstreamBaseline(
   };
 }
 
-// History import stops at the last terminal turn: mirroring a half-finished
-// active turn would freeze partial content behind the covered-through id.
 export function codexLastTerminalTurnId(
   thread: CodexThread,
   normalizeTurnId: (value: unknown) => string | undefined,
@@ -53,7 +48,6 @@ export function codexLastTerminalTurnId(
   return undefined;
 }
 
-/** Build the upstream link seed for a continued Codex session, if a baseline exists. */
 export function codexUpstreamContinueResult(
   sessionKey: string,
   threadId: string,

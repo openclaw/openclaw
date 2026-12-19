@@ -3,6 +3,11 @@ import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/help
 import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
 import { createAgentRunDirectAbortError } from "../../run-termination.js";
 import { findReplaySafeRunAbort } from "../transcript-conflict.js";
+import {
+  createUsageAccumulator,
+  mergeUsageIntoAccumulator,
+  toNormalizedUsage,
+} from "../usage-accumulator.js";
 import { normalizeEmbeddedRunAttempt } from "./attempt-normalization.js";
 import {
   makeAttempt,
@@ -83,6 +88,30 @@ beforeEach(() => {
 });
 
 it.each([
+  { input: 240, output: 30, total: 270 },
+  { input: 0, output: 0, total: 0, usageReport: { state: "available" } },
+] as const)("keeps the measured retry despite incomplete attempt billing: %j", async (measured) => {
+  const totals = createUsageAccumulator();
+  mergeUsageIntoAccumulator(totals, { usageReport: { state: "unavailable" } });
+  mergeUsageIntoAccumulator(totals, measured);
+  const input = makeNormalizationInput(
+    makeAttempt({
+      terminal: { kind: "failed", source: "prompt", error: new Error("retry failed") },
+      attemptUsage: toNormalizedUsage(totals),
+      promptCache: { lastCallUsage: measured },
+    }),
+  );
+  expect(await normalizeEmbeddedRunAttempt(input)).toMatchObject({
+    action: "proceed",
+    lastRunPromptUsage: measured,
+  });
+  expect(toNormalizedUsage(input.usageAccumulator)).toEqual({
+    usageReport: { state: "unavailable" },
+    contextUsage: { state: "unavailable" },
+  });
+});
+
+it.each([
   { available: true, compactions: 0, tokens: 123 },
   { available: false, compactions: 0, tokens: undefined },
   { available: true, compactions: 1, tokens: 123 },
@@ -92,9 +121,11 @@ it.each([
     const input = makeNormalizationInput(
       makeAttempt({
         compactionCount: compactions,
+        promptCache: { lastCallUsage: { input: 240, output: 30, total: 270 } },
         attemptUsage: {
           input: 9000,
           output: 500,
+          usageReport: { state: available ? "available" : "unavailable" },
           contextUsage: available
             ? { state: "available", promptTokens: 100, totalTokens: 123 }
             : { state: "unavailable" },
@@ -105,7 +136,9 @@ it.each([
       ...input.preparedRuntime.snapshot(),
       pluginHarnessOwnsTransport: true,
     });
-    await normalizeEmbeddedRunAttempt(input);
+    expect(await normalizeEmbeddedRunAttempt(input)).toMatchObject({
+      lastRunPromptUsage: input.dispatchedAttempt.rawAttempt.attemptUsage,
+    });
     expect(input.contextRecoveryState.currentContextSnapshot).toEqual({ tokens });
   },
 );

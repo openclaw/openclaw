@@ -23,7 +23,6 @@ import {
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.js";
 
 export async function createDesktopResizeProxy() {
-  // Keep the Gateway, its lazy sandbox (+1), and proxy distinct through startup.
   const claim = await acquireTestPortBlock({ offsets: [0, 1, 2] });
   const gatewayPort = claim.port;
   const proxyPort = gatewayPort + 2;
@@ -39,7 +38,6 @@ export async function createDesktopResizeProxy() {
       envFile: false,
       appType: "custom",
       logLevel: "error",
-      // All requests go to the built Gateway; this proxy has no local dependency graph.
       optimizeDeps: { noDiscovery: true },
       server: {
         host: "127.0.0.1",
@@ -98,7 +96,6 @@ export const resizeSources = {
   unmanaged: "desktop-resize-unmanaged",
 };
 
-/** A transparent loopback tap observes what the real desktop endpoint receives. */
 export async function observeDesktopEndpointPackets(port: number, signal: AbortSignal) {
   type Probe = {
     before: Buffer;
@@ -157,7 +154,6 @@ export async function observeDesktopEndpointPackets(port: number, signal: AbortS
       probe.between = bytes;
       tails.delete(socket);
     } else {
-      // Retain only a possible split marker, never unrelated authentication or input bytes.
       tails.set(socket, bytes.subarray(-9));
     }
   };
@@ -204,7 +200,6 @@ export async function observeDesktopEndpointPackets(port: number, signal: AbortS
                 : error.code === "ETIMEDOUT"
                   ? "timeout"
                   : "other";
-        // Latch before destroying the paired socket; its later close is a consequence.
         recordTerminal(side, "error", category);
         fail("Desktop endpoint connection failed during observation");
         client.destroy();
@@ -268,7 +263,6 @@ export async function observeDesktopEndpointPackets(port: number, signal: AbortS
         throw new Error("Desktop endpoint probe is closed, busy, or oversized");
       }
       const marker = (x: number, y: number) => {
-        // Valid one-pixel requests inside every tested display; noVNC requests the full frame.
         const packet = Buffer.from([3, 1, 0, 0, 0, 0, 0, 1, 0, 1]);
         packet.writeUInt16BE(x, 2);
         packet.writeUInt16BE(y, 4);
@@ -285,7 +279,6 @@ export async function observeDesktopEndpointPackets(port: number, signal: AbortS
       const result = new Promise<number>((resolve, reject) => {
         pending = { before, after, between: Buffer.alloc(0), resolve, reject };
       });
-      // A failed browser send can enter cleanup before the caller awaits the observation.
       void result.catch(() => {});
       return { bytes: Array.from(Buffer.concat([before, payload, after])), result };
     },
@@ -339,7 +332,6 @@ export async function readDesktopResizeFixture(file: string): Promise<DesktopRes
   return fixture;
 }
 
-/** Provisioning fixture only: no RPC, RFB, registry, or tunnel implementation is replaced. */
 export async function writeDesktopResizeProvider(root: string, fixture: DesktopResizeFixture) {
   const pluginDir = path.join(root, "desktop-resize-fixture");
   await mkdir(pluginDir, { recursive: true });
@@ -422,7 +414,6 @@ export async function seedDesktopResizeSources(
         to: "ready",
         patch: {
           ...(fixture.carrier === "node" ? { ...owner, nodeDeviceId, sshEndpoint: null } : {}),
-          // Match the running build so startup reconciliation preserves this provisioned fixture.
           bootstrapReceipt: fixture.bootstrapReceipt,
           credential: {
             credentialHash: hashWorkerCredential(`desktop-resize-proof:${environmentId}`),

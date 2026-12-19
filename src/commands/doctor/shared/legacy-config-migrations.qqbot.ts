@@ -1,4 +1,3 @@
-// One-time QQBot migrations for the Tencent 2.0 external plugin boundary.
 import {
   normalizeUniqueStringEntries,
   uniqueStrings,
@@ -60,8 +59,6 @@ function normalizeLegacyAllowFrom(value: unknown): string[] {
       if (unprefixed === "*" || unprefixed === APPROVALS_DISABLED_SENTINEL) {
         return unprefixed;
       }
-      // The bundled plugin compared QQ OpenIDs case-insensitively, while Tencent
-      // 2.0 expects its canonical uppercase form for runtime allowlist checks.
       return unprefixed.toUpperCase();
     }),
   );
@@ -180,8 +177,6 @@ function migrateExecApprovals(
       reason = "approval access was intersected with the existing chat allowlist";
     }
   } else if (existingAllowFrom.length > 0 && !existingAllowFrom.includes("*")) {
-    // A configured execApprovals object fell back directly to channel allowFrom;
-    // commands.allowFrom applied only to the unconfigured same-chat path above.
     nextAllowFrom = existingAllowFrom;
     reason = "the existing restrictive chat allowlist remains the approval allowlist";
   } else {
@@ -189,8 +184,6 @@ function migrateExecApprovals(
     reason =
       "the previous same-chat or wildcard policy has no safe Tencent 2.0 representation, so native approval actions were locked";
   }
-  // Tencent uses allowFrom for both chat and approval actions. Keep an already
-  // open DM surface open when approval-only policy must become restrictive.
   if (preserveOpenDm && !nextAllowFrom.includes("*")) {
     params.entry.dmPolicy = "open";
   }
@@ -235,8 +228,6 @@ function migrateStreamingTransport(params: QQBotConfigMigrationParams): void {
   delete streaming.nativeTransport;
   delete streaming.c2cStreamApi;
   if (transport !== undefined) {
-    // The bundled runtime evaluated nativeTransport independently of mode, so
-    // true still streamed with mode=off. Preserve the effective wire behavior.
     streaming.mode = transport ? "partial" : "off";
   }
   params.changes.push(
@@ -250,8 +241,6 @@ function mapTencentToolPolicy(value: unknown): "full" | "restricted" | "none" {
   const deny = Array.isArray(policy?.deny) ? policy.deny.map(String) : undefined;
   const allowsAll = !allow || allow.length === 0 || allow.includes("*");
   if (allowsAll && (!deny || deny.length === 0)) {
-    // The old runtime expands alsoAllow without an explicit allowlist to an
-    // implicit wildcard, so this group layer did not restrict the tool set.
     return "full";
   }
   if (deny?.length === 1 && deny[0] === "*") {
@@ -330,8 +319,6 @@ function migrateGroupCommandLevels(params: QQBotConfigMigrationParams): void {
       params.entry.groupPolicy !== undefined &&
       params.entry.groupPolicy !== "disabled"
     ) {
-      // accounts.default inherits the root groups map but can override the
-      // root groupPolicy. Carry the fail-closed lock into that override.
       params.entry.groupPolicy = "disabled";
       params.changes.push(
         `Set ${params.path}.groupPolicy=disabled because this default account overrides the root lock while inheriting a safety/strict group command policy that Tencent QQBot 2.0 cannot represent.`,
@@ -357,8 +344,6 @@ function migrateGroupCommandLevels(params: QQBotConfigMigrationParams): void {
   if (!requiresLock) {
     return;
   }
-  // Tencent has no per-group command restriction. Disable this account's group
-  // surface so a former safety/strict policy cannot silently become all-access.
   params.entry.groupPolicy = "disabled";
   params.changes.push(
     `Set ${params.path}.groupPolicy=disabled because Tencent QQBot 2.0 cannot represent a previous safety/strict group command policy. Review the account before re-enabling group access.`,

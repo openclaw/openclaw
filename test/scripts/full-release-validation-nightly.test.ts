@@ -31,7 +31,8 @@ it.each([
         ref,
         eventName,
         workflowRef: repository + "/.github/workflows/full-release-validation.yml@" + ref,
-        inputs: { mode },
+        inputs: { mode, source_admitted: true },
+        additionalNeeds: { provision: { result: "success", outputs: {} } },
       }),
     ).toBe(allowed);
   },
@@ -74,6 +75,25 @@ it("isolates the main-only scheduling canary while preserving cleanup admission"
   });
   expect(canary["timeout-minutes"]).toBe(10);
   expect(canary.permissions).toEqual({ contents: "read" });
+  const provisionSteps: workflow.WorkflowStep[] = nightly.jobs.boat_nightly_runner.steps;
+  const provision = workflow.requiredWorkflowStep(provisionSteps, "Provision nightly runner");
+  expect(provision.with).toMatchObject({ operation: "provision", role: "nightly" });
+  const recover = workflow.requiredWorkflowStep(provisionSteps, "Recover earlier Boat allocations");
+  expect(recover.uses).toBe(provision.uses);
+  expect(recover.with).toMatchObject({ operation: "recover", role: "nightly" });
+  expect(recover.with?.["runner-group"]).toBe("${{ vars.BOAT_RELEASE_RUNNER_GROUP }}");
+  expect(recover.id).toBe("recovery");
+  expect(provision.with?.["runner-token"]).toBe("${{ steps.recovery.outputs.token }}");
+  expect(provisionSteps.indexOf(recover)).toBeLessThan(provisionSteps.indexOf(provision));
+  expect(recover["continue-on-error"]).toBeUndefined();
+  expect(recover["timeout-minutes"]).toBe(10);
+  expect(nightly.jobs.boat_nightly_runner["timeout-minutes"]).toBe(40);
+  expect(nightly.jobs.boat_nightly_runner.name).toBe("Provision Boat nightly runner");
+  expect(nightly.jobs.boat_nightly_runner.permissions).toEqual({
+    actions: "read",
+    contents: "read",
+  });
+  expect(canary.steps.slice(1, 3)).toEqual(steps.slice(0, 2));
   const admits = (name: string, override = {}) =>
     workflow.evaluateWorkflow(`\${{ ${nightly.jobs[name].if} }}`, { ...context, ...override });
   expect(admits("boat_nightly_runner")).toBe(true);
@@ -90,13 +110,40 @@ it("isolates the main-only scheduling canary while preserving cleanup admission"
   }
 });
 
+it("skips the canary watchdog after failed provisioning but still cleans up and fails the canary", () => {
+  const cleanupSteps: workflow.WorkflowStep[] = nightly.jobs.cleanup_boat_nightly_runner.steps;
+  const context = {
+    eventName: "workflow_dispatch" as const,
+    inputs: { operation: "runner-canary" },
+    additionalNeeds: { boat_nightly_runner: { result: "failure" as const, outputs: {} } },
+    steps: { canary_wait: { outcome: "skipped" as const, outputs: {} } },
+  };
+  const admits = (name: string) =>
+    workflow.evaluateWorkflow(
+      "${{ " + workflow.requiredWorkflowStep(cleanupSteps, name).if + " }}",
+      context,
+    );
+  expect(admits("Await the managed runner canary")).toBe(false);
+  expect(admits("Cancel an unfinished canary before cleanup")).toBe(false);
+  expect(admits("Cleanup nightly runner")).toBe(true);
+  expect(admits("Require successful canary completion")).toBe(true);
+  const verdict = workflow.requiredWorkflowStep(
+    cleanupSteps,
+    "Require successful canary completion",
+  );
+  expect(
+    workflow.runWorkflowShellScript(verdict.run!, { env: { CANARY_SUCCEEDED: "" } }).status,
+  ).toBe(1);
+});
+
 it.each([
-  ["watch", "queued", true],
-  ["watch", "queued", false],
-  ["watch", "in_progress", false],
-  ["cancel", "in_progress", true],
-  ["cancel", "in_progress", false],
-] as const)("bounds canary %s from %s (completes=%s)", async (phase, status, completes) => {
+  ["watch", "queued", true, undefined],
+  ["watch", "queued", false, undefined],
+  ["watch", "in_progress", false, undefined],
+  ["cancel", "in_progress", true, undefined],
+  ["cancel", "in_progress", false, undefined],
+  ["cancel", "in_progress", false, "wrong-label"],
+] as const)("bounds canary %s from %s (completes=%s)", async (phase, status, completes, label) => {
   const cleanup = nightly.jobs.cleanup_boat_nightly_runner;
   const cleanupSteps: workflow.WorkflowStep[] = cleanup.steps;
   const step = cleanupSteps.find((candidate) =>
@@ -104,6 +151,18 @@ it.each([
       ? candidate.id === "canary_wait"
       : candidate.name === "Cancel an unfinished canary before cleanup",
   )!;
+  if (phase === "cancel") {
+    expect(
+      workflow.evaluateWorkflow("${{ " + step.if + " }}", {
+        eventName: "workflow_dispatch",
+        inputs: { operation: "runner-canary" },
+        additionalNeeds: {
+          boat_nightly_runner: { result: "success", outputs: { nightly_label: "owned-label" } },
+        },
+        steps: { canary_wait: { outputs: { terminal: "false" } } },
+      }),
+    ).toBe(true);
+  }
   const outputs = new Map<string, unknown>();
   const failures: string[] = [];
   let now = 0;
@@ -144,7 +203,7 @@ it.each([
                   {
                     name: "Verify Boat runner scheduling",
                     head_sha: "source",
-                    labels: ["owned-label"],
+                    labels: [label ?? "owned-label"],
                     status: completes && calls++ > 0 ? "completed" : status,
                     conclusion: "success",
                     runner_id: 7,
@@ -158,7 +217,9 @@ it.each([
       },
     },
   });
-  if (phase === "cancel" && !completes) {
+  if (label) {
+    await expect(execution).rejects.toThrow("Canary job does not match this workflow's runner.");
+  } else if (phase === "cancel" && !completes) {
     await expect(execution).rejects.toThrow("Canary cancellation did not settle");
   } else {
     await execution;
@@ -169,7 +230,7 @@ it.each([
     expect(failures).toHaveLength(completes ? 0 : 1);
   }
   expect(cancelled).toBe(phase === "cancel");
-  expect(now).toBe(completes ? 5_000 : 300_000);
+  expect(now).toBe(label ? 0 : completes ? 5_000 : 300_000);
   expect(cleanup.needs).not.toContain("runner_canary");
   const cancel = cleanupSteps.findIndex(
     (candidate) => candidate.name === "Cancel an unfinished canary before cleanup",
@@ -281,6 +342,17 @@ it.skipIf(process.platform === "win32")(
 );
 
 it("keeps the nightly watcher on its own Boat runner and always cleans up", () => {
+  expect(nightly.jobs.boat_nightly_runner.outputs.nightly_attempt).toBe(
+    "${{ github.run_attempt }}",
+  );
+  expect(
+    workflow.requiredWorkflowStep(
+      nightly.jobs.cleanup_boat_nightly_runner.steps,
+      "Cleanup nightly runner",
+    ),
+  ).toMatchObject({
+    with: { "runner-attempt": "${{ needs.boat_nightly_runner.outputs.nightly_attempt }}" },
+  });
   const failedProvision = {
     runnerBackend: "boat" as const,
     ref: "refs/heads/main",

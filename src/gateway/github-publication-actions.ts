@@ -21,7 +21,7 @@ import { inspectOwnGitHubPullRequest } from "./github-publication-inspect.js";
 import { assertExistingPullRequestWriteAccess } from "./github-publication-pr-preflight.js";
 import {
   captureGitHubPublicationActionAuthority,
-  prepareGitHubPublicationRequesterV2,
+  admitGitHubPublicationRequester,
 } from "./github-publication-requester.js";
 import { prepareSelectedGitHubPullRequestReader } from "./github-publication-selected-read.js";
 import { OperatorRefusalError } from "./operator-refusal.js";
@@ -33,8 +33,71 @@ type Options = Omit<GatewayRequestHandlerOptions, "params"> & {
     { action: "refresh_base" | "inspect_pr" | "prepare_pr" | "create_issue" }
   >;
 };
+const COAUTHOR_TRAILER = /^Co-authored-by:\s*([^<>\r\n]+?)\s*<([^<>\s]+@[^<>\s]+)>$/iu;
+const GITHUB_APP_BOT_EMAIL = /^(?:\d+\+)?[^@\s]*\[bot\]@users\.noreply\.github\.com$/iu;
+
+const TRAILER_LINE = /^[A-Za-z0-9-]+:[ \t]/u;
+// GitHub's pull request commits API returns at most 250 commits.
+const PULL_REQUEST_COMMIT_LIMIT = 250;
+const PULL_REQUEST_COMMITS_JQ =
+  ".[] | {type: .author.type, id: .author.id, name: .commit.author.name, email: .commit.author.email, message: .commit.message} | tojson";
+
+/**
+ * Human commit authors and terminal Co-authored-by trailers, minus bots and the publisher.
+ * Input is one compact commit per line from PULL_REQUEST_COMMITS_JQ.
+ */
+function sourceCommitCredit(
+  lines: string,
+  publisher: { accountId: number; login: string },
+): string[] {
+  const commits = lines
+    .split("\n")
+    .filter(Boolean)
+    .map((line): unknown => JSON.parse(line));
+  if (commits.length >= PULL_REQUEST_COMMIT_LIMIT) {
+    throw new Error(
+      `GitHub lists only the first ${PULL_REQUEST_COMMIT_LIMIT} PR commits, so contributor credit cannot be verified; land this PR with a reviewed squash message instead.`,
+    );
+  }
+  const publisherEmail =
+    `${publisher.accountId}+${publisher.login}@users.noreply.github.com`.toLowerCase();
+  const human = (email: string) =>
+    !GITHUB_APP_BOT_EMAIL.test(email) && email.toLowerCase() !== publisherEmail;
+  return commits.filter(isRecord).flatMap((commit) => {
+    const credit: string[] = [];
+    const { name, email, message } = commit;
+    if (
+      commit.type === "User" &&
+      commit.id !== publisher.accountId &&
+      typeof name === "string" &&
+      typeof email === "string" &&
+      !/[<>\r\n]/u.test(name) &&
+      /^[^<>\s]+@[^<>\s]+$/u.test(email) &&
+      human(email)
+    ) {
+      credit.push(`Co-authored-by: ${name.trim()} <${email}>`);
+    }
+    // Only a terminal trailer block after the subject is Git credit.
+    const paragraphs =
+      typeof message === "string" ? message.trimEnd().split(/\r?\n(?:[ \t]*\r?\n)+/u) : [];
+    const block = paragraphs.length > 1 ? (paragraphs.at(-1)?.split(/\r?\n/u) ?? []) : [];
+    // Git folds indented continuation lines into the preceding trailer.
+    if (
+      TRAILER_LINE.test(block[0] ?? "") &&
+      block.every((line) => TRAILER_LINE.test(line) || /^[ \t]/u.test(line))
+    ) {
+      for (const line of block) {
+        const match = COAUTHOR_TRAILER.exec(line.trimEnd());
+        if (match?.[1] && match[2] && human(match[2])) {
+          credit.push(`Co-authored-by: ${match[1]} <${match[2]}>`);
+        }
+      }
+    }
+    return credit;
+  });
+}
+
 function assertPreservedPublicationFooter(before: string, after: string) {
-  // Preserve the whole original suffix; added lookalike blocks cannot replace its identity.
   const start = before.search(
     /\n\n(?:Requested by [^\r\n]* via OpenClaw(?:\n|$)|## Worked on by\n\n|<!-- openclaw-publication:)/u,
   );
@@ -43,7 +106,6 @@ function assertPreservedPublicationFooter(before: string, after: string) {
   }
 }
 
-/** Execute an authorized action against an explicitly verified PR or the session's PR. */
 export async function performSessionGitHubAction(options: Options): Promise<void> {
   const { params, context } = options;
   const caller = getGatewayToolCallerIdentity();
@@ -102,9 +164,8 @@ export async function performSessionGitHubAction(options: Options): Promise<void
     agentId: loaded.agentId,
     lifecycleRevision: entry.lifecycleRevision ?? null,
   };
-  const admitted = await prepareGitHubPublicationRequesterV2(options, session);
+  const admitted = await admitGitHubPublicationRequester(session, { request: options });
   resources.defer(admitted.release);
-  // Rights come from the tool caller's turn grant (or this direct request's admission).
   if (
     params.action === "merge" &&
     !captureGitHubPublicationActionAuthority(admitted.requester).operatorWrite
@@ -113,7 +174,6 @@ export async function performSessionGitHubAction(options: Options): Promise<void
       action: `run the ${params.action} action on this PR`,
     });
   }
-  // Stop and session revision fences only; authority was admitted when the turn started.
   const assertRequester = () => {
     target.assertCurrent();
     admitted.requester.assertCurrent();
@@ -150,7 +210,6 @@ export async function performSessionGitHubAction(options: Options): Promise<void
       : ownPublicationAction
         ? await service.latestPublishedShared(session, readCurrent)
         : await service.latestShared(session, undefined, readCurrent);
-  // A failed later push leaves the published PR as it was; an in-flight one still refuses.
   if (receipt?.result.status === "failed") {
     receipt = await service.latestPublishedShared(session, readCurrent);
   }
@@ -260,7 +319,6 @@ export async function performSessionGitHubAction(options: Options): Promise<void
   assertHead(before);
   const prepareImportedEffect = async () => {
     if (explicitPullRequestUrl) {
-      // Metadata and lifecycle actions do not require permission to push source or an unprotected head branch.
       const current = await read();
       assertHead(current);
       if (current.state === "closed" || current.state === "merged") {
@@ -399,6 +457,37 @@ export async function performSessionGitHubAction(options: Options): Promise<void
           excludeAccountId: identity.account.accountId,
         })
       : undefined;
+  // An explicit squash message replaces GitHub's default body, which carries every
+  // published commit's credit. Keep that credit beside this session's participants.
+  let squashCredit: string[] = [];
+  if (attribution?.attribution) {
+    const result = await runPublicationCommand(
+      [
+        ...githubPublicationApiArgs(`${endpoint}/commits?per_page=100`, "GET", host),
+        "--paginate",
+        "--jq",
+        PULL_REQUEST_COMMITS_JQ,
+      ],
+      // 250 compact commits; messages dominate the size.
+      { env: identity.env, beforeRun: assertCurrent, maxOutputBytes: 16 * 1024 * 1024 },
+    );
+    assertCurrent();
+    if (result.code !== 0) {
+      throw new Error(
+        result.code === null
+          ? "GitHub PR commits could not be read within the time or size limit, so contributor credit cannot be verified; land this PR with a reviewed squash message instead."
+          : "GitHub PR commits are unavailable; check the publisher's repository access and retry merge.",
+      );
+    }
+    const seen = new Set<string>();
+    squashCredit = [
+      ...attribution.attribution.trailers,
+      ...sourceCommitCredit(result.stdout.toString("utf8"), identity.account),
+    ].filter((line) => {
+      const email = /<([^<>]+)>$/u.exec(line)?.[1]?.toLowerCase();
+      return email !== undefined && !seen.has(email) && Boolean(seen.add(email));
+    });
+  }
   if (binding && attribution) {
     const current = await read();
     assertHead(current);
@@ -432,7 +521,6 @@ export async function performSessionGitHubAction(options: Options): Promise<void
       );
     }
   };
-  // The transport never retries writes. Lifecycle state can be reread; a lost comment response stays uncertain.
   let commandResult: string;
   let reviewCommentUrl: string | undefined;
   const reviewCommand = "@clawsweeper re-review";
@@ -480,9 +568,7 @@ export async function performSessionGitHubAction(options: Options): Promise<void
                         ...(params.action === "merge" && params.mergeMethod === "squash"
                           ? { commit_title: before.title }
                           : {}),
-                        ...(attribution?.attribution?.trailers.length
-                          ? { commit_message: attribution.attribution.trailers.join("\n") }
-                          : {}),
+                        ...(squashCredit.length ? { commit_message: squashCredit.join("\n") } : {}),
                       },
         ),
       },
@@ -514,7 +600,6 @@ export async function performSessionGitHubAction(options: Options): Promise<void
     assertEffect();
     commandResult = error instanceof Error ? error.message : String(error);
   }
-  // Redact the complete diagnostic before truncating, so a cut cannot expose part of a secret.
   const failureDetail = commandResult
     ? ` Command result: ${redactToolDetail(commandResult).slice(0, 2000)}`
     : "";

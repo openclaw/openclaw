@@ -11,6 +11,7 @@ export type BootstrapInjectionStat = {
   rawChars: number;
   injectedChars: number;
   truncated: boolean;
+  profileBudget?: { maxChars: number; remainingChars: number };
 };
 
 export type BootstrapPromptWarning = {

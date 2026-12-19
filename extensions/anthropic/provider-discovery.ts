@@ -1,7 +1,3 @@
-/**
- * Claude CLI provider discovery descriptor. It exposes native-login
- * synthetic auth for catalog/runtime discovery without full Anthropic registration.
- */
 import type {
   ModelDefinitionConfig,
   ProviderPlugin,

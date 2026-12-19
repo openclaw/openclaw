@@ -2,7 +2,6 @@ import type { ConversationAuthority } from "./conversation-authority.types.js";
 import type { ConversationRecord } from "./conversation-registry.types.js";
 import { resolveConversationRouteFingerprint } from "./conversation-route-fingerprint.js";
 
-/** The reader or transaction supplies current rows; captured fingerprints alone grant nothing. */
 export function assertConversationAuthority(
   conversation: ConversationRecord | undefined,
   expected: ConversationAuthority,

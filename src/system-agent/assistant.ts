@@ -47,7 +47,6 @@ const SYSTEM_AGENT_PLANNER_RESPONSE_SCHEMA = {
   additionalProperties: false,
 } as const;
 
-/** Plan only through the configured default agent's verified route. */
 export async function planSystemAgentCommand(params: {
   input: string;
   overview: SystemAgentOverview;
@@ -72,7 +71,6 @@ export async function planSystemAgentCommand(params: {
   return parsed && result ? { ...parsed, modelLabel: result.modelLabel } : null;
 }
 
-/** One tool-free, verified inference turn for the cached caretaker greeting. */
 export async function planSystemAgentGreetingWithConfiguredModel(params: {
   overview: SystemAgentOverview;
   facts: SystemAgentGreetingFacts;
@@ -108,8 +106,6 @@ async function runConfiguredSystemAgentText(params: {
   } catch (error) {
     throw new SystemAgentInferenceUnavailableError("planner", [error]);
   }
-  // Provider transport options can select a different runtime. Plugin-owned
-  // inference keeps its verified runtime and uses the JSON prompt/parser contract.
   const responseFormat = expectedAgentHarnessRuntimeArtifact ? undefined : params.responseFormat;
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-planner-"));
   let text: string | undefined;
@@ -200,8 +196,6 @@ async function runConfiguredSystemAgentText(params: {
   if (!text) {
     return null;
   }
-  // Cleanup is the final suspension before callers can display model text, so
-  // authority must still match after cleanup completes.
   await requireSystemAgentInferenceRoute(params.verifiedInference, "planner");
   return { text, modelLabel: route.modelLabel };
 }

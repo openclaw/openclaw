@@ -1,16 +1,19 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
+import { createDeferred, withTestTimeout } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
+import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
-import { makeChatHost } from "./chat-host.test-support.ts";
+import { loadChatHistory } from "./chat-history.ts";
+import { expectRequestCounts, makeChatHost, makeRequestMock } from "./chat-host.test-support.ts";
 import { createTestChatPane } from "./chat-pane.test-support.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
+import { emitGatewayEvent, renderedTranscript } from "./chat-state.test-support.ts";
 import { admitStoredChatComposerQueueItemResult } from "./composer-queue-persistence.ts";
 
 const cleanups: (() => void)[] = [];
@@ -27,6 +30,231 @@ afterEach(() => {
 function sessionsResult(row: GatewaySessionRow): SessionsListResult {
   return { ...createSessionsListResult({ defaultsModel: null }), sessions: [row] };
 }
+
+async function sendAndObserve(ackMs = 7_100, status: "started" | "in_flight" = "started") {
+  vi.stubGlobal("sessionStorage", createStorageMock());
+  let now = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+  cleanups.push(() => clock.mockRestore());
+  let runId = "";
+  const row: GatewaySessionRow = {
+    key: "agent:main:current",
+    sessionId: "current",
+    kind: "direct",
+    updatedAt: 1,
+    status: "done",
+    activeRunIds: [],
+    hasActiveRun: false,
+  };
+  const messages: unknown[] = [];
+  const request = makeRequestMock({
+    "chat.history": () => ({ messages: [...messages], sessionInfo: row, sessionId: row.sessionId }),
+    "sessions.describe": () => ({ session: row }),
+    "chat.send": ({ idempotencyKey }: { idempotencyKey: string }) => {
+      runId = idempotencyKey;
+      now += ackMs;
+      return status === "started" ? { runId, status, messageSeq: 1 } : { runId, status };
+    },
+  });
+  const { pane, state } = createTestChatPane({ client: createTestGatewayClient(request) });
+  pane.presented = true;
+  await loadChatHistory(state, { deferBranches: true });
+  state.reconnectResumeSessionId = row.sessionId;
+  await state.handleSendChat("Say hello");
+  expect(runId).not.toBe("");
+  expect(state.chatRunId).toBe(runId);
+  state.chatMessage = "Next draft";
+  const tick = async (elapsed = 5_000) => {
+    now += elapsed;
+    await pane.checkQuietRunHistory();
+  };
+
+  const chat = (type: "delta" | "final", content: string) =>
+    emitGatewayEvent(state, "chat", {
+      runId,
+      sessionKey: row.key,
+      state: type,
+      message: { role: "assistant", content },
+    });
+  const reply = {
+    role: "assistant",
+    content: "Hello!",
+    __openclaw: { id: "reply", seq: 2, runId },
+  };
+  const prompt = {
+    role: "user",
+    content: "Say hello",
+    __openclaw: { id: "prompt", seq: 1, idempotencyKey: runId + ":user" },
+  };
+  return { row, state, pane, messages, runId, request, tick, chat, prompt, reply };
+}
+
+it.each(["before first sample", "after first sample", "pending at deadline"] as const)(
+  "recovers a saved reply once with the prompt refresh %s",
+  async (echo) => {
+    const { messages, state, runId, request, tick, chat, row, prompt, reply } =
+      await sendAndObserve();
+    if (echo !== "before first sample") {
+      await tick(400);
+    }
+    const active = { ...row, status: "running", hasActiveRun: true, activeRunIds: [runId] };
+    const history = createDeferred();
+    request.mockImplementationOnce(async () => {
+      await history.promise;
+      return {
+        messages: [prompt],
+        sessionInfo: active,
+        sessionId: row.sessionId,
+        inFlightRun: { runId, text: "" },
+      };
+    });
+    emitGatewayEvent(state, "session.message", {
+      ...active,
+      sessionKey: row.key,
+      message: prompt,
+      runId,
+    });
+    const refresh = getChatHistoryLoadState(state);
+    expect(refresh.phase).toBe("in-flight");
+    if (echo === "pending at deadline") {
+      await tick();
+      expectRequestCounts(request, { "sessions.describe": 0, "chat.history": 2 });
+    }
+    history.resolve();
+    if (refresh.phase === "in-flight") {
+      await refresh.promise;
+    }
+    expect(state.chatRunId).toBe(runId);
+    if (echo === "before first sample") {
+      await tick(1_100);
+    }
+    messages.push(prompt, reply);
+    await tick();
+    expectRequestCounts(request, { "chat.send": 1, "sessions.describe": 1, "chat.history": 3 });
+    const load = getChatHistoryLoadState(state);
+    if (load.phase === "in-flight") {
+      await load.promise;
+    }
+    expect(state.chatRunId).toBeNull();
+    expect(state.chatMessage).toBe("Next draft");
+    const expected = [
+      { role: "user", text: "Say hello" },
+      { role: "assistant", text: "Hello!" },
+    ];
+    expect(renderedTranscript(state)).toEqual(expected);
+    chat("final", "Hello!");
+    chat("final", "NO_REPLY");
+    expect(renderedTranscript(state)).toEqual(expected);
+  },
+);
+
+it.each(["started", "in_flight"] as const)(
+  "recovers at the original quiet deadline when the early check after %s sees an active run",
+  async (status) => {
+    const { state, row, runId, request, messages, tick, prompt, reply } = await sendAndObserve(
+      7_100,
+      status,
+    );
+    await tick(1_100);
+    request.mockResolvedValueOnce({
+      session: { ...row, status: "running", hasActiveRun: true, activeRunIds: [runId] },
+    });
+    await tick();
+    expectRequestCounts(request, { "sessions.describe": 1, "chat.history": 1 });
+    messages.push(prompt, reply);
+    await tick(20_000);
+    expectRequestCounts(request, { "sessions.describe": 1, "chat.history": 1 });
+    await tick();
+    expectRequestCounts(request, { "chat.send": 1, "sessions.describe": 2, "chat.history": 2 });
+    await vi.waitFor(() =>
+      expect(renderedTranscript(state)).toEqual([
+        { role: "user", text: "Say hello" },
+        { role: "assistant", text: "Hello!" },
+      ]),
+    );
+  },
+);
+
+it("recovers a saved reply by the original deadline when the early status request stalls", async () => {
+  const { state, row, request, messages, tick, prompt, reply } = await sendAndObserve();
+  await tick(1_100);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  cleanups.push(() => vi.useRealTimers());
+  const sent = createDeferred();
+  const status = createDeferred<{ session: GatewaySessionRow }>();
+  request.mockImplementationOnce((_method, _params, options) => {
+    sent.resolve();
+    return withTestTimeout(status.promise, options?.timeoutMs ?? 30_000, "status timeout");
+  });
+  const pending = tick();
+  await sent.promise;
+  messages.push(prompt, reply);
+  await tick(20_000);
+  await vi.advanceTimersByTimeAsync(20_000);
+  expectRequestCounts(request, { "sessions.describe": 1, "chat.history": 1 });
+  await tick();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expectRequestCounts(request, { "chat.send": 1, "sessions.describe": 1, "chat.history": 2 });
+  status.resolve({ session: row });
+  await pending;
+  const load = getChatHistoryLoadState(state);
+  if (load.phase === "in-flight") {
+    await load.promise;
+  }
+  expect(state.chatRunId).toBeNull();
+  expect(state.chatMessage).toBe("Next draft");
+  expect(renderedTranscript(state)).toEqual([
+    { role: "user", text: "Say hello" },
+    { role: "assistant", text: "Hello!" },
+  ]);
+});
+
+it.each(["fast ACK", "live output", "active run"] as const)(
+  "keeps normal quiet pacing after %s",
+  async (scenario) => {
+    const { row, runId, request, tick, chat } = await sendAndObserve(
+      scenario === "fast ACK" ? 10 : 7_100,
+    );
+    await tick(1_100);
+    row.activeRunIds = [runId];
+    row.hasActiveRun = true;
+    row.status = "running";
+    if (scenario === "live output") {
+      chat("delta", "Still working");
+    }
+    await tick();
+    await tick(20_000);
+    const early = scenario === "active run" ? 1 : 0;
+    expectRequestCounts(request, { "sessions.describe": early, "chat.history": 1 });
+    await tick(10_000);
+    expectRequestCounts(request, { "sessions.describe": early + 1, "chat.history": 1 });
+  },
+);
+
+it.each(["hidden pane", "replacement session", "branch switch", "reconnect"] as const)(
+  "drops a pending status read after %s",
+  async (change) => {
+    const { pane, state, request, tick, row } = await sendAndObserve();
+    await tick(1_100);
+    const status = createDeferred<{ session: GatewaySessionRow }>();
+    request.mockImplementationOnce(() => status.promise);
+    const pending = tick();
+    await vi.waitFor(() => expectRequestCounts(request, { "sessions.describe": 1 }));
+    await tick();
+    if (change === "hidden pane") {
+      pane.presented = false;
+    } else if (change === "replacement session") {
+      state.currentSessionId = "other";
+    } else if (change === "branch switch") {
+      state.chatDisplayedLeafEntryId = "other";
+    } else {
+      state.connectionEpoch++;
+    }
+    status.resolve({ session: row });
+    await pending;
+    expectRequestCounts(request, { "sessions.describe": 1, "chat.history": 1 });
+  },
+);
 
 function queuedSendFixture() {
   vi.stubGlobal("sessionStorage", createStorageMock());

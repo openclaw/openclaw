@@ -17,7 +17,6 @@ export function ChatComposerPlusMenuContent(props: ChatComposerPlusMenuBodyProps
   const [capabilityRevision, refreshCapability] = createSignal(0);
   const resolved = createMemo<ChatComposerPlusMenuContentProps | undefined>((previous) => {
     const current = props.menu;
-    // Keep the native menu's retained rows dormant while it is closed.
     if (!current.open && (previous || !props.readMenu().overlay.open)) {
       return previous;
     }

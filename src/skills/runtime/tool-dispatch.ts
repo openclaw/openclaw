@@ -7,6 +7,7 @@ import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import { resolveRequesterToolPolicies } from "../../agents/requester-tool-policy.js";
 import { resolveSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
 import { withPreparedSessionCapabilityRead } from "../../agents/subagents/spawn/subagent-session-store.js";
+import { resolveStoredSessionPermissionPolicy } from "../../agents/tool-fs-policy.js";
 import { buildDeclaredToolAllowlistContext } from "../../agents/tool-policy-declared-context.js";
 import {
   applyToolPolicyPipeline,
@@ -48,11 +49,6 @@ type SkillDispatchMessageContext = {
   memberRoleIds?: string[];
 };
 
-/**
- * Policy-enforcement seam for skill `command-dispatch: tool` invocations.
- * Keep this aligned with normal tool surfaces across sender, group, sandbox,
- * and subagent policy layers.
- */
 export async function resolveSkillDispatchTools(params: {
   message: SkillDispatchMessageContext;
   cfg: OpenClawConfig;
@@ -176,6 +172,10 @@ export async function resolveSkillDispatchTools(params: {
     agentMemberRoleIds: params.message.memberRoleIds,
     agentDir: params.agentDir,
     workspaceDir: params.workspaceDir,
+    sessionPermissionPolicy: resolveStoredSessionPermissionPolicy(
+      params.sessionEntry,
+      params.workspaceDir,
+    ),
     config: params.cfg,
     sessionConfigSource: "runtime",
     allowGatewaySubagentBinding: true,

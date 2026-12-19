@@ -50,7 +50,6 @@ function tool(
     runId: owner,
     timestamp,
     __openclaw: { id: "tool-" + id, runId: owner },
-    // Two cards take the expandable activity path, not the single-tool card path.
     content: calls.map((callId, index) => ({
       type: "toolCall",
       id: callId,

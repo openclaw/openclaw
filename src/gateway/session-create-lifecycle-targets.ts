@@ -19,22 +19,21 @@ export function buildSessionCreateLifecycleTargets({
   parentSessionTarget: GatewaySessionStoreTarget | undefined;
   holdParentLifecycle: boolean;
 }) {
-  const lifecycleTargets = [
-    captureSessionTarget({
-      storeScope: target.storePath,
-      sessionKey: target.canonicalKey,
-      aliases: targetLifecycleIdentities,
-      agentId: target.agentId,
-      incarnation: targetSessionId,
-    }),
-  ];
+  const child = captureSessionTarget({
+    storeScope: target.storePath,
+    sessionKey: target.canonicalKey,
+    aliases: targetLifecycleIdentities,
+    agentId: target.agentId,
+    incarnation: targetSessionId,
+  });
+  const targets = [child];
   if (
     canonicalParentSessionKey &&
     parentSessionEntry?.sessionId &&
     parentSessionTarget &&
     holdParentLifecycle
   ) {
-    lifecycleTargets.push(
+    targets.push(
       captureSessionTarget({
         storeScope: parentSessionTarget.storePath,
         sessionKey: canonicalParentSessionKey,
@@ -44,5 +43,5 @@ export function buildSessionCreateLifecycleTargets({
       }),
     );
   }
-  return lifecycleTargets;
+  return { child, targets };
 }

@@ -90,6 +90,9 @@ export async function openSidebarAttentionItem(
     onNavigate?.(item.action.routeId);
     return;
   }
+  if (item.action.kind === "openClawIdStandby") {
+    return;
+  }
   if (
     item.action.kind === "openClawIdBrowserApproval" ||
     item.action.kind === "openClawIdRecovery"
@@ -146,7 +149,6 @@ export type SidebarAttentionPanelParams = {
   watchUpdateProgress?: (listener: (progress: UpdateProgress) => void) => () => void;
 };
 
-/** The mounted Inbox owns its controls; DOM order can change when keyed rows move. */
 function createSidebarAttentionFocus(root: () => HTMLElement): SidebarAttentionFocus {
   const targets = new Map<HTMLElement, SidebarAttentionFocusKind>();
   const ordered = (row: boolean) =>
@@ -268,7 +270,6 @@ function SidebarInboxItem(props: {
             )}
             onDismiss={() => props.dismissMentions([entry().mention.id])}
             onNavigate={(route, options) => {
-              // Navigation closes the Inbox, so no row exit animation or focus transfer is needed.
               void props.dismissOpenedMention([entry().mention.id]);
               props.panel.onNavigate(route, options);
             }}
@@ -340,7 +341,6 @@ export function SidebarAttentionPanel(
   };
   const handleKeyDown = (event: KeyboardEvent) => {
     if (event.key === "Escape") {
-      // An open menu handles Escape before the panel.
       if (!headerMenuOpen) {
         event.preventDefault();
         props.onClose();
@@ -361,8 +361,6 @@ export function SidebarAttentionPanel(
       first?.focus();
     }
   };
-  // On phones the panel is a bottom sheet: tapping outside or swiping the grabber
-  // slides it away before it closes.
   const slideOutAndClose = () => {
     if (closing) {
       return;
@@ -463,11 +461,9 @@ export function SidebarAttentionPanel(
     () =>
       gateway.read().snapshot.phase === "connected" && (mentionsTab() || selectedTab() === "all"),
   );
-  // Loading stands in only for an empty list; loaded rows stay put while mentions refresh.
   const mentionsLoading = createMemo(
     () => mentionsShown() && mentions.read().phase === "loading" && visibleEntries().length === 0,
   );
-  // Fast loads settle before the indicator appears, so it never flashes; each load re-arms it.
   const [loadingDue, setLoadingDue] = createSignal(() => {
     mentionsLoading();
     return false;
@@ -574,7 +570,7 @@ export function SidebarAttentionPanel(
               </button>
             </div>
           </header>
-          {/* Header controls and the list bound the tablist, so its tabs are never wrap endpoints. */}
+          {}
           <HubTabs
             id="sidebar-issues"
             active={selectedTab()}

@@ -41,7 +41,6 @@ function extractUnclassifiedWrapper() {
   const source = tempDirs.make("openclaw-pr-anchor-");
   copyPrWrapperSources(source);
   linkPrWrapperDependencies(source);
-  // A forked preflight child missing from the extracted closure leaves the store unclassified.
   rmSync(join(source, "src/state/openclaw-agent-schema-inspection.worker.ts"));
   return source;
 }
@@ -149,7 +148,6 @@ describePosix("repository-owned PR provisioning state", () => {
     "isolates $mode state from HOME (operator override=$override)",
     ({ mode, override }) => {
       const f = createProvisionOwnerFixture(tempDirs.make("openclaw-pr-state-"), mode);
-      // On supported filesystems, this also exercises the template registry writer.
       writeFileSync(f.env.OPENCLAW_CONFIG_PATH!, "{}\n");
       const operator = join(f.root, "operator-state");
       if (override) {
@@ -159,7 +157,6 @@ describePosix("repository-owned PR provisioning state", () => {
       } else {
         delete f.env.OPENCLAW_CONFIG_PATH;
       }
-      // The native entrypoints carry explicit argv binding, not NODE_OPTIONS.
       if (override) {
         f.env.NODE_OPTIONS = "--no-warnings";
       } else {
@@ -188,7 +185,6 @@ describePosix("repository-owned PR provisioning state", () => {
       const preload = fileURLToPath(f.isolation.binding.nodeOption.slice("--import=".length));
       if (fault === "stripped") {
         const quote = (value: string) => `'${value.replace(/'/gu, `'\\''`)}'`;
-        // Keep the observer but remove this child's resolver; a parent witness cannot qualify it.
         writeFileSync(
           join(f.isolation.bin, "node"),
           `#!/bin/sh\nexec ${quote(requireNodeTool("node"))} ${quote(f.isolation.nodeArgs[1]!)} "$@"\n`,

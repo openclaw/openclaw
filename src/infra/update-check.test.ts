@@ -369,8 +369,17 @@ it.each([
     status: "resolved",
     selector: "extended-stable",
     version,
+    nodeEngine: null,
     packageSpec: `${name}@${version}`,
   });
+});
+
+it("keeps the Node requirement of the exact extended-stable release", async () => {
+  registryReply("extended-stable", { json: { version: "2026.6.33" } });
+  registryReply("2026.6.33", { json: packageMetadata("2026.6.33", ">=999") });
+  await expect(
+    resolveNpmChannelTag({ channel: "extended-stable", timeoutMs: 1000 }),
+  ).resolves.toMatchObject({ version: "2026.6.33", metadata: { nodeEngine: ">=999" } });
 });
 
 it.each([

@@ -6,7 +6,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createProviderModelCatalogIdNormalizer } from "../plugins/provider-model-routes.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 
-/** Native Completions video is an authored provider capability, outside canonical Model.input. */
 export function configuredModelSupportsNativeVideo(params: {
   cfg?: OpenClawConfig;
   provider: string;

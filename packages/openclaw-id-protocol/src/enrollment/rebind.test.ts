@@ -19,7 +19,6 @@ const now = () => Math.floor(Date.now() / 1000);
 const key = () => formatIrohEndpointKey(randomBytes(32)) as IrohEndpointKey;
 const gw = () => formatEd25519PublicKey(randomBytes(32));
 
-// A claw at binding 1 on this machine; `published` is what Discovery answered for its code.
 async function preparation(
   root: StatementSigner,
   published: RebindPreparation["published"] = { error: "not_found", detail: "not registered" },
@@ -37,7 +36,6 @@ async function preparation(
   };
 }
 
-// Discovery's descriptor for that claw with a binding at `seq`, signed by `signer`.
 async function publishedAt(prep: RebindPreparation, seq: number, signer: StatementSigner) {
   const binding = await signStatement(
     "ServerBinding",
@@ -117,7 +115,6 @@ describe("re-bind signing", () => {
       ok: false,
       code: "published_unverifiable",
     });
-    // An explicit number above this machine's binding is the way out.
     expect(await signRebind(prep, text, { bindingSeq: 3 })).toMatchObject({
       ok: true,
       binding: { body: { binding_seq: 3 } },

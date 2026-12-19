@@ -24,7 +24,6 @@ import {
 } from "./realtime-quicksilver-socket.shared.js";
 import { isOpenAIGptLiveApiModel } from "./realtime-quicksilver.js";
 
-/** Worker-only media owner. Admission and agent delegation never enter this module. */
 export class OpenAIQuicksilverSocketRuntime {
   private readonly audio: OpenAIQuicksilverAudioAdapter;
   private readonly paceInputAudio: boolean;
@@ -52,8 +51,6 @@ export class OpenAIQuicksilverSocketRuntime {
     private readonly dispose: () => void,
     private readonly bufferedAmount: () => number,
   ) {
-    // Carrier G.711 already arrives in real time, including silence. A second
-    // clock would keep pre-ready capture queued behind every subsequent frame.
     this.paceInputAudio =
       media.paced &&
       !(
@@ -171,7 +168,6 @@ export class OpenAIQuicksilverSocketRuntime {
         return;
       }
       const pcm = Buffer.from(canonical, "base64");
-      // The direct sink is always PCM16/24kHz, independent of carrier encoding.
       if (this.output) {
         this.output.sendAudio(pcm);
       } else {
@@ -195,8 +191,6 @@ export class OpenAIQuicksilverSocketRuntime {
     if (event?.kind === "session-closed") {
       this.stopAudio();
     }
-    // Keep control-plane frames intact, including final transcripts and session.closed.
-    // No PCM/base64 payload crosses back to the Gateway for parsing.
     const bytes = isBinary
       ? Array.isArray(data)
         ? Buffer.concat(data)
@@ -298,7 +292,6 @@ export class OpenAIQuicksilverSocketRuntime {
     }
     this.failed = true;
     this.stopAudio();
-    // Never clone a ws exception: its message can contain a URL or auth headers.
     try {
       this.enqueue({ type: "error" });
     } finally {

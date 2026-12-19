@@ -73,7 +73,12 @@ export function buildZaiVideoGenerationProvider(): VideoGenerationProvider {
     isConfiguredAsync: (ctx) => isProviderApiKeyConfiguredAsync({ provider: "zai", ...ctx }),
     capabilities: {
       generate: MODE_CAPABILITIES,
-      imageToVideo: { ...MODE_CAPABILITIES, enabled: true, maxInputImages: 1 },
+      imageToVideo: {
+        ...MODE_CAPABILITIES,
+        enabled: true,
+        maxInputImages: 1,
+        supportedImageRoles: ["first_frame"],
+      },
       videoToVideo: { enabled: false },
     },
     async generateVideo(req) {
@@ -137,7 +142,6 @@ export function buildZaiVideoGenerationProvider(): VideoGenerationProvider {
       let videoBaseUrl =
         normalizeOptionalString(providerConfig?.baseUrl)?.replace(/\/+$/u, "") ??
         resolveZaiBaseUrl();
-      // Video uses the general API in the same region, even with Coding Plan chat auth.
       if (videoBaseUrl === ZAI_CODING_CN_BASE_URL) {
         videoBaseUrl = resolveZaiBaseUrl("cn");
       } else if (videoBaseUrl === ZAI_CODING_GLOBAL_BASE_URL) {

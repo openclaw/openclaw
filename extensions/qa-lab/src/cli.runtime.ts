@@ -37,6 +37,7 @@ import { resolveQaRuntimeModelPair } from "./model-selection.runtime.js";
 import { runQaMultipass } from "./multipass.runtime.js";
 import { resolveQaChannelDriverSelection } from "./profile-channel-selection.runtime.js";
 import { qaProfileEvidencePlan } from "./profile-evidence-plan.js";
+import { matchesQaProfileEvidenceShard } from "./profile-evidence-sharding.js";
 import {
   resolveQaRunProfileExecutionSelection,
   resolveQaRunProfileMembership,
@@ -336,8 +337,6 @@ async function resolveExternalQaCandidateCommand(
     fs.realpath(harnessRepoRoot),
     fs.realpath(repoRoot),
   ]);
-  // An explicit path may be "." or a symlink back to this harness checkout.
-  // Only a different checkout needs candidate-owned CLI setup and state writes.
   if (targetRepoRoot === realHarnessRepoRoot) {
     return undefined;
   }
@@ -560,7 +559,6 @@ export async function runQaProfileCommand(opts: QaProfileCommandOptions) {
   if (!scorecardReport.taxonomy) {
     throw new Error("QA profile evidence requires a taxonomy identity.");
   }
-  // Capture before the suite runs so later taxonomy reads cannot rebind its evidence.
   const taxonomyIdentity = { ...scorecardReport.taxonomy.identity };
   const proofRequirements = profileReport.proofRequirements;
   const evidenceMode = opts.evidenceMode ?? profileReport.evidenceMode;
@@ -714,9 +712,18 @@ async function setQaSuiteCommandExitCode(
   opts: Pick<QaSuiteCommandOptions, "allowFailures" | "explicitScenarioSelection">,
 ) {
   const allowFailures = opts.allowFailures === true;
+  // Actions partitions implicit profile membership with repeated --scenario flags.
+  // Only an exact planned shard inherits the profile's report-only skip policy.
+  const { QA_PROFILE: profile, QA_SHARD_ID: shardId } = process.env;
+  const plannedShard =
+    process.env.GITHUB_ACTIONS === "true" &&
+    profile &&
+    profile === process.env.OPENCLAW_QA_PROFILE &&
+    shardId &&
+    matchesQaProfileEvidenceShard(profile, shardId, scenarioIds);
   const blockingScenarioCount = await readQaSuiteFailedOrSkippedScenarioCountFromFile(summaryPath, {
     optionalScenarioNames:
-      (opts.explicitScenarioSelection ?? scenarioIds.length > 0)
+      (opts.explicitScenarioSelection ?? scenarioIds.length > 0) && !plannedShard
         ? undefined
         : resolveQaReportOnlyOptionalScenarioNames(readQaScenarioPack().scenarios),
     requireExecutedScenario: allowFailures,
@@ -798,8 +805,6 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
           providerMode,
           primaryModel: primaryModel ?? defaultQaModelForMode(providerMode),
           channelDriver,
-          // Without an override, discover every declared channel here; the host suite launcher
-          // owns partitioning mixed Crabline runs, while explicit scenario IDs bypass this filter.
           channel: opts.channel,
           claudeCliAuthMode,
         })
@@ -926,8 +931,6 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
     return undefined;
   }
   const thinkingDefault = parseQaThinkingLevel("--thinking", opts.thinking);
-  // Only isolated live adapters may share the host budget; keep disposable
-  // servers bounded even when a caller requests a larger suite concurrency.
   const liveConcurrencyLimit =
     liveAdapterFactory?.isolatesInstances === true
       ? QA_CHANNEL_DEFAULT_SUITE_CONCURRENCY
@@ -1133,7 +1136,6 @@ export async function runQaManualLaneCommand(
     opts.providerMode === undefined
       ? DEFAULT_QA_LIVE_PROVIDER_MODE
       : normalizeQaProviderMode(opts.providerMode);
-  // `--model` is a one-model probe unless the operator also supplies `--alt-model`.
   const primaryModel = opts.primaryModel?.trim();
   const models = resolveQaRuntimeModelPair({
     providerMode,

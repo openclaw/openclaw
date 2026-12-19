@@ -75,7 +75,6 @@ function after<T>(ms: number, value: T): Promise<T> {
   });
 }
 
-// The reporter's measured total was 25,431 ms; the phase distribution here is synthetic.
 it("settles a managed candidate taking 25,431 ms across setup and reconciliation", async () => {
   const elapsedMs = 25_431;
   probes.root.mockImplementation(() => after(1_000, "/synthetic/root"));

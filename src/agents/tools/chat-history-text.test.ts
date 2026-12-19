@@ -8,15 +8,13 @@ describe("extractStoredAssistantText", () => {
       "tool calls",
       'Hello <invoke name="tool">payload</invoke></minimax:tool_call> [Tool Call: foo (ID: 1)] world',
       "Hello  world",
-      ["invoke", "Tool Call"],
     ],
     [
       "tool results",
       'Prefix\n<tool_result>{"output":"hidden"}</tool_result>\nSuffix',
       "Prefix\n\nSuffix",
-      ["tool_result"],
     ],
-    ["thinking", "Before <think>secret</think> after", "Before  after", []],
+    ["thinking", "Before <think>secret</think> after", "Before  after"],
     [
       "adjacent blocks",
       [
@@ -24,15 +22,11 @@ describe("extractStoredAssistantText", () => {
         { type: "text", text: "<think>secret</think>there" },
       ],
       "Hi there",
-      [],
     ],
-  ] as const)("sanitizes %s without adding separators", (_name, content, expected, hidden) => {
+  ] as const)("sanitizes %s without adding separators", (_name, content, expected) => {
     const text = extractStoredAssistantText({ role: "assistant", content });
     const result = typeof content === "string" ? text?.trim() : text;
     expect(result).toBe(expected);
-    for (const marker of hidden) {
-      expect(result).not.toContain(marker);
-    }
   });
 
   it.each([

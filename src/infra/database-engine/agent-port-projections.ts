@@ -20,7 +20,6 @@ import type { PortEndpoint } from "./port-types.js";
 
 const PORT_FTS_BATCH_MAX_BYTES = 256 * 1024;
 
-// Mirror jsonObjectFieldsForScan: validate before JSON enumeration and preserve exceptional raw text.
 const POSTGRES_TRANSCRIPT_NAVIGATION_SQL = [
   "CASE",
   "WHEN navigation_json IS NOT NULL THEN (navigation_json::jsonb -> 'navigation')::text",
@@ -36,23 +35,19 @@ const POSTGRES_TRANSCRIPT_NAVIGATION_SQL = [
 ].join(" ");
 
 export const AGENT_PORT_PROJECTION_TABLES = [
-  // Payload encoding and predicate materialization change across engines; absence keeps fallback exact.
   "session_transcript_active_event_facts",
   "session_transcript_fts_rows",
   "session_transcript_fts",
   "standing_intents_fts",
-  // Keep chunk vectors and their identity in the verified copy, even when the cache evicted them.
   ...MEMORY_INDEX_DERIVED_TABLES.filter(
     (table) =>
       table !== MEMORY_EMBEDDING_CACHE_TABLE &&
       table !== MEMORY_INDEX_META_TABLE &&
       table !== "memory_index_chunks",
   ),
-  // SQLite-only usage report rows; a SQLite destination rebuilds them from usage partitions.
   ...SESSION_USAGE_TABLES,
 ] as const;
 
-/** Navigation rows stay exact; hot search is rebuilt and active facts remain unknown. */
 export async function rebuildAgentPortProjections(target: PortEndpoint): Promise<void> {
   const sessions =
     target.engine === "sqlite"
@@ -157,7 +152,6 @@ export async function rebuildAgentPortProjections(target: PortEndpoint): Promise
       }
       flush();
     } else {
-      // The port runs over the network, so each bounded batch costs one round trip, not one per row.
       let batch: TranscriptIndexEntry[] = [];
       const flush = async () => {
         if (batch.length === 0) {
@@ -176,8 +170,6 @@ export async function rebuildAgentPortProjections(target: PortEndpoint): Promise
       await flush();
     }
   }
-  // The command invokes the selected memory owner after publishing and releasing port custody.
-  // The owner force-rebuilds from sources, reusing the preserved cache and compatible chunk vectors.
   const seed =
     "INSERT INTO memory_index_state (id, revision) VALUES (1, 0) ON CONFLICT (id) DO NOTHING";
   if (target.engine === "sqlite") {
