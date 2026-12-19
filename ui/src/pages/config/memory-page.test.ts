@@ -270,6 +270,7 @@ it.each(["overview", "memories", "failed-import"] as const)(
     let switched = false;
     let completed = false;
     const patches: unknown[] = [];
+    let holdStateRead: (() => Promise<unknown>) | undefined;
     const run = vi.fn((_input: { agentId: string }) => finished.promise);
     const settingsRequest: PageOptions["settingsRequest"] = async (method, params) => {
       if (method === "memory.knowledgeImport.check") {
@@ -283,6 +284,9 @@ it.each(["overview", "memories", "failed-import"] as const)(
           reason?: string;
           rollback?: boolean;
         };
+        if (p.operation === "read" && holdStateRead) {
+          return holdStateRead();
+        }
         if (p.operation === "prepare") {
           intent = { id: "switch-resume", agentId: p.agentId, baseHash: p.baseHash, restore: null };
         } else if (p.operation === "rollback" && intent && p.reason) {
@@ -412,6 +416,13 @@ it.each(["overview", "memories", "failed-import"] as const)(
       expect(patches).toHaveLength(1);
       reopened.element.routeData = memoryTabRoute("settings");
       await waitForSolid(() => expect(activeEngine(reopened.element)).toBe("knowledge"));
+      const pendingRead = deferred<unknown>();
+      let readStarted = false;
+      holdStateRead = () => {
+        readStarted = true;
+        return pendingRead.promise;
+      };
+      onTestFinished(() => pendingRead.resolve({ intent }));
       selectEngine(reopened.element, "memory-core");
       await waitForSolid(() => {
         expect(setPluginEnabled).toHaveBeenCalledWith(
@@ -428,7 +439,12 @@ it.each(["overview", "memories", "failed-import"] as const)(
       });
       expect(reopened.element.textContent).not.toContain("This engine is disabled");
       expect(reopened.context.runtimeConfig.state.configSnapshot?.hash).toBe("before");
+      await waitForSolid(() => expect(readStarted).toBe(true));
+      expect(intent).not.toBeNull();
+      expect(completed).toBe(false);
       reopened.element.remove();
+      holdStateRead = undefined;
+      pendingRead.resolve({ intent });
       const returned = open();
       await waitForSolid(() => expect(completed || patches.length > 1).toBe(true));
       expect(patches).toHaveLength(1);
