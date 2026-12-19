@@ -1,20 +1,29 @@
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
-import type { MemoryImportLearning } from "./memory-import-progress-contract.js";
+import {
+  MemoryImportProgressInput,
+  type MemoryImportLearning,
+} from "./memory-import-progress-contract.js";
 import {
   correctImportDates,
   dailyNoteClaims,
   reconcileImportDates,
   type PendingImportDates,
   type ResolvedImportLearning,
+  verifyMemoryImportSource,
 } from "./memory-import-sources.js";
+import { assertImportCurrent, type MemoryImportContext } from "./memory-import.js";
 import { publicationRequestId } from "./publication-request-id.js";
 import { RememberInput, REMEMBER_ATTRIBUTION_MAX_CHARS } from "./remember-contract.js";
 import { canonical } from "./storage-types.js";
 import type { StoreRuntime } from "./store-runtime.js";
 
+export type NotePassage = { start: number; end: number; offset: number; supported?: number[] };
+
 export type NotePublication = {
+  passages?: NotePassage[];
   learning: ResolvedImportLearning;
   accepted: number[];
   known: string[];
@@ -32,16 +41,42 @@ export async function prepareNotePublication(params: {
   learning: MemoryImportLearning;
   offset?: number;
   supported?: number[];
+  passages?: NotePassage[];
 }): Promise<NotePublication> {
-  const { runtime, access, path, sourceKey, sha256, dates, learning, offset, supported } = params;
-  const corrected = correctImportDates(dates, learning, supported);
-  const checked = dailyNoteClaims(path, corrected);
+  const { runtime, access, path, sourceKey, sha256, dates, learning, offset, supported, passages } =
+    params;
+  const parts = passages
+    ? learning.items.map((item, index) => {
+        const passage = passages[index]!;
+        return {
+          learning: { excerpt: learning.excerpt.slice(passage.start, passage.end), items: [item] },
+          ...passage,
+        };
+      })
+    : [{ learning, offset, supported }];
   const staged: NotePublication = {
-    learning: { excerpt: corrected.excerpt, items: corrected.items },
-    accepted: checked.items.map((item) => corrected.items.indexOf(item)),
-    known: corrected.alreadyKnown,
+    learning: { excerpt: learning.excerpt, items: [] },
+    accepted: [],
+    known: [],
     ...(offset !== undefined && { offset }),
+    ...(passages && { passages: [] }),
   };
+  const checked: ResolvedImportLearning = { excerpt: learning.excerpt, items: [] };
+  for (const part of parts) {
+    const corrected = correctImportDates(dates, part.learning, part.supported);
+    const accepted = dailyNoteClaims(path, corrected);
+    staged.known.push(...corrected.alreadyKnown);
+    for (const item of corrected.items) {
+      if (accepted.items.includes(item)) {
+        staged.accepted.push(staged.learning.items.length);
+        checked.items.push(item);
+      }
+      staged.learning.items.push(item);
+      if (staged.passages && "start" in part) {
+        staged.passages.push({ start: part.start, end: part.end, offset: part.offset });
+      }
+    }
+  }
   if (checked.items.length) {
     const publication = {
       excerpt: checked.excerpt,
@@ -96,21 +131,155 @@ export async function settleNotePublication(
   }
   const inserted =
     saved?.items.filter((item) => item.status === "inserted" && !settled.has(item.id)).length ?? 0;
-  await reconcileImportDates(
-    dates,
-    staged.learning,
-    staged.accepted.map((index) => staged.learning.items[index]!),
-    saved?.items ?? [],
-    settled,
-    async (query) => {
-      const found = await runtime.client.call("lookup", access, { query, kind: "page", limit: 10 });
-      return found.outcome === "found" ? found.hits[0]!.record.id : query;
-    },
-    staged.offset,
-  );
+  const resolveSubject = async (query: string) => {
+    const found = await runtime.client.call("lookup", access, { query, kind: "page", limit: 10 });
+    return found.outcome === "found" ? found.hits[0]!.record.id : query;
+  };
+  if (staged.passages) {
+    for (const [index, item] of staged.learning.items.entries()) {
+      const passage = staged.passages[index]!;
+      const resultIndex = staged.accepted.indexOf(index);
+      await reconcileImportDates(
+        dates,
+        { excerpt: staged.learning.excerpt.slice(passage.start, passage.end), items: [item] },
+        resultIndex < 0 ? [] : [item],
+        resultIndex < 0 ? [] : [saved!.items[resultIndex]!],
+        settled,
+        resolveSubject,
+        passage.offset,
+      );
+    }
+  } else {
+    await reconcileImportDates(
+      dates,
+      staged.learning,
+      staged.accepted.map((index) => staged.learning.items[index]!),
+      saved?.items ?? [],
+      settled,
+      resolveSubject,
+      staged.offset,
+    );
+  }
   dates.settledClaims = [...settled];
   return {
     saved: inserted,
     alreadyKnown: (saved?.items.length ?? 0) - inserted + staged.known.length,
   };
+}
+
+export async function recoverNotePublications(
+  context: MemoryImportContext,
+  sourcePath: string,
+  sourceKey: string,
+  dates: PendingImportDates,
+) {
+  const { api, runtime, access, tool } = context;
+  const originals: NotePublication[] = [];
+  const unresolved = new Set(dates.settledClaims);
+  const counts = { saved: 0, alreadyKnown: 0 };
+  let before: number | undefined;
+  do {
+    assertImportCurrent(context);
+    const page = await runtime.client.call("noteImportPublications", access, {
+      path: sourcePath,
+      sourceHash: dates.sourceHash,
+      before,
+    });
+    for (const publication of page.publications) {
+      let input = publication.input;
+      let staged: NotePublication | undefined;
+      if (!input && publication.activity) {
+        const activity = publication.activity;
+        let cursor: string | undefined;
+        for (let page = 0; page < 4; page++) {
+          assertImportCurrent(context);
+          const history = await api.runtime.gateway.request<unknown>("chat.history", {
+            sessionKey: activity.sessionKey,
+            sessionId: activity.sessionId,
+            limit: 200,
+            maxBytes: 256 * 1024,
+            maxChars: 64 * 1024,
+            cursor,
+          });
+          assertImportCurrent(context);
+          if (
+            !isRecord(history) ||
+            history.sessionId !== activity.sessionId ||
+            !Array.isArray(history.messages)
+          )
+            break;
+          const calls = history.messages.flatMap((message) =>
+            isRecord(message) && message.role === "assistant" && Array.isArray(message.content)
+              ? message.content.filter(
+                  (part) =>
+                    isRecord(part) &&
+                    part.type === "toolCall" &&
+                    part.id === activity.toolCallId &&
+                    part.name === "knowledge_memory_import_progress",
+                )
+              : [],
+          );
+          if (calls.length === 1) {
+            const call = calls[0];
+            const args: unknown = isRecord(call) ? call.arguments : undefined;
+            if (
+              Check(MemoryImportProgressInput, args) &&
+              (args.operation === "save" || args.operation === "complete") &&
+              args.file.path === sourcePath &&
+              (!args.file.sha256 || args.file.sha256 === dates.sourceHash) &&
+              args.result &&
+              "items" in args.result
+            ) {
+              const candidate = await prepareNotePublication({
+                runtime,
+                access,
+                path: sourcePath,
+                sourceKey,
+                sha256: dates.sourceHash,
+                dates,
+                learning: args.result,
+              });
+              if (candidate.input?.requestId === publication.requestId) {
+                const checked = await runtime.client.call("noteImportPublications", access, {
+                  path: sourcePath,
+                  sourceHash: dates.sourceHash,
+                  original: candidate.input,
+                });
+                input = checked.publications[0]?.input;
+                if (input) staged = candidate;
+              }
+            }
+            break;
+          }
+          if (typeof history.olderCursor !== "string" || history.olderCursor === cursor) break;
+          cursor = history.olderCursor;
+        }
+      }
+      if (!input) continue;
+      staged ??= {
+        input,
+        learning: { excerpt: input.excerpt, items: input.items },
+        accepted: input.items.map((_, index) => index),
+        known: [],
+      };
+      const result = await settleNotePublication(runtime, access, dates, staged);
+      counts.saved += result.saved;
+      counts.alreadyKnown += result.alreadyKnown;
+      for (const id of publication.ids) unresolved.delete(id);
+      const source = await verifyMemoryImportSource(
+        tool,
+        { path: sourcePath, sha256: dates.sourceHash },
+        input.excerpt,
+        access.signal,
+      );
+      if (source.offset === undefined)
+        throw new Error(
+          "The original import passage cannot be located; its publication was recovered but file coverage remains pending.",
+        );
+      staged.offset = source.offset;
+      originals.push(staged);
+    }
+    before = page.nextBefore;
+  } while (before !== undefined);
+  return { originals, unresolved: unresolved.size > 0, ...counts };
 }

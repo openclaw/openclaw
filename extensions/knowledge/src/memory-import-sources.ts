@@ -656,6 +656,7 @@ type ImportFileResult = {
   sha256?: string;
   offset?: number;
   supported?: number[];
+  prefixHash?: string;
   page?: { text: string; nextOffset: number; size: number };
 };
 
@@ -680,6 +681,7 @@ export async function resolveMemoryImportFile(
   excerpt?: string,
   evidence: readonly ImportSourceSpan[] = [],
   page?: ImportFilePage,
+  prefixEnd?: number,
 ): Promise<ImportFileResult | undefined> {
   const workspace = memoryImportWorkspaceDir(tool);
   if (tool.sandbox) {
@@ -699,6 +701,10 @@ done
 [ -e "$1" ] || exit 3
 [ -f "$1" ] || exit 1
 sha256sum < "$1"
+if [ -n "$6" ]; then
+  [ "$(wc -c < "$1")" -ge "$6" ] || exit 1
+  head -c "$6" "$1" | sha256sum
+fi
 if [ "$2" = page ]; then
   wc -c < "$1"
   dd if="$1" bs=1 skip="$4" count="$5" 2>/dev/null | base64
@@ -729,6 +735,7 @@ fi
         evidence.map(({ number, span }) => [number, ...span].join(",")).join(";"),
         String(page?.offset ?? 0),
         String(page?.maxBytes ?? 0),
+        prefixEnd === undefined ? "" : String(prefixEnd),
       ],
       input: excerpt,
       signal,
@@ -741,11 +748,15 @@ fi
         `Could not verify the selected source or excerpt in the sandbox: ${file.path}`,
       );
     }
+    const lines = result.stdout.trim().split(/\r?\n/u);
+    const sum = lines.shift();
+    const prefixHash = prefixEnd === undefined ? undefined : lines.shift()?.split(/\s+/, 1)[0];
     if (page) {
-      const [sum, size, ...encoded] = result.stdout.trim().split(/\r?\n/u);
+      const [size, ...encoded] = lines;
       return {
         path: file.path,
         sha256: sum?.split(/\s+/, 1)[0],
+        prefixHash,
         page: decodeImportPage(
           Buffer.from(encoded.join(""), "base64"),
           page.offset,
@@ -754,10 +765,11 @@ fi
         ),
       };
     }
-    const [sum, offset, ...supported] = result.stdout.trim().split(/\r?\n/u);
+    const [offset, ...supported] = lines;
     return {
       path: file.path,
       sha256: sum?.split(/\s+/, 1)[0],
+      prefixHash,
       ...(offset && { offset: Number(offset) }),
       ...(excerpt !== undefined && { supported: supported.map(Number) }),
     };
@@ -807,6 +819,7 @@ fi
   }
   const pages: Buffer[] = [];
   const hash = createHash("sha256");
+  const prefix = prefixEnd === undefined ? undefined : createHash("sha256");
   const needle = excerpt === undefined ? undefined : Buffer.from(excerpt);
   let tail: Buffer = Buffer.alloc(0);
   let offset: number | undefined;
@@ -814,6 +827,7 @@ fi
   const supported = new Set<number>();
   for await (const bytes of input) {
     hash.update(bytes);
+    if (prefix && size < prefixEnd!) prefix.update(bytes.subarray(0, prefixEnd! - size));
     if (page && size < page.offset + page.maxBytes && size + bytes.length > page.offset) {
       pages.push(
         bytes.subarray(
@@ -841,6 +855,9 @@ fi
     }
     size += bytes.length;
   }
+  if (prefixEnd !== undefined && size < prefixEnd) {
+    throw new Error("The selected memory source changed before its covered prefix.");
+  }
   if (needle && offset === undefined) {
     throw new Error(
       `The excerpt does not occur in ${file.path}. Read that source and quote its own text.`,
@@ -849,6 +866,7 @@ fi
   return {
     path: file.path,
     sha256: hash.digest("hex"),
+    ...(prefix && { prefixHash: prefix.digest("hex") }),
     ...(page && { page: decodeImportPage(Buffer.concat(pages), page.offset, size, page.maxBytes) }),
     ...(needle && { offset, supported: [...supported] }),
   };
@@ -860,6 +878,7 @@ export async function verifyMemoryImportSource(
   excerpt: string | undefined,
   signal?: AbortSignal,
   evidence?: readonly ImportSourceSpan[],
+  prefixEnd?: number,
 ) {
   if (
     excerpt !== undefined &&
@@ -881,9 +900,22 @@ export async function verifyMemoryImportSource(
         "This workspace cannot verify the source bytes. Use save without a hash to retain the facts without a checkpoint, or quote the complete file matching its observed hash.",
       );
     }
-    return { sha256: file.sha256, offset: file.sha256 ? 0 : undefined, supported: undefined };
+    return {
+      sha256: file.sha256,
+      offset: file.sha256 ? 0 : undefined,
+      supported: undefined,
+      prefixHash: undefined,
+    };
   }
-  const found = await resolveMemoryImportFile(file, tool, signal, excerpt, evidence);
+  const found = await resolveMemoryImportFile(
+    file,
+    tool,
+    signal,
+    excerpt,
+    evidence,
+    undefined,
+    prefixEnd,
+  );
   if (!found) {
     throw new Error(`The selected file no longer exists: ${file.path}`);
   }

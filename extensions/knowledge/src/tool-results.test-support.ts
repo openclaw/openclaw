@@ -108,12 +108,20 @@ export function createToolResultsFixture() {
         reason: "Resolve the opening date.",
         replacement: { kind: "claim", ...sourcedEvent, ...replacement },
       });
-    const seedRemember = (input: RememberInput, interruptAfterAccept = false) =>
+    const seedRemember = (
+      input: RememberInput,
+      interruptAfterAccept = false,
+      activity?: import("./session-activity.js").ActivityOrigin,
+    ) =>
       new KnowledgeStorage(f.config, undefined, (stage) => {
         if (interruptAfterAccept && stage === "after-accept") {
           throw new Error("interrupted after acceptance");
         }
-      }).remember(input, accessFor(toolContext(f.api), true), "agent");
+      }).remember(
+        input,
+        { ...accessFor(toolContext(f.api), true), ...(activity && { activity }) },
+        "agent",
+      );
     const registeredTools = () =>
       [...factories.values()].flatMap((factory) => factory(context) ?? []);
     return {

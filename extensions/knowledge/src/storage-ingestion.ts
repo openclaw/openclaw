@@ -12,7 +12,7 @@ import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
 import type { AttachOutput } from "./attachment-contract.js";
 import { AttachmentReplayMismatch, verifyRetainedChunk } from "./attachments.js";
-import { isOccurrencePeriod } from "./claim-occurrence.js";
+import { isOccurrencePeriod, recordOccurrence } from "./claim-occurrence.js";
 import { contradictsCitedPassage } from "./claim-polarity.js";
 import { BatchInput, batchInputErrors } from "./ingestion-contract.js";
 import { referenceIds } from "./merge.js";
@@ -25,7 +25,7 @@ import {
   type WriteKind,
 } from "./mutation-contract.js";
 import { PublicationFiles } from "./publication-files.js";
-import { memoryVersion } from "./publication-request-id.js";
+import { memoryVersion, publicationRequestId } from "./publication-request-id.js";
 import {
   RelinkInput,
   RELINK_EXAMPLES_MAX,
@@ -36,6 +36,7 @@ import { planRelink, relinkRequestId, unlinkedClaims } from "./relink.js";
 import {
   RememberInput,
   REMEMBER_EXCERPT_MAX_BYTES,
+  REMEMBER_ATTRIBUTION_MAX_CHARS,
   NOTHING_SAVED,
   UNVERIFIED_USER_EXCERPT,
   type RememberOutput,
@@ -618,6 +619,146 @@ export class StorageIngestion extends StorageLifecycle {
         artifacts,
         requiredDescriptors,
         additional: parts.slice(1).map((p) => ({ before: p.previous, after: p.record })),
+      };
+    });
+  }
+  noteImportPublications(
+    access: VaultAccess,
+    input: {
+      path: string;
+      sourceHash?: string;
+      before?: number;
+      original?: RememberInput;
+    },
+  ) {
+    this.history(access, { limit: 1 });
+    const scope = scopeKey(access.scope);
+    const sourceKey = JSON.stringify([this.config.vaultId, access.agentId, scope, input.path]);
+    const attribution = Check(RememberInput.properties.attribution, input.path)
+      ? input.path
+      : `${truncateUtf16Safe(input.path, REMEMBER_ATTRIBUTION_MAX_CHARS - 1)}…`;
+    return this.store.withDatabase((db) => {
+      let query = getNodeSqliteKysely<StorageTables>(db)
+        .selectFrom("mutations")
+        .select(["rowid", "request", "intent", "plan", "receipt"])
+        .where("scope", "=", scope)
+        .where((eb) =>
+          eb(
+            eb.fn<string | null>("json_extract", [
+              eb.ref("plan"),
+              eb.val("$.record.metadata.attribution"),
+            ]),
+            "=",
+            attribution,
+          ),
+        );
+      if (input.before !== undefined) query = query.where("rowid", "<", input.before);
+      if (input.original?.requestId) query = query.where("request", "=", input.original.requestId);
+      const rows = executeSqliteQuerySync(db, query.orderBy("rowid", "desc").limit(20)).rows;
+      const publications: {
+        requestId: string;
+        input?: RememberInput;
+        activity?: Plan["activity"];
+        ids: string[];
+      }[] = [];
+      for (const row of rows) {
+        const plan: Plan | DuplicateRememberPlan | { bulk: true } = JSON.parse(row.plan);
+        if (
+          "bulk" in plan ||
+          "duplicateOnly" in plan ||
+          !plan.rememberPlan ||
+          plan.scope !== scope ||
+          plan.actor !== "agent" ||
+          plan.agentId !== access.agentId ||
+          plan.conversationWindow
+        )
+          continue;
+        const records = plan.records ?? [plan.record];
+        if (
+          !records.length ||
+          records.some(
+            (record) =>
+              record.metadata.kind !== "claim" || record.metadata.attribution !== attribution,
+          )
+        )
+          continue;
+        const receipt: Receipt = JSON.parse(row.receipt);
+        const verified = (value: RememberInput) => {
+          if (
+            !Check(RememberInput, value) ||
+            value.requestId !== row.request ||
+            value.attribution !== attribution
+          )
+            return false;
+          const publication = { excerpt: value.excerpt, items: value.items };
+          if (
+            ![input.sourceHash, undefined].some(
+              (hash) =>
+                publicationRequestId(canonical(["memory-import", sourceKey, hash, publication])) ===
+                row.request,
+            )
+          )
+            return false;
+          const intent = digest(canonical({ operation: "remember", input: value }));
+          return row.intent === intent || row.intent === "remember:" + intent;
+        };
+        let original = input.original;
+        if (!original) {
+          const evidence = records[0]!.metadata.evidence?.find(
+            (item) => item.path === `artifacts/${row.request}/excerpt.txt`,
+          );
+          if (evidence) {
+            const sourcePath = `${scope}/${evidence.path}`;
+            const excerpt =
+              plan.changes.find((change) => change.path === sourcePath)?.after ??
+              new PublicationFiles(this.config.root).read(sourcePath);
+            if (
+              excerpt !== null &&
+              excerpt !== undefined &&
+              Buffer.byteLength(excerpt) <= REMEMBER_EXCERPT_MAX_BYTES &&
+              digest(excerpt) === evidence.sha256
+            ) {
+              const items = plan.rememberPlan.flatMap((decision, index) => {
+                const id = receipt.items?.find((item) => item.key === `i${index}`)?.id;
+                const record = records.find((record) => record.id === id);
+                if (!record || decision.duplicateOf || decision.sameAs !== undefined) return [];
+                const metadata = record.metadata;
+                return [
+                  {
+                    kind: metadata.claim_kind!,
+                    text: record.body,
+                    ...(metadata.subject_hint && { about: metadata.subject_hint }),
+                    ...(metadata.assertion_origin !== "source" &&
+                      metadata.assertion_origin && { origin: metadata.assertion_origin }),
+                    ...(recordOccurrence(metadata) && { occurred_at: recordOccurrence(metadata) }),
+                    ...(metadata.due_at && { due_at: metadata.due_at }),
+                    ...(metadata.valid_from && { valid_from: metadata.valid_from }),
+                    ...(metadata.expires_at && { expires_at: metadata.expires_at }),
+                  },
+                ];
+              });
+              const proposed = { requestId: row.request, attribution, excerpt, items };
+              if (items.length === plan.rememberPlan.length && Check(RememberInput, proposed))
+                original = proposed;
+            }
+          }
+        }
+        publications.push({
+          requestId: row.request,
+          ...(original && verified(original) && { input: original }),
+          ...(plan.activity && { activity: plan.activity }),
+          ids: [
+            ...new Set([
+              ...records.map((record) => record.id),
+              ...plan.rememberPlan.flatMap((item) => (item.duplicateOf ? [item.duplicateOf] : [])),
+            ]),
+          ],
+        });
+      }
+      access.assertCurrent();
+      return {
+        publications,
+        nextBefore: rows.length === 20 && !input.original ? rows.at(-1)!.rowid : undefined,
       };
     });
   }
