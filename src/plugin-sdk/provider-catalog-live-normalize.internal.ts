@@ -163,6 +163,9 @@ export function readLiveModelChatCapability(row: unknown): boolean | undefined {
   if (!record) {
     return undefined;
   }
+  if (asOptionalRecord(record.inference)?.chat === false) {
+    return false;
+  }
   const nestedRecords = [
     asOptionalRecord(record.capabilities),
     asOptionalRecord(record.architecture),
@@ -347,10 +350,7 @@ export function selectLiveCatalogRows(
     const next: LiveCatalogCandidate = {
       source,
       id,
-      chat:
-        asOptionalRecord(model.inference)?.chat === false
-          ? false
-          : readLiveModelChatCapability(model),
+      chat: readLiveModelChatCapability(model),
       servingTokens: asPositiveSafeInteger(model.max_model_len),
     };
     const previous = selected.get(id);
@@ -472,10 +472,7 @@ function buildOpenAICompatibleLiveModel(
   const architecture = asOptionalRecord(record.architecture);
   const modelInfo = asOptionalRecord(record.model_info);
   const parameterCount = readLiveModelCatalogPositiveSafeIntegerField(record, "parameterCount");
-  const advertisedChatCapability =
-    metadataPolicy === "account" && asOptionalRecord(record.inference)?.chat === false
-      ? false
-      : readLiveModelChatCapability(record);
+  const advertisedChatCapability = readLiveModelChatCapability(record);
   const exact = fallback.models.find((model) => model.id === id);
   if (metadataPolicy === "configured" && exact && !modelTransportRoutesMatch(fallback, exact)) {
     return exact;
