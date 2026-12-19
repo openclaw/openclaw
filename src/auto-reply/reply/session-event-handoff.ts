@@ -21,6 +21,7 @@ import { resolveCronCreatorActor } from "../../cron/creator-actor.js";
 import { resolveCronAuthRecovery } from "../../cron/run-auth-recovery.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
 import { hasInternalHookListeners } from "../../hooks/internal-hooks.js";
+import { setExecRequestOwnersUnansweredUserReply } from "../../infra/exec-request-context.js";
 import { isOperatorAuthorityUnavailable } from "../../infra/operator-authority-error.js";
 import type { SourceDeliveryOutcome } from "../../infra/outbound/source-delivery-plan.types.js";
 import {
@@ -572,6 +573,7 @@ export function enqueueSessionEventForHost(
     assertCurrent,
     assertEffectCurrent,
     sourceReplyDelivered: () => sourceDeliveryOutcome?.satisfiesSourceDelivery === true,
+    onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
   const deliver = delivery.deliver;
   signal.addEventListener("abort", onAbort, { once: true });
@@ -903,6 +905,9 @@ export function enqueueSessionEventForHost(
               });
             }
             delivery.delivered ||= sourceDeliveryOutcome?.satisfiesSourceDelivery === true;
+            if (delivery.delivered) {
+              setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false);
+            }
           },
         },
         onQueuedFollowupReplyBatch: async (batch) => {

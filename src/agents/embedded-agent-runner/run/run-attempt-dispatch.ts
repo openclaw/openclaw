@@ -695,6 +695,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     cleanupBundleMcpOnRunEnd: params.cleanupBundleMcpOnRunEnd,
     oneShotCliRun: params.oneShotCliRun,
     disableMessageTool: params.disableMessageTool,
+    progressCardVisibleInChat: params.progressCardVisibleInChat,
     swarmCollector: params.swarmCollector,
     swarmOutputSchema: params.swarmOutputSchema,
     codeModeOverride: params.codeModeOverride,

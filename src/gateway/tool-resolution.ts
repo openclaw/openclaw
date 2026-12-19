@@ -450,6 +450,8 @@ export async function resolveGatewayScopedTools(
     agentDir: params.agentDir,
     authProfileStore: params.authProfileStore,
     pinnedWidgetAuthoring: surface === "loopback" ? params.pinnedWidgetAuthoring : undefined,
+    progressCardVisibleInChat:
+      surface === "loopback" ? params.progressCardVisibleInChat : undefined,
     sandboxed,
     pluginToolSandbox:
       params.memoryImportRead && sandbox

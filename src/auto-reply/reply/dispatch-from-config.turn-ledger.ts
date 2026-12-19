@@ -60,7 +60,10 @@ export async function requireQueuedReplyDelivery(params: {
   }
 }
 
-export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
+export function createReplyTurnLedger(
+  dispatcher: ReplyDispatcher,
+  options?: { onTerminalDelivered?: () => void },
+) {
   const outcomes = new Set<ReplyDispatchDeliveryOutcome>();
   let pendingDelivery = false;
   let observedPartial = false;
@@ -86,6 +89,7 @@ export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
     }
     if (outcome === "delivered" && !pending) {
       terminalDelivery = "delivered";
+      options?.onTerminalDelivered?.();
     } else if (
       terminalDelivery !== "delivered" &&
       (pending || outcome === "failed-deliver" || outcome === "recovery-owned")
