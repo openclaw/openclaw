@@ -10,6 +10,7 @@ export async function attachLauncher(params: {
   selected?: string;
   convertService?: boolean;
   serviceRuntime?: string;
+  preferPatchedNode?: boolean;
   env: NodeJS.ProcessEnv;
   warn?: (message: string) => void;
 }): Promise<{ launcher: string; previous: string }> {
@@ -21,7 +22,14 @@ export async function attachLauncher(params: {
   }
   const releases = path.join(await fs.realpath(prefix), "releases") + path.sep;
   if (params.convertService !== false && !runningRoot.startsWith(releases)) {
-    await stageReleaseService({ runningRoot, launcher, runtime: params.serviceRuntime, env, warn });
+    await stageReleaseService({
+      runningRoot,
+      launcher,
+      runtime: params.serviceRuntime,
+      preferPatchedNode: params.preferPatchedNode,
+      env,
+      warn,
+    });
   }
   await markForwarding(runningRoot, launcher, prefix);
   return { launcher, previous: params.selected ?? (await fs.readlink(slot)) };
