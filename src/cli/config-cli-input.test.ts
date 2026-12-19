@@ -125,6 +125,26 @@ describe("exec provider config inputs", () => {
   });
 });
 
+it("rejects incompatible --provider-* options per source", () => {
+  const cmd = path.resolve("bin");
+  const base = { env: {}, file: { providerPath: "/s" }, exec: { providerCommand: cmd }, store: {} };
+  const check = (src: keyof typeof base, extra: Record<string, unknown>, allowed = false) => {
+    const opts = { providerSource: src, ...base[src], ...extra };
+    const fn = () => buildConfigSetOperations({ path: "secrets.providers.demo", opts });
+    const list = Object.keys(extra).map((k) => k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`));
+    const end = `${list.length === 1 ? "is" : "are"} not supported with --provider-source ${src}\\.`;
+    const pattern = new RegExp(`^--${list.join(", --")} ${end}$`);
+    return allowed ? expect(fn()[0]?.value).toEqual({ source: src }) : expect(fn).toThrow(pattern);
+  };
+  check("env", { providerPassEnv: ["K"], providerTrustedDir: [cmd] });
+  check("file", { providerNoOutputTimeoutMs: "2", providerMaxOutputBytes: "4" });
+  check("file", { providerJsonOnly: true, providerEnv: ["=SYNTHETIC_SECRET"] });
+  check("exec", { providerAllowlist: [""], providerPath: "", providerMode: "json" });
+  check("exec", { providerMaxBytes: "4" });
+  check("store", { providerTimeoutMs: "5", providerCommand: cmd, providerArg: ["a"] });
+  check("store", { providerAllowlist: [], providerJsonOnly: false }, true);
+});
+
 it.each([
   ["channels.discord.guilds", ["channels", "discord", "guilds"]],
   ['models.providers["local.service"].modals', ["models", "providers", "local.service", "modals"]],
