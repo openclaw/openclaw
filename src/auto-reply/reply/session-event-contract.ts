@@ -22,6 +22,7 @@ import type {
   CronRunTelemetry,
   CronStoredJob,
 } from "../../cron/types.js";
+import type { ChannelRequesterFacts } from "../../gateway/operator-run-recovery-source.codec.js";
 import type { AgentEventPayload } from "../../infra/agent-events.js";
 import type { ExecRequestOwner } from "../../infra/exec-request-context.js";
 import type {
@@ -130,6 +131,8 @@ export type SessionEventOptions = {
   groupParentId?: string;
   groupChannel?: string;
   restartReplyToId?: string;
+  /** What the resumed turn's requester said beyond its sender id, restored with that sender. */
+  restartRequesterFacts?: ChannelRequesterFacts;
   restartProgress?: {
     startTyping?: (
       params: RestartProgressTarget & { agentId: string; runId: string },
