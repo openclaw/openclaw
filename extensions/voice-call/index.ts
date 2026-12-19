@@ -372,6 +372,8 @@ export default definePluginEntry({
       VOICE_CALL_WRITE_METHOD_SCOPE,
     );
 
+    const VOICE_CALL_TOOL_ACTIONS =
+      "initiate_call, steer_call, continue_call, speak_to_user, send_dtmf, end_call, get_status";
     api.registerTool((toolContext) => {
       const activeCallBinding = asOptionalRecord(toolContext.toolBindings?.voice_call);
       const boundRuntimeRegistration =
@@ -453,7 +455,10 @@ export default definePluginEntry({
               ...initiateParams,
               sessionCreation: await resolveCreation({ requesterSessionKey, agentId }),
             });
-            if (typeof rawParams.action === "string") {
+            if ("action" in rawParams) {
+              if (typeof rawParams.action !== "string") {
+                throw new VoiceCallCommandInputError("action must be a string");
+              }
               switch (rawParams.action) {
                 case "initiate_call": {
                   const message = initiateParams.message;
@@ -525,6 +530,10 @@ export default definePluginEntry({
                   }
                   return json(await commands.status(callId));
                 }
+                default:
+                  throw new VoiceCallCommandInputError(
+                    `Unknown action: ${JSON.stringify(rawParams.action)}. Valid actions: ${VOICE_CALL_TOOL_ACTIONS}`,
+                  );
               }
             }
 
@@ -535,6 +544,12 @@ export default definePluginEntry({
                 throw new Error("sid required for status");
               }
               return json(await commands.status(sid));
+            }
+
+            if (rawParams.mode !== "call" && !initiateParams.to) {
+              throw new VoiceCallCommandInputError(
+                `action required. Valid actions: ${VOICE_CALL_TOOL_ACTIONS}`,
+              );
             }
 
             return json(await commands.initiate(await placeCall(), "to required for call"));

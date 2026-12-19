@@ -541,6 +541,78 @@ it.each([true, false])("tool get_status uses persisted fallback (found=%s)", asy
   );
 });
 
+it("rejects unknown tool actions without placing a call", async () => {
+  const tool = await activeTool();
+  const result = await tool.execute("id", { action: "hang_up", message: "Hello" });
+  expect(result.details.error).toContain("hang_up");
+  for (const action of [
+    "initiate_call",
+    "steer_call",
+    "continue_call",
+    "speak_to_user",
+    "send_dtmf",
+    "end_call",
+    "get_status",
+  ]) {
+    expect(result.details.error).toContain(action);
+  }
+  expect(runtimeStub.manager["initiateCall"]).not.toHaveBeenCalled();
+});
+
+it.each([42, null, {}, "", undefined, "toString"])(
+  "rejects invalid tool action %j without placing a call",
+  async (action) => {
+    const tool = await activeTool();
+    const result = await tool.execute("id", { action, message: "Hello" });
+    expect(result.details.error).toContain("action");
+    expect(result.details.error).not.toContain("+15550001234");
+    expect(runtimeStub.manager["initiateCall"]).not.toHaveBeenCalled();
+  },
+);
+
+it("requires a tool action when neither mode nor to is supplied", async () => {
+  const tool = await activeTool();
+  const result = await tool.execute("id", { message: "Hello" });
+  expect(result.details.error).toBe(
+    "action required. Valid actions: initiate_call, steer_call, continue_call, speak_to_user, send_dtmf, end_call, get_status",
+  );
+  expect(runtimeStub.manager["initiateCall"]).not.toHaveBeenCalled();
+});
+
+it.each([
+  [
+    "unknown action with legacy call opt-in",
+    { action: "hangup", mode: "call", to: "+15550001234" },
+  ],
+  ["unsupported mode without a recipient", { mode: "conversation" }],
+  ["whitespace recipient without a mode", { to: "   " }],
+])("rejects %s without placing a call", async (_name, params) => {
+  const tool = await activeTool();
+  const result = await tool.execute("id", { ...params, message: "Hello" });
+  expect(result.details.error).toContain("action");
+  expect(result.details.error).not.toContain("+15550001234");
+  expect(runtimeStub.manager["initiateCall"]).not.toHaveBeenCalled();
+});
+
+it("legacy tool call mode explicitly opts into the configured number", async () => {
+  const tool = await activeTool();
+  const result = await tool.execute("id", { mode: "call" });
+  expect(result.details).toMatchObject({ initiated: true, callId: "call-1" });
+  expect(runtimeStub.manager["initiateCall"]).toHaveBeenCalledWith(
+    "+15550001234",
+    undefined,
+    expect.any(Object),
+  );
+});
+
+it("legacy tool status returns the requested call without placing a call", async () => {
+  const tool = await activeTool();
+  const result = await tool.execute("id", { mode: "status", sid: "call-1" });
+  expect(result.details).toMatchObject({ found: true, call: { callId: "call-1" } });
+  expect(runtimeStub.manager["getCallFromMemoryOrStore"]).toHaveBeenCalledWith("call-1");
+  expect(runtimeStub.manager["initiateCall"]).not.toHaveBeenCalled();
+});
+
 it("legacy tool status without sid returns error payload", async () => {
   const tool = await activeTool();
   const result = await tool.execute("id", { mode: "status" });
