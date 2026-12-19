@@ -105,7 +105,9 @@ no linked page and no source page. It runs weekly (Sundays at 3:45 AM) by
 default, or nightly at 3:45 AM, after the 3:30 AM maintenance pass; nightly
 costs more. It reviews pages even when no claims need linking. When an
 administrator connects to the Control UI, Knowledge schedules it for the
-default agent; the first run waits for Sunday. To run it sooner or set it up
+default agent; the first run waits for Sunday. Automatic scheduling needs
+OpenClaw 2026.12.18-beta.1 or a later build. On 2026.12.15, turn on
+**Knowledge Consolidation** from the Scribes tab. To run it sooner or set it up
 for another agent, open the Scribes tab. Each run receives the
 [example run message](/plugins/knowledge/scribes#example-run-message). If the
 scribe's session is reset or removed, start the scribe again. It doesn't

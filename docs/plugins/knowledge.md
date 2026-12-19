@@ -36,8 +36,9 @@ structured vault that your agent reads, updates, and cites automatically:
 - **Scribes for ongoing capture:** Start built-in [Scribes](/plugins/knowledge/scribes)
   from the **Scribes** tab to learn from conversations, ingest Granola meetings
   or Slack channels, or import existing `memory-core` notes and historical `DREAMS.md` files.
-  Knowledge schedules weekly consolidation for the default agent when an
-  administrator connects to the Control UI.
+  On 2026.12.18-beta.1 and later builds, Knowledge schedules weekly consolidation
+  for the default agent when an administrator connects to the Control UI. On
+  2026.12.15, turn on **Knowledge Consolidation** from the **Scribes** tab.
 - **Automatic recall and optional recall gate:** Agents get a compact standing
   index of active pages and recent unfiled claims, can inject owner-approved
   summaries (`knowledge_recall`), and can optionally enable a Decision-model
