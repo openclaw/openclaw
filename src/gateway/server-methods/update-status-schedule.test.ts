@@ -428,6 +428,31 @@ it("serves a cached host install to capable clients and rediscovers it on refres
   expect(registry).not.toHaveBeenCalled();
 });
 
+it("rediscovers an initialized host install on a default-channel refresh", async () => {
+  const owner = {
+    schemaVersion: 1,
+    owner: "immutable-deployer",
+    displayName: "Immutable deployer",
+    updateHint: "Run openclaw update adopt-immutable.",
+  } as const;
+  install.mockResolvedValue(installAt("host", baseImmutable.currentPath, { installOwner: owner }));
+  await lifecycle.initialize();
+  const before = await requestStatus(() => ({}), {}, undefined, ["update-host-install"]);
+  expect(before.mock.calls[0]?.[1].schedule.install).toEqual({ kind: "host", owner });
+
+  install.mockResolvedValue(immutableInstall(baseImmutable));
+  const adopted = await requestStatus(() => ({}), { refreshCheckout: true }, undefined, [
+    "update-host-install",
+  ]);
+
+  expect(adopted.mock.calls[0]?.[1].schedule.install).toEqual({
+    kind: "immutable",
+    immutable: baseImmutable,
+  });
+  expect(install).toHaveBeenLastCalledWith(true, expect.any(AbortSignal));
+  expect(registry).not.toHaveBeenCalled();
+});
+
 it("preserves host-managed policy when authored automatic updates are enabled", async () => {
   install.mockResolvedValue(
     installAt("host", "/opt/OpenClaw.app/openclaw", { installOwner: createMacosAppInstallOwner() }),

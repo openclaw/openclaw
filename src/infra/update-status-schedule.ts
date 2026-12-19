@@ -118,7 +118,7 @@ export function refreshGatewayUpdateStatus(getConfig: () => OpenClawConfig): Pro
           });
           return;
         }
-        if (status.installKind !== "immutable") {
+        if (status.installKind !== "immutable" && status.installKind !== "host") {
           return;
         }
       }
