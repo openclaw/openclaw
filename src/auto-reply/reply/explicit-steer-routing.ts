@@ -1,4 +1,3 @@
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import {
   resolveExplicitSessionStorePathForScope,
@@ -13,8 +12,9 @@ import { captureSessionTarget } from "../../sessions/session-controller.target.j
 import {
   isAuthorizedTextSlashCommandTurn,
   isNativeCommandTurn,
-  resolveCommandTurnContext,
+  type CommandTurnContext,
 } from "../command-turn-context.js";
+import { resolveDetectedCommandTurnContext } from "../command-turn-detection.js";
 import type { MsgContext } from "../templating.js";
 import { resolveCommandSourceSessionKey } from "./command-source-session-key.js";
 
@@ -33,23 +33,18 @@ function listSteerCandidateSessionKeys(targetSessionKey: string): string[] {
     : [targetSessionKey];
 }
 
-function readExplicitSteerMessage(ctx: MsgContext, commandBody?: string): string | null {
-  const commandTurn = resolveCommandTurnContext(ctx);
+function readExplicitSteerMessage(
+  commandTurn: CommandTurnContext,
+  commandBody = commandTurn.body,
+): string | null {
   if (!isNativeCommandTurn(commandTurn) && !isAuthorizedTextSlashCommandTurn(commandTurn)) {
     return null;
   }
-  return parseSteerMessage(
-    commandBody ??
-      commandTurn.body ??
-      normalizeOptionalString(ctx.CommandBody) ??
-      normalizeOptionalString(ctx.BodyForCommands) ??
-      normalizeOptionalString(ctx.Body) ??
-      "",
-  );
+  return parseSteerMessage(commandBody ?? "");
 }
 
-export function isExplicitSteerCommandTurn(ctx: MsgContext): boolean {
-  return readExplicitSteerMessage(ctx) !== null;
+export function isExplicitSteerCommandTurn(commandTurn: CommandTurnContext): boolean {
+  return readExplicitSteerMessage(commandTurn) !== null;
 }
 
 export function resolveActiveExplicitSteerSessionKey(params: {
@@ -58,7 +53,10 @@ export function resolveActiveExplicitSteerSessionKey(params: {
   sessionKey?: string;
   commandBody?: string;
 }): string | undefined {
-  const message = readExplicitSteerMessage(params.ctx, params.commandBody);
+  const message = readExplicitSteerMessage(
+    resolveDetectedCommandTurnContext(params.ctx, params.cfg),
+    params.commandBody,
+  );
   if (!message) {
     return undefined;
   }
