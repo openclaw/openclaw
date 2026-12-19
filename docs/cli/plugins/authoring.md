@@ -91,7 +91,8 @@ must not exist.
 Skills must be in a dedicated subdirectory. Packing refuses package-root skill
 declarations and skill resources that conflict with generated files. Move those
 skills or resources to their own directory, or use the regular package-install
-flow instead.
+flow instead. Helpers using package import mappings must keep their `package.json`
+inside the declared skill directory; inherited mappings are not rewritten.
 
 The default filename is `<plugin-id>.tgz` in the project root, with `/` replaced
 by `__` for scoped ids (for example, `@author__tools.tgz`). Use `--out` to choose

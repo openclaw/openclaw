@@ -228,6 +228,18 @@ void describe("plugin artifact authoring", () => {
         message: /dist.*index\.js.*conflicts/u,
       },
       {
+        name: "ancestor directory collision",
+        directory: "dist/index.js/helpers",
+        directoryCollision: true,
+        message: /dist.*index\.js.*conflicts/u,
+      },
+      {
+        name: "inherited import mappings",
+        directory: "skills/demo",
+        importMap: true,
+        message: /package imports.*regular package-install flow/u,
+      },
+      {
         name: "backend module scope",
         directory: "dist",
         backendScope: true,
@@ -235,7 +247,13 @@ void describe("plugin artifact authoring", () => {
       },
     ],
     ({ name }) => `refuses unsafe skill resources: ${name}`,
-    async ({ directory, message, backendScope = false, directoryCollision = false }) => {
+    async ({
+      directory,
+      message,
+      backendScope = false,
+      directoryCollision = false,
+      importMap = false,
+    }) => {
       const { rootDir, parent } = await fixture();
       const manifestPath = path.join(rootDir, "openclaw.plugin.json");
       const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
@@ -251,7 +269,26 @@ void describe("plugin artifact authoring", () => {
       const packagePath = path.join(rootDir, "package.json");
       const metadata = JSON.parse(await fs.readFile(packagePath, "utf8"));
       metadata.openclaw.extensions = ["./dist/backend.mjs"];
+      if (importMap) {
+        metadata.imports = { "#skill-value": "./skills/demo/value.js" };
+        await fs.writeFile(
+          path.join(rootDir, directory, "value.js"),
+          'export const value = "helper-ready";\n',
+        );
+        await fs.writeFile(
+          path.join(rootDir, directory, "helper.js"),
+          'import { value } from "#skill-value"; process.stdout.write(value);\n',
+        );
+      }
       await fs.writeFile(packagePath, JSON.stringify(metadata));
+      if (importMap) {
+        assert.equal(
+          execFileSync(process.execPath, [path.join(rootDir, directory, "helper.js")], {
+            encoding: "utf8",
+          }),
+          "helper-ready",
+        );
+      }
       await fs.writeFile(
         path.join(rootDir, backendScope || directoryCollision ? "dist/helper.js" : "dist/index.js"),
         'process.stdout.write("skill helper");\n',
@@ -264,6 +301,24 @@ void describe("plugin artifact authoring", () => {
         humanOutput: message,
       });
       await assert.rejects(fs.stat(archive), { code: "ENOENT" });
+      if (importMap) {
+        await fs.writeFile(
+          path.join(rootDir, directory, "package.json"),
+          JSON.stringify({ type: "module", imports: { "#skill-value": "./value.js" } }),
+        );
+        await runPluginsPackCommand({ root: rootDir, out: archive });
+        const extracted = path.join(parent, "import-mapping-extracted");
+        await fs.mkdir(extracted);
+        await extract({ file: archive, cwd: extracted, strict: true });
+        assert.equal(
+          execFileSync(
+            process.execPath,
+            [path.join(extracted, "package", directory, "helper.js")],
+            { encoding: "utf8" },
+          ),
+          "helper-ready",
+        );
+      }
     },
   );
 

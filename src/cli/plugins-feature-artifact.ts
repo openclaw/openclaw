@@ -5,7 +5,7 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { create as createArchive } from "tar/raw";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
-import { root, type Root } from "../infra/fs-safe.js";
+import { FsSafeError, root, type Root } from "../infra/fs-safe.js";
 import { readPluginControlUiAssets } from "../plugins/control-ui-assets.js";
 import { safePluginInstallFileName } from "../plugins/install-paths.js";
 import type { PluginDiagnostic } from "../plugins/manifest-types.js";
@@ -30,17 +30,21 @@ function throwSkillArtifactConflict(relativePath: string): never {
   );
 }
 
-async function readSkillPackageType(source: Root, directory: string) {
+async function readSkillPackageScope(source: Root, directory: string) {
   for (let current = directory; ; current = path.dirname(current)) {
     const manifestPath = path.join(current, "package.json");
     if (await source.exists(manifestPath)) {
       const manifest = await source.readJson(manifestPath);
-      return isRecord(manifest) && (manifest.type === "module" || manifest.type === "commonjs")
-        ? manifest.type
-        : undefined;
+      const metadata: Record<string, unknown> = isRecord(manifest) ? manifest : {};
+      return {
+        directory: current,
+        type:
+          metadata.type === "module" || metadata.type === "commonjs" ? metadata.type : undefined,
+        imports: metadata.imports,
+      };
     }
     if (current === ".") {
-      return undefined;
+      return { directory: current, type: undefined, imports: undefined };
     }
   }
 }
@@ -188,13 +192,17 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
           `Skill directory ${JSON.stringify(directory)} is inside excluded .git or node_modules content. Move the skills to a dedicated directory.`,
         );
       }
-      if (
-        (await destination.exists(directory)) &&
-        !(await destination.stat(directory)).isDirectory
-      ) {
-        throwSkillArtifactConflict(directory);
+      try {
+        await destination.mkdir(directory);
+      } catch (error) {
+        if (
+          error instanceof FsSafeError &&
+          (error.code === "not-file" || error.code === "path-alias")
+        ) {
+          throwSkillArtifactConflict(directory);
+        }
+        throw error;
       }
-      await destination.mkdir(directory);
       for await (const skillEntry of source.entries(directory)) {
         const relativePath = path.join(directory, skillEntry.name);
         if (!shouldSyncSkillPath(relativePath)) {
@@ -223,18 +231,29 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
       }
     }
     for (const directory of skillRoots) {
-      const sourceType = await readSkillPackageType(source, directory);
-      if (sourceType !== (await readSkillPackageType(destination, directory))) {
+      const sourceScope = await readSkillPackageScope(source, directory);
+      const packedScope = await readSkillPackageScope(destination, directory);
+      if (
+        isRecord(sourceScope.imports) &&
+        Object.keys(sourceScope.imports).length > 0 &&
+        (sourceScope.directory !== packedScope.directory ||
+          JSON.stringify(sourceScope.imports) !== JSON.stringify(packedScope.imports))
+      ) {
+        throwExpectedCliError(
+          `Skill directory ${JSON.stringify(directory)} inherits package imports that are not included in the artifact. Keep their package.json within the declared skill directory or use the regular package-install flow.`,
+        );
+      }
+      if (sourceScope.type !== packedScope.type) {
         await destination.create(
           path.join(directory, "package.json"),
-          `${JSON.stringify({ type: sourceType })}\n`,
+          `${JSON.stringify({ type: sourceScope.type })}\n`,
         );
       }
     }
     if (skillRoots.size > 0) {
       for (const file of files) {
         const directory = path.dirname(path.relative(rootDir, file.path));
-        if ((await readSkillPackageType(destination, directory)) !== "module") {
+        if ((await readSkillPackageScope(destination, directory)).type !== "module") {
           throwExpectedCliError(
             "Skill package metadata conflicts with the bundled backend module format. Move the skills to a separate directory or use the regular package-install flow.",
           );
