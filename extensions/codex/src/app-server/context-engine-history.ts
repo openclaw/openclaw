@@ -15,7 +15,11 @@ import {
   resolveContextEngineBootstrapProjectionDecision,
 } from "./attempt-context.js";
 import { projectCodexModelHistory } from "./codex-model-history.js";
-import { buildCodexSelectedHistoryItems } from "./context-engine-history-items.js";
+import {
+  buildCodexSelectedHistoryItems,
+  codexToolOmissionNotice,
+  omitCompletedCodexToolExchanges,
+} from "./context-engine-history-items.js";
 import {
   CodexContextAttachmentError,
   isCodexDurableCustomMessage,
@@ -148,14 +152,36 @@ export async function prepareCodexContextEngineHistory(params: {
   const projection = await renderProjection(projectionDecision.project);
   const buildSeed = (
     seedMessages: AgentMessage[],
-    options: { tokenBudget?: number; attachments?: boolean } = {},
+    options: { tokenBudget?: number; attachments?: boolean; notice?: string } = {},
   ) =>
     buildCodexSelectedHistoryItems({
       messages: seedMessages,
       tokenBudget: options.tokenBudget ?? params.historyTokenBudget,
       prepareFileContext:
         options.attachments === false ? undefined : projectionParams.prepareFileContext,
+      notice: options.notice,
     });
+  // Last resort for missed rows: the same text without the payloads of completed tool exchanges,
+  // with a notice charged to the allowance. Incomplete exchanges keep the original failure.
+  const buildToolOmittedSeed = async (seedMessages: AgentMessage[]) => {
+    try {
+      return await buildSeed(seedMessages, { attachments: false });
+    } catch (error) {
+      const omitted =
+        error instanceof CodexContextAttachmentError
+          ? omitCompletedCodexToolExchanges(seedMessages)
+          : undefined;
+      if (!omitted) {
+        throw error;
+      }
+      return await buildSeed(omitted.messages, {
+        attachments: false,
+        notice: codexToolOmissionNotice(omitted.exchanges),
+      }).catch((retryError: unknown) => {
+        throw retryError instanceof CodexContextAttachmentError ? error : retryError;
+      });
+    }
+  };
   // A switch view is delivered only when the renderer fits it, restored media included, within
   // the selector's allowance; otherwise the caller keeps its own bounded history.
   const buildSwitchSeed = async (seedMessages: AgentMessage[], attachments = true) => {
@@ -219,7 +245,7 @@ export async function prepareCodexContextEngineHistory(params: {
         throw error;
       })) ??
       (await buildSwitchSeed(missed, false)) ??
-      (await buildSeed(missed, { attachments: false })))
+      (await buildToolOmittedSeed(missed)))
     : configured && selection?.prefixLength !== undefined && !projectionDecision.project
       ? await buildSeed(messages.slice(selection.prefixLength))
       : undefined;

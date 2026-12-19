@@ -96,10 +96,73 @@ function appendHistoryItems(items: JsonValue[], text: string, images?: ImageCont
   }
 }
 
+/**
+ * Drops the tool calls and results of completed exchanges, keeping user messages and visible
+ * assistant text. An exchange is complete when every call has exactly one result and a visible
+ * answer follows the last one. Anything else (a call without its result, a result without its
+ * call, a reused id, a user row inside an exchange) keeps the rows unchanged: undefined.
+ */
+export function omitCompletedCodexToolExchanges(
+  messages: AgentMessage[],
+): { messages: AgentMessage[]; exchanges: number } | undefined {
+  const outstanding = new Set<string>();
+  const kept: AgentMessage[] = [];
+  let exchanges = 0;
+  let open = false;
+  for (const message of messages) {
+    if (message.role === "toolResult") {
+      if (!outstanding.delete(message.toolCallId)) {
+        return undefined;
+      }
+      continue;
+    }
+    if (message.role !== "assistant") {
+      if (open) {
+        return undefined;
+      }
+      kept.push(message);
+      continue;
+    }
+    const visible = message.content.filter((part) => part.type !== "toolCall");
+    const calls = message.content.length - visible.length;
+    if (
+      open &&
+      calls === 0 &&
+      outstanding.size === 0 &&
+      visible.some((part) => part.type === "text" && part.text.trim())
+    ) {
+      open = false;
+    }
+    for (const part of message.content) {
+      if (part.type !== "toolCall") {
+        continue;
+      }
+      if (!part.id || outstanding.has(part.id)) {
+        return undefined;
+      }
+      outstanding.add(part.id);
+      if (!open) {
+        open = true;
+        exchanges++;
+      }
+    }
+    if (visible.length) {
+      kept.push(calls ? { ...message, content: visible } : message);
+    }
+  }
+  return exchanges && !open ? { messages: kept, exchanges } : undefined;
+}
+
+export function codexToolOmissionNotice(exchanges: number) {
+  return `[OpenClaw note]\nTool calls and results from ${exchanges} completed tool exchange${exchanges === 1 ? "" : "s"} were omitted to fit the history allowance. Visible messages are kept in full; the saved transcript keeps the tool details.`;
+}
+
 export async function buildCodexSelectedHistoryItems(params: {
   messages: AgentMessage[];
   tokenBudget: number | undefined;
   prepareFileContext?: ProjectionParams["prepareFileContext"];
+  /** Rendered first and charged to the same allowance. */
+  notice?: string;
 }): Promise<JsonValue[]> {
   const maxChars = Math.floor((params.tokenBudget ?? 0) * 4);
   if (!Number.isSafeInteger(maxChars) || maxChars <= 0) {
@@ -109,6 +172,14 @@ export async function buildCodexSelectedHistoryItems(params: {
   const pending: string[] = [];
   let used = 0;
   let hasMessage = false;
+  if (params.notice) {
+    used = params.notice.length;
+    if (used > maxChars) {
+      throw new CodexContextAttachmentError(HISTORY_OVERFLOW);
+    }
+    pending.push(params.notice);
+    hasMessage = true;
+  }
   for (const message of projectCodexModelHistory(params.messages)) {
     const label = `[${message.role}${formatCodexContextSenderSuffix(message)}]\n`;
     const body = renderMessageBody(message, {
