@@ -12,23 +12,11 @@ import type { ClientTrust } from "./client-trust.js";
 import type { V2GatewaySigner } from "./live-authority-key.js";
 import type { MembershipActor } from "./live-membership.js";
 
-type RelayedEnrollment = Awaited<ReturnType<EnrollRelay["listEnrollments"]>>[number];
-
 function publishedAtRevision(trust: ClientTrust) {
   return Boolean(
     trust.delivery &&
     !trust.delivery.pending &&
     trust.delivery.accepted?.checkpoint.membershipRevision === trust.revision,
-  );
-}
-
-function committedDevice(trust: ClientTrust, item: RelayedEnrollment) {
-  return trust.subjects.some(
-    ({ registration, devices }) =>
-      registration.accountId === item.accountId &&
-      devices.some(
-        (device) => device.peerKey === item.peerKey && isDeepStrictEqual(device.keys, item.keys),
-      ),
   );
 }
 
@@ -201,26 +189,35 @@ export function createDeviceEnrollment(inputs: {
         }
       }
       for (const item of items) {
-        if (!trust.subjects.some((s) => s.registration.accountId === item.accountId)) {
-          continue;
+        assertHolder();
+        const latest = inputs.trust();
+        if (!latest || latest.pendingReset) {
+          return;
         }
         const entry = open.get(item.accountId);
-        if ((!entry || entry.id !== item.requestId) && committedDevice(trust, item)) {
-          const latest = inputs.trust();
-          if (
-            inputs.holder() === holder &&
-            latest &&
-            !latest.pendingReset &&
-            latest.binding.bindingDigest === trust.binding.bindingDigest &&
-            committedDevice(latest, item) &&
-            publishedAtRevision(latest)
-          ) {
-            await relay.postResult(clawId, holder, item.requestId, { ok: true }, signal);
-            open.delete(item.accountId);
-          }
+        if (entry?.completing) {
           continue;
         }
-        await serveOne(item);
+        const subject = latest.subjects.find((s) => s.registration.accountId === item.accountId);
+        const operationId = item.operationId ?? entry?.request.operationId;
+        const committed =
+          subject?.devices.some(
+            (device) =>
+              (!operationId || device.operationId === operationId) &&
+              device.peerKey === item.peerKey &&
+              isDeepStrictEqual(device.keys, item.keys),
+          ) ?? false;
+        if (committed && !publishedAtRevision(latest)) {
+          continue;
+        }
+        if (committed || (operationId && subject?.pending?.operationId !== operationId)) {
+          await relay.postResult(clawId, holder, item.requestId, { ok: committed }, signal);
+          open.delete(item.accountId);
+          continue;
+        }
+        if (subject) {
+          await serveOne(item);
+        }
       }
       async function serveOne(item: (typeof items)[number]) {
         if (!relay || !holder || !signer) {
