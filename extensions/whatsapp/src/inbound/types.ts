@@ -110,6 +110,7 @@ export type WebInboundCallbackMessage = {
       options?: MiscMessageGenerationOptions,
     ) => Promise<WhatsAppSendResult>;
   };
+  forwarded?: true;
   quote?: {
     context?: WhatsAppReplyContext;
     id?: string;

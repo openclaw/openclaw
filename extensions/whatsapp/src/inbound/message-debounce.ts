@@ -39,6 +39,7 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     {
       count: number;
       senderKey: string;
+      forwarded: boolean;
       replayId?: string;
       members?: Set<string>;
     }
@@ -377,14 +378,22 @@ export function createWhatsAppInboundMessageDebouncer(options: {
     if (
       pending &&
       (pending.replayId !== replayId ||
-        (!replayId && !message.event.revision && pending.senderKey !== senderKey(message)))
+        (!replayId &&
+          !message.event.revision &&
+          (pending.senderKey !== senderKey(message) ||
+            pending.forwarded !== Boolean(message.forwarded))))
     ) {
       await debouncer.flushKey(key);
       pending = pendingKeys.get(key);
     }
     if (message.debounceMs > 0 && debouncer.shouldBuffer(message)) {
       message.debounceKeyTracked = true;
-      const batch = pending ?? { count: 0, senderKey: senderKey(message), replayId };
+      const batch = pending ?? {
+        count: 0,
+        senderKey: senderKey(message),
+        forwarded: Boolean(message.forwarded),
+        replayId,
+      };
       batch.count++;
       if (ids) {
         batch.members ??= new Set(ids);

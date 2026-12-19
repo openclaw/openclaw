@@ -46,7 +46,7 @@ import {
 import { markWhatsAppVisibleDeliveryError } from "../util.js";
 import { resolveWebMonitorConfigSnapshot } from "./config.js";
 import { formatGroupMembers } from "./group-members.js";
-import type { GroupHistoryEntry } from "./inbound-context.js";
+import { renderGroupHistoryBody, type GroupHistoryEntry } from "./inbound-context.js";
 import type {
   ChannelReplyOnModelSelected,
   WhatsAppDispatchPipeline,
@@ -69,6 +69,8 @@ import {
   type ReplyPayload,
   type resolveAgentRoute,
 } from "./runtime-api.js";
+
+const UNKNOWN_FORWARDER_LABEL = "unknown sender";
 
 type VisibleReplyTarget = Partial<WhatsAppReplyContext>;
 
@@ -205,7 +207,7 @@ export async function prepareWhatsAppInboundContext(params: {
       ? buildInboundHistoryFromEntries({
           entries: (params.groupHistory ?? []).map((entry) => ({
             sender: entry.sender,
-            body: entry.body,
+            body: renderGroupHistoryBody(entry),
             timestamp: entry.timestamp,
             messageId: entry.id,
             media: entry.media,
@@ -258,6 +260,7 @@ export async function prepareWhatsAppInboundContext(params: {
             sender: params.visibleReplyTo.sender?.label ?? undefined,
           }
         : undefined,
+      forwarded: params.msg.forwarded ? { from: UNKNOWN_FORWARDER_LABEL } : undefined,
       groupSystemPrompt: params.groupSystemPrompt,
       channelStructuredContext: quotedContact
         ? [

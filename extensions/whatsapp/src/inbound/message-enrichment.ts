@@ -14,6 +14,7 @@ import {
   extractMediaKind,
   extractMentionedJids,
   extractText,
+  isForwardedMessage,
   projectWhatsAppInboundMessage,
 } from "./extract.js";
 import { resolveInboundMediaMimetype } from "./media-mimetype.js";
@@ -150,6 +151,7 @@ export async function enrichWhatsAppInboundMessage(params: {
     contactContext,
     externalAdReplyContext,
     replyContext,
+    forwarded: isForwardedMessage(messageProjection),
     mediaPath,
     mediaType,
     mediaFileName,

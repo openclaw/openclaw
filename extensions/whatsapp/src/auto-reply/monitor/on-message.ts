@@ -459,6 +459,7 @@ export function createWebOnMessageHandler(params: {
           entry: {
             sender,
             ...(msg.group?.batchedMessages ? { batchedMessages: msg.group.batchedMessages } : {}),
+            ...(msg.forwarded ? { forwarded: true as const } : {}),
             ...groupText(msg.payload, body),
             timestamp: msg.event.timestamp,
             id: msg.event.id,

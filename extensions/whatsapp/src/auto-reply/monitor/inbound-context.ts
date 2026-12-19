@@ -26,6 +26,7 @@ export type GroupHistoryEntry = WhatsAppGroupText & {
   quoteOnly?: true;
   batchedMessages?: GroupHistoryPart[];
   pendingWithdrawals?: Set<string>;
+  forwarded?: true;
   senderJid?: string;
   senderE164?: string;
   media?: HistoryMediaEntry[];
@@ -43,6 +44,12 @@ const historyOwners = new WeakMap<Map<string, GroupHistoryEntry[]>, GroupHistory
 
 function formatReplyCaption(body: string, media: WhatsAppReplyContext["media"]) {
   return [body, formatMediaPlaceholderText(media ? [media] : [])].filter(Boolean).join("\n");
+}
+
+const FORWARDED_HISTORY_MARKER = "[Forwarded message, original sender unknown]";
+
+export function renderGroupHistoryBody(entry: GroupHistoryEntry): string {
+  return entry.forwarded ? `${FORWARDED_HISTORY_MARKER}\n${entry.body}` : entry.body;
 }
 
 export function groupHistoryScope(
@@ -173,7 +180,7 @@ export function groupHistoryScope(
           entry.timestamp = source.timestamp;
           delete entry.media;
         }
-        return source.body;
+        return renderGroupHistoryBody(source);
       };
     },
   };
@@ -259,6 +266,7 @@ export async function editGroupHistory(
       } else {
         delete row.id;
         delete row.timestamp;
+        delete row.forwarded;
         const current = histories.get(key);
         if (current?.includes(row)) {
           histories.set(

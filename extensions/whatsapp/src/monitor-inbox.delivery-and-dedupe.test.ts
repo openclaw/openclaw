@@ -1,4 +1,4 @@
-import { WAMessageStubType } from "baileys";
+import { WAMessageStubType, type proto } from "baileys";
 import { observeChannelIngressQueueWrite } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { setLoggerOverride } from "openclaw/plugin-sdk/runtime-env";
@@ -380,6 +380,44 @@ describe("web monitor inbox delivery and dedupe", () => {
       expect(inboundLogRecords).toHaveBeenCalled();
       expect(JSON.stringify(inboundLogRecords.mock.calls)).toContain(`"textLength":${body.length}`);
       expect(JSON.stringify(inboundLogRecords.mock.calls)).not.toContain(body);
+    } finally {
+      await listener.close();
+    }
+  });
+
+  it.each<[string, proto.IMessage, true | undefined]>([
+    [
+      "a forwarded voice note",
+      { audioMessage: { contextInfo: { isForwarded: true, forwardingScore: 1 } } },
+      true,
+    ],
+    [
+      "a forwarded text",
+      { extendedTextMessage: { text: "forwarded", contextInfo: { isForwarded: true } } },
+      true,
+    ],
+    [
+      "a message typed by the sender",
+      { extendedTextMessage: { text: "typed", contextInfo: {} } },
+      undefined,
+    ],
+  ])("flags %s on the delivered inbound message", async (_label, message, expected) => {
+    const onMessage = vi.fn();
+    const { listener, sock } = await startInboxMonitor(onMessage as InboxOnMessage);
+    try {
+      const upsert = dmUpsert(nextMessageId("forward-flag"));
+      sock.ev.emit("messages.upsert", {
+        ...upsert,
+        messages: [{ ...upsert.messages[0], message }],
+      });
+      await waitForInboundWorkDrained();
+
+      const delivered = inboundMessage(onMessage);
+      if (expected) {
+        expect(delivered.forwarded).toBe(true);
+      } else {
+        expect(delivered).not.toHaveProperty("forwarded");
+      }
     } finally {
       await listener.close();
     }
