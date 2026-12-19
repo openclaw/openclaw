@@ -45,6 +45,9 @@ export async function restoreCronOperatorSource(params: {
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
   sourceGuard?: () => void;
 }) {
+  if (params.job.openClawIdSuspension) {
+    throw new CronOperatorSourceError("Reauthorize this automation after the OpenClaw ID reset.");
+  }
   if (!params.job.operatorSource) {
     if (params.job.requiresOperatorSource) {
       throw new CronOperatorSourceError(
@@ -90,6 +93,7 @@ export async function restoreCronOperatorSource(params: {
       if (
         context.resolveGatewayContext?.() !== context ||
         !current ||
+        current.openClawIdSuspension ||
         current.operatorSource?.executionRevision !==
           resolveCronOperatorExecutionRevision(current) ||
         tryResolveCronJobEffectiveAgentId(current, context.cron.getDefaultAgentId()) !==
@@ -240,6 +244,7 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
       ((params.job.schedule.kind === "on-exit" || params.patch.schedule.kind === "on-exit") &&
         !isDeepStrictEqual(params.job.schedule, params.patch.schedule)));
   const controlOnly =
+    !params.job.openClawIdSuspension &&
     !params.job.requiresOperatorSource &&
     !processDefinition &&
     (params.ownerDeviceAction === "control" ||
