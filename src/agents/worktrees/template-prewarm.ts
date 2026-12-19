@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { canPrepareOrdinaryTemplate } from "./checkout-policy-key.js";
 import { isSandboxWritableWorktreeSource } from "./checkout-policy.js";
 import { withWorktreePreparationTiming } from "./preparation-timing.js";
 import { recentWorktreeTemplates } from "./run-end-lifecycle.js";
@@ -21,7 +22,6 @@ function suspendRepositoryDiscovery(
   );
 }
 
-// Creates snapshot templates as they are; this pass owns their fetch, advance and validation.
 // The idle pass runs it for every recent repository, and maintenance runs it for one after a
 // create, because a host that is never idle would otherwise leave templates behind origin.
 export async function prewarmRecentManagedTemplates(params: {
@@ -57,7 +57,7 @@ export async function prewarmRecentManagedTemplates(params: {
     }
   };
   using _ = observeWorktreeBase(observe);
-  for (const recipe of recipes.values()) {
+  for (const [key, recipe] of recipes) {
     commitGuard();
     const repoRoot = recipe.request.template.repoRoot;
     if (params.repoRoot !== undefined && repoRoot !== params.repoRoot) {
@@ -75,7 +75,7 @@ export async function prewarmRecentManagedTemplates(params: {
     let discovering = false;
     try {
       const now = Date.now();
-      if (now >= recipe.discovery.nextFetchAt) {
+      if (recipe.preparedCommit && now >= recipe.discovery.nextFetchAt) {
         recipe.discovery.nextFetchAt = now + 120_000;
         discovering = true;
         const base = await resolveWorktreeBase(
@@ -96,7 +96,6 @@ export async function prewarmRecentManagedTemplates(params: {
           );
           continue;
         }
-        observe(repoRoot, base.commit);
       }
       observed.set(repoRoot, recipe.targetCommit);
       let skipped = false;
@@ -105,6 +104,21 @@ export async function prewarmRecentManagedTemplates(params: {
           return observed;
         }
         const targetCommit = recipe.targetCommit;
+        if (
+          !recipe.request.sourceOnly &&
+          !(await canPrepareOrdinaryTemplate(
+            repoRoot,
+            recipe.request.template.commonDir,
+            targetCommit,
+            { signal: params.signal, beforeRun: commitGuard, idleIoPriority: true },
+          ))
+        ) {
+          if (recipes.get(key) === recipe) {
+            recipes.delete(key);
+          }
+          skipped = true;
+          break;
+        }
         const started = performance.now();
         const prepared = await withWorktreePreparationTiming("managed-prewarm", () =>
           managedWorktrees.prewarm(
