@@ -650,7 +650,7 @@ test("starts and notifies when identity enrichment fails, then resolves child id
 
 function waitForRelease(release: string) {
   onTestFinished(() => fs.writeFile(release, "release").catch(() => {}));
-  return `const fs = require("node:fs"); const release = ${JSON.stringify(release)}; const done = () => { if (fs.existsSync(release)) { watcher.close(); process.stdout.write("WAITER_DONE"); } }; const watcher = fs.watch(${JSON.stringify(state.workspaceDir)}, done); done();`;
+  return `const fs = require("node:fs"); const release = ${JSON.stringify(release)}; const done = () => { if (fs.existsSync(release)) { fs.unwatchFile(release, done); process.stdout.write("WAITER_DONE"); } }; fs.watchFile(release, { interval: 50 }, done); done();`;
 }
 
 test.for(["launch", "later wait"])(
