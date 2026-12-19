@@ -25,6 +25,24 @@ it("uses the scoped check outcome without hiding catalog or account problems", (
   };
   mount({ ...viewProps, probeResults: { openai: partial } }, container);
   expect(status()).toBe("Access verified with warnings");
+  mount(
+    {
+      ...viewProps,
+      probeResults: {
+        openai: { ...partial, results: [{ label: "Audio key", status: "skipped" }] },
+      },
+    },
+    container,
+  );
+  expect(status()).toBe("Ready");
+  mount(
+    {
+      ...viewProps,
+      probeResults: { openai: { ...probe, results: [{ label: "Audio key", status: "skipped" }] } },
+    },
+    container,
+  );
+  expect(status()).toBe("Billing problem");
   for (const [catalogStatus, label] of [
     ["auth-rejected", "Can’t access the provider’s model list"],
     ["unavailable", "Models unavailable"],
@@ -121,11 +139,15 @@ it("uses the scoped quota once for a single login, retaining the collapsed summa
       card({ apiKey: undefined, profiles, usage, catalogStatus: "ready", auth: { kind: "ok" } }),
     ],
     accountUsage: { client, agentId: "main", revision: 0 },
+    probeResults: { openai: { provider: "openai", status: "skipped", results: [] } },
   });
   const container = mount(view);
   const summary = container.querySelector<HTMLButtonElement>(".provider-row__summary")!;
+  summary.click();
+  flush();
   expect(text(summary)).toContain("Pro");
   expect(text(summary)).toContain("Week 0% left");
+  expect(text(container.querySelector(".provider-row__status"))).toBe("Week 0% left");
   summary.click();
   await waitForSolid(() =>
     expect(text(container.querySelector(".model-providers__account-limits"))).toContain("55% left"),

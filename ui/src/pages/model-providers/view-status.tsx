@@ -161,12 +161,21 @@ export function hasSeparateAccountLimits(card: ModelProviderCard): boolean {
 }
 
 export function probeStatus(result: ModelsProbeResult): {
-  kind: "ok" | "warn" | "danger";
+  kind: "ok" | "warn" | "danger" | "muted";
   label: string;
 } {
-  const partial = result.status === "ok" && result.results.some((target) => target.status !== "ok");
+  const partial =
+    result.status === "ok" &&
+    result.results.some((target) => target.status !== "ok" && target.status !== "skipped");
   return {
-    kind: partial ? "warn" : result.status === "ok" ? "ok" : "danger",
+    kind:
+      result.status === "skipped"
+        ? "muted"
+        : partial
+          ? "warn"
+          : result.status === "ok"
+            ? "ok"
+            : "danger",
     label: t(`modelProviders.probe.status.${partial ? "partial" : result.status}`),
   };
 }
@@ -182,7 +191,7 @@ export function renderProviderStatus(card: ModelProviderCard, result?: ModelsPro
     return <SettingsStatus kind={"warn"} label={t("modelProviders.status.modelsUnavailable")} />;
   }
   const checked = result && result.status !== "no_model" && probeStatus(result);
-  if (checked && checked.kind !== "ok") {
+  if (checked && checked.kind !== "ok" && checked.kind !== "muted") {
     return <SettingsStatus {...checked} />;
   }
   if (!isProviderUsable(card)) {
@@ -191,6 +200,9 @@ export function renderProviderStatus(card: ModelProviderCard, result?: ModelsPro
   const attention = hasSeparateAccountLimits(card) ? undefined : providerUsageAttention(card.usage);
   if (attention) {
     return <SettingsStatus kind={attention.kind} label={attention.label} />;
+  }
+  if (checked && checked.kind === "muted") {
+    return <SettingsStatus {...checked} />;
   }
   if (!hasVerifiedProvider(card)) {
     return undefined;

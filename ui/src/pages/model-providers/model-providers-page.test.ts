@@ -533,6 +533,45 @@ describe("ModelProvidersPage agent scope", () => {
     }
   });
 
+  it("keeps a saved transcription key successful without claiming it was checked", async () => {
+    const { context, request } = createHarness("main");
+    const page = appendPage(context);
+    await waitForProviders(page);
+    const originalRequest = request.getMockImplementation()!;
+    request.mockImplementation(async (method) => {
+      if (method === "models.authStatus") {
+        return createAuthStatus([
+          {
+            profiles: [
+              { profileId: "openai:plan", type: "oauth", status: "ok" },
+              { profileId: "openai:key", type: "api_key", status: "static", source: "saved" },
+            ],
+            profileOrder: ["openai:plan"],
+            effectiveProfileOrder: ["openai:plan"],
+          },
+        ]);
+      }
+      if (method === "models.authSetApiKey") {
+        return { provider: "openai", profileId: "openai:key" };
+      }
+      if (method === "models.probe") {
+        return {
+          provider: "openai",
+          status: "skipped",
+          results: [{ label: "Audio key", status: "skipped" }],
+        };
+      }
+      return originalRequest(method);
+    });
+    await saveKey(page, "synthetic-replacement");
+    await waitForSolid(() => expect(page.view.props.messages.openai?.kind).toBe("success"));
+    const row = await expandProvider(page, "openai");
+    expect(requestCount(request, "models.probe")).toBe(1);
+    expect(row.textContent).toContain("API key saved.");
+    expect(row.textContent).toContain("Not checked");
+    expect(row.textContent).not.toContain("API key saved and verified.");
+  });
+
   it.each([
     ["format", "Model, request, or response issue"],
     ["unknown", "Access check failed"],
@@ -595,6 +634,9 @@ describe("ModelProvidersPage agent scope", () => {
             },
           ]);
         }
+        if (method === "models.probe" && !tested) {
+          return { provider: "openai", status: "unknown", results: [] };
+        }
         return original(method);
       });
       await saveKey(page, "synthetic-replacement");
@@ -607,7 +649,7 @@ describe("ModelProvidersPage agent scope", () => {
             : "Work key is saved but hasn’t been tested. OpenClaw won’t use it automatically. Learn more about including this key in Account priority",
         ),
       );
-      expect(requestCount(request, "models.probe")).toBe(tested ? 1 : 0);
+      expect(requestCount(request, "models.probe")).toBe(1);
     },
   );
 

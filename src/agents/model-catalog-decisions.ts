@@ -15,6 +15,7 @@ import { captureOpenClawStateReadWorkerContext } from "../state/openclaw-state-w
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
 import type { PersonalCatalogSelection } from "../state/user-model-accounts.js";
 import { captureUserProfileModelAccountLinksAuthority } from "../state/user-profile-events.js";
+import { resolveAgentCredentialMapFromStore } from "./agent-auth-credentials.js";
 import {
   resolveAgentDir,
   resolveAgentWorkspaceDir,
@@ -32,6 +33,7 @@ import {
   type ModelAuthAvailabilityEvaluation,
 } from "./model-auth-availability.js";
 import { createAccountCatalogOutcomes } from "./model-catalog-account-outcomes.js";
+import { scopeModelCatalogAuth } from "./model-catalog-auth-scope.js";
 import { createUnlistedClaudeCliWildcardCheck } from "./model-catalog-cli-wildcard.js";
 import { resolveCatalogDecisionRuntime } from "./model-catalog-decision-runtime.js";
 import { createCatalogPluginAuth } from "./model-catalog-decisions.plugin-auth.js";
@@ -219,7 +221,42 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
       ),
     };
   }
-  const accountOutcomes = createAccountCatalogOutcomes(snapshot.providerOutcomes);
+  const originalAuthStore = authStore;
+  authStore = scopeModelCatalogAuth({
+    config: params.cfg,
+    store: authStore,
+    agentId: params.agentId,
+    selectedProfileIds: [
+      ...preferredProfilesByProvider.values(),
+      ...[params.preferredProfileId, params.pinnedProfileId].filter((id): id is string =>
+        Boolean(id),
+      ),
+    ],
+  });
+  const isExcludedProfile = (profileId: string | undefined) =>
+    Boolean(profileId && originalAuthStore.profiles[profileId] && !authStore.profiles[profileId]);
+  let preparedRuntimeAuthModes = params.preparedRuntimeAuthModes;
+  let preparedRuntimeAuthMaterializations = params.preparedRuntimeAuthMaterializations;
+  if (authStore !== originalAuthStore) {
+    const selectedProfileIds = new Map<string, string>();
+    resolveAgentCredentialMapFromStore(originalAuthStore, {
+      config: params.cfg,
+      selectedProfileIds,
+      readOnly: true,
+    });
+    preparedRuntimeAuthModes = Object.fromEntries(
+      Object.entries(preparedRuntimeAuthModes ?? {}).filter(
+        ([provider, mode]) =>
+          typeof mode !== "string" || !isExcludedProfile(selectedProfileIds.get(provider)),
+      ),
+    );
+    preparedRuntimeAuthMaterializations = preparedRuntimeAuthMaterializations?.filter(
+      (fact) => !isExcludedProfile(fact.authProfileId),
+    );
+  }
+  const accountOutcomes = createAccountCatalogOutcomes(
+    snapshot.providerOutcomes?.filter((outcome) => !isExcludedProfile(outcome.profileId)),
+  );
   const providerOutcomes = accountOutcomes.outcomes;
   const statusSource = snapshot;
   snapshot = {
@@ -283,8 +320,8 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     },
     env: process.env,
     metadataSnapshot,
-    preparedRuntimeAuthModes: params.preparedRuntimeAuthModes,
-    preparedRuntimeAuthMaterializations: params.preparedRuntimeAuthMaterializations,
+    preparedRuntimeAuthModes,
+    preparedRuntimeAuthMaterializations,
     preparedSyntheticAuthComplete:
       params.preparedSyntheticAuthComplete ?? isPreparedModelCatalogFull(params.snapshot),
     workspaceDir,
@@ -649,7 +686,7 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
       }
       return choices.length === 0 && unknown ? undefined : choices;
     },
-    authMaterializations: params.preparedRuntimeAuthMaterializations,
+    authMaterializations: preparedRuntimeAuthMaterializations,
     cliRuntimeBindings,
     pluginRegistry: params.pluginRegistry,
     isAuthCurrent,

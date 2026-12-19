@@ -38,6 +38,7 @@ import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
 import { ensureAuthProfileStoreAsync } from "./auth-profiles/store-runtime.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
+import { scopeModelCatalogAuth, scopeModelCatalogConfig } from "./model-catalog-auth-scope.js";
 import { createPreparedModelCatalogProviderNormalizer } from "./model-catalog-provider-normalizer.js";
 import { MODEL_RUNTIME_PROVIDER_DISCOVERY_TIMEOUT_MS } from "./model-catalog-timeouts.js";
 import {
@@ -213,9 +214,14 @@ async function resolvePluginImplicitProviders(
         ) {
           return undefined;
         }
-        const catalogConfig = custom
-          ? { ...ctx.config, models: { providers: { [provider.id]: custom.provider } } }
-          : buildPluginCatalogConfig(ctx, provider);
+        const catalogConfig = scopeModelCatalogConfig({
+          config: custom
+            ? { ...ctx.config, models: { providers: { [provider.id]: custom.provider } } }
+            : buildPluginCatalogConfig(ctx, provider),
+          store: ctx.authStore,
+          agentDir: ctx.agentDir,
+          env: ctx.env,
+        });
         const resolveCatalogProviderApiKey = (providerId?: string) => {
           const resolvedProviderId = providerId?.trim() || provider.id;
           const resolved = ctx.resolveProviderApiKey(resolvedProviderId);
@@ -672,9 +678,15 @@ export async function resolveImplicitProviders(
           externalCliProviderIds: providerDiscoveryProviderIds,
         })
       : { version: 1, profiles: {} });
+  const catalogAuthStore = scopeModelCatalogAuth({
+    config: discoveryAuthConfig,
+    store: authStore,
+    agentDir: params.agentDir,
+    env,
+  });
   const authInputs = [
     env,
-    authStore,
+    catalogAuthStore,
     discoveryAuthConfig,
     sourceConfigForSecrets,
     params.workspaceDir,
@@ -702,7 +714,13 @@ export async function resolveImplicitProviders(
   if (params.providerDiscoveryEntriesOnly !== true && hasLiveCatalog) {
     const { prepareProviderDiscoveryAuth } =
       await import("./models-config.providers.discovery-auth.runtime.js");
-    Object.assign(context, await prepareProviderDiscoveryAuth(context, discoveryAuthConfig));
+    Object.assign(
+      context,
+      await prepareProviderDiscoveryAuth(
+        { ...context, authStore: catalogAuthStore },
+        discoveryAuthConfig,
+      ),
+    );
   }
   const preparedStaticConfigs = new Map(
     preparedStaticEntries?.map(({ provider, providerConfigs, failed }) => [

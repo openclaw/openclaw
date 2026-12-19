@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resetFileLockStateForTest } from "../../plugin-sdk/file-lock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { scopeModelCatalogConfig } from "../model-catalog-auth-scope.js";
 import "./oauth-external-auth-passthrough.test-support.js";
 import { createOAuthRefreshCredential as createCredential } from "./credential-fixtures.test-support.js";
 import { clearRuntimeAuthProfileStoreSnapshots } from "./runtime-snapshots.js";
@@ -94,4 +96,58 @@ it.each([false, true])("validates fallback credentials (reject=%s)", (reject) =>
     expect(refreshCredential).toHaveBeenCalledOnce();
     expect(loadStore(mainAgentDir).profiles[fallbackId]).toEqual(fallback);
   }),
+);
+
+it.each([false, true])(
+  "scopes catalog recovery without changing ordinary ordered recovery (%s)",
+  (catalog) =>
+    withOpenClawTestState({ layout: "state-only", agentEnv: "main" }, async (state) => {
+      const agentDir = state.agentDir();
+      const primaryId = "openai:default";
+      const audioId = "openai:audio";
+      const chatId = "openai:chat";
+      const initial = {
+        version: 1,
+        profiles: {
+          [primaryId]: accountCredential("expired", Date.now() - 60_000),
+          [chatId]: accountCredential("chat", Date.now() + 600_000),
+        },
+      };
+      const cfg: OpenClawConfig = {
+        auth: { order: { openai: [primaryId] } },
+        tools: {
+          media: { models: [{ provider: "openai", profile: audioId, capabilities: ["audio"] }] },
+        },
+      };
+      const requestConfig = catalog
+        ? scopeModelCatalogConfig({ config: cfg, store: initial, agentDir })
+        : cfg;
+      saveAuthProfileStore(
+        {
+          ...initial,
+          profiles: {
+            ...initial.profiles,
+            [audioId]: accountCredential("audio", Date.now() + 600_000),
+          },
+          lastGood: { openai: audioId },
+        },
+        agentDir,
+        { filterExternalAuthProfiles: false },
+      );
+      refreshCredential.mockRejectedValueOnce(new Error("primary refresh failed"));
+      const { resolveApiKeyForProfile } = await import("./oauth.js");
+      expect(
+        await resolveApiKeyForProfile({
+          cfg: requestConfig,
+          store: initial,
+          profileId: primaryId,
+          agentDir,
+        }),
+      ).toMatchObject({
+        profileId: catalog ? chatId : audioId,
+        apiKey: catalog ? "chat-access" : "audio-access",
+      });
+      expect(cfg.auth?.order?.openai).toEqual([primaryId]);
+      expect(loadStore(agentDir).profiles[audioId]).toBeDefined();
+    }),
 );

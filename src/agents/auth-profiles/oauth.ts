@@ -35,6 +35,7 @@ import { withPersonalAuthProfileStore, type PersonalAuthProfileStore } from "./p
 import { assertNoOAuthSecretRefPolicyViolations } from "./policy.js";
 import { clearLastGoodProfileWithLock } from "./profiles.js";
 import { suggestOAuthProfileIdForLegacyDefault } from "./repair.js";
+import { scopeCatalogAuthProfileStore } from "./runtime-scope.js";
 import {
   getRuntimeAuthProfileStoreSnapshotCore,
   updateRuntimeAuthProfileStoreSnapshot,
@@ -468,12 +469,13 @@ async function resolveApiKeyForProfileOwned(
             });
       }
     }
+    const fallbackStore = scopeCatalogAuthProfileStore(cfg, refreshedStore);
     const fallbackProfileId =
       params.allowProfileFallback === false
         ? null
         : suggestOAuthProfileIdForLegacyDefault({
             cfg,
-            store: refreshedStore,
+            store: fallbackStore,
             provider: cred.provider,
             legacyProfileId: profileId,
           });
@@ -481,7 +483,7 @@ async function resolveApiKeyForProfileOwned(
       try {
         const fallbackResolved = await tryResolveOAuthProfile({
           cfg,
-          store: refreshedStore,
+          store: fallbackStore,
           profileId: fallbackProfileId,
           agentDir: params.agentDir,
           forceRefresh: params.forceRefresh,
