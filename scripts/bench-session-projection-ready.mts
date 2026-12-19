@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { createWriteStream, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import {
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
@@ -41,17 +48,21 @@ const { values } = parseArgs({
     "payload-bytes": { type: "string", default: "256" },
     "target-index": { type: "string", default: "2" },
     "warm-samples": { type: "string", default: "5" },
+    rewind: { type: "boolean", default: false },
     "counts-only": { type: "boolean", default: false },
     "cpu-profile": { type: "boolean", default: false },
     "seed-only": { type: "boolean", default: false },
   },
 });
 assert(values.out, "--out must name a new synthetic output directory");
-assert(values.observer, "--observer must name the frozen observer.cjs");
+assert(
+  values.observer || (values.rewind && !values["counts-only"]),
+  "--observer must name the frozen observer.cjs",
+);
 const integer = (raw: string, label: string, min = 1) =>
   parseStrictIntegerOption({ raw, label, min, fallback: min });
 const sessions = integer(values.sessions, "--sessions", 2);
-const messages = integer(values.messages, "--messages");
+const messages = integer(values.messages, "--messages", values.rewind ? 3 : 1);
 const payloadBytes = integer(values["payload-bytes"], "--payload-bytes");
 const targetIndex = integer(values["target-index"], "--target-index", 0);
 const warmSamples = integer(values["warm-samples"], "--warm-samples", 5);
@@ -62,6 +73,57 @@ const seedFile = path.join(output, "fixture.json");
 const script = fileURLToPath(import.meta.url);
 const sessionId = (index: number) => `projection-${String(index).padStart(4, "0")}`;
 const sessionKey = (index: number) => `agent:main:${sessionId(index)}`;
+
+async function measureRewind(
+  databasePath: string,
+  env: NodeJS.ProcessEnv,
+  gateway: ChildProcess | undefined,
+) {
+  const sourceEntry = fileURLToPath(new URL("../src/entry.ts", import.meta.url));
+  if (!values.rewind || values["counts-only"] || path.resolve(values.entry) !== sourceEntry) {
+    return undefined;
+  }
+  assert(gateway?.exitCode != null || gateway?.signalCode != null, "Gateway is still running");
+  const reader = new URL(
+    "../src/config/sessions/session-transcript-projection-rebuild.ts",
+    import.meta.url,
+  );
+  const readerSha256 = createHash("sha256").update(readFileSync(reader)).digest("hex");
+  const { prepareSessionTranscriptProjection } =
+    await import("../src/config/sessions/session-transcript-projection-rebuild.js");
+  const { openOpenClawAgentDatabaseReadOnly } =
+    await import("../src/state/openclaw-agent-db-readonly-open.js");
+  const { evictLinuxFilePageCache } = await import("./lib/linux-page-cache.ts");
+  assert(path.resolve(databasePath).startsWith(fixture + path.sep));
+  const opened = openOpenClawAgentDatabaseReadOnly({ agentId: "main", path: databasePath, env });
+  assert(opened.found);
+  try {
+    const db = opened.database.db;
+    db.exec("PRAGMA mmap_size=0; PRAGMA cache_size=-2048; PRAGMA shrink_memory");
+    if (process.platform === "linux") {
+      for (const filename of [databasePath, databasePath + "-wal"]) {
+        if (existsSync(filename)) {
+          evictLinuxFilePageCache(filename);
+        }
+      }
+    }
+    const id = sessionId(targetIndex);
+    const samples = ["first", "repeat"].map((pass) => {
+      const cpu = process.threadCpuUsage();
+      const start = performance.now();
+      const plan = prepareSessionTranscriptProjection(db, id);
+      const elapsedMs = performance.now() - start;
+      const { user, system } = process.threadCpuUsage(cpu);
+      assert(plan);
+      assert.equal(plan.activeMessageCount, messages - 1);
+      const digest = createHash("sha256").update(JSON.stringify(plan.activeRows)).digest("hex");
+      return { pass, digest, elapsedMs, cpuMs: (user + system) / 1000 };
+    });
+    return { readerSha256, samples };
+  } finally {
+    opened.database.close();
+  }
+}
 
 async function seed() {
   const { setRuntimeConfigSnapshot } = await import("../src/config/runtime-snapshot.js");
@@ -90,10 +152,11 @@ async function seed() {
       await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: Date.now() });
       const events: TranscriptEvent[] = [{ type: "session", version: 3, id: scope.sessionId }];
       for (let message = 0; message < messages; message++) {
+        const parent = values.rewind && message === messages - 1 ? message - 2 : message - 1;
         events.push({
           type: "message",
           id: `message-${message}`,
-          parentId: message === 0 ? null : `message-${message - 1}`,
+          parentId: message === 0 ? null : `message-${parent}`,
           message: {
             role: message % 2 ? "assistant" : "user",
             content: `Synthetic projection message ${message} ${"x".repeat(payloadBytes)}`,
@@ -238,14 +301,21 @@ if (values["seed-only"]) {
       buildGatewayBenchChildArgs(
         values.entry,
         port,
-        [...(values["cpu-profile"] ? gatewayBenchCpuProfileArgs(output) : [])],
+        [
+          ...(values["cpu-profile"] ? gatewayBenchCpuProfileArgs(output) : []),
+          ...(values.entry.endsWith(".ts") ? ["--import", "./scripts/tsx.mjs"] : []),
+        ],
         "trusted-proxy",
       ),
       {
         env: {
           ...environment,
-          NODE_OPTIONS: `--require=${JSON.stringify(path.resolve(values.observer))} --enable-source-maps`,
-          SQLMEASURE_OUT: output,
+          ...(values.observer
+            ? {
+                NODE_OPTIONS: `--require=${JSON.stringify(path.resolve(values.observer))} --enable-source-maps`,
+                SQLMEASURE_OUT: output,
+              }
+            : {}),
         },
         stdio: ["ignore", "pipe", "pipe", "ipc"],
         detached: true,
@@ -438,9 +508,21 @@ if (values["seed-only"]) {
       turns: [],
       harnessVersion: "3.1.4",
       countsOnly: values["counts-only"],
-      workload: { sessions, messages, payloadBytes, targetIndex, warmSamples },
-      reproduced: (requestCounts["cold-read"]?.projectionRequests ?? 0) > 1,
-      waitObserved: (requestCounts["cold-read"]?.projectionRequests ?? 0) > 0,
+      workload: {
+        sessions,
+        messages,
+        payloadBytes,
+        targetIndex,
+        warmSamples,
+        ...(values.rewind ? { rewind: true } : {}),
+      },
+      preparation: complete ? await measureRewind(databasePath, environment, gateway) : undefined,
+      ...(values.observer
+        ? {
+            reproduced: (requestCounts["cold-read"]?.projectionRequests ?? 0) > 1,
+            waitObserved: (requestCounts["cold-read"]?.projectionRequests ?? 0) > 0,
+          }
+        : {}),
       coldOutcome: coldSample?.outcome,
       earlyReadiness: coldSample?.outcome === "ok" && coldSample.pendingAfter > 0,
       completedWarmReads: warmReadSamples.length,
@@ -454,7 +536,7 @@ if (values["seed-only"]) {
         "The polling defect is reproduced only with more than one cold-read projection-status request. One request proves entry but not repeated polling. Only the exact cold projection-rebuilding response is accepted before draining; warm reads must succeed. No timing delay, fake RPC, or production branch was injected. pendingAfter and drain polling use external read-only snapshots of this synthetic fixture, outside Gateway counts.",
     };
     writeFileSync(path.join(output, "evidence.json"), JSON.stringify(evidence, null, 2));
-    if (gateway?.pid) {
+    if (gateway?.pid && values.observer) {
       const result = await promisify(execFile)("python3", [
         path.join(path.dirname(path.resolve(values.observer)), "analyze.py"),
         output,
