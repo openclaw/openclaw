@@ -10,6 +10,7 @@ import {
   releaseAccountThrottler,
   runReplaceableTelegramRequest,
 } from "./account-throttler.js";
+import { telegramApiEndpointId } from "./api-root.js";
 import { asTelegramClientFetch } from "./client-fetch.js";
 import { createTelegramDraftStream } from "./draft-stream.js";
 import { TelegramRequestNotStartedError } from "./network-errors.js";
@@ -85,7 +86,13 @@ describe("Telegram request contracts through real clients", () => {
           const action =
             method === "createForumTopic"
               ? createForumTopicTelegram(chatId, "Planning", opts)
-              : deleteForumTopicTelegram({ chatId, threadId: 7 }, opts);
+              : deleteForumTopicTelegram(
+                  { chatId, threadId: 7 },
+                  {
+                    ...opts,
+                    confirmDelete: `default:bot:123456:${chatId}:topic:7:api:${telegramApiEndpointId(cfg.channels.telegram.apiRoot)}`,
+                  },
+                );
           const rejected = expect(action).rejects.toMatchObject({
             name: "PlatformMessageNotDispatchedError",
             retryable: false,
@@ -108,7 +115,13 @@ describe("Telegram request contracts through real clients", () => {
           expect(requests.map((r) => r.method)).toEqual(
             method === "createForumTopic" ? ["sendMessage"] : ["getChat", "sendMessage"],
           );
-          const key = telegramTopicDeletionKey("default", chatId, 7, 123456);
+          const key = telegramTopicDeletionKey(
+            "default",
+            chatId,
+            7,
+            123456,
+            cfg.channels.telegram.apiRoot,
+          );
           expect(await openTelegramTopicProgress().lookup(key)).toBeFalsy();
         } finally {
           held.release.resolve();

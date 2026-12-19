@@ -2,7 +2,9 @@ import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import {
   conversationIdentityFromSessionEntry,
+  prepareSessionConversationIdentity,
   isInheritedGroupAddress,
+  resolveLinkedConversationTitle,
   type ConversationIdentity,
 } from "./conversation-identity.js";
 import {
@@ -36,13 +38,12 @@ function registerIdentities(
   now: number,
   preserveExisting = false,
 ): void {
-  for (const identity of identities) {
+  for (const { fallbackLabel, ...identity } of identities) {
     const previous = shared.catalog.get(identity.conversationRef);
     const saved = previous?.identity;
     const previousOwner = saved?.metadata?.threadOwnerId;
     const owner = identity.metadata?.threadOwnerId;
-    const changesOwner = previousOwner && owner && previousOwner !== owner;
-    if (preserveExisting && previous && !changesOwner) {
+    if (preserveExisting && previous) {
       continue;
     }
     // Keep the same address-only rediscovery policy as the SQLite catalogue.
@@ -50,10 +51,15 @@ function registerIdentities(
       saved?.metadata?.threadSource === "imported" &&
       !identity.label &&
       (!identity.metadata || (owner && previousOwner === owner && !identity.metadata.threadSource));
+    if (keepImport) {
+      identity.label = saved.label;
+      identity.metadata = saved.metadata;
+    }
+    if (!identity.label && fallbackLabel) {
+      identity.label = fallbackLabel;
+    }
     shared.catalog.set(identity.conversationRef, {
-      identity: structuredClone(
-        keepImport ? { ...identity, label: saved.label, metadata: saved.metadata } : identity,
-      ),
+      identity: structuredClone(identity),
       firstSeenAt: previous?.firstSeenAt ?? now,
       lastSeenAt: now,
     });
@@ -64,15 +70,20 @@ export function syncSessionActorMemoryConversations(
   state: SessionActorMemoryState,
   shared: SessionActorMemoryConversationOwner,
   previousEntry?: SessionEntry,
-  observedContext?: ConversationRouteContext | null,
-  observeConversation = false,
+  options: {
+    routeContext?: ConversationRouteContext | null;
+    observeConversation?: boolean;
+    threadOwnerId?: string | null;
+  } = {},
 ): void {
+  const { routeContext: observedContext, observeConversation, threadOwnerId } = options;
   const entry = state.hot.entry;
   if (!entry) {
     return;
   }
   if (
     !observeConversation &&
+    threadOwnerId === undefined &&
     observedContext === undefined &&
     previousEntry?.sessionId === entry.sessionId &&
     previousEntry.lifecycleRevision === entry.lifecycleRevision &&
@@ -93,7 +104,13 @@ export function syncSessionActorMemoryConversations(
   if (observedContext !== undefined && observedContext !== null && !routeContext) {
     throw new Error("Invalid conversation route context");
   }
-  let identity = conversationIdentityFromSessionEntry(entry, routeContext);
+  const prepared = prepareSessionConversationIdentity({
+    entry,
+    previousEntry,
+    routeContext,
+    threadOwnerId,
+  });
+  let { identity } = prepared;
   if (!identity) {
     state.primaryConversationRef = undefined;
     return;
@@ -103,7 +120,7 @@ export function syncSessionActorMemoryConversations(
       ? state.historicalWindows.get(previousEntry.sessionId)
       : undefined;
   const windows = [state, ...(previousWindow ? [previousWindow] : [])];
-  if (routeContext === undefined) {
+  if (routeContext === undefined && threadOwnerId === undefined) {
     const candidate = identity;
     const links: Array<[string, SessionActorMemoryConversationLink]> = [];
     for (const window of windows) {
@@ -125,11 +142,14 @@ export function syncSessionActorMemoryConversations(
           value.threadId === candidate.threadId,
       );
     if (observed) {
-      identity = { ...observed, label: identity.label ?? observed.label };
+      identity = {
+        ...observed,
+        ...resolveLinkedConversationTitle(identity, observed, entry.subject),
+      };
     }
   }
   const now = entry.updatedAt;
-  registerIdentities(shared, [identity], now);
+  registerIdentities(shared, [identity], now, prepared.addressOnly);
   const role = isInheritedGroupAddress(entry, identity) ? "related" : "primary";
   const previous = state.conversationLinks.get(identity.conversationRef);
   const inherited = previous ?? previousWindow?.conversationLinks.get(identity.conversationRef);
@@ -194,10 +214,21 @@ export function selectSessionActorMemoryConversations(
     query.conversationRefs === undefined
       ? undefined
       : new Set(query.conversationRefs.map(normalizeStoredConversationRef));
+  const selection = query.threadAddresses;
+  const threads = selection && {
+    accountId: selection.accountId,
+    ids: new Set(selection.threadIds),
+    targets: new Set(selection.targets),
+  };
   const records: Array<MappedConversationRow & { updatedAt: number }> = [];
   for (const [conversationRef, address] of context.conversations.catalog) {
     if (
       (channel && address.identity.channel !== channel) ||
+      (threads &&
+        (address.identity.accountId !== threads.accountId ||
+          (!threads.targets.has(address.identity.deliveryTarget) &&
+            !threads.targets.has(address.identity.peerId) &&
+            (!address.identity.threadId || !threads.ids.has(address.identity.threadId))))) ||
       (query.deliveryAddress &&
         (address.identity.accountId !== query.deliveryAddress.accountId ||
           !query.deliveryAddress.targets.includes(address.identity.deliveryTarget) ||
@@ -205,6 +236,10 @@ export function selectSessionActorMemoryConversations(
       (ref && conversationRef !== ref) ||
       (refs && !refs.has(conversationRef))
     ) {
+      continue;
+    }
+    if (threads) {
+      records.push({ associationIsCurrent: false, updatedAt: 0, record: addressRecord(address) });
       continue;
     }
     let associated = false;

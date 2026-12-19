@@ -13,7 +13,9 @@ import {
 } from "openclaw/plugin-sdk/secret-input";
 import { canResolveEnvSecretRefInReadOnlyPath } from "openclaw/plugin-sdk/secret-ref-readonly";
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { mergeTelegramAccountConfig } from "./account-config.js";
 import { resolveDefaultTelegramAccountId } from "./account-selection.js";
+import { telegramApiEndpointId } from "./api-root.js";
 import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
 
 type CredentialUnavailableDiagnostic = Extract<
@@ -132,38 +134,64 @@ type ResolveTelegramTokenOpts = {
 };
 
 type TelegramTokenFile = {
-  cfg: OpenClawConfig;
-  accountId: string;
   tokenFile: string;
   path: string;
 };
-
-const fileBotIds = new WeakMap<OpenClawConfig, Map<string, { path: string; botId?: number }>>();
-
-function resolveFileToken(file: TelegramTokenFile, logMissingFile?: (message: string) => void) {
-  const { cfg, accountId, tokenFile, path } = file;
-  const result = readTelegramTokenFile(tokenFile, path, logMissingFile);
-  let ids = fileBotIds.get(cfg);
-  if (!ids) {
-    ids = new Map();
-    fileBotIds.set(cfg, ids);
-  }
-  const botId = resolveTelegramBotUserIdFromToken(result.token);
-  ids.set(accountId, { path: tokenFile, botId });
-  return { result, botId };
-}
 
 export function resolveTelegramAccountBotId(
   cfg: OpenClawConfig,
   accountId: string,
   mode: TelegramTokenMode,
+  fileBotIds?: Map<string, number | undefined>,
 ) {
   const source = selectTelegramToken(cfg, { accountId }, mode);
   if (!("tokenFile" in source)) {
     return resolveTelegramBotUserIdFromToken(source.token);
   }
-  const known = fileBotIds.get(cfg)?.get(source.accountId);
-  return known?.path === source.tokenFile ? known.botId : resolveFileToken(source).botId;
+  // A token file can change bots without a config reload. Share both hits and
+  // misses only within the current inspection or binding operation.
+  const { tokenFile, path } = source;
+  if (fileBotIds?.has(tokenFile)) {
+    return fileBotIds.get(tokenFile);
+  }
+  const botId = resolveTelegramBotUserIdFromToken(readTelegramTokenFile(tokenFile, path).token);
+  fileBotIds?.set(tokenFile, botId);
+  return botId;
+}
+
+// A selection may inspect many private topics. Reuse one credential observation,
+// including an unavailable file, but start fresh after any asynchronous boundary.
+export function prepareTelegramBindingBot(
+  cfg: OpenClawConfig,
+  accountId: string,
+  initialOwner?: { botUserId?: number },
+) {
+  let owner = initialOwner;
+  return () => {
+    owner ??= { botUserId: resolveTelegramAccountBotId(cfg, accountId, "inspect") };
+    return owner.botUserId;
+  };
+}
+
+export function isTelegramTopicBotCurrent(
+  cfg: OpenClawConfig,
+  accountId: string,
+  botUserId: number | undefined,
+  explicitBotUserId?: number,
+  botApiEndpointId?: string,
+) {
+  const account = mergeTelegramAccountConfig(cfg, accountId);
+  if (
+    cfg.channels?.telegram?.enabled === false ||
+    account.enabled === false ||
+    (botApiEndpointId !== undefined && botApiEndpointId !== telegramApiEndpointId(account.apiRoot))
+  ) {
+    return false;
+  }
+  return (
+    botUserId === undefined ||
+    botUserId === (resolveTelegramAccountBotId(cfg, accountId, "inspect") ?? explicitBotUserId)
+  );
 }
 
 export function resolveTelegramToken(
@@ -171,7 +199,9 @@ export function resolveTelegramToken(
   opts: ResolveTelegramTokenOpts = {},
 ): TelegramTokenResolution {
   const source = selectTelegramToken(cfg, opts, "strict");
-  return "tokenFile" in source ? resolveFileToken(source, opts.logMissingFile).result : source;
+  return "tokenFile" in source
+    ? readTelegramTokenFile(source.tokenFile, source.path, opts.logMissingFile)
+    : source;
 }
 
 function selectTelegramToken(
@@ -205,7 +235,7 @@ function selectTelegramToken(
   ]) {
     const tokenFile = config?.tokenFile?.trim();
     if (tokenFile && cfg) {
-      return { cfg, accountId, tokenFile, path: `${path}.tokenFile` };
+      return { tokenFile, path: `${path}.tokenFile` };
     }
     const token = resolveTelegramTokenValue({
       mode,

@@ -5,6 +5,7 @@ import {
   normalizeTelegramOutboundTarget,
   parseTelegramTarget,
   resolveTelegramChatType,
+  stripTelegramInternalPrefixes,
   type TelegramTarget,
 } from "./targets.js";
 import { resolveTelegramSendThreadSpec, type TelegramThreadSpec } from "./thread-spec.js";
@@ -50,10 +51,26 @@ function normalizeTopicMarker(value: string) {
     );
 }
 
-export function telegramTargetForAccount(value: string, accountId: string): string | undefined {
+export function telegramTargetForAccount(
+  value: string,
+  accountId: string,
+  privateParent?: string,
+): string | undefined {
   const input = normalizeTopicMarker(value);
-  // Only negative numeric peers take the channel alias. A positive suffix
-  // can be a topic on @channel, and channel can itself be an account ID.
+  // A public username can also be an account ID. Parse an ordinary topic
+  // first so the positive suffix cannot turn into a private chat address.
+  const parsed = parseTelegramTarget(input);
+  if (
+    (parsed.messageThreadId !== undefined || parsed.directMessagesTopicId !== undefined) &&
+    normalizeTelegramLookupTarget(parsed.chatId)?.startsWith("@")
+  ) {
+    // A saved direct address can independently confirm that this is an
+    // account-qualified parent peer. Never infer a private chat from a username alone.
+    const address = stripTelegramInternalPrefixes(input);
+    return privateParent && address.toLowerCase() === `${accountId}:${privateParent}`
+      ? privateParent
+      : address;
+  }
   const [, prefix, target] =
     /^((?:[a-z0-9_-]+:\s*)*?)((?:channel:-\d+|-?\d+|@[a-z0-9_]+|channel)(?::(?:(?:direct-)?topic:)?\d+)?)$/iu.exec(
       input,
@@ -129,28 +146,35 @@ export function resolveTelegramStoredConversation(
     conversation.target?.trim() || conversation.peerId || "",
     accountId,
   );
-  const peerId = telegramTargetForAccount(conversation.peerId ?? "", accountId);
-  if (!address || peerId === undefined) {
+  if (!address) {
     return null;
   }
   const target = parseTelegramTarget(address);
   const chatId = target.chatId.trim();
-  if (!chatId) {
+  const peerId = telegramTargetForAccount(
+    conversation.peerId ?? "",
+    accountId,
+    direct && target.chatType === "direct" ? chatId : undefined,
+  );
+  if (!chatId || peerId === undefined) {
     return null;
   }
   const threadSpec = resolveTelegramTargetThread(target, conversation.threadId);
   const peer = direct && peerId ? parseTelegramTarget(peerId) : undefined;
-  if (
-    peer?.messageThreadId !== undefined &&
-    (peer.chatId !== chatId || peer.messageThreadId !== threadSpec.id || threadSpec.scope !== "dm")
-  ) {
-    return null;
-  }
-  // A delivery ID alone can be an ordinary private reply. Only a topic
-  // address on this record establishes ownership, even when a binding shares its ID.
+  // An ordinary DM can have a separate sender and delivery chat, even
+  // with a reply ID. Only an addressed topic requires the same parent.
   const isDmTopic =
     threadSpec.scope === "dm" &&
     (target.messageThreadId !== undefined || peer?.messageThreadId !== undefined);
+  if (
+    peer &&
+    ((isDmTopic && peer.chatId !== chatId) ||
+      peer.directMessagesTopicId !== undefined ||
+      (peer.messageThreadId !== undefined &&
+        (!isDmTopic || peer.messageThreadId !== threadSpec.id)))
+  ) {
+    return null;
+  }
   return { chatId, threadSpec, isDmTopic, senderId: peer?.chatId };
 }
 

@@ -10,6 +10,7 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import type { AgentDatabaseExecutionFileIdentity } from "../../state/openclaw-agent-execution-contract.js";
 import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
+import { parseConversationRouteContext } from "./conversation-route-context.js";
 import { prepareSessionMetaPatch } from "./metadata.js";
 import type {
   RecordInboundSessionMetaParams,
@@ -669,6 +670,16 @@ export async function updateSessionLastRouteInScope(
   if (params.ctx) {
     normalizeInternalTurnContext(params.ctx);
   }
+  const threadOwnerId =
+    params.threadOwnerId == null
+      ? params.threadOwnerId
+      : parseConversationRouteContext({ threadOwnerId: params.threadOwnerId })?.threadOwnerId;
+  if (
+    params.threadOwnerId !== undefined &&
+    (threadOwnerId === undefined || params.threadId == null || params.threadId === "")
+  ) {
+    throw new Error("A thread namespace needs a thread ID and a valid owner or null");
+  }
   const createIfMissing = params.createIfMissing ?? true;
   const { source, ...routeGuard } = params.workerGuard ?? {};
   const commitGuard = sessionEntryCommitGuardOptions(
@@ -680,6 +691,7 @@ export async function updateSessionLastRouteInScope(
     scope,
     {
       kind: "last-route",
+      threadOwnerId,
       route: {
         channel: params.channel,
         to: params.to,
