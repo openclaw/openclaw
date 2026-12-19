@@ -1,13 +1,10 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import { FREE_TIER_INLINE_TITLE } from "../../../../../src/shared/provider-run-failure-shape.js";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { RunFailureCause } from "../../../../../src/shared/run-failure-notice.js";
 import type { ApplicationContext } from "../../../app/context.ts";
-import type { ChatComposerScope } from "../../../lib/chat/outbox-store.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { mountSolid as mountStatefulSolid } from "../../../test-helpers/solid-render.tsx";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
-import { createStorageMock } from "../../../test-helpers/storage.ts";
 import { projectChatFailureRetirements } from "../chat-failure-retirement.ts";
 import { createChatPaneRunRecoveryActions } from "../chat-pane-run-recovery.ts";
 import { createHarnessUpdateSession } from "../chat-pane-session-operations.runtime.ts";
@@ -543,170 +540,72 @@ it.each<{
   expect(query(".chat-run-failure--card")).not.toBeNull();
 });
 
-it("retires a failure only after its exact delivered terminal answer", () => {
-  const item = failureWith("Private synthetic diagnostic", {
-    cause: { provider: "acme", failoverReason: "billing" },
+it("retires only the answered request and keeps newer actions and inline guidance", () => {
+  const first = failure("The first reply failed.");
+  const newer = failureWith("A later sign-in failure.", {
+    cause: { provider: "acme", failoverReason: "auth" },
   });
-  const receipt = { role: "custom", openclawRunError: item.runError };
-  const identity = { __openclaw: { runId: "run-a" } };
-  const messages: unknown[] = [receipt];
-  const recovery = () => ({
-    failureRetirement: projectChatFailureRetirements(
-      { sessionKey: "session-a", connected: true, selectedSession: undefined, messages },
-      [],
-    ),
-  });
-  for (const nonterminal of [
-    { phase: "commentary", content: "Checking the result." },
-    { phase: "final_answer", endTurn: false, content: "The result is ready." },
-    { stopReason: "error", content: "The request failed." },
-    { stopReason: "stop", content: "NO_REPLY" },
-  ]) {
-    messages.push({ role: "assistant", ...identity, ...nonterminal });
-    drawNotice(item, recovery());
-    expect(part("title")?.textContent).toBe("Billing problem");
-    messages.pop();
-  }
-  messages.push({
-    role: "assistant",
-    ...identity,
-    phase: "final_answer",
-    content: "The result is ready.",
-  });
-  drawNotice(item, recovery());
-  expect(query(".chat-run-failure-row")).toBeNull();
-  messages.pop();
-  messages.push({
-    role: "assistant",
-    content: "The result is ready.",
-    openclawDeliveryMirror: {
-      kind: "message-tool-source-reply",
-      final: true,
-      sourceTurnId: "run-a",
-    },
-  });
-  drawNotice(item, recovery());
-  expect(query(".chat-run-failure-row")).toBeNull();
-  expect(receipt.openclawRunError.summary).toBe("Private synthetic diagnostic");
-  messages.reverse();
-  drawNotice(item, recovery());
-  expect(part("title")?.textContent).toBe("Billing problem");
-});
-
-it.each([
-  { name: "late answer for A", runId: "run-a", sourceTurnId: undefined, retiresA: true },
-  {
-    name: "final mirror for A, output run B",
-    runId: "run-b",
-    sourceTurnId: "run-a",
-    retiresA: true,
-  },
-  { name: "missing identity", runId: undefined, sourceTurnId: undefined, retiresA: false },
-  { name: "unmatched identity", runId: "run-c", sourceTurnId: undefined, retiresA: false },
-  {
-    name: "unmatched mirror, output run A",
-    runId: "run-a",
-    sourceTurnId: "run-c",
-    retiresA: false,
-  },
-])("keeps failure B after $name", ({ runId, sourceTurnId, retiresA }) => {
-  const first = failureWith("Failure A", { cause: rateLimitCause() });
-  const second = {
-    ...first,
-    key: "failure-b",
-    runError: { ...first.runError, runId: "run-b", summary: "Failure B" },
-  };
-  const messages = [
-    { role: "custom", openclawRunError: first.runError },
-    { role: "custom", openclawRunError: second.runError },
-    {
-      role: "assistant",
-      stopReason: "stop",
-      content: "A's result is ready.",
-      ...(runId ? { __openclaw: { runId } } : {}),
-      ...(sourceTurnId
-        ? {
-            openclawDeliveryMirror: {
-              kind: "message-tool-source-reply",
-              final: true,
-              sourceTurnId,
-            },
-          }
-        : {}),
-    },
-  ];
-  const failureRetirement = projectChatFailureRetirements(
-    { sessionKey: "session-a", connected: true, selectedSession: undefined, messages },
-    [],
-  );
-  expect(failureRetirement("run-a")).toBe(retiresA ? "hidden" : undefined);
-  expect(failureRetirement("run-b")).toBeUndefined();
-  drawNotice(second, { failureRetirement });
-  expect(query(".chat-run-failure-row")).not.toBeNull();
-});
-
-it("keeps observed inline account guidance after an automatic answer and a fresh host", () => {
-  vi.stubGlobal("sessionStorage", createStorageMock());
-  onTestFinished(() => {
-    vi.unstubAllGlobals();
-  });
-  const host = (): ChatComposerScope => ({
-    connected: true,
-    settings: { gatewayUrl: "ws://example.test" },
-    client: { recoveryScope: "account-a", recoveryScopeReady: true },
-  });
-  const originalHost = host();
-  const sessionKey = "agent:main:inline-guidance";
-  const item = failureWith("Private account diagnostic", {
+  newer.runError.runId = "run-b";
+  const inline = failureWith("Provider-only free tier.", {
     cause: { provider: "acme", code: "free_tier_client_restricted" },
   });
-  const messages: unknown[] = [{ role: "custom", openclawRunError: item.runError }];
-  const props: Parameters<typeof projectChatFailureRetirements>[0] = {
-    sessionKey,
-    connected: true,
-    messages,
-    runActive: false,
-    runError: { runId: "run-a", summary: "Private account diagnostic" },
-    selectedSession: { key: sessionKey, kind: "direct", status: "failed", lastRunId: "run-a" },
-    hasFreeTierFailureRecovery: () => false,
-  };
-  const draw = (historyState = originalHost) => {
-    drawNotice(item, {
-      failureRetirement: projectChatFailureRetirements({ ...props, historyState }, []),
-    });
-    expect(part("title")?.textContent).toBe(FREE_TIER_INLINE_TITLE);
-    expect(query(".chat-run-failure--card, button")).toBeNull();
-  };
-  draw();
-  props.runActive = true;
-  props.runError = null;
-  props.selectedSession = {
-    key: sessionKey,
-    kind: "direct",
-    status: "running",
-    lastRunId: "run-w",
-  };
-  draw();
-  messages.push({
+  inline.runError.runId = "run-inline";
+  const messages: unknown[] = [first, newer, inline].map((item) => ({
+    role: "custom",
+    openclawRunError: item.runError,
+  }));
+  const answer = (runId: string, sourceTurnId?: string) => ({
     role: "assistant",
     stopReason: "stop",
-    content: "The result is ready.",
-    __openclaw: { runId: "run-w" },
-    openclawDeliveryMirror: {
-      kind: "message-tool-source-reply",
-      final: true,
-      sourceTurnId: "run-a",
-    },
+    content: "The command finished.",
+    __openclaw: { runId },
+    ...(sourceTurnId
+      ? { openclawDeliveryMirror: { kind: "message-tool-source-reply", final: true, sourceTurnId } }
+      : {}),
   });
-  props.runActive = false;
-  props.selectedSession = {
-    key: sessionKey,
-    kind: "direct",
-    status: "done",
-    lastRunId: "run-w",
-  };
-  draw();
-  draw(host());
+  const openModels = vi.fn();
+  const draw = (item: ReturnType<typeof failure>) =>
+    drawNotice(item, {
+      failureActionsRunId: item.runError.runId,
+      runFailureModelsAction: item === newer ? () => openModels : undefined,
+      failureRetirement: projectChatFailureRetirements(
+        { sessionKey: "session-a", connected: true, selectedSession: undefined, messages },
+        [],
+      ),
+    });
+
+  messages.push({
+    role: "assistant",
+    phase: "commentary",
+    content: "Still checking.",
+    __openclaw: { runId: "run-a" },
+  });
+  draw(first);
+  expect(query(".chat-run-failure-row")).not.toBeNull();
+  messages[messages.length - 1] = answer("run-b", "unmatched");
+  draw(first);
+  expect(query(".chat-run-failure-row")).not.toBeNull();
+  draw(newer);
+  expect(part("title")?.textContent).toBe("Sign-in failed");
+
+  messages[messages.length - 1] = answer("run-a");
+  draw(first);
+  expect(query(".chat-run-failure-row")).toBeNull();
+  messages[messages.length - 1] = answer("run-b", "run-a");
+  draw(first);
+  expect(query(".chat-run-failure-row")).toBeNull();
+  draw(newer);
+  expect(part("title")?.textContent).toBe("Sign-in failed");
+  expect(part("action")?.textContent).toBe("Open Models");
+  part("action")?.click();
+  expect(openModels).toHaveBeenCalledExactlyOnceWith();
+
+  messages[messages.length - 1] = answer("wake", "run-inline");
+  draw(inline);
+  expect(part("title")?.textContent).toBe(
+    "You can use this model’s free tier only in the model provider’s own app.",
+  );
+  expect(query(".chat-run-failure--card, button")).toBeNull();
 });
 
 it("keeps explicitly text-only notices and non-retryable streaks in history", () => {

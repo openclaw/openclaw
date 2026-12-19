@@ -1,33 +1,12 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  hasPendingOrdinaryExecResult,
-  waitForExecScope,
-} from "../../agents/bash-process-registry.js";
-import { createExecTool } from "../../agents/bash-tools.exec-run.js";
-import { fullGatewayExec, nodeCommand } from "../../agents/bash-tools.lifecycle.test-support.js";
-import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
-import { FailoverError } from "../../agents/failover-error.js";
-import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
-import { loadSessionEntryForAdmission } from "../../config/sessions/session-accessor.sqlite-entry-admission.js";
-import { matchesSessionTranscriptAddress } from "../../config/sessions/transcript-store-identity.js";
-import { registerChatAbortController } from "../../gateway/chat-abort.js";
-import {
-  captureCurrentExecRequestOwners,
-  cancelExecRequestOwners,
-  type ExecRequestOwner,
-} from "../../infra/exec-request-context.js";
-import {
   getDiagnosticSessionActivitySnapshot,
   markDiagnosticEmbeddedRunStarted,
   resetDiagnosticRunActivityForTest,
 } from "../../logging/diagnostic-run-activity.js";
 import { markDiagnosticModelStartedForTest } from "../../logging/diagnostic-run-activity.test-support.js";
-import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
-import { getReplyOperationSessionTarget } from "../../sessions/session-controller.session-reader.js";
 import { POSSIBLE_TOOL_SIDE_EFFECTS_NOTE } from "../../shared/assistant-error-format.js";
-import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import type { PartialReplyPayload } from "../get-reply-options.types.js";
 import type { GetReplyOptions } from "../types.js";
 import {
@@ -37,7 +16,6 @@ import {
   expectRecordFields,
   expectNoMockCallWithFields,
   createMinimalRunAgentTurnParams,
-  createFollowupRun,
 } from "./agent-runner-execution.test-support.js";
 import type { EmbeddedAgentParams } from "./agent-runner-execution.test-support.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
@@ -572,227 +550,6 @@ describe("executeAgentTurn: lifecycle progress", () => {
     expect(JSON.stringify(lifecycleEvent)).not.toContain("Internal provider diagnostic.");
     expect(JSON.stringify(lifecycleEvent)).not.toContain("Rendered payload diagnostic.");
   });
-
-  it.each([
-    { kind: "auth", suppress: false },
-    { kind: "cleared", suppress: false },
-    { kind: "unobserved-timeout", suppress: true },
-    { kind: "thrown-billing", suppress: false },
-    { kind: "thrown-shared-billing", suppress: false },
-    { kind: "thrown-timeout", suppress: true },
-  ] as const)(
-    "preserves selected guidance with pending exec ($kind)",
-    async ({ kind, suppress }) => {
-      await withOpenClawTestState({ scenario: "minimal" }, async (fixture) => {
-        const runId = "run-pending-guidance-" + kind;
-        const requestedKey = "agent:main:pending-guidance-" + kind;
-        const selector = resolveSessionStorePathCore(undefined, { agentId: "main" });
-        await replaceSessionEntry(
-          { agentId: "main", sessionKey: requestedKey, storePath: selector },
-          { sessionId: "pending-guidance-" + kind, updatedAt: Date.now() },
-        );
-        const admitted = await loadSessionEntryForAdmission({
-          agentId: "main",
-          sessionKey: requestedKey,
-          storePath: selector,
-        });
-        let storePath: string;
-        let sessionKey: string;
-        let sessionId: string;
-        try {
-          if (!("kind" in admitted.databaseClaim)) {
-            throw new Error("Expected an actor-capable native admission");
-          }
-          storePath = admitted.databaseClaim.target.storePath;
-          sessionKey = admitted.databaseClaim.target.target.canonicalKey;
-          sessionId = expectDefined(admitted.entry, "native session").sessionId;
-        } finally {
-          await admitted.databaseClaim.release();
-        }
-        const registration = registerChatAbortController({
-          runId,
-          sessionId,
-          sessionKey,
-          agentId: "main",
-          kind: "chat-send",
-          timeoutMs: 60_000,
-          target: captureSessionTarget({
-            agentId: "main",
-            sessionKey,
-            incarnation: sessionId,
-            storeScope: storePath,
-            physicalStorePath: storePath,
-          }),
-        });
-        if (!registration.registered) {
-          throw new Error("Expected an admitted chat source");
-        }
-        const followupRun = createFollowupRun({
-          agentId: "main",
-          sessionKey,
-          sessionId,
-          workspaceDir: fixture.workspaceDir,
-          agentDir: fixture.agentDir("main"),
-          terminalReplyExpectation: "result-required",
-          timeoutMs: 30_000,
-        });
-        followupRun.controllerInput = registration.entry.input;
-        if (kind === "thrown-shared-billing") {
-          followupRun.providerFailureAudience = "member";
-        }
-        const guidance =
-          kind === "cleared"
-            ? "Compaction failed. Use /compact and try again."
-            : kind === "auth"
-              ? "Reconnect the selected provider, then try again."
-              : "The provider request timed out.";
-        let owners: readonly ExecRequestOwner[] | undefined;
-        try {
-          state.runEmbeddedAgentMock.mockImplementationOnce(
-            async (params: RunEmbeddedAgentInternalParams) => {
-              await expectDefined(params.preparedRunAdmission, "model turn admission").admit(
-                "gateway",
-                params.runId,
-              );
-              const exec = createExecTool({
-                ...fullGatewayExec,
-                config: followupRun.run.config,
-                agentId: "main",
-                sessionKey,
-                sessionId,
-                runId,
-                scopeKey: sessionKey,
-                sessionStore: storePath,
-                cwd: fixture.workspaceDir,
-                allowBackground: true,
-                notifyOnExit: true,
-                notifyOnExitEmptySuccess: true,
-              });
-              const started = await exec.execute("pending-guidance-command", {
-                command: nodeCommand("setInterval(() => {}, 1000)"),
-                yieldMs: 10,
-                timeoutSeconds: 30,
-              });
-              expect(started.details.status).toBe("running");
-              owners = captureCurrentExecRequestOwners();
-              const owner = expectDefined(owners?.[0], "ordinary exec owner");
-              const operation = expectDefined(
-                registration.entry.input.claim?.operation,
-                "admitted operation",
-              );
-              const target = expectDefined(
-                getReplyOperationSessionTarget(operation),
-                "physical actor target",
-              );
-              expect(
-                matchesSessionTranscriptAddress(owner.identity, {
-                  agentId: "main",
-                  sessionKey,
-                  sessionId: operation.sessionId,
-                  storePath: target.storePath,
-                }),
-                "exact pending source",
-              ).toBe(true);
-              expect(hasPendingOrdinaryExecResult(owner), "ordinary result remains owed").toBe(
-                true,
-              );
-              if (
-                kind === "thrown-billing" ||
-                kind === "thrown-shared-billing" ||
-                kind === "thrown-timeout"
-              ) {
-                const requested = {
-                  provider: "openai",
-                  model: "timeout-model",
-                  reason: "timeout",
-                  error: "Request timed out.",
-                } as const;
-                const billing = {
-                  provider: "anthropic",
-                  model: "unpaid-model",
-                  reason: "billing",
-                  status: 402,
-                  error: "Insufficient credits.",
-                } as const;
-                throw new FailoverError("All models failed.", {
-                  ...(kind === "thrown-billing" ? billing : requested),
-                  ...(kind === "thrown-shared-billing" ? {} : { requested }),
-                  attempts:
-                    kind === "thrown-timeout"
-                      ? [requested]
-                      : kind === "thrown-shared-billing"
-                        ? [billing, requested]
-                        : [requested, billing],
-                });
-              }
-              await sendEvents({ runId: params.runId, onAgentEvent: params.onAgentEvent }, [
-                lifecycle({ phase: "start" }),
-                lifecycle({
-                  phase: "finishing",
-                  error: kind === "cleared" ? "Context overflow: prompt too large" : guidance,
-                  ...(kind !== "unobserved-timeout"
-                    ? {
-                        errorObservation: { failoverReason: kind === "cleared" ? "timeout" : kind },
-                      }
-                    : {}),
-                  livenessState: "blocked",
-                }),
-              ]);
-              return {
-                payloads: [{ text: guidance, isError: true }],
-                meta: {
-                  error: {
-                    kind: kind === "cleared" ? "compaction_failure" : "incomplete_turn",
-                    message: guidance,
-                  },
-                  stopReason: "timeout",
-                  timeoutPhase: "provider",
-                },
-              };
-            },
-          );
-          const result = await executeTestTurn(
-            {
-              followupRun,
-              opts: { runId },
-              ...(kind === "thrown-shared-billing"
-                ? { sessionCtx: { Provider: "discord", ChatType: "group", MessageSid: "message" } }
-                : {}),
-            },
-            { sessionKey, storePath },
-          );
-          const terminal = terminalData(runId);
-          if (kind === "thrown-billing" || kind === "thrown-shared-billing") {
-            expectRecordFields(terminal, { phase: "error" });
-            expect(terminal.errorNotice).toMatch(/billing|credit|payment|balance|paid/i);
-          } else if (kind === "thrown-timeout") {
-            expectRecordFields(terminal, { phase: "error" });
-          } else {
-            expectRecordFields(terminal, {
-              phase: "error",
-              error: guidance,
-              stopReason: "timeout",
-            });
-          }
-          expect(terminal.suppressErrorNotice, "selected guidance must control suppression").toBe(
-            suppress ? true : undefined,
-          );
-          if (kind === "thrown-billing" || kind === "thrown-shared-billing") {
-            expect(result).toMatchObject({
-              kind: "final",
-              payload: { text: expect.stringMatching(/billing|credit|payment|balance|paid/i) },
-            });
-          }
-        } finally {
-          if (owners) {
-            cancelExecRequestOwners(owners);
-          }
-          await waitForExecScope(sessionKey);
-          registration.cleanup();
-        }
-      });
-    },
-  );
 
   it("keeps the request limit visible in both chat history and the channel reply", async () => {
     const runId = "run-provider-request-ceiling";

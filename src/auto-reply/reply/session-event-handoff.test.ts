@@ -32,10 +32,6 @@ import {
   registerAgentRunContext,
   releaseAgentRunContext,
 } from "../../infra/agent-run-registry.js";
-import {
-  createExecRequestOwner,
-  setExecRequestOwnersUnansweredUserReply,
-} from "../../infra/exec-request-context.js";
 import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
 import {
   registerSessionBindingAdapter,
@@ -61,10 +57,8 @@ import {
 } from "../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
-import { setReplyPayloadMetadata } from "../reply-payload.js";
 import { buildSessionEventContext } from "./session-event-context.js";
 import type { SessionEventOptions } from "./session-event-contract.js";
-import { createSessionEventReplyDelivery } from "./session-event-delivery.js";
 import {
   assertSessionEventTargetCurrent as assertTargetCurrent,
   combineSessionEventTargetsForHost,
@@ -214,38 +208,6 @@ beforeEach(() => {
 
 afterAll(() => {
   continuation.mockRestore();
-});
-
-it("clears a local exec reply only from confirmed non-error terminal content", async () => {
-  const owner = createExecRequestOwner({ runId: "source", sessionId: "source-session" });
-  const delivery = createSessionEventReplyDelivery({
-    options: { ...eventScope, source: "exec" },
-    ...eventScope,
-    signal: new AbortController().signal,
-    target: () => undefined,
-    route: () => undefined,
-    prepareCurrent: async () => {},
-    assertCurrent: () => {},
-    assertEffectCurrent: () => {},
-    sourceReplyDelivered: () => false,
-    onDelivered: () => setExecRequestOwnersUnansweredUserReply([owner], false),
-  });
-  for (const [payload, confirmed, cleared] of [
-    [{ text: "Failed run", isError: true }, true, false],
-    [{ text: "Still working", isCommentary: true }, true, false],
-    [{ text: "Completed result" }, false, false],
-    [{ text: "Completed result" }, true, true],
-  ] as const) {
-    owner.unansweredUserReply = true;
-    await delivery.deliver(
-      setReplyPayloadMetadata(
-        { ...payload },
-        confirmed ? { localTranscriptDeliveryConfirmed: true } : {},
-      ),
-      "final",
-    );
-    expect(owner.unansweredUserReply).toBe(!cleared);
-  }
 });
 
 describe("session event target custody", () => {

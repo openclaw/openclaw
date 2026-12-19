@@ -142,7 +142,7 @@ export function createReplyTurnLedger(
       queuedTerminalDeliveries -= Number(terminal);
       recordDelivery(
         kind,
-        capture.getDeliveredPayload() ?? payload,
+        capture.getDeliveredPayload() ?? capture.getAttemptedPayload() ?? payload,
         settled,
         capture.hasPendingDelivery(),
       );

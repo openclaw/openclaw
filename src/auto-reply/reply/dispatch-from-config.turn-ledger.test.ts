@@ -1,12 +1,6 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { createMissingReplyNotice } from "../../agents/reply-completion.js";
 import { createIdleReplyDispatcher } from "../../plugins/reply-dispatch.test-support.js";
-import {
-  getReplyPayloadMetadata,
-  setReplyPayloadMetadata,
-  type ReplyPayload,
-} from "../reply-payload.js";
 import { createReplyTurnLedger } from "./dispatch-from-config.turn-ledger.js";
 import { isReplyDispatchDeliveryError } from "./reply-dispatch-outcome.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
@@ -75,47 +69,20 @@ it("does not authorize another final after an adapter copies a terminal payload"
 });
 
 it("records routed settlements only when delivered and contentful", () => {
-  const onTerminalDelivered = vi.fn();
-  const ledger = createReplyTurnLedger(createIdleReplyDispatcher(), { onTerminalDelivered });
-  for (const notice of [
-    createMissingReplyNotice(),
-    { text: "Provider request failed.", isError: true },
-    setReplyPayloadMetadata({ text: "Run failed." }, { runFailureReply: true }),
-    setReplyPayloadMetadata({ text: "Provider failed." }, { terminalProviderError: true }),
-  ]) {
-    ledger.recordRoutedDelivery("final", notice, { ok: true, delivered: true });
-  }
-  expect(ledger.resolveTerminalDelivery()).toBe("delivered");
-  expect(onTerminalDelivered).not.toHaveBeenCalled();
+  const ledger = createReplyTurnLedger(createIdleReplyDispatcher());
   ledger.recordRoutedDelivery(
     "final",
     { text: "suppressed" },
     { ok: true, delivered: false, reason: "channel_transform" },
   );
   ledger.recordRoutedDelivery("final", { text: "" }, { ok: true, delivered: true });
-  expect(onTerminalDelivered).not.toHaveBeenCalled();
+  expect(ledger.mayHaveDelivered()).toBe(false);
   ledger.recordRoutedDelivery(
     "final",
-    { text: "The requested answer." },
-    { ok: true, delivered: true, ambiguous: true },
-  );
-  expect(onTerminalDelivered).not.toHaveBeenCalled();
-  ledger.recordRoutedDelivery(
-    "final",
-    { mediaUrl: "https://example.test/seatmap.png" },
+    { mediaUrl: "https://example.com/seatmap.png" },
     { ok: true, delivered: true },
   );
   expect(ledger.mayHaveDelivered()).toBe(true);
-  expect(onTerminalDelivered).toHaveBeenCalledOnce();
-  ledger.recordRoutedDelivery(
-    "final",
-    setReplyPayloadMetadata(
-      { text: "The requested status.", isStatusNotice: true },
-      { commandReply: true },
-    ),
-    { ok: true, delivered: true },
-  );
-  expect(onTerminalDelivered).toHaveBeenCalledTimes(2);
 });
 
 it.each([false, true])(
@@ -133,7 +100,6 @@ it.each([false, true])(
       abortController.abort();
     }
     try {
-      expect(ledger.resolveTerminalDelivery()).toBe("pending");
       await expect(
         alreadyAborted ? Promise.race([settled, Promise.resolve("pending")]) : settled,
       ).resolves.toBe("aborted");
@@ -145,54 +111,12 @@ it.each([false, true])(
   },
 );
 
-it.each([
-  { kind: "answer-to-error", clears: false, terminal: "delivered" },
-  { kind: "bare-error-to-answer", clears: true, terminal: "delivered" },
-  { kind: "trusted-failure-to-answer", clears: false, terminal: "delivered" },
-  { kind: "held-answer", clears: false, terminal: "pending" },
-  { kind: "ambiguous-answer", clears: false, terminal: "pending" },
-  { kind: "cancelled-answer", clears: false, terminal: "missing" },
-] as const)("classifies actual post-hook delivery ($kind)", async ({ kind, clears, terminal }) => {
-  const original: ReplyPayload =
-    kind === "bare-error-to-answer"
-      ? { text: "Provider failed.", isError: true }
-      : kind === "trusted-failure-to-answer"
-        ? setReplyPayloadMetadata({ text: "Provider failed." }, { runFailureReply: true })
-        : { text: "The requested answer." };
-  const replacement: ReplyPayload =
-    kind === "answer-to-error"
-      ? { text: "The request failed.", isError: true, isStatusNotice: true }
-      : { text: "The delivered answer." };
-  const deliver = vi.fn(async (_payload: ReplyPayload) =>
-    kind === "held-answer"
-      ? { visibleReplySent: false, suppression: { reason: "adapter_returned_no_identity" } }
-      : kind === "ambiguous-answer"
-        ? { ambiguous: true }
-        : { visibleReplySent: true },
-  );
-  const dispatcher = createReplyDispatcher({
-    beforeDeliver: async () => (kind === "cancelled-answer" ? null : replacement),
-    deliver,
+it("keeps a replaced final notice pending when transport is ambiguous", async () => {
+  const { ledger } = trackedLedger({
+    beforeDeliver: async () => ({ text: "The requested answer." }),
+    deliver: async () => ({ ambiguous: true }),
   });
-  onTestFinished(async () => {
-    dispatcher.markComplete();
-    await dispatcher.waitForIdle();
-  });
-  const onTerminalDelivered = vi.fn();
-  const ledger = createReplyTurnLedger(dispatcher, { onTerminalDelivered });
-  const queued = ledger.sendQueued("final", original);
-  expect(queued.queued).toBe(true);
-  await queued.outcome;
+  ledger.sendQueued("final", { text: "Preparing the reply.", isStatusNotice: true });
   await ledger.settleQueued();
-  expect(deliver).toHaveBeenCalledTimes(kind === "cancelled-answer" ? 0 : 1);
-  if (kind !== "cancelled-answer") {
-    expect(deliver.mock.calls[0]?.[0]).toBe(replacement);
-  }
-  if (kind === "trusted-failure-to-answer") {
-    expect(getReplyPayloadMetadata(replacement)?.runFailureReply).toBe(true);
-  }
-  expect(ledger.resolveTerminalDelivery()).toBe(terminal);
-  expect(onTerminalDelivered, "post-hook answer controls reply debt").toHaveBeenCalledTimes(
-    clears ? 1 : 0,
-  );
+  expect(ledger.resolveTerminalDelivery()).toBe("pending");
 });

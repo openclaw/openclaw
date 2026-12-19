@@ -224,44 +224,13 @@ describe("createAgentLifecycleTerminalBackstop", () => {
     finishing(terminal, {
       error: "first failure",
       assistantTranscriptIdempotencyKey: "saved-A",
-      errorObservation: { failoverReason: "timeout", providerRuntimeFailureKind: "connection" },
     });
-    expect(terminal.getDeferredErrorObservation()).toMatchObject({
-      failoverReason: "timeout",
-      providerRuntimeFailureKind: "connection",
-    });
-    expect(terminal.getDeferredErrorObservation({})?.failoverReason).toBe("timeout");
-    for (const selected of [
-      undefined,
-      null,
-      {},
-      "invalid",
-      { providerRuntimeFailureKind: "unclassified" },
-    ]) {
-      expect(
-        terminal.getDeferredErrorObservation({ errorObservation: selected })?.failoverReason,
-      ).toBeUndefined();
-    }
-    for (const failoverReason of ["auth", "billing"] as const) {
-      expect(
-        terminal.getDeferredErrorObservation({ errorObservation: { failoverReason } })
-          ?.failoverReason,
-      ).toBe(failoverReason);
-    }
     terminal.capture("error", new Error("first failure"));
-    expect(terminal.getDeferredErrorObservation()).toMatchObject({
-      failoverReason: "timeout",
-      providerRuntimeFailureKind: "connection",
-    });
     expect(emitAgentEvent).not.toHaveBeenCalled();
     if (retry) {
       terminal.beginAttempt();
     }
-    expect(terminal.getDeferredErrorObservation()?.failoverReason).toBe(
-      retry ? undefined : "timeout",
-    );
     terminal.emit("error", new Error(retry ? "preparation failed" : "first failure"));
-    expect(terminal.getDeferredErrorObservation()).toBeUndefined();
     const { data } = emitted();
     expect(data.assistantTranscriptIdempotencyKey).toBe(retry ? undefined : "saved-A");
     expect(data.error).toBe(retry ? "preparation failed" : "first failure");

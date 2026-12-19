@@ -434,6 +434,7 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     (explicitSilence && queuedFinal)
   ) {
     queuedSettleResult = await turnLedger.settleQueued(getDispatchAbortSignal());
+    throwIfDispatchOperationAborted();
   }
   if (queuedSettleResult === "settled") {
     channelTransformSuppressed ||=
