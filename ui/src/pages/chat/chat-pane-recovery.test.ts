@@ -377,7 +377,10 @@ it.each(["publication", "event"] as const)(
       );
     }
 
-    expect(host).toMatchObject({ chatRunId: null, chatStream: null });
+    expect(host).toMatchObject({
+      chatRunId: null,
+      chatStream: delivery === "publication" ? "Hello!" : null,
+    });
     expect(host.request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(1);
     const history = getChatHistoryLoadState(host);
     if (history.phase === "in-flight") {

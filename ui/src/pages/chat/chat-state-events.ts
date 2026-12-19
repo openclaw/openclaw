@@ -71,7 +71,9 @@ export function reconcileChatRunAfterSessionPublication(
   presented: boolean,
 ): boolean {
   const runId = state.chatRunId;
-  const reconciled = reconcileChatRunAfterSessionStatePublication(state);
+  const reconciled = reconcileChatRunAfterSessionStatePublication(state, {
+    preserveVisibleStream: true,
+  });
   if (runId && reconciled) {
     refreshChatEventHistory(state, presented, true);
   }
@@ -101,8 +103,14 @@ function finishSessionMessageRunReconcile(
   presentation: ChatPanePresentation,
 ): boolean {
   const cleared = row
-    ? reconcileChatRunFromSessionRow(state, row, { publishRunStatus: true })
-    : reconcileChatRunFromCurrentSessionRow(state, { publishRunStatus: true });
+    ? reconcileChatRunFromSessionRow(state, row, {
+        publishRunStatus: true,
+        preserveVisibleStream: true,
+      })
+    : reconcileChatRunFromCurrentSessionRow(state, {
+        publishRunStatus: true,
+        preserveVisibleStream: true,
+      });
   const session = row ?? selectedChatSessionRow(state);
   const needsRunObservation = Boolean(
     state.chatRunId && session?.hasActiveRun === false && !isSessionRunStateActive(session),

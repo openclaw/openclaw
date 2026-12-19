@@ -558,11 +558,17 @@ describe("reconcileChatRunFromCurrentSessionRow stale-active suppression (#87875
   }
 
   it("recovers a missed terminal event from the exact settled session row", () => {
-    const host = liveRunWithSettledRow({ status: "done" });
-
-    expect(reconcileChatRunAfterSessionStatePublication(host)).toBe(true);
-    expect(host.chatRunId).toBeNull();
-    expect(host.chatStream).toBeNull();
+    for (const preserve of [false, true]) {
+      const host = liveRunWithSettledRow({ status: "done" });
+      const settled = reconcileChatRunAfterSessionStatePublication(host, {
+        preserveVisibleStream: preserve,
+      });
+      expect(settled).toBe(true);
+      expect(host).toMatchObject({
+        chatRunId: null,
+        chatStream: preserve ? "still running" : null,
+      });
+    }
   });
 
   it("shows and redacts a recovered rejection as plain text before the receipt arrives", () => {
