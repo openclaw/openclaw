@@ -210,9 +210,12 @@ it.each([
         requesterDelivery: { state: consumed ? "consumed" : "waiting", runId },
       };
       if (evidence === "linked correction") {
-        child.watchdogStopped = true;
+        // Preserve opaque correction metadata from newer registry records during recovery.
+        Object.assign(child, {
+          watchdogStopped: true,
+          lateExecCompletion: { runId: "late-command" },
+        });
         child.execution.outcome = { status: "error", error: "run stalled" };
-        child.lateExecCompletion = { runId: "late-command" };
       }
       if (
         evidence === "committed input" ||
@@ -252,7 +255,11 @@ it.each([
       if (delivered) {
         expect(settled?.delivery?.requesterDelivery).toMatchObject({ state: "consumed", runId });
       }
-      expect(settled?.lateExecCompletion).toEqual(child.lateExecCompletion);
+      const correction =
+        settled && "lateExecCompletion" in settled ? settled.lateExecCompletion : undefined;
+      expect(correction).toEqual(
+        evidence === "linked correction" ? { runId: "late-command" } : undefined,
+      );
       expect(settled?.requesterSettleWake).toBeUndefined();
     }),
 );

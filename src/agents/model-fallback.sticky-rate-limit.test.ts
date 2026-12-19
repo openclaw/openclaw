@@ -72,7 +72,7 @@ describe("session rate-limit fallback stickiness", () => {
         manifestPlugins: [],
         skipAuthProfileRuntime: true,
         sessionId: "sticky-literal-siblings",
-        stickySessionFallback: true,
+        stickyRateLimitFallback: true,
         run: async (_provider, selected) => {
           calls.push(selected);
           if (selected === "vision") {
@@ -100,7 +100,7 @@ describe("session rate-limit fallback stickiness", () => {
         manifestPlugins: [],
         skipAuthProfileRuntime: true,
         sessionId: "sticky-attribution-siblings",
-        stickySessionFallback: true,
+        stickyRateLimitFallback: true,
         run: async (_provider, model) => {
           calls.push(model);
           if (calls.length < 3) {

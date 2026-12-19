@@ -739,20 +739,22 @@ it.each([
 ] as const)("rechecks the owner during the final path lookup (%s)", async (value, valid) => {
   const { renewGatewayStateOwnerLock } = await import("./gateway-state-owner-heartbeat.runtime.js");
   const { locks, rootPath } = lockFixture("openclaw-owner-verify-edit-");
+  const owner = locks[rootPath];
+  expect.assert(owner !== undefined);
   const fd = fs.openSync(rootPath, "r+");
   try {
     const inspect = fs.lstatSync;
     vi.spyOn(fs, "lstatSync")
       .mockImplementationOnce(inspect)
       .mockImplementationOnce((...args) => {
-        if (value !== locks[rootPath]) {
+        if (value !== owner) {
           fs.writeFileSync(rootPath, value);
         }
         fs.utimesSync(rootPath, 10, 10);
         return Reflect.apply(inspect, fs, args);
       });
     const renew = vi.spyOn(fs, "futimesSync");
-    expect(renewGatewayStateOwnerLock(fd, rootPath, locks[rootPath], new Date())).toBe(valid);
+    expect(renewGatewayStateOwnerLock(fd, rootPath, owner, new Date())).toBe(valid);
     expect(renew).toHaveBeenCalledTimes(valid ? 1 : 0);
   } finally {
     fs.closeSync(fd);

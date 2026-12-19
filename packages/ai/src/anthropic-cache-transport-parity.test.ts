@@ -20,6 +20,7 @@ import {
   registerParityHostLifecycle,
   textBlock,
 } from "./provider-transport-parity.test-support.js";
+import { buildAnthropicRequest } from "./transports/anthropic-messages.js";
 import {
   applyAnthropicPayloadHook,
   serializeAnthropicRequestBody,

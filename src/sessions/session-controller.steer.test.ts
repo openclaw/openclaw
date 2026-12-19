@@ -38,6 +38,7 @@ import { createReplyOperation } from "./session-controller.operation.js";
 import { findSessionControllerOperationByRunId } from "./session-controller.queries.js";
 import { readSessionControllerOperationState } from "./session-controller.state.js";
 import {
+  beginSessionControllerQueuedSteer,
   steerSessionControllerOperation,
   submitSessionControllerSteer,
 } from "./session-controller.steer.js";
