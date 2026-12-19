@@ -198,7 +198,13 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
             conversationId,
             parentConversationId: created.chatId,
           },
-          metadata: { threadName: title, boundBy: params.senderId },
+          metadata: {
+            threadName: title,
+            boundBy: params.senderId,
+            // A private fork gets a dedicated transcript. Other bindings can share a
+            // target and still need Telegram's window to distinguish their messages.
+            ...(!params.isGroup ? { privateTopicFork: true } : {}),
+          },
           assertCurrent: () => {
             assertCurrent();
             const manager = getTelegramThreadBindingManager(params.accountId);
