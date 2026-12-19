@@ -71,6 +71,7 @@ it.each([
   "nested-workspace",
   "node-workspace",
   "managed-workspace",
+  "managed-with-node",
   "admission-denied",
   "foreign-repository",
   "foreign-host",
@@ -94,10 +95,11 @@ it.each([
         f.client.authenticatedFactoryGitHubAccountId = scenario === "actor-mismatch" ? 51 : 50;
         f.client.authenticatedUserId = `github:${host}:${f.client.authenticatedFactoryGitHubAccountId}`;
         f.client.internal = { ...f.client.internal, authenticatedOperator: true };
+        const managed = scenario === "managed-workspace" || scenario === "managed-with-node";
         setRuntimeConfigSnapshot({
           ...f.cfg,
           agents:
-            scenario === "node-workspace" || scenario === "managed-workspace"
+            scenario === "node-workspace" || managed
               ? {
                   defaults: {
                     workspace: workspaceDir,
@@ -140,7 +142,7 @@ it.each([
             spawnedCwd: undefined,
             lifecycleRevision,
           });
-        } else if (scenario === "managed-workspace") {
+        } else if (managed) {
           switchOrigin = prepareOriginSwitch(workspaceDir, "switched-origin");
           const spawnedCwd = path.join(workspaceDir, "nested");
           mkdirSync(spawnedCwd);
@@ -150,6 +152,7 @@ it.each([
             lifecycleRevision,
             worktree,
             sessionRoot: workspaceDir,
+            ...(scenario === "managed-with-node" && { execHost: "gateway", execNode: "test-node" }),
           });
           await seedManagedReview(
             worktree,

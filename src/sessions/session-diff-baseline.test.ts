@@ -43,6 +43,7 @@ vi.mock("./session-diff.js", async (importOriginal) => ({
 }));
 
 import { ensureSessionDiffBaseline } from "./session-diff-baseline.js";
+import * as gitWorkspace from "./session-git-workspace.js";
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-session-diff-owner-");
 
@@ -169,6 +170,34 @@ it("captures only the agent workspace selected for a sandboxed session", async (
   });
   expect(settled.sessionDiffBaseline).toEqual(baseline());
 });
+
+it.each(["before", "after"])(
+  "keeps the claim pending if the owner changes %s Git capture",
+  async (when) => {
+    const f = await fixture();
+    const assertCurrent = vi.fn<() => void>();
+    if (when === "after") {
+      assertCurrent.mockReturnValueOnce(undefined);
+    }
+    assertCurrent.mockImplementationOnce(() => {
+      throw new Error("owner changed");
+    });
+    using workspace = vi.spyOn(gitWorkspace, "resolveSessionGitWorkspace");
+    workspace.mockReturnValue({
+      cwd: "/workspace",
+      readManaged: async () => ({
+        workspaceRoot: "/workspace",
+        baseCommit: undefined,
+        assertCurrent,
+      }),
+    });
+    captureMocks.capture.mockResolvedValue(baseline());
+    await expect(f.run()).rejects.toBeInstanceOf(SessionWorkStartInvalidatedError);
+    expect(f.read()?.sessionDiffBaselineCapture?.status).toBe("pending");
+    expect(captureMocks.capture).toHaveBeenCalledTimes(when === "before" ? 0 : 1);
+    expect((await f.run()).sessionDiffBaseline).toEqual(baseline());
+  },
+);
 
 it("returns a terminal unavailable entry after capture failure and never retries it", async () => {
   const f = await fixture();

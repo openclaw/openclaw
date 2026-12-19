@@ -22,6 +22,16 @@ const captureInFlight = resolveGlobalMap<string, Promise<InternalSessionEntry>>(
   },
 );
 
+function invalidateWorkspaceRead(error: unknown): never {
+  if (isSessionWorkStartInvalidatedError(error)) {
+    throw error;
+  }
+  throw new SessionWorkStartInvalidatedError(
+    "Could not verify the session worktree before capturing changes. Retry.",
+    { cause: error },
+  );
+}
+
 export async function ensureSessionDiffBaseline(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -52,12 +62,21 @@ export async function ensureSessionDiffBaseline(params: {
     captureKey,
     async () => {
       const workspace = resolveSessionGitWorkspace(params);
-      const managed = workspace?.readManaged ? await workspace.readManaged(() => {}) : undefined;
+      const managed = workspace?.readManaged
+        ? await workspace.readManaged(() => {}).catch(invalidateWorkspaceRead)
+        : undefined;
+      const assertCurrent = () => {
+        try {
+          managed?.assertCurrent();
+        } catch (error) {
+          invalidateWorkspaceRead(error);
+        }
+      };
       let baseline: SessionDiffBaseline | undefined;
       try {
         if (workspace) {
           const { captureSessionDiffBaseline } = await import("./session-diff.js");
-          managed?.assertCurrent();
+          assertCurrent();
           baseline = await captureSessionDiffBaseline({
             cwd: workspace.cwd,
             workspaceRoot: managed?.workspaceRoot ?? workspace.workspaceRoot,
@@ -73,7 +92,7 @@ export async function ensureSessionDiffBaseline(params: {
         );
       }
 
-      managed?.assertCurrent();
+      assertCurrent();
       const persisted = await patchSessionEntryCore(
         { agentId, sessionKey, storePath },
         (current) => {

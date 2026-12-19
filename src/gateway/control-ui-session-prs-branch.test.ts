@@ -18,6 +18,7 @@ import {
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as worktreeGit from "../agents/worktrees/git.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { SessionWorkStartInvalidatedError } from "../config/sessions/lifecycle.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { createSessionDiffBaselineCaptureClaim } from "../config/sessions/session-diff-baseline-capture.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
@@ -281,14 +282,21 @@ describe("session branch diff stats", () => {
       await resolveRevision("HEAD"),
     );
     await writeFile("before.txt", "earlier\n");
-    const captured = await ensureSessionDiffBaseline({
+    const capture = {
       ...target,
       entry,
       storePath,
       cfg,
       cwd,
       isNewSession: false,
-    });
+    };
+    await expect(
+      ensureSessionDiffBaseline({
+        ...capture,
+        entry: { ...entry, worktree: { ...worktree, branch: "other" } },
+      }),
+    ).rejects.toBeInstanceOf(SessionWorkStartInvalidatedError);
+    const captured = await ensureSessionDiffBaseline(capture);
     expect.soft(captured.sessionDiffBaseline?.root).toBe(root);
     await writeFile("after.txt", "later\n");
     for (const summaryOnly of [false, true]) {
@@ -298,6 +306,12 @@ describe("session branch diff stats", () => {
       });
     }
     const read = () => loadControlUiSessionPullRequests({ sessionKey });
+    expect.soft((await read()).repository).toEqual({ owner: "openclaw", repo: "openclaw" });
+    await patchSessionEntryCore(target, () => ({ execHost: "gateway", execNode: "test-node" }));
+    expect(await loadSessionDiff({ sessionKey })).toMatchObject({
+      root,
+      files: [{ path: "after.txt" }],
+    });
     expect.soft((await read()).repository).toEqual({ owner: "openclaw", repo: "openclaw" });
     await patchSessionEntryCore(target, () => ({ worktree: { ...worktree, branch: "other" } }));
     await expect(read()).rejects.toThrow(/owner changed/i);

@@ -641,13 +641,13 @@ async function measure() {
   const prepared = values["prepared-status"]
     ? await (
         await import("../../src/gateway/control-ui-session-diff-revision.js")
-      ).readCheckoutDiffRevision(repo, [], input.summaryOnly, undefined, input.refreshIndex)
+      ).readCheckoutDiffRevision(repo, input)
     : undefined;
   if (values["prepared-status"]) {
     assert(prepared?.worktreeStatus, "Expected the production status inventory");
   }
   const request = readCheckoutDiffRevision
-    ? () => readCheckoutDiffRevision(repo, [], input.summaryOnly, undefined, input.refreshIndex)
+    ? () => readCheckoutDiffRevision(repo, input)
     : collectCheckoutDiff
       ? () => collectCheckoutDiff({ ...input, worktreeStatus: prepared?.worktreeStatus })
       : values.boundary === "read"

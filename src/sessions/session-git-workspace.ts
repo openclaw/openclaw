@@ -24,9 +24,6 @@ export function resolveSessionGitWorkspace(params: {
   cwd: string;
 }): SessionGitWorkspace | undefined {
   const { cfg, agentId, sessionKey, entry, cwd } = params;
-  if (entry.execNode) {
-    return { cwd, workspaceRoot: cwd };
-  }
   if (entry.worktree?.id) {
     const { sessionId, worktree, label, displayName, createdAt, updatedAt } = entry;
     return {
@@ -45,6 +42,9 @@ export function resolveSessionGitWorkspace(params: {
         });
       },
     };
+  }
+  if (entry.execNode) {
+    return { cwd, workspaceRoot: cwd };
   }
   const sandboxed = isOwnedSessionSandboxed({
     cfg,
