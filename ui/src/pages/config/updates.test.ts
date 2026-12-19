@@ -530,28 +530,35 @@ describe("renderUpdates", () => {
     expect(container.querySelector('a[href="?tab=history"]')?.textContent).toBe("Show all updates");
   });
 
-  it("leads a follow-up with its retry once and never its code", async () => {
-    const retry =
-      "enterpret and linear want new permissions: run `openclaw plugins update enterpret linear` to review and approve.";
-    const run = createUpdateRunFixture({
-      status: "succeeded",
-      phase: "finished",
-      after: { version: "2026.9.2" },
-      steps: [
-        { step: "requested", status: "completed" },
-        {
-          step: "plugins",
-          status: "failed",
-          failureFacts: [{ check: "plugins", code: "plugin-maintenance-retry", message: retry }],
-        },
-      ],
-    });
-    const entry = await renderHistoryEntry(run);
-    expect(entry.querySelector(".updates-event__body")?.textContent).toBe(retry);
-    expect(entry.textContent!.split(retry)).toHaveLength(2);
-    expect(entry.textContent).not.toContain("plugin-maintenance-retry");
-    expect(entry.querySelector(".updates-output")).toBeNull();
-  });
+  it.each(["succeeded", "skipped"] as const)(
+    "leads a follow-up with its retry once when the core update %s",
+    async (status) => {
+      const retry =
+        "enterpret and linear want new permissions: run `openclaw plugins update enterpret linear` to review and approve.";
+      const run = createUpdateRunFixture({
+        status,
+        reason: status === "skipped" ? "already-current" : null,
+        phase: "finished",
+        after: { version: "2026.9.2" },
+        steps: [
+          { step: "requested", status: "completed" },
+          {
+            step: "plugins",
+            status: "failed",
+            failureFacts: [{ check: "plugins", code: "plugin-maintenance-retry", message: retry }],
+          },
+        ],
+      });
+      const entry = await renderHistoryEntry(run);
+      expect(entry.dataset.tone).toBe("warn");
+      expect(entry.querySelector(".updates-event__body")?.textContent).toBe(retry);
+      expect(entry.textContent!.split(retry)).toHaveLength(2);
+      expect(entry.textContent).not.toContain("plugin-maintenance-retry");
+      if (status === "succeeded") {
+        expect(entry.querySelector(".updates-output")).toBeNull();
+      }
+    },
+  );
 
   it("keeps the update action beside a saved failure the serving Gateway moved past", () => {
     renderUpdates({

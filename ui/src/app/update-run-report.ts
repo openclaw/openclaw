@@ -14,6 +14,10 @@ import {
 import { updateRunFailureObservation } from "../../../src/infra/update-run-notice.ts";
 import type { UpdateRunRecord, UpdateRunStep } from "../../../src/infra/update-run-record.ts";
 import { updateRunWarningMessages } from "../../../src/infra/update-run-step.ts";
+import {
+  formatUpdateActivationTimeoutGuidance,
+  UPDATE_ACTIVATION_TIMEOUT_REASON,
+} from "../../../src/shared/update-outcome.ts";
 import { t } from "../i18n/index.ts";
 import { registerUpdateActionsEnglish } from "../i18n/locales/en-update-actions.ts";
 import { registerUpdateHistoryEnglish } from "../i18n/locales/en-update-history.ts";
@@ -54,6 +58,13 @@ export function updateAdvisories(steps: UpdateRunStep[]) {
     }
   }
   return advisories;
+}
+
+export function hasFailedUpdateFollowUp(run: UpdateRunRecord) {
+  return (
+    (run.status === "succeeded" || run.status === "skipped") &&
+    visibleUpdateSteps(run).some((step) => step.status === "failed")
+  );
 }
 
 export function pluginRetryMessage(run: UpdateRunRecord) {
@@ -123,6 +134,9 @@ function recoveryMessage(
 }
 
 function failureGuidance(run: UpdateRunRecord, cause: UpdateRunCause) {
+  if (run.reason === UPDATE_ACTIVATION_TIMEOUT_REASON) {
+    return formatUpdateActivationTimeoutGuidance();
+  }
   if (run.target.installationMethod === "ocm") {
     return t("updates.run.ocm");
   }

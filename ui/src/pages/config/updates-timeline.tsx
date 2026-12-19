@@ -10,6 +10,7 @@ import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { formatUpdateRunDuration } from "../../app/update-run-projection.ts";
 import {
   describeUpdateFailure,
+  hasFailedUpdateFollowUp,
   pluginRetryMessage,
   updateDiagnostics,
   updateAdvisories,
@@ -425,8 +426,7 @@ export function formatUpdateTime(ms: number) {
 function PastUpdate(props: { entry: TimedUpdateRun; client: GatewayBrowserClient | null }) {
   const run = () => props.entry.run;
   const failed = () => run().status === "failed" || run().status === "rolled-back";
-  const partial = () =>
-    run().status === "succeeded" && run().steps.some((step) => step.status === "failed");
+  const partial = () => hasFailedUpdateFollowUp(run());
   const pluginRetry = () => pluginRetryMessage(run());
   const pluginFailure = () =>
     run().steps.some(

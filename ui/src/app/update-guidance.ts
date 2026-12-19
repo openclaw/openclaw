@@ -1,8 +1,10 @@
+import { classifyUpdateRunCause } from "../../../src/infra/update-run-cause.ts";
 import {
   projectUpdateRunHistory,
   type UpdateRunServingIdentity,
 } from "../../../src/infra/update-run-history-projection.ts";
 import type { UpdateRunRecord } from "../../../src/infra/update-run-record.ts";
+import { UPDATE_INSTALL_SKIP_GUIDANCE } from "../../../src/shared/update-outcome.ts";
 import { t } from "../i18n/index.ts";
 
 const UPDATE_FAILURE_REASON_KEYS: Record<string, string> = {
@@ -39,16 +41,24 @@ const UPDATE_FAILURE_REASON_KEYS: Record<string, string> = {
 export function resolveKnownUpdateGuidance(reason: string | null): string | undefined {
   return reason && Object.hasOwn(UPDATE_FAILURE_REASON_KEYS, reason)
     ? t(UPDATE_FAILURE_REASON_KEYS[reason]!)
-    : undefined;
+    : reason && Object.hasOwn(UPDATE_INSTALL_SKIP_GUIDANCE, reason)
+      ? UPDATE_INSTALL_SKIP_GUIDANCE[reason]
+      : undefined;
 }
 
 export function historicalUpdateHeadline(run: UpdateRunRecord, serving?: UpdateRunServingIdentity) {
+  const cause =
+    run.status === "failed" && serving
+      ? classifyUpdateRunCause({ status: run.status, reason: run.reason, facts: [] })
+      : undefined;
   const reason =
     run.reason &&
     (Object.hasOwn(UPDATE_FAILURE_REASON_KEYS, run.reason) ||
       ["post-update-failed", "build-id-mismatch", "version-mismatch"].includes(run.reason))
       ? run.reason
-      : null;
+      : typeof cause === "string" && cause !== "unknown"
+        ? cause
+        : null;
   return projectUpdateRunHistory(
     { status: run.status, reason, verification: run.verification },
     serving,

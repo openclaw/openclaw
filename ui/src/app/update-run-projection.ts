@@ -26,6 +26,7 @@ import { registerUpdateActionsEnglish } from "../i18n/locales/en-update-actions.
 import { historicalUpdateHeadline, resolveKnownUpdateGuidance } from "./update-guidance.ts";
 import {
   describeUpdateFailure,
+  hasFailedUpdateFollowUp,
   pluginRetryMessage,
   updateAdvisories,
   updateDiagnostics,
@@ -98,8 +99,7 @@ export function projectUpdateRun(
     !reconciled && (run.status === "failed" || run.status === "rolled-back")
       ? describeUpdateFailure(run, Boolean(historical))
       : null;
-  const partial =
-    !failure && !reconciled && terminal && visibleSteps.some((step) => step.status === "failed");
+  const partial = !reconciled && hasFailedUpdateFollowUp(run);
   const rollback =
     !historical &&
     failure?.phase === "restarting" &&
@@ -120,7 +120,7 @@ export function projectUpdateRun(
           ),
         }));
   const [title = summary, ...summaryLines] = summary.split("\n");
-  const headline = partial ? title.replace(/^✅/u, "⚠️") : title;
+  const headline = partial ? title.replace(/^(?:✅|ℹ️)/u, "⚠️") : title;
   const reportLines: string[] = [];
   if (historical) {
     if (targetNote) {

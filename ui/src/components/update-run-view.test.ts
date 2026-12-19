@@ -823,3 +823,27 @@ it("keeps an already-current package free of Git checkout instructions", () => {
   });
   expect(view.report.lines.join(" ")).not.toMatch(/checkout|upstream/);
 });
+
+it("retains activation timeout precautions even when the service is down", () => {
+  const view = project({
+    status: "failed",
+    phase: "finished",
+    reason: "update-activation-timeout",
+    verification: { serviceRunning: false },
+  });
+  expect(view.report.lines.join(" ")).toMatch(/update status.*doctor.*Wait.*update repair/);
+});
+
+it("retains a known cause after the Gateway has moved on", () => {
+  const attempt = run({
+    status: "failed",
+    phase: "finished",
+    reason: "fetch-failed",
+    verification: { serviceRunning: true, runningVersion: "2026.9.1" },
+  });
+  const heading = (reason: string) =>
+    projectUpdateRun({ ...attempt, reason }, true, { version: "2026.10.1" }).report.headline;
+  expect(heading("fetch-failed")).toContain("network");
+  expect(heading("plugin-secret-data")).not.toContain("secret-data");
+  expect(heading("__proto__")).toContain("unknown reason");
+});
