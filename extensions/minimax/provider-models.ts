@@ -5,6 +5,7 @@ export const MINIMAX_DEFAULT_MODEL_ID = "MiniMax-M3";
 export const MINIMAX_DEFAULT_MODEL_REF = `minimax/${MINIMAX_DEFAULT_MODEL_ID}`;
 
 export const MINIMAX_TEXT_MODEL_ORDER = [
+  "MiniMax-M4-Highspeed",
   "MiniMax-M3",
   MINIMAX_M31_MODEL_ID,
   MINIMAX_M31_PREVIEW_MODEL_ID,
@@ -28,6 +29,10 @@ export const MINIMAX_TEXT_MODEL_CATALOG = {
   },
   "MiniMax-M3": {
     name: "MiniMax M3",
+    ...MINIMAX_MULTIMODAL_PROFILE,
+  },
+  "MiniMax-M4-Highspeed": {
+    name: "MiniMax M4 Highspeed",
     ...MINIMAX_MULTIMODAL_PROFILE,
   },
 } as const;
