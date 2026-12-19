@@ -1,13 +1,27 @@
-import { createMemo, Errored, Loading, Match, onCleanup, refresh, Show, Switch } from "solid-js";
+import {
+  createMemo,
+  createSignal,
+  Errored,
+  Loading,
+  Match,
+  onCleanup,
+  refresh,
+  Show,
+  Switch,
+} from "solid-js";
 import type { ImageLightboxItem } from "../../../components/image-lightbox.types.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
 import { selectAssetPreview } from "../../../lib/asset-preview.ts";
 import type { EmbedSandboxMode } from "../../../lib/chat/canvas-embed-policy.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
-import { isSvgImageMediaPath } from "../../../lib/media-file-extension.ts";
+import { isSvgImageMediaPath, isTextAttachment } from "../../../lib/media-file-extension.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
-import { AttachmentStateCard, CompactAttachmentCard } from "./chat-attachment-card-solid.tsx";
+import {
+  AttachmentPreviewSkeleton,
+  AttachmentStateCard,
+  CompactAttachmentCard,
+} from "./chat-attachment-card-solid.tsx";
 import "./chat-audio-player.tsx";
 import "./chat-video-player.tsx";
 import type { AttachmentDownload } from "./chat-attachment-download.ts";
@@ -32,6 +46,7 @@ import {
   SidebarFileMobileRail,
   SidebarFileMobileImageControls,
 } from "./chat-sidebar-file-mobile.tsx";
+import { StlPreview } from "./chat-stl-preview.tsx";
 import { ChatTextAttachment } from "./chat-text-attachment.tsx";
 
 registerEnglishCatalog(registerChatMediaEnglish);
@@ -186,14 +201,31 @@ function AttachmentPreview(props: SidebarAttachmentProps) {
     return currentModel;
   });
   const model = () => sourceModel()();
+  const textEligible = () => isTextAttachment(props.content.mimeType ?? "", props.content.title);
   const previewKind = createMemo(() => {
     const { src, pending } = model();
     if (!src && !pending && !props.content.file) {
       return null;
     }
     const kind = selectAssetPreview(props.content, src || pending ? "attachment" : "file-download");
-    return kind && !isCrossOriginHttpSource(src ?? "") ? kind : null;
+    if (!kind || isCrossOriginHttpSource(src ?? "")) {
+      return null;
+    }
+    if (kind === "stl" && props.content.plainText) {
+      return (src || pending) && textEligible() ? "text" : null;
+    }
+    return kind;
   });
+  const stlText = () =>
+    previewKind() === "stl" &&
+    model().kind === "document" &&
+    Boolean(model().src) &&
+    textEligible();
+  const [source, setSource] = createSignal(() => {
+    sourceKey();
+    return false;
+  });
+  const showSource = () => stlText() && source();
   const mediaProps = () => ({
     "prop:sourceIdentity": props.content.sourceIdentity ?? props.content.src ?? model().src ?? "",
     "prop:label": props.content.title,
@@ -214,6 +246,44 @@ function AttachmentPreview(props: SidebarAttachmentProps) {
         />
       }
     >
+      <Match when={model().kind === "document" && previewKind() === "stl" && !showSource()}>
+        <Show when={stlText() || (!props.mobile && !props.content.file && model().src)}>
+          <div class="sidebar-file-toolbar">
+            <Show when={!props.mobile}>
+              <span class="sidebar-file-toolbar__type">{props.content.title}</span>
+            </Show>
+            <Show when={stlText()}>
+              <button type="button" class="btn btn--sm" onClick={() => setSource(true)}>
+                {t("chat.detailPanel.viewSource")}
+              </button>
+            </Show>
+            <Show when={!props.mobile && !props.content.file && model().src}>
+              {(src) => (
+                <a
+                  class="sidebar-file-toolbar__actions"
+                  href={src()}
+                  download={props.content.title}
+                  aria-label={t("chat.mediaPlayer.download", { filename: props.content.title })}
+                >
+                  <Icon name="download" />
+                </a>
+              )}
+            </Show>
+          </div>
+        </Show>
+        <Show when={!model().pending} fallback={<AttachmentPreviewSkeleton />}>
+          <StlPreview
+            title={props.content.title}
+            source={{
+              src: model().src ?? "",
+              identity: model().sourceIdentity,
+              sizeBytes: model().source?.sizeBytes ?? props.content.sizeBytes,
+              file:
+                props.content.src || props.content.resolveSource ? undefined : props.content.file,
+            }}
+          />
+        </Show>
+      </Match>
       <Match when={model().kind === "document" && previewKind() === "pdf"}>
         <ChatPdfPreview
           src={model().src ?? ""}
@@ -224,11 +294,22 @@ function AttachmentPreview(props: SidebarAttachmentProps) {
           file={props.content.src || props.content.resolveSource ? undefined : props.content.file}
         />
       </Match>
-      <Match when={previewKind() === "text"}>
+      <Match when={previewKind() === "text" || showSource()}>
         <ChatTextAttachment
           mobile={props.mobile === true}
-          plainText={props.content.plainText ?? false}
-          actions={props.content.renderActions?.()}
+          plainText={showSource() || Boolean(props.content.plainText)}
+          actions={
+            showSource() ? (
+              <>
+                {props.content.renderActions?.()}
+                <button type="button" class="btn btn--sm" onClick={() => setSource(false)}>
+                  {t("chat.detailPanel.preview")}
+                </button>
+              </>
+            ) : (
+              props.content.renderActions?.()
+            )
+          }
           embedSandboxMode={props.embedSandboxMode}
           src={model().src ?? ""}
           sourceIdentity={model().sourceIdentity}
