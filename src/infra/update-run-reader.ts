@@ -18,6 +18,7 @@ import { allowsMaintenanceLiveAuthorityReads } from "../state/openclaw-state-mai
 import type { OpenClawStateReadOptions } from "../state/openclaw-state-read.types.js";
 import { getNodeSqliteKysely, iterateSqliteQuerySync } from "./kysely-sync.js";
 import { hasVerifiedLiveSqliteOwner } from "./sqlite-live-owner.js";
+import { observeUpdateAdmission } from "./update-admission-diagnostic.js";
 import { withUpdateRunRead } from "./update-run-read-admission.js";
 import {
   decodeRun,
@@ -150,7 +151,7 @@ export function createUpdateRunAdmissionReader(
       previous = undefined;
       return listUpdateRuns(input, options, openStateSchemaReadAdmission);
     }
-    const warm = readWarm();
+    const warm = observeUpdateAdmission("warm-read", readWarm);
     if (warm.available) {
       previous = undefined;
       return warm.value;
@@ -164,22 +165,23 @@ export function createUpdateRunAdmissionReader(
         hasVerifiedLiveSqliteOwner(pathname, { unknownOwner: "return-false" }))
     ) {
       previous = undefined;
-      return listUpdateRuns(
-        input,
-        { ...options, allowNativeRead: true },
-        openStateSchemaReadAdmission,
+      return observeUpdateAdmission("live-read", () =>
+        listUpdateRuns(input, { ...options, allowNativeRead: true }, openStateSchemaReadAdmission),
       );
     }
-    const version = readCurrentOpenClawStateDatabaseContentVersion(options);
+    const readVersion = () =>
+      observeUpdateAdmission("source-version", () =>
+        readCurrentOpenClawStateDatabaseContentVersion(options),
+      );
+    const version = readVersion();
     if (version !== undefined && previous?.version === version) {
       return previous.runs;
     }
     previous = undefined;
-    const runs = listUpdateRuns(input, options, openStateSchemaReadAdmission);
-    if (
-      version !== undefined &&
-      version === readCurrentOpenClawStateDatabaseContentVersion(options)
-    ) {
+    const runs = observeUpdateAdmission("private-read", () =>
+      listUpdateRuns(input, options, openStateSchemaReadAdmission),
+    );
+    if (version !== undefined && version === readVersion()) {
       previous = { version, runs };
     }
     return runs;
