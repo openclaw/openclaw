@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import {
+  chmodSync,
   createWriteStream,
   existsSync,
   mkdirSync,
@@ -49,6 +50,7 @@ const { values } = parseArgs({
     help: { type: "boolean", short: "h" },
     resources: { type: "boolean", default: false },
     "after-idle": { type: "boolean", default: false },
+    voice: { type: "boolean", default: false },
     "cpu-profile": { type: "boolean", default: false },
     "tool-invocations": { type: "boolean", default: false },
     "tool-argument-bytes": { type: "string", default: "65536" },
@@ -63,7 +65,7 @@ const { values } = parseArgs({
 });
 if (values.help) {
   console.log(
-    "Usage: node --import ./scripts/tsx.mjs scripts/bench-channel-turn.mts [--entry dist/entry.js] [--after-idle] [--fresh-chats] [--tool-args-chars N]\nRuns one cold and ten warmed QA-channel turns with an isolated local mock provider. --after-idle waits 30 seconds after readiness before the first turn. --fresh-chats uses a distinct direct conversation for every turn and waits 30 seconds between the first two. --mcp-list-delay-ms=-1|3000|0 uses a successful seed catalog then ten fresh-session sends against a hung, slow, or healthy MCP fixture. --mcp-first-ever also delays the seed listing.\nWith --tool-args-chars, each turn first streams a Chat Completions write call carrying N content characters.\nOr use --tool-invocations [--tool-argument-bytes 65536] [--tool-progress-events 500] [--tool-calls 200] [--tool-samples 5] [--tool-interval-ms 100] --tool-gc-log <stdout-log> with --expose-gc --trace-gc-nvp, redirecting stdout to that log, for real tool-owner allocation, promotion, GC and latency measurements without a Gateway.",
+    "Usage: node --import ./scripts/tsx.mjs scripts/bench-channel-turn.mts [--entry dist/entry.js] [--after-idle] [--voice] [--fresh-chats] [--tool-args-chars N]\nRuns one cold and ten warmed QA-channel turns with an isolated local mock provider. --after-idle waits 30 seconds after readiness before the first turn. --voice attaches a 1 s synthetic WAV voice note to each turn with a local CLI audio model in tools.media.models so media understanding runs end-to-end without external providers. --fresh-chats uses a distinct direct conversation for every turn and waits 30 seconds between the first two. --mcp-list-delay-ms=-1|3000|0 uses a successful seed catalog then ten fresh-session sends against a hung, slow, or healthy MCP fixture. --mcp-first-ever also delays the seed listing.\nWith --tool-args-chars, each turn first streams a Chat Completions write call carrying N content characters.\nOr use --tool-invocations [--tool-argument-bytes 65536] [--tool-progress-events 500] [--tool-calls 200] [--tool-samples 5] [--tool-interval-ms 100] --tool-gc-log <stdout-log> with --expose-gc --trace-gc-nvp, redirecting stdout to that log, for real tool-owner allocation, promotion, GC and latency measurements without a Gateway.",
   );
   process.exit(0);
 }
@@ -134,6 +136,29 @@ const toolCallSource = readFileSync(new URL(import.meta.url), "utf8");
 const toolCallContent = toolCallSource
   .repeat(Math.ceil(toolArgsChars / toolCallSource.length))
   .slice(0, toolArgsChars);
+const SYNTHETIC_VOICE_TRANSCRIPT = "Synthetic voice note transcript for benchmark turn.";
+function buildSyntheticVoiceWavBase64(): string {
+  const sampleRate = 16000;
+  const numChannels = 1;
+  const bitsPerSample = 16;
+  const dataBytes = sampleRate * numChannels * (bitsPerSample / 8);
+  const buffer = Buffer.alloc(44 + dataBytes);
+  buffer.write("RIFF", 0, "ascii");
+  buffer.writeUInt32LE(36 + dataBytes, 4);
+  buffer.write("WAVE", 8, "ascii");
+  buffer.write("fmt ", 12, "ascii");
+  buffer.writeUInt32LE(16, 16);
+  buffer.writeUInt16LE(1, 20);
+  buffer.writeUInt16LE(numChannels, 22);
+  buffer.writeUInt32LE(sampleRate, 24);
+  buffer.writeUInt32LE(sampleRate * numChannels * (bitsPerSample / 8), 28);
+  buffer.writeUInt16LE(numChannels * (bitsPerSample / 8), 32);
+  buffer.writeUInt16LE(bitsPerSample, 34);
+  buffer.write("data", 36, "ascii");
+  buffer.writeUInt32LE(dataBytes, 40);
+  return buffer.toString("base64");
+}
+const voiceWavBase64 = values.voice ? buildSyntheticVoiceWavBase64() : undefined;
 const output = mkdtempSync(path.join(tmpdir(), "sqlmeasure-channel-"));
 const fixture = values["state-dir"]
   ? path.resolve(values["state-dir"])
@@ -163,6 +188,12 @@ const evidence: {
   shutdown?: [number | null, NodeJS.Signals | null];
   bus?: unknown;
   resources?: { before: GatewayResourceSnapshot; after: GatewayResourceSnapshot };
+  voice?: {
+    enabled: boolean;
+    requestsWithTranscript: number;
+    totalRequests: number;
+    totalTurns: number;
+  };
   ok?: boolean;
   error?: string;
 } = {
@@ -262,6 +293,25 @@ try {
   bus = await startQaBusServer({ state });
   const cfg: OpenClawConfig = structuredClone(BASE_GATEWAY_BENCH_CONFIG);
   cfg.tools = { codeMode: false };
+  if (values.voice) {
+    const voiceTranscriber = path.join(output, "voice-transcribe.sh");
+    writeFileSync(voiceTranscriber, `#!/bin/sh\nprintf '%s\\n' '${SYNTHETIC_VOICE_TRANSCRIPT}'\n`);
+    chmodSync(voiceTranscriber, 0o755);
+    cfg.tools = {
+      ...cfg.tools,
+      media: {
+        audio: { enabled: true },
+        models: [
+          {
+            type: "cli",
+            command: voiceTranscriber,
+            args: ["{{MediaPath}}"],
+            capabilities: ["audio"],
+          },
+        ],
+      },
+    };
+  }
   const mcpAddress = mcp?.address();
   if (mcpAddress && typeof mcpAddress !== "string") {
     cfg.mcp = {
@@ -417,7 +467,24 @@ try {
         conversation: { kind: "direct", id: peer },
         senderId: separateChats ? `sqlmeasure-user-${i}` : "sqlmeasure-user",
         senderName: "SQL measurement",
-        text: `Please give a short synthetic status report for measurement turn ${i}.`,
+        text: values.voice
+          ? ""
+          : `Please give a short synthetic status report for measurement turn ${i}.`,
+        ...(voiceWavBase64
+          ? {
+              attachments: [
+                {
+                  id: `voice-${i}`,
+                  kind: "audio" as const,
+                  mimeType: "audio/wav",
+                  fileName: "voice-note.wav",
+                  inline: true,
+                  contentBase64: voiceWavBase64,
+                  durationMs: 1000,
+                },
+              ],
+            }
+          : {}),
         timestamp: 1800000000000 + i,
       },
       messageId,
@@ -504,7 +571,25 @@ try {
     }),
   ]);
   evidence.bus = state.getSnapshot();
-  evidence.ok = evidence.turns.length === 11 && evidence.shutdown[0] === 0;
+  if (values.voice) {
+    const reqLogPath = path.join(output, "provider-requests.jsonl");
+    const reqLines = existsSync(reqLogPath)
+      ? readFileSync(reqLogPath, "utf8").split("\n").filter(Boolean)
+      : [];
+    const requestsWithTranscript = reqLines.filter((line) =>
+      line.includes(SYNTHETIC_VOICE_TRANSCRIPT),
+    ).length;
+    evidence.voice = {
+      enabled: true,
+      requestsWithTranscript,
+      totalRequests: reqLines.length,
+      totalTurns: evidence.turns.length,
+    };
+  }
+  evidence.ok =
+    evidence.turns.length === 11 &&
+    evidence.shutdown[0] === 0 &&
+    (!evidence.voice || evidence.voice.requestsWithTranscript >= evidence.turns.length);
   setPhase("done");
   console.log("COMPLETE", output, "ok=" + evidence.ok);
   if (!evidence.ok) {

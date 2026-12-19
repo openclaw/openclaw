@@ -24,13 +24,11 @@ import {
 import { waitForAgentInputAdmission } from "../../state/agent-database-preparation-context.js";
 import { resolveCommandTurnTargetSessionKey } from "../command-turn-context.js";
 import type { RuntimeMsgContext as MsgContext } from "../templating.js";
+import { loadMediaUnderstandingApplyRuntime } from "./get-reply-run-helpers.js";
 import { hasInboundAudio, hasInboundMediaForUnderstanding } from "./inbound-media.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
 import { assertPreparedConversationBindingRouteCurrent } from "./session-conversation-binding.js";
 
-const mediaUnderstandingApplyRuntimeLoader = createLazyImportLoader(
-  () => import("../../media-understanding/apply.runtime.js"),
-);
 const linkUnderstandingApplyRuntimeLoader = createLazyImportLoader(
   () => import("../../link-understanding/apply.runtime.js"),
 );
@@ -56,7 +54,7 @@ export async function applyMediaUnderstandingIfNeeded(params: {
     return undefined;
   }
   try {
-    const { applyMediaUnderstanding } = await mediaUnderstandingApplyRuntimeLoader.load();
+    const { applyMediaUnderstanding } = await loadMediaUnderstandingApplyRuntime();
     const audio = params.cfg.tools?.media?.audio;
     const processingMode = params.restrictToConfiguredAudio
       ? hasInboundAudio(params.ctx) && audio && audio.enabled !== false
