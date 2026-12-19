@@ -15,10 +15,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withContinuationOpts } from "../../agents/agent-tools.options.js";
+import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { abortEmbeddedAgentRun } from "../../agents/embedded-agent-runner/runs.js";
 import { testing as embeddedRunTesting } from "../../agents/embedded-agent-runner/runs.test-support.js";
+import { createOpenClawContinuationTools } from "../../agents/openclaw-tools.continuation.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../config/config.js";
 import type { SessionEntry } from "../../config/sessions.js";
+import { makeCronJob } from "../../cron/delivery.test-helpers.js";
+import { TEST_SCHEDULED_TURN } from "../../cron/scheduled-occurrence.test-support.js";
 import {
   resetContinuationTracer,
   setContinuationTracer,
@@ -1098,5 +1103,68 @@ describe("runReplyAgent :: continuation.work span", () => {
     expect(await listCustodyRecordsForTest({ ownerSessionKey: run.sessionKey })).toMatchObject([
       { status: "running" },
     ]);
+  });
+});
+
+describe("runReplyAgent :: scheduled turn in a shared session", () => {
+  // A session:<key> job (the room heartbeat) runs as a reply turn of that room: the tools its run
+  // parameters build hand their elections to the room's work scheduler and delegate queue.
+  it("schedules the elected work and queues the delegate under the room session", async () => {
+    vi.useFakeTimers();
+    const run = createContinuationRun({ sessionKey: "agent:main:discord:channel:room" });
+    run.followupRun.run.scheduledAutomation = {
+      ...TEST_SCHEDULED_TURN,
+      job: makeCronJob({ sessionTarget: `session:${run.sessionKey}`, wakeMode: "now" }),
+    };
+    let toolNames: string[] | undefined;
+    const toolResults: unknown[] = [];
+    runEmbeddedAgentMock.mockImplementationOnce(
+      async (runParams: RunEmbeddedAgentInternalParams) => {
+        expect(runParams).toMatchObject({ trigger: "cron", jobId: expect.any(String) });
+        const tools = createOpenClawContinuationTools(
+          withContinuationOpts(runParams, {
+            config: runParams.config,
+            agentSessionKey: runParams.sessionKey,
+            sessionId: runParams.sessionId,
+            runId: runParams.runId,
+          }),
+        );
+        toolNames = tools.map((tool) => tool.name);
+        for (const [name, params] of [
+          ["continue_work", { reason: "next heartbeat step", delaySeconds: 1 }],
+          ["continue_delegate", { task: "read the room's open thread", delaySeconds: 1 }],
+        ] as const) {
+          const tool = tools.find((candidate) => candidate.name === name);
+          if (tool) {
+            toolResults.push((await tool.execute(`call-${name}`, params)).details);
+          }
+        }
+        return {
+          payloads: [{ text: "Heartbeat done" }],
+          meta: { agentMeta: { usage: { input: 2, output: 3 } } },
+        };
+      },
+    );
+
+    await runWorkTurn(
+      run,
+      { [run.sessionKey]: run.sessionEntry },
+      "Heartbeat done",
+      false,
+      testStorePath("openclaw-continuation-scheduled-shared-session.json"),
+    );
+
+    const records = await listCustodyRecordsForTest();
+    expect(
+      records
+        .map(({ kind, ownerSessionKey, status }) => ({ kind, ownerSessionKey, status }))
+        .toSorted((a, b) => a.kind.localeCompare(b.kind)),
+    ).toEqual([
+      { kind: "delegate", ownerSessionKey: run.sessionKey, status: "queued" },
+      { kind: "work", ownerSessionKey: run.sessionKey, status: "queued" },
+    ]);
+    expect(toolNames).toEqual(["continue_work", "continue_delegate", "request_compaction"]);
+    expect(toolResults).toMatchObject([{ status: "scheduled" }, { status: "scheduled" }]);
+    expect(spawnSubagentDirectMock).not.toHaveBeenCalled();
   });
 });
