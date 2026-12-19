@@ -17,6 +17,7 @@
     "zod": "4.6.7"
   },
   "bundledDependencies": [
+    "acpx",
     "pi-acp"
   ],
   "devDependencies": {

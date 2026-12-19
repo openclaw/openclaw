@@ -4,7 +4,7 @@ import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { isModelNotFoundErrorMessage } from "openclaw/plugin-sdk/test-live";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { createAcpxAgentRegistry, listAcpxNativeAgents } from "./native-agents.js";
-import { runPrompt, withProcessRuntime } from "./runtime-process.test-support.js";
+import { packagedPiCli, runPrompt, withProcessRuntime } from "./runtime-process.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const antigravity = [
@@ -121,38 +121,7 @@ it.skipIf(process.platform === "win32")(
       },
     });
     const home = hostPath({
-      pi: String.raw`if (process.argv.includes("--version")) {
-  console.log("0.80.10");
-  process.exit(0);
-}
-const model = { provider: "example", id: "test-model", name: "Test model", reasoning: false };
-const state = {
-  sessionId: "pi-provider-errors", sessionFile: process.cwd() + "/session.jsonl",
-  model, thinkingLevel: "off", isStreaming: false, isCompacting: false
-};
-const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
-import("node:readline").then(({ createInterface }) => {
-  createInterface({ input: process.stdin }).on("line", (line) => {
-    const request = JSON.parse(line);
-    const data = {
-      get_state: state, get_available_models: { models: [model] }, get_commands: { commands: [] }
-    };
-    if (!(request.type in data) && request.type !== "prompt" && request.type !== "abort") {
-      send({ type: "response", id: request.id, command: request.type, success: false,
-        error: "Unknown command: " + request.type });
-      return;
-    }
-    send({ type: "response", id: request.id, command: request.type, success: true, data: data[request.type] });
-    if (request.type !== "prompt") return;
-    const failed = request.message === "fail";
-    send({ type: "agent_start" });
-    if (!failed) send({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "OK" } });
-    send({ type: "message_end", message: { role: "assistant", stopReason: failed ? "error" : "stop",
-      ...(failed ? { errorMessage: ${JSON.stringify(providerError)} } : {}) } });
-    send({ type: "agent_end" });
-    send({ type: "agent_settled" });
-  });
-});`,
+      pi: packagedPiCli(providerError),
       "pi-acp": agyBody,
     });
     vi.stubEnv("HOME", home);

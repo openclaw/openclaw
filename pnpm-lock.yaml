@@ -220,11 +220,12 @@ patchedDependencies:
   '@novnc/novnc@1.7.0': bfde0e1bda172da3525f9f5014d85ad28073325b74f09609084598a65d2f412d
   '@shinyoshiaki/binary-data@0.6.1': 231e04c1ca6a2f66dda30dfe23c1178d2df9fbc2161d9eac7689e3a751a85a9b
   acorn@8.19.0: 2abf815a7e66bb39548d0a14081a6fde06f22eb1f6b5bd5f242d4c11a66db77a
+  acpx@0.26.0: a2c53cd5484fd15c814473c98e2aead770db260622c2558575bb03b4cb19128b
   baileys@7.0.0-rc14: efd7d43463b1f7d50a7db35972c44f336e6913cc9373d1420b65cd131bea413a
   chrome-devtools-mcp@1.12.0: f9f9c0151fd89225cbb58dea8b62f2b6b9a892ee02ab0115f5479314b84d2d44
   ghostty-web@0.4.0: 69079832f150d9a2d8a1419682027cfbda833cd9c98ef77e80e8d2b5aae68a40
   matrix-js-sdk@44.0.0: 823022214a1466879aba6c60460809768e76f747411fd95c8a99d56096100f48
-  pi-acp@0.0.33: c4aba8576a16042fbd249ea9d4bbdf0b5acd3dd0c288623681905bed3f6361a1
+  pi-acp@0.0.33: 1bcfa401a2059df58298175cad13fd36b14867dd74bb6ca142497a55ce088231
   playwright-core@1.66.0: fdeec25fd120cf31abf3401c951b6c37e9cde3c03abd745381a3afd5abaf5631
   proper-lockfile@4.1.2: ef83b3d51ecb27f8b06d2a3660d509c3da303d7e1d2074712b0ecc2f6256b7cf
   tinyglobby@0.2.17: 80f03d093d02b02b01bb368d96c6f8fc70b768c4c2a226f8bb1c1cd1a1cd63d7
@@ -531,7 +532,7 @@ importers:
         version: 5.0.5(@vitest/browser@5.0.5)(vitest@5.0.5)
       acpx:
         specifier: 0.26.0
-        version: 0.26.0
+        version: 0.26.0(patch_hash=a2c53cd5484fd15c814473c98e2aead770db260622c2558575bb03b4cb19128b)
       ajv:
         specifier: 8.20.0
         version: 8.20.0
@@ -698,10 +699,10 @@ importers:
         version: 0.28.2
       acpx:
         specifier: 0.26.0
-        version: 0.26.0
+        version: 0.26.0(patch_hash=a2c53cd5484fd15c814473c98e2aead770db260622c2558575bb03b4cb19128b)
       pi-acp:
         specifier: 0.0.33
-        version: 0.0.33(patch_hash=c4aba8576a16042fbd249ea9d4bbdf0b5acd3dd0c288623681905bed3f6361a1)
+        version: 0.0.33(patch_hash=1bcfa401a2059df58298175cad13fd36b14867dd74bb6ca142497a55ce088231)
       smol-toml:
         specifier: 1.9.1
         version: 1.9.1
@@ -15180,7 +15181,7 @@ snapshots:
 
   acorn@8.19.0(patch_hash=2abf815a7e66bb39548d0a14081a6fde06f22eb1f6b5bd5f242d4c11a66db77a): {}
 
-  acpx@0.26.0:
+  acpx@0.26.0(patch_hash=a2c53cd5484fd15c814473c98e2aead770db260622c2558575bb03b4cb19128b):
     dependencies:
       '@agentclientprotocol/sdk': 1.9.0(zod@4.6.7)
       '@openclaw/fs-safe': 0.29.0
@@ -18053,7 +18054,7 @@ snapshots:
     dependencies:
       split2: 4.2.0
 
-  pi-acp@0.0.33(patch_hash=c4aba8576a16042fbd249ea9d4bbdf0b5acd3dd0c288623681905bed3f6361a1):
+  pi-acp@0.0.33(patch_hash=1bcfa401a2059df58298175cad13fd36b14867dd74bb6ca142497a55ce088231):
     dependencies:
       '@agentclientprotocol/sdk': 0.26.0(zod@3.25.76)
       zod: 3.25.76

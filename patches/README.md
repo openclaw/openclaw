@@ -4,16 +4,18 @@ Keep existing insertion anchors when extending these patches: pnpm 12 can apply 
 
 `pi-acp@0.0.33` carries a temporary failed-prompt backport so native Pi retains
 its existing Pi >=0.80.4 requirement. It preserves the original provider
-diagnostic in failed ACP prompts instead of returning empty success. The acpx
+diagnostic in failed ACP prompts instead of returning empty success. Session
+lookup distinguishes confirmed absence from unreadable or invalid saved state,
+so a failed lookup cannot silently authorize a fresh conversation. The acpx
 plugin explicitly bundles the patched CLI.
 
 The patch SHA-256 is
-`c4aba8576a16042fbd249ea9d4bbdf0b5acd3dd0c288623681905bed3f6361a1`.
+`1bcfa401a2059df58298175cad13fd36b14867dd74bb6ca142497a55ce088231`.
 
 | Target | Patched SHA-256 |
 | --- | --- |
-| `dist/index.js` | `6b1e786380031cd09be10ee2bd76007c3a18c0d7e7c94e8649769bcd82f0ae6d` |
-| `dist/index.js.map` | `ad329eab9788cc5fd3b6ee4f60ac15aa7aedbb5ec354e5b5f8632205cb1b50fc` |
+| `dist/index.js` | `dee9611aa1f080086d22f9aeb73ea8a01190ffb2ac6749295b7fdd71ed918047` |
+| `dist/index.js.map` | `577efd19d7317d69a3a3cef700487766bad2e8cf58bb7db19f6771de103dd075` |
 
 Remove this patch, its registration and exact-version guard entry when a
 published adapter preserving the supported Pi floor passes the packaged
@@ -21,6 +23,27 @@ provider-error and healthy-follow-up scenario in
 `extensions/acpx/src/native-agents.test.ts`, the migration/replay scenario in
 `extensions/acpx/src/harness-attempt.replay.test.ts`, and actual same-ID
 reload/history continuation on Pi 0.80.10 and 0.87.1 without the patch.
+
+`acpx@0.26.0` carries the companion initialization and retirement backport.
+The existing session owner loads the saved native ID before publishing a changed
+launcher, preserves durable conversation and session preferences, and retains
+cleanup obligations after initialization fails. Confirmed load absence is exposed
+only after successful cleanup. Unavailable saved-model preferences can be
+replaced on that same owner before a healthy prompt; explicit reset and discard
+still take precedence. The plugin explicitly bundles both patched packages.
+
+The package is rebuilt from publisher commit
+`f052d68b046b7b77207f373a0f16ee345f879c5f` with Node 24.22.3,
+pnpm 11.28.12 and npm 11.19.1. The unmodified build reproduces the official
+tarball exactly. The patch SHA-256 is
+`a2c53cd5484fd15c814473c98e2aead770db260622c2558575bb03b4cb19128b`;
+the patched `dist/runtime.js` SHA-256 is
+`160d5df6e172be7cd63159776e8c308a79f531648524107fd7de3d2ba208e242`.
+
+Remove this patch, its registration, explicit bundle entry and exact-version
+guard when a published SDK preserves same-ID handoff and model replacement,
+keeps saved state intact across before/after-write failures, and passes the
+existing wrapper migration/replay and packaged recovery checks without it.
 
 `@discord/embedded-app-sdk@2.5.0` has an approved patch for its vendored Zod 3
 runtime in both ESM and CJS. The upstream release backport is `0c38cbb44b5e`.

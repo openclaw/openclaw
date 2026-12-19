@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { RequestedModelUnsupportedError } from "acpx/runtime";
+import { createAgentRegistry, RequestedModelUnsupportedError } from "acpx/runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,6 +11,7 @@ import {
 } from "../runtime-api.js";
 import { OPENCLAW_CODEX_CONFIG_ARG } from "./codex-adapter.js";
 import { renderAgentCommand, type AcpxAgentCommand } from "./command-line.js";
+import * as nativeAgents from "./native-agents.js";
 import { OPENCLAW_ACPX_LEASE_ID_ARG, OPENCLAW_GATEWAY_INSTANCE_ID_ARG } from "./process-lease.js";
 import {
   CODEX_ACP_WRAPPER_COMMAND,
@@ -231,6 +232,57 @@ describe("AcpxRuntime fresh reset wrapper", () => {
       });
       expect(handle.backendSessionId).toBe(expected);
       expect(handle.lastRequestId).toBe(expected === "recovered" ? "turn" : "observed");
+    },
+  );
+
+  it.each(["lookup-unavailable", "explicit-resume", "cleanup-aggregate"] as const)(
+    "does not replace the saved Pi binding after %s",
+    async (boundary) => {
+      const command = [process.execPath, "/fixture/pi-acp.mjs"];
+      const registry = createAgentRegistry({ overrides: { pi: command } });
+      vi.spyOn(nativeAgents, "createAcpxAgentRegistry").mockReturnValue(registry);
+      const target = {
+        agentId: "main",
+        sessionKey: "pi-migration",
+        agent: "pi",
+        agentCommand: command,
+        mode: "persistent" as const,
+        bridgeSession: { agentId: "main", sessionKey: "agent:main:pi-migration", native: true },
+        cwd: "/tmp",
+        ...(boundary === "explicit-resume" ? { resumeSessionId: "private-session" } : {}),
+      };
+      const resource = resolveAcpxSessionResource(target);
+      const record = {
+        name: resource,
+        acpxRecordId: resource,
+        acpSessionId: "private-session",
+        agentCommand: "/removed/private/pi-acp",
+        agentArgv: ["/removed/private/pi-acp"],
+        cwd: "/tmp",
+        lastRequestId: "saved-request",
+        acpx: { session_origin: "new" },
+      };
+      const retained = structuredClone(record);
+      const store = sessionStore(record);
+      const missing = Object.assign(new Error("Session not found"), { code: -32002 });
+      const failure =
+        boundary === "explicit-resume"
+          ? missing
+          : boundary === "cleanup-aggregate"
+            ? new AggregateError([missing, new Error("Cleanup failed")], "Initialization failed")
+            : Object.assign(new Error("Pi store is unavailable"), { code: "EACCES" });
+      const { runtime, delegate } = makeRuntime(store, { agentRegistry: registry });
+      const ensure = vi.spyOn(delegate, "ensureSession").mockRejectedValue(failure);
+      try {
+        await expect(runtime.ensureSession(target)).rejects.toBe(failure);
+        expect(ensure).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ resumeSessionId: "private-session" }),
+        );
+        expect(store.save).not.toHaveBeenCalled();
+        expect(await store.load(resource)).toEqual(retained);
+      } finally {
+        await runtime.shutdown();
+      }
     },
   );
 

@@ -1,7 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { inspect } from "node:util";
-import { createAgentRegistry, type AcpSessionRecord } from "acpx/runtime";
+import {
+  AcpxRuntime as BaseAcpxRuntime,
+  createAgentRegistry,
+  type AcpSessionRecord,
+} from "acpx/runtime";
 import type { AgentHarnessAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { resetGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import { runInHarnessToolAuthorityForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
@@ -14,7 +18,12 @@ import { renderAgentCommand } from "./command-line.js";
 import { runAcpHarnessAttempt } from "./harness-attempt.js";
 import { harnessSessionKey } from "./harness-session-key.js";
 import * as nativeAgents from "./native-agents.js";
-import { ownerRuntimeOptions, promptJson } from "./runtime-process.test-support.js";
+import {
+  ownerRuntimeOptions,
+  packagedPiCli,
+  promptJson,
+  runPrompt,
+} from "./runtime-process.test-support.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 import { AcpxRuntime } from "./runtime.js";
 
@@ -220,7 +229,9 @@ async function resumeAfterInterruptedRequest(
   );
   expect(streamMock.consume, inspect(result.terminal)).toHaveBeenCalledOnce();
   const text: string = streamMock.consume.mock.calls.at(-1)?.[0]?.turn?.text ?? "";
-  return (marker: string) => text.split(marker).length - 1;
+  return Object.assign((marker: string) => text.split(marker).length - 1, {
+    terminal: result.terminal,
+  });
 }
 
 it("does not resend steers the interrupted request received", async () => {
@@ -394,6 +405,13 @@ it.each([
           ...record,
           agentCommand: renderAgentCommand([previousCommand]),
           agentArgv: [previousCommand],
+          acpx: {
+            ...record.acpx,
+            session_options: {
+              ...record.acpx?.session_options,
+              model: "retired-model",
+            },
+          },
         });
         const save = options.sessionStore.save.bind(options.sessionStore);
         const failure = new Error("migration checkpoint failed");
@@ -494,3 +512,145 @@ it.each([
     }
   }
 });
+
+it.skipIf(process.platform === "win32")(
+  "seeds fresh Pi context when the saved session is only in a removed wrapper's store",
+  async () => {
+    const runtimes: AcpxRuntime[] = [];
+    try {
+      await fs.writeFile(path.join(state.workspaceDir, "AGENTS.md"), "BOOTSTRAP-RULES\n");
+      const bin = path.join(state.root, "bin");
+      await fs.mkdir(bin);
+      await fs.writeFile(path.join(bin, "pi"), `#!${process.execPath}\n${packagedPiCli("")}\n`, {
+        mode: 0o755,
+      });
+      vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH ?? ""}`);
+      vi.stubEnv("PI_ACP_PI_COMMAND", undefined);
+      const privateHome = path.join(state.root, "private-home");
+      const currentHome = path.join(state.root, "current-home");
+      const privateAgent = path.join(privateHome, "agent");
+      await fs.mkdir(privateHome);
+      await fs.mkdir(currentHome);
+      const registry = nativeAgents.createAcpxAgentRegistry({});
+      const launch = registry.inspect("pi")?.launch;
+      assert(launch?.kind === "installed" && launch.argv.length === 2);
+      const command = launch.argv;
+      const previousLauncher = path.join(privateHome, "pi-acp", "dist", "index.js");
+      await fs.mkdir(path.dirname(previousLauncher), { recursive: true });
+      await fs.symlink(command[1]!, previousLauncher);
+      const previousCommand = [command[0]!, previousLauncher];
+      const options = ownerRuntimeOptions(state.root, {
+        agent: "pi",
+        agentRegistry: registry,
+        cwd: state.workspaceDir,
+        agentProcessEnv: { HOME: currentHome, PI_CODING_AGENT_DIR: path.join(currentHome, "agent") },
+      });
+      let originalHistory: Buffer | undefined;
+      let historyPath = "";
+      let originalId = "";
+      let freshId = "";
+      let recordId = "";
+      let attemptedResumeIds: (string | undefined)[] = [];
+      let missingAttempt: Promise<unknown> | undefined;
+      const { consumeAcpTurnStream } = await vi.importActual<
+        typeof import("openclaw/plugin-sdk/acp-runtime")
+      >("openclaw/plugin-sdk/acp-runtime");
+      streamMock.consume.mockImplementation(consumeAcpTurnStream);
+      const { appendSessionTranscriptMessageByIdentityStrict } = await vi.importActual<
+        typeof import("openclaw/plugin-sdk/session-transcript-runtime")
+      >("openclaw/plugin-sdk/session-transcript-runtime");
+      transcriptMock.appendStrict.mockImplementation(
+        appendSessionTranscriptMessageByIdentityStrict,
+      );
+      const replay = await resumeAfterInterruptedRequest(
+        [
+          input("original", "ORIGINAL Pi question", "run-0"),
+          reply("answer", "ORIGINAL Pi answer", (request) => `${request}:acp:assistant`),
+          input("other", "MISSED other-agent question", "run-other"),
+          input("current", "CURRENT question", "run-current"),
+        ],
+        undefined,
+        async ({ agentId, sessionId, request }) => {
+          const target = {
+            agentId,
+            sessionKey: harnessSessionKey(agentId, "acp-pi", sessionId),
+            agent: "pi",
+            agentCommand: command,
+            mode: "persistent" as const,
+            bridgeSession: { agentId, sessionKey: `agent:agent-1:${sessionId}`, native: true },
+            cwd: state.workspaceDir,
+            model: "example/test-model",
+          };
+          const previous = new AcpxRuntime({
+            ...options,
+            agentRegistry: createAgentRegistry({ overrides: { pi: previousCommand } }),
+            agentProcessEnv: { HOME: privateHome, PI_CODING_AGENT_DIR: privateAgent },
+          });
+          runtimes.push(previous);
+          const original = await previous.ensureSession({
+            ...target,
+            agentCommand: previousCommand,
+          });
+          expect(
+            await runPrompt(previous, {
+              handle: original,
+              text: "ORIGINAL Pi question",
+              mode: "prompt",
+              requestId: request,
+            }),
+          ).toMatchObject({ text: expect.stringContaining("OK"), result: { status: "completed" } });
+          await previous.shutdown();
+          originalId = original.backendSessionId!;
+          recordId = original.acpxRecordId!;
+          historyPath = path.join(privateAgent, "sessions", `${originalId}.jsonl`);
+          originalHistory = await fs.readFile(historyPath);
+          expect(originalHistory.toString()).toContain("ORIGINAL Pi question");
+          expect((await options.sessionStore.load(recordId))?.lastRequestId).toBe(request);
+          await fs.unlink(previousLauncher);
+          const runtime = new AcpxRuntime(options);
+          runtimes.push(runtime);
+          const ensure = vi.spyOn(BaseAcpxRuntime.prototype, "ensureSession");
+          const fresh = await runtime.ensureSession(target);
+          attemptedResumeIds = ensure.mock.calls.map(([request]) => request.resumeSessionId);
+          missingAttempt = ensure.mock.results[0]?.value;
+          ensure.mockRestore();
+          assert(fresh.backendSessionId);
+          freshId = fresh.backendSessionId;
+          expect(freshId).not.toBe(originalId);
+          const status = await runtime.getStatus({ handle: fresh });
+          expect(status).toMatchObject({
+            sessionOrigin: "new",
+            models: { currentModelId: "example/test-model" },
+          });
+          expect(status.lastRequestId).toBeUndefined();
+          return { runtime, agent: "pi", command, modelId: "example/test-model" };
+        },
+      );
+      expect(replay.terminal, inspect(replay.terminal)).toEqual({ kind: "ok" });
+      const saved = await options.sessionStore.load(recordId);
+      expect(saved?.acpSessionId).toBe(freshId);
+      expect(saved?.agentArgv).toEqual(command);
+      const received = await fs.readFile(
+        path.join(currentHome, "agent", "sessions", `${freshId}.jsonl`),
+        "utf8",
+      );
+      expect(await fs.readFile(historyPath)).toEqual(originalHistory);
+      for (const text of [
+        "ORIGINAL Pi question",
+        "ORIGINAL Pi answer",
+        "MISSED other-agent question",
+        "BOOTSTRAP-RULES",
+        "CURRENT question",
+      ]) {
+        expect(received.split(text)).toHaveLength(2);
+      }
+      expect(attemptedResumeIds).toEqual([originalId, undefined]);
+      await expect(missingAttempt).rejects.toMatchObject({ code: -32002 });
+    } finally {
+      for (const runtime of runtimes) {
+        await runtime.shutdown();
+      }
+      vi.unstubAllEnvs();
+    }
+  },
+);

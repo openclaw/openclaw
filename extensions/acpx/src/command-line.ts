@@ -110,12 +110,9 @@ function unwrapEnvCommand(parts: string[]): string[] {
   return parts.slice(index);
 }
 
-export function matchesExecutableName(value: string, executableName: string): boolean {
-  return (
-    basename(value)
-      .toLowerCase()
-      .replace(/\.(?:exe|cmd|bat|com)$/, "") === executableName
-  );
+function matchesExecutableName(value: string, executableName: string): boolean {
+  const normalized = basename(value).toLowerCase();
+  return normalized === executableName || normalized === `${executableName}.exe`;
 }
 
 function matchesPackageSpec(value: string, packageName: string): boolean {

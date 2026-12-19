@@ -164,3 +164,50 @@ export async function promptJson(
   assert.equal(turn.result.status, "completed");
   return JSON.parse(turn.text);
 }
+
+export function packagedPiCli(providerError: string) {
+  return String.raw`if (process.argv.includes("--version")) {
+  console.log("0.80.10");
+  process.exit(0);
+}
+Promise.all([import("node:fs"), import("node:path"), import("node:crypto"), import("node:readline")])
+  .then(([fs, path, { randomUUID }, { createInterface }]) => {
+    const model = { provider: "example", id: "test-model", name: "Test model", reasoning: false };
+    const sessionId = randomUUID();
+    const directory = path.join(process.env.PI_CODING_AGENT_DIR, "sessions");
+    const state = {
+      sessionId, sessionFile: path.join(directory, sessionId + ".jsonl"),
+      model, thinkingLevel: "off", isStreaming: false, isCompacting: false
+    };
+    const messages = [];
+    const send = (value) => process.stdout.write(JSON.stringify(value) + "\n");
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const request = JSON.parse(line);
+      const data = {
+        get_state: state, get_available_models: { models: [model] },
+        get_commands: { commands: [] }, get_messages: { messages }
+      };
+      if (!(request.type in data) && request.type !== "prompt" && request.type !== "abort") {
+        send({ type: "response", id: request.id, command: request.type, success: false,
+          error: "Unknown command: " + request.type });
+        return;
+      }
+      send({ type: "response", id: request.id, command: request.type, success: true, data: data[request.type] });
+      if (request.type !== "prompt") return;
+      const failed = request.message === "fail";
+      const answer = { role: "assistant", stopReason: failed ? "error" : "stop",
+        ...(failed ? { errorMessage: ${JSON.stringify(providerError)} } : { content: [{ type: "text", text: "OK" }] }) };
+      messages.push({ role: "user", content: request.message }, answer);
+      fs.mkdirSync(directory, { recursive: true });
+      fs.writeFileSync(state.sessionFile, [
+        { type: "session", version: 3, id: sessionId, cwd: process.cwd() },
+        ...messages.map((message, index) => ({ type: "message", id: "entry-" + index, message }))
+      ].map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+      send({ type: "agent_start" });
+      if (!failed) send({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "OK" } });
+      send({ type: "message_end", message: answer });
+      send({ type: "agent_end" });
+      send({ type: "agent_settled" });
+    });
+  });`;
+}
