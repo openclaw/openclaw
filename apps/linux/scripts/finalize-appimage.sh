@@ -73,7 +73,6 @@ if [[ ! -s "$output" || ! -x "$output" ]]; then
   exit 1
 fi
 
-# Never leave a signature for different bytes if replacement or re-signing fails.
 rm -f -- "${appimage}.sig"
 mv -f -- "$output" "$appimage"
 trap - EXIT
