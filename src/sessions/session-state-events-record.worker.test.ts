@@ -20,7 +20,7 @@ afterEach(async () => {
   await cleanupSessionStateTestState();
 });
 
-it.each(["released", "revoked", "lost reply"] as const)(
+it.each(["released", "revoked", "held", "lost reply"] as const)(
   "records a session event at most once when the writer reports busy (%s)",
   async (outcome) => {
     const options = createDatabaseOptions();
@@ -57,7 +57,9 @@ it.each(["released", "revoked", "lost reply"] as const)(
                   { busyTimeoutMs: 0 },
                 );
               } finally {
-                blocker.release();
+                if (outcome !== "held") {
+                  blocker.release();
+                }
               }
             }
             const result = runOpenClawStateWriteTransaction(operation, { database }, transaction);
@@ -79,6 +81,10 @@ it.each(["released", "revoked", "lost reply"] as const)(
         expect(record).toThrow("Session owner changed");
         expect(timeouts).toEqual([undefined]);
         expect(stages).toEqual(["transaction", "transaction"]);
+      } else if (outcome === "held") {
+        expect(record).toThrow(expect.objectContaining({ errcode: 5 }));
+        expect(timeouts).toEqual([undefined, 500]);
+        expect(stages).toEqual(["transaction", "transaction"]);
       } else {
         expect(record).toThrow(lost);
         expect(timeouts).toEqual([undefined]);
@@ -88,6 +94,6 @@ it.each(["released", "revoked", "lost reply"] as const)(
       blocker?.close();
     }
     const { events } = await listSessionStateEventsSince(child, "main", 0, 10, options);
-    expect(events).toHaveLength(outcome === "revoked" ? 0 : 1);
+    expect(events).toHaveLength(outcome === "released" || outcome === "lost reply" ? 1 : 0);
   },
 );

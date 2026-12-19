@@ -14,8 +14,6 @@ import {
 } from "./session-state-events.kernel.js";
 import type { SessionStateWorkerOperations } from "./session-state-events.worker-contract.js";
 
-const SESSION_STATE_BEGIN_RETRY_MS = 500;
-
 export const sessionStateRecordOperations = {
   "sessionState.record": (
     input: SessionStateWorkerOperations["sessionState.record"]["input"],
@@ -58,7 +56,9 @@ export const sessionStateRecordOperations = {
         }
         return context.write(operation, { busyTimeoutMs });
       },
-      SESSION_STATE_BEGIN_RETRY_MS,
+      // The caller drops the event on failure. A lease commit can outlast the first
+      // timeout by 370 ms, beyond the standard retry window.
+      "extended",
     );
   },
 } satisfies WorkerOperationHandlers<WorkerWriteOperationContext>;
