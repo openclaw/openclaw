@@ -277,6 +277,10 @@ then see the exact transcript prefix before the admitted user message. The host
 calls `commitTurn` only for the accepted successful turn; failed or aborted
 turns do not advance context-engine state.
 
+On a durable turn, `commitTurn` replaces `afterTurn`, `ingestBatch`, and `ingest`.
+Those run only when the turn uses the legacy path. An engine that only captures
+turns, including one that delegates `compact()`, must capture in `commitTurn`.
+
 Confirming which running turn consumed a steered message preserves that turn's
 admission. Only its private steering correlation changes: live transcript updates
 publish the correction, but delta cursors do not replay it. Content, provenance,
