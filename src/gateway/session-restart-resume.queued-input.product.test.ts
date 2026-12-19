@@ -15,6 +15,7 @@ import {
 } from "../config/sessions/session-pending-input-history.js";
 import { findTranscriptEvent } from "../config/sessions/session-transcript-match.js";
 import { resolveCronStoredDeliveryContext } from "../cron/delivery-context.js";
+import { CronService } from "../cron/service.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
@@ -43,6 +44,21 @@ it.for([false, true])(
       let restarted = false;
       let requesterAvailable = false;
       let unavailableAttempts = 0;
+      let scriptJobId: string | undefined;
+      let transientReads = 0;
+      const readJob = CronService.prototype.readJob;
+      using jobReads = vi.spyOn(CronService.prototype, "readJob").mockImplementation(function (
+        this: CronService,
+        id,
+      ) {
+        if (restarted && id === scriptJobId && transientReads === 0) {
+          transientReads++;
+          return Promise.reject(
+            Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY" }),
+          );
+        }
+        return readJob.call(this, id);
+      });
       using stageWake = vi.spyOn(sessionEventContext, "stageSessionEventInput");
       const assertRequesterAvailable = () => {
         if (restarted && !requesterAvailable) {
@@ -152,6 +168,7 @@ it.for([false, true])(
             },
             delivery: { mode: "none" },
           });
+          scriptJobId = job.id;
           expect(
             await fixture.client.request("cron.run", {
               id: job.id,
@@ -193,6 +210,8 @@ it.for([false, true])(
               stamped.mock.calls.length +
               queuedRequester.mock.calls.length,
           ).toBeGreaterThanOrEqual(11);
+          expect(transientReads).toBe(1);
+          expect(jobReads).toHaveBeenCalledWith(job.id);
           requesterAvailable = true;
           await expect(
             withinTest(recovered.promise, AbortSignal.any([signal, AbortSignal.timeout(15_000)])),

@@ -18,6 +18,7 @@ import type { SessionPendingInputRow } from "../config/sessions/session-pending-
 import { preparePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
+import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
 import { chatRef } from "../sessions/chat-ref.js";
@@ -64,7 +65,26 @@ async function failQueuedInput(
 }
 
 type QueuedInputReplayFailure = { error: unknown; retryScriptWake: boolean };
-type DeferredQueuedInputReplay = QueuedInputReplayFailure & { resume: () => Promise<void> };
+type DeferredQueuedInputReplay = QueuedInputReplayFailure & {
+  resume: () => Promise<void>;
+  shouldRetry: (error: unknown) => boolean;
+};
+
+async function readScriptWakeJob(context: GatewayRequestContext, jobId: string) {
+  try {
+    return { job: await context.cron.readJob(jobId) } as const;
+  } catch (error) {
+    const failure = classifyGatewayStorageFailure(error);
+    context.logGateway.warn(
+      `Unable to check the automation for a queued follow-up: ${String(error)}`,
+    );
+    return {
+      error,
+      retryScriptWake:
+        failure === "SQLITE_BUSY" || failure === "SQLITE_LOCKED" || failure === "unavailable",
+    } as const;
+  }
+}
 
 function readScriptWakeOrigin(
   row: SessionPendingInputRow,
@@ -116,8 +136,12 @@ async function recoverScriptWake(
   signal: AbortSignal,
   assertCurrent: () => void,
 ) {
-  const job = await context.cron.readJob(origin.jobId);
+  const lookup = await readScriptWakeJob(context, origin.jobId);
   assertCurrent();
+  if ("error" in lookup) {
+    return lookup;
+  }
+  const { job } = lookup;
   if (!job || job.payload.kind !== "script") {
     throw new Error("The automation for this follow-up changed or no longer exists.");
   }
@@ -252,10 +276,9 @@ export async function continueSessionQueuedInputs(
             normalizeText: (value) => value,
           }) || MEDIA_ONLY_USER_TEXT;
         recoveringScriptWake = true;
-        await withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, () =>
+        return await withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, () =>
           recoverScriptWake(context, target, row, wake, text, options.signal, assertCurrent),
         );
-        return undefined;
       }
       if (
         message.provenance?.kind === "inter_session" &&
@@ -393,11 +416,13 @@ export async function continueSessionQueuedInputs(
           continue;
         }
         if (wake) {
-          const job = await context.cron.readJob(wake.jobId).catch(() => undefined);
+          const lookup = await readScriptWakeJob(context, wake.jobId);
           assertCurrent();
           if (
-            job?.payload.kind === "script" &&
-            resolveCronJobConfigRevision(job) === wake.jobRevision
+            "error" in lookup
+              ? lookup.retryScriptWake
+              : lookup.job?.payload.kind === "script" &&
+                resolveCronJobConfigRevision(lookup.job) === wake.jobRevision
           ) {
             return { ...failure, retryScriptWake: true };
           }
@@ -436,6 +461,7 @@ export async function continueSessionQueuedInputs(
     get retryScriptWake() {
       return deferred?.retryScriptWake === true;
     },
+    shouldRetry: (error) => deferred?.retryScriptWake === true && deferred.error === error,
     resume: () => {
       flight ??= runWithGatewayIndependentRootWorkAdmission(
         () =>

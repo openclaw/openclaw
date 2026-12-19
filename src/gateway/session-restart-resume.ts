@@ -48,7 +48,6 @@ import type { RestartResumeNotice } from "../infra/agent-run-registry.types.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import { throwIfSettledRejected } from "../infra/error-graph-internal.js";
 import { completeGatewayAgentRestartRecovery } from "../infra/gateway-boot-lifecycle.js";
-import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { retryAsync } from "../infra/retry.js";
 import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
@@ -1018,7 +1017,7 @@ async function resumeRestartStore(
                   }
                   return;
                 } catch (error) {
-                  if (!remaining.retryScriptWake || !isOperatorAuthorityUnavailable(error)) {
+                  if (!remaining.shouldRetry(error)) {
                     throw error;
                   }
                 }
