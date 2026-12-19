@@ -22,7 +22,10 @@ import { readUtilityModelSetting } from "../../agents/utility-model-setting.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveEffectiveMediaEntryCapabilities } from "../../media-understanding/entry-capabilities.js";
 import type { MediaUnderstandingCapabilityRegistry } from "../../media-understanding/types.js";
-import { createProviderModelRoutesResolver } from "../../plugins/provider-model-routes.js";
+import {
+  createProviderModelRoutesResolver,
+  resolveProviderModelPolicySurface,
+} from "../../plugins/provider-model-routes.js";
 import { DEFAULT_PROVIDER } from "./shared.js";
 
 export function buildProbeCandidateMap(modelCandidates: string[]): Map<string, string> {
@@ -112,11 +115,15 @@ export async function isAudioOnlyProbeProfile(params: {
   ) {
     return false;
   }
-  const resolveRoutes = createProviderModelRoutesResolver({ provider, config: cfg });
+  const surface = resolveProviderModelPolicySurface(provider);
+  const resolveRoutes = createProviderModelRoutesResolver({ provider, config: cfg, surface });
   let resolution = resolveRoutes({ modelId: params.model });
-  if (resolution?.kind === "indeterminate") {
-    const { loadManifestModelCatalog } = await import("../../agents/model-catalog.js");
-    const observedRoutes = loadManifestModelCatalog({
+  let observedRoutes: Pick<ModelCatalogEntry, "api" | "baseUrl">[] = [];
+  if (!surface?.resolveModelRoutes || resolution?.kind === "indeterminate") {
+    const { loadManifestModelCatalog, overlayConfiguredModelCatalog } =
+      await import("../../agents/model-catalog.js");
+    observedRoutes = overlayConfiguredModelCatalog({
+      catalog: loadManifestModelCatalog({ config: cfg, workspaceDir: params.workspaceDir }),
       config: cfg,
       workspaceDir: params.workspaceDir,
     })
@@ -126,12 +133,22 @@ export async function isAudioOnlyProbeProfile(params: {
       .map(({ api, baseUrl }) => ({ api, baseUrl }));
     resolution = resolveRoutes({ modelId: params.model, observedRoutes });
   }
-  if (resolution?.kind !== "routes") {
-    return false;
-  }
-  const routes = resolution.routes.filter((route) => route.authRequirement === "api-key");
+  const routes =
+    resolution?.kind === "routes"
+      ? resolution.routes.filter((route) => route.authRequirement === "api-key")
+      : !surface?.resolveModelRoutes
+        ? observedRoutes.filter((route) => {
+            const policy = resolveProviderModelAuthPolicy({
+              provider,
+              mode: profile.type,
+              ...route,
+            });
+            return policy.compatible && policy.authRequirement === "api-key";
+          })
+        : [];
   return (
     routes.length > 0 &&
+    routes.every((route) => route.baseUrl && URL.parse(route.baseUrl)) &&
     bindings.every((entry) => {
       const baseUrl = entry.baseUrl ?? cfg.tools?.media?.audio?.baseUrl;
       return Boolean(
