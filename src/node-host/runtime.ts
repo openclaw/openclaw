@@ -6,6 +6,7 @@ import {
   NODE_AGENT_CLI_CLAUDE_RUN_COMMAND,
   NODE_DUPLEX_INVOKE_IDLE_TIMEOUT_MS,
   NODE_WORKER_BUNDLE_INSTALL_COMMAND,
+  NODE_WORKER_SANDBOX_EXEC_COMMAND,
   NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
   NODE_WORKER_WORKSPACE_PREPARE_COMMAND,
 } from "../infra/node-commands.js";
@@ -24,6 +25,7 @@ import {
   NODE_WORKER_EXECUTION_ENV,
   parseNodeExecutionContext,
 } from "../worker/node-execution-context.js";
+import { NODE_WORKER_SANDBOX_EXEC_MESSAGE_BYTES } from "../worker/node-sandbox-exec-protocol.js";
 import type { NodeWorkerProcessesChanged } from "../worker/worker-process-observation.js";
 import { createNodeInvokeResponder, type NodeHostClient } from "./client.js";
 import { resolveNodeDesktopHostConfig } from "./desktop-stream-command.js";
@@ -193,6 +195,7 @@ export async function prepareNodeHostRuntime(params?: {
     ephemeral: params?.ephemeral,
     managedIdentityTransport,
     platformTrust,
+    executionContext,
     folders: config.nodeHost?.workerRuns?.folders,
   };
   let preparedWorkerWorkspace: NodeWorkerWorkspaceRuntime | undefined;
@@ -302,6 +305,11 @@ export async function prepareNodeHostRuntime(params?: {
     preparedWorkspacesEnabled: workerRunsEnabled && params?.ephemeral === true,
     ...(localMcpEnabled ? { localMcpEnabled: true as const } : {}),
     nativeInferenceEnabled: workerRunsEnabled && nativeInferenceSnapshot !== undefined,
+    ...(workerRunsEnabled &&
+    config.nodeHost?.workerRuns?.isolation !== undefined &&
+    config.nodeHost.workerRuns.isolation !== "none"
+      ? { workerIsolation: config.nodeHost.workerRuns.isolation }
+      : {}),
     ...(commandAllowlist ? { restrictedSurface: true as const } : {}),
     ...(workerHostingDisabledReason ? { workerHostingDisabledReason } : {}),
     initialInventory: createNodeHostInventory(skills, pluginNodeHost.nodePluginTools),
@@ -533,7 +541,9 @@ export async function prepareNodeHostRuntime(params?: {
             const claudeSkills =
               frame.command === NODE_AGENT_CLI_CLAUDE_RUN_COMMAND &&
               requestsClaudeNodeSkillRuntime(frame.paramsJSON);
-            const duplexCommand = claudeSkills || isRegisteredNodeHostCommandDuplex(frame.command);
+            const sandboxExec = frame.command === NODE_WORKER_SANDBOX_EXEC_COMMAND;
+            const duplexCommand =
+              claudeSkills || sandboxExec || isRegisteredNodeHostCommandDuplex(frame.command);
             const progressEnabled = duplexCommand || frame.command === NODE_DESKTOP_STREAM_COMMAND;
             const controller = new AbortController();
             const input: NodeInvokeInputTarget | undefined = duplexCommand
@@ -572,6 +582,9 @@ export async function prepareNodeHostRuntime(params?: {
               input && progress
                 ? createNodeDuplexEndpoint({
                     ...(claudeSkills ? { maxMessageBytes: NODE_CLAUDE_SKILLS_MESSAGE_BYTES } : {}),
+                    ...(sandboxExec
+                      ? { maxMessageBytes: NODE_WORKER_SANDBOX_EXEC_MESSAGE_BYTES }
+                      : {}),
                     sendFrame: async (payload) => await progress.write(JSON.stringify(payload)),
                     onError: (error) => {
                       active.framedFailure = error;

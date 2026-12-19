@@ -315,7 +315,10 @@ Same-config serial runs without scheduler assignment, explicit isolated cache pa
 watch runs, and Windows retain their existing cache ownership. Concurrent invocations
 still need separate cache roots.
 
-Run `pnpm ui:check-performance` after a build to check startup assets and report [Control UI transfer sizes](../../ci/pipeline.md#control-ui-assets).
+Control UI builds report size budgets without enforcing them. Run
+`pnpm ui:check-performance` after a build to enforce absolute budgets, or
+`pnpm ui:check-performance:base <base-commit-sha>` to build and compare both
+revisions with the same toolchain. See [Control UI size budgets](../../ci/pipeline.md#control-ui-size-budgets).
 
 ### Source tests and subprocess builds
 
@@ -482,8 +485,11 @@ The full local commands remain available for an explicitly needed investigation:
 - `pnpm test`
 - `pnpm check:docs`
 
-Native PR gates pass the candidate's fork from the captured main snapshot to
-`pnpm check --base <ref>`, even when the shared `origin/main` ref is stale.
+`pnpm check --base <ref>` pins ratchets such as the environment-variable count
+and assertion safety checks to the merge base of `HEAD` and that ref. Native PR gates pass
+their candidate's fork from the captured main snapshot, so inherited main
+changes retain their allowance even when the shared `origin/main` ref is stale.
+Other check stages still run normally.
 
 If an explicitly requested full local run fails, isolate the failed tests with
 `pnpm test <path/to/test>` and investigate the owner; a passing replay does not
