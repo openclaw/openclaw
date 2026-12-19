@@ -932,7 +932,9 @@ export function createGatewayCronTargetResolver(
         error: "The automation for this notice no longer exists.",
       });
     }
-    return captureCronJobTurnTarget({ job, agentId, sessionKey, context }).then(enqueue);
+    return captureCronJobTurnTarget({ job, agentId, sessionKey, context, purpose: "notice" }).then(
+      enqueue,
+    );
   };
   return {
     resolveCronAgent,

@@ -242,6 +242,7 @@ it.each(["session replaced", "job removed"] as const)(
       agentId: "main",
       sessionKey: SESSION,
       context,
+      purpose: "notice",
     });
     const capture = vi
       .spyOn(cronJobTurnTarget, "captureCronJobTurnTarget")
