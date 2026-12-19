@@ -219,6 +219,7 @@ vi.mock("./inbound/runtime-api.js", () => {
   };
 });
 
+// mock-isolation: Keep socket creation, connection waits, and credential flushing isolated from real session state.
 vi.mock("./session.js", async () => {
   return {
     createWaSocket: vi.fn().mockImplementation(async () => {
@@ -228,6 +229,7 @@ vi.mock("./session.js", async () => {
       return sessionState.sock;
     }),
     waitForWaConnection: vi.fn().mockResolvedValue(undefined),
+    waitForCredsSaveQueueWithTimeout: vi.fn().mockResolvedValue("drained"),
     getStatusCode: vi.fn(() => 500),
     formatError: coerceErrorMessage,
   };
