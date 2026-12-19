@@ -622,6 +622,10 @@ async function readTrackedBaseline(root: string, base: string | undefined) {
   return text === null ? null : parseNameStatusZ(text).slice(0, MAX_FILES + 1);
 }
 
+function indexTracked(files: BaselineCandidate[] | null) {
+  return new Map(files?.slice(0, MAX_FILES).map((file) => [file.path, file]));
+}
+
 export async function collectCheckoutDiffBaseline(
   params: GitCheckoutComparison,
   discovery?: GitCheckoutDiscovery,
@@ -640,12 +644,13 @@ export async function collectCheckoutDiffBaseline(
   if (!tracked || listing === null) {
     return { version: 1, root, files: [], truncated: true };
   }
+  const byHead = indexTracked(working);
   if (working?.length && tracked.length <= MAX_FILES) {
     const paths = new Set(tracked.map((file) => file.path));
     tracked.push(...working.filter((file) => !paths.has(file.path)));
   }
   const untracked = listing.split("\0", MAX_UNTRACKED_FILES + 1).filter(Boolean);
-  const candidates = [
+  const candidates: BaselineCandidate[] = [
     ...tracked.slice(0, MAX_FILES),
     ...untracked.slice(0, MAX_UNTRACKED_FILES).map((path) => ({
       path,
@@ -655,17 +660,20 @@ export async function collectCheckoutDiffBaseline(
   ].toSorted((left, right) => left.path.localeCompare(right.path));
   const read = await createBaselineReader(root);
   const files: SessionDiffBaseline["files"] = [];
+  let truncated = !working || tracked.length > MAX_FILES || untracked.length > MAX_UNTRACKED_FILES;
   for (const candidate of candidates) {
     const data = await read(candidate);
-    if (data) {
-      files.push({ path: candidate.path, fingerprint: hashBaselineDescriptor(candidate, data) });
+    if (!data) {
+      truncated = true;
+      continue;
+    }
+    const { path } = candidate;
+    files.push({ path, fingerprint: hashBaselineDescriptor(candidate, data) });
+    const other = !candidate.untracked && byHead.get(path);
+    if (other && (candidate.status !== other.status || candidate.oldPath !== other.oldPath)) {
+      files.push({ path, fingerprint: hashBaselineDescriptor(other, data) });
     }
   }
-  const truncated =
-    !working ||
-    tracked.length > MAX_FILES ||
-    untracked.length > MAX_UNTRACKED_FILES ||
-    files.length !== candidates.length;
   return {
     version: 1,
     root,
@@ -677,7 +685,7 @@ export async function collectCheckoutDiffBaseline(
 async function readBaselineDescriptors(root: string, base: string | undefined) {
   const tracked = await readTrackedBaseline(root, base);
   return {
-    files: new Map(tracked?.slice(0, MAX_FILES).map((file) => [file.path, file])),
+    files: indexTracked(tracked),
     complete: Boolean(base) && tracked !== null && tracked.length <= MAX_FILES,
   };
 }
@@ -728,10 +736,22 @@ async function applySessionDiffBaseline(params: {
   }
   const read = await createBaselineReader(diff.root);
   const base = params.branchBase?.base;
-  const compareBranch =
-    params.scope === "uncommitted" && differsFromHead(base, params.checkout.head);
+  const differentBase = differsFromHead(base, params.checkout.head);
+  const compareBranch = params.scope === "uncommitted" && differentBase;
+  const deletions = new Map(
+    diff.files.filter((file) => file.status === "deleted").map((file) => [file.path, file]),
+  );
+  const compareHead =
+    params.scope === "all" && differentBase && params.checkout.baseCommit && deletions.size > 0;
   const unchanged = new Set<SessionDiffFile>();
+  const hideRenameSource = (match: BaselineCandidate) => {
+    const deletion = match.status === "renamed" && match.oldPath && deletions.get(match.oldPath);
+    if (deletion) {
+      unchanged.add(deletion);
+    }
+  };
   const pending = new Map<SessionDiffFile, BaselineContent>();
+  let working: BaselineDescriptors | undefined;
   for (const file of diff.files) {
     const saved = fingerprints.get(file.path);
     if (!saved) {
@@ -745,6 +765,12 @@ async function applySessionDiffBaseline(params: {
       unchanged.add(file);
       if (file.untracked && saved.size === 1) {
         fingerprints.delete(file.path);
+      } else if (compareHead && saved.size > 1 && !file.untracked && file.status !== "deleted") {
+        working ??= await readBaselineDescriptors(diff.root, params.checkout.head);
+        const other = working.files.get(file.path);
+        if (other?.status === "renamed" && saved.has(hashBaselineDescriptor(other, data))) {
+          hideRenameSource(other);
+        }
       }
     } else if (
       !file.untracked &&
@@ -754,9 +780,6 @@ async function applySessionDiffBaseline(params: {
       pending.set(file, data);
     }
   }
-  const deletions = new Map(
-    diff.files.filter((file) => file.status === "deleted").map((file) => [file.path, file]),
-  );
   let branch: BaselineDescriptors | undefined;
   let previous: BaselineDescriptors | undefined;
   for (const [file, data] of pending) {
@@ -767,7 +790,7 @@ async function applySessionDiffBaseline(params: {
     const source = file.oldPath;
     const recorded = source ? fingerprints.get(source) : undefined;
     const missingSource = source && recorded === undefined;
-    if (missingSource && baseline.truncated) {
+    if (missingSource && (baseline.truncated || saved.size > 1)) {
       continue;
     }
     if (
@@ -777,10 +800,9 @@ async function applySessionDiffBaseline(params: {
     ) {
       continue;
     }
+    const allowsSource = (inventory: BaselineDescriptors) =>
+      !missingSource || (inventory.complete && !inventory.files.has(source));
     const matchIn = (inventory: BaselineDescriptors) => {
-      if (missingSource && (!inventory.complete || inventory.files.has(source))) {
-        return undefined;
-      }
       const other = inventory.files.get(file.path);
       if (!other || (other.status === file.status && other.oldPath === source)) {
         return undefined;
@@ -790,20 +812,23 @@ async function applySessionDiffBaseline(params: {
     let match: BaselineCandidate | undefined;
     if (compareBranch) {
       branch ??= await readBaselineDescriptors(diff.root, base);
+      if (!allowsSource(branch)) {
+        continue;
+      }
       match = matchIn(branch);
     }
     if (!match && params.checkout.baseCommit) {
       previous ??= await readDefaultBaseDescriptors(params.checkout);
-      if (!missingSource || previous.files.get(file.path)?.status === "renamed") {
+      if (
+        allowsSource(previous) &&
+        (!missingSource || previous.files.get(file.path)?.status === "renamed")
+      ) {
         match = matchIn(previous);
       }
     }
     if (match) {
       unchanged.add(file);
-      const deletion = match.status === "renamed" && match.oldPath && deletions.get(match.oldPath);
-      if (deletion) {
-        unchanged.add(deletion);
-      }
+      hideRenameSource(match);
     }
   }
   const files = diff.files.filter((file) => !unchanged.has(file));

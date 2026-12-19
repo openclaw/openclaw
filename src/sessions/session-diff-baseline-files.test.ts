@@ -221,25 +221,45 @@ it.each([
       await fs.appendFile(path.join(root, "feature.txt"), "pre-session edit\n");
     }
     await fs.writeFile(path.join(root, "draft.txt"), "pre-session draft\n");
+    const opens = vi.spyOn(fs, "open");
     const captured = await collectCheckoutDiffBaseline({ cwd: root });
+    const feature = path.join(root, "feature.txt");
+    expect(opens.mock.calls.filter(([file]) => file === feature)).toHaveLength(1);
+    const bytes = await fs.readFile(feature);
+    const descriptor = `${(await fs.stat(feature)).mode}\0${bytes.length}`;
+    expect(
+      captured?.files.filter((file) => file.path === "feature.txt").map((file) => file.fingerprint),
+    ).toEqual(
+      (tracked ? ["added", "modified"] : ["added"]).map((status) =>
+        storedFingerprint("feature.txt", descriptor, bytes, status, "", false),
+      ),
+    );
     const baseline = captured && {
       ...captured,
       root: captured.root.replaceAll(path.sep, "/"),
       sessionId: "s1",
     };
     const commands = vi.spyOn(execRunner, "runCommandWithTimeout");
-    const sessionPaths = async (scope: "all" | "uncommitted") =>
+    const sessionPaths = async (scope: "all" | "uncommitted", saved = baseline) =>
       (
         await collectCheckoutDiff({
           cwd: root,
           scope,
-          baseline,
+          baseline: saved,
           sessionId: "s1",
           baseCommit,
         })
       ).files.map((file) => file.path);
 
     await expect(sessionPaths("uncommitted")).resolves.toEqual([]);
+    expect(commands.mock.calls.filter(([argv]) => argv.includes("symbolic-ref"))).toHaveLength(
+      baseCommit ? 0 : 1,
+    );
+    expect(commands.mock.calls.filter(([argv]) => argv.includes("--name-status"))).toHaveLength(0);
+    commands.mockClear();
+    const legacy =
+      tracked && baseline ? { ...baseline, files: baseline.files.slice(0, -1) } : baseline;
+    await expect(sessionPaths("uncommitted", legacy)).resolves.toEqual([]);
     expect(commands.mock.calls.filter(([argv]) => argv.includes("symbolic-ref"))).toHaveLength(1);
     expect(commands.mock.calls.filter(([argv]) => argv.includes("--name-status"))).toHaveLength(
       tracked ? 1 : 0,
