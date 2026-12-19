@@ -36,7 +36,12 @@ import {
 import { sessionToolOverridesEqual } from "../../config/sessions/session-tool-overrides.js";
 import { parseToolsBySenderTypedKey } from "../../config/types.tools.js";
 import type { ScheduledRequesterRef } from "../../cron/execution-context.js";
-import { admitScheduledRequesterGrant } from "../../gateway/operator-admission.js";
+import {
+  admitScheduledRequesterGrant,
+  decideChannelOwnerPrincipal,
+  prepareChannelSenderAdmission,
+} from "../../gateway/operator-admission.js";
+import { captureChannelOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
 import type {
   QueuedOperatorRecoverySource,
   RestartRecoveryOperatorSource,
@@ -76,7 +81,11 @@ import {
   prepareCommandOwnerAuthority,
   type PreparedCommandOwnerAuthority,
 } from "../command-owner-facts.js";
-import { readChannelOperatorRefusal, readVerifiedChannelRequester } from "../requester-profile.js";
+import {
+  getRequesterProfile,
+  readChannelOperatorRefusal,
+  readVerifiedChannelRequester,
+} from "../requester-profile.js";
 import type { RuntimeMsgContext } from "../templating.js";
 import { resolveEffectiveReplyRoute } from "./effective-reply-route.js";
 import { resolveElevatedPermissions } from "./reply-elevated.js";
@@ -97,7 +106,10 @@ export type SessionEventInteraction = Readonly<{
   reauthorize: () => Promise<false | InteractionSender>;
 }>;
 
-type CapturedSessionEventInteraction = SessionEventInteraction & { senderName?: string };
+type CapturedSessionEventInteraction = SessionEventInteraction & {
+  senderName?: string;
+  readConfig: typeof getSessionEventRuntimeConfig;
+};
 
 const targetScopes = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionEvents.targetScopes"),
@@ -209,6 +221,7 @@ export async function captureSessionEventTargetForHost(
     interaction = {
       context: Object.freeze({ ...context }),
       reauthorize,
+      readConfig: () => gateway.getCommittedRuntimeConfig?.() ?? gateway.getRuntimeConfig(),
       senderName: context.SenderName,
     };
   }
@@ -717,36 +730,84 @@ function interactionSenderPolicyChanged(context: RuntimeMsgContext, refreshed: I
   return false;
 }
 
+function interactionRights(authority: AdmittedRunOperatorAuthority | undefined) {
+  return (
+    authority && {
+      profileId: authority.profileId,
+      owner: authority.channelOwner,
+      reference: authority.channelRecoverySource?.reference,
+      scopes: authority.scopes,
+      grant: authority.grant,
+      access: authority.gatewayAccessGrant,
+      role: authority.rolePolicy,
+      models: authority.modelPolicy?.models,
+    }
+  );
+}
+
+async function assertInteractionSenderAdmission({
+  context,
+  readConfig,
+}: CapturedSessionEventInteraction) {
+  const { OriginatingChannel: channelId, AccountId: accountId, SenderId: senderId } = context;
+  const captured = readVerifiedChannelRequester(context);
+  if (!captured || !channelId || !accountId || !senderId) {
+    throw new Error("Channel interaction requester is no longer current");
+  }
+  const principal = { channelId, accountId, senderId };
+  const config = readConfig();
+  const current = await prepareChannelSenderAdmission(
+    { ...principal, authentication: "verified" },
+    () => config,
+  );
+  const owner = getCommandOwnerAuthority(context);
+  const ownerNow = current.commandOwnerAuthority;
+  if (
+    Boolean(owner) !== Boolean(ownerNow?.source) ||
+    (owner &&
+      (!owner.isCurrent() ||
+        !ownerNow?.isCurrent(config) ||
+        (owner.recoveryReference?.version === 1 &&
+          !isDeepStrictEqual(owner.recoveryReference, ownerNow.recoveryReference))))
+  ) {
+    throw new Error("Channel interaction owner access ended before execution");
+  }
+  const operator = current.operatorAuthority;
+  const original = getRequesterProfile(context)?.operatorAuthority ?? owner?.operatorAuthority;
+  if (
+    readConfig() !== config ||
+    !hasCurrentInteractionRequester(context) ||
+    captured.profileId !== (current.requester?.linked.profileId ?? null) ||
+    (current.requester && !current.requester.isCurrent()) ||
+    !operator ||
+    operator.state === "denied" ||
+    (operator.state === "linked" && !operator.isCurrent(config)) ||
+    (original && "refusal" in original)
+  ) {
+    throw new Error("Channel interaction requester is no longer current");
+  }
+  const admitted =
+    decideChannelOwnerPrincipal(config, principal) ??
+    (operator.state === "linked"
+      ? { ...operator.operatorProfile, recoveryReference: operator.recoveryReference }
+      : undefined);
+  const fresh =
+    admitted && captureChannelOperatorRunAuthority({ ...admitted, getRuntimeConfig: () => config });
+  if (!isDeepStrictEqual(interactionRights(original), interactionRights(fresh))) {
+    throw new Error("Channel interaction permissions changed before execution");
+  }
+}
+
 export async function reauthorizeSessionEventInteraction(
   interaction: CapturedSessionEventInteraction,
   admitted: RuntimeMsgContext,
 ) {
-  const { context } = interaction;
   const refreshed = await interaction.reauthorize();
   if (!refreshed) {
     throw new Error("Channel interaction access ended before execution");
   }
+  await assertInteractionSenderAdmission(interaction);
   const changed = interactionSenderPolicyChanged(admitted, refreshed);
-  const owner = getCommandOwnerAuthority(context);
-  if (owner?.channelPrincipal) {
-    const { channelId, accountId, senderId } = owner.channelPrincipal;
-    const current = await prepareCommandOwnerAuthority(
-      getSessionEventRuntimeConfig(),
-      owner.recoveryReference?.version === 1
-        ? owner.recoveryReference
-        : { channel: channelId, accountId, senderId },
-    );
-    if (
-      !owner.isCurrent() ||
-      !current.source ||
-      !current.isCurrent(getSessionEventRuntimeConfig())
-    ) {
-      throw new Error("Channel interaction owner access ended before execution");
-    }
-  }
-  if (!hasCurrentInteractionRequester(context)) {
-    throw new Error("Channel interaction requester is no longer current");
-  }
   interaction.senderName = refreshed.senderName;
   admitted.SenderName = refreshed.senderName;
   return changed;

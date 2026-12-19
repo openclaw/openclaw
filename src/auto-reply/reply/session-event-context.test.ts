@@ -44,7 +44,12 @@ import { createPluginRuntime } from "../../plugins/runtime/index.js";
 import * as sessionEvents from "../../plugins/runtime/runtime-session-events.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
-import { publishCanonicalUserChannelPolicy } from "../../state/user-channel-identity-operations.js";
+import {
+  changeCanonicalUserChannelIdentity,
+  publishCanonicalUserChannelPolicy,
+} from "../../state/user-channel-identity-operations.js";
+import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import {
   createChannelTestPluginBase,
@@ -238,6 +243,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         channels: {
           slack: {
             groupPolicy: "open",
+            accounts: { team: {} },
             dmPolicy: "pairing",
             channels: {
               "team:T1:channel:C1": {
@@ -896,8 +902,102 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       await expectCompleted(narrowed(), "only the global name rule matches after refresh");
       expect(starts.at(-1)).toMatchObject({ sender: "U1", name: "Willow", elevated: false });
 
+      config = {
+        ...config,
+        gateway: {
+          roles: {
+            default: "member",
+            definitions: {
+              member: {
+                scopes: ["operator.read", "operator.write"],
+                agents: "*",
+                sessions: { others: "view" },
+              },
+              blocked: { scopes: [], agents: "*", sessions: { others: "none" } },
+            },
+          },
+        },
+      };
+      await publishOwners(["slack:U2"]);
+      for (const [senderId, role, retry] of [
+        ["U11111111", "blocked", false],
+        ["U44444444", "member", false],
+        ["U55555555", "blocked", true],
+      ] as const) {
+        const profile = ensureProfileForEmail(`${senderId}@example.test`);
+        setUserProfileRole(profile.id, role);
+        const before = starts.length;
+        const firstAttempt = attempts.length;
+        const identity = { channelId: channel, accountId, senderId };
+        beforeShortcutStart = async () => {
+          if (retry && attempts.length === firstAttempt + 1) {
+            profiles.set(senderId, "Grace");
+            return;
+          }
+          await changeCanonicalUserChannelIdentity("link", profile.id, identity);
+        };
+        try {
+          if (retry) {
+            profiles.set(senderId, "Ada");
+            const queued = await capture(main, senderId);
+            await expect
+              .soft(queued().settled, "linked during retry")
+              .resolves.toMatchObject(stopped);
+            expect(attempts).toHaveLength(firstAttempt + 2);
+          } else {
+            const shortcut = instance.run(() =>
+              createSlackShortcut({
+                runtime: api.runtime,
+                cfg: config,
+                stateDir,
+                actionTs: `1700000001.${String(firstAttempt).padStart(6, "0")}`,
+                senderId,
+                initialName: "Ada",
+              }),
+            );
+            try {
+              enqueue.mockClear();
+              await instance.run(shortcut.receive);
+              expect(enqueue).toHaveBeenCalledOnce();
+              const receipt = enqueue.mock.results[0];
+              if (receipt?.type !== "return") {
+                throw new Error("Missing queued shortcut receipt");
+              }
+              await expect.soft(receipt.value.settled, role).resolves.toMatchObject(stopped);
+            } finally {
+              await shortcut.close();
+            }
+          }
+          expect.soft(starts, senderId).toHaveLength(before);
+        } finally {
+          beforeShortcutStart = undefined;
+        }
+        if (role === "member") {
+          const linked = await capture(main, senderId);
+          await expectCompleted(linked(), "unchanged linked sender");
+        } else {
+          await expect(capture(main, senderId)).rejects.toThrow("verified channel interaction");
+        }
+      }
+
+      const changedGrant = await capture(main, "U44444444");
+      config = {
+        ...config,
+        gateway: {
+          roles: {
+            default: "member",
+            definitions: {
+              member: { scopes: ["operator.read"], agents: "*", sessions: { others: "none" } },
+            },
+          },
+        },
+      };
+      await publishOwners(["slack:U2"]);
+      await expect(changedGrant().settled).resolves.toMatchObject(stopped);
+      const promoted = await capture(main, "U3");
       const formerOwner = await capture(peer, "U2");
       await publishOwners(["slack:U3"]);
+      await expect(promoted().settled).resolves.toMatchObject(stopped);
       await expect(formerOwner().settled).resolves.toMatchObject({
         ...stopped,
         error: expect.stringContaining("owner access ended"),

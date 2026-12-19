@@ -653,10 +653,7 @@ export function registerSlackBlockActionHandler(params: {
           },
         },
       });
-      if (
-        (pluginResult.matched && pluginResult.handled) ||
-        (pluginResult.duplicate && reportCaptureRefusal)
-      ) {
+      if (pluginResult.matched && pluginResult.handled) {
         return;
       }
     }
@@ -664,11 +661,11 @@ export function registerSlackBlockActionHandler(params: {
       await runAgentTap(auth, agentText);
       return;
     }
-    if (!runtimeContext.isRuntimePolicyCurrent()) {
-      return;
-    }
     if (!route) {
       await reportCaptureRefusal?.();
+      return;
+    }
+    if (!runtimeContext.isRuntimePolicyCurrent()) {
       return;
     }
     const teamId = args.context.teamId;

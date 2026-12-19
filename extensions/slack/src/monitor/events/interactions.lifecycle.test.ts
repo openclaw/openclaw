@@ -1,4 +1,5 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { WebAPIHTTPError, WebAPIPlatformError } from "@slack/web-api";
 import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { getSessionBindingService } from "openclaw/plugin-sdk/conversation-binding-runtime";
@@ -305,7 +306,7 @@ describe("Slack interaction lifecycle", () => {
     declined = true;
     dispatch.resolve({
       matched: state === "handled" || state === "duplicate",
-      handled: state === "handled",
+      handled: state === "handled" || state === "duplicate",
       duplicate: state === "duplicate",
     });
     await handling;
@@ -324,6 +325,50 @@ describe("Slack interaction lifecycle", () => {
       expect(respond).not.toHaveBeenCalled();
     }
   });
+
+  it.each(["logging", "revoked", "handled", "duplicate", "captured"])(
+    "rechecks a failed capture after plugin dispatch across a reload (%s)",
+    async (state) => {
+      await verifyButtonSender();
+      const cfg = { channels: { slack: { groupPolicy: "open" as const } } };
+      setRuntimeConfigSnapshot(cfg, cfg);
+      onTestFinished(() => clearRuntimeConfigSnapshot());
+      const { ctx, getHandler, app } = createContext({ cfg });
+      const monitor = Object.assign(createMonitorTestContext({ cfg, teamId: "T_TEST" }), ctx);
+      monitor.readRuntimeContext = createSlackRuntimeContextReader(monitor, "synthetic-lookup");
+      registerSlackInteractionEvents({ ctx: monitor, handleSlackMessage: vi.fn() });
+      if (state !== "captured") {
+        captureInteraction.mockRejectedValueOnce(new Error("Capture unavailable"));
+      }
+      const { started, dispatch } = pauseDispatch();
+      const handling = getHandler()({ ...interaction(), respond });
+      await started.promise;
+      expect(captureInteraction).toHaveBeenCalledOnce();
+      expect(respond).not.toHaveBeenCalled();
+      const reloaded: OpenClawConfig =
+        state === "revoked"
+          ? { channels: { slack: { enabled: false } } }
+          : { ...cfg, logging: { level: "debug" } };
+      setRuntimeConfigSnapshot(reloaded, reloaded);
+      dispatch.resolve({
+        matched: true,
+        handled: state === "handled" || state === "duplicate",
+        duplicate: state === "duplicate",
+      });
+      await handling;
+      expect(app.client.chat.update).not.toHaveBeenCalled();
+      expect(enqueueSessionEventMock).not.toHaveBeenCalled();
+      if (state === "logging") {
+        expect(respond).toHaveBeenCalledExactlyOnceWith({
+          text: "This action didn't reach the agent. Send your request as a message.",
+          response_type: "ephemeral",
+          replace_original: false,
+        });
+      } else {
+        expect(respond).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it.each([
     { missing: "host capture", handled: false },
@@ -404,7 +449,7 @@ describe("Slack interaction lifecycle", () => {
       using inspected = inspectRoomBinding(threadId, () => sessionKey);
       const form = createSlackShortcut({
         runtime: installSlackTestRuntime(),
-        cfg: { channels: { slack: { groupPolicy: "open" } } },
+        cfg: { channels: { slack: { groupPolicy: "open", accounts: { team: {} } } } },
         stateDir,
         actionTs: "1712345679.000001",
         senderId: "U900",
@@ -689,6 +734,89 @@ describe("Slack interaction lifecycle", () => {
     },
   );
 
+  it.each(["disabled", "removed", "removed default", "provider disabled", "unrelated"])(
+    "requires an active account while its previous monitor is still running (%s)",
+    async (change) => {
+      const accountId = change === "removed default" ? "default" : "team";
+      const account = { botToken: "xoxb-fixture", appToken: "xapp-fixture" };
+      const slack = { groupPolicy: "open" as const, accounts: { [accountId]: account } };
+      const cfg = { channels: { slack } };
+      setRuntimeConfigSnapshot(cfg, cfg);
+      onTestFinished(() => clearRuntimeConfigSnapshot());
+      const { ctx, getHandler } = createContext({ cfg });
+      const monitor = Object.assign(createMonitorTestContext({ cfg, teamId: "T_TEST" }), ctx, {
+        accountId,
+      });
+      monitor.readRuntimeContext = createSlackRuntimeContextReader(monitor, "synthetic-lookup");
+      registerSlackInteractionEvents({ ctx: monitor, handleSlackMessage: vi.fn() });
+      await getHandler()(interaction());
+      const source = captureInteraction.mock.calls[0]?.[2];
+      expect(source?.context.AccountId).toBe(accountId);
+      await expect(source?.reauthorize()).resolves.toBeTruthy();
+      const reloaded: OpenClawConfig = {
+        channels: {
+          slack: {
+            ...slack,
+            enabled: change !== "provider disabled",
+            accounts: change.startsWith("removed")
+              ? {}
+              : { team: { ...account, enabled: change !== "disabled" }, other: { enabled: false } },
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(reloaded, reloaded);
+      expect(monitor.isInstallationCurrent()).toBe(true);
+      await expect(source?.reauthorize()).resolves.toEqual(
+        change === "unrelated" ? { senderName: undefined } : false,
+      );
+    },
+  );
+
+  it.each([
+    "token_revoked",
+    "team_access_not_granted",
+    "account_inactive",
+    "HTTP 401",
+    "HTTP 403",
+    "outage",
+    "retry then revoked",
+  ])(
+    "distinguishes revoked Slack access from an unavailable sender profile (%s)",
+    async (failure) => {
+      const monitor = createMonitorTestContext();
+      const info = vi.fn();
+      const outage = new WebAPIHTTPError(503, "Service Unavailable", {}, "outage");
+      if (failure === "retry then revoked") {
+        info.mockRejectedValueOnce(outage);
+      }
+      if (failure.startsWith("HTTP ")) {
+        info.mockRejectedValue(
+          new WebAPIHTTPError(Number(failure.slice(5)), "Access denied", {}, ""),
+        );
+      } else {
+        info.mockRejectedValue(
+          failure === "outage"
+            ? outage
+            : new WebAPIPlatformError({
+                ok: false,
+                error: failure === "retry then revoked" ? "token_revoked" : failure,
+              }),
+        );
+      }
+      Object.assign(monitor.app.client, { users: { info } });
+      const { getHandler } = setupInteractions({
+        allowFrom: ["U123"],
+        resolveUserName: async (userId, scope, mode) =>
+          mode === "fresh" ? monitor.resolveUserName(userId, scope, mode) : { name: "Ada" },
+      });
+      await getHandler()(interaction());
+      const source = captureInteraction.mock.calls[0]?.[2];
+      await expect(source?.reauthorize()).resolves.toEqual(
+        failure === "outage" ? { unavailableProfile: { conversationSenderKeys: [] } } : false,
+      );
+    },
+  );
+
   it("refuses a deactivated sender even when the fresh Slack profile still has a name", async () => {
     const monitor = createMonitorTestContext();
     const user = { id: "U123", name: "Ada" };
@@ -802,6 +930,7 @@ describe("Slack interaction lifecycle", () => {
       channels: {
         slack: {
           groupPolicy: "open",
+          accounts: { team: {} },
           channels: {
             "team:T1:channel:C1": {},
             "team:T1:channel:C2": {

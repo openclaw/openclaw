@@ -1,8 +1,10 @@
 import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
-import { isAcpSessionKey } from "openclaw/plugin-sdk/routing";
+import { isAcpSessionKey, normalizeAccountId } from "openclaw/plugin-sdk/routing";
 import type { ChannelInteractionBindingV1 } from "openclaw/plugin-sdk/session-binding-runtime";
 import { normalizeSessionKeyForComparison } from "openclaw/plugin-sdk/session-key-runtime";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isSlackPluginAccountConfigured } from "../../account-configured.js";
+import { listSlackAccountIds, resolveSlackAccount } from "../../accounts.js";
 import { resolveSlackGroupToolSenderKeys } from "../../group-policy.js";
 import { getSlackRuntime } from "../../runtime.js";
 import { truncateSlackText } from "../../truncate.js";
@@ -209,9 +211,23 @@ function bindSlackInteractionPolicyReader(
       return undefined;
     }
     const current = await readRuntimeContext();
-    return current.accountId === accountId && current.installationIdentity === installationIdentity
-      ? current
-      : undefined;
+    if (
+      current.accountId !== accountId ||
+      current.installationIdentity !== installationIdentity ||
+      !listSlackAccountIds(current.cfg).some((id) => normalizeAccountId(id) === accountId)
+    ) {
+      return undefined;
+    }
+    const account = resolveSlackAccount({ cfg: current.cfg, accountId });
+    if (
+      !account.enabled ||
+      (current.cfg !== ctx.cfg &&
+        !isSlackPluginAccountConfigured(account) &&
+        isSlackPluginAccountConfigured(resolveSlackAccount({ cfg: ctx.cfg, accountId })))
+    ) {
+      return undefined;
+    }
+    return current;
   };
 }
 
