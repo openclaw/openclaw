@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { CronSandboxStreamSource } from "../../cron/store/stream-source-admission.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import type { GatewayScheduledJob, GatewayScheduler } from "../../infra/gateway-scheduler.js";
 import type { ManagedRun, RunExit } from "../../process/supervisor/types.js";
@@ -33,6 +34,7 @@ type ActiveExecution = {
   containerId: string;
   attemptId: string;
   stop: () => Promise<void>;
+  completed: Promise<RunExit>;
 };
 
 const active = new Map<string, ActiveExecution>();
@@ -134,7 +136,10 @@ export async function hasSandboxPersistentExecCustody(params: {
   containerId?: string;
 }): Promise<boolean> {
   const store = createSandboxPersistentExecStore();
-  const records = await store.list(params);
+  const records = await store.list({
+    containerName: params.containerName,
+    containerId: params.containerId,
+  });
   return (
     records.length > 0 ||
     [...active.values()].some(
@@ -144,6 +149,27 @@ export async function hasSandboxPersistentExecCustody(params: {
         (params.containerId === undefined || params.containerId === owner.containerId),
     )
   );
+}
+
+export async function waitForSandboxPersistentExecCustody(params: {
+  containerName: string;
+  containerId: string;
+  signal?: AbortSignal;
+}): Promise<void> {
+  const store = createSandboxPersistentExecStore();
+  const owners = [...active.values()].filter(
+    (owner) =>
+      owner.databasePath === store.databasePath &&
+      owner.containerName === params.containerName &&
+      owner.containerId === params.containerId,
+  );
+  await racePromiseWithAbortSignal(
+    Promise.all(owners.map((owner) => owner.completed)),
+    params.signal,
+  );
+  if (await hasSandboxPersistentExecCustody(params)) {
+    throw new Error("Legacy sandbox persistent execution cleanup is uncertain; recovery retained");
+  }
 }
 
 export async function recoverSandboxPersistentExecOrphans(entries: SandboxRegistryEntry[]) {
@@ -450,6 +476,7 @@ export function createSandboxPersistentExecOwner(params: { scheduler: GatewaySch
           containerId: capability.containerId,
           attemptId,
           stop: settle,
+          completed: completion.promise,
         };
         active.set(activeKey, activeEntry);
         preparation = await capability.prepare({

@@ -41,6 +41,7 @@ import { registerUpdateActionsEnglish } from "../../i18n/locales/en-update-actio
 import { formatUiError } from "../../lib/format-error.ts";
 import { formatTimeAgo } from "../../lib/format.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { SandboxWorkspacePreparationStatus } from "./sandbox-workspace-preparation.tsx";
 import { DeviceUpdates } from "./updates-device.tsx";
 import { UpdatesSchedule } from "./updates-schedule.tsx";
 import {
@@ -1034,6 +1035,7 @@ export function Updates(props: UpdatesViewProps & { full?: boolean; historyHref?
   return (
     <div id="config-section-update">
       <SettingsPage wide>
+        <SandboxWorkspacePreparationStatus status={props.sandboxWorkspacePreparation} />
         <Show when={!props.full && props.nativeDeviceSettings} keyed>
           {(capability) => (
             <DeviceUpdates

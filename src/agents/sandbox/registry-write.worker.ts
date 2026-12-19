@@ -12,6 +12,8 @@ import {
   beginSandboxRegistryRemovalInDatabase,
   reserveSandboxRegistryInDatabase,
   writeSandboxRegistryInDatabase,
+  writeSharedWorkspaceFilesMigrationInDatabase,
+  writeSharedWorkspaceMigrationInDatabase,
   type SandboxRegistryCleanupOperations,
   type SandboxRegistryInsert,
   type SandboxRegistryLock,
@@ -47,6 +49,32 @@ function writeRegistry<T>(
 }
 
 export const sandboxRegistryOperations = {
+  "sandboxRegistry.workspaceFilesMigration": (
+    {
+      stateOwnerPath,
+      ...input
+    }: SandboxRegistryOperations["sandboxRegistry.workspaceFilesMigration"]["input"],
+    context: WorkerWriteOperationContext,
+  ) =>
+    writeRegistry(
+      context,
+      "sandboxRegistry.workspaceFilesMigration",
+      (db) => writeSharedWorkspaceFilesMigrationInDatabase(db, input),
+      stateOwnerPath,
+    ),
+  "sandboxRegistry.workspaceMigration": (
+    {
+      stateOwnerPath,
+      ...input
+    }: SandboxRegistryOperations["sandboxRegistry.workspaceMigration"]["input"],
+    context: WorkerWriteOperationContext,
+  ) =>
+    writeRegistry(
+      context,
+      "sandboxRegistry.workspaceMigration",
+      (db) => writeSharedWorkspaceMigrationInDatabase(db, input),
+      stateOwnerPath,
+    ),
   "sandboxRegistry.acquireLock": (
     input: SandboxRegistryLock,
     { writeAdmitted }: WorkerWriteOperationContext,

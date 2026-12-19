@@ -8,6 +8,7 @@ export function createSettingsStatus<T>(
   context: ApplicationContext,
   options: {
     method: string;
+    params?: Record<string, unknown>;
     access: typeof hasOperatorReadAccess;
     configHash: "hash" | "appliedConfigHash";
     onConnectionChange?: (identityChanged: boolean) => void;
@@ -147,7 +148,7 @@ export function createSettingsStatus<T>(
     const isCurrent = () =>
       !controller.signal.aborted && abortRequest === abort && isConnectionCurrent();
     const response = currentClient
-      .request<T>(options.method, {}, { signal: controller.signal })
+      .request<T>(options.method, options.params ?? {}, { signal: controller.signal })
       .then(
         (status) => {
           if (isCurrent()) {

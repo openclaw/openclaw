@@ -587,7 +587,11 @@ export function MobileWorkspaceContents(props: {
               </div>
             </Show>
             <Show when={view.status.kind === "loading"}>
-              <PanelLoadingSkeleton variant="files" label={t("chat.workspaceFiles.loading")} />
+              <PanelLoadingSkeleton
+                variant="files"
+                label={t("chat.workspaceFiles.loading")}
+                showLabel
+              />
             </Show>
             <Show
               when={

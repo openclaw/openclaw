@@ -146,7 +146,12 @@ export async function prepareSessionFileWorkspace(
     const root = layout?.workspaceDir;
     roots = { ...roots, root, spawnedCwd: undefined, diffCwd: undefined, readScope: "root" };
   }
-  if (historical && roots.root !== prior?.fileRoot) {
+  const migratedSharedRoot =
+    layout?.scopeKey === "shared" &&
+    sandbox?.cfg.workspaceAccess === "none" &&
+    roots.root === layout.workspaceDir &&
+    prior?.fileRoot === layout.workspaceRoot;
+  if (historical && roots.root !== prior?.fileRoot && !migratedSharedRoot) {
     throw sessionMutationForbiddenError(
       "The original file source is no longer admitted by this conversation's policy.",
     );
@@ -172,6 +177,17 @@ export async function prepareSessionFileWorkspace(
     ...roots,
     sandboxWorkspace,
     historical,
+    prepareFiles:
+      sandbox && layout?.scopeKey === "shared" && sandbox.cfg.workspaceAccess === "none"
+        ? async (assertCurrent: () => void) => {
+            const { prepareSharedSandboxWorkspaceFileAccess } =
+              await import("../agents/sandbox/workspace-layout.js");
+            await prepareSharedSandboxWorkspaceFileAccess(
+              { config: cfg, workspaceDir: selected.roots.diffCwd, assertCurrent },
+              sandbox,
+            );
+          }
+        : undefined,
     unscopedHostRoot: isUnscopedSessionHostWorkspace(
       { cfg, agentId, sessionKey, entry: selectedEntry },
       { root: roots.root, sandboxed: selected.runtime.sandboxed },

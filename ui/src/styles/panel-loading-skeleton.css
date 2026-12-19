@@ -13,6 +13,12 @@ openclaw-panel-loading-skeleton {
     animation: panel-skeleton-grace 0s var(--panel-loading-grace, 0s) backwards;
   }
 
+  .panel-loading-label {
+    margin: 0 0 12px;
+    font-size: 12px;
+    line-height: 1.5;
+  }
+
   &[compact] {
     min-height: 0;
     padding: 8px;

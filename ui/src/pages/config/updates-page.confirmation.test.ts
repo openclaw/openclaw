@@ -10,6 +10,7 @@ import { createModalDialogTestFixture } from "../../test-helpers/modal-dialog.ts
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import { createUpdateRunFixture } from "../../test-helpers/update-run.ts";
+import { completeConfigContext } from "./config-page.test-support.ts";
 import { UpdatesPage } from "./updates-page.tsx";
 import { createUpdatesViewProps } from "./updates.test-support.ts";
 
@@ -23,12 +24,14 @@ function mountUpdates(request: RequestFn, version: string, overrides: { nowMs?: 
     },
   });
   const overlays = createApplicationOverlays(harness.gateway);
-  const context = {
-    gateway: harness.gateway,
+  const context: ApplicationContext = {
+    ...completeConfigContext({
+      gateway: harness.gateway,
+      config: { current: { serverVersion: "1.0.0" }, subscribe: () => () => undefined },
+    } as unknown as ApplicationContext),
     overlays,
-    config: { current: { serverVersion: "1.0.0" }, subscribe: () => () => undefined },
     nativeDeviceSettings: null,
-  } as unknown as ApplicationContext;
+  };
   const mounted = mountSolid(() =>
     createComponent(UpdatesPage, {
       ...createUpdatesViewProps({ configObject: {} }),

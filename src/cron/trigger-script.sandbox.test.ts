@@ -53,6 +53,19 @@ it.skipIf(process.platform === "win32")(
 
       writeFakeContainerExecutable(
         bin,
+        "podman",
+        String.raw`
+const args = process.argv.slice(process.argv[2] === "--remote=false" ? 3 : 2);
+if (args[0] === "info") {
+  process.stdout.write("false\tfalse\t\t5.0.0\n");
+} else if (args[0] !== "ps" || !args.includes("label=openclaw.sandbox=1")) {
+  process.stderr.write("Unexpected Podman fixture command: " + JSON.stringify(args));
+  process.exitCode = 1;
+}
+`,
+      );
+      writeFakeContainerExecutable(
+        bin,
         "docker",
         String.raw`
 const fs = require("node:fs");
@@ -67,9 +80,12 @@ function finish(code, output = "") {
 }
 function save() { fs.writeFileSync(statePath, JSON.stringify(state)); }
 if (args[0] === "info") finish(0, "cron-fixture-daemon\n");
+if (args[0] === "ps" && args.includes("label=openclaw.sandbox=1")) finish(0, state.exists ? id + "\t" + state.name + "\n" : "");
 if (args[0] === "create") {
   if (state.exists) finish(1, "container name is already in use");
   state.exists = true;
+  state.name = args[args.indexOf("--name") + 1];
+  state.labels = Object.fromEntries(args.flatMap((arg, i) => arg === "--label" ? [args[i + 1].split(/=(.*)/s, 2)] : []));
   state.hash = args.find(arg => arg.startsWith("openclaw.configHash="))?.split("=")[1];
   state.mounts = args.flatMap((arg, i) => {
     if (arg !== "-v" && arg !== "--volume") return [];
@@ -83,7 +99,7 @@ if (args[0] === "inspect") {
   if (!state.exists) finish(1, "No such container: " + args.at(-1));
   const status = {Running: state.running, Paused: false, Pid: state.running ? 1 : 0, StartedAt: "2026-11-20T00:00:00Z"};
   if (args[2] === "{{json .State}}") finish(0, JSON.stringify(status));
-  finish(0, JSON.stringify({Id: id, State: status, Labels: {"openclaw.configHash": state.hash}, ReadonlyRootfs: true, Mounts: state.mounts, Tmpfs: {}}));
+  finish(0, JSON.stringify({Id: id, State: status, Labels: state.labels, ReadonlyRootfs: true, Mounts: state.mounts, Tmpfs: {}}));
 }
 if (args[0] === "start") {
   if (args[1] !== id || !state.exists) finish(1, "No such container: " + args[1]);

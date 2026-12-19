@@ -1,3 +1,4 @@
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
 import type { SqliteWorkerCommand } from "../../infra/sqlite-worker-contract.js";
 import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
@@ -7,7 +8,7 @@ import {
   GatewayRetainedWorkScope,
   isAsyncWorkScopeActiveHere,
 } from "../../shared/async-work-scope.js";
-import { createDeferredCore } from "../../shared/deferred.js";
+import { createDeferredCore, type Deferred } from "../../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../../shared/detached-async-context.js";
 import { registerOpenClawStatePathAsyncResource } from "../../state/openclaw-state-db-cache.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
@@ -16,18 +17,29 @@ import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contra
 import { withSandboxRegistryPublication } from "./registry-publication.js";
 import type { SandboxRegistryCleanupOperations } from "./registry.kernel.js";
 import type { SandboxRegistryEntry } from "./registry.types.js";
+import { attachSharedWorkspaceProgressReporter } from "./shared-workspace-progress.js";
 
 const lifetimes = new Map<string, ReturnType<typeof createLifetime>>();
 const HOUSEKEEPING_INTERVAL_MS = 5 * 60 * 1000;
 const log = createSubsystemLogger("sandbox");
 
-export type SandboxPruneCursor = { afterContainerName?: string; dockerCleanupDeferred?: boolean };
+export type SandboxPruneCursor = {
+  afterContainerName?: string;
+  afterSharedWorkspaceRoot?: string;
+  afterRetainedWorkspaceRuntime?: string;
+  dockerCleanupDeferred?: boolean;
+};
 type Housekeeping = (cursor: SandboxPruneCursor) => Promise<void>;
 
 type RuntimeUseTarget =
   | { scopeKey: string; workspaceDir?: string }
   | { scopeKey?: string; workspaceDir: string };
-type RuntimeSlot = { reservations: number; active: number; pruning?: Promise<void> };
+type RuntimeSlot = {
+  reservations: number;
+  active: number;
+  pruning?: Promise<void>;
+  idle?: Deferred;
+};
 
 function createLifetime({ admission }: OpenClawStateWorkerContext) {
   const key = admission.identity.canonicalPath;
@@ -123,6 +135,10 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
           if (active) {
             slot.active--;
           }
+          if (!slot.reservations) {
+            slot.idle?.resolve();
+            slot.idle = undefined;
+          }
         }
         forgetUnused(selected);
       };
@@ -147,11 +163,24 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
     prune(
       target: RuntimeUseTarget,
       run: (assertCurrent: () => void) => Promise<void>,
+      waitForIdle = false,
+      signal?: AbortSignal,
     ): Promise<void> {
+      signal?.throwIfAborted();
       const selected = selectSlots(target);
       if (selected.some(({ slot }) => slot.reservations > 0 || slot.pruning !== undefined)) {
+        const pending = waitForIdle
+          ? selected.flatMap(({ slot }) => [
+              ...(slot.reservations > 0 ? [(slot.idle ??= createDeferredCore()).promise] : []),
+              ...(slot.pruning ? [slot.pruning] : []),
+            ])
+          : [];
         forgetUnused(selected);
-        return Promise.resolve();
+        return pending.length
+          ? racePromiseWithAbortSignal(Promise.all(pending), signal).then(() =>
+              owner.prune(target, run, waitForIdle, signal),
+            )
+          : Promise.resolve();
       }
       const pending = createDeferredCore();
       for (const { slot } of selected) {
@@ -252,12 +281,26 @@ export function prepareSandboxRegistryClose() {
   const context = captureOpenClawStateWorkerContext();
   const owner = lifetime(context);
   const gateway = owner.retainGateway();
+  const detachProgress = attachSharedWorkspaceProgressReporter(context, () =>
+    import("../../update/sandbox-workspace-progress.js").then(
+      ({ createSandboxWorkspaceUpdateReporter }) => createSandboxWorkspaceUpdateReporter(context),
+    ),
+  );
   owner.startHousekeeping(
     async (cursor) =>
       (await import("./prune.js")).runSandboxPrune(() => context.admission.assertCurrent(), cursor),
     (error) => log.error(`Sandbox recovery failed: ${String(error)}`),
   );
-  return gateway;
+  return {
+    beginClose: gateway.beginClose,
+    drain: async () => {
+      try {
+        await gateway.drain();
+      } finally {
+        detachProgress();
+      }
+    },
+  };
 }
 
 export async function acquireSandboxRuntimeUse(
@@ -279,11 +322,15 @@ export function withSandboxRuntimePrune(
   entry: Pick<SandboxRegistryEntry, "sessionKey" | "workspaceDir">,
   run: (assertPruneCurrent: () => void) => Promise<void>,
   context = captureOpenClawStateWorkerContext(),
+  waitForIdle = false,
+  signal?: AbortSignal,
 ): Promise<void> {
   context.admission.assertCurrent();
   return lifetime(context).prune(
     { scopeKey: entry.sessionKey, workspaceDir: entry.workspaceDir },
     run,
+    waitForIdle,
+    signal,
   );
 }
 

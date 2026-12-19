@@ -418,6 +418,23 @@ it("keeps packs intact until a source is eligible for maintenance", async () => 
   expect(await packs(bound)).toBeLessThan(before.bound);
 });
 
+it("keeps shared-scope source maintenance conservative during lazy runtime migration", async () => {
+  const workspaceRoot = await fs.realpath(tempDirs.make("worktree-shared-sibling-"));
+  const shared = await initRepo(path.join(workspaceRoot, "shared-a4d26868"));
+  const privateSource = await initRepo(path.join(workspaceRoot, `workspace-${"c".repeat(32)}`));
+  const config: OpenClawConfig = {
+    agents: {
+      defaults: {
+        sandbox: { mode: "all", scope: "shared", workspaceAccess: "none", workspaceRoot },
+      },
+    },
+  };
+  expect(await isSandboxWritableWorktreeSource({ repoRoot: shared }, config, env)).toBe("writable");
+  expect(await isSandboxWritableWorktreeSource({ repoRoot: privateSource }, config, env)).toBe(
+    "writable",
+  );
+});
+
 it("respects nested read-only mounts on custom binds for required sandboxes even with mode off", async () => {
   const root = tempDirs.make("worktree-required-bind-");
   const writable = await initRepo(path.join(root, "writable"));

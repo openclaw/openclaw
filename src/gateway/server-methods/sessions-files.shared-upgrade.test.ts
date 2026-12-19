@@ -1,0 +1,353 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
+import { execContainer } from "../../agents/sandbox/container-engine.js";
+import { acquireSandboxGatewayOwner } from "../../agents/sandbox/registry.test-support.js";
+import { inspectSharedSandboxWorkspaceFileRecovery } from "../../agents/sandbox/workspace-layout.js";
+import { SessionManager } from "../../agents/sessions/session-manager.js";
+import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import { readSessionTranscriptAnchorsAsync } from "../../config/sessions/session-transcript-anchor-read.js";
+import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { createMcpAppWorkspaceUploadProvider } from "../mcp-app-form-resources.js";
+import { prepareMcpAppHostFile } from "../mcp-app-host-files.js";
+import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { handleGatewayRequest } from "../server-methods.js";
+import { execOpenPath } from "./open-path.js";
+import { sessionsFilesHandlers } from "./sessions-files.js";
+import type { GatewayRequestHandlerOptions } from "./types.js";
+
+vi.mock("../../agents/sandbox/container-engine.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/sandbox/container-engine.js")>()),
+  execContainer: vi.fn(),
+}));
+vi.mock("../../agents/sandbox/docker-mount-source.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/sandbox/docker-mount-source.js")>()),
+  resolveDockerSourceNamespace: async () => undefined,
+}));
+vi.mock("./open-path.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./open-path.js")>()),
+  execOpenPath: vi.fn(),
+}));
+
+afterEach(() => vi.unstubAllEnvs());
+
+function mockSharedUpgradeEngine() {
+  vi.stubEnv("DOCKER_HOST", "unix:///tmp/openclaw-files-upgrade-test.sock");
+  vi.stubEnv("DOCKER_CONTEXT", "");
+  vi.mocked(execContainer)
+    .mockReset()
+    .mockImplementation(async (_engine, args) => {
+      if (args[0] === "info") {
+        return { stdout: "files-upgrade-daemon", stderr: "", code: 0 };
+      }
+      if (args[0] === "ps") {
+        return { stdout: "", stderr: "", code: 0 };
+      }
+      throw new Error(`Unexpected container command: ${args[0]}`);
+    });
+}
+
+it.each(["list", "get", "reveal", "app", "upload"] as const)(
+  "moves legacy shared files before the first workspace %s request",
+  async (first) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      using owner = acquireSandboxGatewayOwner(state.stateDir);
+      owner.assertCurrent();
+      mockSharedUpgradeEngine();
+      const workspaceRoot = state.path("legacy-sandboxes");
+      vi.mocked(execOpenPath)
+        .mockReset()
+        .mockImplementation(async (command) => {
+          expect(command.args).toEqual([path.join(workspaceRoot, "shared-a4d26868")]);
+          expect(await fs.readFile(path.join(command.args[0]!, "notes.txt"), "utf8")).toBe(
+            "existing shared work",
+          );
+        });
+      await fs.mkdir(workspaceRoot);
+      await fs.writeFile(path.join(workspaceRoot, "notes.txt"), "existing shared work");
+      const originalFile = await fs.stat(path.join(workspaceRoot, "notes.txt"));
+      const cfg: OpenClawConfig = {
+        agents: {
+          defaults: {
+            sandbox: { mode: "all", scope: "shared", workspaceAccess: "none", workspaceRoot },
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      const sessionKey = "agent:main:shared-files-upgrade";
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey },
+        { sessionId: "shared-files-upgrade", updatedAt: 1 },
+      );
+      const request = async (operation: "list" | "get" | "reveal") => {
+        const method = `sessions.files.${operation}`;
+        const respond = vi.fn();
+        await handleGatewayRequest({
+          req: {
+            type: "req",
+            id: method,
+            method,
+            params: {
+              ...(operation === "reveal" ? { key: sessionKey } : { sessionKey }),
+              ...(operation === "get" ? { path: "notes.txt" } : {}),
+            },
+          },
+          client: null,
+          context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
+          respond,
+          isWebchatConnect: () => false,
+          extraHandlers: sessionsFilesHandlers,
+        });
+        expect(respond).toHaveBeenCalledOnce();
+        expect(respond.mock.calls[0]?.[2]).toBeUndefined();
+        expect(respond.mock.calls[0]?.[0]).toBe(true);
+        return respond.mock.calls[0]?.[1];
+      };
+      const appOptions: GatewayRequestHandlerOptions = {
+        req: { type: "req", id: "app-file", method: "mcp.app.view", params: {} },
+        params: {},
+        client: null,
+        context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
+        respond: vi.fn(),
+        isWebchatConnect: () => false,
+      };
+      const initial =
+        first === "app"
+          ? await prepareMcpAppHostFile(appOptions, {
+              sessionKey,
+              agentId: "main",
+              path: "notes.txt",
+            })
+          : first === "upload"
+            ? await createMcpAppWorkspaceUploadProvider({
+                workspaceDir: path.join(workspaceRoot, "shared-a4d26868"),
+                sessionKey,
+                agentId: "main",
+                assertCurrent: owner.assertCurrent,
+              })({
+                options: appOptions,
+                kind: "file",
+                files: [{ name: "new.txt", mimeType: "text/plain", data: Buffer.from("new work") }],
+                assertCurrent: owner.assertCurrent,
+              })
+            : await request(first);
+      if (first === "reveal") {
+        expect(initial).toEqual({ ok: true, path: path.join(workspaceRoot, "shared-a4d26868") });
+        expect(execOpenPath).toHaveBeenCalledOnce();
+      }
+      expect(
+        await fs.readFile(path.join(workspaceRoot, "shared-a4d26868", "notes.txt"), "utf8"),
+      ).toBe("existing shared work");
+      expect(await request("get")).toMatchObject({ file: { content: "existing shared work" } });
+      expect(await fs.stat(path.join(workspaceRoot, "shared-a4d26868", "notes.txt"))).toMatchObject(
+        {
+          dev: originalFile.dev,
+          ino: originalFile.ino,
+        },
+      );
+      await expect(fs.stat(path.join(workspaceRoot, "notes.txt"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      expect(
+        vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "ps"),
+      ).toHaveLength(1);
+    });
+  },
+);
+
+it.each(["none", "ro"] as const)(
+  "preserves a configured checkout when shared Files first opens (%s)",
+  async (workspaceAccess) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      using owner = acquireSandboxGatewayOwner(state.stateDir);
+      owner.assertCurrent();
+      mockSharedUpgradeEngine();
+      const workspaceRoot = state.path("agent-checkout");
+      const secureWorkspace = path.join(workspaceRoot, "shared-a4d26868");
+      await fs.mkdir(workspaceRoot);
+      await fs.writeFile(path.join(workspaceRoot, "notes.txt"), "checkout work");
+      const original = await fs.stat(path.join(workspaceRoot, "notes.txt"));
+      const cfg: OpenClawConfig = {
+        agents: {
+          defaults: {
+            workspace: workspaceRoot,
+            skipBootstrap: true,
+            sandbox: { mode: "all", scope: "shared", workspaceAccess, workspaceRoot },
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      const sessionKey = "agent:main:shared-checkout-upgrade";
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey },
+        { sessionId: "shared-checkout-upgrade", updatedAt: 1 },
+      );
+      const respond = vi.fn();
+      await handleGatewayRequest({
+        req: {
+          type: "req",
+          id: "checkout-files",
+          method: "sessions.files.list",
+          params: { sessionKey },
+        },
+        client: null,
+        context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
+        respond,
+        isWebchatConnect: () => false,
+        extraHandlers: sessionsFilesHandlers,
+      });
+      expect(respond).toHaveBeenCalledOnce();
+      expect(respond.mock.calls[0]?.[0]).toBe(true);
+      expect(respond.mock.calls[0]?.[2]).toBeUndefined();
+      expect(respond.mock.calls[0]?.[1]).toMatchObject({
+        root: workspaceAccess === "ro" ? workspaceRoot : secureWorkspace,
+        browser: {
+          entries: workspaceAccess === "ro" ? [expect.objectContaining({ path: "notes.txt" })] : [],
+        },
+      });
+      expect(await fs.stat(path.join(workspaceRoot, "notes.txt"))).toMatchObject({
+        dev: original.dev,
+        ino: original.ino,
+      });
+      expect(await fs.readFile(path.join(workspaceRoot, "notes.txt"), "utf8")).toBe(
+        "checkout work",
+      );
+      await expect(fs.stat(path.join(secureWorkspace, "notes.txt"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      if (workspaceAccess === "ro") {
+        await expect(fs.stat(secureWorkspace)).rejects.toMatchObject({ code: "ENOENT" });
+        expect(await inspectSharedSandboxWorkspaceFileRecovery(cfg)).toEqual([]);
+        expect(vi.mocked(execContainer)).not.toHaveBeenCalled();
+      } else {
+        expect(await inspectSharedSandboxWorkspaceFileRecovery(cfg)).toEqual([
+          expect.stringContaining(
+            `Recover any files needed by shared sandboxes into ${await fs.realpath(secureWorkspace)}`,
+          ),
+        ]);
+      }
+    });
+  },
+);
+
+it("preserves released historical file links without reopening the shared parent", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    using owner = acquireSandboxGatewayOwner(state.stateDir);
+    owner.assertCurrent();
+    mockSharedUpgradeEngine();
+    const workspaceRoot = state.path("legacy-sandboxes");
+    const projectRoot = state.path("project-checkout");
+    const privateRoot = path.join(workspaceRoot, "agent-private-12345678");
+    await fs.mkdir(privateRoot, { recursive: true });
+    await fs.mkdir(projectRoot);
+    await fs.writeFile(path.join(workspaceRoot, "notes.txt"), "existing shared work");
+    const originalFile = await fs.stat(path.join(workspaceRoot, "notes.txt"));
+    await fs.writeFile(path.join(privateRoot, "secret.txt"), "private work");
+    await fs.writeFile(path.join(projectRoot, "notes.txt"), "current project work");
+    const cfg: OpenClawConfig = {
+      agents: {
+        defaults: {
+          sandbox: { mode: "all", scope: "shared", workspaceAccess: "none", workspaceRoot },
+        },
+      },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:historical-files-upgrade",
+      storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+    };
+    const sessionId = "historical-files-upgrade";
+    await upsertSessionEntryCore(target, { sessionId, updatedAt: 1 });
+    const manager = await SessionManager.openAsync({ ...target, sessionId }, state.workspaceDir);
+    const earlier = await manager.appendMessageAsync(makeUserMessage("Read notes.txt", 1));
+    if (!earlier) {
+      throw new Error("Historical message is missing");
+    }
+    const { watermark } = await readSessionTranscriptAnchorsAsync(
+      { ...target, sessionId },
+      { entryIds: [], includeWatermark: true },
+    );
+    if (!watermark) {
+      throw new Error("Historical transcript watermark is missing");
+    }
+    const priorWorkspace = {
+      sessionId,
+      worktreeId: "project-worktree",
+      workspaceDir: state.workspaceDir,
+      fileRoot: workspaceRoot,
+      through: watermark,
+    };
+    const moved: InternalSessionEntry = {
+      sessionId,
+      updatedAt: 2,
+      spawnedCwd: projectRoot,
+      spawnedWorkspaceDir: projectRoot,
+      worktree: { id: priorWorkspace.worktreeId, branch: "main", repoRoot: projectRoot },
+      priorWorkspace,
+    };
+    await upsertSessionEntryCore(target, moved);
+    const later = await manager.appendMessageAsync(makeUserMessage("Read project notes.txt", 2));
+    if (!later) {
+      throw new Error("Current message is missing");
+    }
+    const request = async (filePath: string, messageEntryId: string | undefined) => {
+      const respond = vi.fn();
+      await handleGatewayRequest({
+        req: {
+          type: "req",
+          id: "historical-file",
+          method: "sessions.files.get",
+          params: { sessionKey: target.sessionKey, path: filePath, messageEntryId },
+        },
+        client: null,
+        context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
+        respond,
+        isWebchatConnect: () => false,
+        extraHandlers: sessionsFilesHandlers,
+      });
+      expect(respond).toHaveBeenCalledOnce();
+      return respond.mock.calls[0]!;
+    };
+    const historical = await request("notes.txt", earlier);
+    expect(historical).toMatchObject([true, { file: { content: "existing shared work" } }]);
+    expect(historical[1].source).toBeUndefined();
+    expect(historical[1].file.hash).toBeUndefined();
+    expect(await request("notes.txt", later)).toMatchObject([
+      true,
+      {
+        source: { workspaceId: priorWorkspace.worktreeId },
+        file: { content: "current project work" },
+      },
+    ]);
+    const denied = await request("agent-private-12345678/secret.txt", earlier);
+    expect(denied[1]?.file?.content).not.toBe("private work");
+    await expect(
+      fs.stat(path.join(workspaceRoot, "shared-a4d26868", "agent-private-12345678")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    await upsertSessionEntryCore(target, {
+      ...moved,
+      priorWorkspace: { ...priorWorkspace, fileRoot: privateRoot },
+    });
+    expect(await request("notes.txt", earlier)).toMatchObject([
+      false,
+      undefined,
+      { message: "The original file source is no longer admitted by this conversation's policy." },
+    ]);
+    expect(await fs.stat(path.join(workspaceRoot, "shared-a4d26868", "notes.txt"))).toMatchObject({
+      dev: originalFile.dev,
+      ino: originalFile.ino,
+    });
+    await expect(fs.stat(path.join(workspaceRoot, "notes.txt"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    expect(vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "ps")).toHaveLength(
+      1,
+    );
+  });
+});

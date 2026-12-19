@@ -33,6 +33,7 @@ const { configMocks, backendMocks, registryMocks, runtimeMocks, bridgeMocks, per
       readBrowserRegistry: vi.fn(),
       readRegistry: vi.fn(),
       readRegistryEntry: vi.fn(),
+      readSharedWorkspaceMigrations: vi.fn(),
       updateRegistry: vi.fn(),
       removeBrowserRegistryEntry: vi.fn(),
       removeRegistryEntry: vi.fn(),
@@ -119,6 +120,7 @@ function entry(
   overrides: Partial<SandboxRegistryEntry> = {},
 ) {
   return {
+    workspaceLayoutVersion: 1 as const,
     containerName,
     backendId: "docker",
     sessionKey: `agent:${agentId}:main`,
@@ -153,6 +155,7 @@ beforeEach(async () => {
 
   configMocks.getRuntimeConfig.mockReturnValue({});
   registryMocks.readBrowserRegistry.mockResolvedValue({ entries: [] });
+  registryMocks.readSharedWorkspaceMigrations.mockResolvedValue([]);
   registryMocks.readRegistry.mockResolvedValue({ entries: [entry("sandbox-1")] });
   ({ BROWSER_BRIDGES } = await import("./browser-bridges.js"));
   BROWSER_BRIDGES.clear();
@@ -161,6 +164,182 @@ beforeEach(async () => {
 });
 
 describe("maybePruneSandboxes", () => {
+  it("continues ordinary cleanup with a refreshed snapshot after workspace repair fails", async () => {
+    const stateRoot = roots.make("sandbox-prune-failed-repair-");
+    const initial = entry("stale-before-repair");
+    const current = entry("current-after-repair");
+    registryMocks.readRegistry
+      .mockReset()
+      .mockResolvedValueOnce({ entries: [initial] })
+      .mockResolvedValue({ entries: [current] });
+    const repair = vi
+      .spyOn(await import("./workspace-layout.js"), "runSharedSandboxWorkspaceRepair")
+      .mockRejectedValue(new Error("repair failed after registry mutation"));
+    try {
+      await withEnvAsync({ OPENCLAW_STATE_DIR: stateRoot }, async () => {
+        using owner = acquireSandboxGatewayOwner(stateRoot);
+        await maybePruneSandboxes(pruneConfig, owner.assertCurrent, owner.assertCurrent);
+      });
+    } finally {
+      repair.mockRestore();
+    }
+    expect(persistentExecMocks.recoverSandboxPersistentExecOrphans).toHaveBeenCalledExactlyOnceWith(
+      [current],
+    );
+    expect(backendMocks.removeRuntime).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ entry: current }),
+    );
+    expect(registryMocks.removeRegistryEntry).toHaveBeenCalledWith(current.containerName);
+    expect(runtimeMocks.error).toHaveBeenCalledWith(
+      expect.stringContaining("repair failed after registry mutation"),
+    );
+  });
+
+  it.each([undefined, "docker", "podman"])(
+    "retains expired and idle legacy %s runtimes while workspace repair is pending",
+    async (backendId) => {
+      registryMocks.readRegistry.mockResolvedValue({
+        entries: [
+          entry("legacy-expired", "main", {
+            backendId,
+            sessionKey: "shared",
+            workspaceLayoutVersion: undefined,
+          }),
+          entry("legacy-idle", "main", {
+            backendId,
+            sessionKey: "shared",
+            workspaceLayoutVersion: undefined,
+            lastUsedAtMs: Date.now() - 20 * 60 * 1000,
+          }),
+          entry("cutover-expired"),
+          entry("cutover-idle", "main", { lastUsedAtMs: Date.now() - 20 * 60 * 1000 }),
+        ],
+      });
+      const browser = {
+        ...browserEntry(),
+        sessionKey: "shared",
+        workspaceLayoutVersion: undefined,
+      };
+      registryMocks.readBrowserRegistry.mockResolvedValue({ entries: [browser] });
+      const cached = cacheBrowser();
+      const repair = vi
+        .spyOn(await import("./workspace-layout.js"), "runSharedSandboxWorkspaceRepair")
+        .mockResolvedValue({
+          pending: true,
+          repaired: 0,
+          warnings: [],
+          registryMayHaveChanged: false,
+        });
+      try {
+        await maybePruneSandboxes(pruneConfig);
+      } finally {
+        repair.mockRestore();
+      }
+      expect(
+        backendMocks.removeRuntime.mock.calls.map(([params]) => params.entry.containerName),
+      ).toEqual(["cutover-expired"]);
+      expect(backendMocks.stopRuntime.mock.calls.map(([runtime]) => runtime.containerName)).toEqual(
+        ["cutover-idle"],
+      );
+      expect(BROWSER_BRIDGES.get("agent:coder:main")).toBe(cached);
+      expect(registryMocks.removeBrowserRegistryEntry).not.toHaveBeenCalled();
+      expect(registryMocks.removeRegistryEntry).toHaveBeenCalledExactlyOnceWith("cutover-expired");
+    },
+  );
+
+  it.each(["agent:main:main", "shared"])(
+    "prunes admitted legacy %s runtimes while retaining unfinished recovery generations",
+    async (sessionKey) => {
+      const expired = entry("legacy-private-expired", "main", {
+        workspaceLayoutVersion: undefined,
+        sessionKey,
+      });
+      const idle = entry("legacy-private-idle", "main", {
+        workspaceLayoutVersion: undefined,
+        sessionKey,
+        lastUsedAtMs: Date.now() - 20 * 60 * 1000,
+      });
+      const pending = entry("legacy-private-pending", "main", {
+        workspaceLayoutVersion: undefined,
+        sessionKey,
+      });
+      const browser = { ...browserEntry(), workspaceLayoutVersion: undefined, sessionKey };
+      registryMocks.readRegistry.mockResolvedValue({ entries: [expired, idle, pending] });
+      registryMocks.readBrowserRegistry.mockResolvedValue({ entries: [browser] });
+      registryMocks.readSharedWorkspaceMigrations.mockImplementation(
+        async (_root: unknown, retained: boolean) =>
+          retained
+            ? []
+            : [
+                {
+                  kind: "container",
+                  containerName: pending.containerName,
+                  createdAtMs: pending.createdAtMs,
+                  rootDir: "/unavailable-legacy-root",
+                },
+                {
+                  kind: "browser",
+                  containerName: browser.containerName,
+                  createdAtMs: browser.createdAtMs - 1,
+                  rootDir: "/unavailable-legacy-root",
+                },
+              ],
+      );
+      await maybePruneSandboxes(pruneConfig);
+      expect(
+        backendMocks.removeRuntime.mock.calls.map(([params]) => params.entry.containerName),
+      ).toEqual([expired.containerName, browser.containerName]);
+      expect(backendMocks.stopRuntime.mock.calls.map(([runtime]) => runtime.containerName)).toEqual(
+        [idle.containerName],
+      );
+      expect(registryMocks.removeRegistryEntry).not.toHaveBeenCalledWith(pending.containerName);
+      expect(registryMocks.removeBrowserRegistryEntry).toHaveBeenCalledExactlyOnceWith(
+        browser.containerName,
+      );
+    },
+  );
+
+  it.each(["pending", "failed"])(
+    "retains unverified legacy private runtimes when workspace repair is %s",
+    async (outcome) => {
+      const legacy = entry("legacy-private-expired", "main", {
+        workspaceLayoutVersion: undefined,
+      });
+      const idle = entry("legacy-private-idle", "main", {
+        workspaceLayoutVersion: undefined,
+        lastUsedAtMs: Date.now() - 20 * 60 * 1000,
+      });
+      const current = entry("current-private-expired");
+      const browser = { ...browserEntry(), workspaceLayoutVersion: undefined };
+      registryMocks.readRegistry.mockResolvedValue({ entries: [legacy, idle, current] });
+      registryMocks.readBrowserRegistry.mockResolvedValue({ entries: [browser] });
+      const repair = vi.spyOn(
+        await import("./workspace-layout.js"),
+        "runSharedSandboxWorkspaceRepair",
+      );
+      if (outcome === "failed") {
+        repair.mockRejectedValue(new Error("workspace repair is unavailable"));
+      } else {
+        repair.mockResolvedValue({
+          pending: true,
+          repaired: 1,
+          warnings: [],
+          registryMayHaveChanged: true,
+        });
+      }
+      try {
+        await maybePruneSandboxes(pruneConfig);
+      } finally {
+        repair.mockRestore();
+      }
+      expect(backendMocks.removeRuntime).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ entry: current }),
+      );
+      expect(backendMocks.stopRuntime).not.toHaveBeenCalled();
+      expect(registryMocks.removeBrowserRegistryEntry).not.toHaveBeenCalled();
+    },
+  );
+
   it.skipIf(process.platform === "win32")(
     "keeps scheduled pruning bound to its captured state alias",
     async () => {

@@ -48,6 +48,7 @@ export async function prepareLocalSandboxWorkspace(params: {
   signal?: AbortSignal;
   assertCurrent?: () => void;
   assertHost?: () => void;
+  beforeReserveWorkspace?: (workspaceDir: string, assertCurrent: () => void) => Promise<void>;
   stateOwnerPath?: SandboxStateOwnerPath;
 }) {
   using phases = observeDiagnosticsTimelinePhases(
@@ -96,6 +97,8 @@ export async function prepareLocalSandboxWorkspace(params: {
     checkpointLocalWorkspace(owner, options);
   try {
     const projectionPath = await localWorkspaceProjectionPath(owner);
+    assertCurrent();
+    await params.beforeReserveWorkspace?.(projectionPath, assertCurrent);
     assertCurrent();
     lifetime.use(await acquireSandboxRuntimeUse({ workspaceDir: projectionPath }));
     assertCurrent();

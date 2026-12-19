@@ -20,6 +20,7 @@ import {
   sessionFileWorkspaceMatches,
 } from "./server-methods/session-file-read-authority.js";
 import { prepareLocalSessionWorkspaceRoot } from "./server-methods/session-files-root.js";
+import { readGatewayRequestMutationAuthority } from "./server-methods/session-mutation-guards.js";
 import { retainSessionScopedRead } from "./server-methods/session-scoped-read.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
 import {
@@ -80,6 +81,7 @@ async function captureHostFileSession(
     source: { entry: initial, cfg: config },
   });
   return {
+    prepareFiles: workspace?.prepareFiles,
     assertCurrent() {
       assertRoutingCurrent(getConfig());
       const current = readEntry();
@@ -123,13 +125,15 @@ export async function prepareMcpAppHostFile(
     }
     const requesterId = resolveMcpAppRequesterId(options.client);
     const sessionId = entry.sessionId;
+    const authority = readGatewayRequestMutationAuthority(options);
     const assertCurrent = () => {
+      authority.assertCurrent();
       session.assertCurrent();
       read?.assertCurrent();
       if (
         resolveMcpAppRequesterId(options.client) !== requesterId ||
         session.readEntry()?.sessionId !== sessionId ||
-        session.readRoot() !== rootDir
+        session.readRoot(options) !== rootDir
       ) {
         throw new Error("App file workspace changed. Open the file again.");
       }
@@ -139,6 +143,7 @@ export async function prepareMcpAppHostFile(
       throw new Error("File is outside the session workspace");
     }
     const browserPath = path.relative(rootDir, resolved);
+    await session.prepareFiles?.(assertCurrent);
     const result = await readWorkspaceFile(rootDir, browserPath, {
       assertCurrent,
     });

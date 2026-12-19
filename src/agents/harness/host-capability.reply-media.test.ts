@@ -14,6 +14,12 @@ import {
 } from "../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import { createAdmittedHostCapabilityTestFixture } from "./host-capability.test-support.js";
 
+vi.mock("../sandbox/container-engine.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../sandbox/container-engine.js")>()),
+  execContainer: (await import("../sandbox/container-engine.inventory.test-support.js"))
+    .execEmptySandboxContainerInventory,
+}));
+
 let state: Awaited<ReturnType<typeof createOpenClawTestState>>;
 let host: Awaited<ReturnType<typeof createAdmittedHostCapabilityTestFixture>> | undefined;
 beforeEach(async () => {

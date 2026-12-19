@@ -53,7 +53,11 @@ import { resolveSandboxSession } from "./session-selection.js";
 import { captureSandboxStateOwner } from "./state-owner.js";
 import { bindStreamSandboxContext } from "./stream-context.js";
 import type { SandboxContext, SandboxWorkspaceInfo } from "./types.js";
-import { ensureSandboxWorkspaceLayout } from "./workspace-layout.js";
+import {
+  admitSandboxWorkspaceLayout,
+  ensureSandboxWorkspaceLayout,
+  type SandboxWorkspaceAdmission,
+} from "./workspace-layout.js";
 
 const sandboxLog = createSubsystemLogger("agent/sandbox");
 
@@ -95,6 +99,11 @@ async function prepareSandboxWorkspaceSelection(
   persistentExecution = false,
 ) {
   const { rawSessionKey, runtime } = resolved;
+  let workspaceAdmission: SandboxWorkspaceAdmission | undefined;
+  const signal =
+    params.abortSignal && operatorAuthority?.signal
+      ? AbortSignal.any([params.abortSignal, operatorAuthority.signal])
+      : (params.abortSignal ?? operatorAuthority?.signal);
   params.assertCurrent?.();
   const localWorkspace = params.config
     ? await (
@@ -105,10 +114,15 @@ async function prepareSandboxWorkspaceSelection(
         sessionKey: rawSessionKey,
         workspaceDir: params.workspaceDir,
         sandbox: resolved.cfg,
-        signal:
-          params.abortSignal && operatorAuthority?.signal
-            ? AbortSignal.any([params.abortSignal, operatorAuthority.signal])
-            : (params.abortSignal ?? operatorAuthority?.signal),
+        beforeReserveWorkspace: async (workspaceDir, assertCurrent) => {
+          workspaceAdmission = await admitSandboxWorkspaceLayout(
+            { ...params, assertCurrent, abortSignal: signal },
+            { ...resolved, cfg: { ...resolved.cfg, scope: "session" } },
+            guard,
+            workspaceDir,
+          );
+        },
+        signal,
         assertCurrent: persistentExecution ? undefined : params.assertCurrent,
         stateOwnerPath: guard?.stateOwnerPath,
         assertHost: () => {
@@ -121,6 +135,9 @@ async function prepareSandboxWorkspaceSelection(
       })
     : undefined;
   try {
+    if (workspaceAdmission && workspaceAdmission.workspaceDir !== localWorkspace?.workspaceDir) {
+      throw new Error("Managed sandbox workspace changed after admission");
+    }
     const cfg = localWorkspace
       ? {
           ...resolved.cfg,
@@ -142,7 +159,7 @@ async function prepareSandboxWorkspaceSelection(
         'Configured sandbox workspaceAccess "rw" is capped to "ro" for a role-required session; guests cannot share the writable agent workspace.',
       );
     }
-    return { rawSessionKey, runtime, cfg, localWorkspace };
+    return { rawSessionKey, runtime, cfg, localWorkspace, workspaceAdmission };
   } catch (error) {
     localWorkspace?.[Symbol.dispose]();
     throw error;

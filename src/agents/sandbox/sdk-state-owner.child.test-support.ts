@@ -11,7 +11,7 @@ import { createPluginRuntime } from "../../plugins/runtime/index.js";
 import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
 import { registerSandboxBackend } from "./backend.js";
-import { readRegistry } from "./registry.js";
+import { readRegistry, updateRegistry } from "./registry.js";
 
 const root = process.env.OPENCLAW_HOME!;
 const control = path.join(root, "control");
@@ -24,9 +24,20 @@ const unusedCommand = async () => {
 };
 const restoreBackend = registerSandboxBackend("docker", async (params) => {
   backendCalls++;
+  const runtimeId = `synthetic-${params.sessionKey}`;
+  const now = Date.now();
+  await updateRegistry({
+    containerName: runtimeId,
+    backendId: "docker",
+    workspaceLayoutVersion: 1,
+    sessionKey: params.scopeKey,
+    createdAtMs: now,
+    lastUsedAtMs: now,
+    image: params.cfg.docker.image,
+  });
   return {
     id: "docker",
-    runtimeId: `synthetic-${params.sessionKey}`,
+    runtimeId,
     runtimeLabel: "synthetic SDK owner proof",
     workdir: "/workspace",
     buildExecSpec: unusedCommand,

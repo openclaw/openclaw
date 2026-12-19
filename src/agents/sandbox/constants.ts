@@ -6,6 +6,7 @@ import { AUTOMATIONS_TOOL_NAME } from "../tools/automations-tool-name.js";
 export { DEFAULT_SANDBOX_BROWSER_NETWORK } from "./browser-network.js";
 
 export const DEFAULT_SANDBOX_WORKSPACE_ROOT = path.join(STATE_DIR, "sandboxes");
+export const SANDBOX_SHARED_WORKSPACE_CUTOVER_LABEL = "openclaw.sharedWorkspaceCutover";
 
 export const DEFAULT_SANDBOX_IMAGE = "openclaw-sandbox:trixie-slim";
 export const DEFAULT_SANDBOX_CONTAINER_PREFIX = "openclaw-sbx-";

@@ -9,6 +9,13 @@ const mocks = vi.hoisted(() => ({
   removeSandboxBrowserContainer: vi.fn(),
 }));
 const { clackConfirm } = vi.hoisted(() => ({ clackConfirm: vi.fn() }));
+const { prepareLegacySharedWorkspaceRecreation } = vi.hoisted(() => ({
+  prepareLegacySharedWorkspaceRecreation: vi.fn(),
+}));
+// mock-isolation: CLI confirmation must not inspect or mutate real legacy containers.
+vi.mock("../agents/sandbox/shared-workspace-recreate.js", () => ({
+  prepareLegacySharedWorkspaceRecreation,
+}));
 // mock-isolation: CLI decisions must not inspect or mutate real sandbox containers.
 vi.mock("../agents/sandbox/manage.js", () => mocks);
 
@@ -28,6 +35,7 @@ vi.mock("@clack/prompts", async (importOriginal) => ({
 import { sandboxListCommand, sandboxRecreateCommand } from "./sandbox.js";
 
 const runtimeFields = {
+  workspaceLayoutVersion: 1 as const,
   sessionKey: "test-session",
   imageMatch: true,
   running: true,
@@ -62,6 +70,7 @@ function createBrowser(overrides: Partial<SandboxBrowserInfo>): SandboxBrowserIn
 const runtime = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
 beforeEach(() => {
   vi.clearAllMocks();
+  prepareLegacySharedWorkspaceRecreation.mockResolvedValue(null);
   mocks.listSandboxContainers.mockResolvedValue([]);
   mocks.listSandboxBrowsers.mockResolvedValue([]);
   clackConfirm.mockResolvedValue(true);
@@ -140,7 +149,8 @@ describe("sandboxListCommand", () => {
 });
 
 describe("sandboxRecreateCommand", () => {
-  const missingScope = "Choose the sandbox scope: --all, --session <key>, or --agent <id>";
+  const missingScope =
+    "Choose the sandbox scope: --all, --runtime <name>, --session <key>, or --agent <id>";
   const scopes = [
     { browser: false, command: "sandbox list" },
     { browser: true, command: "sandbox list --browser" },
@@ -150,7 +160,7 @@ describe("sandboxRecreateCommand", () => {
     [{ browser: true }, missingScope, "sandbox list --browser to inspect active runtimes first."],
     [
       { all: true, session: "test" },
-      "Choose only one sandbox scope: --all, --session, or --agent.",
+      "Choose only one sandbox scope: --all, --runtime, --session, or --agent.",
       undefined,
     ],
   ] as const)("rejects invalid scopes: %j", async (options, message, advice) => {
@@ -176,6 +186,29 @@ describe("sandboxRecreateCommand", () => {
     expectOutput("log", `${removed.length} removed, 0 failed`);
     expect(clackConfirm).toHaveBeenCalledOnce();
     expect(mocks.listSandboxBrowsers).not.toHaveBeenCalled();
+  });
+
+  it.each([{ all: true }, { agent: "work" }, { session: "agent:work:main" }])(
+    "requires exact legacy recovery before a broader recreation: %j",
+    async (selector) => {
+      mocks.listSandboxContainers.mockResolvedValue([
+        createContainer({ containerName: "legacy", workspaceLayoutVersion: undefined }),
+      ]);
+      await recreate({ ...selector, force: true });
+      expectOutput("error", "sandbox recreate --runtime legacy");
+      expect(runtime.exit).toHaveBeenCalledWith(1);
+      expect(mocks.removeSandboxContainer).not.toHaveBeenCalled();
+      expect(clackConfirm).not.toHaveBeenCalled();
+    },
+  );
+
+  it("requires exact legacy browser recovery before bulk recreation", async () => {
+    mocks.listSandboxBrowsers.mockResolvedValue([
+      createBrowser({ containerName: "legacy-browser", workspaceLayoutVersion: undefined }),
+    ]);
+    await recreate({ all: true, browser: true, force: true });
+    expectOutput("error", "sandbox recreate --runtime legacy-browser --browser");
+    expect(mocks.removeSandboxBrowserContainer).not.toHaveBeenCalled();
   });
 
   it("should cancel on clack cancel symbol", async () => {
@@ -229,3 +262,32 @@ describe("sandboxRecreateCommand", () => {
     expect(runtime.exit).toHaveBeenCalledWith(1);
   });
 });
+
+it.each([false, true])(
+  "requires the named legacy ownership confirmation (accepted=%s)",
+  async (accepted) => {
+    const run = vi.fn(async () => {});
+    prepareLegacySharedWorkspaceRecreation.mockResolvedValue({
+      containerName: "legacy",
+      engine: "Docker",
+      target: "docker:original",
+      endpoint: "--host unix:///tmp/original.sock",
+      id: "1".repeat(64),
+      run,
+    });
+    clackConfirm.mockResolvedValue(accepted);
+    await sandboxRecreateCommand(
+      { all: false, runtime: "legacy", browser: false, force: false },
+      runtime,
+    );
+    expect(clackConfirm).toHaveBeenCalledWith(
+      expect.objectContaining({
+        initialValue: false,
+        message: expect.stringContaining("original engine"),
+      }),
+    );
+    expect(run).toHaveBeenCalledTimes(accepted ? 1 : 0);
+    expect(mocks.listSandboxContainers).not.toHaveBeenCalled();
+    expect(mocks.removeSandboxContainer).not.toHaveBeenCalled();
+  },
+);

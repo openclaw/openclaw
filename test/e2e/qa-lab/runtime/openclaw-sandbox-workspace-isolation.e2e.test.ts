@@ -30,7 +30,10 @@ type SandboxContext = NonNullable<Awaited<ReturnType<typeof resolveSandboxContex
 
 async function createFixture(name: string, prefix: string) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), `openclaw-${name}-isolation-`));
-  const env = captureEnv(["OPENCLAW_STATE_DIR"]);
+  const env = captureEnv(["OPENCLAW_STATE_DIR", "XDG_RUNTIME_DIR"]);
+  const runtimeDir = path.join(root, "runtime");
+  await fs.mkdir(runtimeDir, { mode: 0o700 });
+  setTestEnvValue("XDG_RUNTIME_DIR", runtimeDir);
   const runtimes: string[] = [];
   const stateDir = path.join(root, "state");
   await fs.mkdir(stateDir, { recursive: true });

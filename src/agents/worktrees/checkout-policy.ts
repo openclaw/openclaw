@@ -81,6 +81,13 @@ async function sandboxHostLayouts(
     } else {
       const workspaceRoot = await physicalPath(resolveUserPath(sandbox.workspaceRoot, env));
       if (sandbox.scope === "shared" && !requiredOnly) {
+        const { sandboxWorkspaceDir } = resolveSandboxWorkspaceLayoutPaths({
+          cfg: { ...sandbox, workspaceRoot },
+          rawSessionKey: "",
+          agentId,
+          workspaceDir: agentWorkspaceDir,
+        });
+        workspaceDirs.add(sandboxWorkspaceDir);
         workspaceDirs.add(workspaceRoot);
       } else {
         for (const target of targets) {

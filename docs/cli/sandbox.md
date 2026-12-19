@@ -35,6 +35,7 @@ Remove sandbox runtimes to force recreation with current config. Runtimes are re
 
 ```bash
 openclaw sandbox recreate --all
+openclaw sandbox recreate --runtime openclaw-sbx-shared-a4d26868
 openclaw sandbox recreate --agent mybot        # includes agent:mybot:* sub-sessions
 openclaw sandbox recreate --session "agent:main:main"
 openclaw sandbox recreate --browser --all      # only browser containers
@@ -44,12 +45,13 @@ openclaw sandbox recreate --all --force        # skip confirmation
 Options:
 
 - `--all`: recreate all sandbox containers
+- `--runtime <name>`: recreate only this exact registered runtime name from `sandbox list`
 - `--session <key>`: recreate the runtime with this exact scope key (as shown by `sandbox list`); no short-name expansion
 - `--agent <id>`: recreate runtimes for one agent (matches `agent:<id>` and `agent:<id>:*`)
 - `--browser`: only affect browser containers
 - `--force`: skip the confirmation prompt
 
-Pass exactly one of `--all`, `--session`, or `--agent`.
+Pass exactly one of `--all`, `--runtime`, `--session`, or `--agent`.
 
 Recreation requires exclusive offline ownership of the selected state directory.
 If its Gateway is running, the command refuses before inspecting or removing
@@ -63,7 +65,7 @@ for owner discovery, refusal states, and compatibility boundaries.
 
 Scoped recreation selects registry entries before inspecting their backends. An
 unrelated runtime on another Podman connection or an unavailable backend does not
-block `--session` or `--agent`. The selected runtime still requires its recorded
+block `--runtime`, `--session`, or `--agent`. The selected runtime still requires its recorded
 target to be active and reachable; `--force` only skips the confirmation prompt.
 Browser-only recreation does not inspect regular sandbox runtimes.
 
@@ -74,6 +76,87 @@ If you do not know the exact scope, keep the registry intact; do not guess a key
 broaden to `--all`, or rewrite its recorded target to bypass validation.
 
 For `ssh` and OpenShell `remote`, recreate matters more than with Docker: the remote workspace becomes the source of truth after the initial seed, `recreate` deletes that remote workspace for the selected scope, and the next run reseeds it from the current local workspace.
+
+Shared workspaces use their own directory beside agent and session workspaces.
+After the Gateway starts, sandbox maintenance prepares older shared workspaces
+in bounded batches. Opening Files or using an affected sandbox can also finish
+its preparation. `openclaw doctor` reports pending work; `openclaw doctor --fix`
+retries it through the same owner.
+
+OpenClaw announces preparation before moving files or stopping an affected old
+container. You can follow completed and remaining workspaces in Settings → Updates
+or `openclaw gateway call status --admin --json`. Managed updates also record this
+work in their update details.
+The Gateway can finish starting while preparation continues. `openclaw doctor`
+shows pending work and recovery instructions; `openclaw doctor --fix` retries it
+with exclusive maintenance ownership.
+
+OpenClaw moves ordinary files from the old shared root into the new directory
+without overwriting existing files or copying their contents. Their paths inside
+the sandbox remain unchanged; host-side scripts using the old paths need to use
+the new directory. Private workspace directories, setup metadata, conflicting
+destination paths, and links whose original file target cannot be preserved remain in
+the old root. The migration receipt lists skipped paths for selective recovery.
+The migration does not inspect file contents for historical compromise, and a
+completed migration is not replayed.
+
+If the old shared root is also an explicitly configured agent checkout, OpenClaw
+keeps that checkout in place and uses the new shared directory. It does not move
+or copy the checkout's files into that directory. Doctor reports the original
+checkout and the destination for any files you want to recover. The existing
+migration receipt records `.` as the retained whole root, distinct from ordinary
+skipped relative paths.
+
+When an older runtime can still expose the requested workspace, including through
+a read-only mount, OpenClaw identifies its registered owner and physical container
+on the configured or recorded engine. It waits for admitted work to settle,
+disables automatic restart, and stops and retains that exact runtime. The request
+then continues with the secure workspace, and the next sandbox use creates a
+runtime with current config. The old container's writable layer remains available
+through its original engine. Temporary files in `tmpfs` mounts and running process
+state are lost when it stops. Bind mounts and volumes stay with their external
+owner.
+
+Retained runtimes are excluded from normal use. After retirement completes,
+normal workspace access does not contact their old engines again. Keep retained
+containers stopped while recovering files. Once the replacement workspace is
+ready, the configured sandbox pruning policy governs their eventual removal;
+cleanup verifies the original engine and stopped container before deleting it.
+Ordinary private and intentionally shared runtimes resume that pruning policy after workspace preparation
+establishes separation; an unfinished recovery keeps its original generation protected.
+Recover any container-only files you need before that cleanup; external Docker or
+Podman pruning can also remove stopped containers. Interrupted preparation resumes
+on retry. Only a relevant runtime whose ownership, engine, or safe stopping cannot
+be established requires operator intervention.
+
+If a container removes itself when stopped, or its engine cannot disable an
+active restart policy, OpenClaw leaves it untouched. Recover any needed data
+through its original engine, remove that exact container, and use the named
+command below to reconcile its registry entry. This includes older Podman
+versions that cannot update restart policies in place.
+
+If automatic preparation identifies a blocker, select the original engine and run
+`sandbox recreate --runtime <name>` (add `--browser` for a browser runtime).
+The command shows the selected engine and immutable container ID. Confirming that
+exact runtime authorizes its retirement;
+`--force` supplies the same confirmation without a prompt. If it is already
+absent on the confirmed original engine, the command removes only its stale
+registry entry. A changed recorded identity still refuses cleanup. Bulk, agent,
+and session selectors show the individual recovery commands for legacy runtimes.
+
+Automatic discovery checks the configured sandbox backend and recorded legacy
+runtime targets, including browser runtimes. An unrelated unavailable engine or
+legacy record does not block another workspace. An unregistered legacy container
+whose mounts cannot be proven separate needs its original owner to establish
+physical workspace separation or recover it. If an unrecorded older runtime
+lives on another engine, select that original engine and remove its obsolete
+parent-workspace mount before using the new layout.
+
+Ordinary shared-root files move automatically; do not mount the whole old root,
+which can still contain private agent and session directories.
+Other runtimes and configured sharing stay intact. Generated workspace
+directories cannot be symlinks; a configured `workspaceRoot` alias remains
+supported.
 
 ### `openclaw sandbox recover`
 

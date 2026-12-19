@@ -22,7 +22,10 @@ test("host:auto executes inside the resolved Docker sandbox", async () => {
   const outsideDir = path.join(root, "host-only");
   const outsideScript = path.join(outsideDir, "must-not-run.sh");
   const outsideMarker = path.join(outsideDir, "executed.txt");
-  const env = captureEnv(["OPENCLAW_STATE_DIR"]);
+  const env = captureEnv(["OPENCLAW_STATE_DIR", "XDG_RUNTIME_DIR"]);
+  const runtimeDir = path.join(root, "runtime");
+  await fs.mkdir(runtimeDir, { mode: 0o700 });
+  setTestEnvValue("XDG_RUNTIME_DIR", runtimeDir);
   let runtimeId: string | undefined;
 
   await fs.mkdir(path.join(workspaceDir, ".openclaw", "sandbox-skills", "skills"), {

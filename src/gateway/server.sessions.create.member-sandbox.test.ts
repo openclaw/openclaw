@@ -1,4 +1,4 @@
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { resolveSandboxContext } from "../agents/sandbox/context.js";
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
 import { getRuntimeConfig } from "../config/io.js";
@@ -19,6 +19,12 @@ import { setupSessionCreateHandlerTestHarness } from "./server.sessions.create.t
 import { gatewayConnect, gatewayProfile } from "./server/client-fixtures.test-support.js";
 import { authorizeSessionAgentRun } from "./session-sharing-policy.js";
 import { directSessionReq } from "./test/server-sessions.test-helpers.js";
+
+vi.mock("../agents/sandbox/container-engine.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/sandbox/container-engine.js")>()),
+  execContainer: (await import("../agents/sandbox/container-engine.inventory.test-support.js"))
+    .execEmptySandboxContainerInventory,
+}));
 
 const { createSessionStoreDir } = setupSessionCreateHandlerTestHarness();
 

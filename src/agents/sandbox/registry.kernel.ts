@@ -4,10 +4,20 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Insertable, Selectable, Updateable } from "kysely";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
+import {
+  readLegacyMigrationReceiptFromDatabase,
+  recordLegacyMigrationRun,
+  recordLegacyMigrationSource,
+} from "../../infra/state-migrations.receipts.js";
 import type { DB } from "../../state/openclaw-state-db.generated.js";
 import type { SandboxPersistentExecWorkspaceBinding } from "./persistent-exec-store.types.js";
 import { sandboxRegistryPublication } from "./registry-publication.js";
 import type { SandboxBrowserRegistryEntry, SandboxRegistryEntry } from "./registry.types.js";
+import type {
+  SharedWorkspaceFilesMigration,
+  SharedWorkspaceMigration,
+  SharedWorkspaceRuntime,
+} from "./shared-workspace-migration.types.js";
 import type { SandboxStateOwnerPath } from "./state-owner-path.js";
 
 export type SandboxRegistryInsert = Insertable<DB["sandbox_registry_entries"]>;
@@ -19,6 +29,18 @@ export type SandboxRegistryCleanupOperations = {
 export type SandboxRegistryLock = { containerName: string; owner: string };
 type SandboxStatePathGuard = { stateOwnerPath?: SandboxStateOwnerPath };
 export type SandboxRegistryOperations = {
+  "sandboxRegistry.workspaceFilesMigration": {
+    input: { migration: SharedWorkspaceFilesMigration } & SandboxStatePathGuard;
+    output: void;
+  };
+  "sandboxRegistry.workspaceMigration": {
+    input: {
+      runtime: SharedWorkspaceRuntime;
+      migration: SharedWorkspaceMigration;
+      begin?: boolean;
+    } & SandboxStatePathGuard;
+    output: SharedWorkspaceMigration;
+  };
   "sandboxRegistry.acquireLock": { input: SandboxRegistryLock; output: boolean };
   "sandboxRegistry.releaseLock": SandboxRegistryCleanupOperations["sandboxRegistry.releaseLock"];
   "sandboxRegistry.write": { input: SandboxRegistryWrite & SandboxStatePathGuard; output: void };
@@ -304,6 +326,7 @@ export function sameSandboxRegistryGeneration(
 function containerEntryToRow(entry: SandboxRegistryEntry, existing?: SandboxRegistryEntry | null) {
   const next: SandboxRegistryEntry = {
     ...entry,
+    workspaceLayoutVersion: entry.workspaceLayoutVersion ?? existing?.workspaceLayoutVersion,
     backendId: entry.backendId ?? existing?.backendId,
     backendTarget: entry.backendTarget ?? existing?.backendTarget,
     runtimeLabel: entry.runtimeLabel ?? existing?.runtimeLabel,
@@ -324,6 +347,7 @@ function browserEntryToRow(
 ) {
   const next: SandboxBrowserRegistryEntry = {
     ...entry,
+    workspaceLayoutVersion: entry.workspaceLayoutVersion ?? existing?.workspaceLayoutVersion,
     createdAtMs: existing?.createdAtMs ?? entry.createdAtMs,
     image: existing?.image ?? entry.image,
     configHash: entry.configHash ?? existing?.configHash,
@@ -500,7 +524,247 @@ function readSandboxRegistryRowInDatabase(
   );
 }
 
+export function writeSharedWorkspaceFilesMigrationInDatabase(
+  db: EngineConnection,
+  { migration }: SandboxRegistryOperations["sandboxRegistry.workspaceFilesMigration"]["input"],
+): void {
+  const prior = readSharedWorkspaceFilesMigrationInDatabase(db, migration.key);
+  if (prior && prior.phase !== "pending") {
+    return;
+  }
+  const recorded = {
+    ...migration,
+    protectedPaths: [
+      ...new Set([...(prior?.protectedPaths ?? []), ...(migration.protectedPaths ?? [])]),
+    ],
+  };
+  const now = Date.now();
+  const reportJson = JSON.stringify(recorded);
+  const status = recorded.phase;
+  recordLegacyMigrationRun(db, {
+    runId: migration.key,
+    startedAt: now,
+    finishedAt: status === "completed" ? now : null,
+    status,
+    reportJson,
+    upsert: true,
+  });
+  recordLegacyMigrationSource(db, {
+    sourceKey: migration.key,
+    migrationKind: "sandbox-shared-files-v1",
+    sourcePath: migration.rootDir,
+    targetTable: "sandbox_registry_entries",
+    sourceSha256: null,
+    sourceSizeBytes: null,
+    sourceRecordCount: null,
+    runId: migration.key,
+    status,
+    importedAt: now,
+    reportJson,
+    upsert: true,
+  });
+}
+
+function readSharedWorkspaceFilesMigrationInDatabase(
+  db: EngineConnection,
+  key: string,
+): SharedWorkspaceFilesMigration | undefined {
+  const receipt = readLegacyMigrationReceiptFromDatabase(db, key);
+  if (!receipt) {
+    return undefined;
+  }
+  const value: unknown = JSON.parse(receipt.reportJson);
+  if (
+    !isRecord(value) ||
+    value.key !== key ||
+    typeof value.rootDir !== "string" ||
+    typeof value.workspaceDir !== "string" ||
+    !Array.isArray(value.skipped) ||
+    !value.skipped.every((item: unknown) => typeof item === "string") ||
+    (value.phase !== "pending" && value.phase !== "completed") ||
+    (value.protectedPaths !== undefined &&
+      (!Array.isArray(value.protectedPaths) ||
+        !value.protectedPaths.every((item: unknown) => typeof item === "string")))
+  ) {
+    throw new Error("Invalid shared workspace file migration receipt");
+  }
+  return {
+    key,
+    rootDir: value.rootDir,
+    workspaceDir: value.workspaceDir,
+    skipped: value.skipped,
+    phase: value.phase,
+    ...(Array.isArray(value.protectedPaths) ? { protectedPaths: value.protectedPaths } : {}),
+  };
+}
+
+const SHARED_WORKSPACE_MIGRATION_KIND = "sandbox-shared-workspace-v1";
+
+function isSharedWorkspaceMigration(value: unknown): value is SharedWorkspaceMigration {
+  if (
+    !isRecord(value) ||
+    typeof value.key !== "string" ||
+    (value.phase !== "pending" &&
+      value.phase !== "recovered" &&
+      value.phase !== "retained" &&
+      value.phase !== "completed") ||
+    typeof value.rootDir !== "string" ||
+    (value.kind !== "container" && value.kind !== "browser") ||
+    typeof value.containerName !== "string" ||
+    typeof value.createdAtMs !== "number" ||
+    typeof value.id !== "string" ||
+    !/^[a-f0-9]{64}$/u.test(value.id) ||
+    (value.engineId !== "docker" && value.engineId !== "podman") ||
+    !isRecord(value.engineTarget) ||
+    typeof value.engineTarget.key !== "string" ||
+    !Array.isArray(value.engineTarget.globalArgs) ||
+    !value.engineTarget.globalArgs.every((arg: unknown) => typeof arg === "string") ||
+    (value.engineStore !== undefined && typeof value.engineStore !== "string") ||
+    (value.retainedName !== undefined && typeof value.retainedName !== "string") ||
+    (value.retainedAtMs !== undefined && typeof value.retainedAtMs !== "number") ||
+    (value.replacementReadyAtMs !== undefined && typeof value.replacementReadyAtMs !== "number") ||
+    !isRecord(value.runtime) ||
+    value.runtime.kind !== value.kind ||
+    !isRecord(value.runtime.entry) ||
+    typeof value.runtime.entry.sessionKey !== "string" ||
+    typeof value.runtime.entry.lastUsedAtMs !== "number" ||
+    typeof value.runtime.entry.image !== "string" ||
+    value.runtime.entry.containerName !== value.containerName ||
+    value.runtime.entry.createdAtMs !== value.createdAtMs ||
+    ((value.phase === "retained" || value.phase === "recovered") &&
+      (value.retainedName !== `openclaw-recovery-${value.id.slice(0, 40)}` ||
+        typeof value.retainedAtMs !== "number"))
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function parseSharedWorkspaceMigration(raw: string): SharedWorkspaceMigration {
+  const value: unknown = JSON.parse(raw);
+  if (!isSharedWorkspaceMigration(value)) {
+    throw new Error("Invalid shared workspace migration receipt; recovery retained");
+  }
+  return value;
+}
+
+export function writeSharedWorkspaceMigrationInDatabase(
+  db: EngineConnection,
+  input: SandboxRegistryOperations["sandboxRegistry.workspaceMigration"]["input"],
+): SharedWorkspaceMigration {
+  const { runtime } = input;
+  let { migration } = input;
+  if (!isSharedWorkspaceMigration(migration)) {
+    throw new Error("Invalid shared workspace migration receipt; recovery retained");
+  }
+  const old = readLegacyMigrationReceiptFromDatabase(db, migration.key);
+  const prior = old ? parseSharedWorkspaceMigration(old.reportJson) : undefined;
+  if (
+    prior &&
+    (prior.id !== migration.id ||
+      prior.containerName !== migration.containerName ||
+      prior.createdAtMs !== migration.createdAtMs ||
+      prior.rootDir !== migration.rootDir)
+  ) {
+    throw new Error("Shared workspace migration identity changed");
+  }
+  if (prior?.phase === "completed" || (input.begin && prior?.phase === "retained")) {
+    return prior;
+  }
+  if (
+    prior?.phase === "retained" &&
+    ((migration.phase !== "retained" && migration.phase !== "completed") ||
+      migration.retainedName !== prior.retainedName ||
+      migration.retainedAtMs !== prior.retainedAtMs ||
+      migration.engineId !== prior.engineId ||
+      migration.engineStore !== prior.engineStore ||
+      !isDeepStrictEqual(migration.engineTarget, prior.engineTarget) ||
+      !isDeepStrictEqual(runtime, prior.runtime) ||
+      !isDeepStrictEqual(migration.runtime, prior.runtime))
+  ) {
+    throw new Error("Retained sandbox identity changed");
+  }
+  if (prior?.phase === "retained" && prior.replacementReadyAtMs !== undefined) {
+    migration = { ...migration, replacementReadyAtMs: prior.replacementReadyAtMs };
+  }
+  const row = readSandboxRegistryRowInDatabase(db, runtime.kind, runtime.entry.containerName);
+  const current =
+    row && (runtime.kind === "browser" ? rowToBrowserEntry(row) : rowToContainerEntry(row));
+  if (
+    prior?.phase !== "retained" &&
+    (!current || !sameSandboxRegistryGeneration(current, runtime.entry))
+  ) {
+    throw new Error("Sandbox runtime generation changed during workspace migration");
+  }
+  if (input.begin && prior) {
+    return prior;
+  }
+  const now = Date.now();
+  const reportJson = JSON.stringify(migration);
+  recordLegacyMigrationRun(db, {
+    runId: migration.key,
+    startedAt: now,
+    finishedAt: migration.phase === "completed" ? now : null,
+    status: migration.phase,
+    reportJson,
+    upsert: true,
+  });
+  recordLegacyMigrationSource(db, {
+    sourceKey: migration.key,
+    migrationKind: SHARED_WORKSPACE_MIGRATION_KIND,
+    sourcePath: migration.rootDir,
+    targetTable: "sandbox_registry_entries",
+    sourceSha256: null,
+    sourceSizeBytes: null,
+    sourceRecordCount: 1,
+    runId: migration.key,
+    status: migration.phase,
+    importedAt: now,
+    reportJson,
+    upsert: true,
+  });
+  if (
+    (migration.phase === "completed" || migration.phase === "retained") &&
+    prior?.phase !== "retained"
+  ) {
+    removeRegistryRowInDatabase(db, runtime.kind, runtime.entry.containerName);
+  }
+  return migration;
+}
+
+function readSharedWorkspaceMigrationsInDatabase(
+  db: EngineConnection,
+  rootDir?: string,
+  retained = false,
+): SharedWorkspaceMigration[] {
+  return executeSqliteQuerySync(
+    db,
+    getNodeSqliteKysely<Pick<DB, "migration_sources">>(db)
+      .selectFrom("migration_sources")
+      .select("report_json")
+      .where("migration_kind", "=", SHARED_WORKSPACE_MIGRATION_KIND)
+      .$if(rootDir !== undefined, (query) => query.where("source_path", "=", rootDir!))
+      .$if(retained, (query) => query.where("status", "=", "retained"))
+      .$if(!retained, (query) => query.where("status", "not in", ["completed", "retained"])),
+  ).rows.map((row) => parseSharedWorkspaceMigration(row.report_json));
+}
+
 export const sandboxRegistryReadOperations = {
+  "sandboxRegistry.workspaceFilesMigrated": ({ key }: { key: string }, db: EngineConnection) => {
+    const migration = readSharedWorkspaceFilesMigrationInDatabase(db, key);
+    return {
+      type: "sandboxRegistry.workspaceFilesMigrated" as const,
+      completed: migration !== undefined && migration.phase !== "pending",
+      migration,
+    };
+  },
+  "sandboxRegistry.workspaceMigrations": (
+    { rootDir, retained }: { rootDir?: string; retained?: boolean },
+    db: EngineConnection,
+  ) => ({
+    type: "sandboxRegistry.workspaceMigrations" as const,
+    migrations: readSharedWorkspaceMigrationsInDatabase(db, rootDir, retained),
+  }),
   "sandboxRegistry.list": ({ workspaceDir }: { workspaceDir?: string }, db: EngineConnection) => ({
     type: "sandboxRegistry.list" as const,
     entries: readRegistryRows(db, "container")

@@ -87,7 +87,7 @@ function inspectCreatedDockerMounts(containerName: string | undefined) {
 
 async function spawnDockerProcess(commandAndArgs: string[]) {
   const [command = "", ...rawArgs] = commandAndArgs;
-  const args = rawArgs[0] === "--host" ? rawArgs.slice(2) : rawArgs;
+  const args = rawArgs[0] === "--host" || rawArgs[0] === "--context" ? rawArgs.slice(2) : rawArgs;
   spawnCalls.push({
     command,
     args,
@@ -100,9 +100,14 @@ async function spawnDockerProcess(commandAndArgs: string[]) {
     args[0] === "inspect" &&
     args[1] === "-f" &&
     args[2]?.includes('"State":{{json .State}}');
-  const code = command === "docker" && !shouldFailContainerInspect ? 0 : 1;
+  const code =
+    (command === "docker" && !shouldFailContainerInspect) || command === "podman" ? 0 : 1;
   let stdout = "";
-  if (command === "docker" && args[0] === "context" && args[1] === "inspect") {
+  if (command === "podman" && args[0] === "info") {
+    stdout = "false\tfalse\t\t5.0.0";
+  } else if (command === "docker" && args[0] === "context" && args[1] === "show") {
+    stdout = "fixture-context";
+  } else if (command === "docker" && args[0] === "context" && args[1] === "inspect") {
     stdout = JSON.stringify({ Host: "unix:///fixture-docker.sock", SkipTLSVerify: false });
   } else if (command === "docker" && args[0] === "info") {
     stdout = "fixture-daemon";

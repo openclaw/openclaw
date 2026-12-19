@@ -30,6 +30,11 @@ import type {
   SandboxRegistry,
   SandboxRegistryEntry,
 } from "./registry.types.js";
+import type {
+  SharedWorkspaceFilesMigration,
+  SharedWorkspaceMigration,
+  SharedWorkspaceRuntime,
+} from "./shared-workspace-migration.types.js";
 
 export type { SandboxRegistryEntry, SandboxBrowserRegistryEntry } from "./registry.types.js";
 export { assertSandboxRegistryRetirementCurrent } from "./registry-currentness.js";
@@ -84,6 +89,59 @@ function writeRegistry(
   );
 }
 
+export async function writeSharedWorkspaceFilesMigration(
+  migration: SharedWorkspaceFilesMigration,
+  guard?: WorkspaceStateGuard,
+): Promise<void> {
+  await executeRegistry(
+    { type: "sandboxRegistry.workspaceFilesMigration", input: { migration } },
+    guard,
+  );
+}
+
+export async function sharedWorkspaceFilesMigrated(key: string): Promise<boolean> {
+  const migration = await readSharedWorkspaceFilesMigration(key);
+  return migration !== undefined && migration.phase !== "pending";
+}
+
+export async function readSharedWorkspaceFilesMigration(
+  key: string,
+): Promise<SharedWorkspaceFilesMigration | undefined> {
+  const context = captureOpenClawStateReadWorkerContext();
+  const reply = await executeExistingOpenClawStateRead(
+    {},
+    { type: "sandboxRegistry.workspaceFilesMigrated", input: { key } },
+    { context },
+  );
+  return reply?.migration;
+}
+
+export async function writeSharedWorkspaceMigration(
+  runtime: SharedWorkspaceRuntime,
+  migration: SharedWorkspaceMigration,
+  guard?: WorkspaceStateGuard,
+  begin = false,
+): Promise<SharedWorkspaceMigration> {
+  return executeRegistry(
+    { type: "sandboxRegistry.workspaceMigration", input: { runtime, migration, begin } },
+    guard,
+  );
+}
+
+export async function readSharedWorkspaceMigrations(
+  rootDir?: string,
+  retained = false,
+  options: { current?: boolean } = {},
+): Promise<SharedWorkspaceMigration[]> {
+  const context = captureOpenClawStateReadWorkerContext();
+  const reply = await executeExistingOpenClawStateRead(
+    {},
+    { type: "sandboxRegistry.workspaceMigrations", input: { rootDir, retained } },
+    { context, current: options.current },
+  );
+  return reply?.migrations ?? [];
+}
+
 export async function readRegistry(
   options: { path?: string; env?: NodeJS.ProcessEnv; workspaceDir?: string } = {},
 ): Promise<SandboxRegistry> {
@@ -102,14 +160,14 @@ export async function readRegistry(
 
 export async function readRegistryEntry(
   containerName: string,
-  options: { path?: string; env?: NodeJS.ProcessEnv } = {},
+  options: { path?: string; env?: NodeJS.ProcessEnv; current?: boolean } = {},
 ): Promise<SandboxRegistryEntry | null> {
   const context = captureOpenClawStateReadWorkerContext(options);
   const install = captureSandboxRegistryFacts(context);
   const reply = await executeExistingOpenClawStateRead(
     options,
     { type: "sandboxRegistry.get", input: { containerName } },
-    { context },
+    { context, current: options.current },
   );
   if (!reply) {
     return null;
@@ -284,6 +342,7 @@ export async function removeSandboxRegistryRuntime(
     reserveRuntime?: boolean;
     prune?: SandboxRegistryPrune;
     preservePersistentExecs?: boolean;
+    finishRemoval?: (entry: SandboxRegistryEntry) => Promise<void>;
     guard?: WorkspaceStateGuard;
   } = {},
 ): Promise<void> {
@@ -317,12 +376,16 @@ export async function removeSandboxRegistryRuntime(
       const generation = structuredClone(current);
       const finish = async () => {
         await removeRuntime(current);
-        await settleSandboxRegistryWrite(
-          context,
-          identity,
-          { type: "sandboxRegistry.finishRemoval", input: generation },
-          options.guard,
-        );
+        if (options.finishRemoval) {
+          await options.finishRemoval(current);
+        } else {
+          await settleSandboxRegistryWrite(
+            context,
+            identity,
+            { type: "sandboxRegistry.finishRemoval", input: generation },
+            options.guard,
+          );
+        }
       };
       if ((current.backendId ?? "docker") !== "docker") {
         await finish();
@@ -393,14 +456,19 @@ export async function removeSandboxRegistryRuntime(
 }
 
 export async function readBrowserRegistry(
-  options: { path?: string; env?: NodeJS.ProcessEnv; workspaceDir?: string } = {},
+  options: {
+    path?: string;
+    env?: NodeJS.ProcessEnv;
+    workspaceDir?: string;
+    current?: boolean;
+  } = {},
 ): Promise<SandboxBrowserRegistry> {
   const context = captureOpenClawStateReadWorkerContext(options);
   const install = captureSandboxRegistryFacts(context);
   const reply = await executeExistingOpenClawStateRead(
     options,
     { type: "sandboxRegistry.browsers", input: { workspaceDir: options.workspaceDir } },
-    { context },
+    { context, current: options.current },
   );
   if (!reply) {
     return { entries: [] };

@@ -7,6 +7,22 @@ const { run: toastRun, dialog: toastDialog } = enUpdateToast.updates;
 
 const enUpdateActions = {
   updates: {
+    workspacePreparation: {
+      title: "Sandbox workspaces",
+      pending:
+        "Shared sandbox workspace preparation is pending: {completed} completed, {remaining} remaining.",
+      running:
+        "Shared sandbox workspace preparation is running: {completed} completed, {remaining} remaining.",
+      blocked:
+        "Shared sandbox workspace preparation needs attention: {completed} completed, {remaining} remaining.",
+      completed:
+        "Shared sandbox workspace preparation completed: {completed} completed, {remaining} remaining.",
+      retry: "Run openclaw doctor --fix to retry.",
+      recoveryDescription:
+        "Shared workspaces are ready. Some original files remain available for recovery.",
+      description:
+        "OpenClaw is preparing existing shared workspaces automatically. Files move without being copied, and affected old containers are kept for recovery. You can continue using OpenClaw.",
+    },
     adminRequired: "You need admin access to change update settings or start an update.",
     adminRequiredTooltip: "Admin access required.",
     refreshUnreachable: "Couldn’t reload this page",

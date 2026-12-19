@@ -6,7 +6,10 @@ import {
   stopCachedBrowserBridge,
   type CachedBrowserBridge,
 } from "./browser-bridges.js";
-import { SandboxContainerEngineNotFoundError } from "./container-engine.js";
+import {
+  SandboxContainerEngineNotFoundError,
+  type SandboxContainerEngineTarget,
+} from "./container-engine.js";
 import { removeSandboxContainerRuntime } from "./container-lifecycle.js";
 import { dockerSandboxBackendManager } from "./docker-backend.js";
 import {
@@ -126,6 +129,9 @@ export async function removeSandboxRuntimeGeneration(params: {
   assertCurrent: () => void;
   assertGenerationCurrent?: () => void | Promise<void>;
   signal?: AbortSignal;
+  retain?: () => Promise<void>;
+  retainRegistry?: boolean;
+  dockerTarget?: SandboxContainerEngineTarget;
 }): Promise<void> {
   const { runtime, engine, id } = params;
   const revalidateGeneration = async () => {
@@ -141,16 +147,27 @@ export async function removeSandboxRuntimeGeneration(params: {
   }
   await revalidateGeneration();
   assertCurrent();
-  await validateSandboxContainerEngineTarget(
-    engine,
-    runtime.kind === "container" ? runtime.entry.backendTarget : undefined,
-  );
+  const recordedTarget = runtime.kind === "container" ? runtime.entry.backendTarget : undefined;
+  if (params.dockerTarget) {
+    if (
+      engine.id !== "docker" ||
+      (recordedTarget && recordedTarget.key !== params.dockerTarget.key) ||
+      JSON.stringify(engine.globalArgs ?? []) !== JSON.stringify(params.dockerTarget.globalArgs)
+    ) {
+      throw new Error("Original Docker daemon changed; runtime retained");
+    }
+    const { validateSharedWorkspaceEngineTarget } = await import("./shared-workspace-engine.js");
+    await validateSharedWorkspaceEngineTarget(engine, params.dockerTarget, params.signal);
+  } else {
+    await validateSandboxContainerEngineTarget(engine, recordedTarget);
+  }
   await revalidateGeneration();
   assertCurrent();
   await removeSandboxContainerRuntime(engine, runtime.entry.containerName, {
     id,
     assertCurrent,
     signal: params.signal,
+    retain: params.retain,
   });
   const assertAbsent = async () => {
     const named = await execContainer(
@@ -160,7 +177,12 @@ export async function removeSandboxRuntimeGeneration(params: {
     );
     await revalidateGeneration();
     assertCurrent();
-    if (named.code === 0 || !/no such (?:container|object)|does not exist/iu.test(named.stderr)) {
+    if (
+      named.code === 0 ||
+      !/no such (?:container|object)|container .* does not exist|no container with name or id .* found/iu.test(
+        named.stderr,
+      )
+    ) {
       throw new Error(
         "Sandbox runtime generation changed or removal is unconfirmed; custody retained",
       );
@@ -175,6 +197,9 @@ export async function removeSandboxRuntimeGeneration(params: {
   }
   if (params.bridges.length) {
     await assertAbsent();
+  }
+  if (params.retainRegistry) {
+    return;
   }
   await removeSandboxRegistryGeneration(
     runtime.kind,

@@ -6,6 +6,7 @@ import {
   removeSandboxContainer,
   type SandboxContainerInfo,
 } from "../agents/sandbox/manage.js";
+import { prepareLegacySharedWorkspaceRecreation } from "../agents/sandbox/shared-workspace-recreate.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { runWithLocalStateOwner } from "../cli/local-state-owner.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -101,6 +102,7 @@ export async function sandboxListCommand(
 export async function sandboxRecreateCommand(
   opts: {
     all: boolean;
+    runtime?: string;
     session?: string;
     agent?: string;
     browser: boolean;
@@ -108,15 +110,15 @@ export async function sandboxRecreateCommand(
   },
   runtime: RuntimeEnv,
 ): Promise<void> {
-  if (!opts.all && !opts.session && !opts.agent) {
+  if (!opts.all && !opts.runtime && !opts.session && !opts.agent) {
     runtime.error(
-      `Choose the sandbox scope: --all, --session <key>, or --agent <id>. Run ${formatCliCommand(`openclaw sandbox list${opts.browser ? " --browser" : ""}`)} to inspect active runtimes first.`,
+      `Choose the sandbox scope: --all, --runtime <name>, --session <key>, or --agent <id>. Run ${formatCliCommand(`openclaw sandbox list${opts.browser ? " --browser" : ""}`)} to inspect active runtimes first.`,
     );
     runtime.exit(1);
     return;
   }
-  if ([opts.all, opts.session, opts.agent].filter(Boolean).length > 1) {
-    runtime.error("Choose only one sandbox scope: --all, --session, or --agent.");
+  if ([opts.all, opts.runtime, opts.session, opts.agent].filter(Boolean).length > 1) {
+    runtime.error("Choose only one sandbox scope: --all, --runtime, --session, or --agent.");
     runtime.exit(1);
     return;
   }
@@ -125,16 +127,52 @@ export async function sandboxRecreateCommand(
   await runWithLocalStateOwner({
     method: "sandbox.recreate",
     params: {},
-    target: selected.session ?? selected.agent ?? "all sandbox runtimes",
+    target: selected.runtime ?? selected.session ?? selected.agent ?? "all sandbox runtimes",
     onForeignOwner: "refuse",
-    runLocal: async ({ assertCurrent }) => {
+    runLocal: async ({ assertCurrent, signal }) => {
+      const recovery = selected.runtime
+        ? await prepareLegacySharedWorkspaceRecreation({
+            containerName: selected.runtime,
+            browser: selected.browser,
+            assertCurrent,
+            signal,
+          })
+        : null;
+      if (recovery) {
+        runtime.log(
+          `Legacy runtime: ${recovery.containerName}\nEngine: ${recovery.engine} ${recovery.target}\nEndpoint: ${recovery.endpoint}\nContainer: ${recovery.id ?? "absent"}${recovery.store ? `\nStore: ${recovery.store}` : ""}${recovery.id ? "" : "\nNo runtime remains on this engine."}`,
+        );
+        if (
+          !selected.force &&
+          (await clackConfirm({
+            message: recovery.id
+              ? "Confirm this is the original engine and runtime. Stop and retain it for recreation?"
+              : "Confirm this is the original engine and the runtime is gone. Remove its stale registry entry?",
+            initialValue: false,
+          })) !== true
+        ) {
+          runtime.log("Cancelled.");
+          return;
+        }
+        assertCurrent();
+        await recovery.run();
+        runtime.log(
+          recovery.id
+            ? `Retained ${recovery.containerName} on its original engine. The runtime will be recreated when its agent is next used.`
+            : `Removed the stale registry entry for ${recovery.containerName}. The runtime will be recreated when its agent is next used.`,
+        );
+        return;
+      }
       const agentPrefix = `agent:${selected.agent}`;
-      const matches = selected.session
-        ? (item: Pick<SandboxContainerInfo, "sessionKey">) => item.sessionKey === selected.session
-        : selected.agent
-          ? (item: Pick<SandboxContainerInfo, "sessionKey">) =>
-              item.sessionKey === agentPrefix || item.sessionKey.startsWith(`${agentPrefix}:`)
-          : undefined;
+      const matches = selected.runtime
+        ? (item: Pick<SandboxContainerInfo, "containerName">) =>
+            item.containerName === selected.runtime
+        : selected.session
+          ? (item: Pick<SandboxContainerInfo, "sessionKey">) => item.sessionKey === selected.session
+          : selected.agent
+            ? (item: Pick<SandboxContainerInfo, "sessionKey">) =>
+                item.sessionKey === agentPrefix || item.sessionKey.startsWith(`${agentPrefix}:`)
+            : undefined;
       const selection = { matches, requireLiveStatus: true };
       const containers = selected.browser
         ? await listSandboxBrowsers(selection)
@@ -146,6 +184,23 @@ export async function sandboxRecreateCommand(
           `No sandbox runtimes found matching the criteria. Run ${formatCliCommand(`openclaw sandbox list${selected.browser ? " --browser" : ""}`)} to inspect active runtimes.`,
         );
         return;
+      }
+
+      if (!selected.runtime) {
+        const legacy = containers.filter((container) => {
+          const backend = "backendId" in container ? container.backendId : "docker";
+          return (
+            container.workspaceLayoutVersion !== 1 &&
+            (backend === undefined || backend === "docker" || backend === "podman")
+          );
+        });
+        if (legacy.length) {
+          runtime.error(
+            `Legacy runtimes require individual ownership confirmation and recovery before recreation:\n${legacy.map((container) => formatCliCommand(`openclaw sandbox recreate --runtime ${container.containerName}${selected.browser ? " --browser" : ""}`)).join("\n")}`,
+          );
+          runtime.exit(1);
+          return;
+        }
       }
 
       runtime.log("\nSandbox runtimes to be recreated:\n");
