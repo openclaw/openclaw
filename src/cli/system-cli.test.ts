@@ -46,6 +46,8 @@ describe("system-cli", () => {
 
   it.each([
     [["--text", "hello", "--mode", "later"], "--mode must be now or next-heartbeat"],
+    [["--text", "hello", "--mode", ""], "--mode must be now or next-heartbeat"],
+    [["--text", "hello", "--session-key", "   "], "--session-key must not be blank"],
     [["--text", "   "], "--text is required."],
   ] as const)("hands %j refusals to the CLI failure owner", async (args, message) => {
     await expect(runCli(["system", "event", ...args, "--json"])).rejects.toMatchObject({

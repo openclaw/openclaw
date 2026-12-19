@@ -84,11 +84,14 @@ export function registerSystemCli(program: Command) {
             `--text is required. Example: ${formatCliCommand('openclaw system event --text "deploy finished"')}.`,
           );
         }
-        const mode = normalizeOptionalString(opts.mode) ?? "next-heartbeat";
+        const mode = normalizeOptionalString(opts.mode);
         if (mode !== "now" && mode !== "next-heartbeat") {
           throwExpectedCliError("--mode must be now or next-heartbeat");
         }
         const sessionKey = normalizeOptionalString(opts.sessionKey);
+        if (opts.sessionKey !== undefined && !sessionKey) {
+          throwExpectedCliError("--session-key must not be blank");
+        }
         const result = await callGatewayFromCli(
           "wake",
           opts,
