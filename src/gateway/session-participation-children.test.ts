@@ -156,7 +156,7 @@ it("requires a write start grant for a participant's new work wake", async () =>
       queuedParticipant.release();
       await expect(
         captureGatewayOperatorContinuation(input, { queuedStart: true }),
-      ).rejects.toThrow("I did not run your queued request");
+      ).rejects.toThrow("OpenClaw did not run your queued request");
     } finally {
       source.release();
     }
