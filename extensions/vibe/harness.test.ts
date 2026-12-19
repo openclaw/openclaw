@@ -12,6 +12,7 @@ import type {
 import { AuthStorage, ModelRegistry, SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import type * as ExecApprovalsRuntime from "openclaw/plugin-sdk/exec-approvals-runtime";
 import { runInHarnessToolAuthorityForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { isPidDefinitelyDead } from "openclaw/plugin-sdk/process-runtime";
 import type * as TranscriptRuntime from "openclaw/plugin-sdk/session-transcript-runtime";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createVibeAgentHarness as createHarnessImpl, type VibeSessionBinding } from "./harness.js";
@@ -328,6 +329,60 @@ describe("Vibe app-server harness", () => {
     expect(methods.filter((method) => method === "session/start")).toHaveLength(1);
     expect(methods.filter((method) => method === "turn/start")).toHaveLength(2);
   });
+
+  it("fills notification gaps in order without repeating a tool or a turn", async () => {
+    const { tool, execute } = lookupTool();
+    const { run, requests, events } = setup({ tools: [tool] });
+    const result = await run({ prompt: "call-tool fault-lost" });
+    const answer = 'tool said found {"query":"penguins"}';
+    expect(result.assistantTexts).toEqual([answer]);
+    expect(
+      events
+        .filter((event) => event.stream === "assistant")
+        .map((event) => event.data.delta)
+        .join(""),
+    ).toBe(answer);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect((await requests()).filter((r) => r.method === "turn/start")).toHaveLength(1);
+    expect((await run({ prompt: "next" })).assistantTexts).toEqual(["echo: next"]);
+  });
+
+  it("ignores duplicate live deltas without reading history", async () => {
+    const { run, requests } = setup();
+    expect((await run({ prompt: "fault-duplicate" })).assistantTexts).toEqual([
+      "echo: fault-duplicate",
+    ]);
+    expect((await requests()).some((r) => r.method === "events/read")).toBe(false);
+  });
+
+  it.each(["expired", "foreign"])(
+    "rejects %s replay data and resumes on the next turn",
+    async (fault) => {
+      const { run, requests } = setup();
+      const result = await run({ prompt: `fault-${fault}` });
+      expect(terminal(result)).toMatchObject({
+        kind: "failed",
+        error: expect.objectContaining({ message: expect.stringContaining("missing Vibe events") }),
+      });
+      expect(result.assistantTexts).toEqual([]);
+      expect((await run({ prompt: "next" })).assistantTexts).toEqual(["echo: next"]);
+      expect((await requests()).filter((r) => r.method === "session/resume")).toHaveLength(1);
+    },
+  );
+
+  it.skipIf(process.platform !== "linux")(
+    "reaps a running child when the app server crashes",
+    async () => {
+      const { run, requests } = setup();
+      const result = await run({ prompt: "crash-with-child" });
+      expect(terminal(result).kind).toBe("failed");
+      const pid = (await requests()).find((request) => request.method === "child")?.params.pid;
+      if (typeof pid !== "number") {
+        throw new Error("Vibe fixture did not start its command");
+      }
+      expect(isPidDefinitelyDead(pid)).toBe(true);
+    },
+  );
 
   it("separates per-turn tokens from the latest context and counts each model response once", async () => {
     const { run, params } = setup();

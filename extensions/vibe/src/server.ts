@@ -1,5 +1,8 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { createInterface } from "node:readline";
+import {
+  createOwnedStdioProcess,
+  closeOwnedStdioProcess,
+  type OwnedStdioProcess,
+} from "openclaw/plugin-sdk/process-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 const VIBE_PROTOCOL_VERSION = 1;
@@ -24,6 +27,7 @@ class VibeChannelClosedError extends Error {
 
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void };
 type Notification = { method: string; params: Record<string, unknown> };
+type EventCursor = { sessionId: string; applied: number; latest: number };
 type RequestHandler = (method: string, params: Record<string, unknown>) => Promise<unknown>;
 
 class Channel {
@@ -32,8 +36,10 @@ class Channel {
   private readonly listeners = new Set<(notification: Notification) => void>();
   private handler: RequestHandler | undefined;
   private open = true;
-  private resolveClosed!: () => void;
-  readonly closed = new Promise<void>((resolve) => {
+  private sequence?: EventCursor;
+  private recovery?: Promise<void>;
+  private resolveClosed!: (error: Error) => void;
+  readonly closed = new Promise<Error>((resolve) => {
     this.resolveClosed = resolve;
   });
 
@@ -57,6 +63,22 @@ class Channel {
       this.pending.set(id, {
         resolve: (value) => {
           signal?.removeEventListener("abort", onAbort);
+          if ((method === "session/start" || method === "session/resume") && isRecord(value)) {
+            const state = value.state;
+            if (
+              isRecord(state) &&
+              isRecord(state.session) &&
+              typeof state.session.id === "string" &&
+              typeof state.eventId === "number" &&
+              Number.isSafeInteger(state.eventId)
+            ) {
+              this.sequence = {
+                sessionId: state.session.id,
+                applied: state.eventId,
+                latest: state.eventId,
+              };
+            }
+          }
           resolve(isRecord(value) ? value : {});
         },
         reject: (error) => {
@@ -84,7 +106,7 @@ class Channel {
   }
 
   receive(message: unknown) {
-    if (!isRecord(message)) {
+    if (!this.open || !isRecord(message)) {
       return;
     }
     const method = typeof message.method === "string" ? message.method : undefined;
@@ -94,9 +116,7 @@ class Channel {
       return;
     }
     if (method) {
-      for (const listener of this.listeners) {
-        listener({ method, params });
-      }
+      this.receiveEvent(method, params);
       return;
     }
     if (typeof message.id !== "number") {
@@ -132,11 +152,78 @@ class Channel {
     this.pending.clear();
     this.handler = undefined;
     this.listeners.clear();
-    this.resolveClosed();
+    this.resolveClosed(reason);
+  }
+
+  private emit(method: string, params: Record<string, unknown>) {
+    for (const listener of this.listeners) {
+      listener({ method, params });
+    }
+  }
+
+  private receiveEvent(method: string, params: Record<string, unknown>) {
+    const cursor = this.sequence;
+    const id = params.eventId;
+    if (!cursor || params.sessionId !== cursor.sessionId || typeof id !== "number" || id === 0) {
+      this.emit(method, params);
+      return;
+    }
+    if (id <= cursor.applied) {
+      return;
+    }
+    cursor.latest = Math.max(cursor.latest, id);
+    if (!this.recovery && id === cursor.applied + 1) {
+      cursor.applied = id;
+      this.emit(method, params);
+      return;
+    }
+    this.recovery ??= this.replay(cursor).catch(() => {
+      this.shutdown(
+        new VibeChannelClosedError(
+          "Cannot recover missing Vibe events. Check tool results before retrying.",
+        ),
+      );
+    });
+  }
+
+  private async replay(cursor: EventCursor) {
+    const signal = AbortSignal.timeout(5000);
+    while (this.open && cursor.applied < cursor.latest) {
+      const { events } = await this.request(
+        "events/read",
+        { afterEventId: cursor.applied },
+        signal,
+      );
+      if (!Array.isArray(events) || !events.length) {
+        throw new Error("Missing event batch");
+      }
+      for (const event of events) {
+        if (!this.open) {
+          return;
+        }
+        if (
+          !isRecord(event) ||
+          event.sessionId !== cursor.sessionId ||
+          event.eventId !== cursor.applied + 1 ||
+          typeof event.method !== "string" ||
+          !isRecord(event.params) ||
+          event.params.sessionId !== cursor.sessionId ||
+          event.params.eventId !== event.eventId
+        ) {
+          throw new Error("Invalid Vibe event sequence");
+        }
+        cursor.applied++;
+        this.emit(event.method, event.params);
+      }
+    }
+    this.recovery = undefined;
   }
 
   private async answer(id: unknown, method: string, params: Record<string, unknown>) {
     try {
+      if (this.recovery) {
+        await this.recovery;
+      }
       if (!this.handler) {
         throw new Error(`No handler for ${method}`);
       }
@@ -168,74 +255,70 @@ type VibeServerOptions = {
   env: NodeJS.ProcessEnv;
 };
 
+function lines(receive: (line: string) => void) {
+  let tail = "";
+  return (chunk: string) => {
+    const parts = (tail + chunk).split("\n");
+    tail = parts.pop() ?? "";
+    for (const part of parts) {
+      receive(part);
+    }
+  };
+}
+
 export class VibeServer {
-  private readonly child: ChildProcessWithoutNullStreams;
-  readonly channel = new Channel((message) => this.write(message));
-  private exitError: Error | undefined;
+  readonly channel = new Channel((message) => {
+    this.child.stdin?.write(JSON.stringify(message) + "\n", (error) => {
+      if (error) {
+        this.channel.shutdown(error);
+      }
+    });
+  });
   readonly stderrTail: string[] = [];
   readonly exited: Promise<void>;
+  private closing?: Promise<unknown>;
 
-  constructor(options: VibeServerOptions) {
-    this.child = spawn(
-      options.binaryPath,
-      ["--additional-builtin-plugin-root", options.pluginRoot],
-      { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "pipe"], detached: true },
-    );
-    this.exited = new Promise<void>((resolve) => {
-      const finish = (error: Error) => {
-        if (!this.exitError) {
-          this.exitError = error;
-          this.channel.shutdown(error);
-        }
-        resolve();
-      };
-      this.child.once("error", (error) =>
-        finish(new Error(`Cannot start ${options.binaryPath}: ${error.message}`, { cause: error })),
-      );
-      this.child.once("exit", (code, signal) =>
-        finish(
-          new VibeChannelClosedError(
-            `vibe-app-server exited (${signal ?? `code ${String(code)}`})${
-              this.stderrTail.length ? `: ${this.stderrTail.slice(-3).join(" | ")}` : ""
-            }`,
-          ),
-        ),
-      );
+  static async start(options: VibeServerOptions, signal?: AbortSignal) {
+    const child = await createOwnedStdioProcess({
+      argv: [options.binaryPath, "--additional-builtin-plugin-root", options.pluginRoot],
+      cwd: options.cwd,
+      env: options.env,
+      exactEnv: true,
+      terminateOnHostLoss: true,
+      abortSignal: signal,
     });
-    this.child.stdin.on("error", () => undefined);
-    createInterface({ input: this.child.stdout }).on("line", (line) => this.receive(line));
-    createInterface({ input: this.child.stderr }).on("line", (line) => {
-      this.stderrTail.push(line);
-      if (this.stderrTail.length > 20) {
-        this.stderrTail.shift();
-      }
+    return new VibeServer(child);
+  }
+
+  private constructor(private readonly child: OwnedStdioProcess) {
+    child.onStdout(lines((line) => this.receive(line)));
+    child.onStderr(
+      lines((line) => {
+        this.stderrTail.push(line);
+        if (this.stderrTail.length > 20) {
+          this.stderrTail.shift();
+        }
+      }),
+    );
+    child.onError((error) => this.channel.shutdown(error));
+    child.onExit((code, signal) =>
+      this.channel.shutdown(
+        new VibeChannelClosedError(`vibe-app-server exited (${signal ?? `code ${String(code)}`})`),
+      ),
+    );
+    this.exited = this.channel.closed.then(async () => {
+      this.closing ??= closeOwnedStdioProcess(child, { force: true });
+      await this.closing;
     });
   }
 
   kill() {
-    if (!this.exitError && this.child.pid !== undefined) {
-      try {
-        process.kill(-this.child.pid, "SIGKILL");
-      } catch {
-        this.child.kill("SIGKILL");
-      }
-    }
+    this.channel.shutdown(new VibeChannelClosedError());
   }
 
   async dispose(graceMs: number) {
-    if (!this.exitError) {
-      this.child.stdin.end();
-      const kill = setTimeout(() => this.kill(), graceMs);
-      kill.unref();
-      await this.exited;
-      clearTimeout(kill);
-    }
-  }
-
-  private write(frame: unknown) {
-    if (!this.exitError && this.child.stdin.writable) {
-      this.child.stdin.write(`${JSON.stringify(frame)}\n`);
-    }
+    this.closing ??= closeOwnedStdioProcess(this.child, { graceMs });
+    await this.closing;
   }
 
   private receive(line: string) {

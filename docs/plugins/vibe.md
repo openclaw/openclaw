@@ -74,6 +74,10 @@ OpenClaw runtime.
   including cached input. Context usage reflects the latest call only.
 - **Sessions.** Each chat keeps its Vibe session. After two idle minutes,
   the process stops. The next message starts a new process and resumes the session.
+- **Recovery.** If an update is missing, OpenClaw asks the running Vibe process
+  for the missing events without repeating tool calls. If the events are no
+  longer available, the turn fails. Check for changes the interrupted command
+  may have made before retrying. Resuming a saved chat does not restart the command.
 - **Compaction.** `/compact` summarizes the saved Vibe session, even after
   idle shutdown. Use the same workspace, model and credentials.
 - **Thinking.** OpenClaw applies the selected level to this session only. If Vibe

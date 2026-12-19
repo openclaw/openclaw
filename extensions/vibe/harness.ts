@@ -178,20 +178,23 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
   const catalogAbort = new AbortController();
   let disposed = false;
 
-  function startServer(builtinRoot: string, cwd: string, apiKey?: string) {
-    return new VibeServer({
-      binaryPath,
-      pluginRoot: builtinRoot,
-      cwd,
-      env: {
-        ...process.env,
-        VIBE_ENABLE_CONNECTORS: "false",
-        VIBE_ENABLE_AUTO_UPDATE: "false",
-        ...(apiKey
-          ? { MISTRAL_API_KEY: apiKey }
-          : { VIBE_HOME: join(resolveStateDir(), "vibe", "login"), VIBE_TOKEN_STORE: "file" }),
+  function startServer(builtinRoot: string, cwd: string, signal?: AbortSignal, apiKey?: string) {
+    return VibeServer.start(
+      {
+        binaryPath,
+        pluginRoot: builtinRoot,
+        cwd,
+        env: {
+          ...process.env,
+          VIBE_ENABLE_CONNECTORS: "false",
+          VIBE_ENABLE_AUTO_UPDATE: "false",
+          ...(apiKey
+            ? { MISTRAL_API_KEY: apiKey }
+            : { VIBE_HOME: join(resolveStateDir(), "vibe", "login"), VIBE_TOKEN_STORE: "file" }),
+        },
       },
-    });
+      signal,
+    );
   }
 
   async function readCatalog(signal: AbortSignal) {
@@ -200,7 +203,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
     }
     const root = await ensureVibePluginRoot();
     signal.throwIfAborted();
-    const server = startServer(root.builtinRoot, root.pluginRoot);
+    const server = await startServer(root.builtinRoot, root.pluginRoot, signal);
     try {
       const init = await initializeChannel(server.channel, {
         version: vibePackage.version,
@@ -251,19 +254,27 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
     if (!open) {
       return;
     }
-    sessions.delete(sessionId);
     clearTimeout(open.idle);
     await open.server.dispose(interruptGraceMs);
+    if (sessions.get(sessionId) === open) {
+      sessions.delete(sessionId);
+    }
+  }
+
+  function reportCleanupError(error: unknown) {
+    embeddedAgentLog.warn(`Vibe process cleanup failed: ${formatErrorMessage(error)}`);
   }
 
   function scheduleRelease(sessionId: string, open: OpenSession) {
     clearTimeout(open.idle);
     const idle = setTimeout(() => {
-      void queue.enqueue(sessionId, async () => {
-        if (sessions.get(sessionId) === open && open.idle === idle) {
-          await release(sessionId);
-        }
-      });
+      void queue
+        .enqueue(sessionId, async () => {
+          if (sessions.get(sessionId) === open && open.idle === idle) {
+            await release(sessionId);
+          }
+        })
+        .catch(reportCleanupError);
     }, idleReleaseMs);
     open.idle = idle;
     idle.unref();
@@ -290,7 +301,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
     await release(input.sessionId);
     const root = await ensureVibePluginRoot();
     input.signal?.throwIfAborted();
-    const server = startServer(root.builtinRoot, input.workspace, input.apiKey);
+    const server = await startServer(root.builtinRoot, input.workspace, input.signal, input.apiKey);
     const { channel } = server;
     const holder: { open?: OpenSession } = {};
     channel.onNotification(({ method, params }) =>
@@ -390,11 +401,11 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
       };
       holder.open = open;
       sessions.set(input.sessionId, open);
-      void channel.closed.then(() => {
+      void server.exited.then(() => {
         if (sessions.get(input.sessionId) === open) {
           sessions.delete(input.sessionId);
         }
-      });
+      }, reportCleanupError);
       return { open, fresh };
     } catch (error) {
       server.kill();
@@ -1015,9 +1026,9 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         }
         const turn = await Promise.race([
           ended,
-          open.server.channel.closed.then(() => ({
+          open.server.channel.closed.then((error) => ({
             status: "failed",
-            error: { message: "Vibe app server closed the turn" },
+            error: { message: error.message },
           })),
         ]);
         settled = true;

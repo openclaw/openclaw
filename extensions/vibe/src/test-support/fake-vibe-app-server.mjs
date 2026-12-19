@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawn } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
@@ -9,6 +10,9 @@ const log = (entry) =>
 const connection = { nextRequest: 1000, pending: new Map() };
 let sessions = 0;
 let events = 0;
+let turns = 0;
+const retained = [];
+let fault;
 let batch;
 const leftFile = process.env.VIBE_FAKE_LOG && `${process.env.VIBE_FAKE_LOG}.left`;
 const conflicted = new Set();
@@ -45,7 +49,20 @@ function send(message) {
 }
 
 function notify(method, params) {
-  send({ jsonrpc: "2.0", method, params: { eventId: ++events, ...params } });
+  const eventId = ++events;
+  const frame = { jsonrpc: "2.0", method, params: { eventId, ...params } };
+  retained.push(
+    structuredClone({ eventId, sessionId: params.sessionId, method, params: frame.params }),
+  );
+  if (method === "history/entryUpdated" && params.patch[0].op === "append") {
+    if (fault && fault !== "duplicate") {
+      return;
+    }
+    if (fault === "duplicate") {
+      send(frame);
+    }
+  }
+  send(frame);
 }
 
 function call(state, method, params) {
@@ -65,6 +82,13 @@ async function runTurn(state, sessionId, turnId, text) {
   state.turn = { turn, steers: [] };
   markLeft(sessionId, true);
   notify("turn/started", { sessionId, turn });
+  if (text.includes("crash-with-child")) {
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 8000)"], {
+      stdio: "ignore",
+    });
+    log({ method: "child", params: { pid: child.pid } });
+    process.exit(1);
+  }
   if (text.includes("invalid-key")) {
     markLeft(sessionId, false);
     state.turn = undefined;
@@ -229,7 +253,17 @@ async function handle(state, message) {
     case "initialized":
       return;
     case "session/start":
-      return reply({ state: { session: { id: `vibe-session-${++sessions}` } } });
+      return reply({ state: { eventId: events, session: { id: `vibe-session-${++sessions}` } } });
+    case "events/read": {
+      if (fault === "expired") {
+        return fail("stale_cursor", "event_gap");
+      }
+      const missed = retained.filter((event) => event.eventId > params.afterEventId);
+      if (fault === "foreign") {
+        missed[0].params.sessionId = "different-session";
+      }
+      return reply({ type: "events", events: missed.slice(0, 1), hasMore: missed.length > 1 });
+    }
     case "session/compact":
       return reply({ state: { session: { id: params.sessionId } }, summary: "Saved context" });
     case "session/resume":
@@ -243,13 +277,14 @@ async function handle(state, message) {
           conflicted.add(params.sessionId);
         }
       }
-      return reply({ state: { session: { id: params.sessionId } } });
+      return reply({ state: { eventId: events, session: { id: params.sessionId } } });
     case "turn/start": {
       if (conflicted.has(params.sessionId)) {
         return fail("conflict", "A turn is already running");
       }
-      const turnId = `turn-${++events}`;
+      const turnId = `turn-${++turns}`;
       const text = params.message.map((part) => part.text).join("");
+      fault = text.match(/fault-(lost|expired|duplicate|foreign)/)?.[1];
       batch = text.includes("instant") ? [] : undefined;
       reply({ turn: { id: turnId, status: "in_progress" } });
       void runTurn(state, params.sessionId, turnId, text);
