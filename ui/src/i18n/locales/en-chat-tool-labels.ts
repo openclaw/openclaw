@@ -103,6 +103,7 @@ const enChatToolLabels = {
       waitingForNamedAgents: "Waiting for {names}",
       waitedForNamedAgents: "Waited for {names}",
       waitForNamedAgents: "Wait for {names}",
+      localExecution: "Local",
       runningCommand: "Running {command}",
       ranCommand: "Ran {command}",
       runCommand: "Run {command}",

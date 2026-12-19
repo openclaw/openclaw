@@ -1,20 +1,26 @@
-import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { NODE_WORKER_CAPACITY_EXHAUSTED_ERROR_CODE } from "../../infra/node-commands.js";
 import type { SpawnResult } from "../../process/exec.js";
-import type { WorkerLaunchPlan } from "../../worker/launch-descriptor.js";
 import type {
   NodeWorkerWorkspaceSeedInput,
   NodeWorkerWorkspaceQuiescenceInput,
   NodeWorkerWorkspaceProcessInput,
 } from "../../worker/node-workspace-protocol.js";
 import type { NodeWorkerWorkspaceTransferInput } from "../../worker/node-workspace-transfer-protocol.js";
-import type { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
-import type { WorkerSessionTurnClaim } from "./placement-record.js";
 import type {
   WorkerWorkspaceApplyResult,
   WorkerWorkspaceReconciliationJournalAdapter,
 } from "./workspace-reconcile.js";
 export type { WorkerTunnelStatus } from "@openclaw/gateway-protocol";
+
+export const RETRYABLE_NODE_WORKER_TRANSPORT_CODES: ReadonlySet<string> = new Set([
+  "DISCONNECTED",
+  "NOT_CONNECTED",
+  "PAIRING_CHANGED",
+  "PRIVATE_DIALECT_UNAVAILABLE",
+  "ROUTE_CHANGED",
+  "TIMEOUT",
+  "UNAVAILABLE",
+]);
 
 export async function joinWorkerTunnelStops(operations: readonly (Promise<void> | undefined)[]) {
   const outcomes = await Promise.allSettled(
@@ -225,52 +231,24 @@ export type WorkerWorkspaceQuiescence = {
   resume(): Promise<void>;
 };
 
-type WorkerTurnLaunchRequest = {
-  assertCurrent?: SessionSourceAssertion;
-  plan: WorkerLaunchPlan;
-  turnClaim: WorkerSessionTurnClaim;
-  timeoutMs?: number;
-  credentialExpiresAtMs?: number;
-  signal?: AbortSignal;
-  onDispatchReady?: () => void;
-};
-
 export type WorkerWorkspaceTunnelHandle = {
   environmentId: string;
   ownerEpoch: number;
-  launchTurn?: never;
-  measureLaunchTurn?: never;
-  readLaunchCapabilities?: never;
-  runWorkspaceCommand(command: WorkerWorkspaceCommand): Promise<SpawnResult>;
-  stageAttachments?(request: {
+  runWorkspaceCommand: (command: WorkerWorkspaceCommand) => Promise<SpawnResult>;
+  stageAttachments?: (request: {
     localPath: string;
     isAuthorized: () => boolean;
     signal: AbortSignal;
-  }): Promise<void>;
-  quiesceWorkspace(
+  }) => Promise<void>;
+  quiesceWorkspace: (
     remoteWorkspaceDir: string,
     authorize?: () => void,
-  ): Promise<WorkerWorkspaceQuiescence>;
-  syncWorkspace(request: WorkerWorkspaceSyncRequest): Promise<WorkerWorkspaceSyncResult>;
-  reconcileWorkspace(
+  ) => Promise<WorkerWorkspaceQuiescence>;
+  syncWorkspace: (request: WorkerWorkspaceSyncRequest) => Promise<WorkerWorkspaceSyncResult>;
+  reconcileWorkspace: (
     request: WorkerWorkspaceReconcileRequest,
-  ): Promise<WorkerWorkspaceReconcileResult>;
-  stop(): Promise<void>;
+  ) => Promise<WorkerWorkspaceReconcileResult>;
+  stop: () => Promise<void>;
 };
 
-export type WorkerTurnProcessResult = SpawnResult & { nodeLoss?: WorkerNodeLostError };
-
-export type WorkerTurnTunnelHandle = Omit<
-  WorkerWorkspaceTunnelHandle,
-  "launchTurn" | "measureLaunchTurn" | "readLaunchCapabilities"
-> & {
-  measureLaunchTurn(plan: WorkerLaunchPlan, claim: WorkerSessionTurnClaim): number;
-  readLaunchCapabilities(): Promise<{
-    toolNames: readonly string[];
-    localMcp: boolean;
-    requesterProcessStop: boolean;
-  }>;
-  launchTurn(request: WorkerTurnLaunchRequest): Promise<WorkerTurnProcessResult>;
-};
-
-export type WorkerTunnelHandle = WorkerWorkspaceTunnelHandle | WorkerTurnTunnelHandle;
+export type WorkerTunnelHandle = WorkerWorkspaceTunnelHandle;

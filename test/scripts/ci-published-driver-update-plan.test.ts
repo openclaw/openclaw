@@ -154,6 +154,67 @@ it("passes the candidate companion registry through the native installer job", (
   expect(evaluateWorkflowExpression(run.env.REGISTRY_IDENTITY_JSON, context)).toBe(registryJson);
 });
 
+it.each([
+  ["2026.11.34", "extended-stable/2026.11.33", "openclaw@2026.11.33", "published-running"],
+  ["2026.11.34", "extended-stable/2026.11.33", "openclaw@2026.10.34", ""],
+  ["2026.11.34", "", "openclaw@2026.11.33", ""],
+  ["2026.11.35", "extended-stable/2026.11.33", "openclaw@2026.11.33", ""],
+  ["2026.12.12", "", "", ""],
+  ["2026.12.16", "main", "openclaw@2026.12.15", "resident"],
+  ["2026.12.18-beta.2", "", "", "resident"],
+])("routes native installer %s on %j from %j to %j", (version, target, baseline, expected) => {
+  const caller = readWorkflow(".github/workflows/openclaw-cross-os-release-checks-reusable.yml")
+    .jobs.linux_shell_installer;
+  const context = {
+    ...baseContext,
+    targetContextRef: target,
+    additionalNeeds: { prepare: { outputs: { baseline_spec: baseline } } },
+  };
+  const inputs = {
+    target_context_ref: evaluateWorkflowExpression(caller.with.target_context_ref, context),
+    shell_installer_baseline: evaluateWorkflowExpression(
+      caller.with.shell_installer_baseline,
+      context,
+    ),
+  };
+  const f = fixture("native-installer");
+  for (const name of ["standalone-installers.mjs", "release-version.mjs"]) {
+    f.file(`scripts/lib/${name}`, readFileSync(`scripts/lib/${name}`, "utf8"));
+  }
+  f.file("installer-source/scripts/install.sh", "exit 1");
+  f.file("package/package.json", JSON.stringify({ name: "openclaw", version }));
+  f.executable("sudo", ["#!/bin/bash", 'printf "%s" "${!#}" > scenario']);
+  const step = requiredWorkflowStep(
+    updateWorkflow.jobs["shell-installer"].steps,
+    "Exercise native shell installer",
+  );
+  const result = f.run(
+    `mkdir shell-installer-package
+    tar -czf shell-installer-package/test.tgz package
+    CANDIDATE_SHA256=$(sha256sum shell-installer-package/test.tgz | cut -d' ' -f1)
+    ${step.run}`,
+    {
+      RUNNER_TEMP: f.file("."),
+      CANDIDATE_FILE_NAME: "test.tgz",
+      REGISTRY_IDENTITY_JSON: "",
+      INSTALLER_SCENARIO: "resident",
+      TARGET_CONTEXT_REF: String(
+        evaluateWorkflowExpression(step.env.TARGET_CONTEXT_REF, { ...baseContext, inputs }),
+      ),
+      BASELINE_SPEC: String(
+        evaluateWorkflowExpression(step.env.BASELINE_SPEC, { ...baseContext, inputs }),
+      ),
+    },
+  );
+  if (expected) {
+    expect(result.status, result.stderr).toBe(0);
+    expect(f.read("scenario")).toBe(expected);
+  } else {
+    expect(result.status).not.toBe(0);
+    expect(existsSync(f.file("scenario"))).toBe(false);
+  }
+});
+
 it.each(["", "123456"])("downloads the selected candidate run %j", (candidateRunId) => {
   const download = actionStep("actions/download-artifact@");
   expect(

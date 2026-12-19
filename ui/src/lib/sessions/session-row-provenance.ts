@@ -132,6 +132,7 @@ export function createSessionRowProvenance() {
       let observation = observations.get(newer);
       const olderValues: Record<string, unknown> = older;
       const next = { ...newer, key: current.key };
+      const nextValues: Record<string, unknown> = next;
       const projectedFields =
         newer.rowMode === "dashboard"
           ? SESSION_DASHBOARD_ROW_FIELDS
@@ -150,7 +151,7 @@ export function createSessionRowProvenance() {
           !Object.hasOwn(next, field) &&
           !observation?.cleared?.has(field)
         ) {
-          Object.assign(next, { [field]: value });
+          nextValues[field] = value;
         }
       }
       const scoped = held?.archived !== undefined && incoming?.archived !== undefined;

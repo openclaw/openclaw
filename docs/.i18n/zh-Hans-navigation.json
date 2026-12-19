@@ -436,8 +436,7 @@
         {
           "group": "运维专题",
           "pages": [
-            "zh-CN/network",
-            "zh-CN/logging"
+            "zh-CN/network"
           ]
         },
         {

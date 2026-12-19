@@ -209,6 +209,15 @@ it.each([false, true])(
     releaseHandoff.resolve();
     try {
       await hello;
+      expect(context.sendFrame).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payload: expect.objectContaining({
+            features: expect.objectContaining({
+              capabilities: expect.arrayContaining(["session-side-chat-v1"]),
+            }),
+          }),
+        }),
+      );
       expect(context.runDetachedConnectWork).toHaveBeenCalledOnce();
       expect((await getPairedDevice(paired.deviceId))?.displayName).toBe(paired.displayName);
     } finally {

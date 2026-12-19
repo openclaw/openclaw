@@ -3,7 +3,6 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { validateUpdateRunParams } from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import * as terminal from "../cli/terminal-interactivity.js";
 import type * as UpdateCliShared from "../cli/update-cli/shared.js";
@@ -12,7 +11,6 @@ import type * as ConfigMutate from "../config/mutate.js";
 import { GatewayCredentialsRequiredError } from "../gateway/call-device-auth.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import * as openclawRoot from "../infra/openclaw-root.js";
-import * as installStatus from "../infra/update-install-status.js";
 import * as updateRunReader from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { createUpdateRunRecordFixture } from "../infra/update-run-record.test-support.js";
@@ -222,29 +220,25 @@ it("prepares a pinned commit locally from main without a tracking branch", async
   expect(prepared).toEqual([expect.objectContaining({ sha })]);
 });
 
-it("sends a pinned commit and the --timeout budget that the Gateway protocol accepts", async () => {
+it("prepares a dev-channel pinned commit locally so channel persistence waits for consent", async () => {
   const sha = "a".repeat(40);
-  const discovery = vi.spyOn(installStatus, "resolveStartupInstallStatus");
-  await expect(
-    runReleaseUpdateCli({
-      json: true,
-      restart: true,
-      runningRoot: root,
+  await runReleaseUpdateCli({
+    json: true,
+    restart: true,
+    runningRoot: root,
+    channel: "dev",
+    sha,
+    timeoutMs: 5_000,
+  });
+  expect(sent).toEqual([]);
+  expect(mutateConfig).not.toHaveBeenCalled();
+  expect(prepared).toEqual([
+    expect.objectContaining({
       sha,
-      timeoutMs: 5_000,
+      requestedChannel: "dev",
+      gitPin: { ref: sha, yes: undefined, json: true, previousChannel: undefined },
     }),
-  ).rejects.toThrow("refused for the test");
-  expect(discovery).toHaveBeenCalledOnce();
-  expect(sent).toEqual([
-    {
-      target: { kind: "git", upstreamRef: "origin/main", upstreamSha: sha },
-      timeoutMs: expect.any(Number),
-    },
   ]);
-  const { timeoutMs } = sent[0] as { timeoutMs: number };
-  expect(timeoutMs).toBeGreaterThan(0);
-  expect(timeoutMs).toBeLessThanOrEqual(5_000);
-  expect(validateUpdateRunParams(sent[0])).toBe(true);
 });
 
 it("retires shared-state custody before dispatching an update to the Gateway", async () => {
@@ -1029,20 +1023,21 @@ it("lets an accessible Gateway take over an opaque first-conversion owner", asyn
   expect(prepared).toEqual([]);
 });
 
-it.each([{ restart: false }, { restart: true, tag: "beta" }])(
-  "refuses opaque foreground ownership when RPC cannot carry the update: %j",
-  async (opts) => {
-    vi.spyOn(installationIdentity, "checkUpdateInstallationSlot").mockRejectedValueOnce(
-      new installationIdentity.UnverifiedForegroundUpdateOwnerError(123),
-    );
-    await expect(runReleaseUpdateCli({ json: true, runningRoot: root, ...opts })).rejects.toThrow(
-      "operator access",
-    );
-    expect(sent).toEqual([]);
-    expect(prepared).toEqual([]);
-    expect(createRun).not.toHaveBeenCalled();
-  },
-);
+it.each([
+  { restart: false },
+  { restart: true, tag: "beta" },
+  { restart: true, sha: "a".repeat(40) },
+])("refuses opaque foreground ownership when RPC cannot carry the update: %j", async (opts) => {
+  vi.spyOn(installationIdentity, "checkUpdateInstallationSlot").mockRejectedValueOnce(
+    new installationIdentity.UnverifiedForegroundUpdateOwnerError(123),
+  );
+  await expect(runReleaseUpdateCli({ json: true, runningRoot: root, ...opts })).rejects.toThrow(
+    "operator access",
+  );
+  expect(sent).toEqual([]);
+  expect(prepared).toEqual([]);
+  expect(createRun).not.toHaveBeenCalled();
+});
 
 it("restarts the local Gateway after preparing an explicit package tag and follows its outcome", async () => {
   install.kind = "package";
