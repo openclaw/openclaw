@@ -7,7 +7,7 @@ title: "Groups"
 sidebarTitle: "Groups"
 ---
 
-OpenClaw applies the same group rules across group-capable channels, including Discord, iMessage, Matrix, Microsoft Teams, QQBot, Signal, Slack, Telegram, WhatsApp, and Zalo.
+OpenClaw applies the same group rules across group-capable channels, including Discord, iMessage, Matrix, Microsoft Teams, QQBot, Signal, Slack, Telegram, WhatsApp, and Zalo. This page owns group access and mention rules; channel pages document only their ID formats, config paths, and exceptions. DM access rules live in [DM policies](/channels/pairing#dm-policies).
 
 For always-on rooms that should provide quiet context unless the agent explicitly sends a visible message, see [Ambient room events](/channels/ambient-room-events).
 
@@ -129,7 +129,7 @@ the shared [thread mention policy](/plugins/sdk-channel-plugins/mention-policy).
 
 For normal group/channel requests, OpenClaw defaults to `messages.groupChat.visibleReplies: "automatic"`: the final assistant text posts to the room as the visible reply.
 
-Failed replies in groups use generic failure copy. Set `messages.groupChat.providerErrorDetails: true` to also post a short, redacted `Error details:` line with the provider's own error message.
+Failed replies in groups use generic failure copy. Set `messages.providerErrorDetails.group: true` to also post a short, redacted `Error details:` line with the provider's own error message. The older `messages.groupChat.providerErrorDetails` key remains an alias; the new key takes precedence.
 
 Use `messages.groupChat.visibleReplies: "message_tool"` when visible answers must go through `message(action=send)`. This selects the delivery method, not whether a reply is required. It works best with models that reliably follow tool-only delivery. If the model misses the tool and returns substantive final text, OpenClaw keeps that text private and attempts a bounded delivery recovery rather than posting it directly. Claude CLI runs call the registered tool as `mcp__openclaw__message`; the backend explains this mapping and how to discover deferred tools in the system prompt.
 
@@ -437,7 +437,7 @@ Supported implicit mention facts are channel-specific:
 
 Signal quote activation is disabled by default and requires [an account opt-in](/channels/signal#access-control-dms-+-groups).
 
-For the other channels, each fact defaults to enabled when the channel produces it. Among bundled channels, LINE, Mattermost, Slack, Tlon, and Signal read the corresponding `implicitMentions` flag; set it to `false` to stop that fact from bypassing mention gating. LINE reads it from the shared `channels.defaults.implicitMentions` block only; it does not accept a channel- or account-scoped `implicitMentions` block of its own. Signal reads `quotedBot` from both the shared defaults and an account opt-in: set `channels.signal.implicitMentions.quotedBot: true` for the `default` account or `channels.signal.accounts.<id>.implicitMentions.quotedBot: true` for a named account, and a shared `false` takes precedence over an account opt-in. Native explicit mentions remain unaffected. The other bundled producers listed above do not currently read `implicitMentions`, so their facts always count as mentions and the flag cannot turn them off. A flag also has no effect on channels that do not produce that fact.
+For the other channels, each fact defaults to enabled when the channel produces it. Among bundled channels, LINE, Mattermost, Slack, and Tlon read the corresponding `implicitMentions` flag; set it to `false` to stop that fact from bypassing mention gating. LINE reads it from the shared `channels.defaults.implicitMentions` block only; it does not accept a channel- or account-scoped `implicitMentions` block of its own. Native explicit mentions remain unaffected. The other bundled producers listed above do not currently read `implicitMentions`, so their facts always count as mentions and the flag cannot turn them off. A flag also has no effect on channels that do not produce that fact.
 
 ```json5
 {
@@ -624,10 +624,6 @@ Group/channel tool restrictions are applied in addition to global/agent tool pol
 ## Group allowlists
 
 When `channels.whatsapp.groups`, `channels.telegram.groups`, or `channels.imessage.groups` is configured, the keys act as a group allowlist. Use `"*"` to allow all groups while still setting default mention behavior.
-
-<Note>
-Common confusion: DM pairing approval is not the same as group authorization. For channels that support DM pairing, the pairing store unlocks DMs only. Group commands still require explicit group sender authorization from config allowlists such as `groupAllowFrom` or the documented config fallback for that channel.
-</Note>
 
 Common intents (copy/paste):
 
