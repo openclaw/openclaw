@@ -326,11 +326,7 @@ describe("transcript replay cohorts", () => {
                 if (change === "newer-user" || change === "prior-work" || change === "branch") {
                   const writer = await SessionManager.openAsync(fixture.target);
                   if (change === "newer-user") {
-                    await writer.appendMessageAsync({
-                      role: "user",
-                      content: "A newer request",
-                      timestamp: 2,
-                    });
+                    await writer.appendMessageAsync(makeUserMessage("A newer request", 2));
                   } else if (change === "prior-work") {
                     await writer.appendMessageAsync(
                       Object.assign(
@@ -403,11 +399,7 @@ describe("transcript replay cohorts", () => {
                   if (change === "metadata") {
                     await writer.appendThinkingLevelChange(appends === 1 ? "high" : "low");
                   } else {
-                    await writer.appendMessageAsync({
-                      role: "user",
-                      content: "A newer request",
-                      timestamp: 2,
-                    });
+                    await writer.appendMessageAsync(makeUserMessage("A newer request", 2));
                   }
                 }
                 return snapshot;
@@ -447,11 +439,7 @@ describe("transcript replay cohorts", () => {
             if (selections === 1) {
               const writer = await SessionManager.openAsync(fixture.target);
               if (change === "new-user") {
-                await writer.appendMessageAsync({
-                  role: "user",
-                  content: "A newer request",
-                  timestamp: 2,
-                });
+                await writer.appendMessageAsync(makeUserMessage("A newer request", 2));
               } else {
                 await writer.appendThinkingLevelChange("high");
               }

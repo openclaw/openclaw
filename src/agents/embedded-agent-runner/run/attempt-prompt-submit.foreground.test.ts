@@ -227,11 +227,7 @@ it.each(["tool", "steer", "steer-backlog", "cancelled", "initial-backlog", "agen
       prepareSystemPromptUpdate,
     });
     setPreparation(async () => () => currentPrompt);
-    const queuedUser = {
-      role: "user" as const,
-      content: "Continue after the permission change.",
-      timestamp: 2,
-    };
+    const queuedUser = makeUserMessage("Continue after the permission change.", 2);
     const initial = continuation === "initial-backlog";
     const backlog = initial || continuation === "steer-backlog";
     const enqueue = () => {

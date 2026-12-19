@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { forkSessionEntryFromParent } from "../../auto-reply/reply/session-fork.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
@@ -96,11 +97,7 @@ describe("prepareHarnessContextMedia", () => {
         }
         return { sessionKey, sessionId: result.fork.sessionId };
       };
-      const questionId = await manager.appendMessageAsync({
-        role: "user",
-        content: "Make a badge.",
-        timestamp: 1,
-      });
+      const questionId = await manager.appendMessageAsync(makeUserMessage("Make a badge.", 1));
       const earlierFork = await fork("agent:main:subagent:earlier");
       const messageId = await manager.appendMessageAsync(message);
       expect(messageId).toBeTruthy();

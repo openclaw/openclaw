@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it } from "vitest";
+import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import {
   readSqliteDatabasePendingScopedWriteToken,
   readSqliteDatabaseScopedWriteToken,
@@ -77,14 +78,9 @@ function appendCommand(
           input: {
             scope: f.scope,
             cwd: "/synthetic",
-            messageJson: JSON.stringify({
-              role: "toolResult",
-              toolCallId: "read-call",
-              toolName: "read",
-              content: [{ type: "text", text: "Synthetic result" }],
-              isError: false,
-              timestamp: now,
-            }),
+            messageJson: JSON.stringify(
+              makeTextToolResult("read-call", "read", "Synthetic result", false, now),
+            ),
           },
         };
   return {

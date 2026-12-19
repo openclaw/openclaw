@@ -2,6 +2,7 @@ import fs from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { withTestTimeout } from "../../../test/helpers/promise.js";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
   loadSessionEntryReadOnly,
   loadTranscriptEventsSync,
@@ -107,11 +108,9 @@ it.for([
         lifecycleRevision: "foreground-lifecycle",
         activeWriterRunId: "foreground-writer",
       });
-      const firstEntryId = SessionManager.open(target, state.workspaceDir).appendMessage({
-        role: "user",
-        content: "Preserve this conversation.",
-        timestamp: 1,
-      });
+      const firstEntryId = SessionManager.open(target, state.workspaceDir).appendMessage(
+        makeUserMessage("Preserve this conversation.", 1),
+      );
       const entryBefore = structuredClone(loadSessionEntryReadOnly(target));
       const transcriptBefore = loadTranscriptEventsSync(target);
       const entered = createDeferredCore();

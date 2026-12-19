@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { attachInternalToolExecutionPreparer } from "../../packages/agent-core/src/internal-hooks.js";
 import { runWithAgentToolExecutionContext } from "../../packages/agent-core/src/tool-execution-context.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { makeUserMessage } from "../../test/helpers/user-message.js";
 import { clearRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveDefaultSessionStorePath } from "../config/sessions/paths.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
@@ -711,11 +712,9 @@ describe("Code Mode subscribed bridge lifecycle", () => {
         await call("second");
         finishFirst.resolve();
         await first;
-        const nextAnchor = await manager.appendMessageAsync({
-          role: "user",
-          content: "Read the next record",
-          timestamp: 2,
-        });
+        const nextAnchor = await manager.appendMessageAsync(
+          makeUserMessage("Read the next record", 2),
+        );
         await call("third");
         const activity = (await harness.readNestedActivities())
           .map(({ details }) => ({

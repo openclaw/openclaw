@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { createExactAssistantMessage } from "../../config/sessions/transcript-message.test-support.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { rewriteTranscriptEntriesInSessionManager } from "./transcript-rewrite.js";
@@ -82,11 +83,7 @@ it("preserves labels targeting asynchronously replayed model and thinking entrie
 
 it("remaps both placement references while retaining the original marker bytes", async () => {
   const manager = SessionManager.inMemory();
-  const first = await manager.appendMessageAsync({
-    role: "user",
-    content: "original",
-    timestamp: 1,
-  });
+  const first = await manager.appendMessageAsync(makeUserMessage("original", 1));
   const pending = {
     ...createExactAssistantMessage({
       text: "background",

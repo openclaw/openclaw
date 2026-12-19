@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import type { SessionActor } from "./session-actor-contract.js";
 import { memorySessionActorRegistry } from "./session-actor-memory-registry.js";
@@ -152,11 +153,9 @@ it("matches prepared summaries and pending receipts only to their selected stora
       runWithSessionActorStorage({ actor: actors[index]!, agentId, path, authority }, run);
     const original = await bind(0, () => SessionManager.openAsync(target));
     const alternate = await bind(1, () => SessionManager.openAsync(target));
-    const first = (await original.appendMessageAsync({
-      role: "user",
-      content: "Synthetic retained message",
-      timestamp: 1,
-    }))!;
+    const first = (await original.appendMessageAsync(
+      makeUserMessage("Synthetic retained message", 1),
+    ))!;
     const source = original[messageAnchors.sessionManagerReadMessageAnchor](first)!;
     const before = await withSessionManagerWrite(original, () =>
       captureSessionModelContextView(original),
@@ -172,11 +171,7 @@ it("matches prepared summaries and pending receipts only to their selected stora
     await original.appendCompactionAsync("summary", first, 100, undefined, false, {
       itemId: "fixture-checkpoint",
     });
-    await alternate.appendMessageAsync({
-      role: "user",
-      content: "Independent synthetic message",
-      timestamp: 2,
-    });
+    await alternate.appendMessageAsync(makeUserMessage("Independent synthetic message", 2));
     await alternate.reloadPersistedTranscriptAsync();
     await expect(resolveIdleCompactionAppend(pending, original)).resolves.toMatchObject({
       type: "compaction",

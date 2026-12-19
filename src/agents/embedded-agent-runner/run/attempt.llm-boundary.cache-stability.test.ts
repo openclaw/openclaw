@@ -10,6 +10,7 @@ import {
 import { createOpenAIResponsesTransportStreamFn } from "../../../../packages/ai/src/transports/openai-responses-client.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { cleanupTempDirs } from "../../../../test/helpers/temp-dir.js";
+import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -111,14 +112,7 @@ function toolRound(round: number, api: "openai-completions" | "openai-responses"
       content: [{ type: "toolCall", id, name: "read", arguments: {} }],
       timestamp: TS + round,
     },
-    {
-      role: "toolResult",
-      toolCallId: id,
-      toolName: "read",
-      content: [{ type: "text", text: `result ${round}` }],
-      isError: false,
-      timestamp: TS + round,
-    },
+    makeTextToolResult(id, "read", `result ${round}`, false, TS + round),
   ];
 }
 async function capture(
@@ -490,16 +484,7 @@ describe("prompt-cache boundary regressions", () => {
           user("First question"),
           failed,
           ...(contentKind === "completed-tool"
-            ? [
-                {
-                  role: "toolResult" as const,
-                  toolCallId: "call_fixture",
-                  toolName: "read",
-                  content: [{ type: "text" as const, text: "Read result" }],
-                  isError: false,
-                  timestamp: TS + 1,
-                },
-              ]
+            ? [makeTextToolResult("call_fixture", "read", "Read result", false, TS + 1)]
             : []),
           {
             ...answer,

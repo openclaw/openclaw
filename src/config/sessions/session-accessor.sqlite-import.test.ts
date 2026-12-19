@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { createTranscriptEventReader } from "../../infra/session-sqlite-migration-readers.js";
 import { captureSqliteDatabaseDescriptorCustodyLocations } from "../../infra/sqlite-database-admission.js";
@@ -451,11 +452,7 @@ it.each(["implicit", "root", "opaque"])(
       expect(manager.buildSessionContext().messages.map((entry) => entry.role)).toEqual(
         leafControl ? ["assistant", "user", "assistant"] : ["user"],
       );
-      const nextId = manager.appendMessage({
-        role: "user",
-        content: "continued",
-        timestamp: Date.now(),
-      });
+      const nextId = manager.appendMessage(makeUserMessage("continued", Date.now()));
       const continued = loadTranscriptEventsSync(transcript);
       expect(continued.slice(0, persisted.length)).toEqual(persisted);
       expect(continued.at(-1)).toMatchObject({

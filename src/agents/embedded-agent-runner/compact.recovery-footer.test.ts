@@ -1,5 +1,6 @@
 import type { Model } from "@openclaw/llm-core";
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -51,11 +52,9 @@ it.each([
     ["read", "sessions_search", "sessions_history"].map(createStubTool) as never,
   );
   for (let turn = 0; turn < 4; turn++) {
-    await manager.appendMessageAsync({
-      role: "user",
-      content: `Document ${turn}. ${"older context ".repeat(200)}`,
-      timestamp: turn * 2 + 1,
-    });
+    await manager.appendMessageAsync(
+      makeUserMessage(`Document ${turn}. ${"older context ".repeat(200)}`, turn * 2 + 1),
+    );
     await manager.appendMessageAsync(createAssistant(model, "ACK"));
   }
   const settingsManager = SettingsManager.inMemory({

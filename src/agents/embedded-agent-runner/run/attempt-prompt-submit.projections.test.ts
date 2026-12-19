@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildOpenAIResponsesParams } from "../../../../packages/ai/src/transports/openai-responses-params-internal.js";
 import { createSolidPngBuffer } from "../../../../test/helpers/image-fixtures.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { makeUserMessage } from "../../../../test/helpers/user-message.js";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
 import { loadSessionEntryForAdmission } from "../../../config/sessions/session-accessor.sqlite-entry-admission.js";
@@ -694,11 +695,7 @@ describe("durable model prompt projection at provider dispatch", () => {
       await manager.appendMessageAsync(
         createAssistant(testModel, [{ type: "text", text: "old answer" }]),
       );
-      const retained = await manager.appendMessageAsync({
-        role: "user",
-        content: "retained turn",
-        timestamp: 2,
-      });
+      const retained = await manager.appendMessageAsync(makeUserMessage("retained turn", 2));
       await manager.appendCompactionAsync(
         "Earlier turn was summarized.",
         expectDefined(retained, "retained user entry"),

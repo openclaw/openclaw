@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import * as nativeAnchor from "../../config/sessions/session-accessor.sqlite-transcript-admitted-read.js";
 import * as transcriptAnchor from "../../config/sessions/session-transcript-anchor-read.js";
@@ -80,11 +81,9 @@ it("hands hooks an append receipt without rereading it and refuses a revoked wri
     };
     await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
     const manager = await SessionManager.openAsync(target);
-    const appended = await manager.appendMessageWithTranscriptAnchorAsync({
-      role: "user",
-      content: "completed turn",
-      timestamp: 1,
-    });
+    const appended = await manager.appendMessageWithTranscriptAnchorAsync(
+      makeUserMessage("completed turn", 1),
+    );
     const anchor = manager[sessionManagerReadMessageAnchor](appended.entryId);
     expect(anchor).toEqual(appended.anchor);
     const params = {

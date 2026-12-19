@@ -13,6 +13,7 @@ import { createAssistantOutput } from "../../../../packages/ai/src/transports/as
 import { convertResponsesMessages } from "../../../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
+import { makeUserMessage } from "../../../../test/helpers/user-message.js";
 import { freezeTranscriptSnapshot } from "../../../config/sessions/transcript-snapshot.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import { boundContextEngineAssembly } from "../../../context-engine/bounded-context.js";
@@ -434,11 +435,11 @@ it.each([
     const fixture = createFixture();
     mocks.readEntry.mockResolvedValue(undefined);
     const previous = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
-    fixture.messages.splice(0, fixture.messages.length, {
-      role: "user",
-      content: "GOAL: ship the handoff",
-      timestamp: 1,
-    });
+    fixture.messages.splice(
+      0,
+      fixture.messages.length,
+      makeUserMessage("GOAL: ship the handoff", 1),
+    );
     for (let turn = 0; turn < turns; turn++) {
       const assistant = createAssistantOutput(previous);
       assistant.content = [{ type: "text", text: `answer ${turn} ${"a".repeat(1_000)}` }];
@@ -738,14 +739,13 @@ it("reuses restored tool history fragments across turns without changing request
     assistant.stopReason = "toolUse";
     return [
       assistant,
-      {
-        role: "toolResult" as const,
-        toolCallId: `call_${turn}`,
-        toolName: "lookup",
-        content: [{ type: "text" as const, text: `Result ${turn}: ` + "café 🦞\n".repeat(4096) }],
-        isError: false,
-        timestamp: turn,
-      },
+      makeTextToolResult(
+        `call_${turn}`,
+        "lookup",
+        `Result ${turn}: ` + "café 🦞\n".repeat(4096),
+        false,
+        turn,
+      ),
     ];
   };
   for (let turn = 0; turn < 99; turn++) {
@@ -1071,14 +1071,7 @@ it.each([
       { role: "user", content: "Summary of earlier turns" } as AgentMessage,
       { role: "user", content: "Recalled focus", timestamp: Number.NaN },
       call,
-      {
-        role: "toolResult" as const,
-        toolCallId: "call_1",
-        toolName: "exec",
-        content: [{ type: "text" as const, text: "x".repeat(2048) }],
-        isError: false,
-        timestamp: 3,
-      },
+      makeTextToolResult("call_1", "exec", "x".repeat(2048), false, 3),
     ];
     Object.assign(fixture.input.attempt, {
       operation: "settled-tool-finalization",
@@ -1176,11 +1169,7 @@ it.each([true, false])("retains the active turn only on an engine retry (%s)", c
 
 it("keeps earlier history that fits beside the projected read on a compaction retry", async () => {
   const { input, agent, messages, assertActive } = retryFixture();
-  const earlier = {
-    role: "user" as const,
-    content: "Earlier decision. ".repeat(120),
-    timestamp: 0,
-  };
+  const earlier = makeUserMessage("Earlier decision. ".repeat(120), 0);
   const task = { ...earlier, content: "Read the file.", idempotencyKey: "turn", timestamp: 1 };
   const [call, raw] = completedRead("read", "raw ".repeat(5_500));
   const digest = makeTextToolResult("read", "read", "folded result", false, 2);

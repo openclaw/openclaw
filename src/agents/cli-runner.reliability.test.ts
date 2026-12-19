@@ -5,6 +5,7 @@ import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { makeUserMessage } from "../../test/helpers/user-message.js";
 import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import { SILENT_REPLY_TOKEN } from "../auto-reply/tokens.js";
 import {
@@ -514,11 +515,7 @@ describe("runCliAgent reliability", () => {
         context.effectiveAuthProfileId = "another-account";
       }
       const sessionManager = SessionManager.inMemory();
-      await sessionManager.appendMessageAsync({
-        role: "user",
-        content: "Remember PELICAN",
-        timestamp: 1,
-      });
+      await sessionManager.appendMessageAsync(makeUserMessage("Remember PELICAN", 1));
       queueRuns({ exitCode: 1, stderr }, { stdout: "fresh answer" });
       const result = runPreparedCliAgent(
         withParams(context, {

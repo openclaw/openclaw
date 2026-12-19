@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   appendTranscriptEvent,
@@ -291,11 +292,7 @@ it.each(["persisted", "process-local"] as const)(
       await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
       const reason = "synthetic quarantine";
       if (kind === "persisted") {
-        SessionManager.open(target).appendMessage({
-          role: "user",
-          content: "retained bytes",
-          timestamp: 1,
-        });
+        SessionManager.open(target).appendMessage(makeUserMessage("retained bytes", 1));
         await closeOpenClawAgentDatabaseByPathAsync(target.storePath);
         seedOpenClawDatabaseQuarantine({
           env: state.env,

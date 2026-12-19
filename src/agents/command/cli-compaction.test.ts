@@ -4,6 +4,7 @@ import path from "node:path";
 import { CURRENT_SESSION_VERSION } from "openclaw/plugin-sdk/agent-sessions";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -865,14 +866,7 @@ describe("runCliTurnCompactionLifecycle", () => {
       },
     ]);
     const userId = manager.appendMessage({ role: "user", content: "kept question", timestamp: 1 });
-    manager.appendMessage({
-      role: "toolResult",
-      toolCallId: "call-1",
-      toolName: "bash",
-      content: [{ type: "text", text: "x".repeat(20_000) }],
-      isError: false,
-      timestamp: 2,
-    });
+    manager.appendMessage(makeTextToolResult("call-1", "bash", "x".repeat(20_000), false, 2));
     manager.appendMessage(
       makeAssistantMessageFixture({
         provider: "test-provider",

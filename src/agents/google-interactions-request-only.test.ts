@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { buildGoogleInteractionsParams } from "../../packages/ai/src/providers/google-interactions-request.js";
 import { transformMessages } from "../../packages/ai/src/transcript-transform.js";
 import { createAssistantOutput } from "../../packages/ai/src/transports/assistant-output.js";
+import { makeUserMessage } from "../../test/helpers/user-message.js";
 import { sanitizeCompactionReplayMessages } from "./compaction-replay.js";
 import { sanitizeSessionMessagesImages } from "./embedded-agent-helpers/images.js";
 import {
@@ -187,11 +188,7 @@ describe("Google Interactions request-only eligibility", () => {
           timestamp: 2000,
         },
       ];
-      const currentUser: AgentMessage = {
-        role: "user",
-        content: "Current question.",
-        timestamp: 4000,
-      };
+      const currentUser: AgentMessage = makeUserMessage("Current question.", 4000);
       const currentContext = expectDefined(
         buildRuntimeContextCustomMessage("Current runtime context."),
         "context",

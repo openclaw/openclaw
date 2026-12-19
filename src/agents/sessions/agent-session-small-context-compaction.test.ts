@@ -190,11 +190,7 @@ describe("AgentSession small-context compaction", () => {
       contextTokenBudget: model.contextWindow,
     });
     const sessionManager = SessionManager.inMemory();
-    sessionManager.appendMessage({
-      role: "user",
-      content: "Earlier project context. ".repeat(60),
-      timestamp: 1,
-    });
+    sessionManager.appendMessage(makeUserMessage("Earlier project context. ".repeat(60), 1));
     sessionManager.appendMessage(
       createAssistant(model, [{ type: "text", text: "Earlier answer. ".repeat(80) }]),
     );

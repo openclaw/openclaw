@@ -3,6 +3,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { registerGeneratedMediaTaskActivity } from "../../agents/media-generation-activity.js";
 import { persistAcpDispatchTranscript } from "../../auto-reply/reply/dispatch-acp-transcript.runtime.js";
 import {
@@ -1636,11 +1637,7 @@ describe("CLI attempt execution", () => {
     const transcript = transcriptFixture("agent:main:direct:cli-recorder-owned-user");
     await transcript.seed();
     await appendTranscriptMessage(transcript.target, {
-      message: {
-        role: "user",
-        content: "canonical current ask",
-        timestamp: Date.now(),
-      },
+      message: makeUserMessage("canonical current ask", Date.now()),
       cwd: tmpDir,
     });
 
@@ -1648,11 +1645,7 @@ describe("CLI attempt execution", () => {
       body: "canonical current ask",
       result: makeCliResult("hello from cli"),
       sessionStore: transcript.sessionStore,
-      userMessage: {
-        role: "user",
-        content: "duplicate custom ask",
-        timestamp: Date.now(),
-      },
+      userMessage: makeUserMessage("duplicate custom ask", Date.now()),
       skipUserTurn: true,
     });
 

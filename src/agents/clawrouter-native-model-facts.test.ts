@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { makeTextToolResult } from "../../test/helpers/text-tool-result.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { streamSimple } from "../llm/stream.js";
 import type { Model } from "../llm/types.js";
@@ -347,14 +348,7 @@ it("uses Vercel's granted native Messages SDK route for catalog, replay and stre
         stopReason: "toolUse",
         timestamp: 2,
       },
-      {
-        role: "toolResult",
-        toolCallId: "call_previous|fc_one",
-        toolName: "lookup",
-        content: [{ type: "text", text: "synthetic record" }],
-        isError: false,
-        timestamp: 3,
-      },
+      makeTextToolResult("call_previous|fc_one", "lookup", "synthetic record", false, 3),
     ];
     const replay = await sanitizeSessionHistory({
       provider: "clawrouter",
@@ -563,14 +557,9 @@ it("replays prior-provider tool history with the same strict9 IDs as native Mist
         stopReason: "toolUse",
         timestamp: 2,
       },
-      ...callIds.map((toolCallId, index): AgentMessage => ({
-        role: "toolResult",
-        toolCallId,
-        toolName: "lookup",
-        content: [{ type: "text", text: `record ${index}` }],
-        isError: false,
-        timestamp: 3 + index,
-      })),
+      ...callIds.map((toolCallId, index): AgentMessage =>
+        makeTextToolResult(toolCallId, "lookup", `record ${index}`, false, 3 + index),
+      ),
     ];
     for (const [providerId, plugin] of [
       ["clawrouter", router],

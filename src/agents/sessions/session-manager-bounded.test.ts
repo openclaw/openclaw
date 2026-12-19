@@ -770,11 +770,7 @@ it.each([
     content: temporaryContent === "temporary" ? "x".repeat(SYNC_REBUILD_MAX_BYTES + 1) : "retained",
     timestamp: 1,
   });
-  const removableId = manager.appendMessage({
-    role: "user",
-    content: temporaryContent,
-    timestamp: 2,
-  });
+  const removableId = manager.appendMessage(makeUserMessage(temporaryContent, 2));
   await reconcile(scope);
 
   expect(manager.removeTrailingEntries((entry) => entry.id === removableId)).toBe(1);

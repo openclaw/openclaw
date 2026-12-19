@@ -5,6 +5,7 @@ import type { Context, Model } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
 import { bindQueuedMessageRefresh } from "../../auto-reply/reply/queued-message-refresh.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
@@ -242,11 +243,7 @@ it.each([false, true])(
       customTools: [
         refreshTool("Refresh current permissions", async () => {
           if (newUser) {
-            session.agent.steer({
-              role: "user",
-              content: "Start a different task.",
-              timestamp: 2,
-            });
+            session.agent.steer(makeUserMessage("Start a different task.", 2));
           }
           for (const content of ["First extension context", "Second extension context"]) {
             await session.sendCustomMessage(extension(content), { deliverAs: "steer" });

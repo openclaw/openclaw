@@ -1,5 +1,6 @@
 import { PersistentResponsesTurn } from "@openclaw/ai/internal/openai";
 import { expect, it } from "vitest";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
 import { normalizeResolvedModel } from "../embedded-agent-runner/model.provider-hooks.js";
 import {
@@ -49,11 +50,7 @@ it.each([
     const sessionManager = SessionManager.inMemory();
     for (const [index, turn] of ["old", "latest"].entries()) {
       const timestamp = index * 2 + 1;
-      await sessionManager.appendMessageAsync({
-        role: "user",
-        content: `${turn} prompt`,
-        timestamp,
-      });
+      await sessionManager.appendMessageAsync(makeUserMessage(`${turn} prompt`, timestamp));
       await sessionManager.appendMessageAsync({
         ...createAssistant(model, `${turn} answer`),
         timestamp: timestamp + 1,
@@ -102,20 +99,12 @@ it.each([true, false, undefined])(
   "applies signed thinking retention %s on session restore and compaction",
   async (preserveSignedThinkingBeforeCompaction) => {
     const sessionManager = SessionManager.inMemory();
-    await sessionManager.appendMessageAsync({
-      role: "user",
-      content: "Summarize this.",
-      timestamp: 1,
-    });
+    await sessionManager.appendMessageAsync(makeUserMessage("Summarize this.", 1));
     await sessionManager.appendMessageAsync({
       ...createAssistant(testModel, "Old answer"),
       timestamp: 2,
     });
-    const retained = await sessionManager.appendMessageAsync({
-      role: "user",
-      content: "Keep this turn.",
-      timestamp: 3,
-    });
+    const retained = await sessionManager.appendMessageAsync(makeUserMessage("Keep this turn.", 3));
     if (!retained) {
       throw new Error("Expected retained turn");
     }

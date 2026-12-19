@@ -1,6 +1,7 @@
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
+import { makeUserMessage } from "../../../../test/helpers/user-message.js";
 import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { resolveSourceReplyExpectation } from "../../../auto-reply/reply/source-reply-delivery-mode.js";
 import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
@@ -1076,11 +1077,7 @@ it.each([
             : [{ type: "text", text: SILENT_REPLY_TOKEN }],
     });
     const messages = [
-      {
-        role: "user" as const,
-        content: "Save the note and confirm when it is saved.",
-        timestamp: 0,
-      },
+      makeUserMessage("Save the note and confirm when it is saved.", 0),
       ...batch.messagesSnapshot,
       ...(variant === "empty" ? [] : [earlier]),
       assistant,

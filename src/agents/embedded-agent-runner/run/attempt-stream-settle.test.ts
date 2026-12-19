@@ -1,6 +1,8 @@
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
+import { makeUserMessage } from "../../../../test/helpers/user-message.js";
 import { createPluginMetadataSnapshot } from "../../../config/plugin-auto-enable.test-helpers.js";
 import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
 import { withPluginRuntimeGenerationScope } from "../../../plugins/runtime/generation-scope.js";
@@ -188,11 +190,7 @@ describe("settleEmbeddedAttemptStream liveness", () => {
         };
         await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 1 });
         const sessionManager = await SessionManager.openAsync(target, state.workspaceDir);
-        await sessionManager.appendMessageAsync({
-          role: "user",
-          content: "test prompt",
-          timestamp: 1,
-        });
+        await sessionManager.appendMessageAsync(makeUserMessage("test prompt", 1));
         const originalEntries = sessionManager.getEntries();
         const controller = new AbortController();
         const promptError = new Error("synthetic provider failure");
@@ -349,14 +347,7 @@ describe("attempt projection persistence through settlement", () => {
             "toolUse",
           ),
         );
-        const toolResult = {
-          role: "toolResult" as const,
-          toolCallId: "read-1",
-          toolName: "read",
-          content: [{ type: "text" as const, text: "x".repeat(6_000) }],
-          isError: false,
-          timestamp: 2,
-        };
+        const toolResult = makeTextToolResult("read-1", "read", "x".repeat(6_000), false, 2);
         manager.appendMessage(toolResult);
         manager.appendMessage(createAssistant(model, "read complete"));
         let previousSnapshot: ReturnType<typeof serializeCacheTtlToolResultProjections> | undefined;

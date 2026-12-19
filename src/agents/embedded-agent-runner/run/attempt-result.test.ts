@@ -2,6 +2,7 @@ import { AssistantMessageEventStream, type ToolCall } from "openclaw/plugin-sdk/
 import { Type } from "typebox";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { Agent } from "../../../plugin-sdk/agent-core.js";
 import { createHookRunner } from "../../../plugins/hooks.js";
 import { createSubscribedSessionHarness } from "../../embedded-agent-subscribe.e2e-harness.js";
@@ -527,14 +528,7 @@ describe("attempt result projection", () => {
         messagesSnapshot: [
           { role: "user", content: "finish work", timestamp: 1 } as never,
           toolAssistant,
-          {
-            role: "toolResult",
-            toolCallId: "call_1",
-            toolName: "write",
-            content: [{ type: "text", text: "ok" }],
-            isError: false,
-            timestamp: 2,
-          } as never,
+          makeTextToolResult("call_1", "write", "ok", false, 2) as never,
           supersededAssistant,
         ],
         toolMetas: [{ toolCallId: "call_1", toolName: "write", replaySafe: false } as never],

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { inspect } from "node:util";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
+import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { persistCompactionBoundaryWithSessionEntryAsync } from "../../config/sessions/session-accessor.sqlite-compaction-runtime.js";
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.types.js";
@@ -363,14 +364,8 @@ const toolCall = {
   stopReason: "toolUse",
   timestamp: 2,
 };
-const toolResult = (toolCallId: string, text: string) => ({
-  role: "toolResult",
-  toolCallId,
-  toolName: "read",
-  content: [{ type: "text", text }],
-  isError: false,
-  timestamp: 3,
-});
+const toolResult = (toolCallId: string, text: string) =>
+  makeTextToolResult(toolCallId, "read", text, false, 3);
 const answer = (text: string, timestamp: number) => ({
   role: "assistant",
   content: [{ type: "text", text }],
