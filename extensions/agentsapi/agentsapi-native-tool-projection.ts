@@ -269,6 +269,7 @@ export class AgentsApiNativeToolProjection {
     }
     const { name, args, meta, commandBearing } = tool;
     const savedItemUnavailable = canonical && !state.canonicalItem;
+    const capturedOutput = state.recoveredOutput ?? this.output.textByItem.get(id);
     const outcome: AgentsApiNativeToolOutcome = savedItemUnavailable
       ? {
           status: enclosingStatus === "cancelled" ? "cancelled" : "unknown",
@@ -279,8 +280,7 @@ export class AgentsApiNativeToolProjection {
               ? "Agents API native tool was cancelled"
               : "Agents API native tool item is unavailable in saved state",
         }
-      : agentsApiNativeToolOutcome(item, enclosingStatus);
-    const capturedOutput = state.recoveredOutput ?? this.output.textByItem.get(id);
+      : agentsApiNativeToolOutcome(item, enclosingStatus, capturedOutput);
     const output = agentsApiNativeToolOutput(item, capturedOutput);
     const details = {
       ...agentsApiNativeToolDetails(
