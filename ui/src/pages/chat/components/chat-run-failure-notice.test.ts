@@ -10,6 +10,7 @@ import { createChatPaneRunRecoveryActions } from "../chat-pane-run-recovery.ts";
 import { createHarnessUpdateSession } from "../chat-pane-session-operations.runtime.ts";
 import { projectChatSystemNotice } from "../chat-system-notice.ts";
 import { renderChatComposerNotices } from "../chat-view-notices.tsx";
+import { loadNoticeContent } from "../system-notice-kinds.ts";
 import { ChatFailedReply as ChatNotice } from "./chat-failed-reply.tsx";
 import { nativeRows } from "./chat-transcript-rows.ts";
 
@@ -728,4 +729,93 @@ it("keeps an update session incognito when the failed conversation was incognito
     model: "openai/gpt-6.2-sol",
     agentRuntime: "openclaw",
   });
+});
+
+it("preserves native manual system repair guidance and retained file names", async () => {
+  await loadNoticeContent.preload();
+  const cases = [
+    {
+      title: "OpenClaw couldn’t load one or more images",
+      guidance: "Send the missing images again.",
+      message: {
+        role: "custom",
+        customType: "openclaw.system-note",
+        display: true,
+        content: "System note: 1 image attachment could not be loaded.",
+        details: {
+          source: "prompt-image-hydration",
+          runId: "synthetic-image-run",
+          failedMediaCount: 1,
+        },
+      },
+    },
+    {
+      title: "“Inventory check” couldn’t start",
+      guidance: "OpenClaw couldn’t sign in. Check your account in Models.",
+      message: {
+        role: "assistant",
+        provider: "openclaw",
+        model: "automation-result",
+        openclawAutomation: {
+          kind: "cron",
+          jobId: "inventory",
+          runId: "synthetic-automation-run",
+        },
+        idempotencyKey: "cron-failure-alert:inventory:1",
+        content:
+          'Automation "Inventory check" could not run: no account is signed in for its model.',
+      },
+    },
+    {
+      title: "Some files were too large to save",
+      guidance:
+        "OpenClaw saved your other changes. To keep these files, open Files, select each one, and choose Download.",
+      file: "field-notes.csv",
+      message: {
+        role: "custom",
+        customType: "cloud-workspace-history-note",
+        display: true,
+        content: 'These files exceed the transfer limit.\n\n- "reports/field-notes.csv"',
+      },
+    },
+  ];
+  for (const row of cases) {
+    const [item] = projectChatSystemNotice({
+      kind: "message",
+      key: "repair",
+      message: row.message,
+    });
+    if (item?.kind !== "notice") throw new Error("Expected native repair notice");
+    drawNotice(item);
+    expect(container.textContent).toContain(row.title);
+    expect(container.textContent).toContain(row.guidance);
+    if ("file" in row) expect(container.textContent).toContain(row.file);
+  }
+});
+
+it("keeps legacy and retry-only system failures hidden", async () => {
+  await loadNoticeContent.preload();
+  const messages = [
+    {
+      role: "custom",
+      customType: "openclaw.system-note",
+      display: true,
+      content: "System note: 1 image attachment could not be loaded.",
+    },
+    {
+      role: "custom",
+      customType: "session-snooze-failed",
+      display: true,
+      details: {
+        outcome: "failed",
+      },
+      content: "The requested snooze time could not be saved.",
+    },
+  ];
+  for (const message of messages) {
+    const [item] = projectChatSystemNotice({ kind: "message", key: "unactionable", message });
+    if (item?.kind !== "notice") throw new Error("Expected projected system notice");
+    drawNotice(item);
+    expect(container.textContent).toBe("");
+  }
 });

@@ -100,6 +100,7 @@ export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
       }
       const metadata = getReplyPayloadMetadata(payload);
       if (
+        payload.isError !== true &&
         !metadata?.runFailureReply &&
         !metadata?.terminalProviderError &&
         answerDelivery !== "delivered"
@@ -134,7 +135,11 @@ export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
       (isReplyPayloadTerminalContent(payload) ||
         (kind === "final" && payload.isError === true && payload.isStatusNotice === true));
     const metadata = getReplyPayloadMetadata(payload);
-    const answer = terminal && !metadata?.runFailureReply && !metadata?.terminalProviderError;
+    const answer =
+      terminal &&
+      payload.isError !== true &&
+      !metadata?.runFailureReply &&
+      !metadata?.terminalProviderError;
     queuedTerminalDeliveries += Number(terminal);
     queuedAnswerDeliveries += Number(answer);
     const outcome = capture.promise.then((settled) => {

@@ -503,11 +503,21 @@ export function sanitizeChatHistoryMessage(
       entry.role === "custom" && entry.customType === "openclaw.project-move"
         ? readRecord(entry.details)?.projectName
         : undefined;
+    const systemNoteSource =
+      entry.role === "custom" && entry.customType === "openclaw.system-note"
+        ? readRecord(entry.details)?.source
+        : undefined;
+    const systemNoteDetails =
+      systemNoteSource === "prompt-image-hydration" ||
+      systemNoteSource === "restart-completion-refused"
+        ? { source: systemNoteSource }
+        : undefined;
     const projectedDetails =
       conflictDetails ??
       toolResultDetails?.details ??
       runFailureDetails ??
       modelChangeDetails ??
+      systemNoteDetails ??
       (typeof projectName === "string" ? { projectName } : undefined);
     if (projectedDetails) {
       entry.details = projectedDetails;

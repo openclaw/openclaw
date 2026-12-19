@@ -1,4 +1,12 @@
 import { expect, it, vi } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.js";
+import { buildReplyPayloads } from "../../../auto-reply/reply/agent-runner-payloads.js";
+import { createReplyTurnLedger } from "../../../auto-reply/reply/dispatch-from-config.turn-ledger.js";
+import { createReplyDispatcher } from "../../../auto-reply/reply/reply-dispatcher.js";
+import {
+  OutboundDeliveryError,
+  PlatformMessageNotDispatchedError,
+} from "../../../infra/outbound/deliver-types.js";
 import { resolveEmbeddedRunTerminal } from "./terminal-resolution.js";
 import {
   assistantAttempt,
@@ -70,6 +78,76 @@ it("nudges once, then returns a visible failure instead of successful JSON text"
   const failureText =
     "⚠️ The model wrote a tool call as text instead of calling the tool. No tool ran for that call. Please try again or use a model with native tool calling.";
   expect(repeated.result.payloads).toEqual([{ text: failureText, isError: true }]);
+
+  const answerText = "The command failed with exit code 2. Correct the input path before retrying.";
+  const answered = await resolveEmbeddedRunTerminal(
+    makeTextCallInput(
+      {
+        textToolCallAttempt: false,
+        lastToolError: { toolName: "exec", error: "Command exited with code 2" },
+      },
+      answerText,
+    ),
+  );
+  expectComplete(answered);
+  expect(answered.result.meta.error).toBeUndefined();
+
+  for (const [result, isAnswer] of [
+    [repeated.result, false],
+    [answered.result, true],
+  ] as const) {
+    const { replyPayloads } = await buildReplyPayloads({
+      payloads: result.payloads ?? [],
+      blockStreamingEnabled: false,
+      blockReplyPipeline: null,
+      replyToMode: "off",
+    });
+    expect(replyPayloads).toHaveLength(1);
+    expect(replyPayloads[0]).toMatchObject(
+      isAnswer ? { text: answerText } : { text: failureText, isError: true },
+    );
+    expect(replyPayloads[0]?.isError === true).toBe(!isAnswer);
+    for (const outcome of ["delivered", "pending", "ambiguous", "recovery-owned"] as const) {
+      const release = createDeferred();
+      const deliver = vi.fn(async () => {
+        await release.promise;
+        if (outcome === "recovery-owned") {
+          const error = new OutboundDeliveryError("retained for recovery", {
+            cause: new PlatformMessageNotDispatchedError("offline", {
+              cause: new Error("offline"),
+            }),
+          });
+          error.queueCustody = "held";
+          throw error;
+        }
+        return outcome === "pending"
+          ? { visibleReplySent: false, suppression: { reason: "adapter_returned_no_identity" } }
+          : outcome === "ambiguous"
+            ? { visibleReplySent: true, ambiguous: true }
+            : undefined;
+      });
+      const dispatcher = createReplyDispatcher({ deliver });
+      const ledger = createReplyTurnLedger(dispatcher);
+      try {
+        expect(ledger.sendQueued("final", replyPayloads[0]!).queued).toBe(true);
+        expect(ledger.resolveTerminalDelivery()).toBe("pending");
+        expect
+          .soft(ledger.resolveTerminalDelivery("answer"))
+          .toBe(isAnswer ? "pending" : "missing");
+        release.resolve();
+        expect(await ledger.settleQueued()).toBe("settled");
+        expect(deliver).toHaveBeenCalledOnce();
+        const delivery = outcome === "delivered" ? "delivered" : "pending";
+        expect(ledger.resolveTerminalDelivery()).toBe(delivery);
+        expect.soft(ledger.resolveTerminalDelivery("answer")).toBe(isAnswer ? delivery : "missing");
+        expect(ledger.canAttemptFallback()).toBe(false);
+      } finally {
+        release.resolve();
+        dispatcher.markComplete();
+        await dispatcher.waitForIdle();
+      }
+    }
+  }
 });
 
 it.each([true, false])(

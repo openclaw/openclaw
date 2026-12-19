@@ -1110,3 +1110,23 @@ it("retains safe failure guidance alongside partial output", () => {
   expect(projected).not.toHaveProperty("errorBody");
   expect(projectChatDisplayMessage(projected)).toEqual(projected);
 });
+
+it.each(["prompt-image-hydration", "restart-completion-refused"])(
+  "preserves only native manual-notice source tags (%s)",
+  (source) => {
+    const message = {
+      role: "custom",
+      customType: "openclaw.system-note",
+      display: true,
+      content: "A manual repair is needed.",
+      details: { source, runId: "PRIVATE_RUN", diagnostic: "PRIVATE_DETAIL" },
+    };
+    expect(projectStable([message])).toEqual([{ ...message, details: { source } }]);
+    expect(
+      projectStable([{ ...message, details: { ...message.details, source: "unknown" } }])[0],
+    ).not.toHaveProperty("details");
+    expect(projectStable([{ ...message, customType: "other-note" }])[0]).not.toHaveProperty(
+      "details",
+    );
+  },
+);

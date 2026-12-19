@@ -9,8 +9,8 @@ registerChatNoticeContentEnglish();
 
 type Notice = Omit<Extract<ChatItem, { kind: "notice" }>, "kind" | "key" | "timestamp">;
 
-function failure(text: string, description: string): Notice {
-  return { failure: true, text, description };
+function failure(text: string, description: string, manualRecovery?: true): Notice {
+  return { failure: true, text, description, ...(manualRecovery ? { manualRecovery } : {}) };
 }
 
 export function automationAlert(text: string, jobId?: unknown): Notice {
@@ -32,6 +32,7 @@ export function automationAlert(text: string, jobId?: unknown): Notice {
     return failure(
       t("chat.systemNotice.automationIncomplete", { name }),
       t("chat.systemNotice.incomplete"),
+      true,
     );
   }
   if (outcome.startsWith("was auto-disabled") || outcome.startsWith("is paused because")) {
@@ -42,6 +43,7 @@ export function automationAlert(text: string, jobId?: unknown): Notice {
           ? "chat.systemNotice.fixSchedule"
           : "chat.systemNotice.restoreChat",
       ),
+      true,
     );
   }
   if (
@@ -51,6 +53,7 @@ export function automationAlert(text: string, jobId?: unknown): Notice {
     return failure(
       t("chat.systemNotice.deliveryFailed", { name }),
       t("chat.systemNotice.noDelivery"),
+      true,
     );
   }
   if (outcome.startsWith("did not start:")) {
@@ -73,6 +76,7 @@ export function automationAlert(text: string, jobId?: unknown): Notice {
             : "chat.systemNotice.automationFailed",
         );
   const guidance = new Set<string>();
+  let manualRecovery = signIn;
   if (signIn) {
     guidance.add(t("chat.systemNotice.modelSignIn"));
   }
@@ -86,15 +90,22 @@ export function automationAlert(text: string, jobId?: unknown): Notice {
       line.includes("needs a new login")
     ) {
       guidance.add(t("chat.systemNotice.modelSignIn"));
+      manualRecovery = true;
     } else if (line.startsWith("OpenClaw couldn't confirm whether a message")) {
       guidance.add(t("chat.systemNotice.checkDelivery"));
+      manualRecovery = true;
     } else if (line.startsWith("This run sent a message")) {
       guidance.add(t("chat.systemNotice.alreadyDelivered"));
+      manualRecovery = true;
     } else if (line && !/\bGateway\b|\bopenclaw |\/login |\bAPI key\b/u.test(line)) {
       guidance.add(line);
     }
   }
-  return failure(title, [...guidance].join(" ") || t("chat.systemNotice.reviewAutomation"));
+  return failure(
+    title,
+    [...guidance].join(" ") || t("chat.systemNotice.reviewAutomation"),
+    manualRecovery || undefined,
+  );
 }
 
 function skippedFileNames(text: string) {
@@ -124,7 +135,7 @@ export function customNotice(raw: Record<string, unknown>, text: string, key: un
     case "cloud-workspace-history-note":
       if (text.startsWith("These files exceed ")) {
         return {
-          ...failure(t("chat.systemNotice.files"), t("chat.systemNotice.download")),
+          ...failure(t("chat.systemNotice.files"), t("chat.systemNotice.download"), true),
           files: skippedFileNames(text),
         };
       }
@@ -158,13 +169,21 @@ export function customNotice(raw: Record<string, unknown>, text: string, key: un
         details?.source === "prompt-image-hydration" ||
         /^System note: \d+ image attachments? could not be loaded/u.test(text)
       ) {
-        return failure(t("chat.systemNotice.images"), t("chat.systemNotice.resendImages"));
+        return failure(
+          t("chat.systemNotice.images"),
+          t("chat.systemNotice.resendImages"),
+          details?.source === "prompt-image-hydration" ? true : undefined,
+        );
       }
       if (
         (typeof key === "string" && key.startsWith("codex-undelivered:")) ||
         text.startsWith("A Codex subagent finished with status ")
       ) {
-        return failure(t("chat.systemNotice.helperResult"), t("chat.systemNotice.openHelper"));
+        return failure(
+          t("chat.systemNotice.helperResult"),
+          t("chat.systemNotice.openHelper"),
+          typeof key === "string" && key.startsWith("codex-undelivered:") ? true : undefined,
+        );
       }
       if (
         details?.source === "restart-completion-refused" ||
@@ -177,6 +196,9 @@ export function customNotice(raw: Record<string, unknown>, text: string, key: un
               ? "chat.systemNotice.requestAgain"
               : "chat.systemNotice.restoreAccess",
           ),
+          details?.source === "restart-completion-refused" && !text.includes("sign-in")
+            ? true
+            : undefined,
         );
       }
       if (text.startsWith("System note: model ") && text.includes("reverted to ")) {
