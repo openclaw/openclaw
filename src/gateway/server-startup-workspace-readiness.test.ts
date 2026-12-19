@@ -24,7 +24,6 @@ import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.j
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { getFreePort } from "../test-utils/ports.js";
 import { gatewayKernelLogs } from "./server-kernel.js";
-// Exercise the lifecycle owner; the minimal boot smoke owns lazy-entrypoint import timing.
 import { startGatewayServerCore as startGatewayServer } from "./server-start.js";
 import { connectGatewayClient } from "./test-helpers.e2e.js";
 import { KERNEL_TEST_ENV } from "./test-helpers.env.js";
@@ -126,7 +125,6 @@ it("refuses every owned session workspace without reading its store on the main 
       workspaceDir: agent.workspace,
     });
     await writeLegacyWorkspace(sandboxWorkspaceDir, JSON.stringify({ version: 1 }));
-    // Genuine legacy copies also carry an operator-owned state-dir attestation.
     const attestation = resolveLegacyWorkspaceSourcePaths(sandboxWorkspaceDir, { env: state.env })
       .stateDirAttestationPaths[0]!;
     await fs.mkdir(path.dirname(attestation), { recursive: true });
@@ -197,11 +195,9 @@ it("refuses a secondary workspace from the supplied snapshot even after disk con
 it.for(["managed write", "file watcher"])(
   "rejects an unmigrated workspace switch before publication via %s",
   async (ingress, { signal }) => {
-    // The live candidate boundary needs the real managed reloader, not the minimal stub.
     state.envVars.OPENCLAW_TEST_MINIMAL_GATEWAY = undefined;
     state.applyEnv();
     const oldWorkspace = state.workspaceDir;
-    // A long path must not crowd repair guidance out of the RPC error preview.
     const nextWorkspace = state.path("retained", "workspace-".repeat(10));
     const reloadError = vi.spyOn(gatewayKernelLogs.logReload, "error");
     const cfg: OpenClawConfig = {
@@ -215,7 +211,6 @@ it.for(["managed write", "file watcher"])(
     await fs.writeFile(personaPath, persona);
     const port = await getFreePort();
     const startReady = async () => {
-      // Startup settles before recovery; observe the owner's readiness event.
       const ready = createDeferred();
       const info = gatewayKernelLogs.log.info.bind(gatewayKernelLogs.log);
       using readyLog = vi.spyOn(gatewayKernelLogs.log, "info");
@@ -271,7 +266,6 @@ it.for(["managed write", "file watcher"])(
     await close();
     await migrate(nextConfig);
     await expect(fs.stat(sourcePath)).rejects.toHaveProperty("code", "ENOENT");
-    // Restart with last-good config, then retry the same live change after Doctor.
     await state.writeConfig(cfg);
     server = await startReady();
     reloadError.mockClear();

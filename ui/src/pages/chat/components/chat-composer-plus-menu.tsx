@@ -104,7 +104,6 @@ function PlusMenuSurface(props: { menu: ChatComposerPlusMenuProps }) {
     }
     return props.menu.capabilityMenu ? current : "root";
   });
-  // Native opening validates a row before the controlled open prop settles.
   const loadingItems = (): MenuEntry[] => [
     { id: "plus-menu-loading", label: t("common.loading"), disabled: true },
   ];

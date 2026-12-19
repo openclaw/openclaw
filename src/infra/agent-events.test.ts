@@ -399,7 +399,6 @@ test("keeps hidden routing private while preserving lifecycle persistence identi
   for (const key of ["lifecycleGeneration", ...Object.keys(privateRouting)]) {
     expect(Object.keys(event)).not.toContain(key);
   }
-  // Fixed metadata must not allocate an intermediate descriptor collection per delta.
   expect(
     collectDescriptors.mock.calls.filter(([target]) => received.some((entry) => entry === target)),
   ).toHaveLength(0);
@@ -622,7 +621,6 @@ test("captures runtime delivery before listeners and independently for nested em
 test("skips a removed registration while its replacement starts with the next event", () => {
   const seen: number[] = [];
   const listener = (event: AgentEventPayload) => seen.push(event.seq);
-  // Keep the bucket alive when the original registration is removed.
   onAgentEventForRun("run", () => {});
   const remove = onAgentEventForRun("run", listener);
   onAgentRuntimeEvent(
@@ -690,7 +688,6 @@ describe("agent event routing after cancellation", () => {
             }
           }),
         );
-        // Cancellation publishes in another scope sharing the same registration.
         await withGeneration(generation, async () => {
           expect(emit({ phase, aborted: true, stopReason: "aborted" })).toBe(true);
         });
@@ -798,7 +795,6 @@ describe("agent event routing after cancellation", () => {
         projectSessionMessages: messages,
         projectSessionLifecycle: false,
       });
-      // Registration follows admission; compaction can rebind before the first event.
       await Promise.resolve();
       registerRun(runId, { sessionId: "compacted-session" });
       const lifecycle = createAgentCommandLifecycle({
@@ -875,7 +871,6 @@ describe("agent event routing after cancellation", () => {
         });
         expect(emit()).toBe(true);
       });
-      // The old execution cannot stamp an event with its replacement's live identity.
       expect(emit()).toBe(false);
       clearRun("shared");
     });
@@ -891,7 +886,6 @@ describe("agent event routing after cancellation", () => {
 
   it("extends a retained v2026.9.4 scope without replacing its execution owner", async () => {
     const lifecycleGeneration = readGeneration();
-    // Released updaters can retain this exact shape while loading current runtime aliases.
     const storage = resolveGlobalSingleton(
       Symbol.for("openclaw.agentEvents.executionContext"),
       () =>

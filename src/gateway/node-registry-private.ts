@@ -8,6 +8,7 @@ import {
   isPrivateNodeInvokeCommand,
   NODE_WORKER_ENVIRONMENT_STOP_COMMAND,
   NODE_WORKER_PRIVATE_COMMANDS,
+  NODE_WORKER_SANDBOX_EXEC_COMMAND,
   NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
   NODE_WORKER_SUPERVISOR_STATUS_COMMAND,
   NODE_WORKER_WORKSPACE_PREPARE_COMMAND,
@@ -22,6 +23,7 @@ import {
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import { sameWorkerProtocolFeatures } from "../worker/worker-build-identity.js";
 import { NODE_WORKSPACE_GIT_INSPECTION_COMMAND } from "../worker/workspace-git-policy.js";
+import { openOwnedGatewayNodeDuplex } from "./node-duplex-invoke.js";
 import { prepareNodeInvokeRequest, serializeNodeEvent } from "./node-invoke-request.js";
 import type { NodeInvokeParams, NodeInvokeResult } from "./node-invoke.types.js";
 import type { NodePairingLeaseResolution } from "./node-registry-pairing.js";
@@ -57,6 +59,21 @@ export type {
 
 type PairingBoundNodeSession = NodeRunnerRegistrySession & { pairingIdentity: string };
 type NodeWorkerPrivateCommand = (typeof NODE_WORKER_PRIVATE_COMMANDS)[number];
+type NodeWorkerPrivateInvoke = {
+  node: NodeWorkerSupervisorNodeProof;
+  command: NodeWorkerPrivateCommand;
+  params?: unknown;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  idempotencyKey?: string;
+  authorizeDispatch?: () => Promise<boolean>;
+  isDispatchAuthorized: () => boolean;
+  isCompletionAuthorized?: () => boolean;
+  onDispatchReady?: (invokeId: string) => void;
+  onProgress?: (chunk: string) => void;
+  idleTimeoutMs?: number;
+};
+export type NodeWorkerDuplexChannel = Awaited<ReturnType<typeof openOwnedGatewayNodeDuplex>>;
 
 export type NodeWorkerSupervisorTransport = {
   getCurrentNode(
@@ -65,7 +82,6 @@ export type NodeWorkerSupervisorTransport = {
   ): Promise<NodeWorkerSupervisorNodeProof | undefined>;
   listCurrentNodes(): Promise<readonly NodeWorkerSupervisorNodeProof[]>;
   hasCurrentRunner(nodeId: string): boolean;
-  /** Diagnostic connection presence, independent of session-host eligibility. */
   isConnected?(nodeId: string): boolean;
   getIssue?(nodeId: string): NodeRunnerInventoryIssue | undefined;
   getBundleStatus?(nodeId: string): NodeWorkerBundleStatusObservation | undefined;
@@ -79,19 +95,13 @@ export type NodeWorkerSupervisorTransport = {
     requiredCommands?: readonly string[],
     requireCapturedExecPolicy?: boolean,
   ): boolean;
-  invoke(params: {
-    node: NodeWorkerSupervisorNodeProof;
-    command: NodeWorkerPrivateCommand;
-    params?: unknown;
-    timeoutMs?: number;
-    signal?: AbortSignal;
-    idempotencyKey?: string;
-    authorizeDispatch?: () => Promise<boolean>;
-    isDispatchAuthorized: () => boolean;
-    /** Completed effects may retain response custody after their dispatch snapshot changes. */
-    isCompletionAuthorized?: () => boolean;
-    onDispatchReady?: (invokeId: string) => void;
-  }): Promise<NodeInvokeResult>;
+  invoke(params: NodeWorkerPrivateInvoke): Promise<NodeInvokeResult>;
+  openDuplex?(
+    params: Pick<
+      NodeWorkerPrivateInvoke,
+      "node" | "command" | "params" | "isDispatchAuthorized" | "isCompletionAuthorized"
+    > & { signal: AbortSignal; maxMessageBytes: number },
+  ): Promise<NodeWorkerDuplexChannel>;
 };
 
 type NodeRegistryPrivateContext = {
@@ -145,11 +155,8 @@ async function invokeNodeRegistryCore(
   allowPrivateCommand: boolean,
   isCompletionAuthorized?: () => boolean,
 ): Promise<NodeInvokeResult> {
-  // Snapshot source facts before pairing/readiness can yield to caller mutation.
   const turnSource = params.turnSource ? { ...params.turnSource } : undefined;
   let timeoutMs = resolveTimerTimeoutMs(params.timeoutMs, 30_000, 0);
-  // Explicit budgets include pairing and serialization; omitted budgets retain
-  // the post-dispatch default, and zero keeps long-lived invokes unbounded.
   const deadlineAtMs =
     params.deadlineAtMs ??
     (Number.isFinite(params.timeoutMs) && timeoutMs > 0
@@ -272,9 +279,6 @@ async function invokeNodeRegistryCore(
     const dispatched = await runWithSessionSourceScope(
       params.isDispatchAuthorized,
       async () => {
-        // Serialization can consume the budget or close caller-owned authority.
-        // Revalidate both before arming pending state and handing off to transport.
-        // The authority callback may publish a deadline abort.
         systemRunEvent?.source?.expectedTarget.assertCurrent?.();
         if (params.isDispatchAuthorized?.() === false) {
           return { result: closedAuthority() };
@@ -304,8 +308,6 @@ async function invokeNodeRegistryCore(
           if (timeoutMs === 0) {
             return { result: nodeInvokeError("TIMEOUT", "node invoke timed out") };
           }
-          // Keep the precise monotonic budget for Gateway timers, but satisfy the integer
-          // node-event contract without turning a sub-millisecond budget into "unbounded".
           payload.timeoutMs = Math.min(Math.ceil(timeoutMs), workTimeoutLimit);
         }
         const result = new Promise<NodeInvokeResult>((resolve, reject) => {
@@ -320,7 +322,6 @@ async function invokeNodeRegistryCore(
             progressChunks: new Map(),
             nextInputSeq: 0,
             ...(params.onProgress ? { onProgress: params.onProgress } : {}),
-            // Lifecycle cleanup retains its exact owner through reply settlement.
             ...(isCompletionAuthorized ? { isCompletionAuthorized } : {}),
           };
           const generationController = params.expectedPairingGeneration
@@ -375,7 +376,6 @@ async function invokeNodeRegistryCore(
       },
       { checkAfter: false },
     );
-    // The prepared source ends at dispatch; the pending node reply owns its lifetime.
     return await dispatched.result;
   } finally {
     source?.release();
@@ -496,6 +496,7 @@ export function registerNodeRegistryPrivateRuntime(
                 params.command === NODE_WORKER_ENVIRONMENT_STOP_COMMAND,
               preparedWorkspace: params.command === NODE_WORKER_WORKSPACE_PREPARE_COMMAND,
               capturedExecPolicy: params.command === NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
+              sandboxExec: params.command === NODE_WORKER_SANDBOX_EXEC_COMMAND,
               workspaceQuiescence:
                 params.command === NODE_WORKER_WORKSPACE_EXEC_COMMAND &&
                 isRecord(params.params) &&
@@ -541,11 +542,44 @@ export function registerNodeRegistryPrivateRuntime(
             ...(params.authorizeDispatch ? { authorizeDispatch: params.authorizeDispatch } : {}),
             isDispatchAuthorized: isProofCurrent,
             ...(params.onDispatchReady ? { onDispatchReady: params.onDispatchReady } : {}),
+            ...(params.onProgress ? { onProgress: params.onProgress } : {}),
+            ...(params.idleTimeoutMs ? { idleTimeoutMs: params.idleTimeoutMs } : {}),
           },
           true,
           isCompletionCurrent,
         );
       },
+      openDuplex: async ({ signal, maxMessageBytes, ...params }) =>
+        await openOwnedGatewayNodeDuplex({
+          params: { nodeId: params.node.nodeId, command: params.command, maxMessageBytes },
+          signal,
+          assertCurrent: () => {
+            if (!params.isDispatchAuthorized()) {
+              throw new Error("Node worker duplex authority closed. Open a new channel.");
+            }
+          },
+          sendInvokeInput: (invokeId, frame) => context.invokeStreams.sendInput(invokeId, frame),
+          invokeNode: async (_request, stream, invokeSignal) => {
+            const result = await state.workerSupervisorTransport.invoke({
+              ...params,
+              timeoutMs: 0,
+              ...(invokeSignal ? { signal: invokeSignal } : {}),
+              ...(stream
+                ? {
+                    onProgress: stream.onProgress,
+                    onDispatchReady: stream.onDispatchReady,
+                    idleTimeoutMs: stream.idleTimeoutMs,
+                  }
+                : {}),
+            });
+            if (!result.ok) {
+              throw new Error(
+                `node command failed (${result.error?.code ?? "UNAVAILABLE"}): ${result.error?.message ?? "no detail"}`,
+              );
+            }
+            return result;
+          },
+        }),
     },
   };
   NODE_REGISTRY_PRIVATE_STATES.set(nodeRegistry, state);
@@ -561,7 +595,6 @@ export function createNodeRegistryRuntime<TRegistry extends object>(create: () =
   };
 }
 
-/** Private session-host transport, retaining registry-owned pairing and connection checks. */
 export function getNodeWorkerSupervisorTransport(
   nodeRegistry: object,
 ): NodeWorkerSupervisorTransport {
@@ -575,7 +608,6 @@ export function setNodeRunnerStateChangedListener(
   requireNodeRegistryPrivateState(nodeRegistry).runnerState.setListener(listener);
 }
 
-/** Catalog readers retain prepared rows until a registry owner changes their inputs. */
 export function invalidateNodeCatalog(registry: object): void {
   requireNodeRegistryPrivateState(registry).catalogRevision++;
 }
@@ -689,7 +721,6 @@ export function forgetNodeRunnerInventory(nodeRegistry: object, connId: string):
   state.runnerState.reconcile(declaration.nodeId, true);
 }
 
-/** Capture the catalog's live metadata without reloading pairing or mutating registry state. */
 export function collectNodeCatalogRuntimeState(
   registry: object,
   connectedNodes: ReadonlyArray<

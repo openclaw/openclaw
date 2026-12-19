@@ -5,7 +5,6 @@ const DEFAULT_FILL_FIELD_TYPE = "text";
 
 const FIELD_ENTRY_KEYS = new Set(["ref", "type", "value"]);
 
-/** Normalize form field descriptors and preserve the failing entry index. */
 export function normalizeBrowserFormFields(entries: unknown[]): BrowserFormField[] {
   return entries.map((record, index) => {
     if (!isRecord(record)) {

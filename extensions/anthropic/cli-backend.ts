@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import type {
-  CliBackendExecuteContext,
+  CliBackendExecuteContextV2,
   CliBackendPlugin,
   CliBackendPreparedExecution,
 } from "openclaw/plugin-sdk/cli-backend";
@@ -62,8 +62,6 @@ const CLAUDE_CLI_DEFAULT_ARGS = [
   "ScheduleWakeup,CronCreate,CronList,Bash(run_in_background:true),Monitor",
 ] as const;
 
-// Only equivalent bare tools confer general capabilities; Glob and notebook-cell
-// edits do not. Bash is foreground-only at launch, so it never grants `process`.
 const CLAUDE_NATIVE_TOOL_CAPABILITIES: Readonly<Record<string, string>> = {
   read: "read",
   grep: "read",
@@ -77,7 +75,6 @@ const CLAUDE_NATIVE_TOOL_CAPABILITIES: Readonly<Record<string, string>> = {
 
 function projectClaudeNativeToolAuthority(nativeTools: readonly string[]): readonly string[] {
   const selected = new Set(nativeTools.map((name) => name.trim().toLowerCase()));
-  // Mapping order keeps persisted caps deterministic across native initialization events.
   return [
     ...new Set(
       Object.entries(CLAUDE_NATIVE_TOOL_CAPABILITIES)
@@ -87,16 +84,9 @@ function projectClaudeNativeToolAuthority(nativeTools: readonly string[]): reado
   ];
 }
 
-// Agent and Workflow descendants inherit the parent's tool list, so they confer no
-// capability of their own. WebSearch runs on Anthropic's servers and confers web_search,
-// which core keeps only while the turn's OpenClaw policy allows it and no OpenClaw search
-// provider is pinned; it then replaces the managed web_search. Order is canonical:
-// equivalent selections launch one argv.
 const CLAUDE_MANAGED_NATIVE_TOOLS = ["Agent", "Workflow", "WebSearch"] as const;
-// Used when the operator sets no `default` list; an explicit list (even []) replaces it.
 const CLAUDE_DEFAULT_MANAGED_NATIVE_TOOLS: readonly string[] = ["WebSearch"];
 
-/** Operator selection under `plugins.entries.anthropic.config.managedNativeTools`. */
 function resolveClaudeManagedNativeTools(
   ctx: Parameters<NonNullable<CliBackendPlugin["resolveManagedNativeTools"]>>[0],
 ): readonly string[] {
@@ -150,10 +140,6 @@ function resolveClaudeCliAuthInput(
   credential: ClaudeCliAuthCredential | undefined,
   isOAuthToken: (value: string) => boolean,
 ): ClaudeCliPreparedExecution | undefined {
-  // Forwarded OAuth here is OpenClaw-managed material (its refresh path is
-  // OpenClaw-owned). Native `claude` logins are never forwarded; the current
-  // Claude process reads its own config directory. An expired token here is
-  // therefore OpenClaw-managed state that must fail loudly.
   if (credential?.type === "oauth" && "access" in credential) {
     const expires = "expires" in credential ? credential.expires : undefined;
     if (typeof expires !== "number" || !Number.isFinite(expires) || expires <= Date.now()) {
@@ -180,9 +166,6 @@ function resolveClaudeCliAuthInput(
     });
   }
   if (credential?.type === "api_key" && "key" in credential && typeof credential.key === "string") {
-    // Claude Code rejects an OAuth token on its API-key descriptor ("Invalid API key").
-    // Older imports stored subscription tokens as api_key profiles; send them the way
-    // the Anthropic HTTP route already does, by the credential's own shape.
     return createClaudeCliAuthInput({
       envName: isOAuthToken(credential.key)
         ? "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"
@@ -211,8 +194,6 @@ export function buildAnthropicCliBackend(
         binaryName: "claude",
       },
     },
-    // Current native builds are self-contained; script distributions keep the
-    // complete inference implementation in this published package tree.
     runtimeArtifact: {
       kind: "bundled-package-tree",
       packageName: "@anthropic-ai/claude-code",
@@ -237,8 +218,6 @@ export function buildAnthropicCliBackend(
         return instructions ? `/compact ${instructions}` : "/compact";
       },
       input: "arg",
-      // Live turns send OpenClaw's prompt as Claude Code's replacement system prompt;
-      // the resumed compaction process must too, or its prefix misses their cache.
       systemPromptFileArg: "--system-prompt-file",
       createJsonlValidator: createClaudeCompactionValidator,
       validateOutput(rawOutput) {
@@ -249,18 +228,12 @@ export function buildAnthropicCliBackend(
         return validator.finish();
       },
     },
-    // Anthropic routes direct anthropic-messages calls on subscription OAuth
-    // tokens to metered extra-usage billing (or rejects them without balance);
-    // opted-in embedded runs on subscription credentials execute through this
-    // backend on plan limits instead.
     subscriptionAuthDispatch: true,
     config: {
       command: CLAUDE_CLI_COMMAND,
       args: [...CLAUDE_CLI_DEFAULT_ARGS],
       resumeArgs: [...CLAUDE_CLI_DEFAULT_ARGS, "--resume", "{sessionId}"],
       forkArg: "--fork-session",
-      // Claude Code 2.1.209+ exposes this hidden print-mode flag, and stream-json
-      // emits the matching transcript UUID on assistant records.
       resumeAtArg: "--resume-session-at",
       output: "jsonl",
       liveSession: "claude-stdio",
@@ -288,8 +261,6 @@ export function buildAnthropicCliBackend(
           }
         : undefined,
     validateExecution: assertClaudeManagedRuntimeSupported,
-    // Bare ids keep the CLI default; an explicit 1M selection must override
-    // Claude's settings.json 200K limit. The 200K choice is enforced by env below.
     resolveModelId: ({ modelId, contextWindow }) =>
       contextWindow === "1m" ? `${modelId}[1m]` : modelId,
     authEpochMode: "profile-only",
@@ -306,7 +277,7 @@ export function buildAnthropicCliBackend(
         const cliExecution =
           !isolatedCompletion && context.executionMode === "agent"
             ? {
-                async *execute(executionContext: CliBackendExecuteContext) {
+                async *executeV2(executionContext: CliBackendExecuteContextV2) {
                   const { executeClaudeCli } = await import("./cli.runtime.js");
                   executionContext.assertCurrent?.();
                   yield* executeClaudeCli(executionContext, authInput?.secretInput);
@@ -314,9 +285,6 @@ export function buildAnthropicCliBackend(
               }
             : undefined;
         const env = {
-          // Claude rebuilds the startup Git snapshot on process resume, rewriting
-          // the conversation prefix after workspace edits or commits. OpenClaw
-          // supplies workspace instructions; Git state can be read with tools.
           CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1",
           ...CLAUDE_MANAGED_INPUT_ENV,
           ...(context.toolAvailability
@@ -335,8 +303,6 @@ export function buildAnthropicCliBackend(
         };
         return {
           env,
-          // The paired side-question argv projection disables settings, memory,
-          // hooks, session persistence, and tools before process launch.
           ...(isolatedCompletion ? { isolatedCompletionEnforced: true as const } : {}),
           ...(authInput?.clearEnv ? { clearEnv: authInput.clearEnv } : {}),
           ...(authInput?.secretInput ? { secretInput: authInput.secretInput } : {}),
@@ -345,7 +311,6 @@ export function buildAnthropicCliBackend(
         };
       };
       const supportProbe = options.ensureDynamicSystemPromptSectionsSupport?.();
-      // The setup entry stays light: only API-key profiles need the shared credential classifier.
       const classifier =
         credentialContext.authCredential?.type === "api_key"
           ? import("openclaw/plugin-sdk/provider-stream-shared").then(

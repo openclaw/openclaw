@@ -1,13 +1,3 @@
-/**
- * Synthetic Tool Search and Code Mode retention through the agent runtime.
- * node --max-old-space-size=16384 --expose-gc --import ./scripts/tsx.mjs \
- *   scripts/perf/tool-search-retention.ts candidate [--snapshots] [tool-search-base.ts]
- * Save the original tool-search.ts with git show to replay it against the same fixture.
- * Use fresh isolated state, two identical baseline controls, and five serial A/B pairs.
- * Compare output hashes, post-GC old generation, owner timings, CPU, and allocation.
- * For Node 24 main-isolate allocation, sum V8 --trace-gc-nvp allocated bytes after cohort 0.
- * With --snapshots, compare cohort 0 to 8 and then release the fixed structured surfaces.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -114,7 +104,6 @@ async function runCohort(cohort: number) {
         if (snapshots && wrappedRefs.length < 32) {
           wrappedRefs.push(new WeakRef(tool));
         }
-        // This fixture registers only native agent tools.
         return await acceptResultBeforeProjection(
           await (tool as AnyAgentTool).execute(toolCallId, input, signal, onUpdate),
         );
@@ -187,7 +176,6 @@ async function runCohort(cohort: number) {
         call.content[0]?.type === "text" &&
           call.content[0].text.includes("EXTERNAL_UNTRUSTED_CONTENT"),
       );
-      // The external-content envelope carries a random marker. Hash only stable payloads.
       digest.update(JSON.stringify(call.details));
       structuredCalls++;
     }

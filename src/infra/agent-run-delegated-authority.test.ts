@@ -123,7 +123,6 @@ test.each(["release", "abort"])(
     expect(validateAgentRunDelegatedAuthority(copiedChild, worker)).toBe(true);
     expect(validateAgentRunDelegatedAuthority(worker, request)).toBe(false);
     expect(validateAgentRunDelegatedAuthority(sibling, worker)).toBe(false);
-    // Claim, reason, child/root/sibling liveness, and repeated-release result at notification time.
     const closed: Array<[string, string | undefined, boolean, boolean, boolean, boolean]> = [];
     observeClosure((authority, reason) => {
       closed.push([

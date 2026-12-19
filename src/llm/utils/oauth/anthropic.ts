@@ -38,7 +38,6 @@ function resolveCallbackHost(env: NodeJS.ProcessEnv = process.env): string {
 const SCOPES =
   "org:create_api_key user:profile user:inference user:sessions:claude_code user:mcp_servers user:file_upload";
 
-/** Max response body bytes for Anthropic OAuth token endpoint (16 MiB). */
 const OAUTH_RESPONSE_MAX_BYTES = 16 * 1024 * 1024;
 
 function formatErrorDetails(error: unknown): string {
@@ -66,7 +65,6 @@ function formatErrorDetails(error: unknown): string {
   return String(error);
 }
 
-// Only locally constructed, body-free diagnostics may reach refresh messages.
 class TokenResponseError extends Error {}
 
 function formatTokenResponseParseContext(responseBody: string): string {
@@ -175,9 +173,7 @@ async function postJson(
     let payload: unknown;
     try {
       payload = JSON.parse(responseBody);
-    } catch {
-      /* Invalid success is handled below. */
-    }
+    } catch {}
     if (!response.ok || (payload && typeof payload === "object" && "error" in payload)) {
       throw createOAuthRefreshResponseError("Anthropic token refresh", response.status, payload);
     }
@@ -234,7 +230,6 @@ async function loginAnthropic(options: OAuthLoginCallbacks): Promise<OAuthCreden
   const expectedState = generateOAuthState();
   const server = await startCallbackServer(expectedState);
 
-  // A pasted state must match; a bare code is bound to this attempt by PKCE.
   const parseAuthorizationInput = (input: string) => ({
     code: parseOAuthAuthorizationInput(input, { state: expectedState }).code,
     state: expectedState,
@@ -263,7 +258,6 @@ async function loginAnthropic(options: OAuthLoginCallbacks): Promise<OAuthCreden
     const manualPromise = options.onManualCodeInput?.().then(
       (input) => {
         server.cancelWait();
-        // An empty manual entry falls back to the prompt below.
         return input.trim() ? parseAuthorizationInput(input) : null;
       },
       (err: unknown) => {

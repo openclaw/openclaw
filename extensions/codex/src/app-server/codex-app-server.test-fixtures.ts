@@ -55,8 +55,6 @@ export function createCodexRequestRecorder() {
 export function createCronAuthorityCapabilityFixture(
   runId: string,
 ): NonNullable<EmbeddedRunAttemptParams["cronCreatorAuthorityCapability"]> {
-  // Mirror the gateway-minted capability instead of casting a partial fixture;
-  // transcript tools consume callerOrigin and future contract drift must type-fail.
   const abortController = new AbortController();
   return {
     active: true,

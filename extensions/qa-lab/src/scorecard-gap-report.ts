@@ -31,7 +31,6 @@ function assertionDeclarations(assertions: NonNullable<QaEvidenceOccurrence["ass
     .toSorted((left, right) => left.id.localeCompare(right.id));
 }
 
-/** A reporting projection only: it does not change scorecards or proof enforcement. */
 export function buildQaScorecardGapReport(params: {
   taxonomy: QaMaturityTaxonomy;
   scenarios: readonly QaSeedScenarioWithSource[];
@@ -56,7 +55,6 @@ export function buildQaScorecardGapReport(params: {
       : undefined;
   const recordedEntries: readonly QaEvidenceSummaryEntry[] = evidence.entries;
   const effectiveEntries = new Set(getEffectiveQaEvidenceEntries(evidence));
-  // Reporting owns these copies; captured evidence and declarations stay immutable.
   const entries = [...effectiveEntries].map((entry) =>
     Object.assign({}, entry, {
       coverage:
@@ -69,8 +67,6 @@ export function buildQaScorecardGapReport(params: {
 
   function attemptFacts(occurrence: QaEvidenceOccurrence) {
     const scenario = scenarios.find((item) => item.id === occurrence.parentCell?.scenarioId);
-    // Captured IDs alone do not establish that today's declaration means the
-    // same thing. Keep this comparison local to reporting, not proof enforcement.
     const declarationStatus: DeclarationStatus =
       !scenario?.assertions?.length || !occurrence.assertions?.length
         ? "unknown"
@@ -133,8 +129,6 @@ export function buildQaScorecardGapReport(params: {
     .filter((item) => item.scenario?.kind !== "instance")
     .map(attemptFacts);
   const attemptsById = new Map(attempts.map((item) => [item.occurrenceId, item]));
-  // The evaluator owns retry selection, dimensions and receipt phases. Apply
-  // completeness to those exact attempts; never assemble a pass across retries.
   const proof = evidence.profilePlan
     ? qaProfileEvidencePlan.evaluateProof(
         { ...evidence.profilePlan, taxonomyIdentity, proofRequirements: requirements },
@@ -149,8 +143,6 @@ export function buildQaScorecardGapReport(params: {
       checks.every(
         (check) => check.occurrenceId !== null && attemptsById.get(check.occurrenceId)?.complete,
       );
-    // Missing declarations produce no evaluator check. Inspect only primary
-    // claims in this requirement's retry context, including retained history.
     const attributionEntries =
       requirement.retryAcceptance === "all-recorded-attempts"
         ? recordedEntries
@@ -266,8 +258,6 @@ export function buildQaScorecardGapReport(params: {
         .map((item) => item.id),
     };
   });
-  // Active coverage rows are only a projection. Retain unrepresented legacy
-  // and historical observations without turning them into current proof claims.
   const unmatchedObservations = recordedEntries.flatMap((entry) => {
     const projectedCoverage =
       containment && "binding" in entry

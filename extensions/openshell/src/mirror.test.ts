@@ -24,7 +24,6 @@ let source: string;
 let target: string;
 let outside: string;
 beforeEach(async () => {
-  // Keep nested socket paths within macOS's 104-byte sockaddr_un.sun_path.
   fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "oc-mir-"));
   source = path.join(fixtureRoot, "src");
   target = path.join(fixtureRoot, "dst");
@@ -64,7 +63,6 @@ describe("replaceDirectoryContents", () => {
       });
     const aliases = entry.dev === protectedEntry?.dev && entry.ino === protectedEntry?.ino;
 
-    // Neither direction may transport a physical alias, including an absent host entry.
     await stageDirectoryContents({
       sourceDir: source,
       targetDir: outside,
@@ -88,7 +86,6 @@ describe("replaceDirectoryContents", () => {
     }
     expect(await isMirrorWorkdir(source, spelling.split("/"), false)).toBe(!aliases);
 
-    // An existing protected host directory and its contents survive remote deletion.
     await writeFiles(target, { [`${protectedPath}/host.txt`]: "host" });
     await fs.rm(path.join(source, spelling), { recursive: true });
     await replace(DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS);
@@ -100,7 +97,6 @@ describe("replaceDirectoryContents", () => {
 
   it("protects a physical shadow alias but publishes deletions of distinct siblings", async () => {
     const shadow = ".openclaw/sandbox-skills";
-    // ext4 casefold treats the Unicode long s as s; ordinary ext4 keeps both names.
     const spelling = ".openclaw/ſandbox-skills";
     await writeFiles(target, { [spelling + "/note"]: "host" });
     await writeFiles(target, { [shadow + "/protected"]: "host" });

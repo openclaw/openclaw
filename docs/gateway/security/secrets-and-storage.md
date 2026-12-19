@@ -46,7 +46,7 @@ Also useful for backup decisions:
 - Telegram bot token: config/env or `channels.telegram.tokenFile` (regular file only; symlinks rejected)
 - Discord bot token: config/env or SecretRef (env/file/exec/store providers)
 - Slack tokens: config/env (`channels.slack.*`)
-- Pairing allowlists: shared database (by default, `~/.openclaw/state/openclaw.sqlite`), scoped by channel and account; see [Pairing state](/channels/pairing#where-the-state-lives) and [Database engines](/reference/database-engines)
+- Pairing allowlists: shared database (by default, `~/.openclaw/state/openclaw.sqlite`), scoped by channel and account; see [Pairing state](/channels/pairing#where-the-state-lives) and [PostgreSQL operator guide](/gateway/postgresql)
 - Shared model auth profiles: `~/.openclaw/state/openclaw.sqlite`, in `config_machine_state` rows keyed by `authProfiles.store` (credentials) and `authProfiles.state` (related auth state). The key column is `state_key`.
 - Agent-local model auth profiles: `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite` (`auth_profile_store`, with related auth state in `auth_profile_state`)
 - MCP OAuth sessions: `~/.openclaw/state/openclaw.sqlite` (`mcp_oauth_stores`)
@@ -56,6 +56,30 @@ Also useful for backup decisions:
 Removing only agent-local auth tables or legacy `auth-profiles.json` files does not remove shared model sign-ins. Full archives preserve both stores; see [Secrets in full archives](/cli/backup#secrets-in-full-archives). Older installations can still keep shared profiles in the main agent database until Doctor relocates them; see [Agent copy portability](/auth-credential-semantics#agent-copy-portability).
 
 Hardening: keep permissions tight (`700` on dirs, `600` on files); use full-disk encryption on the gateway host; prefer a dedicated OS user account if the host is shared.
+
+### OpenClaw ID identity keys
+
+On a claw with members, [sandbox their tools](/gateway/sandboxing), keep the
+state directory out of sandbox mounts, and restrict host and elevated execution.
+Anyone who can run commands as the Gateway's OS user can read its keys, including
+members who can ask an unsandboxed agent to run those commands. File permissions
+alone do not separate processes running as the same user.
+
+Protect these files under the state directory, including copies in backups:
+
+- `openclaw-id/gateway-v2.key` and the staged `openclaw-id/gateway-v2.next.key`
+- `openclaw-id/endpoint.key` and its staged `endpoint.key.next`
+- The node endpoint and signing keys under `node-openclaw-id/`
+
+OpenClaw's built-in agent file tools refuse these key paths. This guard does not
+block shell commands, plugins, or other programs with access to the files.
+
+A stolen v2 Gateway signing key can take remote access offline by publishing a
+forged newer state. While the real Gateway does not hold the registration, the
+key holder can impersonate the claw. The key alone cannot read data, change
+roles or membership, or approve devices on the real claw. If the key may have
+leaked, secure the host and **reset all remote access**. Restarting the Gateway
+or removing a member does not replace the signing key.
 
 ### File permissions
 
@@ -79,8 +103,9 @@ OpenClaw loads workspace-local `.env` files for agents and tools, but never lets
 
 - Provider credential environment variables are blocked from untrusted workspace `.env` files - for example `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `XAI_API_KEY`, `MISTRAL_API_KEY`, `GROQ_API_KEY`, `DEEPSEEK_API_KEY`, `PERPLEXITY_API_KEY`, `BRAVE_API_KEY`, `TAVILY_API_KEY`, `EXA_API_KEY`, `FIRECRAWL_API_KEY`, and provider auth keys declared by installed trusted plugins. Put provider credentials in the Gateway process environment, `~/.openclaw/.env` (`$OPENCLAW_STATE_DIR/.env`), the config `env` block, or an optional login-shell import instead.
 - Any key starting with `OPENCLAW_` is blocked from untrusted workspace `.env` files, reserving the whole runtime namespace so a future `OPENCLAW_*` control is blocked by default rather than silently inheritable from checked-in or attacker-supplied `.env` content.
-- Channel and provider endpoint-routing settings are also blocked from workspace `.env` overrides (for example `MATRIX_HOMESERVER`, `MATTERMOST_URL`, `IRC_HOST`, `SYNOLOGY_CHAT_INCOMING_URL`, `AZURE_SPEECH_ENDPOINT`, `AZURE_OPENAI_RESOURCE_NAME`, and other keys ending in `_ENDPOINT`), so a cloned workspace cannot redirect bundled connector traffic through local endpoint config. These must come from the gateway process environment, global runtime dotenv, explicit config, or `env.shellEnv`.
+- Channel and provider endpoint-routing settings are also blocked from workspace `.env` overrides (for example `MATRIX_HOMESERVER`, `MATTERMOST_URL`, `IRC_HOST`, `SYNOLOGY_CHAT_INCOMING_URL`, `AZURE_SPEECH_ENDPOINT`, `AZURE_OPENAI_RESOURCE_NAME`, `GOOGLE_CLOUD_LOCATION`, and other keys ending in `_ENDPOINT`), so a cloned workspace cannot redirect bundled connector traffic through local endpoint config. These must come from the gateway process environment, global runtime dotenv, explicit config, or `env.shellEnv`.
 - Executable search-path roots are blocked from workspace `.env` files (for example `PATH`, `PNPM_HOME`, `NPM_CONFIG_PREFIX`, `MISE_DATA_DIR`, and `XDG_BIN_HOME`). npm's unprefixed `PREFIX` and `DESTDIR` variables are also blocked because they can select its global npm configuration. For package-manager roots supplied by the trusted environment, the CLI PATH bootstrap rejects relative or workspace-contained candidates before adding them to child-process `PATH`. Inherited `PATH` entries remain operator-controlled, including relative and workspace-local entries.
+- OpenClaw ignores the Node.js compile cache path (`NODE_COMPILE_CACHE`) and temporary directory settings (`TMPDIR`, `TMP`, `TEMP`) in workspace `.env` files.
 - Corepack settings such as `COREPACK_HOME` are blocked from workspace `.env` files. Global package-manager probes run from your home directory and ignore Corepack project settings. Trusted process and global configuration can still select your package-manager cache and registry.
 - Trusted process/OS environment variables, global runtime dotenv, config `env`, and enabled login-shell import still apply - this only constrains workspace `.env` file loading.
 

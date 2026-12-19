@@ -18,7 +18,7 @@ import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../agents/failover/user-copy.
 import { withFullRuntimeReplyConfig } from "../auto-reply/reply/get-reply-fast-path.js";
 import * as replyRun from "../auto-reply/reply/get-reply-run.js";
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
-import { clearConfigCache, getRuntimeConfig, readConfigFileSnapshot } from "../config/config.js";
+import { getRuntimeConfig, readConfigFileSnapshot } from "../config/config.js";
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { captureSessionControllerSettlement } from "../sessions/session-controller.lifecycle.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
@@ -54,7 +54,6 @@ afterAll(async () => {
 afterEach(() => {
   gatewayReplyMock.mockReset();
   testState.sessionStorePath = undefined;
-  clearConfigCache();
 });
 
 it("reports an adopted pre-model failure as one visible failure over the Gateway WebSocket", async () => {
@@ -189,7 +188,6 @@ describe("chat.send quoted model profiles", () => {
       getReplyFromConfig(ctx, options, withFullRuntimeReplyConfig(config ?? getRuntimeConfig())),
     );
     dispatchInboundMessageMock.mockReset();
-    // Directive parsing, profile resolution, and session writes stay on the real chat path.
     runPreparedReply.mockResolvedValue({ text: "Model received the message." });
   });
 

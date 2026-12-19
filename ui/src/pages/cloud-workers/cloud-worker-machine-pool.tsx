@@ -19,6 +19,7 @@ export function CloudWorkerMachinePool(props: { inventory: EnvironmentsListResul
       build: () => buildCloudWorkerPreparedPoolPatch(value),
       note: "cloud environments: update pool cap",
       failed: () => t("cloudWorkersPage.errors.saveFailed"),
+      notStarted: () => t("cloudWorkersPage.errors.poolNotStarted"),
       success: () => {
         setDraft(null);
         return t("cloudWorkersPage.settingsSaved");

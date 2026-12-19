@@ -13,6 +13,7 @@ import * as image from "../../image-generation/runtime.js";
 import * as imageRuntime from "../../media-understanding/image-runtime.js";
 import * as mediaRegistry from "../../media-understanding/provider-registry.js";
 import * as media from "../../media-understanding/runtime.js";
+import type { VideoDescriptionRequest } from "../../media-understanding/types.js";
 import * as memory from "../../plugin-sdk/memory-core-bundled-runtime.js";
 import { defaultRuntime } from "../../runtime.js";
 import { clearSecretsRuntimeSnapshotState } from "../../secrets/runtime-state.js";
@@ -31,7 +32,6 @@ type ProviderEgressParams = { cfg?: OpenClawConfig; config?: OpenClawConfig; age
 const auth: Array<{ source?: string; apiKey?: string }> = [];
 const provider = "customacct";
 
-// Resolve real saved-account auth at each mocked provider's egress boundary.
 function withEgressAuth<T>(result: T) {
   return vi.fn(async (params: ProviderEgressParams) => {
     const { source, apiKey } = await resolveApiKeyForProviderCore({
@@ -160,6 +160,10 @@ it.each(["model", "image", "header", "separate"])("uses %s credentials", async (
               scope === "image"
                 ? request
                 : {
+                    headers: {
+                      Authorization: { source: "env", provider: "default", id: "UNSET_VISION" },
+                      "x-vision": { source: "env", provider: "default", id: "UNSET_VISION" },
+                    },
                     auth: {
                       mode: "authorization-bearer",
                       token: {
@@ -176,16 +180,18 @@ it.each(["model", "image", "header", "separate"])("uses %s credentials", async (
     setRuntimeConfigSnapshot(structuredClone(cfg), structuredClone(cfg));
     const file = path.join(state.workspaceDir, "input.png");
     await writeFile(file, createSolidPngBuffer(2, 2, { r: 10, g: 20, b: 30 }));
-    await runLocalCapability(["image", "describe", "--file", file]);
-    expect(describe).toHaveBeenCalledWith(
-      expect.objectContaining({
-        model: "vision",
-        requestEndpoint: {
-          baseUrl: "http://127.0.0.1:11434",
-          headers: { Authorization: `Bearer ${apiKey}`, "X-Vision": apiKey },
-        },
-      }),
-    );
+    for (const override of [[], ["--model", "ollama/vision"]]) {
+      await runLocalCapability(["image", "describe", "--file", file, ...override]);
+      expect(describe).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          model: "vision",
+          requestEndpoint: {
+            baseUrl: "http://127.0.0.1:11434",
+            headers: { Authorization: `Bearer ${apiKey}`, "X-Vision": apiKey },
+          },
+        }),
+      );
+    }
   }),
 );
 
@@ -277,28 +283,50 @@ it("lists and transcribes with the Deepgram model's local bearer SecretRef witho
     },
   ));
 
-it("resolves only the selected audio model's request secrets", async () =>
+it.each([
+  ["audio", "literal"],
+  ["audio", "ref"],
+  ["video", "literal"],
+  ["video", "ref"],
+] as const)("resolves %s secrets with a %s header", async (capability, header) =>
   withOpenClawTestState(
     { env: { [envKey]: apiKey, UNSET_MEDIA_TEST_TOKEN: undefined } },
     async (state) => {
-      vi.mocked(media.transcribeAudioFile).mockRestore();
+      const audio = capability === "audio";
+      const mediaProvider = audio ? "openai" : "google";
+      const command = audio ? "transcribe" : "describe";
+      vi.mocked(audio ? media.transcribeAudioFile : media.describeVideoFile).mockRestore();
       const model = (name: string, id: string) => ({
-        provider: "openai",
+        provider: mediaProvider,
         model: name,
-        capabilities: ["audio" as const],
+        capabilities: [capability],
         request: {
-          headers: { "X-Proxy-Key": { source: "env" as const, provider: "default", id } },
-          auth: {
-            mode: "authorization-bearer" as const,
-            token: { source: "env" as const, provider: "default", id },
+          tls: {},
+          headers: {
+            Authorization: {
+              source: "env" as const,
+              provider: "default",
+              id: "UNSET_MEDIA_TEST_TOKEN",
+            },
+            "X-Empty": "   ",
+            "x-proxy-key": "stale-model-header",
+            "X-Proxy-Key":
+              header === "literal" ? apiKey : { source: "env" as const, provider: "default", id },
           },
+          auth:
+            header === "literal"
+              ? { mode: "header" as const, headerName: "X-Auth-Key", value: apiKey }
+              : {
+                  mode: "authorization-bearer" as const,
+                  token: { source: "env" as const, provider: "default", id },
+                },
         },
       });
       const cfg: OpenClawConfig = {
         agents: { entries: { ops: { agentDir: state.agentDir("ops") } } },
         models: {
           providers: {
-            openai: {
+            [mediaProvider]: {
               baseUrl: "https://proxy.example",
               apiKey: "fixture-provider-key",
               models: [],
@@ -307,6 +335,33 @@ it("resolves only the selected audio model's request secrets", async () =>
         },
         tools: {
           media: {
+            [capability]: {
+              request: {
+                tls: { ca: "fixture-section-ca" },
+                headers: {
+                  authorization: {
+                    source: "env",
+                    provider: "default",
+                    id: "UNSET_MEDIA_TEST_TOKEN",
+                  },
+                  "x-empty": {
+                    source: "env",
+                    provider: "default",
+                    id: "UNSET_MEDIA_TEST_TOKEN",
+                  },
+                  "x-proxy-key": {
+                    source: "env",
+                    provider: "default",
+                    id: "UNSET_MEDIA_TEST_TOKEN",
+                  },
+                  "X-Inherited": { source: "env", provider: "default", id: envKey },
+                },
+                auth: {
+                  mode: "authorization-bearer",
+                  token: { source: "env", provider: "default", id: "UNSET_MEDIA_TEST_TOKEN" },
+                },
+              },
+            },
             models: [model("selected", envKey), model("unused", "UNSET_MEDIA_TEST_TOKEN")],
           },
         },
@@ -315,26 +370,33 @@ it("resolves only the selected audio model's request secrets", async () =>
       vi.spyOn(commandSecretRequest, "callGatewaySecretsResolve").mockRejectedValue(
         new Error("Offline fixture"),
       );
+      const understand = async ({ request }: VideoDescriptionRequest) => {
+        expect(request?.headers).toEqual({ "X-Proxy-Key": apiKey, "X-Inherited": apiKey });
+        expect(request?.auth).toEqual(
+          header === "literal"
+            ? { mode: "header", headerName: "X-Auth-Key", value: apiKey }
+            : { mode: "authorization-bearer", token: apiKey },
+        );
+        expect(request?.tls).toEqual({ ca: "fixture-section-ca" });
+        return { text: "fixture media text" };
+      };
       vi.spyOn(mediaRegistry, "buildMediaUnderstandingRegistry").mockReturnValue(
         new Map([
           [
-            "openai",
+            mediaProvider,
             {
-              id: "openai",
-              capabilities: ["audio"],
-              transcribeAudio: async ({ request }) => {
-                expect(request?.headers).toEqual({ "X-Proxy-Key": apiKey });
-                expect(request?.auth).toEqual({ mode: "authorization-bearer", token: apiKey });
-                return { text: "fixture transcript" };
-              },
+              id: mediaProvider,
+              capabilities: [capability],
+              transcribeAudio: understand,
+              describeVideo: understand,
             },
           ],
         ]),
       );
-      const file = path.join(state.workspaceDir, "input.wav");
+      const file = path.join(state.workspaceDir, audio ? "input.wav" : "input.mp4");
       await writeFile(file, Buffer.alloc(4096));
-      for (const override of [[], ["--model", "openai/selected"]]) {
-        await runLocalCapability(["audio", "transcribe", "--file", file, ...override]);
+      for (const override of [[], ["--model", `${mediaProvider}/selected`]]) {
+        await runLocalCapability([capability, command, "--file", file, ...override]);
         expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toEqual(
           expect.objectContaining({
             ok: true,
@@ -342,15 +404,16 @@ it("resolves only the selected audio model's request secrets", async () =>
             outputs: [
               {
                 path: file,
-                text: "fixture transcript",
-                kind: "audio.transcription",
+                text: "fixture media text",
+                kind: audio ? "audio.transcription" : "video.description",
               },
             ],
           }),
         );
       }
     },
-  ));
+  ),
+);
 it("resolves audio section request bearer SecretRef for infer audio transcribe", async () =>
   withOpenClawTestState(
     { env: { [envKey]: apiKey, DEEPGRAM_API_KEY: undefined } },
@@ -475,6 +538,182 @@ it("resolves video section request bearer SecretRef for infer video describe", a
     ]);
     expect(describe).toHaveBeenCalled();
   }));
+
+it.each([
+  ["audio", "section"],
+  ["audio", "model"],
+  ["video", "section"],
+  ["video", "model"],
+] as const)(
+  "resolves %s header-mode auth.value SecretRef on the %s request without a gateway",
+  async (capability, place) =>
+    withOpenClawTestState({ env: { [envKey]: apiKey } }, async (state) => {
+      const audio = capability === "audio";
+      const mediaProvider = audio ? "deepgram" : "moonshot";
+      const modelName = audio ? "nova-3" : "moonshot-video";
+      const localRef: SecretInput = { source: "env", provider: "default", id: envKey };
+      const headerAuth = {
+        mode: "header" as const,
+        headerName: "X-Auth-Key",
+        value: localRef,
+      };
+      const entry = {
+        provider: mediaProvider,
+        baseUrl: "https://proxy.example/v1",
+        model: modelName,
+        capabilities: [capability],
+        ...(place === "model" ? { request: { auth: headerAuth } } : {}),
+      };
+      const cfg: OpenClawConfig = {
+        agents: { entries: { ops: { agentDir: state.agentDir("ops") } } },
+        models: {
+          providers: {
+            [mediaProvider]: {
+              baseUrl: "https://proxy.example/v1",
+              apiKey: "literal-provider-key",
+              models: [],
+            },
+          },
+        },
+        tools: {
+          media: {
+            ...(place === "section" ? { [capability]: { request: { auth: headerAuth } } } : {}),
+            models: [entry],
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(structuredClone(cfg), structuredClone(cfg));
+      vi.spyOn(commandSecretRequest, "callGatewaySecretsResolve").mockRejectedValue(
+        new Error("Offline fixture"),
+      );
+      const ran = vi.fn(async () => ({ text: "fixture media text", model: modelName }));
+      vi.spyOn(mediaRegistry, "buildMediaUnderstandingRegistry").mockReturnValue(
+        new Map([
+          [
+            mediaProvider,
+            {
+              id: mediaProvider,
+              capabilities: [capability],
+              transcribeAudio: async ({ request }) => {
+                expect(request?.auth).toEqual({
+                  mode: "header",
+                  headerName: "X-Auth-Key",
+                  value: apiKey,
+                });
+                return ran();
+              },
+              describeVideo: async ({ request }) => {
+                expect(request?.auth).toEqual({
+                  mode: "header",
+                  headerName: "X-Auth-Key",
+                  value: apiKey,
+                });
+                return ran();
+              },
+            },
+          ],
+        ]),
+      );
+      const file = path.join(state.workspaceDir, audio ? "input.wav" : "input.mp4");
+      await writeFile(file, Buffer.alloc(4096));
+      await runLocalCapability([
+        capability,
+        audio ? "transcribe" : "describe",
+        "--file",
+        file,
+        "--model",
+        `${mediaProvider}/${modelName}`,
+      ]);
+      expect(ran).toHaveBeenCalled();
+    }),
+);
+
+it.each([["audio"], ["video"]] as const)(
+  "skips the discarded %s section header SecretRef when the selected model overrides auth",
+  async (capability) =>
+    withOpenClawTestState({ env: { [envKey]: apiKey } }, async (state) => {
+      const audio = capability === "audio";
+      const mediaProvider = audio ? "deepgram" : "moonshot";
+      const modelName = audio ? "nova-3" : "moonshot-video";
+      const unsetSectionRef: SecretInput = {
+        source: "env",
+        provider: "default",
+        id: `${envKey}_UNSET_SECTION`,
+      };
+      const entry = {
+        provider: mediaProvider,
+        baseUrl: "https://proxy.example/v1",
+        model: modelName,
+        capabilities: [capability],
+        request: {
+          auth: { mode: "authorization-bearer" as const, token: "literal-model-token" },
+        },
+      };
+      const cfg: OpenClawConfig = {
+        agents: { entries: { ops: { agentDir: state.agentDir("ops") } } },
+        models: {
+          providers: {
+            [mediaProvider]: {
+              baseUrl: "https://proxy.example/v1",
+              apiKey: "literal-provider-key",
+              models: [],
+            },
+          },
+        },
+        tools: {
+          media: {
+            [capability]: {
+              request: {
+                auth: { mode: "header" as const, headerName: "X-Auth-Key", value: unsetSectionRef },
+              },
+            },
+            models: [entry],
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(structuredClone(cfg), structuredClone(cfg));
+      vi.spyOn(commandSecretRequest, "callGatewaySecretsResolve").mockRejectedValue(
+        new Error("Offline fixture"),
+      );
+      const ran = vi.fn(async () => ({ text: "fixture media text", model: modelName }));
+      vi.spyOn(mediaRegistry, "buildMediaUnderstandingRegistry").mockReturnValue(
+        new Map([
+          [
+            mediaProvider,
+            {
+              id: mediaProvider,
+              capabilities: [capability],
+              transcribeAudio: async ({ request }) => {
+                expect(request?.auth).toMatchObject({
+                  mode: "authorization-bearer",
+                  token: "literal-model-token",
+                });
+                return ran();
+              },
+              describeVideo: async ({ request }) => {
+                expect(request?.auth).toMatchObject({
+                  mode: "authorization-bearer",
+                  token: "literal-model-token",
+                });
+                return ran();
+              },
+            },
+          ],
+        ]),
+      );
+      const file = path.join(state.workspaceDir, audio ? "input.wav" : "input.mp4");
+      await writeFile(file, Buffer.alloc(4096));
+      await runLocalCapability([
+        capability,
+        audio ? "transcribe" : "describe",
+        "--file",
+        file,
+        "--model",
+        `${mediaProvider}/${modelName}`,
+      ]);
+      expect(ran).toHaveBeenCalled();
+    }),
+);
 
 it.each([
   ["image", "generate", "--prompt", "a red square"],

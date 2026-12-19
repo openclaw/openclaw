@@ -18,8 +18,6 @@ import type { DoctorHealthFlowContext } from "./doctor-health-contribution-types
 import { initialDoctorHealthContribution } from "./doctor-health-contributions-selection.test-support.js";
 
 vi.hoisted(() => {
-  // Shared-worker setup can import path helpers before this Windows simulation.
-  // Re-evaluate that graph so it consumes this file’s node:path mock.
   vi.resetModules();
 });
 

@@ -304,7 +304,6 @@ it.each(dispatchCases)(
         | undefined;
       let checkRetiredDuringSuccessor: (() => Promise<void>) | undefined;
       const runAttempt = vi.fn<AgentHarness["runAttempt"]>(async (params) => {
-        // Daybreak is OpenAI-only: the fixture provider dispatches a saved choice as Standard.
         expect(params.cyberAccessProgram).toBe(
           nativeAccess
             ? "daybreak_blue"
@@ -352,7 +351,6 @@ it.each(dispatchCases)(
           expect(assertPreparedTarget).toBeTypeOf("function");
           assertSourceCurrent.mockClear();
           assertPreparedTarget!();
-          // Admission checked the run's source once; the prepared target never re-checks it.
           expect(assertSourceCurrent).not.toHaveBeenCalled();
           if (transcriptTargetInvalidation === "closed") {
             activeControls!.close();
@@ -781,8 +779,6 @@ it.each(dispatchCases)(
             }
           }
           expect(runAttempt).toHaveBeenCalledTimes(interrupted ? 2 : 1);
-          // A callback can outlive dispatch cleanup. Record only its first refusal,
-          // even when later calls observe the now-closed attempt instead.
           expect(assertPreparedTarget).toThrow("Session target preparation outlived its attempt");
           expect(assertPreparedTarget).toThrow("Session target preparation outlived its attempt");
           const refusals = await readTargetRefusals();

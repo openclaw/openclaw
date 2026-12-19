@@ -84,7 +84,6 @@ await definePluginReloadProductTest(
         databasePath: binding.databasePath,
       })),
     );
-    // Refusal comes before the send: the revoked replay never reaches the target model.
     expect(proofs[1]?.messageRequests).toBe(0);
     expect(proofs[1]?.revocation?.bobRefused).toBe(true);
     console.log("RELOAD_REVOCATION_CASES", JSON.stringify(proofs));

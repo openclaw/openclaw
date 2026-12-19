@@ -1,5 +1,9 @@
+import { performance } from "node:perf_hooks";
 import { publishSqliteWalCheckpointObservation } from "../../infra/sqlite-wal-checkpoint.js";
-import type { SqliteWalReclamationResult } from "../../infra/sqlite-wal.js";
+import {
+  createSqliteWalReclamationResult,
+  type SqliteWalReclamationResult,
+} from "../../infra/sqlite-wal-reclamation.js";
 import {
   assertExistingDatabaseIdentity,
   readDatabasePathIdentity,
@@ -38,7 +42,14 @@ import {
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import { createSessionWorkerExecutionSource } from "./session-worker-execution-source.js";
 
-export type SqliteSessionPageReclaimer = (maxPages?: number) => Promise<SqliteWalReclamationResult>;
+export type SqliteSessionPageReclaimer = (
+  maxPages?: number,
+  deadline?: number,
+) => Promise<SqliteWalReclamationResult>;
+
+function pageDeadlineReached(deadline: number | undefined): boolean {
+  return deadline !== undefined && performance.now() >= deadline;
+}
 
 export async function readSqliteSessionArchivePruning(
   input: OpenClawAgentDatabaseOptions,
@@ -114,6 +125,7 @@ export async function withSqliteSessionPageReclamation<T>(
   ) => Promise<T>,
   assertCallerCurrent?: () => void,
   capturedSource?: SessionArchivePruningSource,
+  callerSignal?: AbortSignal,
 ): Promise<T> {
   if (
     captureSessionActorStorageOwner(
@@ -131,7 +143,9 @@ export async function withSqliteSessionPageReclamation<T>(
   if (nativePhysical && !nativePhysical.key.startsWith("file:")) {
     throw new Error("SQLite archive pruning requires its existing database");
   }
-  return withSqliteMutationWorkerLifetime(options, async (lifetime) => {
+  const runWithLifetime: Parameters<typeof withSqliteMutationWorkerLifetime<T>>[1] = async (
+    lifetime,
+  ) => {
     const { signal } = lifetime;
     const assertCurrent = () => {
       lifetime.assertCurrent();
@@ -150,6 +164,9 @@ export async function withSqliteSessionPageReclamation<T>(
             return operation();
           },
           "session.history.archive-prune",
+          undefined,
+          "foreground",
+          signal,
         );
       return runExclusiveSqliteTranscriptArchiveWorker(write, signal);
     };
@@ -168,7 +185,7 @@ export async function withSqliteSessionPageReclamation<T>(
       };
       assertNativeCurrent();
       return run(
-        (maxPages) =>
+        (maxPages, deadline) =>
           runExclusiveSqliteSessionWrite(
             databaseOptions,
             async () =>
@@ -176,6 +193,9 @@ export async function withSqliteSessionPageReclamation<T>(
                 databaseOptions,
                 (database) => {
                   assertNativeCurrent();
+                  if (pageDeadlineReached(deadline)) {
+                    return createSqliteWalReclamationResult();
+                  }
                   return database.walMaintenance.reclaimFreePages({
                     maxPages,
                     beforeMutation: assertNativeCurrent,
@@ -185,6 +205,9 @@ export async function withSqliteSessionPageReclamation<T>(
                 assertNativeCurrent,
               ),
             "session.history.free-pages",
+            undefined,
+            "foreground",
+            signal,
           ),
         assertNativeCurrent,
         databaseOptions,
@@ -311,6 +334,7 @@ export async function withSqliteSessionPageReclamation<T>(
           label,
           undefined,
           "worker",
+          signal,
         );
         assertPruningCurrent();
         if (!result) {
@@ -324,15 +348,16 @@ export async function withSqliteSessionPageReclamation<T>(
         async (reader) => {
           assertPruningCurrent();
           return run(
-            async (maxPages) => {
-              const result = await write(
-                (worker) =>
-                  worker.execute({
-                    type: "session.archivePruning.reclaimPages",
-                    input: { maxPages },
-                  }),
-                "session.history.free-pages",
-              );
+            async (maxPages, deadline) => {
+              const result = await write(async (worker) => {
+                if (pageDeadlineReached(deadline)) {
+                  return createSqliteWalReclamationResult();
+                }
+                return worker.execute({
+                  type: "session.archivePruning.reclaimPages",
+                  input: { maxPages },
+                });
+              }, "session.history.free-pages");
               if (result.checkpoint) {
                 result.checkpoint = publishSqliteWalCheckpointObservation(
                   databaseOptions.path,
@@ -345,35 +370,45 @@ export async function withSqliteSessionPageReclamation<T>(
             databaseOptions,
             {
               async revalidateSource() {
-                await prepareSessionStoreCandidatesInWorker({
-                  validate: {
-                    readCustody,
-                    candidates: [],
-                    sources: [{ path: databaseOptions.path, identity: physical }],
+                await prepareSessionStoreCandidatesInWorker(
+                  {
+                    validate: {
+                      readCustody,
+                      candidates: [],
+                      sources: [{ path: databaseOptions.path, identity: physical }],
+                    },
                   },
-                });
+                  undefined,
+                  signal,
+                );
                 assertPruningCurrent();
               },
               withWriter: (operation) =>
                 withArchiveWriter(databaseOptions, assertPruningCurrent, operation),
               read: async () => {
                 assertPruningCurrent();
-                const result = await reader.readArchivePruning({
-                  env: databaseOptions.env,
-                  expectedIdentity,
-                });
+                const result = await reader.readArchivePruning(
+                  {
+                    env: databaseOptions.env,
+                    expectedIdentity,
+                  },
+                  signal,
+                );
                 assertPruningCurrent();
                 return result.archives[0] ?? null;
               },
               readRetentionCandidates: async ({ offset, createdBefore }) => {
                 assertPruningCurrent();
-                const result = await reader.readArchivePruning({
-                  env: databaseOptions.env,
-                  expectedIdentity,
-                  limit: ARCHIVE_RETENTION_BATCH_SIZE,
-                  offset,
-                  createdBefore,
-                });
+                const result = await reader.readArchivePruning(
+                  {
+                    env: databaseOptions.env,
+                    expectedIdentity,
+                    limit: ARCHIVE_RETENTION_BATCH_SIZE,
+                    offset,
+                    createdBefore,
+                  },
+                  signal,
+                );
                 assertPruningCurrent();
                 return result.archives;
               },
@@ -412,5 +447,6 @@ export async function withSqliteSessionPageReclamation<T>(
     } finally {
       await execution.release();
     }
-  });
+  };
+  return withSqliteMutationWorkerLifetime(options, runWithLifetime, callerSignal);
 }

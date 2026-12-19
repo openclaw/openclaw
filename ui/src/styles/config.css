@@ -767,20 +767,25 @@
   scrollbar-gutter: stable;
 }
 
+.memory-page__overview > .settings-page {
+  padding-bottom: 0;
+}
+
+.memory-upgrade .settings-row__text {
+  gap: var(--space-1);
+}
+
+.memory-upgrade .settings-row__desc {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.memory-upgrade .settings-row__desc a {
+  display: inline-block;
+}
+
 .memory-page__nav-row {
   text-decoration: none;
-}
-
-.curated-settings__disclosure svg {
-  transition: transform 140ms ease;
-}
-
-.curated-settings__disclosure[aria-expanded="true"] svg {
-  transform: rotate(90deg);
-}
-
-.curated-settings__details {
-  padding-inline-start: var(--space-4);
 }
 
 .mcp-server-row__head {

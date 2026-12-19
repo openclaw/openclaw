@@ -84,7 +84,7 @@ def api(route):
 
 
 def assertions(run, job):
-    if job["name"] == "docker-seed-e2e" and run["run_attempt"] == 1:
+    if job["name"] in ("docker-seed-e2e", "docker-seed-e2e-shared") and run["run_attempt"] == 1:
         artifacts = api(f"actions/runs/{run['id']}/artifacts?name={PROOF}")["artifacts"]
         if (
             len(artifacts) != 1

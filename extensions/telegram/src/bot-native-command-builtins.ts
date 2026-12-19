@@ -44,7 +44,6 @@ async function resolveTelegramCommandMenuModelContext(
   params: { cfg: OpenClawConfig; agentId: string; sessionKey: string },
   mode: "menu" | "fast" = "menu",
 ): Promise<TelegramCommandMenuModelContext> {
-  // Fast menus retain configured defaults even if session lookup fails.
   const fastDefault = mode === "fast" ? resolveDefaultModelForAgent(params) : undefined;
   const fallback = fastDefault ? { provider: fastDefault.provider, model: fastDefault.model } : {};
   if (!params.sessionKey.trim()) {
@@ -99,7 +98,6 @@ async function resolveTelegramCommandMenuModelContext(
       ...context,
       ...(thinkingLevel ? { thinkingLevel } : {}),
       ...(fastMode !== undefined ? { fastMode } : {}),
-      // No selected or configured model: the runtime is unknown until one is chosen.
       ...(runtimeProvider && runtimeModel
         ? {
             agentRuntime: resolveEffectiveAgentRuntime({
@@ -126,8 +124,6 @@ export async function executeTelegramBuiltinCommand(
     shouldSkip?: () => boolean;
   },
 ): Promise<TelegramBuiltinCommandResult> {
-  // Loaded-registry lookup only: Telegram defines no resolveNativeCommandName
-  // hook, and the bundled fallback would jiti-load the plugin source in dev/test.
   const commandDefinition = findCommandByNativeName(params.commandName, "telegram", {
     includeBundledChannelFallback: false,
   });
@@ -188,7 +184,6 @@ export async function executeTelegramBuiltinCommand(
         commandDefinition.key === "fast" ? "fast" : "menu",
       )
     : {};
-  // Native /think must not wait on provider discovery; persisted rows retain its metadata.
   const menuModelCatalog =
     commandDefinition.key === "think" && menuNeedsModelContext
       ? await loadCommandArgMenuModelCatalog({
@@ -196,7 +191,19 @@ export async function executeTelegramBuiltinCommand(
           agentId: dispatch.route.agentId,
         })
       : undefined;
+  // Keep the status and button on the same model and per-agent cutoff.
+  const fastState =
+    commandDefinition.key === "fast" && menuModelContext.provider && menuModelContext.model
+      ? resolveFastModeState({
+          cfg: dispatch.runtimeCfg,
+          provider: menuModelContext.provider,
+          model: menuModelContext.model,
+          agentId: dispatch.route.agentId,
+          sessionEntry: menuModelContext.sessionEntry,
+        })
+      : undefined;
   const menu = await resolveCommandArgMenuAsync({
+    fastAutoOnSeconds: fastState?.fastAutoOnSeconds,
     command: commandDefinition,
     args: commandArgs,
     cfg: dispatch.runtimeCfg,
@@ -205,7 +212,6 @@ export async function executeTelegramBuiltinCommand(
     catalog: menuModelCatalog,
   });
   if (menu) {
-    // The tracker consumes the update; a menu with no choices must leave it for the pipeline.
     if (params.shouldSkip?.()) {
       return "handled";
     }
@@ -238,31 +244,11 @@ export async function executeTelegramBuiltinCommand(
             : undefined;
       }
     }
-    let currentFastModeStatus: string | undefined;
-    if (commandDefinition.key === "fast") {
-      const defaultModel = resolveDefaultModelForAgent({
-        cfg: dispatch.runtimeCfg,
-        agentId: dispatch.route.agentId,
-      });
-      const provider = menuModelContext.provider ?? defaultModel?.provider;
-      const model = menuModelContext.model ?? defaultModel?.model;
-      currentFastModeStatus =
-        provider && model
-          ? formatFastModeCurrentStatus(
-              resolveFastModeState({
-                cfg: dispatch.runtimeCfg,
-                provider,
-                model,
-                agentId: dispatch.route.agentId,
-                sessionEntry: menuModelContext.sessionEntry,
-              }),
-            )
-          : undefined;
-    }
     let title = formatCommandArgMenuTitle({ command: commandDefinition, menu });
     if (commandDefinition.key === "think" && currentThinkingLevel) {
       title = `Current thinking level: ${currentThinkingLevel}.\n${title}`;
-    } else if (commandDefinition.key === "fast" && currentFastModeStatus) {
+    } else if (fastState) {
+      const currentFastModeStatus = formatFastModeCurrentStatus(fastState);
       const options = menu.choices
         .map((choice) => choice.label.trim())
         .filter(Boolean)

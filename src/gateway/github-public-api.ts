@@ -32,7 +32,6 @@ type GitHubGraphQLUnavailableError = ControlUiGitHubError;
 export type ControlUiGitHubPreviewIdentity = {
   token: string | undefined;
   cacheScope: string;
-  /** Host service/env credentials may retry a stale HTTP 401 anonymously. */
   optionalAuth?: true;
   stale?: true;
   signal?: AbortSignal;
@@ -73,7 +72,6 @@ type GitHubSearchParams = {
 };
 type GitHubReadRequest = { assertActive: () => void; signal: AbortSignal };
 
-/** Host consumers depend on this public read contract, not the plugin's source graph. */
 type GitHubPublicApi = {
   resolveGitHubApiUrls: (apiBaseUrl: string | undefined) => { baseUrl: string; graphqlUrl: string };
   GITHUB_API_ORIGIN: string;
@@ -185,7 +183,6 @@ type GitHubPublicApi = {
   ) => Promise<unknown>;
 };
 
-/** Host credential selection uses canonical config and degradation state. */
 export function githubApiToken(
   env: NodeJS.ProcessEnv = process.env,
   config: OpenClawConfig | null = getRuntimeConfigSnapshot(),
@@ -251,8 +248,6 @@ type GitHubTransportApi = Omit<
   ) => Promise<ControlUiLinkReaderDocument>;
 };
 
-// The existing loader owns library caching and retirement. Host-specific
-// callbacks stay here, rather than consulting another loader’s state.
 export const gitHubPublicApi = createLazyFacadeObjectValue<GitHubPublicApi>(() => {
   const library = loadBundledPluginPublicSurfaceModuleSyncCore<GitHubTransportApi>({
     dirName: "github",
@@ -311,7 +306,6 @@ export const gitHubPublicApi = createLazyFacadeObjectValue<GitHubPublicApi>(() =
     request: GitHubReadRequest | undefined,
   ): ControlUiGitHubPreviewIdentity => {
     const selected = resolveReadIdentity(identity);
-    // Keep one transport/cooldown owner while each invocation owns its authority.
     return request
       ? {
           ...selected,

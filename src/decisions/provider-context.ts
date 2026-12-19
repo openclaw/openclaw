@@ -5,7 +5,6 @@ import type { Model } from "../llm/types.js";
 import type { DecisionExecutionContext } from "./execution-types.js";
 import type { DecisionReasoning } from "./input-types.js";
 
-/** Private prepared facts supplied only to the selected executor; never projected in results. */
 export type DecisionProviderContextV2 = DecisionExecutionContext & {
   readonly model: Omit<ModelCatalogEntry, "api"> & Partial<Pick<Model, "api" | "headers">>;
   readonly config: OpenClawConfig;

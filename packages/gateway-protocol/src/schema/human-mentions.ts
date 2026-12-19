@@ -37,11 +37,13 @@ export const UsersMentionableParamsSchema = Type.Union([
   closedObject({
     sessionKey: MentionSessionKeySchema,
     agentId: Type.Optional(MentionReferenceSchema),
+    profileId: Type.Optional(MentionReferenceSchema),
     query: Type.Optional(Type.String({ maxLength: 128 })),
   }),
   closedObject({
     agentId: MentionReferenceSchema,
     visibility: Type.Optional(SessionVisibilitySchema),
+    profileId: Type.Optional(MentionReferenceSchema),
     query: Type.Optional(Type.String({ maxLength: 128 })),
   }),
 ]);

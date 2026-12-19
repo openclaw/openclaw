@@ -24,7 +24,6 @@ export const BLOCKS_FINAL_PRESENTATION = {
   blocks: [{ type: "buttons", buttons: releaseButtons }],
 };
 
-/** Canonicalizes Slack `sec.micro` timestamps to `ts#N` in first-seen order. */
 export function createSlackTsNormalizer(): TraceNormalizer {
   const seen = new Map<string, string>();
   const walk = (value: unknown): unknown => {
@@ -152,7 +151,6 @@ export async function assertSlackSteeringTransportTrace(params: {
   params.assertNoRuntimeError();
 }
 
-/** Records the real SDK's serialized request, replacing only external HTTP. */
 export function createSlackHttpRecorder() {
   const requests: Array<{ method: string; body: URLSearchParams; ts: string }> = [];
   let nextMessage = 0;

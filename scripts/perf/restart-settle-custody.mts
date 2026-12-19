@@ -1,13 +1,3 @@
-/**
- * Indexed restart-wait owner, 10,800 synthetic sessions and 4,300 retained children.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/restart-settle-custody.mts \
- *   --output /absolute/new-result.json [--source /saved/subagent-registry-read.ts] [--control]
- * Interleave five baseline/candidate processes and five A/A control pairs.
- * --allocation samples a separate run; setup/imports/GC are outside owner timing.
- * --fixture loads session metadata from a generated Team fixture before owner timing.
- * This isolates the registry owner; it does not time database hydration or workspace I/O.
- * --discovery measures startup selection from that database, including unmarked requesters.
- */
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";

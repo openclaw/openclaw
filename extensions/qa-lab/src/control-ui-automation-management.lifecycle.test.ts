@@ -95,7 +95,6 @@ it.each([
       expect(stopped).toEqual(expectedStops);
       expect(servers[0]?.listening).toBe(false);
     } finally {
-      // Keep the regression itself settled when run against the leaking implementation.
       for (const server of servers) {
         server.closeAllConnections();
         await new Promise<void>((resolve) => {

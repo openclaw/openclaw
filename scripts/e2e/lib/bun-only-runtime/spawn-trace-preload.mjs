@@ -15,7 +15,6 @@ function isNodeShaped(cmd) {
   if (launchers.has(name)) {
     return true;
   }
-  // Shell traces only attribute stacks; any argument may hold the script (`bash -c -e 'cmd'`).
   return shells.has(name) && cmd.slice(1).some((arg) => findLauncherTokens(arg).length > 0);
 }
 
@@ -32,7 +31,6 @@ function captureStack() {
   }
 }
 
-// Bun's node:child_process implementation resolves these functions at call time.
 for (const name of ["spawn", "spawnSync"]) {
   const original = Bun[name];
   Bun[name] = function (...args) {
@@ -54,9 +52,7 @@ for (const name of ["spawn", "spawnSync"]) {
           stack: captureStack(),
         };
       }
-    } catch {
-      // Evidence collection must preserve the spawn's original result or error.
-    }
+    } catch {}
     let child;
     try {
       child = Reflect.apply(original, this, args);
@@ -67,9 +63,7 @@ for (const name of ["spawn", "spawnSync"]) {
           record.errorCode = error?.code ?? null;
           fs.appendFileSync(tracePath, `${JSON.stringify(record)}\n`);
         }
-      } catch {
-        // Keep the original spawn error even if recording it fails.
-      }
+      } catch {}
       throw error;
     }
     try {
@@ -77,9 +71,7 @@ for (const name of ["spawn", "spawnSync"]) {
         record.childPid = child.pid;
         fs.appendFileSync(tracePath, `${JSON.stringify(record)}\n`);
       }
-    } catch {
-      // Evidence collection must not change the returned child.
-    }
+    } catch {}
     return child;
   };
 }

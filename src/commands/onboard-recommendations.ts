@@ -87,8 +87,6 @@ export async function onboardRecommendationsCommand(
     }
   }
   const record = hasLegacyClawHubId ? null : stored;
-  // The bootstrap consumes only safe opaque install ids. Marketplace prose,
-  // model reasons, and local app labels are untrusted prompt input.
   const matches = bootstrapRecommendations(record);
   if (opts.json) {
     writeRuntimeJson(runtime, matches);

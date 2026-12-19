@@ -19,7 +19,6 @@ import { workerEnvironmentProjections } from "./store-projection.js";
 import { queryWorkerEnvironmentStore, readWorkerEnvironmentFacts } from "./store-row-codec.js";
 import type { WorkerEnvironmentRecord, WorkerEnvironmentStore } from "./store.js";
 
-// Synchronous fault injection must remain in the transaction or callback under test.
 export function createPlacementTurnClaimFixtureOps(
   database: OpenClawStateDatabase,
   instanceId: string = randomUUID(),
@@ -129,8 +128,6 @@ export function publishWorkerEnvironmentFixture(db: EngineConnection, environmen
   sessionChanges.emit({ all: true, scope: "worker-environments" }, db);
 }
 
-// Mock providers still publish the durable ownership read by placement activation.
-// Updating a fixture must preserve activation history recorded by the real store.
 export function writePlacementEnvironmentFixture(
   database: OpenClawStateDatabase,
   environment: PlacementEnvironmentFixture,
@@ -198,6 +195,7 @@ export function writePlacementEnvironmentFixture(
               state: environment.state,
               owner_epoch: environment.ownerEpoch,
               attached_session_ids_json: JSON.stringify(environment.attachedSessionIds),
+              destroy_requested_at_ms: values.destroy_requested_at_ms,
               ...(environment.providerId !== undefined
                 ? { provider_id: environment.providerId }
                 : {}),

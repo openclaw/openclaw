@@ -19,7 +19,7 @@ import { loadTranscriptEventsSync } from "./session-accessor.sqlite-read.js";
 import { resetSessionStore } from "./session-accessor.sqlite-reset.js";
 import * as sessionWrites from "./session-accessor.sqlite-scope.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
-import { embedSessionColdArchivesInSnapshot } from "./session-cold-storage-backup.js";
+import { prepareSessionArchiveSnapshot } from "./session-cold-storage-backup.js";
 import {
   hashSessionColdChunks,
   iterateSessionColdRecords,
@@ -27,6 +27,7 @@ import {
 } from "./session-cold-storage-chunks.js";
 import * as coldCodec from "./session-cold-storage-codec.js";
 import { resolveSessionColdArchivePath } from "./session-cold-storage-codec.js";
+import * as coldMutations from "./session-cold-storage-mutation.js";
 import { prepareSessionColdBatchInWorker } from "./session-cold-storage-prepare.js";
 import { findSessionTranscriptEventInWorker } from "./session-cold-storage-read.worker.js";
 import { restoreSessionColdTranscriptInWorker } from "./session-cold-storage-restore.js";
@@ -561,9 +562,8 @@ it("rolls back pending chunk writes when the snapshot parent cannot be embedded"
   database.exec(
     "CREATE TRIGGER refuse_parent BEFORE UPDATE OF storage ON session_transcript_cold_archives BEGIN SELECT RAISE(ABORT, 'refused parent'); END",
   );
-  await expect(
-    embedSessionColdArchivesInSnapshot({ database, sourceStorePath: fixture.scope.storePath }),
-  ).rejects.toThrow("refused parent");
+  const embed = await prepareSessionArchiveSnapshot(fixture.scope.storePath);
+  await expect(embed(database)).rejects.toThrow("refused parent");
   expect(
     database
       .prepare(
@@ -581,10 +581,8 @@ it("embeds every chunk for a self-contained backup and re-externalizes it", asyn
   clearNodeSqliteKyselyCacheForDatabase(database);
   const hostPrepare = vi.spyOn(database, "prepare");
   try {
-    await embedSessionColdArchivesInSnapshot({
-      database,
-      sourceStorePath: fixture.scope.storePath,
-    });
+    const embed = await prepareSessionArchiveSnapshot(fixture.scope.storePath);
+    await embed(database);
     expect(
       hostPrepare.mock.calls.filter(([statement]) =>
         statement.includes("session_transcript_cold_archive"),
@@ -686,6 +684,27 @@ it("removes every chunk file and cascading child row on full-history deletion", 
       fs.stat(resolveSessionColdArchivePath(fixture.scope.storePath, chunk.archive_name)),
     ).rejects.toMatchObject({ code: "ENOENT" });
   }
+});
+
+it("finishes short navigation and search pages without empty writer admissions", async () => {
+  const mutate = coldMutations.runColdMutation;
+  const sweptRows: number[] = [];
+  using _ = vi.spyOn(coldMutations, "runColdMutation").mockImplementation(async (...args) => {
+    const result = await mutate(...args);
+    if (result.sweep) {
+      sweptRows.push(result.sweep.rows);
+      return { ...result, sweep: { ...result.sweep, elapsedMs: 1 } };
+    }
+    return result;
+  });
+  await expect(
+    runSessionColdStorageMaintenance({ config: maintenanceConfig(fixture.options.path) }),
+  ).resolves.toMatchObject({ archivedTranscripts: 1 });
+  expect(sweptRows).toEqual([
+    original.events.filter((row) => row.session_id === historicalId).length,
+    original.search.length,
+  ]);
+  expect(fixture.snapshot().search).toEqual([]);
 });
 
 it("admits an interactive entry patch between cold FTS sweep transactions", async () => {

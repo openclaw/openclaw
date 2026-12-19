@@ -88,6 +88,57 @@ function treeHarness(rows = [child, parent, grandparent]) {
 }
 
 describe("tree row snapshots", () => {
+  it("shares snapshot reads across watched rows only within one event", async () => {
+    const h = treeHarness();
+    await h.sessions.refresh({ agentId: "main", force: true });
+    const query = { agentId: "main", archivedFilter: "all" as const };
+    const list = h.sessions.observeList(query, () => undefined);
+    cleanup.push(list.dispose);
+    await list.refresh();
+    h.request.mockClear();
+    let reads = 0;
+    let label = "First";
+    const payload = {
+      agentId: "main",
+      reason: "patch",
+      session: settledChild,
+      ancestorSessions: [
+        {
+          ...settledParent,
+          get label() {
+            reads += 1;
+            return label;
+          },
+        },
+        settledGrandparent,
+      ],
+    };
+    h.emit(payload);
+    const baseline = reads;
+    expect(baseline).toBeGreaterThan(0);
+    expect(h.row()?.label).toBe("First");
+
+    const observers = [child, parent, grandparent].map(({ key }) =>
+      h.sessions.observeRow({ key, agentId: "main" }, () => undefined),
+    );
+    cleanup.push(...observers.map((observer) => observer.dispose));
+    label = "Second";
+    reads = 0;
+    h.emit(payload);
+    expect(h.row()?.label).toBe("Second");
+    expect(h.sessions.listSnapshot(query).result?.sessions).toEqual(
+      h.sessions.state.result?.sessions,
+    );
+    expect(observers.map((observer) => observer.row)).toEqual([
+      h.row(child.key),
+      h.row(),
+      h.row(grandparent.key),
+    ]);
+    expect(reads).toBe(baseline);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.request).not.toHaveBeenCalled();
+  });
+
   it("keeps session.message ancestor references equivalent to full snapshots without roster or descriptor reads", async () => {
     const outcomes: GatewaySessionRow[][] = [];
     for (const references of [true, false]) {
@@ -122,7 +173,6 @@ describe("tree row snapshots", () => {
             "session.message",
           );
           if (snapshotAt === 102) {
-            // Page reads omit opt-in recaps and retain the wire's empty usage marker.
             const read = h.holdRead();
             const refresh = h.sessions.refreshList({
               agentId: "main",
@@ -141,7 +191,6 @@ describe("tree row snapshots", () => {
             h.request.mockClear();
           }
         }
-        // Snapshot clocks are sampling metadata, not a row-content difference.
         outcomes.push(
           h.sessions.state.result!.sessions.map(({ snapshotAt: _clock, ...row }) => row),
         );

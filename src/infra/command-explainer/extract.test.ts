@@ -66,7 +66,6 @@ describe("command explainer tree-sitter runtime", () => {
       );
       expect(explanations.every((explanation) => explanation.ok)).toBe(true);
       expect(liveTrees.size).toBe(0);
-      // The outer command and two nested wrapper payloads share one native-memory lifetime.
       expect(peakLiveTrees).toBeGreaterThan(0);
       expect(peakLiveTrees).toBeLessThanOrEqual(3);
     } finally {

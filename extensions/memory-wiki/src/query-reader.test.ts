@@ -1,13 +1,9 @@
-import fs from "node:fs/promises";
-import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { renderWikiMarkdown } from "./markdown.js";
 import { getMemoryWikiPage, searchMemoryWiki } from "./query.js";
 import { createMemoryWikiTestHarness } from "./test-helpers.js";
 
 const { createVault } = createMemoryWikiTestHarness();
 
-// Several 64-page scan segments, with the best pages spread across them.
 const PAGE_COUNT = 200;
 const isBoosted = (index: number) => index % 50 === 37;
 const pagePath = (index: number) => `sources/page-${String(index).padStart(4, "0")}.md`;
@@ -18,22 +14,19 @@ async function createSegmentedVault() {
     config: { search: { backend: "local", corpus: "wiki" } },
   });
   for (let index = 0; index < PAGE_COUNT; index += 1) {
-    await fs.writeFile(
-      path.join(vault.rootDir, pagePath(index)),
-      renderWikiMarkdown({
-        frontmatter: {
-          pageType: "source",
-          id: `source.page-${index}`,
-          title: isBoosted(index) ? "Cobalt lantern ledger" : "Archive",
-        },
-        body: "# Archive\n\ncobalt lantern ledger\n",
-      }),
+    await vault.page(
+      pagePath(index),
+      {
+        pageType: "source",
+        id: `source.page-${index}`,
+        title: isBoosted(index) ? "Cobalt lantern ledger" : "Archive",
+      },
+      "# Archive\n\ncobalt lantern ledger\n",
     );
   }
   return vault;
 }
 
-// Built from the fixture alone: title matches rank first; equal pages keep listing order.
 function expectedTopPaths(maxResults: number): string[] {
   const indexes = Array.from({ length: PAGE_COUNT }, (_, index) => index);
   return [...indexes.filter(isBoosted), ...indexes.filter((index) => !isBoosted(index))]
@@ -47,8 +40,6 @@ describe("memory wiki whole-vault scans", () => {
     const search = (maxResults: number) =>
       searchMemoryWiki({ config, query: "cobalt lantern ledger", maxResults });
 
-    // More scans than the pool has workers, so running scans yield at their checkpoints
-    // and are resubmitted for the pages they have not read yet.
     const [few, many, fewAgain, manyAgain, first, last, miss] = await Promise.all([
       search(5),
       search(70),

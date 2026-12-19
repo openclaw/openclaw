@@ -1,4 +1,3 @@
-/** Full-entry coverage for sessions_yield terminal projection. */
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -168,7 +167,6 @@ describe("sessions_yield orchestration", () => {
   );
 
   it("clientToolCalls takes precedence over yieldDetected", async () => {
-    // Edge case: both flags set (shouldn't happen, but clientToolCalls wins)
     mockedRunEmbeddedAttempt.mockResolvedValueOnce(
       makeAttemptResult({
         yieldDetected: true,
@@ -181,7 +179,6 @@ describe("sessions_yield orchestration", () => {
       runId: "run-yield-vs-client-tool",
     });
 
-    // clientToolCalls wins — tool_calls stopReason, pendingToolCalls populated
     expect(result.meta.stopReason).toBe("tool_calls");
     expect(result.meta.pendingToolCalls).toHaveLength(1);
     const hostedToolCall = expectDefined(result.meta.pendingToolCalls![0], "hosted tool call");
@@ -190,9 +187,6 @@ describe("sessions_yield orchestration", () => {
   });
 
   it("preserves order across multiple client tool calls in one attempt (#52288)", async () => {
-    // Regression: a turn that invokes three client tools must surface all
-    // three through `pendingToolCalls`, in the order the LLM emitted them.
-    // Pre-fix this slot was a single variable that only kept the last call.
     mockedRunEmbeddedAttempt.mockResolvedValueOnce(
       makeAttemptResult({
         clientToolCalls: [
@@ -355,7 +349,6 @@ describe("sessions_yield orchestration", () => {
         runId: "run-yield-async-tool-suppressed",
       });
 
-      // Async tool activity is continuation evidence → no diagnostic payload
       expect(result.payloads).toBeUndefined();
       expect(result.meta.stopReason).toBe("end_turn");
       expect(result.meta.yielded).toBe(true);

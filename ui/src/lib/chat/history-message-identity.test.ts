@@ -93,6 +93,5 @@ it.each([0, 50])("bounds prepend serialization with %i overlapping rows", (overl
     serialization.mockRestore();
   }
   expect(merged).toEqual([...older.slice(0, older.length - overlap), ...current]);
-  // The budget scales with the shared boundary, not the accumulated transcript.
   expect(serializedCharacters).toBeLessThanOrEqual((overlap * 2 + 4) * text.length * 1.1);
 });

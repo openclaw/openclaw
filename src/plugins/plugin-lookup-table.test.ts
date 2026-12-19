@@ -1,4 +1,3 @@
-/** Tests plugin lookup table indexing for manifest-owned contribution ids. */
 import { beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { makePluginMetadataIndex } from "./current-plugin-metadata.test-support.js";
@@ -8,7 +7,6 @@ import { createPluginManifestRecordFixture } from "./plugin-metadata.test-suppor
 import type { PluginRegistrySnapshot } from "./plugin-registry.js";
 
 const { channels, disabledChannels, readManifests } = vi.hoisted(() => {
-  // Shared plugin workers must load the lookup graph under this file's manifest mocks.
   vi.resetModules();
   return { channels: vi.fn(), disabledChannels: vi.fn(), readManifests: vi.fn() };
 });

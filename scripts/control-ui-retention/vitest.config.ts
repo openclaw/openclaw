@@ -1,7 +1,6 @@
 import { defineConfig } from "vitest/config";
 import { sharedVitestConfig } from "../../test/vitest/vitest.shared.config.ts";
 
-// Opt-in production-renderer census; no long-session loops in ordinary CI.
 export default defineConfig({
   ...sharedVitestConfig,
   test: {

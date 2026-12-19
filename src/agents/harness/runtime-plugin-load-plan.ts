@@ -56,7 +56,6 @@ function resolveSelectedMemoryPluginIds(params: {
   if (isTestDefaultMemorySlotDisabled(params.config ?? {})) {
     return [];
   }
-  // The generation owns aliases; activation still follows this call's config.
   const plugins = normalizePluginsConfigWithResolverCore(
     params.config?.plugins,
     params.metadataSnapshot.normalizePluginId,
@@ -167,7 +166,6 @@ function resolveAgentRuntimeMetadataPluginIds(params: {
   return [...pluginIds].toSorted((left, right) => left.localeCompare(right));
 }
 
-/** Narrows cold manifest preparation to candidates needed by one selected runtime generation. */
 export function createAgentRuntimeMetadataPluginIdScope(params: {
   config?: OpenClawConfig;
   workspaceDir: string;
@@ -192,8 +190,6 @@ export function createAgentRuntimeMetadataPluginIdScope(params: {
   };
 }
 
-// Every selected model provider must join the immutable run generation before
-// request-time hooks resolve; late provider loading is intentionally forbidden.
 function resolveSelectedProviderOwnerPluginIds(params: {
   provider: string;
   config?: OpenClawConfig;
@@ -252,7 +248,6 @@ function resolveSelectedProviderOwnerPluginIds(params: {
   return providerOwnerPluginIds.filter((pluginId) => safeProviderOwnerPluginIds.includes(pluginId));
 }
 
-/** Resolve manifest owners required by one selected non-core harness runtime. */
 export function resolveAgentHarnessOwnerPluginIds(params: {
   runtime: string;
   provider: string;
@@ -335,15 +330,12 @@ export function requiresAgentHarnessPluginSelection(
   if (isDefaultAgentRuntimeId(runtime) || runtime === OPENCLAW_AGENT_RUNTIME_ID) {
     return false;
   }
-  // Codex is a native plugin harness, never a CLI backend alias. Keep this hot-path decision
-  // independent of setup-registry discovery for every model candidate on every turn.
   return (
     runtime === "codex" ||
     !isCliRuntimeAliasForProvider({ runtime, provider: selection.provider, cfg: config })
   );
 }
 
-/** Resolves model provider and harness owners independently of configured shared capabilities. */
 export function resolveAgentRuntimePluginSelectionOwners(params: {
   config?: OpenClawConfig;
   workspaceDir: string;
@@ -388,7 +380,6 @@ export function resolveAgentRuntimePluginSelectionOwners(params: {
   return { pluginIds, forceActivatedPluginIds };
 }
 
-/** Folds selected harness and shared agent capabilities into one deterministic load plan. */
 export function resolveAgentRuntimePluginLoadPlan(params: {
   config?: OpenClawConfig;
   activationSourceConfig?: OpenClawConfig;
@@ -468,7 +459,6 @@ export function resolveAgentRuntimePluginLoadPlan(params: {
     (params.config?.plugins?.allow?.length ?? 0) === 0 &&
     activatedConfig?.plugins
   ) {
-    // A standalone full load must not turn forced owners into discovery policy.
     const plugins = { ...activatedConfig.plugins };
     if (params.config?.plugins?.allow === undefined) {
       delete plugins.allow;

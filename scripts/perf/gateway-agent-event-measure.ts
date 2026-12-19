@@ -1,8 +1,3 @@
-// Replay synthetic stream events through the real chat owner, without transport or persistence.
-// node --import ./scripts/tsx.mjs scripts/perf/gateway-agent-event-measure.ts
-// --output .local/chat-events/results.json --turns 10 --deltas 2000 --samples 5
-// Add --resolve-session to omit run registration/event session keys and resolve against
-// 10,000 synthetic session records. Run --no-allocation separately for untraced CPU.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -11,7 +6,7 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import type { AgentEventRuntimePayload } from "../../src/infra/agent-events.types.js";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -106,7 +101,6 @@ const handler = createAgentEventHandler({
   toolEventRecipients: state.toolEventRecipients,
   sessionEventSubscribers: createSessionEventSubscriberRegistry(),
   sessionMessageSubscribers: createSessionMessageSubscriberRegistry(),
-  // Count demand at the callback boundary; registry lookup cost belongs to the Gateway workload.
   resolveActiveLifecycleGenerationForRun: () => {
     lifecycleLookups++;
     return "synthetic-generation";
@@ -141,11 +135,7 @@ try {
   const results = [];
   for (let sample = 0; sample < samples; sample++) {
     if (values.allocation) {
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 32_768,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startConnectedHeapSampling(inspector, 32_768);
     }
     frames = 0;
     lifecycleLookups = 0;

@@ -38,7 +38,14 @@ function recorder(summary: PortalSummary = portal) {
           : summary
     ) as T;
   }
-  vi.spyOn(gateway, "callInProcessGatewayTool").mockImplementation(call);
+  vi.spyOn(gateway, "callInProcessGatewayTool").mockImplementation(
+    async (method, params, options) => {
+      if (options?.scopes) {
+        requestScopes.push(options.scopes);
+      }
+      return call(method, params);
+    },
+  );
   vi.spyOn(gateway, "callAgentToolGatewayRequest").mockImplementation(
     async <T>(request: Parameters<AgentToolGatewayRequestCaller>[0]): Promise<T> => {
       requestScopes.push(request.scopes);
@@ -84,7 +91,9 @@ it.each(["host", "worker", "bound"] as const)(
       { portals: [summary] },
       { closed: true },
     ]);
-    expect(recorded.requestScopes).toEqual(mode === "bound" ? [] : [["operator.write"]]);
+    expect(recorded.requestScopes).toEqual(
+      mode === "bound" ? [] : [["operator.admin"], ["operator.write"]],
+    );
     for (const result of summary === localPortal ? [opened, listed] : [opened]) {
       expect(result.content[0]).toMatchObject({
         type: "text",

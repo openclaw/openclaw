@@ -55,6 +55,7 @@ describe("recordInboundSession", () => {
     await record({ createIfMissing: false, expectedTitle });
     expect(recordMeta).toHaveBeenCalledWith(
       expect.objectContaining({ createIfMissing: false, expectedTitle }),
+      { keepDeliveryRoute: false },
     );
   });
 
@@ -153,9 +154,11 @@ describe("recordInboundSession", () => {
     const onSkip = vi.fn();
     const recipients = { ownerRecipient: "1234", senderRecipient: "9999" };
     await record({
+      sessionKey: route.sessionKey,
       updateLastRoute: { ...route, mainDmOwnerPin: { ...recipients, onSkip } },
     });
 
+    expect(recordMeta.mock.calls[0]?.[1]).toEqual({ keepDeliveryRoute: true });
     expect(updateRoute).not.toHaveBeenCalled();
     expect(onSkip).toHaveBeenCalledWith(recipients);
   });

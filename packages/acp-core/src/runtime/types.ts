@@ -13,6 +13,8 @@ export type AcpSessionUpdateTag =
   | "config_option_update"
   | "session_info_update"
   | "plan"
+  | "compaction_update"
+  | "compaction_summary_chunk"
   | (string & {});
 
 export type AcpRuntimeControl = "session/set_mode" | "session/set_config_option" | "session/status";
@@ -101,8 +103,32 @@ export type AcpRuntimeTurnApprovals = {
   request: (request: AcpRuntimeApprovalRequest) => Promise<AcpRuntimeApprovalOutcome>;
 };
 
+/** Which OpenClaw tool selection the backend needs for this turn. */
+export type AcpRuntimeToolLoopbackRequest = Readonly<{
+  tools: "plugin" | "openclaw";
+}>;
+
+/**
+ * One per-turn OpenClaw MCP server bound to this exact backend attempt. Core
+ * owns its grant and closes it when the attempt ends. `stdio` reaches the same
+ * server for agents without HTTP MCP.
+ */
+export type AcpRuntimeToolLoopback = Readonly<{
+  url: string;
+  headers: Readonly<Record<string, string>>;
+  stdio: Readonly<{
+    command: string;
+    args: readonly string[];
+    env: Readonly<Record<string, string>>;
+  }>;
+  toolNames: readonly string[];
+}>;
+
 export type AcpRuntimeTurnHost = Readonly<{
   approvals?: AcpRuntimeTurnApprovals;
+  openToolLoopback?: (
+    request: AcpRuntimeToolLoopbackRequest,
+  ) => Promise<AcpRuntimeToolLoopback | undefined>;
 }>;
 
 export type AcpRuntimeTurnInput = {
@@ -160,6 +186,12 @@ export type AcpRuntimeEvent =
       tag?: AcpSessionUpdateTag;
       used?: number;
       size?: number;
+      compaction?: {
+        compactionId: string;
+        status?: string;
+        summary?: string;
+        error?: string;
+      };
     }
   | {
       type: "tool_call";
@@ -237,6 +269,7 @@ export interface AcpRuntime {
     handle: AcpRuntimeHandle;
     key: string;
     value: string;
+    retainConnection?: boolean;
   }): Promise<AcpRuntimeConfigOptionResult | void>;
 
   doctor?(): Promise<AcpRuntimeDoctorReport>;
