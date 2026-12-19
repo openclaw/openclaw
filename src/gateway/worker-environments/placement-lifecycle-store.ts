@@ -13,6 +13,7 @@ import {
 import type { WorkerPlacementAuthorization } from "./placement-authorization.js";
 import type { PlacementLifecycleReceipt } from "./placement-lifecycle.types.js";
 import type { placementLifecycleOperations } from "./placement-lifecycle.worker.js";
+import { releaseGoneLocalPlacementTurnClaims } from "./placement-local-turns.js";
 import type { createPlacementMoveOps } from "./placement-move-intent.js";
 import {
   normalizeIdentity,
@@ -238,7 +239,8 @@ export function createPlacementLifecycleWorkerOps(runtime: {
           clearedPlacement,
         ).commit();
       }
-      return placements.length;
+      // In-memory local claims survive an in-process restart; drop those whose run is gone.
+      return placements.length + releaseGoneLocalPlacementTurnClaims(runtime);
     },
     async startDispatch(input: WorkerSessionPlacementDispatchIdentity, guard: Guard = {}) {
       return placement(
