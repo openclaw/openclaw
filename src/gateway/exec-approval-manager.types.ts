@@ -44,6 +44,7 @@ export type ExecApprovalRecord<TPayload = ExecApprovalRequestPayload> = {
   requestedByClientId?: string | null;
   requestedByDeviceTokenAuth?: boolean;
   approvalReviewerDeviceIds?: string[];
+  suppressDelivery?: boolean;
   participation?: Readonly<{
     creatorProfileId?: string;
     creatorOnly?: true;
