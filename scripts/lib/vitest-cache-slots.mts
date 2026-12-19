@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import type { FileLockHandle } from "@openclaw/fs-safe/file-lock";
 import {
@@ -15,6 +15,7 @@ type CacheSpec = {
   env: NodeJS.ProcessEnv;
   watchMode: boolean;
   fsModuleCache?: boolean;
+  recordDependencies?: boolean;
   cacheAssignment?: VitestCacheAssignment;
 };
 
@@ -48,19 +49,34 @@ async function withObservationCache<T extends CacheSpec, R extends { groupJoined
 ): Promise<R> {
   const configName = path.basename(spec.config);
   if (
-    (!spec.env.OPENCLAW_VITEST_OBSERVATION_DIR &&
-      configName !== "vitest.unit-fast.config.ts" &&
-      configName !== "vitest.markdown.config.ts") ||
+    (configName !== "vitest.unit-fast.config.ts" && configName !== "vitest.markdown.config.ts") ||
+    (spec.recordDependencies && !spec.env.OPENCLAW_VITEST_OBSERVATION_DIR) ||
     !(spec.fsModuleCache ?? loadVitestPerformanceConfig(spec.env).fsModuleCache)
   ) {
     return run(spec);
   }
-  const cachePath = path.resolve(spec.env.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH!);
   const directory = path.join(
     findRepoRoot(process.cwd()) ?? process.cwd(),
     VITEST_OBSERVATION_CACHE_SUBDIR,
-    createHash("sha256").update(cachePath).digest("hex"),
+    configCacheKey(spec.config),
   );
+  const assigned = {
+    ...spec,
+    env: { ...spec.env, OPENCLAW_VITEST_OBSERVATION_CACHE_DIR: directory },
+  };
+  if (!spec.env.OPENCLAW_VITEST_OBSERVATION_DIR) {
+    return run(assigned);
+  }
+  const clearRecords = () => {
+    const projects = path.join(directory, "vitest");
+    if (existsSync(projects)) {
+      for (const project of readdirSync(projects, { withFileTypes: true })) {
+        if (project.isDirectory()) {
+          rmSync(path.join(projects, project.name, "dependencies.json"), { force: true });
+        }
+      }
+    }
+  };
   let lock: FileLockHandle | undefined;
   try {
     const [{ acquireFileLock }, { root }] = await Promise.all([
@@ -79,19 +95,16 @@ async function withObservationCache<T extends CacheSpec, R extends { groupJoined
       staleRecovery: "fail-closed",
       shouldReclaim: () => false,
     });
-    rmSync(directory, { recursive: true, force: true });
     mkdirSync(directory, { recursive: true });
+    clearRecords();
   } catch {
     await lock?.release().catch(() => {});
     return run(spec);
   }
-  const result = await run({
-    ...spec,
-    env: { ...spec.env, OPENCLAW_VITEST_OBSERVATION_CACHE_DIR: directory },
-  });
+  const result = await run(assigned);
   if (result.groupJoined) {
     try {
-      rmSync(directory, { recursive: true, force: true });
+      clearRecords();
     } catch {
       console.warn("[vitest] completed observation cache could not be removed");
     }

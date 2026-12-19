@@ -25,6 +25,15 @@ afterEach(() => {
   observationPaths.clear();
 });
 
+function nativeRecord(directory: string) {
+  return path.join(directory, "vitest", "fixture", "dependencies.json");
+}
+
+function writeNativeRecord(directory: string, value: string) {
+  fs.mkdirSync(path.dirname(nativeRecord(directory)), { recursive: true });
+  fs.writeFileSync(nativeRecord(directory), value);
+}
+
 function fixture() {
   const root = fs.realpathSync(temporary.make("vitest-observation-cache-"));
   const env: NodeJS.ProcessEnv = { OPENCLAW_VITEST_OBSERVATION_DIR: path.join(root, "capture") };
@@ -70,7 +79,7 @@ it.skipIf(process.platform === "win32")(
       expect(path.isAbsolute(directory)).toBe(true);
       observationPaths.add(directory);
       expect(env.OPENCLAW_VITEST_OBSERVATION_DIR).toBe(spec.env.OPENCLAW_VITEST_OBSERVATION_DIR);
-      fs.writeFileSync(path.join(directory, "dependencies.json"), "previous native record");
+      writeNativeRecord(directory, "previous native record");
       fs.mkdirSync(env.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH!, { recursive: true });
       fs.writeFileSync(
         path.join(env.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH!, "old-transform"),
@@ -84,14 +93,12 @@ it.skipIf(process.platform === "win32")(
           env: { ...spec.env, OPENCLAW_VITEST_OBSERVATION_CACHE_DIR: directory },
         }),
       ).toBeNull();
-      expect(fs.readFileSync(path.join(directory, "dependencies.json"), "utf8")).toBe(
-        "previous native record",
-      );
+      expect(fs.readFileSync(nativeRecord(directory), "utf8")).toBe("previous native record");
       return { groupJoined: true };
     });
-    expect(fs.existsSync(directory)).toBe(false);
+    expect(fs.existsSync(nativeRecord(directory))).toBe(false);
     expect(visitInAnotherProcess(spec)).toBe(directory);
-    expect(fs.existsSync(path.join(directory, "dependencies.json"))).toBe(false);
+    expect(fs.existsSync(nativeRecord(directory))).toBe(false);
   },
 );
 
@@ -111,20 +118,23 @@ import { createVitestCacheSlots } from ${JSON.stringify(owner)};
 import { pruneFsModuleCache } from ${JSON.stringify(pruner)};
 let directory;
 await createVitestCacheSlots()({
-  config: "vitest.config.ts", watchMode: false,
+  config: "test/vitest/vitest.unit-fast.config.ts", watchMode: false,
   env: { OPENCLAW_VITEST_OBSERVATION_DIR: path.resolve("capture") },
   cacheAssignment: { kind: "scheduler", root: path.resolve(".artifacts/transforms") },
 }, async ({ env }) => {
   directory = env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR;
-  fs.writeFileSync(path.join(directory, "dependencies.json"), "active record");
+  fs.mkdirSync(path.join(directory, "vitest", "fixture"), { recursive: true });
+  fs.writeFileSync(path.join(directory, "vitest", "fixture", "dependencies.json"), "active record");
+  fs.writeFileSync(path.join(directory, "optimizer-state"), "retained");
   fs.writeFileSync(".artifacts/old-transform", "old");
   fs.symlinkSync(path.resolve(".artifacts"), "cache-alias", "dir");
   assert.equal(pruneFsModuleCache(path.resolve("cache-alias"), 0).removedFiles, 1);
-  assert.equal(fs.readFileSync(path.join(directory, "dependencies.json"), "utf8"), "active record");
+  assert.equal(fs.readFileSync(path.join(directory, "vitest", "fixture", "dependencies.json"), "utf8"), "active record");
   assert.ok(fs.existsSync(directory + ".lock"));
   return { groupJoined: true };
 });
-assert.ok(!fs.existsSync(directory), "joined capture must remove native records");
+assert.ok(!fs.existsSync(path.join(directory, "vitest", "fixture", "dependencies.json")), "joined capture must remove native records");
+assert.equal(fs.readFileSync(path.join(directory, "optimizer-state"), "utf8"), "retained");
 assert.ok(!fs.existsSync(directory + ".lock"));
 `,
         { imports: [new URL("../../scripts/tsx.mjs", import.meta.url).href] },
@@ -135,17 +145,24 @@ assert.ok(!fs.existsSync(directory + ".lock"));
   },
 );
 
-it.each(["windows", "watch", "caller", "disabled"])(
+it.each(["windows", "watch", "caller", "disabled", "native-records"])(
   "discards inherited capture ownership when using %s isolation",
   async (mode) => {
     const spec = fixture();
-    const env = { ...spec.env, OPENCLAW_VITEST_OBSERVATION_CACHE_DIR: "/unowned-capture" };
+    const env: NodeJS.ProcessEnv = {
+      ...spec.env,
+      OPENCLAW_VITEST_OBSERVATION_CACHE_DIR: "/unowned-capture",
+    };
+    if (mode === "native-records") {
+      delete env.OPENCLAW_VITEST_OBSERVATION_DIR;
+    }
     const result = await createVitestCacheSlots(mode === "windows" ? "win32" : process.platform)(
       {
         ...spec,
         env,
         watchMode: mode === "watch",
         fsModuleCache: mode === "disabled" ? false : undefined,
+        recordDependencies: mode === "native-records",
         cacheAssignment: mode === "caller" ? undefined : spec.cacheAssignment,
       },
       async (assigned) => ({
@@ -164,11 +181,9 @@ it.skipIf(process.platform === "win32")(
     const spec = fixture();
     const directory = visitInAnotherProcess(spec, false);
     expect(directory).toBeTruthy();
-    fs.writeFileSync(path.join(directory!, "dependencies.json"), "unjoined native record");
+    writeNativeRecord(directory!, "unjoined native record");
     expect(visitInAnotherProcess(spec)).toBeNull();
-    expect(fs.readFileSync(path.join(directory!, "dependencies.json"), "utf8")).toBe(
-      "unjoined native record",
-    );
+    expect(fs.readFileSync(nativeRecord(directory!), "utf8")).toBe("unjoined native record");
   },
 );
 
