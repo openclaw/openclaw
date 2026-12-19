@@ -188,6 +188,8 @@ handoffs still need a direct operator session. See
 
 Choose a mode from the chat composer's **Permissions** menu. On wider web composers, the picker shows the current mode beside its icon, including the resolved mode when using Default. Compact composers keep the icon-only control. The picker immediately shows the selected mode while the change settles, and temporarily blocks another selection for that session. Other clients see the mode after the Gateway publishes the updated session. If the change fails, the picker reconciles with the authoritative session state and shows an error; if that state cannot be refreshed yet, it keeps the optimistic selection until a fresh permission read or update for that session confirms the saved mode.
 
+While a non-native runtime is selected and a turn is active, the picker keeps “Changes may apply next turn” visible even when its menu is closed, including in compact composers. This describes when permission changes can take effect, not why a particular approval appeared. It is not a pending-save indicator: native fallback execution can apply changes immediately.
+
 - **Codex:** The running turn finishes under its old permissions. The next turn starts with the new permissions. OpenClaw does not interrupt or restart the running turn.
 - **OpenClaw native runtime:** OpenClaw refreshes the active tool policy without restarting the conversation. Subsequent tool calls use the updated permissions. New chat turns receive current permission guidance, including after an idle change.
 

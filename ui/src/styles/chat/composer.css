@@ -2176,6 +2176,12 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
   display: contents;
 }
 
+.chat-controls__permission-timing {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
 .agent-chat__input .chat-controls__permission-trigger--default,
 .agent-chat__input .chat-controls__permission-trigger,
 .agent-chat__input .chat-controls__model-settings .chat-controls__inline-select-trigger {
@@ -3034,6 +3040,11 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
     width: var(--chat-composer-control-size);
     justify-content: center;
     padding-inline: 0;
+
+    &.chat-controls__permission-trigger--next-turn {
+      width: auto;
+      padding-inline: var(--chat-composer-chip-padding-inline, 8px);
+    }
   }
 
   .agent-chat__input--mobile-toolbar

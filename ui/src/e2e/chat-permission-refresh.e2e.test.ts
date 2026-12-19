@@ -1,6 +1,9 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import { expect, it } from "vitest";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import type { ControlUiMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import {
   chatSessionListResponse,
@@ -16,6 +19,85 @@ const suite = createChatFlowE2eSuite();
 const rosterMatch = { includeGlobal: true };
 
 suite.define(() => {
+  it.each([1280, 400])(
+    "keeps permission timing visible with the menu closed at %dpx",
+    async (width) => {
+      await suite.withPage(
+        { ...createControlUiE2eContextOptions(), viewport: { width, height: 900 } },
+        async ({ page }) => {
+          const session = {
+            key: "agent:main:permission-timing",
+            kind: "direct",
+            label: "Permission timing",
+            sessionId: "permission-timing-generation",
+            permissionMode: "guarded",
+            hasActiveRun: true,
+            agentRuntime: { id: "codex", source: "model" },
+            updatedAt: 1,
+          };
+          const gateway = await installMockGateway(page, {
+            sessions: [session],
+            sessionKey: session.key,
+            methodResponses: {
+              "sessions.list": {
+                cases: [
+                  { match: { spawnedBy: session.key }, response: chatSessionListResponse([]) },
+                ],
+              },
+            },
+          });
+          await page.goto(controlUiSessionUrl(suite.server.baseUrl, session.key));
+          const pane = page.locator('openclaw-chat-pane[aria-hidden="false"]');
+          const trigger = pane.locator("[data-chat-permission-select]");
+          await expect.poll(() => trigger.getAttribute("data-chat-select-value")).toBe("guarded");
+          await trigger.click();
+          await pane.locator('[data-chat-permission-option="full"]').click();
+          await gateway.waitForRequest("sessions.patch", {
+            match: { key: session.key, permissionMode: "full" },
+          });
+          await expect.poll(() => trigger.getAttribute("data-chat-select-value")).toBe("full");
+          await expect.poll(() => trigger.getAttribute("aria-expanded")).toBe("false");
+          if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+            const frame = await takeControlUiScreenshotFrame(page, pane, [trigger], {
+              elements: [trigger],
+              animations: "disabled",
+            });
+            await writeFile(
+              path.join(suite.artifactDir, `permission-timing-${width}.png`),
+              frame.png,
+            );
+          }
+          const timing = trigger.locator("[data-chat-permission-next-turn]");
+          await expect.poll(() => timing.isVisible()).toBe(true);
+          expect(await timing.textContent()).toBe("Changes may apply next turn.");
+          const [triggerBox, timingBox] = await Promise.all([
+            trigger.boundingBox(),
+            timing.boundingBox(),
+          ]);
+          expect(triggerBox).not.toBeNull();
+          expect(timingBox).not.toBeNull();
+          expect(timingBox!.x + timingBox!.width).toBeLessThanOrEqual(
+            triggerBox!.x + triggerBox!.width,
+          );
+          await gateway.setSessionsListResponse(
+            chatSessionListResponse([
+              { ...session, permissionMode: "full", hasActiveRun: false, updatedAt: 2 },
+            ]),
+          );
+          await gateway.emitGatewayEvent("sessions.changed", {
+            ...session,
+            sessionKey: session.key,
+            reason: "patch",
+            permissionMode: "full",
+            hasActiveRun: false,
+            updatedAt: 2,
+          });
+          await expect.poll(() => timing.count()).toBe(0);
+        },
+      );
+    },
+  );
+
   it("keeps a saved permission mode when its list refresh fails", async () => {
     const artifacts = createControlUiE2eArtifactDir("chat-permission-refresh");
     await suite.withPage(
