@@ -23,6 +23,8 @@ If a helper passes with a broken caller, test the caller. If a test needs many i
 
 Reject assertions that copy the subject, mocks or fixtures that supply the result, implementation coupling, duplicate proof and test-only seams. Check names and negative controls against the intended behavior. For audits use the [full checklist](references/audit.md#junk-patterns).
 
+[Quality gates](references/audit.md#quality-gates) must derive their universe from the owner and fail closed on unanalyzed input.
+
 ## Retention bar
 
 - Keep independent API, SDK, protocol, config, migration, storage, security,
