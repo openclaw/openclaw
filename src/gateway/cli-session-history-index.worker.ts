@@ -1,5 +1,3 @@
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   enableNodeSqliteKyselyStatementCache,
   executeSqliteQuerySync,
@@ -23,28 +21,22 @@ import {
   type HistoryTextMatch,
 } from "./cli-session-history-index-policy.js";
 import {
-  decodeIndexedHistoryText,
+  noteImportedCliCoverage,
   readCliHistoryCoverageUsers,
-  readCoveredCliAggregateIds,
+  readCliAggregateCoverage,
 } from "./cli-session-history-index.coverage.js";
 import {
   cliAssistantAggregateOwnsCanonicalAttachments,
   createCliAssistantCoverage,
   isCliAssistantAggregateMessage,
   isNativeToolResultMessage,
+  readStoppedPartialText,
 } from "./cli-session-history.merge-aggregates.js";
 
 const INDEX_INSERT_BATCH_ROWS = 65;
 const INDEX_ORDINAL_BATCH_ROWS = 256;
 const INDEX_INSERT_BATCH_BYTES = 1024 * 1024;
 
-function isClaudeCliAssistantImport(role: string | null, metadata: string | null): boolean {
-  if (role !== "assistant" || !metadata) {
-    return false;
-  }
-  const meta = asOptionalRecord(JSON.parse(metadata));
-  return normalizeOptionalString(meta?.importedFrom) === "claude-cli";
-}
 type HistoryDatabase = {
   messages: HistoryRow;
   imports: HistoryRow;
@@ -73,6 +65,8 @@ export class CliSessionHistoryIndex {
   private hasAggregates = false;
   private readonly coverage = createCliAssistantCoverage();
   private readonly nativeToolResultImports: boolean[] = [];
+  private readonly stoppedTexts = new Map<number, string>();
+  private uncoveredTexts: ReadonlyMap<number, string> = new Map();
   count = 0;
 
   constructor() {
@@ -216,10 +210,15 @@ export class CliSessionHistoryIndex {
           const id = seq - 1;
           this.nextLocal = Math.max(this.nextLocal, id + 1);
           const row = createCliHistoryRow(message, id, seq);
+          const stoppedText = readStoppedPartialText(message);
           if (
-            isCliAssistantAggregateMessage(message, row.role ?? undefined) &&
+            (stoppedText !== undefined ||
+              isCliAssistantAggregateMessage(message, row.role ?? undefined)) &&
             !cliAssistantAggregateOwnsCanonicalAttachments(message)
           ) {
+            if (stoppedText !== undefined) {
+              this.stoppedTexts.set(id, stoppedText);
+            }
             (aggregateIds ??= []).push(id);
           }
           return row;
@@ -257,21 +256,13 @@ export class CliSessionHistoryIndex {
     match?: HistoryMatch,
     byIdentity = false,
   ): void {
-    const matchedUser = match?.role === "user" ? match : undefined;
-    const noted = this.coverage.noteImported({
-      role: imported.role,
-      timestamp: imported.timestamp,
-      duplicate: Boolean(match),
-      claudeAssistant: isClaudeCliAssistantImport(imported.role, imported.metadata),
-      matchedLocalTurn: matchedUser?.id,
-      matchedLocalText: matchedUser ? decodeIndexedHistoryText(matchedUser.text) : undefined,
-      matchedByIdentity: byIdentity && matchedUser !== undefined,
-      excludeExternalIdentity: imported.external_key !== null,
+    const turn = noteImportedCliCoverage(this.coverage, imported, {
+      match,
+      byIdentity,
       toolResult: this.nativeToolResultImports[imported.id] === true,
-      hasText: imported.text !== null,
     });
-    if (noted.segmentTurn !== undefined) {
-      this.insertCoverageSegment({ importId: imported.id, turn: noted.segmentTurn });
+    if (turn !== undefined) {
+      this.insertCoverageSegment({ importId: imported.id, turn });
     }
   }
 
@@ -486,9 +477,10 @@ export class CliSessionHistoryIndex {
       this.db.selectFrom("messages").select(["id", "local_seq", "timestamp"]).orderBy("id"),
     ).rows;
     if (this.hasAggregates) {
-      const droppedAggregates = readCoveredCliAggregateIds(this.database);
-      if (droppedAggregates.size > 0) {
-        selected = selected.filter((row) => !droppedAggregates.has(row.id));
+      const { dropped, uncovered } = readCliAggregateCoverage(this.database, this.stoppedTexts);
+      this.uncoveredTexts = uncovered;
+      if (dropped.size > 0) {
+        selected = selected.filter((row) => !dropped.has(row.id));
       }
     }
     const order = this.expanded ? orderCliHistoryRows(selected) : selected;
@@ -529,6 +521,10 @@ export class CliSessionHistoryIndex {
         .where("messages.id", "=", id),
     );
     return row?.payload ? JSON.parse(row.payload) : undefined;
+  }
+
+  uncoveredText(id: number): string | undefined {
+    return this.uncoveredTexts.get(id);
   }
 
   localOrdinal(seq: number): number | undefined {

@@ -2,6 +2,8 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { isToolResultBlock } from "../chat/tool-content.js";
 import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
+import { extractAssistantTranscriptSourceText } from "../shared/chat-message-content.js";
+import { isStoppedPartialMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import {
   hasAssistantDisplayableNonTextContent,
   hasTranscriptMediaFacts,
@@ -67,6 +69,12 @@ export function isCliAssistantAggregateMessage(
     normalizeOptionalString(record?.idempotencyKey) ??
     normalizeOptionalString(asOptionalRecord(record?.["__openclaw"])?.idempotencyKey);
   return role === "assistant" && key?.startsWith(CLI_ASSISTANT_IDEMPOTENCY_PREFIX) === true;
+}
+
+export function readStoppedPartialText(message: unknown): string | undefined {
+  return isStoppedPartialMessage(message)
+    ? (extractAssistantTranscriptSourceText(message) ?? "")
+    : undefined;
 }
 
 export function cliAssistantAggregateOwnsCanonicalAttachments(message: unknown): boolean {
@@ -268,6 +276,21 @@ export function droppedCoveredAggregateIds(params: {
     }
   }
   return dropped;
+}
+
+export function uncoveredStoppedText(
+  text: string,
+  segments: ReadonlyArray<CliAssistantSegment>,
+): string | undefined {
+  const words = [...text.matchAll(/\S+/gu)];
+  let next = 0;
+  for (const segment of segments) {
+    const expected = segment.text.split(" ");
+    if (expected.every((word, index) => words[next + index]?.[0] === word)) {
+      next += expected.length;
+    }
+  }
+  return next > 0 ? text.slice(words[next]?.index ?? text.length).trimEnd() : undefined;
 }
 
 export function createCliAssistantCoverage(): {

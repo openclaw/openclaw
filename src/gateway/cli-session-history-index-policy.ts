@@ -486,6 +486,7 @@ export type CliHistoryIndex = {
     end: number,
   ) => Pick<HistoryRow, "id" | "local_seq" | "metadata" | "ordinal" | "bytes">[];
   message: (id: number) => unknown;
+  uncoveredText: (id: number) => string | undefined;
   localOrdinal: (seq: number) => number | undefined;
   ordinal: (messageId: string) => number | undefined;
   close: () => void;
