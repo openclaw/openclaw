@@ -3950,6 +3950,45 @@ describe("handleSendChat", () => {
     },
   );
 
+  it("keeps a held Retry and its submission key when the Gateway pauses during the click", async () => {
+    const host = makeChatHost({
+      chatQueue: [
+        queuedMessage("retry", "Still pending", {
+          sessionKey: "agent:main",
+          sessionId: "same-id",
+          retryLifecycleRevision: "original",
+          sendRunId: "unconfirmed-key",
+          sendAttempts: 1,
+          sendState: "held",
+        }),
+      ],
+      requestHandlers: {
+        "chat.startup": retryHistory("original", "Previous turn"),
+        "chat.send": (params: unknown) => sendAck(params, "retry after pause", "started"),
+      },
+    });
+    admitHostQueueItems(host);
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    await loadChatHistory(host, startupOptions);
+    const held = listStoredChatOutboxes(host)[0]?.queue[0];
+    expect(held).toMatchObject({ sendState: "held", sendRunId: "unconfirmed-key" });
+
+    const retry = retryQueuedChatMessage(host, "retry", { source: "user" });
+    host.gatewayWorkPaused = true;
+    await retry;
+    const paused = listStoredChatOutboxes(host)[0]?.queue[0];
+    host.gatewayWorkPaused = false;
+    await resumeStoredChatOutboxes(host);
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+
+    await retryQueuedChatMessage(host, "retry", { source: "user" });
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+    expect(findRequestPayload(host.request, "chat.send", "retry after pause").idempotencyKey).toBe(
+      "unconfirmed-key",
+    );
+    expect(paused).toEqual(held);
+  });
+
   it.each(["pause", "chat switch"])(
     "keeps the unconfirmed submission key when settings settle during a %s",
     async (change) => {

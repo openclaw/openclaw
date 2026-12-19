@@ -138,6 +138,7 @@ export async function retryChatDelivery(
       return;
     }
   }
+  const reviewPaused = reviewed && host.gatewayWorkPaused;
   const visible = host.chatQueue.find((entry) => entry.id === id);
   const clicked =
     item.sendState === "waiting-idle" && !item.sessionId && !retriesAttempted
@@ -145,6 +146,7 @@ export async function retryChatDelivery(
       : item;
   if (
     !visible ||
+    (reviewPaused && confirmingHeldRetry) ||
     !sameQueuedDeliveryVersion(visible, clicked) ||
     isQueuedMessageBeingEdited(host, id) ||
     chatProviderReviewRow(host)?.providerReview ||
@@ -250,7 +252,7 @@ export async function retryChatDelivery(
     resetRetryState(
       host,
       entry,
-      reviewed && host.gatewayWorkPaused ? "failed" : reconnectSafeQueuedSendState(host),
+      reviewPaused ? "failed" : reconnectSafeQueuedSendState(host),
       reviewedSessionId,
       reviewed,
     ),
