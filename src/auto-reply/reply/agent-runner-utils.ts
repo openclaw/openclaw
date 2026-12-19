@@ -11,6 +11,7 @@ import {
   type PreparedModelThinkingCapability,
 } from "../../agents/model-catalog-lookup.js";
 import type { ModelFallbackProbeOptions } from "../../agents/model-fallback-attempt.js";
+import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { normalizeThinkingCatalogProviders } from "../../agents/thinking-runtime.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
@@ -26,6 +27,7 @@ import {
 import { resolveMessageSecretScope } from "../../cli/message-secret-scope.js";
 import { selectLiveRuntimeConfig, type OpenClawConfig } from "../../config/config.js";
 import type { SessionEntry } from "../../config/sessions.js";
+import { resolveCronLegacyPinnedProfileId } from "../../cron/inference-binding.js";
 import {
   isTrustedMessageActionTurnIngress,
   mintMessageActionTurnCapability,
@@ -418,6 +420,32 @@ export function mintReplyMessageActionTurnCapability(
   });
 }
 
+/**
+ * Strict account continuity applies only to a pin the job itself recorded:
+ * an explicit `@profile` in its payload model, a user-sourced inference
+ * binding, or a transferred owner account. A user pin inherited from the
+ * target session is a preference, matching interactive turns, so a cooled
+ * profile can fall through the configured auth order.
+ */
+function hasExplicitScheduledAuthProfilePin(
+  job: NonNullable<FollowupRun["run"]["scheduledAutomation"]>["job"],
+  provider: string,
+  authProfileId: string | undefined,
+): boolean {
+  if (!authProfileId) {
+    return false;
+  }
+  if (job.useTransferredOwnerAccount) {
+    return true;
+  }
+  const payloadModel = job.payload.kind === "agentTurn" ? job.payload.model : undefined;
+  const payloadProfile = payloadModel ? splitTrailingAuthProfile(payloadModel).profile : undefined;
+  return (
+    payloadProfile === authProfileId ||
+    resolveCronLegacyPinnedProfileId(job, provider) === authProfileId
+  );
+}
+
 export async function buildEmbeddedRunExecutionParams(params: {
   run: FollowupRun["run"];
   replyRoute?: EmbeddedReplyRoute;
@@ -483,7 +511,7 @@ export async function buildEmbeddedRunExecutionParams(params: {
     ...(job
       ? {
           jobId: job.id,
-          ...(authProfile.authProfileIdSource === "user"
+          ...(hasExplicitScheduledAuthProfilePin(job, params.provider, authProfile.authProfileId)
             ? { allowAuthProfileFallback: false }
             : {}),
           scheduledRuntimeAuthority: job.runtimeAuthority,

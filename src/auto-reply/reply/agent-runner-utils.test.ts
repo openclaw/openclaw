@@ -261,6 +261,51 @@ describe("agent-runner-utils", () => {
     );
   });
 
+  it.each([
+    {
+      name: "an inherited session user pin",
+      job: { inferenceBinding: { provider: "openai", profileId: "profile-openai", source: "auto" } },
+      expected: undefined,
+    },
+    {
+      name: "a user-sourced job inference binding",
+      job: { inferenceBinding: { provider: "openai", profileId: "profile-openai", source: "user" } },
+      expected: false,
+    },
+    {
+      name: "an explicit payload model profile",
+      job: { payload: { kind: "agentTurn", message: "wake", model: "openai/gpt-4.1@profile-openai" } },
+      expected: false,
+    },
+  ] as const)(
+    "sets scheduled auth fallback strictness from $name",
+    async ({ job, expected }) => {
+      const run = makeRun({
+        authProfileId: "profile-openai",
+        authProfileIdSource: "user",
+        scheduledAutomation: {
+          job: {
+            id: "job-1",
+            name: "Wake",
+            enabled: true,
+            createdAtMs: 1,
+            updatedAtMs: 1,
+            schedule: { kind: "every", everyMs: 60_000 },
+            sessionTarget: "session:main",
+            wakeMode: "now",
+            payload: { kind: "agentTurn", message: "wake" },
+            state: {},
+            ...job,
+          },
+          assertCurrent: () => {},
+        } as unknown as FollowupRun["run"]["scheduledAutomation"],
+      });
+      const resolved = await buildExecution({ run });
+      expect(resolved.jobId).toBe("job-1");
+      expect(resolved.allowAuthProfileFallback).toBe(expected);
+    },
+  );
+
   it("hydrates the queued route before resolving channel threading policy", async () => {
     hoisted.getChannelPluginMock.mockReturnValue({
       threading: {
