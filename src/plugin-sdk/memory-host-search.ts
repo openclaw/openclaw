@@ -81,9 +81,13 @@ export type MemoryHistoryOpenParams = {
   cfg: OpenClawConfig;
   agentId: string;
   context: import("../plugins/memory-provider-types.js").MemoryCallerContext;
+  sourceSessionKey?: string | null;
 };
 
 export type MemoryHistoryReader = {
+  readonly signal?: AbortSignal;
+  assertCurrent?(): void;
+  close?(): void;
   listSources(): Promise<MemoryReference[]>;
   open(sourcePath: string): Promise<MemoryHistorySource | null>;
 };

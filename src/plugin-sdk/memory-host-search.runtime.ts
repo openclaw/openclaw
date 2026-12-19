@@ -1,3 +1,4 @@
+import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { resolveMemorySearchSourceConfig } from "../agents/memory-search.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { assertMemoryCallerCurrent } from "../plugins/memory-audience.js";
@@ -12,6 +13,7 @@ import {
   sessionPathForSessionIdentity,
 } from "./memory-core-host-engine-sessions.js";
 import type { MemoryHistoryOpenParams, MemoryHistoryReader } from "./memory-host-search.js";
+import { resolveEffectiveSessionToolsVisibility } from "./session-visibility.js";
 
 export {
   closeActiveMemorySearchManagerCore as closeActiveMemorySearchManager,
@@ -24,6 +26,48 @@ export {
 
 export async function openMemoryHistoryReader(
   params: MemoryHistoryOpenParams,
+): Promise<MemoryHistoryReader> {
+  if (
+    params.sourceSessionKey === undefined ||
+    (params.context.authority.kind === "session" && params.context.authority.conversationRecall)
+  ) {
+    return openSelectedMemoryHistoryReader(params);
+  }
+  const search = resolveMemorySearchSourceConfig(params.cfg, params.agentId);
+  const visibility = resolveEffectiveSessionToolsVisibility({
+    cfg: params.cfg,
+    sandboxed: params.context.authority.kind === "session" && params.context.authority.sandboxed,
+  });
+  if (
+    !search.enabled ||
+    !search.searchSources.includes("sessions") ||
+    visibility === "agent" ||
+    visibility === "all"
+  ) {
+    return openSelectedMemoryHistoryReader(params);
+  }
+  const { prepareMemoryHistorySourceContext } =
+    await import("./memory-host-search.source-context.js");
+  const source = await prepareMemoryHistorySourceContext(params);
+  try {
+    return {
+      ...(await openSelectedMemoryHistoryReader(
+        { ...params, cfg: source.cfg, agentId: source.agentId, context: source.context },
+        source.excludedSessionKey,
+      )),
+      close: source.close,
+    };
+  } catch (error) {
+    source.close();
+    throw error;
+  }
+}
+
+async function openSelectedMemoryHistoryReader(
+  params: MemoryHistoryOpenParams,
+  excludedSessionKey = params.context.authority.kind === "session"
+    ? params.context.authority.sessionKey
+    : undefined,
 ): Promise<MemoryHistoryReader> {
   const { cfg, agentId } = params;
   const caller = params.context;
@@ -59,6 +103,10 @@ export async function openMemoryHistoryReader(
   type Source = Awaited<ReturnType<typeof listMemorySessionCorpusEntries>>[number] & {
     sourceLineLimit?: number;
   };
+  const revisionOf = (source: Source) =>
+    source.contentRevision && source.sourceLineLimit !== undefined
+      ? sha256StableValue([source.contentRevision, source.sourceLineLimit])
+      : source.contentRevision;
   let listedSources: Source[] | undefined;
   const historyEnabled = () => {
     const config = resolveMemorySearchSourceConfig(cfg, agentId);
@@ -92,7 +140,7 @@ export async function openMemoryHistoryReader(
             }
           : {}),
       })
-    ).filter((entry) => entry.sessionKey !== context.authority.sessionKey);
+    ).filter((entry) => entry.sessionKey !== excludedSessionKey);
     const visible = await filterMemorySearchHitsBySessionVisibility({
       cfg,
       agentId,
@@ -117,12 +165,14 @@ export async function openMemoryHistoryReader(
   };
   await readCurrent();
   return {
+    signal: context.signal,
+    assertCurrent,
     async listSources() {
       listedSources = await selected();
       return listedSources.map((entry) => ({
         providerId: "memory-core",
         id: pathOf(entry),
-        revision: entry.contentRevision,
+        revision: revisionOf(entry),
       }));
     },
     async open(sourcePath) {
@@ -157,7 +207,7 @@ export async function openMemoryHistoryReader(
         reference: Object.freeze({
           providerId: "memory-core",
           id: sourcePath,
-          revision: source.contentRevision,
+          revision: revisionOf(source),
         }),
         ...(source.updatedAtMs !== undefined ? { updatedAt: source.updatedAtMs } : {}),
         assertCurrent,

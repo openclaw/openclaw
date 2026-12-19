@@ -4,7 +4,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { resolveMemorySearchIndexConfig } from "../agents/memory-search.js";
+import { resolveOpenClawPluginToolInputs } from "../agents/openclaw-tools.plugin-context.js";
+import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { resolveSessionTranscriptsDirForAgent } from "../config/sessions/paths.js";
 import {
   appendTranscriptEvent,
@@ -12,6 +15,10 @@ import {
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEventsSync } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import {
+  createContext,
+  createOperatorClient,
+} from "../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { resolveMemoryAudienceFromEntry } from "../plugins/memory-audience.js";
 import {
   AUDIENCE_ROOT_KEY,
@@ -19,6 +26,7 @@ import {
   childMemoryContext,
   withChildAudience,
 } from "../plugins/memory-provider-runtime.audience.test-support.js";
+import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import {
   SecretSurfaceUnavailableError,
   setActiveDegradedSecretOwners,
@@ -287,6 +295,309 @@ it("keeps a reset-recall reader inside its admitted source prefix across rendere
       expect(outcome).toEqual({ complete: true, lineCount: lines.length });
     } finally {
       admitted.release();
+    }
+  }));
+
+it("does not reuse reset-prefix completion for an unchanged unbounded source view", () =>
+  withChildAudience(true, async ({ root, child, audience, write, storePath }) => {
+    const recallKey = AUDIENCE_ROOT_KEY + ":active-memory:abcdef123456";
+    const entry = { ...child, sessionId: randomUUID(), lifecycleRevision: randomUUID() };
+    write(recallKey, entry);
+    const admitted = await resolveMemoryAudienceFromEntry(
+      {
+        agentId: "main",
+        sessionKey: recallKey,
+        sessionId: entry.sessionId,
+        senderIsOwner: false,
+        storePath,
+      },
+      entry,
+    );
+    if (admitted.status !== "granted") {
+      throw new Error(admitted.reason);
+    }
+    const scope = {
+      agentId: "main",
+      sessionKey: AUDIENCE_ROOT_KEY,
+      sessionId: root.sessionId,
+      storePath,
+    };
+    expect(
+      replaceTranscriptEventsSync(scope, [
+        {
+          type: "message",
+          id: "before",
+          message: {
+            role: "user",
+            content: "Synthetic prefix preference.",
+            timestamp: 1000,
+            __openclaw: { senderIsOwner: true },
+          },
+        },
+        { type: "reset", id: "boundary", parentId: "before" },
+        {
+          type: "message",
+          id: "after",
+          parentId: "boundary",
+          message: {
+            role: "user",
+            content: "Synthetic later preference.",
+            timestamp: 2000,
+            __openclaw: { senderIsOwner: true },
+          },
+        },
+      ]),
+    ).toBe(true);
+    const sourcePath = sessionPathForSessionIdentity("main", root.sessionId);
+    const recall = {
+      anchorSessionKey: AUDIENCE_ROOT_KEY,
+      scope: "same-agent-private" as const,
+      corpus: "sessions" as const,
+    };
+    const f = await historyImport(admitted.audience);
+    try {
+      const bind = (bounded: boolean) => {
+        const context = resolveOpenClawPluginToolInputs({
+          options: {
+            config: f.api.runtime.config.current({ clone: true }),
+            workspaceDir: f.root,
+            agentSessionKey: bounded ? recallKey : AUDIENCE_CHILD_KEY,
+            memoryAudience: bounded ? admitted.audience : audience,
+            conversationRecall: bounded ? recall : undefined,
+            toolBindings: { knowledge_scribe: { kind: "memory", sources: ["sessions"] } },
+          },
+        }).context;
+        Object.assign(f.tool.tool, context);
+        return {
+          authority: {
+            kind: "session" as const,
+            sessionKey: context.sessionKey!,
+            sandboxed: false,
+            audience: context.memoryAudience!,
+            conversationRecall: context.conversationRecall,
+          },
+          assertCurrent: () => context.assertMemoryAudienceCurrent?.(),
+        };
+      };
+      const bounded = await openMemoryHistoryReader({ cfg, agentId: "main", context: bind(true) });
+      const prefix = (await bounded.listSources()).find((source) => source.id === sourcePath)!;
+      expect(prefix).toBeDefined();
+      await expect(f.run()).resolves.toMatchObject({ files: [], completed: [] });
+      expect((await f.claims()).total).toBe(1);
+      expect(f.complete).toHaveBeenCalledTimes(1);
+
+      const full = await openMemoryHistoryReader({ cfg, agentId: "main", context: bind(false) });
+      const unbounded = (await full.listSources()).find((source) => source.id === sourcePath)!;
+      expect(unbounded).toBeDefined();
+      const canonical = (
+        await memoryCore.listMemorySessionCorpusEntries({
+          config: cfg,
+          agentId: "main",
+          readOnly: true,
+        })
+      ).find((source) => source.sessionId === root.sessionId)!;
+      expect(unbounded.revision).toBe(canonical.contentRevision);
+      f.complete.mockClear();
+      await expect(f.run()).resolves.toMatchObject({ files: [], completed: [] });
+      expect((await f.claims()).total).toBe(2);
+      expect(f.complete).toHaveBeenCalledTimes(1);
+      expect(f.complete.mock.calls[0]![0].messages[0]!.content).toContain(
+        "Synthetic later preference.",
+      );
+      expect(f.complete.mock.calls[0]![0].messages[0]!.content).not.toContain(
+        "Synthetic prefix preference.",
+      );
+      expect(prefix.revision).not.toBe(unbounded.revision);
+      expect((await full.listSources()).find((source) => source.id === sourcePath)?.revision).toBe(
+        unbounded.revision,
+      );
+      f.complete.mockClear();
+      await f.run();
+      expect(f.complete).not.toHaveBeenCalled();
+    } finally {
+      await f.stop();
+      admitted.release();
+    }
+  }));
+
+it.each([
+  { empty: false, hint: AUDIENCE_ROOT_KEY, dockSandboxed: false },
+  { empty: true, hint: AUDIENCE_ROOT_KEY, dockSandboxed: false },
+  { empty: false, hint: "agent:elsewhere:main", dockSandboxed: false },
+  { empty: false, hint: AUDIENCE_ROOT_KEY, dockSandboxed: true },
+])(
+  "imports an admitted source view into a separate dock ($empty, $hint, $dockSandboxed)",
+  ({ empty, hint, dockSandboxed }) =>
+    withChildAudience(true, async ({ root, child, write, storePath }) => {
+      const dockKey = "agent:main:dashboard:synthetic-import";
+      const dock = {
+        sessionId: randomUUID(),
+        lifecycleRevision: randomUUID(),
+        updatedAt: Date.now(),
+        chatType: "direct" as const,
+        createdSurface: "plugin-dock" as const,
+      };
+      write(dockKey, dock);
+      const admitted = await resolveMemoryAudienceFromEntry(
+        {
+          agentId: "main",
+          sessionKey: dockKey,
+          sessionId: dock.sessionId,
+          senderIsOwner: true,
+          storePath,
+        },
+        dock,
+      );
+      if (admitted.status !== "granted") {
+        throw new Error(admitted.reason);
+      }
+      const scopedConfig: MemoryHistoryOpenParams["cfg"] = {
+        ...cfg,
+        session: { mainKey: "root" },
+        ...(dockSandboxed
+          ? { agents: { defaults: { sandbox: { mode: "non-main" as const } } } }
+          : {}),
+        tools: { sessions: { visibility: "tree" } },
+      };
+      for (const [sessionKey, entry, content] of [
+        [AUDIENCE_ROOT_KEY, root, "Synthetic initiating conversation preference."],
+        [AUDIENCE_CHILD_KEY, child, "Synthetic previously searchable preference."],
+        [dockKey, dock, "Synthetic Scribe-only instruction."],
+      ] as const) {
+        if (empty && sessionKey !== dockKey) {
+          continue;
+        }
+        await persistSessionTranscriptTurn(
+          { agentId: "main", sessionKey, sessionId: entry.sessionId, storePath },
+          {
+            messages: [{ message: { role: "user", content, __openclaw: { senderIsOwner: true } } }],
+            touchSessionEntry: true,
+            updateMode: "none",
+          },
+        );
+      }
+      const client = createOperatorClient({
+        profileName: "history-source-owner",
+        scopes: ["operator.admin"],
+      });
+      const lifetime = new AbortController();
+      const authority = createTestOperatorAuthority({
+        profileId: client.authenticatedUserProfile!.profileId,
+        canonicalIdentity: { profileId: client.authenticatedUserProfile!.profileId },
+        scopes: ["operator.admin"],
+        signal: lifetime.signal,
+      });
+      client.internal = { ...client.internal, operatorRunAuthority: authority };
+      const context = createContext([], () => scopedConfig);
+      const f = await historyImport(admitted.audience);
+      const current = f.api.runtime.config.current({ clone: true });
+      f.api.runtime.config.current = () => ({ ...current, ...scopedConfig });
+      f.tool.tool.sessionKey = dockKey;
+      f.tool.tool.sandboxed = dockSandboxed;
+      f.tool.tool.toolBindings = {
+        knowledge_scribe: { kind: "memory", sources: ["sessions"], sourceSessionKey: hint },
+      };
+      const before = (
+        await memoryCore.listMemorySessionCorpusEntries({
+          config: scopedConfig,
+          agentId: "main",
+          readOnly: true,
+        })
+      ).map((entry) => [entry.sessionId, entry.contentRevision]);
+      const run = <T>(work: () => T) =>
+        withPluginRuntimeGatewayRequestScope(
+          { client, context, isWebchatConnect: () => true },
+          () =>
+            withGatewayToolCallerIdentity(
+              {
+                agentId: "main",
+                sessionKey: dockKey,
+                operatorAuthority: authority,
+                gatewayContextResolver: () => context,
+              },
+              work,
+            ),
+        );
+      try {
+        const progress = await run(() => f.run());
+        expect(progress).toMatchObject({ files: [], completed: [] });
+        expect((await f.claims()).total).toBe(empty ? 0 : 2);
+        expect(f.complete).toHaveBeenCalledTimes(empty ? 0 : 2);
+        const inputs = f.complete.mock.calls
+          .map(([input]) => input.messages[0]!.content)
+          .join("\n");
+        expect(inputs).not.toContain("Synthetic Scribe-only instruction.");
+        if (!empty) {
+          expect(inputs).toContain("Synthetic initiating conversation preference.");
+          expect(inputs).toContain("Synthetic previously searchable preference.");
+        }
+        const after = (
+          await memoryCore.listMemorySessionCorpusEntries({
+            config: scopedConfig,
+            agentId: "main",
+            readOnly: true,
+          })
+        ).map((entry) => [entry.sessionId, entry.contentRevision]);
+        expect(after).toEqual(before);
+        const { createMemoryScribeWork } = await import("../agents/knowledge-memory-scribe.js");
+        const completion = createMemoryScribeWork(f.tool.tool.toolBindings.knowledge_scribe)!;
+        await completion.observe(progress);
+        expect(completion.report()).toMatch(/^Scribe status: done/u);
+
+        const params: MemoryHistoryOpenParams = {
+          cfg: scopedConfig,
+          agentId: "main",
+          sourceSessionKey: hint,
+          context: {
+            authority: {
+              kind: "session",
+              sessionKey: dockKey,
+              sandboxed: dockSandboxed,
+              audience: admitted.audience,
+            },
+            assertCurrent() {},
+          },
+        };
+        const reader = await run(() => openMemoryHistoryReader(params));
+        reader.close?.();
+        await expect(reader.listSources()).rejects.toThrow("closed");
+        const active = await run(() => openMemoryHistoryReader(params));
+        lifetime.abort(new Error("source operator revoked"));
+        await expect(active.listSources()).rejects.toThrow("source operator revoked");
+        active.close?.();
+        await expect(run(() => openMemoryHistoryReader(params))).rejects.toThrow();
+      } finally {
+        await f.stop();
+        admitted.release();
+        lifetime.abort();
+      }
+    }),
+);
+
+it("does not complete when a requested source context cannot be admitted", () =>
+  withChildAudience(true, async ({ audience }) => {
+    const f = await historyImport(audience);
+    const scopedConfig: MemoryHistoryOpenParams["cfg"] = {
+      ...cfg,
+      tools: { sessions: { visibility: "tree" } },
+    };
+    const current = f.api.runtime.config.current({ clone: true });
+    f.api.runtime.config.current = () => ({ ...current, ...scopedConfig });
+    f.tool.tool.toolBindings = {
+      knowledge_scribe: {
+        kind: "memory",
+        sources: ["sessions"],
+        sourceSessionKey: "agent:main:missing",
+      },
+    };
+    try {
+      await expect(f.run()).rejects.toThrow(
+        /initiating operator|admitted private-memory operator/u,
+      );
+      expect(f.complete).not.toHaveBeenCalled();
+      expect((await f.claims()).total).toBe(0);
+    } finally {
+      await f.stop();
     }
   }));
 

@@ -3,7 +3,11 @@ import type { CronStoredJob } from "../cron/types.js";
 export const KNOWLEDGE_CONVERSATION_SCRIBE = "knowledge:scribe:conversations";
 
 export type MemoryScribeSource = "memory-md" | "lancedb" | "daily-notes" | "dreams" | "sessions";
-export type MemoryScribeSelection = { kind: "memory"; sources: MemoryScribeSource[] };
+export type MemoryScribeSelection = {
+  kind: "memory";
+  sources: MemoryScribeSource[];
+  sourceSessionKey?: string;
+};
 
 export function isMemoryScribeSelection(value: unknown): value is MemoryScribeSelection {
   if (
@@ -17,7 +21,13 @@ export function isMemoryScribeSelection(value: unknown): value is MemoryScribeSe
   }
   const sources = value.sources;
   return (
-    Object.keys(value).length === 2 &&
+    Object.keys(value).every(
+      (key) => key === "kind" || key === "sources" || key === "sourceSessionKey",
+    ) &&
+    (!("sourceSessionKey" in value) ||
+      (typeof value.sourceSessionKey === "string" &&
+        value.sourceSessionKey.length > 0 &&
+        value.sourceSessionKey.trim() === value.sourceSessionKey)) &&
     Array.isArray(sources) &&
     sources.length > 0 &&
     sources.length <= 5 &&
