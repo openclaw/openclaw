@@ -105,3 +105,21 @@ it.each(["third-party", "all", "store"])("plans the signed archive outputs for %
     artifact !== "store",
   );
 });
+
+it("validates merged store manifests through the release validator CLI", () => {
+  const result = spawnSync(
+    "python3",
+    [
+      "-m",
+      "unittest",
+      "discover",
+      "-s",
+      "apps/android/scripts",
+      "-p",
+      "test_validate_store_manifest.py",
+      "-v",
+    ],
+    { encoding: "utf8" },
+  );
+  expect(result.status, result.stderr).toBe(0);
+});

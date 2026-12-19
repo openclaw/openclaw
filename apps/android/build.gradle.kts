@@ -1,3 +1,5 @@
+import com.android.build.api.artifact.SingleArtifact
+import com.android.build.api.variant.ApplicationAndroidComponentsExtension
 import java.util.Properties
 
 plugins {
@@ -20,6 +22,41 @@ extra.set(
 
 subprojects {
   plugins.withId("com.android.application") {
+    extensions.configure<ApplicationAndroidComponentsExtension> {
+      onVariants(selector().withBuildType("release")) { variant ->
+        val formFactor =
+          when {
+            project.path == ":wear" -> "wear"
+            project.path == ":app" && variant.productFlavors.any { it.second == "play" } -> "phone"
+            else -> null
+          }
+        if (formFactor != null) {
+          val variantName = variant.name.replaceFirstChar { it.uppercaseChar() }
+          val mergedManifest = variant.artifacts.get(SingleArtifact.MERGED_MANIFEST)
+          val validator = rootProject.file("scripts/validate-store-manifest.py")
+          val validateManifest = tasks.register<Exec>("validate${variantName}StoreManifest") {
+            // The artifact provider carries the manifest producer dependency, including library merges.
+            inputs.file(mergedManifest)
+            inputs.file(validator)
+            inputs.property("formFactor", formFactor)
+            doFirst {
+              commandLine(
+                "python3",
+                validator,
+                "--form-factor",
+                formFactor,
+                "--manifest",
+                mergedManifest.get().asFile,
+              )
+            }
+          }
+          // Every archive caller, including Fastlane, must pass before handing an AAB to upload.
+          tasks.matching { it.name == "bundle$variantName" }.configureEach {
+            dependsOn(validateManifest)
+          }
+        }
+      }
+    }
     tasks.withType<Test>().configureEach {
       // Robolectric retains SDK/resource sandboxes across the full suite; the Gradle daemon
       // heap does not apply to these forked workers. Keep their budget explicit and bounded.
