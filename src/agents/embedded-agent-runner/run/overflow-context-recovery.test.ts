@@ -364,6 +364,8 @@ describe("request body too large (#194854)", () => {
     ["plain text", "413 request entity too large"],
     ["nginx HTML", NGINX_413],
     ["byte limit", "413 Request too large: request body exceeds the limit of 1048576 bytes"],
+    ["standalone byte limit", "413 Request body exceeds the limit of 1048576 bytes"],
+    ["standalone maximum size", "413 Request exceeds the maximum size of 1048576 bytes"],
   ])(
     "drops the images for a %s 413 and continues once without flushing or compacting",
     async (_label, errorMessage) => {
