@@ -24,8 +24,6 @@ function redactBrowserErrorText(text: string): string {
   );
 }
 
-// Browser bundles cannot load the host secret registry, so retain a bounded
-// browser-safe baseline before an owning UI applies any additional policy.
 export function formatErrorMessage(error: unknown): string {
   return formatSharedErrorMessage(error, { redact: redactBrowserErrorText });
 }

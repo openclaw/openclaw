@@ -57,7 +57,6 @@ async function fixture(profile = "default", shell = "/bin/bash") {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-terminal-")));
   roots.push(root);
   const home = path.join(root, "home with '$ characters");
-  // Keep distro first-login notices out of stdout without bypassing shell startup.
   await writeFixtureFile(path.join(home, ".hushlogin"), "");
   const packageRoot = path.join(root, "package with ' quote");
   await writeFixtureFile(path.join(packageRoot, "package.json"), '{"name":"openclaw"}');
@@ -283,7 +282,6 @@ describe.skipIf(process.platform === "win32")("Gateway terminal installation", (
         }
         if (shell === "bash") {
           for (const startup of [".bashrc", ".profile"]) {
-            // Explicit sourcing avoids macOS /etc/profile altering the login environment.
             const source = '. "$HOME/' + startup + '"; openclaw qr "argument with spaces"';
             const output = f.execute(executable, ["--noprofile", "--norc", "-c", source]);
             expect(JSON.parse(output)).toEqual({ profile, args: ["qr", "argument with spaces"] });

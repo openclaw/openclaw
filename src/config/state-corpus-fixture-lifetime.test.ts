@@ -12,6 +12,7 @@ import * as agentDatabases from "../state/openclaw-agent-db.js";
 import { registerOpenClawStateDatabaseAsyncResource } from "../state/openclaw-state-db-cache.js";
 import * as stateDatabase from "../state/openclaw-state-db.js";
 import { captureEnv as captureRestorableEnv } from "../test-utils/env.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { createConfigIO } from "./io.js";
 import { createStateStartupCorpusFixture } from "./state-startup-corpus.test-support.js";
 
@@ -57,10 +58,7 @@ function rejectAfterClose<Args extends unknown[]>(
   };
 }
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it("joins an aborted Doctor phase and database cleanup before removing inputs or restoring env", async () => {
   const originalEnv = captureEnv();
@@ -75,8 +73,6 @@ it("joins an aborted Doctor phase and database cleanup before removing inputs or
   });
   const diagnostics = vi.spyOn(console, "error").mockImplementation(() => {});
 
-  // Reuse the same fixture owner, as the registered corpus cases do. A completed
-  // drain must not leave the next case under its predecessor's home or env.
   for (let iteration = 0; iteration < 2; iteration++) {
     const controller = new AbortController();
     const aborted = new Error("synthetic corpus cancellation");
@@ -234,7 +230,6 @@ it.skipIf(process.platform === "win32")(
 );
 
 it("retains fixture inputs and env when database or worker-scope cleanup cannot be verified", async () => {
-  // Deliberately retained claims belong to this probe, not the surrounding runner.
   const owner = createVitestResourceOwner(tempDirs.make("corpus-lifetime-owner-"));
   for (const key of ["TMPDIR", "TMP", "TEMP"]) {
     vi.stubEnv(key, owner.root);
@@ -281,8 +276,6 @@ it("retains fixture inputs and env when database or worker-scope cleanup cannot 
     expectRetainedInputs(home);
     expect(() => owner.assertReleased()).toThrow("Unreleased Vitest resource claim");
   } finally {
-    // All real closes finished before the injected rejections; this probe has no
-    // outstanding work. Dispose only its retained inputs and explicit env values.
     if (home) {
       fs.rmSync(home, { recursive: true, force: true });
     }

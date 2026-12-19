@@ -62,7 +62,6 @@ export function mapAgentHarnessMessagingMediaValues(
   return mapRecord(args, MESSAGE_MEDIA_KEYS, true);
 }
 
-/** Ordered references for delivery evidence; repeated sources remain distinct entries. */
 export function collectAgentHarnessMessagingMediaUrls(record: Record<string, unknown>): string[] {
   const urls: string[] = [];
   mapAgentHarnessMessagingMediaValues(record, (value) => {

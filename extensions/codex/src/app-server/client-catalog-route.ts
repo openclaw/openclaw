@@ -9,7 +9,6 @@ export function codexCatalogResponseRoute(
     : undefined;
 }
 
-/** Read bounded envelope keys and IDs; skip native payload strings as bytes. */
 export function readCodexCatalogDecodeRoute(line: Buffer): CodexCatalogDecodeRoute | undefined {
   let depth = 0;
   let route: CodexCatalogResponseRoute | undefined;
@@ -25,7 +24,6 @@ export function readCodexCatalogDecodeRoute(line: Buffer): CodexCatalogDecodeRou
       for (;;) {
         index = line.indexOf(34, index + 1);
         if (index < 0) {
-          // Keep malformed-payload parsing and diagnostics off the main thread.
           return "unresolved";
         }
         let slash = index - 1;

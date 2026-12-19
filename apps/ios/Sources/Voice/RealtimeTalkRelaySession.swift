@@ -65,6 +65,9 @@ final class IOSRealtimeTalkAudioCapture: RealtimeTalkAudioCapturing {
                 GatewayDiagnostics.log(
                     "talk realtime audio: voice processing unavailable: \(error.localizedDescription)")
             }
+            // The reply player joins this engine after it starts. Create the output chain first; otherwise
+            // play() can raise "player did not see an IO cycle" on the built-in speaker.
+            _ = self.audioEngine.mainMixerNode
         }
         // Voice processing changes the input node's output format; tap what it delivers.
         let format = input.outputFormat(forBus: 0)

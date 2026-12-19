@@ -1,4 +1,5 @@
 import { appendCurrentInboundContext } from "../../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
+import { NO_REQUESTER_SENDER } from "../../../agents/requester-origin.js";
 import { compareChannelAdmissionParticipants } from "../../../channels/message-access/admission-evidence.js";
 import { runWithoutSessionActorStorage } from "../../../config/sessions/session-actor-storage-binding.js";
 import { racePromiseWithAbortSignal } from "../../../infra/abort-signal.js";
@@ -55,7 +56,6 @@ import { isFollowupRunAborted, type FollowupRun } from "./types.js";
 
 type AdmissionSessionRebind = { from: string; to: string };
 
-/** The queued input owns this fact through preparation retries and consumes it with its turn. */
 export function handoffCompletedSourceReply(operation: ReplyOperation, source: FollowupRun): void {
   const mailbox = getSessionControllerEntryForOperation(operation).mailbox;
   const next = mailbox?.entries.find(
@@ -97,29 +97,21 @@ function resolveCollectedRun(items: readonly FollowupRun[], source: FollowupRun[
   ) {
     return source;
   }
-  // Mixed or unverifiable people share no downstream sender authority. The
-  // opaque admission aggregate records unknown identity at the run boundary.
   const collected = {
     ...source,
-    senderId: undefined,
+    ...NO_REQUESTER_SENDER,
     mcpRequesterProfileId: undefined,
-    senderName: undefined,
-    senderUsername: undefined,
-    senderE164: undefined,
     senderIsOwner: false,
     traceAuthorized: false,
     ownerNumbers: [],
     requesterOrigin: source.requesterOrigin
-      ? { ...source.requesterOrigin, senderId: undefined, senderE164: undefined }
+      ? { ...source.requesterOrigin, ...NO_REQUESTER_SENDER }
       : undefined,
   };
-  // Spreading the source also copies its private owner grant. Replace it with
-  // a source-free denial so no requester identity or recovery reference survives.
   bindCommandOwnerAuthority(collected, { isCurrent: () => false });
   return collected;
 }
 
-/** Executes an already-selected claim. This adapter never chooses a successor. */
 async function executeClaim(
   claim: SessionControllerMailboxClaim,
   execute: (run: FollowupRun) => Promise<void>,
@@ -136,13 +128,11 @@ async function executeClaim(
   const cancellation = createAggregateCancellation(sources);
   const aggregateOwner = resolveAggregateOwner(sources);
   const adopt = async () => {
-    // Accepted collection consumes every source even when an ingress ack fails.
     detachSessionControllerSources(sources);
     const admissions = sources.map((item) => admitFollowupRunLifecycle(item));
     try {
       await Promise.all(admissions);
     } catch (error) {
-      // Retry eligibility depends on every source's final adoption outcome.
       await Promise.allSettled(admissions);
       throw error;
     }
@@ -164,7 +154,6 @@ async function executeClaim(
     await Promise.all(sources.flatMap((item) => item.controllerInput?.custody.settling ?? []));
   };
   let run = source;
-  // Collect and overflow batches render the same way: every source keeps its full text.
   if (sources.length > 1) {
     run = {
       ...source,
@@ -209,8 +198,6 @@ async function executeClaim(
     if (claim.retryBeforeExecution && error instanceof PluginInstanceUnavailableError) {
       pluginUnavailable = !error.replacement;
       if (error.replacement) {
-        // Keep FIFO custody until replacement or rollback, but let channel stop
-        // return the unexecuted source to ingress before disposing its instance.
         const signal = AbortSignal.any([
           claim.abortController.signal,
           generation.signal,
@@ -234,8 +221,6 @@ async function executeClaim(
       );
     });
     if (adoptionRefused) {
-      // Adoption is the last reversible producer boundary before model/tool work.
-      // Match the custody owner's exact rejection so later execution errors cannot replay.
       deferSessionControllerClaimBeforeExecution(claim);
     }
     waitForFreshKick =
@@ -245,17 +230,12 @@ async function executeClaim(
         (error instanceof GatewayDispatchUnavailableError && error.retryable));
     defaultRuntime.error?.("mailbox execution failed for " + queue.key + ": " + String(error));
   } finally {
-    // Only a producer receipt retries within this mailbox. An escaped runner error
-    // instead abandons unadopted lifecycle-backed input for durable ingress replay.
     const preparationRefused = claim.retryBeforeExecution === true;
     if (preparationRefused && !pluginUnavailable && !waitForFreshKick) {
-      // Every retry yields so failed preparation cannot starve reload or cancellation.
       await new Promise<void>((resolve) => {
         setTimeout(resolve, 250).unref?.();
       });
     }
-    // An unavailable owner without a replacement cannot recover in this drain.
-    // Preserve the preparation refusal so its source records abandonment.
     const retrySources =
       claim.retryBeforeExecution && !pluginUnavailable
         ? sources.filter(
@@ -318,15 +298,11 @@ export function rememberFollowupDrainCallback(
     }
     let entered = false;
     try {
-      // The turn owns a fresh async work scope: tracked agent work must keep running
-      // after the request that triggered the drain has closed its own scope.
       await runWithGatewayDetachedWorkContinuation(
         () =>
           runOutsideAdmittedTurnScopes(() => {
             entered = true;
-            // Consume this request; a kick during execution re-enables dispatch.
             mailbox.dispatchEnabled = false;
-            // The retiring turn may wake this mailbox from its own async context.
             return runWithSessionControllerCleanup(() =>
               runWithoutSessionActorStorage(() =>
                 executeClaim(claim, runFollowup, admissionSessionRebind),
@@ -342,8 +318,6 @@ export function rememberFollowupDrainCallback(
         !getGatewayRestartDrainSignal().aborted &&
         deferSessionControllerClaimBeforeExecution(claim)
       ) {
-        // Rollback alone must not create a background backlog. The next ordinary
-        // kick re-enables dispatch of the retained, unexecuted input.
         mailbox.dispatchEnabled = false;
         releaseSessionControllerClaim(claim);
         return;

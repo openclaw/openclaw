@@ -373,7 +373,6 @@ it("prepares bounded facts on one admitted source and refreshes after sibling an
         anchors: [{ entryId: "question" }],
       });
       expect(repeated.counts.participants).toBe(0);
-      // The cohort loads its row once; anchors consume that same snapshot.
       expect(repeated.counts.entry).toBeLessThanOrEqual(1);
       writeSessionEntry(database, sessionKey, { ...entry, lifecycleRevision: "updated" });
       expect(() => read(replayRequest)).toThrow("writer claim");
@@ -439,7 +438,6 @@ it("prepares bounded facts on one admitted source and refreshes after sibling an
       .mockImplementation(() => {
         throw new Error("An admitted cohort must not open a second read connection");
       });
-    // Compare warm standalone reads after their original canonical admission has settled.
     readEntry({ sessionKey });
     const transactionCommands: string[] = [];
     const exec = database.db.exec.bind(database.db);
@@ -475,7 +473,6 @@ it("prepares bounded facts on one admitted source and refreshes after sibling an
       expect(sql.counts.fresh).toBe(0);
       expect(sql.counts.authSchema).toBe(0);
       expect(transactionCommands).toEqual(["BEGIN", "COMMIT"]);
-      // A known write cannot hide a sibling's earlier commit on the next use.
       writeSessionEntry(database, parentKey, { sessionId: "parent", updatedAt: 2 });
       sql.counts.fresh = 0;
       transactionCommands.length = 0;

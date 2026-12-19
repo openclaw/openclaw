@@ -4,8 +4,8 @@ import type { IncomingMessage } from "node:http";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { MAX_WORKSPACE_RESULT_GIT_PACK_BYTES } from "../../worker/node-workspace-transfer-protocol.js";
 import { interceptUploadFile } from "./node-workspace-transfer-fixtures.test-support.js";
@@ -190,7 +190,6 @@ describe("workspace upload byte stream", () => {
   it("uploads and applies a result larger than the former total byte limit", async () => {
     const local = temporary.make("workspace-large-upload-local-");
     const chunk = Buffer.alloc(1024 * 1024, 0x61);
-    // Exercise the upload size limit without generating a 540 MiB Git text patch.
     chunk[0] = 0;
     const chunks = Array.from({ length: 60 }, () => chunk);
     const fileBytes = chunks.length * chunk.length;
@@ -257,7 +256,6 @@ describe("workspace upload byte stream", () => {
               outcome === "decode outage" ? "overloaded" : "unavailable",
             );
       vi.spyOn(manifestWorker, "parseWorkspaceManifestPair").mockImplementationOnce(async () => {
-        // The failure is already settled when the reader observes the later abort.
         if (outcome !== "decode outage") {
           queueMicrotask(() => controller.abort(reason));
         }
@@ -323,8 +321,7 @@ describe("workspace upload byte stream", () => {
   it("joins a pending short write before cancellation closes and removes staging", async () => {
     const controller = new AbortController();
     const f = fixture(controller);
-    const written = createDeferred();
-    const release = createDeferred();
+    const writtenGate = createEnteredGate();
     const reason = new Error("upload canceled during write");
     const observed = observeUploadFile((handle) => {
       const write = handle.write.bind(handle);
@@ -332,19 +329,18 @@ describe("workspace upload byte stream", () => {
         ...[bytes, offset, length, position]: WriteArgs
       ) => {
         const result = await write(bytes, offset, Math.min(length, 3), position);
-        written.resolve();
-        await release.promise;
+        await writtenGate.hold();
         return result;
       }) as FileHandle["write"]);
     });
     const upload = f.upload([f.payload]).catch((error: unknown) => error);
     try {
-      await written.promise;
+      await writtenGate.entered;
       controller.abort(reason);
       expect(observed.bytesBeforeClose()).toBeUndefined();
       expect(await fs.readdir(f.temporaryRoot)).toHaveLength(1);
     } finally {
-      release.resolve();
+      writtenGate.release();
     }
 
     expect(await upload).toBe(reason);

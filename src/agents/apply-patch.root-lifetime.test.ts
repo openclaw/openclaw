@@ -30,8 +30,6 @@ it("awaits one patch-owned root before completing a contained host no-op envelop
   const root = await workspaceState.captureWorkspaceFilesystemEvidence(dir);
   const initialization = createDeferred<WorkspaceEvidence>();
   const awaited = createDeferred();
-  // Observe promise consumption without timing assumptions. Guarded host reads
-  // remain real and can finish independently of this pending initialization.
   class RootInitialization extends Promise<WorkspaceEvidence> {}
   const pendingRoot = new RootInitialization((resolve, reject) => {
     void initialization.promise.then(resolve, reject);
@@ -41,8 +39,6 @@ it("awaits one patch-owned root before completing a contained host no-op envelop
     awaited.resolve();
     return then(onfulfilled, onrejected);
   });
-  // A plain factory avoids Vitest consuming the returned promise to track
-  // mock settlement before the patch owner can await it.
   let rootCalls = 0;
   rootControl.factory = () => {
     rootCalls += 1;
@@ -81,8 +77,6 @@ it("awaits one patch-owned root before completing a contained host no-op envelop
     expect(rootCalls).toBe(1);
     await expect(fs.readFile(filePath, "utf8")).resolves.toBe("unchanged\n");
   } finally {
-    // Release and join even on the old-code assertion failure, before the
-    // tracked fixture is removed. The regression must not orphan its own work.
     initialization.resolve(root);
     try {
       await execution;

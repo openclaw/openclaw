@@ -115,24 +115,20 @@ suite.define(() => {
       });
       const boot = page.locator("#openclaw-boot-composer");
       await boot.waitFor({ state: "visible" });
-      // Like the chat composer, it takes focus only from the operator; nothing covers it.
       expect(await boot.evaluate((el) => el === document.activeElement)).toBe(false);
       const routeFrame = page.locator(".lazy-view-state--route #openclaw-boot-composer");
       await routeFrame.waitFor({ state: "visible" });
       await boot.click();
       await page.locator(".loading-skeleton__composer").first().waitFor({ state: "visible" });
-      // The skeleton alone signals loading; no generic label sits above the composer.
       expect(await page.locator(".connect-splash__status").count()).toBe(0);
       await page.keyboard.type("Ship the boot ");
 
-      // The Gateway admits the browser while session resolution is still pending.
       await gateway.waitForRequest("connect");
       await gateway.resolveDeferred("connect");
       await page.keyboard.type("composer");
       await page.keyboard.press("Enter");
       expect(await routeFrame.inputValue()).toBe("Ship the boot composer");
       expect(await routeFrame.getAttribute("data-submit-queued")).toBe("");
-      // Session resolution (and its access check) is still pending: nothing is sent.
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
 
       await gateway.waitForRequest("sessions.resolve");
@@ -168,12 +164,9 @@ suite.define(() => {
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey), {
           waitUntil: "domcontentloaded",
         });
-        // Start this handoff check after the static frame moves, so a touch gesture
-        // cannot land on its retired layout before keyboard input begins.
         await page.locator("#openclaw-boot-shell").waitFor({ state: "detached" });
         const boot = page.locator("#openclaw-boot-composer");
         await boot.waitFor({ state: "visible" });
-        // Like the chat composer, it takes focus only from the operator.
         expect(await boot.evaluate((el) => el === document.activeElement)).toBe(false);
         if (options.isMobile) {
           await boot.tap();
@@ -211,8 +204,6 @@ suite.define(() => {
         await gateway.waitForRequest(heldMethod);
         if (pendingScrollAt) {
           expect(before[6]).toBeGreaterThan(0);
-          // Deliver the old viewport, then move again in the same browser task as
-          // admission. The second native scroll event must not gate the handoff.
           await boot.evaluate(async (element) => {
             await new Promise<void>((resolve) => {
               element.addEventListener("scroll", () => resolve(), { once: true });
@@ -220,7 +211,6 @@ suite.define(() => {
             });
           });
         }
-        // Every frame keeps one stationary composer, its visible draft and scroll position.
         await page.evaluate(
           ({ heldMethod: method, scrollTop }) => {
             if (scrollTop !== null) {
@@ -325,7 +315,6 @@ suite.define(() => {
       expect(frameWidth).toBeCloseTo(contentWidth, 0);
       expect(await original?.evaluate((element) => element.isConnected)).toBe(true);
       expect(await retained.inputValue()).toBe("Send this only if the session opens");
-      // A resolved route must not leave a loading animation intercepting the editor.
       expect(
         await retained.evaluate(async (element) => {
           let intercepted = 0;

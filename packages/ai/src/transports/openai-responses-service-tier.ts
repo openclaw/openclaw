@@ -1,7 +1,6 @@
 import type { Model } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
-/** Only an explicit parameter rejection permits resending at a slower tier. */
 export function isResponsesServiceTierRejection(error: unknown): boolean {
   if (!isRecord(error)) {
     return false;

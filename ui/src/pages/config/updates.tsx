@@ -1,5 +1,3 @@
-// Settings → Updates: a timeline of what happened and what is next, beside the facts and
-// policy. Authored policy stays in config; the Gateway schedule DTO and run ledger own status.
 import { asNullableRecord as asConfigRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   action,
@@ -13,7 +11,6 @@ import {
   Loading,
   Show,
 } from "solid-js";
-import { projectUpdateRunHistory } from "../../../../src/infra/update-run-history-projection.ts";
 import { isAcknowledgedAbandonedUpdateRun } from "../../../../src/infra/update-run-record.ts";
 import { isReleaseUpdateRun } from "../../../../src/infra/update-run-timing.ts";
 import {
@@ -21,7 +18,9 @@ import {
   isReportableUpdateRun,
 } from "../../../../src/shared/update-outcome-classification.ts";
 import type { UpdateFailureReportNotice } from "../../app/overlays-types.ts";
+import { historicalUpdateHeadline } from "../../app/update-guidance.ts";
 import { formatUpdateRunDuration } from "../../app/update-run-projection.ts";
+import { describeUpdateFailure } from "../../app/update-run-report.ts";
 import {
   formatUpdateCampaignLabel,
   getUpdateGitComparison,
@@ -47,7 +46,7 @@ import { UpdatesSchedule } from "./updates-schedule.tsx";
 import {
   createUpdateHistory,
   DebugReport,
-  describeUpdateFailure,
+  UpdateWarnings,
   formatUpdateTime,
   PastUpdates,
   typicalUpdate,
@@ -66,7 +65,7 @@ import {
 registerEnglishCatalog(registerUpdateActionsEnglish);
 registerEnglishCatalog(registerSettingsEnglish);
 
-const EARLIER_VERSION_DOCS = "https://docs.openclaw.ai/install/updating/rollback-and-recovery";
+const EARLIER_VERSION_DOCS = "https://docs.openclaw.ai/cli/update/repair-and-recovery";
 
 function useCommand<T>(
   props: UpdatesViewProps,
@@ -159,7 +158,6 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
   const [reporting, report] = useCommand(props, () =>
     props.onReportFailure(props.update.reportableUpdateFailureId!),
   );
-  // Seed only the first paint so checking does not suspend the surrounding settings.
   const completion = createMemo<{ error?: unknown } | null>(
     () =>
       props.statusRead?.then(
@@ -168,7 +166,6 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
       ) ?? null,
     { loadingValue: null },
   );
-  // A memo keeps the pending probe out of render effects that also translate copy.
   const checking = createMemo(
     () =>
       props.update.updateStatusRefreshing ||
@@ -190,15 +187,13 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
   const schedule = () => props.update.updateSchedule;
   const run = () => props.update.updateRun;
   const restartScheduled = () => props.update.updateRunRestartScheduled;
-  // A saved failure the serving Gateway has moved past is context, not the current state.
   const historical = () => {
     const current = run();
-    return current ? projectUpdateRunHistory(current, serving()) : null;
+    return current ? historicalUpdateHeadline(current, serving()) : null;
   };
   const settings = createMemo(() => {
     const update = asConfigRecord(props.configObject.update);
     const auto = asConfigRecord(update?.auto);
-    // Authored policy wins; a configless package install resolves its channel at the Gateway.
     const channel =
       UPDATES_CHANNELS.find((candidate) => candidate === update?.channel) ??
       UPDATES_CHANNELS.find((candidate) => candidate === schedule()?.channel) ??
@@ -254,11 +249,8 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
         : checkRequired()
           ? t("updates.page.checkRequired")
           : "";
-  // Optional context: read only under the boundaries below, so a pending or failed ledger
-  // read never holds or replaces the current state or the policy controls.
   const typical = createMemo(() => typicalUpdate(history()), { loadingValue: null });
 
-  // The one state at the top of the timeline. Each state names its own next action.
   const now = createMemo(
     () => {
       getLocale();
@@ -299,7 +291,6 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
       return { kind: "status" } as const;
     },
     {
-      // Keyed below: remount the state only when it changes, not on every snapshot.
       equals: (a, b) =>
         a.kind === b.kind &&
         ("run" in a ? a.run : null) === ("run" in b ? b.run : null) &&
@@ -478,7 +469,10 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
           );
         }
         if (state.kind === "failed") {
-          const failure = () => describeUpdateFailure(state.run);
+          const failure = createMemo(() => {
+            getLocale();
+            return describeUpdateFailure(state.run);
+          });
           const askFirst = () =>
             failure().cause === "plugin-failed" && Boolean(props.update.diagnosableUpdateFailureId);
           const target = () => updateTarget(state.run);
@@ -495,6 +489,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
               runId={state.run.runId}
             >
               <p class="updates-event__body">{failure().summary}</p>
+              <UpdateWarnings run={state.run} />
               <div class="settings-group updates-card" role="alert">
                 <Show when={failure().next}>{(next) => <p>{next()}</p>}</Show>
                 <div class="updates-actions">
@@ -584,6 +579,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
               >
                 {text}
               </p>
+              <RecordedUpdateDetails output={recorded ? state.banner.details : undefined} />
               <div class="updates-actions">
                 <CheckButton label={t("updates.page.checkStatus")} />
                 <Show when={props.update.diagnosableUpdateFailureId}>
@@ -603,7 +599,6 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
             </UpdateEvent>
           );
         }
-        // Up to date, available, or counting down to an automatic update.
         const campaign = () => schedule()?.campaign;
         const holdVisible = () => {
           const current = campaign();
@@ -647,18 +642,21 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
             }
             title={statusTitle().title}
           >
-            {/* A historical failure replaces its stale failure banner. */}
+            {}
             <Show
               when={historical()}
               fallback={
                 <Show when={props.update.updateStatusBanner}>
                   {(banner) => (
-                    <p
-                      class="updates-event__body"
-                      role={banner().tone === "info" ? undefined : "status"}
-                    >
-                      {banner().text}
-                    </p>
+                    <>
+                      <p
+                        class="updates-event__body"
+                        role={banner().tone === "info" ? undefined : "status"}
+                      >
+                        {banner().text}
+                      </p>
+                      <RecordedUpdateDetails output={banner().details} />
+                    </>
                   )}
                 </Show>
               }
@@ -1018,7 +1016,7 @@ function GatewayUpdates(props: UpdatesViewProps & { full: boolean; historyHref: 
               <Icon name="externalLink" />
             </a>
             <a
-              href="https://docs.openclaw.ai/install/update-troubleshooting"
+              href="https://docs.openclaw.ai/cli/update/repair-and-recovery"
               target="_blank"
               rel="noreferrer"
             >
@@ -1055,5 +1053,20 @@ export function Updates(props: UpdatesViewProps & { full?: boolean; historyHref?
         </Show>
       </SettingsPage>
     </div>
+  );
+}
+
+function RecordedUpdateDetails(props: { output?: string }) {
+  return (
+    <Show when={props.output}>
+      {(output) => (
+        <details class="updates-output">
+          <summary>{t("updates.run.details")}</summary>
+          <pre class="code-block" tabindex={0}>
+            {output()}
+          </pre>
+        </details>
+      )}
+    </Show>
   );
 }

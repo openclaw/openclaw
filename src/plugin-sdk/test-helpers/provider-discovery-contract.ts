@@ -1,4 +1,3 @@
-// Provider discovery contract helpers define reusable discovery tests for provider plugins.
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -303,7 +302,6 @@ export function describeGithubCopilotProviderDiscoveryContract(params: {
   });
 }
 
-// Keep provider construction/defaults real; only model discovery is mocked.
 function describeSelfHostedDiscoveryContract(
   params: { load: ProviderDiscoveryContractPluginLoader },
   id: "vllm" | "sglang",
@@ -392,7 +390,6 @@ export function describeMinimaxProviderDiscoveryContract(
 ) {
   describe("minimax provider discovery contract", () => {
     const getProvider = installDiscoveryHooks({ providerIds: ["minimax", "minimax-portal"], load });
-    // MiniMax still lists the retired M2 generation; every request to it returns 404.
     installCatalogFetch(["MiniMax-M3", "MiniMax-M2.7", "MiniMax-M2.7-highspeed", "MiniMax-M2"]);
 
     it("keeps API catalog provider-owned", async () => {

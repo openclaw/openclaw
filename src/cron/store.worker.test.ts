@@ -604,7 +604,6 @@ it.each([
           second.runtimeAuthorityRecoveryRequired = true;
           delete second.runtimeAuthority;
         }
-        // This independent worker write commits while the service retains its older draft.
         if (peerMutation === "runtime update" || peerMutation === "target runtime update") {
           await saveCronJobsStore(storePath, peer, { stateOnly: true });
         } else {

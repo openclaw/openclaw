@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
+import { createOpenClawOnlyToolConstructionPlan } from "../agents/test-helpers/tool-construction-plan.js";
 import { AUTOMATIONS_TOOL_NAME } from "../agents/tools/automations-tool-name.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { useWidgetHarness } from "../canvas/widget-tool.test-support.js";
@@ -10,9 +11,6 @@ import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { ensureGatewayOwnerProfile } from "../state/user-profiles.js";
 import type { CronStoredJob } from "./types.js";
 
-// Stands in for the Gateway transport under the automations tool's real request
-// guard: records every dispatched RPC, answers cron.list with the run's job and a
-// sibling, and can hold cron.get open so a test can close the run mid-call.
 const gateway = vi.hoisted(() => ({
   dispatches: [] as { method: string; params: unknown }[],
   holdGet: undefined as Promise<void> | undefined,
@@ -77,7 +75,6 @@ function job(overrides: Partial<CronStoredJob>): CronStoredJob {
 
 const linked = { sourceConversation: { sessionKey: PARENT_KEY, sessionId: "parent-session" } };
 
-/** One stored job per placement and owner kind, with the session its run uses. */
 const RUNS = [
   {
     name: "owner child (self-and-parent-wake scope)",
@@ -144,7 +141,6 @@ afterEach(() => {
   }
 });
 
-// Admits an occurrence and its run the way the cron executor does.
 async function admitRun(stored: CronStoredJob, runKey: string, toolsAllow: string[]) {
   const occurrence = await admitScheduledOccurrence({
     cfg: CFG,
@@ -204,18 +200,10 @@ async function embeddedTools(
     ...(run.senderIsOwner !== undefined ? { senderIsOwner: run.senderIsOwner } : {}),
     runtimeToolAllowlist: run.toolsAllow,
     onYield,
-    toolConstructionPlan: {
-      includeBaseCodingTools: false,
-      includeShellTools: false,
-      includeChannelTools: false,
-      includeOpenClawTools: true,
-      includePluginTools: false,
-    },
+    toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
   });
 }
 
-// The CLI grant coerces an absent bit to `false`; the loopback takes the run's
-// bit from its context.
 async function cliTools(run: Run, onYield = () => {}) {
   const scoped = await resolveGatewayScopedTools({
     cfg: CFG,
@@ -231,9 +219,6 @@ async function cliTools(run: Run, onYield = () => {}) {
   return scoped.tools;
 }
 
-// Registers the run's automation invocation the way the cron runner does before
-// the runtime starts (src/cron/isolated-agent/run.ts). The returned close settles
-// it the same way: the invocation is marked closed, then the context released.
 function claimAutomationRun(run: Run, nextCheckEnabled = false) {
   const assertAdmitted = resolveAdmittedRunActiveAssertion(run.admitted);
   if (!assertAdmitted) {
@@ -286,7 +271,6 @@ describe("scheduled automations scope", () => {
       ["*"],
     );
     claimAutomationRun(run, true);
-    // Embedded session turns carry the admission but no separate jobId projection.
     const automations = (await embeddedTools(run, undefined, { trigger: "cron" })).find(
       (tool) => tool.name === AUTOMATIONS_TOOL_NAME,
     )!;
@@ -308,7 +292,6 @@ describe("scheduled automations scope", () => {
       expect(automations, "automations tool offered").toBeDefined();
       const actions = readActionEnum(automations!);
       expect(actions).toEqual(expect.arrayContaining(["status", "list", "get", "remove", "runs"]));
-      // Conversation schemas stay stable; execution enforces the scheduled scope.
       for (const action of ["add", "update", "run", "wake", "bind"]) {
         expect(await callError(automations!, { action })).toContain(SCOPE_ERROR);
       }
@@ -346,7 +329,6 @@ describe("scheduled automations scope", () => {
     ]);
     for (const tools of [await embeddedTools(run), await cliTools(run)]) {
       const automations = tools.find((tool) => tool.name === AUTOMATIONS_TOOL_NAME);
-      // A denied owner-only tool may stay listed, but answers with a gated refusal.
       if (automations) {
         const result = await automations.execute("probe", { action: "status" });
         expect((result.details as { gated?: boolean } | undefined)?.gated).toBe(true);
@@ -380,21 +362,12 @@ describe("scheduled automations scope", () => {
       sessionKey: PARENT_KEY,
       sessionId: "parent-session",
       runId: "turn-1",
-      toolConstructionPlan: {
-        includeBaseCodingTools: false,
-        includeShellTools: false,
-        includeChannelTools: false,
-        includeOpenClawTools: true,
-        includePluginTools: false,
-      },
+      toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
     });
     expect(tools.map((tool) => tool.name)).toContain("sessions_yield");
   });
 });
 
-// The context can name a parent wake for an owner child, but the wake action is
-// deferred to the automations wake design (openclaw-0d5.9 / 0d5.23). Until then
-// the scope offers exactly the self actions.
 describe("self-and-parent-wake scope before the wake action lands", () => {
   it.each(["embedded", "cli"] as const)(
     "%s run gets its own job only, no sibling access and no wake",

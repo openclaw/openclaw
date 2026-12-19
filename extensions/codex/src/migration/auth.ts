@@ -64,7 +64,6 @@ type CodexAuthConfigApplyResult = "configured" | "conflict" | "unavailable";
 class CodexAuthConfigConflict extends Error {}
 
 function authItemId(credential: CodexAuthCredential): string {
-  // Keep the shipped OAuth id while giving the API-key candidate its own selectable identity.
   return credential.kind === "oauth" ? OPENAI_OAUTH_ITEM_ID : OPENAI_API_KEY_ITEM_ID;
 }
 
@@ -210,9 +209,7 @@ function hasCurrentAuthProfileConfigConflict(
   try {
     config =
       (resolveMigrationConfigRuntime(ctx)?.current?.() as OpenClawConfig | undefined) ?? config;
-  } catch {
-    // Fall back to the planning snapshot; direct config writes recheck inside mutate.
-  }
+  } catch {}
   return hasAuthProfileConfigConflict(config, profile, Boolean(ctx.overwrite));
 }
 
@@ -384,8 +381,6 @@ export async function buildCodexAuthItems(params: {
       kind: "auth",
       action: skipped || unavailable ? "skip" : "create",
       source: params.source.codexHome,
-      // Credentials land in the agent's SQLite auth profile store; naming the
-      // retired JSON file here promised operators a file that is never created.
       target: `${params.targets.agentDir}/openclaw-agent.sqlite#auth_profile_store:${profileId}`,
       status: skipped || unavailable ? "skipped" : conflict ? "conflict" : "planned",
       sensitive: true,
@@ -435,7 +430,6 @@ export function createCodexAuthItemApplier(
       .map((item) => item.details?.credentialKind),
   );
   const selectedKind = selectedKinds.size === 1 ? selectedKinds.values().next().value : undefined;
-  // Read afresh for this apply invocation, then share it across selected sibling items.
   let snapshot: Promise<CodexAuthCredential[]> | undefined;
   const readCredentials = () =>
     (snapshot ??= readCodexAuthCredentials(context.source, {
@@ -513,7 +507,6 @@ async function applyCodexAuthItem(
       if (!ctx.overwrite && existing) {
         const matchedProfileId = findMatchingAuthProfile(effectiveStore, credential);
         if (matchedProfileId === profileId) {
-          // A matching account cannot turn an expired or fenced profile into a successful login.
           unusable = existing.type === "oauth" && !hasUsableOAuthCredential(existing);
           return false;
         }

@@ -59,7 +59,6 @@ export function readGitHubPublicationRequest(
   );
 }
 
-/** Retained publisher/target receipts identify reused PRs whose body keeps an older marker. */
 export function readKnownGitHubPublicationPullRequestUrlsInDatabase(
   db: EngineConnection,
   row: GitHubPublicationReceiptTarget,
@@ -245,7 +244,6 @@ export function claimGitHubPublicationExecutionInDatabase(
   return claimed;
 }
 
-/** Insert/replay shared intent inside the caller's admission transaction. */
 export function insertGitHubPublicationRequest(
   db: EngineConnection,
   input: SharedGitHubPublicationInsert & { assertCurrent: () => void },

@@ -135,7 +135,6 @@ export async function loadTelegramUserbotSkillRuntime(params?: {
     parseCredential(value) {
       const normalized: unknown = Reflect.apply(parseCredential, undefined, [value]);
       const credential = parseCredentialResult(normalized);
-      // The skill parser owns validation; retain only its normalized optional fixture fields.
       if (isRecord(normalized)) {
         if (typeof normalized.forumGroupId === "string") {
           credential.forumGroupId = normalized.forumGroupId;

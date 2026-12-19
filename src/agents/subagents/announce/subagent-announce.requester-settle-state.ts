@@ -34,7 +34,6 @@ type RequesterSettleWakeBatchCallbacks = {
   ) => void | Promise<void>;
 };
 
-/** Finalize the full cohort only after its outcome's durable commit. */
 export function createRequesterSettleBatchCompletion(params: {
   completeBatch: RequesterSettleWakeBatchCallbacks["completeBatch"];
   requesterAgentId?: string;
@@ -60,9 +59,20 @@ export function createRequesterSettleBatchCompletion(params: {
         delivered: delivery?.delivered,
         finalAssistantVisibleText: delivery?.finalAssistantVisibleText,
       });
-      if (!params.pause && delivery?.delivered === true && wakeRunId) {
-        await resumeParkedGoal(params.requesterSessionKey, wakeRunId);
+      if (params.pause || !delivery?.delivered) {
+        return;
       }
+      if (wakeRunId) {
+        await resumeParkedGoal(params.requesterSessionKey, wakeRunId);
+        return;
+      }
+      await resumeParkedGoal(
+        params.requesterSessionKey,
+        batch.flatMap((entry) => {
+          const receipt = entry.delivery?.requesterDelivery;
+          return receipt?.state === "consumed" && receipt.runId ? [receipt.runId] : [];
+        }),
+      );
     });
   };
 }
@@ -118,7 +128,6 @@ export function readSharedBatchState(
   };
 }
 
-/** Cancellation closes a wave only after its current task ownership is considered. */
 export function isRequesterSettleDeliveryClosed(params: {
   requesterRun: SubagentRunRecord | null | undefined;
   currentRequester: SubagentRunRecord | null | undefined;
@@ -133,8 +142,6 @@ export function isRequesterSettleDeliveryClosed(params: {
   return (
     isSubagentDeliveryClosed(requesterRun) ||
     isSubagentDeliveryClosed(currentRequester) ||
-    // A yielded cohort reports the members it still holds; requester-wide cancellation
-    // already removed its own. An ordinary wave owes nothing once every member retired.
     (!params.requesterYieldBatch && currentBatch.every(isSubagentObligationRetired))
   );
 }
@@ -148,7 +155,6 @@ export function captureRequesterRunOwner(requesterRun: SubagentRunRecord | null 
     if (isSameSubagentRun(currentRequester, requesterRun)) {
       return isSameSubagentRunOwner(currentRequester, requesterRun);
     }
-    // Only the admitted continuation may replace its captured task owner.
     return (
       currentRequester.runId === continuationRunId &&
       currentRequester.taskRunId === requesterTaskRunId &&
@@ -158,18 +164,11 @@ export function captureRequesterRunOwner(requesterRun: SubagentRunRecord | null 
   };
 }
 
-/**
- * A yield hands continuation back to the requester, so its own final may reach the
- * conversation under its normal reply rules; private findings stay wake input. The
- * policy is fixed when the yield writes the batch: a batch without the marker came
- * from an earlier build and stays private, so an upgrade cannot republish its input.
- */
 export function resolveRequesterSettlePolicy(
   completionRows: readonly SubagentRunRecord[],
   requesterYielded: boolean,
   state: RequesterSettleWakeState,
 ) {
-  // One private result makes the aggregate private; public siblings keep their own route.
   const privateRows = completionRows.filter((entry) => entry.completionTarget === "parent");
   const hasPrivateRows = privateRows.length > 0;
   const yieldedFinalDeliverable =
@@ -177,7 +176,6 @@ export function resolveRequesterSettlePolicy(
   const parentOnly = hasPrivateRows && !yieldedFinalDeliverable;
   const requesterBinding = parentOnly ? { completionTarget: "parent" as const } : {};
   const admissionMarker = yieldedFinalDeliverable ? { yieldedFinalDeliverable: true as const } : {};
-  // A prior wake may already have consumed every result in this yielded cohort.
   const requireVisibleReply =
     requesterYielded && !hasPrivateRows && completionRows.some(needsRequesterSettleFindings);
   return { privateRows, requireVisibleReply, parentOnly, requesterBinding, admissionMarker };

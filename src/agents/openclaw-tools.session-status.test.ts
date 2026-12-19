@@ -123,8 +123,6 @@ function createSessionsModuleMock() {
 function createModelCatalogModuleMock() {
   return {
     loadProviderScopedThinkingCatalog: async () => [],
-    // A run's captured config goes stale after any Gateway config republish; the exact
-    // loader then throws, and session_status must read the published owner instead.
     readPreparedModelCatalog: async () => {
       throw new Error("prepared model catalog owner config was replaced during the read (/tmp)");
     },
@@ -195,9 +193,6 @@ vi.mock("../plugins/provider-thinking.js", () => ({
   resolveEffectiveThinkingProfile: () => undefined,
   resolveProviderXHighThinking: () => undefined,
 }));
-// Keep provider-runtime/plugin activation out of this focused tool test. The
-// session_status surface only needs model selection semantics here, not real
-// bundled provider registration.
 vi.mock("../plugins/providers.runtime.js", () => ({
   resolvePluginProvidersCore: () => [],
 }));
@@ -512,7 +507,7 @@ describe("session_status tool", () => {
     addSession(command);
     const tool = getSessionStatusTool(mainKey, { callGateway: agentToolGatewayCallMock });
     try {
-      markProcessAwaitedByYield(command);
+      await markProcessAwaitedByYield(command);
       const busy = await tool.execute("busy", {});
       expect(busy.details).toMatchObject({
         backgroundProcessCount: 1,

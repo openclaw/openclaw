@@ -31,7 +31,6 @@ async function restart(params: Record<string, unknown>, guard?: () => void) {
 }
 
 beforeAll(async () => {
-  // A running Gateway already has shared state before owner authorization reads it.
   await writeRestartSentinel({ kind: "restart", status: "ok", ts: 1 });
 });
 

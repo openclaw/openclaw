@@ -1,4 +1,3 @@
-/** Only fixed owner categories enter SQLite writer diagnostics. */
 export type SqliteSessionWriteOperation =
   | "doctor-telegram-general-topic"
   | "session-entry-target.patch"

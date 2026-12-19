@@ -145,7 +145,6 @@ export function extractCanvasFromRecord(value: unknown): CanvasPreview | undefin
   };
 }
 
-/** Extracts an MCP App Canvas preview from sanitized tool-result details. */
 export function extractCanvasFromDetails(value: unknown): CanvasPreview | undefined {
   const details = asOptionalRecord(value);
   return extractCanvasFromRecord(details?.mcpAppPreview);
@@ -190,13 +189,11 @@ function previewFromShortcode(attrs: Record<string, string>): CanvasPreview | un
   return undefined;
 }
 
-/** Extracts a canvas preview from a JSON-shaped tool or assistant payload. */
 export function extractCanvasFromText(outputText: string | undefined): CanvasPreview | undefined {
   const parsed = outputText ? safeParseJsonRecord(outputText) : undefined;
   return extractCanvasFromRecord(parsed);
 }
 
-/** Extracts [embed ...] shortcodes outside Markdown code and returns stripped text. */
 export function extractCanvasShortcodes(
   text: string | undefined,
   includePreview?: (preview: CanvasPreview) => boolean,
@@ -213,9 +210,6 @@ export function extractCanvasShortcodes(
     end: number;
     attrs: Record<string, string>;
   }> = [];
-  // Exclude a self-closing open tag ("[embed ... /]") from starting a block
-  // match by requiring the attrs group not to end with a slash; otherwise the
-  // block regex greedily swallows visible text up to a later stray [/embed].
   const blockRe = /\[embed\s+([^\]]*?[^\]/]|)\]([\s\S]*?)\[\/embed\]/gi;
   const selfClosingRe = /\[embed\s+([^\]]*?)\/\]/gi;
   for (const re of [blockRe, selfClosingRe]) {
@@ -223,7 +217,6 @@ export function extractCanvasShortcodes(
     while ((match = re.exec(text))) {
       const start = match.index;
       if (isInsideCode(start, codeRegions)) {
-        // Literal embed examples in code must remain visible text.
         continue;
       }
       matches.push({
@@ -242,8 +235,6 @@ export function extractCanvasShortcodes(
   let stripped = "";
   for (const match of matches) {
     if (match.start < cursor) {
-      // Prefer the first non-overlapping shortcode so nested/overlapping input
-      // cannot strip arbitrary text outside the matched span.
       continue;
     }
     stripped += text.slice(cursor, match.start);

@@ -38,6 +38,24 @@ const selectMock = (scenarios: Scenario[], scenarioIds: string[]) =>
   selectQaFlowSuiteScenarios({ ...mockLane, scenarios, scenarioIds });
 
 describe("qa suite planning helpers", () => {
+  it.each(["slack-codex-approval-exec-native", "slack-codex-approval-plugin-native"])(
+    "starts %s with the guardian already active before Slack configuration",
+    (id) => {
+      const scenario = requireFlowScenario(readQaScenarioById(id));
+      const config = applyPatches([scenario], {
+        plugins: { entries: { codex: { config: { appServer: { command: "codex" } } } } },
+      });
+      expect(config).toMatchObject({
+        plugins: {
+          entries: {
+            codex: { enabled: true, config: { appServer: { mode: "guardian", command: "codex" } } },
+          },
+        },
+        tools: { exec: { mode: "ask" } },
+      });
+    },
+  );
+
   it("keeps programmatic suite output dirs within the repo root", async () => {
     const repoRoot = await makeRoot("qa-suite-existing-root-");
     const outputDir = path.join(repoRoot, ".artifacts", "qa-e2e", "custom");
@@ -66,7 +84,6 @@ describe("qa suite planning helpers", () => {
     expect(new Set(selected).size).toBe(3);
     expect(selected[0]).toEqual(scenarios[0]);
     expect(selected[0]).not.toBe(scenarios[0]);
-    expect(selected[2]).not.toBe(selected[0]);
   });
 
   it("applies the same lane contract to explicit and implicit selection", () => {

@@ -13,12 +13,12 @@ import type {
 import { resolveGatewayPort } from "openclaw/plugin-sdk/gateway-config-runtime";
 import { mergeSsrFPolicies } from "openclaw/plugin-sdk/ssrf-policy";
 import { isLoopbackHost, type SsrFPolicy } from "openclaw/plugin-sdk/ssrf-runtime";
+import { resolveUserPath } from "openclaw/plugin-sdk/state-paths";
 import {
   normalizeOptionalString,
   normalizeOptionalTrimmedStringList,
   parseBooleanValue,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveUserPath } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
   deriveDefaultBrowserCdpPortRange,
   deriveDefaultBrowserControlPort,
@@ -60,22 +60,16 @@ export { parseBrowserHttpUrl as parseHttpUrl };
 export type ResolvedBrowserConfig = Omit<ResolvedBrowserConfigContract, "profiles"> & {
   headlessSource?: "config" | "default";
   profiles: Record<string, BrowserProfileConfig>;
-  /** Explicit policy, including {}, suppresses request-scoped preview defaults. */
   ssrfPolicyConfigured?: boolean;
-  /** Default loopback port for extension-driver relay servers. */
   extensionRelayDefaultPort: number;
-  /** Assigned loopback relay port per extension-driver profile (no explicit cdpPort). */
   extensionRelayPorts: Record<string, number>;
   extensionRelay: {
     allowLegacyAuth: boolean;
   };
-  /** Per-profile process-only Basic credentials for internal browser clients. */
   extensionRelayInternalTokens: Record<string, string>;
-  /** Host-local HMAC key last adopted by the relay lifecycle, not raw config resolution. */
   extensionRelayToken?: string;
 };
 
-/** Read a named browser profile without falling through to inherited object keys. */
 export function getOwnBrowserProfile<T>(
   profiles: Record<string, T> | undefined,
   name: string,
@@ -86,10 +80,8 @@ export function getOwnBrowserProfile<T>(
 const DEFAULT_BROWSER_REMOTE_CDP_TIMEOUT_MS = 1_500;
 const DEFAULT_BROWSER_REMOTE_CDP_HANDSHAKE_TIMEOUT_MS = 3_000;
 const EXTENSION_RELAY_PORT_OFFSET = 8;
-/** Username half of the process-only internal relay credential. */
 const EXTENSION_RELAY_CDP_USER = "openclaw-internal";
 
-/** Whether a CDP URL is an owned extension relay's internal endpoint. */
 export function isExtensionRelayCdpUrl(cdpUrl: string): boolean {
   return URL.canParse(cdpUrl) && new URL(cdpUrl).username === EXTENSION_RELAY_CDP_USER;
 }
@@ -182,25 +174,15 @@ function resolveBrowserSsrFPolicy(cfg: BrowserConfig | undefined): SsrFPolicy | 
   const dangerouslyAllowPrivateNetwork = rawPolicy?.dangerouslyAllowPrivateNetwork;
   const resolved = mergeSsrFPolicies({
     ...rawPolicy,
-    // Browser config grants private access only through its canonical flag.
     allowPrivateNetwork: false,
     allowedHostnames: normalizeOptionalTrimmedStringList(rawPolicy?.allowedHostnames),
   });
   if (dangerouslyAllowPrivateNetwork !== undefined) {
     return { ...resolved, dangerouslyAllowPrivateNetwork };
   }
-  // Keep an explicit strict object so every browser guard stays fail-closed
-  // even when the operator leaves the shared policy unconfigured.
   return resolved ?? {};
 }
 
-/**
- * Assign a distinct loopback relay port to each extension-driver profile that
- * does not pin its own cdpPort. Ports count down from the default (controlPort+8)
- * — below the managed CDP allocation band (controlPort+9..) — so extension
- * relays and managed Chrome never contend, and two extension profiles never
- * share one port. Deterministic (sorted names) so restarts keep the same URLs.
- */
 function resolveExtensionRelayPorts(
   profiles: Record<string, BrowserProfileConfig>,
   defaultPort: number,
@@ -209,8 +191,6 @@ function resolveExtensionRelayPorts(
     .filter(([, profile]) => profile.driver === "extension" && profile.cdpPort == null)
     .map(([name]) => name)
     .toSorted();
-  // Explicit ports can belong to any profile driver. Reserve them before
-  // allocation so an extension relay cannot bind another profile's listener.
   const reservedPorts = new Set(
     Object.values(profiles)
       .flatMap((profile) => [profile.cdpPort, Number(URL.parse(profile.cdpUrl ?? "")?.port)])
@@ -223,8 +203,6 @@ function resolveExtensionRelayPorts(
     while (nextPort > minimumPort && reservedPorts.has(nextPort)) {
       nextPort -= 1;
     }
-    // The control port sits below this band; crossing it would silently
-    // collide with browser control instead of creating an extension relay.
     if (nextPort <= minimumPort) {
       throw new Error(
         "No available extension relay ports in the reserved browser relay port range",
@@ -347,7 +325,6 @@ export function resolveBrowserConfig(
   };
 }
 
-/** Selector-free extension pairing follows configuration order, independently of defaultProfile. */
 export function resolveFirstExtensionProfileName(
   resolved: Pick<ResolvedBrowserConfig, "profiles">,
 ): string | undefined {
@@ -397,8 +374,6 @@ export function resolveProfile(
       resolved.extensionRelayPorts[profileName] ??
       resolved.extensionRelayDefaultPort;
     const token = resolved.extensionRelayInternalTokens[profileName];
-    // Internal browser clients use a process-only credential. The persistent
-    // relay key is reserved for HMAC proofs and never enters a URL or header.
     const relayCdpUrl = token
       ? `http://${EXTENSION_RELAY_CDP_USER}:${encodeURIComponent(token)}@127.0.0.1:${relayPort}`
       : `http://127.0.0.1:${relayPort}`;
@@ -448,13 +423,10 @@ export function resolveProfile(
   } else if (rawProfileUrl) {
     const parsed = parseBrowserHttpUrl(rawProfileUrl, `browser.profiles.${profileName}.cdpUrl`);
     cdpHost = parsed.parsed.hostname;
-    // Port precedence: explicit URL port > configured cdpPort > protocol default.
     if (parsed.hasExplicitPort) {
       cdpPort = parsed.port;
       cdpUrl = parsed.normalizedWithPort;
     } else if (cdpPort) {
-      // URL omitted the port but we have an explicit cdpPort — inject it while
-      // preserving the rest of the URL (path, query, credentials, etc.).
       const rebuilt = new URL(rawProfileUrl);
       rebuilt.port = String(cdpPort);
       cdpUrl = rebuilt.toString().replace(/\/$/, "");

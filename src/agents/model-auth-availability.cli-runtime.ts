@@ -1,4 +1,3 @@
-/** CLI-runtime availability follows execution's forwarded account or native login. */
 import {
   normalizeProviderId,
   normalizeProviderIdForAuth,
@@ -30,7 +29,6 @@ import {
   collectPreparedModelRuntimeProviderIds,
 } from "./prepared-model-runtime.configured.js";
 
-/** Builds one resolver's CLI-runtime evaluator; undefined leaves provider auth in charge. */
 export function createCliRuntimeModelAuthEvaluator(
   params: {
     cfg: OpenClawConfig;
@@ -55,8 +53,6 @@ export function createCliRuntimeModelAuthEvaluator(
     const explicitRuntimeAuthPolicy = explicitRuntimeId
       ? resolveBundledCliBackendAuthPolicy(explicitRuntimeId)
       : undefined;
-    // Strict CLIs own plugin admission and forwarded-account readiness. Other explicit CLIs
-    // can keep a usable provider account even without a route artifact.
     if (
       explicitRuntimeId === "openclaw" ||
       (!explicitRuntimeAuthPolicy?.strictSelectedProfile &&
@@ -70,7 +66,6 @@ export function createCliRuntimeModelAuthEvaluator(
     if (normalizedProvider === "openai") {
       return undefined;
     }
-    // Direct CLI refs have no alias, but still own plugin and selected-account checks.
     const runtimeProvider = explicitRuntimeId
       ? explicitRuntimeId
       : (resolveCliRuntimeExecutionProvider(
@@ -96,7 +91,6 @@ export function createCliRuntimeModelAuthEvaluator(
           ? params.cfg
           : undefined,
     });
-    // Agent harnesses can use provider auth without registering a CLI backend.
     if (
       !binding &&
       !runtimeOwners?.length &&
@@ -132,8 +126,6 @@ export function createCliRuntimeModelAuthEvaluator(
       authPolicy?.strictSelectedProfile &&
       !authPolicy.nativeAuthProfileIds?.includes(selectedProfileId)
     ) {
-      // This CLI forbids account substitution while materializing selected auth.
-      // Neither shared profiles nor its native login can rescue that selection.
       return ref.pinnedProfileId
         ? evaluateProviderAuth(provider, {
             modelId: ref.modelId,
@@ -164,7 +156,6 @@ export function createCliRuntimeModelAuthEvaluator(
       return runtimeOwners?.length ? { ...evaluation, runtimeAuth } : undefined;
     }
     if (runtimeAuthMode !== undefined) {
-      // Without a forwarded account, the prepared native login owns readiness.
       return {
         availability: true,
         routeResolution: null,
@@ -174,8 +165,6 @@ export function createCliRuntimeModelAuthEvaluator(
         runtimeAuth,
       };
     }
-    // Preparation probes the native login of every configured runtime; only routes found by
-    // later discovery wait for the full catalog's probe.
     configuredRuntimes ??= new Set(
       collectPreparedModelRuntimeProviderIds(
         params.cfg,

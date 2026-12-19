@@ -21,6 +21,7 @@ import {
   inspectGatewayCrashLoopBreakerInDatabase,
   readGatewayCrashStateInDatabase,
 } from "./gateway-boot-lifecycle.kernel.js";
+import { describeGatewayBootRestart, type GatewayBootRestart } from "./gateway-boot-restart.js";
 import {
   GATEWAY_CRASH_STATE_KEY,
   type GatewayCrashEvidence,
@@ -35,7 +36,6 @@ import {
 
 type GatewayBootLifecycleDatabase = Pick<DB, "gateway_boot_lifecycle" | "agent_databases">;
 
-// Keep forensic history longer than the crash-loop window.
 const GATEWAY_BOOT_LIFECYCLE_RETENTION_MS = 24 * 60 * 60_000;
 const RESTART_RECOVERY_KEY = "gateway.restartRecovery";
 const gatewayLifecycleLog = createSubsystemLogger("gateway/lifecycle");
@@ -48,7 +48,10 @@ export const gatewayBootOperations = {
       previousOwner?: { pid: number; heartbeatAt?: number };
     },
     context,
-  ): GatewayBootLifecycleStart & { crashes?: GatewayCrashRecord[] } => {
+  ): GatewayBootLifecycleStart & {
+    crashes?: GatewayCrashRecord[];
+    restart?: GatewayBootRestart;
+  } => {
     const { nowMs, metadata, previousOwner } = input;
     let decision = buildGatewayCrashLoopBreakerDecision({ uncleanBoots: 0 });
     try {
@@ -75,13 +78,11 @@ export const gatewayBootOperations = {
           boots.orderBy("started_at_ms", "desc").limit(1),
         );
         let window: GatewayRestartResumeWindow | undefined;
-        // Forced exit can interrupt marker persistence just like a process crash.
         if (
           predecessor &&
           (predecessor.outcome === null || predecessor.outcome === "forced_stop")
         ) {
           let previous: NonNullable<typeof predecessor> = predecessor;
-          // A safe-mode recovery splits one incarnation; a real restart can reuse its PID.
           while (previous.startup_reason === GATEWAY_CRASH_LOOP_RECOVERED_REASON) {
             const parent = executeSqliteQueryTakeFirstSync(
               db,
@@ -102,7 +103,6 @@ export const gatewayBootOperations = {
         }
         const crashState = readGatewayCrashStateInDatabase(db);
         let previousCrash: GatewayCrashRecord | undefined;
-        // Reuse this boot's recovery window; retained agent windows may predate a clean boot.
         if (predecessor && (window || predecessor.outcome === "startup_failed")) {
           const run =
             crashState.active?.bootId === predecessor.boot_id ? crashState.active : undefined;
@@ -126,7 +126,6 @@ export const gatewayBootOperations = {
         }
         crashState.active = { ...metadata, bootId: id };
         writeConfigMachineStateInDatabase(db, GATEWAY_CRASH_STATE_KEY, crashState);
-        // Read the predecessor before pruning: a long-running boot can exceed retention.
         executeSqliteQuerySync(
           db,
           kysely
@@ -145,8 +144,6 @@ export const gatewayBootOperations = {
             reason: null,
           }),
         );
-        // Registration precedes every durable run, including shared stores and refused schemas.
-        // Keep exact intervals until that physical agent completes recovery, across clean boots.
         const owners = executeSqliteQuerySync(
           db,
           kysely.selectFrom("agent_databases").select("agent_id").distinct(),
@@ -178,12 +175,12 @@ export const gatewayBootOperations = {
           restartResumeWindow: window,
           restartResumeWindows,
           previousCrash,
+          restart: describeGatewayBootRestart(predecessor),
           crashes: crashState.recent,
         };
       }, context.stateOptions());
       return { decision, id, ...recorded };
     } catch (err) {
-      // A failed history append must not discard an already-tripped breaker decision.
       gatewayLifecycleLog.warn(`failed to persist gateway boot start; fail-open: ${String(err)}`);
       return { decision, id: undefined };
     }

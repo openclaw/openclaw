@@ -5,11 +5,10 @@ import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import type { DraftSessionCreateSelection } from "./create-params.ts";
 import type { DraftPlaceState } from "./draft-place-state.ts";
 
-/** The registered project this draft would create its session in, if any. */
 export function selectedDraftProjectId(
-  place: Pick<DraftPlaceState, "hostedEnvironment" | "browser">,
+  place: Pick<DraftPlaceState, "hostedEnvironment" | "execNode" | "browser">,
 ): string | undefined {
-  return place.hostedEnvironment
+  return place.hostedEnvironment || place.execNode
     ? undefined
     : (place.browser.remoteProject?.projectId ?? place.browser.projectId) || undefined;
 }
@@ -105,19 +104,24 @@ export function buildSelectedSessionCreateParams(
       : {}),
     ...(draft.toolOverrides ? { toolOverrides: draft.toolOverrides } : {}),
     ...(draft.permissionMode ? { permissionMode: draft.permissionMode } : {}),
-    ...(projectId ? { projectId } : {}),
-    ...(projectGitUrl ? { projectGitUrl } : {}),
-    ...(repository ? { repository: { ...repository } } : {}),
-    ...(deviceFolder ? { deviceFolder: { ...deviceFolder, path: deviceFolder.path.trim() } } : {}),
-    ...(customFolder ? { cwd: customFolder } : {}),
-    ...(emptyWorkspace ? { worktree: true, worktreeSource: "empty" as const } : {}),
-    ...(draft.worktree && !deviceFolder && !repository && !emptyWorkspace
-      ? {
-          worktree: true,
-          // Passing the base explicitly also skips the create-time origin fetch.
-          ...(baseRef ? { worktreeBaseRef: baseRef } : {}),
-          ...(worktreeName ? { worktreeName } : {}),
-        }
-      : {}),
+    ...(place.execNode
+      ? { execNode: place.execNode }
+      : {
+          ...(projectId ? { projectId } : {}),
+          ...(projectGitUrl ? { projectGitUrl } : {}),
+          ...(repository ? { repository: { ...repository } } : {}),
+          ...(deviceFolder
+            ? { deviceFolder: { ...deviceFolder, path: deviceFolder.path.trim() } }
+            : {}),
+          ...(customFolder ? { cwd: customFolder } : {}),
+          ...(emptyWorkspace ? { worktree: true, worktreeSource: "empty" as const } : {}),
+          ...(draft.worktree && !deviceFolder && !repository && !emptyWorkspace
+            ? {
+                worktree: true,
+                ...(baseRef ? { worktreeBaseRef: baseRef } : {}),
+                ...(worktreeName ? { worktreeName } : {}),
+              }
+            : {}),
+        }),
   };
 }

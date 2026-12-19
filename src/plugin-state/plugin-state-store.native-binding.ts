@@ -25,7 +25,6 @@ type PluginStateStoreBinding = {
   assertReadable: () => void;
 };
 
-// Only async stores minted by the keyed owner can lend their admitted storage scope.
 const stores = resolveGlobalSingleton(
   Symbol.for("openclaw.pluginStateNativeBindingStores"),
   () => new WeakMap<object, PluginStateStoreBinding>(),

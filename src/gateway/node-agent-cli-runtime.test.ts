@@ -23,7 +23,6 @@ const gateway = {
   nodeRegistry: { get: mocks.get, invoke: mocks.invoke },
 } as unknown as GatewayRequestContext;
 
-// Turns run under the Gateway's resolver after the originating request ends, without a direct context.
 function invoke(overrides: Partial<Parameters<typeof invokeNodeClaudeCliRun>[0]> = {}) {
   return withPluginRuntimeGatewayContextResolver(
     () => gateway,

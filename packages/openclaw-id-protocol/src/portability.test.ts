@@ -2,7 +2,6 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-// Lists .ts files below `dir` without following symlinks.
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const path = join(dir, entry.name);
@@ -15,7 +14,6 @@ function sourceFiles(dir: string): string[] {
   });
 }
 
-// Shared protocol code runs in Node, browsers and Workers: WebCrypto only, no Node built-ins.
 describe("portability", () => {
   it("non-test sources import neither node:* modules nor Buffer", () => {
     const sources = sourceFiles(import.meta.dirname);

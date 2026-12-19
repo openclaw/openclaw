@@ -164,7 +164,6 @@ describe("ready reserve refresh during dispatch", () => {
           inspectionSignal = lease.signal;
           entered.resolve();
           await release.promise;
-          // Replay the recorded reserveExact stall without a timer or live provider.
           providerElapsedMs += 3_724;
         }
         return { status: "active", sharedHost: false };
@@ -300,11 +299,9 @@ describe("ready reserve refresh during dispatch", () => {
         inspectionSignal = signal;
         entered.resolve();
         await release.promise;
-        // S4's background inspection ended 49 ms after dispatch began.
         providerElapsedMs += 49;
         throw new Error("Recorded provider inspection cancelled");
       } else if (inspect.mock.calls.length > 2) {
-        // Recorded foreground inspection 7ae2fac8d86a occupied 2,633 ms.
         providerElapsedMs += 2_633;
       }
       return { status: "active", sharedHost: false };

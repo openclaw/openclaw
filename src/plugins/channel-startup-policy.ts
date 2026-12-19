@@ -8,11 +8,9 @@ import {
 import { resolveManifestOwnerBasePolicyBlock } from "./manifest-owner-policy.js";
 import type { PluginOrigin } from "./plugin-origin.types.js";
 
-/** Shares configured-channel eligibility between startup and manifest schema selection. */
 export function canStartConfiguredChannelPlugin(params: {
   id: string;
   origin: PluginOrigin;
-  /** Declared channel ids for disable checks and bundled allowlist exceptions. */
   channelIds?: readonly string[];
   config: OpenClawConfig;
   pluginsConfig: NormalizedPluginsConfig;
@@ -36,8 +34,6 @@ export function canStartConfiguredChannelPlugin(params: {
   if (origin === "bundled") {
     return true;
   }
-  // Materialized allowlists govern eligibility; only authored selection grants
-  // explicit activation. Using either snapshot for both would change channel trust.
   const activationState = resolveEffectivePluginActivationState({
     id,
     origin,

@@ -23,7 +23,6 @@ export function isTelegramGroupDeliveryAddress(
   return peer.startsWith("-") || qualifiers.includes("group");
 }
 
-/** The two stored address forms for General share a reference. The routing peer stays topic-scoped. */
 export function canonicalTelegramGeneralTopicAddress(params: {
   channel: string;
   kind: string;

@@ -20,7 +20,6 @@ function addToGroup(groups: Map<string, HistoryRow[]>, key: string, row: History
   }
 }
 
-/** Request-owned display projection; the session actor remains the transcript owner. */
 export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
   private readonly messages = new Map<number, HistoryRow>();
   private readonly imports: HistoryRow[] = [];
@@ -68,7 +67,6 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
         addToGroup(textGroups, key(row.role, row.text), row);
       }
     }
-    // Identity matches reserve their canonical row before weaker text matches run.
     for (const row of this.imports) {
       const match = row.external_key ? external.get(row.external_key) : undefined;
       if (match) {

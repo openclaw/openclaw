@@ -315,7 +315,6 @@ it.each(["retired-draining", "released", "requester-replaced", "uncaptured"] as 
             const parentCustody = await captureCustody(scope);
             custody = parentCustody?.retain();
             parentCustody?.release();
-            // Native monitor callbacks retain this async context after the parent yields.
             delivery = ready.promise.then(() =>
               deliverCompletion({
                 scope,

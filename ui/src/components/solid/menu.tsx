@@ -42,7 +42,6 @@ export type MenuItem = {
   id: string;
   label: string;
   href?: string;
-  /** Compound rows can contain independently focusable controls. */
   as?: "div";
   attributes?: Omit<
     JSX.ButtonHTMLAttributes<HTMLButtonElement>,
@@ -58,18 +57,17 @@ export type MenuItem = {
   details?: JSX.Element;
   labelClass?: string;
   disabled?: boolean;
-  /** A disabled leaf can receive focus to explain its state; activation remains blocked. */
   focusableWhenDisabled?: boolean;
   checked?: boolean;
   type?: "checkbox" | "radio";
   class?: JSX.ClassValue;
   variant?: "danger";
-  /** Lazy branches construct their entries on first open. */
   children?: readonly MenuEntry[] | (() => readonly MenuEntry[]);
   content?: JSX.Element;
   trigger?: JSX.Element;
   closeOnSelect?: boolean;
   onBeforeShow?(event: Event): void;
+  onOpenChange?(open: boolean): void;
   render?: (attributes: MenuItemBindings) => JSX.Element;
 };
 export type MenuEntry =
@@ -80,7 +78,6 @@ export type MenuEntry =
       id: string;
       class?: string;
       items: readonly MenuEntry[];
-      /** Invoke inside an async boundary to render resolved rows with native item bindings. */
       render?: (renderItems: (items: () => readonly MenuEntry[]) => JSX.Element) => JSX.Element;
     };
 
@@ -93,7 +90,6 @@ export type MenuHandle = {
   itemElement(id: string): HTMLElement | undefined;
 };
 
-/** Close through the owner even when a menu surface has moved into the top layer. */
 export function closeMenusWithin(root: Pick<Node, "contains"> & { ownerDocument: Document }): void {
   for (const overlay of registryFor(root.ownerDocument).members.keys()) {
     if (
@@ -107,13 +103,10 @@ export function closeMenusWithin(root: Pick<Node, "contains"> & { ownerDocument:
 }
 
 export type MenuProps = {
-  /** Stable for this mount; remount the menu to change its identity. */
   id: string;
   label: string;
   items: readonly MenuEntry[];
-  /** Shared with this tree's branches; ordinary menu rows register through their item bindings. */
   controls?: MenuControls;
-  /** Defer until opened; "while-open" releases transient content after the exit. */
   lazy?: boolean | "while-open";
   trigger?: JSX.Element;
   children?: JSX.Element;
@@ -132,7 +125,6 @@ export type MenuProps = {
     | "aria-busy"
     | "value"
   > & {
-    /** Stable for this mount, like the menu id. */
     id?: string;
     [name: `data-${string}`]: string | number | boolean | undefined;
   };
@@ -140,7 +132,6 @@ export type MenuProps = {
   dir?: "ltr" | "rtl";
   open?: boolean;
   disabled?: boolean;
-  /** Override the destination when Tab exits the menu; dismissal stays owned here. */
   tabFocusTarget?: (backward: boolean) => HTMLElement | undefined;
   onSelect?: (item: MenuItem, event: CustomEvent<MenuItem>) => void;
   onNavigate?: (link: { href: string; value: string }) => void;
@@ -173,7 +164,6 @@ function itemRole(type: MenuItem["type"]): "menuitem" | "menuitemcheckbox" | "me
   return type ? `menuitem${type}` : "menuitem";
 }
 
-/** Menus share native visibility authority; Zag owns navigation and pointer intent. */
 export function Menu(props: BranchProps): JSX.Element {
   let trigger!: HTMLButtonElement;
   let surface!: HTMLDivElement;
@@ -259,7 +249,6 @@ export function Menu(props: BranchProps): JSX.Element {
         ? "left-start"
         : "right-start"
       : "bottom-start");
-  // Anchor setup reads this from onSettled; JSX must not create a conditional memo there.
   const childPlacement = (): OverlayPlacement | undefined =>
     placement() === "left-end" || placement() === "right-end"
       ? direction() === "rtl"
@@ -283,7 +272,6 @@ export function Menu(props: BranchProps): JSX.Element {
       menuRoot.request(false, "return");
     }
   };
-  onSettled(() => overlay.bindSurface(surface));
   const binding = useMenuMachine(overlay, direction, activate, initialIdentity.binding, {
     ids: { trigger: initialIdentity.triggerId },
     pointerFocus: () => props.pointerFocus ?? "menu",
@@ -295,13 +283,6 @@ export function Menu(props: BranchProps): JSX.Element {
         node.hasAttribute("data-search") &&
         node.closest('[role="menu"]') === overlay.surface,
     );
-  onSettled(() =>
-    registerMenuShortcuts(
-      overlay.surface,
-      () => binding.items().map((element) => ({ element, key: element.dataset.shortcut })),
-      searchInput,
-    ),
-  );
   const searchKeydown = nativeListener(
     "keydown",
     (event) => {
@@ -326,7 +307,6 @@ export function Menu(props: BranchProps): JSX.Element {
       const search = findMenuSearch(overlay.surface);
       if (search) {
         search.focus({ preventScroll: true });
-        // Keep native text insertion, but do not activate a parent shortcut or typeahead.
         event.stopImmediatePropagation();
       }
     },
@@ -406,6 +386,12 @@ export function Menu(props: BranchProps): JSX.Element {
     }
   };
   onSettled(() => {
+    overlay.bindSurface(surface);
+    const disconnectShortcuts = registerMenuShortcuts(
+      surface,
+      () => binding.items().map((element) => ({ element, key: element.dataset.shortcut })),
+      searchInput,
+    );
     const disconnectAnchor = anchor.connect();
     let disconnectSpacing: (() => void) | undefined;
     const disconnectControl = control.connect(
@@ -424,6 +410,7 @@ export function Menu(props: BranchProps): JSX.Element {
       },
     );
     return () => {
+      disconnectShortcuts();
       disconnectControl();
       disconnectSpacing?.();
       disconnectAnchor();
@@ -452,7 +439,6 @@ export function Menu(props: BranchProps): JSX.Element {
             if (!current) {
               return undefined;
             }
-            // The keyed group keeps its renderer while its rows and presentation update.
             return previous?.id === current.id
               ? previous
               : { id: current.id, render: current.render };
@@ -492,7 +478,6 @@ export function Menu(props: BranchProps): JSX.Element {
                 </>
               );
               const Leaf = () => {
-                // The keyed leaf retains its renderer; its live bindings carry item changes.
                 const initialRenderCustom = untrack(() => item().render);
                 const itemRef = binding.itemRef();
                 const focusableDisabled = () => item().disabled && item().focusableWhenDisabled;
@@ -563,6 +548,9 @@ export function Menu(props: BranchProps): JSX.Element {
               return (
                 <Show when={item().children} fallback={<Leaf />}>
                   {(children) => {
+                    // Overlay teardown unsubscribes before closing; consumers still
+                    // need to release the presentation owned by this submenu.
+                    onSettled(() => () => item().onOpenChange?.(false));
                     const childEntries = createMemo(
                       () => {
                         const value = children();
@@ -597,6 +585,7 @@ export function Menu(props: BranchProps): JSX.Element {
                         onSelect={props.onSelect}
                         onNavigate={props.onNavigate}
                         onBeforeShow={(event) => item().onBeforeShow?.(event)}
+                        onOpenChange={(open) => item().onOpenChange?.(open)}
                         onEscape={(event) => props.onEscape?.(event) ?? false}
                       >
                         {item().content}

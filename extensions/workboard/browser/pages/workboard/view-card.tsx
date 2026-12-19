@@ -46,9 +46,14 @@ export function WorkboardCardView(input: {
   const dependencies = createMemo(() =>
     getWorkboardDependencyState(input.card, state().cards, !state().nextCursor),
   );
-  const lifecycle = createMemo(() =>
-    getWorkboardLifecycle(input.card, input.workboard.sessions, input.workboard.sessionResolution),
-  );
+  const lifecycle = createMemo(() => {
+    const resolution = input.workboard.sessionResolution;
+    return getWorkboardLifecycle(
+      input.card,
+      input.workboard.sessions,
+      resolution?.status === "unknown" ? undefined : resolution,
+    );
+  });
   const now = createMemo(() => {
     void input.workboard.revision;
     return Date.now();
@@ -201,7 +206,6 @@ export function WorkboardCardView(input: {
         }
         const previous = event.currentTarget;
         const id = input.card.id;
-        // A lane change remounts the focused tile. Never pull focus back from another control.
         requestAnimationFrame(() => {
           if (!previous.isConnected && document.activeElement === document.body) {
             input.cardRefs?.get(id)?.focus({ preventScroll: true });

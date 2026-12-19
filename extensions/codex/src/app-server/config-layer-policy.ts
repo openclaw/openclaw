@@ -3,8 +3,6 @@ import { isDeepStrictEqual } from "node:util";
 import type { CodexConfigReadParams, CodexConfigReadResponse } from "./protocol-control-plane.js";
 import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
 
-// Native session flags override these layers. Legacy managed layers sit above
-// them, so app admission and restricted turns cannot replace their tool policy.
 export const CODEX_SESSION_OVERRIDABLE_LAYER_TYPES = new Set([
   "packagedDefaults",
   "mdm",
@@ -23,7 +21,6 @@ export type CodexConfigReadClient = {
   ): Promise<CodexConfigReadResponse>;
 };
 
-/** Read one effective snapshot for the current boundary's reviewer and tool-policy checks. */
 export async function readCodexEffectiveConfig(
   client: CodexConfigReadClient,
   cwd: string,
@@ -52,10 +49,6 @@ export function readCodexConfigValue(config: JsonObject, key: string): JsonValue
   return isJsonObject(child) ? readCodexConfigValue(child, key.slice(separator + 1)) : undefined;
 }
 
-/** Native token overrides cost four UTF-8 bytes per token in either truncation mode.
- * The model-specific catalog default is not reported by app-server (Codex 0.172.0,
- * models-manager/src/model_info.rs and utils/string/src/truncate.rs, checked 2026-11-30).
- */
 export function resolveCodexToolResultMaxBytes(
   snapshot?: CodexConfigReadResponse,
   threadConfig?: JsonObject,
@@ -85,8 +78,6 @@ export function readCodexAuthoredConfigValue(
   if (effective !== undefined) {
     return effective;
   }
-  // Typed config/read omits some native keys. Its origin identifies the winning
-  // enabled raw layer; disabled layers may also appear in the same snapshot.
   const layer = snapshot.layers?.find(
     (entry) =>
       isJsonObject(entry) &&
@@ -107,7 +98,6 @@ const CODEX_LEGACY_FEATURE_ALIASES: ReadonlyMap<string, readonly string[]> = new
 const isCodexSettingEnabled = (value: unknown) =>
   value === true || (isJsonObject(value) && value.enabled === true);
 
-/** Whether an active layer that session flags cannot override itself enables one of these keys. */
 function codexManagedLayerEnables(
   layers: readonly unknown[] | null | undefined,
   keys: readonly string[],
@@ -131,10 +121,6 @@ function codexManagedLayerEnables(
   );
 }
 
-/**
- * Names the per-agent change that lifts OpenClaw's deny on a Codex feature. Delegation
- * features denied at the hidden-subagent depth cap have no tools.deny entry to remove.
- */
 export function describeCodexDeniedFeatureRecovery(
   feature: string,
   depthLimitedFeatures: ReadonlySet<string>,
@@ -144,21 +130,16 @@ export function describeCodexDeniedFeatureRecovery(
     : "remove the conflicting tool from this agent's tools.deny";
 }
 
-/** Joins every change a conflicting turn needs: when two policies deny it, one alone does not admit it. */
 export function joinCodexRecoverySteps(...steps: (string | false)[]): string {
   return steps.filter(Boolean).join(" and ");
 }
 
-/** Rejects a non-overridable effective setting that enables a safe-denied native capability. */
 export function assertCodexManagedConfigDoesNotPinDeniedSettings(
   effectiveConfig: CodexConfigReadResponse,
   options: {
     deniedFeatures: readonly string[];
-    /** The denied features that come from the hidden-subagent depth cap, not tools.deny. */
     depthLimitedFeatures?: readonly string[];
-    /** Set only on a restricted tool surface: the features it disables, beside ask_user and web_search. */
     restrictedSurfaceFeatures?: ReadonlySet<string>;
-    /** Plugins the thread disables, such as Computer Use under a `computer` deny. */
     deniedPluginIds?: readonly string[];
     askUserDenied?: boolean;
     webSearchDenied?: boolean;
@@ -166,8 +147,6 @@ export function assertCodexManagedConfigDoesNotPinDeniedSettings(
 ): void {
   const restrictedSurface = options.restrictedSurfaceFeatures !== undefined;
   const { config, origins, layers } = effectiveConfig;
-  // Built-in defaults have no origin and remain overridable by session flags, so an
-  // origin-less value is managed only when an active managed layer itself enables it.
   const isNonOverridable = (
     origin: { name: { type: string } } | undefined,
     keys: readonly string[],
@@ -190,7 +169,6 @@ export function assertCodexManagedConfigDoesNotPinDeniedSettings(
         if (!isCodexSettingEnabled(features[key])) {
           continue;
         }
-        // Codex reports a table's (and a boolean's) origin on its enabled field.
         const origin = origins?.[`features.${key}.enabled`] ?? origins?.[`features.${key}`];
         if (isNonOverridable(origin, featureKeys, isCodexSettingEnabled)) {
           const recovery = joinCodexRecoverySteps(
@@ -210,7 +188,6 @@ export function assertCodexManagedConfigDoesNotPinDeniedSettings(
     if (!isCodexSettingEnabled(readCodexConfigValue(config, key))) {
       continue;
     }
-    // Codex reports a plugin table's origin on its enabled field.
     const origin = origins?.[`${key}.enabled`] ?? origins?.[key];
     if (isNonOverridable(origin, [key], isCodexSettingEnabled)) {
       throw new Error(

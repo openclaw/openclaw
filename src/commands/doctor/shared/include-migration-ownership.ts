@@ -23,7 +23,6 @@ type ConfigPathMigrationOwnership =
 
 type OtelGrpcMigrationOwnership = ConfigPathMigrationOwnership | { kind: "resolved-only" };
 
-/** Classify whether Doctor can safely persist a migration at one resolved config path. */
 function classifyConfigPathMigrationOwnership(params: {
   snapshot: Pick<ConfigFileSnapshot, "path" | "includeProvenance">;
   configPath: readonly string[];
@@ -46,8 +45,6 @@ function classifyConfigPathMigrationOwnership(params: {
     provenance: params.snapshot.includeProvenance,
     changed: { paths: [params.configPath], rootChanged: false },
   });
-  // Canonical containment, not lexical: a symlink beneath the config directory
-  // can target an external file the guarded writer rejects; that is manual.
   if (
     boundary &&
     isInternalIncludeWriteTarget({
@@ -68,7 +65,6 @@ function readOtelProtocol(config: unknown): unknown {
   return otel?.protocol;
 }
 
-/** Classify ownership for the sole legacy migration that consults resolved config values. */
 export function classifyOtelGrpcMigrationOwnership(params: {
   snapshot: Pick<ConfigFileSnapshot, "path" | "includeProvenance">;
   authoredConfig: unknown;
@@ -87,7 +83,6 @@ export function classifyOtelGrpcMigrationOwnership(params: {
   return readOtelProtocol(params.authoredConfig) === "grpc" ? ownership : { kind: "resolved-only" };
 }
 
-/** Read historical config evidence without following a backup outside its directory. */
 export function readDoctorConfigBackup(backupPath: string): string | undefined {
   const opened = openRootFileSync({
     absolutePath: backupPath,

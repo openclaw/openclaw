@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, expect, it as baseIt, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import {
   type CompletionShell,
   formatCompletionReloadCommand,
@@ -19,10 +20,7 @@ import {
 } from "./completion-runtime.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 const windowsShells = {
   core: "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
   legacy: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
@@ -385,7 +383,6 @@ it.for([
 ] as const)(
   "migrates %s completion without deleting user commands: %s",
   async ([shell, replaced, retained], { stateDir }) => {
-    // PowerShell loads BOM-marked UTF-16 profiles on every platform.
     const bom = shell === "powershell" ? "\uFEFF" : "";
     const encoding = bom ? "utf16le" : "utf8";
     await writeCompletionCache(shell);

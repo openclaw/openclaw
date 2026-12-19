@@ -33,14 +33,11 @@ export function acquireOpenAIQuicksilverBrowserSessionBroker(
 ): BrokerSession {
   const owner = resolveBrokerOwner();
   if (owner.current) {
-    // Re-registration refreshes live presentation/config, not the broker's native operation table.
     owner.current.params.getConfig = params.getConfig;
     owner.current.params.logger = params.logger;
     return owner.current.session;
   }
 
-  // Full plugin registration can run more than once in one process. The provider and
-  // HTTP route must share one reservation map or an offer reserved by one rejects at another.
   const mutableParams = {
     ...params,
     onCleanupComplete: () => {
@@ -56,14 +53,10 @@ export async function releaseOpenAIQuicksilverBrowserSessionBroker(
   session: BrokerSession,
 ): Promise<void> {
   const owner = resolveBrokerOwner();
-  // A replacement may admit new work, but failed old cleanup retains its exact
-  // capability and global reservation until background or explicit retry succeeds.
   if (owner.current?.session === session) {
     owner.current = undefined;
     owner.retiring.add(session);
   }
-  // Even a completed replacement's cleanup callback must retry retained older
-  // generations. Do not re-add empty owners or touch a different live current.
   const results = await Promise.allSettled(
     Array.from(owner.retiring, (retiring) => retiring.cleanup()),
   );

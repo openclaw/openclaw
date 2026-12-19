@@ -33,7 +33,6 @@ export async function terminateSqliteMutationWorker(
   }
 }
 
-/** Task completion proves closed resources; only the dedicated path reports native exit. */
 export function observeSqliteMutationWorkerEnd(
   transport: SqliteMutationWorkerTransport,
   observe: (ending: SqliteMutationWorkerEnd) => void,

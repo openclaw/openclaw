@@ -1,14 +1,3 @@
-/**
- * Synthetic missing-completion fault injection through the real dispatcher.
- * Standalone: node --expose-gc --import ./scripts/tsx.mjs scripts/perf/dispatcher-retention-measure.mjs
- * Shipped Gateway: preload this file with --import; set OPENCLAW_RETENTION_ENTRY
- * to the absolute dist/plugin-sdk/reply-runtime.js path and set
- * OPENCLAW_RETENTION_READY_URL to the isolated loopback /readyz endpoint.
- * PROBE_EXPECT=0 asserts collection; use the identical command on base (red).
- * PROBE_SNAPSHOT optionally writes a heap snapshot. Snapshots may contain
- * process data: publish only inspected synthetic-marker summaries.
- * This does not identify a natural producer missing markComplete().
- */
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { setImmediate as waitImmediate } from "node:timers/promises";
@@ -20,7 +9,6 @@ async function measure() {
   const entry =
     process.env.OPENCLAW_RETENTION_ENTRY ?? root + "/src/auto-reply/reply/reply-dispatcher.ts";
   const { createReplyDispatcher } = await import(pathToFileURL(entry));
-  // Observe the production registry shared by the Gateway and SDK bundle.
   const getTotalPendingReplies = () => {
     const registry = globalThis[Symbol.for("openclaw.activeReplyDispatchers")];
     return [...(registry ?? [])].reduce(
@@ -143,13 +131,12 @@ async function measureAfterGatewayReady() {
   }
 }
 
-if (!isMainThread) {
-  // Node workers inherit execArgv preloads; only the Gateway owner measures.
-} else if (process.env.OPENCLAW_RETENTION_READY_URL) {
-  // A preload must return before the CLI can start its listener.
-  globalThis.setImmediate(() => {
-    void measureAfterGatewayReady();
-  });
-} else {
-  await measure();
+if (isMainThread) {
+  if (process.env.OPENCLAW_RETENTION_READY_URL) {
+    globalThis.setImmediate(() => {
+      void measureAfterGatewayReady();
+    });
+  } else {
+    await measure();
+  }
 }

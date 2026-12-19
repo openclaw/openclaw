@@ -9,6 +9,7 @@ import { normalizeToolParameterSchema } from "./agent-tools-parameter-schema.js"
 import { convertGoogleTools, projectGoogleMessages } from "./google-messages.js";
 import {
   buildGoogleGenerateContentParams as buildParams,
+  buildGoogleSimpleThinking,
   type GoogleGenerateContentClient,
 } from "./google-shared.js";
 import {
@@ -70,6 +71,39 @@ it("omits an empty disabled thinking config for Gemini 2.5 Pro without an output
       { thinking: { enabled: false } },
     ).config?.thinkingConfig,
   ).toBeUndefined();
+});
+
+it("serializes XHIGH only for Gemini rows that map xhigh to xhigh", () => {
+  const thinkingFor = (
+    fixture: ReturnType<typeof makeModel>,
+    reasoning: "xhigh" | "max" = "xhigh",
+  ) =>
+    buildParams(
+      fixture,
+      { messages: [] },
+      {
+        thinking: buildGoogleSimpleThinking(fixture, { reasoning }),
+      },
+    ).config?.thinkingConfig;
+  const hydrogen = {
+    ...makeModel("gemini-4-hydrogen"),
+    reasoning: true,
+    thinkingLevelMap: { minimal: null, xhigh: "xhigh" as const },
+  };
+  const carbon = {
+    ...makeModel("gemini-4-carbon"),
+    reasoning: true,
+    thinkingLevelMap: { minimal: null, xhigh: null },
+  };
+  const argon = { ...makeModel("gemini-4-argon"), reasoning: true };
+
+  expect(thinkingFor(hydrogen)).toEqual({ includeThoughts: true, thinkingLevel: "XHIGH" });
+  expect(thinkingFor(hydrogen, "max")).toEqual({
+    includeThoughts: true,
+    thinkingLevel: "XHIGH",
+  });
+  expect(thinkingFor(carbon)).toEqual({ includeThoughts: true, thinkingLevel: "HIGH" });
+  expect(thinkingFor(argon)).toEqual({ includeThoughts: true, thinkingLevel: "HIGH" });
 });
 
 const response = (fields: Partial<GenerateContentResponse>) =>
@@ -201,8 +235,8 @@ it.each([
       input: 66,
       output: 15,
       cacheRead: 40,
+      cacheTelemetry: { state: "available" },
       totalTokens: 121,
-      // The prompt count includes cached content; tool-use prompt tokens are also prompt.
       contextUsage: { state: "available", promptTokens: 106, totalTokens: 121 },
     },
   ],
@@ -218,6 +252,27 @@ it.each([
   ],
 ] satisfies UsageCase[])("%s", async (_name, responses, usage) => {
   expect((await runFixture(responses)).output.usage).toMatchObject(usage);
+});
+
+it.each([
+  [undefined, "unavailable"],
+  [0, "available"],
+  [-1, "unavailable"],
+  [0.5, "unavailable"],
+  [Number.NaN, "unavailable"],
+] as const)("distinguishes cache measurement %s from an omitted count", async (count, state) => {
+  const result = await runFixture([
+    usageChunk(
+      { promptTokenCount: 100, candidatesTokenCount: 4, cachedContentTokenCount: count },
+      true,
+    ),
+  ]);
+  expect(result.output.usage).toMatchObject({
+    input: 100,
+    cacheRead: 0,
+    cacheTelemetry: { state },
+    totalTokens: 104,
+  });
 });
 
 it.each([FinishReason.MAX_TOKENS, FinishReason.CONTINUATION])(
@@ -334,6 +389,19 @@ it("closes partial text before reporting a failed candidate", async () => {
     errorCode: "SAFETY",
     errorType: "google_generation_failed",
     errorMessage: "Google generation stopped (SAFETY): Provider rejected the generated response",
+  });
+});
+
+it("reports a malformed Google response as a typed generation failure", async () => {
+  const { result } = await runFixture([
+    partialFinish(FinishReason.MALFORMED_RESPONSE, "Model output could not be parsed"),
+  ]);
+  expect(result).toMatchObject({
+    stopReason: "error",
+    errorCode: "MALFORMED_RESPONSE",
+    errorType: "google_generation_failed",
+    errorMessage:
+      "Google generation stopped (MALFORMED_RESPONSE): Model output could not be parsed",
   });
 });
 

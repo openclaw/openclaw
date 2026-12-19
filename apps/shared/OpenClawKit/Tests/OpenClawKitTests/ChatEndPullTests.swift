@@ -6,10 +6,17 @@ struct ChatEndPullTests {
     @Test func `a pull that starts at the end tracks the distance and opens past the threshold`() {
         var pull = ChatEndPull()
         pull.dragBegan(overscroll: 0)
-        pull.scrolled(overscroll: ChatEndPull.threshold / 2)
+        pull.scrolled(overscroll: 44)
+        #expect(pull.progress == 0)
+        pull.scrolled(overscroll: 45)
+        #expect(pull.progress > 0 && pull.progress < 0.03)
+        pull.scrolled(overscroll: 70)
         #expect(abs(pull.progress - 0.5) < 0.001)
         #expect(!pull.hasReachedThreshold)
-        pull.scrolled(overscroll: ChatEndPull.threshold)
+        pull.scrolled(overscroll: 95)
+        #expect(!pull.hasReachedThreshold)
+        pull.scrolled(overscroll: 96)
+        #expect(pull.progress == 1)
         #expect(pull.hasReachedThreshold)
         let opened = pull.dragEnded()
         #expect(opened)
@@ -30,15 +37,15 @@ struct ChatEndPullTests {
     @Test func `an early release opens nothing and the ring settles with the transcript`() {
         var pull = ChatEndPull()
         pull.dragBegan(overscroll: 0)
-        pull.scrolled(overscroll: 60)
+        pull.scrolled(overscroll: 70)
         let opened = pull.dragEnded()
         #expect(!opened)
-        #expect(abs(pull.progress - 60 / ChatEndPull.threshold) < 0.001)
+        #expect(abs(pull.progress - 0.5) < 0.001)
         pull.scrolled(overscroll: 130) // Momentum after release cannot arm it.
         #expect(!pull.hasReachedThreshold)
-        pull.scrolled(overscroll: 0)
+        pull.scrolled(overscroll: 44)
         #expect(pull.progress == 0)
-        pull.scrolled(overscroll: 30)
+        pull.scrolled(overscroll: 50)
         #expect(pull.progress == 0)
     }
 
@@ -48,8 +55,11 @@ struct ChatEndPullTests {
         pull.scrolled(overscroll: ChatEndPull.threshold + 10)
         #expect(pull.hasReachedThreshold)
         pull.scrolled(overscroll: 20)
+        #expect(pull.progress == 0)
         let opened = pull.dragEnded()
         #expect(!opened)
+        pull.scrolled(overscroll: 55)
+        #expect(pull.progress == 0)
     }
 
     @Test func `the keyboard coming up mid-pull cancels it`() {

@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { afterEach, beforeEach, expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import { LoadingState } from "../../components/solid/loading-state.tsx";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -10,16 +10,9 @@ import {
   getComposerTextarea,
   renderChatPropsInto,
 } from "./chat-view.test-helpers.ts";
-import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
-} from "./components/chat-transcript.test-support.ts";
+import { useTranscriptDom } from "./components/chat-transcript.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(() => {
-  resetChatViewState();
-  resetTranscriptTestDom();
-});
+useTranscriptDom(resetChatViewState);
 
 it("keeps the pre-history chat shell neutral without removing its composer", () => {
   const { container } = mountSolid(() => <LoadingState route composer />);
@@ -149,6 +142,15 @@ it("does not announce saved history as a new reply after a neutral loading frame
   const props = createChatProps({ loading: true, messages: [] });
   renderChatPropsInto(container, props);
   await waitForSolid(() => expect(container.querySelector(".chat-thread-inner")).not.toBeNull());
+  renderChatPropsInto(container, {
+    ...props,
+    loading: false,
+    restoring: true,
+    messages: [{ role: "user", content: "Earlier question", timestamp: 0 }],
+  });
+  await waitForSolid(() =>
+    expect(container.querySelector(".chat-text")?.textContent).toContain("Earlier question"),
+  );
   const messages = [{ role: "assistant", content: "Saved conversation", timestamp: 1 }];
   renderChatPropsInto(container, { ...props, loading: false, messages });
   await waitForSolid(() =>

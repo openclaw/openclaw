@@ -57,7 +57,6 @@ export type HookRunnerOptions = {
     warn: (message: string) => void;
     error: (message: string) => void;
   };
-  /** If true, errors in hooks will be caught and logged instead of thrown */
   catchErrors?: boolean;
   failurePolicyByHook?: Partial<Record<PluginHookName, HookFailurePolicy>>;
   voidHookTimeoutMsByHook?: Partial<Record<PluginHookName, number>>;

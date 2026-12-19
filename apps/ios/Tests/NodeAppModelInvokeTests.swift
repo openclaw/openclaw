@@ -2217,6 +2217,38 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(prompt.allowedDecisions == ["allow-once", "deny"])
     }
 
+    @Test @MainActor func `participant approvals carry their arguments verbatim with allow once`() throws {
+        let prompt = try #require(
+            try NodeAppModel._test_decodeUnifiedExecApprovalPrompt(
+                #"""
+                {
+                  "approval": {
+                    "id": "plugin:participant",
+                    "status": "pending",
+                    "urlPath": "/approve/plugin%3Aparticipant",
+                    "createdAtMs": 100,
+                    "expiresAtMs": 200,
+                    "presentation": {
+                      "kind": "plugin",
+                      "title": "Allow Carol to use write?",
+                      "description": "Carol is a participant in this session.",
+                      "detail": "{\n  \"content\": \"a  b\"\n}",
+                      "severity": "warning",
+                      "pluginId": null,
+                      "toolName": "write",
+                      "agentId": "main",
+                      "allowedDecisions": ["allow-once", "deny"]
+                    }
+                  },
+                  "canDecide": true
+                }
+                """#,
+                approvalID: "plugin:participant"))
+        #expect(prompt.detailText == "{\n  \"content\": \"a  b\"\n}")
+        #expect(prompt.allowedDecisions == ["allow-once", "deny"])
+        #expect(prompt.cardDecisions == [.deny, .allowOnce])
+    }
+
     @Test @MainActor func `unified approval get accepts matching exec and plugin presentations`() throws {
         let execJSON = #"""
         {
@@ -8221,7 +8253,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         }
     }
 
-    @Test(arguments: ["history", "removal", "side", "side-error"])
+    @Test(arguments: ["history", "legacy", "budget", "removal", "side", "side-error"])
     @MainActor func `Watch reconnect resumes accepted readback after the old observer exits`(
         scenario: String) async throws
     {
@@ -8264,9 +8296,11 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                     let frame = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
                     let method = try #require(frame["method"] as? String)
                     if method == "connect" { return }
-                    _ = await requests.holdFirstSend(commandID: method)
+                    let attempt = await requests.holdFirstSend(commandID: method)
                     let payload: [String: Any]
                     switch method {
+                    case "agent.wait" where ["side", "legacy"].contains(scenario) && attempt == 2:
+                        payload = ["status": "timeout", "runId": command.commandId]
                     case "agent.wait":
                         var reply: [String: Any] = ["text": "Ordinary output"]
                         if side {
@@ -8281,16 +8315,42 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                     case "chat.history":
                         if holdingHistory {
                             _ = await historyGate.holdFirstSend(commandID: command.commandId)
+                        } else if scenario == "legacy",
+                                  (frame["params"] as? [String: Any])?["inputRunIds"] != nil
+                        {
+                            let message = "invalid chat.history params: at root: unexpected property 'inputRunIds'"
+                            try socket.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.errorResponseData(
+                                id: #require(frame["id"] as? String),
+                                code: "INVALID_REQUEST",
+                                message: message,
+                                details: [:])))
+                            return
                         }
                         if holdingHistory || side {
                             payload = ["sessionKey": command.context.deliverySessionKey, "messages": []]
                         } else {
-                            payload = ["sessionKey": command.context.deliverySessionKey, "messages": [[
+                            var messages: [[String: Any]] = [[
                                 "role": "assistant",
                                 "content": [["type": "text", "text": "Recovered after reconnect"]],
                                 "stopReason": "stop",
                                 "__openclaw": ["runId": command.commandId],
-                            ]]]
+                            ]]
+                            if scenario == "budget" {
+                                // The accepted reply fits the server's 512 KiB recovery window, but not a UI page.
+                                let newer: [[String: Any]] = (0..<40).map { index in
+                                    ["role": "user", "content": [[
+                                        "type": "text",
+                                        "text": "Newer \(index): " + String(repeating: "x", count: 8192),
+                                    ]]]
+                                }
+                                let maxBytes = (frame["params"] as? [String: Any])?["maxBytes"] as? Int ??
+                                    512 * 1024
+                                messages += newer
+                                while try JSONSerialization.data(withJSONObject: messages).count > maxBytes {
+                                    messages.removeFirst()
+                                }
+                            }
+                            payload = ["sessionKey": command.context.deliverySessionKey, "messages": messages]
                         }
                     default:
                         Issue.record("Accepted recovery unexpectedly requested \(method)")
@@ -8349,9 +8409,13 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                 return false
             }
             #expect(recovered)
+            if scenario == "legacy" {
+                #expect(Array(requests.commandIDs.suffix(2)) == ["chat.history", "chat.history"])
+            }
             #expect(!requests.commandIDs.contains("chat.send"))
             let stored = try #require(try await fixture.journal.entries(owner: owner).first)
             #expect(stored.receipt?.terminal?.outcome == expected)
+            #expect(stored.receipt?.terminal?.isSideAnswer == (scenario == "side"))
             #expect(stored.attemptVersion == claim.attemptVersion)
         }
     }
@@ -9484,6 +9548,34 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
 
         UserDefaults.standard.set(false, forKey: NotificationServingPreference.storageKey)
         #expect(await appModel.canPublishAPNsRegistration() == false)
+    }
+
+    @Test @MainActor func `apple token arriving after a retry moves notification setup past waiting for Apple`() async {
+        let key = "push.apns.deviceTokenHex"
+        let saved = UserDefaults.standard.object(forKey: key)
+        UserDefaults.standard.removeObject(forKey: key)
+        defer {
+            if let saved {
+                UserDefaults.standard.set(saved, forKey: key)
+            } else {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+        let (_, appModel) = makeNotificationModel(status: .authorized)
+        func state() -> NotificationDeliveryState {
+            NotificationDeliveryState.resolve(
+                choiceOn: true,
+                inputs: NotificationDeliveryInputs(
+                    gatewayConnected: true,
+                    hasDeviceToken: appModel.hasAPNsDeviceToken,
+                    registrationSubmitted: false))
+        }
+        #expect(state() == .waitingForApple)
+        await appModel.retryNotificationRegistration(shouldContinue: { true })
+        #expect(state() == .waitingForApple)
+        appModel.updateAPNsDeviceToken(Data(repeating: 0xAB, count: 32))
+        #expect(appModel.hasAPNsDeviceToken)
+        #expect(state() == .notReady)
     }
 
     @Test @MainActor func `chat push without speech returns unavailable when notifications off`() async throws {

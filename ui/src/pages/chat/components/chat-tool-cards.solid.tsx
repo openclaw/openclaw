@@ -171,7 +171,7 @@ function ToolCardRowPlaceholder(props: ToolCardProps) {
         when={verb() && input().path}
         fallback={
           <span class={["chat-tool-msg-summary__label", { "text-shimmer": running() }]}>
-            {/* The row import owns recovery; only its optional busy label can be pending. */}
+            {}
             <Loading on={props.card}>
               <Errored fallback={() => null}>
                 {operationCopy.label(

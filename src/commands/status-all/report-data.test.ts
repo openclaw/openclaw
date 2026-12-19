@@ -92,13 +92,10 @@ describe("statusAllCommand report data", () => {
         cfg: { gateway: { auth: { token: secretValue } } },
         env: { OPENCLAW_GATEWAY_TOKEN: `${secretValue}-env` },
       })?.diagnostic ?? "";
-    // Console output passes through the logging redactor too.
     expect(redactSensitiveText(fixText)).toBe(fixText);
-    // ...and still masks a real secret value after the same key.
     expect(redactSensitiveText(`gateway.auth.token: ${secretValue}`)).toBe(
       "gateway.auth.token: ghp_R3…8sW1",
     );
-    // Local diagnostics stay bounded: 16 + 384 = 400 UTF-16 units survive.
     const overLimit = `long diagnostic ${"x".repeat(400)} TAIL`;
     const output = await reportText({
       overview: {

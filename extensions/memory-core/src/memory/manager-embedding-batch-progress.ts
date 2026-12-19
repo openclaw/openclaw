@@ -4,7 +4,6 @@ import { EMBEDDING_TIMEOUTS_MS } from "./paused-deadline.js";
 
 const log = createSubsystemLogger("memory");
 
-/** Logs an inline embedding batch start; the returned stop ends its slow-batch warning. */
 export function trackEmbeddingBatch(params: {
   provider: MemoryEmbeddingProvider;
   label: string;
@@ -17,8 +16,6 @@ export function trackEmbeddingBatch(params: {
     items: items.length,
     timeoutMs,
   });
-  // A budget past the remote default (Ollama: 10 min) holds the sync slot for all
-  // indexing, so a hung request needs a visible line before its timeout fires.
   const slowAfterMs = EMBEDDING_TIMEOUTS_MS.batch.remote;
   if (timeoutMs <= slowAfterMs) {
     return () => {};

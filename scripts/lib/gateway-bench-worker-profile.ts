@@ -63,7 +63,6 @@ type WorkerReply = {
   error?: { message: string };
 };
 
-/** Uses the private inspector channel; no worker factory changes or debug listener. */
 export class GatewayBenchWorkerProfiler {
   private workers = new Set<Worker>();
   private targets = new Map<string, WorkerTarget>();
@@ -92,7 +91,6 @@ export class GatewayBenchWorkerProfiler {
         owner = Reflect.getPrototypeOf(owner);
       }
       const descriptor = owner && Object.getOwnPropertyDescriptor(owner, "terminate");
-      // Never invoke foreign accessors; unpatchable workers' retirements stay incomplete.
       if (descriptor?.writable && typeof descriptor.value === "function") {
         const terminate = worker.terminate.bind(worker);
         Reflect.set(worker, "terminate", async () => {
@@ -100,7 +98,6 @@ export class GatewayBenchWorkerProfiler {
             ([recording]) => recording.threadId === worker.threadId,
           );
           if (recordings.length > 0) {
-            // Export before intentional retirement; an unresponsive worker must still terminate.
             await Promise.race([
               Promise.all(recordings.map(([recording, kind]) => this.finish(kind, recording))),
               delay(5_000, undefined, { ref: false }),
@@ -118,8 +115,6 @@ export class GatewayBenchWorkerProfiler {
       }: {
         params: { sessionId: string; workerInfo: { workerId: string; title: string } };
       }) => {
-        // Node's WorkerStartedRequest prefixes the native ID before any user-supplied name.
-        // Its inspector target ID has a separate allocation order.
         const nativeId = /^\[worker ([1-9]\d*)\](?: |$)/.exec(params.workerInfo.title)?.[1];
         const threadId = nativeId === undefined ? undefined : Number(nativeId);
         const target = {
@@ -214,7 +209,6 @@ export class GatewayBenchWorkerProfiler {
     if (this.captures.has(kind)) {
       throw new Error(`Worker ${kind} profiling already started`);
     }
-    // Native Worker.startHeapProfile can crash Node on termination; use inspector targets.
     this.enabled ??= this.inspector.post("NodeWorker.enable", { waitForDebuggerOnStart: false });
     await this.enabled;
     const capture: Capture = { kind, profilePath, heapOptions, recordings: [], samples: [] };
@@ -299,7 +293,6 @@ export class GatewayBenchWorkerProfiler {
       script === null &&
       [...this.workers].some((worker) => worker.threadId === recording.threadId)
     ) {
-      // Core workers register synchronously and remain registered until native exit.
       recording.unregisteredWhileLive = true;
     }
   }
@@ -333,7 +326,6 @@ export class GatewayBenchWorkerProfiler {
     if (!capture) {
       return;
     }
-    // Close admission before awaiting stop: new workers belong to the next window.
     this.captures.delete(kind);
     clearInterval(capture.timer);
     await capture.polling;

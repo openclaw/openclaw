@@ -27,9 +27,6 @@ import {
   type DeliveryParams,
 } from "./dispatch.preview.test-support.js";
 
-// Native progress streaming through the real dispatcher with the Slack stream
-// transport mocked: every start, append and stop is recorded in call order.
-
 export const FINAL_REPLY_TEXT = "final answer";
 export const THREAD_TS = "thread-1";
 const STREAM_MESSAGE_TS = "171234.567";
@@ -80,7 +77,6 @@ export const deliverRepliesMock = mocks.deliverReplies as unknown as ReturnType<
   typeof vi.fn<(params: DeliveryParams) => Promise<SlackSendResult | undefined>>
 >;
 
-/** Per-test scenario state; reset before every test. */
 export const harness = {
   replyThreadTsSequence: undefined as Array<string | undefined> | undefined,
   events: [] as SlackReplyOptionEvent[],
@@ -88,7 +84,6 @@ export const harness = {
   capturedReplyOptions: undefined as GetReplyOptions | undefined,
   nativeStreaming: true,
   createDraftStream: createDraftStreamStub,
-  /** What core recorded as the run's terminal outcome on the dispatch result. */
   agentRunOutcome: undefined as "completed" | "failed" | "aborted" | undefined,
 };
 
@@ -104,8 +99,6 @@ function createNativeStreamSession() {
   return { channel: "C123", threadTs: THREAD_TS, stopped: false, delivered: true, pendingText: "" };
 }
 
-// The shared default session is stopped by the first rollover; real starts
-// return a new session per message.
 function useFreshStreamSessions() {
   startSlackStreamMock.mockImplementation(async () => createNativeStreamSession());
 }
@@ -131,8 +124,6 @@ vi.mock("openclaw/plugin-sdk/channel-outbound", async (importOriginal) => {
     ) =>
       actual.createChannelProgressDraftCompositor({
         ...params,
-        // Gate timing lives in the compositor suite; these tests exercise the
-        // Slack stream after work admits the draft.
         setTimeoutFn: ((handler: () => void) => {
           handler();
           return 0 as never;
@@ -161,11 +152,6 @@ vi.mock("openclaw/plugin-sdk/runtime-env", async (importOriginal) => ({
 vi.mock("openclaw/plugin-sdk/plugin-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/plugin-runtime")>()),
   getGlobalHookRunner: () => undefined,
-}));
-
-// mock-isolation: No pinned DM owner; routing stays out of these stream scenarios.
-vi.mock("openclaw/plugin-sdk/security-runtime", () => ({
-  resolvePinnedMainDmOwnerFromAllowlist: () => undefined,
 }));
 
 vi.mock("../../actions.js", async (importOriginal) => ({
@@ -219,7 +205,6 @@ vi.mock("../../streaming.js", () => ({
   SlackStreamMessageTooLongError: mocks.TestSlackStreamMessageTooLongError,
   SlackStreamNotDeliveredError: mocks.TestSlackStreamNotDeliveredError,
   appendSlackStream: async (input: { session?: { stopped?: boolean } }) => {
-    // Like the real helper, an append to a stopped stream never reaches Slack.
     if (input.session?.stopped) {
       return;
     }
@@ -383,7 +368,6 @@ function createPreparedSlackMessage(params: {
 export async function dispatchNativeProgressScenario(params: {
   events: SlackReplyOptionEvent[];
   finalPayload?: TestReplyPayload;
-  /** Reply payloads dispatched after the events and before the final. */
   replies?: TestDispatchSequenceEntry[];
   progress?: Record<string, unknown>;
   replyToMode?: "off" | "first" | "all" | "batched";
@@ -408,13 +392,6 @@ export async function dispatchNativeProgressScenario(params: {
   );
 }
 
-// Every accepted start, append and stop is charged to its message with the
-// production ledger; a message past the row cap, the text budget or the total
-// budget fails the test in afterEach, so no scenario may overfill one message.
-// The budgets are read back from the planner (no production export): the row
-// cap is how many tiny rows a fresh message admits, the text budget the
-// longest text a message holding only text still takes, and the total the
-// same beside a large row.
 function longestTextThatFits(held: SlackStreamMessageLedger): number {
   let low = 1;
   let high = 100_000;
@@ -478,7 +455,6 @@ export type NativeStreamCall = {
   params: Record<string, unknown>;
 };
 
-/** Every native stream call in the order it was made. */
 export function collectNativeStreamTimeline(): NativeStreamCall[] {
   const entries: Array<NativeStreamCall & { order: number }> = [];
   const collect = (
@@ -507,7 +483,6 @@ export function chunksOf(params: Record<string, unknown>): Array<Record<string, 
     : [];
 }
 
-/** Splits the timeline at each start: one entry per stream message. */
 export function splitNativeStreamMessages(timeline: NativeStreamCall[]): NativeStreamCall[][] {
   const messages: NativeStreamCall[][] = [];
   for (const call of timeline) {
@@ -540,7 +515,6 @@ export function planTitlesOf(message: NativeStreamCall[]): string[] {
   );
 }
 
-/** Task rows of a message whose id, without its hash suffix, matches `id`. */
 export function taskRowsOf(message: NativeStreamCall[], id: RegExp) {
   return message.flatMap((call) =>
     chunksOf(call.params).filter(
@@ -558,12 +532,6 @@ export function range(from: number, to: number): number[] {
   return Array.from({ length: to - from + 1 }, (_, index) => from + index);
 }
 
-/** `count` reasoning segments that each fill one card: 240 characters, numbered, no space. */
-/**
- * Cards of `cardSegments` one message holds: each costs about 322 size units
- * (49, its 20-22 character id and the 253-unit title with the 🧠 prefix), so 21
- * fit the 7,000-unit row budget beside the plan title.
- */
 export const CARDS_PER_MESSAGE = 21;
 
 export function cardSegments(count: number): string[] {
@@ -574,13 +542,11 @@ export function reasoningSnapshot(text: string) {
   return { kind: "reasoning" as const, text, isReasoningSnapshot: true };
 }
 
-/** Lets the paced send loop run once under fake timers. */
 export const settle = {
   kind: "checkpoint" as const,
   run: () => vi.advanceTimersByTimeAsync(1_000),
 };
 
-/** Makes Slack reject the next call of each transport mock with msg_too_long. */
 export function rejectNextWithMsgTooLong(
   ...targets: Array<{ mockRejectedValueOnce: (error: Error) => unknown }>
 ) {
@@ -594,7 +560,6 @@ export function rejectNextWithMsgTooLong(
   };
 }
 
-/** Rejects the next append and the rollover stop after it, recording the stop's chunks. */
 export function rejectAppendAndRolloverStop() {
   const rejected = { stopChunks: [] as Array<Record<string, unknown>> };
   const checkpoint = {
@@ -610,7 +575,6 @@ export function rejectAppendAndRolloverStop() {
   return { checkpoint, rejected };
 }
 
-/** A reasoning-cards turn with a fresh session per stream message, on fake timers by default. */
 export async function dispatchCardsScenario(
   params: Parameters<typeof dispatchNativeProgressScenario>[0] & { realTimers?: boolean },
 ) {
@@ -625,7 +589,6 @@ export async function dispatchCardsScenario(
   });
 }
 
-/** The recorded stream messages, one per start; asserts how many when given. */
 export function expectStreamMessages(count?: number): NativeStreamCall[][] {
   const messages = splitNativeStreamMessages(collectNativeStreamTimeline());
   if (count !== undefined) {
@@ -634,7 +597,6 @@ export function expectStreamMessages(count?: number): NativeStreamCall[][] {
   return messages;
 }
 
-/** Every card 1..count reaches Slack once, in order, at most 24 to a message. */
 export function expectCardsOnceWithinBudget(messages: NativeStreamCall[][], count: number) {
   const perMessage = messages.map((message) => reasoningIdsOf(message));
   expect(perMessage.flat()).toEqual(range(1, count));

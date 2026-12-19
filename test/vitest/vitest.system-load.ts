@@ -1,5 +1,3 @@
-// Vitest system load helper probes host load before expensive test lanes.
-
 type EnvMap = Record<string, string | undefined>;
 
 type VitestProcessStats = {

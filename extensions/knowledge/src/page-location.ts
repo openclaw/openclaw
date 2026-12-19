@@ -1,12 +1,10 @@
 import { scribeById } from "./scribes-catalog.js";
 
-/** Public Knowledge page state. The host owns URL encoding and browser history. */
 export type KnowledgeLocation = {
   agent: string;
   vault: string;
   tab: "recent" | "browse" | "search" | "settings" | "scribes";
   record: string;
-  /** Scribe whose detail the Scribes tab shows; empty for the list. */
   scribe: string;
   section: "stores" | "vocab" | "status" | "maintenance";
   kind: "page" | "claim" | "relationship";
@@ -22,7 +20,6 @@ export type KnowledgeLocation = {
   timeField: "occurred_at" | "recorded_at" | "updated_at" | "due_at";
   cursor?: { upperSequence: number; beforeSequence: number };
 };
-// True when `value` holds a C0 control character or DEL.
 const hasControlCharacter = (value: string) => {
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i);

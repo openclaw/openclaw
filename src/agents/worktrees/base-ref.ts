@@ -54,7 +54,6 @@ const baseObservers = resolveGlobalSet<(repoRoot: string, commit: string) => voi
   "shared-state",
 );
 
-/** Background work may retire an obsolete base; accepted foreground requests keep theirs. */
 export function observeWorktreeBase(observer: (repoRoot: string, commit: string) => void) {
   baseObservers.add(observer);
   return { [Symbol.dispose]: () => baseObservers.delete(observer) };
@@ -101,7 +100,6 @@ export async function resolveWorktreeCreationBase(
     "fast-forward",
     undefined,
     async () => {
-      // Only the default-branch preparation fetches; named refs and pinned commits resolve locally.
       params.onProgress?.("base");
       return prepareBase
         ? await prepareBase({
@@ -165,7 +163,6 @@ async function prepareLocalDefault(
   );
 }
 
-/** `origin/<default>` when a ref spells origin's recorded default branch as a remote branch or bare name. */
 export async function namesRemoteDefault(
   repoRoot: string,
   baseRef: string,
@@ -177,7 +174,6 @@ export async function namesRemoteDefault(
     beforeRun: assertCurrent,
   });
   signal?.throwIfAborted();
-  // No `origin/HEAD` means no known default; an interrupted lookup still fails.
   const branch =
     head.termination === "exit" && head.code !== 0
       ? undefined
@@ -189,12 +185,6 @@ export async function namesRemoteDefault(
     : undefined;
 }
 
-/**
- * A base naming origin's default branch starts from origin's tracking ref after the default
- * preparation refreshed it; a later explicit fetch may also have moved it. Undefined means the
- * ref resolves as named: another ref, a default origin has since renamed, or a local default
- * with commits origin lacks.
- */
 export async function resolveDefaultBranchBase(
   repoRoot: string,
   baseRef: string,
@@ -210,7 +200,6 @@ export async function resolveDefaultBranchBase(
   if (base.recordRef !== defaultRef) {
     return undefined;
   }
-  // The full ref stays unambiguous next to a tag or local branch named `origin/<default>`.
   const tip = await resolveNamedBase(repoRoot, `refs/remotes/${defaultRef}`, signal, assertCurrent);
   if (`origin/${baseRef}` === defaultRef) {
     const local = await runGit(
@@ -219,7 +208,6 @@ export async function resolveDefaultBranchBase(
       { signal, beforeRun: assertCurrent },
     );
     signal?.throwIfAborted();
-    // Exit 1: the local branch has commits origin lacks. A missing local branch exits 128.
     if (local.termination === "exit" && local.code === 1) {
       return undefined;
     }
@@ -259,13 +247,10 @@ async function resolveNamedBase(
       cause: commandError("git rev-parse --verify", verified),
     });
   }
-  // `worktree add -b` forwards its start point to `git branch`, which parses
-  // options again without another `--`; pass the verified commit for dashed refs.
   const gitOperand = baseRef !== "-" && baseRef.startsWith("-") ? commit : baseRef;
   return { commit, gitOperand, recordRef: baseRef };
 }
 
-/** Capture a creation cohort before capacity waits, without fetching until a source owner consumes it. */
 export async function withWorktreeBasePreparation<T>(
   repository: { repoRoot: string; commonDir: string },
   run: (resolve: WorktreeBasePreparation) => Promise<T>,
@@ -326,10 +311,6 @@ export async function withWorktreeBasePreparation<T>(
         if (outcome?.cleanup === "uncertain") {
           throw new CommandProcessCleanupError({ cause: error });
         }
-        // Only this phase owner's actual authority failure can retire its attempt.
-        // Normal signal cleanup includes cancellation before spawn or during Git's
-        // retry delay; stopped children also require the runner's abort receipt.
-        // A concurrent cancellation must not turn an unrelated Git error into a retry.
         if (
           (retirement && retirement.error === error) ||
           (options.signal?.aborted &&
@@ -355,7 +336,6 @@ export async function withWorktreeBasePreparation<T>(
             pending: timeWorktreePreparationPhase("baseRefresh", () =>
               prepareDefaultBase(repository, options),
             ).then(async (base) => {
-              // Immutable commits share hydration across refreshes while the Git worker lives.
               const preparationKey = base.commit;
               await timeWorktreePreparationPhase("baseHydration", () =>
                 estimateWorktreeGitBytes(repository.repoRoot, base.commit, {
@@ -421,8 +401,6 @@ export async function withWorktreeBasePreparation<T>(
           }
           options.beforeRun();
           if (!waiting) {
-            // Exceptional recovery consumes one remaining creation-wait interval,
-            // including every replacement; native work still owns its settlement.
             waiting = startWorktreeWait(waitBudget);
             if (waiting.waitMs === 0) {
               throw new Error(
@@ -433,7 +411,6 @@ export async function withWorktreeBasePreparation<T>(
             const deadline = AbortSignal.timeout(waiting.waitMs);
             options.signal = signal ? AbortSignal.any([signal, deadline]) : deadline;
           }
-          // A later borrower may already have replaced exactly this settled attempt.
           if (shared.attempt === attempt) {
             shared.attempt = undefined;
           }
@@ -466,8 +443,6 @@ async function hasOriginDestination(
   { repoRoot, commonDir }: { repoRoot: string; commonDir: string },
   options: NonNullable<Parameters<typeof runGit>[2]>,
 ): Promise<boolean> {
-  // Options such as inherited origin.prune enumerate a remote without giving it a destination.
-  // Presence preserves explicit empty URLs and helper configuration for Git's existing errors.
   const configured = await runGit(
     repoRoot,
     ["config", "--name-only", "--get-regexp", "^remote\\.origin\\.(url|pushurl|vcs)$"],
@@ -485,12 +460,9 @@ async function hasOriginDestination(
     throw new CommandProcessCleanupError();
   }
   const resolved = requireGitCommandOutput("git ls-remote --get-url origin", destination);
-  // This command performs no network access. Git still owns legacy records and URL rewrites.
   if (resolved !== "origin\n" && resolved !== "origin\r\n") {
     return true;
   }
-  // Git also accepts a relative path named origin. Keep existing or malformed legacy
-  // destinations on the remote path even when Git resolves their operand to origin.
   for (const target of [
     path.join(repoRoot, "origin"),
     path.join(commonDir, "remotes", "origin"),
@@ -544,7 +516,6 @@ async function assertWorktreeGitOperationsIdle(
       ["rebase-apply", "rebase-apply/head-name"],
       ["rebase-merge", "rebase-merge/update-refs"],
     ] as const;
-    // Git merge does not check linked reservations, even when a rebase reattaches HEAD.
     const checked = await runTasksWithConcurrency({
       limit: 16,
       errorMode: "stop",
@@ -664,8 +635,6 @@ async function fastForwardLocalDefault(
           ) {
             throw new LocalDefaultBusyError();
           }
-          // This callback owns the ref queue already. Keep the trusted content
-          // configuration without admitting a second, nested merge operation.
           return await git.withContentEnvironment((env) =>
             executeGitCommand(
               repoRoot,
@@ -691,7 +660,6 @@ async function fastForwardLocalDefault(
   return undefined;
 }
 
-/** Report the immutable commit captured by checkout registration, not an earlier ref value. */
 export async function logWorktreeBase(
   repoRoot: string,
   base: ResolvedWorktreeBase,
@@ -715,7 +683,6 @@ export async function logWorktreeBase(
       },
     ),
   );
-  // Epoch-zero roots (including empty workspaces) do not carry a meaningful creation date.
   const ageDays =
     committedAt === 0 ? undefined : Math.max(0, (context.now / 1000 - committedAt) / 86_400);
   const stale = ageDays !== undefined && ageDays > 7;

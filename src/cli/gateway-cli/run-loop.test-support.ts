@@ -96,7 +96,6 @@ export async function withIsolatedSignals(
   }
 }
 
-/** Existing exit-order assertions observe the joined result, never drive process exit. */
 export async function runGatewayLoop({
   runtime,
   ...params

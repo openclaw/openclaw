@@ -12,8 +12,6 @@ export function escapeTelegramHtmlAttr(text: string): string {
   return escapeTelegramHtml(text).replace(/"/g, "&quot;");
 }
 
-// `<tg-time>` attributes: positive Unix time and optional Bot API date-time format.
-// Shared so legacy HTML and rich date_time nodes use one attribute contract.
 export const TELEGRAM_TIME_TAG_ATTRS_PATTERN =
   /^\s+unix="([1-9]\d*)"(?:\s+format="(r|w?[dD]?[tT]?)")?\s*$/;
 
@@ -28,7 +26,6 @@ const TELEGRAM_NAMED_HTML_ENTITIES = new Map([
   ["apos", "'"],
 ]);
 
-// Rich islands also form transcript line boundaries; named anchors are handled separately.
 export const TELEGRAM_HTML_BLOCK_ISLAND_TAGS: readonly string[] = [
   "aside",
   "audio",
@@ -56,7 +53,6 @@ export const TELEGRAM_HTML_BLOCK_ISLAND_TAGS: readonly string[] = [
   "video",
 ];
 
-// Structural tags force line boundaries when projecting HTML to plain text (transcript protection).
 const TELEGRAM_LINE_BREAK_STRUCTURAL_TAGS = new Set([
   ...TELEGRAM_HTML_BLOCK_ISLAND_TAGS,
   "caption",
@@ -164,11 +160,7 @@ export type TelegramHtmlTextSplitter = (
   allowPartialGrapheme: boolean,
 ) => number;
 
-/** Prepares one text segment; returned cuts are offsets in its original HTML spelling. */
 export function prepareTelegramHtmlTextSplitter(source: string): TelegramHtmlTextSplitter {
-  // Each entity becomes one scalar for segmentation. Opaque spellings use "&":
-  // like their literal "&" and ";" edges, it attaches to Prepend and Extend.
-  // Sparse spans keep every returned cut outside the original entity spelling.
   const entities: TelegramHtmlTextEntity[] = [];
   const parts: string[] = [];
   let sourceOffset = 0;

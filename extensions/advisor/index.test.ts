@@ -74,9 +74,17 @@ async function startAdvisor(
     data: Record<string, unknown> = {},
     reviews?: number,
     runId = "run-1",
+    sessionKey?: string,
   ) => {
     await subscribe.mock.calls[0]?.[0].handle(
-      { runId, seq: 1, ts: Date.now(), stream, data: { phase, ...data } },
+      {
+        runId,
+        seq: 1,
+        ts: Date.now(),
+        stream,
+        data: { phase, ...data },
+        ...(sessionKey && { sessionKey }),
+      },
       {
         // SAFETY: Mirrors the host owner; run-context reads are caller-typed by namespace.
         getRunContext: ((namespace: string) =>
@@ -94,12 +102,28 @@ async function startAdvisor(
   const beforeReply = on.mock.calls.find(([name]) => name === "before_agent_reply")?.[1] as
     | Hook
     | undefined;
-  // CLI runtimes show plugins lifecycle start before this admission, or never.
-  const admit = (runId = "run-1", trigger = "user", sessionKey = "agent:main:main") =>
-    beforeReply?.({}, { sessionKey, runId, trigger });
+  const admit = (
+    runId = "run-1",
+    trigger = "user",
+    sessionKey = "agent:main:main",
+    inputProvenance?: { kind: string },
+  ) => beforeReply?.({}, { sessionKey, runId, trigger, inputProvenance });
   const startRun = async (runId?: string, trigger?: string) => {
     await admit(runId, trigger);
     await send("lifecycle", "start", {}, undefined, runId);
+  };
+  // An exec or subagent completion: no user hook, and only lifecycle events carry the session key.
+  const wakeStart = (runId: string) =>
+    send("lifecycle", "start", {}, undefined, runId, "agent:main:main");
+  const wake = async (runId: string, reviews?: number) => {
+    await wakeStart(runId);
+    await tool(undefined, runId);
+    if (reviews !== undefined) {
+      // An overdue deadline fires on one tick and queues the review for the next.
+      await flush();
+      await flush();
+      expect(forkSession).toHaveBeenCalledTimes(reviews);
+    }
   };
   const tool = async (reviews?: number, runId?: string) => {
     const toolCallId = `call-${(calls += 1)}`;
@@ -119,6 +143,8 @@ async function startAdvisor(
     flush,
     admit,
     startRun,
+    wake,
+    wakeStart,
     tool,
     clock,
     cleanup: registerRuntimeLifecycle.mock.calls[0]?.[0].cleanup,
@@ -145,7 +171,6 @@ it("reviews complete tools at the threshold, rechecking queued and native calls"
   await run.tool(1);
   await run.send("tool", "result", native, 1);
   await run.send("codex_app_server.item", "completed", native, 2);
-  // The same run's next review is told the delivered advice so it does not repeat it.
   expect(run.forkSession.mock.calls[1]?.[0].message).toContain('"Stop polling." Do not repeat it.');
   await run.admit("run-2");
   await run.tool(2, "run-2");
@@ -190,7 +215,6 @@ it.each([
   ["an unexpected failure occurred", undefined],
 ])("records an advisor outcome when the fork refuses: %s", async (cause, reason) => {
   const run = await startAdvisor();
-  // The fork boundary returns plain Errors; Codex's side-question suite pins these sentences.
   run.forkSession.mockRejectedValue(
     new Error(`Codex-native /btw side-question mode is unavailable because ${cause}.`),
   );
@@ -214,6 +238,27 @@ it("reviews subagent runs, ignores non-user runs and does not review at run end"
   await run.send("lifecycle", "end", {}, 1, "run-2");
 });
 
+it("keeps other conversations from preparing a review until the current fork settles", async () => {
+  const run = await startAdvisor();
+  const held = Promise.withResolvers<{ text: string }>();
+  run.forkSession.mockReturnValueOnce(held.promise);
+  await run.tool();
+  const review = run.flush();
+  try {
+    await vi.waitFor(() => expect(run.forkSession).toHaveBeenCalledOnce());
+    await run.admit("contender", "user", "agent:main:contender");
+    await run.tool(1, "contender");
+    await run.send("lifecycle", "end");
+    expect(run.forkSession.mock.calls[0]?.[0].signal?.aborted).toBe(true);
+    await run.tool(1, "contender");
+  } finally {
+    held.resolve({ text: "NO_CHANGE" });
+    await review;
+  }
+  await run.tool(2, "contender");
+  expect(run.forkSession.mock.calls[1]?.[0].sessionKey).toBe("agent:main:contender");
+});
+
 it.each(["run_end", "run_aborted"])("cancels in-flight reviews at run end (%s)", async (reason) => {
   const run = await startAdvisor(1, "CORRECTION\nStop.");
   run.forkSession.mockImplementation(
@@ -227,7 +272,6 @@ it.each(["run_end", "run_aborted"])("cancels in-flight reviews at run end (%s)",
   await vi.waitFor(() => expect(run.forkSession).toHaveBeenCalledOnce());
   await run.send("lifecycle", "end", { aborted: reason === "run_aborted" });
   await review;
-  // The reason proves the run end aborted it; the cancelled path returns before any steer.
   const cancelled = `review cancelled for session agent:main:main: reason=${reason} runningMs=`;
   expect(run.info).toHaveBeenLastCalledWith(expect.stringMatching(`^advisor: ${cancelled}\\d+$`));
   expect(run.warn).not.toHaveBeenCalled();
@@ -300,3 +344,126 @@ it.each(["end", "error", "reset", "stop"])(
     expect(run.steer).not.toHaveBeenCalled();
   },
 );
+
+it("keeps the task clock across exec and subagent wakes and reviews only while work is active", async () => {
+  const run = await startAdvisor(0, "NO_CHANGE", "user", 20);
+  await run.tool(0);
+  await run.clock.advanceBy(6 * 60_000);
+  await run.send("lifecycle", "end", {}, 0);
+  await run.clock.advanceBy(5 * 60_000);
+  await run.wake("exec-wake", 0);
+  await run.send("lifecycle", "end", {}, 0, "exec-wake");
+  await run.clock.advanceBy(10 * 60_000);
+  await run.flush();
+  expect(run.forkSession).not.toHaveBeenCalled();
+  await run.wake("subagent-wake", 1);
+});
+
+it("skips heartbeat runs without restarting the task clock", async () => {
+  const run = await startAdvisor(0, "NO_CHANGE", "user", 20);
+  await run.send("lifecycle", "end");
+  await run.clock.advanceBy(21 * 60_000);
+  await run.startRun("heartbeat", "heartbeat");
+  await run.tool(0, "heartbeat");
+  await run.send("lifecycle", "end", {}, 0, "heartbeat");
+  await run.wake("wake", 1);
+});
+
+it("retries on the next wake when the run ends under a review", async () => {
+  const run = await startAdvisor(0, "NO_CHANGE", "user", 20);
+  run.forkSession.mockImplementationOnce(
+    ({ signal }) =>
+      new Promise((_, reject) => {
+        signal?.addEventListener("abort", reject);
+      }),
+  );
+  const review = (async () => {
+    await run.clock.advanceBy(20 * 60_000);
+    await run.flush();
+  })();
+  await vi.waitFor(() => expect(run.forkSession).toHaveBeenCalledOnce());
+  await run.send("lifecycle", "end");
+  await review;
+  await run.wake("wake", 2);
+});
+
+it("restarts the task clock when a CLI user turn starts before its hook admits it", async () => {
+  const run = await startAdvisor(0, "NO_CHANGE", "user", 20);
+  await run.send("lifecycle", "end");
+  await run.clock.advanceBy(10 * 60_000);
+  await run.wakeStart("cli-user");
+  await run.admit("cli-user");
+  await run.tool(0, "cli-user");
+  await run.clock.advanceBy(19 * 60_000);
+  await run.flush();
+  expect(run.forkSession).not.toHaveBeenCalled();
+  await run.clock.advanceBy(60_000);
+  await run.flush();
+  expect(run.forkSession).toHaveBeenCalledTimes(1);
+});
+
+it("ignores wakes in sessions without a user task", async () => {
+  const run = await startAdvisor(1, "NO_CHANGE", "user", 20);
+  await run.send("lifecycle", "start", {}, 0, "other", "agent:main:other");
+  await run.tool(0, "other");
+});
+
+it("does not let a CLI user turn that starts before its hook take an overdue task's review", async () => {
+  const run = await startAdvisor(0, "NO_CHANGE", "user", 20);
+  await run.send("lifecycle", "end");
+  await run.clock.advanceBy(21 * 60_000);
+  await run.wakeStart("cli-user");
+  await run.flush();
+  await run.admit("cli-user");
+  await run.flush();
+  await run.send("lifecycle", "end", {}, 0, "cli-user");
+  await run.wake("wake", 0);
+});
+
+it("forgets the task when a CLI user turn is aborted before any other event", async () => {
+  const run = await startAdvisor(0, "NO_CHANGE", "user", 20);
+  await run.send("lifecycle", "end");
+  await run.wakeStart("cli-user");
+  await run.admit("cli-user");
+  await run.send("lifecycle", "end", { aborted: true }, 0, "cli-user");
+  await run.clock.advanceBy(21 * 60_000);
+  await run.wake("wake", 0);
+});
+
+it("keeps tool calls made during a review that the run end cancels", async () => {
+  const run = await startAdvisor(3, "NO_CHANGE", "user", 20);
+  run.forkSession.mockImplementationOnce(
+    ({ signal }) =>
+      new Promise((_, reject) => {
+        signal?.addEventListener("abort", reject);
+      }),
+  );
+  await run.tool();
+  const review = (async () => {
+    await run.clock.advanceBy(20 * 60_000);
+    await run.flush();
+  })();
+  await vi.waitFor(() => expect(run.forkSession).toHaveBeenCalledOnce());
+  await run.tool();
+  await run.tool();
+  await run.send("lifecycle", "end");
+  await review;
+  await run.startRun("next");
+  await run.tool(2, "next");
+});
+
+it("continues the task when a subagent completion arrives as a user turn", async () => {
+  const run = await startAdvisor(0, "NO_CHANGE", "user", 20);
+  await run.send("lifecycle", "end");
+  await run.clock.advanceBy(21 * 60_000);
+  await run.admit("announce", "user", "agent:main:main", { kind: "inter_session" });
+  // The review waits for the run's first event after start, once its turn is persisted.
+  await run.send("lifecycle", "start", {}, undefined, "announce");
+  await run.flush();
+  await run.flush();
+  expect(run.forkSession).not.toHaveBeenCalled();
+  await run.tool(undefined, "announce");
+  await run.flush();
+  await run.flush();
+  expect(run.forkSession).toHaveBeenCalledOnce();
+});

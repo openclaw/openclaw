@@ -69,6 +69,7 @@ it("preserves the plugin guard and rejects authority loss after awaited creation
   };
   vi.mocked(gatewayOwner.captureGatewayStateOwner).mockReturnValue({
     ownerId: "hosted-owner",
+    currentOwnerId: () => (current ? "hosted-owner" : undefined),
     role: "gateway",
     assertCurrent,
     prepareAccess: async () => assertCurrent,

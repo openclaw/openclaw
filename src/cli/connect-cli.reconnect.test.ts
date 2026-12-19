@@ -1,5 +1,3 @@
-// Real CLI, node-host auth, native credential storage, and WebSocket client.
-// Only command capabilities and the remote Gateway protocol peer are fixtures.
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import { rawDataToString } from "@openclaw/gateway-client/websocket-data";
@@ -15,7 +13,8 @@ import {
 import { storeDeviceAuthToken } from "../infra/device-auth-store.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { configureNodeHost, loadNodeHostConfig } from "../node-host/config.js";
-import { encodePairingSetupCode } from "../pairing/setup-code.js";
+import { encodePairingSetupCode } from "../pairing/setup-code-payload.js";
+import { restoreAndClearMocks } from "../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import { registerConnectCli } from "./connect-cli.js";
@@ -45,10 +44,7 @@ vi.mock("../node-host/runtime.js", () => ({
   }),
 }));
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.clearAllMocks();
-});
+afterEach(restoreAndClearMocks);
 
 async function runConnect(args: string[]) {
   const program = new Command();
@@ -71,8 +67,6 @@ describe("connect setup-code replay", () => {
           connected.resolve();
         }
       });
-      // Ignore earlier import-time listeners: the foreground runner registers its
-      // shutdown handler last, before opening the connection.
       const stop = () => on.mock.calls.findLast(([event]) => event === "SIGTERM")?.[1]?.("SIGTERM");
       const frames: RequestFrame[] = [];
       try {
@@ -86,7 +80,6 @@ describe("connect setup-code replay", () => {
           token: "synthetic-paired-node-token",
           scopes: [],
         });
-        // Ambient auth must not turn an expired ticket into shared-credential enrollment.
         process.env.OPENCLAW_GATEWAY_TOKEN = "synthetic-unrelated-gateway-token";
         const code = encodePairingSetupCode({
           url: `ws://127.0.0.1:${claim.port}`,

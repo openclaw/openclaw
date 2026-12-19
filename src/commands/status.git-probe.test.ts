@@ -30,7 +30,6 @@ vi.mock("./status-runtime-shared.ts", () => ({
   resolveStatusSecurityAudit: vi.fn(),
   resolveStatusUsageSummary: vi.fn(),
 }));
-// Keep the bootstrap, Git check, command routing, and output real; unrelated scan data is synthetic.
 vi.mock("./status.scan.js", () => ({ scanStatus: scanWithGitProbe }));
 vi.mock("./status.scan.fast-json.js", () => ({ scanStatusJsonFast: scanWithGitProbe }));
 

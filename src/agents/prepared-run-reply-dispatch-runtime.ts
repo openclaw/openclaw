@@ -8,11 +8,6 @@ import type {
 } from "./prepared-model-runtime.types.js";
 import { projectReplyDispatchRuntime } from "./prepared-reply-dispatch-runtime.js";
 
-/**
- * Dispatch facts for a process that hosts agent turns without a Gateway publication, such as
- * one-shot `agent --local`: the requested agent's run generation, under the same lease contract
- * as `loadPublishedGatewayReplyDispatchRuntime`.
- */
 export async function loadRunReplyDispatchRuntime(params: {
   config: OpenClawConfig;
   agentId: string;

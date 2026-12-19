@@ -134,7 +134,6 @@ export function SessionObserverSettings(props: { config: ConfigProps }) {
     if (!pending) {
       return;
     }
-    // Admission publishes owner facts before the optimistic transition joins this tick.
     void setCompletion(Promise.resolve().then(() => present(view, pending, retired, edit)));
   }
   const resolved = () => (

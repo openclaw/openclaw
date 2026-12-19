@@ -20,6 +20,7 @@ import {
   WORKBOARD_PRIORITIES,
   type WorkboardCard,
   type WorkboardStatus,
+  type WorkboardUiState,
 } from "../../lib/workboard/types.ts";
 import { agentDisplayName, buildAgentFilterOptions } from "./agent-filter.ts";
 import { buildBoardFilterOptions, WORKBOARD_ALL_BOARDS_FILTER } from "./board-filter.ts";
@@ -136,8 +137,45 @@ function WorkboardColumns(props: {
   );
 }
 
+export function workboardCardFilters(current: WorkboardUiState, props: WorkboardProps) {
+  const unfilteredCards = cardsWithPendingDrops(current);
+  const scopedCards = unfilteredCards
+    .filter((card) => matchesWorkboardArchiveFilter(current, card))
+    .filter((card) => matchesWorkboardCardScope(props, card))
+    .filter((card) => matchesCardQuery(card, current.query));
+  const now = Date.now();
+  const cardsForFilters = (ignore?: "status" | "priority" | "attention") => {
+    const sessions = props.sessions;
+    const { statusFilter, priorityFilter, attentionFilter, donePeriod } = current;
+    return scopedCards.filter((card) => {
+      if (ignore !== "status" && statusFilter.size && !statusFilter.has(card.status)) {
+        return false;
+      }
+      if (ignore !== "priority" && priorityFilter.size && !priorityFilter.has(card.priority)) {
+        return false;
+      }
+      if (
+        ignore !== "attention" &&
+        attentionFilter.size &&
+        ![...attentionFilter].some((key) => workboardCardMatchesHealthKey(card, key, sessions))
+      ) {
+        return false;
+      }
+      return (
+        donePeriod === "all" ||
+        card.status !== "done" ||
+        (card.completedAt ?? card.updatedAt) >= now - WORKBOARD_RECENT_DONE_WINDOW_MS
+      );
+    });
+  };
+  return { unfilteredCards, cardsForFilters };
+}
+
 export function WorkboardView(
-  props: WorkboardProps & { onRefresh: () => void; onFocusTarget?: (element: HTMLElement) => void },
+  props: WorkboardProps & {
+    onRefresh: () => void;
+    onFocusTarget?: (element: HTMLElement) => void;
+  },
 ) {
   let filterTrigger: HTMLButtonElement | undefined;
   let filterClose: HTMLButtonElement | undefined;
@@ -153,39 +191,8 @@ export function WorkboardView(
       current.cards,
       !current.nextCursor,
     );
-    // A deleted board keeps its route filter instead of exposing every board.
     const activeBoardFilter = current.boardFilter;
-    const unfilteredCards = cardsWithPendingDrops(current);
-    const scopedCards = unfilteredCards
-      .filter((card) => matchesWorkboardArchiveFilter(current, card))
-      .filter((card) => matchesWorkboardCardScope(props, card))
-      .filter((card) => matchesCardQuery(card, current.query));
-    const now = Date.now();
-    const cardsForFilters = (ignore?: "status" | "priority" | "attention") => {
-      const sessions = props.sessions;
-      const { statusFilter, priorityFilter, attentionFilter, donePeriod } = current;
-      return scopedCards.filter((card) => {
-        if (ignore !== "status" && statusFilter.size && !statusFilter.has(card.status)) {
-          return false;
-        }
-        if (ignore !== "priority" && priorityFilter.size && !priorityFilter.has(card.priority)) {
-          return false;
-        }
-        if (
-          ignore !== "attention" &&
-          attentionFilter.size &&
-          ![...attentionFilter].some((key) => workboardCardMatchesHealthKey(card, key, sessions))
-        ) {
-          return false;
-        }
-        // The completion window trims history without hiding unfinished work.
-        return (
-          donePeriod === "all" ||
-          card.status !== "done" ||
-          (card.completedAt ?? card.updatedAt) >= now - WORKBOARD_RECENT_DONE_WINDOW_MS
-        );
-      });
-    };
+    const { unfilteredCards, cardsForFilters } = workboardCardFilters(current, props);
     const filtered = cardsForFilters();
     const selectedCards = current.cards.filter((card) => current.selectedCardIds.has(card.id));
     const byStatus = groupWorkboardCardsByStatus(filtered, current.statuses);
@@ -194,7 +201,6 @@ export function WorkboardView(
         (!current.statusFilter.size || current.statusFilter.has(status)) &&
         (current.emptyColumnMode !== "hide" || (byStatus.get(status)?.length ?? 0) > 0),
     );
-    // Counts ignore their own group so selecting one does not erase alternatives.
     const priorityOptions = (showCounts: boolean) => {
       const priorityCards = showCounts && cardsKnown ? cardsForFilters("priority") : null;
       return WORKBOARD_PRIORITIES.map((priority) => ({

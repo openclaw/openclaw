@@ -171,7 +171,6 @@ describeBrowserLayout("form controls and app chrome styles", () => {
         });
         expect((await paint(control)).outline[0], `${id} normal focus outline`).toBe("none");
         await control.evaluate((element) => element.setAttribute("disabled", ""));
-        // Chromium blurs a newly disabled element at its next rendering update, not at once.
         await expect
           .poll(() => paint(control), { message: `${id} disabled while hovered` })
           .toMatchObject({
@@ -389,8 +388,6 @@ describeBrowserLayout("form controls and app chrome styles", () => {
         expect(Number.parseFloat(size), selectors[index]).toBeGreaterThanOrEqual(16),
       );
 
-      // The field-wrapped, bare and Usage sort settings selects all draw the
-      // themed chevron; bare ones once fell back to the misaligned native arrow.
       const selects = await page.locator("select.settings-select").evaluateAll((nodes) =>
         nodes.map((node) => {
           const style = getComputedStyle(node as HTMLElement);
@@ -603,7 +600,6 @@ describeBrowserLayout("form controls and app chrome styles", () => {
           "::-webkit-scrollbar",
         ),
       ).toEqual(["12px", "12px", "12px"]);
-      // The board's hidden rail must override the blanket thin-scrollbar rule.
       expect(await readStyles(page, [".board-tabs__track"], "scrollbarWidth")).toEqual(["none"]);
     });
   });

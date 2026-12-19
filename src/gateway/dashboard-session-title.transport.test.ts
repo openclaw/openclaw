@@ -168,8 +168,6 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
               path.join(pluginRoot, "index.mjs"),
               `export { default } from ${JSON.stringify(ollamaUrl.href)};`,
             );
-            // A fresh child keeps the real provider and callers in one compiled graph;
-            // the normal request still budgets all preparation and execution at five seconds.
             const script = `
               import assert from "node:assert/strict";
               const { runIsolatedCompletion } = await import(${JSON.stringify(isolatedUrl.href)});
@@ -533,6 +531,9 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
       "Release planning\n\nThis names the topic.",
       "Release planning",
     ],
+    ["fullwidth introduction before the title", "建议的会话标题：\n\n修复订单导出", "修复订单导出"],
+    ["fullwidth introduction without a title", "建议的会话标题：", null],
+    ["fullwidth colon inside a title", "订单：修复导出", "订单：修复导出"],
   ] as const;
 
   it("keeps a saved fallback for native chat clients that do not display derived titles", async () => {
@@ -588,7 +589,6 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
           expect(JSON.parse(sourceMessage!.content), name).toEqual({
             conversationLabelSource: source,
           });
-          // Neither a generated title nor a failed attempt moves the session in recents.
           expect(persisted?.updatedAt, name).toBe(entry.updatedAt);
           expect(persisted?.displayName, name).toBe(title ?? undefined);
           if (title === null) {
@@ -597,8 +597,11 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
           }
           expect(deriveSessionTitle(persisted), name).toBe(title);
           const branchName = slugifyWorktreeTitle(title);
-          expect(branchName, name).toBeDefined();
-          expect(validateName(branchName!), name).toBe(branchName);
+          if (branchName !== undefined) {
+            expect(validateName(branchName), name).toBe(branchName);
+          } else {
+            expect(title, name).not.toMatch(/[a-z0-9]/i);
+          }
         }
       },
     );

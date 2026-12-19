@@ -24,17 +24,17 @@ inventory of every internal runtime helper. Four files define the boundary:
   supported bundled facades, and plugin-owned public surfaces.
 
 After changing the entrypoint inventories, run `pnpm plugin-sdk:sync-exports`,
-then `pnpm plugin-sdk:check-exports`. The same registration command maintains
-package exports, private artifact exclusions in `package.json`'s `files`, and
-private workspace declaration aliases in
-`extensions/tsconfig.package-boundary.paths.json` and `extensions/xai/tsconfig.json`.
+then `pnpm plugin-sdk:check-exports`. The registration command maintains
+package exports and private artifact exclusions in `package.json`'s `files`.
 It owns literal flat `!dist/plugin-sdk/<name>.js` and `.d.ts` exclusions, including
 names with underscores, uppercase letters, dots, or Unicode, and removes obsolete
 exclusions when entries become public or are removed. Nested paths, glob or escape
-syntax, non-entrypoint metadata, and other file rules retain their order; unrelated
-mappings and XAI's intentional private-alias omissions are preserved.
-These local declaration aliases do not add types to JavaScript-only published
-SDK exports; test-only entries remain unexported.
+syntax, non-entrypoint metadata, and other file rules retain their order.
+
+Bundled plugin typechecks resolve SDK declarations through the workspace
+`openclaw/plugin-sdk/*` path. Registration adds individual private aliases only
+when that wildcard points elsewhere. Published JavaScript-only SDK exports keep
+their existing visibility, and test-only entries remain unexported.
 
 Maintainers audit the public export count with `pnpm plugin-sdk:surface` and
 the compatibility queue with `pnpm plugins:boundary-report:summary`.
@@ -107,9 +107,10 @@ viewer cannot open displays the pane's normal error state. Docking grants no
 additional session access.
 
 The optional `context` supplies an untrusted reference that the composer shows
-as a removable "Working on" line naming `title`, or the dock `label` when
-`title` is omitted. It joins the next accepted send only: a send the host
-refuses keeps it attached, and each `openSession` call attaches it again.
+as a removable attachment chip labeled with `title` or, if omitted, the dock
+`label`. The reference accompanies only the next accepted send. If the host
+refuses the send, the reference stays attached. Each `openSession` call
+attaches it again.
 `page` can name a plugin page; `detail` is a flat record of string fields.
 The host retains up
 to four detail fields in sorted key order, omits empty or oversized keys,
@@ -198,7 +199,7 @@ longer package exports: `agent-runtime-test-contracts`,
 `ssrf-runtime-internal` is a JavaScript-only host runtime reserved for exact
 trusted local-service plugins; it is not a public plugin authoring API.
 
-The private-local `session-key-runtime` provides pure cron/dreaming session-key
+The private-local `session-key-runtime` provides cron and historical session-key
 classification and usage-counted transcript filename parsing. Bundled memory
 readers use it without loading session storage, artifact cleanup, or archive
 compression. Filename parsing shares a pure grammar with the artifact helpers.
@@ -297,7 +298,7 @@ runtime splinters have been removed; bundled-only helpers are private-local.
     | `plugin-sdk/provider-catalog-live-runtime` | Private-local after July 2026; Live provider model catalog helpers for guarded `/models`-style discovery: `buildLiveModelProviderConfig`, provider-owned `projectRows`, `buildOpenAICompatibleLiveModels` (the default projection, for provider projections that refine its rows), `fetchLiveProviderModelRows`, `getCachedLiveProviderModelRows`, `fetchLiveProviderModelIds`, `LiveModelCatalogHttpError`, `clearLiveCatalogCacheForTests`, `loadBundledModelIdentityFactsResolver` (exact-match model facts from bundled first-party catalogs for routed rows), TTL cache, and static fallback |
     | `plugin-sdk/vendor-model-row-runtime` | `resolveVendorModelRow` and `VendorModelRow`: the vendor's bundled row (reasoning, input, context and output limits, compat, thinking map) for a model a provider serves under its own id, matched by canonical model key |
     | `plugin-sdk/provider-catalog-runtime` | Provider catalog augmentation runtime hook and plugin-provider registry interfaces for contract tests |
-    | `plugin-sdk/provider-catalog-shared` | Private-local after July 2026; `findCatalogTemplate`, `buildSingleProviderApiKeyCatalog`, `buildManifestModelProviderConfig`, `supportsNativeStreamingUsageCompat`, `applyProviderNativeStreamingUsageCompat` |
+    | `plugin-sdk/provider-catalog-shared` | Private-local after July 2026. Includes `findCatalogTemplate`, `buildSingleProviderApiKeyCatalog`, `buildManifestModelProviderConfig`, `applyProviderManifestModelDefaults`, `supportsNativeStreamingUsageCompat`, and `applyProviderNativeStreamingUsageCompat`. |
     | `plugin-sdk/provider-http` | Private-local after July 2026; Generic provider HTTP/endpoint capability helpers, `resolveProviderTransportSsrFPolicy` for the shared model-provider exact-origin/private-network policy, `createProviderCredentialMatcher` for exact active-credential reflection checks, provider HTTP errors, and audio transcription multipart form helpers. JSON readers accept `malformedResponseError` for caller-facing parse/object errors without remapping byte-limit, cancellation, or body-read failures. |
     | `plugin-sdk/provider-binary-stream` | Direct-reader bounded binary streams with fitting-prefix delivery and explicit overflow/release errors |
     | `plugin-sdk/provider-web-fetch-contract` | Private-local after July 2026; Narrow web-fetch config/selection contract helpers such as `enablePluginInConfig` and `WebFetchProviderPlugin` |
@@ -316,6 +317,16 @@ runtime splinters have been removed; bundled-only helpers are private-local.
     | `plugin-sdk/global-singleton` | Private-local after July 2026; Process-local singleton and map helpers |
     | `plugin-sdk/group-activation` | Private-local after July 2026; Narrow group activation mode and command parsing helpers |
   </Accordion>
+
+For official plugins already using the JavaScript-only provider helpers,
+move `generateOAuthState` from `openclaw/plugin-sdk/provider-auth-runtime` to
+`openclaw/plugin-sdk/provider-oauth-runtime`. The state stays opaque.
+
+Replace `parseOAuthCallbackInput` with `parseOAuthAuthorizationInput(input, { state })`
+from the same OAuth module. The new parser also accepts a bare code. If your flow
+requires the full redirect URL and a returned state, keep both checks. Handle a
+thrown parse error where the old helper returned `{ error }`. The deprecated
+one-argument parser can return `{}` and does not validate the expected state.
 
 `createBoundedProviderBinaryStream` requires a request `cleanup` callback.
 Stream cancellation and `release()` start source cancellation, unlock the reader,
@@ -424,9 +435,9 @@ Use `isLoopbackHost(host)` when a plugin must accept only the local machine. It 
     | `plugin-sdk/browser-cdp` | Private host runtime; `parseBrowserHttpUrl` and `redactCdpUrl` for Browser URL handling. JavaScript-only package export, not a typed third-party SDK contract. |
     | `plugin-sdk/browser-config` | Private-local after July 2026; Supported browser config facade for normalized profile/defaults, CDP URL parsing, and browser-control auth helpers |
     | `plugin-sdk/agent-harness-completion` | Private-local JavaScript-only host runtime for official harness plugins; registered native completion obligations, host-issued requester scope, retained completion custody, and a source-bound event sink; no generic Task lifecycle |
-    | `plugin-sdk/agent-harness-session-runtime` | Private-local JavaScript-only host runtime for official harness plugins; binding leases, generation admission, initialization rollback, and transactional deletion; not a third-party plugin API |
+    | `plugin-sdk/agent-harness-session-runtime` | Private-local JavaScript-only host runtime for official harness plugins; binding leases, generation admission, initialization rollback, transactional deletion, and switch history selection with the record its replies carry; not a third-party plugin API |
     | `plugin-sdk/agent-harness-attempt-runtime` | Private-local JavaScript-only host runtime for official harness plugins; execution/settlement deadlines, cancellation, and lifecycle/event publication; not a third-party plugin API |
-    | `plugin-sdk/agent-harness-runtime` | Agent-harness runtime helpers, including the bounded `agentHarnessStructuredInput` form/URL compilation and execution surface. `acquireSessionWriteLock`, `resolveSessionWriteLockAcquireTimeoutMs`, `resolveSessionWriteLockOptions`, and `SessionWriteLockAcquireTimeoutConfig` are deprecated no-op compatibility exports scheduled for removal in the 2026.10 release train. They no longer block or create lock sidecars; harnesses should rely on OpenClaw's per-session lane plus the durable writer claim and in-transaction fence. |
+    | `plugin-sdk/agent-harness-runtime` | Agent-harness runtime helpers, including the bounded `agentHarnessStructuredInput` form/URL compilation and execution surface. `acquireSessionWriteLock`, `resolveSessionWriteLockAcquireTimeoutMs`, `resolveSessionWriteLockOptions`, and `SessionWriteLockAcquireTimeoutConfig` are deprecated. The timeout helpers return historical defaults. The handle provides no mutual exclusion and creates no lock file. Its `assertOwned()` and `release()` methods do nothing. Rely on OpenClaw's per-session lane, durable writer claim and in-transaction fence. |
     | `plugin-sdk/codex-mcp-projection` | Private-local after July 2026; Bundled Codex helper for projecting user MCP server config into Codex thread config; not for third-party plugins |
     | `plugin-sdk/native-hook-relay-runtime` | Private-local bundled runtime helper for retained native direct-child hook policy; not for third-party plugins |
     | `plugin-sdk/codex-session-transcript-runtime` | Private-local bundled Codex helper for transcript-mirror writes and owner-bound context reads, including the inactive incognito actor adapter; not for third-party plugins |
@@ -470,7 +481,7 @@ Use `isLoopbackHost(host)` when a plugin must accept only the local machine. It 
     | `plugin-sdk/sqlite-worker-runtime` | Private-local native SQLite, Kysely query, synchronous transaction, and operation-admission primitives for worker backends and their shared helpers. `runSqliteDeferredTransactionSync` groups synchronous reads into one SQLite snapshot; its callback must not return a Promise. `admitSqliteSchema` admits a tracked connection to the shared physical catalog; `tableExists` consumes those facts without another catalog query. `getSqliteDatabaseAdmission`, `publishSqliteDatabaseAdmission`, and `SqliteDatabaseAdmissionKey` share owner-validated facts once per physical database per process, including worker reopen; publish after successful initialization or migration, and mark schema-dependent facts with `schemaDependent: true`. `hasSqliteWorkerOutcomeUnknown` classifies uncertain worker writes without importing host lifecycle code. Imports existing owners directly so workers do not load host database lifecycle code. Host store creation and lifecycle coordination remain on `sqlite-runtime`. |
     | `plugin-sdk/cron-store-runtime` | Private-local after July 2026; Cron store path/load/save helpers |
     | `plugin-sdk/cron-tool-defaults` | `resolveCronToolDefaults({ toolsAllow, defaultTools, mode })` resolves configured automation defaults before creator-policy checks and approval. It unions nonempty selections with defaults; `mode: "exact"`, empty, omitted, and null selections remain unchanged. Hosts call it before binding a new or revised proposal, never on an already approved shape or during execution. It does not grant authority or migrate saved jobs. |
-    | `plugin-sdk/state-paths` | Shared config/state/OAuth path helpers. `resolveManagedResourceStateDir()` returns the inherited operator state root for shared plugin resources such as model caches and managed binaries during redirected agent execution, including explicit `--state-dir` runs. Without inherited plugin roots it equals `resolveStateDir()`; session data should continue using `resolveStateDir()`. `resolveConfigPath(env?, stateDir?, homedir?)` returns the selected local config path without loading config or opening the state database. It honors `OPENCLAW_CONFIG_PATH` (including home-relative expansion), the selected state directory, and existing legacy config candidates before the standard fallback. It may inspect filesystem existence; it does not create files, validate config contents, or establish path ownership/permission authority. Use it for pre-config native bootstrap selection instead of copying path policy; callers still enforce their filesystem and lifecycle admission checks. |
+    | `plugin-sdk/state-paths` | Config/state/OAuth and `resolveUserPath` helpers. `resolveManagedResourceStateDir()` returns the inherited operator state root for shared plugin resources such as model caches and managed binaries during redirected agent execution, including explicit `--state-dir` runs. Without inherited plugin roots it equals `resolveStateDir()`; session data should continue using `resolveStateDir()`. `resolveConfigPath(env?, stateDir?, homedir?)` returns the selected local config path without loading config or opening the state database. It honors `OPENCLAW_CONFIG_PATH` (including home-relative expansion), the selected state directory, and existing legacy config candidates before the standard fallback. It may inspect filesystem existence; it does not create files, validate config contents, or establish path ownership/permission authority. Use it for pre-config native bootstrap selection instead of copying path policy; callers still enforce their filesystem and lifecycle admission checks. |
     | `plugin-sdk/plugin-state-runtime` | Private-local after July 2026; Plugin-scoped keyed-state and BLOB contracts plus connection pragma, verified WAL maintenance, and atomic STRICT-schema migration helpers. Plugin-state leases were removed; use SQLite transactions and keyed stores instead |
     | `plugin-sdk/routing` | Route/session-key/account binding helpers such as `resolveAgentRoute`, `buildAgentSessionKey`, and `resolveDefaultAgentBoundAccountId`. Use `normalizeAgentId` when omitted input should resolve to `main`; use the Result-returning `normalizeAgentIdStrict` for an explicitly supplied ID that must not fall back to the default agent. |
     | `plugin-sdk/status-helpers` | Shared channel/account status summary helpers, runtime-state defaults, and issue metadata helpers |
@@ -504,7 +515,7 @@ Use `isLoopbackHost(host)` when a plugin must accept only the local machine. It 
     | `plugin-sdk/models-provider-runtime` | `/models` command/provider reply helpers. Display `ModelsProviderData.refreshWarning` alongside usable choices, and use `MODEL_PICKER_CHANGED_MESSAGE` when a saved menu choice is no longer available. |
     | `plugin-sdk/skill-authoring-runtime` | Private official-plugin runtime; Author skills in a plugin-owned per-agent skills root (manifest `agentSkillsDir`). Core confines paths, enforces limits and frontmatter, runs the security scan, refreshes discovery, and dispatches `skill_changed` once per committed change. See [Skill authoring](/plugins/sdk-entrypoints#skill-authoring). |
     | `plugin-sdk/skill-workshop-host-runtime` | Private-local, bundled-only host facts for the Skill Workshop plugin. Core owns the `skill_workshop_changes` table; the plugin records and lists change rows here and reads host facts (active session runs, agent sandbox mode, cron payload text, utility completion) that have no public contract. Not for third-party plugins. |
-    | `plugin-sdk/skill-workshop-host-cli` | Private-local, bundled-only CLI host helpers for the Skill Workshop plugin's `openclaw skills workshop` group: the skills CLI's agent resolution and Gateway-first routing plus shared CLI formatting. Core owns these helpers. Not for third-party plugins. |
+    | `plugin-sdk/skill-workshop-host-cli` | Private-local, bundled-only CLI helpers, including `displayPath`, for `openclaw skills workshop`: the skills CLI's agent resolution and Gateway-first routing plus shared CLI formatting. Core owns these helpers. Not for third-party plugins. |
     | `plugin-sdk/skill-commands-runtime` | Synchronous Skill command listing. Remote workspaces expose Gateway-owned Skills only; menus do not wait for the Harness. |
     | `plugin-sdk/native-command-registry` | Native command registry/build/serialize helpers |
     | `plugin-sdk/agent-harness` | Experimental trusted-plugin surface for low-level agent harnesses: harness types, active-run steer/abort helpers, OpenClaw tool bridge helpers, runtime-plan tool policy helpers, terminal outcome classification, tool progress formatting/detail helpers, and attempt result utilities |
@@ -516,7 +527,7 @@ Use `isLoopbackHost(host)` when a plugin must accept only the local machine. It 
     | `plugin-sdk/file-access-runtime` | Private-local after July 2026; Safe local-file, path-containment, temp-root, media-source path, directory-durability, and borrowed-handle I/O: `readFileHandleBounded` reads through EOF under a byte cap; `readFileWindowFully` fills a positional buffer through short reads; `writeFileWindowFully` completes short writes without truncation, synchronization, or rollback; `sha256File` streams a bounded SHA-256 digest from a path or borrowed handle. Borrowed handles stay open. `tempFile` creates an owned temporary child directory for staging; its default cleanup checks directory identity before removal. `resolvePathPrefixSync` observes an existing prefix with symlinks resolved and raw missing suffix, following physical symlink traversal without authorizing later access. |
     | `plugin-sdk/path-existence-runtime` | Private official-plugin runtime; Filesystem discovery with explicit access modes, executable regular-file checks, optional directory entries and metadata, entry-presence observations, and shared Node filesystem error predicates. These observations do not authorize later filesystem effects. |
     | `plugin-sdk/expect-runtime` | Private-local after July 2026; Required-value assertion helper for provable runtime invariants |
-    | `plugin-sdk/number-runtime` | Private-local after July 2026; Numeric coercion helper |
+    | `plugin-sdk/number-runtime` | Private-local after July 2026; Numeric coercion and `clamp` |
     | `plugin-sdk/secure-random-runtime` | Private-local after July 2026; Secure token/UUID helpers |
     | `plugin-sdk/system-event-runtime` | Focused system event enqueue, snapshot inspection, and consumption helpers; preserve each snapshot's opaque event ID when consuming selected entries |
     | `plugin-sdk/transport-ready-runtime` | Private-local after July 2026; Transport readiness wait helper |
@@ -535,7 +546,7 @@ Use `isLoopbackHost(host)` when a plugin must accept only the local machine. It 
     | `plugin-sdk/response-limit-runtime` | Private-local after July 2026; Byte-, idle-, and deadline-bounded response-body readers without the broad media runtime surface |
     | `plugin-sdk/session-binding-runtime` | Private-local after July 2026; Current conversation binding state without configured binding routing or pairing stores |
     | `plugin-sdk/context-visibility-runtime` | Private-local after July 2026; Context visibility resolution and supplemental context filtering without broad config/security imports |
-    | `plugin-sdk/string-coerce-runtime` | Browser-safe primitive coercion, string normalization, Date-valid timestamps, and UTF-16 truncation |
+    | `plugin-sdk/string-coerce-runtime` | Browser-safe coercion, normalization, timestamps, UTF-16 slicing/truncation, and JSON-object parsing (`safeParseJsonRecord`) |
     | `plugin-sdk/html-entity-runtime` | Private-local after July 2026; Single-pass semicolon-terminated HTML5 entity decoding without broad text utilities |
     | `plugin-sdk/text-grapheme` | Private official-plugin facade for `findGraphemeChunkEnd`. The publication builder bundles the shared pure normalization implementation so plugins preserve grapheme boundaries on supported hosts that predate this SDK binding. |
     | `plugin-sdk/text-utility-runtime` | Private-local after July 2026; Low-level text and path helpers, including budget-aware grapheme chunk selection, UTF-8 prefix truncation, five-entity HTML escaping, and `formatInternationalPhoneNumber`, which groups possible international phone numbers beginning with `+` and returns `undefined` for unsupported input |
@@ -627,7 +638,7 @@ Use `isLoopbackHost(host)` when a plugin must accept only the local machine. It 
     | Subpath | Key exports |
     | --- | --- |
     | `plugin-sdk/memory-core-host-embedding-registry` | Private-local after July 2026; Lightweight memory embedding provider registry helpers |
-    | `plugin-sdk/memory-core-host-engine-curated` | Private-local focused curated-memory annotation parsing for doctor and promotion paths |
+    | `plugin-sdk/memory-core-host-engine-curated` | Private-local helper for extracting project keys from curated memory entries |
     | `plugin-sdk/memory-core-host-engine-foundation` | Memory host foundation engine exports |
     | `plugin-sdk/memory-core-host-engine-fs` | Private-local filesystem, file classification, and extra-path selection helpers for memory workers and doctor migrations; excludes index, database, and embedding runtimes |
     | `plugin-sdk/memory-core-host-engine-embeddings` | Private-local after July 2026; Memory host embedding contracts and batch/remote helpers. Providers register through the generic embedding provider API. |

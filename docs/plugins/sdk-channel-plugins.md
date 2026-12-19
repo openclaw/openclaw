@@ -373,6 +373,8 @@ when initialization must finish before the child runs.
     For channels that accept both current top-level DM keys and legacy nested keys, use the helpers from `plugin-sdk/channel-config-helpers`: `resolveChannelDmAccess`, `resolveChannelDmPolicy`, `resolveChannelDmAllowFrom`, and `normalizeChannelDmPolicy` keep account-local values ahead of inherited root values. Pair the same resolver with doctor repair through `normalizeLegacyDmAliases` so runtime and migration read the same contract.
     Native approval and owner-delivery adapters use `resolveCommandOwnerEntries({ cfg, channelId, accountId })` from the same subpath before their channel-specific ID normalization. It filters account-qualified `commands.ownerAllowFrom` selectors and preserves existing global selector syntax; it is a configuration projection, not a turn admission. Channels with server-local IDs can use `collectAccountCommandOwnerWarnings({ cfg, channelId, accountIds })` in Doctor to report ambiguous multi-account global grants without changing them.
 
+    For equivalent forms of a native identity, `commands.resolveOwnerComparisonKey` can return an additional, namespaced equality key for a configured command owner or sender. Return no key unless the input’s identity type is known. This key is not used to format config, resolve destinations, or grant ownership from the channel allowlist.
+
     The scoped, top-level, and hybrid config adapter builders read allowlists and
     default targets from the account returned by `resolveAccount`. To use a
     different, lightweight account shape for these read-only accessors, provide
@@ -634,6 +636,11 @@ when initialization must finish before the child runs.
     callbacks receive an explicit `conversationId`; use that value rather than
     inferring a chat from the destination execution session key.
     Resolve through your plugin's existing account/config helpers.
+
+    When the turn runs in a thread, `groupParentId` carries the conversation the
+    thread belongs to (the inbound context's `ThreadParentId`). A channel whose
+    threads inherit the parent's configuration should prefer an explicit entry
+    for `groupId`, then fall back to the `groupParentId` entry.
 
     Preserve requester facts across delegation, not previously calculated policy.
     A new delegated execution resolves destination policy for the original

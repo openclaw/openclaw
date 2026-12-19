@@ -1,6 +1,5 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
-import { normalizeOpenRouterModelFamilyId } from "openclaw/plugin-sdk/model-ref-parse";
 import type {
   ProviderDefaultThinkingPolicyContext,
   ProviderResolveDynamicModelContext,
@@ -45,6 +44,7 @@ import { openrouterMediaUnderstandingProvider } from "./media-understanding-prov
 import {
   isOpenRouterMistralModelId,
   normalizeOpenRouterApiModelId,
+  resolveOpenRouterModelFamilyId,
   stripOpenRouterRoutingSuffixes,
 } from "./models.js";
 import { buildOpenRouterMusicGenerationProvider } from "./music-generation-provider.js";
@@ -60,13 +60,14 @@ import {
   resolveOpenRouterApiBaseUrl,
   resolveOpenRouterSsrfPolicy,
 } from "./provider-catalog.js";
+import { isOpenRouterCatalogRoute } from "./provider-defaults.js";
 import {
   resolveOpenRouterConfiguredExtraParams,
   resolveOpenRouterExtraParamsForTransport,
 } from "./provider-routing.js";
 import { buildOpenRouterSpeechProvider } from "./speech-provider.js";
 import { wrapOpenRouterProviderStream } from "./stream.js";
-import { resolveOpenRouterThinkingProfile } from "./thinking-policy.js";
+import { resolveModelProfileClasses, resolveOpenRouterThinkingProfile } from "./thinking-policy.js";
 import {
   buildOpenRouterVideoGenerationProvider,
   listOpenRouterVideoModelCatalog,
@@ -89,7 +90,6 @@ function canMoveParentType(branches: unknown[], parentTypes: string[]): boolean 
     branches.length > 0 &&
     branches.every((branch) => {
       const record = readRecord(branch);
-      // Unknown references, boolean schemas and nested unions cannot safely inherit a type.
       if (!record || "$ref" in record || "anyOf" in record || "oneOf" in record) {
         return false;
       }
@@ -118,8 +118,6 @@ function normalizeMoonshotSchema(schema: unknown): unknown {
 }
 
 function normalizeMoonshotSchemaObject(record: Record<string, unknown>): Record<string, unknown> {
-  // Traverse schema locations only: default/examples/enum can contain arbitrary user data.
-  // fromEntries preserves own __proto__ keys without invoking Object.prototype setters.
   const next = Object.fromEntries(
     Object.entries(record).map(([key, value]) => {
       const entries = SCHEMA_MAP_KEYS.has(key) ? readRecord(value) : undefined;
@@ -139,9 +137,6 @@ function normalizeMoonshotSchemaObject(record: Record<string, unknown>): Record<
   if (!parentTypes || !Array.isArray(branches) || !canMoveParentType(branches, parentTypes)) {
     return next;
   }
-  // Moonshot requires anyOf branch types. Distribute the parent's conjunctive type only
-  // when every typed branch is already a subset; retain all other parent constraints.
-  // oneOf has no evidenced rewrite here. Never apply DeepSeek's first-branch reduction.
   const { type, ...result } = next;
   const typedBranches: unknown[] = [];
   for (const branch of branches) {
@@ -160,13 +155,11 @@ const moonshotTools = {
       const parameters = readRecord(tool.parameters);
       return parameters ? { ...tool, parameters: normalizeMoonshotSchemaObject(parameters) } : tool;
     }),
-  // Retained unions are valid schema contracts, not DeepSeek-incompatible diagnostics.
   inspectToolSchemas: (_ctx: ProviderNormalizeToolSchemasContext) => [],
 };
 
 function resolveOpenRouterToolFamily(modelId: string) {
-  const normalized =
-    normalizeOpenRouterModelFamilyId(normalizeOpenRouterApiModelId(modelId)) ?? modelId;
+  const normalized = resolveOpenRouterModelFamilyId(modelId) ?? modelId;
   if (normalized.startsWith("moonshot/") || normalized.startsWith("moonshotai/")) {
     return moonshotTools;
   }
@@ -175,10 +168,8 @@ function resolveOpenRouterToolFamily(modelId: string) {
 
 const PROVIDER_ID = "openrouter";
 const OPENROUTER_FUSION_MODEL_ID = "openrouter/fusion";
-// Upstream families with OpenRouter prompt caching, so pruning waits out the cache TTL.
-// OpenRouter documents implicit Gemini caching only for the 2.5 series and newer.
 const OPENROUTER_CACHE_TTL_MODEL_FAMILY =
-  /^(?:(?:anthropic|deepseek|moonshot(?:ai)?|x-ai|z-?ai)\/|google\/gemini-(?:2\.5|3))/;
+  /^(?:(?:anthropic|deepseek|moonshot(?:ai)?|x-ai|z-?ai)\/|google\/gemini-(?!(?:1|2\.0)[-.]|(?:pro|flash)(?:$|:|-vision|-1\.)))/;
 const MAX_PROMPT_MODEL_ID_DISPLAY_CHARS = 256;
 const OPENROUTER_USAGE_RESPONSE_MAX_BYTES = 1024 * 1024;
 
@@ -212,27 +203,12 @@ function resolveKeyBudget(
           period ? data[`byok_usage_${period}`] : data.byok_usage,
         );
   const remaining = parseProviderUsageNonNegativeNumber(data?.limit_remaining);
-  // `limit_remaining` already incorporates BYOK usage when the key is configured to count it.
   const usage =
     periodUsage === undefined && byokUsage === undefined
       ? undefined
       : (periodUsage ?? 0) + (byokUsage ?? 0);
   const used = remaining === undefined ? usage : Math.max(0, limit - remaining);
   return used === undefined ? undefined : { used, limit, ...(period ? { period } : {}) };
-}
-
-// Configured rows keep their sizing and opt-outs, but the OpenRouter model
-// catalog owns effort capabilities on its canonical transport.
-function isOpenRouterCatalogRoute(route: {
-  api?: string | null;
-  baseUrl?: string | null;
-}): boolean {
-  return (
-    (route.api == null || route.api === "openai-completions") &&
-    // Target-provider resolution may compare routes before normalizing a
-    // legacy URL, so only the exact catalog route can borrow its metadata.
-    (route.baseUrl == null || route.baseUrl === OPENROUTER_BASE_URL)
-  );
 }
 
 function getLoadedCatalogCapabilities(modelId: string) {
@@ -246,18 +222,32 @@ function getLoadedCatalogCapabilities(modelId: string) {
 function withOpenRouterCatalogThinking(
   ctx: ProviderDefaultThinkingPolicyContext,
 ): ProviderDefaultThinkingPolicyContext {
+  if (!isOpenRouterCatalogRoute(ctx)) {
+    return ctx;
+  }
+  const capabilities = getLoadedCatalogCapabilities(ctx.modelId);
+  if (!capabilities?.compat && !capabilities?.thinkingLevelMap) {
+    return ctx;
+  }
+  if (ctx.catalogReasoningEfforts) {
+    const {
+      supportedReasoningEfforts: _rowEfforts,
+      supportsReasoningEffort: _rowSupportsEffort,
+      ...declaredCompat
+    } = ctx.compat ?? {};
+    return {
+      ...ctx,
+      compat: { ...capabilities.compat, ...declaredCompat },
+      ...(capabilities.thinkingLevelMap
+        ? { thinkingLevelMap: capabilities.thinkingLevelMap }
+        : { thinkingLevelMap: undefined }),
+    };
+  }
   if (
     ctx.thinkingLevelMap ||
     ctx.compat?.supportsReasoningEffort !== undefined ||
-    ctx.compat?.supportedReasoningEfforts !== undefined ||
-    !isOpenRouterCatalogRoute(ctx)
+    ctx.compat?.supportedReasoningEfforts !== undefined
   ) {
-    return ctx;
-  }
-  // Thinking profiles run on synchronous session reads, so they only consume
-  // catalog capabilities already loaded in memory.
-  const capabilities = getLoadedCatalogCapabilities(ctx.modelId);
-  if (!capabilities?.compat && !capabilities?.thinkingLevelMap) {
     return ctx;
   }
   return {
@@ -315,10 +305,7 @@ function sanitizePromptModelId(value: unknown): string | undefined {
 function resolveFusionExtraBody(
   ctx: OpenRouterFusionPromptContext,
 ): Record<string, unknown> | undefined {
-  const params = resolveOpenRouterConfiguredExtraParams(ctx);
-  return params
-    ? readRecord(Object.hasOwn(params, "extra_body") ? params.extra_body : params.extraBody)
-    : undefined;
+  return readRecord(resolveOpenRouterConfiguredExtraParams(ctx)?.extra_body);
 }
 
 function resolveOpenRouterFusionPromptContribution(
@@ -428,20 +415,28 @@ export default defineSingleProviderPluginEntry({
           });
         },
         staticRun: async (ctx) => {
-          // Configured OpenRouter models complete from this catalog through synchronous
-          // capability reads, and thinking levels are chosen from that row. Load capabilities
-          // first (persisted catalog, or one fetch) only when a caller selected OpenRouter.
           if (ctx.providerIds?.includes(PROVIDER_ID)) {
             await loadOpenRouterModelCapabilities(OPENROUTER_DEFAULT_MODEL_REF);
           }
           return { provider: buildOpenrouterProvider() };
         },
       },
-      resolveDynamicModel: (ctx) =>
-        isOpenRouterDecisionModel(normalizeOpenRouterApiModelId(ctx.modelId) ?? ctx.modelId)
-          ? undefined
-          : buildDynamicOpenRouterModel(ctx),
-      // Resolve the catalog model even when a configured row already exists.
+      resolveDynamicModel: (ctx) => {
+        const apiModelId = normalizeOpenRouterApiModelId(ctx.modelId) ?? ctx.modelId;
+        if (isOpenRouterDecisionModel(apiModelId)) {
+          return undefined;
+        }
+        if (
+          !getLoadedCatalogCapabilities(apiModelId) &&
+          (ctx.modelRegistry.find(ctx.provider, ctx.modelId) ??
+            (apiModelId !== ctx.modelId
+              ? ctx.modelRegistry.find(ctx.provider, apiModelId)
+              : undefined))
+        ) {
+          return undefined;
+        }
+        return buildDynamicOpenRouterModel(ctx);
+      },
       preferRuntimeResolvedModel: (ctx) => {
         const configuredProvider = findNormalizedProviderValue(
           ctx.config?.models?.providers,
@@ -475,7 +470,6 @@ export default defineSingleProviderPluginEntry({
           return undefined;
         }
         if (status === 403) {
-          // OpenRouter spending caps are 403s too; other guardrail denials are not billing.
           const body = readRecord(safeParseJson<unknown>(errorMessage));
           const error = readRecord(body?.error) ?? body;
           const limitSource = readRecord(error?.metadata)?.limit_source;
@@ -486,7 +480,6 @@ export default defineSingleProviderPluginEntry({
           ) {
             return "billing";
           }
-          // Documented text-only responses and clipped bodies still retain their message.
           const message = typeof error?.message === "string" ? error.message : errorMessage;
           if (
             /^(?:(?:HTTP\s+)?403[:\s]+)*(?:(?:Org member )?budget limit exceeded\b|workspace (?:daily|weekly|monthly|lifetime) budget of \$[\d,.]+ exceeded\b)/i.test(
@@ -505,7 +498,6 @@ export default defineSingleProviderPluginEntry({
       },
       buildReplayPolicy: ({ modelId }) => ({
         ...buildPassthroughGeminiSanitizingReplayPolicy(modelId),
-        // Mistral requires 9-character base62 tool-call ids even through OpenRouter.
         ...(isOpenRouterMistralModelId(modelId)
           ? { sanitizeToolCallIds: true, toolCallIdMode: "strict9" as const }
           : {}),
@@ -515,15 +507,18 @@ export default defineSingleProviderPluginEntry({
       inspectToolSchemas: (ctx) =>
         resolveOpenRouterToolFamily(ctx.modelId ?? "").inspectToolSchemas(ctx),
       resolveReasoningOutputMode: () => "native",
+      resolveModelProfileClasses,
       resolveThinkingProfile: (ctx) =>
         resolveOpenRouterThinkingProfile(ctx.modelId, withOpenRouterCatalogThinking(ctx)),
       isModernModelRef: () => true,
       resolveSystemPromptContribution: resolveOpenRouterFusionPromptContribution,
       extraParamsForTransport: resolveOpenRouterExtraParamsForTransport,
+      resolveRequestOutputTokens: (model, _options, transportLimit) =>
+        model.api === "openai-completions" ? transportLimit : undefined,
       wrapStreamFn: wrapOpenRouterProviderStream,
       wrapSimpleCompletionStreamFn: wrapOpenRouterProviderStream,
       isCacheTtlEligible: ({ modelId }) =>
-        OPENROUTER_CACHE_TTL_MODEL_FAMILY.test(normalizeOpenRouterModelFamilyId(modelId) ?? ""),
+        OPENROUTER_CACHE_TTL_MODEL_FAMILY.test(resolveOpenRouterModelFamilyId(modelId) ?? ""),
       resolveUsageAuth: (ctx) => resolveProviderUsageApiKeyAuth(ctx, [ctx.env.OPENROUTER_API_KEY]),
       fetchUsageSnapshot: async (ctx) => {
         const providerConfig = ctx.config.models?.providers?.openrouter;
@@ -544,14 +539,12 @@ export default defineSingleProviderPluginEntry({
           try {
             guardedResponse = await fetchWithSsrFGuard({
               url: `${requestConfig.baseUrl}/${path}`,
-              // Ambient proxy fetch wrappers replace dispatchers, so configured provider transport wins.
               ...(requestConfig.dispatcherPolicy
                 ? { dispatcherPolicy: requestConfig.dispatcherPolicy }
                 : { fetchImpl: ctx.fetchFn }),
               init: { headers: requestConfig.headers, redirect: "error" },
               timeoutMs: ctx.timeoutMs,
               signal: ctx.signal,
-              // The shared guard controls redirects manually; zero hops preserves fail-closed usage auth.
               maxRedirects: 0,
               policy: ssrfPolicy,
               auditContext: "openrouter-usage",
@@ -562,8 +555,6 @@ export default defineSingleProviderPluginEntry({
           try {
             const { response } = guardedResponse;
             if (!response.ok) {
-              // release() aborts transport before cancelling unread capture-tee bodies.
-              // Awaiting one branch here can hold the error result until the other ends.
               return { ok: false, status: response.status };
             }
             const root = readRecord(

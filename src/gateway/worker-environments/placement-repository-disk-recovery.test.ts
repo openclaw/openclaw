@@ -22,7 +22,6 @@ import {
   createWorkerWorkspaceRecoveryPreparer,
   loadWorkerPlacementSessionRuntimeModule,
 } from "../server-worker-placement-session-target.js";
-import { createNodeWorkerLaunchAdapter } from "./node-launch-adapter.js";
 import { nodeWorkerGatewayNamespace } from "./node-worker-gateway-namespace.js";
 import { createNodeWorkerTunnelManager } from "./node-worker-tunnel.js";
 import { createNodeWorkspaceTransferService } from "./node-workspace-transfer-service.js";
@@ -41,7 +40,7 @@ describe("repository disk authority and pending-result recovery", () => {
   support.setupWorkerEnvironmentServiceSuite();
   afterEach(() => vi.unstubAllEnvs());
 
-  async function fixture(executionMode: "worker-turn" | "remote-exec" = "worker-turn") {
+  async function fixture() {
     const database = support.testState.stateDb;
     const placements = createWorkerSessionPlacementStore({ database, now: () => 1_000 });
     const repositories = createSessionRepositoryWorkspaceStore({ path: database.path });
@@ -62,7 +61,7 @@ describe("repository disk authority and pending-result recovery", () => {
       repository: (await repositories.get(repository.workspaceId))!,
     });
     const harness = await createHarness(database, placements, { resolveWorkspace });
-    const active = await harness.placements.seedActive(2, executionMode);
+    const active = await harness.placements.seedActive(2, "remote-exec");
     assert(active.state === "active");
     harness.markEnvironmentNodeDeviceId("repository-node");
     const environments = await createWorkerEnvironmentStore({ database });
@@ -157,7 +156,7 @@ describe("repository disk authority and pending-result recovery", () => {
   ] as const)(
     "recovers the accepted disk result without replay or mirror restore: %s",
     async (condition) => {
-      const f = await fixture(condition === "local-restart" ? "remote-exec" : "worker-turn");
+      const f = await fixture();
       await f.bind();
       const claim = await f.placements.claimTurn(makeClaimInput(f.active, "disk-result"));
       await f.placements.markWorkspaceResultPending(claim);
@@ -293,6 +292,7 @@ describe("disk recovery through the private node cleanup transport", () => {
       const active = await seedActivePlacement(placements, {
         environmentId,
         ownerEpoch: attached.ownerEpoch,
+        executionMode: "remote-exec",
       });
       assert(active.state === "active" && bootstrapping.leaseId);
       const resourceReceipt: WorkerResourceReceipt = {
@@ -341,16 +341,12 @@ describe("disk recovery through the private node cleanup transport", () => {
         listEnvironments: store.list,
         getTransport: () => wire.transport,
         workspaceTransfer: transfer,
-        launchNodeWorker: createNodeWorkerLaunchAdapter({ getTransport: () => wire.transport })
-          .launch,
-        validateWorkerTurn: (claim) => placements.validateTurnClaim(claim),
       });
       const service = support.createService(support.createProvider(), {
         nodeTunnelManager: tunnels,
       });
       const prohibited = ["destroy", "reclaim", "startTunnel", "createWithRequest"] as const;
       const prohibitedCalls = prohibited.map((method) => vi.spyOn(service, method));
-      // Observe real database effects without supplying their decisions or results.
       const accept = placements.acceptWorkspaceResult.bind(placements);
       vi.spyOn(placements, "acceptWorkspaceResult").mockImplementation(async (...args) => {
         await accept(...args);
@@ -370,8 +366,6 @@ describe("disk recovery through the private node cleanup transport", () => {
           loadSessionRuntime: loadWorkerPlacementSessionRuntimeModule,
           getConfig: () => support.testState.config,
         }),
-        // No publication is configured. These observers establish whether recovery
-        // reaches the production publication boundary, not remote GitHub success.
         prepareAcceptedWorkspacePublication: async () => {
           events.push("prepare-publication");
         },
@@ -384,8 +378,6 @@ describe("disk recovery through the private node cleanup transport", () => {
       await placements.handoffWorkspaceResultRecovery(claim);
       const pending = await placements.listPendingWorkspaceResultsAsync();
       if (condition === "other-session") {
-        // A nearest-neighbor durable fault, not a legal reattachment (which advances
-        // the epoch): change only the session through the existing fixture writer.
         writePlacementEnvironmentFixture(database, {
           ...store.get(environmentId)!,
           attachedSessionIds: ["session-2"],
@@ -531,8 +523,6 @@ describe("disk recovery through the private node cleanup transport", () => {
         await foreground.catch(() => undefined);
         await recovery;
         await receipts.close();
-        // Close the service while its exact endpoint still exists. Test teardown
-        // may repeat retained native cleanup; it is outside the recovery evidence.
         await service.stop();
         support.testState.service = undefined;
       }

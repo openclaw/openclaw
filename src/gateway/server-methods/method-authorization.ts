@@ -4,6 +4,10 @@ import {
   missingScopeErrorShape,
   type ErrorShape,
 } from "../../../packages/gateway-protocol/src/index.js";
+import {
+  gatewayStartupUnavailableDetails,
+  GATEWAY_STARTUP_RETRY_AFTER_MS,
+} from "../../../packages/gateway-protocol/src/startup-unavailable.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import {
@@ -40,7 +44,14 @@ import { isDirectCronOwnerClient, isHumanCronMutation } from "./cron-human-owner
 import { resolveAuthenticatedPersonalGatewayProfileId } from "./gateway-personal-caller.js";
 import type { GatewayRequestContext, GatewayRequestOptions } from "./shared-types.js";
 
-/** Resolve the grant's dispatch ceiling without rechecking source or role liveness. */
+export function gatewayStartupUnavailableError(method: string): ErrorShape {
+  return errorShape(ErrorCodes.UNAVAILABLE, `${method} unavailable during gateway startup`, {
+    retryable: true,
+    retryAfterMs: GATEWAY_STARTUP_RETRY_AFTER_MS,
+    details: { ...gatewayStartupUnavailableDetails(), method },
+  });
+}
+
 function authorizeGatewayMethodScopes(
   method: string,
   scopes: readonly string[],
@@ -104,8 +115,6 @@ export function authorizeGatewayMethod(
         : errorShape(ErrorCodes.FORBIDDEN, "publication transport method denied"),
     };
   }
-  // Pre-connect and health requests are allowed through; role/scope checks require the
-  // authenticated connect metadata established by the gateway handshake.
   if (!client?.connect || method === "health") {
     return { error: null };
   }
@@ -139,8 +148,6 @@ export function authorizeGatewayMethod(
     }
   }
   if (method === "device.scopes.requestUpgrade" || method === "device.scopes.waitUpgrade") {
-    // Scope recovery must remain reachable from a paired operator whose grant is empty;
-    // the handlers bind both calls to the connection's exact device identity.
     return { error: null };
   }
   const participationApproval = authorizeParticipationExecApprovalMethod({
@@ -148,6 +155,7 @@ export function authorizeGatewayMethod(
     params,
     client,
     manager: context.execApprovalManager,
+    pluginManager: context.pluginApprovalManager,
   });
   if (participationApproval !== undefined) {
     return {
@@ -158,6 +166,9 @@ export function authorizeGatewayMethod(
             "Only the session creator or an administrator may review this participation approval.",
           ),
     };
+  }
+  if (context.unavailableGatewayMethods?.size && !methodRegistry.getHandler(method)) {
+    return { error: gatewayStartupUnavailableError(method) };
   }
   if (scopes.includes(ADMIN_SCOPE)) {
     return { error: null };
@@ -184,12 +195,9 @@ export function authorizeGatewayMethod(
     ) {
       return { error: null, participationRequired: true };
     }
-    // Handlers recheck the stored human owner at the mutation commit boundary.
     if (isHumanCronMutation(method) && isDirectCronOwnerClient(client)) {
       return { error: null };
     }
-    // A configured channel owner's automation management runs without operator.admin; its
-    // one-use grant, bound to this method and run, is the admitted authority instead.
     const runtimeIdentity = client.internal?.agentRuntimeIdentity;
     if (
       runtimeIdentity?.cronManagementGrant &&
@@ -197,8 +205,6 @@ export function authorizeGatewayMethod(
     ) {
       return { error: null };
     }
-    // Only an authenticated agent runtime supplies the conversation/account boundary
-    // enforced by the cron handlers. Other global scheduler mutations remain admin-only.
     const cronScope = runtimeIdentity && resolveAgentRuntimeCronScope(method);
     if (cronScope && operatorScopeSatisfied(cronScope, scopes)) {
       return { error: null };

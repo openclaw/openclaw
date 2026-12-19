@@ -35,6 +35,7 @@ import {
 } from "./view-helpers.tsx";
 import { liveInputValue } from "./view-input-value.ts";
 import { LabelChoices } from "./view-label-choices.tsx";
+import { SessionDirectoryError } from "./view-sessions-scope.tsx";
 
 const workboardCardModalTitleId = "workboard-card-modal-title";
 const workboardCardModalDescriptionId = "workboard-card-modal-description";
@@ -46,8 +47,6 @@ function draftFingerprint(state: WorkboardUiState): string {
   return JSON.stringify({ ...payload, title: payload.title.trim(), notes: payload.notes.trim() });
 }
 
-// Keep keystrokes in the form's presentation scope while updating the draft owner
-// synchronously for dismissal and submission.
 function syncDraftTextInput(
   state: WorkboardUiState,
   input: HTMLInputElement | HTMLTextAreaElement,
@@ -193,6 +192,9 @@ function CardModalContent(props: WorkboardProps) {
       resolution?.status === "resolved" ? [resolution.session] : (resolution?.candidates ?? []);
     const rows = new Map(roster());
     const normalizeKey = workboardHost().sessions.normalizeKey;
+    for (const session of props.draftSessions ?? []) {
+      rows.set(normalizeKey(session.key), session);
+    }
     for (const session of candidates) {
       rows.set(normalizeKey(session.key), session);
     }
@@ -236,8 +238,6 @@ function CardModalContent(props: WorkboardProps) {
     state().draftSaving ||
     draftCommentBusy();
   const draftWriteBusy = () => state().dispatching || draftFieldsBusy();
-  // Save completion resets this shared draft. Lock every edit and dismissal path
-  // only for that write so stale drafts can still use Cancel to recover readiness.
   const draftDismissalBusy = () => state().draftSaving;
   const dismissDraft = () => {
     if (draftDismissalBusy()) {
@@ -400,6 +400,11 @@ function CardModalContent(props: WorkboardProps) {
                     disabled: draftFieldsBusy(),
                   }}
                   class="workboard-session-select"
+                />
+                <SessionDirectoryError
+                  error={props.directoryError}
+                  disabled={draftFieldsBusy() || !props.client}
+                  onRetry={props.onRetryDirectory}
                 />
               </div>
               <DraftChoices<WorkboardPriority>

@@ -31,10 +31,7 @@ type CiCheckFamilyScope = {
   types: boolean;
 };
 
-/** Returns whether changed paths can drift generated protocol models; CI and check:changed share it. */
 export function hasProtocolGenerationInput(paths: string[]) {
-  // Protocol generation also reads source text instead of importing it. Keep
-  // the package scanner, method descriptors, and existing event owner edges.
   return (
     paths.some((file) => PROTOCOL_OUTPUT_PATH_RE.test(file)) ||
     paths.some(
@@ -46,7 +43,6 @@ export function hasProtocolGenerationInput(paths: string[]) {
   );
 }
 
-/** Selects check families after the caller admits a complete, narrow PR diff. */
 export function resolveCiCheckFamilyScope(changedPaths: readonly string[]): CiCheckFamilyScope {
   const facts = changedPaths.map((path) => getChangedPathFacts(normalizeChangedPath(path)));
   const bunLauncher = changedPaths.some(
@@ -57,8 +53,6 @@ export function resolveCiCheckFamilyScope(changedPaths: readonly string[]): CiCh
       /^src\/plugins\/plugin-module-generation(?:\.|-)/u.test(file) ||
       file.startsWith("src/infra/sqlite-existing-database."),
   );
-  // Configuration and shared fixtures can change scanner inputs or arbitrary
-  // consumers; path ownership alone cannot establish their import closure.
   const full =
     facts.length === 0 ||
     changedPaths.some((path) => path !== path.trim() || path.startsWith("/")) ||
@@ -112,8 +106,6 @@ export function resolveCiCheckFamilyScope(changedPaths: readonly string[]): CiCh
 
   return {
     mode: "scoped",
-    // The required planner owns conflict markers and wall-clock deprecation checks on
-    // narrow PRs; the remaining guard row follows its scanned source inputs.
     checkTasks: CHECK_TASKS.filter(
       (task) =>
         (task === "guards" &&
@@ -122,8 +114,6 @@ export function resolveCiCheckFamilyScope(changedPaths: readonly string[]): CiCh
         (task === "bundled-channel-config-metadata" && lanes.bundledChannelConfigMetadata) ||
         (task === "dependencies" && code),
     ),
-    // PR protocol generation stays blocking; its bundled runtime tests use the
-    // same changed-owner Node plan as every other runtime family.
     fastTasks: [
       ...(protocolInput ? ["bundled-protocol"] : []),
       ...(bunLauncher ? ["bun-launcher"] : []),
@@ -140,7 +130,6 @@ export function resolveCiCheckFamilyScope(changedPaths: readonly string[]): CiCh
     kyselyGuardrails: paths.some(
       (path) => SOURCE_PATH_RE.test(path) && /\.(?:[cm]?ts|tsx)$/u.test(path),
     ),
-    // The changed-lint row also owns formatting for YAML, JSON5, and other data.
     lint: true,
     types,
   };

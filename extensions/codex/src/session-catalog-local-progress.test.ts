@@ -4,7 +4,6 @@ import { catalogFactory, catalogProvider } from "./session-catalog-resident.test
 import { commandRpcMocks, config, idleThread } from "./session-catalog.test-helpers.js";
 
 beforeAll(async () => {
-  // Keep module loading outside the local-page fake-timer measurement.
   await import("./session-catalog-node-continue.js");
 });
 

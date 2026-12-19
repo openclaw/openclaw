@@ -1,4 +1,3 @@
-// Thread-binding message tests cover user-visible names and lifecycle text.
 import { describe, expect, it } from "vitest";
 import {
   resolveThreadBindingFarewellText,

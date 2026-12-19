@@ -251,7 +251,6 @@ describe.skipIf(!connection)("PostgreSQL domain commit receipts", () => {
       ) {
         expect(received.message.result.command).toBe("COMMIT");
         dropped++;
-        // Consume the real bridge reply without delivering it to the synchronous caller.
         return undefined;
       }
       return received;

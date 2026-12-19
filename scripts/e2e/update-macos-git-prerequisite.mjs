@@ -1,4 +1,3 @@
-// On a Mac without Command Line Tools, run with a released npm tarball and the candidate tarball.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";

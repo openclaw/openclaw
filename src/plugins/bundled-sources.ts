@@ -22,7 +22,6 @@ export type BundledPluginSource = {
   requiresConfig?: boolean;
 };
 
-/** Use loader precedence, including explicit paths, when deciding which registry installs are dormant. */
 export function resolveSourceCheckoutBundledPluginIds(params: {
   config: OpenClawConfig;
   installRecords: Record<string, PluginInstallRecord>;
@@ -86,7 +85,6 @@ export function findBundledPluginSourceInMap(params: {
 
 export function resolveBundledPluginSources(params: {
   workspaceDir?: string;
-  /** Use an explicit env when bundled roots should resolve independently from process.env. */
   env?: NodeJS.ProcessEnv;
 }): Map<string, BundledPluginSource> {
   const snapshot = getGatewayPluginMetadataSnapshot();
@@ -137,7 +135,6 @@ export function resolveBundledPluginSources(params: {
   return bundled;
 }
 
-/** Projects bundled sources from the current generation's shared discovery facts. */
 export function getProcessBundledPluginSources(): ReadonlyMap<string, BundledPluginSource> {
   return resolveBundledPluginSources({});
 }
@@ -153,7 +150,6 @@ function pluginConfigSchemaHasRequiredFields(schema: unknown): boolean {
 export function findBundledPluginSource(params: {
   lookup: BundledPluginLookup;
   workspaceDir?: string;
-  /** Use an explicit env when bundled roots should resolve independently from process.env. */
   env?: NodeJS.ProcessEnv;
 }): BundledPluginSource | undefined {
   const bundled = resolveBundledPluginSources({

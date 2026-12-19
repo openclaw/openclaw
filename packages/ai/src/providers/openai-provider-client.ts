@@ -19,7 +19,6 @@ export function createOpenAIProviderClient(
   onResponse?: StreamOptions["onResponse"],
   fetchOptions?: ModelFetchOptions,
 ): OpenAI {
-  // Merge options headers last so they can override defaults
   if (optionsHeaders) {
     Object.assign(headers, optionsHeaders);
   }
@@ -42,7 +41,6 @@ export function createOpenAIProviderClient(
     dangerouslyAllowBrowser: true,
     defaultHeaders,
     maxRetries: 0,
-    // OpenAI supports custom fetch, so sentinels stay opaque until guarded egress.
     fetch: withOpenAIErrorResponseHook(
       buildGuardedModelFetch(model, undefined, fetchOptions),
       onResponse,

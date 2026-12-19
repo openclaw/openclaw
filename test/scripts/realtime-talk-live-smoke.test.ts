@@ -14,14 +14,15 @@ const browser = vi.hoisted(() => ({
 
 vi.mock("playwright", () => ({
   chromium: {
-    launch: async () => ({
+    executablePath: () => "/missing/managed/chromium",
+    launch: vi.fn(async () => ({
       close: browser.close,
       newPage: async () => ({ evaluate: browser.googleEvaluate, close: async () => {} }),
       newContext: async () => ({
         close: browser.contextClose,
         newPage: async () => ({ evaluate: browser.evaluate }),
       }),
-    }),
+    })),
   },
 }));
 
@@ -102,12 +103,22 @@ afterEach(() => {
   vi.useRealTimers();
   backend.onFirstAudio = () => {};
   process.argv = originalArgv;
-  // oxlint-disable-next-line no-warning-comments -- remove after the upstream Bun exitCode fix ships.
-  // TODO(bun): Bun does not currently clear a nonzero process.exitCode when assigned undefined.
   process.exitCode = originalExitCode ?? 0;
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it("launches the configured Chromium for realtime Talk without provider access", async () => {
+  vi.stubEnv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH", "/qa/chrome");
+  vi.stubEnv("OPENAI_API_KEY", "");
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  process.argv.push("--openai-only");
+  const { chromium } = await import("playwright");
+  const launch = vi.spyOn(chromium, "launch");
+  await import("../../scripts/dev/realtime-talk-live-smoke.ts");
+  expect(launch).toHaveBeenCalledWith(expect.objectContaining({ executablePath: "/qa/chrome" }));
+  expect(browser.close).toHaveBeenCalledOnce();
 });
 
 it("reports malformed Google Live frames from the serialized browser callback", async () => {
@@ -173,7 +184,6 @@ it.each<[string, string, number, boolean, boolean]>([
 
     const firstAudio = createDeferred();
     backend.onFirstAudio = () => firstAudio.resolve();
-    // Let imports reach streaming before advancing the pacing and close-observation timers.
     await runSmoke(firstAudio.promise, "sending backend audio");
     expect(output).toHaveBeenCalledWith(
       `openai-webrtc-browser: ${ok ? "ok" : "failed"}`,

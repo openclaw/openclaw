@@ -39,7 +39,6 @@ afterEach(() => {
   profileCatalogs.clear();
 });
 
-/** Gateway startup prepares profile authority again after database admission closes. */
 async function preparePersonalPublicationProfileCatalog() {
   const catalog = await prepareUserProfileCatalog();
   profileCatalogs.add(catalog);

@@ -1,8 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { explainToolAvailability } from "./tool-availability-explanation.js";
 
-// Agent (config-only) queries back Doctor; loading any of these modules fails the test.
-// (cli-backends itself is reachable through config validation, a policy-wide dependency.)
 const refuseLoad = vi.hoisted(() => (name: string) => () => {
   throw new Error(`agent query loaded ${name}`);
 });

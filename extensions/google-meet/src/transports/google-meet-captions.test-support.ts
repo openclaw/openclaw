@@ -107,7 +107,6 @@ export function createCaptionPage(initialRows: CaptionNode[], href = MEETING_URL
     advance: (milliseconds: number) => (now += milliseconds),
     settle() {
       expect(timers.size).toBeGreaterThan(0);
-      // Callbacks may schedule another timer; settle only the current snapshot.
       for (const [id, timer] of Array.from(timers)) {
         timers.delete(id);
         now += timer.delay;

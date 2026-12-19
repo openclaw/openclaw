@@ -122,9 +122,9 @@ suite.define(() => {
           });
           await expect.poll(() => statusText.textContent()).toBe("Preparing reply");
           await stop.click();
-          expect((await gateway.waitForRequest("chat.abort")).params).toMatchObject({
-            sessionKey,
-            runId,
+          expect((await gateway.waitForRequest("sessions.abort")).params).toEqual({
+            key: sessionKey,
+            userInitiated: true,
           });
         }
       });

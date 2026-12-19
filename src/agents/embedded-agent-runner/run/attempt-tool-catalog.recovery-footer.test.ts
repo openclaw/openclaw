@@ -1,4 +1,3 @@
-// An in-turn compaction points at the session tools even when Code Mode defers them to its catalog.
 import { expect, it, onTestFinished } from "vitest";
 import { toToolDefinitions } from "../../agent-tool-definition-adapter.js";
 import { resolveConversationCapabilityProfile } from "../../conversation-capability-profile.js";
@@ -63,7 +62,6 @@ it("renders the recovery footer when Code Mode defers the session tools", async 
     abortSignal: abort.signal,
     executeCodeModeTool: async () => ({ content: [], details: {} }),
   });
-  // Precondition: the session tools are callable only through the catalog.
   const visible = catalog.effectiveTools.map((tool) => tool.name);
   expect(visible).not.toContain("sessions_search");
   expect(surface.toolSearchCatalogRef?.current?.entries.map((entry) => entry.name)).toContain(
@@ -83,7 +81,6 @@ it("renders the recovery footer when Code Mode defers the session tools", async 
       timestamp: index * 2 + 1,
     });
   }
-  // The embedded attempt creates its session with the run plan's capability names.
   const { session } = await createTestSession({
     model,
     sessionManager,
@@ -96,7 +93,6 @@ it("renders the recovery footer when Code Mode defers the session tools", async 
   });
   expect(session.getActiveToolNames()).toEqual(visible);
 
-  // The request boundary's warm compaction: the next request plus the checkpoint instruction.
   const compacted = await session[agentSessionRunWarmCompaction](
     async () => createAssistant(model, checkpointText({ Goal: "Finish the latest prompt." })),
     { timeoutMs: 10_000 },

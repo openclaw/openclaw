@@ -26,7 +26,6 @@ const TERMINAL_PANEL_ELEMENT_NAME = defineTestTerminalPanelElement(createGhostty
 
 describe("OpenClawTerminalPanel reconnect", () => {
   beforeAll(async () => {
-    // Load the real responder before short RPC assertions begin on a cold worker.
     await import("@openclaw/libterminal/browser");
   });
 
@@ -266,7 +265,6 @@ describe("OpenClawTerminalPanel reconnect", () => {
       terminal.readOnly = readOnly;
     });
     createGhosttyTerminalMock.mockImplementation(async (options) => {
-      // The emulator emits bytes; the real startup-input owner admits or rejects them.
       terminal.terminal.paste.mockImplementation((text: string) => {
         options.onData?.(new TextEncoder().encode(text));
       });

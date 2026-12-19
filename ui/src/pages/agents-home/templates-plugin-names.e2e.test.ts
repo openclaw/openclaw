@@ -51,6 +51,7 @@ suite.define(() => {
           name,
           packageName: ref,
           latestVersion: version,
+          summary: "Organize tasks, track approvals, and send updates to your team.",
           imageUrl,
           official: false,
           categories: [],
@@ -67,6 +68,7 @@ suite.define(() => {
         origin: "clawhub",
         packageName: ref,
         selectedRelease: { version },
+        author: { handle: ref.split("/")[0]?.replace(/^@/u, ""), official: true },
         topics: [],
         configuration: [],
         mcpServers: [],
@@ -121,7 +123,7 @@ suite.define(() => {
     const plugins = detail.locator(".plugin-capabilities").filter({
       has: page.getByRole("heading", { name: "Plugins", exact: true }),
     });
-    const rows = plugins.locator("summary");
+    const rows = plugins.locator("button.settings-row");
     const titles = rows.locator(".settings-row__title");
     await rows.last().waitFor();
     await detail.getByRole("button", { name: "@steipete/goplaces" }).waitFor();
@@ -145,6 +147,9 @@ suite.define(() => {
     const boxes = await Promise.all([rows.first().boundingBox(), rows.last().boundingBox()]);
     await first.focus();
     await page.keyboard.press("Enter");
+    const preview = page.getByRole("dialog");
+    await preview.waitFor();
+    await capture(page, "plugin-preview-pending", preview);
     for (const { ref, version, label } of packages) {
       await gateway.resolveDeferred("plugins.catalog.get", pluginRelease(ref, version, label), {
         match: { version },
@@ -157,15 +162,12 @@ suite.define(() => {
         }),
       ).toHaveLength(1);
     }
+    await preview.getByText("Expedia Travel", { exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await preview.waitFor({ state: "hidden" });
     expect(
-      await firstRow.evaluate(
-        (node) =>
-          node.isConnected &&
-          node === document.activeElement &&
-          node.parentElement?.hasAttribute("open"),
-      ),
+      await firstRow.evaluate((node) => node.isConnected && node === document.activeElement),
     ).toBe(true);
-    await page.keyboard.press("Enter");
     expect(await Promise.all([rows.first().boundingBox(), rows.last().boundingBox()])).toEqual(
       boxes,
     );
@@ -243,7 +245,9 @@ suite.define(() => {
       pluginRelease(ref, "1.2.0", "Old release name"),
       { match: { version: "1.2.0" } },
     );
-    const rows = detail.locator(".plugin-capability__disclosure > summary");
+    const rows = detail
+      .locator(".plugin-capabilities .settings-row")
+      .filter({ has: page.locator(".template-plugin-name, .plugin-metadata__placeholder") });
     expect(await rows.first().locator(".skeleton").count()).toBe(1);
     expect(await rows.nth(1).locator(".template-plugin-name").textContent()).toBe(ref);
     await gateway.resolveDeferred(
@@ -269,12 +273,24 @@ suite.define(() => {
       unavailable.ref,
     ]);
     expect(await gateway.getRequests("plugins.catalog.get")).toHaveLength(3);
+    await rows.last().click();
+    const missing = page.getByRole("dialog", { name: "scout-tools" });
+    await missing.getByText("No description available for this plugin.").waitFor();
+    expect(await missing.getByRole("link", { name: "View plugin" }).getAttribute("href")).toBe(
+      "https://clawhub.ai/maker/plugins/scout-tools",
+    );
+    await capture(page, "plugin-preview-missing", missing);
+    await missing.getByRole("button", { name: "Close" }).click();
+    await rows.first().click();
+    const dialog = page.getByRole("dialog", { name: "Workflow Toolkit" });
+    await dialog.getByRole("link", { name: "View plugin" }).waitFor();
+    await capture(page, "plugin-preview-mobile", dialog);
   });
 
   it.each(["installed", "catalog", "other installed release", "unavailable artwork"])(
     "shows %s plugin branding without registry labels or matching the wrong installed version",
     async (source) => {
-      const { page, gateway } = await fixture();
+      const { page, gateway } = await fixture({ width: 1280, height: 850 });
       const exactInstall = source === "installed" || source === "unavailable artwork";
       await gateway.setMethodResponse("plugins.list", {
         plugins:
@@ -327,7 +343,7 @@ suite.define(() => {
         expect(await artwork.count()).toBe(0);
         expect(
           await detail
-            .locator(".plugin-capability__disclosure")
+            .locator(".settings-row")
             .filter({ hasText: "Workflow Tools" })
             .locator(".plugin-capability__icon svg")
             .count(),
@@ -345,7 +361,6 @@ suite.define(() => {
         `dependency-provenance-${source}`,
         detail.getByRole("heading", { name: "Skills" }),
       );
-      // Skill rows carry the Skills navigation glyph, not the docs book.
       expect(
         await detail
           .locator(".plugin-capabilities")
@@ -361,6 +376,29 @@ suite.define(() => {
       );
       expect(await gateway.getRequests("plugins.catalog.get", { version: "1.2.0" })).toHaveLength(
         exactInstall ? 0 : 1,
+      );
+      const trigger = detail.getByText("Workflow Tools", { exact: true });
+      await trigger.click();
+      const dialog = page.getByRole("dialog", { name: "Workflow Tools" });
+      await dialog.waitFor({ timeout: 3000 });
+      const link = dialog.getByRole("link", { name: "View plugin" });
+      expect(await link.getAttribute("href")).toBe(
+        "https://clawhub.ai/openclaw/plugins/workflow-tools",
+      );
+      expect(await link.getAttribute("target")).toBe("_blank");
+      expect(await link.evaluate((el) => el.matches("openclaw-modal-actions .btn.primary"))).toBe(
+        true,
+      );
+      await dialog.getByRole("img", { name: "Official", exact: true }).waitFor({ timeout: 3000 });
+      expect(await dialog.textContent()).not.toContain("1.2.0");
+      await dialog
+        .getByText("Organize tasks, track approvals, and send updates to your team.")
+        .waitFor({ timeout: 3000 });
+      await capture(page, `plugin-preview-${source}`, dialog);
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+      expect(await trigger.evaluate((el) => el.closest("button") === document.activeElement)).toBe(
+        true,
       );
     },
   );

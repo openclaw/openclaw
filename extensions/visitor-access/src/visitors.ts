@@ -67,8 +67,6 @@ export class VisitorAccessService {
           grantIdSchema.safeParse(value.grantId).success ||
           (value.expiresAt !== null && value.expiresAt <= Date.now())
         ) {
-          // Startup publishes expired records as denied. The existing sweep
-          // reconciles authoritative provider/local writes, without retrying Stop.
           await this.publishGrant(value, false);
         }
       }
@@ -101,7 +99,6 @@ export class VisitorAccessService {
     return this.readAuthority(emails, undefined, githubAccountIds);
   }
 
-  /** An unavailable grant map must leave durable requests pending. */
   resume(
     emails: readonly string[],
     grantId: string,
@@ -110,7 +107,6 @@ export class VisitorAccessService {
     return this.readAuthority(emails, grantId, githubAccountIds);
   }
 
-  /** The first current grant among target keys, optionally with an exact grantId. */
   private findActiveGrant(keys: Iterable<string>, grantId?: string): LiveVisitorGrant | undefined {
     this.assertOpen();
     if (!this.ready) {
@@ -132,13 +128,11 @@ export class VisitorAccessService {
     return undefined;
   }
 
-  /** Plugin-internal onboarding API; see README "Onboarding record". */
   findActiveInvitation(grantId: string): ActiveVisitorInvitation | undefined {
     const state = this.findActiveGrant(this.grants.keys(), grantId);
     return state && { ...structuredClone(state.grant), grantId };
   }
 
-  /** Plugin-internal onboarding API; see README "Onboarding record". */
   compareAndSetOnboarding(params: VisitorOnboardingCompareAndSet) {
     return this.serialize(async (): Promise<VisitorOnboardingUpdate> => {
       const state = this.findActiveGrant(this.grants.keys(), params.grantId);
@@ -282,8 +276,6 @@ export class VisitorAccessService {
     const key = visitorTargetKey(visitorGrantTarget(grant));
     const previous = this.grants.get(key);
     if (previous && previous.grant.grantId !== grant.grantId) {
-      // End the original grant before replacing its durable identity.
-      // A bounded, unconfirmed Stop never revives the original authority.
       await this.endGrant(previous, "Visitor access ended after replacement.");
     }
     await store.register(key, grant);
@@ -305,8 +297,6 @@ export class VisitorAccessService {
     this.scheduleExpiry();
   }
 
-  // One queue owns the policy read/modify/write and its corresponding durable record.
-  // Cloudflare has no cross-store transaction; keep records until revocation succeeds.
   private serialize<T>(operation: () => Promise<T>, assertCurrent?: () => void): Promise<T> {
     const result = this.pending.then(() => {
       this.assertOpen();
@@ -418,7 +408,6 @@ export class VisitorAccessService {
         createdAt: previous?.createdAt ?? now,
         expiresAt,
       };
-      // Observe before effects: a completed grant must still settle if authority closes afterward.
       const accountSeats = await this.policy.readAccountSeats(assertCurrent);
       let gatewayAccess = "";
       await this.policy.update(async (targets) => {
@@ -436,8 +425,6 @@ export class VisitorAccessService {
         const access = await this.readAccess(typeof target === "number" ? [target] : []);
         access.assertInvitable(target);
         gatewayAccess = access.describe(target);
-        // A lost provider response still needs cleanup, without granting access.
-        // Existing grants keep their deadline until the provider confirms renewal.
         if (!previous) {
           await this.registerGrant({ ...grant, expiresAt: now }, store);
         }
@@ -450,7 +437,6 @@ export class VisitorAccessService {
       const grantId = continuous ? grantIdSchema.parse(previous.grantId) : randomUUID();
       grant.grantId = grantId;
       if (!continuous) {
-        // Welcome setup belongs to one grant; a new invitation after an ended one starts over.
         grant.onboarding = { state: "pending", updatedAt: now };
       }
       await this.registerGrant(
@@ -672,7 +658,6 @@ export class VisitorAccessService {
         }
         for (const { key, value } of entries) {
           if (value.grantId === undefined && !expired.has(key) && keys.has(key)) {
-            // The existing provider read confirms this legacy grant before its identity is minted.
             await this.registerGrant({ ...value, grantId: randomUUID() }, store);
           }
           if (!keys.has(key) && !expired.has(key)) {

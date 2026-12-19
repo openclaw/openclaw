@@ -40,8 +40,6 @@ afterEach(() => {
   server = undefined;
 });
 
-// Serves the tunnel API the way the ingress listener does; the test names the
-// authenticated peer key in a header the real listener would take from QUIC.
 async function tunnelApi(claw: LinkedClaw) {
   const { service, log, effects } = serviceFor(claw.authority);
   server = http.createServer((req, res) => {
@@ -62,8 +60,6 @@ async function tunnelApi(claw: LinkedClaw) {
   return { call, service, log, effects };
 }
 
-// What an approving owner device E does in SAS step 7: certify N with D_E
-// (E is listed at the claw) and sign add_owner_device.
 async function sasApproval(claw: LinkedClaw) {
   const newDevice = await generateEd25519Signer();
   const newPeer = formatIrohEndpointKey(randomBytes(32)) as IrohEndpointKey;
@@ -343,7 +339,6 @@ describe("OpenClaw ID tunnel API", () => {
     }
   });
 
-  // Spec 6.1 step 7 ("admit first"): E admits N directly before sealing the hand-off.
   it("admits a SAS-approved owner device sent directly over the tunnel", async () => {
     const claw = await linkedClaw();
     const { call } = await tunnelApi(claw);
@@ -353,7 +348,6 @@ describe("OpenClaw ID tunnel API", () => {
       body: { status: "applied", seq: 2 },
     });
     expect((await claw.authority.admittedPeerKeys()).admitted).toContain(newPeer);
-    // N is now an owner device too and can read membership over its own tunnel.
     const view = await call(newPeer, "GET", "membership");
     expect(view.body.owner_devices).toEqual(
       expect.arrayContaining([
@@ -420,7 +414,6 @@ describe("OpenClaw ID tunnel API", () => {
     ]);
   });
 
-  // Spec 6.2: kit enrollment arrives by mailbox; certificates are not re-signed afterwards.
   it("accepts kit enrollment by mailbox and refuses a bare certificate over the tunnel", async () => {
     const claw = await linkedClaw();
     const { call } = await tunnelApi(claw);

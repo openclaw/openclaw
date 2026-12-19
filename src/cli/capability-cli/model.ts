@@ -247,7 +247,6 @@ export function registerModelCapabilityCommands(capability: Command): void {
             } = await import("../../agents/simple-completion-runtime.js");
             const callerResult = createDeferredCore<CapabilityEnvelope>();
             const trackOwner = captureAsyncWorkTracker();
-            // Command completion can precede response callbacks and cancellation drainage.
             void trackOwner(async () => {
               const { prepareLocalCapabilityAccountSecrets } =
                 await import("./local-account-secrets.js");
@@ -274,8 +273,6 @@ export function registerModelCapabilityCommands(capability: Command): void {
                         'The codex provider is served by the Codex app-server agent runtime, not the local simple-completion transport. Use an openai/<model> ref with provider/model agentRuntime.id: "codex", run through the gateway, or use /codex commands.',
                       );
                     }
-                    // Provider transcript transforms replace images with a placeholder for text-only
-                    // models, so a raw local run would answer without ever seeing the --file input.
                     if (imageFiles.length > 0 && !prepared.model.input.includes("image")) {
                       throw new Error(
                         `Model "${prepared.selection.provider}/${prepared.selection.modelId}" does not accept image input, so --file cannot be sent to it. Use an image-capable model, run openclaw infer image describe, or add --gateway to describe images for text-only models.`,
@@ -333,12 +330,10 @@ export function registerModelCapabilityCommands(capability: Command): void {
                       }
                     }
                     if (!text) {
-                      // Keep AI runtime imports out of command registration and help loading.
                       const {
                         hasOnlyAssistantReasoningContent,
                         isReasoningOnlyLengthAssistantTurn,
                       } = await import("@openclaw/ai/internal/shared");
-                      // Failed or aborted streams can keep partial reasoning; report those as provider failures.
                       const completedWithoutError =
                         (result.stopReason === "stop" || result.stopReason === "length") && !detail;
                       if (completedWithoutError && hasOnlyAssistantReasoningContent(result)) {
@@ -434,7 +429,6 @@ export function registerModelCapabilityCommands(capability: Command): void {
           const agentMeta = response.result?.meta?.agentMeta;
           const pinnedProfile = gatewayModel && splitTrailingAuthProfile(gatewayModel).profile;
           const modelAttempts = agentMeta?.fallbackAttempts ?? [];
-          // The trace starts with those same model failures. Keep their existing details.
           const accountAttempts = response.result?.meta?.executionTrace?.attempts?.slice(
             modelAttempts.length,
           );
@@ -475,8 +469,6 @@ export function registerModelCapabilityCommands(capability: Command): void {
               caps: [MODEL_RUN_OUTPUT, GATEWAY_CLIENT_CAPS.SESSION_SCOPED_EVENTS],
               signal,
               timeoutMs: 120_000,
-              // Provider/model overrides require trusted-operator scope. Use the backend
-              // shared-secret lane so local gateway smokes do not depend on paired CLI device scopes.
               clientName: modelOverride
                 ? GATEWAY_CLIENT_NAMES.GATEWAY_CLIENT
                 : GATEWAY_CLIENT_NAMES.CLI,
@@ -485,8 +477,6 @@ export function registerModelCapabilityCommands(capability: Command): void {
             }),
           );
         }
-        // A running Gateway owns the shared credentials, including OAuth refresh. A local
-        // run must not refresh them beside it, so it runs through that Gateway.
         const { runWithLocalStateOwner } = await import("../local-state-owner.js");
         return await runWithLocalStateOwner({
           method: "infer model run",
@@ -573,7 +563,6 @@ export function registerModelCapabilityCommands(capability: Command): void {
     .option("--method <id>", "Provider auth method id")
     .option("--agent <id>", "Agent id (default: configured default agent)")
     .action(async (opts, command) => {
-      // Same state owner as `models auth login`: a running Gateway performs the sign-in.
       const { runAuthModelCommand } = await import("../models-cli.js");
       await runAuthModelCommand(
         command,
@@ -594,7 +583,6 @@ export function registerModelCapabilityCommands(capability: Command): void {
     .action((opts, command) =>
       runCapabilityCommand(opts.json, undefined, async () => {
         const { runWithLocalStateOwner } = await import("../local-state-owner.js");
-        // Same state owner as `models auth logout`: refuse while a Gateway owns credentials.
         return await runWithLocalStateOwner({
           method: "models.auth",
           params: {},

@@ -5,7 +5,6 @@ import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import type { SessionMenuWork } from "./session-menu-solid.tsx";
 import type { SidebarMenusOwner } from "./sidebar-menus-types.ts";
 
-// Sidebar and Sessions page menus resolve the checkout path for local editor actions.
 export async function fetchSessionMenuWork(params: {
   client: Pick<GatewayBrowserClient, "request">;
   worktreeId?: string;
@@ -52,7 +51,6 @@ export function createSessionMenuWork(
     }
     const snapshot = context.gateway.snapshot;
     const client = snapshot.phase === "connected" ? snapshot.client : null;
-    // A replacement connection retires pending menu work before starting its successor.
     stopSessionMenuGateway = context.gateway.subscribe((next) => {
       if (next.phase === "connected" && next.client !== client) {
         loadSessionMenuWork(session);
@@ -67,7 +65,6 @@ export function createSessionMenuWork(
     }).then((work) => {
       if (
         version === sessionMenuWorkVersion &&
-        // A replacement provider wrapper may retain the same Gateway and client.
         host.sessionDataContext?.gateway === context.gateway &&
         context.gateway.snapshot.client === client
       ) {

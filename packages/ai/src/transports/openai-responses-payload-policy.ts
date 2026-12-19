@@ -1,17 +1,16 @@
 import { resolveModelServiceTierContextTokens } from "@openclaw/model-catalog-core/model-catalog-types";
-/**
- * OpenAI Responses payload policy.
- * Classifies endpoint capabilities and applies store, prompt-cache,
- * service-tier, and reasoning payload rules.
- */
 import {
   normalizeFastMode,
   normalizeOptionalLowercaseString,
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
 import { supportsOpenAIReasoningEffort } from "../providers/openai-reasoning-effort.js";
+import { readSerializedModelRequestProperty } from "./model-request-body.js";
 import { OPENAI_RESPONSES_APIS } from "./openai-responses-contracts.js";
-import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
+import {
+  resolveOfficialOpenAIResponsesApi,
+  supportsNativeOpenAIResponsesEndpoint,
+} from "./openai-responses-endpoint.js";
 
 type OpenAIResponsesPayloadModel = {
   api?: unknown;
@@ -79,6 +78,16 @@ export function isOpenAIResponsesApi(api: string | null | undefined): boolean {
   return api != null && OPENAI_RESPONSES_APIS.has(api);
 }
 
+function isPlatformResponsesApi(api: string | undefined): boolean {
+  return api === "openai-responses" || api === "openclaw-openai-responses-transport";
+}
+
+export function resolveOpenAIResponsesProfileCachePolicy(
+  model: Parameters<typeof resolveOfficialOpenAIResponsesApi>[0],
+) {
+  return isPlatformResponsesApi(resolveOfficialOpenAIResponsesApi(model));
+}
+
 export function readCompatPayloadBoolean(
   compat: unknown,
   key:
@@ -100,6 +109,7 @@ function resolveOpenAIResponsesPayloadCapabilities(model: OpenAIResponsesPayload
   const provider = normalizeOptionalLowercaseString(model.provider);
   const api = normalizeOptionalLowercaseString(model.api);
   const isOpenAIProvider = provider === "openai";
+  const platformResponses = isPlatformResponsesApi(api);
   const endpointClass = resolveOpenAIResponsesEndpointClass(model.baseUrl);
   const isResponsesApi = isOpenAIResponsesApi(api);
   const usesConfiguredBaseUrl = endpointClass !== "default";
@@ -108,14 +118,11 @@ function resolveOpenAIResponsesPayloadCapabilities(model: OpenAIResponsesPayload
     endpointClass === "openai" ||
     endpointClass === "azure-openai";
   const usesKnownNativeOpenAIRoute =
-    endpointClass === "default" ? provider === "openai" : usesKnownNativeOpenAIEndpoint;
+    endpointClass === "default" ? isOpenAIProvider : usesKnownNativeOpenAIEndpoint;
   const usesExplicitProxyLikeEndpoint = usesConfiguredBaseUrl && !usesKnownNativeOpenAIEndpoint;
-  // Only native OpenAI and xAI's main route have verified instructions support.
-  // Azure remains distinct from native OpenAI for this capability; other routes
-  // require compat.supportsInstructions to opt in after contract verification.
   const usesVerifiedNativeOpenAIRoute =
     endpointClass === "default"
-      ? provider === "openai"
+      ? isOpenAIProvider
       : endpointClass === "openai-public" || endpointClass === "openai";
   const usesVerifiedInstructionsEndpoint =
     usesVerifiedNativeOpenAIRoute || endpointClass === "xai-native";
@@ -128,10 +135,8 @@ function resolveOpenAIResponsesPayloadCapabilities(model: OpenAIResponsesPayload
         : isResponsesApi && usesExplicitProxyLikeEndpoint;
   const supportsResponsesStoreField =
     readCompatPayloadBoolean(model.compat, "supportsStore") !== false && isResponsesApi;
-  // Explicit model capability enables stored HTTP continuation on compatible routes.
-  // Azure and ChatGPT transport contracts stay excluded by API/provider identity.
   const explicitContinuationOptIn =
-    (api === "openai-responses" || api === "openclaw-openai-responses-transport") &&
+    platformResponses &&
     supportsResponsesStoreField &&
     provider !== "azure-openai" &&
     provider !== "azure-openai-responses" &&
@@ -139,8 +144,7 @@ function resolveOpenAIResponsesPayloadCapabilities(model: OpenAIResponsesPayload
 
   return {
     allowsOpenAIServiceTier:
-      (provider === "openai" &&
-        (api === "openai-responses" || api === "openclaw-openai-responses-transport")) ||
+      (isOpenAIProvider && platformResponses) ||
       (isOpenAIProvider &&
         (api === "openai-chatgpt-responses" ||
           api === "openclaw-openai-chatgpt-responses-transport") &&
@@ -153,14 +157,17 @@ function resolveOpenAIResponsesPayloadCapabilities(model: OpenAIResponsesPayload
       OPENAI_RESPONSES_PROVIDERS.has(provider) &&
       usesKnownNativeOpenAIEndpoint,
     explicitContinuationOptIn,
+    isResponsesApi,
     shouldStripResponsesPromptCache,
     supportsResponsesStoreField,
     usesKnownNativeOpenAIRoute,
+    usesVerifiedNativeOpenAIRoute,
     usesVerifiedInstructionsEndpoint,
   };
 }
 
 export type OpenAIServiceTier = "auto" | "default" | "flex" | "priority" | "ultrafast";
+export type OpenAIWireServiceTier = OpenAIServiceTier | "fast";
 
 export function normalizeOpenAIServiceTier(value: unknown): OpenAIServiceTier | undefined {
   const normalized = normalizeOptionalLowercaseString(value);
@@ -171,6 +178,40 @@ export function normalizeOpenAIServiceTier(value: unknown): OpenAIServiceTier | 
     normalized === "ultrafast"
     ? normalized
     : undefined;
+}
+
+export function normalizeOpenAIWireServiceTier(value: unknown): OpenAIWireServiceTier | undefined {
+  return value === "fast" ? value : normalizeOpenAIServiceTier(value);
+}
+
+export function readOpenAIRequestServiceTier(body: string | Uint8Array): string | undefined {
+  const json = typeof body === "string" ? body : new TextDecoder().decode(body);
+  const tier = readSerializedModelRequestProperty(json, "service_tier");
+  return typeof tier === "string" ? tier : undefined;
+}
+
+export function resolveOpenAIRequestTierForPricing(
+  value: unknown,
+  model: { provider: string; api: string; baseUrl?: string },
+  baseUrl = model.baseUrl,
+): OpenAIWireServiceTier | undefined {
+  const tier = normalizeOpenAIWireServiceTier(value);
+  if (tier !== "fast") {
+    return tier;
+  }
+  return resolveOpenAIResponsesNativePricing(model, baseUrl) ? tier : undefined;
+}
+
+export function resolveOpenAIResponsesNativePricing(
+  model: { provider: string; api: string; baseUrl?: string },
+  baseUrl = model.baseUrl,
+): boolean {
+  const capabilities = resolveOpenAIResponsesPayloadCapabilities({ ...model, baseUrl });
+  if (capabilities.usesVerifiedNativeOpenAIRoute) {
+    return true;
+  }
+  const url = URL.parse(baseUrl?.trim() ?? "");
+  return url?.protocol === "https:" && url.hostname.endsWith(".api.openai.com");
 }
 
 function resolveOpenAIRequestedServiceTier(
@@ -184,7 +225,6 @@ function resolveOpenAIRequestedServiceTier(
   const fastMode = normalizeFastMode(
     typeof rawFastMode === "function" ? rawFastMode() : rawFastMode,
   );
-  // Authored tiers remain operator-owned; model restrictions apply to speed overrides.
   return fastMode === undefined || fastMode === "auto"
     ? explicitTier
     : fastMode === "ultrafast" && (!serviceTiers || serviceTiers.includes("ultrafast"))
@@ -196,7 +236,6 @@ function resolveOpenAIRequestedServiceTier(
           : undefined;
 }
 
-/** The service tier a request asks for on this route, before model tier restrictions apply. */
 export function resolveOpenAIResponsesRequestServiceTier(
   model: OpenAIResponsesPayloadModel,
   extraParams?: Record<string, unknown>,
@@ -206,7 +245,6 @@ export function resolveOpenAIResponsesRequestServiceTier(
     : undefined;
 }
 
-/** Resolve the same speed-override-before-default-tier precedence used at request egress. */
 export function resolveOpenAIResponsesRequestContextTokens(
   model: OpenAIResponsesPayloadModel,
   extraParams?: Record<string, unknown>,
@@ -230,15 +268,12 @@ function stripDisabledOpenAIReasoningPayload(payloadObj: Record<string, unknown>
     return;
   }
 
-  // Some Responses models and OpenAI-compatible proxies reject
-  // `reasoning.effort: "none"`. Treat unsupported disabled effort as omitted.
   const reasoningObj = reasoning as Record<string, unknown>;
   if (reasoningObj.effort === "none") {
     delete payloadObj.reasoning;
   }
 }
 
-/** Strip returned-item metadata rejected by strict Responses-compatible endpoints. */
 function stripInputItemStatuses(input: unknown): void {
   if (!Array.isArray(input)) {
     return;
@@ -246,14 +281,12 @@ function stripInputItemStatuses(input: unknown): void {
   for (let index = 0; index < input.length; index++) {
     const item = input[index];
     if (item && typeof item === "object" && !Array.isArray(item) && "status" in item) {
-      // Converted history can be shared; strip metadata on the request's own item.
       const { status: _, ...rest } = item;
       input[index] = rest;
     }
   }
 }
 
-/** Resolve payload mutation policy for one OpenAI Responses-style model endpoint. */
 export function resolveOpenAIResponsesPayloadPolicy(
   model: OpenAIResponsesPayloadModel,
   options: {
@@ -263,9 +296,6 @@ export function resolveOpenAIResponsesPayloadPolicy(
 ): OpenAIResponsesPayloadPolicy {
   const capabilities = resolveOpenAIResponsesPayloadCapabilities(model);
   const storeMode = options.storeMode ?? "provider-policy";
-  // Public policy callers retain a strict no-store choice through disable.
-  // Transport defaults stay stateless unless the model explicitly opts in.
-  // Native provider wrappers enable storage separately through provider-policy.
   const explicitStore =
     storeMode === "preserve"
       ? undefined
@@ -277,24 +307,16 @@ export function resolveOpenAIResponsesPayloadPolicy(
         : capabilities.allowsResponsesStore || capabilities.explicitContinuationOptIn
           ? true
           : undefined;
-  const isResponsesApi = isOpenAIResponsesApi(normalizeOptionalLowercaseString(model.api));
+  const { isResponsesApi } = capabilities;
   const shouldStripDisabledReasoningPayload =
     isResponsesApi &&
-    // Custom endpoints need an explicit capability; model-name hints describe native routes.
     !supportsOpenAIReasoningEffort(
       capabilities.usesKnownNativeOpenAIRoute
         ? model
         : { compat: model.compat, thinkingLevelMap: model.thinkingLevelMap },
       "none",
     );
-  // Strict OpenAI-compatible Responses endpoints reject output-only fields
-  // such as `status` on replayed input items. Strip them for non-native routes.
   const shouldStripInputStatus = isResponsesApi && !capabilities.usesKnownNativeOpenAIRoute;
-  // Verified native OpenAI/xAI routes default instructions on; compat overrides.
-  // Other endpoints could silently drop this field and the system prompt.
-  // Stored-continuation support does not prove instructions support.
-  // The catalog row is shared with subscription runtimes; the cache workaround
-  // applies only to native API-key turns, not to ChatGPT.
   const instructionsCompat = readCompatPayloadBoolean(model.compat, "supportsInstructions");
   const embedForNativeCache =
     readCompatPayloadBoolean(model.compat, "cachesInstructions") === false &&
@@ -308,7 +330,6 @@ export function resolveOpenAIResponsesPayloadPolicy(
 
   return {
     allowsServiceTier: capabilities.allowsOpenAIServiceTier,
-    // Managed proxies inherit their provider default; explicit none is a separate capability.
     defaultManagedReasoningEffort:
       capabilities.usesKnownNativeOpenAIRoute &&
       !shouldStripDisabledReasoningPayload &&
@@ -329,7 +350,6 @@ export function resolveOpenAIResponsesPayloadPolicy(
   };
 }
 
-/** Mutate a Responses request payload according to the resolved endpoint policy. */
 export function applyOpenAIResponsesPayloadPolicy(
   payloadObj: Record<string, unknown>,
   policy: OpenAIResponsesPayloadPolicy,

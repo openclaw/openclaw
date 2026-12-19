@@ -147,7 +147,6 @@ it.each(["restart", "stop", "interruption", "timeout"] as const)(
   },
 );
 
-// A reservation that expires while admission waits cancels the run as a timeout, and says so.
 it("names the timeout when a pending chat reservation expires before admission", async () => {
   const cfg: OpenClawConfig = { agents: mainAgents() };
   const params = await prepareLocalAdmission("pending-expiry", () => cfg);
@@ -196,7 +195,15 @@ it("names the timeout when a pending chat reservation expires before admission",
 it.each<[name: string, patch: OpenClawConfig, allowed: boolean]>([
   [
     "unrelated plugin settings",
-    { plugins: { entries: { "memory-core": { config: { dreaming: { enabled: true } } } } } },
+    {
+      plugins: {
+        entries: {
+          "memory-core": {
+            config: { memoryPolicy: { excludeSessions: { chatTypes: ["direct"] } } },
+          },
+        },
+      },
+    },
     true,
   ],
   [
@@ -215,7 +222,7 @@ it.each<[name: string, patch: OpenClawConfig, allowed: boolean]>([
     agents: mainAgents(),
     plugins: {
       entries: {
-        "memory-core": { config: { dreaming: { enabled: false } } },
+        "memory-core": { config: {} },
         codex: { enabled: true },
       },
     },

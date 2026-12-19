@@ -153,8 +153,6 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
     const coreCfg = cfg as CoreConfig;
     const account = resolveQaChannelAccount({ cfg: coreCfg, accountId });
     const baseUrl = account.baseUrl;
-    // These aliases shipped before QA adopted the shared message-action fields.
-    // Canonical fields win while direct API consumers retain compatibility.
     const readBoundMessage = async () => {
       const target = readQaMessageTarget(params, action);
       const { message } = await readQaBusMessage({
@@ -162,8 +160,6 @@ export const qaChannelMessageActions: ChannelMessageActionAdapter = {
         accountId: account.accountId,
         messageId: readStringParam(params, "messageId", { required: true }),
       });
-      // QA evidence must not validate a host target while the bus acts on a
-      // foreign immutable message owner.
       assertQaMessageMatchesTarget(message, target);
       if (message.deleted) {
         throw new Error(`qa-channel message was deleted: ${message.id}`);

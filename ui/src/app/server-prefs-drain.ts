@@ -32,8 +32,6 @@ import type { serverUiPrefsOutbox } from "./server-prefs.ts";
 import type { UiSettings } from "./settings-contract.ts";
 import { invalidateUserPreferences } from "./user-prefs-cache.ts";
 
-// Operation-only code: the synchronous preference owner retains its outbox and
-// all generation/authority facts, exposed live across every awaited boundary.
 export async function drainPendingPrefs(
   sync: typeof serverUiPrefsOutbox,
   writer: ServerUiPrefsWriter,
@@ -61,16 +59,12 @@ export async function drainPendingPrefs(
       if (!writer.state.connected) {
         return;
       }
-      // Profile-only preferences must never fall through to config.patch,
-      // including intent queued before this connection's identity was known.
       sync.cancelPendingKeys(sync.pendingScope, localOnlyKeys);
       sync.updateRetainedLocalKeys(sync.pendingScope, localOnlyKeys, true);
       sync.pushAfterCommit?.({ needsRefresh: false, retainedLocal: true });
       continue;
     }
     if (sync.pushProfileId && sync.pendingPrefs.theme === "custom") {
-      // Offline-queued custom theme reaching a profile connection: browser-local
-      // by contract, so retain it here instead of syncing it to the profile.
       sync.cancelPendingKeys(sync.pendingScope, ["theme"]);
       sync.updateRetainedLocalKeys(sync.pendingScope, ["theme"], true);
       continue;
@@ -90,7 +84,6 @@ export async function drainPendingPrefs(
       return;
     }
     if (useProfile && batch.background !== undefined && Object.keys(batch).length > 1) {
-      // Background CAS conflicts must not reject or strand unrelated intent.
       const { background: _background, ...otherPrefs } = batch;
       batch = otherPrefs;
     }
@@ -146,9 +139,6 @@ export async function drainPendingPrefs(
       expectedBackground = profile.background ?? null;
     }
     const navigationReceipt = batch.sidebarEntries !== undefined;
-    // Until this exact write is acknowledged, storage must retain the aggregate
-    // intent for unknown-ack reloads. Only locally composed successors may then
-    // observe its additions; remote adoption or an independent edit detaches it.
     let acknowledgedBase = batch.sidebarEntries;
     let composed = false;
     let reordered = false;
@@ -211,16 +201,12 @@ export async function drainPendingPrefs(
             )
           : await writer.runExternalMutation(
               (client) =>
-                // ui.prefs is a deliberately narrow hashless LWW surface enforced by
-                // hasHashlessPatchLwwStructure in the gateway. Serialization still
-                // matters: a pending whole-config save must commit before this merge.
                 client.request<ConfigPatchAck>("config.patch", {
                   raw: JSON.stringify({ ui: { prefs: batch } }),
                   note: "control-ui prefs sync",
                 }),
               {
                 waitForWritesResumed: true,
-                // The shared Settings draft adopts the receipt before its trailing save.
                 configWriteAck: (value) => value,
                 shouldRefresh: () => false,
                 canDispatch: () => {
@@ -246,7 +232,6 @@ export async function drainPendingPrefs(
         }
         sync.reconcilePersistedPendingPrefs();
         const dispatchedBatch = "batch" in result ? result.batch : batch;
-        // RPC sub-batches omit browser metadata; acknowledge the complete original intent.
         const acknowledgedBatch = Object.hasOwn(dispatchedBatch, "sidebarEntries")
           ? {
               ...dispatchedBatch,
@@ -281,7 +266,6 @@ export async function drainPendingPrefs(
             resolveProfileAppearancePrefs(gatewayScope, profileId) !== profileAtDispatch &&
             !prefValuesEqual(lastSeen.sidebarEntries, committedBatch.sidebarEntries)
           ) {
-            // Reconnect hydration can publish the pre-write pins while replay is in flight.
             invalidateUserPreferences(capturedClient);
             await refreshProfileAppearancePrefs({
               client: capturedClient,
@@ -308,8 +292,6 @@ export async function drainPendingPrefs(
           const confirmedNavigation: ServerUiPrefs = {};
           const latestNavigation: Partial<Pick<UiSettings, "sidebarEntries">> = {};
           if (navigationReceipt) {
-            // Shared lastSeen is already-confirmed profile-only navigation. Keep the
-            // local read cache aligned so a later reconcile cannot roll it backward.
             const confirmed = SYNCED_PREFS.sidebarEntries.extract(lastSeen.sidebarEntries);
             if (profilePrefs && confirmed !== undefined) {
               confirmedNavigation.sidebarEntries = confirmed;
@@ -319,8 +301,6 @@ export async function drainPendingPrefs(
               !prefValuesEqual(lastSeen.sidebarEntries, lastSeenAtDispatch.sidebarEntries) &&
               !prefValuesEqual(lastSeen.sidebarEntries, committedBatch.sidebarEntries);
             if (Object.hasOwn(publication, "sidebarEntries") && (!held || newer)) {
-              // Clearing an outbox may mean a sibling settled or the user cancelled,
-              // not permission for this older receipt to publish its committed value.
               delete publication.sidebarEntries;
               superseded = true;
               if (held && newer && confirmed !== undefined) {
@@ -339,7 +319,6 @@ export async function drainPendingPrefs(
           ) {
             sync.pendingPrefs.sidebarEntriesBase = acknowledgedBase!;
             sync.pendingPrefs.sidebarEntriesOrder = reordered || undefined;
-            // A remove/readd can equal the original pair but is still newer intent.
             delete acknowledgedBatch.sidebarEntries;
             clearSidebarEntriesMetadata(acknowledgedBatch);
           }
@@ -383,9 +362,6 @@ export async function drainPendingPrefs(
             afterCommit &&
             sync.lastReconciledScope === sync.pendingScope
           ) {
-            // The authoritative refresh published while pending intent still
-            // shadowed this batch. Re-evaluate that same snapshot after cleanup
-            // so a concurrent server value wins without another config.get.
             sync.lastReconciledConfigObject = null;
           }
           if (!superseded) {
@@ -403,8 +379,6 @@ export async function drainPendingPrefs(
           capturedClient &&
           profileId
         ) {
-          // An old selection must never rebase over a newer upload/None. Keep the
-          // newest local intent as a visible failure requiring explicit retry.
           const value =
             sync.pendingPrefs && Object.hasOwn(sync.pendingPrefs, "background")
               ? sync.pendingPrefs.background
@@ -441,7 +415,6 @@ export async function drainPendingPrefs(
           continue;
         }
         if (result.reason === "conflict") {
-          // Repeated contention waits for the next edit, explicit retry, or reconnect.
           sync.recordPreferenceWriteFailures(sync.pendingScope, dispatchedBatch, result.error);
           sync.publishPreferenceWrites();
           return;
@@ -471,8 +444,6 @@ export async function drainPendingPrefs(
           }
           const localPins = SYNCED_PREFS.sidebarEntries.extract(failed.sidebarEntries);
           if (result.reason === "rejected" && localPins && sync.batchIsCurrent(acknowledgedBatch)) {
-            // Preserve the choice in the existing profile mirror before retiring its
-            // unwritable outbox entry; other preferences must still be allowed to drain.
             sync.applyServerPrefsPatch({ sidebarEntries: localPins });
             sync.updateRetainedLocalKeys(sync.pendingScope, ["sidebarEntries"], true);
             showToast({ placement: "top-right", severity: "error", message: result.error });
@@ -493,9 +464,6 @@ export async function drainPendingPrefs(
         ) {
           return;
         }
-        // Definitive viewer-scope or validation rejections degrade to device-local state.
-        // LAST_SEEN still owns the authoritative server value per key, so identical
-        // refreshes and reloads preserve this local edit; only a server delta replaces it.
         sync.pendingPrefs = removePendingUiPrefsBatch(
           sync.pendingPrefs,
           acknowledgedBatch,

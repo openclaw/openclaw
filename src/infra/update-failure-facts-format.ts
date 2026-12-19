@@ -13,9 +13,8 @@ export type UpdateFailureFact = z.infer<typeof UpdateFailureFactSchema>;
 export type UpdateDestinationFailure = z.infer<typeof UpdateDestinationFailureSchema>;
 
 export const UPDATE_DESTINATION_RECOVERY =
-  "Use the destination's owning installation and service account, or correct the npm prefix mismatch before retrying: https://docs.openclaw.ai/install/update-troubleshooting#node-and-global-install-permissions. Do not overwrite another installation.";
+  "Use the destination's owning installation and service account, or correct the npm prefix mismatch before retrying: https://docs.openclaw.ai/cli/update/repair-and-recovery#node-and-global-install-permissions. Do not overwrite another installation.";
 
-/** Paths are normalized before recording; this projection also runs in the browser. */
 function formatUpdateDestinationFailure(fact: UpdateDestinationFailure): string {
   const paths = [
     ["prefix", fact.prefix],
@@ -32,7 +31,6 @@ function formatUpdateDestinationFailure(fact: UpdateDestinationFailure): string 
   ].join("; ");
 }
 
-/** Keep the first failing check visible when later recovery failures fill the summary. */
 export function selectUpdateFailureReportSteps<
   T extends { failureFacts?: readonly UpdateFailureFact[] },
 >(steps: readonly T[]): readonly T[] {
@@ -68,7 +66,16 @@ export function formatSharedInstallGatewayFailure(run: {
     .join(" ");
 }
 
-/** Render producer-redacted facts in both server and browser reports. */
+export function formatUpdateFailureCause(fact: UpdateFailureFact): string {
+  const subject = [fact.pluginId && `plugin ${fact.pluginId}`, fact.affectedKey, fact.location]
+    .filter(Boolean)
+    .join(", ");
+  const text = fact.destination ? formatUpdateDestinationFailure(fact.destination) : fact.message;
+  const errno = /^E[A-Z0-9]+$/u.test(fact.code) && !text?.includes(fact.code) ? fact.code : "";
+  const message = errno && text ? `${errno}: ${text}` : errno || text;
+  return `${subject && message ? `${subject}: ` : subject}${message ?? ""}${fact.leaseLoss ? `; ${formatStateLeaseLoss(fact.leaseLoss)}` : ""}`;
+}
+
 export function formatUpdateFailureFact(fact: UpdateFailureFact): string {
   const message = fact.destination
     ? formatUpdateDestinationFailure(fact.destination)
@@ -76,7 +83,6 @@ export function formatUpdateFailureFact(fact: UpdateFailureFact): string {
   return `Failing check ${fact.check} (${fact.code})${fact.location ? ` at ${fact.location}` : ""}${fact.pluginId ? `; plugin ${fact.pluginId}` : ""}${fact.affectedKey ? `; key ${fact.affectedKey}` : ""}${message ? `: ${message}` : ""}${fact.leaseLoss ? `; ${formatStateLeaseLoss(fact.leaseLoss)}` : ""}`;
 }
 
-/** Typed by the fields it reads: this browser-safe module must not import the run record. */
 export function formatRepairedUpdateRun(run: {
   runId: string;
   reason: string | null;

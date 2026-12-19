@@ -1,28 +1,3 @@
-/**
- * Branch-list owner proof on offline synthetic Team-shaped storage (never live state).
- * Seed: scripts/perf/team-shape-fixture.ts --state-dir .local/branches --sessions 10000
- * --runs 0 --cron 0 --approvals 0 --projects 0 --transcript-mib 1.
- * Run: node --expose-gc --import ./scripts/tsx.mjs
- * scripts/perf/session-branches-cache-measure.ts --root .local/branches --iterations 2048
- * --base-file <saved-session-accessor.sqlite-branches.ts> substitutes the cache owner.
- * Run alternating base/candidate timing passes, then separate --allocations passes.
- * Each cohort reads 32 sessions after a real unrelated session write; --steady omits
- * writes as a warm-cache control. CPU/allocation includes the identical write workload;
- * per-call latency excludes writes. Counts observe completed worker round trips.
- * Acceptance: identical response checksums, fewer branch-worker requests, lower main
- * thread CPU/allocation under churn, no material warm-cache regression. No Git is used.
- * --cold reads each selected session once without warming its branch summary; use
- * --cold-summary after worker-cold-fixture.ts for real archive restoration. Restore
- * a fresh synthetic fixture copy for each run. --offset chooses a disjoint cohort.
- * --base-list-file substitutes the branch-list owner. Run A/A then ABABA/BABAB,
- * at least five samples per arm; compare cold separately from --steady warm reads.
- * --profile-prefix writes CPU profiles, or heap profiles with --allocations, for
- * the main isolate and workers. Profile runs are separate from timing runs.
- * Cold acceptance: identical response checksums, one cold refusal per restoration
- * instead of two, lower total work, and no material warm-path regression.
- * --signal supplies an independent request signal for each accessor call, matching
- * RPC cancellation ownership without adding timer overhead to the owner timing.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
@@ -34,7 +9,7 @@ import { parseArgs } from "node:util";
 import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { GatewayBenchWorkerProfiler } from "../lib/gateway-bench-worker-profile.ts";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { registerPerfOwnerReplacement } from "../lib/perf-owner-replacement.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
@@ -146,7 +121,6 @@ const inspector = new Session();
 const profilePrefix = values["profile-prefix"] && path.resolve(values["profile-prefix"]);
 const profiler = profilePrefix ? new GatewayBenchWorkerProfiler(inspector) : undefined;
 const profileKind = values.allocations ? "heap" : "cpu";
-// Inspector worker requests do not keep a standalone benchmark's event loop alive.
 const profileLifetime = profilePrefix ? setInterval(() => undefined, 1_000) : undefined;
 try {
   for (const scope of cold ? [] : scopes) {
@@ -165,11 +139,7 @@ try {
     await profiler!.start(profileKind, profilePrefix, { samplingIntervalBytes: 4096 });
   }
   if (values.allocations) {
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startConnectedHeapSampling(inspector, 4096);
   } else if (profilePrefix) {
     await inspector.post("Profiler.enable");
     await inspector.post("Profiler.start");

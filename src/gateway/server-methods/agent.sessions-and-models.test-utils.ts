@@ -1,5 +1,4 @@
 import path from "node:path";
-// Imported by agent.test.ts to keep its mocked suite in one Vitest module graph.
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -39,6 +38,7 @@ import {
   registerPluginSubagentFollowupAdoptionCase,
   registerPluginSubagentRequesterLineageCase,
 } from "./agent.plugin-subagent-registration.test-utils.js";
+import { addressedSessionParams, sessionParams } from "./agent.session-fixtures.test-support.js";
 import {
   dailySessionResetConfig,
   mockClonedSessionStoreUpdate,
@@ -80,6 +80,7 @@ import {
   waitForAgentCommandCall,
   waitForAgentCommandCallAfter,
   invokeAgent,
+  mainAgentParams,
   describe0AfterEach0,
 } from "./agent.test-harness.js";
 import { getAgentTestStorePath } from "./agent.user-turn-recorder.test-support.js";
@@ -162,7 +163,6 @@ describe("gateway agent handler", () => {
           expectsCompletionMessage: true,
         });
         mockSpawnedChildSessionEntry(childSessionKey, root);
-        // Seed first, then fail the replacement at the row owner's worker boundary.
         const replacementWrite = mocks.registryWrite.mockClear().mockImplementationOnce(() => {
           throw new Error("task replacement failed");
         });
@@ -337,35 +337,25 @@ describe("gateway agent handler", () => {
         const baseClient = requireValue(backendGatewayClient(), "expected backend client");
 
         const response = await fixture.work.track(() =>
-          invokeAgent(
-            {
-              message: "deliver to me instead",
-              sessionKey: childSessionKey,
-              idempotencyKey: runId,
-            },
-            {
-              context,
-              reqId: runId,
-              client: {
-                connect: baseClient.connect,
-                internal: {
-                  ...baseClient.internal,
-                  agentRunTracking: "plugin_subagent",
-                  pluginSubagentRequester: followUpRequester,
-                  pluginRuntimeOwnerId: "memory-core",
-                },
+          invokeAgent(sessionParams("deliver to me instead", childSessionKey, runId), {
+            context,
+            reqId: runId,
+            client: {
+              connect: baseClient.connect,
+              internal: {
+                ...baseClient.internal,
+                agentRunTracking: "plugin_subagent",
+                pluginSubagentRequester: followUpRequester,
+                pluginRuntimeOwnerId: "memory-core",
               },
             },
-          ),
+          }),
         );
         expect(response.mock.calls[0]?.[0], JSON.stringify(response.mock.calls[0])).toBe(true);
         await racePromiseWithAbortSignal(fixture.cleanupCompleted, signal);
         expectRecordFields(context.dedupe.get(`agent:${runId}`)?.payload, { status: "ok" });
         expect(announce).toHaveBeenCalledTimes(1);
 
-        // An explicit requester is a delivery opt-in. Adopting the paused row here
-        // would drop that audience with nothing recording why, so the follow-up
-        // gets its own row and the paused run keeps its original requester.
         const originalRuns = listSubagentRunsForRequester(originalRequester);
         expect(originalRuns.map((entry) => entry.runId)).toEqual([previousRunId]);
         expectRecordFields(requireValue(originalRuns[0], "expected original paused owner"), {
@@ -391,7 +381,6 @@ describe("gateway agent handler", () => {
             terminalReply,
           }),
         );
-        // Keep the live owner read independent of post-cleanup payload compaction.
         const prepared = await readSubagentRunAnnounceResult(run, (id) => subagentRuns.get(id));
         expect(prepared.text).toBe(result);
         expect(prepared.isCurrent()).toBe(true);
@@ -415,11 +404,7 @@ describe("gateway agent handler", () => {
     const commandCallCount = mocks.agentCommand.mock.calls.length;
 
     await invokeAgent(
-      {
-        message: "background cli task",
-        sessionKey: "agent:main:main",
-        idempotencyKey: "gateway-agent-run-aborted",
-      },
+      sessionParams("background cli task", "agent:main:main", "gateway-agent-run-aborted"),
       { context, reqId: "gateway-agent-run-aborted" },
     );
     await waitForAgentCommandCallAfter(commandCallCount);
@@ -703,14 +688,10 @@ describe("gateway agent handler", () => {
       return Promise.reject(abortError);
     });
 
-    await invokeAgent(
-      {
-        message: "background cli task",
-        sessionKey: "agent:main:main",
-        idempotencyKey: runId,
-      },
-      { context, reqId: runId },
-    );
+    await invokeAgent(sessionParams("background cli task", "agent:main:main", runId), {
+      context,
+      reqId: runId,
+    });
 
     await waitForAssertion(() => {
       expectRecordFields(context.dedupe.get("agent:gateway-agent-run-abort-error")?.payload, {
@@ -735,14 +716,10 @@ describe("gateway agent handler", () => {
     const runId = "gateway-agent-run-plain-abort";
     mocks.agentCommand.mockRejectedValueOnce(abortError);
 
-    await invokeAgent(
-      {
-        message: "background cli task",
-        sessionKey: "agent:main:main",
-        idempotencyKey: runId,
-      },
-      { context, reqId: runId },
-    );
+    await invokeAgent(sessionParams("background cli task", "agent:main:main", runId), {
+      context,
+      reqId: runId,
+    });
 
     await waitForAssertion(() => {
       expectRecordFields(context.dedupe.get(`agent:${runId}`)?.payload, {
@@ -773,14 +750,10 @@ describe("gateway agent handler", () => {
       return Promise.reject(wrappedError);
     });
 
-    await invokeAgent(
-      {
-        message: "background cli task",
-        sessionKey: "agent:main:main",
-        idempotencyKey: runId,
-      },
-      { context, reqId: runId },
-    );
+    await invokeAgent(sessionParams("background cli task", "agent:main:main", runId), {
+      context,
+      reqId: runId,
+    });
 
     await waitForAssertion(() => {
       expectRecordFields(context.dedupe.get(`agent:${runId}`)?.payload, {
@@ -809,14 +782,10 @@ describe("gateway agent handler", () => {
       return Promise.reject(timeoutError);
     });
 
-    await invokeAgent(
-      {
-        message: "background cli task",
-        sessionKey: "agent:main:main",
-        idempotencyKey: runId,
-      },
-      { context, reqId: runId },
-    );
+    await invokeAgent(sessionParams("background cli task", "agent:main:main", runId), {
+      context,
+      reqId: runId,
+    });
 
     await waitForAssertion(() => {
       expectRecordFields(context.dedupe.get("agent:gateway-agent-run-timeout-error")?.payload, {
@@ -849,14 +818,10 @@ describe("gateway agent handler", () => {
       return Promise.reject(wrappedError);
     });
 
-    await invokeAgent(
-      {
-        message: "background cli task",
-        sessionKey: "agent:main:main",
-        idempotencyKey: runId,
-      },
-      { context, reqId: runId },
-    );
+    await invokeAgent(sessionParams("background cli task", "agent:main:main", runId), {
+      context,
+      reqId: runId,
+    });
 
     await waitForAssertion(() => {
       expectRecordFields(
@@ -882,11 +847,7 @@ describe("gateway agent handler", () => {
     const context = makeContext();
 
     await invokeAgent(
-      {
-        message: "background cli task",
-        sessionKey: "agent:main:main",
-        idempotencyKey: "gateway-agent-run-provider-timeout",
-      },
+      sessionParams("background cli task", "agent:main:main", "gateway-agent-run-provider-timeout"),
       { context, reqId: "gateway-agent-run-provider-timeout" },
     );
 
@@ -1192,22 +1153,14 @@ describe("gateway agent handler", () => {
       mockSuccessfulAgentCommand();
 
       const broadcastToConnIds = vi.fn();
-      await invokeAgent(
-        {
-          message: "daily rollover",
-          agentId: "main",
-          sessionKey: "agent:main:main",
-          idempotencyKey: "daily-rollover-agent-session",
+      await invokeAgent(mainAgentParams("daily rollover", "daily-rollover-agent-session"), {
+        reqId: "daily-rollover-agent-session",
+        context: {
+          ...makeContext(),
+          broadcastToConnIds,
+          getSessionEventSubscriberConnIds: () => new Set(["conn-1"]),
         },
-        {
-          reqId: "daily-rollover-agent-session",
-          context: {
-            ...makeContext(),
-            broadcastToConnIds,
-            getSessionEventSubscriberConnIds: () => new Set(["conn-1"]),
-          },
-        },
-      );
+      });
 
       const call = await waitForAgentCommandCall<{
         sessionId?: string;
@@ -1267,12 +1220,7 @@ describe("gateway agent handler", () => {
       mockSuccessfulAgentCommand();
 
       await invokeAgent(
-        {
-          message: "provider-owned daily boundary",
-          agentId: "main",
-          sessionKey: "agent:main:main",
-          idempotencyKey: "provider-owned-daily-boundary",
-        },
+        mainAgentParams("provider-owned daily boundary", "provider-owned-daily-boundary"),
         { reqId: "provider-owned-daily-boundary" },
       );
 
@@ -1310,12 +1258,7 @@ describe("gateway agent handler", () => {
       mockSuccessfulAgentCommand();
 
       await invokeAgent(
-        {
-          message: "model-locked daily boundary",
-          agentId: "main",
-          sessionKey: "agent:main:main",
-          idempotencyKey: "model-locked-daily-boundary",
-        },
+        mainAgentParams("model-locked daily boundary", "model-locked-daily-boundary"),
         { reqId: "model-locked-daily-boundary" },
       );
 
@@ -1359,15 +1302,9 @@ describe("gateway agent handler", () => {
       mockClonedSessionStoreUpdate();
       mockSuccessfulAgentCommand();
 
-      await invokeAgent(
-        {
-          message: "idle rollover",
-          agentId: "main",
-          sessionKey: "agent:main:main",
-          idempotencyKey: "idle-rollover-agent-session",
-        },
-        { reqId: "idle-rollover-agent-session" },
-      );
+      await invokeAgent(mainAgentParams("idle rollover", "idle-rollover-agent-session"), {
+        reqId: "idle-rollover-agent-session",
+      });
 
       const call = await waitForAgentCommandCall<{
         sessionId?: string;
@@ -1650,11 +1587,7 @@ describe("gateway agent handler", () => {
     mocks.loadSessionEntry.mockClear();
 
     await invokeAgent(
-      {
-        message: "bare global session",
-        sessionKey: "global",
-        idempotencyKey: "bare-global-default-agent-id",
-      },
+      sessionParams("bare global session", "global", "bare-global-default-agent-id"),
       { reqId: "bare-global-default-agent-id" },
     );
 
@@ -1679,11 +1612,7 @@ describe("gateway agent handler", () => {
     mockSuccessfulAgentCommand();
 
     await invokeAgent(
-      {
-        message: "global alias session",
-        sessionKey: "agent:work:main",
-        idempotencyKey: "alias-global-session-agent-id",
-      },
+      sessionParams("global alias session", "agent:work:main", "alias-global-session-agent-id"),
       { reqId: "alias-global-session-agent-id" },
     );
 
@@ -1719,11 +1648,7 @@ describe("gateway agent handler", () => {
 
     try {
       await invokeAgent(
-        {
-          message: "global alias session",
-          sessionKey: "agent:work:main",
-          idempotencyKey: "alias-global-tool-events",
-        },
+        sessionParams("global alias session", "agent:work:main", "alias-global-tool-events"),
         {
           reqId: "alias-global-tool-events",
           context,
@@ -1752,12 +1677,12 @@ describe("gateway agent handler", () => {
     mockSuccessfulAgentCommand();
 
     await invokeAgent(
-      {
-        message: "global main alias",
-        agentId: "work",
-        sessionKey: "main",
-        idempotencyKey: "selected-global-main-alias-agent-id",
-      },
+      addressedSessionParams(
+        "global main alias",
+        "work",
+        "main",
+        "selected-global-main-alias-agent-id",
+      ),
       { reqId: "selected-global-main-alias-agent-id" },
     );
 
@@ -1820,7 +1745,6 @@ describe("gateway agent handler", () => {
             label: "plugin:memory-core",
           });
         });
-        // Detached announcement must finish before withTestDir removes its database.
         await fixture.cleanupCompleted;
       });
     });
@@ -1841,11 +1765,7 @@ describe("gateway agent handler", () => {
             return pending;
           };
           const respond = await invokeAgent(
-            {
-              message: "native subagent child run",
-              sessionKey: childSessionKey,
-              idempotencyKey: runId,
-            },
+            sessionParams("native subagent child run", childSessionKey, runId),
             { reqId: runId, client: nativeSubagentClient(), context, flushDispatch: false },
           );
           expect(respond.mock.calls[0]?.slice(0, 3)).toEqual([
@@ -1853,7 +1773,6 @@ describe("gateway agent handler", () => {
             expect.objectContaining({ status: "accepted", runId }),
             undefined,
           ]);
-          // Join the accepted execution on real timers, including pre-dispatch failures.
           expect(execution, JSON.stringify(respond.mock.calls)).toBeDefined();
           await execution;
           expect(respond.mock.calls.at(-1)?.slice(0, 2)).toEqual([

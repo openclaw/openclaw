@@ -1,13 +1,14 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { runTasksWithConcurrency } from "openclaw/plugin-sdk/concurrency-runtime";
+import { createPermitPool, runTasksWithConcurrency } from "openclaw/plugin-sdk/concurrency-runtime";
 import { listActiveMemoryPublicArtifacts } from "openclaw/plugin-sdk/memory-host-core";
 import { pathExists } from "openclaw/plugin-sdk/security-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { OpenClawConfig } from "../api.js";
-import { listMemoryWikiPagePaths } from "./bounded-walk.js";
+import { listMemoryWikiPageFiles } from "./bounded-walk.js";
 import { filterMemoryWikiBridgeArtifacts, resolveMemoryWikiVaultAgentId } from "./bridge.js";
 import type { ResolvedMemoryWikiConfig } from "./config.js";
+import { FRONTMATTER_PATTERN } from "./frontmatter-source.js";
 import { parseWikiMarkdown } from "./markdown.js";
 import { probeObsidianCli } from "./obsidian.js";
 import { WIKI_PAGE_GROUPS, type WikiPageKind } from "./wiki-page-kinds.js";
@@ -59,41 +60,49 @@ function createEmptyVaultCounts() {
   return { pageCounts, sourceCounts };
 }
 
+const LARGE_WIKI_PAGE_BYTES = 512 * 1024;
+
 async function collectVaultCounts(vaultPath: string) {
+  const largeReads = createPermitPool(2);
   const { pageCounts, sourceCounts } = createEmptyVaultCounts();
   for (const { dir, kind } of WIKI_PAGE_GROUPS) {
     await runTasksWithConcurrency({
-      tasks: (await listMemoryWikiPagePaths(vaultPath, dir)).map((relativePath) => async () => {
-        const raw = await fs.readFile(path.join(vaultPath, relativePath), "utf8").catch(() => null);
-        if (raw === null) {
-          return;
-        }
-        let frontmatter: Record<string, unknown>;
-        try {
-          frontmatter = parseWikiMarkdown(raw).frontmatter;
-        } catch {
-          return;
-        }
-        pageCounts[kind] += 1;
-        if (kind !== "source") {
-          return;
-        }
-        const sourceType = normalizeOptionalString(frontmatter.sourceType);
-        if (sourceType === "memory-bridge-events") {
-          sourceCounts.bridgeEvents += 1;
-        } else if (sourceType === "memory-bridge") {
-          sourceCounts.bridge += 1;
-        } else if (
-          normalizeOptionalString(frontmatter.provenanceMode) === "unsafe-local" ||
-          sourceType === "memory-unsafe-local"
-        ) {
-          sourceCounts.unsafeLocal += 1;
-        } else if (!sourceType) {
-          sourceCounts.native += 1;
-        } else {
-          sourceCounts.other += 1;
-        }
-      }),
+      tasks: (await listMemoryWikiPageFiles(vaultPath, dir)).map(
+        ({ relativePath, size }) =>
+          async () => {
+            const release = size > LARGE_WIKI_PAGE_BYTES ? await largeReads.acquire() : null;
+            let frontmatter: Record<string, unknown>;
+            try {
+              const raw = await fs.readFile(path.join(vaultPath, relativePath), "utf8");
+              const markdown =
+                size > LARGE_WIKI_PAGE_BYTES ? (raw.match(FRONTMATTER_PATTERN)?.[0] ?? "") : raw;
+              frontmatter = parseWikiMarkdown(markdown).frontmatter;
+            } catch {
+              return;
+            } finally {
+              release?.();
+            }
+            pageCounts[kind] += 1;
+            if (kind !== "source") {
+              return;
+            }
+            const sourceType = normalizeOptionalString(frontmatter.sourceType);
+            if (sourceType === "memory-bridge-events") {
+              sourceCounts.bridgeEvents += 1;
+            } else if (sourceType === "memory-bridge") {
+              sourceCounts.bridge += 1;
+            } else if (
+              normalizeOptionalString(frontmatter.provenanceMode) === "unsafe-local" ||
+              sourceType === "memory-unsafe-local"
+            ) {
+              sourceCounts.unsafeLocal += 1;
+            } else if (!sourceType) {
+              sourceCounts.native += 1;
+            } else {
+              sourceCounts.other += 1;
+            }
+          },
+      ),
       limit: 16,
       errorMode: "stop",
       throwOnError: true,

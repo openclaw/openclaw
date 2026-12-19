@@ -17,7 +17,6 @@ import {
   workspaceSyncError,
 } from "./workspace-sync-helpers.js";
 
-/** Owns the private Git-history artifact for one SSH reconciliation. */
 export function createSshWorkspaceHistoryTransfer(params: {
   remoteWorkspaceDir: string;
   temporaryDirectory: string;

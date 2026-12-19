@@ -707,8 +707,6 @@ describe("createFeishuReplyDispatcher streaming behavior", () => {
     };
     const fallbackText = ["Pick a run", ...lines, `- ${label}: \`/open-run\``].join("\n\n");
     const finalText = "The run is ready.";
-    // Queue both logical payloads before automatic idle. A final may replace
-    // ordinary stream text, but it must not erase an earlier controls fallback.
     expect(dispatcher.sendBlockReply(payload)).toBe(true);
     expect(dispatcher.sendFinalReply({ text: finalText })).toBe(true);
     dispatcher.markComplete();

@@ -16,8 +16,6 @@ export function chunkMatrixStateJson(
   };
   let chunkStart = 0;
   let currentBytes = 0;
-  // Slice whole code points instead of allocating and concatenating one string
-  // per character. Crypto snapshots can contain millions of characters.
   for (let index = 0; index < value.length;) {
     const codePoint = value.codePointAt(index)!;
     const charBytes = codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4;
@@ -40,7 +38,6 @@ export async function readMatrixStateChunks<T>(
   keys: string[],
   kind: string,
 ): Promise<string[] | null> {
-  // Doctor supplies the published V1 store contract, where lookupMany is optional.
   const records = await store.lookupMany?.(keys);
   const chunks: string[] = [];
   for (let index = 0; index < keys.length; index += 1) {

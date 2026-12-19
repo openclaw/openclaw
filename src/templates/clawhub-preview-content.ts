@@ -121,7 +121,6 @@ export async function readClawHubCatalogPreview(input: {
   return undefined;
 }
 
-/** Detail excerpts list binary workspace files, such as images, without text. */
 export async function readClawHubCatalogExcerpt(
   input: Parameters<typeof readClawHubCatalogPreview>[0],
 ): Promise<ClawHubTemplateCatalogPreview | undefined> {

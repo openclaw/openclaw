@@ -189,7 +189,6 @@ it.each([
       await vi.advanceTimersByTimeAsync(0);
     }
 
-    // Observe the exporter itself: a service-manager stop can still be waiting on another drain.
     expect(exporterStop).toHaveBeenCalledOnce();
     expect(stopped).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(9_999);

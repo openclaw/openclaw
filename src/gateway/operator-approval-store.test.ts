@@ -1,4 +1,3 @@
-// Persistent operator approval store tests cover terminal CAS, expiry, replay, and recovery.
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -95,7 +94,6 @@ describe("operator approval store", () => {
     if (!suiteDatabaseOptions) {
       return;
     }
-    // Offline fixture writes must retire the prior owner's receipt-maintained view.
     await closeOpenClawStateDatabaseAsync();
     runOpenClawStateWriteTransaction((database) => {
       const stateDb = getNodeSqliteKysely<OperatorApprovalDatabase>(database.db);
@@ -244,7 +242,6 @@ describe("operator approval store", () => {
     const selection = { audienceSessionKey: "agent:main:target", nowMs: 2_000, databaseOptions };
     await listPendingOperatorApprovals(selection);
     using reads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
-    // Equal timestamps retain SQLite's UTF-8 binary ID order, including non-BMP IDs.
     for (const id of ["😀", "\uE000", "a"]) {
       await insertOperatorApproval({
         approval: approval(id, { audienceSessionKeys: [selection.audienceSessionKey] }),
@@ -309,7 +306,6 @@ describe("operator approval store", () => {
         nowMs: 2_000,
         databaseOptions,
       });
-      // A later decision must not overtake the list's corrupt-row repair.
       const denying = forceDenyOperatorApproval({
         id: "b-match",
         reason: "no-route",
@@ -348,8 +344,6 @@ describe("operator approval store", () => {
     const database = openOpenClawStateDatabase(databaseOptions);
     const writer = new DatabaseSync(database.path);
     using clock = vi.spyOn(Date, "now").mockReturnValue(createdAtMs);
-    // Run the real worker transaction locally so its clock is controlled; transport authority
-    // is covered separately by the worker integration tests.
     using _ = vi
       .spyOn(workerAdmission, "requestSqliteWorkerOperationAdmission")
       .mockImplementation(() => {});
@@ -358,7 +352,6 @@ describe("operator approval store", () => {
       .mockImplementation(() => {});
     const releaseWriter = vi.fn(() => {
       writer.exec("COMMIT");
-      // Retain the getter's exact-deadline boundary after the real lock wait.
       clock.mockReturnValue(expiresAtMs);
     });
     try {
@@ -827,8 +820,6 @@ describe("operator approval store", () => {
     });
     const database = openOpenClawStateDatabase(databaseOptions);
     const stateDb = getNodeSqliteKysely<OperatorApprovalDatabase>(database.db);
-    // Simulate external corruption that bypassed SQLite CHECK constraints; the
-    // decoder must independently reject these approval-granting tuples.
     database.db.exec("PRAGMA ignore_check_constraints = ON");
     executeSqliteQuerySync(
       database.db,

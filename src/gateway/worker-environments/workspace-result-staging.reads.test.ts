@@ -135,8 +135,6 @@ it.skipIf(process.platform === "win32")(
         },
       ]),
     );
-    // An already-admitted inventory can contain filesystem aliases. The final file
-    // lands in the next bounded Git read, after the aliased link's batch.
     await expect(
       materializeStagedWorkerWorkspace(repository, stagingRoot, {
         changedEntries,

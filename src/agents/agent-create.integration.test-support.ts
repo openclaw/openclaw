@@ -160,7 +160,6 @@ export function installWorkspacePreparationPause(
         if (!notify) {
           throw new Error("Bootstrap publication must retain its live authority callback");
         }
-        // Keep the real write/cleanup owner beside this fixture's mid-write pause.
         return withWorkerFsSafeNativeMode(command.nativeMode, () =>
           executeWorkspaceFilesystemOperation(
             command,

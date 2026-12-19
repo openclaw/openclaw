@@ -1,4 +1,3 @@
-// One mock/request owner shared by managed attachment storage and playback consumers.
 import http from "node:http";
 import path from "node:path";
 import { beforeEach, vi } from "vitest";

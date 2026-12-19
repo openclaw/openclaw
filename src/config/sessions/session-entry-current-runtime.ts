@@ -12,7 +12,6 @@ import { prepareSessionStoreCandidatesInWorker } from "./session-transcript-work
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 
-/** Read live effect facts from the memory owner selected at acquisition. */
 export function captureNativeSessionEntryCurrentRead(
   scope: SessionEntryReadScope,
 ): Exclude<CapturedSessionEntryCurrentRead, { kind: "file" }> {
@@ -32,7 +31,6 @@ export function captureNativeSessionEntryCurrentRead(
   };
 }
 
-/** Capture during the initial admitted read; later checks acquire only finite worker custody. */
 export function captureSessionEntryCurrentRead(
   scope: SessionEntryReadScope,
   owner: SessionEntryReadWorkerOwner,
@@ -59,7 +57,6 @@ export function captureSessionEntryCurrentRead(
   if (!captured) {
     throw new Error("Session currency source is unavailable");
   }
-  // Retain an observed refusal until a fresh worker read qualifies this captured source again.
   let sourceChanged = false;
   const assertLogicalSourceCurrent = () => {
     if (sourceChanged) {

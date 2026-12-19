@@ -12,7 +12,6 @@ import { readDatabase } from "./observations.mjs";
 const read = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 const write = (file, value) => fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
 
-// First conversion may attach forwarding metadata, but must not replace serving bytes.
 function packageDigest(root) {
   const hash = createHash("sha256");
   const visit = (relative) => {
@@ -108,7 +107,6 @@ export async function waitForUpdateActivation(stateDir, runId, settledFile) {
         try {
           write(settledFile, receipt);
         } catch (error) {
-          // Capturing diagnostics must not hide the original update outcome.
           console.error(`Could not capture terminal update receipt: ${String(error)}`);
         }
       }

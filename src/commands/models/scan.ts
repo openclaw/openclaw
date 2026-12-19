@@ -1,5 +1,5 @@
 import { cancel, type CANCEL_SYMBOL, multiselect as clackMultiselect } from "@clack/prompts";
-import { getEnvApiKey } from "@openclaw/ai/internal/runtime";
+import { getEnvApiKey } from "@openclaw/ai/internal/env-api-keys";
 import { parseStrictFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { styleSelectParams } from "../../../packages/terminal-core/src/prompt-select-styled-params.js";
 import { stylePromptTitle } from "../../../packages/terminal-core/src/prompt-style.js";
@@ -163,8 +163,6 @@ export async function modelsScanCommand(
           "Cannot apply metadata-only OpenRouter scan results. Configure OPENROUTER_API_KEY and rerun with checks before changing defaults.",
         );
       }
-      // Without a key, keep the command useful as catalog discovery only; writes
-      // stay blocked because metadata-only rows have not proven runtime support.
       probe = false;
     }
   }

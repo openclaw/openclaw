@@ -62,7 +62,6 @@ export async function createDirectPendingFinalCustody(
     assertPlatformSendAuthorized: () => assertSessionWriterDeliveryAuthorized(authority),
     release,
     onPlatformSendDispatch: async () => {
-      // One logical delivery retains custody across all of its physical posts.
       await (admission ??= (async () => {
         if (!completion) {
           return;
@@ -89,7 +88,6 @@ export function toCoreManagedDeliveryInfo(info: ChannelDeliveryInfo, payload: Re
       ? {}
       : { assistantMessageIndex: info.assistantMessageIndex }),
     ...(blockSource ? { blockSourceRange: blockSource.sourceRange } : {}),
-    // The waiting reply's card handoff belongs to the adapter contract, not to custody.
     ...(info.adoptProgressDraft ? { adoptProgressDraft: info.adoptProgressDraft } : {}),
   };
 }

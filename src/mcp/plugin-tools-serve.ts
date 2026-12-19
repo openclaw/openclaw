@@ -1,8 +1,3 @@
-/**
- * Standalone MCP server that exposes OpenClaw plugin-registered tools
- * (e.g. memory-lancedb's memory_recall, memory_store, memory_forget)
- * so ACP sessions running Claude Code can use them.
- */
 import { pathToFileURL } from "node:url";
 import type { Server } from "@modelcontextprotocol/server";
 import { resolveEffectiveToolPolicy } from "../agents/agent-tools.policy.js";
@@ -59,7 +54,6 @@ export async function acquirePluginToolsForMcp(params: {
         agentId: effective.agentId,
       }).map((step) =>
         Object.assign({}, step, {
-          // This bridge exposes only plugin tools, so core-tool entries are absent by design.
           suppressUnavailableCoreToolWarning: true,
         }),
       )
@@ -92,8 +86,6 @@ export function createPluginToolsMcpServer(params: {
 }
 
 export async function servePluginToolsMcp(): Promise<void> {
-  // MCP stdio requires stdout to stay protocol-only, including during plugin
-  // tool discovery before the transport is connected.
   routeLogsToStderr();
   const { selectStandaloneProcessDatabaseEngine } =
     await import("../commands/config-preflight-snapshot.js");

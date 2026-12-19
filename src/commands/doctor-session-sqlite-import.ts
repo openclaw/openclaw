@@ -46,11 +46,13 @@ export async function importLegacySessionRecords(
   {
     target,
     env,
+    assertCurrent,
     expectedIndexIdentity,
     recoveryInventory,
   }: {
     target: SessionStoreTarget;
     env: NodeJS.ProcessEnv;
+    assertCurrent?: () => void;
     expectedIndexIdentity?: MigrationArtifactIdentity;
     recoveryInventory?: ReturnType<typeof collectRecoveryInventory>;
   },
@@ -94,19 +96,20 @@ export async function importLegacySessionRecords(
       return;
     }
     for (let offset = 0; offset < records.length; offset += SESSION_IMPORT_BATCH_SIZE) {
+      assertCurrent?.();
       const batch = records.slice(offset, offset + SESSION_IMPORT_BATCH_SIZE);
-      // Reimported history may have been cold-archived since its first import. Restore those
-      // archives before verification reads them and before the batch reserves the exclusive
-      // writer (same offline-custody policy as canonical repair).
+      const assertSourceCurrent = () => {
+        assertCurrent?.();
+        assertRestoredIndexCurrent?.();
+      };
       await restoreColdSessionTranscriptsForImport({
         agentId: target.agentId,
-        ...(assertRestoredIndexCurrent ? { assertCurrent: assertRestoredIndexCurrent } : {}),
+        assertCurrent: assertSourceCurrent,
         env,
         sessionIds: batch.map((record) => record.entry.sessionId),
         storePath: target.sqlitePath ?? target.storePath,
       });
       const pending = batch.flatMap((record) => {
-        // Unreadable history cannot authorize replay of a current node's metadata or generation.
         record.preserveCurrentSession ||=
           recoveryHistoryUnverified || Boolean(assertRestoredIndexCurrent);
         try {
@@ -132,9 +135,7 @@ export async function importLegacySessionRecords(
       const imported = await importSqliteSessionRowsBatch(
         pending.map((entry, index) => ({
           ...entry.params,
-          ...(index === 0 && assertRestoredIndexCurrent
-            ? { beforePersistentApply: assertRestoredIndexCurrent }
-            : {}),
+          ...(index === 0 ? { beforePersistentApply: assertSourceCurrent } : {}),
         })),
       );
       for (const [index, result] of imported.entries()) {
@@ -204,8 +205,6 @@ function prepareRestoredSessionIndex(
       }
       const artifact = ref.move.artifact;
       if (!artifact) {
-        // Pre-artifact receipts identify paths, not the file now occupying them.
-        // A distinct surviving archive proves a new index; otherwise preserve current nodes.
         assertSafeSessionSqliteMigrationMove(ref.move, ref.target);
         if (statMigrationPath(ref.move.archivePath)) {
           const archiveIdentity = readMigrationArtifactIdentity(ref.move.archivePath);
@@ -218,7 +217,6 @@ function prepareRestoredSessionIndex(
           evidence.set(ref.move.archivePath, archiveIdentity);
         }
       }
-      // A newly created legacy index is a different source, even at the same path.
       if (
         artifact &&
         (artifact.identity.dev !== expectedIndexIdentity.dev ||
@@ -226,8 +224,6 @@ function prepareRestoredSessionIndex(
       ) {
         continue;
       }
-      // Shared originals have several owners; explicit restore admission also covers
-      // custom stores outside automatic cleanup discovery.
       const selectedOwner = filterRestoreManifestTargets(ref.run.manifest, [
         { agentId: target.agentId, storePath, sqlitePath },
       ]).includes(ref.target);
@@ -260,8 +256,6 @@ function prepareRestoredSessionIndex(
   if (!hasSelectedOwner) {
     throw new Error(`Restored session index evidence cannot be verified: ${storePath}`);
   }
-  // A per-file restore can succeed during a partial or failed run. It proves provenance,
-  // not permission to replace the current node; the import transaction preserves that owner.
   const assertCurrent = () => {
     for (const filePath of [storePath, sqlitePath, ...evidence.keys()]) {
       if (hasSymbolicLinkInDirectoryPath(path.dirname(filePath))) {

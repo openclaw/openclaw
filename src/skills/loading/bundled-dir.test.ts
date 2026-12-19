@@ -1,4 +1,3 @@
-// Bundled directory tests cover bundled skill directory discovery and fallback behavior.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -20,7 +19,7 @@ describe("resolveBundledSkillsDir", () => {
   });
 
   it("returns OPENCLAW_BUNDLED_SKILLS_DIR override when set", async () => {
-    const overrideDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-bundled-override-"));
+    const overrideDir = path.join(os.tmpdir(), "openclaw-bundled-override");
     process.env.OPENCLAW_BUNDLED_SKILLS_DIR = ` ${overrideDir} `;
     expect(resolveBundledSkillsDir()).toBe(overrideDir);
   });

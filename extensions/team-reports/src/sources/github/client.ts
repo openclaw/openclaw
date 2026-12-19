@@ -146,8 +146,6 @@ export class GithubClient {
         continue;
       }
       if (response.status < 200 || response.status >= 300) {
-        // GitHub returns this 409 for an empty repository's commit list. Other
-        // conflicts remain acquisition failures; never publish their partial counts.
         if (
           response.status === 409 &&
           /^repos\/[^/]+\/[^/]+\/commits$/u.test(url.pathname.slice(this.base.pathname.length)) &&

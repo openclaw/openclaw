@@ -1,4 +1,3 @@
-// WebSocket message-handler health tests cover post-connect startup-unavailable and health-gated dispatch.
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ConnectErrorDetailCodes } from "../../../../packages/gateway-protocol/src/connect-error-details.js";
@@ -1784,7 +1783,6 @@ describe("attachGatewayWsMessageHandler post-connect health refresh", () => {
     const client = harness.client as GatewayWsClient;
     expect(client.internal?.isLocalClient).toBe(true);
     expect(client.authPolicy?.authMethod).toBe("none");
-    // Gateway startup creates the owner profile for an authless Gateway.
     await ensureCanonicalGatewayOwnerProfile("Owner");
     const admitted = await prepareGatewayOperatorRunAuthority({
       client,

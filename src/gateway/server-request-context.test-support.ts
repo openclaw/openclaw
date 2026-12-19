@@ -185,3 +185,11 @@ export function makeGatewayClient(params: {
     ...(params.invalidated ? { invalidated: true } : {}),
   };
 }
+
+export function makeDeviceClient(connId: string, deviceId: string, role = "primary") {
+  return {
+    connId,
+    connect: { device: { id: deviceId }, role },
+    socket: { close: vi.fn() },
+  };
+}

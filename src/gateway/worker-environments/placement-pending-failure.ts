@@ -45,7 +45,6 @@ export function createPlacementPendingFailureOps(runtime: PlacementStoreRuntime)
           run_id: pending.runId,
         };
         const terminalAtMs = now();
-        // Intermediate states are private to this transaction; retain their generation steps.
         const draining =
           current.state === "active"
             ? fromRow({

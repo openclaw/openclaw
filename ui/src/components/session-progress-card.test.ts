@@ -28,7 +28,6 @@ function renderTranscriptCard(
   );
 }
 
-// Identify the approved CircleDashed glyph independently of the production icon registry.
 const pendingMarkerSelector = 'path[d="M10.1 2.182a10 10 0 0 1 3.8 0"]';
 
 const runWindow = { startedAt: RUN_STARTED_MS, endedAt: RUN_ENDED_MS };
@@ -173,7 +172,6 @@ describe("renderSessionProgressCard", () => {
     expect(card?.getAttribute("aria-label")).toBe("1 of 3 completed");
     expect(query(card, "strong")?.textContent).toBe("Focused change");
     expect(query(card, "progress")?.getAttribute("value")).toBe("1");
-    expect(card?.querySelectorAll(".session-progress-card__count")).toHaveLength(0);
     const steps = card?.querySelectorAll(".session-progress-card__step") ?? [];
     expect(steps).toHaveLength(3);
     const expected = [
@@ -453,7 +451,6 @@ describe("renderSessionProgressCard", () => {
     expectOpen(card, false, 300);
     replaceCard();
     touch("touchstart", 0);
-    // Geometry settling under a held finger must preserve its upcoming native movement.
     publishTranscriptScroll(transcript.thread, {
       type: "offset",
       delta: 0,

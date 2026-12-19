@@ -1,4 +1,3 @@
-// Runtime bridge for plugin install security scanning.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { walkDirectory } from "@openclaw/fs-safe/walk";
@@ -529,7 +528,6 @@ async function runOperatorInstallPolicy(
       reason: result.warning.reason,
       ...(result.findings?.length ? { findings: result.findings } : {}),
     };
-    // Approval admits only the warning just reviewed; a changed second result is terminal.
     if (approvedWarning && approvedWarning.fingerprint === result.warning.fingerprint) {
       return undefined;
     }

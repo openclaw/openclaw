@@ -4,7 +4,6 @@ import type { hasOperatorReadAccess } from "../../app/operator-access.ts";
 import { projectGateway } from "../../lib/reactive/application.ts";
 import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 
-/** Shared health reads; each settings page still owns its edits and write authority. */
 export function createSettingsStatus<T>(
   context: ApplicationContext,
   options: {
@@ -32,14 +31,12 @@ export function createSettingsStatus<T>(
   type Outcome = { result: Result } | { error: unknown };
   type Read = { scope: object; promise?: Promise<Outcome | undefined> };
   let scope = {};
-  // Immutable issued-read identities; payloads stay on their admitted promise.
   const [issued, setIssued] = createSignal<Read>({ scope });
   const scopeKey = createMemo(() => issued().scope);
   type Snapshot = { scope: object; outcome?: Outcome };
   const reads = createMemo<Snapshot>((previous) => {
     const current = issued();
     const retained = previous?.scope === current.scope ? previous.outcome : undefined;
-    // A retired read keeps only an accepted answer from the same connection scope.
     return current.promise
       ? current.promise.then((outcome) => ({ scope: current.scope, outcome: outcome ?? retained }))
       : { scope: current.scope, outcome: retained };
@@ -73,7 +70,6 @@ export function createSettingsStatus<T>(
   };
   onSettled(() => {
     let connection = connectionKey();
-    // Every connection receipt retires requests before a same-turn reconnect can settle them.
     const stopGateway = context.gateway.subscribe(() => {
       const next = connectionKey();
       if (connection.some((value, index) => value !== next[index])) {
@@ -82,7 +78,6 @@ export function createSettingsStatus<T>(
           (next[1] === "connected" && !options.access(next[3] ?? null));
         connection = next;
         abortRequest?.();
-        // A same-turn reconnect must replace the retired read even if the final key is equal.
         lastRequestKey = undefined;
         if (identityChanged) {
           scope = {};
@@ -92,7 +87,6 @@ export function createSettingsStatus<T>(
         scheduleRefresh();
       }
     });
-    // Config receipts admit a new status read after the current write has settled.
     const stopConfig = configProjection.subscribe(scheduleRefresh);
     refreshIfChanged();
     return () => {
@@ -104,7 +98,6 @@ export function createSettingsStatus<T>(
   });
   function capture() {
     const owner = context.gateway;
-    // Mutation authority captures this connection once, then checks it at settlement.
     const currentClient = client();
     const captured = connectionKey();
     return () => {
@@ -144,7 +137,6 @@ export function createSettingsStatus<T>(
     }
     const controller = new AbortController();
     const retired = Promise.withResolvers<undefined>();
-    // Retiring the read must release its frame even if the transport settles later.
     const abort = () => {
       controller.abort();
       retired.resolve(undefined);

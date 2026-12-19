@@ -1,69 +1,3 @@
-/**
- * Synthetic expired-cohort cleanup through GatewayScheduler -> managedWorktrees.gc ->
- * real Git snapshots and deletion. Never point --source or --output at real data.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/worktree-cleanup-pacing-measure.ts \
- *   --source <new-source-directory> --prepare --files 62000 --file-bytes 18432
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/worktree-cleanup-pacing-measure.ts \
- *   --source <prepared-source> --output <new-arm-directory> --worktrees 3
- *
- * Run two A/A controls followed by five serial interleaved A/B pairs. Select a pinned
- * sparse source overlay with OPENCLAW_BENCH_BASELINE_DIR. --profile writes a separate
- * main-thread CPU profile; all arms report exact main V8 allocated bytes and process
- * CPU (workers included, broker/Git children excluded). Setup/verification/drainage are untimed.
- * Only scheduled waits are virtualized: filesystem, SQLite, snapshots and removal are
- * real. Report actual owner wall time separately from the logical maintenance timeline.
- * Acceptance: <=1 candidate admission/minute, identical complete snapshot contents,
- * and no >20% per-removal CPU/allocation regression beyond A/A spread. This fixture
- * does not reproduce Linux btrfs backrefs, physical cache misses, chat latency or a
- * large transcript database: this owner resolves session metadata for the selected
- * worktrees, not transcript bodies. The fixture has 5,000 real session metadata rows.
- * Checkouts hardlink immutable synthetic files to limit disk use;
- * the one edited file is unlinked before writing. Source setup is excluded from timing.
- *
- * Reclaim-starvation mode: --scratch-clones 806 --observe-ms 30000 --psi-trace.
- * Uses real timers and a fixed observation window; clone-shaped expired scratch splits
- * the source's file count across candidates. Linux-only --psi-trace injects 1–5% full
- * pressure with 30% spikes into the production probe's /proc input; btrfs commit counters
- * stay real. kernelSamples retain uninjected host PSI. Run on btrfs with a separate
- * synthetic background IO workload to measure deletion impact; trace admission alone
- * is not a physical pressure experiment. Acceptance: baseline near-zero scratch progress,
- * candidate positive progress, no commit/loop latency regression beyond A/A spread.
- * PSI runs flush setup writes, settle for 30 seconds, then commit a small marker before
- * timing. Report both flush durations; bulk fixture writeback is not cleanup IO.
- * Warm the removal runtime's imports before timing so source-mode compilation is not
- * mistaken for steady-state Gateway latency. Cold-process figures remain separate.
- * Restart-order mode: --scratch-order --scratch-clones 6. Each old clone contains
- * the full source file count, alongside 250 old scratch files; the newest checkout
- * contains 256 fresh entries. Measures through scratch completion at GC entry with
- * virtualized pacing and hardlinked immutable fixture files, not storage throughput.
- * Recurring minute-scale maintenance is parked in this scratch-only measurement.
- * Baseline overlays the custody owner. --reuse-scratch-order reuses only a completed
- * synthetic fixture between serial arms, rebuilding removed clones outside timing.
- * Acceptance: 0 -> 6 clone removals, 256 total entries, fresh scratch unchanged.
- * Binding-starvation mode: --scratch-binding missing|stale with --scratch-order.
- * Keep one real execution live without a session key, or continuously publish
- * binding invalidations for the newest (fresh) checkout. Acceptance: the parent
- * reclaims zero, the candidate completes its 256-entry scratch budget while
- * preserving the live/fresh checkout. Report CPU/allocation and loop tails for
- * the complete phase; zero-work failures are not per-removal performance controls.
- * Worker offload comparisons include worker startup in the whole-pass measurements.
- * Overlay scratch-cleanup.ts for the baseline: both arms must remove all six
- * clones, and main CPU/allocation must fall without worsening loop tails.
- * Reuse the prior physical pressure qualification; do not interpret accelerated
- * scheduler time or these clone-shaped trees as Git or btrfs throughput evidence.
- * Seed a large isolated DB with generateTeamShapeFixture from team-shape-fixture.ts,
- * using session keys agent:main:synthetic-0 through agent:main:synthetic-4999, then
- * reuse its closed agent database with --agent-db-fixture for every measured arm.
- * The transcript owner compresses synthetic content; report physical DB bytes, not
- * the requested logical size. COPYFILE_EXCL refuses replacing an already opened DB.
- * --pending-integration prepares real local projections with MERGE_HEAD set.
- * Both arms must retain the checkout, user notes and merge state; the candidate
- * must create zero recovery refs instead of one per refused removal. Compare
- * owner wall/CPU/allocation using two A/A controls and five interleaved pairs.
- * --reuse-pending-integration reuses a completed, preserved fixture for warm retries;
- * snapshotRefUpdates counts changed recovery refs, separately from retained refs.
- */
 import assert from "node:assert/strict";
 import { createHook } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
@@ -193,7 +127,6 @@ if (baseline) {
   await import("./worker-retained-heap-preload.js");
 }
 const configPath = path.join(output, "openclaw.json");
-// os.tmpdir also consults the native environment, before the isolated JS env below.
 process.env.TMPDIR = path.join(output, "tmp");
 process.env = createGatewayBenchEnv(path.join(output, "home"), configPath, {
   startupTrace: false,
@@ -299,7 +232,6 @@ for (let index = records.length; index < worktrees; index++) {
   records.push(record);
   console.error(JSON.stringify({ prepared: records.length, worktrees, files: fixture.files }));
 }
-// Put scratch last so the old owner must traverse the ordinary removal backlog first.
 const scratchRoot = path.join(
   records[scratchOrder ? 0 : records.length - 1]!.path,
   ".openclaw/tmp",
@@ -348,8 +280,6 @@ if (scratchOrder) {
   }
 }
 const sessions = 5_000;
-// Census scale without duplicating 800 full file inventories: protected checkouts
-// have real Git registrations, while the removable cohort has the complete tree.
 const censusRecords: ManagedWorktreeRecord[] = [];
 const censusLeases: Array<{ release: () => Promise<void> }> = [];
 for (let index = worktrees; index < registryWorktrees; index++) {
@@ -409,7 +339,6 @@ if (values["agent-db-fixture"] && !reused) {
   const destination = resolveOpenClawAgentSqlitePath({ agentId: "main" });
   fs.mkdirSync(path.dirname(destination), { recursive: true });
   if (process.platform === "darwin") {
-    // Node's clone flag can fall back to copying the entire 35 GiB fixture on APFS.
     assert(!fs.existsSync(destination));
     execFileSync("/bin/cp", ["-c", "-n", values["agent-db-fixture"], destination]);
   } else {
@@ -426,7 +355,6 @@ for (let offset = 0; offset < sessions; offset += 100) {
       for (let index = offset; index < Math.min(offset + 100, sessions); index++) {
         const record = records[index] ?? censusRecords[index - worktrees];
         writeSessionEntry(database, `agent:main:synthetic-${index}`, {
-          // Preserve the canonical fixture's current transcript window.
           sessionId: `team-shape-session-${index}`,
           updatedAt:
             registryWorktrees && index >= registryWorktrees / 2 && index < registryWorktrees - 3
@@ -484,8 +412,6 @@ if (placementReplicas) {
   const store = resolveSessionWorkerPlacementContext().workerSessionPlacementService!;
   const writer = createWorkerSessionPlacementStore();
   const context = captureOpenClawStateWorkerContext();
-  // Immutable synthetic read postimages populate the existing placement replica,
-  // as a long-lived Gateway accumulates completed local sessions.
   capturePlacementReplicaRead(context.admission.identity)(
     Array.from({ length: placementReplicas }, (_, index) => ({
       sessionId: `resident-${index}`,
@@ -568,7 +494,6 @@ const scheduler = new GatewayScheduler({
         const timer = setTimeout(() => void run(), delayMs);
         return () => clearTimeout(timer);
       }
-      // Park hourly sweeps; cleanup pressure continuations can wait five minutes.
       if (delayMs > 10 * 60_000 || (scratchOrder && delayMs >= 60_000)) {
         return () => {};
       }
@@ -580,8 +505,6 @@ const scheduler = new GatewayScheduler({
     },
   },
 });
-// Periodic Git maintenance is independent of this cleanup measurement. Cancel
-// that job by identity so its deadline cannot suppress a cleanup continuation.
 const scope = scheduler.scope.bind(scheduler);
 scheduler.scope = () => {
   const owner = scope();

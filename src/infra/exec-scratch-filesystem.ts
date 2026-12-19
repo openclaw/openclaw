@@ -4,7 +4,6 @@ import { root as openRoot } from "@openclaw/fs-safe/root";
 import { hasErrnoCode } from "./errno.js";
 import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
 
-/** Run in the filesystem worker because fs-safe's directory guards use sync I/O. */
 export async function prepareExecScratchDirectory(
   workspaceDir: string,
   fallback: { preferredDir: string; stateDir: string },

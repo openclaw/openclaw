@@ -14,7 +14,6 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
 
 const pending = new Map<string, Promise<unknown>>();
 
-/** Serving-state cleanup stays with its real owner and off the Gateway main thread. */
 function runGatewayRecoveryCleanup<T>(
   selection: Pick<AutomaticCleanupInput, "runId" | "dryRun">,
   env: NodeJS.ProcessEnv,
@@ -104,7 +103,6 @@ export async function cleanupGatewayUpdateRecovery(
   ).catch(automaticRecoveryCleanupWarning);
 }
 
-/** Explicit cleanup uses manual verification and never invents a successful update run. */
 export function cleanupGatewayRecovery(
   dryRun: boolean,
   env: NodeJS.ProcessEnv,

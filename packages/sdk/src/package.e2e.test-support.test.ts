@@ -98,8 +98,6 @@ describe("packed SDK command support", () => {
           "@openclaw/nested": "99.0.0",
         });
         const nested = await packFixture(root, "@openclaw/nested", "export {};");
-        // A cold offline cache makes the unmet registry edge fail deterministically.
-        // An unqualified name-only override would incorrectly install version 1.0.0.
         await expect(installPackedSdkConsumer([sdk, nested], root)).rejects.toThrow("ENOTCACHED");
       } finally {
         vi.unstubAllEnvs();

@@ -8,6 +8,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { validateAgentIdInput } from "../../agents/agent-create.js";
 import { AgentSharedStoreOwnerError } from "../../agents/agent-delete-databases.js";
+import { resolveAgentIdForDeletion } from "../../agents/agent-delete-safety.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import {
   createAgentIdentityConfig,
@@ -33,7 +34,7 @@ import {
   captureGatewayRootWorkAdmissionContinuationScope,
   runWithGatewayDetachedWorkContinuation,
 } from "../../process/gateway-work-admission.js";
-import { normalizeAgentIdStrict } from "../../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 import { resolveUserPath } from "../../utils.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { reviveAgentDatabasesAfterConfigCommit } from "../server-reload-agent-databases.js";
@@ -85,8 +86,6 @@ function createAgentConfigApplication(respond: RespondFn) {
       if (outcome === "applied") {
         return true;
       }
-      // A busy plugin reload holds every saved change, including ones that need no reload.
-      // The reloader retries on its own, so name the wait instead of asking for a restart.
       let failure;
       if (typeof outcome === "object") {
         const deferred = {
@@ -314,7 +313,7 @@ export const agentsHandlers: GatewayRequestHandlers = {
       }
     };
     const cfg = context.getRuntimeConfig();
-    const normalized = normalizeAgentIdStrict(params.agentId);
+    const normalized = normalizeAgentIdSelectorStrict(params.agentId);
     if (!normalized.ok) {
       respondAgentNotFound(respond, params.agentId);
       return;
@@ -377,8 +376,6 @@ export const agentsHandlers: GatewayRequestHandlers = {
           workspaceDir && identityWorkspaceDir !== previousWorkspaceDir
             ? previousWorkspaceDir
             : undefined;
-        // A workspace service may be replaced while the identity read is awaiting I/O.
-        // Keep both the source and destination pinned for this read/merge/write.
         const workspaceAccess = [
           identityWorkspaceDir,
           ...(fallbackWorkspaceDir ? [fallbackWorkspaceDir] : []),
@@ -414,8 +411,6 @@ export const agentsHandlers: GatewayRequestHandlers = {
         ) {
           return;
         }
-        // The write accepted these exact bytes. Settle their config projection,
-        // without retiring workspace authority or admitting another upload.
         identityPublished = true;
         assertWorkspaceAccessCurrent();
       }
@@ -452,12 +447,11 @@ export const agentsHandlers: GatewayRequestHandlers = {
       return;
     }
 
-    const normalized = normalizeAgentIdStrict(params.agentId);
-    if (!normalized.ok) {
+    const agentId = resolveAgentIdForDeletion(params.agentId);
+    if (!agentId) {
       respondAgentNotFound(respond, params.agentId);
       return;
     }
-    const agentId = normalized.value;
 
     const requestedDeleteFiles = params.deleteFiles ?? true;
     const application = createAgentConfigApplication(respond);
@@ -465,7 +459,6 @@ export const agentsHandlers: GatewayRequestHandlers = {
       const result = await deleteGatewayAgent(agentId, requestedDeleteFiles, context, {
         writeOptions: application.attach({}),
       });
-      // Reload may need the mutation/deletion leases; wait only after they settle.
       if (!(await application.confirm())) {
         return;
       }

@@ -1,12 +1,10 @@
-/**
- * Gateway startup plugin bootstrap tests.
- */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createInfoWarnErrorDebugLogger as createLog } from "../../test/helpers/mock-logger.js";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as immutableInstallRecord from "../infra/update-immutable-install-record.js";
 import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
@@ -200,13 +198,9 @@ describe("runGatewayPostReadyStartupMaintenance", () => {
 
   it("joins admitted registry refresh when the Gateway closes during maintenance", async () => {
     await withOpenClawTestState({ label: "startup-registry-maintenance" }, async () => {
-      const started = createDeferred();
-      const release = createDeferred();
+      const gate = createEnteredGate();
       const controller = new AbortController();
-      refreshPluginRegistryAfterConfigMutation.mockImplementationOnce(async () => {
-        started.resolve();
-        await release.promise;
-      });
+      refreshPluginRegistryAfterConfigMutation.mockImplementationOnce(gate.wait);
       const log = createLog();
       let settled = false;
       const maintenance = runGatewayPostReadyStartupMaintenance({
@@ -218,7 +212,7 @@ describe("runGatewayPostReadyStartupMaintenance", () => {
       try {
         expect(
           await Promise.race([
-            started.promise.then(() => "started"),
+            gate.entered.then(() => "started"),
             maintenance.then(() => "completed"),
           ]),
         ).toBe("started");
@@ -226,7 +220,7 @@ describe("runGatewayPostReadyStartupMaintenance", () => {
         await Promise.resolve();
         expect(settled).toBe(false);
       } finally {
-        release.resolve();
+        gate.release();
         await maintenance;
       }
       expect(log.warn).not.toHaveBeenCalled();
@@ -262,7 +256,6 @@ describe("runGatewayPostReadyStartupMaintenance", () => {
     async () => {
       const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "gateway-launcher-")));
       onTestFinished(() => fs.rmSync(home, { recursive: true, force: true }));
-      // The Gateway resolves its own package root; point it at a fixture installation.
       const root = path.join(home, "global", "openclaw");
       fs.mkdirSync(root, { recursive: true });
       fs.writeFileSync(path.join(root, "openclaw.mjs"), "");
@@ -271,7 +264,6 @@ describe("runGatewayPostReadyStartupMaintenance", () => {
       onTestFinished(() => {
         vi.unstubAllEnvs();
       });
-      // The published shim names a stage beside this installation that no longer exists.
       const stage = path.join(home, "global", ".openclaw-update-native-AbC123");
       const launcher = path.join(home, "openclaw");
       fs.writeFileSync(
@@ -302,7 +294,6 @@ describe("runGatewayPostReadyStartupMaintenance", () => {
         expect(fs.readFileSync(fixture.trial, "utf8")).toBe(trial);
         expect(fs.readlinkSync(fixture.slot)).toBe(selected);
       }
-      // Genuine starts still consume the legacy budget and restore the previous release.
       expect(runLegacyLauncher(fixture.launcher, ["gateway", "run"]).status).toBe(0);
       expect(JSON.parse(fs.readFileSync(fixture.trial, "utf8")).attempts).toBe(2);
       const rollback = runLegacyLauncher(fixture.launcher, ["gateway", "run"]);

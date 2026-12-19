@@ -15,13 +15,6 @@ export const NODE_WORKSPACE_EMPTY_MANIFEST_REF = `sha256:${createHash("sha256").
 export const NODE_WORKSPACE_TRANSFER_PATH = "/__openclaw__/worker-transfer/v1";
 export const MAX_WORKSPACE_RESULT_GIT_PACK_BYTES = 256 * 1024 * 1024;
 
-/**
- * Shared by native and SSH transfers; only the dispatch base is borrowed from the receiver.
- * The worker owns its repository, so Git reads only its standalone object and ref
- * storage through trusted config and a scrubbed environment. Repository config,
- * alternates, gitdir pointers and ambient GIT_* variables can otherwise run commands
- * (lazy fetch through core.sshCommand) or export another repository on this host.
- */
 export const NODE_WORKSPACE_GIT_HISTORY_SCRIPT = String.raw`
 const fs = require("node:fs");
 const path = require("node:path");
@@ -134,7 +127,6 @@ export function isNodeWorkspaceTransferInvalidReason(
   return NODE_WORKSPACE_TRANSFER_INVALID_REASONS.some((reason) => reason === value);
 }
 
-/** Retains private transfer context until the node boundary serializes a safe diagnostic. */
 export class NodeWorkerWorkspaceTransferError extends Error {
   readonly code = NODE_WORKSPACE_TRANSFER_ERROR_CODE;
   readonly operation?: NodeWorkerWorkspaceTransferOperation;
@@ -171,14 +163,11 @@ export const NodeWorkerWorkspaceTransferInputSchema = z.union([
     direction: z.literal("download"),
     token: TransferToken,
     manifestRef: ManifestRef,
-    /** Reuse this prepared project's immutable Git objects before downloading a pack. */
     seedKey: z
       .string()
       .regex(/^[a-f0-9]{64}$/u)
       .optional(),
-    /** Install attachment files only; never replace or delete workspace entries. */
     attachments: z.literal(true).optional(),
-    /** Restore only the checkpoint delta onto its independently cloned Git base. */
     checkpointBaseManifestRef: ManifestRef.optional(),
     checkpointGitHistory: WorkerWorkspaceGitHistorySchema.optional(),
   }).refine(
@@ -193,9 +182,7 @@ export const NodeWorkerWorkspaceTransferInputSchema = z.union([
     token: TransferToken,
     baseManifestRef: ManifestRef,
     resultVersion: z.literal(NODE_WORKSPACE_RESULT_VERSION).optional(),
-    /** Last accepted raw manifest; independent of the cumulative repository base. */
     referenceManifestRef: ManifestRef,
-    /** Capture normalized publication artifacts under this pinned repository base. */
     publicationBaseCommit: z
       .string()
       .regex(/^[a-f0-9]{40}$/u)

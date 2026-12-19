@@ -9,7 +9,7 @@ const { preExistingCandidate } = createPriorCiCandidateFactory(fixture);
 type Candidate = ReturnType<typeof preExistingCandidate>;
 const unknown = { mergeable: "UNKNOWN", mergeStateStatus: "UNKNOWN" };
 const ready = { mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED" };
-const settlement = (seconds = 4) => ({ seconds, pr: ready });
+const settlement = () => ({ seconds: 4, pr: ready });
 
 function unknownGraphqlCandidate(changes: Parameters<typeof configureMerge>[1] = {}) {
   const f = preExistingCandidate();

@@ -17,7 +17,6 @@ const suite = createSessionManagementE2eSuite();
 const defaultKey = "agent:main:telegram:direct:42";
 const cardsKey = "agent:main:telegram:cards:direct:42";
 
-// Mirror Gateway direct rows: origin displayName + route accountId, no stored label.
 function gatewayDirectRow(key: string, updatedAt: number, accountId?: string) {
   return { ...sessionRow(key, "Alice", updatedAt), accountId, label: undefined };
 }

@@ -25,7 +25,6 @@ export function commitGitHubPublicationBookkeeping(
 ) {
   return runOpenClawStateWriteTransaction(
     ({ db }) => {
-      // Accepted bookkeeping can settle after caller revocation; it grants no GitHub action.
       const receipt = captureGitHubPublicationMutation(database, write);
       deferSqliteWorkerCommitReceipt(sqlPublicationAnchor(db), receipt);
     },

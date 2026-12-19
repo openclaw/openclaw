@@ -113,14 +113,9 @@ export function createGenericTargetTestPlugin(
     },
     messaging: {
       targetPrefixes: [String(id)],
-      // Syntax alone never admits an implicit owner destination.
       inferTargetChatType: ({ to }) => (/^user:/i.test(to) ? "direct" : undefined),
     },
   };
-}
-
-export function createForumTargetTestPlugin(): ChannelPlugin {
-  return { ...createGenericTargetTestPlugin("forum", "Forum"), messaging: forumMessagingForTest };
 }
 
 export function createTargetsTestRegistry(plugins: ChannelPlugin[]) {

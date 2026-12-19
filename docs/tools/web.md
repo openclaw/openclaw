@@ -37,16 +37,10 @@ xAI Responses.
     ```bash
     openclaw configure --section web
     ```
-    This stores the provider and any needed credential. For API-backed
-    providers you can instead set the provider's env var (for example
-    `BRAVE_API_KEY`) and skip this step.
-
-    You can also configure search by talking to
-    [OpenClaw](/cli/openclaw): say `configure web search` in `openclaw setup`
-    or in the Control UI's **Settings → Ask OpenClaw** chat. The hosted flow
-    owns provider choice and credential entry — API keys are masked in the
-    browser, and the terminal chat hands off to the masked wizard via
-    `open search wizard`.
+    For API-backed providers you can instead set the provider's env var (for
+    example `BRAVE_API_KEY`). You can also say `configure web search` to
+    [OpenClaw](/cli/openclaw) in `openclaw setup` or **Settings → Ask
+    OpenClaw**; API keys are entered in a masked wizard.
 
   </Step>
   <Step title="Use it">
@@ -65,38 +59,23 @@ xAI Responses.
 
 ## Search settings
 
-**Settings → Search** separates whether search is enabled from whether a provider
-is configured and working. Choose an agent and model to see the effective search
-route: native search, a managed provider, disabled, or unavailable. For an external
-harness, the page identifies that harness and explains that its search capability
-is determined when a turn starts.
+**Settings → Search** (Gateway administrator access) shows the effective search
+route for a chosen agent and model: native search, a managed provider, disabled,
+or unavailable.
 
-- **Automatic** uses supported native search for the model connection, or the
-  managed provider selected by credential auto-detection.
-- Selecting a managed provider makes that provider available through OpenClaw's
-  `web_search`, including for open-weight models. Provider credentials and options
-  reuse the plugin settings, including compatible custom endpoints and SearXNG
-  instance URLs.
-- **Configured** means credential or setup information is present. It does not
-  prove that the provider accepts the credential or is reachable.
-- **Test search** runs a query through the named managed provider and shows
-  results or an error with latency. It uses the provider's normal account limits
-  and billing. A provider test checks that service; it does not prove an external
-  harness used it. Native search runs inside its model or harness; **Test in chat**
-  opens an unsent chat with the displayed agent and model selected. Ask it to
-  search to verify that route.
+- **Automatic** uses the model's native search, or the managed provider chosen by
+  credential auto-detection.
+- Selecting a managed provider makes it available through `web_search` for any
+  model, including open-weight models. Credentials and options are the plugin
+  settings.
+- **Configured** means setup information is present, not that the provider works.
+- **Test search** runs a query through the managed provider (normal billing) and
+  shows results or an error with latency. **Test in chat** opens an unsent chat
+  with the agent and model selected, to check native search.
 
-Provider setup and search testing require Gateway administrator access. Changes
-use the existing configuration owner; there is no separate search credential store.
-
-When no managed provider is configured, OpenClaw omits `web_search` from the
-agent tool list, including Tool Search and Code Mode catalogs. On turns without
-native search, the agent receives a short setup hint instead. Explicitly disabled
-or policy-denied search does not produce a missing-configuration hint. Configured
-providers with invalid or unavailable credentials keep their normal diagnostics;
-configuration presence is not a health check. Native search and explicitly selected
-key-free providers are unchanged. New tool contexts pick up completed setup; existing
-configured tools continue to read current credentials at execution time.
+When no managed provider is configured, `web_search` is left out of the agent's
+tools (including Tool Search and Code Mode), and turns without native search get
+a short setup hint instead. Disabled or policy-denied search gets no hint.
 
 ## Choosing a provider
 
@@ -246,49 +225,34 @@ type WebSearchOutput =
 ```
 
 Structured providers use `kind: "results"`; synthesized providers use
-`kind: "answer"`. External plugin providers whose payloads match neither shape
-pass through verbatim as `kind: "raw"` for compatibility. Provider-specific
-fields such as raw scores, excerpts, related searches, inline-citation
-offsets, model ids, or session metadata are not passed through on normalized
-branches. Use a provider's dedicated tool when its richer response is part of
-your workflow.
+`kind: "answer"`. External plugin payloads that match neither pass through as
+`kind: "raw"`. Provider-specific fields (scores, excerpts, related searches,
+model ids) are dropped; use a provider's dedicated tool when you need them.
 
-`externalContent.wrapped: true` is a trust marker the boundary itself makes
-true: provider prose (`title`, `snippet`, `siteName`, `content`, citation
-titles, error `message`) is stripped of any pre-existing envelope lines and
-re-wrapped exactly once at the core boundary, so no provider metadata can spoof
-the marker. `query` is always the requested query, citation and result URLs
-must parse as http(s), `published` must be ISO-date shaped, URLs are normalized before output, and a
-payload carrying an `error` key is always reported as `kind: "error"` with the
-raw provider code preserved inside the wrapped message. Raw passthrough
-payloads keep whatever markers the provider set.
+Provider prose (`title`, `snippet`, `siteName`, `content`, citation titles,
+error `message`) is wrapped once as untrusted external content, so providers
+cannot spoof `externalContent.wrapped`. URLs must be http(s), `published` must
+be an ISO date, and any payload with an `error` key is reported as
+`kind: "error"`.
 
-Structured results share a 20,000-character budget for URLs and sanitized prose,
-excluding external-content envelopes. URLs are reserved first. Prose is allocated
-from shorter to longer sanitized rows without changing provider result order, so
-long early snippets cannot consume the entire budget before later rows receive a
-share. Sanitization expansion counts toward the budget; truncated output sets
-`truncated: true`.
+Structured results share a 20,000-character budget for URLs and prose. URLs come
+first, and shorter rows get prose first, so long early snippets cannot starve
+later rows. Truncated output sets `truncated: true`.
 
-Perplexity, Tavily, and xAI HTTP errors retain the status code and bounded
-diagnostics, with reflected request credentials redacted. Review diagnostics
-before sharing them; redaction does not remove every kind of sensitive content.
+Perplexity, Tavily, and xAI HTTP errors keep the status code and bounded
+diagnostics, with request credentials redacted. Review diagnostics before
+sharing them.
 
 When a provider signs in through a model auth profile (for example Grok through
-xAI OAuth) and that sign-in cannot refresh, the error `message` names the
-provider sign-in and how to sign in again: send `/login <id>` from a private
-chat or Control UI session, or run `openclaw models auth login --provider <id>`.
-It omits the profile id and account. The Search page in Control UI
-(`webSearch.status`) also reports an expired or missing sign-in for the selected
-provider.
+xAI OAuth) and the sign-in cannot refresh, the error says how to sign in again:
+send `/login <id>` from a private chat or Control UI session, or run
+`openclaw models auth login --provider <id>`. The Control UI Search page
+(`webSearch.status`) also reports it.
 
 ## Auto-detection
 
-Provider lists in docs and setup flows are alphabetical. Auto-detection uses a
-separate, fixed precedence order and only picks a provider that needs a
-credential (`requiresCredential !== false`) when it finds one configured. If
-no `provider` is set, OpenClaw checks providers in this order and uses the
-first one that is ready:
+If no `provider` is set, OpenClaw checks providers in this fixed order and uses
+the first one that is ready (its credential or endpoint is configured):
 
 API-backed providers first:
 
@@ -309,38 +273,24 @@ Configured endpoint providers after that:
 
 12. **SearXNG** -- `SEARXNG_BASE_URL` or `plugins.entries.searxng.config.webSearch.baseUrl` (order 200)
 
-If an auto-detected provider fails, OpenClaw tries the next eligible provider.
-If all attempts fail, it reports the first provider's error to help you diagnose
-the primary failure. An explicitly selected provider does not use automatic
-fallback.
+If an auto-detected provider fails, OpenClaw tries the next one and, if all
+fail, reports the first provider's error. An explicitly selected provider never
+falls back.
 
-Key-free providers such as **Parallel Search (Free)**, **DuckDuckGo**,
-**Ollama Web Search**, and **Codex Hosted Search** never win auto-detection,
-even though they have an internal order value. They are used only when you
-select them explicitly with `tools.web.search.provider` or through
-`openclaw configure --section web`. OpenClaw does not send managed
-`web_search` queries to a key-free provider just because no API-backed
-provider is configured.
+Key-free providers (**Parallel Search (Free)**, **DuckDuckGo**, **Ollama Web
+Search**, **Codex Hosted Search**) never win auto-detection; select them with
+`tools.web.search.provider` or `openclaw configure --section web`.
 
-Auto-detection runs only when the turn's runtime has no native search. While
-`tools.web.search.provider` is unset, a runtime or model with its own search
-uses it instead of the managed providers above: direct OpenAI Responses
-models, Codex, and Claude Code's `WebSearch` on `claude-cli` turns (see below).
-A credential added for models, voice, or transcription, such as a Google key,
-therefore does not replace native search. Set `tools.web.search.provider` to
-`parallel-free` (or another provider) to route these turns through the managed
-path instead.
+Auto-detection runs only when the turn's runtime has no native search. With
+`tools.web.search.provider` unset, direct OpenAI Responses models, Codex, and
+Claude Code's `WebSearch` on `claude-cli` turns use their own search, even if a
+credential such as a Google key is configured. Set `tools.web.search.provider`
+(for example `parallel-free`) to use a managed provider instead.
 
 <Note>
-  All provider key fields support SecretRef objects. Plugin-scoped SecretRefs
-  under `plugins.entries.<plugin>.config.webSearch.apiKey` are resolved for the
-  installed API-backed web search providers, including Brave, DeepSeek, Exa, Firecrawl,
-  Gemini, Grok, Kimi, MiniMax, Parallel, Perplexity, and Tavily,
-  whether the provider is picked explicitly via `tools.web.search.provider` or
-  selected through auto-detect. In auto-detect mode, OpenClaw resolves only the
-  selected provider key -- non-selected SecretRefs stay inactive, so you can
-  keep multiple providers configured without paying resolution cost for the
-  ones you are not using.
+  Provider key fields support SecretRef objects, including
+  `plugins.entries.<plugin>.config.webSearch.apiKey`. In auto-detect mode, only
+  the selected provider's SecretRef is resolved.
 </Note>
 
 ## Native OpenAI web search
@@ -348,68 +298,54 @@ path instead.
 Direct OpenAI Responses models (`api: "openai-responses"`, provider `openai`,
 no base URL or an official OpenAI API base URL) use OpenAI's hosted
 `web_search` tool automatically when OpenClaw web search is enabled and no
-managed provider is pinned. This is provider-owned behavior in the bundled
-OpenAI plugin and does not apply to OpenAI-compatible proxy base URLs or Azure
-routes. Set `tools.web.search.provider` to another provider such as `brave` to
-keep the managed `web_search` tool for OpenAI models, or set
-`tools.web.search.enabled: false` to disable both managed search and native
-OpenAI search. The same route selection applies to ordinary tool calls,
-Tool Search, and Code Mode; hosted search does not leave a second managed
-`web_search` callable hidden in the catalog. If plugin policy disables or excludes
-the OpenAI provider plugin, the managed search route stays available.
+managed provider is pinned. It does not apply to OpenAI-compatible proxy base
+URLs or Azure routes. Set `tools.web.search.provider` (for example `brave`) to
+use managed search for OpenAI models, or `tools.web.search.enabled: false` to
+disable both. If plugin policy disables the OpenAI plugin, managed search stays
+available.
 
-Managed provider failures return the selected provider's identity and a safe,
-actionable diagnostic. Authentication failures identify the HTTP status and
-ask you to check credentials or select another provider. Upstream response
-bodies are not included in model-facing diagnostics. A provider's `TimeoutError`
-is reported as a search timeout, including its effective time limit when supplied
-as numeric metadata. Caller cancellation remains a cancellation rather than a
-provider failure. Automatic selection may
-try another configured provider; explicit provider choices never fall back.
+Denying `web_search` in [tool policy](/gateway/sandbox-vs-tool-policy-vs-elevated)
+(for example `tools.deny: ["web_search"]`) also removes the hosted tool from
+every request for that agent, on local and Gateway runs and on retries. Hosted
+search runs on OpenAI's servers, so sandbox network settings such as
+`network: "none"` do not turn it off: they limit what commands in the sandbox
+can reach, not what the provider does. The hosted tool can increase input-token
+usage on requests that carry it. In one measurement on `gpt-6.2-sol` it added
+about 4.4k input tokens per request; other models and cache states can differ.
+Denying `web_search` on agents that don't need it avoids that overhead.
+
+Managed provider failures name the provider and give an actionable diagnostic
+without upstream response bodies. Authentication failures show the HTTP status.
+A provider timeout is reported as a search timeout with its limit when known.
 
 ## Native Codex web search
 
 The Codex app-server runtime uses Codex's hosted `web_search` tool automatically
-when web search is enabled and no managed provider is selected. Native hosted
-search and OpenClaw's managed `web_search` dynamic tool are mutually exclusive,
-so managed search cannot bypass native domain restrictions. OpenClaw uses the
-managed tool when hosted search is unavailable, explicitly disabled, or
-replaced by a selected managed provider. OpenClaw keeps Codex's standalone
-`web.run` extension disabled (`features.standalone_web_search: false`)
-because production app-server traffic rejects its user-defined `web`
-namespace.
+when web search is enabled and no managed provider is selected. Hosted search and
+OpenClaw's managed `web_search` are never offered together, so managed search
+cannot bypass native domain restrictions. Codex's standalone `web.run` extension
+stays disabled (`features.standalone_web_search: false`).
 
-- Configure native search under `tools.web.search.openaiCodex`
-- Set `tools.web.search.provider: "codex"` to provision Codex Hosted Search as
-  the managed `web_search` provider for any parent model. Each call runs a
-  bounded ephemeral Codex app-server turn and fails if Codex does not emit a
-  hosted `webSearch` item.
-- `mode: "cached"` is the default preference, but Codex resolves it to live
-  external access for unrestricted app-server turns; set `"live"` to request
-  live access explicitly
+- Configure native search under `tools.web.search.openaiCodex`.
+- `tools.web.search.provider: "codex"` makes Codex Hosted Search the managed
+  `web_search` provider for any parent model. Each call runs a short Codex
+  app-server turn and fails if Codex does not perform a hosted search.
+- `mode: "cached"` is the default, but unrestricted app-server turns resolve it
+  to live access; set `"live"` to request live access explicitly.
 - Set `tools.web.search.provider` to a managed provider such as `brave` to use
-  OpenClaw's managed `web_search` instead
-- Set `tools.web.search.openaiCodex.enabled: false` to opt out of Codex-hosted
-  search; other managed providers remain available
-- Restricting the Codex native tool surface also keeps managed `web_search`
-  available
-- When `allowedDomains` is set, it restricts both hosted `web_search` and
-  managed `web_fetch` on turns where native hosted search is active. Turns
-  using a managed search provider are unchanged. Automatic managed search
-  fallback is also blocked if hosted search is unavailable.
-- Tool-disabled LLM-only runs disable both native and managed search
-- `tools.web.search.enabled: false` disables both managed and native search
+  managed `web_search` instead.
+- `tools.web.search.openaiCodex.enabled: false` opts out of Codex-hosted search;
+  managed providers remain available, also when the Codex native tool surface
+  is restricted.
+- `allowedDomains` restricts both hosted `web_search` and managed `web_fetch` on
+  turns with native hosted search, and blocks automatic managed fallback.
+- Tool-disabled LLM-only runs and `tools.web.search.enabled: false` disable both
+  native and managed search.
 
-Persistent effective Codex search-policy changes start a fresh bound thread so
-an already loaded app-server thread cannot keep stale hosted-search access.
-Transient per-turn restrictions use a temporary restricted thread and preserve
-the existing binding for later resume.
-
-Direct OpenAI ChatGPT Responses traffic can also use OpenAI's hosted
-`web_search` tool. That separate path remains opt-in through
-`tools.web.search.openaiCodex.enabled: true` and only applies to eligible
-`openai/*` models using `api: "openai-chatgpt-responses"`. An explicitly selected
-managed search provider takes precedence on this transport too.
+Direct OpenAI ChatGPT Responses traffic (`openai/*` models with
+`api: "openai-chatgpt-responses"`) can use OpenAI's hosted `web_search` when
+`tools.web.search.openaiCodex.enabled: true`. A selected managed provider takes
+precedence.
 
 ```json5
 {
@@ -436,63 +372,45 @@ managed search provider takes precedence on this transport too.
 }
 ```
 
-For runtimes and providers that do not support native Codex search, Codex can
-use the managed `web_search` fallback through OpenClaw's dynamic tool namespace.
-Use an explicit managed provider when you need OpenClaw's provider-specific
-network controls instead of Codex-hosted search.
-
-Selecting `provider: "codex"` enables the bundled `codex` plugin and uses the
-same `tools.web.search.openaiCodex` restrictions shown above. Authenticate the
-Codex app-server first with `openclaw models auth login --provider openai`.
-The parent agent can use any model or runtime; only the bounded search worker
-runs through Codex.
+Selecting `provider: "codex"` enables the bundled `codex` plugin with the same
+`tools.web.search.openaiCodex` restrictions. Authenticate first with
+`openclaw models auth login --provider openai`. Only the search worker runs
+through Codex; the parent agent can use any model.
 
 ## CLI harness search
 
 OpenClaw's Claude Code, Codex CLI, and Gemini CLI adapters disable their native
-search tool when `tools.web.search.provider` selects a managed provider. The
-selected provider remains available through OpenClaw's MCP connection, subject
-to the normal tool policy. If that connection or provider is unavailable, the
-adapter does not silently restore native search.
+search when `tools.web.search.provider` selects a managed provider, which is then
+offered through OpenClaw's MCP connection under normal tool policy. If that is
+unavailable, native search is not restored. Omit `tools.web.search.provider` to
+keep native search (not `"auto"` or `"openai"`; provider IDs must be declared by
+a search plugin). `tools.web.search.enabled: false` disables search, including
+for resumed CLI sessions.
 
-Omit `tools.web.search.provider` to leave native search available. Automatic
-selection is represented by an omitted provider, not the strings `"auto"` or
-`"openai"`; configured provider IDs must be declared by a search plugin.
-`tools.web.search.enabled: false` disables search even when a session has a
-stale enable override. Changing the native search setting updates the CLI
-session fingerprint so a resumed process cannot keep the old search policy.
-Turning search off for a session also removes it from OpenClaw's MCP tool list
-and invocation grant, while leaving unrelated tools available.
-
-On OpenClaw-managed Claude Code (`claude-cli`) turns, Claude Code's native
-`WebSearch` is kept by default, billed to the Claude login. It is kept only when
-the agent's tool policy allows `web_search` (so `tools.deny: ["group:web"]`
-removes it), search is enabled, and no OpenClaw provider is pinned. While it is
-kept, OpenClaw's managed `web_search` is left out of the turn, even when a
-provider's credentials are configured, so the agent sees one search tool. Pin
-`tools.web.search.provider` to use a managed provider instead, or turn native
-search off with `plugins.entries.anthropic.config.managedNativeTools.default: []`,
-which also restores credential auto-detection. Native
-`WebFetch` stays unavailable; use OpenClaw's `web_fetch`. See
+On Claude Code (`claude-cli`) turns, native `WebSearch` is kept by default,
+billed to the Claude login, when tool policy allows `web_search` (so
+`tools.deny: ["group:web"]` removes it), search is enabled, and no provider is
+pinned. Managed `web_search` is then left out so the agent sees one search tool.
+Pin `tools.web.search.provider` to use a managed provider, or set
+`plugins.entries.anthropic.config.managedNativeTools.default: []` to turn native
+search off and restore auto-detection. Native `WebFetch` stays unavailable; use
+`web_fetch`. See
 [CLI backends](/gateway/cli-backends#keeping-claude-code-orchestration-tools-on-managed-turns).
 
-Other external harnesses own their native tool behavior; configuring OpenClaw's
-managed provider does not establish that a third-party harness uses it.
+Other external harnesses own their native tools; a managed provider setting does
+not mean they use it.
 
 ## Network safety
 
-Managed HTTP `web_search` provider calls use OpenClaw's guarded fetch path,
-scoped to the current provider's own hostname. For that hostname only,
-OpenClaw allows Surge, Clash, and sing-box fake-IP DNS answers in
-`198.18.0.0/15` and `fc00::/7`. Other private, loopback, link-local, and
-metadata destinations remain blocked. Codex Hosted Search is the exception:
-its bounded worker delegates network access to Codex app-server's hosted
-`web_search` tool.
+Managed HTTP `web_search` provider calls use OpenClaw's guarded fetch. For the
+provider's own hostname only, Surge, Clash, and sing-box fake-IP DNS answers in
+`198.18.0.0/15` and `fc00::/7` are allowed; other private, loopback, link-local,
+and metadata destinations stay blocked. Codex Hosted Search uses Codex's own
+network access.
 
-This automatic allowance does not apply to arbitrary `web_fetch` URLs. For
-`web_fetch`, enable `tools.web.fetch.ssrfPolicy.allowRfc2544BenchmarkRange` and
-`tools.web.fetch.ssrfPolicy.allowIpv6UniqueLocalRange` explicitly only when your
-trusted proxy owns those synthetic ranges.
+For `web_fetch`, enable `tools.web.fetch.ssrfPolicy.allowRfc2544BenchmarkRange`
+and `tools.web.fetch.ssrfPolicy.allowIpv6UniqueLocalRange` only when a trusted
+proxy owns those ranges.
 
 ## Config
 
@@ -512,57 +430,40 @@ trusted proxy owns those synthetic ranges.
 }
 ```
 
-`tools.web.search.cacheTtlMinutes` controls OpenClaw's local search-result
-caches. Set it to `0` to bypass reads and writes, even for previously cached
-queries. A shorter positive TTL limits reuse by entry age; a longer TTL does
-not extend an entry's original expiry. Provider-side caching is separate.
+| Key                                | Default     | Description                                                                                                                |
+| ---------------------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `tools.web.search.enabled`         | `true`      | `false` disables managed and native search.                                                                                |
+| `tools.web.search.provider`        | auto-detect | Provider id, matched case-insensitively. Must be declared by an installed plugin; typos such as `"brvae"` fail validation. |
+| `tools.web.search.cacheTtlMinutes` | `15`        | Local result cache. `0` bypasses reads and writes; a longer TTL does not extend existing entries.                          |
+
+If a configured provider's plugin was uninstalled but its
+`plugins.entries.<plugin>` block remains, startup continues with a warning;
+reinstall the plugin or run `openclaw doctor --fix`.
 
 Provider-specific config (API keys, base URLs, modes) lives under
-`plugins.entries.<plugin>.config.webSearch.*`. Gemini uses its dedicated search
-API key first, then `GEMINI_API_KEY`, then `models.providers.google.apiKey`.
-Without those keys, it can use your Google AI Ultra plan sign-in and plan
-allowance in the normal auto-detection order. Set `tools.web.search.provider` to
-`gemini` to select it explicitly. Both methods can reuse `models.providers.google.baseUrl`.
-See [Gemini search](/tools/gemini-search) for setup and model selection.
-Grok can also reuse an xAI OAuth auth profile from `openclaw models auth login
---provider xai --method oauth`; API-key config remains the fallback.
+`plugins.entries.<plugin>.config.webSearch.*`. Gemini uses its search API key,
+then `GEMINI_API_KEY`, then `models.providers.google.apiKey`, then a Google AI
+Ultra plan sign-in; both can reuse `models.providers.google.baseUrl` (see
+[Gemini search](/tools/gemini-search)). Grok can reuse an xAI OAuth profile from
+`openclaw models auth login --provider xai --method oauth`, with API-key config
+as the fallback.
 
-`tools.web.search.provider` is validated against the web-search provider ids
-declared by bundled and installed plugin manifests. A typo such as `"brvae"`
-fails config validation instead of silently falling back to auto-detection. If a
-configured provider only has stale plugin evidence, such as a leftover
-`plugins.entries.<plugin>` block after uninstalling a third-party plugin,
-OpenClaw keeps startup resilient and reports a warning so you can reinstall the
-plugin or run `openclaw doctor --fix` to clean up the stale config.
+`web_fetch` provider selection is separate: set `tools.web.fetch.provider` or let
+OpenClaw auto-detect the first ready [fetch provider](/tools/web-fetch).
 
-`web_fetch` fallback provider selection is separate:
+Sandboxed agents need [permission to use each tool](/gateway/config-tools/tool-policy).
+Once allowed, `web_search` and `web_fetch` use the same provider selection and
+fallback rules as in non-sandboxed sessions.
 
-- choose it with `tools.web.fetch.provider`
-- or omit that field and let OpenClaw auto-detect the first ready web-fetch
-  provider from configured credentials
-- non-sandboxed `web_fetch` can use installed plugin providers that declare
-  `contracts.webFetchProviders`; sandboxed fetches allow bundled providers and
-  verified official plugin installs, but exclude third-party external plugins
-- the official Firecrawl plugin is the only bundled `webFetchProviders`
-  contributor today, configured under
-  `plugins.entries.firecrawl.config.webFetch.*`
+Choosing **Kimi** in `openclaw onboard` or `openclaw configure --section web` can
+also ask for the Moonshot region (`https://api.moonshot.ai/v1` or
+`https://api.moonshot.cn/v1`). `plugins.entries.moonshot.config.webSearch.model`
+is deprecated and ignored. See [Kimi search](/tools/kimi-search).
 
-When you choose **Kimi** during `openclaw onboard` or
-`openclaw configure --section web`, OpenClaw can also ask for the Moonshot API
-region (`https://api.moonshot.ai/v1` or `https://api.moonshot.cn/v1`). Kimi search
-uses `POST /tools/search`, not a chat model. The former
-`plugins.entries.moonshot.config.webSearch.model` setting is deprecated and
-ignored; existing configs remain valid. See [Kimi search](/tools/kimi-search).
-
-For `x_search`, configure `plugins.entries.xai.config.xSearch.*`. It uses the
-same xAI auth profile as chat, or the `XAI_API_KEY` / plugin web-search
-credential used by Grok web search.
-Legacy `tools.web.x_search.*` config is auto-migrated by `openclaw doctor --fix`.
-When you choose Grok during `openclaw onboard` or `openclaw configure --section web`,
-OpenClaw also offers optional `x_search` setup with the same credential right
-after Grok setup completes. This is a separate follow-up step inside the Grok
-path, not a separate top-level web-search provider choice. If you pick another
-provider, OpenClaw does not show the `x_search` prompt.
+For `x_search`, configure `plugins.entries.xai.config.xSearch.*`; it uses the
+same xAI credentials as Grok. `openclaw doctor --fix` migrates legacy
+`tools.web.x_search.*` config. Choosing Grok during setup also offers optional
+`x_search` setup with the same credential.
 
 ### Storing API keys
 
@@ -641,9 +542,7 @@ provider, OpenClaw does not show the `x_search` prompt.
 
 `x_search` queries X (formerly Twitter) posts using xAI and returns
 AI-synthesized answers with citations. It accepts natural-language queries and
-optional structured filters. OpenClaw constructs the built-in xAI `x_search`
-tool per request rather than keeping it permanently registered, so it is only
-active for the turn that actually calls it.
+optional structured filters.
 
 <Warning>
   `x_search` runs on xAI's servers. xAI bills $5 per 1,000 tool calls, plus the
@@ -651,25 +550,19 @@ active for the turn that actually calls it.
 </Warning>
 
 <Note>
-  xAI documents `x_search` as supporting keyword search, semantic search, user
-  search, and thread fetch. For per-post engagement stats such as reposts,
-  replies, bookmarks, or views, prefer a targeted lookup for the exact post URL
-  or status ID. Broad keyword searches may find the right post but return less
-  complete per-post metadata. A good pattern is: locate the post first, then
-  run a second `x_search` query focused on that exact post.
+  `x_search` supports keyword, semantic, and user search and thread fetch. For
+  per-post stats such as reposts, replies, bookmarks, or views, locate the post
+  first, then query its exact URL or status ID.
 </Note>
 
 ### x_search config
 
-With `enabled` omitted, `x_search` is exposed when the active model's provider
-is `xai` and xAI credentials resolve. It is also exposed for a known non-xAI
-model provider when you signed in with Grok OAuth: those searches use only the
-OAuth credential, which draws on your SuperGrok or X Premium subscription, and
-never fall back to an API key. To use an xAI API key with a non-xAI model, set
-`plugins.entries.xai.config.xSearch.enabled` to `true` to opt in to
-cross-provider API billing. If the active model provider is missing or
-unresolved, the tool stays hidden. Set `enabled` to `false` to disable it for
-every provider. xAI credentials are always required.
+xAI credentials are always required. With `enabled` omitted, `x_search` is
+exposed when the active model provider is `xai`, or for another known provider
+when you signed in with Grok OAuth (using only your SuperGrok or X Premium
+subscription, never an API key). Set `plugins.entries.xai.config.xSearch.enabled`
+to `true` to use an xAI API key with a non-xAI model, or `false` to disable it
+everywhere. If the model provider is unresolved, the tool stays hidden.
 
 ```json5
 {
@@ -697,15 +590,10 @@ every provider. xAI credentials are always required.
 }
 ```
 
-`x_search` posts to `<baseUrl>/responses` when
-`plugins.entries.xai.config.xSearch.baseUrl` is set. If that field is omitted,
-it falls back to `plugins.entries.xai.config.webSearch.baseUrl`, then the
-public xAI endpoint (`https://api.x.ai/v1`).
-
-`plugins.entries.xai.config.xSearch.cacheTtlMinutes` controls OpenClaw's local
-`x_search` result cache. Set it to `0` to bypass reads and writes. A shorter TTL
-limits reuse of existing entries; a longer TTL does not extend their original
-expiry.
+`x_search` posts to `<baseUrl>/responses`, using `xSearch.baseUrl`, then
+`webSearch.baseUrl`, then `https://api.x.ai/v1`.
+`plugins.entries.xai.config.xSearch.cacheTtlMinutes` sets the local result
+cache; `0` bypasses it.
 
 ### x_search parameters
 
@@ -721,9 +609,7 @@ expiry.
 
 `allowed_x_handles` and `excluded_x_handles` are mutually exclusive.
 
-Date bounds are inclusive UTC calendar days. OpenClaw sends the following UTC day
-as xAI's exclusive `to_date` bound; the date reported in the tool result remains
-the date you supplied.
+Date bounds are inclusive UTC calendar days.
 
 ### x_search example
 

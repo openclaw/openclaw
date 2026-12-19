@@ -263,7 +263,6 @@ export function runWebPushStoreMutation<T>(
 
 export type WebPushSnapshotAction<T> = { start: () => T | Promise<T> };
 
-/** Finish policy preparation and start the effect before allowing the next binding mutation. */
 export async function useWebPushStoreSnapshot<Snapshot, T>(
   context: OpenClawStateWorkerContext,
   input: unknown,
@@ -278,10 +277,8 @@ export async function useWebPushStoreSnapshot<Snapshot, T>(
     const prepared = prepare(snapshot, () => context.admission.assertCurrent());
     const action = prepared instanceof Promise ? await prepared : prepared;
     context.admission.assertCurrent();
-    // The read is settled. A synchronous start may enqueue its own subsequent write.
     releaseBudget();
     return { value: action?.start() };
   });
-  // Provider completion must not hold the binding lease or delay browser registration.
   return begun.value;
 }

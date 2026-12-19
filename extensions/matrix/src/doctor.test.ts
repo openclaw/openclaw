@@ -28,9 +28,6 @@ describe("matrix doctor streaming alias migration", () => {
   });
 
   it("seeds root FLAT delivery keys into accounts that already had a streaming value", () => {
-    // Pre-migration, root flat keys resolved per-key for every account even
-    // when the account's own streaming value replaced the root object
-    // wholesale; migration must not silently drop that inherited behavior.
     const result = normalizeMatrixEntry({
       blockStreaming: true,
       accounts: {
@@ -42,9 +39,6 @@ describe("matrix doctor streaming alias migration", () => {
   });
 
   it("strips junk streamMode keys instead of treating them as mode intent", () => {
-    // Matrix never had a streamMode key (no schema field, no runtime read), so
-    // migrating it into streaming.mode would invent a mode the account never
-    // ran with; the root scalar keeps flowing to the account at runtime.
     const result = normalizeMatrixEntry({
       streaming: "quiet",
       accounts: {

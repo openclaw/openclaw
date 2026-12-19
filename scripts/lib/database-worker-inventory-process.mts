@@ -19,7 +19,6 @@ export class InventoryProcessError extends Error {
   }
 }
 
-/** Join one snapshot's V8/compiler processes before starting the next snapshot. */
 export async function inventoryInSubprocess(
   root: string,
   ref = "",
@@ -27,7 +26,6 @@ export async function inventoryInSubprocess(
   sources: ReadonlyMap<string, string> = loadInventorySources(root, ref, staged),
   observer?: NativeTypeScriptObserver,
 ): Promise<ReturnType<typeof inventory>> {
-  // Preserve the caller's explicit heap cap, not its test preloads or debuggers.
   const heapArgs = process.execArgv.filter(
     (arg, index, args) =>
       arg.startsWith("--max-old-space-size=") ||

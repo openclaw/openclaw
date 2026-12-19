@@ -32,8 +32,6 @@ async function startBrowserControlServiceUnlocked(): Promise<BrowserServerState 
   if (!resolved.enabled) {
     return null;
   }
-  // This in-process service has no HTTP listener, so it needs no browser credential. Listeners
-  // (the HTTP server and sandbox bridges) own theirs; a lazy start must never write auth config.
   const state = await ensureBrowserControlRuntime({
     server: null,
     port: resolved.controlPort,
@@ -57,8 +55,6 @@ export async function stopBrowserControlService(): Promise<void> {
       onWarn: (message) => logService.warn(message),
     });
   } finally {
-    // Direct Gateway auth sockets can exist before Browser control lazy-starts,
-    // so plugin shutdown must close them even when there is no runtime state.
     const gatewayRelay = await getGatewayExtensionRelayModule.peek();
     gatewayRelay?.disposeGatewayExtensionRelay();
     await stopBrowserScreencasts();

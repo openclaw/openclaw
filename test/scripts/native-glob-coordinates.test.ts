@@ -196,7 +196,6 @@ type WatchRecord = {
   errors?: number;
 };
 
-// This fixture requires the native POSIX process-group join contract.
 it.skipIf(process.platform === "win32").for([".", "test/scripts"])(
   "discovers new files with native owner scopes and discovery dir %s",
   { timeout: 120_000 },
@@ -366,7 +365,12 @@ it.skipIf(process.platform === "win32").for([".", "test/scripts"])(
         ] as const;
         const created = additions.map(([file]) => wait(`module:${file}:generation 1`));
         for (const [file] of additions) {
-          write(directory, file, source(1, file.endsWith(".source.ts")));
+          const staged = write(
+            directory,
+            `${file}.pending`,
+            source(1, file.endsWith(".source.ts")),
+          );
+          fs.renameSync(staged, path.join(directory, file));
         }
         await Promise.all(created);
         const edited = wait(`module:${seed}:generation 2`);

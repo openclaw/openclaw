@@ -13,7 +13,6 @@ export function expectRejectedOnce(respond: unknown, error: Record<string, unkno
   expect(respond).toHaveBeenCalledExactlyOnceWith(false, undefined, expect.objectContaining(error));
 }
 
-/** Hold preparation until the test changes authority, then join the chosen outcome. */
 export function createRequestGate() {
   const { entered, release, wait: pause } = createEnteredGate();
   return {

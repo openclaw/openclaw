@@ -116,6 +116,13 @@ function ToolRowContent(props: {
         </span>
       </Match>
       <Match when={props.view.kind === "command" && props.view.command}>
+        <Show when={props.view.target}>
+          {(machine) => (
+            <strong class="chat-tool-row__target" title={machine()}>
+              {machine()}
+            </strong>
+          )}
+        </Show>
         <span class="chat-tool-row__prompt">
           {t(
             props.outcome === "running"
@@ -252,7 +259,6 @@ export function ToolCardRow(props: ToolCardProps) {
             resolveToolDisplay({ name: card().name, args: card().args, detailMode: "raw" }).detail,
           ));
   };
-  // A blocked image inspection is not grouped, so its own row shows the block.
   const blockedImage = () =>
     outcome() === "blocked" && unwrapToolCallForDisplay(card()).name === "view_image";
   const statusKey = () => {
@@ -266,7 +272,6 @@ export function ToolCardRow(props: ToolCardProps) {
     if (blockedImage()) {
       return "blocked";
     }
-    // The open body reports the missing tool result, not the owning run's interruption.
     if (state === "unrecorded" && props.options.interrupted) {
       return "interrupted";
     }
@@ -549,7 +554,6 @@ export function StandaloneToolRow(props: {
   );
 }
 
-/** The existing row import also supplies its ordinary card body. */
 export function ToolCardBody(
   props: ToolCardProps & { displayCard: ToolCard; output?: ToolCardOutput },
 ) {

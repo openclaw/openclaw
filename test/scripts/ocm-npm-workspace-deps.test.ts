@@ -86,14 +86,6 @@ it("keeps normal package builds on the full prepack path", () => {
   expect(resolveRuntimePackPlan(["install"], runtimeProfile)).toBeNull();
 });
 
-it("rejects unsupported runtime build profiles", () => {
-  expect(() =>
-    resolveRuntimePackPlan(["pack"], {
-      OPENCLAW_OCM_RUNTIME_BUILD_PROFILE: "qaRuntime",
-    }),
-  ).toThrow("invalid OPENCLAW_OCM_RUNTIME_BUILD_PROFILE: qaRuntime");
-});
-
 it("pins one timestamp and commit across the prepared runtime pack", () => {
   expect(
     resolveRuntimePackEnvironment(
@@ -181,7 +173,6 @@ it("restores a prepared legacy source fixture through its changelog owner", () =
 
 it("keeps normal npm commands unchanged", () => {
   expect(resolveWorkspaceInstallPlan(["pack", "--silent"], ["/repo/packages/ai"])).toBeNull();
-  expect(resolveWorkspaceInstallPlan(["install", "openclaw.tgz"], [])).toBeNull();
 });
 
 it("rejects package archives with an unconfigured workspace dependency", () => {

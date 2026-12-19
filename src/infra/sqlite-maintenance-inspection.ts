@@ -4,7 +4,6 @@ import type { EngineConnection } from "./sql-connection.js";
 import { prepareSqliteReadOnlyLocation } from "./sqlite-snapshot-source.js";
 import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 
-/** Inspect synchronously; the maintenance owner or this helper owns connection cleanup. */
 export async function withSqliteReadOnlyInspection<T>(
   pathname: string,
   inspect: (db: EngineConnection) => T,
