@@ -145,13 +145,11 @@ export function customNotice(raw: Record<string, unknown>, text: string, key: un
       break;
     case "subagent-completion-notice": {
       const title = text.split(/\. (?:Its |Their |Send a message)/u)[0] ?? text;
+      const waiting = text.includes("your input.");
       return failure(
         title,
-        t(
-          text.includes("your input.")
-            ? "chat.systemNotice.continueTask"
-            : "chat.systemNotice.askHelper",
-        ),
+        t(waiting ? "chat.systemNotice.continueTask" : "chat.systemNotice.askHelper"),
+        waiting ? true : undefined,
       );
     }
     case "openclaw.access-program-fallback": {

@@ -735,6 +735,18 @@ it("preserves native manual system repair guidance and retained file names", asy
   await loadNoticeContent.preload();
   const cases = [
     {
+      title: 'Task "Review notes" needs your input',
+      guidance: "Send a message to continue.",
+      message: {
+        role: "custom",
+        customType: "subagent-completion-notice",
+        display: true,
+        content:
+          'Task "Review notes" needs your input. Its message couldn\'t be delivered here. Send a message to continue.',
+        details: { runId: "synthetic-helper-run" },
+      },
+    },
+    {
       title: "OpenClaw couldn’t load one or more images",
       guidance: "Send the missing images again.",
       message: {
@@ -785,17 +797,29 @@ it("preserves native manual system repair guidance and retained file names", asy
       key: "repair",
       message: row.message,
     });
-    if (item?.kind !== "notice") throw new Error("Expected native repair notice");
+    if (item?.kind !== "notice") {
+      throw new Error("Expected native repair notice");
+    }
     drawNotice(item);
     expect(container.textContent).toContain(row.title);
     expect(container.textContent).toContain(row.guidance);
-    if ("file" in row) expect(container.textContent).toContain(row.file);
+    if ("file" in row) {
+      expect(container.textContent).toContain(row.file);
+    }
   }
 });
 
 it("keeps legacy and retry-only system failures hidden", async () => {
   await loadNoticeContent.preload();
   const messages = [
+    {
+      role: "custom",
+      customType: "subagent-completion-notice",
+      display: true,
+      content:
+        'Couldn\'t deliver the automatic follow-up from "Review notes". Its status is saved for the next turn.',
+      details: { runId: "synthetic-helper-run" },
+    },
     {
       role: "custom",
       customType: "openclaw.system-note",
@@ -814,7 +838,9 @@ it("keeps legacy and retry-only system failures hidden", async () => {
   ];
   for (const message of messages) {
     const [item] = projectChatSystemNotice({ kind: "message", key: "unactionable", message });
-    if (item?.kind !== "notice") throw new Error("Expected projected system notice");
+    if (item?.kind !== "notice") {
+      throw new Error("Expected projected system notice");
+    }
     drawNotice(item);
     expect(container.textContent).toBe("");
   }
