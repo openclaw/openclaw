@@ -69,13 +69,10 @@ export function createWorkerEnvironmentBuildPreparation(options: BuildPreparatio
       );
     }
     authorize?.();
-    const executionMode = provider.supportedExecutionModes?.includes("worker-turn")
-      ? "worker-turn"
-      : "remote-exec";
     const intent = await providerLifecycle.prepareIntent(profileId, {
       projectPath: project.root,
       projectCommit: project.baseCommit,
-      executionMode,
+      executionMode: "remote-exec",
       setupAuthorized: true,
       signal,
     });
@@ -84,7 +81,7 @@ export function createWorkerEnvironmentBuildPreparation(options: BuildPreparatio
     providerLifecycle.assertPreparedIntentCurrent(profileId, intent);
     const preparation =
       intent.profileSnapshot.runtimePreparation ?? intent.profileSnapshot.project?.preparation;
-    requireProviderExecutionMode(intent.providerId, executionMode);
+    requireProviderExecutionMode(intent.providerId, "remote-exec");
     const timeout = providerLifecycle
       .providerFor(intent.providerId)
       .resolvePreparedIdleTimeoutMs?.(requireWorkerProfile(intent.profileSnapshot.settings));

@@ -512,7 +512,10 @@ suite.define(() => {
         await gateway.setOnline(true);
         const replay = await gateway.waitForRequest("chat.send", { after: 1 });
         expect(replay.params).toMatchObject({ idempotencyKey: runId, message: prompt });
-        await page.getByText(finalText, { exact: true }).waitFor();
+        const finalReply = page
+          .locator(".chat-group.assistant .chat-bubble")
+          .getByText(finalText, { exact: true });
+        await finalReply.waitFor();
         await expect.poll(() => page.locator(".chat-send-status").count()).toBe(0);
         await emitSessionMessage(gateway, finalMessage, "consumed-prompt-final", 605, [], {
           sessionId,
@@ -535,6 +538,7 @@ suite.define(() => {
         await waitForChatScrollIdle(page);
         await capture("consumed-prompt-loaded-history.png");
         expect(latestPromptCount).toBe(0);
+        expect(await finalReply.count()).toBe(1);
         expect(await userBubbles.count()).toBe(1);
         expect(await page.locator(".chat-send-status").count()).toBe(0);
         expect(await page.getByRole("button", { name: "Stop", exact: true }).count()).toBe(0);

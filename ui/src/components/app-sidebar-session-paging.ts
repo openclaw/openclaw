@@ -22,7 +22,10 @@ import type { AppSidebarOwner } from "./app-sidebar-owner.tsx";
 import { sidebarSessionFilter } from "./app-sidebar-session-archive-visibility.ts";
 import { resolveSidebarSessionParentKey } from "./app-sidebar-session-parent.ts";
 import { isIndependentSessionRoot } from "./app-sidebar-session-tree.ts";
-import { SIDEBAR_SESSION_PAGE_SIZE } from "./app-sidebar-session-types.ts";
+import {
+  SIDEBAR_SESSION_PAGE_SIZE,
+  sidebarSessionPagination,
+} from "./app-sidebar-session-types.ts";
 import { publishSidebarSessionList, type SidebarContinuation } from "./session-data-events.ts";
 import type { SessionDataOwner } from "./session-data.ts";
 import { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
@@ -30,6 +33,7 @@ import { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 export async function loadMoreSidebarSessions(
   host: AppSidebarOwner,
   isCurrent: () => boolean,
+  requestedSections?: ReadonlySet<string>,
 ): Promise<void> {
   const grouping = host.effectiveSessionsGrouping();
   const initial = host.getSessionNavigationState();
@@ -41,9 +45,28 @@ export async function loadMoreSidebarSessions(
       .zonedVisibleSections(host.selectedAgentSessionRows(initial))
       .sections.map((group) => [group.id, group.totalRowCount]),
   );
+  const complete = () => {
+    if (!requestedSections) {
+      return visibleTree().some((row) => !previousKeys.has(row.key));
+    }
+    const sections = host.zonedVisibleSections(
+      host.selectedAgentSessionRows(host.getSessionNavigationState()),
+    ).sections;
+    return [...requestedSections].every((id) => {
+      const limit =
+        host.sessionData.visibleSessionLimits.get(sidebarSessionPagination(grouping, id).key) ?? 0;
+      return (
+        host.collapsedSessionSections.has(id) ||
+        (sections.find((section) => section.id === id)?.visibleRowCount ?? 0) >= limit
+      );
+    });
+  };
+  if (requestedSections && complete()) {
+    return;
+  }
   let more = await pageSidebarSessions(host.sessionData);
   while (more !== undefined && isCurrent()) {
-    if (visibleTree().some((row) => !previousKeys.has(row.key))) {
+    if (complete()) {
       return;
     }
     const navigation = host.getSessionNavigationState();
@@ -63,6 +86,7 @@ export async function loadMoreSidebarSessions(
     for (const group of host.zonedVisibleSections(rows).sections) {
       const total = group.totalRowCount + (awaiting.get(group.id) ?? 0);
       if (
+        !requestedSections &&
         group.visibleRowCount &&
         total >
           Math.max(group.visibleRowCount, group.visibleLimit, initialTotals.get(group.id) ?? 0)

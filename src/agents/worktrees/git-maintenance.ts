@@ -545,11 +545,13 @@ async function consolidatePacks(
   };
 }
 
-const SANDBOX_WRITABLE_SOURCE_DEFERRAL = {
+const GIT_MAINTENANCE_DEFERRAL = {
   writable:
-    "Automatic Git maintenance skipped: a sandbox can write this repository; run openclaw worktrees gc to maintain it on request",
+    "Git maintenance deferred because a sandbox can write this repository or its Git metadata",
   "unmapped-bind":
-    "Automatic Git maintenance skipped: this Gateway runs in a container and a sandbox has a writable Docker bind whose host path cannot be mapped to Gateway paths; run openclaw worktrees gc to maintain it on request",
+    "Git maintenance deferred because the containerized Gateway can’t map a writable Docker bind to a Gateway path",
+  unknown:
+    "Git maintenance deferred because OpenClaw couldn’t determine sandbox access to this repository’s Git metadata",
 } as const;
 
 export function createWorktreeGitMaintenance(
@@ -565,9 +567,6 @@ export function createWorktreeGitMaintenance(
       params.commitGuard?.();
     };
     assertCurrent();
-    if (params.retryDeferred) {
-      failed.clear();
-    }
     const records = await readRegistryWorktrees(env ?? process.env).catch((error: unknown) => {
       assertCurrent();
       progress.error("git-maintenance", error);
@@ -579,32 +578,34 @@ export function createWorktreeGitMaintenance(
       if (isOwnedScratchRepository(repoRoot)) {
         continue;
       }
+      let deferral: false | keyof typeof GIT_MAINTENANCE_DEFERRAL;
       try {
         if (!(await git.worktreePathExists(repoRoot))) {
           continue;
         }
-      } catch (error) {
-        assertCurrent();
-        progress.error("git-maintenance", error, repoRoot);
-        continue;
-      }
-      if (params.automatic) {
-        const writable = await isSandboxWritableWorktreeSource(
+        deferral = await isSandboxWritableWorktreeSource(
           { repoRoot },
           getConfig(),
           env ?? process.env,
         );
-        if (writable) {
-          assertCurrent();
-          progress.record(
-            "git-maintenance",
-            "deferred",
-            SANDBOX_WRITABLE_SOURCE_DEFERRAL[writable],
-            repoRoot,
-          );
-          continue;
-        }
-        assertCurrent();
+      } catch {
+        deferral = "unknown";
+      }
+      assertCurrent();
+      if (deferral) {
+        const reason = GIT_MAINTENANCE_DEFERRAL[deferral];
+        progress.record(
+          "git-maintenance",
+          "deferred",
+          params.retryDeferred
+            ? `${reason}. If missing objects block your work, repair the repository in an already authorized isolated environment or recover it from a trusted source`
+            : reason,
+          repoRoot,
+        );
+        continue;
+      }
+      if (params.retryDeferred) {
+        failed.delete(repoRoot);
       }
       const report = async (
         stage: NonNullable<ManagedWorktreeGcResult["gitMaintenance"]>["stage"],

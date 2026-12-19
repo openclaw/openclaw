@@ -94,6 +94,7 @@ it.each([
     await expect(result).rejects.toMatchObject({
       name: "TranscriptContinuationUnsupportedError",
       code: TRANSCRIPT_NOT_CONTINUABLE_ERROR_CODE,
+      cause: expect.objectContaining({ reason: "rate_limit" }),
     });
   } else {
     await expect(result).resolves.toMatchObject({
