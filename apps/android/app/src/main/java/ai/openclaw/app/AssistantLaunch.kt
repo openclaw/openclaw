@@ -63,8 +63,10 @@ internal val SHARED_ATTACHMENT_MIME_ALLOWLIST =
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/zip",
     "text/csv",
     "text/markdown",
+    "text/plain",
   )
 
 internal val SHARED_AUDIO_DOCUMENT_MIME_TYPES =
