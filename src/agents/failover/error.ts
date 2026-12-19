@@ -115,6 +115,19 @@ export class FailoverError extends Error {
   }
 }
 
+export function findRequestedFallbackAttempt(
+  failover: FailoverError | undefined,
+): FallbackAttemptRecord | undefined {
+  const requested = failover?.requested;
+  if (!requested) {
+    return undefined;
+  }
+  return failover.attempts?.findLast((attempt) => {
+    const planned = attempt.plannedModel ?? attempt;
+    return planned.provider === requested.provider && planned.model === requested.model;
+  });
+}
+
 export function assertModelSupportsChat(
   chat: boolean | undefined,
   ref: { provider: string; model: string },

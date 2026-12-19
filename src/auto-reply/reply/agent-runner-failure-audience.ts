@@ -12,11 +12,11 @@ import {
   appendFailoverErrorDetail,
   renderSharedProviderFailureCopy,
 } from "../../agents/failover/assistant-request-failure-copy.js";
-import { CLI_LIVE_SESSION_REFUSAL_TEXT } from "../../agents/failover/error.js";
 import {
+  CLI_LIVE_SESSION_REFUSAL_TEXT,
   findRequestedFallbackAttempt,
-  type resolveReplyFailoverFacts,
-} from "../../agents/failover/request-error-facts.js";
+} from "../../agents/failover/error.js";
+import type { resolveReplyFailoverFacts } from "../../agents/failover/request-error-facts.js";
 import type { ReplyFallbackAttempt } from "../../agents/failover/user-copy.js";
 import { AgentHarnessModelRequestPolicyError } from "../../agents/harness/errors.js";
 import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";

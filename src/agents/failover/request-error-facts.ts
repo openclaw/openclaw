@@ -6,7 +6,7 @@ import {
   formatTransportErrorCopy,
 } from "../../shared/assistant-error-format.js";
 import { classifyProviderRuntimeFailureKind } from "../embedded-agent-helpers/provider-runtime-failure.js";
-import { describeFailoverError, isFailoverError, type FailoverError } from "../failover-error.js";
+import { describeFailoverError, isFailoverError } from "../failover-error.js";
 import { AgentHarnessModelRequestPolicyError } from "../harness/errors.js";
 import { MODEL_FALLBACK_SKIPPED_CODE } from "../model-fallback.types.js";
 import {
@@ -14,21 +14,11 @@ import {
   renderAssistantFormatFailureCopy,
 } from "./assistant-request-failure-copy.js";
 import { classifyFailoverReason } from "./classify.js";
+import { findRequestedFallbackAttempt } from "./error.js";
 import { classifySpecificProviderAccessFailure } from "./provider-access-failure.js";
 import { classifyProviderRequestFacets } from "./request-error-facets.js";
 import { resolveRetryAfterMs } from "./retry-evidence.js";
 import { renderRateLimitResetCopy, resolveProviderRequestFailureCopy } from "./user-copy.js";
-
-export function findRequestedFallbackAttempt(failover: FailoverError | undefined) {
-  const requested = failover?.requested;
-  if (!requested) {
-    return undefined;
-  }
-  return failover.attempts?.findLast((attempt) => {
-    const planned = attempt.plannedModel ?? attempt;
-    return planned.provider === requested.provider && planned.model === requested.model;
-  });
-}
 
 export function resolveReplyFailoverFacts(
   error: unknown,
