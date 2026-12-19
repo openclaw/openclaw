@@ -29,17 +29,19 @@ function formatUsageTokens(n: number): string {
   return formatCompactTokenCount(n, { thousandsSuffix: "K", trimTrailingZero: false });
 }
 
-// Usage charts choose fixed precision from the surrounding scale; the shared
-// adaptive cost formatter would change labels as values cross its thresholds.
 function formatUsageCost(n: number, decimals: 2 | 4 | 6 = 2): string {
   return formatUsd(n, decimals);
 }
 
-// Usage with no known price is unpriced, never free; a genuine zero stays $0.00.
+export function unpricedCostLabel(cost: number, missingCostEntries: number): string | undefined {
+  return cost === 0 && missingCostEntries > 0 ? t("usage.overview.unpriced") : undefined;
+}
+
 function formatHeadlineCost(totals: UsageTotals): string {
-  return totals.totalCost === 0 && totals.missingCostEntries > 0
-    ? t("usage.overview.unpriced")
-    : formatUsageCost(totals.totalCost);
+  return (
+    unpricedCostLabel(totals.totalCost, totals.missingCostEntries) ??
+    formatUsageCost(totals.totalCost)
+  );
 }
 
 export function formatAnalysisCost(value: number): string {
@@ -49,7 +51,6 @@ export function formatAnalysisCost(value: number): string {
 }
 
 function formatHourLabel(hour: number): string {
-  // The bucket hour is already zoned; a fixed UTC date avoids local DST normalization.
   const date = new Date(Date.UTC(1970, 0, 1, hour));
   return formatTimeMs(date.getTime(), { hour: "numeric", timeZone: "UTC" });
 }

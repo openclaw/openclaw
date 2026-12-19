@@ -56,7 +56,6 @@ function hasStructuredToolTimeoutIdentity(error: unknown): boolean {
   return false;
 }
 
-/** Classify a thrown tool error without inferring cancellation from message text. */
 export function resolveToolExecutionErrorKind(error: unknown): "failed" | "timed_out" {
   try {
     return (typeof error === "object" &&
@@ -70,12 +69,10 @@ export function resolveToolExecutionErrorKind(error: unknown): "failed" | "timed
   }
 }
 
-/** Authenticates host-owned preflight failures before a tool reaches untrusted network data. */
 export function isTrustedToolExecutionPreflightError(error: unknown): boolean {
   return isTrustedSecretSurfaceUnavailableError(error) || isTrustedToolInputError(error);
 }
 
-/** Format a tool error without allowing hostile getters to escape observability. */
 export function formatToolExecutionErrorMessage(error: unknown, fallback: string): string {
   try {
     return formatErrorMessage(error) || fallback;
@@ -84,7 +81,6 @@ export function formatToolExecutionErrorMessage(error: unknown, fallback: string
   }
 }
 
-/** Protect network-controlled failures once while preserving trusted cancellation and identity. */
 export function protectNetworkToolExecutionError(
   error: unknown,
   fallback: string,
@@ -102,7 +98,6 @@ export function protectNetworkToolExecutionError(
     formatToolExecutionErrorMessage(error, fallback),
     NETWORK_TOOL_ERROR_MAX_CHARS,
   );
-  // Error coercion traverses inherited causes; shadow them before preserving safe identity.
   const protectedError = new Error(wrapExternalContent(message, { source: "api" }));
   Object.defineProperty(protectedError, "cause", { value: undefined });
   try {
@@ -125,11 +120,8 @@ export function protectNetworkToolExecutionError(
         }
       }
     }
-  } catch {
-    // Hostile reflection must never replace the already-protected network error.
-  }
+  } catch {}
   protectedNetworkToolErrors.add(protectedError);
-  // Dispatchers rethrow this error under their own tool; keep its network origin for turn taint.
   attachInternalToolResultContentSource(protectedError, "network");
   if (timedOut) {
     protectedNetworkToolTimeoutErrors.add(protectedError);

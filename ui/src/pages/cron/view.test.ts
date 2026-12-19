@@ -61,7 +61,10 @@ describe("cron view editor", () => {
       editingJob: job,
       form: { ...DEFAULT_CRON_FORM, payloadKind: "agentTurn", payloadText },
     });
-    const preview = getElement(container, ".cron-prompt-preview .chat-text", HTMLDivElement);
+    getElement(container, ".cron-prompt__preview summary", HTMLElement).click();
+    const preview = await waitForSolid(() =>
+      getElement(container, ".cron-prompt-preview .chat-text", HTMLDivElement),
+    );
     expect(preview.querySelector("h1")?.textContent).toBe("Weekly digest");
     expect(preview.querySelector("li strong")?.textContent).toBe("Garden");
     expect(preview.querySelector('script, [onerror], a[href^="javascript:"]')).toBeNull();
@@ -74,9 +77,7 @@ describe("cron view editor", () => {
       { payloadKind: "script" as const, payloadLocked: true, payloadText: "# Source" },
       { payloadKind: "command" as const, payloadLocked: true, payloadText: "# Source" },
     ]) {
-      expect(
-        (await renderEditor(form)).querySelector(".cron-prompt-preview .chat-text"),
-      ).toBeNull();
+      expect((await renderEditor(form)).querySelector(".cron-prompt__preview")).toBeNull();
     }
   });
 
@@ -153,6 +154,9 @@ describe("cron view editor", () => {
   });
 
   it("shows announce channel/to rows and webhook URL row per delivery mode", async () => {
+    const owner = await renderEditor({ deliveryMode: "announce", deliveryTarget: "owner" });
+    await updatePickers(owner);
+    expect(text(owner, "#cron-delivery-mode")).toContain("The owner’s direct messages");
     const announce = await renderEditor({ deliveryMode: "announce" }, { channels: ["telegram"] });
     await updatePickers(announce);
     expect(announce.querySelector("#cron-delivery-channel")).not.toBeNull();
@@ -183,7 +187,10 @@ describe("cron view editor", () => {
     const alerts = Array.from(container.querySelectorAll('[role="alert"]'), (alert) =>
       alert.textContent?.trim(),
     );
-    expect(alerts).toEqual(["Agent message is required.", "Interval must be greater than 0."]);
+    expect(alerts).toEqual([
+      "Enter a prompt telling the agent what to do.",
+      "Enter a number greater than 0 for the time between runs, such as 30.",
+    ]);
     const prompt = getElement(container, "#cron-payload-text", HTMLTextAreaElement);
     expect(prompt.getAttribute("aria-invalid")).toBe("true");
     expect(prompt.getAttribute("aria-describedby")).toContain("cron-error-payloadText");
@@ -230,7 +237,9 @@ describe("cron view editor", () => {
     });
     expect(findToggleByLabel(container, "Check a condition first")).toBeNull();
     expect(container.querySelector("#cron-trigger-script")).toBeNull();
-    expect(container.textContent).toContain("Clear the saved condition check");
+    expect(container.textContent).toContain(
+      "Script automations can’t use a separate condition check. Select “Clear check” before saving.",
+    );
     const payload = getElement(container, "#cron-payload-text", HTMLPreElement);
     expect(payload.textContent).toBe(script);
     await waitForSolid(() => expect(text(payload, ".hljs-keyword")).toBe("const"));

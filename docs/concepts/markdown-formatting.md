@@ -146,6 +146,10 @@ supports it. Other channels, including Telegram accounts without rich messages,
 flatten each disclosure to `**Summary**` followed by the visible body so no
 content is hidden or lost.
 
+In Control UI chat, summary labels can use inline Markdown or matching HTML tags
+without attributes: `<strong>` or `<b>` for bold, `<em>` or `<i>` for italics,
+and `<code>` for inline code.
+
 ## Adding or updating a channel formatter
 
 1. **Parse once** with `markdownToIR(...)`, passing channel-appropriate

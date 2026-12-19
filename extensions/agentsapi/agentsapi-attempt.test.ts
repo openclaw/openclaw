@@ -458,8 +458,6 @@ it.for(["same run", "new run", "reset binding", "cancelled", "revoked"] as const
     }
     const retried = await fixture.run();
 
-    // Steering confirmation keeps the foreground admission, so a changed scope
-    // rereads the same fenced prefix instead of reusing the first attempt's history.
     expect(historyReads).toHaveBeenCalledTimes(retryScope === "same run" ? 0 : 1);
     expect(retried.terminal).toEqual({ kind: "ok" });
     expect(retried.assistantTexts).toEqual([answerText]);
@@ -569,7 +567,6 @@ async function createAttempt(pluginConfig: unknown = {}) {
       revocation = error;
     },
     run: () => {
-      // Cold workers must not consume this outcome fixture's execution budget.
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       return runInHarnessToolAuthorityForTest(params, "agentsapi", (admitted) =>
         runAgentsApiAttempt(

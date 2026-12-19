@@ -81,7 +81,6 @@ it("expires after 20 minutes by default", async () => {
   await vi.advanceTimersByTimeAsync(1_199_999);
   expect(failed).not.toHaveBeenCalled();
   expect(release).toHaveBeenCalledOnce();
-  // Let the shared transport settle its bounded retry after the deadline.
   await vi.advanceTimersByTimeAsync(1_001);
   expect(failed).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
@@ -189,11 +188,10 @@ it.each<[Partial<VideoGenerationRequest>, Record<string, unknown>]>([
   expect(await generateBody(input)).toEqual({ ...expectedBody, ...expected });
 });
 
-it.each([
-  [{ size: "640x480" }, /does not support size 640x480/u],
-  [{ inputImages }, /does not support image reference inputs/u],
-])("rejects unsupported inputs before creating a paid job: %j", async (input, error) => {
-  await expect(generateVideo(input)).rejects.toThrow(error);
+it("rejects an unsupported Wan size before creating a paid job", async () => {
+  await expect(generateVideo({ size: "640x480" })).rejects.toThrow(
+    /does not support size 640x480/u,
+  );
   expect(postJsonRequestMock).not.toHaveBeenCalled();
 });
 

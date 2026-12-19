@@ -50,7 +50,6 @@ export async function resolveSlackCommandMenuModelContext(params: {
     const runtimeProvider = provider ?? defaultModel?.provider;
     const runtimeModel = model ?? defaultModel?.model;
     if (!runtimeProvider || !runtimeModel) {
-      // No model selected or configured: the runtime is unknown until one is chosen.
       return { ...(provider ? { provider } : {}), ...(model ? { model } : {}) };
     }
     return {

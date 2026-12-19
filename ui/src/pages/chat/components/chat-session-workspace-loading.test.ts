@@ -12,6 +12,8 @@ import {
   workspaceCatalogSearch,
   splitWorkspaceFilename,
 } from "./chat-session-workspace-catalog.ts";
+import { workspaceBrowserFilePath } from "./chat-session-workspace-file-content.ts";
+import { createSessionWorkspaceProps } from "./chat-session-workspace-panel.ts";
 import {
   getSessionWorkspace,
   loadSessionWorkspace,
@@ -22,7 +24,6 @@ import {
 } from "./chat-session-workspace-state.ts";
 import { textFile } from "./chat-session-workspace.test-support.ts";
 import {
-  createSessionWorkspaceProps,
   openSessionWorkspaceFile,
   refreshSessionWorkspace,
   resolveSessionDiffSidebarContent,
@@ -402,6 +403,42 @@ it("keeps unresolved, project, external and artifact homonyms distinct", () => {
   expect(workspaceCatalogSearch(listing, "")).toEqual([]);
 });
 
+it("files literal ./ names under the root, not a separate dot folder", () => {
+  const catalog = projectWorkspaceCatalog(
+    catalogListing([workspaceFile("~/report.txt", "read", { workspacePath: "./~/report.txt" })], {
+      browser: {
+        path: "",
+        entries: [
+          { path: "./~", name: "~", kind: "directory" },
+          { path: "./@team", name: "@team", kind: "directory" },
+          { path: "report.txt", name: "report.txt", kind: "file" },
+        ],
+      },
+    }),
+  );
+  const children = workspaceCatalogChildren(catalog, "all");
+  expect(
+    children
+      .get("")
+      ?.map((entry) => entry.path)
+      .toSorted(),
+  ).toEqual(["./@team", "./~", "report.txt"]);
+  expect(children.get("./~")?.map((entry) => entry.workspacePath)).toEqual(["./~/report.txt"]);
+  expect(catalog.project.has(".")).toBe(false);
+});
+
+it("joins Files entries with the root's own separators", () => {
+  expect(workspaceBrowserFilePath("/work/", "docs\\archive/report.md")).toBe(
+    "/work/docs\\archive/report.md",
+  );
+  expect(workspaceBrowserFilePath("C:\\work", "docs/archive/report.md")).toBe(
+    "C:\\work\\docs\\archive\\report.md",
+  );
+  expect(workspaceBrowserFilePath("C:/work", "docs\\archive/report.md")).toBe(
+    "C:/work/docs/archive/report.md",
+  );
+});
+
 it("searches local Files candidates with sigma equivalence and literal separators", () => {
   const file = "ΕΛΕΓΧΟΣ/A  B.md";
   const listing = catalogListing([workspaceFile(file, "modified")], {
@@ -495,7 +532,7 @@ it("keeps flat catalog request identities, metadata and artifact search scope", 
       },
     },
   );
-  const flat = projectWorkspaceCatalog(listing, {}, "session");
+  const flat = projectWorkspaceCatalog(listing, [], "session");
   expect(flat.session[0]).toMatchObject({
     key: "file:nested/report.md",
     path: "nested/report.md",

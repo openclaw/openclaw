@@ -1,6 +1,5 @@
 import { GATEWAY_CLIENT_IDS } from "../../../packages/gateway-protocol/src/client-info.js";
 
-/** Presentation describes the reported client, never the person or its authority. */
 export function gatewayClientKind(client: { id?: string | null; mode?: string | null }) {
   if (client.id === GATEWAY_CLIENT_IDS.TUI) {
     return "terminal";

@@ -1,16 +1,20 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { CliSessionBinding, InternalSessionEntry, SessionEntry } from "../config/sessions.js";
 import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
 import { readSessionEntryInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import {
   sessionEntryCommitGuardOptions,
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../config/sessions/session-source-authority.js";
+import { prepareSessionTranscriptHydration } from "../config/sessions/session-transcript-hydration.js";
 import { formatErrorMessageForDisplay } from "../infra/error-diagnostics.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { isStoppedPartialMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { appendAgentRunFailure, hasCommittedCliFinalReply } from "./agent-run-result.js";
+import { forgetLiveCliForkRequester } from "./cli-fork-requester.js";
 import {
   applyCliSessionBindingResult,
   assertCliSessionBindingResultCommitAllowed,
@@ -56,7 +60,6 @@ async function patchCliSessionBindingInStore(
   await patchSessionEntryCore(
     { agentId: params.agentId, sessionKey, storePath },
     (entry) => {
-      // Native ids can survive reset. Publication belongs to the exact local lifecycle/writer.
       if (!sameCliSessionWriter(entry, expected)) {
         return null;
       }
@@ -124,7 +127,6 @@ async function patchCliSessionForkBinding(
   });
 }
 
-/** Arm a checkpointed fork before retrying a stalled resume. */
 export async function armCliSessionForkInStore(
   params: CliSessionForkStoreParams & Required<Pick<CliSessionStoreTarget, "sessionStore">>,
 ): Promise<SessionEntry | undefined> {
@@ -133,7 +135,6 @@ export async function armCliSessionForkInStore(
   );
 }
 
-/** The admitted CLI lane owns launch; only a distinct native successor consumes the durable marker. */
 export function buildCliSessionForkRunParams(
   params: CliSessionForkStoreParams &
     (
@@ -154,15 +155,20 @@ export function buildCliSessionForkRunParams(
   );
   const expected =
     "expectedSession" in params ? params.expectedSession : params.sessionStore[sessionKey];
-  let claimed: SessionEntry | undefined;
+  let claimed: { entry: SessionEntry; storePath: string } | undefined;
   return {
     claimCliSessionFork: async () => {
       if (!expected || !getCliSessionForkSource(expected, params)) {
         return false;
       }
+      let selectedStorePath = storePath;
       const current = await readSessionEntryInWorker(
         { agentId, sessionKey, storePath, readConsistency: "latest" },
         assertCurrent,
+        undefined,
+        (selected) => {
+          selectedStorePath = selected.storePath;
+        },
       );
       if (
         claimed ||
@@ -172,7 +178,7 @@ export function buildCliSessionForkRunParams(
       ) {
         return false;
       }
-      claimed = current;
+      claimed = { entry: current, storePath: selectedStorePath };
       return true;
     },
     persistCliSessionForkSuccessor: async (successorCliSessionId: string) => {
@@ -185,17 +191,86 @@ export function buildCliSessionForkRunParams(
             binding.forkNextResume
               ? { ...binding, sessionId: successorCliSessionId, forkNextResume: undefined }
               : undefined,
-          claimed,
+          claimed.entry,
         ));
-      if (!persisted) {
+      if (!persisted || !claimed) {
         throw new Error("CLI session fork successor could not be persisted");
       }
+      forgetLiveCliForkRequester(
+        {
+          agentId,
+          sessionKey,
+          storePath: claimed.storePath,
+          sessionId: persisted.sessionId,
+        },
+        params.provider,
+      );
       onEntryPatched?.(persisted);
     },
   };
 }
 
-/** A rejected continuity write cannot erase completed effects or reopen model fallback. */
+function getResumedCliSessionBinding(
+  entry: SessionEntry,
+  provider: string,
+  resultBinding: CliSessionBinding | undefined,
+): CliSessionBinding | undefined {
+  const stored = getCliSessionBinding(entry, provider);
+  return stored?.sessionId === resultBinding?.sessionId ? stored : undefined;
+}
+
+export async function persistCliCompactionCheckpoint(
+  params: CliSessionStoreTarget & {
+    expectedSession: InternalSessionEntry;
+    binding: CliSessionBinding;
+    assertCommitAllowed?: SessionSourceAssertion;
+  },
+): Promise<void> {
+  const checkpointId = params.binding.resumeCheckpointId;
+  let compactionAnchor: CliSessionBinding["compactionAnchor"];
+  if (checkpointId && params.sessionKey && params.storePath) {
+    try {
+      const reader = prepareSessionTranscriptHydration({
+        agentId: params.agentId,
+        sessionId: params.expectedSession.sessionId,
+        sessionKey: params.sessionKey,
+        storePath: params.storePath,
+      });
+      const tail = await reader.readRecentActiveEvents(2);
+      const tip = tail.at(-1);
+      const last =
+        isIndexedSessionEntry(tip) && tip.type === "message" && isStoppedPartialMessage(tip.message)
+          ? tail.at(-2)
+          : tip;
+      if (isIndexedSessionEntry(last)) {
+        compactionAnchor = { checkpointId, entryId: last.id };
+      }
+    } catch {
+      createSubsystemLogger("agents/cli-runner").warn(
+        "Could not anchor the native summary in local history",
+      );
+    }
+  }
+  await patchCliSessionBindingInStore({
+    ...params,
+    preserveActivity: true,
+    skipMaintenance: true,
+    update: (entry) => {
+      const current = getResumedCliSessionBinding(entry, params.provider, params.binding);
+      if (current && !current.forkNextResume && current.resumeCheckpointId !== checkpointId) {
+        current.compactionAnchor = compactionAnchor;
+      } else {
+        return false;
+      }
+      setCliSessionBinding(entry, params.provider, {
+        ...current,
+        resumeCheckpointId: params.binding.resumeCheckpointId,
+      });
+      return true;
+    },
+  });
+}
+
 export async function settleCliSessionResult(
   result: EmbeddedAgentRunResult,
   settle: () => Promise<void>,
@@ -219,7 +294,6 @@ export async function settleCliSessionResult(
   }
 }
 
-/** Publish native continuity before the placement owner releases its session lane. */
 export async function persistCliSessionBindingResult(
   params: CliSessionStoreTarget & {
     result: EmbeddedAgentRunResult;
@@ -244,18 +318,12 @@ export async function persistCliSessionBindingResult(
         if (!params.preserveBinding) {
           return applyCliSessionBindingResult(entry, params.provider, meta);
         }
-        const binding = getCliSessionBinding(entry, params.provider);
         const resultBinding = meta?.cliSessionBinding;
+        const binding = getResumedCliSessionBinding(entry, params.provider, resultBinding);
         const transcriptCursor = resultBinding?.transcriptCursor;
-        if (
-          meta?.clearCliSessionBinding === true ||
-          !binding ||
-          binding.sessionId !== resultBinding?.sessionId ||
-          !transcriptCursor
-        ) {
+        if (meta?.clearCliSessionBinding === true || !binding || !transcriptCursor) {
           return false;
         }
-        // Preserved completions acknowledge input only in the native session they resumed.
         setCliSessionBinding(entry, params.provider, { ...binding, transcriptCursor });
         return true;
       },
@@ -272,11 +340,6 @@ export async function persistCliSessionBindingResult(
   });
 }
 
-/**
- * A directly stopped first turn has no settled result, but its flushed native session is
- * the chat's only continuity. The turn owner still guards the write; caller abort does not,
- * and an existing binding is never replaced.
- */
 export async function persistStoppedFirstCliSessionInStore(
   params: CliSessionStoreTarget & {
     binding: CliSessionBinding;
@@ -303,7 +366,6 @@ export async function persistStoppedFirstCliSessionInStore(
   });
 }
 
-/** Clears a failed/invalid native binding; a turn owner supplies its exact commit guard. */
 export async function clearCliSessionInStore(
   params: CliSessionStoreTarget & {
     expectedSessionId?: string;
@@ -342,7 +404,6 @@ export async function clearCliSessionInStore(
   return await patchCliSessionBindingInStore({
     ...params,
     expectedSession: { ...entry, sessionId: params.expectedSessionId ?? entry.sessionId },
-    // Pre-run compaction can seed its known row; post-run clears never recreate a deleted session.
     fallbackEntry: params.expectedSessionId ? undefined : entry,
     update: clearEntry,
     onCommitted: clearCachedEntries,

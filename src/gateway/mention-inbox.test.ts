@@ -2,6 +2,7 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { validateMentionsListResult } from "../../packages/gateway-protocol/src/index.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { applySessionEntryOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
 import { createWarnLogCapture } from "../logging/test-helpers/warn-log-capture.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
@@ -24,6 +25,7 @@ import {
 } from "./mention-inbox-store.worker.js";
 import * as mentionWorker from "./mention-inbox-worker.js";
 import {
+  SESSION_ID,
   SESSION_KEY,
   expectMentionError,
   withMentionInbox as withInbox,
@@ -81,6 +83,31 @@ it("recovers the same authenticated reader after the profile catalog becomes rea
     {},
     { retainProfileCatalog: false },
   ));
+
+it.each(["writer", "visibility"] as const)(
+  "records a prepared mention across a %s change only if sharing is unchanged",
+  (change) =>
+    withInbox(async (f) => {
+      const commit = mentionWorker.commitMentionChanges;
+      let changed = false;
+      vi.spyOn(mentionWorker, "commitMentionChanges").mockImplementationOnce(async (...args) => {
+        const entry = await applySessionEntryOperation(
+          { agentId: "main", sessionKey: SESSION_KEY },
+          change === "writer"
+            ? { kind: "writer-claim", expected: { sessionId: SESSION_ID }, runId: "seed" }
+            : { kind: "fields", patch: { visibility: "draft" } },
+        );
+        changed =
+          change === "writer" ? entry?.activeWriterRunId === "seed" : entry?.visibility === "draft";
+        return commit(...args);
+      });
+      await f.post("followup");
+      expect(changed).toBe(true);
+      expect(storedSnapshot()?.sources.map((source) => source.message?.content.messageId)).toEqual(
+        change === "writer" ? ["message-followup"] : [],
+      );
+    }),
+);
 
 it("dismisses an absent mention while an unrelated session is published", () =>
   withInbox(async (f) => {
@@ -163,7 +190,6 @@ it.each([false, true])(
         .mockImplementation((databasePath) => staleHead ?? readHead(databasePath));
       const held = pauseOperation(mentionWorker.commitMentionChanges, (_result, [, mutation]) => {
         if (lost) {
-          // Native commit can outlive its worker's last head publication.
           staleHead = { ...mutation.expectedHead };
           throw new SqliteWorkerError("synthetic lost Mention Inbox reply", "outcome-unknown");
         }
@@ -314,7 +340,6 @@ it("backs off background failures without delaying foreground reads or recovery"
         /phase=maintenance error=SqliteWorkerError code=unavailable elapsedMs=\d+ retryAfterMs=60000/,
       );
       expect(warning).toContain("synthetic snapshot unavailable at /synthetic/state.sqlite");
-      // Publication storms must not bypass the owner's pending retry.
       const attempts = reads.mock.calls.length;
       await Promise.all(Array.from({ length: 10 }, () => f.inbox.invalidateAsync()));
       expect(reads.mock.calls).toHaveLength(attempts);
@@ -340,7 +365,6 @@ it("backs off background failures without delaying foreground reads or recovery"
         new Set([f.bobClient.connId]),
       );
       expect(await f.items()).toEqual([]);
-      // Success resets the next failure to the initial one-minute delay.
       fail();
       await f.inbox.invalidateAsync();
       expect(f.clock.armedAtMs).toBe(f.clock.clock.now() + 60_000);
@@ -729,7 +753,6 @@ it("keeps mention views and dismissal within the canonical profile role", () =>
         ok: true,
         value: { items: [] },
       });
-      // A member still receives mentions in its own conversations.
       const ownKey = "agent:main:dashboard:member-mention";
       const ownId = "member-mention-session";
       await f.setSession(
@@ -797,7 +820,6 @@ it("enforces the global bound and keeps evicted sources consumed", () =>
       expect(stored.sources).toHaveLength(1);
       const template = stored.sources[0]!;
       const message = template.message!;
-      // Populate retained state directly; real deliveries still own overflow and replay.
       const sources = new Map<string, MentionStoreSource>();
       for (let index = 1; index < 1_000; index++) {
         const key = index.toString(16).padStart(64, "0");

@@ -1,16 +1,15 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, it } from "vitest";
+import { CHECKOUT_V6, readWorkflow, type WorkflowStep } from "./ci-workflow.test-support.js";
 import { files as fixtureFiles } from "./docs-fixture.test-support.js";
 import { createScriptTestHarness } from "./test-helpers.js";
 
 const { createTempDir } = createScriptTestHarness();
-const script = path.resolve(import.meta.dirname, "../../scripts/docs-mirror-freshness.mjs");
-const syncWorkflow = readFileSync(
-  path.resolve(import.meta.dirname, "../../.github/workflows/docs-sync-publish.yml"),
-  "utf8",
-);
+const source = fixtureFiles(path.resolve(import.meta.dirname, "../.."));
+const script = "scripts/docs-mirror-freshness.mjs";
+const syncPath = ".github/workflows/docs-sync-publish.yml";
+const syncWorkflow = source.read(syncPath);
 const baseSha = "a".repeat(40);
 const oldSha = "b".repeat(40);
 const newestSha = "c".repeat(40);
@@ -34,12 +33,31 @@ type Request = { method: string; pathname: string; search: string };
 const commitFiles = (...filenames: string[]): CommitFile[] =>
   filenames.map((filename) => ({ filename }));
 
+it("runs the mirror check with only its script and the sync workflow", () => {
+  const workflow = readWorkflow(".github/workflows/docs-mirror-freshness.yml");
+  const steps: WorkflowStep[] = workflow.jobs["check-mirror-freshness"].steps;
+  const setup = steps.find((step) => step.uses?.startsWith("actions/setup-node@"));
+  expect(setup?.with?.["package-manager-cache"]).toBe(false);
+  const checkout = steps.find((step) => step.uses === CHECKOUT_V6)?.with;
+  expect(checkout).toMatchObject({
+    "fetch-depth": 1,
+    filter: "blob:none",
+    "persist-credentials": false,
+    "sparse-checkout-cone-mode": false,
+  });
+  expect(String(checkout?.["sparse-checkout"]).trim().split("\n").toSorted()).toEqual([
+    `/${syncPath}`,
+    `/${script}`,
+  ]);
+});
+
 function runScenario(options: Scenario) {
   const scenario = { mirror: baseSha, history: {}, grace: 60, active: 0, files: {}, ...options };
   const root = createTempDir("openclaw-docs-mirror-");
   const { write, read } = fixtureFiles(root);
+  write(script, source.read(script));
   write(
-    ".github/workflows/docs-sync-publish.yml",
+    syncPath,
     scenario.workflow ??
       "on:\n  push:\n    paths:\n      - watched-docs/**\n      - scripts/publish-support.mjs\n",
   );

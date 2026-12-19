@@ -8,6 +8,7 @@ import {
   installMockGateway,
   pauseVirtualClock,
 } from "../test-helpers/control-ui-e2e.ts";
+import { openChatSidePanelType } from "./chat-side-panel.test-support.ts";
 import {
   controlUiE2eBuiltModuleRequest,
   controlUiE2eRouteStylesheetRequest,
@@ -19,7 +20,6 @@ import {
 } from "./control-ui-e2e-suite.test-support.ts";
 import { installNativeWebChrome } from "./native-nav.test-support.ts";
 
-// New session lives in the Sessions panel header; open the panel when it is closed.
 async function openNewSession(page: Page) {
   const create = page.locator(".sidebar-session-toolbar .sidebar-new-session");
   if (!(await create.isVisible())) {
@@ -102,8 +102,6 @@ async function installChunkFailure(
       return;
     }
     probeCount += 1;
-    // Automatic recovery keeps probing while offline. Manual-retry cases own
-    // an outage phase, not a single failed request.
     if (!documentAvailable) {
       await route.fulfill({ status: 503 });
       return;
@@ -141,8 +139,6 @@ async function retryThroughReload(
 ): Promise<void> {
   const reloaded = page.waitForEvent("domcontentloaded");
   await button(error, action).click();
-  // Admit recovery only after the user action: restoring before click lets
-  // the automatic probe navigate away before Playwright dispatches it.
   failure.restoreDocument();
   await reloaded;
 }
@@ -167,12 +163,12 @@ const systemBusyness = {
 };
 
 const dockedCases = [
-  ...(["right", "bottom"] as const).map((dock) => ({
-    name: `Home ${dock}`,
+  {
+    name: "Home",
     label: "Assistant sidebar",
     tag: "openclaw-assistant-panel-content",
     modulePath: "ui/src/components/assistant-panel-content-solid.tsx",
-    dock,
+    dock: "right" as const,
     frame: (page: Page) => page.locator(".assistant-panel"),
     close: (page: Page) => button(page, "Close assistant sidebar"),
     open: async (page: Page) => {
@@ -180,7 +176,7 @@ const dockedCases = [
     },
     ready: (page: Page) =>
       page.locator("openclaw-assistant-panel .agent-chat__composer-combobox textarea"),
-  })),
+  },
   systemBusyness,
 ];
 
@@ -234,6 +230,35 @@ async function installDockedScenario(
 }
 
 suite.define(() => {
+  it.each(["Files", "Where"] as const)(
+    "recovers %s in place after a failed download",
+    async (view) => {
+      await suite.withPage(pageOptions, async ({ page }) => {
+        const files = view === "Files";
+        const composer = await installDockedScenario(page, undefined, files ? "chat" : "new");
+        const documents = observeDocuments(page);
+        const chunk = controlUiE2eBuiltModuleRequest(
+          files
+            ? "ui/src/pages/chat/chat-pane-files-panel.tsx"
+            : "ui/src/pages/new-session/where-picker-content.tsx",
+        );
+        const failed = page.waitForEvent("requestfailed", (request) => chunk.test(request.url()));
+        await page.route(chunk, (route) => route.abort("internetdisconnected"), { times: 1 });
+        if (files) {
+          await openChatSidePanelType(page, "Files");
+        } else {
+          await page.locator("#new-session-where-trigger").click();
+        }
+        await failed;
+        await page
+          .locator(files ? "openclaw-chat-files-panel" : ".new-session-page__environment-list")
+          .waitFor();
+        expect(await composer.inputValue()).toBe("Keep working");
+        expect(documents()).toBe(0);
+      });
+    },
+  );
+
   it("recovers the login gate after its chunk fails without loading it during admission", async () => {
     await suite.withPage(pageOptions, async ({ page }) => {
       const failure = await installChunkFailure(page, "ui/src/components/login-gate-solid.tsx");
@@ -343,8 +368,6 @@ suite.define(() => {
 
   it("keeps Home header controls aligned on a cold New session while its body loads", async () => {
     await suite.withPage(pageOptions, async ({ page }) => {
-      // Home preloads Chat styles before importing its body. Delay that dependency
-      // so a warm stylesheet cannot conceal missing eager frame styles.
       await withHeldModule(
         page,
         controlUiE2eRouteStylesheetRequest("chat", "new"),
@@ -392,18 +415,13 @@ suite.define(() => {
             const loadingBounds = await frame.boundingBox();
             expect(loadingBounds).not.toBeNull();
             if (testCase.dock) {
-              expect(loadingBounds?.[testCase.dock === "right" ? "width" : "height"]).toBe(
-                testCase.dock === "right" ? 520 : 360,
-              );
+              expect(loadingBounds?.width).toBe(400);
               await expect
                 .poll(async () => {
                   const bounds = await composer.boundingBox();
-                  if (!bounds || !loadingBounds) {
-                    return false;
-                  }
-                  return testCase.dock === "right"
-                    ? bounds.x + bounds.width <= loadingBounds.x + 1
-                    : bounds.y + bounds.height <= loadingBounds.y + 1;
+                  return Boolean(
+                    bounds && loadingBounds && bounds.x + bounds.width <= loadingBounds.x + 1,
+                  );
                 })
                 .toBe(true);
             }
@@ -551,8 +569,6 @@ suite.define(() => {
       await expect.poll(completedProbeFrames).toBeGreaterThanOrEqual(1);
       await pauseVirtualClock(page);
       const failedProbes = await completedProbeFrames();
-      // Cross the recovery owner's maximum backoff so another real document probe
-      // fails while the error and its dismissal action remain available.
       await page.clock.runFor(15_001);
       await expect
         .poll(async () => {

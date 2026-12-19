@@ -1,12 +1,15 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { markFallbackCandidateSkipped } from "../fallback-skip-cache.js";
-import type { FallbackAttempt } from "../model-fallback.types.js";
+import {
+  OPENAI_CYBER_REFUSAL_FAILOVER_CODE,
+  type FallbackAttempt,
+} from "../model-fallback.types.js";
 import type { ModelRef } from "../model-ref-shared.js";
 import { hasCommittedOutboundDeliveryEvidence } from "./delivery-evidence.js";
 import { hasVisibleAgentPayload } from "./message-visibility.js";
 import type { EmbeddedAgentRunResult } from "./types.js";
 
-export const EMBEDDED_CYBER_FAILOVER_TRIGGER_CODE = "OPENAI_CYBER_POLICY_REFUSAL";
+export const EMBEDDED_CYBER_FAILOVER_TRIGGER_CODE = OPENAI_CYBER_REFUSAL_FAILOVER_CODE;
 
 export type EmbeddedCyberFailoverConfig = {
   mode: "auto" | "off";
@@ -28,18 +31,31 @@ export function resolveEmbeddedCyberFailoverConfig(
   };
 }
 
+const NON_FAILOVER_REFUSAL_CATEGORIES = new Set([
+  "misalignment",
+  "reasoning_extraction",
+  "refusal",
+]);
+
+function readReplaySafeEmbeddedRefusal(result: EmbeddedAgentRunResult) {
+  return result.meta.agentMeta?.agentHarnessId === "openclaw" && result.meta.replayInvalid !== true
+    ? result.meta.agentMeta.providerRefusal
+    : undefined;
+}
+
 export function isReplaySafeEmbeddedOpenAiCyberRefusal(params: {
   provider: string;
   result: EmbeddedAgentRunResult;
 }): boolean {
-  const refusal = params.result.meta.agentMeta?.providerRefusal;
+  const refusal = readReplaySafeEmbeddedRefusal(params.result);
   return (
-    params.provider === "openai" &&
-    params.result.meta.agentMeta?.agentHarnessId === "openclaw" &&
-    params.result.meta.replayInvalid !== true &&
-    refusal?.provider === "openai" &&
-    refusal.category === "cyber"
+    params.provider === "openai" && refusal?.provider === "openai" && refusal.category === "cyber"
   );
+}
+
+export function isReplaySafeEmbeddedProviderRefusal(result: EmbeddedAgentRunResult): boolean {
+  const refusal = readReplaySafeEmbeddedRefusal(result);
+  return refusal !== undefined && !NON_FAILOVER_REFUSAL_CATEGORIES.has(refusal.category ?? "");
 }
 
 export function isEmbeddedCyberFailoverTargetUsable(result: EmbeddedAgentRunResult): boolean {
@@ -56,8 +72,6 @@ export function isEmbeddedCyberFailoverTargetUsable(result: EmbeddedAgentRunResu
   );
 }
 
-// A replay-safe initial refusal says nothing about the retry's committed work.
-// Keep that retry's evidence instead of replacing it with the original refusal.
 export function didEmbeddedCyberFailoverTargetCommitWork(result: EmbeddedAgentRunResult): boolean {
   return result.meta.replayInvalid === true || hasCommittedOutboundDeliveryEvidence(result);
 }

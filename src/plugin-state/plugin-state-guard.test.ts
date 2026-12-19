@@ -121,7 +121,6 @@ it("denies a queued replacement behind an ownership-preserving update", async ({
     foreign.close();
     await Promise.all([first, second]);
   }
-  // The second CAS conflicts; settled unchanged ownership becomes available again.
   guard.assertCurrent();
 });
 

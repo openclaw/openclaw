@@ -4,13 +4,16 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import {
   ErrorCodes,
   errorShape,
+  type ErrorShape,
   validateSessionsCreateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
+import type { TranscriptPin } from "../../config/sessions/session-delivery-generation.types.js";
 import { sessionEntryForkedFromParent } from "../../config/sessions/session-entry-lineage.js";
 import { resolveSessionPublicShare } from "../../config/sessions/session-public-share.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
+import { type ChatRef, chatRef } from "../../sessions/chat-ref.js";
 import { assertPreparedSkillLibrarySelection } from "../../skills/library/selection.js";
 import { buildDashboardSessionTitleSource } from "../dashboard-session-title.js";
 import {
@@ -22,7 +25,11 @@ import { ModelAccountConnectAuthorityError } from "../model-account-connect-erro
 import { getNodeWorkerSupervisorTransport } from "../node-registry-private.js";
 import { operatorSessionCap } from "../operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
-import { projectRequesterForClient } from "../project-access.js";
+import {
+  hasFullProjectAccess,
+  projectRequesterForClient,
+  resolveRequesterProjectByGitUrl,
+} from "../project-access.js";
 import { repositoryDispatchCredentialReader } from "../repository-dispatch.js";
 import { startSessionCreateDiagnostics } from "../session-create-diagnostics.js";
 import { buildDashboardSessionKey } from "../session-create-key.js";
@@ -35,6 +42,7 @@ import {
   validateAgentToolSessionCreation,
 } from "../session-creation-provenance.js";
 import { prepareSessionDeviceFolder } from "../session-device-folder.js";
+import { notifyPublicSessionPublished } from "../session-publication-grant.js";
 import { prepareSessionRepositoryWorkspace } from "../session-repository-preparation.js";
 import {
   resolveRequestedSessionAgentId as resolveRequestedGlobalAgentId,
@@ -42,7 +50,8 @@ import {
 } from "../session-request-agent.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import {
-  canRunSessionWorktreeSetup,
+  sessionWorktreeSetupRequest,
+  canInitializeSessionRepository,
   prepareSessionWorktreeCreation,
 } from "../session-worktree-preparation.js";
 import { prepareSkillLibrarySessionCreation } from "../skill-library-session.js";
@@ -51,7 +60,7 @@ import {
   holdCreatedDashboardSessionTitle,
   scheduleCreatedDashboardSessionTitle,
 } from "./chat-send-background.js";
-import { isAttendedSessionCreator } from "./gateway-personal-caller.js";
+import { isAttendedSessionCreator, isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import { respondError } from "./response.js";
 import { resolveRegisteredCatalogCreateTarget } from "./session-catalog.js";
 import { emitSessionsChanged, emitSessionTitleChanged } from "./session-change-event.js";
@@ -85,6 +94,7 @@ import {
   prepareSessionCreateOpening,
   reportCreatedVisibleSpawn,
   resolveSessionCreateSpawnContext,
+  rollBackUnstartedSpawnChild,
   validateSessionCreateSpawnRequest,
 } from "./session-create-spawn.js";
 import { createSessionModelCatalogWait } from "./session-model-catalog-wait.js";
@@ -118,7 +128,8 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     if (uploadError) {
       return respond(false, undefined, uploadError);
     }
-    const p = structuredClone(params);
+    const { message: initialMessage, task, ...creationParams } = params;
+    const p = { ...structuredClone(creationParams), message: initialMessage, task };
     const requiredWorker = prepareRequiredWorkerSessionCreate(p, context.getRuntimeConfig());
     if (requiredWorker.error) {
       return respond(false, undefined, requiredWorker.error);
@@ -137,7 +148,20 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     }
     const parentSessionKey = normalizeOptionalString(p.parentSessionKey);
     const creation = resolveOperatorSessionCreation(client, { allowTrustedHint: true });
-    if (p.surface && creation.via !== "operator") {
+    if (
+      p.surface === "side-chat" &&
+      (creation.via !== "operator" || !parentSessionKey || !p.fork || p.spawnDepth)
+    ) {
+      return respond(
+        false,
+        undefined,
+        errorShape(
+          ErrorCodes.INVALID_REQUEST,
+          "Side chat requires an operator-created fork of a parent session",
+        ),
+      );
+    }
+    if (p.surface === "plugin-dock" && creation.via !== "operator") {
       respond(
         false,
         undefined,
@@ -194,13 +218,9 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       }, hasCurrentClientAuthority),
       { retain: sessionMutationAuthorization?.retain },
     );
-    // Account selection is connection-bound until committed. Placement then consumes
-    // that committed session under its retained request and session authority.
     const deviceFolderAuthority: { assertCurrent?: () => void } = {};
     const commitGuard = () => {
       assertSessionCreateCurrent();
-      // Agent-created sessions fence the requesting tool at commit only; once committed,
-      // the session owns its opening input and run even if that tool stops.
       if (agentCreated || spawnRequesterSessionKey) {
         toolRequester?.assertCurrent?.();
       }
@@ -279,7 +299,6 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         );
         return;
       }
-      // Mention validation and later creation must use the same real child target.
       sessionKey ??= buildDashboardSessionKey(explicitlyRequestedAgent.agentId);
       const mentionError = await validateSessionCreateInitialMentions({
         client,
@@ -311,7 +330,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     let requestedCwd = normalizeOptionalString(p.cwd);
     const requestedExecNode = normalizeOptionalString(p.execNode);
     let requestedProjectId = normalizeOptionalString(p.projectId);
-    const requestedProjectGitUrl = p.projectGitUrl;
+    let requestedProjectGitUrl = p.projectGitUrl;
     const projectPreparationError = validateSessionProjectPreparation({
       cwd: requestedCwd,
       execNode: requestedExecNode,
@@ -321,6 +340,26 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     });
     if (projectPreparationError) {
       return respond(false, undefined, projectPreparationError);
+    }
+    const projectRequester = projectRequesterForClient(client, cfg);
+    if (requestedProjectGitUrl && !hasFullProjectAccess(projectRequester)) {
+      const project = await resolveRequesterProjectByGitUrl(
+        cfg,
+        requestedProjectGitUrl,
+        projectRequester,
+      );
+      if (!project) {
+        return respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.INVALID_REQUEST,
+            "This repository isn't a project this session can open. Pass the projectId of a registered project, or ask a Gateway admin to register the repository.",
+          ),
+        );
+      }
+      p.projectId = project.id;
+      requestedProjectGitUrl = p.projectGitUrl = undefined;
     }
     const clientScopes = Array.isArray(client?.connect?.scopes) ? [...client.connect.scopes] : [];
     const preparedCwd = await prepareSessionCreateRequestedCwd({
@@ -367,14 +406,13 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       p.worktree === true && !emptyWorkspace && hasInitialTurn && !existingTargetEntry;
     const sessionAgentId = explicitlyRequestedAgent.agentId;
     if (repository) {
-      // Mention validation and later creation must use the same real child target.
       sessionKey ??= buildDashboardSessionKey(sessionAgentId, { incognito: p.incognito });
     }
     let preparedWorktree: PreparedGatewaySessionLifecycle | undefined;
+    let readSetupWarning: (() => string | undefined) | undefined;
     const sessionExecCwd = requestedExecNode ? requestedCwd : undefined;
     let sessionCwd = requestedExecNode ? undefined : (projectRoot ?? requestedCwd);
     let prepareLifecycle: Parameters<typeof createGatewaySession>[0]["prepareLifecycle"];
-    // Worktree creation validates its own source; the default may exist only on a worker.
     const preparedRoot =
       repository || emptyWorkspace || deviceFolder || p.worktree === true
         ? undefined
@@ -396,12 +434,48 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       return respond(false, undefined, preparedRoot.error);
     }
     sessionCwd = preparedRoot?.value.sessionCwd;
+    const setupCaller = async () =>
+      options.req?.method === "sessions.create" &&
+      !requiredProfile &&
+      !agentCreated &&
+      preparedCreation.via === "operator" && {
+        runId: initialRunId,
+        client,
+        authority: (await operatorCapture.preparation)?.authority,
+        getCurrentConfig,
+      };
+    const spawnAgentId =
+      spawnRequesterSessionKey &&
+      spawnRequesterSessionKey === parentSessionKey &&
+      sessionCreation.actor?.type === "agent"
+        ? normalizeAgentId(sessionCreation.actor.id)
+        : undefined;
+    const spawnRepositoryOperator =
+      spawnAgentId &&
+      !requiredProfile &&
+      options.req?.method === "sessions.create" &&
+      client?.internal?.syntheticClient &&
+      client.internal.operatorRunAuthority &&
+      toolRequester?.assertCurrent &&
+      toolRequester.sessionKey === spawnRequesterSessionKey &&
+      normalizeAgentId(toolRequester.agentId) === spawnAgentId
+        ? operatorCapture.preparation
+        : undefined;
     if (repository) {
-      prepareLifecycle = prepareSessionRepositoryWorkspace(repository, {
-        branchPrefix: cfg.repositoryBranchPrefix,
-        runSetupScript: canRunSessionWorktreeSetup(requiredProfile, clientScopes),
-        assertCurrent: commitGuard,
-      });
+      prepareLifecycle = async (target) => {
+        const caller = await setupCaller();
+        const spawn = (await spawnRepositoryOperator)?.authority;
+        return prepareSessionRepositoryWorkspace(repository, {
+          branchPrefix: cfg.repositoryBranchPrefix,
+          runSetupScript: caller
+            ? canInitializeSessionRepository(caller)
+            : spawn?.grant.owner === true,
+          assertCurrent: () => {
+            commitGuard();
+            spawn?.signal?.throwIfAborted();
+          },
+        })(target);
+      };
     }
     if (p.worktree === true) {
       const agentId = explicitlyRequestedAgent.agentId;
@@ -440,16 +514,18 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         !projectRoot &&
         !requestedCwd &&
         !requestedProjectGitUrl &&
-        spawnRequesterSessionKey &&
-        spawnRequesterSessionKey === parentSessionKey &&
-        sessionCreation.actor?.type === "agent" &&
-        normalizeAgentId(sessionCreation.actor.id) === agentId;
+        spawnAgentId === agentId;
       prepareLifecycle = async (lifecycleTarget) => {
+        const caller = creationParams.worktree === true && (await setupCaller());
+        const setup = caller && sessionWorktreeSetupRequest(caller);
         const prepared = await prepareSessionWorktreeCreation({
           cfg,
           target: lifecycleTarget,
           workspace: emptyWorkspace ? { kind: "empty" } : (projectRoot ?? requestedCwd),
           inheritParentKey: inheritParentWorktree ? spawnRequesterSessionKey : undefined,
+          inheritedRepositoryAuthority: inheritParentWorktree
+            ? (await spawnRepositoryOperator)?.authority
+            : undefined,
           projectRequester: projectRequesterForClient(client, cfg),
           repositoryMutations: context.workerRepositoryWorkspaceMutationService,
           projectGitUrl: requestedProjectGitUrl,
@@ -461,7 +537,10 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           titleSource: initialTitleSource,
           currentUserMessage: message,
           useRequestedTitleSelection: Boolean(requestedModel && !personalModelSelection),
-          runSetupScript: canRunSessionWorktreeSetup(requiredProfile, clientScopes),
+          runSetupScript: setup,
+          onSetupWarning: (warning) => {
+            readSetupWarning = () => (setup && setup.allows(lifecycleTarget) ? warning : undefined);
+          },
           signal,
           commitGuard,
           onTitleError: (error) =>
@@ -479,11 +558,12 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         return prepared;
       };
     }
-    let publicRead = false;
+    let committedPublicShare: ReturnType<typeof resolveSessionPublicShare>;
     let runPayload: Record<string, unknown> | undefined;
     let sessionSourceAccepted = false;
-    let runError: unknown;
+    let runError: ErrorShape | undefined;
     let runMeta: Record<string, unknown> | undefined;
+    let committedChild: { chat: ChatRef; pin: TranscriptPin } | undefined;
     const catalogWait = createSessionModelCatalogWait([signal, client?.connectionSignal]);
     const waitForModelCatalog = async <T>(operation: () => Promise<T>) =>
       catalogWait.run(operation, (await operatorCapture.preparation)?.authority.signal);
@@ -513,6 +593,8 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       pendingProjectGitUrl: normalizeSessionProjectGitUrl(requestedProjectGitUrl),
       incognito: p.incognito,
       ...(client?.connect ? { requestingOperatorScopes: clientScopes } : {}),
+      callerCanConsentToNativeRuntime:
+        clientScopes.includes(ADMIN_SCOPE) && !isSyntheticGatewayCaller(client),
       ...(requestingOperatorProfileId ? { requestingOperatorProfileId } : {}),
       ...(operatorRoleActor ? { operatorRoleActor } : {}),
       visibility: p.visibility,
@@ -524,7 +606,14 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       spawnDepth: p.spawnDepth,
       ...resolveSessionCreateRootParameters(p, preparedRoot?.value),
       permissionMode: p.permissionMode,
-      applyAgentPermissionDefault: isAttendedSessionCreator(client),
+      applyAgentPermissionDefault:
+        isAttendedSessionCreator(client) ||
+        (agentCreated && preparedCreation.applyAgentPermissionDefault === true),
+      recordFullAccessConsent:
+        p.permissionMode === "full" &&
+        client !== null &&
+        clientScopes.includes(ADMIN_SCOPE) &&
+        !isSyntheticGatewayCaller(client),
       ...(p.toolOverrides !== undefined ? { toolOverrides: p.toolOverrides } : {}),
       ...(p.communication !== undefined ? { communication: p.communication } : {}),
       prepareLifecycle,
@@ -535,7 +624,6 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       execNode: requestedExecNode,
       execCwd: sessionExecCwd,
       clearExecBinding: !requestedExecNode,
-      // A plain New Chat with no cwd must not inherit the prior session cwd.
       clearSpawnedCwd: p.worktree !== true && !sessionCwd,
       worktree: p.worktree,
       fork: p.fork,
@@ -581,7 +669,15 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           committed,
           hasInitialTurn ? initialTitleSource : (!committed.entry.incognito && p.titleSource) || "",
         );
-        publicRead = Boolean(resolveSessionPublicShare(committed.entry));
+        committedPublicShare = resolveSessionPublicShare(committed.entry);
+        committedChild = {
+          chat: chatRef({
+            agentId: committed.agentId,
+            storePath: committed.storePath,
+            sessionKey: committed.key,
+          }),
+          pin: committed.entry,
+        };
         sessionMutationAuthorization?.recordCreatedSession?.({
           agentId: committed.agentId,
           sessionKey: committed.key,
@@ -617,7 +713,20 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
               : undefined,
           signal,
         });
-        await reportCreatedVisibleSpawn(cfg, sessionCreation, session, publicRead);
+        if (committedPublicShare && sessionCreation.childSessionPublication) {
+          // The reporter can expose this link to a crawler before the initial turn starts.
+          await notifyPublicSessionPublished(
+            session.agentId,
+            committedPublicShare.id,
+            session.entry,
+          );
+        }
+        await reportCreatedVisibleSpawn(
+          cfg,
+          sessionCreation,
+          session,
+          Boolean(committedPublicShare),
+        );
         if (!hasInitialTurn) {
           scheduleCreatedDashboardSessionTitle(session, cfg, context, p.titleSource);
           return;
@@ -681,19 +790,42 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         payload: runPayload,
         cached: runMeta?.cached === true,
       });
+    if (
+      freshSession &&
+      committedChild &&
+      sessionCreation.via === "spawn" &&
+      sessionCreation.completionOwnerSessionKey &&
+      !requiredProfile &&
+      hasInitialTurn &&
+      !runStarted &&
+      runError &&
+      (await rollBackUnstartedSpawnChild({
+        client,
+        context,
+        assertCurrent: requestAuthority.assertCurrent,
+        ...committedChild,
+      }))
+    ) {
+      diagnostics?.mark("response");
+      respond(false, undefined, runError);
+      diagnostics?.mark("handlerExit");
+      return;
+    }
 
     diagnostics?.mark("response");
+    const setupWarning = readSetupWarning?.();
     respond(true, {
       ok: true,
       key: created.key,
       sessionId: created.entry.sessionId,
       entry: responseEntry,
       runStarted,
-      publicRead,
+      publicRead: Boolean(committedPublicShare),
       ...(freshSession && runPayload ? runPayload : {}),
       ...(freshSession && runError ? { runError } : {}),
       resolved: created.resolved,
       ...(createdWorktree ? { worktree: createdWorktree } : {}),
+      ...(setupWarning ? { warnings: [setupWarning] } : {}),
     });
     diagnostics?.mark("handlerExit");
     for (const reason of [freshSession ? "create" : "new", ...(runStarted ? ["send"] : [])]) {

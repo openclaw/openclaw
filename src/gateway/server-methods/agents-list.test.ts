@@ -52,7 +52,7 @@ function readerClient(system = false): GatewayClient {
 async function listAgents(
   cfg: () => OpenClawConfig,
   expected: string[],
-  client = readerClient(),
+  client: GatewayClient,
   catalog: GatewayRequestContext["readPreparedGatewayModelCatalog"] = async () => ({ entries: [] }),
   batchCatalog?: GatewayRequestContext["readPreparedGatewayModelCatalogBatch"],
 ) {

@@ -45,12 +45,12 @@ it("does not publish the bootstrap hello before the paired device connects", asy
   }
 
   client.start();
-  const first = await challengeConnect("first-challenge");
+  const first = await challengeConnect(client, "first-challenge");
   expect(first.connectFrame.params.auth).toEqual({ bootstrapToken: "handoff" });
   await accept(first, "bootstrap-token");
   expect(onHello).not.toHaveBeenCalled();
 
-  const paired = await challengeConnect("paired-challenge");
+  const paired = await challengeConnect(client, "paired-challenge");
   expect(paired.connectFrame.params.auth).toEqual({ deviceToken: auth.deviceToken });
   expect(paired.connectFrame.params.scopes).toEqual(auth.scopes);
   await accept(paired, "device-token");

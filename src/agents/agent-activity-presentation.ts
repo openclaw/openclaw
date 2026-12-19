@@ -7,17 +7,11 @@ import {
 } from "../chat/tool-call-grouping.js";
 import { isAgentPlanProgressToolName } from "../session-cards/progress-card-input.js";
 
-/** Display cue only: suffixes can collide and never replace the full routing or lifecycle identity. */
 export function formatSubagentProgressReference(id: string | undefined): string | undefined {
   const uuid = id?.match(/(?:^|:)([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i)?.[1];
   return uuid ? `…${uuid.slice(-4)}` : undefined;
 }
 
-/**
- * A successfully completed wrapper is replaced only by a recorded call beneath it
- * that stays visible in progress. A wrapper whose recorded calls are all routine
- * stays the operation instead of leaving none.
- */
 export function resolveCompletedActivityWrappers<
   Call extends ToolCallIdentity & {
     activity?: {
@@ -37,8 +31,6 @@ export function resolveCompletedActivityWrappers<
       pending.push(child);
     }
   }
-  // Children settle before their parent: a nested wrapper kept for its own routine
-  // calls stands for the wrapper above it, and so does a visible call under a hidden one.
   const shown = new Set<ToolCallGroup<Call>>();
   for (const group of parentsFirst.toReversed()) {
     const { activity } = group.card;
@@ -46,8 +38,6 @@ export function resolveCompletedActivityWrappers<
     if (childShown && activity?.status === "completed") {
       wrappers.add(group.card);
     }
-    // A call still active at settlement has no recorded outcome, so on its own it does
-    // not stand for its wrapper; a visible call beneath it still does.
     if (
       childShown ||
       (activity && !activity.hideFromChannelProgress && !activity.suppressChannelProgress)
@@ -75,8 +65,6 @@ export function projectAgentActivityItem<
   }
   const name = normalizeLowercaseStringOrEmpty(item.name);
   const details = asRecord(asRecord(facts.result)?.details);
-  // Tool completion is not command success. Preserve the execution contract and
-  // expose a normal nonzero exit only in the prepared activity outcome.
   if (
     item.phase === "end" &&
     item.status === "completed" &&
@@ -90,13 +78,16 @@ export function projectAgentActivityItem<
     return { ...item, status: "failed" };
   }
   const args = asRecord(facts.args);
-  // The internal source sink reports sent only after delivery; an intended destination
-  // or a dry-run sourceReply payload does not mean there is a visible duplicate.
+  const delivery = asRecord(details?.messageDelivery);
   const sourceReply =
     name === "message" &&
     item.status === "completed" &&
-    details?.sourceReplySink === "internal-ui" &&
-    details.deliveryStatus === "sent";
+    ((details?.sourceReplySink === "internal-ui" && details.deliveryStatus === "sent") ||
+      (args?.action === "send" &&
+        args.dryRun !== true &&
+        details?.sourceReplyRoute === "current-source" &&
+        delivery?.status === "settled" &&
+        delivery.partialDelivery === false));
   const routine =
     facts.nativeOperation === "wait" ||
     facts.nativeOperation === "process.poll" ||
@@ -114,13 +105,6 @@ export function isCompleteAgentPreamble(item: { phase?: string; progressText?: s
   return !item.progressText?.trim() || (item.phase !== "start" && item.phase !== "update");
 }
 
-/**
- * A `sessions_spawn` operation counts as a subagent only when it started one:
- * a launch that failed, was blocked or was skipped is one more operation.
- * `ownSessionLaunches` names the launches that opened a session in its own
- * right. Prepared items do not carry the arguments that say so; a caller that
- * has them keeps those launches out of the subagents.
- */
 export function summarizeAgentActivity(
   items: readonly {
     itemId: string;
@@ -140,7 +124,6 @@ export function summarizeAgentActivity(
       .filter((item) => !item.suppressChannelProgress)
       .map((item) => [item.toolCallId ?? item.itemId, item]),
   );
-  // Key order is the order a summary lists them; subagents close it.
   const counts = {
     commands: 0,
     reads: 0,
@@ -157,11 +140,8 @@ export function summarizeAgentActivity(
     if (item.hideFromChannelProgress) {
       continue;
     }
-    // Prepared names describe operations, not successful effects or distinct
-    // files. Free-form titles and metadata belong only in individual details.
     const name = normalizeLowercaseStringOrEmpty(item.name);
     const named = ACTIVITY_CATEGORIES.get(name) ?? "other";
-    // An operation that ended one of these ways; a launch that did started nothing.
     const outcome =
       item.status === "failed" || item.status === "blocked" || item.status === "skipped"
         ? item.status
@@ -187,7 +167,6 @@ function categoryTools<Category extends string>(category: Category, names: strin
 }
 
 const ACTIVITY_CATEGORIES = new Map([
-  // A launched subagent is a worker, not one more operation of the launcher.
   ...categoryTools("subagents", ["sessions_spawn"]),
   ...categoryTools("commands", ["exec", "bash", "shell", "run_command", "run_terminal_cmd"]),
   ...categoryTools("reads", ["read", "read_file", "readfile", "notebookread", "notebook_read"]),

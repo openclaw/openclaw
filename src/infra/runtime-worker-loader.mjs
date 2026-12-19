@@ -1,2 +1,3 @@
-// Resolve the source-only loader inside the worker, never on the spawning thread.
-await import(import.meta.resolve("tsx/esm"));
+import { isMainThread } from "node:worker_threads";
+
+await import(import.meta.resolve(isMainThread ? "tsx" : "tsx/esm"));

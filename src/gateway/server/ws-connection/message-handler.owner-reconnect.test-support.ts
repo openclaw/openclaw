@@ -4,7 +4,6 @@ import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/
 import type { GatewayClient } from "../../server-methods/client-types.js";
 import { attachGatewayHarness } from "./message-handler.post-connect-health.test-support.js";
 
-/** Token admission retains owner identity; device-less unauthenticated probes stay rejected. */
 export async function expectEphemeralOwnerConnect(
   mode: "cli" | "backend" | "probe",
   authMethod: "token" | "none",
@@ -48,7 +47,6 @@ export async function expectEphemeralOwnerConnect(
   expect(harness.client).not.toHaveProperty("authenticatedUserId");
 }
 
-/** Shared-owner reconnect identity, authentication, and scope invariants. */
 export function expectAuthenticatedOwnerReconnect(
   value: unknown,
   options: {

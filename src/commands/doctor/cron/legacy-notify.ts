@@ -1,4 +1,3 @@
-// Legacy cron `notify: true` migration to explicit webhook/completion delivery.
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeOptionalLowercaseString,
@@ -61,7 +60,6 @@ export function migrateLegacyNotifyFallback(params: {
     }
 
     if (configuredLegacyWebhook && !legacyWebhook) {
-      // Keep the marker so doctor can retry after the operator fixes the target.
       warnings.push(
         `Automation "${jobName}" still uses legacy notify fallback, but cron.webhook is not a valid HTTP(S) URL so doctor cannot migrate it automatically.`,
       );
@@ -87,7 +85,6 @@ export function migrateLegacyNotifyFallback(params: {
         },
       };
     }
-    // Without a configured target, the top-level marker cannot affect delivery.
     delete raw.notify;
     changed = true;
   }

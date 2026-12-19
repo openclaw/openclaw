@@ -1,5 +1,3 @@
-// System gateway methods expose device and host identity, heartbeat controls,
-// presence snapshots, and normalized system events.
 import os from "node:os";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -10,6 +8,7 @@ import {
   ErrorCodes,
   type SystemInfoResult,
   validateSystemInfoParams,
+  validateSystemsHistoryParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { validatePresenceActivityParams } from "../../../packages/gateway-protocol/src/schema/presence.js";
 import {
@@ -69,15 +68,12 @@ let advertisedLanHostPromise: Promise<string | null> | null = null;
 let stateDiskSnapshot:
   | { stateDir: string; expiresAt: number; disk: ReturnType<typeof tryReadDiskSpace> }
   | undefined;
-// CPU identity belongs to this process; os.cpus() also reads every core's live timings.
 const cpuInfoSnapshot = (() => {
   const cpus = os.cpus();
   return { cpuCount: cpus.length, cpuModel: cpus[0]?.model.trim() || undefined };
 })();
 
 function resolveCachedAdvertisedLanHost(): Promise<string | null> {
-  // Route discovery may spawn a platform command. Keep the result process-stable
-  // so each visible Settings page does not repeat that work every ten seconds.
   advertisedLanHostPromise ??= resolveAdvertisedLanHostCore().catch(() => null);
   return advertisedLanHostPromise;
 }
@@ -90,7 +86,6 @@ async function collectSystemInfo(
   const [oneMinute = 0, fiveMinutes = 0, fifteenMinutes = 0] = os.loadavg();
   const loadAverage: [number, number, number] = [oneMinute, fiveMinutes, fifteenMinutes];
   const stateDir = resolveStateDir();
-  // State-volume stats share the mounted-disk cadence; a new state root invalidates immediately.
   if (
     !stateDiskSnapshot ||
     stateDiskSnapshot.stateDir !== stateDir ||
@@ -172,19 +167,22 @@ async function collectSystemInfo(
     osLabel: resolveRuntimeOsLabel(),
     ...(lanAddress ? { lanAddress } : {}),
     port,
+    runtime: process.versions.bun
+      ? "bun"
+      : process.release.name === "node" && process.versions.node
+        ? "node"
+        : undefined,
     nodeVersion: process.version,
     pid: process.pid,
     processInstanceId: getGatewayProcessInstanceId(),
     uptimeMs: Math.round(process.uptime() * 1000),
+    hostUptimeMs: Math.round(os.uptime() * 1000),
     cpuCount,
     ...(cpuModel ? { cpuModel } : {}),
     ...(loadAverage.some((value) => value !== 0) ? { loadAverage } : {}),
     memoryTotalBytes: os.totalmem(),
     memoryFreeBytes: readHostFreeMemoryBytes(),
     ...readGatewayProcessVitals(context.getEventLoopHealth),
-    // Host paths are admin-only, matching the connect snapshot's stateDir gate.
-    // Keep the existing state-volume reading when native discovery is unavailable;
-    // an empty successful discovery intentionally stays empty.
     disks: !includePaths
       ? undefined
       : (disks ??
@@ -202,7 +200,6 @@ async function collectSystemInfo(
   };
 }
 
-/** Gateway handlers for identity, host information, heartbeat toggles, and presence events. */
 export const systemHandlers: GatewayRequestHandlers = {
   "gateway.identity.get": async ({ respond }) => {
     const identity = await loadOrCreateProcessDeviceIdentityAsync();
@@ -253,7 +250,7 @@ export const systemHandlers: GatewayRequestHandlers = {
   "system-presence": async (options) => {
     const { respond, client, context, params } = options;
     const projection = getSessionRowProjection(context);
-    while (projection?.needsMembershipPreparation()) {
+    if (projection?.needsMembershipPreparation()) {
       await projection.prepareMembership();
       readGatewayRequestMutationAuthority(options).assertCurrent();
     }
@@ -264,7 +261,6 @@ export const systemHandlers: GatewayRequestHandlers = {
       projection,
     })(client);
     if (client && params.snapshot === true && acceptsPresenceDeltas(client)) {
-      // The RPC supplies a new client base; the next event must establish its own sent base.
       client.presenceSnapshot = undefined;
       respond(true, createPresenceReset(source, presence, getPresenceVersion()), undefined);
     } else {
@@ -277,13 +273,17 @@ export const systemHandlers: GatewayRequestHandlers = {
     }
     respond(true, await collectSystemInfo(context, hasGatewayAdminScope(client)), undefined);
   },
+  "systems.history": ({ params, respond, context }) => {
+    if (!assertValidParams(params, validateSystemsHistoryParams, "systems.history", respond)) {
+      return;
+    }
+    respond(true, context.nodeRegistry.hostStatsHistory.read(params, Date.now()), undefined);
+  },
   "system-event": async (options) => {
     const { params, respond, context, client } = options;
     if (!assertValidParams(params, validateSystemEventParams, "system-event", respond)) {
       return;
     }
-    // `system-event` is operator.admin-only; role policy rejects node connections before dispatch.
-    // Payload classification below selects behavior and is never an authorization boundary.
     const text = normalizeOptionalString(params.text) ?? "";
     if (!text) {
       respondError(respond, ErrorCodes.INVALID_REQUEST, "text required");
@@ -322,8 +322,6 @@ export const systemHandlers: GatewayRequestHandlers = {
         respondError(respond, ErrorCodes.INVALID_REQUEST, `Unknown agent id "${requestedAgentId}"`);
         return;
       }
-      // A targeted wake starts a model run. Require a live session
-      // so malformed keys cannot create phantom work under agent defaults.
       const memory = captureSessionActorStorageOwner(
         { agentId: requestedAgentId, sessionKey: requestedSessionKey },
         { assertCurrent: authority.assertCurrent, authorize: authority.assertCurrent },
@@ -367,7 +365,6 @@ export const systemHandlers: GatewayRequestHandlers = {
       : params.lastInputSeconds;
     const presenceUpdate = updateSystemPresence({
       text,
-      // Native Mac beacons omit deviceId; use their authenticated connection identity.
       deviceId:
         params.deviceId ??
         (isNodePresenceLine && client?.connect.client.id === GATEWAY_CLIENT_IDS.MACOS_APP
@@ -388,8 +385,6 @@ export const systemHandlers: GatewayRequestHandlers = {
       tags: params.tags,
     });
     if (isNodePresenceLine) {
-      // Node presence heartbeats are noisy; only enqueue user-visible system
-      // events when routing context or meaningful node metadata changes.
       const next = presenceUpdate.next;
       const changed = new Set(presenceUpdate.changedKeys);
       const reasonValue = next.reason ?? reason;
@@ -409,8 +404,6 @@ export const systemHandlers: GatewayRequestHandlers = {
           presenceUpdate.key,
         );
         const parts: string[] = [];
-        // Re-state node identity only when the line would otherwise lose
-        // routing context or the host/IP changed.
         if (contextChanged || hostChanged || ipChanged) {
           const hostLabel = normalizeOptionalString(next.host) ?? "Unknown";
           const ipLabel = normalizeOptionalString(next.ip);
@@ -459,8 +452,6 @@ export const systemHandlers: GatewayRequestHandlers = {
         eventOwnerAgentId ? withSystemEventOwner(eventOptions, eventOwnerAgentId) : eventOptions,
       );
     }
-    // Presence changes are observable even when noisy node heartbeat text is
-    // suppressed from the transcript-style system event queue.
     context.publishPresence();
     respond(true, { ok: true }, undefined);
   },

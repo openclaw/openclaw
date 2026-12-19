@@ -66,14 +66,12 @@ serveWorkerTasks<UpdatePostgresStateReply, UpdatePostgresStateTask>(
         snapshot.cleanup();
       }
     }
-    // Capture already holds maintenance custody; inspection retains its read-only anchor.
     const connection = openExistingStatePostgresConnectionFromAnchor(
       openNodeSqliteDatabase(shared, { readOnly: true }),
       shared,
     );
     const { db } = connection.database;
     try {
-      // The existing owner admits the installed version without migrating or resealing it.
       return runEngineStoreReadSnapshot(db, () => {
         const files = new Map(entries);
         const registered = collectRegisteredPaths(db, shared, files);

@@ -12,7 +12,6 @@ enum OpenClawProMetric {
 
 enum OpenClawRadius {
     static let xs: CGFloat = 8
-    static let md: CGFloat = 12
 }
 
 enum OpenClawTextValue: ExpressibleByStringLiteral {
@@ -100,7 +99,8 @@ extension View {
             self
                 .font(OpenClawType.subheadSemiBold)
                 .buttonStyle(.glassProminent)
-                .tint(tint ?? OpenClawBrand.accentFill)
+                .tint(tint ?? OpenClawBrand.prominentFill)
+                .foregroundStyle(OpenClawBrand.prominentForeground)
         } else {
             self
                 .font(OpenClawType.subheadSemiBold)
@@ -110,25 +110,35 @@ extension View {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var openClawFloatingHeaderVerticalToolbar: Bool?
+
+    var openClawHasVerticalToolbar: Bool {
+        if let override = self.openClawFloatingHeaderVerticalToolbar { return override }
+        if #available(iOS 27.1, *) { return self.toolbarVerticalEdge != nil }
+        return false
+    }
+}
+
 @available(iOS 27.1, *)
 private struct OpenClawVerticalToolbarGlyphScale: ViewModifier {
-    @Environment(\.toolbarVerticalEdge) private var verticalEdge
+    @Environment(\.openClawHasVerticalToolbar) private var hasVerticalToolbar
 
     func body(content: Content) -> some View {
         // Enlarge only the artwork inside its matching 52pt target. Follow
         // the system bar's actual axis instead of guessing from screen width.
         content.scaleEffect(
-            self.verticalEdge != nil && UIDevice.current.userInterfaceIdiom == .phone ? 1.3 : 1)
+            self.hasVerticalToolbar && UIDevice.current.userInterfaceIdiom == .phone ? 1.3 : 1)
     }
 }
 
 @available(iOS 27.1, *)
 private struct OpenClawToolbarHitTarget: ViewModifier {
-    @Environment(\.toolbarVerticalEdge) private var verticalEdge
+    @Environment(\.openClawHasVerticalToolbar) private var hasVerticalToolbar
     let preservesIntrinsicWidth: Bool
 
     func body(content: Content) -> some View {
-        let isSideToolbar = self.verticalEdge != nil && UIDevice.current.userInterfaceIdiom == .phone
+        let isSideToolbar = self.hasVerticalToolbar && UIDevice.current.userInterfaceIdiom == .phone
         let size: CGFloat = isSideToolbar ? 52 : 44
         content.frame(
             minWidth: isSideToolbar || !self.preservesIntrinsicWidth ? size : nil,
@@ -237,9 +247,9 @@ struct OpenClawRoundNavigationButton<Glyph: View>: View {
     }
 }
 
+/// Every destination draws the sidebar control as the same interactive glass circle.
 struct OpenClawSidebarControlButton: View {
     let action: OpenClawSidebarHeaderAction
-    var glass: Glass = .identity
 
     private static let chatMenuGlyph = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 8)).image { _ in
         UIColor.black.setFill()
@@ -249,7 +259,7 @@ struct OpenClawSidebarControlButton: View {
 
     var body: some View {
         self.identified(self.button.buttonStyle(.plain))
-            .glassEffect(self.glass, in: Circle())
+            .glassEffect(.regular.interactive(), in: Circle())
             .opacity(self.action.isShown ? 1 : 0)
     }
 
@@ -302,7 +312,6 @@ struct OpenClawSidebarControlButton: View {
 struct OpenClawSidebarToolbarItem: ToolbarContent {
     let action: OpenClawSidebarHeaderAction
     let placement: ToolbarItemPlacement
-    var glass: Glass = .identity
 
     @ToolbarContentBuilder
     var body: some ToolbarContent {
@@ -315,7 +324,7 @@ struct OpenClawSidebarToolbarItem: ToolbarContent {
 
     private var item: some ToolbarContent {
         ToolbarItem(placement: self.placement) {
-            OpenClawSidebarControlButton(action: self.action, glass: self.glass)
+            OpenClawSidebarControlButton(action: self.action)
         }
         // The button owns its background; do not add a second one in the toolbar.
         .sharedBackgroundVisibility(.hidden)
@@ -501,7 +510,7 @@ struct OpenClawToggleIndicator: View {
         // The native switch's footprint (63x28 on iOS 26), so a Settings row with this indicator
         // is as tall as one with a system Toggle.
         Capsule()
-            .fill(self.isOn ? OpenClawBrand.ok : Color.secondary.opacity(0.35))
+            .fill(self.isOn ? OpenClawBrand.switchOn : Color.secondary.opacity(0.35))
             .frame(width: 63, height: 28)
             .overlay(alignment: self.isOn ? .trailing : .leading) {
                 Circle()

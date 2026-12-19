@@ -117,7 +117,6 @@ export class HovercardOwner {
     }
     this.stopGateway?.();
     this.stopConfig?.();
-    // Retire connection-bound reads before a replacement client can publish.
     this.stopGateway = this.host.pagePreviewContext?.gateway.subscribe(() => {
       this.retirePage();
       const page = this.page;
@@ -144,7 +143,6 @@ export class HovercardOwner {
       this.retirePage();
       this.update();
     };
-    // Fetch-policy changes retire cached previews and in-flight reads synchronously.
     this.stopConfig = this.host.pagePreviewContext?.config.subscribe(syncConfig);
     syncConfig();
   }
@@ -193,7 +191,6 @@ export class HovercardOwner {
         ? previewContextFor(this.host.client, this.host.agentId)
         : null;
     if (context !== this.previewContext) {
-      // Clearing cached facts also updates inline projections under this new context.
       this.previewContext = context;
       this.close();
       this.clearPreviews();
@@ -204,7 +201,6 @@ export class HovercardOwner {
   private syncInlineStates(): void {
     this.syncPreviewContext();
     for (const anchor of this.host.querySelectorAll<HTMLAnchorElement>("a.markdown-github-item")) {
-      // Nested providers retain their own agent and connection identity.
       if (!this.ownsAnchor(anchor)) {
         continue;
       }
@@ -243,7 +239,6 @@ export class HovercardOwner {
   private readonly handleInlineMutations = () => {
     this.syncInlineStates();
     const anchor = this.activeAnchor;
-    // The portaled card must retire when its provider replaces or retargets the link.
     if (
       !this.page &&
       anchor &&
@@ -277,9 +272,6 @@ export class HovercardOwner {
 
   private activeAnchor: HTMLAnchorElement | null = null;
   private activeTarget: LinkReaderTarget | null = null;
-  // Which surface opened the current card: gates whether focus landing inside
-  // the portaled card (e.g. clicking the title link) can hold it open, so a
-  // pointer-driven open still fully releases on mouse-out (see handleCardPointerLeave).
   private activeTrigger: "focus" | "pointer" | null = null;
   private readonly hovercard = createPortaledHovercardOwner(() => this.close());
   private previewRequest: {
@@ -348,9 +340,7 @@ export class HovercardOwner {
     this.host.style.display = "contents";
     this.stopInline = observeLinkReaderInline(this.host, this.handleInlineMutations);
     this.watchPageContext();
-    // Reader details may have settled before this lazy provider was loaded.
     requestLinkReaderMetadata(window);
-    // Restore focus intent after the bridge finishes adopting its caller's nodes.
     queueMicrotask(() => {
       const root = this.host.getRootNode();
       const focused =
@@ -462,9 +452,6 @@ export class HovercardOwner {
 
   private readonly handleCardPointerLeave = () => {
     this.hovercard.pointerOverCard = false;
-    // A pointer-opened card must release fully on mouse-out even if a click
-    // inside the card (e.g. the title link) left it focused; otherwise it
-    // would stay stuck open with nothing left driving the intent.
     if (this.activeTrigger === "pointer") {
       this.hovercard.cardFocusInside = false;
     }
@@ -513,7 +500,6 @@ export class HovercardOwner {
     trigger: "focus" | "pointer",
     delay: number,
   ): void {
-    // Nested providers retain their own agent scope when intent bubbles.
     if (linkPreviewModifiers.suppressed || !this.ownsAnchor(anchor)) {
       return;
     }
@@ -546,7 +532,6 @@ export class HovercardOwner {
     this.allowLoading = Boolean(context?.succeeded && !this.previews.get(target));
     this.activeAnchor = anchor;
     this.activeTarget = target;
-    // Unseeded links stay quiet while this identity's first request is pending.
     this.hovercard.scheduleOpen(
       delay,
       () => {
@@ -713,9 +698,7 @@ export class HovercardOwner {
           this.showPage(page);
         }
       })
-      .catch(() => {
-        /* Dismissal releases only this presentation's subscription. */
-      });
+      .catch(() => {});
   }
 
   private showPage(page: PageActivation): void {
@@ -738,7 +721,6 @@ export class HovercardOwner {
       () => this.hovercard.position(),
     );
     this.mountPreview(page.anchor, card, Boolean(existing));
-    // Anonymous page metadata never unlocks plugin success-dependent loaders.
   }
 
   private close(): void {

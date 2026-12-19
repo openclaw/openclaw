@@ -20,8 +20,6 @@ async function probeBaseline(baseline) {
   try {
     writeFileSync(config, JSON.stringify({ gateway: { mode: "local" } }));
     writeFileSync(npmrc, "");
-    // Published bytes must never resolve through the candidate registry or the
-    // operator's npm/OpenClaw configuration. Nothing survives this probe's home.
     const env = {
       PATH: process.env.PATH,
       HOME: root,
@@ -40,8 +38,6 @@ async function probeBaseline(baseline) {
     for (const [command, args, timeout] of [
       ["npm", ["install", "-g", "--prefix", prefix, baseline, "--no-fund", "--no-audit"], 600_000],
       [cli, ["--version"], 60_000],
-      // Version, help, and config reads can bypass full CLI startup. Apply a
-      // synthetic setting to exercise scenario setup without starting a Gateway.
       [cli, ["config", "set", "gateway.mode", "local"], 60_000],
     ]) {
       const result = await new Promise((resolve) => {
@@ -58,7 +54,6 @@ async function probeBaseline(baseline) {
           },
           (error, stdout, stderr) =>
             resolve({
-              // Numeric exits are baseline failures, not command launch failures.
               error: error && typeof error.code !== "number" ? error : undefined,
               status: child.exitCode,
               signal: child.signalCode,
@@ -123,8 +118,6 @@ export async function checkUpgradeSurvivorBaselines(
   mkdirSync(evidenceDir, { recursive: true });
   const results = [];
   const selected = [...selections.values()];
-  // Keep the existing runner and isolated homes; cap installs at two rather
-  // than multiplying registry traffic and decompression across every baseline.
   for (let index = 0; index < selected.length; index += 2) {
     results.push(
       ...(await Promise.all(

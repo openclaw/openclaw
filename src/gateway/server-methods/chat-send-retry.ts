@@ -14,7 +14,6 @@ export type AcceptedChatSendFailureDisposition =
   | "retry"
   | "terminal";
 
-/** Classify an accepted-send failure without relying on unstable error text. */
 export function classifyAcceptedChatSendFailure(params: {
   error: unknown;
   phase: "pre-ack" | "post-ack";
@@ -37,7 +36,6 @@ export function classifyAcceptedChatSendFailure(params: {
   return params.phase === "post-ack" ? "retry" : "client-retry";
 }
 
-/** Wait for the exact failed projection before another accepted-send dispatch attempt. */
 export async function waitForAcceptedChatSendRetry(
   scope: Omit<SessionTranscriptReadScope, "sessionId">,
   error: unknown,
@@ -49,7 +47,6 @@ export async function waitForAcceptedChatSendRetry(
   await waitForSessionTranscriptProjection({ ...scope, sessionId: error.sessionId }, abortSignal);
 }
 
-/** One Gateway budget covers setup and retries inside the already-admitted resolver. */
 export function createAcceptedChatSendRetry(params: {
   waitForRetry: (error: unknown) => Promise<void>;
   classify: (error: unknown) => AcceptedChatSendFailureDisposition;

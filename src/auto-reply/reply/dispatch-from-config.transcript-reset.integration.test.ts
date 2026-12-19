@@ -115,7 +115,7 @@ describe("accepted dispatch reply transcript custody", () => {
           kind: "reset",
           policy: "preempt",
           signal,
-          preempt: { activeRun: "abort", waitingInputs: "cancel" },
+          preempt: { cause: "reset", activeRun: "abort", waitingInputs: "cancel" },
           prepare: async () => {
             mutationPrepared.resolve();
           },

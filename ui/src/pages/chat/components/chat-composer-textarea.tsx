@@ -45,7 +45,6 @@ export function renderComposerTextarea(
   });
   const valueRef = liveValue(() => {
     const next = value();
-    // The native IME preview owns the field until composition commits.
     return ownerState.composerComposing && element ? element.value : next;
   }, syncComposerInput);
   const editorRef = createReferenceComposerBinding(
@@ -66,11 +65,7 @@ export function renderComposerTextarea(
   const inputId = paneDomId(composer.paneId, "input");
   return (
     <>
-      {/* Safari AutoFill guesses a field's type from nearby page text unless a label
-          element names it; aria-label and autocomplete="off" do not stop that guess, so
-          contact words in a streaming reply put AutoFill Contact over the iPhone
-          keyboard. aria-label stays the accessible name (the mention editor copies it),
-          so this label is hidden from assistive technology. */}
+      {}
       <label class="sr-only" for={inputId} aria-hidden="true">
         {t("chat.composer.composerInput")}
       </label>
@@ -153,7 +148,9 @@ export function renderComposerTextarea(
         }}
         onPaste={(event: ClipboardEvent) => {
           if (context().canCompose) {
-            handleChatAttachmentPaste(event, composer);
+            handleChatAttachmentPaste(event, composer, {
+              imagesOnly: context().goalComposer.mode?.action === "edit",
+            });
           }
         }}
         aria-label={t("chat.composer.composerInput")}

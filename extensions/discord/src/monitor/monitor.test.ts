@@ -1,3 +1,5 @@
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { installDiscordIngressTestRuntime } from "../test-support/ingress-runtime.js";
 
 installDiscordIngressTestRuntime();
@@ -111,6 +113,11 @@ describe("discord component interactions", () => {
       allowFrom: ["123456789"],
       discordConfig: createDiscordConfig(),
       token: "token",
+      channelRuntime: {
+        inbound: createPluginRuntimeMock({
+          channel: { inbound: { buildContext: buildChannelInboundEventContext } },
+        }).channel.inbound,
+      },
       ...overrides,
     }) as ComponentContext;
 

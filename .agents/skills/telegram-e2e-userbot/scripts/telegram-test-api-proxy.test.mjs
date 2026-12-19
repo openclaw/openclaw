@@ -300,6 +300,7 @@ test("logs only nonempty getUpdates counts and preserves response bytes", async 
   assert.deepEqual(Object.keys(rows[0]).toSorted(), [
     "at",
     "doneAt",
+    "family",
     "method",
     "status",
     "updates",
@@ -512,8 +513,8 @@ test("injects repeated flood waits with retry_after before forwarding", async (t
     assert.deepEqual(
       Object.keys(event).toSorted(),
       event.chat === undefined
-        ? ["at", "doneAt", "method", "status"]
-        : ["at", "chat", "doneAt", "method", "status"],
+        ? ["at", "doneAt", "family", "method", "status"]
+        : ["at", "chat", "doneAt", "family", "method", "status"],
     );
   }
   assert.deepEqual(
@@ -558,12 +559,13 @@ test("forwards file downloads before, during, and after a one-shot rejection", a
     ["file", "file", "sendMessage", "file"],
   );
   for (const event of proxy.getRequestLog()) {
-    assert.deepEqual(Object.keys(event).toSorted(), ["at", "doneAt", "method", "status"]);
+    assert.deepEqual(Object.keys(event).toSorted(), ["at", "doneAt", "family", "method", "status"]);
+    assert.equal(event.family, "ipv4");
     assert.ok(event.doneAt >= event.at);
   }
 });
 
-test("file timing rows never match response holds or request rejections", async (t) => {
+test("file timing rows never match response holds", async (t) => {
   const proxy = await startTelegramTestApiProxy({
     fetchImpl: async () => new Response("synthetic-file-bytes"),
   });
@@ -572,11 +574,53 @@ test("file timing rows never match response holds or request rejections", async 
   const heldControl = await fetch(`${proxy.apiRoot}/file/bot123:ABC/photos/current.jpg`);
   assert.deepEqual(proxy.getResponseHoldEvents(), []);
   assert.equal(await heldControl.text(), "synthetic-file-bytes");
-  proxy.rejectNextRequest({ method: "file" });
-  const rejectedControl = await fetch(`${proxy.apiRoot}/file/bot123:ABC/photos/current.jpg`);
-  assert.equal(rejectedControl.status, 200);
-  assert.equal(await rejectedControl.text(), "synthetic-file-bytes");
-  assert.deepEqual(proxy.getRequestRejectionEvents(), []);
+});
+
+test("faults only IPv6 file downloads mid-body on a dual-stack localhost adapter", async (t) => {
+  const bytes = "x".repeat(64);
+  const proxy = await startTelegramTestApiProxy({
+    dualStackLoopback: true,
+    fetchImpl: async () => new Response(bytes),
+  });
+  t.after(() => proxy.close());
+  const port = new URL(proxy.apiRoot).port;
+  assert.equal(proxy.apiRoot, `http://localhost:${port}`);
+  proxy.rejectNextRequest({ method: "file", family: "ipv6", reset: "mid-body", times: 2 });
+  const download = (host) =>
+    new Promise((resolve) => {
+      const chunks = [];
+      http
+        .get(`http://${host}:${port}/file/bot123:ABC/photos/current.jpg`, (response) => {
+          response.on("data", (chunk) => chunks.push(chunk));
+          response.on("end", () => resolve({ ok: true, body: Buffer.concat(chunks).toString() }));
+          response.on("error", () =>
+            resolve({ ok: false, received: Buffer.concat(chunks).length }),
+          );
+        })
+        .on("error", () => resolve({ ok: false, received: Buffer.concat(chunks).length }));
+    });
+  assert.deepEqual(await download("[::1]"), { ok: false, received: 32 });
+  assert.deepEqual(await download("127.0.0.1"), { ok: true, body: bytes });
+  assert.deepEqual(await download("[::1]"), { ok: false, received: 32 });
+  assert.deepEqual(await download("[::1]"), { ok: true, body: bytes });
+  assert.deepEqual(
+    proxy.getRequestRejectionEvents().map(({ method, family, reset, bytesSent }) => ({
+      method,
+      family,
+      reset,
+      bytesSent,
+    })),
+    Array(2).fill({ method: "file", family: "ipv6", reset: "mid-body", bytesSent: 32 }),
+  );
+  assert.deepEqual(
+    proxy.getRequestLog().map(({ family, status }) => [family, status]),
+    [
+      ["ipv6", "reset-mid-body"],
+      ["ipv4", 200],
+      ["ipv6", "reset-mid-body"],
+      ["ipv6", 200],
+    ],
+  );
 });
 
 test("reports upstream failures without exposing exception details or bot tokens", async (t) => {

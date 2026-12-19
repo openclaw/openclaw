@@ -33,6 +33,8 @@ export type ApplicationUpdateOverlaySnapshot = {
   updateFailureReportNotice: UpdateFailureReportNotice | null;
   updateRun: UpdateRunRecord | null;
   updateRunAcknowledged: boolean;
+  updateRunRestartScheduled: boolean;
+  updateRunLive: boolean;
   controlUiRefreshRequired: boolean;
 };
 
@@ -65,6 +67,7 @@ export type ApplicationOverlays = {
     decision: ExecApprovalDecision,
     approvalId?: string,
     projectedApproval?: ExecApprovalRequest,
+    note?: string,
   ) => Promise<void>;
   openDevicePairSetup: () => Promise<boolean>;
   refreshDevicePairSetup: () => Promise<void>;

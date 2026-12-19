@@ -2,7 +2,6 @@ import { deflateSync } from "node:zlib";
 import type { Chat, Message, User } from "grammy/types";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-// Bot API 10.4 widget limits: https://core.telegram.org/bots/widgets#limits
 export const TELEGRAM_WIDGET_HTML_MAX_BYTES = 32_768;
 export const TELEGRAM_WIDGET_HTML_MAX_COMPRESSED_BYTES = 4_096;
 export const TELEGRAM_WIDGET_DATA_MAX_BYTES = 1_024;
@@ -35,10 +34,6 @@ type TelegramWidgetRawApi = {
   ): Promise<true>;
 };
 
-/**
- * grammY 1.46 types stop at Bot API 10.3. Its raw client forwards any method name through the
- * same transformers (throttler, request authority), so only the method typings are added here.
- */
 export function telegramWidgetApi(api: { raw: object }): TelegramWidgetRawApi {
   // SAFETY: grammY's raw client forwards every Bot API method name; these are Bot API 10.4 methods.
   return api.raw as TelegramWidgetRawApi;
@@ -52,7 +47,6 @@ export type TelegramWidgetQuery = {
   data: string;
 };
 
-/** Original-message widget queries only; inline and forwarded widgets carry no chat route. */
 export function readTelegramWidgetQuery(update: unknown): TelegramWidgetQuery | undefined {
   const query = isRecord(update) ? update.widget_query : undefined;
   if (!isRecord(query)) {
@@ -66,7 +60,6 @@ export function readTelegramWidgetQuery(update: unknown): TelegramWidgetQuery | 
     typeof from.id !== "number" ||
     !isRecord(chat) ||
     typeof chat.id !== "number" ||
-    // Widgets reach production only in private chats; other routes carry no reply target.
     chat.type !== "private" ||
     typeof messageId !== "number" ||
     typeof data !== "string"
@@ -102,7 +95,6 @@ export function readTelegramWidgetQueryId(update: unknown): string | undefined {
   return isRecord(query) && typeof query.id === "string" && query.id ? query.id : undefined;
 }
 
-/** Telegram counts the zlib level-9 size of the UTF-8 HTML. */
 export function measureTelegramWidgetHtml(html: string): {
   bytes: number;
   compressedBytes: number;

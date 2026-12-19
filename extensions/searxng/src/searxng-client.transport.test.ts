@@ -98,7 +98,6 @@ it("keeps configured and explicit result counts separate in the cache", async ()
 it("aborts at the configured deadline but permits a longer configured timeout", async () => {
   const closed = Promise.withResolvers<void>();
   respond = (_request, response) => {
-    // Exercise the native HTTP/AbortSignal deadline; fake timers do not drive socket I/O.
     const timer = setTimeout(() => sendResults(response, ["ok"]), 2_000);
     response.once("close", () => {
       clearTimeout(timer);

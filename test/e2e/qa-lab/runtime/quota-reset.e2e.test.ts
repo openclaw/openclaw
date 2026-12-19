@@ -222,7 +222,6 @@ describe.each([
               if (cooldownUntil === undefined) {
                 throw new Error("Companion failure did not persist its retry deadline");
               }
-              // Each repeated failure waits only the provider's time; nothing escalates.
               expect(cooldownUntil - Date.now() - clock.offset, evidence()).toBeLessThanOrEqual(
                 ORDINARY_RATE_LIMIT_RETRY_AFTER_MS,
               );
@@ -231,7 +230,6 @@ describe.each([
           }
           provider.setPhase("restored");
           await advanceClock();
-          // The fourth failure's provider window has lapsed during the quota recheck.
           expect(stats()?.cooldownUntil ?? 0, evidence()).toBeLessThanOrEqual(
             Date.now() + clock.offset,
           );
@@ -268,7 +266,6 @@ describe.each([
               additionalLimitRequests.filter((request) => request.path === "/core-wham/usage"),
               evidence(),
             ).not.toHaveLength(0);
-            // A fresh exhausted bucket must not become another failed inference attempt.
             expect(
               additionalLimitRequests.filter(
                 (request) =>
@@ -334,7 +331,6 @@ describe.each([
         )) {
           const refreshed =
             expiresDuringBlock && (request.phase === "restored" || request.phase === "revoked");
-          // The native process retains its real clock and may reuse the bound session's token.
           if (refreshed && request.path.endsWith("/responses")) {
             expect([`Bearer ${access}`, `Bearer ${syntheticAccessToken()}`], evidence()).toContain(
               request.authorization,
@@ -402,8 +398,6 @@ describe.each([
         ).toEqual({ status: "ok", output: [BACKUP_MARKER] });
         const beforeFault = provider.requests.length;
         const prompt = `Ordinary chat during the quota ${write} write ${failure} failure.`;
-        // A new ordinary session uses configured primary/fallback order instead
-        // of a previous turn's automatic model preference.
         const fallback = await turn(`agent:main:quota-storage-fallback-${randomUUID()}`, prompt);
         const backupAfterFault = await turn(
           directBackupSession,

@@ -222,6 +222,8 @@ For `export`, `--output <dir>` preserves the literal directory name, including l
 
 Agents use the same actions through the `google_meet` tool (`export`, `create` with `accessType`, `end_active_conference`, `test_listen`); see [Tool](/plugins/google-meet/tool-and-modes#tool).
 
+Tool exports follow the session's filesystem boundary. In a workspace-only session (`tools.fs.workspaceOnly`, or a [permission mode](/gateway/permission-modes) other than `full`), `outputDir` and the generated default directory resolve under the session root, and a path outside it (including a `zip` archive next to the root itself) is refused. The CLI and the `googlemeet.export` Gateway method act for the operator and accept any directory.
+
 ### Live smoke test
 
 `pnpm test:live` requires a source checkout of the OpenClaw repo; the `openclaw googlemeet` commands below run from any install.

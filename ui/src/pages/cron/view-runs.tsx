@@ -1,7 +1,14 @@
 import { flattenMarkdownToPlainText } from "@openclaw/normalization-core/markdown-plain-text";
 import { createMemo, createSignal, createUniqueId, For, onSettled, Show } from "solid-js";
+import type { CronReviewOffer } from "../../../../src/cron/review/review.js";
 import { cronRunEntryMatchesLink } from "../../../../src/cron/run-link.js";
-import type { CronRunLogEntry, CronDeliveryStatus, CronRunsStatusValue } from "../../api/types.ts";
+import type {
+  CronCompactJob,
+  CronJob,
+  CronRunLogEntry,
+  CronDeliveryStatus,
+  CronRunsStatusValue,
+} from "../../api/types.ts";
 import { ErrorDetails } from "../../components/config-error.tsx";
 import { toSanitizedMarkdownHtml } from "../../components/markdown.ts";
 import { iconButtonClass } from "../../components/solid/icon-button.tsx";
@@ -39,6 +46,7 @@ type CronRunsSectionProps = Pick<
   | "onRunsFiltersChange"
   | "onRunMount"
 > & {
+  runsInProgress?: Array<Pick<CronCompactJob, "id" | "name" | "displayName" | "runningAtMs">>;
   emptyHint?: string;
   conditionActivity?: {
     checkCount: number;
@@ -198,7 +206,6 @@ function FilterDropdown<T extends string>(props: {
     </div>
   );
 }
-/** True when a run filter or the sort differs from the default view. */
 function hasActiveRunFilters(filters: CronRunsSectionProps) {
   return (
     filters.runsQuery.trim().length > 0 ||
@@ -207,15 +214,71 @@ function hasActiveRunFilters(filters: CronRunsSectionProps) {
     filters.runsSortDir === "asc"
   );
 }
-/** A titled run list whose filters sit behind one button beside the heading. */
+function ReviewOffer(props: { offer: CronReviewOffer; busy: boolean; onApply: () => void }) {
+  const [dismissed, setDismissed] = createSignal(false);
+  const script = () => props.offer.kind === "script";
+  return (
+    <Show when={!dismissed()}>
+      <InlineAlert
+        tone="success"
+        role="none"
+        data-test-id="cron-review-offer"
+        title={script() ? t("cron.review.scriptTitle") : t("cron.review.promptTitle")}
+        action={
+          <>
+            <button type="button" class="btn btn--sm" onClick={() => setDismissed(true)}>
+              {t("cron.review.notNow")}
+            </button>
+            <button
+              type="button"
+              class="btn btn--sm primary"
+              disabled={props.busy}
+              onClick={() => props.onApply()}
+            >
+              {script() ? t("cron.review.switch") : t("cron.review.usePrompt")}
+            </button>
+          </>
+        }
+      >
+        {props.offer.reason}
+        <Show when={props.offer.kind === "script" && props.offer.tokensPerRun}>
+          {(tokens) => (
+            <> {t("cron.review.savings", { count: formatCompactTokenCount(tokens()) })}</>
+          )}
+        </Show>
+        <details class="cron-review-offer__details">
+          <summary>{script() ? t("cron.review.showScript") : t("cron.review.showPrompt")}</summary>
+          <pre class="mono">
+            {props.offer.kind === "script" ? props.offer.script : props.offer.message}
+          </pre>
+        </details>
+      </InlineAlert>
+    </Show>
+  );
+}
 export function RunHistory(
   props: CronRunsSectionProps & {
     title: string;
     showJobName?: boolean;
+    job?: CronJob;
+    busy?: boolean;
+    canManageJob?: (job: CronJob) => boolean;
+    onApplyReviewOffer?: (job: CronJob, offer: CronReviewOffer) => void;
   },
 ) {
   const filtersId = createUniqueId();
-  // Filters already narrowing the list stay in view; otherwise the heading carries one button.
+  const offer = () => {
+    const job = props.job;
+    const review = job?.state.review;
+    const matched = review?.offer;
+    return job &&
+      matched &&
+      review.configRevision === job.configRevision &&
+      props.onApplyReviewOffer &&
+      props.canManageJob?.(job) !== false
+      ? { job, offer: matched }
+      : undefined;
+  };
   const [filtersOpen, setFiltersOpen] = createSignal(hasActiveRunFilters(props));
   return (
     <section class="settings-section cron-history">
@@ -236,6 +299,15 @@ export function RunHistory(
           </button>
         }
       />
+      <Show when={offer()}>
+        {(current) => (
+          <ReviewOffer
+            offer={current().offer}
+            busy={props.busy === true}
+            onApply={() => props.onApplyReviewOffer?.(current().job, current().offer)}
+          />
+        )}
+      </Show>
       <RunsSection {...props} filtersId={filtersId} filtersOpen={filtersOpen()} />
     </section>
   );
@@ -256,8 +328,43 @@ export function RunsSection(
   const sortLabel = () =>
     props.runsSortDir === "asc" ? t("cron.runs.oldestFirst") : t("cron.runs.newestFirst");
   const failure = () => (props.runsState === "failed" ? props.runsError : null);
+  const inProgress = () => {
+    const direction = props.runsSortDir === "asc" ? 1 : -1;
+    return hasRunFilters()
+      ? []
+      : (props.runsInProgress ?? []).toSorted(
+          (left, right) => direction * ((left.runningAtMs ?? 0) - (right.runningAtMs ?? 0)),
+        );
+  };
+  const runningRows = () => (
+    <For each={inProgress()} keyed={(job) => job.id}>
+      {(job) => (
+        <div class="cron-run-entry cron-run-entry--running">
+          <div class="cron-run-entry__header">
+            <span class="session-run-spinner" aria-hidden="true" />
+            <span class="cron-run-entry__title">
+              {props.showJobName ? (
+                <>
+                  <span class="cron-run-entry__job">{job().displayName ?? job().name}</span>
+                  {" · "}
+                </>
+              ) : undefined}
+              <span class="cron-run-entry__status">{t("cron.runs.runStatusRunning")}</span>
+            </span>
+            <span class="cron-run-entry__facts" />
+            <span class="cron-run-entry__time">{formatTimestamp()(job().runningAtMs)}</span>
+          </div>
+        </div>
+      )}
+    </For>
+  );
   return (
-    <div class="cron-runs" aria-busy={props.runsState === "pending" ? "true" : "false"}>
+    <div
+      class="cron-runs"
+      aria-busy={
+        props.runsState === "pending" || props.runsState === "refreshing" ? "true" : "false"
+      }
+    >
       {props.conditionActivity ? (
         <ConditionActivity activity={props.conditionActivity} />
       ) : undefined}
@@ -367,7 +474,7 @@ export function RunsSection(
           />
         </div>
       </div>
-      {props.runs.length === 0 ? (
+      {props.runs.length === 0 && inProgress().length === 0 ? (
         props.runsState === "pending" ? (
           <div
             class="cron-empty-state"
@@ -377,7 +484,8 @@ export function RunsSection(
           >
             {t("cron.runs.loading")}
           </div>
-        ) : props.runsState !== "ready" ? undefined : hasRunFilters() ? (
+        ) : props.runsState === "idle" ||
+          props.runsState === "failed" ? undefined : hasRunFilters() ? (
           <div class="muted cron-runs__empty">{t("cron.runs.noMatching")}</div>
         ) : (
           <div class="cron-empty-state">
@@ -397,6 +505,7 @@ export function RunsSection(
         )
       ) : (
         <div class="cron-runs__list">
+          <Show when={props.runsSortDir === "desc"}>{runningRows()}</Show>
           <For
             each={props.runs}
             keyed={(entry) => `${entry.jobId}:${entry.ts}:${entry.runId ?? ""}`}
@@ -411,6 +520,7 @@ export function RunsSection(
               />
             )}
           </For>
+          <Show when={props.runsSortDir === "asc" && !props.runsHasMore}>{runningRows()}</Show>
         </div>
       )}
       <Show when={failure()}>
@@ -444,13 +554,28 @@ export function RunsSection(
     </div>
   );
 }
+function requiredDeliveryFailed(entry: CronRunLogEntry): boolean {
+  return (
+    entry.status === "ok" &&
+    entry.completionStatus === "failed" &&
+    entry.deliveryStatus === "not-delivered"
+  );
+}
+function executionLabel(entry: CronRunLogEntry): string {
+  return entry.status === "ok" && entry.result
+    ? t(`cron.result.${entry.result.outcome}`)
+    : t(
+        (entry.status ? RUN_STATUS_LABELS.get(entry.status) : undefined) ??
+          "cron.runs.runStatusUnknown",
+      );
+}
 function runStatusLabel(entry: CronRunLogEntry): string {
+  if (requiredDeliveryFailed(entry)) {
+    return t("cron.runs.deliveryNotDelivered");
+  }
   const value = entry.status;
   const completion = entry.completionStatus;
-  const label =
-    value === "ok" && entry.result
-      ? t(`cron.result.${entry.result.outcome}`)
-      : t((value ? RUN_STATUS_LABELS.get(value) : undefined) ?? "cron.runs.runStatusUnknown");
+  const label = executionLabel(entry);
   if (value === "ok" && (completion === "failed" || completion === "unknown")) {
     const completionLabel = t(
       completion === "failed" ? "cron.runs.runStatusError" : "cron.runs.runStatusUnknown",
@@ -459,7 +584,6 @@ function runStatusLabel(entry: CronRunLogEntry): string {
   }
   return label;
 }
-/** Long errors stay two lines tall until the reader asks for the rest. */
 const RUN_ERROR_PREVIEW_CHARS = 160;
 function RunError(props: { error: string }) {
   const [expanded, setExpanded] = createSignal(false);
@@ -482,9 +606,8 @@ function RunError(props: { error: string }) {
     </div>
   );
 }
-/** The dot beside a run's status: success, failure, or neither. */
 function runTone(entry: CronRunLogEntry, conditionFailed: boolean): "ok" | "danger" | "muted" {
-  if (conditionFailed || entry.status === "error") {
+  if (conditionFailed || entry.status === "error" || requiredDeliveryFailed(entry)) {
     return "danger";
   }
   if (entry.result && !["progress", "done"].includes(entry.result.outcome)) {
@@ -507,18 +630,15 @@ function Run(props: {
   ) => (() => void) | undefined;
 }) {
   const detailsId = createUniqueId();
-  // A failed run whose condition never fired is a condition-script failure: no task ran.
   const conditionFailed = () =>
     props.entry.status === "error" && props.entry.triggerFired === false;
   const status = () =>
     conditionFailed() ? t("cron.runEntry.conditionCheckFailed") : runStatusLabel(props.entry);
   const summary = () =>
     (props.entry.status === "ok" ? props.entry.result?.summary : undefined) ?? props.entry.summary;
-  // An unknown outcome is not a fact worth showing.
   const delivery = () => {
     const deliveryStatus = props.entry.deliveryStatus ?? "not-requested";
     const label = RUN_DELIVERY_LABELS.get(deliveryStatus);
-    // An unknown outcome is only worth a label when it carries its own explanation.
     return !label || (deliveryStatus === "unknown" && !deliveryError()) ? null : t(label);
   };
   const usageSummary = createMemo(() => {
@@ -538,7 +658,6 @@ function Run(props: {
         formatDurationHuman(props.entry.durationMs, t("common.na")))
       : null;
   const error = () => formatUiExternalText(props.entry.error);
-  // Older history copied the run error into the delivery error; show each error once.
   const deliveryError = () => {
     const text = formatUiExternalText(props.entry.deliveryError);
     return text === error() ? "" : text;
@@ -547,7 +666,7 @@ function Run(props: {
   const facts = createMemo(() =>
     [
       duration(),
-      delivery(),
+      requiredDeliveryFailed(props.entry) ? executionLabel(props.entry) : delivery(),
       suppressionReason()
         ? t("cron.runEntry.deliverySuppression", { reason: suppressionReason() })
         : null,
@@ -561,7 +680,6 @@ function Run(props: {
       ? props.highlightedRunId
       : null,
   );
-  // A linked run starts open unless the reader has chosen its disclosure state.
   const [userExpanded, setUserExpanded] = createSignal<boolean>();
   const expanded = () => userExpanded() ?? Boolean(highlighted());
   const toggle = () => setUserExpanded(!expanded());
@@ -581,7 +699,6 @@ function Run(props: {
       ]}
       data-tone={runTone(props.entry, conditionFailed())}
       onClick={(event) => {
-        // The block opens on a click, but links, buttons and text selections keep their own job.
         if (
           event.currentTarget !== event.target &&
           (isInteractiveTarget(event.target) || Boolean(window.getSelection()?.toString()))

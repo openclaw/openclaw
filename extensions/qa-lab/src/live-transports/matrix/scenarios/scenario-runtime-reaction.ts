@@ -28,9 +28,6 @@ export async function observeReactionScenario(params: {
   roomId: string;
   timeoutMs: number;
 }) {
-  // A shared actor stream may observe the sender's remote echo between the send
-  // response and predicate registration. Prime a scenario-owned cursor so the
-  // reaction and any follow-up observation share one deterministic boundary.
   const client = createMatrixQaClient({
     accessToken: params.accessToken,
     baseUrl: params.baseUrl,

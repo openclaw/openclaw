@@ -43,7 +43,6 @@ function InitialsAvatar(props: {
   );
 }
 
-/** Small author marker shared by transcript bubbles and the pending-send queue. */
 export function ChatAuthorAvatar(props: ChatAuthorAvatarProps) {
   const authorGateway = useAvatarGatewayContext();
   const label = () => formatSenderLabel(props.sender);
@@ -139,7 +138,6 @@ export function ChatAuthorAvatar(props: ChatAuthorAvatarProps) {
   );
 }
 
-/** Image failure reveals the same initials without replacing the avatar frame. */
 export function UserAvatarSlot(props: {
   view: IdentityAvatarView;
   label: string;

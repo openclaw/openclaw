@@ -4,7 +4,9 @@ import {
   publicationSessionParticipationSchema,
   sessionParticipationTargetSchema,
 } from "../config/sessions/session-participation-source.js";
-import { openClawIdRecoveryPrincipalSchema } from "../gateway/openclaw-id/tunnel-principal-schema.js";
+import { operatorRecoveryPrincipalSchema } from "../gateway/openclaw-id/tunnel-principal-schema.js";
+import type { OpenClawIdTunnelPrincipal } from "../gateway/openclaw-id/tunnel-principal.js";
+import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 
 const participationSchema = z.strictObject({
   ceiling: publicationSessionParticipationSchema,
@@ -20,7 +22,7 @@ const requesterSchema = z
     ]),
     scopes: z.array(z.string().min(1)),
     authenticationSource: z.enum(["openclaw-id-member", "non-member"]).optional(),
-    openclawIdPrincipal: openClawIdRecoveryPrincipalSchema.optional(),
+    openclawIdPrincipal: operatorRecoveryPrincipalSchema.optional(),
     grant: z
       .strictObject({
         pluginId: z.string().min(1).max(128),
@@ -69,8 +71,12 @@ export type GitHubPublicationParticipation = Readonly<{
   target: Readonly<ParticipationData["target"]>;
 }>;
 export type GitHubPublicationRequesterSnapshot = Readonly<
-  Omit<RequesterData, "actor" | "scopes" | "grant" | "origin" | "participation"> & {
+  Omit<
+    RequesterData,
+    "actor" | "scopes" | "openclawIdPrincipal" | "grant" | "origin" | "participation"
+  > & {
     actor: Readonly<RequesterData["actor"]>;
+    openclawIdPrincipal?: OpenClawIdTunnelPrincipal;
     scopes: readonly string[];
     grant: Readonly<
       Omit<NonNullable<RequesterData["grant"]>, "aliasBindingIds"> & {
@@ -109,7 +115,6 @@ export function immutableGitHubPublicationParticipation(
   });
 }
 
-/** Accepted task requests survive source deletion; a later run never changes their identity. */
 export function deriveGitHubPublicationTaskId(
   origin: GitHubPublicationOrigin,
   idempotencyKey: string,
@@ -127,7 +132,6 @@ export function deriveGitHubPublicationTaskId(
     )
     .digest()
     .subarray(0, 16);
-  // UUIDv8 preserves the public request-id format for this application-defined hash.
   bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x80;
   bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
   const hex = bytes.toString("hex");
@@ -144,10 +148,9 @@ function immutableRequester(
     ...(value.authenticationSource ? { authenticationSource: value.authenticationSource } : {}),
     ...(value.openclawIdPrincipal
       ? {
-          openclawIdPrincipal: Object.freeze({
-            ...value.openclawIdPrincipal,
-            authority: Object.freeze({ ...value.openclawIdPrincipal.authority }),
-          }),
+          openclawIdPrincipal: freezeJsonSnapshot(
+            operatorRecoveryPrincipalSchema.parse(value.openclawIdPrincipal),
+          ),
         }
       : {}),
     grant: value.grant
@@ -173,7 +176,6 @@ function immutableRequester(
   });
 }
 
-/** Only original admission writes this snapshot; its facts never replace current authority. */
 export function encodeGitHubPublicationRequester(
   requester: GitHubPublicationRequesterSnapshot,
 ): string {
@@ -184,7 +186,6 @@ export function encodeGitHubPublicationRequester(
   return json;
 }
 
-/** Retries retain accepted alias bindings and run attribution; effects still check current authority. */
 export function matchesGitHubPublicationRequester(
   original: GitHubPublicationRequesterSnapshot,
   current: GitHubPublicationRequesterSnapshot,
@@ -193,9 +194,7 @@ export function matchesGitHubPublicationRequester(
     encodeGitHubPublicationRequester(original) ===
     encodeGitHubPublicationRequester({
       ...current,
-      // An accepted principal-free request keeps its original profile/grant basis on retry.
       openclawIdPrincipal: original.openclawIdPrincipal ? current.openclawIdPrincipal : undefined,
-      // A historical retry keeps the accepted unknown source and its recovery checks.
       authenticationSource: original.authenticationSource
         ? current.authenticationSource
         : undefined,
@@ -212,7 +211,6 @@ export function matchesGitHubPublicationRequester(
   );
 }
 
-/** Historical or malformed bindings remain unproven; neither can imply System authority. */
 export function decodeGitHubPublicationRequester(
   json: string | null | undefined,
 ): GitHubPublicationRequesterSnapshot | undefined {

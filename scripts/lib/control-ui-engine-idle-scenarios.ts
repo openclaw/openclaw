@@ -32,7 +32,6 @@ export function isEngineIdleControl(scenario: EngineScenario): scenario is Engin
   return "idleControl" in scenario && scenario.idleControl === true;
 }
 
-/** Same native visibility and CPU window as app idle, without an app or Gateway. */
 export function createEngineIdleControls(durationMs = 30_000): readonly EngineIdleControl[] {
   return ["blank", "static"].map((kind): EngineIdleControl => ({
     id: `idle-control-${kind}-hidden`,
@@ -62,7 +61,6 @@ export function createEngineIdleControls(durationMs = 30_000): readonly EngineId
   }));
 }
 
-/** Endpoint reads only: no sampling timer or observer adds work during idle. */
 export async function readEngineIdleState(page: Page) {
   const resources = await readControlUiResourceCounts(page);
   const state = await page.evaluate(() => {
@@ -72,7 +70,7 @@ export async function readEngineIdleState(page: Page) {
       ".sidebar-recent-session openclaw-elapsed-time",
       ".sidebar-recent-session .hover-marquee__text",
       ".activity-feed__session-row",
-      ".sessions-table .session-data-row",
+      ".session-list .session-row",
       ".usage-page .session-bar-row",
     ];
     return {
@@ -131,7 +129,6 @@ export async function readEngineIdleState(page: Page) {
   return { resources, document: state };
 }
 
-/** Correctness probe after CPU/paint collection, including a previously offscreen row. */
 export async function verifyEngineIdleClocks(page: Page, gateway: MockGatewayControls) {
   const clocks = page.locator(".sidebar-recent-session openclaw-elapsed-time");
   const checked = [];
@@ -151,7 +148,6 @@ export async function verifyEngineIdleClocks(page: Page, gateway: MockGatewayCon
       throw new Error("Clock fixture has no start time");
     }
     await clock.scrollIntoViewIfNeeded();
-    // Compare at the formatter's precision: hour-long runs omit seconds.
     const deadline = Date.now() + 3_000;
     for (;;) {
       const { label, now } = await clock.evaluate((element) => ({
@@ -243,7 +239,6 @@ export function createEngineIdleScenarios(durationMs = 30_000): readonly EngineS
     settings: { ...source.settings, locale: "en" },
     visibility: hidden ? "hidden" : undefined,
     expected: `A connected production page retains its route and native visibility for ${durationMs} ms without input.`,
-    // The wait belongs to Node; a browser timeout would create measured page work.
     run: async () => {
       await new Promise<void>((resolve) => {
         setTimeout(resolve, durationMs);
@@ -271,7 +266,6 @@ export function createEngineIdleScenarios(durationMs = 30_000): readonly EngineS
           await page.mouse.wheel(0, distance / 4);
           await page.waitForFunction(
             (minimum) => document.querySelector(".sidebar-shell__body")!.scrollTop >= minimum,
-            // WebKit rounds each wheel delta to CSS pixels.
             (distance * step) / 4 - step,
           );
           await frames(page);
@@ -381,7 +375,6 @@ export function createEngineIdleScenarios(durationMs = 30_000): readonly EngineS
               const clock = runningClocks?.[0];
               const row = clock?.closest(".sidebar-recent-session");
               const clockStyle = clock ? getComputedStyle(clock) : undefined;
-              // ElapsedTime uses display: contents; measure its rendered text.
               const range = document.createRange();
               if (clock) {
                 range.selectNodeContents(clock);
@@ -390,7 +383,6 @@ export function createEngineIdleScenarios(durationMs = 30_000): readonly EngineS
               const port = clock?.closest(".sidebar-shell__body")?.getBoundingClientRect();
               return {
                 viewport: innerWidth === width && innerHeight === height,
-                // WebKit/Firefox can emulate touch while reporting zero maxTouchPoints.
                 coarsePointer: matchMedia("(pointer: coarse)").matches,
                 visibleDocument: document.visibilityState === "visible",
                 modalDrawer:

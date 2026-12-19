@@ -11,6 +11,7 @@ import { PANEL_HOSTED_TABS_CHANGE_EVENT } from "../panel-hosted-tabs.ts";
 import { TERMINAL_PANEL_DOCK_BOTTOM_EVENT } from "../panel-toggle-contract.ts";
 import type { TerminalGatewayClient } from "./terminal-connection.ts";
 import {
+  eventGateway,
   mountPanel,
   panelButton,
   panelTestStorage,
@@ -25,6 +26,7 @@ import {
   type CreateGhosttyTerminalMock,
 } from "./terminal-panel.test-support.ts";
 import type { OpenClawTerminalPanel } from "./terminal-panel.ts";
+import { observeTerminalRestoreInput } from "./terminal-restore-input.ts";
 
 const createGhosttyTerminalMock: CreateGhosttyTerminalMock = vi.fn();
 const tagName = defineTestTerminalPanelElement(createGhosttyTerminalMock);
@@ -38,7 +40,6 @@ panelTestStorage(
     vi.useRealTimers();
   },
   () => {
-    // No destination panel consumes this fixture's queued docking handoff.
     for (const panel of document.querySelectorAll<OpenClawTerminalPanel>(tagName)) {
       panel.closeTerminalPanel();
     }
@@ -105,7 +106,6 @@ describe("Terminal panel hosted tabs", () => {
       panel.available = panel.embedded = panel.tabsInHeader = true;
       provider.append(panel);
       document.body.append(provider);
-      // The native bridge has not attached its presentation yet.
       panel.toggle();
       await waitForFast(() => expect(panel.hostedTabs[0]?.className).toBe("is-live"));
       await panel.updateComplete;
@@ -384,6 +384,98 @@ describe("OpenClawTerminalPanel accessibility", () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
+  it.each(["none", "before mount", "keydown", "pointerdown"] as const)(
+    "focuses the sole chat shell only after reveal and without newer input (%s)",
+    async (interaction) => {
+      const current = { ...terminalOpenResult("current-1"), attached: true, createdAtMs: 1 };
+      const listing = createDeferred();
+      const { client, calls } = eventGateway(async (method) => {
+        if (method === "terminal.list") {
+          await listing.promise;
+          return { sessions: [current] };
+        }
+        return method === "terminal.open" ? current : { ok: true };
+      });
+      const controller = createTerminalController();
+      createGhosttyTerminalMock.mockResolvedValue(controller);
+      const openingInput =
+        interaction === "before mount" ? observeTerminalRestoreInput(document) : undefined;
+      if (openingInput) {
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "x" }));
+      }
+      const panel = createPanel(client, {
+        embedded: true,
+        sessionKey: "agent:main:review",
+        openingInput,
+      });
+      const viewport = () => panel.findTerminalPanelViewport()!;
+      const focusWhileHidden: (string | null)[] = [];
+      controller.terminal.focus.mockImplementation(() => {
+        focusWhileHidden.push(viewport().getAttribute("aria-hidden"));
+      });
+      await waitForFast(() => expect(calls("terminal.list")).toHaveLength(1));
+      expect(viewport().getAttribute("aria-hidden")).toBe("true");
+      if (interaction !== "none" && !openingInput) {
+        document.dispatchEvent(new Event(interaction));
+      }
+      listing.resolve();
+      await waitForFast(() => expect(viewport().getAttribute("aria-hidden")).toBe("false"));
+      expect(focusWhileHidden).toEqual(interaction === "none" ? ["false"] : []);
+    },
+  );
+
+  it.each(["current", "empty", "multiple", "different", "detached", "exited"] as const)(
+    "uses the initial chat shell only when confirmed by the list (%s)",
+    async (inventory) => {
+      const current = { ...terminalOpenResult("current-1"), attached: true, createdAtMs: 1 };
+      const other = { ...current, sessionId: "other-2" };
+      const rows = {
+        current: [current],
+        empty: [],
+        multiple: [current, other],
+        different: [other],
+        detached: [{ ...current, attached: false }],
+        exited: [current],
+      };
+      const listing = createDeferred();
+      const { client, calls, emit } = eventGateway(async (method) => {
+        if (method === "terminal.list") {
+          await listing.promise;
+          return { sessions: rows[inventory] };
+        }
+        return method === "terminal.open" ? current : { ok: true };
+      });
+      const panel = createPanel(client, { embedded: true, sessionKey: "agent:main:review" });
+      const viewport = () => panel.querySelector(".tp-viewport");
+      await waitForFast(() => expect(panel.hostedTabs[0]?.className).toBe("is-live"));
+      expect(viewport()?.getAttribute("aria-hidden")).toBe("true");
+      if (inventory === "exited") {
+        emit("terminal.exit", {
+          sessionId: current.sessionId,
+          reason: "process_exit",
+          exitCode: 17,
+        });
+      }
+      listing.resolve();
+      if (inventory === "current") {
+        await waitForFast(() => expect(viewport()?.getAttribute("aria-hidden")).toBe("false"));
+        button(panel, "Terminal sessions").click();
+        await waitForFast(() =>
+          expect(panel.querySelector(".tp-session.is-current")).not.toBeNull(),
+        );
+        panelButton(panel, ".tp-session-refresh")!.click();
+      }
+      await waitForFast(() => {
+        expect(panel.querySelectorAll(".tp-session")).toHaveLength(rows[inventory].length);
+        expect(Boolean(panel.querySelector(".tp-session-empty"))).toBe(inventory === "empty");
+      });
+      expect(viewport()?.getAttribute("aria-hidden")).toBe("true");
+      expect(calls("terminal.open")).toHaveLength(1);
+      expect(calls("terminal.attach")).toEqual([]);
+      expect(calls("terminal.input")).toEqual([]);
+    },
+  );
+
   it("keeps picker pointer and focus actions inside until focus leaves", async () => {
     const detached = { ...terminalOpenResult("detached-1"), agentId: "detached-agent" };
     let listed = false;
@@ -536,7 +628,6 @@ it("enforces mobile upload policy during pending reads and leaves text drops alo
   Object.defineProperty(pendingFile, "arrayBuffer", { value: () => pending.promise });
   dropFiles(panel, [pendingFile]);
   await waitForFast(() => expect(panel.querySelector(".tp-upload-card")).not.toBeNull());
-  // Change the owner policy without notifying the renderer: the pending read must recheck it.
   config.current.uploadsEnabled = false;
   pending.resolve(new ArrayBuffer(1));
   await waitForFast(() => expect(panel.querySelector(".tp-upload-card")).toBeNull());

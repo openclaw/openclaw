@@ -1,7 +1,10 @@
 import type { SkillsWorkshopListResult, SkillWorkshopChange } from "@openclaw/gateway-protocol";
 import { getByRole, queryByRole } from "@solidjs/testing-library";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { retainGatewayResponsePayload } from "../../../../packages/gateway-client/src/protocol-request.js";
 import { createDeferredCore } from "../../../../src/shared/deferred.js";
+import "../../lib/toast-host.tsx";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
@@ -78,11 +81,15 @@ const text = (page: HTMLElement, selector: string) => page.querySelector(selecto
 const loading = (page: HTMLElement) => page.querySelector(".settings-loading-skeleton");
 const waitText = (page: HTMLElement, value: string) =>
   waitForSolid(() => expect(page.textContent).toContain(value));
+function mountToastHost() {
+  const host = document.body.appendChild(document.createElement("openclaw-toast-host"));
+  onTestFinished(() => host.remove());
+  return host;
+}
 const button = (page: HTMLElement, name: string, pressed?: boolean) =>
   queryByRole<HTMLButtonElement>(page, "button", { name, pressed });
 const title = (page: HTMLElement) => text(page, ".sw-detail h1");
 const summary = (page: HTMLElement) => text(page, ".plugin-catalog-detail__summary");
-/** Learned skills lists every skill; a row opens that skill's page. */
 async function openSkill(page: HTMLElement, name: string) {
   const view = await waitForSolid(() => {
     const match = queryByRole<HTMLButtonElement>(page, "button", { name: /^Learned skills/ });
@@ -99,7 +106,6 @@ async function openSkill(page: HTMLElement, name: string) {
   });
   row.click();
 }
-/** Learning mode and the learning session sit behind the header gear. */
 const openLearning = (page: HTMLElement) => click(page, "Skill Workshop learning mode");
 async function click(page: HTMLElement, label: string | RegExp) {
   const control = await waitForSolid(() =>
@@ -183,6 +189,9 @@ it.each(["config", "library"])("retries %s only on request", async (source) => {
     Object.assign(context, { runtimeConfig });
   }
   const page = await mount(context);
+  if (config) {
+    await vi.dynamicImportSettled();
+  }
   await waitForSolid(() => expect(read).toHaveBeenCalledOnce());
   firstRead.reject(new Error("Read unavailable"));
   await waitText(page, "Read unavailable");
@@ -211,7 +220,6 @@ it.each([
 ] as const)("gates undo: $reason", async ({ versionId, scopes, action }) => {
   const request = gateway({ read: skillRead }, [{ ...change, versionId, action }]);
   const page = await mount(request, { ...mutationAccess, scopes: [...scopes] });
-  // Workshop History is read-only; the row opens the skill's own History.
   await waitText(page, change.summary);
   expect(button(page, "History", true)).not.toBeNull();
   expect(button(page, "Undo")).toBeNull();
@@ -321,31 +329,63 @@ describe("without the skill-workshop plugin", () => {
     );
     enable.focus();
     enable.click();
-    // Busy, but still focusable so keyboard users keep their place.
     await waitForSolid(() => expect(enable.getAttribute("aria-disabled")).toBe("true"));
     expect(enable.disabled).toBe(false);
     expect(document.activeElement).toBe(enable);
     expect(enable.textContent).toBe("Turning on…");
     enable.click();
-    flush();
-    expect(request.mock.calls.filter(([method]) => method === "plugins.setEnabled")).toHaveLength(
-      1,
+    await waitForSolid(() =>
+      expect(request.mock.calls.filter(([method]) => method === "plugins.setEnabled")).toHaveLength(
+        1,
+      ),
     );
     expect(workshopCalls(request)).toEqual([]);
   });
 
-  it("keeps the button and summarizes an enable failure with collapsed details", async () => {
-    const request = pluginGateway({ enabled: false }, () =>
-      Promise.reject(new Error('plugin "skill-workshop" could not be enabled (plugins disabled)')),
-    );
+  it("keeps the confirmed off state and toasts an explicitly rejected enable", async () => {
+    const reason = "Plugins cannot be enabled on this Gateway.";
+    const refusal = new GatewayRequestError({ code: "INVALID_REQUEST", message: reason });
+    retainGatewayResponsePayload(refusal, undefined);
+    const request = pluginGateway({ enabled: false }, () => Promise.reject(refusal));
+    const toastHost = mountToastHost();
     const page = await mount(request, { withoutPlugin: true, methods: pluginMethods });
 
-    const enable = await click(page, "Turn on Skill Workshop");
-    await waitText(page, "Couldn’t turn on Skill Workshop. Try again.");
-    expect(enable.getAttribute("aria-disabled")).toBeNull();
-    const details = page.querySelector("details");
-    expect(details?.open).toBe(false);
-    expect(details?.textContent).toContain("could not be enabled (plugins disabled)");
+    await click(page, "Turn on Skill Workshop");
+    await waitText(toastHost, reason);
+    expect(page.textContent).toContain("Skill Workshop is off");
+    expect(page.textContent).not.toContain(reason);
+    expect(page.querySelector("details")).toBeNull();
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      "plugins.list",
+      "plugins.setEnabled",
+    ]);
+  });
+
+  it("recovers a lost enable response with catalog reads only", async () => {
+    const reread = createDeferredCore<unknown>();
+    const entry = (enabled: boolean) => ({ plugins: [{ id: "skill-workshop", enabled }] });
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(entry(false))
+      .mockRejectedValueOnce(new Error("Enable acknowledgement lost"))
+      .mockReturnValueOnce(reread.promise)
+      .mockResolvedValueOnce(entry(true));
+    const page = await mount(request, { withoutPlugin: true, methods: pluginMethods });
+    await click(page, "Turn on Skill Workshop");
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(3));
+    await waitForSolid(() => expect(button(page, "Turn on Skill Workshop")).toBeNull());
+    expect(page.textContent).not.toContain("Skill Workshop is off");
+    reread.reject(new Error("Catalog unavailable"));
+    await waitText(page, "Couldn’t check whether Skill Workshop is on.");
+    expect(button(page, "Turn on Skill Workshop")).toBeNull();
+    await click(page, "Retry");
+    await waitText(page, "Skill Workshop is on. Reload to open it.");
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      "plugins.list",
+      "plugins.setEnabled",
+      "plugins.list",
+      "plugins.list",
+    ]);
   });
 
   it("offers a reload when the Gateway turned it on but never published it here", async () => {
@@ -381,9 +421,9 @@ describe("without the skill-workshop plugin", () => {
     const page = await mount(request, { withoutPlugin: true, methods: pluginMethods });
 
     await waitText(page, "Couldn’t check whether Skill Workshop is on.");
-    expect(page.querySelector("details")?.textContent).toContain("catalog offline");
+    expect(page.querySelector("details")).toBeNull();
     await click(page, "Retry");
-    await waitText(page, "Skill Workshop is not part of this OpenClaw install.");
+    await waitText(page, "This Gateway doesn’t list the Skill Workshop plugin.");
   });
 
   it("tells operators without admin access who can turn it on", async () => {
@@ -396,7 +436,6 @@ describe("without the skill-workshop plugin", () => {
 
     await waitText(page, "An admin can turn it on from Plugins.");
     expect(button(page, "Turn on Skill Workshop")).toBeNull();
-    // Non-admins are not told to turn it on themselves.
     expect(page.textContent).not.toContain("Turn it on to let");
   });
 
@@ -418,8 +457,8 @@ describe("without the skill-workshop plugin", () => {
   });
 
   it.each([
-    [null, "Skill Workshop is not part of this OpenClaw install."],
-    [{ enabled: true }, "Skill Workshop is turned on but did not load."],
+    [null, "This Gateway doesn’t list the Skill Workshop plugin."],
+    [{ enabled: true }, "Skill Workshop is on, but it isn’t available on this connection."],
   ])("explains a plugin that cannot be turned on (%j)", async (entry, expected) => {
     const request = pluginGateway(entry);
     const page = await mount(request, { withoutPlugin: true, methods: pluginMethods });
@@ -448,6 +487,7 @@ it.each(["Archive", "Restore"] as const)(
       [],
     );
     const context = createContext(request, { ...mutationAccess, search: `?skill=${SKILL}` });
+    const toastHost = mountToastHost();
     const page = await mount(context);
     const control = await click(page, label);
     await waitForSolid(() => expect(control.getAttribute("aria-busy")).toBe("true"));
@@ -462,7 +502,8 @@ it.each(["Archive", "Restore"] as const)(
     await waitForSolid(() => expect(button(page, destination, true)).not.toBeNull());
     expect(text(page, ".sw-grid")).toContain(archive ? "Archiving…" : "Restoring…");
     write.reject(new Error("Could not save the skill"));
-    await waitText(page, "Could not save the skill");
+    await waitText(toastHost, "Could not save the skill");
+    expect(page.textContent).not.toContain("Could not save the skill");
     expect(button(page, archive ? "Active 1" : "Archived 1", true)).not.toBeNull();
     expect(text(page, ".sw-grid")).toContain(SKILL);
     await click(page, new RegExp(SKILL));
@@ -583,10 +624,49 @@ it("compares saved metadata against today's", async () => {
 });
 
 it.each([
+  { label: "Compare", live: true },
+  { label: "View", live: false },
+])(
+  "opens an inline version with $label when live content is empty or absent",
+  async ({ label, live }) => {
+    const page = await mount(
+      gateway({
+        list: { ...list, skills: live ? [skill] : [], archived: [archived(SKILL, VERSION, live)] },
+        read: ({ versionId }) => ({
+          ...skillRead,
+          content: versionId
+            ? "---\ndescription: Saved summary\n---\n# Procedure\n\n    example"
+            : "",
+        }),
+      }),
+      { search: `?skill=${SKILL}` },
+    );
+    await click(page, /^History /);
+    const timeline = page.querySelector<HTMLElement>(".sw-timeline")!;
+    await click(timeline, label);
+    if (live) {
+      await waitForSolid(() =>
+        expect(text(timeline, ".sw-timeline__body > .sw-diff .sw-diff__key--remove")).toBe(
+          "Before",
+        ),
+      );
+      expect(text(timeline, ".sw-diff__key--add")).toBe("Today");
+      expect(text(timeline, ".sw-diff__line--remove .sw-diff__text")).toBe("---");
+    } else {
+      const body = ".sw-timeline__body > .sw-well > .sw-markdown.chat-text";
+      await waitForSolid(() => expect(text(timeline, `${body} h1`)).toBe("Procedure"));
+      expect(text(timeline, `${body} pre code`)).toBe("example\n");
+      expect(text(timeline, body)).not.toContain("Saved summary");
+    }
+  },
+);
+
+it.each([
   { accepted: true, label: "Propose", mode: "propose" },
   { accepted: false, label: "Off", mode: "off" },
 ])("sets learning mode $mode (accepted: $accepted)", async ({ accepted, label, mode }) => {
   const patch = createDeferredCore<boolean>();
+  const toastHost = mountToastHost();
   const runtimeConfig = createRuntimeConfigStub({
     sourceConfig: {
       plugins: { entries: { "skill-workshop": { config: { autonomous: { mode: "auto" } } } } },
@@ -612,7 +692,8 @@ it.each([
   } else {
     await waitForSolid(() => {
       expect(button(page, "Auto", true)?.getAttribute("aria-disabled")).toBeNull();
-      expect(page.textContent).toContain("Mode update refused");
+      expect(toastHost.textContent).toContain("Mode update refused");
+      expect(page.textContent).not.toContain("Mode update refused");
     });
   }
 });
@@ -648,7 +729,6 @@ it("reviews a draft as a diff against the live skill, applies it, and follows th
   const context = createContext(request, draftAccess);
   const page = await mount(context);
   await click(page, "Drafts 1");
-  // The selected draft opens its diff in place on the list.
   await waitForSolid(() => {
     expect(text(page, ".sw-list__rows .sw-tag")).toBe("Update");
     expect(text(page, ".sw-diff__key--remove")).toBe("Live skill");
@@ -671,7 +751,6 @@ it("reviews a draft as a diff against the live skill, applies it, and follows th
     expect(button(page, "Apply")).toBeNull();
   });
   getByRole<HTMLAnchorElement>(page, "link", { name: "Skill workshop" }).click();
-  // Back on the start page the queue stays open, now empty.
   await waitForSolid(() => expect(button(page, "Drafts 0", true)).not.toBeNull());
 });
 
@@ -782,24 +861,31 @@ it("names the open page in the URL so Back returns to the list and a reload keep
     search: `?skill=${SKILL}`,
   });
 
-  // Back: the router drops the query and notifies the page.
   context.navigate("skill-workshop", { search: "" });
   await waitForSolid(() => expect(page.querySelector(".sw-detail")).toBeNull());
   expect(page.querySelector(".sw-library")).not.toBeNull();
 
-  // A reload on a draft page opens that draft again.
   const reloaded = await mount(
     createContext(request, { ...draftAccess, search: `?draft=${draft.id}` }),
   );
   await waitForSolid(() => expect(summary(reloaded)).toBe(draft.summary));
 });
 
-it("shows the list for a page link whose skill is gone", async () => {
-  const context = createContext(gateway({ read: skillRead }), { search: "?skill=missing-skill" });
+it.each([
+  ["?skill=missing-skill", "The skill “missing-skill” is not available"],
+  ["?draft=missing-draft", "This draft is not available"],
+])("keeps an unavailable page %s instead of opening the next draft", async (search, message) => {
+  const waiting = draftFor("waiting");
+  const request = gateway({ list: { ...list, drafts: [waiting] }, read: skillRead });
+  const context = createContext(request, { search });
   const page = await mount(context);
-  await waitForSolid(() => expect(page.querySelector(".sw-library")).not.toBeNull());
-  expect(page.querySelector(".sw-detail")).toBeNull();
-  expect(context.replace).toHaveBeenCalledWith("skill-workshop", { search: "" });
+  await waitText(page, message);
+  expect(context.router.getState().location.search).toBe(search);
+  expect(request).not.toHaveBeenCalledWith("skills.workshop.read", expect.anything());
+  expect(button(page, "Apply")).toBeNull();
+  getByRole<HTMLAnchorElement>(page, "link", { name: "Back to workshop" }).click();
+  await click(page, "Open draft");
+  await waitForSolid(() => expect(summary(page)).toBe(waiting.summary));
 });
 
 it("keeps inline Apply in Drafts and rejects a discarded draft in history", async () => {
@@ -842,14 +928,7 @@ it("keeps inline Apply in Drafts and rejects a discarded draft in history", asyn
 
   context.navigate("skill-workshop", { search: draftSearch });
 
-  await waitForSolid(() => expect(context.router.getState().location.search).toBe(""));
-  expect(page.querySelector(".sw-detail")).toBeNull();
-});
-
-it("opens the default view when an Auto-mode draft link is missing", async () => {
-  const context = createContext(gateway({ read: skillRead }), { search: "?draft=missing-draft" });
-  const page = await mount(context);
-  await waitForSolid(() => expect(button(page, "History", true)).not.toBeNull());
-  expect(context.router.getState().location.search).toBe("");
+  await waitText(page, "This draft is not available");
+  expect(context.router.getState().location.search).toBe(draftSearch);
   expect(page.querySelector(".sw-detail")).toBeNull();
 });

@@ -76,9 +76,15 @@ test("stages operator setup until the same device signs in under its named role"
     });
     signedIn.close();
     expect(result).toMatchObject({ ok: true, payload: { auth: { scopes: ["operator.read"] } } });
-    expect(result.payload?.auth).not.toHaveProperty("deviceToken");
+    expect(result.payload?.auth).toMatchObject({
+      method: "trusted-proxy",
+      deviceToken: expect.stringMatching(/^person\./),
+      roleAllowsAdmin: false,
+    });
     const paired = await getPairedDevice(device.identity.deviceId);
     expect(paired?.approvedScopes).toEqual(["operator.read"]);
+    expect(paired?.tokens?.operator?.person?.profileId).toBeTruthy();
+    expect(paired?.tokens?.operator?.scopes).toEqual(["operator.read"]);
   });
 });
 

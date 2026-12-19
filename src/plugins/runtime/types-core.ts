@@ -10,7 +10,6 @@ import type { LlmCompleteParams, LlmCompleteResult } from "./runtime-llm.types.j
 
 type TtsRuntimeApi = typeof import("../../tts/runtime-api.js");
 type RuntimeWriteConfigOptions = {
-  /** Revalidate caller authority at guarded publication; accepted writes still settle. */
   assertCurrent?: () => void;
   envSnapshotForRestore?: Record<string, string | undefined>;
   expectedConfigPath?: string;
@@ -53,7 +52,6 @@ type RuntimeCreateSessionEntryResult = {
   entry: RuntimeSessionEntry;
 };
 type RuntimeCreateSessionEntryContext = RuntimeCreateSessionEntryResult & {
-  /** Host creation authority; runtimes that cannot supply it must leave it absent. */
   initialization?: import("../../sessions/session-initialization.js").SessionInitialization;
 };
 type RuntimeCreateSessionEntryFinalPatch = {
@@ -77,7 +75,6 @@ export type PluginRuntimeThinkingPolicy = {
   defaultLevel?: import("../../auto-reply/thinking.js").ThinkLevel | null;
 };
 
-/** Structured logger surface injected into runtime-backed plugin helpers. */
 export type RuntimeLogger = {
   debug?: (message: string, meta?: Record<string, unknown>) => void;
   info: (message: string, meta?: Record<string, unknown>) => void;
@@ -85,24 +82,15 @@ export type RuntimeLogger = {
   error: (message: string, meta?: Record<string, unknown>) => void;
 };
 
-/** Core runtime helpers exposed to trusted native plugins. */
 export type PluginRuntimeCore = {
   version: string;
-  /** Optional host behavior guarantees; absent capabilities remain unsupported on older hosts. */
   readonly capabilities?: readonly string[];
   decisions: import("../../decisions/runtime-types.js").DecisionRuntimeV2;
   config: {
-    /** Current process runtime config snapshot. Prefer config passed into the active call path. */
     current: {
-      /** Independent mutable copy retaining the published config's resolution facts. */
       (options: { clone: true }): import("../../config/types.openclaw.js").OpenClawConfig;
-      /** Keep the default last so ReturnType consumers retain the readonly snapshot. */
       (): DeepReadonly<import("../../config/types.openclaw.js").OpenClawConfig>;
     };
-    /**
-     * Persist a focused config mutation. Callers must choose the post-write
-     * behavior explicitly so the gateway can hot-reload, restart, or defer.
-     */
     mutateConfigFile: <T = void>(params: {
       base?: ConfigMutationBase;
       baseHash?: string;
@@ -116,10 +104,6 @@ export type PluginRuntimeCore = {
         },
       ) => Promise<T | void> | T | void;
     }) => Promise<RuntimeConfigReplaceResult & { result: T | undefined }>;
-    /**
-     * Persist a full config replacement. Callers must choose the post-write
-     * behavior explicitly so the gateway can hot-reload, restart, or defer.
-     */
     replaceConfigFile: (params: {
       nextConfig: import("../../config/types.openclaw.js").OpenClawConfig;
       baseHash?: string;
@@ -140,7 +124,6 @@ export type PluginRuntimeCore = {
     resolveAgentDir: typeof import("../../agents/agent-scope.js").resolveAgentDir;
     resolveAgentWorkspaceDir: typeof import("../../agents/agent-scope.js").resolveAgentWorkspaceDir;
     resolveAgentIdentity: typeof import("../../agents/identity.js").resolveAgentIdentity;
-    /** Resolve an allowed catalog create target through canonical agent model/runtime policy. */
     resolveSessionCatalogCreateTarget: typeof import("./runtime-agent-session-catalog.js").resolveAgentCatalogCreateTarget;
     resolveThinkingDefault: (params: {
       cfg: import("../../config/types.openclaw.js").OpenClawConfig;
@@ -154,40 +137,31 @@ export type PluginRuntimeCore = {
     resolveThinkingPolicy: (
       params: PluginRuntimeThinkingPolicyRequest,
     ) => PluginRuntimeThinkingPolicy;
-    /**
-     * Admit a turn for this plugin's own channel and authenticated sender. Named channels derive
-     * owner from `runContext.senderId`. Without `messageChannel`, a bundled or trusted official
-     * plugin may claim owner for its authenticated bridge sender. `toolBindings` may scope only
-     * tools the calling plugin declares.
-     */
     runCommandFromIngress: (
-      opts: import("../../agents/command/types.js").AgentCommandPluginIngressOpts,
+      opts: import("../../agents/command/types.js").AgentCommandIngressOpts &
+        Pick<import("../../agents/command/types.js").AgentCommandOpts, "toolBindings"> & {
+          /** Session whose group conversation tool policy also caps this run; it never adds tools. */
+          toolPolicyCeilingSessionKey?: string;
+        },
       runtime: import("../../runtime.js").RuntimeEnv,
     ) => ReturnType<typeof import("../../agents/agent-command.js").agentCommandFromIngress>;
     runEmbeddedAgent: (
       params: Omit<
         import("../../agents/embedded-agent-runner/run/params.js").RunEmbeddedAgentParams,
-        "admittedRunContext" | "preparedRunAdmission"
+        "admittedRunContext" | "preparedRunAdmission" | "toolsAllow" | "toolPolicyCeilingOrigin"
       > & {
+        toolsAllow?: string[];
         /** @deprecated Ignored; the host derives availability. Retained until the next Plugin SDK major. */
         githubPublicationAvailable?: boolean;
+        /** Session whose group conversation tool policy also caps this run; it never adds tools. */
+        toolPolicyCeilingSessionKey?: string;
       },
     ) => Promise<import("../../agents/embedded-agent-runner/types.js").EmbeddedAgentRunResult>;
     resolveAgentTimeoutMs: typeof import("../../agents/timeout.js").resolveAgentTimeoutMs;
-    /**
-     * Shares the embedded runner's CLI-backend dispatch eligibility (route,
-     * registered backend, stored credential mode) so opted-in callers can
-     * budget timeouts for the run that will actually execute.
-     */
     /** @deprecated Use resolveCliBackendDispatchEligibilityAsync. Final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
     resolveCliBackendDispatchEligibility: typeof import("../../agents/embedded-agent-runner/cli-backend-dispatch-eligibility.js").resolveEmbeddedCliBackendDispatchEligibility;
     resolveCliBackendDispatchEligibilityAsync: typeof import("../../agents/embedded-agent-runner/cli-backend-dispatch-eligibility.js").resolveEmbeddedCliBackendDispatchEligibilityAsync;
     ensureAgentWorkspace: typeof import("./runtime-agent-workspace.js").ensurePluginAgentWorkspace;
-    /**
-     * Explain whether named tools reach an agent (configured policy) or one session
-     * (adds its model, harness and sandbox), naming the stage and config path that
-     * removed each blocked tool. Read-only; uses the current runtime config.
-     */
     explainToolAvailability: (
       params: Omit<
         import("../../agents/tool-availability-explanation.js").ExplainToolAvailabilityParams,
@@ -202,14 +176,11 @@ export type PluginRuntimeCore = {
           key: string;
           agentId?: string;
           label?: string;
-          /** Create-only title snapshot: trimmed, capped at 500 UTF-16 units without splitting pairs; not a unique label. */
           displayName?: string;
           spawnedCwd?: string;
           sessionRoot?: string;
           permissionMode?: RuntimeSessionEntry["permissionMode"];
-          /** Bind the created session's CLI execution to this paired node. */
           execNode?: string;
-          /** Working directory interpreted only by execNode. */
           execCwd?: string;
           initialEntry:
             | {
@@ -225,7 +196,6 @@ export type PluginRuntimeCore = {
                 cliSessionBinding: import("../../config/sessions/types.js").CliSessionBinding;
                 modelSelectionLocked: true;
                 pluginExtensions?: RuntimeSessionPluginExtensions;
-                /** Registry-injected owner; plugin callers cannot select another owner. */
                 pluginOwnerId?: string;
               }
             | {
@@ -237,12 +207,10 @@ export type PluginRuntimeCore = {
                 };
                 modelSelectionLocked?: true;
                 pluginExtensions?: RuntimeSessionPluginExtensions;
-                /** Registry-injected owner; plugin callers cannot select another owner. */
                 pluginOwnerId?: string;
               };
         } & (
           | {
-              /** Retry an interrupted initializer only when persisted trusted state matches exactly. */
               recoverMatchingInitialEntry: true;
               afterCreate: (
                 created: RuntimeCreateSessionEntryContext,
@@ -258,15 +226,12 @@ export type PluginRuntimeCore = {
       ) => Promise<RuntimeCreateSessionEntryResult>;
       /** @deprecated Use getSessionEntryAsync. Final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
       getSessionEntry: (params: RuntimeSessionStoreReadParams) => RuntimeSessionEntry | undefined;
-      /** Worker-backed descriptive read; keep live effect authority with the owning operation. */
       getSessionEntryAsync: (
         params: RuntimeSessionStoreReadParams,
       ) => Promise<RuntimeSessionEntry | undefined>;
-      /** Complete public entry for a visible current ID in the selected physical store. */
       getSessionEntryByIdAsync: (
         params: Omit<RuntimeSessionStoreReadParams, "sessionKey"> & {
           sessionId: string;
-          /** Newest normalized-ID match; omitted preserves exact-ID-first listing order. */
           orderBy?: "updatedAt";
         },
       ) => Promise<RuntimeSessionStoreEntrySummary | undefined>;
@@ -275,17 +240,13 @@ export type PluginRuntimeCore = {
         params?: Partial<Omit<RuntimeSessionStoreReadParams, "sessionKey">> & {
           readOnly?: boolean;
           projection?: "full" | "list";
-          /** Restrict results to exact persisted keys while retaining canonical listing validation. */
           sessionKeys?: readonly string[];
-          /** Set false to skip derived participant identities and counts when reading metadata. */
           includeParticipants?: boolean;
-          /** Capture the admitted store's physical identity; access policy remains caller-owned. */
           captureSource?: (assertCurrent: () => void) => void;
         },
       ) => RuntimeSessionStoreEntrySummary[];
-      /** Read-only metadata listing; saved prompts and other detached snapshots are omitted. */
       listSessionEntriesAsync: typeof import("../../plugin-sdk/session-store-runtime.js").listSessionEntriesAsync;
-      /** Exact selected entries retained through a synchronous disclosure callback. */
+      listSessionEntriesByKeyAsync: typeof import("../../plugin-sdk/session-store-runtime.js").listSessionEntriesByKeyAsync;
       withSessionEntriesAsync: typeof import("../../plugin-sdk/session-store-runtime.js").withSessionEntriesAsync;
       createSessionEntryListReader: (params: {
         agentId: string;
@@ -300,7 +261,6 @@ export type PluginRuntimeCore = {
       /** @deprecated Use prepareSessionEntryPatch; final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
       patchSessionEntry: (
         params: RuntimeSessionStoreReadParams & {
-          /** Synchronous final ownership check executed inside the commit transaction. */
           assertCommitAllowed?: () => void;
           fallbackEntry?: RuntimeSessionEntry;
           maintenanceConfig?: import("../../config/sessions/store-maintenance.js").ResolvedSessionMaintenanceConfigInput;
@@ -340,7 +300,6 @@ export type PluginRuntimeCore = {
     };
   };
   hooks: {
-    /** Dispatch untrusted external content through an isolated, contained hook agent turn. */
     dispatchHookAgentTurn: (params: {
       name: string;
       agentId: string;
@@ -360,9 +319,7 @@ export type PluginRuntimeCore = {
       typeof import("./runtime-session-events.js").createSessionEventEnqueuer
     >;
     enqueueSystemEvent: typeof import("./system-events.js").enqueueSystemEventFromSdk;
-    /** Current generation of a session; a later `postSessionNotice` skips it once reset or replaced. */
     captureSessionGeneration: typeof import("./runtime-session-notice.js").capturePluginSessionGeneration;
-    /** Post this plugin's background notice to the session generation it observed. */
     postSessionNotice: typeof import("./runtime-session-notice.js").postPluginSessionNotice;
     runCommandWithTimeout: typeof import("../../process/exec.js").runCommandWithTimeout;
     formatNativeDependencyHint: typeof import("./native-deps.js").formatNativeDependencyHint;
@@ -376,7 +333,6 @@ export type PluginRuntimeCore = {
     resizeToJpeg: typeof import("../../media/media-services.js").resizeToJpeg;
   };
   tts: {
-    /** Await machine preference preparation before rendering; optional for older custom runtimes. */
     buildSystemPromptHintAsync?: TtsRuntimeApi["buildTtsSystemPromptHintAsync"];
     prepareTtsRequest: typeof import("../../tts/tts-request.js").prepareTtsRequest;
     textToSpeech: typeof import("../../tts/tts.js").textToSpeech;
@@ -431,6 +387,7 @@ export type PluginRuntimeCore = {
   };
   events: {
     onAgentEvent: typeof import("../../infra/agent-events.js").onAgentEvent;
+    onApprovalDecision?: typeof import("../../infra/approval-decision-events.js").onApprovalDecision;
     onSessionTranscriptUpdate: typeof import("../../sessions/transcript-events.js").onSessionTranscriptUpdate;
   };
   logging: {
@@ -448,7 +405,6 @@ export type PluginRuntimeCore = {
     openKeyedStore: <T>(
       options: OpenAsyncKeyedStoreOptions,
     ) => import("../../plugin-state/plugin-state-store.types.js").PluginStateKeyedStore<T>;
-    /** Data-only worker store; operations retain this runtime and optional action authority. */
     openKeyedStoreV2: <T>(
       options: OpenAsyncKeyedStoreOptions,
       authority?: import("../../plugin-state/plugin-state-store.types.js").PluginStateActionAuthority,
@@ -487,14 +443,11 @@ export type PluginRuntimeCore = {
     acquireLocalService: AcquireConfiguredProviderLocalService;
   };
   modelConfig: {
-    /** Read-only model selection; no session mutation or harness execution authority. */
     resolveDefaultModelForAgent: typeof import("../../agents/model-selection-config.js").resolveDefaultModelForAgent;
     resolveAllowedModelRef: typeof import("../../agents/model-selection-resolve.js").resolveAllowedModelRefCore;
-    /** Read authored model/provider runtime policy without projecting runtime availability. */
     resolveModelRuntimePolicy: typeof import("../../agents/model-runtime-policy.js").resolveModelRuntimePolicy;
   };
   modelAuth: {
-    /** Existing synchronous SDK operations, composed by the native host. */
     resolveProviderIdForAuth: typeof import("../../agents/provider-auth-aliases.js").resolveProviderIdForAuth;
     /** @deprecated Use ensureAuthProfileStoreAsync. Final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
     ensureAuthProfileStore: typeof import("../../agents/auth-profiles/store-runtime.js").ensureAuthProfileStore;
@@ -504,19 +457,16 @@ export type PluginRuntimeCore = {
     /** @deprecated Use isProviderApiKeyConfiguredAsync. Final compatibility day: 2026-12-31; removal in the first January 2027 stable release. */
     isProviderApiKeyConfigured: typeof import("../provider-auth-availability.js").isProviderApiKeyConfigured;
     isProviderApiKeyConfiguredAsync: typeof import("../provider-auth-availability.js").isProviderApiKeyConfiguredAsync;
-    /** Resolve auth for a model. Only provider/model, optional cfg, and workspaceDir are used. */
     getApiKeyForModel: (params: {
       model: import("openclaw/plugin-sdk/llm").Model<import("openclaw/plugin-sdk/llm").Api>;
       cfg?: import("../../config/types.openclaw.js").OpenClawConfig;
       workspaceDir?: string;
     }) => Promise<import("../../agents/model-auth-runtime-shared.js").ResolvedProviderAuth>;
-    /** Resolve request-ready auth for a model, including provider runtime exchanges. */
     getRuntimeAuthForModel: (params: {
       model: import("openclaw/plugin-sdk/llm").Model<import("openclaw/plugin-sdk/llm").Api>;
       cfg?: import("../../config/types.openclaw.js").OpenClawConfig;
       workspaceDir?: string;
     }) => Promise<import("./model-auth-types.js").ResolvedProviderRuntimeAuth>;
-    /** Resolve auth for a provider by name. Only provider, optional cfg, and workspaceDir are used. */
     resolveApiKeyForProvider: (params: {
       provider: string;
       cfg?: import("../../config/types.openclaw.js").OpenClawConfig;
