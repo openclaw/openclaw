@@ -121,9 +121,12 @@ export function createSessionRosterObservations(
       }
       const key = identity(row, agentId);
       if (key) {
-        const rows = observedRows.get(key) ?? [];
-        rows.push(row);
-        observedRows.set(key, rows);
+        const rows = observedRows.get(key);
+        if (rows) {
+          rows.push(row);
+        } else {
+          observedRows.set(key, [row]);
+        }
       }
     };
     for (const entry of lists.values()) {
