@@ -62,9 +62,9 @@ async function runLlamaPrepare(scenario: "download" | "network" | "denied") {
         type: "select",
         message: expect.stringContaining("download"),
         executor: "client",
-        initialValue: "retry",
+        initialValue: "retry-empty",
         options: [
-          { value: "retry", label: "Check for models" },
+          { value: "retry-empty", label: "Check for models" },
           { value: "cancel", label: "Cancel" },
         ],
       },
@@ -77,7 +77,7 @@ async function runLlamaPrepare(scenario: "download" | "network" | "denied") {
     );
     if (scenario === "denied") {
       listener.mockResolvedValueOnce(false);
-      frame = await answerWizard(context, sessionId, frame, "retry");
+      frame = await answerWizard(context, sessionId, frame, "retry-empty");
       expect(frame.step?.message).toContain("lost its connection");
       using redaction = vi.spyOn(loggingConfig, "readLoggingConfig");
       redaction.mockReturnValue({
@@ -101,7 +101,7 @@ async function runLlamaPrepare(scenario: "download" | "network" | "denied") {
     const id = "Qwen/Qwen3-4B-GGUF:Q8_0";
     const status = { value: "downloading" };
     data.push({ id, status, architecture: { output_modalities: ["text"] } });
-    frame = await answerWizard(context, sessionId, frame, "retry");
+    frame = await answerWizard(context, sessionId, frame, "retry-empty");
     expect(frame).toMatchObject({
       step: {
         type: "select",

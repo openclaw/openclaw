@@ -39,7 +39,9 @@ Accept the default URL and answer No when asked whether the server requires an
 API key.
 
 If setup identifies Llama on the Gateway computer but finds no usable chat
-model, leave setup open. On that computer, open Llama from the Mac menu bar.
+model, leave setup open. If the Gateway runs on this Mac, choose **Choose a model in Llama**
+when available. This opens recommendations without starting a download.
+You can also open Llama from the menu bar on the Gateway Mac.
 Review the model size under **Recommended for your Mac** before you select a
 chat model. Selecting a recommendation starts the download. If no recommendation
 appears, choose **Browse models**. On Windows, choose a chat model in Llama.

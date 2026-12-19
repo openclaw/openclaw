@@ -1403,13 +1403,21 @@ extension OnboardingAISetupModel {
         let options = self.authWizardOptions
         guard options.count == 2,
               let primary = options.first(where: { $0.value?.value as? String != "cancel" }),
-              let value = primary.value?.value as? String, value == "retry" || value == "use",
+              let value = primary.value?.value as? String, ["retry", "retry-empty", "use"].contains(value),
               let cancel = options.first(where: { $0.value?.value as? String == "cancel" }),
               !primary.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !cancel.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return nil }
         return LlamaSetupActions(
             attempt: self.authAttemptID, stepID: step.id, value: value, title: primary.label, cancelTitle: cancel.label)
+    }
+
+    func canChooseLlamaModel(_ actions: LlamaSetupActions) -> Bool {
+        guard actions.value == "retry-empty", self.llamaSetupActions == actions,
+              !self.authBusy, self.providerAuthCancellation == nil, self.authSessionID != nil,
+              self.connectionModeProvider() == .local, let route = self.serverLease?.route,
+              !route.isOpenClawIDTunnel, let host = route.url.host else { return false }
+        return LoopbackHost.isLoopbackHost(host)
     }
 
     @discardableResult
