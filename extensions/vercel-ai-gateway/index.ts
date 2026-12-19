@@ -53,7 +53,8 @@ export default defineSingleProviderPluginEntry({
       staticRun: async () => ({ provider: buildStaticVercelAiGatewayProvider() }),
     },
     resolveDynamicModel: ({ modelId }) => resolveVercelAiGatewayModel(modelId),
-    resolveThinkingProfile: ({ modelId }) => resolveVercelAiGatewayThinkingProfile(modelId),
+    resolveThinkingProfile: ({ modelId, params }) =>
+      resolveVercelAiGatewayThinkingProfile(modelId, params),
     classifyFailoverReason: ({ status, errorMessage }) => {
       if (status !== 403) {
         return undefined;
