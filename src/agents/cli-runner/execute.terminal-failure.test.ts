@@ -93,6 +93,15 @@ it.each([
             },
     });
   }
+  if (scenario === "ordinary-budget-stop") {
+    records.push({
+      type: "assistant",
+      message: {
+        id: "ordinary-answer",
+        content: [{ type: "text", text: "The requested answer is ready." }],
+      },
+    });
+  }
   if (scenario === "repeated-terminal") {
     records.push({ type: "result", subtype: "error_during_execution", is_error: true });
   }
