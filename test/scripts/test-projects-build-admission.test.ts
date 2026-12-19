@@ -1559,7 +1559,7 @@ describe("test-projects build admission", () => {
       vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE_ROOT", tempDirs.make("native-subcommand-"));
       vi.stubEnv("OPENCLAW_VITEST_OBSERVATION_DIR", "");
       await start([configPath("unit-fast"), "--", command]);
-      await terminal.promise;
+      await expectPassed();
       expect(commands.reader).toHaveBeenCalledOnce();
       const env = commands.reader.mock.calls[0]![0].env;
       expect(env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR).toBeUndefined();

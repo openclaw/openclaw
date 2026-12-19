@@ -525,7 +525,7 @@ export async function runTestProjects(
       }
     }
     const compiled = runnable.filter(
-      ({ spec, execution }) => !spec.watchMode && !execution?.options.watch,
+      ({ spec, execution }) => !spec.nonRunCommand && !spec.watchMode && !execution?.options.watch,
     );
     const code = await prepareVitestRuntime(
       runnable.flatMap((entry) => {
