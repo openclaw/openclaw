@@ -8,6 +8,7 @@ import {
   buildRuntimeContextCustomMessage,
   buildSystemUpdateMessage,
 } from "./embedded-agent-runner/run/runtime-context-prompt.js";
+import { resolveAgentHarnessBeforePromptBuildResult } from "./harness/prompt-compaction-hook-helpers.js";
 import { projectRuntimeContextFragments } from "./internal-runtime-context.js";
 import type { MediaGenerationOperation } from "./media-generation-activity.js";
 import * as mediaActivity from "./media-generation-activity.js";
@@ -282,6 +283,74 @@ it("adds the pending-update background hint only when an unheld campaign and dur
   expect(canStart).not.toHaveBeenCalled();
 
   expect(await hasHint()).toBe(true);
+  const elevated = { enabled: true, allowed: true, defaultLevel: "on" as const };
+  const nonMain = { agents: { defaults: { sandbox: { mode: "non-main" as const } } } };
+  const dmKey = "agent:main:telegram:default:direct:42";
+  const hint = (tools: string[], extra = {}) =>
+    pendingUpdateExecHint({ ...input, ...extra, capabilityToolNames: new Set(tools) });
+  expect(await hint(["gateway_exec", "gateway_process"])).toContain("non-PTY `gateway_exec` work");
+  expect(await hint(["gateway_exec"])).toBeUndefined();
+  expect(
+    await hint(["sandbox_exec", "sandbox_process"], { sandboxAvailable: true }),
+  ).toBeUndefined();
+  expect(
+    await hint(["sandbox_exec", "sandbox_process"], {
+      sandboxAvailable: true,
+      bashElevated: elevated,
+    }),
+  ).toContain("non-PTY `sandbox_exec` work");
+  expect(
+    await hint(["exec", "process"], { cfg: nonMain, sandboxSessionKey: dmKey }),
+  ).toBeUndefined();
+  const ctx = { agentId: "main", sessionKey: "agent:main:main", config: {} };
+  const auth = { activeToolNames: () => ["exec", "process"], assertActive: () => {} };
+  const buildPrompt = (
+    extra: Partial<Parameters<typeof resolveAgentHarnessBeforePromptBuildResult>[0]>,
+  ) =>
+    resolveAgentHarnessBeforePromptBuildResult({
+      prompt: "hello",
+      developerInstructions: "cached",
+      messages: [],
+      ctx,
+      ...extra,
+    });
+  const built = await buildPrompt({ execHint: {}, toolAuthority: auth });
+  expect(built.developerInstructions).toBe("cached");
+  expect(built.prompt).toMatch(/^hello[\s\S]*OpenClaw runtime context:[\s\S]*non-PTY `exec` work/);
+  expect(built.promptInputRange).toEqual({ start: 0, end: 5 });
+  const promptOf = async (extra: Parameters<typeof buildPrompt>[0]) =>
+    (await buildPrompt(extra)).prompt;
+  expect(await promptOf({ toolAuthority: auth })).toBe("hello");
+  expect(
+    await promptOf({ ctx: { ...ctx, sandboxed: true }, execHint: {}, toolAuthority: auth }),
+  ).toBe("hello");
+  expect(
+    await promptOf({
+      ctx: { ...ctx, sandboxed: true },
+      execHint: { bashElevated: elevated },
+      toolAuthority: auth,
+    }),
+  ).toContain(needle);
+  expect(
+    await promptOf({ execHint: { execOverrides: { host: "node" } }, toolAuthority: auth }),
+  ).toBe("hello");
+  expect(
+    await promptOf({
+      ctx: { ...ctx, config: nonMain },
+      execHint: { sandboxSessionKey: dmKey },
+      toolAuthority: auth,
+    }),
+  ).toBe("hello");
+  expect(
+    await promptOf({
+      execHint: {},
+      execTools: () => {
+        throw new Error("boom");
+      },
+    }),
+  ).toBe("hello");
+  canStart.mockRejectedValueOnce(new Error("boom"));
+  expect(await promptOf({ execHint: {}, toolAuthority: auth })).toBe("hello");
   expect(
     await hasHint({
       sandboxAvailable: true,

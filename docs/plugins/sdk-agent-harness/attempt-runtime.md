@@ -209,6 +209,8 @@ and tool authority. Pass the admitted message as `currentUserMessage`; the helpe
 extracts its text parts and `idempotencyKey` for ordinary and authorized hooks.
 String input and a separate `currentUserMessageId` remain supported. The harness
 owns the fallback when no admitted message exists.
+Pending-update `background: true` guidance is opt-in through `execHint` (using `execTools`
+or `toolAuthority.activeToolNames()` for callable shell tools).
 
 Supply `messages` as an array or an async loader, which runs only when a `before_prompt_build`
 hook needs history. Heartbeat-only contributions do not read conversation history.

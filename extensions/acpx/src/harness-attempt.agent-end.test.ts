@@ -2185,6 +2185,11 @@ describe("runAcpHarnessAttempt contained turns", () => {
   });
 
   it("tells contained turns that native tools are denied and to use the openclaw MCP server", async () => {
+    const spy = vi.spyOn(
+      await import("openclaw/plugin-sdk/agent-harness-runtime"),
+      "resolveAgentHarnessBeforePromptBuildResult",
+    );
+    toolsMock.open.mockResolvedValueOnce({ ...loopback(), toolNames: ["exec", "process"] });
     streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
     const runtime = containedRuntime(["default"]);
     await runContained(makeInput({ pluginHarnessToolPolicyRestricted: true }), runtime);
@@ -2192,6 +2197,9 @@ describe("runAcpHarnessAttempt contained turns", () => {
     const promptText = streamMock.consume.mock.calls[0]?.[0]?.turn?.text as string;
     expect(promptText).toContain("Antigravity built-in tools are disabled in this turn");
     expect(promptText).toContain("Use only tools from the `openclaw` MCP server.");
+    const call = spy.mock.calls.at(-1)?.[0];
+    expect(call?.execHint).toBeDefined();
+    expect(call?.execTools?.()).toEqual(["exec", "process"]);
   });
 
   it("tells contained turns without OpenClaw tools to answer without calling tools", async () => {

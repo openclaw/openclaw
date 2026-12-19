@@ -1115,6 +1115,8 @@ export async function runAcpHarnessAttempt(params: {
         developerInstructions,
       ctx: { ...turnContext, contextTokenBudget: promptBudget },
       bootstrapContextRunKind: input.bootstrapContextRunKind,
+      execHint: contained ? input : undefined,
+      execTools: () => targetToolNames,
     });
     if (bootstrapAppended && built.systemPromptReplaced) {
       await runtime.close({

@@ -166,6 +166,7 @@ export async function createCopilotSessionSetup(params: {
         activeToolNames: () => promptPolicyResult?.callableToolNames ?? [],
         assertActive: ordinaryAttemptInput.hostCapabilities.assertActive,
       },
+      execHint: input,
     });
   }
   const attemptInput =

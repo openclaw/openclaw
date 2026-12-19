@@ -31,7 +31,7 @@ import { NO_RUN_GRANTED_TOOLS, RUN_GRANTED_TOOLS_HEADING } from "./tool-search-d
 import { WATCHED_SESSIONS_HEADING } from "./watched-sessions-prompt.js";
 
 export type TurnFactsParams = Omit<ExecutionHostRuntimeFactsParams, "includeEmptySnapshots"> &
-  ResolveExecDefaultsParams & { bashElevated?: ExecElevatedDefaults };
+  ResolveExecDefaultsParams & { bashElevated?: ExecElevatedDefaults; sandboxSessionKey?: string };
 
 export async function pendingUpdateExecHint(params: TurnFactsParams): Promise<string | undefined> {
   const campaign = getUpdateSchedule()?.campaign;
@@ -39,13 +39,17 @@ export async function pendingUpdateExecHint(params: TurnFactsParams): Promise<st
     return undefined;
   }
   const { capabilityToolNames: tools, bashElevated: elevated } = params;
-  if (!tools.has("exec") || !tools.has("process") || isSecretEgressProxyActive()) {
+  const prefix = ["", "gateway_", "sandbox_"].find(
+    (p) => tools.has(`${p}exec`) && tools.has(`${p}process`),
+  );
+  if (prefix === undefined || isSecretEgressProxyActive()) {
     return undefined;
   }
   const { resolveExecElevatedMode } = await import("./bash-tools.exec-target.js");
   const { resolveExecDefaultsAsync } = await import("./exec-defaults.js");
   const exec = await resolveExecDefaultsAsync({
     ...params,
+    sessionKey: params.sandboxSessionKey ?? params.sessionKey,
     elevatedRequested: resolveExecElevatedMode({ elevated }, undefined) !== "off",
   });
   if (exec.effectiveHost !== "gateway") {
@@ -53,7 +57,7 @@ export async function pendingUpdateExecHint(params: TurnFactsParams): Promise<st
   }
   const { canStartDurableExecProcess } = await import("./bash-process-durable.js");
   return (await canStartDurableExecProcess(params))
-    ? "A Gateway update restart is pending. For this turn only: for unattended non-PTY `exec` work over 2 minutes that needs no input and may keep running if this request is stopped, use `background: true` with `timeoutSeconds` so it survives the restart."
+    ? `A Gateway update restart is pending. For this turn only: for unattended non-PTY \`${prefix}exec\` work over 2 minutes that needs no input and may keep running if this request is stopped, use \`background: true\` with \`timeoutSeconds\` so it survives the restart.`
     : undefined;
 }
 
