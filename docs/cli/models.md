@@ -48,7 +48,10 @@ An explicit `provider/model` that matches a configured provider model keeps its 
 ### Status
 
 Bare `openclaw models` is equivalent to `openclaw models status`.
-`openclaw models --json` returns the same object as `openclaw models status --json`.
+`openclaw models --json` and `openclaw models --status-json` return the same
+object as `openclaw models status --json`; `openclaw models --status-plain` is
+an alias for `openclaw models status --plain`, and bare `openclaw models` also
+accepts `--agent <id>` (overriding `OPENCLAW_AGENT_DIR`).
 
 `openclaw models status` shows the resolved default/fallbacks plus an auth overview. Active profile cooldowns appear under **Unavailable auth profiles** with the stored reason and recovery action; JSON output exposes the same data in `auth.unusableProfiles`. For plugin-owned agent runtimes such as Codex, status also checks whether the owning plugin is enabled and passed startup payload verification. A route with valid credentials but an unavailable runtime reports `status: unavailable` instead of `usable`; JSON output includes separate `authStatus`, `runtimeStatus`, and bounded runtime diagnostics. The OAuth/API-key section also shows usage windows and quota snapshots for Anthropic, GitHub Copilot, MiniMax, OpenAI, SuperGrok via xAI OAuth, Xiaomi, and z.ai when snapshots are available. Usage auth comes from provider hooks, or else matching OAuth/API-key credentials from auth profiles, env, or config.
 
