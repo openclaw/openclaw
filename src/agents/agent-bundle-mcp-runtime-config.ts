@@ -30,6 +30,7 @@ export function loadSessionMcpConfig(params: {
   loaded: LoadedMcpConfig;
   fingerprint: string;
   safeServerNamesByServer: ReadonlyMap<string, string>;
+  policyBlockedServerNames: string[];
 } {
   const loaded =
     params.loaded ??
@@ -55,6 +56,7 @@ export function loadSessionMcpConfig(params: {
   const mcpAppsEnabled = params.cfg?.mcp?.apps?.enabled === true;
   const mcpToolsDeny = normalizeMcpToolDenials(params.toolOverrides?.mcpToolsDeny);
   let mcpServers = loaded.mcpServers;
+  const policyBlockedServerNames: string[] = [];
   const { includeServerNames, excludeServerNames, toolDenylist } = params;
   if (includeServerNames || excludeServerNames || toolDenylist?.length) {
     const filtered: typeof mcpServers = {};
@@ -67,6 +69,7 @@ export function loadSessionMcpConfig(params: {
         continue;
       }
       if (isDenied(safeServerNamesByServer.get(serverName) ?? serverName)) {
+        policyBlockedServerNames.push(serverName);
         continue;
       }
       filtered[serverName] = rawServer;
@@ -83,6 +86,7 @@ export function loadSessionMcpConfig(params: {
     : mcpServers;
   return {
     safeServerNamesByServer,
+    policyBlockedServerNames,
     loaded: {
       ...loaded,
       mcpServers,
@@ -117,8 +121,13 @@ export function resolveSessionMcpConfigSummary(params: {
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
   toolOverrides?: Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny">;
   toolDenylist?: string[];
-}): { fingerprint: string; serverNames: string[]; pluginIdsByServer: ReadonlyMap<string, string> } {
-  const { loaded, safeServerNamesByServer } = loadSessionMcpConfig({
+}): {
+  fingerprint: string;
+  serverNames: string[];
+  policyBlockedServerNames: string[];
+  pluginIdsByServer: ReadonlyMap<string, string>;
+} {
+  const { loaded, safeServerNamesByServer, policyBlockedServerNames } = loadSessionMcpConfig({
     ...params,
     logDiagnostics: false,
   });
@@ -134,9 +143,37 @@ export function resolveSessionMcpConfigSummary(params: {
       : {}),
     safeServerNamesByServer,
   });
+  const sessionServers = params.toolOverrides?.mcpServers;
+  const { toolDenylist } = params;
+  if (toolDenylist?.length && sessionServers && Object.values(sessionServers).includes(false)) {
+    const allServerNames = Object.keys(
+      loadEmbeddedAgentMcpConfig({
+        ...params,
+        toolOverrides: {
+          ...params.toolOverrides,
+          mcpServers: Object.fromEntries(
+            Object.entries(sessionServers).filter(([, selected]) => selected !== false),
+          ),
+        },
+      }).mcpServers,
+    );
+    const isDenied = createMcpServerToolDenyMatcher(toolDenylist);
+    for (const name of allServerNames) {
+      if (!Object.hasOwn(sessionServers, name) || sessionServers[name] !== false) {
+        continue;
+      }
+      const safeName = assignSafeServerNames(
+        allServerNames.filter((other) => other === name || safeServerNamesByServer.has(other)),
+      ).get(name);
+      if (safeName && isDenied(safeName)) {
+        policyBlockedServerNames.push(name);
+      }
+    }
+  }
   return {
     fingerprint,
     serverNames,
+    policyBlockedServerNames,
     pluginIdsByServer: new Map(Object.entries(loaded.pluginIdsByServer ?? {})),
   };
 }

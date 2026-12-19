@@ -128,8 +128,12 @@ function ServerRow(props: {
       server()?.enabled ?? false,
       readOwnEntry(props.menu.toolOverrides?.mcpServers, props.name),
     );
+  const policyBlocked = () =>
+    props.menu.toolsEffectiveResult?.policyBlockedMcpServers?.includes(props.name) ?? false;
   const failing = createMemo(() =>
-    enabled() && mcpServerDiagnostic(props.menu.toolsEffectiveResult, props.name)
+    !policyBlocked() &&
+    enabled() &&
+    mcpServerDiagnostic(props.menu.toolsEffectiveResult, props.name)
       ? t("pluginsPage.needsAttention")
       : undefined,
   );
@@ -143,7 +147,10 @@ function ServerRow(props: {
       <span class="oc-menu-item__icon">
         <Icon name={failing() ? "alertTriangle" : "plug"} />
       </span>
-      <span class="oc-menu-item__label">{props.name}</span>
+      <span class="oc-menu-item__label">
+        {props.name}
+        {policyBlocked() ? ` · ${t("chat.composer.menu.skillBlocked")}` : ""}
+      </span>
       <div class="oc-menu-item__details">
         <Show when={failing()}>
           <InlineAlert compact tone="warning" role="none">
@@ -157,12 +164,16 @@ function ServerRow(props: {
           role="switch"
           aria-label={props.name}
           aria-checked={enabled() ? "true" : "false"}
-          disabled={props.menu.mutationBlockedReason !== null}
-          title={props.menu.mutationBlockedReason ?? undefined}
+          disabled={policyBlocked() || props.menu.mutationBlockedReason !== null}
+          title={
+            policyBlocked()
+              ? t("chat.composer.menu.skillBlocked")
+              : (props.menu.mutationBlockedReason ?? undefined)
+          }
           onClick={(event) => {
             event.stopPropagation();
             const entry = server();
-            if (!entry || props.menu.mutationBlockedReason) {
+            if (!entry || policyBlocked() || props.menu.mutationBlockedReason) {
               return;
             }
             props.menu.onPatchToolOverrides(
