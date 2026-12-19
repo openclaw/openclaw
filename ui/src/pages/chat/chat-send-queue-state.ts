@@ -50,6 +50,19 @@ import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
 
 registerChatMessageMetadataEnglish();
 
+export function reviewedChatRetryMatches(
+  host: ChatHost,
+  item: Pick<ChatQueueItem, "sessionId" | "retryLifecycleRevision">,
+): boolean {
+  const current = getAcceptedChatHistorySession(host);
+  return (
+    current !== undefined &&
+    current.sessionId === item.sessionId &&
+    (current.lifecycleRevision ?? null) === item.retryLifecycleRevision &&
+    getChatHistoryLoadState(host).phase !== "failed"
+  );
+}
+
 export function resolveQueuedChatLeaf(
   host: ChatHost,
   item: ChatQueueItem,
@@ -92,7 +105,10 @@ export function waitForQueuedChatHistory(
   if (!host.connected || !host.client || !ownsTarget()) {
     return undefined;
   }
-  const historyReady = !host.chatLoading && !isInitialChatHistoryUnavailable(host);
+  const historyReady =
+    !host.chatLoading &&
+    !isInitialChatHistoryUnavailable(host) &&
+    (item.retryLifecycleRevision === undefined || Boolean(getAcceptedChatHistorySession(host)));
   if (historyReady && !options?.queueModePendingHistory) {
     return undefined;
   }
@@ -278,7 +294,10 @@ export function finishChatDeliveryAdmission(
       routeVisible(current.agentId) &&
       (isChatBusy(host) || hasDirectSessionRun(host)))
   ) {
-    if (options?.retryAbortedAttempt || (options?.retryTargetIsCurrent && !current.offlineTarget)) {
+    if (
+      options?.retryAbortedAttempt ||
+      (current.retryLifecycleRevision !== undefined && !current.offlineTarget)
+    ) {
       return "pending";
     }
     const parked = setState(reconnectSafeQueuedSendState(host));

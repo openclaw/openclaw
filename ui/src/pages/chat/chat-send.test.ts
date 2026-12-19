@@ -3826,6 +3826,111 @@ describe("handleSendChat", () => {
     expect(sends[1]).toMatchObject({ expectedLeafEntryId: "leaf-before-queue" });
   });
 
+  it.each([false, true])("restores a reviewed Retry after reload (reset: %s)", async (reset) => {
+    const send = vi
+      .fn((params: unknown) => sendAck(params, "restored retry", "started"))
+      .mockRejectedValueOnce(new Error("gateway closed (1006)"));
+    const first = makeChatHost({
+      chatQueue: [
+        queuedMessage("retry", "Retry this", {
+          sessionKey: "agent:main",
+          sendRunId: "original",
+          sendState: "failed",
+        }),
+      ],
+      requestHandlers: {
+        "chat.startup": retryHistory(undefined, "Previous turn"),
+        "chat.send": send,
+      },
+    });
+    admitHostQueueItems(first);
+    await loadChatHistory(first, startupOptions);
+    await retryQueuedChatMessage(first, "retry", { source: "user" });
+    expect(send).toHaveBeenCalledOnce();
+    const key = requireRecord(send.mock.calls[0]?.[0], "first attempt").idempotencyKey;
+    reloadChatDocumentStorage([]);
+    const restored = makeChatHost({
+      requestHandlers: {
+        "chat.history": retryHistory(reset ? "replacement" : undefined, "Next turn"),
+        "chat.send": send,
+      },
+    });
+    onTestFinished(chatOutboxOwner(restored).subscribe(restored));
+    await resumeStoredChatOutboxes(restored);
+    if (reset) {
+      expect(send).toHaveBeenCalledOnce();
+      expectItems(restored.chatQueue, { sendState: "held", sendRunId: key });
+    } else {
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(send.mock.calls[1]?.[0]).toMatchObject({ idempotencyKey: key });
+    }
+  });
+
+  it.each(["lost acknowledgment", "earlier row", "earlier row and reset"] as const)(
+    "retains the reviewed target after the Retry lane settles (%s)",
+    async (scenario) => {
+      const uncertain = scenario === "lost acknowledgment";
+      const reset = scenario !== "earlier row";
+      const send = vi.fn((params: unknown) => sendAck(params, "queued retry", "started"));
+      if (uncertain) {
+        send.mockRejectedValueOnce(new Error("gateway closed (1006)"));
+      }
+      const host = makeChatHost({
+        chatMessage: "Keep the draft",
+        chatQueue: [
+          ...(uncertain
+            ? []
+            : [
+                queuedMessage("earlier", "Queued first", {
+                  sessionKey: "agent:main",
+                  sendState: "held" as const,
+                  sendRunId: "older",
+                }),
+              ]),
+          queuedMessage("retry", "Retry this", {
+            sessionKey: "agent:main",
+            routingSessionKey: "agent:main",
+            sendRunId: "original",
+            sendState: "failed",
+          }),
+        ],
+        requestHandlers: {
+          "chat.startup": retryHistory("original", "Previous turn"),
+          "chat.history": retryHistory(reset ? "replacement" : "original", "Next turn"),
+          "chat.send": send,
+        },
+      });
+      admitHostQueueItems(host);
+      await loadChatHistory(host, startupOptions);
+      await retryQueuedChatMessage(host, "retry", { source: "user" });
+      expect(send).toHaveBeenCalledTimes(uncertain ? 1 : 0);
+      const retained = expectDefined(host.chatQueue.at(-1), "reviewed message");
+      if (uncertain) {
+        host.connectionEpoch++;
+      } else {
+        removeQueuedMessage(host, "earlier", { discard: true });
+      }
+      await loadChatHistory(host, { deferBranches: true });
+      await resumeStoredChatOutboxes(host);
+      if (reset) {
+        expect(send).toHaveBeenCalledTimes(uncertain ? 1 : 0);
+        expectItems(host.chatQueue, {
+          id: "retry",
+          sendRunId: retained.sendRunId,
+          sendState: uncertain ? "held" : "failed",
+        });
+        await retryQueuedChatMessage(host, "retry", { source: "user" });
+      }
+      expect(send).toHaveBeenCalledTimes(uncertain ? 2 : 1);
+      const sent = requireRecord(send.mock.calls.at(-1)?.[0], "retry request");
+      expect(sent.message).toBe("Retry this");
+      if (uncertain || !reset) {
+        expect(sent.idempotencyKey).toBe(retained.sendRunId);
+      }
+      expect(host.chatMessage).toBe("Keep the draft");
+    },
+  );
+
   it.each(["restart", "pre-transport failure", "lost acknowledgment"] as const)(
     "preserves the reviewed Retry across reconnect (%s)",
     async (cause) => {

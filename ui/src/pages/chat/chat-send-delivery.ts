@@ -26,6 +26,7 @@ import {
   deliveryStateWriter,
   finishChatDeliveryAdmission,
   resolveQueuedChatLeaf,
+  reviewedChatRetryMatches,
   settleDeliverySettings,
   waitForQueuedChatHistory,
 } from "./chat-send-queue-state.ts";
@@ -53,10 +54,22 @@ export async function sendQueuedChatMessage(
   }
   const retrySessionKey = queued.sessionKey ?? queuedSessionKey;
   const retryAgentId = queued.agentId;
+  const reviewed = queued.retryLifecycleRevision !== undefined ? queued : undefined;
+  if (
+    reviewed &&
+    !visibleDeliverySessionMatches(
+      host,
+      { sessionKey: retrySessionKey, agentId: retryAgentId },
+      reviewed.routingSessionKey,
+      options?.routingSessionKey,
+    )
+  ) {
+    return "pending";
+  }
   // The dispatch guard is boolean; carry its failed write back through the async delivery result.
   let preparationStorageFailed = false;
-  const failPreparation = (error: string) => {
-    preparationStorageFailed = !deliveryStateWriter(host, storageMode, id)("failed", error);
+  const failPreparation = (error: string, state: "failed" | "held" = "failed") => {
+    preparationStorageFailed = !deliveryStateWriter(host, storageMode, id)(state, error);
     surfaceChatDeliveryFailure(
       host,
       retrySessionKey,
@@ -70,8 +83,11 @@ export async function sendQueuedChatMessage(
     return false;
   };
   const retryOwnerIsCurrent = () => {
-    if (options?.retryTargetIsCurrent && !options.retryTargetIsCurrent(host)) {
-      return failPreparation(t("chat.sendErrors.activeLeafChanged"));
+    if (reviewed && !reviewedChatRetryMatches(host, reviewed)) {
+      return failPreparation(
+        t("chat.sendErrors.activeLeafChanged"),
+        reviewed.sendAttempts ? "held" : "failed",
+      );
     }
     return (
       !options?.canDispatch ||
@@ -79,15 +95,16 @@ export async function sendQueuedChatMessage(
       (!options.retryAbortedAttempt && failPreparation(INTERRUPTED_SETTINGS_WAIT_ERROR))
     );
   };
-  if (!retryOwnerIsCurrent()) {
+  if (!reviewed && !retryOwnerIsCurrent()) {
     return preparationStorageFailed ? "storage-failed" : "failed";
   }
   let expectedLeafEntryId = resolveQueuedChatLeaf(host, queued, options);
   const history =
-    queued.sendAttempts ||
-    (queued.offlineTarget &&
-      options?.offlineAdmission &&
-      options.offlineAdmission.mode !== "history")
+    !reviewed &&
+    (queued.sendAttempts ||
+      (queued.offlineTarget &&
+        options?.offlineAdmission &&
+        options.offlineAdmission.mode !== "history"))
       ? undefined
       : waitForQueuedChatHistory(host, queued, queuedSessionKey, options);
   if (history) {

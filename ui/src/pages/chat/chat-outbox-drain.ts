@@ -71,7 +71,6 @@ export type QueuedChatSendOptions = PendingComposerSnapshot & {
   allowActiveRunSend?: boolean;
   queueModePendingHistory?: boolean;
   canDispatch?: () => boolean;
-  retryTargetIsCurrent?: (host: ChatHost) => boolean;
   retryAbortedAttempt?: string;
   offlineAdmission?: RetryGuard & {
     mode: "history" | "described" | "guarded";
@@ -114,16 +113,6 @@ const storedChatOutboxLanes = new WeakMap<
   GatewayBrowserClient,
   Map<string, StoredChatOutboxDrainLane>
 >();
-
-export function hasPendingChatRetry(
-  host: ChatHost,
-  scope: StoredChatOutboxScope,
-  id: string,
-): boolean {
-  const lane =
-    host.client && storedChatOutboxLanes.get(host.client)?.get(storedChatOutboxScopeKey(scope));
-  return Boolean(lane?.pendingOptions.get(id)?.retryTargetIsCurrent);
-}
 
 export function scheduleStoredChatOutboxRetry(
   host: ChatHost,

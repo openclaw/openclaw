@@ -25,16 +25,8 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
-import {
-  getAcceptedChatHistorySession,
-  getChatHistoryLoadState,
-  setChatError,
-} from "./chat-history-state.ts";
-import {
-  hasPendingChatRetry,
-  scheduleStoredChatOutboxDrain,
-  type QueuedChatSendOptions,
-} from "./chat-outbox-drain.ts";
+import { setChatError } from "./chat-history-state.ts";
+import { scheduleStoredChatOutboxDrain, type QueuedChatSendOptions } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { flushChatQueueForEvent } from "./chat-outbox-resume.ts";
 import { CHAT_OUTBOX_RETRY_DEFAULT_MS, retryableGatewayDelayMs } from "./chat-outbox-retry.ts";
@@ -48,7 +40,7 @@ import {
 import type { ChatHost } from "./chat-send-contract.ts";
 import { chatOutboxDrainDependencies, deliverChatQueueItem } from "./chat-send-delivery.ts";
 import { canSendVolatileQueueItem, reconnectSafeQueuedSendState } from "./chat-send-eligibility.ts";
-import { waitForQueuedChatHistory } from "./chat-send-queue-state.ts";
+import { reviewedChatRetryMatches, waitForQueuedChatHistory } from "./chat-send-queue-state.ts";
 import { resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import {
   storedChatSendHoldReason,
@@ -83,6 +75,7 @@ const resetRetryState = (
   entry: ChatQueueItem,
   sendState: ChatQueueItem["sendState"],
   reviewedSessionId?: string,
+  reviewed?: Pick<ChatQueueItem, "sessionId" | "retryLifecycleRevision">,
 ): ChatQueueItem => {
   const renewAdmission = !reviewedSessionId && renewsChatAdmission(entry);
   const attempted = !renewAdmission && hasAttemptedChatDelivery(entry);
@@ -93,6 +86,7 @@ const resetRetryState = (
     sendRequestStartedAtMs: attempted ? entry.sendRequestStartedAtMs : undefined,
     sendRunId: renewAdmission ? generateUUID() : entry.sendRunId,
     sessionId: renewAdmission ? undefined : (entry.sessionId ?? reviewedSessionId),
+    ...reviewed,
     sendState,
   };
   if (renewAdmission && entry.offlineTarget) {
@@ -113,7 +107,7 @@ export async function retryChatDelivery(
   host: ChatHost,
   item: ChatQueueItem,
   review: {
-    session: ReturnType<typeof getAcceptedChatHistorySession>;
+    session: ChatHistoryResult["sessionInfo"];
     sessionId: ChatHost["currentSessionId"];
     required: boolean;
     loading: boolean;
@@ -125,23 +119,26 @@ export async function retryChatDelivery(
   const canDispatch = userInitiated ? undefined : intent.canDispatch;
   const retriesFailedDelivery = item.sendState === "failed" && !item.localCommandName;
   const retriesAttempted = hasAttemptedChatDelivery(item);
-  const manualRetry = userInitiated && !item.localCommandName && renewsChatAdmission(item);
-  const needsReview =
-    manualRetry && (review.session || review.required || review.loading || host.chatLoading);
-  const reviewedId =
-    review.session?.sessionId ??
-    (!review.required && (item.offlineTarget || !item.sendRunId) ? review.sessionId : undefined);
-  const retryTargetIsCurrent = needsReview
-    ? (state: ChatHost) => {
-        const current = getAcceptedChatHistorySession(state);
-        return (
-          current !== undefined &&
-          current.sessionId === reviewedId &&
-          current.lifecycleRevision === review.session?.lifecycleRevision &&
-          getChatHistoryLoadState(state).phase !== "failed"
-        );
-      }
-    : undefined;
+  const confirmingHeldRetry =
+    item.sendState === "held" && item.retryLifecycleRevision !== undefined;
+  const manualRetry =
+    userInitiated && !item.localCommandName && (renewsChatAdmission(item) || confirmingHeldRetry);
+  const reviewed =
+    manualRetry &&
+    (review.session ||
+      review.required ||
+      review.loading ||
+      host.chatLoading ||
+      item.retryLifecycleRevision !== undefined)
+      ? {
+          sessionId:
+            review.session?.sessionId ??
+            (!review.required && (item.offlineTarget || !item.sendRunId)
+              ? (review.sessionId ?? undefined)
+              : undefined),
+          retryLifecycleRevision: review.session?.lifecycleRevision ?? null,
+        }
+      : undefined;
   if (host.chatLoading && (manualRetry || (retriesFailedDelivery && item.offlineTarget))) {
     const ready = await waitForQueuedChatHistory(host, item, host.sessionKey);
     if (!ready || ready === "storage-failed") {
@@ -163,7 +160,8 @@ export async function retryChatDelivery(
     return;
   }
   if (
-    (retryTargetIsCurrent && !retryTargetIsCurrent(host)) ||
+    (reviewed && !reviewedChatRetryMatches(host, reviewed)) ||
+    (confirmingHeldRetry && item.sessionId !== review.sessionId) ||
     (retriesFailedDelivery && item.offlineTarget && host.currentSessionId !== review.sessionId)
   ) {
     setChatError(host, t("chat.sendErrors.activeLeafChanged"));
@@ -171,7 +169,7 @@ export async function retryChatDelivery(
   }
   const owner = chatOutboxOwner(host);
   const located = owner.locate(host, item.id);
-  if (!located || hasPendingChatRetry(host, located.scope, id)) {
+  if (!located) {
     return;
   }
   if (!hasValidQueuedRoutingSessionKey(item, located.scope)) {
@@ -221,12 +219,7 @@ export async function retryChatDelivery(
         canSendVolatileQueueItem(host, item)
       ) {
         const retry = owner.change(host, id, (entry) =>
-          resetRetryState(
-            host,
-            entry,
-            retryTargetIsCurrent ? "failed" : undefined,
-            reviewedSessionId,
-          ),
+          resetRetryState(host, entry, undefined, reviewedSessionId, reviewed),
         );
         if (!retry) {
           setChatError(host, chatOfflineQueueStorageError());
@@ -239,7 +232,6 @@ export async function retryChatDelivery(
           routingSessionKey: host.sessionKey,
           storageMode: "memory",
           canDispatch,
-          retryTargetIsCurrent,
         });
         return;
       }
@@ -251,8 +243,9 @@ export async function retryChatDelivery(
     resetRetryState(
       host,
       entry,
-      retryTargetIsCurrent ? "failed" : reconnectSafeQueuedSendState(host),
+      reviewed && host.gatewayWorkPaused ? "failed" : reconnectSafeQueuedSendState(host),
       reviewedSessionId,
+      reviewed,
     ),
   );
   if (!retry) {
@@ -273,7 +266,6 @@ export async function retryChatDelivery(
     ? {
         routingSessionKey: host.sessionKey,
         canDispatch,
-        retryTargetIsCurrent,
         ...(retriesFailedDelivery && !retry.offlineTarget ? { allowActiveRunSend: true } : {}),
       }
     : undefined;
@@ -413,7 +405,12 @@ export async function reconcileStoredChatOutboxHead(
       row?.sessionId ??
       history.sessionId ??
       (item.offlineTarget && ownsRecovery() && keysMatch(row?.key, route) ? sessionId : undefined);
-    if (item.sessionId && item.sessionId !== targetSessionId) {
+    if (
+      item.sessionId &&
+      (item.sessionId !== targetSessionId ||
+        (item.retryLifecycleRevision !== undefined &&
+          (row?.lifecycleRevision ?? null) !== item.retryLifecycleRevision))
+    ) {
       const error = "The conversation changed. Review this message before retrying.";
       const retained = updateQueuedMessage(host, item.id, (entry) => ({
         ...entry,

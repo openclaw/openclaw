@@ -106,7 +106,7 @@ export async function sendPreparedChatQueueItem(
     }
     queued = prepared;
   }
-  const checkRetry = options?.retryTargetIsCurrent ? retryOwnerIsCurrent : undefined;
+  const checkRetry = queued.retryLifecycleRevision !== undefined ? retryOwnerIsCurrent : undefined;
   return settleDeliverySettings(
     host,
     queued,

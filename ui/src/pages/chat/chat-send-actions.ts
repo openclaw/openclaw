@@ -221,6 +221,9 @@ export async function retryQueuedChatMessage(host: ChatHost, id: string, intent:
   if (
     !item ||
     item.pendingRunId ||
+    (item.retryLifecycleRevision !== undefined &&
+      item.sendState === "waiting-idle" &&
+      !item.queueMode) ||
     item.sendState === "executing-command" ||
     item.sendState === "submitting" ||
     item.sendState === "sending" ||
@@ -271,7 +274,7 @@ export async function retryQueuedChatMessage(host: ChatHost, id: string, intent:
     }
     return;
   }
-  const connectionIsCurrent = captureChatConnectionOwner(host, host.connected);
+  const connectionIsCurrent = captureChatConnectionOwner(host);
   const { sessions, sessionKey } = host;
   const review = {
     session: getAcceptedChatHistorySession(host),

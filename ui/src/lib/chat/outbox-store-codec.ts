@@ -64,7 +64,8 @@ export function sameQueuedDeliveryDestination(left: ChatQueueItem, right: ChatQu
     left.agentId === right.agentId &&
     left.sessionKey === right.sessionKey &&
     left.routingSessionKey === right.routingSessionKey &&
-    left.sessionId === right.sessionId
+    left.sessionId === right.sessionId &&
+    left.retryLifecycleRevision === right.retryLifecycleRevision
   );
 }
 
@@ -254,6 +255,9 @@ export function normalizeStoredQueueItem(
   const sessionId = normalizeOptionalString(entry.sessionId);
   if (sessionId) {
     item.sessionId = sessionId;
+    if (entry.retryLifecycleRevision === null || typeof entry.retryLifecycleRevision === "string") {
+      item.retryLifecycleRevision = entry.retryLifecycleRevision;
+    }
     if (entry.offlineTarget === "captured" || entry.offlineTarget === "guarded") {
       item.offlineTarget = entry.offlineTarget;
     }
