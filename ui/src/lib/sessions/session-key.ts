@@ -274,7 +274,7 @@ export function canonicalUiSessionKeyForPersistence(
   return raw ? resolveStoredUiConversationIdentity(host, raw).sessionKey : "";
 }
 
-function createUiConversationMatcher(
+export function createUiConversationMatcher(
   host: UiSessionDefaultsHost,
   selectedKey: string | undefined | null,
   selectedAgentId?: string | null,

@@ -708,6 +708,10 @@ describe("local checkout publication", () => {
       return;
     }
 
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: task.sessionKey },
+      { worktree: { ...task.entry.worktree!, githubPullRequest: undefined } },
+    );
     for (const [text, args] of [
       ["follow-up\n", ["commit", "-qam", "Fix CI"]],
       ["amended\n", ["commit", "-qa", "--amend", "--no-edit"]],
@@ -724,14 +728,26 @@ describe("local checkout publication", () => {
         const effects = [...source.effects];
         const wrongUrl = publicationTarget.url.replace(/\d+$/u, "99999");
         expect(await invoke(source.cwd, true, "wrong-target", undefined, wrongUrl)).toMatchObject([
-          true,
-          { status: "failed", code: "github_rejected" },
+          false,
+          undefined,
+          {
+            code: "UNAVAILABLE",
+            message: expect.stringContaining("current repository access"),
+          },
         ]);
         expect(source.effects).toEqual(effects);
       }
-      expect(
-        await invoke(source.cwd, true, text, undefined, publicationTarget.url + "/files"),
-      ).toMatchObject([true, { status: "published", ...publicationTarget }]);
+      const followUp = await invoke(
+        source.cwd,
+        true,
+        text,
+        undefined,
+        publicationTarget.url + "/files",
+      );
+      expect(followUp, JSON.stringify(followUp)).toMatchObject([
+        true,
+        { status: "published", ...publicationTarget },
+      ]);
       expect(await fs.readFile(path.join(task.entry.spawnedCwd!, "artifact.txt"), "utf8")).toBe(
         text,
       );

@@ -1,6 +1,6 @@
-import { availableParallelism } from "node:os";
+import { availableParallelism, totalmem } from "node:os";
 import type { DatabaseEngineSelection } from "./database-engine/types.js";
-import { readProcessMemory } from "./host-memory.js";
+import { readProcessMemory, readProcessMemoryLimitBytes } from "./host-memory.js";
 
 export type WorkerPoolClass = "reader" | "file-reader" | "compute" | "writer" | "singleton";
 
@@ -24,15 +24,34 @@ export function resolveSqliteBrokerWorkerCount(): number {
 
 export const SESSION_TRANSCRIPT_FOREGROUND_WORKERS = resolveWorkerPoolSize("reader");
 
+const GIB = 1024 * 1024 * 1024;
+const MEDIUM_SQLITE_HISTORY_MEMORY_BYTES = 16 * GIB;
+const LARGE_SQLITE_HISTORY_MEMORY_BYTES = 64 * GIB;
+const MEDIUM_SQLITE_HISTORY_WORKERS = 4;
+const LARGE_SQLITE_HISTORY_WORKERS = 6;
 const POSTGRES_SESSION_HISTORY_WORKERS = 4;
 
 export function resolveSessionHistoryWorkerCount(
   selection: DatabaseEngineSelection | undefined,
 ): number {
-  if (selection?.effectiveEngines.agent !== "postgres") {
-    return resolveWorkerPoolSize("reader");
+  if (selection?.effectiveEngines.agent === "postgres") {
+    return Math.min(POSTGRES_SESSION_HISTORY_WORKERS, 2 * resolveWorkerComputeLimit());
   }
-  return Math.min(POSTGRES_SESSION_HISTORY_WORKERS, 2 * resolveWorkerComputeLimit());
+  const base = resolveWorkerPoolSize("reader");
+  const cpus = availableParallelism();
+  if (cpus < 8) {
+    return base;
+  }
+  const total = totalmem();
+  const constrained = readProcessMemoryLimitBytes();
+  const effectiveMemoryBytes = constrained > 0 ? Math.min(total, constrained) : total;
+  if (cpus >= 16 && effectiveMemoryBytes >= LARGE_SQLITE_HISTORY_MEMORY_BYTES) {
+    return Math.min(LARGE_SQLITE_HISTORY_WORKERS, resolveWorkerComputeLimit());
+  }
+  if (effectiveMemoryBytes >= MEDIUM_SQLITE_HISTORY_MEMORY_BYTES) {
+    return Math.min(MEDIUM_SQLITE_HISTORY_WORKERS, resolveWorkerComputeLimit());
+  }
+  return base;
 }
 
 export function resolveUpdateHashWorkerCount(): number {

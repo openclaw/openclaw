@@ -14,6 +14,7 @@ import {
   withinTest,
 } from "../../test/helpers/promise.js";
 import { runQaGatewayTestFixture } from "../../test/helpers/qa-gateway-test-lifetime.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import {
   onApprovalDecision,
   type ApprovalDecisionEvent,
@@ -25,7 +26,6 @@ import {
   type PluginApprovalRequestPayload,
 } from "../infra/plugin-approvals.js";
 import { resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import {
   createTestApprovalFixture,
   createTestApprovalManager,
@@ -64,7 +64,7 @@ function deliveryFixture(test: TestContext, delegated = false) {
     getApprovalClientConnIds: vi.fn(() => new Set<string>()),
     hasExecApprovalClients: vi.fn(() => false),
   });
-  const delivered = createDeferredCore();
+  const delivered = createTestCheckpoint();
   const handleRequested = vi.fn<
     NonNullable<NonNullable<typeof context.pluginApprovalIosPushDelivery>["handleRequested"]>
   >(async () => {
@@ -79,11 +79,7 @@ function deliveryFixture(test: TestContext, delegated = false) {
       const result = await expectSinglePendingApproval(fixture.manager, context, () =>
         fixture.track(start()),
       );
-      await awaitGateBeforeSettlement(
-        delivered.promise,
-        result.pending,
-        "Approval request ended before delivery",
-      );
+      await delivered.waitBefore(result.pending, "Approval request ended before delivery");
       return result;
     },
   };
