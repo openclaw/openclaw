@@ -1630,7 +1630,8 @@ describe("update preflight", () => {
     ).toMatchObject({ ok: false, reason: "node-engine-mismatch" });
   });
 
-  it("refuses a Bun package update without npm", async () => {
+  // Under Bun, resolveNpmCommand runs the bundled npm CLI, so npm can't be missing from PATH.
+  it.skipIf(Boolean(process.versions.bun))("refuses a Bun package update without npm", async () => {
     await fs.rm(path.join(bin, "npm"), { force: true });
     expect(
       await preflight({
