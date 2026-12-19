@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
+import { mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
-import { resolveVitestFsModuleCacheRoot } from "../../test/vitest/vitest.performance-config.ts";
+import type { FileLockHandle } from "@openclaw/fs-safe/file-lock";
+import {
+  loadVitestPerformanceConfig,
+  resolveVitestFsModuleCacheRoot,
+} from "../../test/vitest/vitest.performance-config.ts";
 import type { VitestCacheAssignment } from "../test-projects.test-support.mts";
 import { findRepoRoot } from "./repo-root.mjs";
 
@@ -35,6 +40,52 @@ export function resolveVitestCacheSlotPath(
   return path.join(root, "slots", configCacheKey(config, cwd), String(slot));
 }
 
+async function withObservationCache<T extends CacheSpec, R extends { groupJoined: boolean }>(
+  spec: T,
+  run: (assigned: T) => Promise<R>,
+): Promise<R> {
+  if (
+    !spec.env.OPENCLAW_VITEST_OBSERVATION_DIR ||
+    !loadVitestPerformanceConfig(spec.env).fsModuleCache
+  ) {
+    return run(spec);
+  }
+  const directory = `${spec.env.OPENCLAW_VITEST_FS_MODULE_CACHE_PATH}-observations`;
+  let lock: FileLockHandle | undefined;
+  try {
+    const [{ acquireFileLock }, { root }] = await Promise.all([
+      import("@openclaw/fs-safe/file-lock"),
+      import("@openclaw/fs-safe/root"),
+    ]);
+    mkdirSync(directory, { recursive: true });
+    const lockPath = `${directory}.lock`;
+    lock = await acquireFileLock(directory, {
+      lockPath,
+      lockRoot: await root(path.dirname(directory)),
+      payload: () => ({ pid: process.pid }),
+      timeoutMs: 0,
+      retry: { retries: 0 },
+      retainOnExit: true,
+      staleRecovery: "fail-closed",
+      shouldReclaim: () => false,
+    });
+    rmSync(path.join(directory, "dependencies.json"), { force: true });
+  } catch {
+    await lock?.release().catch(() => {});
+    return run(spec);
+  }
+  const result = await run({
+    ...spec,
+    env: { ...spec.env, OPENCLAW_VITEST_OBSERVATION_CACHE_DIR: directory },
+  });
+  if (result.groupJoined) {
+    await lock.release().catch(() => {
+      console.warn("[vitest] observation cache ownership retained; future captures use isolation");
+    });
+  }
+  return result;
+}
+
 export function createVitestCacheSlots(platform = process.platform) {
   const idleSlots = new Map<string, number[]>();
   const nextSlots = new Map<string, number>();
@@ -54,19 +105,22 @@ export function createVitestCacheSlots(platform = process.platform) {
       slot = nextSlots.get(configKey) ?? 0;
       nextSlots.set(configKey, slot + 1);
     }
-    const result = await run({
-      ...spec,
-      cacheAssignment: { ...spec.cacheAssignment, leased: true },
-      env: {
-        ...spec.env,
-        OPENCLAW_VITEST_FS_MODULE_CACHE_PATH: path.join(
-          spec.cacheAssignment.root,
-          "slots",
-          configKey,
-          String(slot),
-        ),
+    const result = await withObservationCache(
+      {
+        ...spec,
+        cacheAssignment: { ...spec.cacheAssignment, leased: true },
+        env: {
+          ...spec.env,
+          OPENCLAW_VITEST_FS_MODULE_CACHE_PATH: path.join(
+            spec.cacheAssignment.root,
+            "slots",
+            configKey,
+            String(slot),
+          ),
+        },
       },
-    });
+      run,
+    );
     if (result.groupJoined) {
       available.push(slot);
     }
