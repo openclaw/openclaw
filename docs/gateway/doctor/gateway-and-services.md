@@ -35,6 +35,8 @@ restoration failure; slow startup does not undo a completed repair.
 
     Cleanup covers only your own services. On macOS, Doctor checks what the LaunchAgent runs. A label or filename containing `clawdbot` alone does not qualify. On Linux, Doctor only offers to remove recognized legacy systemd units. Review Windows services, unrecognized Linux units, and system-wide services manually.
 
+    On macOS, Doctor reports stray launchd jobs with verified Gateway lifecycle commands. It recommends `openclaw doctor --fix` when the invocation can manage those jobs. For a non-default installation, external service management, or an update in progress, Doctor explains the reason and gives the next step. When Doctor unloads a plist-backed job, it disables the job at login and keeps the plist.
+
     Windows extra-service hints use read-only `schtasks /Query` inspection. Node hosts remain visible in diagnostics; discovery alone does not make a service a removal target. Unreadable unrelated Scheduled Tasks do not block discovery or test runtime preparation, regardless of whether they are running. Selected tasks, recognized OpenClaw launchers, and custom aliases with OpenClaw launcher content still report incomplete inspection when their command cannot be verified.
 
     On Linux, if only a backup file remains in the user service directory, Doctor offers to remove just that file. It leaves any service with the same name running elsewhere alone.
