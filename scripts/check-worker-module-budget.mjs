@@ -10,8 +10,14 @@ import { createBuildSmokeEnv } from "./lib/build-smoke-env.mts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { parsePackageRootArg } from "./lib/package-root-args.mts";
 
-const workers = ["agents/identity-file.worker.js", "extensions/codex/catalog-page.worker.js"];
-const compactionWorkers = ["config/sessions/session-compaction-prepared.worker.ts"];
+const budgets = {
+  "agents/identity-file.worker.js": 220,
+  "extensions/codex/catalog-page.worker.js": 100,
+};
+
+const compactionSourceBudgets = {
+  "config/sessions/session-compaction-prepared.worker.ts": 2750,
+};
 
 const forbiddenCompactionImports = new Set([
   "src/config/sessions/session-accessor.sqlite-active-projection.ts",
@@ -30,11 +36,11 @@ const forbiddenCompactionImports = new Set([
 /** @param {string} packageRoot
  * @param {{sourceCompaction?: boolean}} options
  */
-export async function checkWorkerImports(packageRoot, options = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-worker-imports-"));
+export async function checkWorkerModuleBudget(packageRoot, options = {}) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-worker-budget-"));
   try {
     const source = options.sourceCompaction === true;
-    for (const entry of source ? compactionWorkers : workers) {
+    for (const [entry, budget] of Object.entries(source ? compactionSourceBudgets : budgets)) {
       const filename = path.join(packageRoot, source ? "src" : "dist", entry);
       if (entry.startsWith("extensions/") && !fs.existsSync(filename)) {
         continue;
@@ -99,6 +105,8 @@ export async function checkWorkerImports(packageRoot, options = {}) {
           );
         }
         assert(Number.isSafeInteger(count) && count > 0, `${entry}: empty module census`);
+        console.log(`${entry}: ${count} evaluated modules (budget ${budget})`);
+        assert(count <= budget, `${entry}: ${count} evaluated modules exceeds budget ${budget}`);
         if (source) {
           const leaked = modules.filter((module) => forbiddenCompactionImports.has(module));
           assert.deepEqual(leaked, [], `${entry}: borrowed compaction imports host/backend owners`);
@@ -117,7 +125,7 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
   const sourceCompaction = args.includes("--source-compaction");
   const { packageRoot } = parsePackageRootArg(
     args.filter((arg) => arg !== "--source-compaction"),
-    "OPENCLAW_WORKER_IMPORTS_ROOT",
+    "OPENCLAW_WORKER_BUDGET_ROOT",
   );
-  await checkWorkerImports(packageRoot, { sourceCompaction });
+  await checkWorkerModuleBudget(packageRoot, { sourceCompaction });
 }

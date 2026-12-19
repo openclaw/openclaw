@@ -24,7 +24,7 @@ const [expectedBase, expectedCandidate, merge, fork] = ["a", "b", "c", "d"].map(
   digit.repeat(40),
 );
 function compare(gh: string, merged = false) {
-  const root = tempDirs.make("openclaw-ci-check-base-");
+  const root = tempDirs.make("openclaw-ci-ratchet-base-");
   const output = path.join(root, "output");
   const apiLog = path.join(root, "api");
   const run = runWorkflowShellScript(
@@ -69,10 +69,10 @@ it("refuses an unavailable API ancestor without publishing a fallback", () => {
   expect(fs.existsSync(output)).toBe(false);
 });
 
-it.skipIf(process.platform !== "linux")(
-  "checks both parents of a depth-one merge before passing the exact base",
-  () => {
-    const source = tempDirs.make("openclaw-ci-check-history-");
+it.skipIf(process.platform === "win32").each([false, true])(
+  "admits an ordinary depth-one merge with its target parser (historical=%s)",
+  (historical) => {
+    const source = tempDirs.make("openclaw-ci-ratchet-history-");
     const git = (cwd: string, ...args: string[]) =>
       execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], {
         cwd,
@@ -85,30 +85,35 @@ it.skipIf(process.platform !== "linux")(
     const base = git(source, "rev-parse", "HEAD");
     git(source, "checkout", "-b", "candidate");
     git(source, "commit", "--allow-empty", "-m", "candidate");
-    const candidate = git(source, "rev-parse", "HEAD");
     git(source, "checkout", "main");
     git(source, "merge", "--no-ff", "candidate", "-m", "merge");
-    const root = tempDirs.make("openclaw-ci-check-shallow-");
+    const root = tempDirs.make("openclaw-ci-ratchet-shallow-");
     git(root, "clone", "--depth=1", pathToFileURL(source).href, ".");
-    git(root, "fetch", "--depth=1", "origin", `${base}:refs/remotes/origin/ci-check-base`);
+    git(root, "fetch", "--depth=1", "origin", `${base}:refs/remotes/origin/ci-ratchet-base`);
     expect(spawnSync("git", ["merge-base", "HEAD", base], { cwd: root }).status).not.toBe(0);
-    const run = (head: string, ref = "refs/remotes/origin/ci-check-base") =>
-      runWorkflowShellScript(
-        `pnpm() { echo "$*"; }
-${step("checks-repository-checks", "Run repository checks")}`,
-        {
-          cwd: root,
-          env: { ...createNestedGitEnv(), CHECK_PR_HEAD_SHA: head, CHECK_BASE_REF: ref },
-        },
+    const lib = path.join(root, "scripts/lib");
+    fs.mkdirSync(path.dirname(lib), { recursive: true });
+    if (historical) {
+      fs.mkdirSync(lib);
+      fs.writeFileSync(
+        path.join(lib, "shrink-ratchet.mts"),
+        'export function parseRatchetArgs(args) { if (args.includes("--no-merge-base")) throw new Error("Unknown argument"); return { base: args[1] }; }\n',
       );
-    const result = run(candidate);
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout.trim()).toBe(
-      "check:repository-checks --base refs/remotes/origin/ci-check-base --no-merge-base",
-    );
-    for (const rejected of [run(base), run(candidate, "HEAD"), run(candidate, "missing")]) {
-      expect(rejected.status, rejected.stderr).toBe(1);
-      expect(rejected.stdout).toBe("");
+    } else {
+      fs.symlinkSync(path.resolve("scripts/lib"), lib, "dir");
     }
+    const result = runWorkflowShellScript(
+      `set -euo pipefail
+source '${path.resolve("scripts/ci-collect-checks.sh")}'
+prepare_ratchet_base_args '${base}'
+printf '%s\\n' "\${ratchet_base_args[@]}"`,
+      { cwd: root, env: createNestedGitEnv() },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim().split("\n")).toEqual([
+      "--base",
+      base,
+      ...(historical ? [] : ["--no-merge-base"]),
+    ]);
   },
 );

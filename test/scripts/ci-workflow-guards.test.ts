@@ -6662,7 +6662,7 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
     { timeout: 55_000 },
     async ({ task, eventName }, { signal }) => {
       const base = "c".repeat(40);
-      const baseRef = "refs/remotes/origin/ci-check-base";
+      const baseRef = "refs/remotes/origin/ci-ratchet-base";
       const jobName = task === "bundled-protocol" ? "checks-fast-core" : "check-shard";
       const job = readCiWorkflow().jobs[jobName];
       const needsBase =
@@ -6705,7 +6705,7 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
       expect(report.code, report.output).toBe(0);
       expect(report.fetches).toHaveLength(2);
       const sourceFetch = report.fetches.find(({ cwd }) => cwd === report.workspace);
-      expect(sourceFetch?.args.includes(`+${base}:refs/remotes/origin/ci-check-base`)).toBe(
+      expect(sourceFetch?.args.includes(`+${base}:refs/remotes/origin/ci-ratchet-base`)).toBe(
         needsBase,
       );
       const consumers = report.commands.filter(({ tool }) => tool === "node" || tool === "pnpm");
@@ -9815,18 +9815,22 @@ describe("frozen CI compatibility contracts", () => {
 
 describe("workflow file size", () => {
   const GITHUB_WORKFLOW_MAX_BYTES = 512_000;
+  const WORKFLOW_SOFT_LIMIT_BYTES = 480_000;
 
-  it("keeps every workflow file within GitHub's size limit", () => {
+  it("keeps every workflow file well below GitHub's size limit", () => {
     const oversized = readdirSync(".github/workflows")
       .filter((name) => /\.ya?ml$/u.test(name))
       .map((name) => `.github/workflows/${name}`)
       .map((file) => ({ file, bytes: statSync(file).size }))
-      .filter(({ bytes }) => bytes > GITHUB_WORKFLOW_MAX_BYTES)
+      .filter(({ bytes }) => bytes > WORKFLOW_SOFT_LIMIT_BYTES)
       .map(({ file, bytes }) => `${file}: ${bytes} bytes`);
 
     expect(
       oversized,
-      `GitHub cannot run workflows larger than ${GITHUB_WORKFLOW_MAX_BYTES} bytes.`,
+      `Workflow files must stay at or below ${WORKFLOW_SOFT_LIMIT_BYTES} bytes. GitHub's hard limit is ` +
+        `${GITHUB_WORKFLOW_MAX_BYTES} bytes (500 KiB); above it, GitHub creates a run named after the ` +
+        `file that fails immediately with no jobs, so all PR and main CI silently stops. Shrink the file ` +
+        `(for example, YAML anchors/aliases for byte-identical expressions) before raising this limit.`,
     ).toEqual([]);
   });
 });

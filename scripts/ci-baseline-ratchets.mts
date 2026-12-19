@@ -2,21 +2,30 @@ import { constants } from "node:os";
 import { performance } from "node:perf_hooks";
 import { createInterface } from "node:readline";
 import type { Readable } from "node:stream";
-import { parseCheckArgs } from "./lib/check-sources.mts";
 import { printTimingSummary } from "./lib/check-timing-summary.mts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { runManagedCommand } from "./lib/managed-child-process.mts";
+import { parseRatchetArgs } from "./lib/shrink-ratchet.mts";
 
 export async function main(argv = process.argv.slice(2)) {
-  const scope = parseCheckArgs(argv).staged ? ["--staged"] : [];
+  if (parseRatchetArgs(argv).prune) {
+    throw new Error("CI baseline ratchets cannot prune baselines.");
+  }
   const largeChecks = [
-    { name: "database-workers", args: ["check:database-workers", ...scope] },
-    { name: "sql-portability", args: ["check:sql-portability", ...scope] },
+    { name: "database-worker", args: ["check:database-worker-ratchet", ...argv] },
+    { name: "database-dialect", args: ["check:database-dialect-ratchet", ...argv] },
     { name: "plugin-sdk-surface", args: ["plugin-sdk:surface:check"] },
   ];
   const checks = [
-    { name: "lint-disables", args: ["check:lint-disables", ...scope] },
+    { name: "env-var-count", args: ["check:env-var-count", ...argv] },
+    { name: "updater-size", args: ["check:updater-size", ...argv] },
+    { name: "lint-disables", args: ["check:lint-disables"] },
+    { name: "assertion-safety", args: ["check:assertion-safety", ...argv] },
+    { name: "session-identity", args: ["check:session-identity-ratchet", ...argv] },
+    { name: "provider-branching", args: ["check:provider-branching-ratchet", ...argv] },
     { name: "runtime-process-lifecycle", args: ["check:runtime-process-lifecycle", ...argv] },
+    { name: "timeout-race", args: ["check:test-timeout-race-ratchet", ...argv] },
+    { name: "mock-exports", args: ["check:test-mock-exports", ...argv] },
     { name: "config-docs", args: ["config:docs:check"] },
     { name: "plugin-inventory", args: ["plugins:inventory:check"] },
     { name: "plugin-sdk-exports", args: ["plugin-sdk:check-exports"] },
@@ -74,7 +83,7 @@ export async function main(argv = process.argv.slice(2)) {
     }
   };
   await Promise.all([worker(largeChecks), worker()]);
-  printTimingSummary("repository-checks", timings);
+  printTimingSummary("baseline-ratchets", timings);
   return stopped ?? (timings.some((result) => result.status !== 0) ? 1 : 0);
 }
 
