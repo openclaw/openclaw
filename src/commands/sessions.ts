@@ -4,6 +4,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import pLimit from "p-limit";
+import { isUnknownModelProviderError } from "../../packages/gateway-protocol/src/gateway-error-details.js";
 import type {
   ModelChoice,
   ModelRuntimeChoice,
@@ -370,11 +371,13 @@ export async function sessionsCommand(
                 ),
               ),
             }))
-            .catch(() => {
+            .catch((error: unknown) => {
               if (signal?.aborted) {
                 return undefined;
               }
-              warnCatalogUnavailable();
+              if (!isUnknownModelProviderError(error)) {
+                warnCatalogUnavailable();
+              }
               return readSavedCatalog();
             })
         : readSavedCatalog();

@@ -6,6 +6,7 @@ import {
   ErrorCodes,
   type ErrorShape,
   errorShape,
+  GatewayErrorDetailCodes,
   validateModelsListParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { gatewayStartupUnavailableDetails } from "../../../packages/gateway-protocol/src/startup-unavailable.js";
@@ -239,7 +240,9 @@ export const modelsHandlers: GatewayRequestHandlers = {
     (error, { req, respond }) => {
       let failure: ErrorShape;
       if (error instanceof UnknownModelCatalogProviderError) {
-        failure = errorShape(ErrorCodes.INVALID_REQUEST, error.message);
+        failure = errorShape(ErrorCodes.INVALID_REQUEST, error.message, {
+          details: { code: GatewayErrorDetailCodes.UNKNOWN_MODEL_PROVIDER },
+        });
       } else if (error instanceof SessionMutationAuthorizationChangedError) {
         failure = error.error;
       } else if (isPreparedModelRuntimeMissingOwnerError(error)) {

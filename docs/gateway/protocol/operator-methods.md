@@ -210,9 +210,9 @@ catalog consumers, retaining cancellation and any explicit request deadline.
   retains compatible rows and reports its `providerOutcomes`; successful empty
   acquisition remains empty.
 - `provider: "<id>"` filters the published result through the captured provider
-  aliases. Unknown provider IDs return `INVALID_REQUEST` with the rejected ID.
-  Omit the filter or run `openclaw models list --all` to list models and their
-  provider IDs.
+  aliases. Unknown provider IDs return `INVALID_REQUEST` with the rejected ID and
+  `error.details.code` set to `UNKNOWN_MODEL_PROVIDER`. Omit the filter or run
+  `openclaw models list --all` to list models and their provider IDs.
 - Rows include `contextWindow` (the model's maximum) and the effective
   `contextTokens` budget when those values are known, so pickers can show the
   active budget without session metadata.

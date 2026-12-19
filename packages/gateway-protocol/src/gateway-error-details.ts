@@ -39,6 +39,7 @@ export const GatewayErrorDetailCodes = {
   SESSION_COMPANION_BUSY: "SESSION_COMPANION_BUSY",
   PROJECT_CLONE_FAILED: "PROJECT_CLONE_FAILED",
   UNKNOWN_AGENT_ID: "UNKNOWN_AGENT_ID",
+  UNKNOWN_MODEL_PROVIDER: "UNKNOWN_MODEL_PROVIDER",
   WIZARD_NOT_FOUND: WIZARD_NOT_FOUND_ERROR_CODE,
   SETUP_ADMISSION_BUSY: SETUP_ADMISSION_BUSY_ERROR_CODE,
   GITHUB_PUBLICATION_SELECTION_REJECTED,
@@ -129,7 +130,8 @@ export type GatewayErrorDetails =
   | TemplateReviewRequiredErrorDetails
   | PendingInputNotRetiredErrorDetails
   | { code: typeof GatewayErrorDetailCodes.TASK_HISTORY_PREVIEW_CAPACITY }
-  | { code: typeof GatewayErrorDetailCodes.OPENCLAW_CONFIG_READONLY };
+  | { code: typeof GatewayErrorDetailCodes.OPENCLAW_CONFIG_READONLY }
+  | { code: typeof GatewayErrorDetailCodes.UNKNOWN_MODEL_PROVIDER };
 
 export function readTemplateReviewRequiredError(
   error: unknown,
@@ -170,4 +172,9 @@ export function readCronJobNotFoundError(error: unknown): CronJobNotFoundErrorDe
 export function isMcpAppViewExpiredError(error: unknown): boolean {
   const record = asProtocolRecord(error);
   return asProtocolRecord(record?.details)?.code === MCP_APP_VIEW_EXPIRED;
+}
+
+export function isUnknownModelProviderError(error: unknown): boolean {
+  const record = asProtocolRecord(error);
+  return asProtocolRecord(record?.details)?.code === GatewayErrorDetailCodes.UNKNOWN_MODEL_PROVIDER;
 }
