@@ -46,7 +46,16 @@ export abstract class ChatPaneSnapshotHydration extends ChatPaneReplyNavigation 
       const cached = mergeStoredChatSessionSnapshot(cache, state, target, storedSnapshot);
       if (!requests.acceptedHistory && cached) {
         applyChatCacheSnapshot(state, cached);
-        cacheChatSessionSnapshot(cache, state, target, { ...cached, messages: state.chatMessages });
+        // Reuse the stored wrapper when reconciliation kept every saved row; a fresh
+        // wrapper would defeat the snapshot store's identity check and schedule a save.
+        cacheChatSessionSnapshot(
+          cache,
+          state,
+          target,
+          state.chatMessages === cached.messages
+            ? cached
+            : { ...cached, messages: state.chatMessages },
+        );
         this.syncSessionReactions();
         if (cached.progressCard !== undefined) {
           const progressTarget = this.resolveChatReadTarget();
