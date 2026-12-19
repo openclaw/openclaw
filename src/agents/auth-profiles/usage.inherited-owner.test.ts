@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resetFileLockStateForTest } from "../../plugin-sdk/file-lock.js";
@@ -20,9 +20,11 @@ import { captureEnv, setTestEnvValue } from "../../test-utils/env.js";
 import { createOAuthRefreshCredential } from "./credential-fixtures.test-support.js";
 import { resolveAuthProfileOrder } from "./order.js";
 import { loadPersistedAuthProfileStore } from "./persisted.js";
+import { personalSignInChanges } from "./personal-store.js";
 import { markAuthProfileSuccess, removeAuthProfilesAcrossOwnerStores } from "./profiles.js";
 import {
   clearRuntimeAuthProfileStoreSnapshots,
+  getRuntimeAuthProfileStoreMetadataRevision,
   replaceRuntimeAuthProfileStoreSnapshots,
   setRuntimeAuthProfileStoreSnapshot,
 } from "./runtime-snapshots.js";
@@ -34,8 +36,12 @@ import {
   withEnvOnlyAuthProfileStore,
 } from "./store.js";
 import type { AuthProfileStore } from "./types.js";
-import { isProfileInCooldown } from "./usage-state.js";
-import { markAuthProfileBlockedUntil, markAuthProfileFailure } from "./usage.js";
+import { getStoredRateLimitReset, isProfileInCooldown } from "./usage-state.js";
+import {
+  markAuthProfileBlockedUntil,
+  markAuthProfileFailure,
+  prepareAuthProfileModelProbe,
+} from "./usage.js";
 
 const PRIMARY_ID = "openai:primary";
 const BACKUP_ID = "openai:backup";
@@ -188,6 +194,137 @@ describe("inherited auth-profile usage persistence", () => {
     },
   );
 
+  it("settles only the checked model's cooldown in the inherited credential owner", async () => {
+    const until = Date.now() + 3_600_000;
+    const history = {
+      errorCount: 2,
+      failureCounts: { timeout: 2 },
+      lastRateLimitAt: until - 3_600_000,
+      blockedUntil: until,
+      blockedModel: "other",
+      blockedScope: "model" as const,
+      blockedReason: "subscription_limit" as const,
+    };
+    const cooldown = {
+      cooldownModel: "checked",
+      cooldownReason: "rate_limit" as const,
+      cooldownUntil: until,
+      rateLimitReset: { model: "checked", at: until },
+    };
+    const usageStats = { [PRIMARY_ID]: { ...cooldown, ...history }, [BACKUP_ID]: cooldown };
+    const token = {
+      type: "token",
+      provider: "openai",
+      tokenRef: { source: "env", provider: "default", id: "FIXTURE_TOKEN" },
+    } as const;
+    const store = createMainStore();
+    store.profiles[PRIMARY_ID] = token;
+    writeMainStore({ ...store, usageStats });
+    const runtime = ensureAuthProfileStore(childAgentDir);
+    runtime.profiles[PRIMARY_ID] = { ...token, token: "synthetic-resolved-value" };
+    const probe = prepareAuthProfileModelProbe({
+      store: runtime,
+      agentDir: childAgentDir,
+      profileId: PRIMARY_ID,
+      modelId: "checked",
+    });
+    assert("settle" in probe, "expected the selected model cooldown to be recoverable");
+    expect(probe.authStore.usageStats?.[PRIMARY_ID]).toEqual(history);
+    expect(loadPersistedAuthProfileStore(mainAgentDir)?.usageStats).toEqual(usageStats);
+    const replaced = { ...token, tokenRef: { ...token.tokenRef, id: "REPLACEMENT_TOKEN" } };
+    writeMainStore({
+      ...store,
+      profiles: { ...store.profiles, [PRIMARY_ID]: replaced },
+      usageStats,
+    });
+    await expect(probe.settle()).rejects.toThrow("changed during the check");
+    expect(loadPersistedAuthProfileStore(mainAgentDir)?.usageStats).toEqual(usageStats);
+    writeMainStore({ ...store, usageStats });
+    await probe.settle();
+    expect(loadPersistedAuthProfileStore(mainAgentDir)?.profiles[PRIMARY_ID]).toEqual(token);
+    expect(loadPersistedAuthProfileStore(mainAgentDir)?.usageStats).toEqual({
+      [PRIMARY_ID]: history,
+      [BACKUP_ID]: cooldown,
+    });
+    expect(loadPersistedAuthProfileStore(childAgentDir)?.usageStats?.[PRIMARY_ID]).toBeUndefined();
+  });
+
+  it("retains shared provider floors after an owner reload without cooling sibling models", async () => {
+    const profileId = "anthropic:limited";
+    const modelId = "checked";
+    writeMainStore({
+      version: 1,
+      profiles: { [profileId]: { type: "token", provider: "anthropic", token: "fixture-token" } },
+    });
+    const store = ensureAuthProfileStore(childAgentDir);
+    const target = { store, profileId, modelId, agentDir: childAgentDir };
+    let until = 0;
+    for (const [message, retryAfterMs, shared] of [
+      ["429 Too many requests", 60_000, false],
+      ["429 Workspace request limit exceeded", 0, false],
+      ["429 Workspace request limit exceeded", 30_000, true],
+      ["429 Provider-wide rate limit exceeded", 120_000, true],
+      ["429 Too many requests", 180_000, true],
+    ] as const) {
+      await markAuthProfileFailure({ ...target, reason: "rate_limit", message, retryAfterMs });
+      const reloaded = loadPersistedAuthProfileStore(mainAgentDir)!;
+      const stats = reloaded.usageStats![profileId]!;
+      until = Math.max(until, stats.lastRateLimitAt! + retryAfterMs);
+      expect(stats.cooldownUntil).toBe(until);
+      expect(getStoredRateLimitReset(reloaded, [profileId], modelId).rateLimitResetAt).toBe(until);
+      expect(isProfileInCooldown(reloaded, profileId, undefined, modelId)).toBe(true);
+      expect(isProfileInCooldown(reloaded, profileId, undefined, "sibling")).toBe(false);
+      const probe = prepareAuthProfileModelProbe({ ...target, store: reloaded });
+      expect(isProfileInCooldown(probe.authStore, profileId, undefined, modelId)).toBe(shared);
+      expect("settle" in probe).toBe(!shared);
+    }
+  });
+
+  it.each(["rate_limit", "timeout", "model_not_found"] as const)(
+    "respects a sibling shared reset after %s and an owner reload",
+    async (reason) => {
+      const profileId = "anthropic:limited";
+      writeMainStore({
+        version: 1,
+        profiles: { [profileId]: { type: "token", provider: "anthropic", token: "fixture-token" } },
+      });
+      const target = {
+        store: ensureAuthProfileStore(childAgentDir),
+        profileId,
+        agentDir: childAgentDir,
+      };
+      const record = (modelId: string, message: string, retryAfterMs: number) =>
+        markAuthProfileFailure({ ...target, modelId, reason: "rate_limit", message, retryAfterMs });
+      const check = () => {
+        const store = loadPersistedAuthProfileStore(mainAgentDir)!;
+        expect(isProfileInCooldown(store, profileId, undefined, "healthy")).toBe(false);
+        expect(isProfileInCooldown(store, profileId, undefined, "checked")).toBe(true);
+        return prepareAuthProfileModelProbe({ ...target, store, modelId: "checked" });
+      };
+      await record("limited", "429 Workspace request limit exceeded", 60_000);
+      const sharedUntil =
+        loadPersistedAuthProfileStore(mainAgentDir)!.usageStats![profileId]!.cooldownUntil!;
+      if (reason !== "rate_limit") {
+        await markAuthProfileFailure({ ...target, modelId: "limited", reason });
+        expect(loadPersistedAuthProfileStore(mainAgentDir)?.usageStats?.[profileId]).toMatchObject({
+          cooldownReason: reason,
+          rateLimitReset: { at: sharedUntil },
+        });
+      }
+      await record("checked", "429 Too many requests", 10_000);
+      expect(isProfileInCooldown(check().authStore, profileId, undefined, "checked")).toBe(true);
+      await record("checked", "429 Too many requests", 180_000);
+      await record("limited", "429 Too many requests", 120_000);
+      const blocked = check();
+      expect("settle" in blocked).toBe(false);
+      vi.spyOn(Date, "now").mockReturnValue(sharedUntil);
+      const allowed = check();
+      expect(isProfileInCooldown(allowed.authStore, profileId, undefined, "limited")).toBe(true);
+      expect("settle" in allowed).toBe(true);
+      expect(isProfileInCooldown(allowed.authStore, profileId, undefined, "checked")).toBe(false);
+    },
+  );
+
   it("keeps selected personal health in its owner without publishing credentials or selection", async () => {
     writeMainStore();
     const owner = ensureProfileForEmail("alice@example.test");
@@ -197,9 +334,33 @@ describe("inherited auth-profile usage persistence", () => {
     expect(turnStore.profiles[aliceId]?.provider).toBe("anthropic");
     expect(turnStore.profiles[bobId]).toBeUndefined();
 
-    await fail(turnStore, aliceId, "timeout");
-    expect(readUserModelAuthProfile(aliceId)?.usageStats?.cooldownUntil).toBeTypeOf("number");
-    await succeed(turnStore, aliceId, "anthropic");
+    const concurrent = ensureAuthProfileStore(childAgentDir, { profileId: aliceId });
+    const changes = vi.fn();
+    const stop = personalSignInChanges.subscribe(changes);
+    try {
+      const reject = () =>
+        markAuthProfileFailure({
+          store: turnStore,
+          profileId: aliceId,
+          reason: "auth_permanent",
+          agentDir: childAgentDir,
+        });
+      await reject();
+      expect(readUserModelAuthProfile(aliceId)?.usageStats?.signInRejected).toBe(true);
+      expect(changes).toHaveBeenCalledOnce();
+      await succeed(concurrent, aliceId, "anthropic");
+      expect(changes).toHaveBeenCalledTimes(2);
+      await reject();
+      expect(changes).toHaveBeenCalledTimes(3);
+      await succeed(turnStore, aliceId, "anthropic");
+      changes.mockClear();
+      await fail(turnStore, aliceId, "timeout");
+      expect(readUserModelAuthProfile(aliceId)?.usageStats?.cooldownUntil).toBeTypeOf("number");
+      await succeed(turnStore, aliceId, "anthropic");
+      expect(changes).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
     expect(readUserModelAuthProfile(aliceId)?.usageStats).toMatchObject({
       errorCount: 0,
       lastUsed: expect.any(Number),
@@ -250,7 +411,6 @@ describe("inherited auth-profile usage persistence", () => {
       lastGood: { ...shared.lastGood, xai: missingId },
       usageStats: { ...shared.usageStats, [missingId]: { lastUsed: 2 } },
     };
-    // Seed the canonical DB as an older writer would, bypassing this version's filters.
     writePersistedAuthProfileStoreRaw({ version: 1, profiles: contaminated.profiles });
     writePersistedAuthProfileStateRaw({
       version: 1,
@@ -326,6 +486,86 @@ describe("inherited auth-profile usage persistence", () => {
     );
     expect(loadPersistedAuthProfileStore(mainAgentDir)?.profiles[PRIMARY_ID]).toBeDefined();
     expect(readUserModelAuthProfile(personalId)?.credential).toBeDefined();
+  });
+
+  it.each(["first", "second"])(
+    "keeps sibling waits when a quota block replaces the %s model hold",
+    async (modelId) => {
+      const now = Date.now();
+      const sibling = modelId === "first" ? "second" : "first";
+      const siblingUntil = now + (sibling === "first" ? 120_000 : 60_000);
+      const store = createMainStore();
+      store.usageStats = {
+        [PRIMARY_ID]: {
+          cooldownModel: "first",
+          cooldownReason: "rate_limit",
+          cooldownUntil: now + 120_000,
+          rateLimitReset: { at: now + 120_000, model: "first" },
+          otherModelCooldowns: [{ model: "second", at: now + 60_000, reason: "timeout" }],
+        },
+      };
+      writeMainStore(store);
+      const target = {
+        store: ensureAuthProfileStore(childAgentDir),
+        profileId: PRIMARY_ID,
+        agentDir: childAgentDir,
+      };
+      await markAuthProfileBlockedUntil({
+        ...target,
+        blockedUntil: now + 30_000,
+        source: "codex_rate_limits",
+        modelId,
+      });
+      const read = () => loadPersistedAuthProfileStore(mainAgentDir)!;
+      const saved = read();
+      expect(isProfileInCooldown(saved, PRIMARY_ID, now, modelId)).toBe(true);
+      expect(isProfileInCooldown(saved, PRIMARY_ID, now + 30_000, modelId)).toBe(false);
+      expect(isProfileInCooldown(saved, PRIMARY_ID, siblingUntil - 1, sibling)).toBe(true);
+      expect(isProfileInCooldown(saved, PRIMARY_ID, siblingUntil, sibling)).toBe(false);
+      expect(isProfileInCooldown(saved, PRIMARY_ID, now, "healthy")).toBe(false);
+      await markAuthProfileSuccess({ ...target, provider: "openai", modelId: "healthy" });
+      const recovered = read();
+      expect(isProfileInCooldown(recovered, PRIMARY_ID, now, modelId)).toBe(true);
+      expect(isProfileInCooldown(recovered, PRIMARY_ID, now, sibling)).toBe(true);
+    },
+  );
+
+  it("keeps a saved rejection when a quota block replaces the cooldown", async () => {
+    const store = createMainStore();
+    store.usageStats = {
+      [PRIMARY_ID]: { cooldownReason: "auth_permanent", cooldownUntil: Date.now() + 60_000 },
+    };
+    writeMainStore(store);
+    const read = () => loadPersistedAuthProfileStore(mainAgentDir)?.usageStats?.[PRIMARY_ID];
+    const target = ensureAuthProfileStore(childAgentDir);
+    const blockedUntil = Date.now() + 120_000;
+    await markAuthProfileBlockedUntil({
+      store: target,
+      profileId: PRIMARY_ID,
+      blockedUntil,
+      source: "codex_rate_limits",
+      agentDir: childAgentDir,
+      modelId: "limited",
+    });
+    expect(read()?.cooldownReason).toBeUndefined();
+    expect(read()).toMatchObject({ blockedUntil, signInRejected: true });
+    const revision = () => getRuntimeAuthProfileStoreMetadataRevision(mainAgentDir);
+    const rejected = revision();
+    const useOtherModel = () =>
+      markAuthProfileSuccess({
+        store: target,
+        profileId: PRIMARY_ID,
+        provider: "openai",
+        agentDir: childAgentDir,
+        modelId: "available",
+      });
+    await useOtherModel();
+    expect(read()?.signInRejected).toBeUndefined();
+    expect(read()?.blockedUntil).toBe(blockedUntil);
+    const recovered = revision();
+    expect(recovered).toBeGreaterThan(rejected);
+    await useOtherModel();
+    expect(revision()).toBe(recovered);
   });
 
   it("keeps an inherited primary blocked for the next child run", async () => {
@@ -423,6 +663,7 @@ describe("inherited auth-profile usage persistence", () => {
     expect(persistedMain?.lastGood?.openai).toBe(BACKUP_ID);
     expect(persistedMain?.usageStats?.[PRIMARY_ID]).toMatchObject({
       lastUsed,
+      lastInheritedUse: expect.any(Number),
       errorCount: 0,
     });
     for (const field of [

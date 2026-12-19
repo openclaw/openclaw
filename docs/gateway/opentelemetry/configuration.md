@@ -6,6 +6,7 @@ read_when:
   - You are wiring traces, metrics, or logs into Grafana, Datadog, Honeycomb, New Relic, Tempo, or another OTLP backend
   - You need the endpoint, protocol, header, prefix, or exporter fields for `diagnostics.otel`
   - You are setting sampling, flush intervals, or the `OTEL_*` environment fallbacks
+  - You want one trace from a Control UI click to the Gateway work it started
 ---
 
 ## Signals exported
@@ -58,6 +59,7 @@ paths.
       sampleRate: 0.2, // root-span sampler, 0.0..1.0
       flushIntervalMs: 60000, // metric export interval (min 1000ms)
       captureContent: false, // raw model/tool content + session identity (gen_ai.conversation.id, openclaw.session.id) on spans
+      controlUi: false, // trace the Control UI in the browser: clicks, requests, JS errors, web vitals
     },
   },
 }
@@ -102,6 +104,19 @@ propagator through the public OpenTelemetry APIs, and removes registrations it
 installed when the service stops. Stop the service before replacing these globals
 with another host SDK; replacing them while it is running is best effort.
 
+### Migrate from Jaeger propagation
+
+If you set `OTEL_PROPAGATORS=jaeger`, coordinate the change with the services
+that send and receive your requests. A W3C-only receiver cannot read the
+Jaeger `uber-trace-id` or `uberctx-*` headers. A partial switch can break trace
+continuity and drop baggage.
+
+For a staged migration, set `OTEL_PROPAGATORS=jaeger,tracecontext,baggage` on
+the services that need to handle both formats. Check that a request keeps the
+same trace ID and expected baggage across each hop. Once every peer understands
+the W3C headers, switch to `tracecontext,baggage`. If a preload owns
+propagation, change its configuration instead.
+
 ## Sampling and flushing
 
 - **Traces:** `diagnostics.otel.sampleRate` sets a `TraceIdRatioBasedSampler`
@@ -109,6 +124,11 @@ with another host SDK; replacing them while it is running is best effort.
   OpenTelemetry SDK default (always-on).
 - **Metrics:** `diagnostics.otel.flushIntervalMs` (clamped to a minimum of
   `1000`); unset uses the SDK's periodic-export default.
+- **Shutdown:** when the Gateway stops, a hot reload replaces the exporter, or
+  a one-shot run ends, the plugin flushes buffered signals and waits at most 3
+  seconds for the collector. A collector that is down or slow can't hold
+  shutdown longer than that; the plugin logs a warning that unsent telemetry
+  may be lost and lets shutdown continue.
 - **Logs:** OTLP logs respect `logging.level` (file log level) and use the
   diagnostic log-record redaction path, not console formatting. High-volume
   installs should prefer OTLP collector sampling/filtering over local
@@ -132,3 +152,88 @@ with another host SDK; replacing them while it is running is best effort.
   accounting span for aggregate cost, context, and channel dashboards, and
   stays on the same diagnostic trace when the emitting runtime has trusted
   trace context.
+
+## Trace the Control UI
+
+Set `diagnostics.otel.controlUi: true` to follow a Control UI click through the
+Gateway. One trace then holds the click, the browser's Gateway requests, and
+the Gateway spans for those requests (`openclaw.gateway.rpc.*` and everything
+nested under them). Same-origin fetches (attachments, avatars, assets) are
+exported as their own traces.
+
+```json5
+{
+  diagnostics: {
+    otel: {
+      enabled: true,
+      endpoint: "http://otel-collector:4318",
+      traces: true,
+      logs: true, // needed for browser errors, web vitals and session events
+      sampleRate: 0.25,
+      controlUi: true,
+    },
+  },
+}
+```
+
+- **Off by default.** While the option is off, the Control UI never downloads
+  the browser telemetry code and sends no `traceparent` on its requests.
+- **Who is traced.** Only Control UI clients with `operator.write` load the
+  browser telemetry, because submitting records to your collector is a write.
+  Tracing covers the Gateway that served the page. It stops when the Control UI
+  switches to another Gateway or credentials, loses `operator.write` on
+  reconnect, or when the Gateway turns the option off, and resumes after a page
+  reload. With a preloaded OpenTelemetry SDK (`OPENCLAW_OTEL_PRELOADED=1`) or
+  `OTEL_SDK_DISABLED=true` the Gateway owns no exporter for browser records, so
+  the Control UI stops tracing at its first refused export.
+- **How it works.** The Control UI loads [Grafana Faro](https://grafana.com/oss/faro/)
+  after it connects. A click, Enter key or form submit becomes a `ui.click`,
+  `ui.keydown` or `ui.submit` span when it starts at least one Gateway request
+  within 250 ms. Each request becomes a `gateway.rpc <method>` client span whose
+  W3C `traceparent` rides on the WebSocket request frame, so the Gateway's
+  request spans join the same trace.
+- **Browser spans.**
+  - `ui.click`, `ui.keydown`, `ui.submit`: the interaction. It ends when its
+    last request ends. In Chromium, main-thread long tasks (over 50 ms) that
+    run before that or within 250 ms after it extend the span to their end, and
+    the span carries `ui.longtask.count`, `ui.longtask.total_ms` and
+    `ui.longtask.max_ms`.
+  - `gateway.rpc <method>`: one Gateway request. Failures and timeouts have
+    error status and `rpc.error_code`. Requests the Control UI cancels itself,
+    such as a superseded history load, have `rpc.outcome=aborted` and no error
+    status.
+  - `ui.chat.reply`: the wait after sending a chat message, in the same trace
+    as the send. It ends when the reply starts to stream, or when the run ends
+    first, and records `ui.chat.outcome` (`first_output`, `final`, `error`,
+    `aborted`, or `timeout` after 120 s). An `accepted` event marks when the
+    Gateway accepted the message.
+  - `ui.gateway.connect`: one trace per reconnect, from losing the Gateway
+    connection to connected again, with `ui.gateway.reconnect`,
+    `ui.gateway.retries` (scheduled reconnect attempts) and the last
+    `ui.gateway.error_code`.
+- **One exporter.** The browser sends its spans and records to the Gateway over
+  the authenticated WebSocket (method `diagnostics.otel.controlUi.export`). The
+  Gateway exports them through the same OTLP endpoint, headers and batching as
+  its own telemetry, under the service name `<serviceName>-control-ui`. No
+  collector endpoint is exposed to browsers.
+- **Sampling.** The browser samples whole Faro sessions at
+  `diagnostics.otel.sampleRate`. Requests from an unsampled session carry no
+  trace context, and the Gateway samples them as before. A changed rate applies
+  to new browser sessions. Without `sampleRate`, every browser session is
+  sampled. A sampler that starts no traces (`sampleRate: 0`, or
+  `OTEL_TRACES_SAMPLER` `always_off` or `parentbased_always_off`) keeps Control
+  UI tracing off.
+- **Logs.** With `diagnostics.otel.logs` enabled, browser JS errors, web vitals
+  and session or view events become OTLP log records with
+  `openclaw.source=control-ui`, under the Gateway's service name. They use the
+  OTLP log exporter (`logsExporter` `otlp` or `both`); stdout JSONL carries
+  Gateway logs only. A record raised while a click span is open carries that
+  span's trace ID. Error messages are exported only with
+  `diagnostics.otel.captureContent`; see
+  [privacy](/gateway/opentelemetry/privacy-and-trace-context#control-ui-browser-telemetry).
+- **Limits.** Each batch accepts at most 512 spans and 200 log items.
+  A Gateway request that starts inside a click's window is attributed to that
+  click, even when a push event triggered it.
+
+The JS Self-Profiling API (function-level samples for slow interactions) is not
+collected.

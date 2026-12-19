@@ -1,12 +1,13 @@
+import type { Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { pathEntryExists } from "./path-existence.js";
 import {
   relocateRuntimeLauncher,
+  resolveLauncherShellFile,
   resolveRuntimeLauncherTargets,
 } from "./update-runtime-relocation.js";
 
-// `prepareNativePackageStage` creates `.<package>-update-native-XXXXXX` beside the live project.
 const UPDATE_STAGE_DIRECTORY = /^\.[^/\\]+-update-native-[A-Za-z0-9]{6}$/u;
 const CMD_SHIM_TARGET = /^# cmd-shim-target=(.+)$/mu;
 
@@ -25,20 +26,18 @@ function findStageDirectory(target: string): string | undefined {
   }
 }
 
-/**
- * Repair a published pnpm launcher that still executes a removed update stage.
- * Earlier updaters published launchers from the stage without relocating pnpm 12.15+
- * quoted targets, so the CLI fails once activation moves the stage away. Only a launcher
- * that is provably this installation's is touched: its `cmd-shim-target` comment names
- * `root`'s entry, and its stage sits beside that live project. Ownership and relocation
- * use the same bytes, and the rename is skipped if the launcher changed meanwhile.
- */
-async function repairStagedRuntimeLauncher(
+type StaleLauncher = {
+  stat: Stats;
+  content: string;
+  stage: string;
+  projectRoot: string;
+};
+
+async function inspectStagedRuntimeLauncher(
   file: string,
   root: string,
   entryName = "openclaw.mjs",
-): Promise<StagedLauncherRepair> {
-  // pnpm writes regular files; reading a FIFO or device on PATH would block Doctor.
+): Promise<{ outcome: "current" | "not-ours" } | { outcome: "stale"; launcher: StaleLauncher }> {
   const stat = await fs.lstat(file).catch(() => undefined);
   if (!stat?.isFile()) {
     return { outcome: "not-ours" };
@@ -72,21 +71,34 @@ async function repairStagedRuntimeLauncher(
   if (path.dirname(projectRoot) !== (await fs.realpath(path.dirname(stage)))) {
     return { outcome: "not-ours" };
   }
-  // Relocate the analyzed content in a private directory beside the launcher, verify it,
-  // then replace the launcher in one rename. The exclusive directory keeps another account
-  // from planting a link where the repair writes.
+  return { outcome: "stale", launcher: { stat, content, stage, projectRoot } };
+}
+
+async function repairStagedRuntimeLauncher(
+  file: string,
+  root: string,
+  entryName = "openclaw.mjs",
+): Promise<StagedLauncherRepair> {
+  const inspection = await inspectStagedRuntimeLauncher(file, root, entryName);
+  if (inspection.outcome !== "stale") {
+    return inspection;
+  }
+  const { stat, content, stage, projectRoot } = inspection.launcher;
+  const uid = process.getuid?.();
+  if (uid !== undefined && stat.uid !== uid) {
+    throw new Error(
+      `The launcher belongs to uid ${stat.uid}, not this account (uid ${uid}); it was left unchanged`,
+    );
+  }
   const staging = await fs.mkdtemp(path.join(path.dirname(file), ".openclaw-launcher-repair-"));
   const temporary = path.join(staging, path.basename(file));
   try {
     await fs.writeFile(temporary, content, { flag: "wx", mode: 0o600 });
-    // pnpm 12 resolves the shim's directory physically; relocate from that same base.
-    const physical = path.join(await fs.realpath(path.dirname(file)), path.basename(file));
-    await relocateRuntimeLauncher(temporary, physical, physical, [
+    const shellFile = await resolveLauncherShellFile(file, content);
+    await relocateRuntimeLauncher(temporary, shellFile, shellFile, [
       { sourceRoot: stage, destinationRoot: projectRoot },
     ]);
     const relocated = await fs.readFile(temporary, "utf8");
-    // A repair is complete only when nothing in the launcher (exec targets, NODE_PATH,
-    // comments) still names the stage, in any spelling.
     if (relocated.includes(path.basename(stage))) {
       throw new Error("The repaired launcher still names the removed update stage");
     }
@@ -97,8 +109,7 @@ async function repairStagedRuntimeLauncher(
     if (repaired.length === 0) {
       throw new Error("The repaired launcher names no executable target");
     }
-    await fs.chmod(temporary, stat.mode & 0o7777);
-    // A package manager may have replaced the shim since it was inspected; leave its write.
+    await fs.chmod(temporary, stat.mode & 0o777);
     if ((await fs.readFile(file, "utf8").catch(() => undefined)) !== content) {
       throw new Error("The launcher changed while it was being repaired; it was left as is");
     }
@@ -109,11 +120,6 @@ async function repairStagedRuntimeLauncher(
   return { outcome: "repaired", file, stage, projectRoot };
 }
 
-/**
- * Repair this installation's published pnpm launchers that still name a removed update
- * stage. Runs from the new package (Doctor and Gateway startup), so an update driven by
- * an older updater that left such a launcher heals without a user command.
- */
 export async function repairPublishedPnpmLaunchers(params: {
   root: string;
   env?: NodeJS.ProcessEnv;
@@ -140,11 +146,22 @@ export async function repairPublishedPnpmLaunchers(params: {
   return { repaired, failed };
 }
 
-/**
- * Published `openclaw` launchers a pnpm installation of `root` may own: its pnpm home
- * and bin directory, and every PATH entry, since `pnpm bin -g` can be configured outside
- * PNPM_HOME. Callers still require the exact recorded target before any write.
- */
+export async function hasPublishedPnpmLauncherRepairWork(params: {
+  root: string;
+  env?: NodeJS.ProcessEnv;
+}): Promise<boolean> {
+  const root = await fs.realpath(params.root).catch(() => undefined);
+  if (!root || process.platform === "win32") {
+    return false;
+  }
+  for (const file of new Set(listPnpmLauncherCandidates(params.root, params.env ?? process.env))) {
+    if ((await inspectStagedRuntimeLauncher(file, root)).outcome === "stale") {
+      return true;
+    }
+  }
+  return false;
+}
+
 function listPnpmLauncherCandidates(root: string, env: NodeJS.ProcessEnv): string[] {
   const directories = new Set<string>();
   const pnpmHome = env.PNPM_HOME?.trim();
@@ -152,7 +169,6 @@ function listPnpmLauncherCandidates(root: string, env: NodeJS.ProcessEnv): strin
     directories.add(path.join(pnpmHome, "bin"));
     directories.add(pnpmHome);
   }
-  // pnpm keeps its global project and store under PNPM_HOME, beside the bin directory.
   const marker = /[/\\](?:global|store)[/\\]v\d+[/\\]/u.exec(root);
   if (marker) {
     const home = root.slice(0, marker.index);

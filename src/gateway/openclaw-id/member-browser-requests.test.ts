@@ -4,14 +4,11 @@ import {
   formatIrohEndpointKey,
   type MailboxMessage,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { restoreMocksAndTimers } from "../../test-utils/mock-cleanup.js";
 import { applyMailboxMessage, createMailboxSink } from "./mailbox-reader.js";
 import { linkedClaw, memoryStore, nowSeconds, serviceFor } from "./openclaw-id.test-support.js";
 
-// The real mailbox dispatcher, serialized metadata owner and owner People projection; no network.
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.useRealTimers();
-});
+afterEach(restoreMocksAndTimers);
 
 async function setup() {
   const store = memoryStore();
@@ -36,7 +33,7 @@ async function setup() {
     email: "member@example.test",
   });
   const sink = {
-    ...createMailboxSink(claw.authority),
+    ...createMailboxSink(claw.authority, claw.clawId),
     submit: vi.fn((statement: unknown) => claw.authority.submit(statement, "mailbox")),
   };
   const mail = (id = "a".repeat(32)): MailboxMessage => ({
@@ -96,6 +93,7 @@ describe("member browser Inbox metadata", () => {
         },
       ]);
       expect(h.claw.authority.current()!.authority).toEqual(before);
+      expect(await service.resetImpact("local_operator")).toMatchObject({ pendingApprovals: 1 });
       expect(save).not.toHaveBeenCalled();
       expect(h.sink.submit).not.toHaveBeenCalled();
       expect(changed).toHaveBeenCalledOnce();
@@ -114,6 +112,7 @@ describe("member browser Inbox metadata", () => {
       cancel.payload.request_id = "a".repeat(32);
       expect(await h.deliver(cancel)).toMatchObject([{ ok: true }]);
       expect((await service.linkStatus()).browserRequests).toEqual([]);
+      expect(await service.resetImpact("local_operator")).toMatchObject({ pendingApprovals: 0 });
       expect(await h.deliver(message)).toMatchObject([{ ok: false, code: "replayed" }]);
       expect(h.claw.authority.current()!.authority).toEqual(before);
     } finally {

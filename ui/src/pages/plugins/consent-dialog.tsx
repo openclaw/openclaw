@@ -69,6 +69,7 @@ type PluginConsentDialogProps = {
 function renderPluginMetaRow(label: string, value: JSX.Element | string, warning = false) {
   return (
     <SettingsRow
+      info
       title={label}
       control={<span class={{ "plugins-consent__row--warning": warning }}> {value}</span>}
       stackedOnNarrow
@@ -117,7 +118,7 @@ function renderPluginDeclaredCapabilities(declared: PluginDeclaredSurface): JSX.
       description={t("pluginConsent.declaredDescription")}
       carapace
     >
-      {rows.length ? rows : <SettingsRow title={t("pluginConsent.declaredEmpty")} carapace />}
+      {rows.length ? rows : <SettingsRow info title={t("pluginConsent.declaredEmpty")} carapace />}
       {declared.hooks.length === 0
         ? renderPluginMetaRow(t("pluginConsent.hooks"), t("pluginConsent.runtimeHooks"))
         : undefined}
@@ -198,6 +199,7 @@ function renderPluginGrants(grants: PluginOperatorGrants, origin?: string): JSX.
       carapace
     >
       <SettingsRow
+        info
         title={t("pluginConsent.promptInjection")}
         description={t("pluginConsent.promptInjectionDescription")}
         control={
@@ -272,7 +274,6 @@ function pluginOriginLabel(origin: string | undefined, official?: boolean): stri
   return label ? t(label) : (origin ?? (official === false ? t("pluginConsent.community") : null));
 }
 
-/** The header names the source kind and package; this adds only a distinct spec and the pin. */
 function renderProvenance(source: PluginInspectSource | undefined) {
   const spec = source?.spec && source.spec !== source.packageName ? source.spec : undefined;
   if (!source || (!spec && !source.integrity)) {
@@ -335,7 +336,7 @@ function renderTrust(trust: PluginsInspectResult["trust"]) {
 
 export function renderPluginConsentDialog(props: PluginConsentDialogProps): JSX.Element {
   const consent = () => props.consent;
-  const inspection = () => props.inspection;
+  const inspection = createMemo(() => props.inspection);
   const receipt = createMemo(() => props.inspectionRead);
   const details = () => consent().details;
   const plugin = () => inspection()?.plugin;
@@ -344,7 +345,6 @@ export function renderPluginConsentDialog(props: PluginConsentDialogProps): JSX.
   const name = () => plugin()?.name ?? fallback().name;
   const version = () => plugin()?.version ?? fallback().version;
   const origin = () => pluginOriginLabel(plugin()?.origin, fallback().official);
-  // Origin, source and package once, under the name: "Global · ClawHub · calendar-plus".
   const meta = () => {
     const source = inspection()?.source;
     const parts = [
@@ -401,6 +401,7 @@ export function renderPluginConsentDialog(props: PluginConsentDialogProps): JSX.
   }
   return (
     <openclaw-modal-dialog
+      class="plugins-consent-modal"
       label={name()}
       style={{ "--openclaw-modal-width": "min(560px, calc(100vw - 32px))" }}
       onModal-cancel={() => props.onCancel()}

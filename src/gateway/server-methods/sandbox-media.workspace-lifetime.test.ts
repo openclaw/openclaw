@@ -7,6 +7,7 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import * as localWorkspace from "../../agents/sandbox/local-workspace.js";
+import * as workspaceFilesystem from "../../agents/workspace-filesystem.js";
 import { WorktreeRemovalContentionError } from "../../agents/worktrees/errors.js";
 import { ManagedWorktreeService } from "../../agents/worktrees/service.js";
 import { useManagedWorktreeTestRepository } from "../../agents/worktrees/service.test-support.js";
@@ -17,14 +18,14 @@ import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.j
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readLocalWorkspaceProjection } from "../../gateway/worker-environments/local-workspace-store.test-support.js";
 import { loadOrCreateProcessDeviceIdentityAsync } from "../../infra/device-identity-async.js";
-import * as fsSafe from "../../infra/fs-safe.js";
+import * as workerAuthority from "../../infra/worker-mutation-authority.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 
 const initializeRepository = useManagedWorktreeTestRepository();
 afterEach(() => vi.restoreAllMocks());
 
 it.for(["staged", "read-failed", "aborted", "retired"] as const)(
-  "settles managed attachment ownership after %s source I/O",
+  "settles managed attachment ownership after %s worker staging",
   async (outcome, { signal }) => {
     await withOpenClawTestState({ label: "staging-workspace-lifetime" }, async (state) => {
       await loadOrCreateProcessDeviceIdentityAsync();
@@ -67,19 +68,38 @@ it.for(["staged", "read-failed", "aborted", "retired"] as const)(
       const prepare = vi.spyOn(localWorkspace, "prepareLocalSandboxWorkspace");
       const controller = new AbortController();
       const failure = new Error("attachment source read failed");
-      const reading = createDeferred();
-      const releaseRead = createDeferred();
-      const open = fsSafe.openLocalFileSafely;
-      vi.spyOn(fsSafe, "openLocalFileSafely").mockImplementation(async (params) => {
-        if (params.filePath === source) {
-          reading.resolve();
-          await releaseRead.promise;
-          if (outcome === "read-failed") {
-            throw failure;
+      const staging = createDeferred();
+      const releaseStaging = createDeferred();
+      const run = workspaceFilesystem.runWorkspaceFilesystemOperation;
+      vi.spyOn(workspaceFilesystem, "runWorkspaceFilesystemOperation").mockImplementation(
+        async (operation, guard, nativeMode, abortSignal) => {
+          if (operation.kind === "stage-input" && operation.sourcePath === source) {
+            staging.resolve();
+            await releaseStaging.promise;
           }
-        }
-        return open(params);
-      });
+          return run(operation, guard, nativeMode, abortSignal);
+        },
+      );
+      const createAuthority = workerAuthority.createWorkerMutationAuthority;
+      const workerCancellation = vi.fn();
+      if (outcome === "aborted") {
+        vi.spyOn(workerAuthority, "createWorkerMutationAuthority").mockImplementation(
+          (assertCurrent, workerSignal) => {
+            const authority = createAuthority(assertCurrent, workerSignal);
+            if (workerSignal !== controller.signal) {
+              return authority;
+            }
+            return {
+              ...authority,
+              onNotification: () => {
+                workerCancellation();
+                controller.abort(failure);
+                return authority.onNotification();
+              },
+            };
+          },
+        );
+      }
       const pending = stageSandboxMedia({
         ctx,
         sessionCtx,
@@ -92,7 +112,11 @@ it.for(["staged", "read-failed", "aborted", "retired"] as const)(
       void pending.catch(() => {});
       try {
         await withinTest(
-          awaitGateBeforeSettlement(reading.promise, pending, "source read not reached"),
+          awaitGateBeforeSettlement(
+            staging.promise,
+            pending,
+            "attachment worker handoff not reached",
+          ),
           signal,
         );
         const owner = await prepare.mock.results[0]?.value;
@@ -104,12 +128,13 @@ it.for(["staged", "read-failed", "aborted", "retired"] as const)(
             removed: true,
           });
           await expect(fs.stat(worktree.path)).rejects.toMatchObject({ code: "ENOENT" });
-        } else if (outcome === "aborted") {
-          controller.abort(failure);
+        } else if (outcome === "read-failed") {
+          await fs.unlink(source);
         }
-        releaseRead.resolve();
+        releaseStaging.resolve();
         if (outcome === "aborted") {
           await expect(pending).rejects.toBe(failure);
+          expect(workerCancellation).toHaveBeenCalledOnce();
         } else if (outcome === "retired") {
           await expect(pending).rejects.toBeInstanceOf(WorktreeRemovalContentionError);
           expect(ctx.media?.[0]?.path).toBe(source);
@@ -131,10 +156,12 @@ it.for(["staged", "read-failed", "aborted", "retired"] as const)(
           ).rejects.toMatchObject({ code: "ENOENT" });
         }
         expect(() => owner!.assertCurrent()).toThrow(
-          outcome === "aborted" ? failure : "Local sandbox workspace authority changed",
+          outcome === "aborted"
+            ? failure
+            : "The local sandbox workspace was released. Start a new turn to retry.",
         );
       } finally {
-        releaseRead.resolve();
+        releaseStaging.resolve();
         await pending.catch(() => {});
       }
     });

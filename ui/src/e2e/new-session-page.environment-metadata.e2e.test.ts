@@ -61,6 +61,7 @@ suite.define(() => {
   it("offers paired devices to every model whose runtime explicitly supports them", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const gateway = await installMockGateway(page, {
+        operatorScopes: ["operator.admin", "operator.read", "operator.write"],
         agentModel: "anthropic/claude-sonnet-4-6",
         models: [
           runtimeModel("claude-sonnet-4-6", "Claude Sonnet 4.6", "anthropic", "openclaw", {
@@ -80,14 +81,24 @@ suite.define(() => {
                 ["build-mac", "Build Mac", 0, true],
                 ["restricted-mac", "Restricted Mac", 1, false],
               ] as const
-            ).map(([id, label, available, authorized]) =>
-              deviceEnvironment(`node:${id}`, label, {
-                workerSlots: { total: 2, available },
-                capabilities: [command],
-                invocableCommands: authorized ? [command] : [],
-                requiredNodeCommand: { command, state: authorized ? "invocable" : "unauthorized" },
-              }),
-            ),
+            )
+              .map(([id, label, available, authorized]) =>
+                deviceEnvironment(`node:${id}`, label, {
+                  workerSlots: { total: 2, available },
+                  capabilities: [command],
+                  invocableCommands: authorized ? [command] : [],
+                  requiredNodeCommand: {
+                    command,
+                    state: authorized ? "invocable" : "unauthorized",
+                  },
+                }),
+              )
+              .concat(
+                deviceEnvironment("node:ssh:Cedar", "Cedar", {
+                  sessionHost: false,
+                  capabilities: ["ssh", "system.run"],
+                }),
+              ),
             profiles: [],
           },
         },
@@ -105,7 +116,7 @@ suite.define(() => {
         await modelSelect.click();
         await selectChatModelOption(page, id);
         if (label) {
-          await pollText(modelSelect).toContain(label);
+          await pollText(modelSelect.locator(".chat-controls__inline-select-label")).toBe(label);
         }
         await whereTrigger.click();
       };
@@ -117,14 +128,16 @@ suite.define(() => {
       );
       expect(await restrictedDevice.isEnabled()).toBe(true);
       await captureDeviceRuntimeUiProof(suite, page, "01-embedded-device-capacity-gated.png");
-      await selectModel("openai/gpt-5.6-sol", "GPT-5.6 Sol");
+      await selectModel("openai/gpt-5.6-sol", "5.6 Sol");
       await pollEnabled(device).toBe(true);
       await pollDisabled(restrictedDevice).toBe(true);
+      const ssh = where.locator('[data-value="device:ssh:Cedar"]');
+      expect(await ssh.isEnabled()).toBe(true);
       await expect
         .poll(async () =>
           (await gateway.getRequests("environments.list")).map((request) => request.params),
         )
-        .toContainEqual({ runtimeId: "codex" });
+        .toContainEqual({ runtimeId: "codex", agentId: "main", includeProfiles: false });
       await expect
         .poll(() => tooltipTitleText(restrictedDevice))
         .toBe("Ask an admin to allow the required command on this device, or pick another device.");
@@ -133,12 +146,12 @@ suite.define(() => {
         page,
         "02-codex-zero-slot-enabled-denied-command-disabled.png",
       );
-      await selectModel("anthropic/claude-opus-4-6", "Claude Opus 4.6");
+      await selectModel("anthropic/claude-opus-4-6", "Opus 4.6");
       await pollDisabled(device).toBe(true);
       expect(await device.locator(".session-menu__description").count()).toBe(0);
       await expect
         .poll(() => tooltipTitleText(device))
-        .toBe("This runtime doesn’t support paired devices");
+        .toBe("This harness doesn’t support paired devices.");
       await captureDeviceRuntimeUiProof(suite, page, "03-cloud-only-device-disabled.png");
       await selectModel("anthropic/claude-sonnet-4-6");
       await pollDisabled(device).toBe(true);
@@ -150,6 +163,7 @@ suite.define(() => {
   it("renders authoritative device eligibility and exact live capacity", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const gateway = await installMockGateway(page, {
+        operatorScopes: ["operator.admin", "operator.read", "operator.write"],
         workspace: WORKSPACE,
         workspaceGit: true,
         methodResponses: {
@@ -173,6 +187,10 @@ suite.define(() => {
                 lastConnectedAtMs: 1_000,
                 lastDisconnectedAtMs: 4_000,
               }),
+              deviceEnvironment("node:ssh:Cedar", "Cedar", {
+                sessionHost: false,
+                capabilities: ["ssh"],
+              }),
               deviceEnvironment("node:disabled", "Hosting disabled", { sessionHost: false }),
               deviceEnvironment("node:outdated", "Outdated runner", {
                 workerSlots: { total: 1, available: 1 },
@@ -193,6 +211,9 @@ suite.define(() => {
       expect(await row("alpha-device").isEnabled()).toBe(true);
       const details = (id: string) =>
         row(id).locator("xpath=ancestor::openclaw-tooltip[1]").locator('[slot="content"]');
+      const ssh = row("ssh:Cedar");
+      expect(await ssh.isDisabled()).toBe(true);
+      expect(await tooltipTitleText(ssh)).toContain("Ask an admin to allow the required command");
       await row("alpha-device").hover();
       await pollText(details("alpha-device")).toContain("macOS");
       expect(await details("alpha-device").textContent()).toContain("2 of 4 session slots in use");
@@ -239,14 +260,15 @@ suite.define(() => {
       expect(await selectedRow.locator(".session-menu__check svg").isVisible()).toBe(true);
       expect(await selectionLayout()).toEqual(beforeSelection);
       expect(await gateway.getRequests("node.list")).toHaveLength(0);
-      const beforeRefresh = (await gateway.getRequests("environments.list")).length;
+      const inventory = { includeProfiles: false };
+      const beforeRefresh = (await gateway.getRequests("environments.list", inventory)).length;
       await gateway.emitGatewayEvent("presence", {
         presence: [{ instanceId: "other-browser", mode: "webchat", roles: ["operator"] }],
       });
       await page.locator("openclaw-new-session-page").evaluate(async (element) => {
         await (element as HTMLElement & { updateComplete: Promise<unknown> }).updateComplete;
       });
-      expect(await gateway.getRequests("environments.list")).toHaveLength(beforeRefresh);
+      expect(await gateway.getRequests("environments.list", inventory)).toHaveLength(beforeRefresh);
       expect(await selectedRow.isEnabled()).toBe(true);
       const catalog = (
         status: "available" | "unavailable",
@@ -274,11 +296,13 @@ suite.define(() => {
           });
         }
       };
-      await gateway.deferNext("environments.list");
+      await gateway.deferNext("environments.list", inventory);
       await emitInventory();
-      await gateway.waitForRequest("environments.list", { after: beforeRefresh });
+      await gateway.waitForRequest("environments.list", { after: beforeRefresh, match: inventory });
       await emitInventory(31);
-      expect(await gateway.getRequests("environments.list")).toHaveLength(beforeRefresh + 1);
+      expect(await gateway.getRequests("environments.list", inventory)).toHaveLength(
+        beforeRefresh + 1,
+      );
       await pollDisabled(selectedRow).toBe(true);
       await captureDeviceRuntimeUiProof(suite, page, "04-device-refresh-focus.png");
       expect(
@@ -292,14 +316,18 @@ suite.define(() => {
       expect(await place.evaluate((element) => element.matches(":popover-open"))).toBe(true);
       expect(await selectedRow.getAttribute("aria-pressed")).toBe("true");
       for (let cycle = 1; cycle <= 4; cycle += 1) {
-        await gateway.deferNext("environments.list");
+        await gateway.deferNext("environments.list", inventory);
         await gateway.resolveDeferred(
           "environments.list",
           catalog("available", 2, `Build runner ${cycle}`),
+          { match: inventory },
         );
-        await gateway.waitForRequest("environments.list", { after: beforeRefresh + cycle });
+        await gateway.waitForRequest("environments.list", {
+          after: beforeRefresh + cycle,
+          match: inventory,
+        });
         await pollText(selectedRow).toContain(`Build runner ${cycle}`);
-        expect(await gateway.getRequests("environments.list")).toHaveLength(
+        expect(await gateway.getRequests("environments.list", inventory)).toHaveLength(
           beforeRefresh + cycle + 1,
         );
         expect(await selectedRow.isDisabled()).toBe(true);
@@ -307,7 +335,9 @@ suite.define(() => {
           await emitInventory(8);
         }
       }
-      await gateway.resolveDeferred("environments.list", catalog("available", 0));
+      await gateway.resolveDeferred("environments.list", catalog("available", 0), {
+        match: inventory,
+      });
       await selectedRow.hover();
       await pollText(details("alpha-device")).toContain("No session slots are available");
       expect(await selectedRow.getAttribute("aria-pressed")).toBe("true");
@@ -315,7 +345,8 @@ suite.define(() => {
       await selectedControl.dispose();
       for (const source of ["presence", "hosting"]) {
         for (const enabled of [false, true]) {
-          const previousRequests = (await gateway.getRequests("environments.list")).length;
+          const previousRequests = (await gateway.getRequests("environments.list", inventory))
+            .length;
           const next = catalog(source === "presence" && !enabled ? "unavailable" : "available", 4);
           next.environments[0]!.sessionHost = source === "presence" || enabled;
           await gateway.setMethodResponse("environments.list", next);
@@ -333,7 +364,10 @@ suite.define(() => {
               ],
             });
           }
-          await gateway.waitForRequest("environments.list", { after: previousRequests });
+          await gateway.waitForRequest("environments.list", {
+            after: previousRequests,
+            match: inventory,
+          });
           await pollEnabled(selectedRow).toBe(enabled);
         }
       }

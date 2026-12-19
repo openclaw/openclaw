@@ -1,4 +1,7 @@
+import { Value } from "typebox/value";
 import { afterEach, aroundEach, expect, it, onTestFinished, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../../../packages/gateway-protocol/src/client-info.js";
+import { HelloOkSchema } from "../../../../packages/gateway-protocol/src/schema/frames.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import {
   issueDeviceBootstrapToken,
@@ -21,6 +24,7 @@ import { createPresencePublisher } from "../presence-events.js";
 vi.mock("../health-state.js", () => ({
   buildGatewaySnapshot: vi.fn(() => ({
     presence: [],
+    uptimeMs: 0,
     health: {},
     stateVersion: { presence: 1, health: 1 },
   })),
@@ -103,7 +107,7 @@ function createBootstrapState(paired: PairedDevice, bootstrapTokenCandidate: str
 }
 
 function createFailedHelloContext(
-  sendFrame: () => Promise<void> = rejectHello,
+  sendFrame: (frame: unknown) => Promise<void> = rejectHello,
   broadcast = vi.fn(),
 ) {
   return {
@@ -209,6 +213,15 @@ it.each([false, true])(
     releaseHandoff.resolve();
     try {
       await hello;
+      expect(context.sendFrame).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payload: expect.objectContaining({
+            features: expect.objectContaining({
+              capabilities: expect.arrayContaining(["session-side-chat-v1"]),
+            }),
+          }),
+        }),
+      );
       expect(context.runDetachedConnectWork).toHaveBeenCalledOnce();
       expect((await getPairedDevice(paired.deviceId))?.displayName).toBe(paired.displayName);
     } finally {
@@ -244,74 +257,156 @@ it.each([false, true])(
   },
 );
 
-it.each(["correlated transport", "replaced identity", "preparation", "transport"] as const)(
-  "preserves bootstrap ownership when hello fails at %s",
-  async (failure) => {
-    const paired = createPaired("hello-failure", { displayName: "Test phone" });
-    const correlated = failure === "correlated transport" || failure === "replaced identity";
-    const issued = correlated
-      ? await issueDevicePairSetupBootstrapToken({ profile: bootstrapProfile })
-      : await issueDeviceBootstrapToken({ profile: bootstrapProfile });
-    const setupId = "setupId" in issued && typeof issued.setupId === "string" ? issued.setupId : "";
-    const verifyParams = await verifyBootstrap(paired, issued.token);
-    const context = createFailedHelloContext(
-      failure === "replaced identity" ? async () => undefined : rejectHello,
+it.each([
+  "correlated transport",
+  "replaced identity",
+  "preparation",
+  "transport",
+  "membership",
+] as const)("preserves bootstrap ownership when hello fails at %s", async (failure) => {
+  const paired = createPaired("hello-failure", { displayName: "Test phone" });
+  const correlated = failure === "correlated transport" || failure === "replaced identity";
+  const issued = correlated
+    ? await issueDevicePairSetupBootstrapToken({ profile: bootstrapProfile })
+    : await issueDeviceBootstrapToken({ profile: bootstrapProfile });
+  const setupId = "setupId" in issued && typeof issued.setupId === "string" ? issued.setupId : "";
+  const verifyParams = await verifyBootstrap(paired, issued.token);
+  const context = createFailedHelloContext(
+    failure === "replaced identity" ? async () => undefined : rejectHello,
+  );
+  const { close } = context.handler;
+  const broadcast = context.handler.buildRequestContext().broadcast;
+  const state = createBootstrapState(paired, issued.token);
+  if (failure === "replaced identity") {
+    persistPaired({ ...paired, publicKey: "public-key-replacement" });
+  }
+  if (failure === "membership") {
+    Object.assign(state, {
+      deviceToken: {
+        token: "synthetic-token",
+        role: "operator",
+        scopes: ["operator.admin"],
+        createdAtMs: 1,
+      },
+      isDeviceTokenSubjectCurrent: () => false,
+    });
+    await expect(sendGatewayHello(context as never, state as never, {})).rejects.toThrow(
+      "Credential delivery requires current profile membership",
     );
-    const { close } = context.handler;
-    const broadcast = context.handler.buildRequestContext().broadcast;
-    const state = createBootstrapState(paired, issued.token);
+    expect(close).not.toHaveBeenCalled();
+    expect(context.sendFrame).not.toHaveBeenCalled();
+  } else if (failure === "preparation") {
+    const identity = await import("../../control-ui-identity.js");
+    const preparationFailure = vi
+      .spyOn(identity, "resolveControlUiIdentity")
+      .mockImplementationOnce(() => {
+        throw new Error("synthetic identity preparation failure");
+      });
+    try {
+      await expect(sendGatewayHello(context as never, state as never, {})).rejects.toThrow(
+        "synthetic identity preparation failure",
+      );
+      expect(close).not.toHaveBeenCalled();
+      expect(context.sendFrame).not.toHaveBeenCalled();
+    } finally {
+      preparationFailure.mockRestore();
+    }
+  } else {
+    await sendGatewayHello(context as never, state as never, {});
+    if (failure === "transport") {
+      expect(close).toHaveBeenCalledWith(1011, "gateway hello delivery failed");
+    } else {
+      expect(close).toHaveBeenCalled();
+    }
+  }
+  if (failure === "correlated transport") {
+    expect(context.onHelloDelivered).not.toHaveBeenCalled();
+    expect(broadcast).toHaveBeenCalledWith(
+      "device.pair.setup.deliveryUncertain",
+      expect.objectContaining({ setupId, deviceId: paired.deviceId }),
+      { dropIfSlow: true },
+    );
+    expect(broadcast.mock.calls.some(([event]) => event === "device.pair.setup.completed")).toBe(
+      false,
+    );
+    await expect(readCompletion({ setupId })).resolves.toMatchObject({
+      setupId,
+      deviceId: paired.deviceId,
+      deliveryState: "uncertain",
+    });
+    await expect(verifyDeviceBootstrapToken(verifyParams)).resolves.toEqual({
+      ok: false,
+      reason: "bootstrap_token_invalid",
+    });
+  } else {
     if (failure === "replaced identity") {
-      persistPaired({ ...paired, publicKey: "public-key-replacement" });
+      expect(context.sendFrame).not.toHaveBeenCalled();
+      await expect(readCompletion({ setupId })).resolves.toBeNull();
     }
-    if (failure === "preparation") {
-      const identity = await import("../../control-ui-identity.js");
-      const preparationFailure = vi
-        .spyOn(identity, "resolveControlUiIdentity")
-        .mockImplementationOnce(() => {
-          throw new Error("synthetic identity preparation failure");
-        });
-      try {
-        await expect(sendGatewayHello(context as never, state as never, {})).rejects.toThrow(
-          "synthetic identity preparation failure",
-        );
-        expect(close).not.toHaveBeenCalled();
-        expect(context.sendFrame).not.toHaveBeenCalled();
-      } finally {
-        preparationFailure.mockRestore();
-      }
-    } else {
-      await sendGatewayHello(context as never, state as never, {});
-      if (failure === "transport") {
-        expect(close).toHaveBeenCalledWith(1011, "gateway hello delivery failed");
-      } else {
-        expect(close).toHaveBeenCalled();
-      }
-    }
-    if (failure === "correlated transport") {
-      expect(context.onHelloDelivered).not.toHaveBeenCalled();
-      expect(broadcast).toHaveBeenCalledWith(
-        "device.pair.setup.deliveryUncertain",
-        expect.objectContaining({ setupId, deviceId: paired.deviceId }),
-        { dropIfSlow: true },
-      );
-      expect(broadcast.mock.calls.some(([event]) => event === "device.pair.setup.completed")).toBe(
-        false,
-      );
-      await expect(readCompletion({ setupId })).resolves.toMatchObject({
-        setupId,
-        deviceId: paired.deviceId,
-        deliveryState: "uncertain",
-      });
-      await expect(verifyDeviceBootstrapToken(verifyParams)).resolves.toEqual({
-        ok: false,
-        reason: "bootstrap_token_invalid",
-      });
-    } else {
-      if (failure === "replaced identity") {
-        expect(context.sendFrame).not.toHaveBeenCalled();
-        await expect(readCompletion({ setupId })).resolves.toBeNull();
-      }
-      await expect(verifyDeviceBootstrapToken(verifyParams)).resolves.toEqual({ ok: true });
-    }
-  },
-);
+    await expect(verifyDeviceBootstrapToken(verifyParams)).resolves.toEqual({ ok: true });
+  }
+});
+
+it("emits legacy, full and compact feature catalogs through the hello response", async () => {
+  const sendHello = async (helloFeatureCatalogRevision?: string, caps?: string[]) => {
+    const base = createFailedHelloContext(async () => {});
+    const context = {
+      ...base,
+      helloFeatureCatalogRevision,
+      connectParams: { ...base.connectParams, caps },
+      handler: { ...base.handler, gatewayMethods: ["chat.history"], events: ["chat"] },
+    };
+    const state = {
+      resolvedAuth: { mode: "none" },
+      authResult: { ok: true, method: "none" },
+      authMethod: "none",
+      role: "operator",
+      scopes: [],
+      bootstrapDeviceTokens: [],
+    };
+    await sendGatewayHello(context as never, state as never, {});
+    expect(context.sendFrame).toHaveBeenCalledOnce();
+    const [frame] = context.sendFrame.mock.calls[0] as unknown as [
+      { payload: import("../../../../packages/gateway-protocol/src/index.js").HelloOk },
+    ];
+    // Validate the serialized response, where undefined fields are omitted.
+    const wirePayload = JSON.stringify(frame.payload);
+    const payload = JSON.parse(wirePayload) as typeof frame.payload;
+    expect(
+      [...Value.Errors(HelloOkSchema, payload)].map(({ instancePath, message }) => ({
+        instancePath,
+        message,
+      })),
+    ).toEqual([]);
+    return payload;
+  };
+  const legacy = await sendHello();
+  const full = await sendHello("");
+  const { catalogRevision, ...legacyFeatures } = full.features;
+  expect(catalogRevision).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  expect(legacy.features).toEqual(legacyFeatures);
+  expect(legacy.features).toMatchObject({ methods: ["chat.history"], events: ["chat"] });
+
+  const compact = await sendHello(catalogRevision);
+  expect(compact.features).toEqual({
+    methods: [],
+    events: [],
+    catalogRevision,
+    catalogUnchanged: true,
+  });
+  const { catalogRevision: _revision, ...invalid } = compact.features;
+  for (const features of [
+    invalid,
+    { ...compact.features, methods: ["chat.history"] },
+    { ...compact.features, capabilities: [] },
+  ]) {
+    expect(Value.Check(HelloOkSchema, { ...compact, features })).toBe(false);
+  }
+
+  const changed = await sendHello(catalogRevision, [
+    GATEWAY_CLIENT_CAPS.SESSION_SCOPED_STREAM_DELTAS,
+  ]);
+  expect(changed.features.catalogRevision).not.toBe(catalogRevision);
+  expect(changed.features.catalogUnchanged).toBeUndefined();
+  expect(changed.features.capabilities).toContain(GATEWAY_CLIENT_CAPS.SESSION_SCOPED_STREAM_DELTAS);
+});

@@ -61,7 +61,6 @@ for (const scenario of [
   "followup",
   "steer",
   "conflict",
-  "exhaust",
   "replaced",
   "revoked",
   "effect",
@@ -94,7 +93,6 @@ for (const scenario of [
         requestCount = 0,
         synthesisCount = 0,
         effectCalls = 0;
-      const synthesisBodies: string[] = [];
       const sentTexts: string[] = [];
       const providerServer = createServer((req, res) => {
         void (async () => {
@@ -130,7 +128,6 @@ for (const scenario of [
           if (synthesis) {
             expectSynthesis = false;
             synthesisIndex = ++synthesisCount;
-            synthesisBodies.push(body);
             started.resolve();
             await release.promise;
           }
@@ -246,7 +243,6 @@ for (const scenario of [
           await expect(
             client.request("agent.wait", { runId: warmupRunId, timeoutMs: 30_000 }),
           ).resolves.toMatchObject({ status: "ok" });
-          // Completion custody intentionally outlives the original request's effects.
           await execution.waitForDispatch(warmupRunId);
         } finally {
           captureSource.mockRestore();
@@ -345,6 +341,18 @@ for (const scenario of [
             }
             return current;
           });
+        // Production keeps a busy requester's child owed; the registry sweeper retries only
+        // this settlement once the requester run ends. Model that retry here.
+        let deferredSettlement: (() => Promise<void>) | undefined;
+        const settleDeferred = async () => {
+          await vi.waitFor(
+            async () => {
+              await deferredSettlement?.();
+              expect(deferredSettlement).toBeUndefined();
+            },
+            { timeout: 30_000, interval: 50 },
+          );
+        };
         const wakeSavedBatch = (entry: SubagentRunRecord) =>
           maybeWakeRequesterAfterAllChildrenSettled({
             signal,
@@ -361,7 +369,6 @@ for (const scenario of [
                 },
                 onCommitted: () => {},
                 onPublished: () => {
-                  // Revalidate custody even when the caller does not observe publication.
                   const current = currentBatch(batch);
                   onPublished?.(current);
                 },
@@ -369,27 +376,35 @@ for (const scenario of [
               expect(result.publication).toBe("published");
             },
             completeBatch: async (batch, rearmGeneration, outcome, onCommitted) => {
-              const result = await mutateRequesterCompletionBatch({
-                entries: batch,
-                operation: outcome ? { kind: "settle", outcome } : { kind: "complete" },
-                assertCurrent: () => {
-                  if (
-                    !batch.every((member) => {
-                      const current = subagentRuns.get(member.runId);
-                      return (
-                        isSameSubagentRun(current, member) &&
-                        current?.requesterSettleWake?.rearmGeneration === rearmGeneration
+              const settle = async (): Promise<void> => {
+                const result = await mutateRequesterCompletionBatch({
+                  entries: batch,
+                  operation: outcome ? { kind: "settle", outcome } : { kind: "complete" },
+                  assertCurrent: () => {
+                    if (
+                      !batch.every((member) => {
+                        const current = subagentRuns.get(member.runId);
+                        return (
+                          isSameSubagentRun(current, member) &&
+                          current?.requesterSettleWake?.rearmGeneration === rearmGeneration
+                        );
+                      })
+                    ) {
+                      throw new SubagentCompletionSourceChangedError(
+                        "Subagent completion owner changed before settlement",
                       );
-                    })
-                  ) {
-                    throw new SubagentCompletionSourceChangedError(
-                      "Subagent completion owner changed before settlement",
-                    );
-                  }
-                },
-              });
-              expect(result.publication).toBe("published");
-              await onCommitted?.();
+                    }
+                  },
+                });
+                if (result.publication === "requesterBusy") {
+                  deferredSettlement = settle;
+                  return;
+                }
+                deferredSettlement = undefined;
+                expect(result.publication).toBe("published");
+                await onCommitted?.();
+              };
+              await settle();
             },
           });
 
@@ -398,13 +413,10 @@ for (const scenario of [
         const completedChildTranscript = childTranscript();
         expect(completedChildTranscript.split(childText)).toHaveLength(2);
         const readChild = () => loadSubagentRegistryFromSqlite().get(childId);
-        const expectDelivery = (status: "delivered" | "failed") => {
+        const expectDelivery = () => {
           const persisted = readChild();
           expect(persisted?.requesterSettleWake).toBeUndefined();
-          expect(persisted?.delivery?.status).toBe(status);
-          if (status === "failed") {
-            expect(persisted?.suppressCompletionDelivery).toBe(true);
-          }
+          expect(persisted?.delivery?.status).toBe("delivered");
         };
         const expectNoRetry = async (count: number) => {
           expect(synthesisCount).toBe(count);
@@ -437,8 +449,6 @@ for (const scenario of [
               idempotencyKey: runId,
             }),
           ).resolves.toMatchObject({ status: "started" });
-          // Acceptance may queue the input behind the held completion. Do not
-          // await execution until that completion has been released.
           return runId;
         };
         const waitForHuman = async (runId: string) => {
@@ -452,8 +462,6 @@ for (const scenario of [
         };
         await startSynthesis(saved);
         if (scenario === "replaced") {
-          // Commit a replacement incarnation through the session owner while the
-          // old turn is held. Its original completion custody must not transfer.
           await replaceSessionEntry(scope, {
             ...loadSessionEntryReadOnly(scope),
             sessionId: "replacement-parent",
@@ -469,13 +477,13 @@ for (const scenario of [
           return;
         }
         if (scenario === "revoked") {
-          // Retire the Gateway lifetime that owns the retained continuation.
           getGatewayContextLifetime(resolveGatewayContext).abort(new Error("Gateway closed"));
           release.resolve();
           expect(await wake).toBe(false);
           expect(transcriptText()).not.toContain("Requester synthesis ");
           expect(childTranscript()).toBe(completedChildTranscript);
-          expect(readChild()?.delivery?.status).not.toBe("delivered");
+          await settleDeferred();
+          expectDelivery();
           await expectNoRetry(1);
           return;
         }
@@ -487,77 +495,44 @@ for (const scenario of [
         if (scenario === "send") {
           expect(sentTexts).toEqual(["One committed message."]);
         }
-        const conflictCount = scenario === "exhaust" ? 3 : 1;
-        for (let index = 1; index <= conflictCount; index++) {
-          const mode = scenario === "steer" ? "steer" : "followup";
-          const conflict =
-            scenario === "conflict" ||
-            scenario === "exhaust" ||
-            scenario === "effect" ||
-            scenario === "send";
-          const humanRun = index === 1 ? await sendHuman(index, mode) : undefined;
-          // Ordinary input uses the real Gateway, but its authority differs from
-          // this system turn, so even steer queues it until synthesis settles.
-          expect(transcriptText()).not.toContain(humanText + index);
-          if (conflict) {
-            // A separate committed writer invalidates the prepared transcript.
-            // Use the actual SQLite owner, not a thrown/mocked conflict. This
-            // does not identify the incident's unproved competing writer.
-            await appendTranscriptMessage(scope, {
-              message: { role: "user", content: concurrentText + index },
-            });
-            expect(transcriptText()).toContain(concurrentText + index);
-          }
-          release.resolve();
-          const delivered = await wake;
-          if (humanRun) {
-            await waitForHuman(humanRun);
-          }
-          expect(childTranscript()).toBe(completedChildTranscript);
-          if (humanRun) {
-            expect(transcriptText()).toContain(humanText + index);
-          }
-          if (!conflict) {
-            expect(delivered).toBe(true);
-            expect(transcriptText().split("Requester synthesis 1.")).toHaveLength(2);
-            expectDelivery("delivered");
-            return;
-          }
-          expect(delivered).toBe(false);
-          expect(transcriptText()).toContain(concurrentText + index);
-          expect(transcriptText()).not.toContain("Requester synthesis ");
-          if (scenario === "effect" || scenario === "send") {
-            expectDelivery("failed");
-            expect(effectCalls).toBe(1);
-            expect(sentTexts).toEqual(scenario === "send" ? ["One committed message."] : []);
-            await expectNoRetry(1);
-            return;
-          }
-          // An uncommitted result stays owed and is due at once: no ladder, no attempt limit.
-          expect(readChild()?.requesterSettleWake).toMatchObject({
-            status: "pending",
-            attemptCount: index,
-            lastError: `SQLite transcript changed while preparing rewrite for ${sessionId}`,
+        const mode = scenario === "steer" ? "steer" : "followup";
+        const conflict = scenario === "conflict" || scenario === "effect" || scenario === "send";
+        const humanRun = await sendHuman(1, mode);
+        expect(transcriptText()).not.toContain(humanText + 1);
+        if (conflict) {
+          await appendTranscriptMessage(scope, {
+            message: { role: "user", content: concurrentText + 1 },
           });
-          expect(readChild()?.requesterSettleWake?.nextAttemptAt).toBeLessThanOrEqual(Date.now());
-          await startSynthesis(subagentRuns.get(childId)!);
+          expect(transcriptText()).toContain(concurrentText + 1);
         }
-        // A fresh admission observes the newer human input; the rejected answer is never rebased.
-        expect(synthesisBodies[1]).toContain(humanText + 1);
         release.resolve();
-        expect(await wake).toBe(true);
-        const delivering = conflictCount + 1;
-        expect(transcriptText()).not.toContain(`Requester synthesis ${conflictCount}.`);
-        expect(transcriptText().split(`Requester synthesis ${delivering}.`)).toHaveLength(2);
-        expectDelivery("delivered");
+        const delivered = await wake;
+        await waitForHuman(humanRun);
         expect(childTranscript()).toBe(completedChildTranscript);
-        await expectNoRetry(delivering);
+        expect(transcriptText()).toContain(humanText + 1);
+        if (!conflict) {
+          expect(delivered).toBe(true);
+          expect(transcriptText().split("Requester synthesis 1.")).toHaveLength(2);
+          expectDelivery();
+          return;
+        }
+        expect(delivered).toBe(false);
+        expect(transcriptText()).toContain(concurrentText + 1);
+        expect(transcriptText()).not.toContain("Requester synthesis ");
+        await settleDeferred();
+        expectDelivery();
+        if (scenario === "effect" || scenario === "send") {
+          expect(effectCalls).toBe(1);
+          expect(sentTexts).toEqual(scenario === "send" ? ["One committed message."] : []);
+        }
+        expect(transcriptText()).toContain(childText);
+        await expectNoRetry(1);
       } finally {
         release.resolve();
         if (wake) {
           await Promise.allSettled([wake]);
         }
-        clearFollowupQueue(sessionKey);
+        clearFollowupQueue(sessionKey, "reset");
         originalSource?.release();
         if (gateway) {
           await disconnectGatewayClient(gateway.client).catch(() => undefined);

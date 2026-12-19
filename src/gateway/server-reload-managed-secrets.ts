@@ -133,8 +133,6 @@ export function createManagedReloadSecretHandlers(options: {
         sourceConfig,
         transactionOwnership,
       );
-      // Deferred writes (setup recovery) carry authored SecretRefs, not resolved values,
-      // so an unchanged candidate may match the running snapshot only in source form.
       const runsCandidate = (resolved: OpenClawConfig) =>
         isDeepStrictEqual(resolved, nextConfig) ||
         (previousSecretsSnapshot !== null &&
@@ -203,7 +201,6 @@ export function createManagedReloadSecretHandlers(options: {
       if (!previousRuntimeMetadata || !transactionOwnership.isCurrent()) {
         throw new GatewayConfigReloadSupersededError();
       }
-      // Equal config values can still replace the secrets activation owner.
       if (getActiveSecretsRuntimeSnapshotLineageRevisionState() !== previousSecretsLineage) {
         throw new GatewayConfigReloadSupersededError();
       }
@@ -275,15 +272,12 @@ export function createManagedReloadSecretHandlers(options: {
     const authoredAccountTargets = new Map<ChannelKind, Set<string>>(
       [...(plan.restartChannelAccounts ?? [])].map(([channel, ids]) => [channel, new Set(ids)]),
     );
-    // A deferred channel/plugin reload can overlap secrets.reload. Retry from
-    // preparation unless the same active snapshot still owns publication.
     for (;;) {
       transactionOwnership.assertInvokerOwned?.();
       await transactionOwnership.checkpoint();
       assertReloadPublicationCurrent(transactionOwnership.isCurrent(), false);
       const previousSnapshot = getActiveSecretsRuntimeSnapshotState();
       const previousRuntimeConfig = previousSnapshot?.config ?? getRuntimeConfig();
-      // Prepared secrets carry effective defaults; commit and rollback must retain authored provenance.
       const previousRuntimeSourceConfig = getRuntimeConfigSourceSnapshot() ?? undefined;
       const previousSnapshotRevision = getActiveSecretsRuntimeSnapshotRevisionState();
       const previousGenerationOwnership = params.sharedGatewaySessionGenerationState.capture();
@@ -307,8 +301,6 @@ export function createManagedReloadSecretHandlers(options: {
       }
       const prepared = preparation.snapshot;
       params.assertRuntimeSecurityConfig?.(prepared.config, transactionOwnership.runtimeEnv?.env);
-      // Resolution can change channel lifetimes even when only a provider
-      // definition changed. Rebuild each attempt so a lost CAS leaves no targets.
       const resolvedChannelPlan = buildGatewayReloadPlan(
         previousSnapshot
           ? diffConfigPaths(previousSnapshot.config, prepared.config).filter(
@@ -373,7 +365,6 @@ export function createManagedReloadSecretHandlers(options: {
         );
         if (snapshotRestored) {
           if (previousSnapshot && shouldRefreshContextWindowCache(plan)) {
-            // Plugin rollback must settle model replacement before a catalog read can finish.
             resetContextWindowCache(previousSnapshot.config);
           }
           runtimeSecretsPublished = false;
@@ -390,6 +381,7 @@ export function createManagedReloadSecretHandlers(options: {
       try {
         const publication: GatewayHotReloadPublication = {
           isCurrent: transactionOwnership.isCurrent,
+          hasNewerSourceObservation: transactionOwnership.hasNewerSourceObservation,
           checkpoint: transactionOwnership.checkpoint,
           assertInvokerOwned: transactionOwnership.assertInvokerOwned,
           ...(transactionOwnership.runtimeEnv
@@ -415,23 +407,16 @@ export function createManagedReloadSecretHandlers(options: {
               const publishedConfig = getRuntimeConfig();
               runtimeSecretsPublished = true;
               publishedSnapshotRevision = getActiveSecretsRuntimeSnapshotRevisionState();
-              // Claim the generation at the snapshot activation edge, but keep
-              // `required` until the runtime commit succeeds.
               claimGenerationOwnership();
               try {
-                // Publish the prepared env alongside secrets/runtime state before
-                // replacement services or channels inherit process.env.
                 transactionOwnership.publishRuntimeEnv();
                 try {
                   await commit();
                 } finally {
-                  // Published policy remains authoritative if a later service handoff fails.
-                  // Commit admission policy before irreversible PTY and socket eviction.
                   if (isCommitted()) {
                     runtimeCommitted = true;
                     transactionOwnership.markRuntimeCommitted(publishedConfig, plan);
                     if (!runtimePolicyReconciled) {
-                      // Committed policy owners read the published plugin generation.
                       await runAfterPluginLifecycleCommit(async () => {
                         params.commitRuntimePolicy(publishedConfig);
                         await params.reconcileRuntimePolicy(publishedConfig, "committed");
@@ -484,8 +469,6 @@ export function createManagedReloadSecretHandlers(options: {
           !options.hasPendingModelRuntimeReload() &&
           !doesReloadAffectProviderAuth(plan, previousRuntimeConfig, prepared.config)
         ) {
-          // Neutral commits retain the prepared generation; model/auth changes
-          // use the hot owner's publication barrier even without service actions.
           let committed = false;
           await publication.publish(
             async () => {
@@ -499,7 +482,6 @@ export function createManagedReloadSecretHandlers(options: {
           applicationStatus = await applyHotReload(plan, prepared.config, publication);
         }
       } catch (err) {
-        // A direct cause survives only a completed, uncommitted plugin rollback.
         const cause =
           err instanceof PluginRuntimeApplicationError && !err.details.committed ? err.cause : err;
         if (cause instanceof GatewayHotReloadStaleSecretsError) {
@@ -516,9 +498,6 @@ export function createManagedReloadSecretHandlers(options: {
         await rollbackPublication(params.activateRuntimeSecrets.restoreSnapshotIfCurrent);
         throw err;
       }
-      // Runtime-secret refreshes can legitimately advance the snapshot
-      // revision after this commit. Finalize only while this transaction's
-      // generation is still current so a genuinely newer generation wins.
       if (publishedSharedGatewaySessionGeneration) {
         params.sharedGatewaySessionGenerationState.finalize(
           publishedSharedGatewaySessionGeneration,

@@ -332,7 +332,7 @@ describe("session transcript runtime read fence", () => {
       AgentId: scope.agentId,
       SessionKey: scope.sessionKey,
       Timestamp: 3_000,
-      SessionTranscriptContext: { historyLimit: 10 },
+      SessionTranscriptContext: { chatWindow: true, historyLimit: 10 },
     };
     let dispatched = false;
     await runPreparedChannelTurn({
@@ -343,7 +343,13 @@ describe("session transcript runtime read fence", () => {
       recordInboundSession: async () => undefined,
       runDispatch: async () => {
         dispatched = true;
-        expect(ctx.InboundHistory?.map((entry) => entry.body)).toEqual(["prompt", "prior"]);
+        expect(ctx.ChannelStructuredContext).toMatchObject([
+          {
+            source: "session",
+            type: "chat_window",
+            payload: { messages: [{ body: "prompt" }, { body: "prior" }] },
+          },
+        ]);
         return { queuedFinal: false };
       },
     });

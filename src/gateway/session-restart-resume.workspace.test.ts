@@ -1,15 +1,11 @@
-// Load the Gateway and model runtime outside the test's authority deadline.
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { requireGit } from "../agents/worktrees/git.js";
 import { ManagedWorktreeService } from "../agents/worktrees/service.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
@@ -17,6 +13,9 @@ import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sql
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { closeProvider, listenProvider } from "./gateway-provider-fixture.test-support.js";
+import { decideChannelOwnerPrincipal } from "./operator-admission.js";
+import { captureChannelOperatorRunAuthority } from "./operator-run-authority.js";
+import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import {
   createProductState,
   productModelConfig,
@@ -33,8 +32,7 @@ it(
     const state = await createProductState("restart-workspace");
     const sessionKey = "agent:main:dashboard:restart-workspace";
     const target = { agentId: "main", sessionKey };
-    const checkoutEntered = createDeferred();
-    const releaseCheckout = createDeferred();
+    const checkoutGate = createEnteredGate();
     const recoveryEntered = createDeferred<{
       params: Parameters<typeof restartResume.resumeMarkedSessions>[0];
       work: Promise<void>;
@@ -66,15 +64,13 @@ it(
         receipts.push(receipt);
         return receipt;
       });
-    // Hold the real checkout at its I/O boundary, without manufacturing readiness or admission.
     // eslint-disable-next-line @typescript-eslint/unbound-method
     const create = ManagedWorktreeService.prototype.createWithOutcome;
     const checkoutObserver = vi
       .spyOn(ManagedWorktreeService.prototype, "createWithOutcome")
       .mockImplementation(async function (this: ManagedWorktreeService, params) {
         if (params.ownerId === sessionKey) {
-          checkoutEntered.resolve();
-          await releaseCheckout.promise;
+          await checkoutGate.hold();
         }
         return create.call(this, params);
       });
@@ -97,17 +93,30 @@ it(
           defaults: { ...model.defaults, utilityModel: "" },
         },
         models: model.models,
+        commands: { ownerAllowFrom: ["discord:111"] },
         plugins: { slots: { memory: "none" } },
         tools: { profile: "minimal", codeMode: false, toolSearch: false },
         worktreeAcceleration: false,
         gateway: { auth: { mode: "token", token: "restart-workspace-proof" } },
       };
       await state.writeConfig(cfg);
+      const principal = decideChannelOwnerPrincipal(cfg, {
+        channelId: "discord",
+        accountId: "default",
+        senderId: "111",
+      });
+      if (!principal) {
+        throw new Error("Configured restart requester was not admitted");
+      }
+      const operatorSource = captureQueuedOperatorRecoverySource(
+        captureChannelOperatorRunAuthority({ ...principal, getRuntimeConfig: () => cfg }),
+      );
+      expect(operatorSource?.kind).toBe("channel-owner");
       const entry = { sessionId: "restart-workspace", updatedAt: Date.now() };
       replaceSessionEntrySync(target, entry);
       replaceSessionEntrySync(target, {
         ...entry,
-        resumeAfterRestart: {},
+        resumeAfterRestart: { operatorSource },
         pendingWorktree: {
           workspace: state.workspaceDir,
           name: "restart-workspace",
@@ -126,19 +135,16 @@ it(
           { ok: true },
         ]);
       });
-      await withinTest(
-        awaitGateBeforeSettlement(
-          checkoutEntered.promise,
-          admitted,
-          "Restart recovery terminated before preparing its pending workspace",
-        ),
+      await checkoutGate.waitForEntry(
+        admitted,
+        "Restart recovery terminated before preparing its pending workspace",
         signal,
       );
       expect(providerInputs).toEqual([]);
       const preparing = await readSessionEntryReadOnlyInWorker(target);
       expect(preparing?.pendingWorktree).toBeDefined();
       expect(preparing?.resumeAfterRestart).toBeDefined();
-      releaseCheckout.resolve();
+      checkoutGate.release();
       await withinTest(admitted, signal);
       await expect(withinTest(receipts[0]!.settled, signal)).resolves.toMatchObject({
         status: "completed",
@@ -160,7 +166,7 @@ it(
       expect(JSON.stringify(history.messages)).toContain("RESUMED_AFTER_WORKSPACE_READY");
       expect(providerErrors).toEqual([]);
     } finally {
-      releaseCheckout.resolve();
+      checkoutGate.release();
       await closeProvider(provider);
       if (gateway) {
         await disconnectGatewayClient(gateway.client);

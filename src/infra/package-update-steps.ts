@@ -1,4 +1,3 @@
-import fs from "node:fs/promises";
 import path from "node:path";
 import { extractErrorCode } from "@openclaw/normalization-core/error-coercion";
 import { LEGACY_PACKAGE_INSTALL_GUARD_RELATIVE_PATH } from "../../scripts/lib/package-lifecycle-marker.mjs";
@@ -45,7 +44,7 @@ import {
 } from "./package-update-verification-step.js";
 import { realpathOrResolve } from "./path-existence.js";
 import { createUpdateFailureFact } from "./update-failure-facts.js";
-import { readBuiltGatewayBuildId, type GitRuntimeIdentity } from "./update-git-runtime.js";
+import { readBuiltGatewayBuildId } from "./update-git-runtime.js";
 import type { CommandRunner } from "./update-global-command-runner.js";
 import {
   collectInstalledGlobalPackageErrors,
@@ -77,9 +76,6 @@ type PackageUpdateStepsResult = {
   recovery: UpdateRecovery;
 };
 
-/**
- * Stages and verifies a global package update before the swap owner publishes it.
- */
 export async function runGlobalPackageUpdateSteps(params: {
   installTarget: ResolvedGlobalInstallTarget;
   installSpec: string;
@@ -89,7 +85,6 @@ export async function runGlobalPackageUpdateSteps(params: {
   runCommand: CommandRunner;
   runStep: PackageUpdateStepRunner;
   timeoutMs: number;
-  /** Null leaves forward work unbounded; omission retains the caller's timeout. */
   workTimeoutMs?: number | null;
   env?: NodeJS.ProcessEnv;
   installCwd?: string;
@@ -102,10 +97,7 @@ export async function runGlobalPackageUpdateSteps(params: {
   reserveInstallSlot?: (root: string) => void;
   onTransaction?: (transaction: PackageUpdateTransaction) => void | Promise<void>;
   getActivation?: () => PackageActivationOptions | undefined;
-  expectedGitCheckout?: GitRuntimeIdentity;
-  activateGitRoot?: string;
   localOverrides?: { reapply: boolean; env?: NodeJS.ProcessEnv };
-  /** Install into `releases/` and switch the package link on OpenClaw-owned prefixes. */
   releaseLayout?: boolean;
   onPackageRelease?: StagedPackageSwapParams["onPackageRelease"];
 }): Promise<PackageUpdateStepsResult> {
@@ -123,6 +115,17 @@ export async function runGlobalPackageUpdateSteps(params: {
   let cleanupUncertain = false;
   let packageRollbackVerified: boolean | undefined;
   const steps: UpdateStepResult[] = [];
+  let failedOperation = "package-update";
+  async function runOperation<T>(name: string, run: () => T): Promise<Awaited<T>> {
+    try {
+      return await run();
+    } catch (error) {
+      failedOperation = name;
+      throw error;
+    }
+  }
+  const runStep: PackageUpdateStepRunner = (step) =>
+    runOperation(step.name, () => params.runStep(step));
   const cleanupStage = async (): Promise<UpdateStepResult | null> => {
     if (
       !stagedInstall ||
@@ -218,7 +221,6 @@ export async function runGlobalPackageUpdateSteps(params: {
     }
     const packageRoot = params.packageRoot ?? params.installTarget.packageRoot;
     if (packageRoot && !params.beforeVerifyCandidate) {
-      // Lifecycle policy must refuse before cleanup can remove an interrupted update backup.
       await cleanupGlobalRenameDirs({
         globalRoot: path.dirname(packageRoot),
         packageName: params.packageName,
@@ -231,8 +233,6 @@ export async function runGlobalPackageUpdateSteps(params: {
             params.env ?? process.env,
           )
         : null;
-    // Bun's global project follows its environment, not the selected binary.
-    // Bind the mutation to the verified owner even when service settings drift.
     let effectiveInstallEnv =
       params.installTarget.manager === "bun" && params.installTarget.globalRoot
         ? {
@@ -251,7 +251,6 @@ export async function runGlobalPackageUpdateSteps(params: {
     const stageNative = params.installTarget.manager !== "npm";
     let globalBinDir = pnpmPreflight.globalBinDir ?? undefined;
     if (stageNative && !globalBinDir) {
-      // Do not spread params: its accessors are gated on candidate admission.
       const bin = await runPnpmPreflightProbe({
         installTarget: params.installTarget,
         runCommand: params.runCommand,
@@ -322,7 +321,7 @@ export async function runGlobalPackageUpdateSteps(params: {
       installTarget: installCommandTarget,
       installSpec: params.installSpec,
       packageName: params.packageName,
-      runStep: params.runStep,
+      runStep,
       onPackDir: (packDir) => (packedInstallDir = packDir),
       timeoutMs: workTimeoutMs,
       env: params.env,
@@ -333,8 +332,6 @@ export async function runGlobalPackageUpdateSteps(params: {
       return await packageUpdateFailure(preparedSpec.failedStep, steps);
     }
 
-    // Native managers select their project from cwd; resolve local specs against
-    // the original caller before installing inside the private project.
     const updateCwd = stagedInstall.native?.projectRoot ?? preparedSpec.installCwd;
     const updateInstallSpec =
       installCommandTarget.manager !== "npm"
@@ -352,7 +349,7 @@ export async function runGlobalPackageUpdateSteps(params: {
       extraArgs: string[] = [],
     ) =>
       classifyPackageUpdatePermissionFailure(
-        await params.runStep({
+        await runStep({
           name,
           argv: [
             ...globalInstallArgs(
@@ -375,7 +372,6 @@ export async function runGlobalPackageUpdateSteps(params: {
     const updateStep = await runInstallStep(stagedInstall, "package-install", {
       ...(updateCwd ? { cwd: updateCwd } : {}),
       ...installEnv,
-      // Output is captured, so EOF keeps pnpm noninteractive without approving scripts.
       ...(installCommandTarget.manager === "pnpm" ? { input: "" } : {}),
     });
 
@@ -468,8 +464,6 @@ export async function runGlobalPackageUpdateSteps(params: {
     }
 
     const verificationPackageRoot = stagedInstall.packageRoot;
-    // Additional launcher names are known only after npm stages the candidate.
-    // Inspect those destinations before validation, never unrelated prefix files.
     const publicationAdmission = await checkGlobalPackageUpdateAdmission(
       params.installTarget,
       params.packageName,
@@ -479,10 +473,10 @@ export async function runGlobalPackageUpdateSteps(params: {
     if (publicationAdmission) {
       return await packageUpdateFailure(publicationAdmission, [...steps, publicationAdmission]);
     }
-    await params.beforeVerifyCandidate?.(verificationPackageRoot);
+    await runOperation("package-verify", () =>
+      params.beforeVerifyCandidate?.(verificationPackageRoot),
+    );
     if (packageRoot && params.beforeVerifyCandidate) {
-      // Admission staging owns only its private prefix. Retire old backups only
-      // after the supervisor resumes admitted package preparation.
       await cleanupGlobalRenameDirs({
         globalRoot: path.dirname(packageRoot),
         packageName: params.packageName,
@@ -496,11 +490,7 @@ export async function runGlobalPackageUpdateSteps(params: {
     let verificationErrors = await collectInstalledGlobalPackageErrors({
       packageRoot: verificationPackageRoot,
       expectedVersion,
-      expectedGitCheckout: params.expectedGitCheckout,
     });
-    // Registry versions identify published releases. Explicit artifacts can
-    // be rebuilt at the same version, so compare known build identities before
-    // skipping validation. Missing identity is not equality.
     const registryTarget = isRegistrySourceInstallSpec(params.installSpec);
     let sameArtifact = false;
     if (!registryTarget && originalPackageRoot) {
@@ -510,11 +500,8 @@ export async function runGlobalPackageUpdateSteps(params: {
       ]);
       sameArtifact = Boolean(candidateBuild && candidateBuild === installedBuild);
     }
-    // Verify the requested candidate before admitting a no-op.
-    // Source exposure follows the Git SHA contract instead.
     if (
       verificationErrors.length === 0 &&
-      !params.expectedGitCheckout &&
       !params.requirePackageReplacement &&
       (registryTarget || sameArtifact) &&
       candidateVersion &&
@@ -533,7 +520,6 @@ export async function runGlobalPackageUpdateSteps(params: {
         recovery: await verifyPackageUpdateRecovery(originalPackageRoot),
       };
     }
-    // v2026.8.1 alone shipped this pending marker inside the closed dist inventory.
     const blockingVerificationErrors = verificationErrors.filter(
       (error) =>
         params.installSpec !== "openclaw@2026.8.1" ||
@@ -553,21 +539,18 @@ export async function runGlobalPackageUpdateSteps(params: {
           verificationErrors = await collectInstalledGlobalPackageErrors({
             packageRoot: verificationPackageRoot,
             expectedVersion,
-            expectedGitCheckout: params.expectedGitCheckout,
           });
         },
       });
       if (lifecycle.status === "failed") {
         if (lifecycle.preserveStage) {
-          // Another writer may still use this exact candidate. Recovery verifies
-          // the previous runtime while the finalizer preserves this stage.
           uncertainLifecycleStage = stagedInstall;
         }
         return await packageUpdateFailure(lifecycle.step, steps);
       }
     }
     const verificationWarnings: string[] = [];
-    if (!params.expectedGitCheckout && verificationErrors.length === 0) {
+    if (verificationErrors.length === 0) {
       verificationErrors.push(
         ...(await collectPackageDistContentInventoryErrors(
           verificationPackageRoot,
@@ -595,30 +578,14 @@ export async function runGlobalPackageUpdateSteps(params: {
     }
     let failedVerification = verificationErrors.length > 0;
     if (verificationErrors.length === 0) {
-      const validation = (await params.validateCandidate?.(verificationPackageRoot)) ?? [];
+      const validation =
+        (await runOperation("package-verify", () =>
+          params.validateCandidate?.(verificationPackageRoot),
+        )) ?? [];
       steps.push(...validation);
       const rejectedCandidate = validation.find(isFailedUpdateStep);
       if (rejectedCandidate) {
         return await packageUpdateFailure(rejectedCandidate, steps);
-      }
-      if (params.activateGitRoot) {
-        if (
-          stagedInstall.native ||
-          !params.expectedGitCheckout ||
-          !(await fs.lstat(stagedInstall.packageRoot)).isSymbolicLink()
-        ) {
-          throw new Error(
-            "Prepared source checkout exposure requires an npm package symlink; the current installation has not been changed.",
-          );
-        }
-        // The source owner publishes this exact root inside beforeActivate. Rebind only
-        // after validating the temporary candidate, so its cleanup cannot break exposure.
-        await fs.unlink(stagedInstall.packageRoot);
-        await fs.symlink(
-          path.resolve(params.activateGitRoot),
-          stagedInstall.packageRoot,
-          process.platform === "win32" ? "junction" : undefined,
-        );
       }
       const swap = await swapStagedPackageInstall({
         timeoutMs: params.timeoutMs,
@@ -635,7 +602,7 @@ export async function runGlobalPackageUpdateSteps(params: {
         onTransaction: params.onTransaction,
         activation: params.getActivation?.(),
         onPackageRelease: params.onPackageRelease,
-        localOverrides: params.expectedGitCheckout ? undefined : params.localOverrides,
+        localOverrides: params.localOverrides,
         onLocalOverrides: (result) => {
           localOverrides = result;
           if (result.status === "none") {
@@ -649,7 +616,6 @@ export async function runGlobalPackageUpdateSteps(params: {
             durationMs: 0,
             exitCode: result.status === "error" ? 1 : 0,
             stdoutTail: message,
-            // Existing warning rows keep recovery location visible after handoff/finalization.
             ...(result.status === "error"
               ? { stderrTail: message }
               : { advisory: { kind: "recoverable-maintenance", message } }),
@@ -668,7 +634,6 @@ export async function runGlobalPackageUpdateSteps(params: {
       }
       failedVerification = swap.status === "failed";
       activePackageRoot = swap.activePackageRoot;
-      // Verified rollback restores package files, not state changed by hooks.
       if (swap.status === "committed") {
         committed = true;
         afterVersion = candidateVersion;
@@ -711,7 +676,6 @@ export async function runGlobalPackageUpdateSteps(params: {
     if (error instanceof SystemPackageOwnershipError) {
       throw error;
     }
-    // An operator's signal is not a package failure; the caller reports the interruption.
     if (
       collectNestedErrorCandidates(error).some((cause) => extractErrorCode(cause) === "interrupted")
     ) {
@@ -719,7 +683,7 @@ export async function runGlobalPackageUpdateSteps(params: {
     }
     const failedStep = await classifyPackageUpdatePermissionFailure(
       {
-        name: "package-update",
+        name: failedOperation,
         command: "update installed package",
         cwd: activePackageRoot ?? params.installCwd ?? process.cwd(),
 
@@ -734,8 +698,6 @@ export async function runGlobalPackageUpdateSteps(params: {
     return await packageUpdateFailure(failedStep, [...steps, failedStep]);
   } finally {
     if (!cleanupUncertain) {
-      // Normal returns already disposed or retained their exact stage. Exceptional
-      // activation/service causes still clean safely without replacing their cause.
       await cleanupStage();
       if (packedInstallDir) {
         await removePackageUpdatePath(packedInstallDir);

@@ -21,7 +21,7 @@ import {
   createWorkerEnvironmentStore,
   type WorkerEnvironmentStore,
 } from "../worker-environments/store.js";
-import { agentsHandlers } from "./agents.js";
+import { agentListHandlers } from "./agents-list.js";
 import { themeHandlers } from "./themes.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 import { usersHandlers } from "./users.js";
@@ -32,7 +32,7 @@ let profile: Awaited<ReturnType<typeof prepareUserProfileCatalog>>;
 let client: GatewayClient;
 let context: GatewayRequestContext;
 const ids = Array.from({ length: 15 }, (_, index) => `synthetic-${index}`);
-const handlers = { ...themeHandlers, ...usersHandlers, ...agentsHandlers };
+const handlers = { ...themeHandlers, ...usersHandlers, ...agentListHandlers };
 const ordinary = <T>(run: () => T) =>
   withPluginRuntimeGatewayRequestScope({ isWebchatConnect: () => false }, run);
 const read = () =>

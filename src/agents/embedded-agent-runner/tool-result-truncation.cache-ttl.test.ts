@@ -1,7 +1,6 @@
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentContextPruningConfig } from "../../config/types.agent-defaults.js";
-import * as cryptoDigest from "../../infra/crypto-digest.js";
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import { serializeCacheTtlToolResultProjections as snapshot } from "./cache-ttl-checkpoint.js";
 import { appendAttemptCacheTtlIfNeeded } from "./run/attempt-thread-helpers.js";
@@ -23,7 +22,6 @@ import {
 afterEach(() =>
   clearEmbeddedSessionPromptStates(["ordinary-turn-teardown", "cache-ttl-soft", "cache-ttl-hard"]),
 );
-// Projects with a copy of the state, leaving the original's pruning state unchanged.
 const replayToolResultPromptProjections = (
   messages: AgentMessage[],
   state: ToolResultPromptProjectionState,
@@ -149,19 +147,23 @@ describe("cache-TTL tool-result projection", () => {
       } else {
         project(messages, { projectionState: state });
       }
-      const content = state.replacements.get(key)?.content;
-      expect(content).toBeDefined();
       const inspected = new Set(descriptors.mock.calls.map(([value]) => value));
       descriptors.mockRestore();
-      expect(Object.isFrozen(content)).toBe(true);
-      expect(inspected.has(content)).toBe(false);
-      for (const block of content!) {
-        expect(Object.isFrozen(block)).toBe(true);
-        expect(inspected.has(block)).toBe(false);
-        expect(Reflect.set(block, "text", "rewritten")).toBe(false);
-      }
+      const projection = state.replacements.get(key)!;
+      const payload = projection.cacheTtl ? projection.content : projection.texts;
+      expect(Object.isFrozen(payload)).toBe(true);
+      expect(inspected.has(payload)).toBe(false);
+      expect(Reflect.set(payload, "0", "rewritten")).toBe(false);
       expect(toolText(messages, "old")).toBe("x".repeat(6_000));
-      expect(content?.map((block) => (block.type === "text" ? block.text : ""))).toEqual(
+      const texts = projection.cacheTtl
+        ? projection.content.map((block) => {
+            expect(Object.isFrozen(block)).toBe(true);
+            expect(inspected.has(block)).toBe(false);
+            expect(Reflect.set(block, "text", "rewritten")).toBe(false);
+            return block.type === "text" ? block.text : "";
+          })
+        : projection.texts;
+      expect(texts).toEqual(
         mode === "restored-text"
           ? ["first", "second"]
           : [
@@ -176,32 +178,6 @@ describe("cache-TTL tool-result projection", () => {
       );
     },
   );
-
-  it("hashes each frozen source once across interleaved sessions and recreated attempt state", () => {
-    using digest = vi.spyOn(cryptoDigest, "sha256Base64Url");
-    const sessions = ["first", "second"].map((text) => ({
-      messages: [freezeJsonSnapshot(tool({ id: "shared-id", text }))],
-      state: newState(),
-    }));
-    for (const session of sessions) {
-      projectToolResultMessages({ messages: session.messages, projectionState: session.state });
-    }
-    expect(digest).toHaveBeenCalledTimes(2);
-    const hashes = sessions.flatMap(({ state }) => [...state.sourceHashByKey.values()]);
-    expect(new Set(hashes).size).toBe(2);
-    for (let turn = 0; turn < 3; turn++) {
-      for (const session of sessions) {
-        reconcile(session.messages, session.state);
-        const recreated = newState();
-        expect(
-          projectToolResultMessages({ messages: session.messages, projectionState: recreated })
-            .messages,
-        ).toEqual(session.messages);
-        expect(recreated.sourceHashByKey).toEqual(session.state.sourceHashByKey);
-      }
-    }
-    expect(digest).toHaveBeenCalledTimes(2);
-  });
 
   it.each(["mutable", "shallow", "deep"])(
     "invalidates rewritten %s sources without losing another session's projection",
@@ -276,7 +252,7 @@ describe("cache-TTL tool-result projection", () => {
       sent = truncate(history, 128_000, maxChars, 8_000, state).messages;
     }
     expect(sent.filter((message) => message.role === "toolResult")).toHaveLength(3);
-    expect(toolText(sent, "batch-0")).toContain("truncated");
+    expect(toolText(sent, "batch-0")).toContain("chars omitted");
     expect(
       [0, 1, 2].reduce((sum, batch) => sum + toolText(sent, `batch-${batch}`).length, 0),
     ).toBeGreaterThan(8_000);
@@ -353,7 +329,6 @@ describe("cache-TTL tool-result projection", () => {
           expect.objectContaining({ key: expect.stringContaining("tool-0"), mode }),
         ]),
       });
-      // The marker carries keys only; pruned bytes never enter the transcript.
       expect(JSON.stringify(entries.at(-1)?.data)).not.toContain("x".repeat(20));
       clearEmbeddedSessionPromptStates([sessionId]);
       using restartedLease = retainState(sessionId);

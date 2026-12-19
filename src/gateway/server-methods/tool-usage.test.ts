@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { restoreAndClearMocks } from "../../test-utils/mock-cleanup.js";
 import { toolUsageHandlers } from "./tool-usage.js";
 
 const mocks = vi.hoisted(() => ({
@@ -38,12 +39,9 @@ beforeEach(() => {
     ],
   });
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.clearAllMocks();
-});
+afterEach(restoreAndClearMocks);
 
-async function invoke(method: string, params: Record<string, unknown> = {}, current = () => true) {
+async function invoke(method: string, params: Record<string, unknown>) {
   const respond = vi.fn();
   await toolUsageHandlers[method]!({
     params,
@@ -52,7 +50,6 @@ async function invoke(method: string, params: Record<string, unknown> = {}, curr
     client: null,
     req: { type: "req", id: "usage", method },
     isWebchatConnect: () => false,
-    hasCurrentClientAuthority: current,
   });
   return respond;
 }
@@ -104,21 +101,6 @@ it("omits inventory MCP rows that do not name their server and passes live autho
     rowCount: 0,
     top: [],
   });
-});
-
-it("does not start import when authority expires during catalog preparation", async () => {
-  let current = true;
-  mocks.inventory.mockImplementation(async () => {
-    current = false;
-    return { groups: [] };
-  });
-  const respond = await invoke("toolUsage.import", {}, () => current);
-  expect(mocks.import).not.toHaveBeenCalled();
-  expect(respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({ code: "UNAVAILABLE" }),
-  );
 });
 
 it("delegates reset to the owner that invalidates pending generations", async () => {

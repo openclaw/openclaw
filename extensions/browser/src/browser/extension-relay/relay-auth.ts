@@ -1,12 +1,3 @@
-/**
- * Extension relay auth material.
- *
- * The relay authenticates the loopback link between OpenClaw and the paired
- * Chrome extension with a host-local secret. It is persisted per machine in the
- * credentials dir, so the gateway host and every browser node host each own an
- * independent token — the extension pairs with whichever machine runs its
- * Chrome, and no gateway credential ever has to travel to a node.
- */
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -22,14 +13,8 @@ const RELAY_SECRET_FILE = "browser-extension-relay.secret";
 const RELAY_SECRET_REREAD_ATTEMPTS = 50;
 const RELAY_SECRET_REREAD_DELAY_MS = 10;
 const PRIVATE_SECRET_FILE_MODE = 0o600;
-// Keep the existing secret-file reader's byte limit when reading our pinned descriptor.
 const MAX_RELAY_SECRET_BYTES = 16 * 1024;
 
-/**
- * Outcome of one private read. `empty` and `changing` can be a concurrent first
- * writer still publishing, so ensure waits on them; `rejected` is a persistent
- * file state that only the operator can resolve.
- */
 type RelaySecretInspection =
   | { status: "token"; token: string }
   | { status: "missing" }
@@ -39,7 +24,6 @@ type RelaySecretInspection =
 
 const CHANGING: RelaySecretInspection = { status: "changing" };
 
-// resolveOAuthDir returns `${stateDir}/credentials`, the shared credentials dir.
 function resolveExtensionRelaySecretPath(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(resolveOAuthDir(env), RELAY_SECRET_FILE);
 }
@@ -100,8 +84,6 @@ function inspectExtensionRelaySecret(secretPath: string): RelaySecretInspection 
     if (shapeProblem) {
       return { status: "rejected", problem: shapeProblem };
     }
-    // Permission checks, tightening, and reading must concern the same inode.
-    // NONBLOCK also prevents a file-to-pipe swap from hanging the native host.
     fd = fs.openSync(
       secretPath,
       fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK,
@@ -149,7 +131,6 @@ function inspectExtensionRelaySecret(secretPath: string): RelaySecretInspection 
     if (fd === undefined && code === "ENOENT") {
       return { status: "missing" };
     }
-    // The path was replaced between inspection and open (removed or swapped for a symlink).
     if (code === "ENOENT" || code === "ELOOP") {
       return CHANGING;
     }
@@ -163,11 +144,8 @@ function inspectExtensionRelaySecret(secretPath: string): RelaySecretInspection 
   return inspectContent(raw);
 }
 
-/** Read the host-local relay token, or null when it is missing or unusable. */
 export function readExtensionRelayToken(env: NodeJS.ProcessEnv = process.env): string | null {
   const secret = inspectExtensionRelaySecret(resolveExtensionRelaySecretPath(env));
-  // An exclusive first writer can still be filling an empty file. Preserve the
-  // reader's throwing outcome so callers never treat it as a usable absence.
   if (secret.status === "empty") {
     throw new Error("extension relay secret is empty");
   }
@@ -175,7 +153,6 @@ export function readExtensionRelayToken(env: NodeJS.ProcessEnv = process.env): s
 }
 
 async function relaySecretError(secretPath: string, problem: string): Promise<Error> {
-  // Loaded only on failure: the relay daemon and native host import this module.
   const { formatCliCommand } = await import("openclaw/plugin-sdk/setup-tools");
   return new Error(
     `Browser extension relay secret ${secretPath} ${problem}. Move it aside, then run ` +
@@ -183,18 +160,6 @@ async function relaySecretError(secretPath: string, problem: string): Promise<Er
   );
 }
 
-/**
- * Read the host-local relay token, creating it on first use. Called from relay
- * startup and `openclaw browser extension pair` — both run on the machine that
- * hosts the browser, so they resolve the same per-host secret.
- *
- * The create is atomic (O_CREAT|O_EXCL): the gateway service and the pair CLI
- * are separate processes that can race on a fresh host, and a non-atomic
- * read-then-write would let each mint a distinct token (relay expects one, the
- * printed pairing string carries the other → 401). On EEXIST the winner's token
- * is re-read. An existing file the reader rejects is never replaced: it fails
- * immediately with the reason so the operator can move it aside.
- */
 export async function ensureExtensionRelayToken(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string> {

@@ -7,10 +7,6 @@ import { hasConfigPageDisplay, isAppearanceDataTarget } from "./config-page-read
 import { CONFIG_PAGE_IDS, normalizeConfigSelection, type ConfigPageId } from "./config-sections.ts";
 import { canonicalGeneralSettingsLocation, configRouteData } from "./route-data.ts";
 
-// Sections relocated by the settings restructure, keyed by "<oldPage>:<section>".
-// Kept so pre-restructure bookmarks and generated links still land somewhere
-// sensible instead of silently opening the old page's default section.
-// An omitted query preserves the section; an empty query removes it.
 const MOVED_SECTION_ROUTES: Record<string, readonly [routeId: RouteId, search?: string]> = {
   "communications:__notifications__": ["notifications", ""],
   "communications:channels": ["channels", ""],
@@ -39,12 +35,14 @@ function movedSectionLocation(
   );
 }
 
-/** Shared by app navigation and raw-router loader fallbacks. */
 export function canonicalSettingsLocation(
   id: RouteId | null,
   location: RouteLocation,
   basePath: string,
 ): RouteLocation | undefined {
+  if (id === "memory" && location.pathname.endsWith("/dreams")) {
+    return { ...location, pathname: pathForRoute(id, basePath) };
+  }
   if (id === "config") {
     return canonicalGeneralSettingsLocation(location, basePath);
   }
@@ -100,12 +98,10 @@ function configPage(id: ConfigPageId) {
       };
     },
     component: async () => {
-      // The sidebar is an independent lazy sibling; start it alongside the page.
       void import("../../components/settings-sidebar-shell.tsx").catch(() => undefined);
       const module = await import("./config-page.tsx");
       await module.preloadConfigPage(id);
       return {
-        // Keep the current owner while another Settings subpage loads its data.
         renderOwnerKey: () => "settings-config",
         renderSolid: module.ConfigRoute,
       };
@@ -119,7 +115,6 @@ const removedGeneralRedirectPage = definePage({
     `${location.pathname}\u0000${location.search}\u0000${location.hash}`,
   loader: (context: ApplicationContext, { location }) =>
     redirect(canonicalGeneralSettingsLocation(location, context.basePath)),
-  // Redirect routes still require a module by contract, but never render page content.
   component: async () => ({ renderSolid: () => null }),
 });
 
@@ -130,7 +125,6 @@ export const pages = [
       const canonical = canonicalSettingsLocation("settings", location, context.basePath);
       return canonical && redirect(canonical);
     },
-    // The shell reuses its lazy settings navigation as the embedded list page.
     component: async () => ({ renderSolid: () => null }),
   }),
   removedGeneralRedirectPage,

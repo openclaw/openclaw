@@ -24,7 +24,12 @@ export function materializeSessionRowIfChanged(
     membership === record.membership &&
     previous.source.entry === input.entry &&
     previous.source.cfg === input.cfg;
-  const materialized = deepCompared && isDeepStrictEqual(previous, next) ? previous : next;
+  const materialized =
+    deepCompared &&
+    isDeepStrictEqual(previous.row, next.row) &&
+    isDeepStrictEqual(previous.source, next.source)
+      ? previous
+      : next;
   if (
     recordSessionRowMaterialization(
       !previous ? "created" : materialized === previous ? "reused" : "rebuilt",
@@ -45,7 +50,6 @@ const equal = (left: unknown, right: unknown) =>
   Object.is(left, right) ||
   (typeof left === "object" && left !== null && isDeepStrictEqual(left, right));
 
-/** Resolved inputs stay live; compare against the existing graph instead of retaining a second one. */
 function sessionRowMaterializationMatches(
   record: Row,
   input: ReturnType<typeof readSessionRowInputs>["inputs"],
@@ -55,7 +59,6 @@ function sessionRowMaterializationMatches(
   if (
     !record.materialized ||
     record.membership !== membership ||
-    // Native auth affects the model revision even when the displayed model is unchanged.
     !record.facts?.matchesRuntimeOwnership(input.preparedRuntimeOwnership) ||
     record.profileRevision !== revisions.profileRevision ||
     record.subagentRevision !== revisions.subagentRevision
@@ -76,6 +79,7 @@ function sessionRowMaterializationMatches(
     equal(source.configuredAgentIds, input.configuredAgentIds) &&
     equal(source.selectedModel, input.selectedModel) &&
     equal(source.rowModelIdentity, input.rowModelIdentity) &&
+    row.modelDisplayName === thinking.catalogEntry?.name &&
     equal(source.thinkingProjection.acpMeta, thinking.acpMeta) &&
     equal(source.thinkingProjection.agentRuntime, thinking.agentRuntime) &&
     row.thinkingLevel === thinking.thinkingLevel &&
@@ -88,20 +92,19 @@ function sessionRowMaterializationMatches(
     equal(row.contextWindows, input.contextWindowProfile.contextWindows) &&
     row.contextWindowDefault === input.contextWindowProfile.contextWindowDefault &&
     row.contextTokens === input.contextTokens &&
-    row.effectiveFastMode === input.fastModeState.mode &&
-    row.effectiveFastModeSource === input.fastModeState.source &&
-    row.fastAutoOnSeconds === input.fastModeState.fastAutoOnSeconds &&
+    row.effectiveFastMode === input.fastModeState?.mode &&
+    row.effectiveFastModeSource === input.fastModeState?.source &&
+    row.fastAutoOnSeconds === input.fastModeState?.fastAutoOnSeconds &&
     row.permissionModePending === input.permissionModePending &&
     row.hasAutomation === input.hasAutomation &&
     equal(row.repository, input.repository) &&
+    row.worktreeState === input.worktreeState &&
     equal(row.swarm, input.includeSwarmSummary ? input.swarm : undefined) &&
     row.displayName === input.displayName &&
     row.derivedTitle === input.derivedTitle &&
     row.hasMessages === input.hasMessages &&
     row.lastMessagePreview === input.lastMessagePreview &&
-    source.lastMessagePreview === input.lastMessagePreview &&
     equal(row.lastAssistantMessage, input.lastAssistantMessage) &&
-    equal(source.lastAssistantMessage, input.lastAssistantMessage) &&
     equal(
       row.pluginExtensions,
       input.pluginExtensions.length ? input.pluginExtensions : undefined,

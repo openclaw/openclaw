@@ -5,8 +5,10 @@ import * as runtimeConfig from "../../config/config.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { runSessionRegistryMaintenanceForStore } from "../../config/sessions/session-registry-maintenance.js";
-import type { SessionEntry } from "../../config/sessions/types.js";
+import type { InternalSessionEntry as SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { makeCronJob } from "../../cron/delivery.test-helpers.js";
+import type { CronStoredJob } from "../../cron/types.js";
 import { bindInProcessSubagentResume } from "../../gateway/in-process-subagent-resume.js";
 import { readSessionSendDeliveryAdmission } from "../../gateway/session-send-delivery.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../../infra/agent-run-registry.js";
@@ -19,28 +21,40 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { acceptCompactionSuccessor } from "../embedded-agent-runner/compaction-successor.js";
 import { createSubagentRunRecord } from "../subagent-test-fixtures.test-helpers.js";
+import {
+  COLLECTOR_CONTINUATION_REFUSAL,
+  CollectorContinuationError,
+} from "../subagents/collector-input-contract.js";
 import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
+import * as registryRead from "../subagents/registry/subagent-registry-read.js";
 import { callAgentToolGatewayRequest } from "./in-process-gateway.js";
 import { prepareSessionsSendCommunication } from "./sessions-send-communication.js";
 const tempDirs = useSessionStoreTempDirs(afterAll, "sessions-send-lineage-");
 const state = vi.hoisted(() => ({
   config: {} as OpenClawConfig,
   rows: new Map<string, CommunicationEndpoint>(),
+  jobs: new Map<string, CronStoredJob>(),
   approve: vi.fn(),
   assertCaller: vi.fn(),
   task: undefined as unknown,
-  caller: { agentId: "main", sessionKey: "agent:main:source" },
+  caller: {
+    agentId: "main",
+    sessionKey: "agent:main:source",
+    operationalRunInstance: { runId: "source-run" },
+  },
 }));
 vi.mock("./gateway-caller-context.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./gateway-caller-context.js")>()),
   getGatewayToolCallerIdentity: () => state.caller,
-  captureGatewayToolCallerAssertion: () => state.assertCaller,
   resolveGatewayToolOperatorSelection: () => ({ assertCurrent: state.assertCaller }),
 }));
 vi.mock("./in-process-gateway.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./in-process-gateway.js")>()),
   callAgentToolGatewayRequest: vi.fn(),
-  getInProcessGatewayToolContext: () => ({ getRuntimeConfig: () => state.config }),
+  getInProcessGatewayToolContext: () => ({
+    getRuntimeConfig: () => state.config,
+    cron: { readJob: async (id: string) => state.jobs.get(id) },
+  }),
 }));
 vi.mock("../../gateway/session-communication-approval.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../gateway/session-communication-approval.js")>()),
@@ -48,16 +62,22 @@ vi.mock("../../gateway/session-communication-approval.js", async (importOriginal
 }));
 vi.mock("../../gateway/session-utils-store-worker.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../gateway/session-utils-store-worker.js")>()),
-  resolveGatewaySessionStoreTargetInWorker: async ({ key }: { key: string }) => {
+  resolveGatewaySessionStoreTargetInWorker: async ({
+    key,
+    agentId,
+  }: {
+    key: string;
+    agentId: string;
+  }) => {
     const row = state.rows.get(key);
-    if (!row) {
+    if (row && row.agentId !== agentId) {
       throw new Error("missing session");
     }
     return {
-      agentId: row.agentId,
+      agentId,
       canonicalKey: key,
-      storePath: row.storePath,
-      store: { [key]: row.entry },
+      storePath: row?.storePath ?? "/sessions",
+      store: row ? { [key]: row.entry } : {},
     };
   },
 }));
@@ -165,6 +185,7 @@ function missingTarget() {
 beforeEach(() => {
   state.config = {};
   state.rows.clear();
+  state.jobs.clear();
   state.approve.mockReset().mockResolvedValue(undefined);
   vi.mocked(callAgentToolGatewayRequest).mockReset();
   state.assertCaller.mockReset();
@@ -173,6 +194,257 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 describe("sessions_send communication boundary", () => {
+  it.each<{
+    name: string;
+    agentId: string;
+    direction: "send" | "receive";
+    legacy?: boolean;
+    global?: boolean;
+    completed?: boolean;
+    trusted?: boolean;
+    legacyKey?: boolean;
+  }>([
+    { name: "isolated send", agentId: "main", direction: "send" },
+    { name: "cross-agent send", agentId: "worker", direction: "send" },
+    {
+      name: "completed automation receive",
+      agentId: "main",
+      direction: "receive",
+      completed: true,
+    },
+    { name: "resumed account run", agentId: "worker", direction: "send", legacy: true },
+    { name: "resumed linked run", agentId: "main", direction: "send", trusted: true },
+    { name: "legacy isolated source", agentId: "main", direction: "send", legacyKey: true },
+    { name: "global source", agentId: "worker", direction: "send", global: true },
+  ])(
+    "reads live linked policy for $name",
+    async ({ agentId, direction, legacy, global, completed, trusted, legacyKey }) => {
+      state.config = {
+        agents: {
+          entries: { main: {}, worker: {} },
+          ...(global ? { defaults: { sessionStore: { agentId: "main" } } } : {}),
+        },
+        ...(global
+          ? { session: { scope: "global", store: "/sessions", communication: { send: "never" } } }
+          : {}),
+        tools: {
+          sessions: { visibility: "all" },
+          agentToAgent: { enabled: true, allow: ["main", "worker"] },
+        },
+      };
+      const parent = endpoint("main");
+      if (global) {
+        state.rows.delete(parent.sessionKey);
+        parent.sessionKey = "global";
+        state.rows.set(parent.sessionKey, parent);
+      }
+      if (completed || trusted || legacyKey) {
+        state.jobs.set("job", {
+          ...makeCronJob({ id: "job", agentId, sessionTarget: "isolated" }),
+          ...(legacyKey
+            ? { sessionKey: parent.sessionKey }
+            : {
+                sourceConversation: {
+                  sessionKey: parent.sessionKey,
+                  sessionId: parent.entry!.sessionId,
+                },
+              }),
+        });
+      }
+      const run = endpoint(
+        completed ? "cron:job" : "cron:job:run:active",
+        completed || legacyKey
+          ? {}
+          : legacy || trusted
+            ? {
+                cronRunContinuation: {
+                  lifecycleRevision: "run-revision",
+                  phase: "running",
+                  scheduledToolPolicy: trusted
+                    ? { version: 1, mode: "trusted" }
+                    : {
+                        version: 1,
+                        mode: "account",
+                        ownerSessionKey: parent.sessionKey,
+                        ownerAccountId: "default",
+                      },
+                },
+              }
+            : {
+                scheduledMemoryParent: {
+                  sessionKey: parent.sessionKey,
+                  sessionId: parent.entry!.sessionId,
+                  senderIsOwner: true,
+                },
+              },
+        agentId,
+      );
+      const peer = endpoint("peer");
+      const input = () => (direction === "send" ? operation(run, peer) : operation(peer, run));
+      for (const mode of ["never", "ask", "always"] as const) {
+        parent.entry!.communication = { [direction]: mode };
+        state.approve.mockClear();
+        vi.mocked(callAgentToolGatewayRequest).mockClear();
+        if (mode === "never") {
+          await denied(input(), "disabled");
+          expect(state.approve).not.toHaveBeenCalled();
+        } else {
+          await delivered(input());
+          if (mode === "ask") {
+            expect(state.approve).toHaveBeenCalledTimes(1);
+            expect(state.approve).toHaveBeenCalledWith(
+              expect.objectContaining({
+                approval: expect.objectContaining({
+                  direction,
+                  endpoint: expect.objectContaining(parent),
+                }),
+              }),
+            );
+          } else {
+            expect(state.approve).not.toHaveBeenCalled();
+          }
+        }
+        expect(run.entry!.communication).toBeUndefined();
+      }
+      parent.entry!.communication = undefined;
+      state.config.session = { ...state.config.session, communication: { [direction]: "ask" } };
+      state.approve.mockClear();
+      vi.mocked(callAgentToolGatewayRequest).mockClear();
+      await delivered(input());
+      expect(state.approve).toHaveBeenCalledTimes(1);
+      expect(state.approve).toHaveBeenCalledWith(
+        expect.objectContaining({
+          approval: expect.objectContaining({
+            direction,
+            endpoint: expect.objectContaining(parent),
+          }),
+        }),
+      );
+      parent.entry!.communication = { [direction]: "always" };
+      const automation = completed ? run : endpoint("cron:job", {}, agentId);
+      automation.entry!.communication = { [direction]: "never" };
+      state.approve.mockClear();
+      vi.mocked(callAgentToolGatewayRequest).mockClear();
+      await denied(input(), "disabled");
+      automation.entry!.communication = undefined;
+      vi.mocked(callAgentToolGatewayRequest).mockClear();
+      await delivered(input());
+      if (!completed) {
+        run.entry!.communication = { [direction]: "never" };
+        state.approve.mockClear();
+        vi.mocked(callAgentToolGatewayRequest).mockClear();
+        await denied(input(), "disabled");
+        expect(state.approve).not.toHaveBeenCalled();
+        run.entry!.communication = undefined;
+      }
+      parent.entry!.communication = undefined;
+      state.config.session = { ...state.config.session, communication: { [direction]: "never" } };
+      const captured = input();
+      state.config = {
+        ...state.config,
+        session: { ...state.config.session, communication: { [direction]: "always" } },
+      };
+      vi.mocked(callAgentToolGatewayRequest).mockClear();
+      await delivered(captured);
+    },
+  );
+
+  it.each(["send", "receive"] as const)(
+    "keeps unlinked %s selections above defaults and preserves explicit limits",
+    async (direction) => {
+      state.config = {
+        session: { communication: { [direction]: "never" } },
+        tools: { sessions: { visibility: "all" } },
+      };
+      const run = endpoint("cron:unlinked:run:active", {
+        communication: { [direction]: "always" },
+      });
+      const peer = endpoint("peer");
+      const input = direction === "send" ? operation(run, peer) : operation(peer, run);
+      await delivered(input);
+      const base = endpoint("cron:unlinked", { communication: { [direction]: "never" } });
+      vi.mocked(callAgentToolGatewayRequest).mockClear();
+      await denied(input, "disabled");
+      expect(state.approve).not.toHaveBeenCalled();
+      run.entry!.communication = undefined;
+      base.entry!.communication = { [direction]: "always" };
+      vi.mocked(callAgentToolGatewayRequest).mockClear();
+      await delivered(input);
+      expect(state.approve).not.toHaveBeenCalled();
+      base.entry!.communication = { [direction]: "ask" };
+      vi.mocked(callAgentToolGatewayRequest).mockClear();
+      await delivered(input);
+      expect(state.approve).toHaveBeenCalledTimes(1);
+      expect(state.approve).toHaveBeenCalledWith(
+        expect.objectContaining({
+          approval: expect.objectContaining({
+            direction,
+            endpoint: expect.objectContaining(base),
+          }),
+        }),
+      );
+      base.entry!.communication = undefined;
+      state.approve.mockClear();
+      vi.mocked(callAgentToolGatewayRequest).mockClear();
+      await denied(input, "disabled");
+      expect(state.approve).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["account run", "legacy owner", "linked source"] as const)(
+    "preserves the binding requirement for a missing %s",
+    async (kind) => {
+      state.config = { tools: { sessions: { visibility: "all" } } };
+      const sessionKey = "agent:main:removed";
+      const run = endpoint("cron:job:run:active");
+      if (kind === "account run") {
+        run.entry!.cronRunContinuation = {
+          lifecycleRevision: "run-revision",
+          phase: "running",
+          scheduledToolPolicy: {
+            version: 1,
+            mode: "account",
+            ownerSessionKey: sessionKey,
+            ownerAccountId: "default",
+          },
+        };
+      } else {
+        state.jobs.set("job", {
+          ...makeCronJob({ id: "job" }),
+          ...(kind === "linked source"
+            ? { sourceConversation: { sessionKey, sessionId: "removed-session" } }
+            : { owner: { agentId: "main", sessionKey } }),
+        });
+      }
+      const input = () => operation(run, endpoint("peer"));
+      if (kind === "linked source") {
+        await denied(input(), "lineage changed");
+      } else {
+        await delivered(input());
+        state.config.session = { communication: { send: "never" } };
+        vi.mocked(callAgentToolGatewayRequest).mockClear();
+        await denied(input(), "disabled");
+      }
+    },
+  );
+
+  it("keeps same-session automation sends independent of missing legacy owner policy", async () => {
+    const run = endpoint("cron:job:run:active", {
+      cronRunContinuation: {
+        lifecycleRevision: "run-revision",
+        phase: "running",
+        scheduledToolPolicy: {
+          version: 1,
+          mode: "account",
+          ownerSessionKey: "agent:main:removed",
+          ownerAccountId: "default",
+        },
+      },
+    });
+    await delivered(operation(run, run));
+    expect(state.approve).not.toHaveBeenCalled();
+  });
+
   it("retains durable delivery identity for peer input", async () => {
     const input = operation(endpoint("source"), endpoint("target"));
     const inputProvenance = {
@@ -416,6 +688,8 @@ describe("sessions_send communication boundary", () => {
   it.each([
     [{}, selfOnly],
     [selfOnly, {}],
+    [{ session: neverSend }, {}],
+    [{}, { session: neverSend }],
   ])("config replacement from %j to %j cannot widen access", async (captured, current) => {
     state.config = captured;
     const input = operation();
@@ -423,6 +697,107 @@ describe("sessions_send communication boundary", () => {
     await denied(input);
     expectNoApprovalOrDelivery(input);
   });
+  it.each([
+    ["ordinary peers", false, false, ["send", "receive"]],
+    ["automation sender", true, false, ["receive"]],
+    ["automation recipient", false, true, ["send"]],
+  ] as const)(
+    "keeps captured Ask for ordinary endpoints with %s",
+    async (_name, automationSource, automationTarget, expected) => {
+      state.config = { session: { communication: { send: "ask", receive: "ask" } } };
+      const source = endpoint(automationSource ? "cron:source:run:active" : "source");
+      const target = endpoint(automationTarget ? "cron:target:run:active" : "target");
+      if (automationSource) {
+        state.jobs.set("source", makeCronJob({ id: "source" }));
+        endpoint("cron:source", { sessionId: source.entry!.sessionId });
+      }
+      if (automationTarget) {
+        state.jobs.set("target", makeCronJob({ id: "target" }));
+        endpoint("cron:target", { sessionId: target.entry!.sessionId });
+      }
+      const input = operation(source, target);
+      state.config = { session: { communication: { send: "always", receive: "always" } } };
+      await delivered(input);
+      expect(state.approve.mock.calls.map(([request]) => request.approval.direction)).toEqual(
+        expected,
+      );
+    },
+  );
+
+  it.each([
+    ["source", true, false, false, ["receive"]],
+    ["target", false, true, false, ["send"]],
+    ["both", true, true, false, []],
+    ["inferred", false, false, false, ["send", "receive"]],
+    ["tightened", true, true, true, ["send"]],
+    ["unlinked automations", true, true, false, [], true],
+    ["unlinked without consent", false, false, false, ["send", "receive"], true],
+  ] as const)(
+    "consumes only each endpoint's explicit session consent: %s",
+    async (_name, sourceConsent, targetConsent, tightened, expected, automation?: boolean) => {
+      if (automation) {
+        state.config = { session: { communication: { send: "ask", receive: "ask" } } };
+      }
+      const sourceId = automation ? "cron:source:run:active" : "source";
+      const targetId = automation ? "cron:target:run:active" : "target";
+      const source = endpoint(sourceId, {
+        ...(automation ? {} : askSend),
+        permissionMode: "full",
+        ...(sourceConsent ? { fullAccessConsentSessionId: sourceId } : {}),
+      });
+      const target = endpoint(targetId, {
+        ...(automation ? {} : askReceive),
+        permissionMode: "full",
+        fullAccessConsentSessionId: targetConsent ? targetId : "retired-target",
+      });
+      const input = {
+        ...operation(source, target),
+        sourcePermissionPolicy: {
+          root: "/workspace",
+          mode: "full" as const,
+          ...(sourceConsent ? { fullAccessConsentSessionId: sourceId } : {}),
+        },
+        ...(tightened ? { sourceExecOverrides: { ask: "always" as const } } : {}),
+      };
+      await delivered(input);
+      expect(state.approve.mock.calls.map(([request]) => request.approval.direction)).toEqual(
+        expected,
+      );
+      if (automation && sourceConsent && targetConsent) {
+        state.approve.mockClear();
+        vi.mocked(callAgentToolGatewayRequest).mockClear();
+        endpoint("cron:source", askSend);
+        await delivered(input);
+        expect(state.approve.mock.calls.map(([request]) => request.approval.direction)).toEqual([
+          "send",
+        ]);
+      }
+    },
+  );
+
+  it("does not retain automatic recipient consent after its selection is withdrawn", async () => {
+    const target = endpoint("target", {
+      ...askReceive,
+      permissionMode: "full",
+      fullAccessConsentSessionId: "target",
+    });
+    const input = operation(undefined, target);
+    using gate = await openGate(input);
+    delete target.entry!.fullAccessConsentSessionId;
+    changed(input, {
+      facts: {
+        kind: "entry",
+        sessionId: target.entry!.sessionId,
+        previousSessionId: undefined,
+        category: null,
+        clearMembers: false,
+        communicationBinding: communicationEntryBinding(target.entry),
+      },
+    });
+    await expect(gate.callGateway(agentRequest(input))).rejects.toThrow("changed");
+    expectNoApprovalOrDelivery(input);
+  });
+
   it("asks sender then recipient for exact content and waits for both human decisions", async () => {
     const input = operation(endpoint("source", askSend), endpoint("target", askReceive));
     const send = createDeferredCore();
@@ -482,6 +857,133 @@ describe("sessions_send communication boundary", () => {
     }
   });
 
+  function ownedCollectorInput(collect = true) {
+    const source = endpoint("source");
+    const input = operation(source, childOf(source, { swarmCollector: collect }));
+    const task = createSubagentRunRecord({
+      runId: "collector-run",
+      childSessionKey: input.target.sessionKey,
+      requesterSessionKey: source.sessionKey,
+      requesterAgentId: source.agentId,
+      controllerSessionKey: source.sessionKey,
+      collect,
+    });
+    state.task = task;
+    return { input, task };
+  }
+
+  it.each(["cleanup", "removal", "kill", "reconciliation", "controller cleanup"] as const)(
+    "retains collector guidance when %s wins during communication preparation",
+    async (transition) => {
+      const { input, task } = ownedCollectorInput();
+      const current =
+        transition === "removal"
+          ? null
+          : {
+              ...task,
+              ...(transition === "cleanup" || transition === "controller cleanup"
+                ? { cleanupCompletedAt: 1 }
+                : {}),
+              ...(transition === "controller cleanup"
+                ? { controllerSessionKey: "agent:main:other-controller" }
+                : {}),
+              ...(transition === "kill"
+                ? { killIntent: { requestedAt: 1, reason: "killed" as const } }
+                : {}),
+              ...(transition === "reconciliation"
+                ? { killReconciliation: { killedAt: 1, taskCancellationAccepted: true as const } }
+                : {}),
+            };
+      vi.spyOn(registryRead, "getLatestLiveSubagentRunByChildSessionKey")
+        .mockReturnValueOnce(task)
+        .mockReturnValue(current);
+      const error = await prepareSessionsSendCommunication(input).catch((cause: unknown) => cause);
+      if (!(error instanceof Error)) {
+        throw error;
+      }
+      expect(error).toBeInstanceOf(CollectorContinuationError);
+      expect(error.message).toBe(COLLECTOR_CONTINUATION_REFUSAL);
+      expectNoApprovalOrDelivery(input);
+    },
+  );
+
+  it.each([false, true])(
+    "keeps the captured collector classification across a successor (collect: %s)",
+    async (collect) => {
+      const { input, task } = ownedCollectorInput(collect);
+      using gate = await openGate(input);
+      state.task = {
+        ...task,
+        runId: "successor-run",
+        generation: (task.generation ?? 0) + 1,
+        collect: !collect,
+        cleanupCompletedAt: 1,
+      };
+      const error = await gate.callGateway(agentRequest(input)).catch((cause: unknown) => cause);
+      if (!(error instanceof Error)) {
+        throw error;
+      }
+      expect(error.message).toBe(
+        collect
+          ? COLLECTOR_CONTINUATION_REFUSAL
+          : "The target task ended or was cancelled; no message was sent.",
+      );
+      expect(error instanceof CollectorContinuationError).toBe(collect);
+      expectNoApprovalOrDelivery(input);
+    },
+  );
+
+  it.each(["controller", "source", "lineage"] as const)(
+    "preserves %s refusal for an owned collector",
+    async (boundary) => {
+      const { input, task } = ownedCollectorInput();
+      const sourceError = new Error("requester ended");
+      const assertSourceCurrent = vi.fn();
+      using gate = await openGate({ ...input, assertSourceCurrent });
+      if (boundary === "controller") {
+        state.task = {
+          ...task,
+          runId: "replacement-run",
+          generation: (task.generation ?? 0) + 1,
+          controllerSessionKey: "agent:main:other-controller",
+        };
+      } else if (boundary === "source") {
+        assertSourceCurrent.mockImplementation(() => {
+          throw sourceError;
+        });
+      } else {
+        changed(input, { factsInvalidated: true });
+      }
+      const error = await gate.callGateway(agentRequest(input)).catch((cause: unknown) => cause);
+      if (!(error instanceof Error)) {
+        throw error;
+      }
+      expect(error).not.toBeInstanceOf(CollectorContinuationError);
+      if (boundary === "source") {
+        expect(error).toBe(sourceError);
+      } else {
+        expect(error.message).toContain(
+          boundary === "controller" ? "controlled by another session" : "changed before delivery",
+        );
+      }
+      expectNoApprovalOrDelivery(input);
+    },
+  );
+
+  it("does not infer an owned collector from an unknown task's persisted marker", async () => {
+    const { input } = ownedCollectorInput();
+    state.task = undefined;
+    const error = await prepareSessionsSendCommunication({ ...input, expectTask: true }).catch(
+      (cause: unknown) => cause,
+    );
+    if (!(error instanceof Error)) {
+      throw error;
+    }
+    expect(error).not.toBeInstanceOf(CollectorContinuationError);
+    expect(error.message).toBe("The target task ended or was cancelled; no message was sent.");
+    expectNoApprovalOrDelivery(input);
+  });
+
   it("continues an owned task after its run advances and refuses once it is killed", async () => {
     const source = endpoint("source");
     const target = childOf(source);
@@ -495,7 +997,6 @@ describe("sessions_send communication boundary", () => {
     const input = operation(source, target);
     using gate = await openGate(input);
     expect(gate.ownedTask).toBe(true);
-    // An exec wake, yield or follow-up moves the task to a new run.
     state.task = { ...task, runId: "woken-run", generation: (task.generation ?? 0) + 1 };
     const request = bindInProcessSubagentResume(
       agentRequest(input, { idempotencyKey: "successor", expectedExistingSessionId: "stale" }),

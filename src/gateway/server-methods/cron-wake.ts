@@ -1,5 +1,6 @@
 import { ErrorCodes, validateWakeParams } from "../../../packages/gateway-protocol/src/index.js";
 import { tryResolveAmbientOwnerAgentId } from "../../agents/agent-scope-config.js";
+import { captureSessionEventTargetForHost } from "../../auto-reply/reply/session-event-handoff.js";
 import { isSubagentSessionKey, normalizeAgentId } from "../../routing/session-key.js";
 import {
   AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE,
@@ -7,31 +8,28 @@ import {
   resolveAgentHarnessSessionStoreEntryError,
 } from "../../sessions/agent-harness-session-key.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
+import { acceptGatewayDeviceSourceAuthority } from "../device-revocation.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "../operator-role-enforcement.js";
-import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
+import {
+  resolveOperatorRolePolicy,
+  authorizeGatewaySessionCreation,
+} from "../operator-role-policy.js";
+import { captureManualWakeRequester } from "../operator-run-recovery.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
 import { readCronCallerScope } from "./cron-caller-scope.js";
 import { respondRefusedCronAgent } from "./cron-job-access.js";
 import { respondError } from "./response.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandler } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
-export const cronWakeHandler: GatewayRequestHandler = async ({
-  params,
-  respond,
-  context,
-  client,
-  sessionMutationCommitGuard,
-}) => {
+export const cronWakeHandler: GatewayRequestHandler = async (request) => {
+  const { params, respond, context, client, hasCurrentClientAuthority } = request;
+  const requestAuthority = readGatewayRequestMutationAuthority(request);
   if (!assertValidParams(params, validateWakeParams, "wake", respond)) {
     return;
   }
-  // Caller-supplied sessionKey / agentId thread through to `cron.wake` so
-  // multi-session deployments wake the originating conversation lane
-  // instead of the heartbeat / main default. Empty strings are dropped
-  // (schema permits omission; presence with empty payload should not
-  // override the default).
   const p = params;
   const sessionKey = p.sessionKey?.trim() || undefined;
   const agentId = p.agentId?.trim() || undefined;
@@ -77,7 +75,7 @@ export const cronWakeHandler: GatewayRequestHandler = async ({
       cfg: context.getRuntimeConfig(),
       key: sessionKey,
       ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
-      assertActive: sessionMutationCommitGuard,
+      assertActive: requestAuthority.assertCurrent,
     });
     const harnessSessionError = loaded.entry
       ? resolveAgentHarnessSessionStoreEntryError(loaded.canonicalKey, loaded.entry)
@@ -88,8 +86,6 @@ export const cronWakeHandler: GatewayRequestHandler = async ({
     }
   }
   if (sessionKey && isSubagentSessionKey(sessionKey)) {
-    // Wake requests resume user-visible sessions only; subagent sessions are
-    // internal task execution targets and should not receive operator wakes.
     respondError(
       respond,
       ErrorCodes.INVALID_REQUEST,
@@ -98,8 +94,10 @@ export const cronWakeHandler: GatewayRequestHandler = async ({
     return;
   }
   const wakeConfig = context.getRuntimeConfig();
-  // Resolving a default wake agent can fail; role-free requests must retain their existing path.
-  if (isNamedOperatorRoleEnforcementEnabled(wakeConfig)) {
+  if (
+    isNamedOperatorRoleEnforcementEnabled(wakeConfig) ||
+    resolveOperatorRolePolicy(client, wakeConfig) !== undefined
+  ) {
     const knownWakeAgentId = resolvedAgentId ?? context.cron.getDefaultAgentId();
     const wakeAgent = knownWakeAgentId
       ? { ok: true as const, agentId: knownWakeAgentId }
@@ -118,17 +116,39 @@ export const cronWakeHandler: GatewayRequestHandler = async ({
       return;
     }
   }
-  // Gateway becomes request-ready before scheduled services start; load the
-  // wake owner first so an early operator event cannot disappear on cold start.
   await context.cron.prepareWake?.();
-  const result = await context.cron.wake({
-    mode: p.mode,
-    text: p.text,
-    commitGuard: () => {
-      sessionMutationCommitGuard?.();
-    },
-    ...(sessionKey ? { sessionKey } : {}),
-    ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
-  });
-  respond(true, result, undefined);
+  let releaseRequester: (() => void) | undefined;
+  try {
+    const result = await context.cron.wake({
+      mode: p.mode,
+      text: p.text,
+      commitGuard: requestAuthority.assertCurrent,
+      ...(client?.internal?.operatorRunAuthority ||
+      (client?.connId && !client.internal?.syntheticClient && !callerScope)
+        ? {
+            ...(p.mode === "next-heartbeat" && !sessionKey && !callerScope
+              ? { createIfMissing: true as const }
+              : {}),
+            captureWakeTarget: async (targetAgentId, targetSessionKey) => {
+              const requester = await captureManualWakeRequester(request, targetAgentId);
+              releaseRequester = requester.release;
+              return captureSessionEventTargetForHost(targetAgentId, targetSessionKey, {
+                operatorAuthority: requester.authority,
+                requiredQueuedStartScope: "operator.write",
+                assertCaptureCurrent: requestAuthority.assertCurrent,
+                assertCurrent: requester.assertCurrent,
+              });
+            },
+          }
+        : {}),
+      ...(sessionKey ? { sessionKey } : {}),
+      ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
+    });
+    if (result.ok && releaseRequester) {
+      acceptGatewayDeviceSourceAuthority(hasCurrentClientAuthority);
+    }
+    respond(true, result, undefined);
+  } finally {
+    releaseRequester?.();
+  }
 };

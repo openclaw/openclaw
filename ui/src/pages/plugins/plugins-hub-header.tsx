@@ -28,12 +28,10 @@ export function PluginsHubHeader(props: {
   };
 }) {
   const runtimeConfig = projectRuntimeConfig(useApplication().runtimeConfig);
-  // Templates is experimental; its tab follows the same flag as its route.
   const templates = () => isTemplatesAvailable(runtimeConfig.read().state) === true;
   return (
     <HubPageHeader<PluginsHubTab>
       active={props.active}
-      // The section is named Customize; its Plugins tab keeps the Plugins heading.
       title={props.active === "plugins" ? t("tabs.plugins") : undefined}
       subtitle={props.subtitle}
       wide={props.wide}

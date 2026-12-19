@@ -2,6 +2,10 @@ import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { EventEmitter } from "node:events";
 import type { Readable, Writable } from "node:stream";
 import { MessageChannel, type MessagePort } from "node:worker_threads";
+import {
+  raiseChildOomScoreInBackground,
+  shouldAdjustChildOomScore,
+} from "../process/linux-oom-score-spawn.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { resolveRuntimeProcessEntrypointUrl } from "./runtime-process-url.js";
 import { resolveRuntimeWorkerArgv } from "./runtime-worker-url.js";
@@ -18,14 +22,6 @@ type Host = {
   retired: number;
 };
 
-// Node recursive Linux watches synchronously scan and stat their trees on changes.
-// The same helper also isolates native watch admission on every platform.
-// libuv on macOS rebuilds the loop's shared FSEventStream synchronously on every
-// directory-watch close, waiting on fseventsd; under load one close can block for
-// seconds, and Node's exit cleanup closes leftover watchers the same way. A helper
-// process owns those streams and never closes one on macOS: a close only retires
-// its id, and the helper exits without teardown once its input ends.
-
 type WatchRequest = { id: number; path: string; recursive: boolean } | { id: number };
 type WatchReply =
   | { id: number; event: string; filename?: string }
@@ -36,13 +32,26 @@ const state = resolveGlobalSingleton<{
   nextId: number;
   remote?: (path: string, listener: Listener, recursive: boolean) => DirectoryWatch;
 }>(Symbol.for("openclaw.directoryWatchHost"), () => ({ nextId: 0 }));
-// Retired native watches stay open until their helper exits; past this many the
-// live watches move to a fresh helper, whose single stream build replaces one
-// rebuild per close.
 const MAX_RETIRED_WATCHES = 64;
 
+function reportWatchError(
+  host: Host | undefined,
+  watch: HostedWatch,
+  error: unknown,
+  pathUnavailable: boolean,
+) {
+  try {
+    watch.emit("error", error, pathUnavailable);
+  } finally {
+    if (host && state.host === host && !host.watches.size) {
+      state.host = undefined;
+      host.child.stdin.end();
+    }
+  }
+}
+
 function startHost(): Host {
-  // The caller passes its PID so a helper that starts after it died still exits.
+  const env = { ...process.env, NODE_OPTIONS: undefined };
   const child = spawn(
     process.execPath,
     [
@@ -51,12 +60,13 @@ function startHost(): Host {
     ],
     {
       stdio: ["pipe", "pipe", "ignore"],
-      // Terminal signals reach the caller first; the helper exits when its input ends
-      // or its caller is gone.
       detached: true,
-      env: { ...process.env, NODE_OPTIONS: undefined },
+      env,
     },
   );
+  if (shouldAdjustChildOomScore({ env })) {
+    raiseChildOomScoreInBackground(child.pid);
+  }
   const started: Host = { child, watches: new Map(), retired: 0 };
   let buffered = "";
   child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
@@ -73,7 +83,7 @@ function startHost(): Host {
         watch.emit("change", message.event, message.filename ?? undefined);
       } else {
         started.watches.delete(message.id);
-        watch.emit("error", new Error("Directory watch host lost the watch"), true);
+        reportWatchError(started, watch, new Error("Directory watch host lost the watch"), true);
       }
     }
   });
@@ -104,7 +114,6 @@ function register(target: Host, id: number, watch: HostedWatch): void {
   );
 }
 
-/** Non-persistent native directory watch whose teardown never waits on FSEvents. */
 export function watchDirectory(
   directoryPath: string,
   listener: Listener,
@@ -119,13 +128,13 @@ export function watchDirectory(
   try {
     register((state.host ??= startHost()), id, watch);
   } catch (error) {
-    state.host?.watches.delete(id);
-    queueMicrotask(() => watch.emit("error", error, false));
+    const host = state.host;
+    host?.watches.delete(id);
+    queueMicrotask(() => reportWatchError(host, watch, error, false));
   }
   return Object.assign(watch, {
     close() {
       watch.removeAllListeners("change");
-      // Live watches always sit in the current helper; a lost one is in none.
       const current = state.host;
       if (!current?.watches.delete(id)) {
         return;
@@ -139,7 +148,6 @@ export function watchDirectory(
       }
       state.host = undefined;
       if (current.watches.size) {
-        // Each moved watch invalidates once when live again, covering the handoff.
         const next = (state.host = startHost());
         for (const [movedId, moved] of current.watches) {
           register(next, movedId, moved);
@@ -151,10 +159,20 @@ export function watchDirectory(
   });
 }
 
-/** Give an owned worker access to this isolate's host without starting a helper. */
 export function createDirectoryWatchChannel(): { port: MessagePort; close(): void } {
   const { port1, port2 } = new MessageChannel();
   const watches = new Map<number, DirectoryWatch>();
+  const pending: WatchReply[] = [];
+  const flush = () => {
+    port1.postMessage(pending);
+    pending.length = 0;
+  };
+  const post = (reply: WatchReply) => {
+    if (!pending.length) {
+      queueMicrotask(flush);
+    }
+    pending.push(reply);
+  };
   const close = () => {
     for (const watch of watches.values()) {
       watch.close();
@@ -170,7 +188,6 @@ export function createDirectoryWatchChannel(): { port: MessagePort; close(): voi
       watches.delete(id);
       return;
     }
-    const post = (reply: WatchReply) => port1.postMessage(reply);
     const watch = watchDirectory(
       request.path,
       (event, filename) => post({ id, event, filename }),
@@ -186,18 +203,19 @@ export function createDirectoryWatchChannel(): { port: MessagePort; close(): voi
   return { port: port2, close };
 }
 
-/** Bind before the worker admits work. The port owns all subscriptions until the worker exits. */
 export function installDirectoryWatchPort(port: MessagePort): void {
   const watches = new Map<number, EventEmitter>();
   let closed = false;
   const disconnected = () => new Error("Directory watch owner disconnected");
-  port.on("message", (reply: WatchReply) => {
-    const watch = watches.get(reply.id);
-    if ("event" in reply) {
-      watch?.emit("change", reply.event, reply.filename);
-    } else {
-      watches.delete(reply.id);
-      watch?.emit("error", reply.error, reply.pathUnavailable);
+  port.on("message", (replies: WatchReply[]) => {
+    for (const reply of replies) {
+      const watch = watches.get(reply.id);
+      if ("event" in reply) {
+        watch?.emit("change", reply.event, reply.filename);
+      } else {
+        watches.delete(reply.id);
+        watch?.emit("error", reply.error, reply.pathUnavailable);
+      }
     }
   });
   port.on("close", () => {

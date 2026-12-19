@@ -1,4 +1,3 @@
-// QA Lab owns bounded profile partitioning and canonical shard evidence aggregation.
 import fs from "node:fs/promises";
 import path from "node:path";
 import {
@@ -228,6 +227,17 @@ function buildQaProfileEvidenceShardPlan(
 
 function shardSignature(scenarioIds: readonly string[]) {
   return scenarioIds.toSorted().join("\u0000");
+}
+
+export function matchesQaProfileEvidenceShard(
+  profile: string,
+  shardId: string,
+  scenarioIds: readonly string[],
+): boolean {
+  const shard = createQaProfileEvidenceShardPlan(profile).shards.find(
+    (item) => item.id === shardId,
+  );
+  return shard !== undefined && shardSignature(shard.scenarioIds) === shardSignature(scenarioIds);
 }
 
 async function resolveChildArtifactPath(params: {

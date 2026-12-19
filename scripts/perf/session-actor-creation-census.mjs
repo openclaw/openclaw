@@ -1,10 +1,3 @@
-/**
- * Diagnostic actor-construction counts in an isolated synthetic Gateway:
- * pass --gateway-preload <this-file> --workload-cpu-profile to
- * transcript-broadcast-measure.ts. Run sessions.list and chat.send separately.
- * Each workload CPU window writes a sibling .actors.json with exact counts,
- * session keys, and caller stacks. Never use this traced pass for timing claims.
- */
 import { writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { isMainThread } from "node:worker_threads";

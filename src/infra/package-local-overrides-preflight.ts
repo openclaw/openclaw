@@ -16,13 +16,15 @@ export async function preflightLocalOverrides(params: {
   packageRoot: string;
   realPackageRoot: string;
   plan: LocalPackageOverridesPlan;
+  builtWorktree?: boolean;
 }): Promise<LocalPackageOverridesResult["conflicts"]> {
-  const nextInventory = new Map(
-    ((await readPackageDistContentInventoryIfPresent(params.packageRoot)) ?? []).map((entry) => [
-      entry.path,
-      entry,
-    ]),
-  );
+  const nextInventory = params.builtWorktree
+    ? undefined
+    : new Map(
+        ((await readPackageDistContentInventoryIfPresent(params.packageRoot)) ?? []).map(
+          (entry) => [entry.path, entry],
+        ),
+      );
   const packageFs = await openFsRoot(params.packageRoot, {
     hardlinks: "reject",
     symlinks: "reject",
@@ -31,14 +33,16 @@ export async function preflightLocalOverrides(params: {
     change: LocalPackageOverrideChange,
   ): Promise<LocalPackageOverrideConflictReason | undefined> => {
     const targetPath = resolveSafePackagePath(params.packageRoot, change.path);
-    const nextEntry = nextInventory.get(change.path);
     const targetProbe = await probeLocalOverrideTarget(targetPath);
     if (targetProbe.status === "error") {
       return "target-inspection-failed";
     }
     if (change.kind === "added") {
-      return nextEntry || targetProbe.status !== "missing" ? "target-exists" : undefined;
+      return nextInventory?.has(change.path) || targetProbe.status !== "missing"
+        ? "target-exists"
+        : undefined;
     }
+    const nextEntry = nextInventory ? nextInventory.get(change.path) : change.baseline;
     if (targetProbe.status === "blocked") {
       return "target-changed";
     }
@@ -56,7 +60,6 @@ export async function preflightLocalOverrides(params: {
     }
     let targetInspection: { mode: number; sha256: string };
     try {
-      // Package verification runs earlier; rehash at replay preflight so later mutations fail closed.
       targetInspection = await inspectLocalOverrideTarget({
         packageFs,
         relativePath: change.path,
@@ -86,7 +89,6 @@ export async function preflightLocalOverrides(params: {
   }
   const conflictingPaths = new Set(conflicts.map((conflict) => conflict.path));
   if (conflictingPaths.size > 0) {
-    // Dependency discovery is best-effort, so any conflict makes the full plan fail closed.
     for (const change of params.plan.changes) {
       if (conflictingPaths.has(change.path)) {
         continue;

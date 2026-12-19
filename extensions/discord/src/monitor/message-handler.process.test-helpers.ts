@@ -35,7 +35,6 @@ export async function sendFinal(
 export async function createAutomaticDraftContext(
   overrides: AutomaticSourceDeliveryOverrides = {},
 ): Promise<Awaited<ReturnType<typeof createAutomaticSourceDeliveryContext>>> {
-  // Draft tests own preview behavior; keep reaction timers out of their fake-clock lifecycle.
   return await createAutomaticSourceDeliveryContext(overrides, { disableStatusReactions: true });
 }
 
@@ -87,14 +86,6 @@ export function expectReactAckCallAt(
   }
 }
 
-export function expectReactionCallsContain(channelId: string, messageId: string, emoji: string) {
-  expect(sendMocks.reactMessageDiscord.mock.calls.map((call) => call.slice(0, 3))).toContainEqual([
-    channelId,
-    messageId,
-    emoji,
-  ]);
-}
-
 export function createMockDraftStreamForTest() {
   const draftStream = createMockDraftStream();
   createDiscordDraftStream.mockReturnValueOnce(draftStream);
@@ -135,7 +126,6 @@ export function mockDispatch(
 export function useProgressDraftStartDelay() {
   vi.useFakeTimers();
   return async () => {
-    // Mirrors core's DEFAULT_PROGRESS_DRAFT_INITIAL_DELAY_MS.
     await vi.advanceTimersByTimeAsync(1_500);
   };
 }

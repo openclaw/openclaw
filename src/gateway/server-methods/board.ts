@@ -56,7 +56,7 @@ import {
   resolveMcpAppAllowedToolNames,
 } from "../mcp-app-operations.js";
 import { mintMcpAppViewFromTranscript } from "../mcp-app-reconstruction.js";
-import { captureGatewayOperatorRunAuthority } from "../operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { resolveSandboxView } from "../sandbox-view.js";
 import { resolveRequestedSessionStoreTarget } from "../session-store-key.js";
 import {
@@ -120,15 +120,16 @@ export function createBoardHandlers(store: BoardStore): GatewayRequestHandlers {
         widget.viewTicket = ticket;
         widget.viewTicketTtlMs = BOARD_VIEW_TICKET_TTL_MS;
         widget.viewGeneration = viewMetadata.viewGeneration;
-        if (sandboxPort !== undefined) {
-          Object.assign(
-            widget,
-            resolveSandboxView(
-              buildBoardWidgetSandboxPath(viewMetadata),
-              client,
-              context.getRuntimeConfig?.().mcp?.apps?.sandboxOrigin,
-            ),
-          );
+        const view =
+          sandboxPort === undefined
+            ? undefined
+            : resolveSandboxView(
+                buildBoardWidgetSandboxPath(viewMetadata),
+                client,
+                context.getRuntimeConfig?.().mcp?.apps?.sandboxOrigin,
+              );
+        if (view) {
+          Object.assign(widget, view);
           widget.sandboxPort = sandboxPort;
         }
       }
@@ -176,7 +177,7 @@ export function createBoardHandlers(store: BoardStore): GatewayRequestHandlers {
           );
         }
         const boardAuthority = captureBoardRequestAuthority(invocation);
-        let requester: Awaited<ReturnType<typeof captureGatewayOperatorRunAuthority>>;
+        let requester: Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>;
         let canvasRead: Awaited<ReturnType<typeof retainCanvasWidgetRead>> | undefined;
         const authority = {
           ...boardAuthority,
@@ -184,7 +185,6 @@ export function createBoardHandlers(store: BoardStore): GatewayRequestHandlers {
             [boardAuthority.assertActive],
             (assertSources) => {
               assertSources();
-              requester?.authority.assertCurrent();
               canvasRead?.read.assertCurrent();
             },
           ),
@@ -245,7 +245,7 @@ export function createBoardHandlers(store: BoardStore): GatewayRequestHandlers {
             }
             content = { kind: "html", html: document.html };
           } else if (requestParams.content.kind === "mcp-app") {
-            requester = await captureGatewayOperatorRunAuthority({
+            requester = await prepareGatewayOperatorRunAuthority({
               client: invocation.client,
               context,
               hasCurrentClientAuthority: invocation.hasCurrentClientAuthority,
@@ -269,7 +269,6 @@ export function createBoardHandlers(store: BoardStore): GatewayRequestHandlers {
                 "MCP App view is missing its originating tool call",
               );
             }
-            // Reconstructed or revoked sources can still be pinned read-only.
             resolveMcpAppInteraction = () => supportsMcpAppInteraction(view);
             let interactive = await resolveMcpAppInteraction();
             authority.assertActive();
@@ -312,10 +311,6 @@ export function createBoardHandlers(store: BoardStore): GatewayRequestHandlers {
             content.kind === "html"
               ? {
                   kind: "html",
-                  // Authority-bearing bridge code must precede every admitted
-                  // byte, including complete HTML and managed Canvas documents.
-                  // The wrapper is idempotent so an already-wrapped Canvas view
-                  // keeps one effective bridge owner.
                   html: buildWidgetDocument(
                     requestParams.title ?? requestParams.name,
                     content.html,

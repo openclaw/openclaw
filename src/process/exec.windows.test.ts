@@ -4,6 +4,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferredCore } from "../shared/deferred.js";
+import { restoreTimersMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 
@@ -31,7 +32,6 @@ function createMockSubprocess(params?: {
   autoFinish?: boolean;
   exitCode?: number;
   reject?: boolean;
-  signal?: NodeJS.Signals;
   stderr?: Buffer;
   stderrChunks?: Buffer[];
   stdout?: Buffer;
@@ -61,7 +61,7 @@ function createMockSubprocess(params?: {
       const exitCode = Object.hasOwn(overrides, "exitCode")
         ? overrides.exitCode
         : (params?.exitCode ?? 0);
-      const signal = overrides.signal ?? params?.signal;
+      const signal = overrides.signal;
       child.exitCode = signal ? null : (exitCode ?? null);
       child.signalCode = signal ?? null;
       child.emit("exit", child.exitCode, child.signalCode);
@@ -88,9 +88,9 @@ function createMockSubprocess(params?: {
   return subprocess;
 }
 
-function pendingCommand(params?: Parameters<typeof createMockSubprocess>[0]) {
+function pendingCommand() {
   vi.useFakeTimers();
-  const command = createMockSubprocess({ ...params, autoFinish: false });
+  const command = createMockSubprocess({ autoFinish: false });
   execaMock.mockReturnValueOnce(command);
   return command;
 }
@@ -190,11 +190,7 @@ describe("Windows command execution", () => {
     vi.resetModules();
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreTimersMocksAndEnvs);
 
   it("ignores ComSpec when selecting the Windows command wrapper", async () => {
     vi.stubEnv("ComSpec", "C:\\workspace\\evil\\cmd.exe");
@@ -348,7 +344,7 @@ describe("Windows command execution", () => {
 
   it("joins graceful and forced taskkill before canceling a scoped Windows root", async () => {
     const command = pendingCommand();
-    const gracefulTaskkill = pendingCommand({ exitCode: 1 });
+    const gracefulTaskkill = pendingCommand();
     const forcedTaskkill = pendingCommand();
 
     const controller = new AbortController();
@@ -364,7 +360,6 @@ describe("Windows command execution", () => {
     controller.abort();
     await vi.advanceTimersByTimeAsync(300);
     expect(requireExecaCall(2)[1]).toEqual(["/PID", "1234", "/T", "/F"]);
-    // Graceful taskkill expires while its later-started forced sibling still owns the root.
     await vi.advanceTimersByTimeAsync(5_000 - 300);
     gracefulTaskkill.finish({ signal: "SIGTERM", timedOut: true });
     await vi.advanceTimersByTimeAsync(0);

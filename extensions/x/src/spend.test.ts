@@ -126,24 +126,69 @@ describe("X spend", () => {
     },
   );
 
-  it("recovers a failed owner on reopen while its existing handles stay refused", async () => {
-    const test = fixture({ dailyUsd: 1 });
-    const reservation = await test.spend.reserve(800_000);
-    test.replaceStore((operation) => {
-      if (operation === "register") {
-        throw new Error("database is locked");
+  it.each(
+    [
+      { amounts: [800_000], orders: [[0]] },
+      {
+        amounts: [300_000, 500_000],
+        orders: [
+          [0, 1],
+          [1, 0],
+        ],
+      },
+      {
+        amounts: [100_000, 200_000, 500_000],
+        orders: [
+          [0, 1, 2],
+          [0, 2, 1],
+          [1, 0, 2],
+          [1, 2, 0],
+          [2, 0, 1],
+          [2, 1, 0],
+        ],
+      },
+    ].flatMap(({ amounts, orders }) =>
+      amounts.flatMap((_, failed) =>
+        orders.map((order) => ({
+          name: `${amounts.join("+")} failed=${failed} stale=${order.join(",")}`,
+          amounts,
+          failed,
+          order,
+        })),
+      ),
+    ),
+  )(
+    "recovers reserved spend while fencing stale handles: $name",
+    async ({ amounts, failed, order }) => {
+      const test = fixture({ dailyUsd: 1 });
+      const reservations = [];
+      for (const amount of amounts) {
+        reservations.push(await test.spend.reserve(amount));
       }
-    });
-    await expect(reservation.settle(100_000)).rejects.toThrow("database is locked");
+      test.replaceStore((operation) => {
+        if (operation === "register") {
+          throw new Error("database is locked");
+        }
+      });
+      await expect(reservations[failed]!.settle(100_000)).rejects.toThrow("database is locked");
 
-    const reopened = test.reopen();
-    expect(await reopened.status()).toMatchObject({ dayUsd: 0.8, cycleUsd: 0.8 });
-    await expect(reopened.reserve(300_000)).rejects.toBeInstanceOf(XBudgetExceededError);
-    await (await reopened.reserve(100_000)).settle(100_000);
-    await expect(test.spend.reserve(1)).rejects.toThrow("accounting unavailable");
-    await expect(reservation.settle(100_000)).rejects.toThrow("accounting unavailable");
-    expect(await reopened.status()).toMatchObject({ dayUsd: 0.9, cycleUsd: 0.9 });
-  });
+      const reopened = test.reopen();
+      expect(await reopened.status()).toMatchObject({ dayUsd: 0.8, cycleUsd: 0.8 });
+      await expect(reopened.reserve(300_000)).rejects.toBeInstanceOf(XBudgetExceededError);
+      await (await reopened.reserve(100_000)).settle(100_000);
+      const recovered = await test.store.entries();
+      expect(recovered.some((entry) => entry.key.includes(":pending:"))).toBe(false);
+      for (const index of order) {
+        await expect(reservations[index]!.settle(100_000)).rejects.toThrow(
+          "accounting unavailable",
+        );
+        expect(await test.store.entries()).toEqual(recovered);
+      }
+      await expect(test.spend.reserve(1)).rejects.toThrow("accounting unavailable");
+      expect(await test.store.entries()).toEqual(recovered);
+      expect(await reopened.status()).toMatchObject({ dayUsd: 0.9, cycleUsd: 0.9 });
+    },
+  );
 
   it("recovers an interrupted dispatched reservation at full cost", async () => {
     const test = fixture({ dailyUsd: 1 });

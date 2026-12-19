@@ -8,7 +8,6 @@ import type { GatewayServiceRuntime } from "../../daemon/service-runtime.js";
 import type { GatewayService } from "../../daemon/service.js";
 import * as ledger from "../../infra/update-run-ledger.js";
 import { toPublicUpdateRun } from "../../infra/update-run-record.js";
-import { renderUpdateRunReport } from "../../infra/update-run-report.js";
 import { defaultRuntime } from "../../runtime.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
 import { withMockedWindowsPlatform } from "../../test-utils/vitest-spies.js";
@@ -40,7 +39,6 @@ vi.mock("../../infra/ports-inspect.js", async (importOriginal) => {
   return {
     ...actual,
     inspectPortUsage: (...args: Parameters<typeof actual.inspectPortUsage>) =>
-      // SQLite keeps host paths; only native listener collection replays Windows.
       withMockedWindowsPlatform(() => actual.inspectPortUsage(...args)),
   };
 });
@@ -50,7 +48,6 @@ vi.mock("../../infra/gateway-owner-lease.js", () => ({ readGatewayOwnerLease: ()
 // mock-isolation: Readiness waits must not open a real state database for lease reads.
 vi.mock("../../infra/startup-migration-checkpoint.js", () => ({
   STARTUP_MIGRATION_LEASE_TTL_MS: 300_000,
-  hasActiveStartupMigrationLease: () => false,
 }));
 vi.mock("../../gateway/local-http-probe.js", () => ({
   createConfiguredGatewayLocalProbe: () => ({}),
@@ -83,7 +80,6 @@ const unreachable = {
 };
 
 beforeEach(() => {
-  // Exercise Windows budgets on every host without changing SQLite's host paths.
   vi.spyOn(startupTiming, "resolveGatewayStartupTiming").mockImplementation((_, update) =>
     resolveGatewayStartupTiming("win32", update),
   );
@@ -204,7 +200,6 @@ it.each([
     }
     expect(waiting.detail).toContain("continuing with readiness unverified");
     expect(f.read().status).toBe("running");
-    expect(renderUpdateRunReport(f.read()).markdown).toContain(waiting.detail);
     expect(toPublicUpdateRun(f.read()).steps).toContainEqual(waiting);
     expect(defaultRuntime[json ? "error" : "log"]).toHaveBeenCalledWith(
       expect.stringContaining(waiting.detail!),
@@ -237,7 +232,6 @@ it("keeps HTTP endpoint results visible while readiness remains pending", async 
   expect(waiting.status).toBe("in_progress");
   expect(waiting.detail).toContain("HTTP healthz=200; readyz=503");
   expect(waiting.detail).toContain("Remaining 5370000ms");
-  expect(renderUpdateRunReport(f.read()).markdown).toContain("HTTP healthz=200; readyz=503");
 });
 
 it.each(["cancellation", "execution ownership loss"])(

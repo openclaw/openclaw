@@ -25,7 +25,6 @@ suite.define(() => {
               : '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360"><rect width="480" height="360" fill="teal"/></svg>',
           });
         });
-        // This fixture proves the browser's request and frame lifecycle, not YouTube playback.
         await context.route("https://www.youtube-nocookie.com/embed/**", async (route) => {
           playerRequests.push(route.request());
           await route.fulfill({
@@ -48,7 +47,6 @@ suite.define(() => {
             ),
           ],
         });
-        // The standard mock bootstrap disables generic external embed URLs.
         await page.goto(`${suite.server.baseUrl}chat`);
         const card = page
           .locator("openclaw-youtube-video")

@@ -143,9 +143,6 @@ export async function hasPersistedIMessageEcho(params: {
     const hasConflictingMessageIds = Boolean(
       messageId && entry.messageId && messageId !== entry.messageId,
     );
-    // Same-id echoes match on the messageId branch above. Known conflicting
-    // GUIDs identify new messages, while no-GUID self-chat rows opt into text
-    // fallback because their numeric SQLite IDs cannot equal outbound GUIDs.
     if (
       text &&
       (!hasConflictingMessageIds || params.skipIdShortCircuit) &&

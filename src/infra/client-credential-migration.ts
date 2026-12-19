@@ -2,7 +2,6 @@ import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
-import { readStateSchemaContentVersion } from "../state/openclaw-state-db-schema-version.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
 import { chunkItems } from "../utils/chunk-items.js";
 import {
@@ -20,10 +19,16 @@ import {
 } from "./client-credential-readiness.js";
 import {
   CLIENT_CREDENTIAL_LEGACY_KEYS,
+  isSameClientCredentialFile,
+  isSameIndependentClientCredentialIdentity,
   readClientCredentialFileIdentity,
   serializeClientCredentialReceipt,
   type ClientCredentialReceipt,
 } from "./client-credential-receipt.js";
+import {
+  hasAuthoritativeSharedClientCredentials,
+  planClientCredentialReceiptRecovery,
+} from "./client-credential-recovery-plan.js";
 import {
   CLIENT_CREDENTIAL_SCHEMA_VERSION,
   CLIENT_CREDENTIAL_SOURCE_TABLES,
@@ -144,7 +149,6 @@ function isPristineSqliteBootstrap(
   );
 }
 
-/** Doctor prepares the local owner before entering the shared source transaction. */
 export async function prepareClientCredentialMigrationCustody(options: {
   path: string;
   env: NodeJS.ProcessEnv;
@@ -164,7 +168,6 @@ type PreparedClientCredentialRecovery = {
   custody: ClientCredentialCustody;
 };
 
-/** Missing-store replacement remains an explicitly requested Doctor recovery decision. */
 export async function prepareClientCredentialRecoveryCustody(options: {
   path: string;
   env: NodeJS.ProcessEnv;
@@ -192,7 +195,6 @@ export async function prepareClientCredentialRecoveryCustody(options: {
   return { kind: "replacement", custody: replacement };
 }
 
-/** Fresh shared bootstrap binds existing local-only credentials without replacing them. */
 export function bindFreshClientCredentialStore(
   source: EngineConnection,
   options: { path: string; env: NodeJS.ProcessEnv; custody?: ClientCredentialCustody | null },
@@ -200,12 +202,10 @@ export function bindFreshClientCredentialStore(
   if (!source.isTransaction || !hasSqlitePostCommitScope(source)) {
     throw new Error("Client credential bootstrap has no source commit lifecycle.");
   }
-  // Auxiliary shared-schema files do not select a native client credential owner.
   const env = resolveStateClientCredentialEnvironment(options);
   if (!env) {
     return;
   }
-  // A fresh PG anchor exists before its first network connection or schema metadata.
   const postgres = postgresBootstrapProvenance(source);
   const target =
     options.custody === undefined
@@ -236,10 +236,7 @@ export function bindFreshClientCredentialStore(
     }
     const previousSource = previous?.receipt.source;
     const previousFile = previous?.receipt.sharedFile;
-    const sameSharedFile =
-      previousFile?.path === sharedFile.path &&
-      previousFile.dev === sharedFile.dev &&
-      previousFile.ino === sharedFile.ino;
+    const sameSharedFile = isSameClientCredentialFile(previousFile, sharedFile);
     const samePostgresBootstrap =
       postgres &&
       previousSource?.kind === postgres.kind &&
@@ -249,7 +246,6 @@ export function bindFreshClientCredentialStore(
       previousSource.sha256 === postgres.sha256 &&
       previousSource.destinationVersion === postgres.destinationVersion &&
       sameSharedFile;
-    // An untouched empty SQLite bootstrap has no credentials or consumed imports to reassign.
     const pristineSqliteBootstrap =
       !postgres && isPristineSqliteBootstrap(target.database, previous);
     if (
@@ -262,7 +258,6 @@ export function bindFreshClientCredentialStore(
     }
     const receipt: ClientCredentialReceipt = {
       format: 1,
-      // A new file cannot carry the previous source's identity while awaiting its commit.
       source:
         pristineSqliteBootstrap && !sameSharedFile ? null : (previous?.receipt.source ?? null),
       sharedFile,
@@ -276,7 +271,6 @@ export function bindFreshClientCredentialStore(
         stage() {},
         commit() {
           try {
-            // Persist the committed database identity so a later remount can be recovered.
             receipt.source = readClientCredentialBootstrapSource(source, sharedFile.path);
             runSqliteImmediateTransactionSync(target.database, () =>
               writeClientCredentialReceipt(target.database, receipt, "complete"),
@@ -320,7 +314,6 @@ export function bindFreshClientCredentialStore(
   }
 }
 
-/** Resume publication after the shared transaction committed but its local completion did not. */
 export function recoverClientCredentialStore(
   source: EngineConnection,
   options: {
@@ -331,13 +324,7 @@ export function recoverClientCredentialStore(
     recovery?: PreparedClientCredentialRecovery;
   },
 ): "rebound" | void {
-  const metadata = source
-    .prepare("SELECT created_at FROM schema_meta WHERE meta_key = 'primary'")
-    .get();
-  if (
-    readStateSchemaContentVersion(source) < CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION ||
-    CLIENT_CREDENTIAL_SOURCE_TABLES.slice(0, 3).some((table) => tableExists(source, table))
-  ) {
+  if (hasAuthoritativeSharedClientCredentials(source)) {
     throw new Error(
       "Shared credentials are still authoritative; complete their migration before using the local store.",
     );
@@ -372,7 +359,6 @@ export function recoverClientCredentialStore(
         sharedFile,
         legacyImports: {},
       };
-      // Lost local custody cannot make previously retired JSON authoritative again.
       for (const key of CLIENT_CREDENTIAL_LEGACY_KEYS) {
         receipt.legacyImports[key] = { sha256: null };
       }
@@ -410,48 +396,11 @@ export function recoverClientCredentialStore(
     );
   }
   try {
-    const stored = readClientCredentialReceipt(target.database);
-    if (!stored) {
-      throw new Error("Local credential receipt is missing; restore its matching backup.");
-    }
-    const file = readClientCredentialFileIdentity(options.path);
-    if (!file) {
-      throw new Error("Shared credential source is missing; restore its matching backup.");
-    }
-    const provenance = stored.receipt.source;
-    const original = stored.receipt.sharedFile;
-    const sameFile =
-      original?.path === file.path && original.dev === file.dev && original.ino === file.ino;
-    if (!provenance && !sameFile) {
-      throw new Error(
-        "Local credentials do not match the shared database; restore their matched backup.",
-      );
-    }
-    if (provenance?.kind === "independent") {
-      throw new Error(
-        "Independent native credentials require copy admission, not canonical recovery.",
-      );
-    }
-    const sameNativeBootstrap =
-      provenance?.kind === "canonical" && provenance.engine === "native-v0" && sameFile;
-    if (provenance) {
-      const identity = isPostgresSqlConnection(source)
-        ? String(readEngineAnchor(source.anchor, "identity", true)?.[0]?.store_id)
-        : `${file.path}:${String(metadata?.created_at ?? 0)}`;
-      if (provenance.identity !== identity && !sameNativeBootstrap) {
-        throw new Error(
-          "Local credentials do not match the shared database; restore their matched backup.",
-        );
-      }
-      if (sameNativeBootstrap) {
-        provenance.engine = isPostgresSqlConnection(source) ? "postgres" : "sqlite";
-        provenance.identity = identity;
-      }
-    }
-    if (stored.phase === "complete" && sameFile && !sameNativeBootstrap && provenance) {
+    const recovery = planClientCredentialReceiptRecovery(source, target.database, options.path);
+    if (recovery.kind === "complete") {
       return;
     }
-    // A bootstrap interrupted after source commit still has the original file fence.
+    const { stored, file } = recovery;
     stored.receipt.source ??= readClientCredentialBootstrapSource(source, file.path);
     stored.receipt.sharedFile = file;
     target.transaction(() =>
@@ -464,7 +413,6 @@ export function recoverClientCredentialStore(
   }
 }
 
-/** Shared schema custody already owns the source transaction; this retains local custody until its outcome. */
 export function prepareClientCredentialMigration(
   source: EngineConnection,
   options: {
@@ -528,7 +476,6 @@ export function prepareClientCredentialMigration(
     nativeBootstrap || options.fromVersion < CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION - 1,
   );
   const authTablePresent = !nativeBootstrap || tableExists(source, "device_auth_tokens");
-  // Move canonical identities exactly; explicit local Doctor repair owns invalid material.
   validateSource(rows, nativeBootstrap ? "require-valid" : "preserve-for-doctor");
   const extracted = extractSocket(rows.approvals[0]);
   const file = readClientCredentialFileIdentity(options.path);
@@ -588,23 +535,19 @@ export function prepareClientCredentialMigration(
       const database = target.database;
       const previous = readClientCredentialReceipt(database);
       if (previous) {
-        // Rebuilding derived rows never makes a consumed legacy input eligible again.
         receipt.legacyImports = { ...receipt.legacyImports, ...previous.receipt.legacyImports };
       }
       const independent =
         previous?.phase === "complete" &&
         previous.receipt.source?.kind === "independent" &&
         nativeBootstrap &&
-        previous.receipt.source.identity === `${file.dev}:${file.ino}` &&
+        isSameIndependentClientCredentialIdentity(previous.receipt.source.identity, file) &&
         previous.receipt.source.sha256 === receipt.source!.sha256 &&
-        previous.receipt.sharedFile?.path === file.path &&
-        previous.receipt.sharedFile.dev === file.dev &&
-        previous.receipt.sharedFile.ino === file.ino;
+        isSameClientCredentialFile(previous.receipt.sharedFile, file);
       if (independent) {
         writeClientCredentialReceipt(database, receipt, "copied");
         return;
       }
-      // A canonical predecessor still holding these rows owns them, even after in-place rollback.
       const db = getNodeSqliteKysely<ClientCredentialDatabase>(database);
       for (const table of [
         "device_identities",
@@ -615,7 +558,6 @@ export function prepareClientCredentialMigration(
       ] as const) {
         executeSqliteQuerySync(database, db.deleteFrom(table));
       }
-      // Bound statement parameters for SQLite builds with the default variable limit.
       for (const batch of chunkItems(rows.identities, 500)) {
         executeSqliteQuerySync(database, db.insertInto("device_identities").values(batch));
       }
@@ -654,7 +596,6 @@ export function prepareClientCredentialMigration(
           if (!preMetadata) {
             return;
           }
-          // Canonical repair creates the source identity; copied recovery must know it before COMMIT.
           const preparedMetadata = source
             .prepare("SELECT created_at FROM schema_meta WHERE meta_key = 'primary'")
             .get();
@@ -668,7 +609,6 @@ export function prepareClientCredentialMigration(
         },
         commit() {
           try {
-            // Fresh SQLite bootstrap has its durable identity only after this commit.
             if (
               nativeBootstrap &&
               !isPostgresSqlConnection(source) &&

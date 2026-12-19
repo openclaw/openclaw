@@ -1,6 +1,3 @@
-/**
- * Formats cron-style current-time prompt text with local and UTC references.
- */
 import { resolveDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { formatUserTime, resolveUserTimeFormat, resolveUserTimezone } from "./date-time.js";
 
@@ -18,7 +15,6 @@ type TimeConfigLike = {
   };
 };
 
-/** Resolve localized and UTC current-time text for agent prompts. */
 export function resolveCronStyleNow(cfg: TimeConfigLike, nowMs: number): CronStyleNow {
   const userTimezone = resolveUserTimezone(cfg.agents?.defaults?.userTimezone);
   const userTimeFormat = resolveUserTimeFormat(undefined);
@@ -30,8 +26,6 @@ export function resolveCronStyleNow(cfg: TimeConfigLike, nowMs: number): CronSty
   return { userTimezone, formattedTime, timeLine };
 }
 
-// Only refresh our own two-line block. The UTC tail distinguishes it from authored
-// reminders while permitting locale-dependent text in the first line (#44993).
 const CURRENT_TIME_LINE_RE =
   /^Current time: .+? \([^)]+\)\nReference UTC: \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/gm;
 

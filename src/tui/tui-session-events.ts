@@ -21,8 +21,10 @@ export function captureTuiSessionSelection(
   return { sessionKey: state.currentSessionKey, agentId: state.currentAgentId };
 }
 
-/** A first durable ID may bind an unresolved selection, but a replacement retires it. */
-export function captureTuiSessionIncarnation(state: TuiStateAccess) {
+export function captureTuiSessionIncarnation(
+  state: TuiStateAccess,
+  matchesSelection = matchesTuiSessionSelection,
+) {
   const selection = captureTuiSessionSelection(state);
   const sessionId = state.currentSessionId;
   const generation = state.sessionGeneration ?? 0;
@@ -30,13 +32,12 @@ export function captureTuiSessionIncarnation(state: TuiStateAccess) {
     selection,
     sessionId,
     isCurrent: () =>
-      matchesTuiSessionSelection(state, selection) &&
+      matchesSelection(state, selection) &&
       (state.sessionGeneration ?? 0) === generation &&
       (sessionId === null || state.currentSessionId === sessionId),
   };
 }
 
-/** Explicit selections stay distinct even when Gateway response aliases can match. */
 export function matchesTuiSessionSelection(
   state: Pick<TuiStateAccess, "currentAgentId" | "currentSessionKey">,
   selection: { sessionKey: string; agentId: string },
@@ -48,7 +49,6 @@ export function matchesTuiSessionSelection(
   );
 }
 
-/** Returned metadata can name a legacy alias after its request receipt is accepted. */
 export function matchesTuiSessionMetadata(
   state: Pick<TuiStateAccess, "currentAgentId" | "currentSessionKey">,
   result: { key?: string },
@@ -63,7 +63,6 @@ export function matchesTuiSessionMetadata(
   );
 }
 
-/** Reads the durable user identity without mistaking another run's prompt for this one. */
 export function readTuiSessionUserMessage(event: SessionMessageEvent): {
   text: string;
   messageId: string;
@@ -81,8 +80,6 @@ export function readTuiSessionUserMessage(event: SessionMessageEvent): {
     return null;
   }
   const persistedSequence = readSessionMessageSequence(message);
-  // Imported IDs are provider-local. Namespace their complete source tuple or
-  // persisted transcript position so incomplete imports cannot collide with native rows.
   const messageId = identity.isImported
     ? identity.externalSource
       ? `external:${identity.externalSource}`
@@ -104,7 +101,6 @@ export function readTuiSessionUserMessage(event: SessionMessageEvent): {
   };
 }
 
-/** Preserves opaque peer IDs while guarding canonical, global, and alias ownership. */
 export function matchesSelectedTuiSession(
   state: TuiStateAccess,
   event: OwnedTuiEvent,
@@ -117,7 +113,6 @@ export function matchesSelectedTuiSession(
   return matchesOwnedTuiSession(state.currentSessionKey, state.currentAgentId, event, legacyOwner);
 }
 
-/** Compare qualified identities without accepting contradictory owner claims. */
 export function matchesOwnedTuiSession(
   session: string,
   agentId: string,

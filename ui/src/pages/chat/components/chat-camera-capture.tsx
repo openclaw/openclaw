@@ -8,6 +8,7 @@ import { listen } from "../../../lib/reactive/listener.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../../lib/solid-bridge.ts";
 import type { ElementProperties } from "../../../types/solid-elements.d.ts";
 import { useNativeAttachmentCapture } from "./chat-attachment-picker-policy.ts";
+import "./chat-camera-capture.css";
 
 registerEnglishCatalog(registerChatComposerEnglish);
 
@@ -23,7 +24,6 @@ type CameraProps = {
 export type OpenClawChatCameraCapture = SolidBridgeElement<CameraProps, { show(): void }>;
 const openCameras = new WeakMap<OpenClawChatCameraCapture, { show(): void; syncInputs(): void }>();
 
-/** One composer owns the camera, its pending permission request, and the chosen still. */
 function CameraCaptureContent(_props: CameraProps, host: OpenClawChatCameraCapture) {
   const [state, setState] = createStore<{
     nativeFallback: boolean;
@@ -46,7 +46,6 @@ function CameraCaptureContent(_props: CameraProps, host: OpenClawChatCameraCaptu
   let stream: MediaStream | undefined;
   let photo: File | undefined;
   let releasePhoto: (() => void) | undefined;
-  // This synchronous scope retires permission/encoding work before Solid commits the view.
   let scope: { signal?: AbortSignal; release: () => void } | undefined;
   let video: HTMLVideoElement | undefined;
   let cancelButton!: HTMLButtonElement;
@@ -109,9 +108,7 @@ function CameraCaptureContent(_props: CameraProps, host: OpenClawChatCameraCaptu
           draft.cameras = devices.filter((device) => device.kind === "videoinput");
         });
       }
-    } catch {
-      // Device enumeration is optional; a usable preview must not depend on it.
-    }
+    } catch {}
   };
   const startCamera = async (cameraId = state.cameraId) => {
     if (!isCurrent(generation)) {
@@ -143,7 +140,6 @@ function CameraCaptureContent(_props: CameraProps, host: OpenClawChatCameraCaptu
           ? { deviceId: { exact: cameraId } }
           : { facingMode: { ideal: "environment" } },
       });
-      // Permission prompts cannot be canceled. A late grant still belongs to the old draft.
       if (!isCurrent(value)) {
         nextStream.getTracks().forEach((track) => track.stop());
         return;
@@ -215,7 +211,6 @@ function CameraCaptureContent(_props: CameraProps, host: OpenClawChatCameraCaptu
     setState((draft) => {
       draft.cameras = [];
     });
-    // Keep getUserMedia in the menu's user gesture, before the first rendered frame.
     void startCamera("");
   };
   const capture = async () => {
@@ -236,7 +231,6 @@ function CameraCaptureContent(_props: CameraProps, host: OpenClawChatCameraCaptu
         throw new Error("Canvas unavailable");
       }
       context.drawImage(video, 0, 0);
-      // Freeze the chosen frame and release the device before encoding or review.
       stopCamera();
       const blob = await new Promise<Blob | null>((resolve) => {
         canvas.toBlob(resolve, "image/jpeg", 0.92);
@@ -464,7 +458,6 @@ defineSolidBridge<CameraProps, { show(): void }>(
   {
     propertyChanged: (host, key) => {
       if (key === "disabled" || key === "readSignal") {
-        // Native inputs can arrive during a parent render; retire the scope after that commit.
         queueMicrotask(() => openCameras.get(host)?.syncInputs());
       }
     },

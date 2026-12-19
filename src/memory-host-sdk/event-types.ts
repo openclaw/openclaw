@@ -1,11 +1,7 @@
-import type { MemoryDreamingPhaseName } from "./dreaming-report-types.js";
-
 type MemoryHostEventStorageMetadata = {
-  /** True when diagnostic detail was bounded before persistence. Aggregate counts stay exact. */
   storageTruncated?: true;
 };
 
-/** Event emitted when a recall query records the selected memory snippets. */
 type MemoryHostRecallRecordedEvent = MemoryHostEventStorageMetadata & {
   type: "memory.recall.recorded";
   timestamp: string;
@@ -19,7 +15,6 @@ type MemoryHostRecallRecordedEvent = MemoryHostEventStorageMetadata & {
   }>;
 };
 
-/** Event emitted when recall hits are visible but excluded from short-term promotion. */
 type MemoryHostRecallSkippedEvent = MemoryHostEventStorageMetadata & {
   type: "memory.recall.skipped";
   timestamp: string;
@@ -36,7 +31,6 @@ type MemoryHostRecallSkippedEvent = MemoryHostEventStorageMetadata & {
   }>;
 };
 
-/** Event emitted when deep-dream candidates are promoted into durable memory. */
 type MemoryHostPromotionAppliedEvent = MemoryHostEventStorageMetadata & {
   type: "memory.promotion.applied";
   timestamp: string;
@@ -52,17 +46,13 @@ type MemoryHostPromotionAppliedEvent = MemoryHostEventStorageMetadata & {
   }>;
 };
 
-/** Normalized outcome for a dreaming phase run. */
 type MemoryDreamOutcome = "completed" | "failed";
 
-/** Event emitted after a dreaming phase writes inline memory and/or reports. */
 type MemoryHostDreamCompletedEvent = MemoryHostEventStorageMetadata & {
   type: "memory.dream.completed";
   timestamp: string;
-  phase: MemoryDreamingPhaseName;
-  /** Missing on older event logs; readers should treat absent as "completed". */
+  phase: "light" | "deep" | "rem";
   outcome?: MemoryDreamOutcome;
-  /** Error detail when outcome is "failed". */
   error?: string;
   inlinePath?: string;
   reportPath?: string;
@@ -70,11 +60,9 @@ type MemoryHostDreamCompletedEvent = MemoryHostEventStorageMetadata & {
   storageMode: "inline" | "separate" | "both";
 };
 
-/** Durable memory host events consumed by status and public-artifact readers. */
 export type MemoryHostEvent =
   | MemoryHostRecallRecordedEvent
   | MemoryHostPromotionAppliedEvent
   | MemoryHostDreamCompletedEvent;
 
-/** Full event record schema, including opt-in diagnostic variants. */
 export type MemoryHostEventRecord = MemoryHostEvent | MemoryHostRecallSkippedEvent;

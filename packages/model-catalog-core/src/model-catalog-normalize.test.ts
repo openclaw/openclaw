@@ -141,6 +141,8 @@ it.each<[string, unknown, unknown?]>([
   ["visibleReasoningDetailTypes", [" summary ", ""], ["summary"]],
   ["supportedReasoningEfforts", [" low ", " high "], ["low", "high"]],
   ["supportedReasoningEfforts", [], []],
+  ["supportedServiceTiers", [" priority "], ["priority"]],
+  ["supportedServiceTiers", [], []],
   ["unsupportedToolSchemaKeywords", [" pattern ", ""], ["pattern"]],
   ["reasoningEffortMap", { " low ": " minimal ", empty: "  " }, { low: "minimal" }],
   [
@@ -485,7 +487,7 @@ it("rejects task metadata and unknown schema versions on the v2 wire", () => {
   const inference = { chat: false, decision: { protocol: "fixture", input: ["text"] } };
   const candidate = { ...validBundleV2, models: [{ ...firstModel, inference }] };
   expect(() => parseV2(candidate)).toThrow();
-  expect(() => parseV2({ ...candidate, schemaVersion: 3 })).toThrow();
+  expect(() => parseV2({ ...validBundleV2, schemaVersion: 3 })).toThrow();
 });
 
 it("limits configured-origin discovery to owned runtime catalogs", () => {
@@ -561,7 +563,6 @@ it("drops unknown v3 keys and degrades unknown values to the narrowest field", (
       second: {},
     },
     models: [
-      // Unknown keys at any depth are dropped silently.
       row("chat", {
         futureRow: { unit: "image" },
         pricing: { ...priced, futureRate: 1 },
@@ -604,7 +605,6 @@ it("drops unknown v3 keys and degrades unknown values to the narrowest field", (
     row("future-status", { pricing: unknownPrice }),
     row("eur", { pricing: unknownPrice }),
     row("negative", { pricing: unknownPrice }),
-    // Deprecated rows stay selectable for configured refs but leave pickers and utility defaults.
     row("retired", { status: "deprecated" }),
     row("future-decision", { inference: { chat: false } }),
     row("nulls"),
@@ -616,7 +616,6 @@ it("drops unknown v3 keys and degrades unknown values to the narrowest field", (
   warn.mockClear();
   expect(sanitizeV3(bundle, warn)).toEqual(bundle);
   expect(warn).not.toHaveBeenCalled();
-  // The publisher schema stays strict, and frozen v2 readers still reject the same envelope.
   expect(newer.models[0]).toHaveProperty("futureRow");
   for (const model of [newer.models[0], newer.models[7]]) {
     expect(() => parseV3({ ...validBundleV2, schemaVersion: 3, models: [model] })).toThrow();

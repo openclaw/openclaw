@@ -6,6 +6,7 @@ import type {
   SessionLifecycleArtifactCleanupParams,
 } from "./session-accessor.lifecycle-types.js";
 import type { SessionEntryCreateWithTranscriptContext } from "./session-accessor.types.js";
+import type { SessionEntryKeySelection } from "./session-entry-key-selection.js";
 import type { SessionEntryPatchOperation } from "./session-entry-patch-operation.js";
 import type { SessionEntryPatchCommit } from "./session-entry-patch.types.js";
 import type { SessionOwnerAssignment } from "./session-entry-provenance.js";
@@ -47,6 +48,7 @@ export type SessionActorMemoryEntryReads = {
     input: {
       projection?: SessionEntryProjection;
       sessionKeys?: readonly string[];
+      keySelection?: SessionEntryKeySelection;
       includeSessionWindowOwner?: string;
       includeLabelOwners?: string;
     };
@@ -54,7 +56,6 @@ export type SessionActorMemoryEntryReads = {
   };
 };
 
-/** Prepared overwrites compare the actual entry; typed patches need no read round trip. */
 type SessionActorMemoryEntryReplacement = {
   sessionKey: string;
   expected: SessionEntry | undefined;
@@ -95,10 +96,7 @@ export type SessionActorMemoryEntryWrites = {
       consumePendingReset?: boolean;
       prepareIf?: { kind: "live-model-switch-pending" };
       expected?: { entry: SessionEntry | undefined };
-      guards?: Pick<
-        SessionEntryPatchCommit,
-        "shouldCommitIf" | "cliHistory" | "conversation" | "sources"
-      >;
+      guards?: Pick<SessionEntryPatchCommit, "shouldCommitIf" | "conversation" | "sources">;
     };
     output: SessionEntry | undefined;
   };
@@ -135,6 +133,7 @@ export type SessionActorMemoryEntryWrites = {
   };
   "session.lifecycle.reclaim": {
     input: {
+      retainedMcpSessionIds?: readonly string[];
       entries: readonly {
         sessionKey: string;
         expected: SessionEntry;
@@ -149,6 +148,7 @@ export type SessionActorMemoryEntryWrites = {
     output: {
       removedSessionKeys: string[];
       archivedSessionKeys: string[];
+      retiredMcpSessionIds?: string[];
       beforeCount: number;
       afterCount: number;
     };

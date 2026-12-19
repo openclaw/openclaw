@@ -1,18 +1,3 @@
-/**
- * Real cron.runs handler + SQLite history owner, without a Gateway transport or model.
- * Seed once, then run serial baseline/candidate arms against the same synthetic state:
- *   node --expose-gc --import ./scripts/tsx.mjs scripts/perf/cron-own-receipts-measure.mjs \
- *     --state-dir .local/cron-receipts/fixture --seed
- *   node --expose-gc --import ./scripts/tsx.mjs scripts/perf/cron-own-receipts-measure.mjs \
- *     --state-dir .local/cron-receipts/fixture --output .local/cron-receipts/head.json
- * --owner-dir overlays only cron-caller-scope.ts and cron-runs.ts at canonical URLs.
- * Each scenario warms independently for the requested iteration count before timing.
- * Use five alternating A/B pairs and two A/A pairs. Baseline cross-account refusal
- * and candidate's useful history read do different work; report that cost, not a speedup.
- * Same-account history is the behavior-preserving control. The fixture contains
- * 1,000 jobs and 20,000 run sessions/receipts. No agent DB or workspace files are
- * needed by this owner; this does not claim 35 GiB/btrfs/whole-Gateway parity.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -270,8 +255,6 @@ try {
         ["delivery-account", "delivery-account", false],
         ["other-job", "delivery-account", true],
       ]) {
-        // Refusal paths must be equally warm: the baseline's preceding cross-account
-        // case refuses while the repaired owner's same request succeeds.
         for (let i = 0; i < iterations; i++) {
           await query(i % jobs, account, sibling);
         }

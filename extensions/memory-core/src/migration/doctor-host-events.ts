@@ -1,7 +1,5 @@
 import crypto from "node:crypto";
 import path from "node:path";
-// Doctor enumeration cold-loads this closure; memory-host-events pulls the
-// event-store/kysely graph, so values load lazily inside the async migration.
 import type { normalizeMemoryHostEventRecordForStorage } from "openclaw/plugin-sdk/memory-host-events";
 import type {
   PluginDoctorStateMigration,
@@ -13,6 +11,8 @@ import {
   resolveMemoryHostEventArchivePath,
   type ReadyLegacyMemoryHostEventSource,
 } from "./doctor-host-event-sources.js";
+import { reportReview } from "./doctor-memory-reports.js";
+import { retiredMemoryEvents } from "./retired-memory-events.js";
 
 type StoredMemoryHostEvent = {
   kind: "event";
@@ -37,8 +37,6 @@ type StoredMemoryHostMigrationCheckpoint = {
 const MEMORY_HOST_EVENTS_NAMESPACE = "memory-host.events";
 const MEMORY_HOST_EVENT_CURSORS_NAMESPACE = "memory-host.event-cursors";
 const MEMORY_HOST_EVENT_MIGRATION_CHECKPOINTS_NAMESPACE = "memory-host.event-migration-checkpoints";
-// Keep migration aligned with event-store.ts retention so legacy import cannot
-// consume memory-core's plugin-wide budget or starve sibling state namespaces.
 const MAX_MEMORY_HOST_EVENTS = 10_000;
 const MAX_MEMORY_HOST_EVENT_CURSORS = 1_000;
 const MAX_MEMORY_HOST_EVENT_MIGRATION_CHECKPOINTS = 10_000;
@@ -101,7 +99,6 @@ async function moveLegacyMemoryHostEventFile(
   const { statRegularFileSync } = await import("openclaw/plugin-sdk/file-access-runtime");
   return source.root.move(source.relativePath, target, {
     assertBeforeMutation: () => {
-      // Discovery and reads precede awaited work; every move still requires a regular file.
       if (statRegularFileSync(source.filePath).missing) {
         throw new Error("Memory Core host event file no longer exists");
       }
@@ -239,8 +236,6 @@ async function migrateLegacyMemoryHostEventSource(params: {
         continue;
       }
       records.push({
-        // Runtime keys use the adjacent `1:` range. Generation plus valid-row
-        // ordinal makes interrupted imports and later raw-archive recovery stable.
         digest,
         ordinal,
         value,
@@ -253,9 +248,6 @@ async function migrateLegacyMemoryHostEventSource(params: {
     }
 
     const checkpointStore = openMemoryHostCheckpointStore(params.context);
-    // Plugin-wide shedding is namespace-local. `reject-new` therefore keeps
-    // retained raw-archive checkpoints out of every sibling namespace's
-    // eviction budget and fails before this namespace can rotate its own rows.
     const checkpointKey = memoryHostMigrationCheckpointKey(source);
     const checkpointValue = await checkpointStore.lookup(checkpointKey);
     const previousCheckpoint = isMemoryHostMigrationCheckpoint(checkpointValue)
@@ -280,7 +272,21 @@ async function migrateLegacyMemoryHostEventSource(params: {
     }
     const firstCandidateOrdinal =
       source.storage === "archive" && previousCheckpoint ? previousCheckpoint.recordCount : 0;
-    const candidateRecords = records.slice(firstCandidateOrdinal);
+    const pending = records.slice(firstCandidateOrdinal);
+    const retired = retiredMemoryEvents(pending.map(({ value }) => value.event));
+    if (retired.size) {
+      const review = reportReview(
+        source.configuredWorkspaceDir,
+        params.context,
+        source.workspaceDir,
+      );
+      for (const { value } of pending) {
+        if (value.event.type === "memory.dream.completed") {
+          await review.capture(value.event);
+        }
+      }
+    }
+    const candidateRecords = pending.filter(({ value }) => !retired.has(value.event));
     const store = params.context.openPluginStateKeyedStore<StoredMemoryHostEvent>({
       namespace: MEMORY_HOST_EVENTS_NAMESPACE,
       maxEntries: MAX_MEMORY_HOST_EVENTS,
@@ -393,8 +399,6 @@ async function migrateLegacyMemoryHostEventSource(params: {
         ? await checkpointStore.count()
         : (await checkpointStore.entries()).length) >= MAX_MEMORY_HOST_EVENT_MIGRATION_CHECKPOINTS
     ) {
-      // Checkpoints use reject-new and never expire while their raw archives remain.
-      // Stop before import/archive once durable processed-generation capacity is full.
       return blocked(
         "Skipped Memory Core host event migration because durable raw-archive checkpoint capacity is exhausted; left legacy source in place",
       );
@@ -454,7 +458,6 @@ async function migrateLegacyMemoryHostEventSource(params: {
       missing.map((record) => ({
         key: record.key,
         value: record.value,
-        // Negative legacy sequence keeps imported rows older than live runtime rows.
         createdAt: record.value.sequence,
       })),
     );
@@ -531,7 +534,6 @@ export const hostEventsStateMigration: PluginDoctorStateMigration = {
   doctorOnly: true,
   async collectBackupResources(params) {
     const sources = await collectLegacyMemoryHostEventSources(params.config, params.env);
-    // Imported rows are core-captured; also track newly created claims and archives.
     const resources: Array<{ path: string; kind: "file" }> = [];
     for (const source of sources) {
       if (source.kind !== "ready") {
@@ -597,8 +599,6 @@ export const hostEventsStateMigration: PluginDoctorStateMigration = {
         advisoryWarningCount += warnings.length - warningStart;
       }
       if (result !== "completed") {
-        // Archive generations encode append order. A later generation cannot
-        // overtake an older source that still needs repair or durable import.
         blockedWorkspaces.add(source.workspaceDir);
       }
     }

@@ -63,7 +63,6 @@ const packageRoot = (() => {
   return undefined;
 })();
 
-/** Positions are an observed flip call chain, not identities of the mutation producer. */
 function projectLeaseDiagnosticFrames(stack: string, root: string | undefined): Projection {
   if (!root) {
     return { captured: false, notCapturedReason: "root-unresolved" };
@@ -113,7 +112,6 @@ function projectLeaseDiagnosticFrames(stack: string, root: string | undefined): 
     : { captured: false, notCapturedReason: "no-accepted-frames" };
 }
 
-/** File leases only; pre-lease validation, callback reasons and memory leases are not refusals here. */
 export function createLeaseDiagnostics(readState: () => State) {
   let firstFlip: Flip | undefined;
   let emitted = false;
@@ -137,15 +135,14 @@ export function createLeaseDiagnostics(readState: () => State) {
       if (typeof stack === "string") {
         firstFlip = { kind, ...projectLeaseDiagnosticFrames(stack, packageRoot) };
       }
-    } catch {
-      /* Diagnostic capture cannot change lease settlement. */
-    }
+    } catch {}
   }
   const diagnostics = {
     flip,
     unavailable(
       branch: BranchTag,
       error: unknown = new SessionDeliveryGenerationUnavailableError(),
+      mutationKinds?: readonly string[],
     ) {
       if (!emitted) {
         emitted = true;
@@ -163,14 +160,13 @@ export function createLeaseDiagnostics(readState: () => State) {
             flip: observedFlip,
             producer: "unknown",
             relation: "observed-invalidation-call-chain",
+            ...(mutationKinds ? { mutationKinds } : {}),
           };
           if (Buffer.byteLength(JSON.stringify(record)) > 1024) {
             record.flip = { kind: record.flip.kind, captured: false, notCapturedReason: "budget" };
           }
           getLogger().warn(record);
-        } catch {
-          /* Emission is best effort and never replaces the original error. */
-        }
+        } catch {}
       }
       return error;
     },

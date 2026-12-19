@@ -40,7 +40,6 @@ function PluginDraftOverlay(props: { plugin: PluginCatalogEntry; text: string })
   );
 }
 
-/** Branding is advisory. The native textarea remains the sole editing and sending owner. */
 export function ComposerPluginPrompt(props: { pluginId: string; text: string }) {
   const context = useOptionalApplication();
   const gateway = context && projectGateway(context.gateway);

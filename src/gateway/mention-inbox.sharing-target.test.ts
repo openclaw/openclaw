@@ -36,7 +36,7 @@ afterEach(() => vi.restoreAllMocks());
 
 type Fixture = Parameters<Parameters<typeof withMentionInbox>[0]>[0];
 
-function sessionContext(f: Fixture, cfg: OpenClawConfig = {}) {
+function sessionContext(f: Fixture, cfg: OpenClawConfig) {
   return {
     mentionInbox: f.inbox,
     getRuntimeConfig: () => cfg,
@@ -45,7 +45,7 @@ function sessionContext(f: Fixture, cfg: OpenClawConfig = {}) {
   };
 }
 
-function emitSettlement(f: Fixture, cfg: OpenClawConfig = {}) {
+function emitSettlement(f: Fixture, cfg: OpenClawConfig) {
   emitSessionsChanged(
     sessionContext(f, cfg),
     { sessionKey: SESSION_KEY, agentId: "main", reason: "agent.input.settled" },
@@ -84,7 +84,6 @@ it("shares maintenance across a reconnect wave without overtaking a queued dismi
     for (const result of await second) {
       expect(result).toMatchObject({ ok: true, payload: { items: [] } });
     }
-    // One synchronization per wave, plus dismissal maintenance and mutation synchronization.
     expect(snapshot).toHaveBeenCalledTimes(4);
   }));
 
@@ -214,7 +213,7 @@ it.each(["activity summary", "runtime settlement", "automation", "sharing revoca
           expectMentionError(result, "UNAVAILABLE");
           expect(guard.mock.results).toContainEqual({
             type: "throw",
-            value: new Error("Mention authority changed before commit"),
+            value: new Error("Mention session changed before commit. Retry the request."),
           });
           await f.setSession({ visibility: "shared" });
         } else {
@@ -246,7 +245,6 @@ it("refreshes 50 mention views without repeated warm preparation after viewer an
       const countCheckpoints = async (client: GatewayClient = f.bobClient) => {
         let checkpoints = 0;
         let active = true;
-        // Bun has no promise init hooks; a bounded pump lets unexpected I/O settle.
         const tick = () => {
           if (active && checkpoints < 256) {
             checkpoints++;

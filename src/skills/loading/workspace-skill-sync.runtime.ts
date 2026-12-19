@@ -1,4 +1,3 @@
-// Sandbox workspace skill synchronization is deferred behind the sandbox runtime boundary.
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -21,13 +20,13 @@ import { getSkillsSnapshotVersion, getSkillsResourceVersion } from "../runtime/r
 import { syncSkillsFilesystem } from "../runtime/refresh.js";
 import { resolveSkillSnapshotExecutionFileHost } from "../runtime/skill-snapshot-provenance.js";
 import { fingerprintSkillSnapshotConfig } from "../runtime/snapshot-config-fingerprint.js";
+import { resolveSkillKey } from "../skill-key.js";
 import type {
   SkillEligibilityContext,
   SkillEntry,
   SkillSnapshot,
   SkillUsagePath,
 } from "../types.js";
-import { resolveSkillKey } from "./frontmatter.js";
 import { resolveSkillTelemetrySource } from "./source.js";
 import { prepareWorkspaceSkills } from "./workspace-skill-loader.js";
 
@@ -122,8 +121,6 @@ export async function syncWorkspaceSkills(params: {
     const skillRoots = skillsSnapshot?.skillRoots;
     const executionWorkspaceFileHost = resolveSkillSnapshotExecutionFileHost(skillsSnapshot);
     const sourceWorkspace = skillRoots?.agentWorkspaceDir ?? sourceDir;
-    // Names and versions do not identify a source tree. Both reuse paths must
-    // bind its full discovery context, or shared sandboxes retain another owner's bytes.
     const skillRootsFingerprint = sha256Hex(
       JSON.stringify([
         sourceDir,
@@ -256,7 +253,6 @@ export async function syncWorkspaceSkills(params: {
     phases.mark("attempt.setup.sandbox.layout.skills_sync.manifest_remove");
     await filesystem({ operation: "remove-manifest", target });
     assertCurrent?.();
-    // Remote mirrors may return guest-written manifests; only protected mounts can reuse them.
     const previousManifest =
       cachedUsage && cachedUsage.manifestKey === manifestKey
         ? cachedUsage.manifest
@@ -279,8 +275,6 @@ export async function syncWorkspaceSkills(params: {
     phases.mark("attempt.setup.sandbox.layout.skills_sync.target_scan");
     const children = new Set(await fsp.readdir(targetSkillsDir));
     assertCurrent?.();
-    // A restart loses usage records, not copied bytes. Reconcile existing trees
-    // against current content before reuse, independently of the process version.
     const incrementalDestinations = new Set(
       plans.flatMap((plan) => {
         const destination = plan.destinationPath ? path.basename(plan.destinationPath) : null;

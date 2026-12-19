@@ -23,7 +23,6 @@ const suite = createControlUiE2eSuite({
     args: ["--host-resolver-rules=MAP ui.example 127.0.0.1", "--no-proxy-server"],
   },
   async startServer() {
-    // Exercise an actual non-loopback HTTP origin, not a mocked secure-context value.
     vi.stubEnv("__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS", "ui.example");
     try {
       return await startBuiltControlUiE2eServer(path.join(repoRoot, "dist/control-ui"));
@@ -107,7 +106,6 @@ suite.define(() => {
       expect((await gateway.waitForRequest("plugins.controlUi.report")).params).toMatchObject({
         reports: [{ pluginId: "workboard", revision, status: "activated" }],
       });
-      // Deep links retain the shipped relative base; the Gateway resolves any /assets/ segment.
       const prefix = `/assets/plugins/workboard/${revision}/`;
       const assets = requests
         .map((request) => new URL(request))

@@ -45,7 +45,6 @@ const rowSelections = resolveGlobalSingleton(
   },
 );
 
-/** Keep caller attribution bounded and free of session, agent, or request identities. */
 function selectionTask(task: string | undefined): string {
   switch (task) {
     case "gateway:rpc:sessions.list":
@@ -80,7 +79,6 @@ function selectionTask(task: string | undefined): string {
   }
 }
 
-/** Successful selections update scalar totals; snapshots allocate outside the selector. */
 export function recordSessionRowSelection(
   kind: SessionRowSelectionKind,
   rows: number,
@@ -103,7 +101,6 @@ export function recordSessionRowSelectionReset(): void {
   rowSelections.resets++;
 }
 
-/** Aggregate once per selection, outside the partition filtering loop. */
 export function recordSessionRowPartitionCache(
   hits: number,
   misses: number,
@@ -131,7 +128,6 @@ export function recordSessionRowPartitionRevision(scope?: string): void {
   counters.set(reason, (counters.get(reason) ?? 0) + 1);
 }
 
-/** Sample one in 64 rebuilds; diagnostic snapshots log field names, never row values. */
 export function recordSessionRowMaterialization(
   outcome: "created" | "reused" | "rebuilt" | "skipped",
   deepCompared: boolean,
@@ -177,13 +173,11 @@ const state = resolveGlobalSingleton<{
 
 export const gatewayWorkMetricsDemand = state.demand;
 
-/** The Gateway projection publishes after owner changes and clears on shutdown. */
 export function publishGatewayWorkMetrics(snapshot: GatewayWorkMetricsSnapshot | undefined): void {
   state.snapshot = snapshot;
   notifyListeners(state.listeners, snapshot);
 }
 
-/** Replay the current projection when an exporter starts or restarts. */
 export function onGatewayWorkMetrics(listener: Listener): () => void {
   const wasEmpty = state.listeners.size === 0;
   const unsubscribe = registerListener(state.listeners, listener);

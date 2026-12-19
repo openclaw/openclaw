@@ -19,6 +19,7 @@ import {
 import { SessionManagerCore } from "./session-manager-core.js";
 import { sessionManagerReadInitialContext } from "./session-manager-current-turn.js";
 import type { SessionEntry, SessionMessageEntry } from "./session-manager-types.js";
+import { sessionManagerReadTranscriptBranch } from "./session-manager-view-types.js";
 import { CURRENT_SESSION_VERSION, SessionManager } from "./session-manager.js";
 import { toolResult as makeToolResult } from "./session-message-fixtures.test-support.js";
 
@@ -75,8 +76,6 @@ describe("session manager codec compatibility", () => {
       try {
         const prepared = prepareSessionManagerEntries(snapshot.events);
         expect(prepared.fileEntries).toHaveLength(65);
-        // Bun's JavaScriptCore scans every index per call: a per-entry probe of a
-        // 36K-event root blocked the Gateway's main thread for about five minutes.
         expect(probe.mock.calls.filter(([value]) => value === snapshot.events)).toHaveLength(1);
       } finally {
         probe.mockRestore();
@@ -85,7 +84,11 @@ describe("session manager codec compatibility", () => {
   );
 
   it.each([true, false])("loads history after freezer memo rotation (owner-sealed=%s)", (owned) => {
-    const entry = messageEntry(makeToolResult("retained"));
+    const details = { evidence: [{ path: "synthetic.ts", lines: [1, 2] }] };
+    const entry = messageEntry({
+      ...makeToolResult("retained"),
+      details,
+    });
     const snapshot = {
       events: [sessionHeader("owned-history"), entry],
       version: { generation: "owned", rawSeq: 1, updatedAt: 1 },
@@ -96,16 +99,17 @@ describe("session manager codec compatibility", () => {
       Object.freeze(snapshot.events);
     }
     const before = JSON.stringify(snapshot);
-    // Other sessions rotate the generic memo; the transcript owner's proof must survive.
     freezeTrustedJsonSnapshot(Array.from({ length: 262_145 }, () => ({})));
     const inspect = vi.spyOn(Reflect, "ownKeys");
     let first: SessionManagerCore;
     let second: SessionManagerCore;
+    let context: SessionEntry[];
     try {
       first = new SessionManagerCore("/tmp", undefined, snapshot.events);
       second = new SessionManagerCore("/tmp", undefined, snapshot.events);
-      const inspections = inspect.mock.calls.filter(([value]) =>
-        snapshot.events.some((event) => event === value),
+      context = projectSessionModelContextEntries(first[sessionManagerReadTranscriptBranch]());
+      const inspections = inspect.mock.calls.filter(
+        ([value]) => details === value || snapshot.events.some((event) => event === value),
       );
       expect(inspections.length === 0).toBe(owned);
     } finally {
@@ -117,6 +121,11 @@ describe("session manager codec compatibility", () => {
     writable.parentId = "caller-parent";
     expect(second.getEntry("entry")).toEqual(entry);
     expect(JSON.stringify(snapshot)).toBe(before);
+    expect(context).toEqual([messageEntry(makeToolResult("retained"))]);
+    const projected = context[0];
+    assert(projected?.type === "message" && projected.message.role === "toolResult");
+    const content = projected.message.content;
+    expect(() => content.push({ type: "text", text: "shared edit" })).toThrow(TypeError);
   });
 
   it("selects the new projection only for a genuinely new session", () => {
@@ -281,7 +290,6 @@ class BoundedEntryMap extends Map<string, SessionEntry> {
   private readsRemaining = 100;
 
   override get(key: string): SessionEntry | undefined {
-    // Fail a cyclic regression before an unbounded walk exhausts the test worker.
     if (this.readsRemaining-- === 0) {
       throw new Error("Session ancestry traversal exceeded its read budget");
     }
@@ -299,6 +307,39 @@ const parentTraversalCases: Array<
 ];
 
 describe("model context projection isolation", () => {
+  it("publishes retained history without copying or refreezing its payloads", () => {
+    const tool = messageEntry({ ...makeToolResult("retained"), details: { private: true } });
+    assert(tool.message.role === "toolResult");
+    const content = tool.message.content;
+    const snapshot = {
+      events: [sessionHeader("retained"), tool],
+      version: { generation: "retained", rawSeq: 1, updatedAt: 1 },
+    };
+    freezeTranscriptSnapshot(snapshot);
+    const manager = new SessionManagerCore("/tmp", undefined, snapshot.events);
+    freezeTrustedJsonSnapshot(Array.from({ length: 262_145 }, () => ({})));
+    const freeze = vi.spyOn(Object, "freeze");
+    const nativeClone = vi.spyOn(globalThis, "structuredClone");
+    let projected: SessionEntry[];
+    try {
+      projected = projectSessionModelContextEntries(manager[sessionManagerReadTranscriptBranch]());
+      expect(nativeClone).not.toHaveBeenCalled();
+      expect(
+        freeze.mock.calls.filter(([value]) => value === content || value === content[0]),
+      ).toEqual([]);
+    } finally {
+      nativeClone.mockRestore();
+      freeze.mockRestore();
+    }
+    expect(projected).toEqual([messageEntry(makeToolResult("retained"))]);
+    const entry = projected[0];
+    assert(entry?.type === "message" && entry.message.role === "toolResult");
+    expect(entry.message.content).toBe(content);
+    expect(Reflect.set(content[0]!, "text", "changed")).toBe(false);
+    expect(Reflect.set(entry.message, "content", [])).toBe(false);
+    expect(Reflect.set(entry, "parentId", "changed")).toBe(false);
+  });
+
   it.each(["equal", "changed", "reordered", "mutable"])(
     "preserves reload bytes and writable isolation with %s resident payloads",
     (kind) => {

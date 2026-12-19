@@ -1,5 +1,6 @@
 import { assert, onTestFinished, vi } from "vitest";
 import { getRuntimeConfig } from "../../../config/config.js";
+import { callGateway } from "../../../gateway/call.js";
 import { WRITE_SCOPE } from "../../../gateway/method-scopes.js";
 import { createContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
@@ -114,11 +115,23 @@ export function announcementFixture(
         getRuntimeConfig,
       );
       context.localEmbedded = true;
+      const forward = <T>(request: Parameters<typeof callGateway>[0]) => callGateway<T>(request);
+      context.lifecycleRuntime = {
+        dispatchSessionMethod: (method, params, opts) =>
+          forward({
+            method,
+            params,
+            timeoutMs: opts?.timeoutMs,
+            assertDispatchCurrent: opts?.assertCurrent,
+          }),
+        waitForAgent: (params, timeoutMs) => forward({ method: "agent.wait", params, timeoutMs }),
+        dispatchAgent: () => Promise.reject(new Error("fixture dispatches no agent turns")),
+        sendNotice: () => Promise.reject(new Error("fixture sends no notices")),
+      };
       gatewayContextResolver = () => context;
     } else {
       fixture.wake.mockResolvedValue(false);
       if (holdForRequester) {
-        // The session controller owns the spawning requester turn.
         const { holdLiveRequesterTurns } =
           await import("./subagent-requester-turn-liveness.test-support.js");
         onTestFinished(holdLiveRequesterTurns("held-requester-turn").restore);
@@ -147,7 +160,6 @@ export const storedAnnouncement = (
   database?: Parameters<typeof loadSubagentRegistryFromSqlite>[0],
 ) => loadSubagentRegistryFromSqlite(database).get(runId);
 
-/** Hold one native command either before execution or after commit, before its ACK. */
 export function holdAnnouncementCommand(
   select: (command: Parameters<DomainScope["execute"]>[0]) => boolean,
   afterCommit = false,

@@ -53,7 +53,6 @@ function terminalEvent(
   return undefined;
 }
 
-/** Only a scheduler invocation and its terminal host result are evidence, never prose or a tool preview. */
 export function automationCreationToolEvents(
   messages: readonly unknown[],
   onEvent?: (event: AutomationCreationEvent, source: unknown, runId?: string) => void,
@@ -61,12 +60,19 @@ export function automationCreationToolEvents(
   const events: AutomationCreationEvent[] = [];
   const calls = new Map<string, ToolCall>();
   const declarations = new Map<string, AutomationCreationPlan>();
+  const unbound: { call: ToolCall; details: unknown }[] = [];
   const emit = (call: ToolCall, details: unknown, isError: boolean | undefined) => {
     let args = call.args;
     if (args.action === "add" && args.planId === undefined && args.slotId === undefined) {
       const plan = call.runId ? declarations.get(call.runId) : undefined;
-      const slot = plan && automationSlotAtPosition(plan, args.position);
-      if (!slot || !plan) {
+      if (!plan) {
+        if (call.runId && isError === false) {
+          unbound.push({ call, details });
+        }
+        return;
+      }
+      const slot = automationSlotAtPosition(plan, args.position);
+      if (!slot) {
         return;
       }
       args = { ...args, planId: plan.planId, slotId: slot.slotId };
@@ -96,7 +102,6 @@ export function automationCreationToolEvents(
     const nested =
       m.role === "custom" && m.customType === "openclaw.nested-tool.v1" && m.display !== false;
     if (nested && m.content === "") {
-      // Before Gateway projection Code Mode persists input/result together in its custom row.
       const activity = asOptionalRecord(m.details);
       const args = automationCreationCall(activity?.input);
       if (
@@ -146,8 +151,6 @@ export function automationCreationToolEvents(
       }
       const name = block.toolName ?? block.tool_name ?? block.name;
       const scheduler = typeof name === "string" && isAutomationsToolName(name);
-      // Ordinary transcripts do not have a scheduler call to match. Avoid parsing unrelated
-      // tool arguments or allocating per-invocation keys on this hot projection path.
       if (!scheduler && !calls.size) {
         continue;
       }
@@ -176,6 +179,11 @@ export function automationCreationToolEvents(
       ) {
         emit(paired, block.details, readToolErrorFlag(block));
       }
+    }
+  }
+  for (const { call, details } of unbound) {
+    if (call.runId && declarations.has(call.runId)) {
+      emit(call, details, false);
     }
   }
   return events;

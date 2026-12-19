@@ -13,7 +13,6 @@ type FamilyForwardCompatContext = {
 
 type ConstructedModelNormalizer = (model: ProviderRuntimeModel) => ProviderRuntimeModel;
 
-/** Constructs a dynamic model from the first available template, without host policy by default. */
 export function buildFirstTemplateModel(
   params: {
     providerId: string;
@@ -73,7 +72,6 @@ export function buildFamilyForwardCompatModel(
     ? params.ctx.modelRegistry.find(params.providerId, modelId)
     : null;
   if (existing) {
-    // Existing registry rows retain identity and metadata; only constructed rows reach policy.
     return existing;
   }
 

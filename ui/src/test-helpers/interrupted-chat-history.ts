@@ -9,7 +9,6 @@ export const interruptedChatCommentary = [
   "The checks are complete; I am preparing the findings.",
 ];
 
-/** Persisted tool iterations, including narration, with no terminal assistant row. */
 export function interruptedChatHistory() {
   const timestamp = Date.UTC(2026, 9, 12, 12);
   const messages: Record<string, unknown>[] = [];

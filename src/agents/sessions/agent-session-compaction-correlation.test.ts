@@ -7,7 +7,6 @@ import {
   createAssistant,
   createAssistantResultStream,
   createAutoCompactionSettings,
-  createOverflowAssistant,
   createTestSession,
   registerAgentSessionLoopTestLifecycle,
   streamMocks,
@@ -32,14 +31,6 @@ describe("AgentSession compaction correlation", () => {
         ...createAssistant(testModel, [{ type: "text", text: "retained answer" }]),
         timestamp: 2,
       });
-      let requests = 0;
-      streamMocks.streamSimple.mockImplementation((activeModel: Model) =>
-        createAssistantResultStream(
-          ++requests % 2 === 1
-            ? createOverflowAssistant(activeModel)
-            : createAssistant(activeModel, [{ type: "text", text: "complete retry" }]),
-        ),
-      );
       const { session } = await createTestSession({
         sessionManager,
         settingsManager: createAutoCompactionSettings(),
@@ -49,15 +40,13 @@ describe("AgentSession compaction correlation", () => {
       const subscription = subscribeEmbeddedAgentSession({ session, runId, onAgentEvent });
       try {
         for (const prompt of ["first long request", "second long request"]) {
-          if (mode === "manual") {
-            sessionManager.appendMessage({ role: "user", content: prompt, timestamp: 3 });
-            sessionManager.appendMessage(
-              createAssistant(testModel, [{ type: "text", text: "answer" }]),
-            );
-            await session.compact();
-          } else {
-            await session.prompt(prompt);
-          }
+          sessionManager.appendMessage({ role: "user", content: prompt, timestamp: 3 });
+          sessionManager.appendMessage(
+            createAssistant(testModel, [{ type: "text", text: "answer" }]),
+          );
+          await (mode === "manual"
+            ? session.compact()
+            : session[agentSessionAutomaticCompaction]());
         }
         const compactions = sessionManager
           .getBranch()
@@ -111,7 +100,7 @@ describe("AgentSession compaction correlation", () => {
     const onAgentEvent = vi.fn();
     const subscription = subscribeEmbeddedAgentSession({ session, runId, onAgentEvent });
     try {
-      await session[agentSessionAutomaticCompaction](undefined, undefined, "none", {
+      await session[agentSessionAutomaticCompaction](undefined, undefined, {
         itemId: "ovf-recovery",
       });
       const compaction = sessionManager.getBranch().find((entry) => entry.type === "compaction");

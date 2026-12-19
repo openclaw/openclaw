@@ -6,6 +6,7 @@ import { currentUpdateCheckLifecycle } from "../infra/update-check-lifecycle.js"
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
+import { withAgentDatabaseStartupAdmission } from "../state/agent-database-startup.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -52,7 +53,6 @@ beforeEach(async () => {
   resetGatewayWorkAdmission();
   scheduler = createTestGatewayScheduler();
   state = await createOpenClawTestState({ label: "gateway-update-check" });
-  // Keep cold partial-mock loading outside the factory-readiness assertion window.
   await import("../infra/update-startup-scheduler.js");
   defaultUpdateCheck = {
     initialize: vi.fn(async () => initialized),
@@ -211,6 +211,17 @@ it.each(["background", "early manual"])(
   },
 );
 
+it("contains a deferred factory failure and reports it without failing startup", async () => {
+  const warn = vi.fn();
+  mocks.createGatewayUpdateCheck.mockImplementationOnce(() => {
+    throw new Error("factory unavailable");
+  });
+  const owner = await startUpdateCheck({ log: { info: vi.fn(), warn } });
+  await waitForGatewayTestState(() => expect(warn).toHaveBeenCalled());
+  expect(warn.mock.calls[0]?.[0]).toContain("factory unavailable");
+  await expect(owner.stop()).resolves.toBeUndefined();
+});
+
 it("fences and joins a pending factory on close", async () => {
   const factory = createDeferred();
   const factoryEntered = createDeferred();
@@ -271,8 +282,7 @@ it("joins update notices before releasing the update-check shutdown owner", asyn
   }
 });
 
-it("adopts scheduled remote catalogs inside the live Gateway registry scope", async () => {
-  // Rebuilds must borrow this registry's existing plugin instances.
+it("adopts scheduled catalogs in the live registry after agent admission", async () => {
   const gatewayRegistry = createEmptyPluginRegistry();
   let adoptedIn: unknown;
   vi.mocked(applyRemoteModelCatalogUpdate).mockImplementation(async () => {
@@ -284,9 +294,24 @@ it("adopts scheduled remote catalogs inside the live Gateway registry scope", as
     applyRemoteCatalogUpdate = params.applyRemoteCatalogUpdate;
     return defaultUpdateCheck;
   });
-  await startUpdateCheck({ getPluginRegistry: () => gatewayRegistry });
-  await waitForGatewayTestState(() => expect(applyRemoteCatalogUpdate).toBeDefined());
-
-  await expect(applyRemoteCatalogUpdate!(new AbortController().signal)).resolves.toBe("published");
+  let adoption: Promise<unknown> | undefined;
+  await withAgentDatabaseStartupAdmission(async (admission) => {
+    admission.defer({
+      env: state.env,
+      reason: "pending inspection",
+      inspections: [
+        {
+          target: { agentId: "main", path: state.statePath("openclaw-agent.sqlite") },
+          result: Promise.resolve({ incompatible: [], indeterminate: [] }),
+        },
+      ],
+    });
+    await startUpdateCheck({ getPluginRegistry: () => gatewayRegistry });
+    await waitForGatewayTestState(() => expect(applyRemoteCatalogUpdate).toBeDefined());
+    adoption = applyRemoteCatalogUpdate!(new AbortController().signal);
+    await nextTurn();
+    expect(adoptedIn).toBeUndefined();
+  });
+  await expect(adoption).resolves.toBe("published");
   expect(adoptedIn).toBe(gatewayRegistry);
 });

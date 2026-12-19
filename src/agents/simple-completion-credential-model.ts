@@ -1,5 +1,3 @@
-// Credential-aware inputs of simple-completion model preparation: which auth store is read, and
-// which account a credential-scoped model belongs to.
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { Model } from "../llm/types.js";
 import { ensureAuthProfileStoreAsync } from "./auth-profiles/store-runtime.js";
@@ -9,7 +7,6 @@ import { resolveProviderModelMaterializationAuthMode } from "./provider-model-ro
 import { providerUsesCredentialScopedModelMetadata } from "./runtime-plan/credential-scoped-model.js";
 import type { SimpleCompletionModelResolver } from "./simple-completion-scope.js";
 
-/** A caller-supplied store wins. Plugin-owned credentials never open an agent store. */
 export async function resolveSimpleCompletionAuthStore(params: {
   provider: string;
   pluginOwnedAuth: boolean;
@@ -35,11 +32,6 @@ export async function resolveSimpleCompletionAuthStore(params: {
   });
 }
 
-/**
- * Some providers scope model limits and transport to the account. Resolve the model again for the
- * selected credential. The credential's mode is passed with its profile id, so discovery does not
- * read the agent store again and a profile that only the caller's store holds keeps working.
- */
 export async function resolveModelForSelectedCredential(params: {
   model: Model;
   auth: ResolvedProviderAuth;

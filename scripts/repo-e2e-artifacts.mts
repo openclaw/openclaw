@@ -10,7 +10,6 @@ import { listGeneratedExtensionAssetSources } from "./lib/static-extension-asset
 
 const archiveName = "repo-e2e-build.tar.gz";
 
-/** Carry one completed build between exact-target E2E jobs, without dependency or build caches. */
 export function transferRepoE2eArtifacts(
   operation: string,
   artifactDir: string,
@@ -43,7 +42,6 @@ export function transferRepoE2eArtifacts(
     const outputs = [
       "dist",
       ...(fs.existsSync(path.join(root, "dist-runtime")) ? ["dist-runtime"] : []),
-      // Source-discovered plugins serve their generated browser assets in place.
       ...["packages", "extensions"].flatMap((directory) =>
         fs.readdirSync(path.join(root, directory)).flatMap((name) => {
           const output = `${directory}/${name}/dist`;
@@ -57,7 +55,6 @@ export function transferRepoE2eArtifacts(
       ),
     );
     fs.mkdirSync(artifactRoot, { recursive: true });
-    // Tar preserves hidden stamps, executable bits, and relative runtime-overlay links.
     execFileSync("tar", ["-czf", archive, "--null", "-T", "-"], {
       cwd: root,
       input: outputs.join("\0") + "\0",
@@ -73,8 +70,6 @@ export function transferRepoE2eArtifacts(
     throw new Error("Repo E2E artifact archive digest mismatch");
   }
   execFileSync("tar", ["-xzf", archive], { cwd: root });
-  // Checkout config mtimes are newer than the producer's stamps. Refresh only
-  // local freshness metadata after exact identity verification, before readers start.
   refreshLocalBuildStampTimes({ cwd: root });
 }
 

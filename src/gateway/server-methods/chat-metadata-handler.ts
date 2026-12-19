@@ -8,11 +8,10 @@ import type { ChatMetadataParams } from "../../../packages/gateway-protocol/src/
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../agents/prepared-model-runtime.errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
-import { readUserProfileAliasRevision } from "../../state/user-profile-events.js";
 import type { UserModelAccountSelection } from "../model-account-authority.js";
 import { ModelAccountConnectAuthorityError } from "../model-account-connect-errors.js";
 import { prepareOperatorModelPresentation } from "../operator-model-presentation.js";
-import { operatorSessionCap, readOperatorRolePolicyRevision } from "../operator-role-policy.js";
+import { operatorSessionCap } from "../operator-role-policy.js";
 import { SESSION_READ_SCOPE } from "../operator-scopes.js";
 import { projectModelFastModeCatalog } from "../session-fast-mode-presentation.js";
 import { SessionMutationAuthorizationChangedError } from "../session-mutation-authorization-error.js";
@@ -32,7 +31,6 @@ import { preparePersonalModelAccountSelection } from "./users-model-account-acce
 import { prepareAuthenticatedProfile } from "./users-profile-access.js";
 import { assertValidParams } from "./validation.js";
 
-/** Resolve saved-session grants or capture a new draft's current human authority. */
 export async function resolveChatMetadataReadParams(
   options: GatewayRequestHandlerOptions,
   params: ChatMetadataParams,
@@ -42,25 +40,13 @@ export async function resolveChatMetadataReadParams(
   const cfg = context.getRuntimeConfig();
   draftAccountSelection?.assertCurrent();
   const requester = await prepareAuthenticatedProfile(options);
-  requester.assertCurrent();
-  // Session mutations are checked against the retained target before publication.
-  const roleRevision = readOperatorRolePolicyRevision();
-  const aliasRevision = readUserProfileAliasRevision();
-  const profileInput = client?.authenticatedUserProfile?.profileId;
-  const userInput = client?.authenticatedUserId;
-  const isRequestCurrent = () =>
-    !signal?.aborted &&
-    readOperatorRolePolicyRevision() === roleRevision &&
-    readUserProfileAliasRevision() === aliasRevision &&
-    client?.authenticatedUserProfile?.profileId === profileInput &&
-    client?.authenticatedUserId === userInput;
+  const isRequestCurrent = () => !signal?.aborted;
   const assertRequestCurrent = () => {
-    if (!isRequestCurrent() || context.getRuntimeConfig() !== cfg) {
+    if (!isRequestCurrent()) {
       throw new PreparedModelRuntimePublicationSupersededError(
-        "Chat metadata access changed while preparing its metadata. Retry the request.",
+        "Chat metadata request ended. Start a new request to retry.",
       );
     }
-    requester.assertCurrent();
     draftAccountSelection?.assertCurrent();
   };
   if (params.sessionKey) {
@@ -75,7 +61,6 @@ export async function resolveChatMetadataReadParams(
       respond(false, undefined, requested.error);
       return undefined;
     }
-    // Persisted session state owns account pins; a caller cannot replace them with a draft id.
     const requesterProfileId = requester.profileId;
     const read = await prepareChatMetadataSessionRead({
       cfg,
