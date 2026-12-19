@@ -107,7 +107,7 @@ itOnPosix.each([
 itOnPosix.each([
   ["package", "unknown", true, undefined],
   ["package", "unknown", false, "/etc/systemd/user/openclaw-gateway.service"],
-  ["git", "unknown", false, undefined],
+  ["git", "unknown", true, undefined],
   ["package", "writable", false, undefined],
 ] as const)(
   "a %s update plan with a %s service definition previews the staging refusal: %s (%s)",

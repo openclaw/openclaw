@@ -181,12 +181,15 @@ export async function previewUpdateCommand(params: {
     // Root may instead replace the package of a system unit (tryRunSystemServicePackageUpdate).
     const releaseConversion =
       !owned &&
-      target.updateInstallKind === "package" &&
+      (prepared.installKind === "package" || target.updateInstallKind === "package") &&
       !target.packageAlreadyCurrent &&
       !isMainPackageTarget(normalizeTag(opts.tag)) &&
       !(await findSystemServicePackageUnit(env, target.root)) &&
       !(await isNodeOnlyUpdateInstallation(env));
-    const firstRelease = releaseConversion && prepared.installKind === "package";
+    const firstRelease =
+      releaseConversion &&
+      prepared.installKind === "package" &&
+      target.updateInstallKind === "package";
     const verdict = preflight.service?.serviceUpdateVerdict;
     if (releaseConversion && verdict?.kind === "owned" && verdict.definitionRefusal) {
       reportRefusal({ reason: "service-definition", message: verdict.definitionRefusal });

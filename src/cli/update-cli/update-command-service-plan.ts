@@ -354,8 +354,7 @@ export async function inspectManagedGatewayServiceBeforeUpdate(params: {
     fingerprint,
     refreshDefinition:
       capability.kind === "writable" && (params.updateInstallKind === "package" || !attached),
-    ...(params.updateInstallKind === "package" &&
-    !attached &&
+    ...(!attached &&
     !isSystemServiceSource(command.sourcePath) &&
     capability.kind !== "writable" &&
     (capability.kind === "unknown" ||
