@@ -317,6 +317,8 @@ export function replaceSlashCommands(next: SlashCommandDef[]) {
   }
 }
 
+const RESTART_GATED_COMMAND_KEYS = new Set(["restart", "update"]);
+
 export function buildSlashCommandsFromEntries(entries: CommandEntry[]): SlashCommandDef[] {
   const local = buildFallbackSlashCommands();
   const reservedLocalNames = new Set<string>();
@@ -329,6 +331,27 @@ export function buildSlashCommandsFromEntries(entries: CommandEntry[]): SlashCom
       }
     }
   }
+  const advertisedNativeNames = new Set<string>();
+  for (const entry of entries) {
+    if (entry.source !== "native") {
+      continue;
+    }
+    const primary = normalizeSlashIdentifier(entry.name);
+    if (primary) {
+      advertisedNativeNames.add(primary);
+    }
+    for (const alias of entry.textAliases ?? []) {
+      const normalized = normalizeSlashIdentifier(alias);
+      if (normalized) {
+        advertisedNativeNames.add(normalized);
+      }
+    }
+  }
+  const visibleLocal = local.filter(
+    (command) =>
+      !RESTART_GATED_COMMAND_KEYS.has(command.key) ||
+      advertisedNativeNames.has(normalizeLowercaseStringOrEmpty(command.name)),
+  );
   const mapped = entries
     .map<CommandLike | null>((entry) => {
       const aliases = (entry.textAliases ?? [])
@@ -361,7 +384,7 @@ export function buildSlashCommandsFromEntries(entries: CommandEntry[]): SlashCom
     .map((command) => toSlashCommand(command, "remote"))
     .filter((command): command is SlashCommandDef => command !== null);
   const deduped = new Map<string, SlashCommandDef>();
-  for (const command of [...local, ...mapped]) {
+  for (const command of [...visibleLocal, ...mapped]) {
     const key = normalizeLowercaseStringOrEmpty(command.name);
     if (!key || deduped.has(key)) {
       continue;
@@ -372,6 +395,9 @@ export function buildSlashCommandsFromEntries(entries: CommandEntry[]): SlashCom
 }
 
 export const SLASH_COMMANDS: SlashCommandDef[] = buildFallbackSlashCommands();
+const FALLBACK_RESTART_GATED_COMMANDS: readonly SlashCommandDef[] = SLASH_COMMANDS.filter(
+  (command) => RESTART_GATED_COMMAND_KEYS.has(command.key),
+);
 
 const CATEGORY_ORDER: SlashCommandCategory[] = ["session", "model", "tools", "agents"];
 
@@ -528,6 +554,17 @@ type ParsedSlashCommand = {
   args: string;
 };
 
+function findSlashCommand(
+  commands: readonly SlashCommandDef[],
+  normalizedName: string,
+): SlashCommandDef | undefined {
+  return commands.find(
+    (cmd) =>
+      cmd.name === normalizedName ||
+      cmd.aliases?.some((alias) => normalizeLowercaseStringOrEmpty(alias) === normalizedName),
+  );
+}
+
 export function parseSlashCommand(text: string): ParsedSlashCommand | null {
   const trimmed = text.trim();
   if (!trimmed.startsWith("/")) {
@@ -548,11 +585,9 @@ export function parseSlashCommand(text: string): ParsedSlashCommand | null {
   }
 
   const normalizedName = normalizeLowercaseStringOrEmpty(name);
-  const command = SLASH_COMMANDS.find(
-    (cmd) =>
-      cmd.name === normalizedName ||
-      cmd.aliases?.some((alias) => normalizeLowercaseStringOrEmpty(alias) === normalizedName),
-  );
+  const command =
+    findSlashCommand(SLASH_COMMANDS, normalizedName) ??
+    findSlashCommand(FALLBACK_RESTART_GATED_COMMANDS, normalizedName);
   if (!command) {
     return null;
   }
