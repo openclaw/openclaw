@@ -220,7 +220,7 @@ describe("Claude CLI assistant snapshots", () => {
     );
   });
 
-  it.each([false, true])("keeps a fuller result after a native snapshot (completed=%s)", (completed) => {
+  it.each([false, true])("keeps fuller results after snapshots (completed=%s)", (completed) => {
     const replies = new Map<string, string>();
     const parser = createClaudeParser({
       onNativeReply: ({ externalId, text }) => replies.set(externalId, text),
