@@ -24,6 +24,7 @@ export async function runGatewayStartupObservers(params: {
   config: OpenClawConfig;
   workspaceDir: string;
   getCron: () => PluginHookGatewayCronService | undefined;
+  trackDeferredSweep?: (run: () => Promise<void>) => Promise<void>;
   isClosing?: () => boolean;
   unlockStartupMethods?: () => void | Promise<void>;
   startupTrace?: GatewayStartupTrace;
@@ -102,7 +103,13 @@ export async function runGatewayStartupObservers(params: {
     params.log.warn(`restart sentinel refresh failed: ${String(err)}`);
   });
   try {
-    await sweepSessionStateWatchNotices();
+    await sweepSessionStateWatchNotices({
+      signal: params.signal,
+      trackDeferredSweep: params.trackDeferredSweep,
+    });
+    if (params.signal.aborted || params.isClosing?.()) {
+      return;
+    }
     const hookRunner = await params.createHookRunner(params.registry, { logger: params.logHooks });
     if (params.isClosing?.() || !hookRunner.hasHooks("gateway_start")) {
       return;

@@ -24,6 +24,9 @@ import {
   peekSystemEventEntries,
   resetSystemEventsForTest,
 } from "../infra/system-events.js";
+import { recordAgentDatabaseAdmissions } from "../state/agent-database-admission.js";
+import { withAgentDatabasePreparationContext } from "../state/agent-database-preparation-context.js";
+import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import * as stateReads from "../state/openclaw-state-db-readonly.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -483,31 +486,79 @@ it.each([
   },
 );
 
-it("restores explicit watcher notices as ordinary-turn context without starting replay turns", async () => {
-  const watchers = ["agent:main:dashboard:restored-a", "agent:main:dashboard:restored-b"];
-  const storePath = resolvePhysicalSessionStorePath({ sessionKey: watchers[0], env: database.env });
-  publishSystemEventStoreResolver(() => storePath);
-  for (const sessionKey of watchers) {
-    await seedWatcher(sessionKey, undefined, 1);
-    insertCursor(sessionKey, child, storePath);
-  }
-  resetSystemEventsForTest();
-  const capture = vi.spyOn(sessionEvents, "captureSessionEventTargetForHost");
-  await sweepSessionStateWatchNotices(database);
-  await sweepSessionStateWatchNotices(database);
-  expect(capture).not.toHaveBeenCalled();
-  for (const sessionKey of watchers) {
-    expect(peekSystemEventEntries(sessionKey)).toHaveLength(1);
-    expectCursor([1, 3, 3], sessionKey);
-    expect(await drain(sessionKey)).toContain(`Session "${child}" changed (other actor)`);
-    expect(readCursor(database, sessionKey)?.last_seen_sequence).toBe(3);
-  }
-  await sweepSessionStateWatchNotices(database);
-  for (const sessionKey of watchers) {
-    expect(peekSystemEventEntries(sessionKey)).toEqual([]);
-  }
-  expect(capture).not.toHaveBeenCalled();
-});
+it.each([false, true])(
+  "restores explicit watcher notices without replay turns (pending=%s)",
+  async (pending) => {
+    const watchers = ["agent:main:dashboard:restored-a", "agent:main:dashboard:restored-b"];
+    const storePath = resolvePhysicalSessionStorePath({
+      sessionKey: watchers[0],
+      env: database.env,
+    });
+    publishSystemEventStoreResolver(() => storePath);
+    for (const sessionKey of watchers) {
+      await seedWatcher(sessionKey, undefined, 1);
+      insertCursor(sessionKey, child, storePath);
+    }
+    resetSystemEventsForTest();
+    const capture = vi.spyOn(sessionEvents, "captureSessionEventTargetForHost");
+    if (pending) {
+      await closeOpenClawAgentDatabasesAsync();
+      const release = createDeferred();
+      let retry: Promise<void> | undefined;
+      const admission = { env: database.env, source: "startup" as const };
+      recordAgentDatabaseAdmissions(
+        [
+          {
+            agentId: "main",
+            paths: [storePath],
+            code: "agent-database-inspection-pending",
+            reason: "Inspecting the watcher database",
+            repairHint: "Wait for startup preparation.",
+          },
+        ],
+        admission,
+      );
+      const sweep = withAgentDatabasePreparationContext(
+        () => ({
+          hasPendingAgents: true,
+          waitForAgentPreparation: () => release.promise,
+          registerInputRecovery: () => {},
+          isAgentInputRecoveryPending: () => false,
+        }),
+        () =>
+          sweepSessionStateWatchNotices({
+            ...database,
+            trackDeferredSweep: (run) => (retry = run()),
+          }),
+      );
+      try {
+        await sweep;
+        expect(retry).toBeDefined();
+        expect(peekSystemEventEntries(watchers[0])).toHaveLength(0);
+      } finally {
+        recordAgentDatabaseAdmissions([], admission);
+        release.resolve();
+        await retry;
+      }
+      expect(peekSystemEventEntries(watchers[0])).toHaveLength(1);
+    } else {
+      await sweepSessionStateWatchNotices(database);
+    }
+    await sweepSessionStateWatchNotices(database);
+    expect(capture).not.toHaveBeenCalled();
+    for (const sessionKey of watchers) {
+      expect(peekSystemEventEntries(sessionKey)).toHaveLength(1);
+      expectCursor([1, 3, 3], sessionKey);
+      expect(await drain(sessionKey)).toContain(`Session "${child}" changed (other actor)`);
+      expect(readCursor(database, sessionKey)?.last_seen_sequence).toBe(3);
+    }
+    await sweepSessionStateWatchNotices(database);
+    for (const sessionKey of watchers) {
+      expect(peekSystemEventEntries(sessionKey)).toEqual([]);
+    }
+    expect(capture).not.toHaveBeenCalled();
+  },
+);
 
 it("rechecks acknowledged, rebound, and advanced cursors after sweep discovery", async ({
   signal,
