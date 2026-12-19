@@ -106,7 +106,7 @@ export function* createPluginGenerationArtifactSteps(
   captureForCustody = false,
   sourceOnly = false,
   resolveFrozenInput?: (filename: string) => string,
-  failureCleanup: "capture" | "caller" = "capture",
+  registerFailureCleanup?: (releaseAdmission: () => Promise<void>) => void,
 ): Generator<void, PluginGenerationArtifact, void> {
   const metrics = getPluginGenerationMetrics();
   if (metrics) {
@@ -138,6 +138,7 @@ export function* createPluginGenerationArtifactSteps(
     nativeRecovery ?? retained?.source.native,
     sourceCapture.outputRoot,
   );
+  registerFailureCleanup?.(() => nativeAdmission.disposeAsync());
   const metadataCapture = createPluginPackageMetadataCapture({
     retainedManifest: (filename) =>
       retained?.packageManifests.get(path.relative(directory, filename)),
@@ -712,17 +713,30 @@ export function* createPluginGenerationArtifactSteps(
         directory,
       }),
       dispose: () => {
-        (retained?.source ?? sourceCapture).dispose();
-        clearCaptures();
+        try {
+          (retained?.source ?? sourceCapture).dispose();
+        } finally {
+          nativeAdmission.dispose();
+          clearCaptures();
+        }
       },
-      disposeAsync: () => (retained?.source ?? sourceCapture).disposeAsync().then(clearCaptures),
+      disposeAsync: async () => {
+        try {
+          await (retained?.source ?? sourceCapture).disposeAsync();
+        } finally {
+          await nativeAdmission.disposeAsync();
+          clearCaptures();
+        }
+      },
     };
   } catch (error) {
-    if (failureCleanup === "capture") {
+    if (!registerFailureCleanup) {
       try {
         (retained?.source ?? sourceCapture).dispose();
       } catch (cleanupError) {
         throw clearPluginSourceAcquisitionError(cleanupError);
+      } finally {
+        nativeAdmission.dispose();
       }
     }
     throw error;

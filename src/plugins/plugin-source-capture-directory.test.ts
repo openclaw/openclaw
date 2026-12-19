@@ -845,6 +845,69 @@ it("retains bytes until metadata and artifact release", async () => {
   exists(instanceRoot);
 });
 
+function nativeCapturePair() {
+  vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+  const sibling = createPluginNativeCaptureRoot();
+  cleanups.push(() => sibling.disposeAsync());
+  return { sibling, retired: createPluginNativeCaptureRoot() };
+}
+
+it.each(["dispose", "disposeAsync"] as const)(
+  "leaves a reused native directory alone after %s",
+  async (release) => {
+    const { sibling, retired } = nativeCapturePair();
+    await retired[release]();
+    fs.mkdirSync(retired.directory);
+    const replacement = path.join(retired.directory, "replacement");
+    fs.writeFileSync(replacement, capturedSource);
+    await sibling[release]();
+    expectBytes(replacement);
+  },
+);
+
+it.each(["dispose", "disposeAsync"] as const)(
+  "retries a failed native removal on last release after %s",
+  async (release) => {
+    const { sibling, retired } = nativeCapturePair();
+    const failure = new Error("Native capture is busy");
+    if (release === "dispose") {
+      vi.spyOn(fs, "rmSync").mockImplementationOnce(() => {
+        throw failure;
+      });
+      expect(() => retired.dispose()).toThrow(failure);
+    } else {
+      using warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+      vi.spyOn(fsPromises, "rm").mockRejectedValueOnce(failure);
+      await retired.disposeAsync();
+      expect(warning).toHaveBeenCalledWith(
+        expect.stringContaining(`files may remain in ${retired.directory}`),
+      );
+      expect(warning).toHaveBeenCalledWith(expect.stringContaining("check permissions"));
+    }
+    exists(retired.directory, true);
+    await sibling.disposeAsync();
+    exists(path.dirname(path.dirname(retired.directory)));
+  },
+);
+
+it("retries native instance retirement after the last staging reader leaves", async () => {
+  vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+  const native = createPluginNativeCaptureRoot();
+  const root = path.dirname(path.dirname(native.directory));
+  const release = acquireSqliteStagingToken(root, "read");
+  try {
+    await expect(native.disposeAsync()).rejects.toSatisfy(isSqliteLockError);
+    expect(() => createPluginNativeCaptureRoot()).toThrow();
+    exists(root, true);
+  } finally {
+    release();
+  }
+  const next = createPluginNativeCaptureRoot();
+  cleanups.push(() => next.disposeAsync());
+  exists(root, false);
+  exists(next.directory, true);
+});
+
 it.skipIf(process.platform === "win32").each([
   { removed: "directory", closeFails: false },
   { removed: "token", closeFails: false },

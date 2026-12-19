@@ -1,16 +1,23 @@
 import fs from "node:fs";
 import path from "node:path";
 import { hasErrnoCode } from "../infra/errno.js";
+import { throwCollectedErrors, throwIfSettledRejected } from "../infra/error-graph-internal.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { getPluginCache } from "./plugin-cache.js";
 import type { PluginCache } from "./plugin-cache.types.js";
 import {
+  acquirePluginNativeAdmissionConsumer,
+  disposeNativeRoots,
+  disposeNativeRootsAsync,
+  findAdmissionRoot,
   nativeAdmissionStateFor,
   queuePluginNativeAdmissionPublication,
   retainNativePath,
   snapshotOwners,
   startNativeAdmissionPublication,
   updatePluginNativeAdmissionReceipt,
+  type AdmissionState,
+  type PluginNativeAdmissionConsumer,
 } from "./plugin-native-admission-state.js";
 import {
   assertPluginNativeNamespaceHost,
@@ -116,7 +123,13 @@ function createNativeRecovery(
   for (const root of roots) {
     snapshotOwners.get(root)!.add(custody);
   }
+  const retainedConsumers = new Map<AdmissionState, PluginNativeAdmissionConsumer>();
   let disposed = false;
+  const takeRetainedConsumers = () => {
+    const consumers = [...retainedConsumers.values()];
+    retainedConsumers.clear();
+    return consumers;
+  };
   const release = () => {
     if (disposed) {
       return [];
@@ -153,25 +166,53 @@ function createNativeRecovery(
         throw new Error("Plugin native recovery has been disposed");
       }
       const state = nativeAdmissionStateFor(cache);
+      if (retainedConsumers.has(state)) {
+        return;
+      }
+      const consumer = acquirePluginNativeAdmissionConsumer(state);
+      retainedConsumers.set(state, consumer);
       for (const [key, namespace] of namespaces) {
         state.namespaces.set(key, namespace);
-        retainNativePath(state, path.join(key, "content"));
+        const contentPath = path.join(key, "content");
+        retainNativePath(state, contentPath);
+        consumer.trackNamespace(key);
+        consumer.trackPath(contentPath);
       }
       for (const root of roots) {
-        state.roots.add(root);
-        snapshotOwners.get(root)!.add(state);
+        consumer.trackNamespace(root.directory);
+        if (!findAdmissionRoot(state, root.directory)) {
+          state.roots.add(root);
+          snapshotOwners.get(root)!.add(state);
+          consumer.trackRoot(root);
+        }
       }
       for (const fact of references.values()) {
         retainNativePath(state, fact.capturedPath);
+        consumer.trackPath(fact.capturedPath);
       }
     },
     dispose() {
-      for (const root of release()) {
-        root.dispose();
+      const errors: unknown[] = [];
+      for (const consumer of takeRetainedConsumers()) {
+        try {
+          consumer.release();
+        } catch (error) {
+          errors.push(error);
+        }
       }
+      try {
+        disposeNativeRoots(release());
+      } catch (error) {
+        errors.push(error);
+      }
+      throwCollectedErrors(errors, "Plugin native recovery cleanup failed");
     },
     async disposeAsync() {
-      await Promise.all(release().map((root) => root.disposeAsync()));
+      const consumers = await Promise.allSettled(
+        takeRetainedConsumers().map((consumer) => consumer.releaseAsync()),
+      );
+      const cleanup = await Promise.allSettled([disposeNativeRootsAsync(release())]);
+      throwIfSettledRejected([...consumers, ...cleanup], "Plugin native recovery cleanup failed");
     },
   };
   recoverySnapshots.set(recovery, () => {
@@ -214,6 +255,7 @@ export function createPluginNativeAdmission(
 ) {
   recovery?.retain(getPluginCache());
   const state = nativeAdmissionStateFor();
+  const consumer = acquirePluginNativeAdmissionConsumer(state);
   const entryKey =
     entryFiles?.length === 1
       ? path.resolve(entryFiles[0]!)
@@ -312,6 +354,7 @@ export function createPluginNativeAdmission(
     const root = state.createRoot();
     state.roots.add(root);
     snapshotOwners.set(root, new Set([state]));
+    consumer.trackRoot(root);
     const { fact, changed } = capturePluginNativeNamespace({
       sourceDirectory,
       boundary,
@@ -381,10 +424,15 @@ export function createPluginNativeAdmission(
     if (!finalReceipt || files.size === 0) {
       return;
     }
+    consumer.trackReceipt(key);
     for (const [source, fact] of files) {
       state.files.set(source, fact);
+      const contentPath = path.join(fact.namespace, "content");
       retainNativePath(state, fact.capturedPath);
-      retainNativePath(state, path.join(fact.namespace, "content"));
+      retainNativePath(state, contentPath);
+      consumer.trackPath(fact.capturedPath);
+      consumer.trackPath(contentPath);
+      consumer.trackNamespace(fact.namespace);
     }
     const used = new Set([...files.values()].map((fact) => fact.namespace));
     for (const id of used) {
@@ -655,6 +703,9 @@ export function createPluginNativeAdmission(
       refreshReference(fact, source, target);
       files.set(logicalSource, fact);
       targets.set(target, logicalSource);
+      consumer.trackNamespace(namespace.capturedRoot);
+      consumer.trackPath(path.join(namespace.capturedRoot, "content"));
+      consumer.trackPath(fact.capturedPath);
       return {
         fact,
         path: fact.capturedPath,
@@ -711,6 +762,12 @@ export function createPluginNativeAdmission(
       assertReferenceNamespaces(fileReferenceTargets);
       publish();
       pendingTargets.clear();
+    },
+    dispose() {
+      consumer.release();
+    },
+    disposeAsync() {
+      return consumer.releaseAsync();
     },
   };
 }

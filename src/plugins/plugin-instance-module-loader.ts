@@ -77,14 +77,48 @@ function inspectionModulesFor(retention: InspectionNativeEsmRetention) {
     entries = new Map();
     inspectionNativeEsmModules.set(retention, entries);
     const owned = entries;
-    retention.dispose = async () => {
-      for (const retained of owned.values()) {
-        await disposeModuleSources(retained.builds, retained.artifact);
+    const takeEntries = (idleOnly: boolean) => {
+      const targets: Array<{ builds: SourceBuilds; artifact?: PluginGenerationArtifact }> = [];
+      for (const [key, retained] of owned) {
+        if (idleOnly && retained.owners.size > 0) {
+          continue;
+        }
+        owned.delete(key);
+        const artifact = retained.artifact;
         retained.artifact = undefined;
         retained.modules.clear();
+        targets.push({ builds: retained.builds, artifact });
       }
-      owned.clear();
+      return targets;
     };
+    const disposeTargets = async (
+      targets: Array<{ builds: SourceBuilds; artifact?: PluginGenerationArtifact }>,
+    ) => {
+      const errors: unknown[] = [];
+      for (const target of targets) {
+        try {
+          await disposeModuleSources(target.builds, target.artifact);
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      if (errors.length === 1) {
+        throw errors[0];
+      }
+      if (errors.length > 1) {
+        throw new AggregateError(
+          errors,
+          errors
+            .map((error) => (error instanceof Error ? error.message : String(error)))
+            .join("; "),
+        );
+      }
+    };
+    retention.disposeIdle = () => {
+      const targets = takeEntries(true);
+      return targets.length > 0 ? disposeTargets(targets) : undefined;
+    };
+    retention.dispose = () => disposeTargets(takeEntries(false));
   }
   return entries;
 }

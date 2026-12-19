@@ -173,7 +173,11 @@ export async function createPluginCaptureOwner(
           }
           try {
             await client.request({ type: "release-native", rootId });
-            roots.delete(rootId);
+          } catch (error) {
+            errors.push(error);
+          }
+          roots.delete(rootId);
+          try {
             await closeWhenReleased();
           } catch (error) {
             errors.push(error);

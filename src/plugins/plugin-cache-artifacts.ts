@@ -8,6 +8,7 @@ export type InspectionNativeEsmPolicy = {
 
 export type InspectionNativeEsmRetention = InspectionNativeEsmPolicy & {
   dispose?: () => Promise<void>;
+  disposeIdle?: () => Promise<void> | undefined;
 };
 
 type PluginModuleCacheVariant = {

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { registerSignalExitFinalizer } from "../cli/signal-exit-barrier.js";
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
+import { collectSynchronousErrors, throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { PluginCaptureReclaimCandidate } from "../infra/fs-safe-copy-worker-contract.js";
 import type { GatewayScheduler, GatewaySchedulerScope } from "../infra/gateway-scheduler.js";
@@ -47,7 +48,7 @@ type Instance = {
   storage: PluginSourceCaptureStorage;
   references: Set<{ scheduler: GatewayScheduler | null }>;
   pendingNative: Set<string>;
-  closing?: boolean;
+  closing?: "pending" | "busy";
   scheduler?: GatewayScheduler;
   cleanupScope?: GatewaySchedulerScope;
   root?: string;
@@ -88,12 +89,16 @@ export {
 
 function retireInstanceForExit(key: string, instance: Instance): void {
   try {
-    const root = retireInstance(key, instance);
-    if (root) {
-      removeInstanceSync(root, instance.pendingNative);
-    }
+    retireInstanceSync(key, instance);
   } catch (error) {
     process.stderr.write(`Plugin source capture exit cleanup failed: ${String(error)}\n`);
+  }
+}
+
+function retireInstanceSync(key: string, instance: Instance): void {
+  const root = retireInstance(key, instance);
+  if (root) {
+    removeInstanceSync(root, instance.pendingNative);
   }
 }
 
@@ -103,11 +108,15 @@ function retireInstance(key: string, instance: Instance): string | undefined {
     scheduleCaptureCleanup(key, instance);
     return undefined;
   }
-  instance.closing = true;
+  instance.closing = "pending";
   let removalRoot = instance.root;
   try {
     instance.token?.(true);
   } catch (error) {
+    if (isSqliteLockError(error)) {
+      instance.closing = "busy";
+      throw error;
+    }
     ignoreMissingPath(error);
     instance.token?.();
     removalRoot = undefined;
@@ -431,7 +440,7 @@ function createCaptureDirectory(instance: Instance, prefix: string, kind = "capt
       } catch (releaseError) {
         instance.root = directory;
         instance.token = token;
-        instance.closing = true;
+        instance.closing = "pending";
         if (directory) {
           ownedRoots.add(directory);
         }
@@ -514,6 +523,10 @@ export function retainPluginSourceCaptureInstance(
   const scheduler = maintenance?.scheduler;
   scheduler?.signal.throwIfAborted();
   let instance = instances.get(key);
+  if (instance?.closing === "busy") {
+    retireInstanceSync(key, instance);
+    instance = instances.get(key);
+  }
   if (instance?.closing) {
     throw new Error(
       "Plugin source instance cleanup is incomplete; retry cleanup before creating captures",
@@ -540,7 +553,7 @@ export function retainPluginSourceCaptureInstance(
   const retained = instance;
   let released = false;
   const retire = () => {
-    if (released) {
+    if (released || !retained.references.has(reference)) {
       return undefined;
     }
     if (retained.references.size > 1) {
@@ -580,7 +593,12 @@ export function retainPluginSourceCaptureInstance(
       }
       const directory = createCaptureDirectory(retained, "admission-", "native");
       retained.pendingNative.add(directory);
-      return { directory, commit: () => retained.pendingNative.delete(directory) };
+      return {
+        directory,
+        shouldRemove: () =>
+          retained.pendingNative.has(directory) && !retainLoadedPluginSourceCapture(directory),
+        clearPending: () => retained.pendingNative.delete(directory),
+      };
     },
     release() {
       const root = retire();
@@ -632,8 +650,6 @@ export function createPluginNativeCaptureRoot(
   const instance = retainPluginSourceCaptureInstance(stateDir, placement, "native");
   try {
     const root = instance.createNativeDirectory();
-    prepareTemporaryArtifactCleanup();
-    let committed = false;
     let disposed = false;
     return {
       directory: root.directory,
@@ -641,25 +657,41 @@ export function createPluginNativeCaptureRoot(
         if (disposed) {
           throw new Error("Plugin native capture has been disposed");
         }
-        root.commit();
-        committed = true;
+        root.clearPending();
       },
       dispose() {
-        if (!disposed) {
-          if (!committed && !retainLoadedPluginSourceCapture(root.directory)) {
-            fs.rmSync(root.directory, { recursive: true, force: true });
-          }
-          disposed = true;
-          instance.release();
+        if (disposed) {
+          return;
         }
+        disposed = true;
+        const remove = () => {
+          if (root.shouldRemove()) {
+            fs.rmSync(root.directory, { recursive: true, force: true });
+            root.clearPending();
+          }
+        };
+        throwCollectedErrors(
+          collectSynchronousErrors([remove, () => instance.release()], (run) => run()),
+          "Plugin native capture removal and instance release failed",
+        );
       },
       async disposeAsync() {
-        const { removeTemporaryArtifacts } = await loadTemporaryArtifactCleanup();
-        if (!disposed) {
-          if (!committed && !retainLoadedPluginSourceCapture(root.directory)) {
-            await removeTemporaryArtifacts(root.directory, "Plugin native capture");
+        if (disposed) {
+          return;
+        }
+        disposed = true;
+        try {
+          if (root.shouldRemove()) {
+            try {
+              await fsPromises.rm(root.directory, { recursive: true, force: true });
+              root.clearPending();
+            } catch (error) {
+              warn(
+                `files may remain in ${root.directory}. After the worker or session stops, check permissions and remove the retained directory: ${String(error)}`,
+              );
+            }
           }
-          disposed = true;
+        } finally {
           await instance.releaseAsync();
         }
       },
