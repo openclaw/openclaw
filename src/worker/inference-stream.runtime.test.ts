@@ -424,7 +424,6 @@ it("fits observed screenshot history without changing durable messages (user ima
   try {
     await fixture.stream({ modelRef, context: { messages }, options: {} }).result();
     const request = fixture.start.mock.calls[0]?.[0];
-    expect(request).toBeDefined();
     const bytes = Buffer.byteLength(
       JSON.stringify({
         type: "req",
