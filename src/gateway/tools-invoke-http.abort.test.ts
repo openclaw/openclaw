@@ -1,7 +1,11 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../test/helpers/promise.js";
 import {
   prepareSystemAgentRunAdmission,
   readAdmittedRunOperatorAuthority,
@@ -19,6 +23,7 @@ import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plug
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { createPluginRuntime } from "../plugins/runtime/index.js";
 import { bindPluginToolCallbacks } from "../plugins/tool-factory-runtime.js";
+import * as agentExecution from "../state/openclaw-agent-execution.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { ensureCanonicalUserProfileForOpenClawIdIdentity } from "../state/user-profile-openclaw-id.js";
 import { setCanonicalUserProfileRole } from "../state/user-profile-writes.js";
@@ -579,6 +584,33 @@ describe("POST /tools/invoke request cancellation", () => {
         setOpenClawIdTunnelPrincipalLookup(undefined);
       }
     });
+  });
+
+  it("stops waiting for session database preparation when the HTTP client disconnects", async ({
+    signal,
+  }) => {
+    const reading = createDeferred();
+    const preparation = createDeferred();
+    const handled = createDeferred();
+    using pending = vi.spyOn(agentExecution, "getPendingOpenClawAgentDatabasePreparation");
+    pending.mockImplementationOnce(() => {
+      reading.resolve();
+      return preparation.promise;
+    });
+    lifecycle.handled.mockImplementationOnce(() => handled.resolve());
+    const controller = new AbortController();
+    const response = invokeAbortProbe(controller.signal);
+    try {
+      await awaitGateBeforeSettlement(reading.promise, response, "Session lookup did not start");
+      controller.abort();
+      await expect(response).rejects.toThrow();
+      await withinTest(handled.promise, signal);
+      expect(lifecycle.execute).not.toHaveBeenCalled();
+    } finally {
+      controller.abort();
+      preparation.resolve();
+      await response.catch(() => undefined);
+    }
   });
 
   it("aborts the running tool when its HTTP client disconnects", async () => {
