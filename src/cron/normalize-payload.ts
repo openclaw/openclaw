@@ -63,7 +63,7 @@ function hasAgentTurnOnlyPayloadHint(payload: UnknownRecord): boolean {
   );
 }
 
-export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
+export function normalizeCronPayload(payload: UnknownRecord, authored = false): UnknownRecord {
   const next = snapshotOwnCronRecord(payload);
   const kindRaw = normalizeLowercaseStringOrEmpty(next.kind);
   if (kindRaw === "agentturn") {
@@ -82,11 +82,9 @@ export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
   if (typeof next.script === "string") {
     next.script = next.script.trim();
   }
-  // Text payloads only acquire the agentTurn kind further down, so the field guards below must
-  // judge the effective kind up front; otherwise an invalid field is deleted before the kind
-  // exists and the patch silently preserves the stored value.
-  const activeKind =
-    typeof next.kind === "string"
+  const authoredKind = !authored
+    ? undefined
+    : typeof next.kind === "string"
       ? next.kind
       : !("kind" in next) && typeof next.text === "string" && hasAgentTurnOnlyPayloadHint(next)
         ? "agentTurn"
@@ -96,7 +94,7 @@ export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
       const value = parseOptionalField(TrimmedNonEmptyStringFieldSchema, next[field]);
       if (value !== undefined) {
         next[field] = value;
-      } else if (activeKind === "agentTurn" && next[field] !== undefined) {
+      } else if (authoredKind === "agentTurn" && next[field] !== undefined) {
         throw new Error(`agentTurn ${field} must be a non-empty string or null`);
       } else {
         delete next[field];
@@ -122,19 +120,24 @@ export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
   }
   for (const field of ["fallbacks", "toolsAllow"] as const) {
     if (field in next) {
-      const value = normalizeTrimmedStringArray(next[field]);
-      if (value !== undefined) {
-        next[field] = value;
-      } else if (
-        field === "toolsAllow"
-          ? next.toolsAllow !== undefined
-          : activeKind === "agentTurn" && next.fallbacks !== undefined
+      const raw = next[field];
+      const rejectInvalid =
+        raw !== undefined && (field === "toolsAllow" ? authored : authoredKind === "agentTurn");
+      if (
+        rejectInvalid &&
+        raw !== null &&
+        (!Array.isArray(raw) ||
+          raw.some((entry) => typeof entry !== "string" || entry.trim().length === 0))
       ) {
         throw new Error(
           field === "toolsAllow"
             ? "toolsAllow must be an array of non-empty strings or null"
             : "agentTurn fallbacks must be an array of non-empty strings or null",
         );
+      }
+      const value = normalizeTrimmedStringArray(raw);
+      if (value !== undefined) {
+        next[field] = value;
       } else {
         delete next[field];
       }
@@ -154,7 +157,7 @@ export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
     const cwd = readNonBlankString(next.cwd);
     if (cwd !== undefined) {
       next.cwd = cwd;
-    } else if (next.kind === "command" && next.cwd !== undefined) {
+    } else if (authoredKind === "command" && next.cwd !== undefined) {
       throw new Error("command cwd must be a non-empty string");
     } else {
       delete next.cwd;
@@ -164,7 +167,7 @@ export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
     next.env = normalizeCommandEnv(next.env);
   }
   if ("input" in next && typeof next.input !== "string") {
-    if (next.kind === "command" && next.input !== undefined) {
+    if (authoredKind === "command" && next.input !== undefined) {
       throw new Error("command input must be a string");
     }
     delete next.input;
@@ -173,7 +176,7 @@ export function normalizeCronPayload(payload: UnknownRecord): UnknownRecord {
     "allowUnsafeExternalContent" in next &&
     typeof next.allowUnsafeExternalContent !== "boolean"
   ) {
-    if (activeKind === "agentTurn" && next.allowUnsafeExternalContent !== undefined) {
+    if (authoredKind === "agentTurn" && next.allowUnsafeExternalContent !== undefined) {
       throw new Error("agentTurn allowUnsafeExternalContent must be a boolean");
     }
     delete next.allowUnsafeExternalContent;

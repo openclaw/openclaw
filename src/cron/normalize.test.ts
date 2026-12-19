@@ -351,6 +351,8 @@ it.each<[UnknownRecord, RegExp]>([
   [{ ...AGENT_TURN, thinking: false }, /thinking/],
   [{ ...AGENT_TURN, fallbacks: [7] }, /fallbacks/],
   [{ ...AGENT_TURN, toolsAllow: "read" }, /toolsAllow/],
+  [{ ...AGENT_TURN, toolsAllow: ["read", 7] }, /toolsAllow/],
+  [{ ...AGENT_TURN, fallbacks: ["openai/gpt-5-mini", " "] }, /fallbacks/],
   [{ ...AGENT_TURN, allowUnsafeExternalContent: "yes" }, /allowUnsafeExternalContent/],
   [{ text: "hi", lightContext: true, model: " " }, /model/],
   [{ text: "hi", lightContext: true, thinking: false }, /thinking/],
