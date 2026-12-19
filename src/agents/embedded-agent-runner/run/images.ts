@@ -618,6 +618,24 @@ async function materializePromptMediaMessages(
   let hydrated: AgentMessage[] | undefined;
   const videoBudget = { remaining: MAX_VIDEO_BYTES };
   const activeUserIndex = messages.findLastIndex((message) => message.role === "user");
+  const videosByMessage = new Map<number, Map<number, ModelInputContent>>();
+  if (options.provider) {
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const message = messages[index];
+      if (!message || message.role !== "user") {
+        continue;
+      }
+      const media = readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message) ?? [];
+      for (let factIndex = media.length - 1; factIndex >= 0; factIndex--) {
+        const fact = media[factIndex];
+        if (fact && isVideoMediaFact(fact)) {
+          const videos = videosByMessage.get(index) ?? new Map<number, ModelInputContent>();
+          videos.set(factIndex, await materializeVideoFact(fact, videoBudget, options));
+          videosByMessage.set(index, videos);
+        }
+      }
+    }
+  }
   for (const [index, message] of messages.entries()) {
     if (message.role !== "user") {
       continue;
@@ -678,11 +696,13 @@ async function materializePromptMediaMessages(
         if (isImageMediaFact(fact)) {
           projected.push(...(imagesByFact.get(factIndex) ?? []));
         } else if (isVideoMediaFact(fact)) {
-          projected.push(
-            options.provider
-              ? await materializeVideoFact(fact, videoBudget, options)
-              : { type: "text", text: VIDEO_OMISSION.unsupported },
-          );
+          const video = options.provider
+            ? videosByMessage.get(index)?.get(factIndex)
+            : { type: "text" as const, text: VIDEO_OMISSION.unsupported };
+          if (!video) {
+            throw new Error("Missing materialized video");
+          }
+          projected.push(video);
         }
       }
       projected.push(...factlessImages);

@@ -194,20 +194,51 @@ describe("direct provider context handoff", () => {
     expect(dispatched).toBe(false);
   });
 
+  it("prioritizes the newest turn within the aggregate video budget", async () => {
+    const largeVideo = Buffer.alloc(MAX_VIDEO_BYTES);
+    MP4.copy(largeVideo);
+    const readFile = vi.fn(async ({ filePath }: { filePath: string }) =>
+      filePath.endsWith("old.mp4") ? largeVideo : MP4,
+    );
+    const bridge = sandboxBridge(readFile);
+    const old = persistedVideo([
+      videoFact({ path: "/workspace/old.mp4", sizeBytes: MAX_VIDEO_BYTES }),
+    ]);
+    const current = { ...persistedVideo(), content: "current", timestamp: 2 };
+    const resolved = await sandboxMaterializer(bridge)({
+      context: { systemPrompt: "system", messages: [old, current], tools: [] },
+    });
+    expect(
+      resolved.messages.map((message) =>
+        Array.isArray(message.content)
+          ? message.content.map((block) => (block.type === "video" ? { type: "video" } : block))
+          : message.content,
+      ),
+    ).toEqual([
+      [text("inspect"), text("(video omitted: native video byte limit exceeded)")],
+      [text("current"), { type: "video" }],
+    ]);
+    expect(readFile).toHaveBeenCalledTimes(1);
+  });
+
   it("applies one aggregate byte budget to persisted videos before reading", async () => {
-    const readFile = vi.fn(async () => MP4);
+    const largeVideo = Buffer.alloc(MAX_VIDEO_BYTES);
+    MP4.copy(largeVideo);
+    const readFile = vi.fn(async ({ filePath }: { filePath: string }) =>
+      filePath.endsWith("first.mp4") ? largeVideo : MP4,
+    );
     const bridge = sandboxBridge(readFile);
     const current = persistedVideo([
-      videoFact({ path: "/workspace/first.mp4", sizeBytes: MP4.length }),
-      videoFact({ path: "/workspace/second.mp4", sizeBytes: MAX_VIDEO_BYTES }),
+      videoFact({ path: "/workspace/first.mp4", sizeBytes: MAX_VIDEO_BYTES }),
+      videoFact({ path: "/workspace/second.mp4", sizeBytes: MP4.length }),
     ]);
     const resolved = await sandboxMaterializer(bridge)({
       context: { systemPrompt: "system", messages: [current], tools: [] },
     });
     expect(resolved.messages[0]?.content).toEqual([
       text("inspect"),
-      VIDEO,
       text("(video omitted: native video byte limit exceeded)"),
+      VIDEO,
     ]);
     expect(readFile).toHaveBeenCalledTimes(1);
   });
