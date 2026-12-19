@@ -21,6 +21,11 @@ export function pickJsonlLineIndex(ast: JsonlAst, addr: string): number {
     return -1;
   }
   const target = Number(match[1]);
+  // Parsed files retain blank and malformed lines, so physical line N is at index N - 1.
+  const index = target - 1;
+  if (ast.lines[index]?.line === target) {
+    return index;
+  }
   return ast.lines.findIndex((line) => line.line === target);
 }
 
