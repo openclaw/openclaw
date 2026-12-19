@@ -12,9 +12,50 @@ function visit(path: string, cookie?: string) {
   req.url = path;
   req.headers.cookie = cookie;
   const res = new ServerResponse(req);
+  const end = vi.spyOn(res, "end");
   expect(handleProviderOAuthCallback(req, res)).toBe(true);
-  return res;
+  return Object.assign(res, { page: () => String(end.mock.calls[0]?.[0] ?? "") });
 }
+
+it("sends a provider denial back through the relay so allowing afterwards still finishes", async () => {
+  const opened = Promise.withResolvers<string>();
+  const refusals: string[] = [];
+  const session = createProviderBrowserAuthSession({
+    browserOrigin: { origin: "https://gateway.example", requestHost: "gateway.example" },
+    onRefusal: (failure) => refusals.push(failure.reason),
+    openUrl: async (url) => opened.resolve(url),
+  });
+  const authorizationUrl = "https://provider.example/authorize?state=denied-state";
+  const result = session.authorizePrepared({
+    timeoutMs: 60_000,
+    prepare: () => ({
+      state: "denied-state",
+      authorizationUrl,
+      callbackRelayUrl: "https://client.example/oauth/relay/callback",
+    }),
+  });
+  const continuation = "/oauth/provider/continue?state=denied-state";
+  try {
+    const relayStart = await opened.promise;
+    const denial = visit("/oauth/provider/callback?state=denied-state&error=access_denied");
+    expect(denial.statusCode).toBe(302);
+    expect(denial.getHeader("Location")).toBe(relayStart);
+    expect(denial.getHeader("Referrer-Policy")).toBe("no-referrer");
+    expect(refusals).toEqual(["consent_denied"]);
+
+    const explained = visit(continuation);
+    expect(explained.statusCode).toBe(400);
+    expect(explained.page()).toMatch(/Go back to the sign-in page and allow access/);
+    expect(explained.hasHeader("Location")).toBe(false);
+
+    expect(visit(continuation).getHeader("Location")).toBe(authorizationUrl);
+    expect(visit("/oauth/provider/callback?state=denied-state&code=allowed").statusCode).toBe(200);
+    await expect(result).resolves.toMatchObject({ code: "allowed", state: "denied-state" });
+  } finally {
+    session.close();
+    await result.catch(() => {});
+  }
+});
 
 it.each([true, false])(
   "exposes a pending provider URL only for a current, browser-bound relay (relay=%s)",
