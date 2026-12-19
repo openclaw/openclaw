@@ -417,6 +417,13 @@ const MessageToolConfigSchema = z
       .strictObject({
         allowWithinProvider: z.boolean().optional(),
         allowAcrossProviders: z.boolean().optional(),
+        /**
+         * Conversation types whose bound turns may only target their current conversation. An
+         * agent's list adds to the global one and cannot clear it.
+         */
+        confineChatTypes: z
+          .array(z.union([z.literal("direct"), z.literal("group"), z.literal("channel")]))
+          .optional(),
         marker: z
           .strictObject({
             enabled: z.boolean().optional(),

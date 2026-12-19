@@ -75,6 +75,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveEventSessionRoutingPolicy } from "../infra/event-session-routing.js";
 import { loadExecApprovalsReadOnlyAsync } from "../infra/exec-approvals-store.js";
 import { resolveExactExecModeFromPolicy } from "../infra/exec-approvals.js";
+import { inferChatTypeFromTarget } from "../infra/outbound/targets.js";
 import { logWarn } from "../logger.js";
 import { loadManifestContractSnapshot } from "../plugins/manifest-contract-eligibility.js";
 import type { MemoryAudience } from "../plugins/memory-provider-types.js";
@@ -358,6 +359,15 @@ export async function resolveGatewayScopedTools(
     wrapBeforeToolCallHook: false,
     agentAccountId: params.accountId,
   });
+  const boundChannelId = params.currentChannelId ?? params.agentTo;
+  // A direct invocation is bound to a conversation only by its hints, so it has no source kind
+  // for other tools to trust. Outbound confinement still routes it by the kind its target reads
+  // as, which only a target naming a user confirms: a DM can be addressed by its conversation id.
+  const headerBoundTarget =
+    surface === "http" && messageProvider && boundChannelId
+      ? { channel: messageProvider, to: boundChannelId }
+      : undefined;
+  const boundTargetChatType = headerBoundTarget && inferChatTypeFromTarget(headerBoundTarget);
   const delegatedExecPolicy = projectAgentToolsExecPolicy({
     options: { config: params.cfg, exec: params.execOverrides, sessionPermissionPolicy },
     execConfig: resolveExecToolConfig({ cfg: params.cfg, agentId: policyAgentId }),
@@ -432,7 +442,15 @@ export async function resolveGatewayScopedTools(
     agentTo: params.agentTo,
     agentThreadId: params.agentThreadId,
     loopbackDeliveryThreadId: surface === "loopback" ? params.currentThreadTs : undefined,
-    currentChannelId: params.currentChannelId ?? params.agentTo,
+    currentChannelId: boundChannelId,
+    ...(headerBoundTarget
+      ? {
+          inferredRoutingChatType: {
+            chatType: boundTargetChatType,
+            confirmed: boundTargetChatType === "direct",
+          },
+        }
+      : {}),
     nativeChannelId: surface === "loopback" ? params.nativeChannelId : undefined,
     currentThreadTs: params.currentThreadTs ?? params.agentThreadId,
     replyToMode: params.replyToMode,

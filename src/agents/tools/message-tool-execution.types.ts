@@ -4,6 +4,7 @@ import type { ChatType } from "../../channels/chat-type.js";
 import type { InboundEventKind } from "../../channels/inbound-event/kind.js";
 import type { ConversationReadInvocationOrigin } from "../../channels/plugins/conversation-read-origin.js";
 import type { PreparedMessageToolCatalog } from "../../channels/plugins/message-action-discovery.js";
+import type { InferredRoutingChatType } from "../../channels/threading-tool-context-internal.js";
 import type { ReplyToMode } from "../../config/types.base.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ScheduledToolTargets } from "../../cron/execution-context-registry.js";
@@ -26,6 +27,8 @@ export type MessageToolOptions = {
   admitScheduledInvocation?: () => OpenClawConfig;
   currentChannelId?: string;
   currentChatType?: ChatType;
+  /** Outbound confinement routing for a header-bound call; never its source `currentChatType`. */
+  inferredRoutingChatType?: InferredRoutingChatType;
   currentMessagingTarget?: string;
   messageActionTurnCapability?: string;
   currentChannelProvider?: string;

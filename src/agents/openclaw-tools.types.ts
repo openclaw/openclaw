@@ -1,6 +1,7 @@
 import type { ChatType } from "../channels/chat-type.js";
 import type { InboundEventKind } from "../channels/inbound-event/kind.js";
 import type { ConversationReadInvocationOrigin } from "../channels/plugins/conversation-read-origin.js";
+import type { InferredRoutingChatType } from "../channels/threading-tool-context-internal.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { MemoryAudience } from "../plugins/memory-provider-types.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
@@ -142,6 +143,8 @@ export type OpenClawToolsOptions = {
   cronCreatorToolAllowlistCaptureRef?: CronToolOptions["creatorToolAllowlistCaptureRef"];
   resolveCronCreatorToolAuthority?: CronToolOptions["resolveCreatorToolAuthority"];
   currentChatType?: ChatType;
+  /** Outbound confinement routing for a header-bound call; never its source `currentChatType`. */
+  inferredRoutingChatType?: InferredRoutingChatType;
   sameChannelThreadRequired?: boolean;
   pairedNodeComputerUse?: PreparedPairedComputerUse;
   allowMediaInvokeCommands?: boolean;

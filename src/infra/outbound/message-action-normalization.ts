@@ -23,6 +23,30 @@ import {
 } from "./message-action-spec.js";
 import { missingMessageActionTargetError } from "./target-errors.js";
 
+// Shared spellings only: Telegram's `messageThreadId` stays with its adapter, which reads it ahead
+// of `threadId`, so another channel never turns it into its own thread selector.
+const THREAD_ID_PARAM_KEYS = ["threadId", "thread_id"];
+const TARGET_PARAM_KEYS = ["target", "to", "channelId"];
+
+/**
+ * Reads an id parameter as the string the core readers take. Provider readers may accept numbers
+ * (Telegram's chat and thread readers do), but only an exact integer names one conversation or
+ * thread; rounding any other number would act on one the caller did not name.
+ */
+function readExactIdParam(
+  action: ChannelMessageActionName,
+  key: string,
+  value: unknown,
+): string | undefined {
+  if (typeof value !== "number") {
+    return normalizeOptionalString(value);
+  }
+  if (!Number.isSafeInteger(value)) {
+    throw new Error(`Action ${action} received a numeric ${key} that is not an exact id.`);
+  }
+  return String(value);
+}
+
 export function resolveImplicitMessageActionTarget(
   toolContext: ChannelThreadingToolContext | undefined,
   action?: ChannelMessageActionName,
@@ -50,8 +74,33 @@ export function normalizeMessageActionInput(params: {
   toolContext?: ChannelThreadingToolContext;
   targetAliasSpec?: ActionDeliveryTargetAliasSpec | null;
   allowResourceOnly?: boolean;
+  /** Set when cross-context policy judges the thread this call reaches. */
+  rejectConflictingThreadIds?: boolean;
 }): Record<string, unknown> {
   const normalizedArgs = { ...params.args };
+  const { action, toolContext } = params;
+  // Shared param readers also accept `thread_id`. Fold both spellings into one string
+  // `threadId` (core reads only strings) so cross-context policy, core delivery and the
+  // provider all judge one thread. Compare them before the alias fold below drops
+  // `thread_id`, or a conflicting spelling would be discarded instead of rejected.
+  const threadIds = new Set(
+    THREAD_ID_PARAM_KEYS.map((key) => readExactIdParam(action, key, normalizedArgs[key])),
+  );
+  threadIds.delete(undefined);
+  // An explicit null threadId opts out of threading, so any other spelling contradicts it.
+  const conflicting =
+    threadIds.size > 1 || (threadIds.size === 1 && normalizedArgs.threadId === null);
+  if (conflicting && params.rejectConflictingThreadIds) {
+    throw new Error(`Action ${action} received conflicting thread id values.`);
+  }
+  // Without a thread restriction the canonical spelling wins, as it did before: an explicit null
+  // keeps the send at the top level and the fold drops the alias.
+  const [threadId] = conflicting
+    ? [readExactIdParam(action, "threadId", normalizedArgs.threadId)]
+    : threadIds;
+  if (threadId && normalizedArgs.threadId !== threadId) {
+    normalizedArgs.threadId = threadId;
+  }
   for (const [key, alias] of [
     ["channelId", "channel_id"],
     ["threadId", "thread_id"],
@@ -64,7 +113,12 @@ export function normalizeMessageActionInput(params: {
     }
     delete normalizedArgs[alias];
   }
-  const { action, toolContext } = params;
+  // The target fold below reads only strings, so numeric ids join the same contract.
+  for (const key of TARGET_PARAM_KEYS) {
+    if (typeof normalizedArgs[key] === "number") {
+      normalizedArgs[key] = readExactIdParam(action, key, normalizedArgs[key]);
+    }
+  }
   const explicitChannel = normalizeOptionalString(normalizedArgs.channel) ?? "";
   const inferredChannel =
     explicitChannel || normalizeMessageChannel(toolContext?.currentChannelProvider) || "";

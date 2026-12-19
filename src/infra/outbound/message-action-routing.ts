@@ -3,7 +3,10 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { readToolStringParam } from "../../agents/tools/common.js";
-import { normalizeConversationReadInvocationOrigin } from "../../channels/plugins/conversation-read-origin.js";
+import {
+  type ConversationReadInvocationOrigin,
+  normalizeConversationReadInvocationOrigin,
+} from "../../channels/plugins/conversation-read-origin.js";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import {
   prepareExternalMessageActionTargetForResolution,
@@ -31,7 +34,7 @@ import {
 import { hasPotentialPluginActionParam } from "./message-action-param-keys.js";
 import { actionRequiresTarget } from "./message-action-spec.js";
 import { addTargetCandidates, resolveMessageAgentBinding } from "./message-agent-binding.js";
-import { enforceCrossContextPolicy } from "./outbound-policy.js";
+import { crossContextPolicyJudgesThread, enforceCrossContextPolicy } from "./outbound-policy.js";
 import {
   invalidMessageActionTargetError,
   missingMessageActionTargetError,
@@ -188,6 +191,13 @@ export async function prepareMessageRoute(params: {
     toolContext: input.toolContext,
     targetAliasSpec: channelPlugin.actions?.messageActionTargetAliases?.[action] ?? null,
     allowResourceOnly: input.conversationReadOrigin === "direct-operator",
+    rejectConflictingThreadIds: crossContextPolicyJudgesThread({
+      channel,
+      action,
+      toolContext: input.toolContext,
+      cfg,
+      agentId,
+    }),
   });
   if (selection.channelInferred) {
     for (const key of ["to", "channelId"] as const) {
@@ -318,6 +328,7 @@ export async function resolveMessageTarget(params: {
   deferExternalTargetResolution?: boolean;
   telegramPostingRestrictions?: PreparedMessageRoute["telegramPostingRestrictions"];
   plugin?: ChannelPlugin;
+  conversationReadOrigin?: ConversationReadInvocationOrigin;
 }): Promise<ResolvedMessagingTarget | undefined> {
   let resolvedTarget: ResolvedMessagingTarget | undefined;
   const restrictions = params.telegramPostingRestrictions;
@@ -381,6 +392,7 @@ export async function resolveMessageTarget(params: {
     toolContext: params.toolContext,
     cfg: params.cfg,
     agentId: params.agentId,
+    conversationReadOrigin: params.conversationReadOrigin,
   });
   return resolvedTarget;
 }
