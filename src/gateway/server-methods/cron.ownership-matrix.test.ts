@@ -202,30 +202,28 @@ describe("cron ownership access matrix", () => {
   });
   afterEach(() => resetPluginRuntimeStateForTest());
 
-  it.each(["guard", "locked update"])(
-    "rejects activation when a host stream replaces an ordinary job at the %s",
-    async (boundary) => {
+  describe.each(["guard", "locked update"])("at the %s", (boundary) => {
+    async function expectHostRefusal(
+      setup: (profileId: string) => {
+        job: CronJob;
+        changed: CronStoredJob;
+        patch: CronJobPatch;
+      },
+    ) {
       await withOpenClawTestState(
         { scenario: "minimal", prepareProfileCatalog: true },
         async () => {
           const profileId = ensureProfileForEmail("owner@example.test").id;
           const client = createOperatorClient({ profileId, scopes: ["operator.write"] });
-          const job = createCronJob({ ownerProfileId: profileId, enabled: true });
-          const context = createCronTestContext(
-            {
-              ...job,
-              schedule: { kind: "stream", command: ["fixture"] },
-              state: { streamRestartExhausted: true },
-            },
-            getRuntimeConfig,
-          );
+          const { job, changed, patch } = setup(profileId);
+          const context = createCronTestContext(changed, getRuntimeConfig);
           context.cron.readJob.mockResolvedValue(job);
           if (boundary === "locked update") {
             context.cron.getJob.mockReturnValue(job);
           }
           const { respond } = await invokeCron(
             "cron.update",
-            { id: job.id, patch: { enabled: true } },
+            { id: job.id, patch },
             { context, client },
           );
           expect(respond.mock.calls[0]?.[2]).toMatchObject({
@@ -238,8 +236,45 @@ describe("cron ownership access matrix", () => {
           expect(context.committedUpdates).toEqual([]);
         },
       );
-    },
-  );
+    }
+
+    it("rejects activation when a host stream replaces an ordinary job", async () => {
+      await expectHostRefusal((ownerProfileId) => {
+        const job = createCronJob({ ownerProfileId, enabled: true });
+        return {
+          job,
+          changed: {
+            ...job,
+            schedule: { kind: "stream", command: ["fixture"] },
+            state: { streamRestartExhausted: true },
+          },
+          patch: { enabled: true },
+        };
+      });
+    });
+
+    it("rechecks captured host tool provenance", async () => {
+      await expectHostRefusal((ownerProfileId) => {
+        const job = createCronJob({
+          ownerProfileId,
+          enabled: false,
+          schedule: { kind: "on-exit", command: "fixture" },
+        });
+        return {
+          job,
+          changed: {
+            ...job,
+            toolsAllowProvenance: {
+              version: 1,
+              source: "final-executable-surface",
+              callerOrigin: { kind: "unknown" },
+            },
+          },
+          patch: { payload: job.payload, description: "Edited" },
+        };
+      });
+    });
+  });
 
   it("checks the owner and host execution again when committing a manual run", async () => {
     await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {

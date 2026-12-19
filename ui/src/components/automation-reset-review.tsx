@@ -2,7 +2,7 @@ import { For, Show } from "solid-js";
 import type { ApplicationGateway } from "../app/gateway.ts";
 import { registerOpenClawIdDialogsEnglish } from "../i18n/locales/en-openclaw-id-dialogs.ts";
 import { registerSidebarAttentionEnglish } from "../i18n/locales/en-sidebar-attention.ts";
-import { automationRecovery } from "../lib/cron/reset-recovery.ts";
+import { automationRecovery, canRestoreAutomation } from "../lib/cron/reset-recovery.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { createSharedOwnerProjection } from "../lib/reactive/shared-owner-projection.ts";
 import { showConfirmDialog } from "./confirm-dialog.ts";
@@ -20,16 +20,24 @@ export function AutomationResetReview(props: { gateway: ApplicationGateway }) {
   const owner = () => automationRecovery(props.gateway);
   const state = () => projectRecovery(owner()).read();
   const count = () => state().jobs.length;
-  const canRestore = () => state().jobs.some((job) => !job.recreate);
-  const restore = () =>
-    owner().restore((signal) =>
+  const canRestore = () => state().jobs.some(canRestoreAutomation);
+  const restoreLabel = () =>
+    t(
+      state().jobs.some((job) => job.adminRequired)
+        ? "openclawId.automationsRestoreEligible"
+        : "openclawId.automationsRestore",
+    );
+  const restore = () => {
+    const confirmLabel = restoreLabel();
+    return owner().restore((signal) =>
       showConfirmDialog({
         title: t("openclawId.automationsConfirm"),
         message: t("openclawId.automationsExplain"),
-        confirmLabel: t("openclawId.automationsRestore"),
+        confirmLabel,
         signal,
       }),
     );
+  };
   return (
     <Show when={count() > 0 || state().error || state().result}>
       <section
@@ -99,9 +107,11 @@ export function AutomationResetReview(props: { gateway: ApplicationGateway }) {
                     {t(
                       job().recreate
                         ? "openclawId.automationRecreate"
-                        : job().wasEnabled
-                          ? "openclawId.automationWasOn"
-                          : "openclawId.automationWasOff",
+                        : job().adminRequired
+                          ? "openclawId.automationAdminRequired"
+                          : job().wasEnabled
+                            ? "openclawId.automationWasOn"
+                            : "openclawId.automationWasOff",
                     )}
                   </li>
                 )}
@@ -115,7 +125,7 @@ export function AutomationResetReview(props: { gateway: ApplicationGateway }) {
                 disabled={state().busy || state().error === "load"}
                 onClick={() => void restore()}
               >
-                {t("openclawId.automationsRestore")}
+                {restoreLabel()}
               </button>
             </Show>
           </InlineAlert>

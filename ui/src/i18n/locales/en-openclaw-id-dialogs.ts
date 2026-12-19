@@ -46,6 +46,9 @@ const enOpenClawIdDialogs = {
     resetEnroll:
       "Set up a device again with your new recovery kit. Then invite members and approve devices and nodes again.",
     automationRecreate: "Recreate this automation",
+    automationAdminRequired:
+      "Sign in with the original profile and administrator access to restore this automation.",
+    automationsRestoreEligible: "Restore eligible automations",
     automationWasOn: "Previously on",
     automationWasOff: "Previously off",
     automationsRestore: "Turn all back on",

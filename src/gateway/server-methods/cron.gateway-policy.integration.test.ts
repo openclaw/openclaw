@@ -1140,6 +1140,18 @@ it("checks the Shared owner generation and host approval on each reset review it
         scopes: ["operator.write"],
       });
       client.internal = { ...client.internal, operatorAccessAuthority: null };
+      const revision = expectDefined(
+        jobs.find((job) => job.id === host.id),
+        "suspended host",
+      ).revision;
+      expect((await call(client, "cron.listSuspended", {}))[1]).toMatchObject({
+        jobs: expect.arrayContaining([expect.objectContaining({ id: host.id, revision })]),
+      });
+      expect((await call(client, "cron.get", { id: host.id }))[1]).toMatchObject({
+        id: host.id,
+        configRevision: revision,
+        payload: { kind: "command" },
+      });
       expect((await call(client, "cron.reauthorize", { jobs }))[1]).toMatchObject({ restored: [] });
       expect(await readJobs()).toEqual(before);
       const result = await dispatchGatewayRequestInProcess(
@@ -1177,6 +1189,58 @@ it("checks the Shared owner generation and host approval on each reset review it
     current,
   );
 });
+
+it.each(["stream", "on-exit"] as const)(
+  "preserves captured tool restrictions on passive %s edits",
+  async (kind) => {
+    await withSharedOwner(async ({ cron, invoke, readJobs }) => {
+      const owner = createOperatorClient({ profileName: "owner", scopes: ["operator.write"] });
+      const id = expectDefined(owner.authenticatedUserProfile, "owner").profileId;
+      const target = { version: 1, host: "gateway", ask: "always" } as const;
+      const provenance = {
+        version: 1,
+        source: "final-executable-surface",
+        callerOrigin: { kind: "unknown" },
+      } as const;
+      const job = await cron.add(
+        {
+          ...jobInput,
+          schedule:
+            kind === "stream" ? { kind, command: ["fixture"] } : { kind, command: "fixture" },
+          payload: {
+            kind: "agentTurn",
+            message: "Read notes",
+            toolsAllow: kind === "stream" ? ["exec"] : ["*"],
+          },
+        },
+        {
+          createdActor: { type: "human", source: "profile", id },
+          toolsAllowExecTarget: target,
+          toolsAllowProvenance: provenance,
+        },
+      );
+      const restrictions = {
+        toolsAllowExecTarget: target,
+        toolsAllowExecTargetRequirement: { version: 1, target, grantIndex: 0 },
+        toolsAllowProvenance: provenance,
+      };
+      const before = await readJobs();
+      expect(before.jobs[0]).toMatchObject(restrictions);
+      const update = (patch: CronJobPatch) =>
+        invoke("cron.update", { id: job.id, patch }, undefined, undefined, owner);
+      const replay = await update({ payload: job.payload, description: "Edit" });
+      expect(await readJobs()).toEqual(before);
+      expectDenied(replay, "operator.admin");
+      const passive = await update({ description: "Edit", enabled: false });
+      expect(passive[0], passive[2]?.message).toBe(true);
+      expect((await readJobs()).jobs[0]).toMatchObject({
+        ...restrictions,
+        description: "Edit",
+        enabled: false,
+      });
+    });
+  },
+);
 
 it("distinguishes exhausted host stream activation from a passive edit", async () => {
   await withSharedOwner(async ({ cron, rpc, writer, admin, source, readJobs }) => {

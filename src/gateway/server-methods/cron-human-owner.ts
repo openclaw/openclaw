@@ -238,8 +238,16 @@ export function assertHumanCronExecutionAccess(
     return;
   }
   const currentFields = new Map(Object.entries(job));
+  const replacesToolAuthority =
+    patch?.payload &&
+    Object.hasOwn(patch.payload, "toolsAllow") &&
+    (job.toolsAllowExecTarget ||
+      job.toolsAllowExecTargetRequirement ||
+      job.toolsAllowProvenance ||
+      job.runtimeAuthority);
   const passivePatch =
     patch &&
+    !replacesToolAuthority &&
     patch.enabled !== true &&
     !cronUpdateRequiresStreamExecAuthority(patch, job) &&
     Object.entries(patch).every(
