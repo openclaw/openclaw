@@ -69,7 +69,27 @@ export function readSessionTranscriptMaintenance(
             database.db,
             getSessionKysely(database.db)
               .selectFrom("transcript_events")
-              .select(transcriptEventJsonSql(database.db).as("event_json"))
+              .select((eb) => {
+                const body = transcriptEventJsonSql(database.db);
+                if (isPostgresSqlConnection(database.db)) {
+                  return [body.as("event_json")];
+                }
+                const compressedMessage = eb.and([
+                  eb("event_json", "is", null),
+                  eb("navigation_last_type", "=", "message"),
+                  eb("navigation_json", "is not", null),
+                ]);
+                return [
+                  eb.case().when(compressedMessage).then(null).else(body).end().as("event_json"),
+                  eb
+                    .case()
+                    .when(compressedMessage)
+                    .then(jsonExtractText(database.db, eb.ref("navigation_json"), "report"))
+                    .else(null)
+                    .end()
+                    .as("message_report"),
+                ];
+              })
               .where("session_id", "=", target.sessionId)
               .where("seq", ">", checkpoint.rawSeq)
               .where("seq", "<=", version.rawSeq!)
@@ -79,10 +99,18 @@ export function readSessionTranscriptMaintenance(
           events = selectTranscriptMaintenanceSuffix(
             (function* () {
               for (const row of rows) {
-                yield {
-                  event: JSON.parse(row.event_json) as unknown,
-                  bytes: row.event_json.length * 2,
-                };
+                if (row.event_json === null) {
+                  const report = row.message_report;
+                  yield {
+                    messageReport: report == null ? undefined : (JSON.parse(report) as unknown),
+                    bytes: (report?.length ?? 0) * 2,
+                  };
+                } else {
+                  yield {
+                    event: JSON.parse(row.event_json) as unknown,
+                    bytes: row.event_json.length * 2,
+                  };
+                }
               }
             })(),
             checkpoint,

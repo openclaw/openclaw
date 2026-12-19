@@ -398,12 +398,15 @@ it("reads only append work and rejects later checkpoints across branches and adm
     try {
       expect(read(oldLeaf, saved).store).toEqual({ writes: new Map(), incremental: true });
       expect(reads.textBytes.transcript).toBeLessThan(512);
-      const user = await manager.appendMessageAsync(makeUserMessage("Current request", 2));
+      const user = await manager.appendMessageAsync(
+        makeUserMessage("Current request ".repeat(40 * 1024), 2),
+      );
       assert(user);
       reads.textBytes.transcript = 0;
       const afterMessage = read(user, saved);
       expect(afterMessage.store).toEqual({ writes: new Map(), incremental: true });
       expect(reads.textBytes.transcript).toBeLessThan(2048);
+      expect(read(user, { ...saved, leafEntryId: null }).store).toEqual(first.store);
       const anchor = readActiveTranscriptEntryAnchor({ ...scope, entryId: user });
       assert(anchor);
       const futureLeaf = await manager.appendCustomEntryAsync(

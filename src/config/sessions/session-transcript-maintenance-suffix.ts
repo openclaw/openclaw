@@ -1,9 +1,12 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionTranscriptMaintenanceCheckpoint } from "./session-transcript-hydration.types.js";
-import { projectSessionTranscriptReportFacts } from "./session-transcript-report-facts.js";
+import {
+  decodeSessionTranscriptReportFacts,
+  projectSessionTranscriptReportFacts,
+} from "./session-transcript-report-facts.js";
 
 export function selectTranscriptMaintenanceSuffix(
-  rows: Iterable<{ event: unknown; bytes: number }>,
+  rows: Iterable<{ event: unknown; bytes: number } | { messageReport: unknown; bytes: number }>,
   checkpoint: SessionTranscriptMaintenanceCheckpoint,
   leafEntryId: string | null,
   customType: string,
@@ -17,9 +20,13 @@ export function selectTranscriptMaintenanceSuffix(
     if (++count > 256 || bytes > 1024 * 1024) {
       return undefined;
     }
-    const facts = projectSessionTranscriptReportFacts(row.event);
+    const facts =
+      "messageReport" in row
+        ? decodeSessionTranscriptReportFacts(row.messageReport)
+        : projectSessionTranscriptReportFacts(row.event);
     if (
-      facts.kind !== "canonical" ||
+      facts?.kind !== "canonical" ||
+      ("messageReport" in row && facts.entry.type !== "message") ||
       !facts.hasParentId ||
       facts.entry.parentId !== parent ||
       facts.entry.appendMode === "side" ||
@@ -29,9 +36,11 @@ export function selectTranscriptMaintenanceSuffix(
       return undefined;
     }
     parent = facts.entry.id;
-    const event = asOptionalRecord(row.event)!;
-    if (facts.entry.type === "custom" && event.customType === customType) {
-      events.push(event);
+    if (facts.entry.type === "custom" && "event" in row) {
+      const event = asOptionalRecord(row.event);
+      if (event?.customType === customType) {
+        events.push(event);
+      }
     }
   }
   return parent === leafEntryId ? events : undefined;

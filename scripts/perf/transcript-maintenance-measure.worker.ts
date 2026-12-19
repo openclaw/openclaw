@@ -34,6 +34,7 @@ type Options = {
   sessions: number;
   events: number;
   eventBytes: number;
+  promptBytes?: number;
   backgroundMiB: number;
   allocations: boolean;
   owner?: string;
@@ -581,7 +582,12 @@ async function runWorker() {
                     id: "cron-turn",
                     parentId: `event-${options.events - 2}`,
                     timestamp,
-                    message: { role: "user", content: "Synthetic scheduled dashboard update" },
+                    message: {
+                      role: "user",
+                      content: options.promptBytes
+                        ? storeBody(options.promptBytes)
+                        : "Synthetic scheduled dashboard update",
+                    },
                   },
                   appended,
                 ],
