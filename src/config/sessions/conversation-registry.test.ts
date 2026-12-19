@@ -15,7 +15,10 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import * as executionOwner from "../../state/openclaw-agent-execution.js";
 import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
-import { importedForumThread } from "./conversation-delivery-store.test-support.js";
+import {
+  importedForumThread,
+  recordForumMessage,
+} from "./conversation-delivery-store.test-support.js";
 import { buildConversationIdentity } from "./conversation-identity.js";
 import {
   listConversations,
@@ -290,6 +293,73 @@ describe("conversation registry", () => {
     });
   });
 
+  it("keeps the generated name on a new forum session across a database restart", async () => {
+    const { identity, route, sessionKey: key } = importedForumThread();
+    const session = sessionScope(key);
+    const entry = await updateSessionLastRouteInScope(session, route);
+    expect(entry?.displayName).toBeTruthy();
+    await updateSessionLastRouteInScope(session, route);
+    await closeOpenClawAgentDatabasesAsync(tempDir);
+    const saved = await read(identity.conversationRef);
+    expect(saved).toMatchObject({ sessionKey: key, label: entry?.displayName, threadId: "82" });
+    expect(saved).not.toHaveProperty("importedThread");
+    expect(saved).not.toHaveProperty("fallbackLabel");
+  });
+
+  it("reads candidate addresses without hydrating unrelated sessions across a database restart", async () => {
+    const { identity, route, sessionKey: key } = importedForumThread();
+    await updateSessionLastRouteInScope(sessionScope(key), route);
+    await closeOpenClawAgentDatabasesAsync(tempDir);
+    const rows = await list({
+      channel: "telegram",
+      threadAddresses: { accountId: "work", threadIds: ["82"], targets: ["-1008:topic:82"] },
+    });
+    expect(rows).toMatchObject([{ conversationRef: identity.conversationRef, threadId: "82" }]);
+    expect(rows[0]).not.toHaveProperty("sessionKey");
+    expect(rows[0]).not.toHaveProperty("observedFromSession");
+    expect(await read(identity.conversationRef)).toMatchObject({ sessionKey: key });
+  });
+
+  it("keeps an imported forum title when only the parent is named across a database restart", async () => {
+    const { identity, sessionKey: key } = importedForumThread();
+    const session = sessionScope(key);
+    await registerConversationAddresses(registryScope(), [identity], 100, undefined, {
+      preserveExisting: true,
+    });
+    const first = await recordForumMessage(session, "Build Team");
+    expect(first?.displayName).toBe("telegram:g-build-team");
+    expect(first?.topicName).toBeUndefined();
+    const imported = {
+      sessionKey: key,
+      label: "Build history",
+      importedThread: true,
+      role: "primary",
+    };
+    expect(await read(identity.conversationRef)).toMatchObject(imported);
+    const next = await recordForumMessage(session, "Release Team");
+    expect(next?.displayName).toBe("telegram:g-release-team");
+    await closeOpenClawAgentDatabasesAsync(tempDir);
+    expect(await read(identity.conversationRef)).toMatchObject(imported);
+    const renamed = await recordForumMessage(session, "Release Team", "Deployments");
+    expect(renamed?.topicName).toBe("Deployments");
+    const current = await read(identity.conversationRef);
+    expect(current?.label).toBe(renamed?.displayName);
+    expect(current).not.toHaveProperty("importedThread");
+  });
+
+  it("refreshes a generated forum name without an import across a database restart", async () => {
+    const { identity, sessionKey: key } = importedForumThread();
+    const session = sessionScope(key);
+    await recordForumMessage(session, "Build Team");
+    const next = await recordForumMessage(session, "Release Team");
+    await closeOpenClawAgentDatabasesAsync(tempDir);
+    expect(next?.displayName).toBe("telegram:g-release-team");
+    expect(await read(identity.conversationRef)).toMatchObject({
+      sessionKey: key,
+      label: next?.displayName,
+    });
+  });
+
   it("retains an imported title on the first outbound forum session across a database restart", async () => {
     const { identity, route, sessionKey: key } = importedForumThread();
     await registerConversationAddresses(registryScope(), [identity], 100, undefined, {
@@ -305,10 +375,93 @@ describe("conversation registry", () => {
       sessionKey: key,
       role: "primary",
       label: "Build history",
-      threadSource: "imported",
+      importedThread: true,
       accountId: "work",
       observedFromSession: true,
     });
+  });
+
+  it("links the outbound session only to the selected forum endpoint after restart", async () => {
+    const { identity, route, sessionKey: key } = importedForumThread("first");
+    const other = { ...importedForumThread("second").identity, label: "Other forum" };
+    await registerConversationAddresses(registryScope(), [identity, other], 100, undefined, {
+      preserveExisting: true,
+    });
+    await updateSessionLastRouteInScope(sessionScope(key), route);
+    await closeOpenClawAgentDatabasesAsync(tempDir);
+    expect(await read(identity.conversationRef)).toMatchObject({
+      sessionKey: key,
+      label: "Build history",
+      threadOwnerId: "first",
+      importedThread: true,
+    });
+    const separate = await read(other.conversationRef);
+    expect(separate).toMatchObject({ label: "Other forum", threadOwnerId: "second" });
+    expect(separate).not.toHaveProperty("sessionKey");
+    expect(await read(identity.conversationRef)).not.toHaveProperty("routeContextObserved");
+    const unscoped = importedForumThread(null);
+    expect(await read(unscoped.identity.conversationRef)).toBeUndefined();
+    // The session key, chat and topic number are unchanged. Only the endpoint moves.
+    for (const [owner, selected] of [
+      ["second", other],
+      [null, unscoped.identity],
+      ["first", identity],
+    ] as const) {
+      await updateSessionLastRouteInScope(sessionScope(key), { ...route, threadOwnerId: owner });
+      expect(await read(selected.conversationRef)).toMatchObject({
+        sessionKey: key,
+        role: "primary",
+      });
+    }
+    expect(await read(identity.conversationRef)).toMatchObject({
+      label: "Build history",
+      importedThread: true,
+    });
+    expect(await read(other.conversationRef)).toMatchObject({
+      label: "Other forum",
+      importedThread: true,
+    });
+  });
+
+  it("retains another endpoint's import after a native topic rename across a database restart", async () => {
+    const { identity, route, sessionKey: key } = importedForumThread("first");
+    const other = { ...importedForumThread("second").identity, label: "Other forum" };
+    const session = sessionScope(key);
+    await registerConversationAddresses(registryScope(), [identity, other], 100, undefined, {
+      preserveExisting: true,
+    });
+    await updateSessionLastRouteInScope(session, route);
+    const renamed = await recordForumMessage(session, "Build Team", "Launch plan");
+    expect(renamed?.topicName).toBe("Launch plan");
+    expect(await read(identity.conversationRef)).toMatchObject({ label: renamed?.displayName });
+    await updateSessionLastRouteInScope(session, { ...route, threadOwnerId: "second" });
+    await closeOpenClawAgentDatabasesAsync(tempDir);
+    expect(await read(other.conversationRef)).toMatchObject({
+      role: "primary",
+      label: "Other forum",
+      importedThread: true,
+    });
+    await commitInitialization(session, { entry: { updatedAt: 300 } });
+    expect(await read(other.conversationRef)).toMatchObject({
+      label: "Other forum",
+      importedThread: true,
+    });
+    const published = importedForumThread(null);
+    await updateSessionLastRouteInScope(session, published.route);
+    const fresh = await read(published.identity.conversationRef);
+    expect(fresh).toMatchObject({ sessionKey: key, role: "primary" });
+    expect(fresh?.label).toBeUndefined();
+    await updateSessionLastRouteInScope(session, route);
+    expect(await read(identity.conversationRef)).toMatchObject({
+      role: "primary",
+      label: renamed?.displayName,
+    });
+    await updateSessionLastRouteInScope(session, { ...route, threadOwnerId: "second" });
+    const second = await recordForumMessage(session, "New team", "Shipment");
+    const saved = await read(other.conversationRef);
+    expect(saved?.label).toBe(second?.displayName);
+    expect(saved).not.toHaveProperty("importedThread");
+    expect((await read(identity.conversationRef))?.label).toBe(renamed?.displayName);
   });
 
   it("keeps a linked session with the original private thread owner across a database restart", async () => {

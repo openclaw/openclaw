@@ -53,11 +53,8 @@ import {
   resolveTelegramStatusReactionEmojis,
 } from "./status-reaction-variants.js";
 import { isTelegramTopicBotCurrent } from "./token.js";
-import {
-  observeTelegramTopic,
-  resolveTelegramTopicNameCacheScope,
-  type TelegramTopicNameSource,
-} from "./topic-name-cache.js";
+import { observeTelegramTopic, resolveTelegramTopicNameCacheScope } from "./topic-name-cache.js";
+import type { TelegramTopicNameSource } from "./topic-name-store.js";
 
 export type {
   BuildTelegramMessageContextParams,
@@ -78,6 +75,7 @@ export type TelegramMessageContext = {
   primaryCtx: BuildTelegramMessageContextParams["primaryCtx"];
   botUserId?: number;
   explicitBotUserId?: number;
+  botApiEndpointId?: string;
   msg: BuildTelegramMessageContextParams["primaryCtx"]["message"];
   chatId: BuildTelegramMessageContextParams["primaryCtx"]["message"]["chat"]["id"];
   isGroup: boolean;
@@ -112,6 +110,7 @@ export const buildTelegramMessageContext = async ({
   primaryCtx,
   botUserId = primaryCtx.me?.id,
   explicitBotUserId,
+  botApiEndpointId,
   resolveDirectAvatar,
   allMedia,
   replyMedia = [],
@@ -184,7 +183,13 @@ export const buildTelegramMessageContext = async ({
   // a binding and again after the lookup, before touching the selected session.
   const ownsTopic = () =>
     dmTopicId == null ||
-    isTelegramTopicBotCurrent(cfg, account.accountId, botUserId, explicitBotUserId);
+    isTelegramTopicBotCurrent(
+      cfg,
+      account.accountId,
+      botUserId,
+      explicitBotUserId,
+      botApiEndpointId,
+    );
   if (!ownsTopic()) {
     return null;
   }
@@ -467,6 +472,12 @@ export const buildTelegramMessageContext = async ({
     dmThreadId,
     dmTopicId,
     botUserId,
+    botApiEndpointId,
+    dmTopicIsFork:
+      dmTopicId != null &&
+      bindingMode.kind === "runtime-bound" &&
+      conversationRoute.runtimeBinding?.targetKind === "session" &&
+      conversationRoute.runtimeBinding.metadata?.privateTopicFork === true,
     dmThreadHasOwnSession: hasTelegramDmThreadSession({
       bindingMode,
       dmThreadId,
@@ -601,6 +612,7 @@ export const buildTelegramMessageContext = async ({
     primaryCtx,
     botUserId,
     explicitBotUserId,
+    botApiEndpointId,
     msg,
     chatId,
     isGroup,

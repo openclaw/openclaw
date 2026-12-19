@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Bot } from "grammy";
@@ -552,8 +551,9 @@ describe("Telegram recorded session destinations", () => {
       const tokenFile = harness.state.path("bot-token");
       const setToken = (token: string) => writeFileSync(tokenFile, token, { mode: 0o600 });
       setToken("123456:first");
-      cfg.channels!.telegram!.tokenFile = tokenFile;
-      cfg.channels!.telegram!.allowFrom = [String(from.id)];
+      const telegram = cfg.channels!.telegram!;
+      telegram.tokenFile = tokenFile;
+      telegram.allowFrom = [String(from.id)];
       const native = kind === "command";
       cfg.commands = { native, text: true };
       const bot = await createBot(native, true, cfg, true);
@@ -582,6 +582,17 @@ describe("Telegram recorded session destinations", () => {
       expect(send).not.toHaveBeenCalled();
 
       setToken("123456:renewed");
+      const root = telegram.apiRoot;
+      expect(root).toBeDefined();
+      telegram.apiRoot = `${root}/test`;
+      publishTelegramTestConfig(cfg);
+      await deliver();
+      expect(inspect).not.toHaveBeenCalled();
+      expect(harness.replySpy).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+
+      telegram.apiRoot = `${root}/`;
+      publishTelegramTestConfig(cfg);
       await deliver();
       expect(inspect).toHaveBeenCalled();
       if (native) {
@@ -687,7 +698,7 @@ describe("Telegram recorded session destinations", () => {
           forum_topic_edited: { name: "Personal" },
         }),
       );
-      await evictPrivateTopic("default");
+      await evictPrivateTopic("default", bot.botInfo.id);
       const updated = entry(privateTopicKey);
       expect(updated?.topicName).toBeUndefined();
       expect(updated?.displayName).toBe("New Chat");
@@ -725,16 +736,14 @@ describe("Telegram recorded session destinations", () => {
     expect(harness.replySpy).not.toHaveBeenCalled();
   });
 
-  async function evictPrivateTopic(accountId: string) {
-    const hash = createHash("sha256")
-      .update(storePath + "\u0000telegram-account:" + accountId)
-      .digest("hex")
-      .slice(0, 16);
+  async function evictPrivateTopic(accountId: string, botUserId: number) {
+    const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, botUserId });
     const cache = createPluginStateKeyedStoreForTests("telegram", {
-      namespace: `telegram.topic-name-cache.${hash}`,
+      namespace: `telegram.topic-name-cache.${scope.cacheId}`,
       maxEntries: 2048,
     });
-    expect(await cache.delete(`${chat.id}:77`)).toBe(true);
+    const key = `${scope.topicEndpoint}.${botUserId}/${chat.id}:77`;
+    expect(await cache.delete(key)).toBe(true);
     resetTelegramTopicNameCacheForTest();
   }
 
@@ -781,7 +790,7 @@ describe("Telegram recorded session destinations", () => {
     expect(entry(privateTopicKey)?.topicName).toBe("New Thread");
     await speak(skynet, "Skynet books");
     await atlas.stop();
-    await evictPrivateTopic("atlas");
+    await evictPrivateTopic("atlas", atlas.botInfo.id);
     const reopened = await createBot(false, true, cfg, true, "atlas");
     await speak(reopened, "New Thread");
     expect(entry(privateTopicKey)?.topicNameSource).toBe("explicit");
@@ -891,7 +900,7 @@ describe("Telegram recorded session destinations", () => {
       await vi.waitFor(() => expect(entry(privateTopicKey)?.topicName).toBe(title));
       expect(label).toHaveBeenCalledTimes(implicit ? 1 : 0);
       await bot.stop();
-      await evictPrivateTopic("default");
+      await evictPrivateTopic("default", bot.botInfo.id);
       await closeOpenClawStateDatabaseAsync();
       resetPluginStateStoreForTests();
       setTelegramPluginStateRuntimeForTests();

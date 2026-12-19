@@ -217,7 +217,25 @@ url is a continuation link, not an invitation; notice explains an explicit
 audience restriction. formatRecap may encode provider-native literal text and
 disable mentions/unfurls; it must not select different history or add media.
 
-Retain the supplied assertCurrent and call it after awaited preparation and
+Carry the receiving account and endpoint through preparation. If a recap
+depends on that identity, return `bindRecapDelivery(payload)` from `prepareFork`.
+It runs after reply hooks, before the queue accepts the final payload. Return
+the channel data to persist. Preserve presentation changes and restore the
+routing fields from the original request. A cancelled reply never reaches
+this step.
+
+During recovery, `message.durableFinal.admitDeferredDelivery` can check
+`threadId`, `queued.sessionKey`, and `queued.entries` before the first send.
+Each accepted entry includes its `payload`, `replyHookChanged`, and
+`messageHookChanged`. `queued.deliveryBindingsApplied` means the live producer
+applied any delivery bindings after hooks. Verify the resulting destination
+before sending. `queued.hasRequester` indicates a recorded sender or a
+requester account matching the destination account. For a single plain text
+reply, `queued.plainTextRetry` reports whether the producer requested retries
+after an ambiguous send. It is undefined for other payloads. If recovery is
+unsafe, return `permanent_rejection` and explain how to check the destination.
+
+Retain the supplied `assertCurrent` and call it after awaited preparation and
 immediately before native creation and binding publication. Respect cancellation
 and provider-owned account/access checks. Core closes this command capability
 when the invocation settles; do not retain it as a background service handle.

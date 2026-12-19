@@ -33,7 +33,7 @@ import {
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { getOrCreateAccountThrottler } from "./account-throttler.js";
 import { resolveTelegramAccount } from "./accounts.js";
-import { normalizeTelegramApiRoot } from "./api-root.js";
+import { normalizeTelegramApiRoot, telegramApiEndpointId } from "./api-root.js";
 import { createTelegramHandlers } from "./bot-handlers.runtime.js";
 import type { TelegramPluginCommandContinuation } from "./bot-handlers.types.js";
 import { createTelegramMessageProcessor } from "./bot-message.js";
@@ -311,6 +311,8 @@ export async function createTelegramBotCore(
   const botContext = {
     bot,
     explicitBotUserId,
+    // A buffered update belongs to this client even after an account reload.
+    botApiEndpointId: telegramApiEndpointId(normalizedApiRoot),
     runtime,
     opts: runtimeOpts,
     resolveTelegramGroupConfig,

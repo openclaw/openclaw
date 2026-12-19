@@ -3,12 +3,15 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion"
 import {
   encodeSqliteStringSet,
   executeSqliteQuerySync,
+  sqliteStringSet,
   sqliteStringSetEntries,
 } from "../../infra/kysely-sync.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import {
   conversationIdentityFromSessionEntry,
+  prepareSessionConversationIdentity,
   isInheritedGroupAddress,
+  resolveLinkedConversationTitle,
   type ConversationIdentity,
 } from "./conversation-identity.js";
 import {
@@ -30,6 +33,7 @@ import type { SessionEntry } from "./types.js";
 type SessionConversationRole = "participant" | "primary" | "related";
 
 type PreparedSessionConversation = {
+  addressOnly?: boolean;
   identity: ConversationIdentity;
   role: SessionConversationRole;
   routeContext?: ConversationRouteContext | null;
@@ -38,6 +42,7 @@ type PreparedSessionConversation = {
 function preserveSessionConversationIdentity(params: {
   database: OpenClawAgentDatabase;
   identity: ConversationIdentity;
+  subject?: string;
   sessionIds: string[];
 }): ConversationIdentity {
   if (params.sessionIds.length === 0) {
@@ -88,10 +93,11 @@ function preserveSessionConversationIdentity(params: {
         ...(row.thread_id ? { threadId: row.thread_id } : {}),
         ...(row.native_channel_id ? { nativeChannelId: row.native_channel_id } : {}),
         ...(row.native_direct_user_id ? { nativeDirectUserId: row.native_direct_user_id } : {}),
-        ...((params.identity.label ?? row.label)
-          ? { label: params.identity.label ?? row.label! }
-          : {}),
-        ...(metadata ? { metadata } : {}),
+        ...resolveLinkedConversationTitle(
+          params.identity,
+          { label: row.label, metadata },
+          params.subject,
+        ),
       }
     : params.identity;
 }
@@ -102,6 +108,7 @@ type SessionConversationWriteInput = {
   previousEntry?: SessionEntry | null;
   canonicalPreviousEntry?: SessionEntry;
   previousWindow?: SessionEntryWindowRow | null;
+  threadOwnerId?: string | null;
   observeConversation?: boolean;
   routeContext?: ConversationRouteContext | null;
   sessionScope: string;
@@ -112,6 +119,7 @@ export function prepareRetainedSessionConversationForWrite(
 ): { conversation: null; primaryConversationId: string | null } | undefined {
   if (
     !params.observeConversation &&
+    params.threadOwnerId === undefined &&
     params.routeContext === undefined &&
     params.canonicalPreviousEntry?.sessionId === params.entry.sessionId &&
     params.canonicalPreviousEntry.lifecycleRevision === params.entry.lifecycleRevision &&
@@ -147,16 +155,18 @@ export function prepareSessionConversationForWrite(params: SessionConversationWr
   if (params.routeContext !== undefined && params.routeContext !== null && !routeContext) {
     throw new Error("Invalid conversation route context");
   }
-  const identity = conversationIdentityFromSessionEntry(params.entry, routeContext);
+  const { identity, addressOnly } = prepareSessionConversationIdentity({ ...params, routeContext });
   if (!identity) {
     return { conversation: null, primaryConversationId: null };
   }
   const conversation: PreparedSessionConversation = {
+    addressOnly,
     identity:
-      routeContext === undefined
+      routeContext === undefined && params.threadOwnerId === undefined
         ? preserveSessionConversationIdentity({
             database: params.database,
             identity,
+            subject: params.entry.subject,
             sessionIds: [params.entry.sessionId, params.previousEntry?.sessionId].filter(
               (sessionId): sessionId is string => Boolean(sessionId),
             ),
@@ -182,15 +192,14 @@ export function prepareSessionConversationForWrite(params: SessionConversationWr
   };
 }
 
-export function prepareConversationIdentities(
-  identities: readonly ConversationIdentity[],
-): string | undefined {
+export function prepareConversationIdentities(identities: readonly ConversationIdentity[]) {
   if (!identities.length) {
     return undefined;
   }
   const current = new Map(identities.map((identity) => [identity.conversationRef, identity]));
-  return encodeSqliteStringSet(
-    [...current.values()].flatMap((identity) => [
+  const rows = [...current.values()];
+  const encoded = encodeSqliteStringSet(
+    rows.flatMap((identity) => [
       identity.conversationRef,
       identity.channel,
       identity.accountId,
@@ -201,21 +210,26 @@ export function prepareConversationIdentities(
       identity.threadId ?? null,
       identity.nativeChannelId ?? null,
       identity.nativeDirectUserId ?? null,
-      identity.label ?? null,
+      identity.label ?? identity.fallbackLabel ?? null,
       identity.metadata ? JSON.stringify(identity.metadata) : null,
     ]),
   );
+  // Keep the generated-name hint local to this write. The catalogue stores only
+  // the effective label, including on the first insert or after an untitled import.
+  const generated = rows.filter((row) => row.fallbackLabel).map((row) => row.conversationRef);
+  return { encoded, generated };
 }
 
 export function upsertConversationIdentities(
   database: OpenClawAgentDatabase,
-  encoded: string | undefined,
+  prepared: ReturnType<typeof prepareConversationIdentities>,
   updatedAt: number,
   preserveExistingRefs?: readonly string[],
 ): ConversationPublication | undefined {
-  if (encoded === undefined) {
+  if (!prepared) {
     return undefined;
   }
+  const { encoded, generated } = prepared;
   const db = getSessionKysely(database.db);
   const columns = [
     "conversation_id",
@@ -268,7 +282,12 @@ export function upsertConversationIdentities(
             const previousOwner = conversationThreadMetadata(eb, previous, "threadOwnerId");
             const owner = conversationThreadMetadata(eb, incoming, "threadOwnerId");
             const keepImport = eb.and([
-              eb("excluded.label", "is", null),
+              generated.length
+                ? eb.or([
+                    eb("excluded.label", "is", null),
+                    eb("excluded.conversation_id", "in", sqliteStringSet(generated)),
+                  ])
+                : eb("excluded.label", "is", null),
               eb.or([
                 eb("excluded.metadata_json", "is", null),
                 eb.and([
@@ -291,7 +310,7 @@ export function upsertConversationIdentities(
               label: eb
                 .case()
                 .when(keepImport)
-                .then(eb.ref("conversations.label"))
+                .then(eb.fn.coalesce("conversations.label", "excluded.label"))
                 .else(eb.ref("excluded.label"))
                 .end(),
               metadata_json: eb

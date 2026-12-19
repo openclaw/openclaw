@@ -84,6 +84,7 @@ export type RegisterTelegramHandlerParams = {
   cfg: OpenClawConfig;
   accountId: string;
   explicitBotUserId?: number;
+  botApiEndpointId?: string;
   ownerAgentId: string;
   bot: Bot;
   opts: TelegramBotOptions;

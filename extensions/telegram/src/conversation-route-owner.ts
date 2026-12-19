@@ -10,6 +10,7 @@ import { hasTelegramAccountConfig, mergeTelegramAccountConfig } from "./account-
 import { isAgentSelectionRequired } from "./account-owner.js";
 import { readTelegramThreadId } from "./action-params.js";
 import { resolveTelegramAutoThreadId } from "./action-threading.js";
+import { telegramApiEndpointId, telegramTopicOwnerId } from "./api-root.js";
 import { TELEGRAM_GENERAL_TOPIC_ID } from "./bot/helpers.js";
 import { prepareTelegramConversationRouteInspection } from "./conversation-route.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
@@ -66,24 +67,40 @@ export async function prepareTelegramConversationRouteOwnersAsync(
     }
     let deletionKey: string | undefined;
     if (
-      (scope === "effective" || conversation.threadOwnerId !== undefined) &&
+      (scope === "effective" ||
+        conversation.fromRegistry ||
+        conversation.threadOwnerId !== undefined) &&
       threadSpec.id !== undefined &&
-      isNumericTelegramChatId(chatId) &&
       (threadSpec.scope === "forum" || isDmTopic)
     ) {
+      // Usernames can move between forums. Only a numeric parent can prove
+      // which deletion record and binding apply to a saved topic.
+      if (!isNumericTelegramChatId(chatId)) {
+        return null;
+      }
       const botId = isDmTopic
         ? resolveTelegramAccountBotId(params.cfg, accountId, "inspect", fileBotIds)
         : undefined;
-      // A replacement bot can reuse the chat and topic IDs. Ordinary conversation
-      // searches must enforce the same ownership as thread listings.
-      if (
-        (isDmTopic && conversation.fromRegistry && !conversation.threadOwnerId) ||
-        (conversation.threadOwnerId && conversation.threadOwnerId !== botId?.toString())
-      ) {
-        return null;
+      // A live route can be new. Saved rows must match the listing namespace
+      // even when the account or topic number is reused on a different server.
+      if (conversation.fromRegistry || conversation.threadOwnerId !== undefined) {
+        const owner = telegramTopicOwnerId(
+          threadSpec.scope,
+          telegramApiEndpointId(accountConfig.apiRoot),
+          botId,
+        );
+        if ((isDmTopic && !owner) || conversation.threadOwnerId !== owner) {
+          return null;
+        }
       }
       if (scope === "effective" && (!isDmTopic || botId)) {
-        deletionKey = telegramTopicDeletionKey(accountId, chatId, threadSpec.id, botId);
+        deletionKey = telegramTopicDeletionKey(
+          accountId,
+          chatId,
+          threadSpec.id,
+          botId,
+          accountConfig.apiRoot,
+        );
         topicKeys.add(deletionKey);
       }
     }
@@ -143,9 +160,12 @@ export async function prepareTelegramConversationRouteOwnersAsync(
       },
     };
   });
-  const deleted = await readTelegramTopicDeletions([...topicKeys]);
+  // A corrupt receipt blocks its own destination. Exclude it before
+  // assigning binding positions so the other routes keep their owners.
+  const unverified = new Set<string>();
+  const deleted = await readTelegramTopicDeletions([...topicKeys], { unverified });
   for (const [index, item] of prepared.entries()) {
-    if (item?.deletionKey && deleted.has(item.deletionKey)) {
+    if (item?.deletionKey && (deleted.has(item.deletionKey) || unverified.has(item.deletionKey))) {
       prepared[index] = null;
     }
   }

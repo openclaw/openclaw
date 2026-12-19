@@ -119,6 +119,7 @@ type SessionEntryPatchStep = (
     }
   | {
       kind: "last-route";
+      threadOwnerId?: string | null;
       route: Omit<Parameters<typeof projectLastRoutePatch>[0], "existing">;
       creation: ReturnType<typeof buildSessionCreationStamp>;
     }
@@ -153,6 +154,7 @@ export type SessionEntryPatchOperation =
   | { kind: "compound"; operations: readonly SessionEntryPatchStep[] };
 
 export type SessionEntryPatchWriteIntent = {
+  threadOwnerId?: string | null;
   invalidateArchiveUndo?: true;
   shellCallMutation?: true;
   authoringPresentationMutation?: true;
@@ -202,6 +204,11 @@ export function projectSessionEntryPatch(
     );
     if (patch === null) {
       continue;
+    }
+    // The session key and delivery fields can stay identical when only the
+    // remote namespace changes. Relink without authorizing inbound routing.
+    if (params.writeIntent && operation.kind === "last-route") {
+      params.writeIntent.threadOwnerId = operation.threadOwnerId;
     }
     if (params.writeIntent && operation.kind === "shell-call") {
       params.writeIntent.shellCallMutation = true;

@@ -41,7 +41,7 @@ function expectActions(
 }
 
 describe("telegram actions contract", () => {
-  it("keeps topic deletion out of model discovery and binds the CLI confirmation to the account", () => {
+  it("keeps deletion out of model discovery and forwards confirmation to the executing Gateway", () => {
     const cfg = telegramConfig({ botToken: "tok-manager", actions: { deleteForumTopic: true } });
     expect(pluginActions?.describeOperatorThreadActions?.({ cfg, accountId: "default" })).toEqual([
       "thread-delete",
@@ -54,8 +54,9 @@ describe("telegram actions contract", () => {
         args: { ...args, ...extra },
       });
     expect(() => resolve({ account: undefined })).toThrow(/account/);
-    expect(() => resolve({})).toThrow(/every message.*--confirm-delete default:-1001:topic:77/);
-    expect(() => resolve({ confirmDelete: "other:-1001:topic:77" })).toThrow(/confirm-delete/);
+    expect(resolve({})).toEqual({ action: "thread-delete", args });
+    const copied = { confirmDelete: "other:-1001:topic:77" };
+    expect(resolve(copied)).toEqual({ action: "thread-delete", args: { ...args, ...copied } });
     expect(resolve({ dryRun: true })).toMatchObject({ action: "thread-delete" });
     expect(resolve({ confirmDelete: "default:-1001:topic:77" })).toMatchObject({
       action: "thread-delete",
@@ -75,16 +76,26 @@ describe("telegram actions contract", () => {
     }
   });
 
-  it("confirms deletion against the canonical Telegram account selected by the CLI", () => {
+  it("normalizes the CLI account without rewriting a copied confirmation", () => {
     const resolve = (account: string, confirmDelete?: string) =>
       pluginActions?.resolveCliActionRequest?.({
         action: "thread-delete",
         args: { target: "-1001:topic:77", account, confirmDelete },
       });
-    expect(() => resolve("Work")).toThrow(/--confirm-delete work:-1001:topic:77/);
-    expect(() => resolve("Work", "Work:-1001:topic:77")).toThrow(/confirm-delete/);
-    expect(() => resolve("Work", "other:-1001:topic:77")).toThrow(/confirm-delete/);
-    expect(() => resolve("work:other", "default:-1001:topic:77")).toThrow(/account/);
+    for (const confirmDelete of [
+      undefined,
+      "Work:-1001:topic:77",
+      "other:-1001:topic:77",
+      "work:-1001:topic:77:api:custom",
+    ]) {
+      expect(resolve("Work", confirmDelete)?.args).toEqual({
+        target: "-1001:topic:77",
+        account: "work",
+        confirmDelete,
+      });
+    }
+    expect(() => resolve("work:other", "default:-1001:topic:77")).toThrow(/--account/);
+    expect(() => resolve("work:other", "work-other:-1001:topic:77")).toThrow(/--account/);
     expect(resolve("Work", "work:-1001:topic:77")?.args.account).toBe("work");
   });
 

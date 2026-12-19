@@ -818,6 +818,7 @@ src/config/sessions/metadata-projection.ts
 src/config/sessions/migration-required.ts
 src/config/sessions/model-override-provenance.ts
 src/config/sessions/paths.ts
+src/config/sessions/pending-final-delivery.ts
 src/config/sessions/session-accessor.sqlite-branch-summaries.ts
 src/config/sessions/session-accessor.sqlite-compaction-selection.ts
 src/config/sessions/session-accessor.sqlite-session-row.ts

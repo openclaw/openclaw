@@ -93,6 +93,7 @@ export function createTelegramCallbackRouter({
     accountId,
     bot,
     explicitBotUserId,
+    botApiEndpointId,
     runtime,
     shouldSkipUpdate,
     nativeCommandCallbackDispatcher,
@@ -211,7 +212,13 @@ export function createTelegramCallbackRouter({
       if (
         threadSpec.scope === "dm" &&
         threadSpec.id != null &&
-        !isTelegramTopicBotCurrent(eventAuthContext.cfg, accountId, ctx.me?.id, explicitBotUserId)
+        !isTelegramTopicBotCurrent(
+          eventAuthContext.cfg,
+          accountId,
+          ctx.me?.id,
+          explicitBotUserId,
+          botApiEndpointId,
+        )
       ) {
         return;
       }

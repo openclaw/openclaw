@@ -257,6 +257,8 @@ export type ChannelOutboundSessionRoute = {
   from: string;
   to: string;
   threadId?: string | number;
+  /** Opaque thread namespace. Use null for the default namespace and omit if unknown. */
+  threadOwnerId?: string | null;
 };
 
 export type ChannelThreadingAdapter = {
@@ -580,7 +582,7 @@ export type ChannelDirectoryEntryKind = "user" | "group" | "channel";
 export type ChannelDirectoryEntry = {
   kind: ChannelDirectoryEntryKind;
   id: string;
-  /** Match the listing owner when a general search also returns a private thread. */
+  /** Match the listing owner when a general search also returns a scoped thread. */
   threadOwnerId?: string;
   name?: string;
   handle?: string;

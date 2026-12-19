@@ -80,6 +80,7 @@ export type BuildTelegramMessageContextParams = {
   primaryCtx: TelegramContext;
   botUserId?: number;
   explicitBotUserId?: number;
+  botApiEndpointId?: string;
   allMedia: TelegramMediaRef[];
   replyMedia?: TelegramMediaRef[];
   replyChain?: TelegramReplyChainEntry[];

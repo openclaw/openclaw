@@ -19,12 +19,13 @@ import {
 } from "./bot-handlers.message-context.js";
 import type { TelegramMessagePipeline } from "./bot-handlers.message-pipeline.js";
 import type { RegisterTelegramHandlerParams } from "./bot-handlers.types.js";
+import { resolveTelegramBotHasTopicsEnabled } from "./bot-info.js";
 import {
   createTelegramSpooledReplayDeferredParticipant,
   isTelegramSpooledReplayUpdate,
   recordTelegramMessageProcessingResult,
 } from "./bot-processing-outcome.js";
-import { resolveTelegramBotHasTopicsEnabled, resolveTelegramThreadSpec } from "./bot/helpers.js";
+import { resolveTelegramThreadSpec } from "./bot/helpers.js";
 import {
   applyTelegramTargetSession,
   resolveTelegramConversationRoute,
@@ -301,6 +302,7 @@ export function createTelegramEventBindings({
             accountId,
             ctx.me?.id ?? opts.botInfo?.id,
             params.explicitBotUserId,
+            params.botApiEndpointId,
           )
         ) {
           return;

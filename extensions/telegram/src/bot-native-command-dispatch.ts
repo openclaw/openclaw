@@ -83,6 +83,7 @@ export type TelegramCommandExecutorParams = {
   accountId: string;
   mediaMaxBytes?: number;
   explicitBotUserId?: number;
+  botApiEndpointId?: string;
   resolveGroupPolicy: (chatId: string | number, cfg: OpenClawConfig) => ChannelGroupPolicy;
   resolveTelegramGroupConfig: TelegramGroupConfigResolver;
   opts: Pick<
@@ -151,6 +152,7 @@ async function resolveTelegramCommandAuth(params: {
   accountId: string;
   telegramCfg: TelegramAccountConfig;
   explicitBotUserId?: number;
+  botApiEndpointId?: string;
   allowFrom?: Array<string | number>;
   groupAllowFrom?: Array<string | number>;
   resolveGroupPolicy: TelegramCommandExecutorParams["resolveGroupPolicy"];
@@ -170,7 +172,13 @@ async function resolveTelegramCommandAuth(params: {
     isGroup ||
     !isDmTopic ||
     !threadSpec.id ||
-    isTelegramTopicBotCurrent(cfg, accountId, params.botUser.id, params.explicitBotUserId);
+    isTelegramTopicBotCurrent(
+      cfg,
+      accountId,
+      params.botUser.id,
+      params.explicitBotUserId,
+      params.botApiEndpointId,
+    );
   if (!ownsTopic()) {
     return null;
   }

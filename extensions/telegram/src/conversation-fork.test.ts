@@ -1,5 +1,6 @@
 import {
   clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,6 +14,13 @@ vi.mock("openclaw/plugin-sdk/session-binding-runtime", () => ({
 // mock-isolation: Observe native topic creation without loading a live Telegram transport.
 vi.mock("./send-runtime.js", () => ({
   loadTelegramSendModule: async () => ({ createForumTopicTelegram: mocks.create }),
+}));
+// mock-isolation: Keep fork rechecks independent of the process-wide Telegram binding registry.
+vi.mock("./thread-bindings.js", () => ({
+  getTelegramThreadBindingManager: () => ({
+    topicEndpoint: "telegram",
+    currentBotUserId: () => 123456,
+  }),
 }));
 const params = () => ({
   cfg: {
@@ -42,6 +50,27 @@ beforeEach(() => {
 });
 
 describe("Telegram conversation fork", () => {
+  it("binds forum recaps to the received endpoint and refuses non-message rewrites", async () => {
+    const prepared = await prepareTelegramConversationFork(params());
+    if (!prepared.ok || !prepared.bindRecapDelivery) {
+      throw new Error("Missing Telegram recap delivery owner");
+    }
+    const bind = prepared.bindRecapDelivery;
+    const data = bind({
+      text: "Edited",
+      channelData: {
+        telegram: { expectedBotUserId: 654321, expectedApiEndpointId: "other" },
+      },
+    });
+    expect(data.telegram).toMatchObject({ expectedApiEndpointId: "telegram", linkPreview: false });
+    expect(data.telegram).not.toHaveProperty("expectedBotUserId", 654321);
+    expect(() => bind({ location: { latitude: 1, longitude: 2 } })).toThrow(/locations/);
+    expect(() => bind({ channelData: { telegram: { reaction: { emoji: "👍" } } } })).toThrow(
+      /reactions/,
+    );
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
   it("creates a sibling topic then binds its exact identity as an ordinary session", async () => {
     const request = params();
     const prepared = await prepareTelegramConversationFork({ ...request, title: "Branch" });
@@ -49,6 +78,9 @@ describe("Telegram conversation fork", () => {
     if (!prepared.ok) {
       throw new Error(prepared.reason);
     }
+    expect(prepared.formatRecap!("Forum copy").channelData).toEqual({
+      telegram: { linkPreview: false, expectedApiEndpointId: "telegram" },
+    });
     const created = await prepared.create("agent:main:fork:child");
     expect(mocks.create).toHaveBeenCalledWith(
       "-1012345678901",
@@ -79,14 +111,15 @@ describe("Telegram conversation fork", () => {
     const input = {
       ...params(),
       isGroup: false,
-      channelContext: { chat: { topicId: 7, botUserId: 123456 } },
+      channelContext: { chat: { topicId: 7, botUserId: 123456, botApiEndpointId: "telegram" } },
       source: { conversationId: "42:topic:7", parentConversationId: "42", threadId: "7" },
     };
     for (const invalid of [
       { ...input, channelContext: undefined },
-      { ...input, channelContext: { chat: { topicId: 7 } } },
-      { ...input, channelContext: { chat: { topicId: 7, botUserId: 654321 } } },
-      { ...input, channelContext: { chat: { topicId: 8, botUserId: 123456 } } },
+      { ...input, channelContext: { chat: { topicId: 7, botApiEndpointId: "telegram" } } },
+      { ...input, channelContext: { chat: { topicId: 7, botUserId: 123456 } } },
+      { ...input, channelContext: { chat: { ...input.channelContext.chat, botUserId: 654321 } } },
+      { ...input, channelContext: { chat: { ...input.channelContext.chat, topicId: 8 } } },
       { ...input, senderId: "43" },
       { ...input, source: { ...input.source, parentConversationId: "43" } },
       { ...input, source: { ...input.source, threadId: "43:topic:7" } },
@@ -109,12 +142,16 @@ describe("Telegram conversation fork", () => {
       expect.objectContaining({ expectedBotUserId: 123456 }),
     );
     expect(prepared.formatRecap?.("Private copy").channelData).toEqual({
-      telegram: { linkPreview: false, expectedBotUserId: 123456 },
+      telegram: {
+        linkPreview: false,
+        expectedApiEndpointId: "telegram",
+        expectedBotUserId: 123456,
+      },
     });
     expect(mocks.bind).toHaveBeenCalledWith(
       expect.objectContaining({
         targetSessionKey: "agent:main:fork:private",
-        metadata: { threadName: "Forked conversation", boundBy: "42" },
+        metadata: { threadName: "Forked conversation", boundBy: "42", privateTopicFork: true },
         conversation: {
           channel: "telegram",
           accountId: "work",
@@ -125,12 +162,43 @@ describe("Telegram conversation fork", () => {
     );
   });
 
+  it.each([true, false])(
+    "rejects a fork delivered to a different API before preparation (group=%s)",
+    async (isGroup) => {
+      const request = params();
+      const account = request.cfg.channels.telegram.accounts.work;
+      setRuntimeConfigSnapshot(request.cfg);
+      try {
+        const cfg = getRuntimeConfigSnapshot({ capture: true })!;
+        setRuntimeConfigSnapshot({
+          channels: {
+            telegram: {
+              accounts: { work: { ...account, apiRoot: "https://api.telegram.org/test" } },
+            },
+          },
+        });
+        const prepared = await prepareTelegramConversationFork({
+          ...request,
+          cfg,
+          isGroup,
+          source: isGroup ? request.source : { conversationId: "42:topic:7" },
+          channelContext: { chat: { topicId: 7, botUserId: 123456, botApiEndpointId: "telegram" } },
+        });
+        expect(prepared).toMatchObject({ ok: false, reason: expect.stringContaining("endpoint") });
+        expect(mocks.capabilities).not.toHaveBeenCalled();
+        expect(mocks.create).not.toHaveBeenCalled();
+      } finally {
+        clearRuntimeConfigSnapshot();
+      }
+    },
+  );
+
   it("reports the created private topic if the account switches bots before binding", async () => {
     const request = params();
     const prepared = await prepareTelegramConversationFork({
       ...request,
       isGroup: false,
-      channelContext: { chat: { topicId: 7, botUserId: 123456 } },
+      channelContext: { chat: { topicId: 7, botUserId: 123456, botApiEndpointId: "telegram" } },
       source: { conversationId: "42:topic:7" },
     });
     if (!prepared.ok) {
@@ -177,10 +245,60 @@ describe("Telegram conversation fork", () => {
           expect(mocks.create).toHaveBeenCalledTimes(1);
           expect(mocks.bind).toHaveBeenCalledTimes(1);
         } else {
-          await expect(result).rejects.toThrow(/account or policy changed/);
+          await expect(result).rejects.toMatchObject({
+            message: expect.stringMatching(/bot administrator.*actions\.createForumTopic/),
+            retryable: false,
+          });
           expect(mocks.create).not.toHaveBeenCalled();
           expect(mocks.bind).not.toHaveBeenCalled();
         }
+      } finally {
+        clearRuntimeConfigSnapshot();
+      }
+    },
+  );
+
+  it.each(["inherited", "account"] as const)(
+    "settles an accepted fork after the %s creation switch closes",
+    async (source) => {
+      const request = params();
+      const config = (allowed: boolean, sendMessage = true) => ({
+        channels: {
+          telegram: {
+            actions: { createForumTopic: allowed },
+            accounts: {
+              work: {
+                ...request.cfg.channels.telegram.accounts.work,
+                actions: {
+                  sendMessage,
+                  ...(source === "account" ? { createForumTopic: allowed } : {}),
+                },
+              },
+            },
+          },
+        },
+      });
+      const cfg = config(true);
+      setRuntimeConfigSnapshot(cfg);
+      try {
+        const prepared = await prepareTelegramConversationFork({ ...request, cfg });
+        if (!prepared.ok) {
+          throw new Error(prepared.reason);
+        }
+        mocks.create.mockImplementationOnce(async (chatId, _name, options) => {
+          options.assertPlatformSendAuthorized();
+          setRuntimeConfigSnapshot(config(false));
+          return { chatId, topicId: 89 };
+        });
+        const result = await prepared.create("agent:main:fork:accepted");
+        expect(result.binding.conversation.conversationId).toBe("-1012345678901:topic:89");
+        expect(mocks.bind).toHaveBeenCalledOnce();
+        mocks.bind.mock.calls[0]![0].assertCurrent();
+        prepared.assertCurrent!();
+        await expect(prepared.create("second")).rejects.toThrow(/already exists/);
+        expect(mocks.create).toHaveBeenCalledOnce();
+        setRuntimeConfigSnapshot(config(false, false));
+        expect(() => prepared.assertCurrent!()).toThrow(/account or policy changed/);
       } finally {
         clearRuntimeConfigSnapshot();
       }

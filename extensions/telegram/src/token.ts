@@ -13,7 +13,9 @@ import {
 } from "openclaw/plugin-sdk/secret-input";
 import { canResolveEnvSecretRefInReadOnlyPath } from "openclaw/plugin-sdk/secret-ref-readonly";
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { mergeTelegramAccountConfig } from "./account-config.js";
 import { resolveDefaultTelegramAccountId } from "./account-selection.js";
+import { telegramApiEndpointId } from "./api-root.js";
 import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
 
 type CredentialUnavailableDiagnostic = Extract<
@@ -157,12 +159,35 @@ export function resolveTelegramAccountBotId(
   return botId;
 }
 
+// A selection may inspect many private topics. Reuse one credential observation,
+// including an unavailable file, but start fresh after any asynchronous boundary.
+export function prepareTelegramBindingBot(
+  cfg: OpenClawConfig,
+  accountId: string,
+  initialOwner?: { botUserId?: number },
+) {
+  let owner = initialOwner;
+  return () => {
+    owner ??= { botUserId: resolveTelegramAccountBotId(cfg, accountId, "inspect") };
+    return owner.botUserId;
+  };
+}
+
 export function isTelegramTopicBotCurrent(
   cfg: OpenClawConfig,
   accountId: string,
   botUserId: number | undefined,
   explicitBotUserId?: number,
+  botApiEndpointId?: string,
 ) {
+  const account = mergeTelegramAccountConfig(cfg, accountId);
+  if (
+    cfg.channels?.telegram?.enabled === false ||
+    account.enabled === false ||
+    (botApiEndpointId !== undefined && botApiEndpointId !== telegramApiEndpointId(account.apiRoot))
+  ) {
+    return false;
+  }
   return (
     botUserId === undefined ||
     botUserId === (resolveTelegramAccountBotId(cfg, accountId, "inspect") ?? explicitBotUserId)

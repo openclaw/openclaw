@@ -13,6 +13,7 @@ import {
   resolveChunkMode,
 } from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import { readReplyInputLane } from "openclaw/plugin-sdk/reply-reference";
+import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createSubsystemLogger, danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { runAuthorizedTelegramRequest } from "./account-throttler.js";
@@ -152,6 +153,10 @@ export const dispatchTelegramMessage = async (
     turnAdoptionLifecycle,
   } = dispatchParams;
   const dispatchStartedAt = Date.now();
+  // A reload can replace the inbound snapshot while context is being built.
+  // Follow the published owner through detached naming, including shutdown.
+  // Standalone dispatch has only the explicit configuration.
+  const readTopicConfig = getRuntimeConfigSnapshot() ? getRuntimeConfigSnapshot : () => cfg;
   const dispatchContext = await resolveDispatchTelegramContext({ context });
   const loadFreshSessionEntry = createFreshTelegramSessionEntryLoader({
     cfg,
@@ -332,15 +337,19 @@ export const dispatchTelegramMessage = async (
 
   let shouldLabelDmTopic = false;
   const botUserId = dispatchContext.botUserId ?? dispatchContext.primaryCtx.me?.id;
-  // Naming is detached from the turn. A different bot may now own the
-  // account even though the API client still points to the original bot.
-  const isCurrentTopicBot = () =>
-    isTelegramTopicBotCurrent(
-      cfg,
-      dispatchContext.accountId,
-      botUserId,
-      dispatchContext.explicitBotUserId,
+  const isCurrentTopicBot = () => {
+    const current = readTopicConfig();
+    return (
+      current !== null &&
+      isTelegramTopicBotCurrent(
+        current,
+        dispatchContext.accountId,
+        botUserId,
+        dispatchContext.explicitBotUserId,
+        dispatchContext.botApiEndpointId,
+      )
     );
+  };
   let topicNameScope: ReturnType<typeof resolveTelegramTopicNameCacheScope> | undefined;
   let turnDispatched: boolean | undefined;
   const isDmTopic =
@@ -604,15 +613,21 @@ export const dispatchTelegramMessage = async (
           return;
         }
         try {
-          await bot.api.editForumTopic(dispatchContext.chatId, topicThreadId, { name: label });
+          // A reload can disable or replace the bot while the throttler holds the edit.
+          await runAuthorizedTelegramRequest(
+            () => {
+              if (!isCurrentTopicBot()) {
+                throw new Error(
+                  "Renaming this Telegram topic requires the same enabled bot and API endpoint.",
+                );
+              }
+            },
+            () => bot.api.editForumTopic(dispatchContext.chatId, topicThreadId, { name: label }),
+          );
         } catch (err) {
           if (!isTelegramTopicNotModifiedError(err)) {
             throw err;
           }
-        }
-        if (!isCurrentTopicBot()) {
-          logVerbose("auto-topic-label: account bot changed during rename");
-          return;
         }
         try {
           const saved = await updateTopicMetadata(
@@ -620,7 +635,7 @@ export const dispatchTelegramMessage = async (
             topicThreadId,
             { name: label },
             topicNameScope,
-            { generatedFrom: observed },
+            { generatedFrom: observed, isCurrentBot: isCurrentTopicBot },
           );
           if (!saved) {
             logVerbose("auto-topic-label: cached title changed during rename");

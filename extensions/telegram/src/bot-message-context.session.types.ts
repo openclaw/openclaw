@@ -17,7 +17,7 @@ import type {
 import type { TelegramThreadSpec } from "./bot/helpers.js";
 import type { TelegramContext } from "./bot/types.js";
 import type { TelegramReplyChainEntry } from "./message-cache-codec.js";
-import type { TelegramTopicNameSource } from "./topic-name-cache.js";
+import type { TelegramTopicNameSource } from "./topic-name-store.js";
 
 export type BuildTelegramInboundContextPayloadParams = {
   conversationAvatar?: string;
@@ -38,7 +38,9 @@ export type BuildTelegramInboundContextPayloadParams = {
   dmThreadId?: number;
   dmTopicId?: number;
   botUserId?: number;
+  botApiEndpointId?: string;
   dmThreadHasOwnSession: boolean;
+  dmTopicIsFork: boolean;
   threadSpec: TelegramThreadSpec;
   route: ResolvedAgentRoute;
   bodyResult: NonNullable<Awaited<ReturnType<typeof resolveTelegramInboundBody>>>;

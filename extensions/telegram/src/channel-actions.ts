@@ -30,7 +30,6 @@ import {
 import {
   readTelegramMessageEffectId,
   readTelegramThreadControlTarget,
-  assertTelegramTopicDeleteConfirmation,
   resolveTelegramChatIdDeliveryTarget,
   TELEGRAM_FORUM_TOPIC_ICON_COLORS,
 } from "./action-params.js";
@@ -328,14 +327,14 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
   },
   resolveCliActionRequest: ({ action, args }) => {
     if (action === "thread-delete") {
-      const target = readTelegramThreadControlTarget(args, action);
-      const account = normalizeOptionalAccountId(readStringParam(args, "account"));
-      if (!account) {
-        throw new Error("Select --account before deleting a Telegram topic.");
+      readTelegramThreadControlTarget(args, action);
+      const selected = readStringParam(args, "account");
+      const account = normalizeOptionalAccountId(selected);
+      // Slugging a typo could select a different bot for a destructive command.
+      if (!account || account !== selected?.toLowerCase()) {
+        throw new Error("Select the exact --account ID before deleting a Telegram topic.");
       }
-      if (!args.dryRun && target.chatId.startsWith("-")) {
-        assertTelegramTopicDeleteConfirmation(args, account, target);
-      }
+      // Only the executing Gateway knows the Bot API endpoint and private bot.
       return { action, args: { ...args, account } };
     }
     if (action === threadActions.list) {

@@ -269,11 +269,16 @@ export async function prepareMessageRoute(params: {
     agentId,
   });
   actionParams.channel = channel;
+  const dryRun = Boolean(input.dryRun ?? readBooleanParam(actionParams, "dryRun"));
   const explicitAccountId = await validateExplicitMessageAccountSelection({
     cfg,
     channel,
     accountId: readToolStringParam(actionParams, "accountId"),
     plugin: channelPlugin,
+    operatorGatewayAction:
+      input.conversationReadOrigin === "direct-operator" && input.gateway && !dryRun
+        ? { action, args: actionParams, gateway: input.gateway }
+        : undefined,
   });
   let accountId = explicitAccountId ?? input.defaultAccountId;
   const normalized = normalizeMessageActionInput({
@@ -297,7 +302,6 @@ export async function prepareMessageRoute(params: {
     channelPlugin.directory?.prepareThreadListing
       ? input.gateway
       : undefined;
-  const dryRun = Boolean(input.dryRun ?? readBooleanParam(actionParams, "dryRun"));
   if (input.threadImport) {
     if (dryRun) {
       throw new Error("Omit both --apply and --dry-run to preview a thread import.");
