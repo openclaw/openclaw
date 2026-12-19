@@ -51,8 +51,10 @@ export function registerSlackInteractionEvents(params: {
       return;
     }
     const threadTs = normalizeOptionalString(messageBody?.message.thread_ts);
+    const senderAuthentication = resolveSlackSenderAuthentication(args.context);
     const auth = await authorizeSlackSystemEventSender({
       ctx: runtimeContext,
+      senderAuthentication,
       eventScope,
       senderId: userId,
       channelId,
@@ -86,10 +88,9 @@ export function registerSlackInteractionEvents(params: {
       messageText: messageBody?.message.text,
       responseUrl: messageBody?.response_url,
     };
-    const destination = await resolveSlackInteractionDestination(runtimeContext, {
+    const destination = await resolveSlackInteractionDestination(runtimeContext, auth, {
       interaction: "capture",
       channelId,
-      channelType: auth.channelType,
       senderId: userId,
       threadTs,
       eventScope,
@@ -98,11 +99,8 @@ export function registerSlackInteractionEvents(params: {
       ctx: runtimeContext,
       eventScope,
       senderId: userId,
-      senderAuthentication: resolveSlackSenderAuthentication(args.context),
+      senderAuthentication,
       channelId,
-      channelType: auth.channelType,
-      channelName: auth.channelName,
-      senderName: auth.senderName,
       threadTs,
       onNotStarted:
         messageBody?.response_url && respond

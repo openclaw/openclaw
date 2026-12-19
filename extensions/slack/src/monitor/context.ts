@@ -142,7 +142,13 @@ type SlackSessionTitleParams = Omit<SlackSessionStatusParams, "status"> & {
   title: string;
 };
 
-type SlackUserInfo = { name?: string; imageUrl?: string; error?: unknown; inactive?: true };
+type SlackUserInfo = {
+  name?: string;
+  imageUrl?: string;
+  error?: unknown;
+  inactive?: true;
+  missingProfileScope?: true;
+};
 
 const SLACK_CHANNEL_CACHE_MAX_ENTRIES = 1024;
 const SLACK_AVATAR_CACHE_MAX_ENTRIES = 128;
@@ -439,7 +445,7 @@ function createSlackMonitorContextFields(
   const resolveUserName = async (
     userId: string,
     eventScope?: SlackEventScope,
-    mode?: "cache-only" | "fresh",
+    mode?: "cache-only" | "interaction" | "fresh",
   ): Promise<SlackUserInfo> => {
     try {
       const scope = {
@@ -466,15 +472,17 @@ function createSlackMonitorContextFields(
       return { name, imageUrl: profile.imageUrl };
     } catch (error) {
       if (
-        mode === "fresh" &&
-        !warnedMissingProfileScope &&
+        (mode === "interaction" || mode === "fresh") &&
         error instanceof WebAPIPlatformError &&
         error.data.error === "missing_scope"
       ) {
-        warnedMissingProfileScope = true;
-        logger.warn(
-          "OpenClaw can't verify the Slack interaction sender. Add the users:read scope to the Slack app and reauthorize it in your workspace.",
-        );
+        if (!warnedMissingProfileScope) {
+          warnedMissingProfileScope = true;
+          logger.warn(
+            "OpenClaw can't verify the Slack interaction sender. Add the users:read scope to the Slack app and reauthorize it in your workspace.",
+          );
+        }
+        return { error, missingProfileScope: true };
       }
       return { error };
     }

@@ -129,9 +129,11 @@ type SlackBlockActionAuthorization = Awaited<ReturnType<typeof authorizeSlackSys
 
 async function authorizeSlackBlockAction(
   params: SlackBlockActionContext,
+  senderAuthentication?: "verified" | "asserted",
 ): Promise<SlackBlockActionAuthorization> {
   const auth = await authorizeSlackSystemEventSender({
     ctx: params.ctx,
+    senderAuthentication,
     eventScope: params.eventScope,
     senderId: params.parsed.userId,
     channelId: params.parsed.channelId,
@@ -519,12 +521,13 @@ export function registerSlackBlockActionHandler(params: {
       }
     }
     const agentText = agentControlText(pluginInteractionData);
+    const senderAuthentication = resolveSlackSenderAuthentication(args.context);
     const runAgentTap = async (auth: SlackBlockActionAuthorization, text: string) => {
       const refusedSilently = await deliverSlackAgentButtonTap({
         action: actionContext,
         auth,
         text,
-        senderAuthentication: resolveSlackSenderAuthentication(args.context),
+        senderAuthentication,
         handleSlackMessage: params.handleSlackMessage,
         onAdmitted: async () => {
           if (runtimeContext.isRuntimePolicyCurrent()) {
@@ -538,7 +541,10 @@ export function registerSlackBlockActionHandler(params: {
         await respondEphemeral(respond, "You are not authorized to use this control.");
       }
     };
-    const auth = await authorizeSlackBlockAction(actionContext);
+    const auth = await authorizeSlackBlockAction(
+      actionContext,
+      agentText === undefined ? senderAuthentication : undefined,
+    );
     if (!auth.allowed) {
       if (agentText !== undefined) {
         await runAgentTap(auth, agentText);
@@ -547,10 +553,9 @@ export function registerSlackBlockActionHandler(params: {
       await respondEphemeral(respond, "You are not authorized to use this control.");
       return;
     }
-    const destination = await resolveSlackInteractionDestination(runtimeContext, {
+    const destination = await resolveSlackInteractionDestination(runtimeContext, auth, {
       interaction: agentText === undefined ? "capture" : undefined,
       channelId: parsed.channelId,
-      channelType: auth.channelType,
       senderId: parsed.userId,
       threadTs: parsed.threadTs,
       eventScope,
@@ -562,11 +567,8 @@ export function registerSlackBlockActionHandler(params: {
             ctx: runtimeContext,
             eventScope,
             senderId: parsed.userId,
-            senderAuthentication: resolveSlackSenderAuthentication(args.context),
+            senderAuthentication,
             channelId: parsed.channelId,
-            channelType: auth.channelType,
-            channelName: auth.channelName,
-            senderName: auth.senderName,
             threadTs: parsed.threadTs,
             onNotStarted: () =>
               respondEphemeral(

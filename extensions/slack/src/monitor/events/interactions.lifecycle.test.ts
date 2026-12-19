@@ -22,6 +22,7 @@ import {
   getSlackInteractionMocks,
   registerSlackInteractionEvents,
   setupInteractions,
+  verifyInteractionSender,
   type DispatchPluginInteractiveHandlerResult,
 } from "./interactions.test-runtime.js";
 import {
@@ -75,14 +76,6 @@ function pauseDispatch() {
     return dispatch.promise;
   });
   return { started, dispatch };
-}
-
-async function verifyButtonSender() {
-  const ingress = await import("../ingress.js");
-  const authentication = vi
-    .spyOn(ingress, "resolveSlackSenderAuthentication")
-    .mockReturnValue("verified");
-  onTestFinished(() => authentication.mockRestore());
 }
 
 describe("Slack interaction lifecycle", () => {
@@ -272,7 +265,7 @@ describe("Slack interaction lifecycle", () => {
     "duplicate",
   ])("checks failed button capture after plugin dispatch (%s)", async (state) => {
     if (state !== "asserted") {
-      await verifyButtonSender();
+      await verifyInteractionSender();
     }
     const { started, dispatch } = pauseDispatch();
     let declined = false;
@@ -329,7 +322,7 @@ describe("Slack interaction lifecycle", () => {
   it.each(["logging", "revoked", "handled", "duplicate", "captured"])(
     "rechecks a failed capture after plugin dispatch across a reload (%s)",
     async (state) => {
-      await verifyButtonSender();
+      await verifyInteractionSender();
       const cfg = { channels: { slack: { groupPolicy: "open" as const } } };
       setRuntimeConfigSnapshot(cfg, cfg);
       onTestFinished(() => clearRuntimeConfigSnapshot());
@@ -378,7 +371,7 @@ describe("Slack interaction lifecycle", () => {
   ])(
     "preserves independent controls without $missing (handled: $handled)",
     async ({ missing, handled }) => {
-      await verifyButtonSender();
+      await verifyInteractionSender();
       const { getHandler, runtimeLog, resolveSessionKey, app } = setupInteractions({}, () => {
         if (missing === "host capture") {
           Reflect.deleteProperty(getSlackRuntime().system, "captureChannelInteractionTargetV1");
@@ -662,7 +655,7 @@ describe("Slack interaction lifecycle", () => {
   it.each([false, true])(
     "refuses ACP agent follow-ups at capture and after reassignment (initial ACP binding: %s)",
     async (bound) => {
-      await verifyButtonSender();
+      await verifyInteractionSender();
       const { slackPlugin } = await import("../../../channel-plugin-api.js");
       setActivePluginRegistry(
         createTestRegistry([{ pluginId: "slack", source: "test", plugin: slackPlugin }]),
@@ -819,20 +812,24 @@ describe("Slack interaction lifecycle", () => {
 
   const unavailable = new WebAPIHTTPError(503, "Service Unavailable", {}, "outage");
   const platformError = (error: string) => new WebAPIPlatformError({ ok: false, error });
+  const activeProfile = { ok: true, user: { id: "U123", name: "Ada" } };
   it.each([false, true])(
     "warns operators once for missing profile access and never retries the denial (initial outage %s)",
     async (initialOutage) => {
+      await verifyInteractionSender();
       const monitor = createMonitorTestContext();
       using warning = vi.spyOn(monitor.logger, "warn").mockImplementation(() => {});
-      const info = vi.fn().mockRejectedValue(platformError("missing_scope"));
+      const info = vi
+        .fn()
+        .mockResolvedValueOnce(activeProfile)
+        .mockRejectedValue(platformError("missing_scope"));
       if (initialOutage) {
         info.mockRejectedValueOnce(unavailable);
       }
       Object.assign(monitor.app.client, { users: { info } });
       const { getHandler, app } = setupInteractions({
         allowFrom: ["U123"],
-        resolveUserName: async (userId, scope, mode) =>
-          mode === "fresh" ? monitor.resolveUserName(userId, scope, mode) : { name: "Ada" },
+        resolveUserName: monitor.resolveUserName,
       });
       for (let attempt = 1; attempt <= 2; attempt++) {
         const settled = createDeferred<Awaited<SessionEvent["settled"]>>();
@@ -853,7 +850,7 @@ describe("Slack interaction lifecycle", () => {
           error: "Access ended",
         });
         await nextTurn();
-        expect.soft(info).toHaveBeenCalledTimes(attempt + Number(initialOutage));
+        expect.soft(info).toHaveBeenCalledTimes(1 + attempt + Number(initialOutage));
       }
       expect(app.client.chat.update).not.toHaveBeenCalled();
       expect(respond).not.toHaveBeenCalled();
@@ -881,7 +878,7 @@ describe("Slack interaction lifecycle", () => {
     async ({ error, result, retry, recoverable }) => {
       const monitor = createMonitorTestContext();
       using warning = vi.spyOn(monitor.logger, "warn").mockImplementation(() => {});
-      const info = vi.fn();
+      const info = vi.fn().mockResolvedValueOnce(activeProfile);
       if (retry) {
         info.mockRejectedValueOnce(unavailable);
       }
@@ -893,15 +890,14 @@ describe("Slack interaction lifecycle", () => {
       Object.assign(monitor.app.client, { users: { info } });
       const { getHandler } = setupInteractions({
         allowFrom: ["U123"],
-        resolveUserName: async (userId, scope, mode) =>
-          mode === "fresh" ? monitor.resolveUserName(userId, scope, mode) : { name: "Ada" },
+        resolveUserName: monitor.resolveUserName,
       });
       await getHandler()(interaction());
       const source = captureInteraction.mock.calls[0]?.[2];
       await expect(source?.reauthorize()).resolves.toEqual(
         recoverable ? { unavailableProfile: { conversationSenderKeys: [] } } : false,
       );
-      expect(info).toHaveBeenCalledTimes(retry ? 2 : 1);
+      expect(info).toHaveBeenCalledTimes(retry ? 3 : 2);
       expect(warning).not.toHaveBeenCalled();
     },
   );
@@ -909,7 +905,7 @@ describe("Slack interaction lifecycle", () => {
   it("accepts a confirmed sender without warning about profile access", async () => {
     const monitor = createMonitorTestContext();
     using warning = vi.spyOn(monitor.logger, "warn").mockImplementation(() => {});
-    const info = vi.fn().mockResolvedValue({ ok: true, user: { id: "U123", name: "Ada" } });
+    const info = vi.fn().mockResolvedValue(activeProfile);
     Object.assign(monitor.app.client, { users: { info } });
     const { getHandler } = setupInteractions({ resolveUserName: monitor.resolveUserName });
     await getHandler()(interaction());

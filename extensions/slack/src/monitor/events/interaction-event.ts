@@ -13,7 +13,6 @@ import {
 import { resolveSlackGroupToolSenderKeys } from "../../group-policy.js";
 import { getSlackRuntime } from "../../runtime.js";
 import { truncateSlackText } from "../../truncate.js";
-import type { SlackMessageEvent } from "../../types.js";
 import {
   authorizeSlackSystemEventSender,
   resolveSlackCommandIngress,
@@ -213,10 +212,18 @@ export type SlackInteractionCapture = ReturnType<typeof bindSlackInteractionCapt
 
 export async function resolveSlackInteractionDestination(
   ctx: SlackMonitorContext,
-  event: Parameters<SlackMonitorContext["resolveSlackSystemEventRoute"]>[0],
+  auth: Extract<Awaited<ReturnType<typeof authorizeSlackSystemEventSender>>, { allowed: true }>,
+  event: Omit<Parameters<SlackMonitorContext["resolveSlackSystemEventRoute"]>[0], "channelType">,
 ) {
+  if (auth.missingProfileScope && event.interaction === "capture") {
+    return undefined;
+  }
   try {
-    return await ctx.resolveSlackSystemEventRoute(event);
+    const { agentId, sessionKey } = await ctx.resolveSlackSystemEventRoute({
+      ...event,
+      channelType: auth.channelType,
+    });
+    return { agentId, sessionKey, auth };
   } catch {
     ctx.runtime.log?.("slack:interaction could not confirm the current conversation binding");
     return undefined;
@@ -262,27 +269,24 @@ function assertRegisteredInteractionOwner(
 async function captureSlackInteractionEventRoute(
   runtime: PluginRuntime,
   readCurrent: ReturnType<typeof bindSlackInteractionPolicyReader>,
-  route: Pick<SessionEventOptions, "agentId" | "sessionKey"> | undefined,
+  route: Awaited<ReturnType<typeof resolveSlackInteractionDestination>>,
   source: {
     ctx: SlackMonitorContext;
     eventScope?: SlackEventScope;
     senderId: string;
     senderAuthentication: "verified" | "asserted";
-    senderName?: string;
     sessionOnly?: boolean;
     onNotStarted?: ReportRefusal;
     deferCaptureRefusal?: (report: ReportRefusal) => void;
     channelId?: string;
-    channelType?: SlackMessageEvent["channel_type"];
-    channelName?: string;
     threadTs?: string;
   },
 ): Promise<SlackInteractionEventRoute | undefined> {
-  if (!route) {
+  if (!route || route.auth.missingProfileScope) {
     return undefined;
   }
-  const { ctx, eventScope, senderId, senderName, channelType, channelName, threadTs, channelId } =
-    source;
+  const { ctx, eventScope, senderId, threadTs, channelId } = source;
+  const { senderName, channelType, channelName } = route.auth;
   const { agentId, sessionKey } = route;
   const resolvedKey = normalizeSessionKeyForComparison(sessionKey);
   const { accountId, installationIdentity } = ctx;

@@ -50,6 +50,7 @@ type SlackSystemEventAuthorization = ({ allowed: true } | { allowed: false; reas
     channelName: string;
     senderName: string;
     profileUnavailable: true;
+    missingProfileScope: true;
   }>;
 
 const slackChannelMembersCache = new WeakMap<
@@ -325,6 +326,7 @@ export async function authorizeSlackSystemEventSender(params: {
   expectedSenderId?: string;
   retryNameLookup?: boolean;
   interactiveEvent?: boolean;
+  senderAuthentication?: "verified" | "asserted";
   refreshSender?: boolean;
 }): Promise<SlackSystemEventAuthorization> {
   const senderId = params.senderId?.trim();
@@ -385,10 +387,15 @@ export async function authorizeSlackSystemEventSender(params: {
     }
   }
 
+  const profileMode = params.refreshSender
+    ? "fresh"
+    : params.interactiveEvent && params.senderAuthentication === "verified"
+      ? "interaction"
+      : undefined;
   let senderInfo = params.retryNameLookup
     ? undefined
-    : params.refreshSender
-      ? await params.ctx.resolveUserName(senderId, params.eventScope, "fresh")
+    : profileMode
+      ? await params.ctx.resolveUserName(senderId, params.eventScope, profileMode)
       : await params.ctx.resolveUserName(senderId, params.eventScope);
   if (params.refreshSender && senderInfo?.error && isTransientSlackApiError(senderInfo.error)) {
     senderInfo = await params.ctx.resolveUserName(senderId, params.eventScope, "fresh");
@@ -549,6 +556,7 @@ export async function authorizeSlackSystemEventSender(params: {
       channelType,
       channelName,
       ...(params.interactiveEvent && senderInfo?.name ? { senderName: senderInfo.name } : {}),
+      ...(senderInfo?.missingProfileScope ? { missingProfileScope: true } : {}),
       ...(params.refreshSender && senderInfo && "error" in senderInfo
         ? { profileUnavailable: true }
         : {}),

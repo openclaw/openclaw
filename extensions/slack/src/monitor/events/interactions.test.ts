@@ -1,4 +1,5 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { WebAPIHTTPError, WebAPIPlatformError } from "@slack/web-api";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
@@ -9,6 +10,7 @@ import {
   getSlackInteractionMocks,
   registerSlackInteractionEvents,
   setupInteractions as setupRegisteredInteractions,
+  verifyInteractionSender,
 } from "./interactions.test-runtime.js";
 import {
   actionBody,
@@ -269,6 +271,123 @@ function interactionInputs(payload: Record<string, unknown>) {
   return payload.inputs.map((input) => requireRecord(input, "interaction input"));
 }
 describe("registerSlackInteractionEvents", () => {
+  const missingScope = new WebAPIPlatformError({ ok: false, error: "missing_scope" });
+  const profile = { ok: true, user: { id: "U123", name: "Ada" } };
+  function setupProfileLookup(error: Error, allowedUser = "U123") {
+    const monitor = createMonitorTestContext();
+    const info = vi.fn().mockRejectedValue(error);
+    Object.assign(monitor.app.client, { users: { info } });
+    const handlers = setupInteractions({
+      allowFrom: [],
+      allowNameMatching: true,
+      channelsConfig: { C1: { users: [allowedUser] } },
+      resolveUserName: monitor.resolveUserName,
+    });
+    return { ...handlers, monitor, info };
+  }
+
+  it.each(["ada", "U123"])(
+    "stops a verified shortcut on the first missing scope response and checks the next one (%s)",
+    async (allowedUser) => {
+      await verifyInteractionSender();
+      const { monitor, info, getShortcutHandler, resolveSessionKey } = setupProfileLookup(
+        missingScope,
+        allowedUser,
+      );
+      using warning = vi.spyOn(monitor.logger, "warn").mockImplementation(() => {});
+      for (const action_ts of ["200.400", "200.401"]) {
+        await getShortcutHandler()({ ack, body: { ...messageShortcutBody(), action_ts }, respond });
+      }
+      expect(ack).toHaveBeenCalledTimes(2);
+      expect(info).toHaveBeenCalledTimes(2);
+      expect(warning).toHaveBeenCalledExactlyOnceWith(
+        "OpenClaw can't verify the Slack interaction sender. Add the users:read scope to the Slack app and reauthorize it in your workspace.",
+      );
+      expectNotCalled(resolveSessionKey, captureInteraction, enqueueEvent, respond);
+
+      info.mockResolvedValue(profile);
+      await getShortcutHandler()({
+        ack,
+        body: { ...messageShortcutBody(), action_ts: "200.402" },
+        respond,
+      });
+      expect(enqueueEvent).toHaveBeenCalledOnce();
+      await expect(captureInteraction.mock.lastCall?.[2].reauthorize()).resolves.toEqual({
+        senderName: "Ada",
+      });
+      expect(info).toHaveBeenCalledTimes(4);
+      expect(warning).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(["button", "modal", "session-bound modal"])(
+    "keeps the authorized %s plugin callback without queuing a follow-up after missing scope",
+    async (kind) => {
+      await verifyInteractionSender();
+      const { monitor, info, app, act, submit, resolveSessionKey } =
+        setupProfileLookup(missingScope);
+      using warning = vi.spyOn(monitor.logger, "warn").mockImplementation(() => {});
+      if (kind === "button") {
+        await act(
+          actionBody({}),
+          button("openclaw:callback_button:1:1", "actions", "pick", "Pick"),
+          { respond },
+        );
+      } else {
+        await submit(
+          modalView(
+            { id: "V123", callback_id: "openclaw:deploy_form" },
+            {
+              channelId: "C1",
+              channelType: "channel",
+              userId: "U123",
+              sessionKey: kind === "session-bound modal" ? "agent:ops:slack:channel:C1" : undefined,
+            },
+          ),
+          "U123",
+        );
+      }
+      expect(ack).toHaveBeenCalledOnce();
+      expect(dispatchPlugin).toHaveBeenCalledOnce();
+      expect(info).toHaveBeenCalledOnce();
+      expect(warning).toHaveBeenCalledOnce();
+      if (kind === "session-bound modal") {
+        expect(resolveSessionKey).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ interaction: "revalidate" }),
+        );
+      } else {
+        expect(resolveSessionKey).not.toHaveBeenCalled();
+      }
+      expectNotCalled(captureInteraction, enqueueEvent, app.client.chat.update, respond);
+    },
+  );
+
+  it.each([
+    new WebAPIHTTPError(503, "Service Unavailable", {}, "outage"),
+    new Error("missing_scope"),
+  ])("keeps ID authorization on a recoverable or unconfirmed first lookup (%s)", async (error) => {
+    await verifyInteractionSender();
+    const { monitor, info, getShortcutHandler } = setupProfileLookup(error);
+    using warning = vi.spyOn(monitor.logger, "warn").mockImplementation(() => {});
+    await getShortcutHandler()({ ack, body: messageShortcutBody() });
+    expect(info).toHaveBeenCalledOnce();
+    info.mockResolvedValue(profile);
+    await expect(captureInteraction.mock.lastCall?.[2].reauthorize()).resolves.toEqual({
+      senderName: "Ada",
+    });
+    expect(info).toHaveBeenCalledTimes(2);
+    expect(warning).not.toHaveBeenCalled();
+  });
+
+  it("leaves ordinary profile lookups and unverified shortcuts out of the scope warning", async () => {
+    const { monitor, info, getShortcutHandler } = setupProfileLookup(missingScope);
+    using warning = vi.spyOn(monitor.logger, "warn").mockImplementation(() => {});
+    await expect(monitor.resolveUserName("U123")).resolves.toEqual({ error: missingScope });
+    await getShortcutHandler()({ ack, body: messageShortcutBody() });
+    expect(info).toHaveBeenCalledTimes(2);
+    expect(warning).not.toHaveBeenCalled();
+  });
+
   it("refuses unbound shortcuts and modals until the channel owns capture", async () => {
     const { getShortcutHandler, submit, runtimeLog } = withActions(
       setupRegisteredInteractions({}, () => {

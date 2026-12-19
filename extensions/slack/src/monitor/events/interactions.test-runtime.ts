@@ -2,7 +2,7 @@ import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { createChannelInteractiveDispatcher } from "openclaw/plugin-sdk/plugin-runtime";
 import type { ChannelInteractionBindingV1 } from "openclaw/plugin-sdk/session-binding-runtime";
-import { beforeAll, beforeEach, vi } from "vitest";
+import { beforeAll, beforeEach, onTestFinished, vi } from "vitest";
 import type { SlackInteractiveHandlerContext } from "../../interactive-dispatch.js";
 import type { SlackMessageHandler } from "../message-handler.js";
 import { createContext } from "./interactions.test-support.js";
@@ -177,6 +177,14 @@ beforeEach(() => {
     duplicate: false,
   });
 });
+
+export async function verifyInteractionSender() {
+  const ingress = await import("../ingress.js");
+  const authentication = vi
+    .spyOn(ingress, "resolveSlackSenderAuthentication")
+    .mockReturnValue("verified");
+  onTestFinished(() => authentication.mockRestore());
+}
 
 export function setupInteractions(
   options?: Parameters<typeof createContext>[0],

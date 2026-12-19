@@ -300,8 +300,10 @@ export function registerModalLifecycleHandler(params: {
         channelId = fork.channelId;
         threadTs = fork.threadId;
       }
+      const senderAuthentication = resolveSlackSenderAuthentication(args.context);
       const auth = await authorizeSlackSystemEventSender({
         ctx: runtimeCtx,
+        senderAuthentication,
         eventScope,
         senderId: userId,
         channelId,
@@ -319,9 +321,8 @@ export function registerModalLifecycleHandler(params: {
       if (session?.forkKey && auth.channelType !== "channel" && auth.channelType !== "group") {
         return;
       }
-      const target = await resolveSlackInteractionDestination(runtimeCtx, {
+      const target = await resolveSlackInteractionDestination(runtimeCtx, auth, {
         channelId,
-        channelType: auth.channelType,
         senderId: userId,
         threadTs,
         eventScope,
@@ -349,11 +350,8 @@ export function registerModalLifecycleHandler(params: {
         ctx: runtimeCtx,
         eventScope,
         senderId: userId,
-        senderAuthentication: resolveSlackSenderAuthentication(args.context),
+        senderAuthentication,
         channelId,
-        channelType: auth.channelType,
-        channelName: auth.channelName,
-        senderName: auth.senderName,
         threadTs,
         sessionOnly: !metadata.channelId && !directTarget,
       });
