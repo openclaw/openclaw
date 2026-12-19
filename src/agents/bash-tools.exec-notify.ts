@@ -645,6 +645,7 @@ async function notifyOnExit(
             owed,
             {
               ...eventOptions,
+              execWaiterRunId: session.yieldWaiterRunId,
               expectedTarget: admitted?.target ?? target,
             },
             (cancel) => recordNotifyOnExitRemoval(session, cancel),

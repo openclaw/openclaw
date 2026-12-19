@@ -25,6 +25,7 @@ export type AgentRunContext = {
     claim: () => boolean;
   }>;
   execSourceRunId?: string;
+  execWaiterRunId?: string;
   restartSourceRunId?: string;
   watchdogStopped?: true;
   onRestartResumeSaved?: RestartResumeNotice;

@@ -283,7 +283,7 @@ it("keeps the answer in the source and refreshes the linked chat only when its r
   });
 });
 
-it("finishes a moved request when the command it yielded for wakes the assistant", async () => {
+it("finishes a moved request when a second command wakes the turn waiting for it", async () => {
   await withOpenClawTestState({}, async (state) => {
     const storePath = path.join(state.sessionsDir(), "sessions.json");
     setRuntimeConfigSnapshot({ session: { store: storePath } });
@@ -293,10 +293,20 @@ it("finishes a moved request when the command it yielded for wakes the assistant
     await upsertSessionEntryCore(origin, {
       sessionId,
       updatedAt: 1,
-      $backgroundTurn: { runId: "launch", sourceId: sessionId, key: "copy", sessionId: "next" },
+      $backgroundTurn: {
+        runId: "waiting-again",
+        sourceId: sessionId,
+        key: "copy",
+        sessionId: "next",
+      },
     });
     const runId = "counted";
-    registerAgentRunContext(runId, { sessionKey, sessionId, execSourceRunId: "launch" });
+    registerAgentRunContext(runId, {
+      sessionKey,
+      sessionId,
+      execSourceRunId: "launch",
+      execWaiterRunId: "waiting-again",
+    });
     onTestFinished(() => clearAgentRunContext(runId));
     for (const phase of ["start", "end"]) {
       await persistGatewaySessionLifecycleEvent({

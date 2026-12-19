@@ -187,6 +187,7 @@ async function executeAgentTurnInternalLoop(
       sessionEventRequesterSteerEligible:
         params.followupRun.run.internalEventExecution?.requesterSteerEligible,
       execSourceRunId: params.followupRun.run.internalEventExecution?.execSourceRunId,
+      execWaiterRunId: params.followupRun.run.internalEventExecution?.execWaiterRunId,
       restartSourceRunId:
         effectiveRun.internalEventExecution &&
         effectiveRun.inputProvenance?.kind === "internal_system" &&

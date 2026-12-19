@@ -109,7 +109,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
         resumeOnShutdown,
         restartOperatorSource,
         startContext?.restartSourceRunId,
-        startContext?.execSourceRunId,
+        startContext?.execWaiterRunId ?? startContext?.execSourceRunId,
       );
     } catch (error) {
       if (
