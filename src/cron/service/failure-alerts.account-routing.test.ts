@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createCronRegressionState } from "../../../test/helpers/cron/service-regression-fixtures.js";
+import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import { operatorRecoverySnapshotFixture } from "../../gateway/server/client-fixtures.test-support.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
@@ -315,6 +317,50 @@ it("routes required delivery failure outside the failed topic", async () => {
     }),
   );
 });
+
+it.each([
+  [42, undefined, false],
+  [43, undefined, true],
+  [42, "other-bot", true],
+] as const)(
+  "compares failure topic %s and account %s before alerting",
+  async (threadId, accountId, alerts) => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "api.ts",
+    });
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "telegram", plugin: telegramPlugin, source: "test" }]),
+    );
+    const alert = { channel: "telegram", to: "-1001234567890", threadId, accountId };
+    const { job, send, apply, drain } = routingFixture({
+      delivery: {
+        ...primaryDelivery,
+        to: "-1001234567890:topic:42",
+        threadId: undefined,
+        accountId: "default",
+      },
+      failureAlert: alert,
+    });
+    apply({
+      status: "ok",
+      deliveryAttempted: true,
+      delivered: false,
+      deliveryError: "connect ECONNREFUSED",
+      startedAt: 1_000,
+      endedAt: 2_000,
+    });
+
+    await drain();
+    if (!alerts) {
+      expect(send).not.toHaveBeenCalled();
+      expect(job.state.lastFailureAlertAtMs).toBeUndefined();
+    } else {
+      expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(alert));
+      expect(job.state.lastFailureAlertAtMs).toEqual(expect.any(Number));
+    }
+  },
+);
 
 it("does not wake the owner's session when a plain refusal alert has no transport", async () => {
   const wake = vi.fn(async () => ({ ok: true as const }));

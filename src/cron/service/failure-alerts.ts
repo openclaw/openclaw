@@ -11,6 +11,7 @@ import type { FailoverReason } from "../../agents/failover/signal.js";
 import { AUTH_INVALID_TOKEN_USER_TEXT } from "../../agents/failover/user-copy.js";
 import { buildProviderLoginRecovery } from "../../auto-reply/provider-login-recovery.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import { deliveryRoutesShareConversation } from "../../channels/conversation-resolution.js";
 import { findChatChannelLabel } from "../../channels/ids.js";
 import { normalizeAnyChannelId } from "../../channels/registry-normalize.js";
 import { MAX_AUTOMATION_CHECKS } from "../../config/cron-limits.js";
@@ -242,12 +243,12 @@ export function resolveFailureAlert(
         primaryAnnounceRoute.to !== undefined &&
         normalizeFailureAlertRecipient(channel, to) ===
           normalizeFailureAlertRecipient(channel, primaryAnnounceRoute.to)));
-  const accountId =
-    normalizeOptionalString(route?.accountId) ??
-    (primaryRecipientMatches ? primaryAnnounceRoute?.accountId : undefined);
+  const configuredAccountId = normalizeOptionalString(route?.accountId);
+  const primaryAccountMatches =
+    configuredAccountId === undefined || configuredAccountId === primaryAnnounceRoute?.accountId;
   const primaryThreadFallbackMatches =
     primaryRecipientMatches &&
-    accountId === primaryAnnounceRoute?.accountId &&
+    primaryAccountMatches &&
     (alternateRoute === null ||
       !job.delivery?.failureDestination ||
       primaryAnnounceRoute?.threadId == null ||
@@ -258,10 +259,25 @@ export function resolveFailureAlert(
         (primaryThreadFallbackMatches ? primaryAnnounceRoute?.threadId : undefined))
       : undefined;
   const primaryRouteMatches =
-    primaryRecipientMatches &&
-    accountId === primaryAnnounceRoute?.accountId &&
-    normalizeOptionalStringifiedId(threadId) ===
-      normalizeOptionalStringifiedId(primaryAnnounceRoute?.threadId);
+    primaryAccountMatches &&
+    ((primaryRecipientMatches &&
+      normalizeOptionalStringifiedId(threadId) ===
+        normalizeOptionalStringifiedId(primaryAnnounceRoute?.threadId)) ||
+      (routeUsesPrimaryChannel &&
+        to !== undefined &&
+        primaryAnnounceRoute?.to !== undefined &&
+        deliveryRoutesShareConversation({
+          channel,
+          left: { to, threadId, transport: true },
+          right: {
+            to: primaryAnnounceRoute.to,
+            threadId: primaryAnnounceRoute.threadId,
+            transport: true,
+          },
+        }) === true));
+  const accountId =
+    configuredAccountId ??
+    (primaryRecipientMatches || primaryRouteMatches ? primaryAnnounceRoute?.accountId : undefined);
   const inheritsPrimaryTarget = primaryRouteMatches && !hasAlertRouteSelector;
 
   return {
