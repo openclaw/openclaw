@@ -153,7 +153,7 @@ def measure(mode, sample, phase):
             expected_dependencies = observed
         if observed != expected_dependencies:
             raise RuntimeError(f"{mode} {phase} {sample}: captured dependency sets changed")
-    elif any(status != "pending" for _, cases in identities for _, status in cases):
+    elif any(status != "skipped" for _, cases in identities for _, status in cases):
         raise RuntimeError(f"{mode} {phase} {sample}: seed executed test bodies")
     after = {p for p in cache.rglob("*") if p.is_file() and len(p.name) == 40}
     row = dict(mode=mode, sample=sample, phase=phase, elapsed=elapsed, cpu=user+system,
