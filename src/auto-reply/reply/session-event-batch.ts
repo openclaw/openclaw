@@ -34,6 +34,7 @@ type HeldOccurrence = ReturnType<typeof claimSessionEventOccurrenceInput> & {
   };
   queueKey: string;
   retired: boolean;
+  individual: boolean;
   releaseAuthority?: () => void;
   settled: Deferred<SessionEventOutcome>;
   accepted: Deferred<Awaited<SessionEventReceipt["accepted"]>>;
@@ -64,6 +65,7 @@ export function takeSessionEventBatchRetry(agentId: string, sessionKey: string) 
 export function enqueueBatchedSessionEventForHost(
   text: string,
   options: SessionEventOptions,
+  mode: "shared" | "individual" = "shared",
 ): SessionEventReceipt {
   const target = options.expectedTarget;
   if (!target || options.occurrences || isCronRunSessionKey(options.sessionKey)) {
@@ -88,6 +90,7 @@ export function enqueueBatchedSessionEventForHost(
     options: { ...options, expectedTarget: target },
     queueKey: resolveSystemEventQueueKey(sessionKey, agentId),
     retired: false,
+    individual: mode === "individual",
     settled: createDeferredCore(),
     accepted: createDeferredCore(),
   };
@@ -149,6 +152,9 @@ function track(key: string, held: HeldOccurrence[], receipt: SessionEventReceipt
 }
 
 function sameBatch(first: HeldOccurrence, member: HeldOccurrence): boolean {
+  if (first.individual || member.individual) {
+    return false;
+  }
   const owners = new Set(readExecRequestOwners(first.options));
   const memberOwners = readExecRequestOwners(member.options) ?? [];
   return (

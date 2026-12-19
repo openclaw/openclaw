@@ -32,6 +32,32 @@ private func chatTextMessage(
     return AnyCodable(message)
 }
 
+private func userText(_ text: String, at timestamp: Double, idempotencyKey: String? = nil) -> AnyCodable {
+    chatTextMessage(role: "user", text: text, timestamp: timestamp, idempotencyKey: idempotencyKey)
+}
+
+private func assistantText(
+    _ text: String,
+    at timestamp: Double,
+    contentId: String? = nil,
+    idempotencyKey: String? = nil) -> AnyCodable
+{
+    chatTextMessage(
+        role: "assistant",
+        text: text,
+        timestamp: timestamp,
+        contentId: contentId,
+        idempotencyKey: idempotencyKey)
+}
+
+private func textHistory(_ messages: AnyCodable...) -> OpenClawChatHistoryPayload {
+    historyPayload(messages: messages)
+}
+
+private func textHistory(sessionId: String?, _ messages: AnyCodable...) -> OpenClawChatHistoryPayload {
+    historyPayload(sessionId: sessionId, messages: messages)
+}
+
 private func chatErrorMessage(role: String, errorMessage: String, timestamp: Double) -> AnyCodable {
     AnyCodable([
         "role": role,
@@ -127,6 +153,21 @@ private func sessionMessageEvent(
         message: cacheMessage(role: role, text: text, timestamp: timestamp, idempotencyKey: idempotencyKey),
         messageId: messageId,
         messageSeq: messageSeq))
+}
+
+private func deltaChatEvent(
+    runId: String,
+    sessionKey: String,
+    agentId: String? = nil,
+    message: AnyCodable) -> OpenClawChatTransportEvent
+{
+    .chat(OpenClawChatEventPayload(
+        runId: runId,
+        sessionKey: sessionKey,
+        agentId: agentId,
+        state: "delta",
+        message: message,
+        errorMessage: nil))
 }
 
 private func finalChatEvent(
@@ -3712,13 +3753,9 @@ struct ChatViewModelTests {
     @Test @MainActor func `bootstrap adopts active history run and consumes live events`() async throws {
         let completion = AsyncCounter()
         let activeHistory = historyPayload(
-            messages: [chatTextMessage(role: "user", text: "keep working", timestamp: 1)],
+            messages: [userText("keep working", at: 1)],
             inFlightRun: OpenClawChatInFlightRun(runId: "run-active", text: "partial reply"))
-        let completedHistory = historyPayload(
-            messages: [
-                chatTextMessage(role: "user", text: "keep working", timestamp: 1),
-                chatTextMessage(role: "assistant", text: "finished reply", timestamp: 2),
-            ])
+        let completedHistory = textHistory(userText("keep working", at: 1), assistantText("finished reply", at: 2))
         let (transport, vm) = await makeViewModel(
             historyResponses: [activeHistory],
             historyResponseHook: { _, _, _ in
@@ -3760,10 +3797,10 @@ struct ChatViewModelTests {
             transport: TestChatTransport(historyResponses: []))
         defer { viewModel.detachTransport() }
         for text in ["before rewrite", ""] {
-            viewModel.handleTransportEvent(.chat(OpenClawChatEventPayload(
-                runId: "run-rewrite", sessionKey: "main", state: "delta",
-                message: chatTextMessage(role: "assistant", text: text, timestamp: 1),
-                errorMessage: nil)))
+            viewModel.handleTransportEvent(deltaChatEvent(
+                runId: "run-rewrite",
+                sessionKey: "main",
+                message: assistantText(text, at: 1)))
             #expect(viewModel.streamingAssistantText == (text.isEmpty ? nil : text))
         }
         #expect(viewModel.pendingRunCount == 1)
@@ -3798,16 +3835,8 @@ struct ChatViewModelTests {
     @Test @MainActor func `active history retains repeated optimistic user when new row is absent`() async throws {
         let sendGate = SessionSubscribeGate()
         let now = Date().timeIntervalSince1970 * 1000
-        let olderUser = chatTextMessage(
-            role: "user",
-            text: "repeat request",
-            timestamp: now - 10000,
-            idempotencyKey: "older:prompt")
-        let olderAssistant = chatTextMessage(
-            role: "assistant",
-            text: "older reply",
-            timestamp: now - 9000,
-            idempotencyKey: "older:assistant")
+        let olderUser = userText("repeat request", at: now - 10000, idempotencyKey: "older:prompt")
+        let olderAssistant = assistantText("older reply", at: now - 9000, idempotencyKey: "older:assistant")
         let existingHistory = historyPayload(messages: [olderUser, olderAssistant])
         let (_, vm) = await makeViewModel(
             historyResponses: [existingHistory],
@@ -3855,8 +3884,8 @@ struct ChatViewModelTests {
         let idleHistory = historyPayload()
         let activeHistory = historyPayload(
             messages: [
-                chatTextMessage(role: "user", text: "use a tool", timestamp: 1),
-                chatTextMessage(role: "assistant", text: "intermediate output", timestamp: 2),
+                userText("use a tool", at: 1),
+                assistantText("intermediate output", at: 2),
             ],
             inFlightRun: OpenClawChatInFlightRun(runId: "run-tool", text: "still working"))
         let (_, vm) = await makeViewModel(historyResponses: [idleHistory, activeHistory])
@@ -3872,7 +3901,7 @@ struct ChatViewModelTests {
         let now = Date().timeIntervalSince1970 * 1000
         let historyCalls = AsyncCounter()
         let userOnlyHistory = historyPayload(
-            messages: [chatTextMessage(role: "user", text: "quiet task", timestamp: now)],
+            messages: [userText("quiet task", at: now)],
             hasActiveRun: true)
         let (transport, vm) = await makeViewModel(
             historyResponses: [historyPayload(), userOnlyHistory, userOnlyHistory, userOnlyHistory],
@@ -3912,7 +3941,7 @@ struct ChatViewModelTests {
         let now = Date().timeIntervalSince1970 * 1000
         let historyCalls = AsyncCounter()
         let userOnlyHistory = historyPayload(
-            messages: [chatTextMessage(role: "user", text: "quiet task", timestamp: now)],
+            messages: [userText("quiet task", at: now)],
             hasActiveRun: true)
         let (_, vm) = await makeViewModel(
             historyResponses: [userOnlyHistory, userOnlyHistory],
@@ -3938,7 +3967,7 @@ struct ChatViewModelTests {
         let now = Date().timeIntervalSince1970 * 1000
         let historyCalls = AsyncCounter()
         let userOnlyHistory = historyPayload(
-            messages: [chatTextMessage(role: "user", text: "quiet task", timestamp: now)],
+            messages: [userText("quiet task", at: now)],
             hasActiveRun: true)
         let (_, vm) = await makeViewModel(
             historyResponses: [userOnlyHistory, userOnlyHistory, historyPayload(sessionKey: "other")],
@@ -3959,12 +3988,12 @@ struct ChatViewModelTests {
 
     @Test @MainActor func `foreground clears completed run without assistant output`() async throws {
         let activeHistory = historyPayload(
-            messages: [chatTextMessage(role: "user", text: "quiet task", timestamp: 1)],
+            messages: [userText("quiet task", at: 1)],
             inFlightRun: OpenClawChatInFlightRun(
                 runId: "run-quiet",
                 text: ""))
         let completedHistory = historyPayload(
-            messages: [chatTextMessage(role: "user", text: "quiet task", timestamp: 1)],
+            messages: [userText("quiet task", at: 1)],
             hasActiveRun: false)
         let (_, vm) = await makeViewModel(historyResponses: [activeHistory, completedHistory])
 
@@ -3978,8 +4007,8 @@ struct ChatViewModelTests {
     @Test @MainActor func `foreground active session with answered chat does not show activity indicator`() async throws {
         let answeredHistory = historyPayload(
             messages: [
-                chatTextMessage(role: "user", text: "done", timestamp: 1),
-                chatTextMessage(role: "assistant", text: "finished", timestamp: 2),
+                userText("done", at: 1),
+                assistantText("finished", at: 2),
             ],
             hasActiveRun: true)
         let (_, vm) = await makeViewModel(historyResponses: [historyPayload(), answeredHistory])
@@ -4020,7 +4049,7 @@ struct ChatViewModelTests {
 
     @Test @MainActor func `post-send history keeps active run with intermediate assistant output`() async throws {
         let activeHistory = historyPayload(
-            messages: [chatTextMessage(role: "assistant", text: "intermediate", timestamp: 2)],
+            messages: [assistantText("intermediate", at: 2)],
             inFlightRun: OpenClawChatInFlightRun(runId: "run-active", text: "working"))
         let (_, vm) = await makeViewModel(
             historyResponses: [historyPayload(), activeHistory],
@@ -4062,13 +4091,7 @@ struct ChatViewModelTests {
         #expect(await MainActor.run { vm.pendingRunCount == 1 })
 
         transport.emit(
-            .chat(
-                OpenClawChatEventPayload(
-                    runId: "other-run",
-                    sessionKey: "main",
-                    state: "delta",
-                    message: chatTextMessage(role: "assistant", text: "other output", timestamp: 2),
-                    errorMessage: nil)))
+            deltaChatEvent(runId: "other-run", sessionKey: "main", message: assistantText("other output", at: 2)))
         try await Task.sleep(for: .milliseconds(50))
         #expect(await MainActor.run { vm.streamingAssistantText == nil })
 
@@ -4081,9 +4104,9 @@ struct ChatViewModelTests {
         let historyCalls = AsyncCounter()
         let staleHistory = historyPayload(
             messages: [
-                chatTextMessage(role: "user", text: "older", timestamp: 1),
-                chatTextMessage(role: "assistant", text: "same reply", timestamp: 2),
-                chatTextMessage(role: "user", text: "current", timestamp: 3),
+                userText("older", at: 1),
+                assistantText("same reply", at: 2),
+                userText("current", at: 3),
             ],
             inFlightRun: OpenClawChatInFlightRun(runId: "run-stale", text: "stale partial"))
         let (_, vm) = await makeViewModel(
@@ -4097,16 +4120,7 @@ struct ChatViewModelTests {
         await historyCalls.wait { $0 >= 1 }
         #expect(await historyCalls.current() == 1)
         await vm.handleTransportEvent(
-            .chat(
-                OpenClawChatEventPayload(
-                    runId: "run-live",
-                    sessionKey: "main",
-                    state: "delta",
-                    message: chatTextMessage(
-                        role: "assistant",
-                        text: "live partial",
-                        timestamp: 1),
-                    errorMessage: nil)))?.value
+            deltaChatEvent(runId: "run-live", sessionKey: "main", message: assistantText("live partial", at: 1)))?.value
 
         #expect(vm.pendingRunCount == 1 && vm.streamingAssistantText == "live partial")
         // Isolate the bootstrap/event flow from periodic fallback history refreshes.
@@ -4122,7 +4136,7 @@ struct ChatViewModelTests {
         await vm.handleTransportEvent(
             finalChatEvent(
                 runId: "run-live",
-                message: chatTextMessage(role: "assistant", text: "same reply", timestamp: 4)))?.value
+                message: assistantText("same reply", at: 4)))?.value
         #expect(vm.messages.count { $0.content.first?.text == "same reply" } == 2)
     }
 
@@ -4204,25 +4218,19 @@ struct ChatViewModelTests {
         try await loadAndWaitBootstrap(vm: vm)
 
         await vm.handleTransportEvent(
-            .chat(
-                OpenClawChatEventPayload(
-                    runId: "run-other",
-                    sessionKey: "global",
-                    agentId: "main",
-                    state: "delta",
-                    message: chatTextMessage(role: "assistant", text: "wrong agent", timestamp: 1),
-                    errorMessage: nil)))?.value
+            deltaChatEvent(
+                runId: "run-other",
+                sessionKey: "global",
+                agentId: "main",
+                message: assistantText("wrong agent", at: 1)))?.value
         #expect(await MainActor.run { vm.pendingRunCount } == 0)
 
         await vm.handleTransportEvent(
-            .chat(
-                OpenClawChatEventPayload(
-                    runId: "run-work",
-                    sessionKey: "global",
-                    agentId: "work",
-                    state: "delta",
-                    message: chatTextMessage(role: "assistant", text: "selected agent", timestamp: 2),
-                    errorMessage: nil)))?.value
+            deltaChatEvent(
+                runId: "run-work",
+                sessionKey: "global",
+                agentId: "work",
+                message: assistantText("selected agent", at: 2)))?.value
         #expect(vm.pendingRunCount == 1 && vm.streamingAssistantText == "selected agent")
 
         let (_, lateVM) = await makeViewModel(
@@ -4230,25 +4238,19 @@ struct ChatViewModelTests {
             historyResponses: [historyPayload(sessionKey: "global")])
         try await loadAndWaitBootstrap(vm: lateVM)
         await lateVM.handleTransportEvent(
-            .chat(
-                OpenClawChatEventPayload(
-                    runId: "run-late",
-                    sessionKey: "global",
-                    agentId: "work",
-                    state: "delta",
-                    message: chatTextMessage(role: "assistant", text: "late identity", timestamp: 3),
-                    errorMessage: nil)))?.value
+            deltaChatEvent(
+                runId: "run-late",
+                sessionKey: "global",
+                agentId: "work",
+                message: assistantText("late identity", at: 3)))?.value
         #expect(await MainActor.run { lateVM.pendingRunCount == 0 })
         await MainActor.run { lateVM.syncActiveAgentId("work") }
         await lateVM.handleTransportEvent(
-            .chat(
-                OpenClawChatEventPayload(
-                    runId: "run-late",
-                    sessionKey: "global",
-                    agentId: "work",
-                    state: "delta",
-                    message: chatTextMessage(role: "assistant", text: "late identity", timestamp: 3),
-                    errorMessage: nil)))?.value
+            deltaChatEvent(
+                runId: "run-late",
+                sessionKey: "global",
+                agentId: "work",
+                message: assistantText("late identity", at: 3)))?.value
         #expect(lateVM.pendingRunCount == 1)
     }
 
@@ -4320,14 +4322,11 @@ struct ChatViewModelTests {
         try await loadAndWaitBootstrap(vm: vm)
 
         await vm.handleTransportEvent(
-            .chat(
-                OpenClawChatEventPayload(
-                    runId: "run-main",
-                    sessionKey: "global",
-                    agentId: "main",
-                    state: "delta",
-                    message: chatTextMessage(role: "assistant", text: "old partial", timestamp: 1),
-                    errorMessage: nil)))?.value
+            deltaChatEvent(
+                runId: "run-main",
+                sessionKey: "global",
+                agentId: "main",
+                message: assistantText("old partial", at: 1)))?.value
         #expect(vm.pendingRunCount == 1 && vm.streamingAssistantText == "old partial")
 
         await MainActor.run { vm.syncActiveAgentId("work") }
@@ -4356,12 +4355,8 @@ struct ChatViewModelTests {
 
     @Test @MainActor func `alias routing contract change restarts bootstrap`() async throws {
         let historyCalls = AsyncCounter()
-        let oldHistory = historyPayload(messages: [
-            chatTextMessage(role: "assistant", text: "old route", timestamp: 1),
-        ])
-        let newHistory = historyPayload(messages: [
-            chatTextMessage(role: "assistant", text: "new route", timestamp: 2),
-        ])
+        let oldHistory = textHistory(assistantText("old route", at: 1))
+        let newHistory = textHistory(assistantText("new route", at: 2))
         let (_, vm) = await makeViewModel(
             activeAgentId: "main",
             historyResponses: [oldHistory, newHistory],
@@ -4384,10 +4379,10 @@ struct ChatViewModelTests {
         let historyCalls = AsyncCounter()
         let oldHistory = historyPayload(
             sessionKey: "agent:ops:work",
-            messages: [chatTextMessage(role: "assistant", text: "old scope", timestamp: 1)])
+            messages: [assistantText("old scope", at: 1)])
         let newHistory = historyPayload(
             sessionKey: "agent:ops:work",
-            messages: [chatTextMessage(role: "assistant", text: "new scope", timestamp: 2)])
+            messages: [assistantText("new scope", at: 2)])
         let (_, vm) = await makeViewModel(
             sessionKey: "agent:ops:work",
             activeAgentId: "ops",
@@ -4411,10 +4406,10 @@ struct ChatViewModelTests {
         let historyCalls = AsyncCounter()
         let firstHistory = historyPayload(
             sessionKey: "Matrix:!Room:example.org",
-            messages: [chatTextMessage(role: "assistant", text: "old agent", timestamp: 1)])
+            messages: [assistantText("old agent", at: 1)])
         let replacementHistory = historyPayload(
             sessionKey: "Matrix:!Room:example.org",
-            messages: [chatTextMessage(role: "assistant", text: "new agent", timestamp: 2)])
+            messages: [assistantText("new agent", at: 2)])
         let (_, vm) = await makeViewModel(
             sessionKey: "Matrix:!Room:example.org",
             historyResponses: [firstHistory, replacementHistory],
@@ -4547,13 +4542,9 @@ struct ChatViewModelTests {
         let staleGate = SessionSubscribeGate()
         let historyCalls = AsyncCounter()
         let activeHistory = historyPayload(
-            messages: [chatTextMessage(role: "user", text: "keep going", timestamp: 1)],
+            messages: [userText("keep going", at: 1)],
             inFlightRun: OpenClawChatInFlightRun(runId: "run-active", text: "initial"))
-        let staleCompletedHistory = historyPayload(
-            messages: [
-                chatTextMessage(role: "user", text: "keep going", timestamp: 1),
-                chatTextMessage(role: "assistant", text: "stale completion", timestamp: 2),
-            ])
+        let staleCompletedHistory = textHistory(userText("keep going", at: 1), assistantText("stale completion", at: 2))
         let (transport, vm) = await makeViewModel(
             historyResponses: [activeHistory],
             requestHistoryHook: { _ in _ = await historyCalls.increment() },
@@ -4591,8 +4582,7 @@ struct ChatViewModelTests {
         let staleCompletions = AsyncCounter()
         let activeHistory = historyPayload(
             inFlightRun: OpenClawChatInFlightRun(runId: "run-active", text: "working"))
-        let completedHistory = historyPayload(
-            messages: [chatTextMessage(role: "assistant", text: "done", timestamp: 2)])
+        let completedHistory = textHistory(assistantText("done", at: 2))
         let (_, vm) = await makeViewModel(
             historyResponses: [activeHistory],
             requestHistoryHook: { _ in _ = await historyCalls.increment() },
@@ -4630,9 +4620,9 @@ struct ChatViewModelTests {
         let staleCompletions = AsyncCounter()
         let activeHistory = historyPayload(
             messages: [
-                chatTextMessage(role: "user", text: "older turn", timestamp: 0),
-                chatTextMessage(role: "assistant", text: "live final", timestamp: 0.5),
-                chatTextMessage(role: "user", text: "finish this", timestamp: 1),
+                userText("older turn", at: 0),
+                assistantText("live final", at: 0.5),
+                userText("finish this", at: 1),
             ],
             inFlightRun: OpenClawChatInFlightRun(runId: "run-active", text: "working"))
         let (_, vm) = await makeViewModel(
@@ -4644,9 +4634,9 @@ struct ChatViewModelTests {
                     _ = await staleCompletions.increment()
                     return historyPayload(
                         messages: [
-                            chatTextMessage(role: "user", text: "older turn", timestamp: 0),
-                            chatTextMessage(role: "assistant", text: "live final", timestamp: 0.5),
-                            chatTextMessage(role: "user", text: "finish this", timestamp: 1),
+                            userText("older turn", at: 0),
+                            assistantText("live final", at: 0.5),
+                            userText("finish this", at: 1),
                         ],
                         inFlightRun: OpenClawChatInFlightRun(runId: "run-active", text: "stale"))
                 }
@@ -4672,7 +4662,7 @@ struct ChatViewModelTests {
         let terminalRefresh = vm.handleTransportEvent(
             finalChatEvent(
                 runId: "run-active",
-                message: chatTextMessage(role: "assistant", text: "live final", timestamp: 2)))
+                message: assistantText("live final", at: 2)))
         #expect(vm.messages.count { $0.content.first?.text == "live final" } == 2)
 
         // History reads share one transaction, so the terminal refresh queues behind the
@@ -4758,19 +4748,9 @@ struct ChatViewModelTests {
     }
 
     @Test func `keeps distinct idempotent user turns with identical timestamps and content`() async throws {
-        let history = historyPayload(
-            messages: [
-                chatTextMessage(
-                    role: "user",
-                    text: "same words",
-                    timestamp: 1,
-                    idempotencyKey: "client-a:user"),
-                chatTextMessage(
-                    role: "user",
-                    text: "same words",
-                    timestamp: 1,
-                    idempotencyKey: "client-b:user"),
-            ])
+        let history = textHistory(
+            userText("same words", at: 1, idempotencyKey: "client-a:user"),
+            userText("same words", at: 1, idempotencyKey: "client-b:user"))
         let (_, vm) = await makeViewModel(historyResponses: [history])
 
         try await loadAndWaitBootstrap(vm: vm)
@@ -4779,9 +4759,7 @@ struct ChatViewModelTests {
     }
 
     @Test func `timeline revision advances when visible history changes`() async throws {
-        let history = historyPayload(
-            sessionId: "revision-session",
-            messages: [chatTextMessage(role: "user", text: "hello", timestamp: 1)])
+        let history = textHistory(sessionId: "revision-session", userText("hello", at: 1))
         let (_, vm) = await makeViewModel(historyResponses: [history])
         let before = await MainActor.run { vm.timelineRevision }
 
@@ -4792,7 +4770,7 @@ struct ChatViewModelTests {
     }
 
     @Test @MainActor func `timeline revision ignores identical history refresh`() async throws {
-        let message = chatTextMessage(role: "user", text: "hello", timestamp: 1)
+        let message = userText("hello", at: 1)
         let firstHistory = historyPayload(sessionId: "revision-session-1", messages: [message])
         let secondHistory = historyPayload(sessionId: "revision-session-2", messages: [message])
         let (_, vm) = await makeViewModel(historyResponses: [firstHistory, secondHistory])
@@ -4880,14 +4858,9 @@ struct ChatViewModelTests {
     @Test func `streams assistant and clears on final`() async throws {
         let sessionId = "sess-main"
         let history1 = historyPayload(sessionId: sessionId)
-        let history2 = historyPayload(
+        let history2 = textHistory(
             sessionId: sessionId,
-            messages: [
-                chatTextMessage(
-                    role: "assistant",
-                    text: "final answer",
-                    timestamp: Date().timeIntervalSince1970 * 1000),
-            ])
+            assistantText("final answer", at: Date().timeIntervalSince1970 * 1000))
 
         let (transport, vm) = await makeViewModel(
             historyResponses: [history1, history2],
@@ -5175,10 +5148,7 @@ struct ChatViewModelTests {
         let finalRefresh = await vm.handleTransportEvent(
             finalChatEvent(
                 runId: runId,
-                message: chatTextMessage(
-                    role: "assistant",
-                    text: "reply from final event",
-                    timestamp: Date().timeIntervalSince1970 * 1000)))
+                message: assistantText("reply from final event", at: Date().timeIntervalSince1970 * 1000)))
 
         await finalRefresh?.value
         #expect(await MainActor.run {
@@ -5204,10 +5174,7 @@ struct ChatViewModelTests {
             runId: runId,
             sessionKey: "main",
             state: "final",
-            message: chatTextMessage(
-                role: "assistant",
-                text: "one reply",
-                timestamp: Date().timeIntervalSince1970 * 1000),
+            message: assistantText("one reply", at: Date().timeIntervalSince1970 * 1000),
             errorMessage: nil)
 
         transport.emit(.chat(final))
@@ -5233,28 +5200,14 @@ struct ChatViewModelTests {
                     return historyPayload(
                         sessionId: sessionId,
                         messages: [
-                            chatTextMessage(
-                                role: "user",
-                                text: "provider-bound request",
-                                timestamp: now + 1,
-                                idempotencyKey: "\(runId):user"),
+                            userText("provider-bound request", at: now + 1, idempotencyKey: "\(runId):user"),
                         ],
                         inFlightRun: OpenClawChatInFlightRun(runId: runId, text: "working"))
                 }
-                return historyPayload(
+                return textHistory(
                     sessionId: sessionId,
-                    messages: [
-                        chatTextMessage(
-                            role: "user",
-                            text: "provider-bound request",
-                            timestamp: now + 1,
-                            idempotencyKey: "\(runId):user"),
-                        chatTextMessage(
-                            role: "assistant",
-                            text: "provider-bound reply",
-                            timestamp: now + 2,
-                            idempotencyKey: "provider-session:assistant"),
-                    ])
+                    userText("provider-bound request", at: now + 1, idempotencyKey: "\(runId):user"),
+                    assistantText("provider-bound reply", at: now + 2, idempotencyKey: "provider-session:assistant"))
             },
             sendMessageStatus: "pending")
         try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
@@ -5265,10 +5218,7 @@ struct ChatViewModelTests {
         let finalRefresh = await vm.handleTransportEvent(
             finalChatEvent(
                 runId: runId,
-                message: chatTextMessage(
-                    role: "assistant",
-                    text: "provider-bound reply",
-                    timestamp: now)))
+                message: assistantText("provider-bound reply", at: now)))
 
         await finalRefresh?.value
         #expect(await MainActor.run {
@@ -5283,20 +5233,10 @@ struct ChatViewModelTests {
     @Test func `incomplete history cannot adopt older identical reply as provisional final`() async throws {
         let sessionId = "sess-main"
         let now = Date().timeIntervalSince1970 * 1000
-        let olderHistory = historyPayload(
+        let olderHistory = textHistory(
             sessionId: sessionId,
-            messages: [
-                chatTextMessage(
-                    role: "user",
-                    text: "older request",
-                    timestamp: now - 2000,
-                    idempotencyKey: "older:user"),
-                chatTextMessage(
-                    role: "assistant",
-                    text: "same reply",
-                    timestamp: now - 1000,
-                    idempotencyKey: "older:assistant"),
-            ])
+            userText("older request", at: now - 2000, idempotencyKey: "older:user"),
+            assistantText("same reply", at: now - 1000, idempotencyKey: "older:assistant"))
         let (transport, vm) = await makeViewModel(
             historyResponses: [olderHistory],
             historyResponseHook: { _, index, _ in index > 0 ? olderHistory : nil },
@@ -5309,10 +5249,7 @@ struct ChatViewModelTests {
         let finalRefresh = await vm.handleTransportEvent(
             finalChatEvent(
                 runId: runId,
-                message: chatTextMessage(
-                    role: "assistant",
-                    text: "same reply",
-                    timestamp: now)))
+                message: assistantText("same reply", at: now)))
 
         await finalRefresh?.value
         #expect(await MainActor.run {
@@ -5348,10 +5285,9 @@ struct ChatViewModelTests {
         let refresh = await vm.handleTransportEvent(
             finalChatEvent(
                 runId: runId,
-                message: chatTextMessage(
-                    role: "assistant",
-                    text: "held answer",
-                    timestamp: Date().timeIntervalSince1970 * 1000 + 1,
+                message: assistantText(
+                    "held answer",
+                    at: Date().timeIntervalSince1970 * 1000 + 1,
                     contentId: "held-final-content")))
         #expect(await MainActor.run { vm.messages.compactMap { $0.content.first?.text } } == [
             "held question", "held answer",
@@ -5359,7 +5295,7 @@ struct ChatViewModelTests {
 
         // The snapshot predates the question and the answer; it may still hold older turns, which come first.
         let older = snapshotHasOlderHistory
-            ? [chatTextMessage(role: "user", text: "older question", timestamp: 1)]
+            ? [userText("older question", at: 1)]
             : []
         let decoded = await OpenClawChatViewModel.decodeMessages(older)
         let applied = await MainActor.run {
@@ -5404,11 +5340,7 @@ struct ChatViewModelTests {
         let finalRefresh = await vm.handleTransportEvent(
             finalChatEvent(
                 runId: runId,
-                message: chatTextMessage(
-                    role: "assistant",
-                    text: "dedupe me",
-                    timestamp: now + 1,
-                    contentId: "live-final-content")))
+                message: assistantText("dedupe me", at: now + 1, contentId: "live-final-content")))
 
         #expect(await MainActor.run {
             vm.messages.count(where: { msg in
@@ -5474,7 +5406,7 @@ struct ChatViewModelTests {
         let finalRefresh = await vm.handleTransportEvent(
             finalChatEvent(
                 runId: runId,
-                message: chatTextMessage(role: "assistant", text: "canonical first", timestamp: now + 1)))
+                message: assistantText("canonical first", at: now + 1)))
 
         try await Task.sleep(nanoseconds: 50_000_000)
         #expect(await MainActor.run {
@@ -5510,7 +5442,7 @@ struct ChatViewModelTests {
         let finalRefresh = await vm.handleTransportEvent(
             finalChatEvent(
                 runId: firstRunId,
-                message: chatTextMessage(role: "assistant", text: "OK", timestamp: now + 1)))
+                message: assistantText("OK", at: now + 1)))
 
         await finalRefresh?.value
         #expect(await MainActor.run {
@@ -5551,10 +5483,8 @@ struct ChatViewModelTests {
                 await historyGate.wait()
                 return historyPayload(
                     messages: [
-                        chatTextMessage(
-                            role: "user", text: "inspect workspace", timestamp: now,
-                            idempotencyKey: "\(runId):user"),
-                        chatTextMessage(role: "assistant", text: "Let me inspect it.", timestamp: now + 1),
+                        userText("inspect workspace", at: now, idempotencyKey: "\(runId):user"),
+                        assistantText("Let me inspect it.", at: now + 1),
                     ],
                     inFlightRun: OpenClawChatInFlightRun(runId: runId, text: "Let me inspect it."))
             },
@@ -5589,10 +5519,10 @@ struct ChatViewModelTests {
         let agent = OpenClawChatTransportEvent.agent(OpenClawAgentEventPayload(
             runId: runId, seq: 1, stream: "assistant", ts: 1,
             data: ["text": AnyCodable("Here is the result")]))
-        let delta = OpenClawChatTransportEvent.chat(OpenClawChatEventPayload(
-            runId: runId, sessionKey: "main", state: "delta",
-            message: chatTextMessage(role: "assistant", text: "Let me look first.Here is the result", timestamp: 1),
-            errorMessage: nil))
+        let delta = deltaChatEvent(
+            runId: runId,
+            sessionKey: "main",
+            message: assistantText("Let me look first.Here is the result", at: 1))
 
         if delivery == "agent-first" { vm.handleTransportEvent(agent) }
         vm.handleTransportEvent(delta)
@@ -5627,9 +5557,7 @@ struct ChatViewModelTests {
         #expect(await historyStarted.current() == 1)
         vm.detachTransport()
         vm.detachTransport()
-        let lateEvent = OpenClawChatTransportEvent.chat(OpenClawChatEventPayload(
-            runId: "retired-run", sessionKey: "main", state: "delta",
-            message: chatTextMessage(role: "assistant", text: "late", timestamp: 1), errorMessage: nil))
+        let lateEvent = deltaChatEvent(runId: "retired-run", sessionKey: "main", message: assistantText("late", at: 1))
         transport.emit(lateEvent)
         // Also cover an event already dequeued when the presentation retires.
         vm.handleTransportEvent(lateEvent)
@@ -5646,14 +5574,7 @@ struct ChatViewModelTests {
         let now = (Date().timeIntervalSince1970 * 1000) + 10000
         let history1 = historyPayload(sessionId: sessionId)
         let history2 = historyPayload(sessionId: sessionId, messages: [])
-        let history3 = historyPayload(
-            sessionId: sessionId,
-            messages: [
-                chatTextMessage(
-                    role: "assistant",
-                    text: "completed after wait",
-                    timestamp: now + 60000),
-            ])
+        let history3 = textHistory(sessionId: sessionId, assistantText("completed after wait", at: now + 60000))
         let (transport, vm) = await makeViewModel(
             historyResponses: [history1, history2, history3],
             sendMessageStatus: "pending",
@@ -5684,14 +5605,7 @@ struct ChatViewModelTests {
         let sessionId = "sess-main"
         let now = (Date().timeIntervalSince1970 * 1000) + 10000
         let empty = historyPayload(sessionId: sessionId)
-        let completed = historyPayload(
-            sessionId: sessionId,
-            messages: [
-                chatTextMessage(
-                    role: "assistant",
-                    text: "recovered after history failure",
-                    timestamp: now + 1),
-            ])
+        let completed = textHistory(sessionId: sessionId, assistantText("recovered after history failure", at: now + 1))
         let (transport, vm) = await makeViewModel(
             historyResponses: [empty, empty, empty, completed],
             requestHistoryHook: { _ in
@@ -5794,14 +5708,7 @@ struct ChatViewModelTests {
         let now = (Date().timeIntervalSince1970 * 1000) + 10000
         let history1 = historyPayload(sessionId: sessionId)
         let history2 = historyPayload(sessionId: sessionId, messages: [])
-        let history3 = historyPayload(
-            sessionId: sessionId,
-            messages: [
-                chatTextMessage(
-                    role: "assistant",
-                    text: "completed from lifecycle",
-                    timestamp: now + 60000),
-            ])
+        let history3 = textHistory(sessionId: sessionId, assistantText("completed from lifecycle", at: now + 60000))
         let (transport, vm) = await makeViewModel(
             historyResponses: [history1, history2, history3],
             sendMessageStatus: "pending")
@@ -5892,15 +5799,9 @@ struct ChatViewModelTests {
             historyResponses: [historyPayload(sessionId: sessionId)],
             historyResponseHook: { _, index, _ in
                 guard index == 1 else { return nil }
-                return historyPayload(
+                return textHistory(
                     sessionId: sessionId,
-                    messages: [
-                        chatTextMessage(
-                            role: "user",
-                            text: "same active request",
-                            timestamp: now + 5000,
-                            idempotencyKey: "\(remoteRunId):user"),
-                    ])
+                    userText("same active request", at: now + 5000, idempotencyKey: "\(remoteRunId):user"))
             },
             sendMessageHook: { _ in
                 await responseGate.wait()
@@ -5974,20 +5875,11 @@ struct ChatViewModelTests {
         let sessionId = "sess-main"
         let remoteRunId = "existing-active-run"
         let now = Date().timeIntervalSince1970 * 1000
-        let activeUser = chatTextMessage(
-            role: "user",
-            text: "same active request",
-            timestamp: now + 1,
-            idempotencyKey: "\(remoteRunId):user")
-        let activeReply = chatTextMessage(
-            role: "assistant",
-            text: "active reply",
-            timestamp: now + 2,
-            idempotencyKey: remoteRunId)
-        let newerUser = chatTextMessage(
-            role: "user",
-            text: "newer request from another client",
-            timestamp: now + 3,
+        let activeUser = userText("same active request", at: now + 1, idempotencyKey: "\(remoteRunId):user")
+        let activeReply = assistantText("active reply", at: now + 2, idempotencyKey: remoteRunId)
+        let newerUser = userText(
+            "newer request from another client",
+            at: now + 3,
             idempotencyKey: "other-client-run:user")
         let initialHistory = historyPayload(sessionId: sessionId, messages: [activeUser])
         let canonicalHistory = historyPayload(
@@ -6043,24 +5935,11 @@ struct ChatViewModelTests {
         let responseGate = SessionSubscribeGate()
         let finalRefreshGate = SessionSubscribeGate()
         let historyCount = AsyncCounter()
-        let history = historyPayload(
+        let history = textHistory(
             sessionId: sessionId,
-            messages: [
-                chatTextMessage(
-                    role: "user",
-                    text: "same active request",
-                    timestamp: now - 3000,
-                    idempotencyKey: "\(remoteRunId):user"),
-                chatTextMessage(
-                    role: "user",
-                    text: "newer request from another client",
-                    timestamp: now - 2000,
-                    idempotencyKey: "other-client-run:user"),
-                chatTextMessage(
-                    role: "assistant",
-                    text: "OK",
-                    timestamp: now - 1000),
-            ])
+            userText("same active request", at: now - 3000, idempotencyKey: "\(remoteRunId):user"),
+            userText("newer request from another client", at: now - 2000, idempotencyKey: "other-client-run:user"),
+            assistantText("OK", at: now - 1000))
         let (_, vm) = await makeViewModel(
             historyResponses: [history, history],
             requestHistoryHook: { _ in
@@ -6092,11 +5971,7 @@ struct ChatViewModelTests {
         let finalRefresh = vm.handleTransportEvent(
             finalChatEvent(
                 runId: remoteRunId,
-                message: chatTextMessage(
-                    role: "assistant",
-                    text: "OK",
-                    timestamp: now + 4,
-                    idempotencyKey: remoteRunId)))
+                message: assistantText("OK", at: now + 4, idempotencyKey: remoteRunId)))
 
         await finalRefreshGate.waitUntilBlocked()
         #expect(await MainActor.run {
@@ -6112,24 +5987,11 @@ struct ChatViewModelTests {
         let remoteRunId = "existing-active-run"
         let now = Date().timeIntervalSince1970 * 1000
         let responseGate = SessionSubscribeGate()
-        let history = historyPayload(
+        let history = textHistory(
             sessionId: sessionId,
-            messages: [
-                chatTextMessage(
-                    role: "user",
-                    text: "same active request",
-                    timestamp: now - 3000,
-                    idempotencyKey: "\(remoteRunId):user"),
-                chatTextMessage(
-                    role: "user",
-                    text: "steer the active run",
-                    timestamp: now - 2000),
-                chatTextMessage(
-                    role: "assistant",
-                    text: "steered reply",
-                    timestamp: now - 1000,
-                    idempotencyKey: remoteRunId),
-            ])
+            userText("same active request", at: now - 3000, idempotencyKey: "\(remoteRunId):user"),
+            userText("steer the active run", at: now - 2000),
+            assistantText("steered reply", at: now - 1000, idempotencyKey: remoteRunId))
         let (_, vm) = await makeViewModel(
             historyResponses: [history, history],
             sendMessageHook: { _ in
@@ -6154,11 +6016,7 @@ struct ChatViewModelTests {
         let finalRefresh = vm.handleTransportEvent(
             finalChatEvent(
                 runId: remoteRunId,
-                message: chatTextMessage(
-                    role: "assistant",
-                    text: "steered reply",
-                    timestamp: now + 1,
-                    idempotencyKey: remoteRunId)))
+                message: assistantText("steered reply", at: now + 1, idempotencyKey: remoteRunId)))
 
         await finalRefresh?.value
         #expect(await MainActor.run {
@@ -6175,15 +6033,9 @@ struct ChatViewModelTests {
         let now = Date().timeIntervalSince1970 * 1000
         let finalRefreshGate = SessionSubscribeGate()
         let historyCount = AsyncCounter()
-        let history = historyPayload(
+        let history = textHistory(
             sessionId: sessionId,
-            messages: [
-                chatTextMessage(
-                    role: "user",
-                    text: "same active request",
-                    timestamp: now - 1000,
-                    idempotencyKey: "\(remoteRunId):user"),
-            ])
+            userText("same active request", at: now - 1000, idempotencyKey: "\(remoteRunId):user"))
         let (transport, vm) = await makeViewModel(
             historyResponses: [history, history],
             requestHistoryHook: { _ in
@@ -6203,11 +6055,7 @@ struct ChatViewModelTests {
         transport.emit(
             finalChatEvent(
                 runId: remoteRunId,
-                message: chatTextMessage(
-                    role: "assistant",
-                    text: "steered reply",
-                    timestamp: now + 1,
-                    idempotencyKey: remoteRunId)))
+                message: assistantText("steered reply", at: now + 1, idempotencyKey: remoteRunId)))
         await waitForObservedState {
             vm.messages.contains { $0.role == "assistant" && $0.content.first?.text == "steered reply" }
         }
@@ -6268,15 +6116,9 @@ struct ChatViewModelTests {
         let now = Date().timeIntervalSince1970 * 1000
         let finalRefreshGate = SessionSubscribeGate()
         let historyCount = AsyncCounter()
-        let history = historyPayload(
+        let history = textHistory(
             sessionId: sessionId,
-            messages: [
-                chatTextMessage(
-                    role: "user",
-                    text: "same active request",
-                    timestamp: now - 1000,
-                    idempotencyKey: "\(remoteRunId):user"),
-            ])
+            userText("same active request", at: now - 1000, idempotencyKey: "\(remoteRunId):user"))
         let (transport, vm) = await makeViewModel(
             historyResponses: [history, history],
             requestHistoryHook: { _ in
@@ -6296,11 +6138,7 @@ struct ChatViewModelTests {
         transport.emit(
             finalChatEvent(
                 runId: remoteRunId,
-                message: chatTextMessage(
-                    role: "assistant",
-                    text: "same reply",
-                    timestamp: now + 1,
-                    idempotencyKey: remoteRunId)))
+                message: assistantText("same reply", at: now + 1, idempotencyKey: remoteRunId)))
         await waitForObservedState {
             vm.messages.contains { $0.role == "assistant" && $0.content.first?.text == "same reply" }
         }
@@ -6415,11 +6253,7 @@ struct ChatViewModelTests {
         transport.emit(
             finalChatEvent(
                 runId: remoteRunId,
-                message: chatTextMessage(
-                    role: "assistant",
-                    text: "active reply",
-                    timestamp: now + 4,
-                    idempotencyKey: remoteRunId)))
+                message: assistantText("active reply", at: now + 4, idempotencyKey: remoteRunId)))
 
         await waitForObservedState {
             vm.pendingRunCount == 0 &&
@@ -6441,24 +6275,11 @@ struct ChatViewModelTests {
         let responseGate = AsyncGate()
         let historyGate = AsyncGate()
         let emptyHistory = historyPayload(sessionId: sessionId)
-        let canonicalHistory = historyPayload(
+        let canonicalHistory = textHistory(
             sessionId: sessionId,
-            messages: [
-                chatTextMessage(
-                    role: "user",
-                    text: "same active request",
-                    timestamp: now,
-                    idempotencyKey: "\(remoteRunId):user"),
-                chatTextMessage(
-                    role: "assistant",
-                    text: "early final reply",
-                    timestamp: now + 2,
-                    idempotencyKey: remoteRunId),
-                chatTextMessage(
-                    role: "user",
-                    text: "newer channel request",
-                    timestamp: now + 3),
-            ])
+            userText("same active request", at: now, idempotencyKey: "\(remoteRunId):user"),
+            assistantText("early final reply", at: now + 2, idempotencyKey: remoteRunId),
+            userText("newer channel request", at: now + 3))
         let (transport, vm) = await makeViewModel(
             historyResponses: [emptyHistory, canonicalHistory],
             historyResponseHook: { _, index, _ in
@@ -6476,11 +6297,7 @@ struct ChatViewModelTests {
         transport.emit(
             finalChatEvent(
                 runId: remoteRunId,
-                message: chatTextMessage(
-                    role: "assistant",
-                    text: "early final reply",
-                    timestamp: now + 1,
-                    idempotencyKey: remoteRunId)))
+                message: assistantText("early final reply", at: now + 1, idempotencyKey: remoteRunId)))
         await waitForObservedState {
             vm.messages.contains {
                 $0.role == "assistant" && $0.content.first?.text == "early final reply"
@@ -6577,14 +6394,7 @@ struct ChatViewModelTests {
         let sessionId = "sess-main"
         let now = Date().timeIntervalSince1970 * 1000
         let history1 = historyPayload(sessionId: sessionId)
-        let history2 = historyPayload(
-            sessionId: sessionId,
-            messages: [
-                chatTextMessage(
-                    role: "assistant",
-                    text: "final answer",
-                    timestamp: now + 1),
-            ])
+        let history2 = textHistory(sessionId: sessionId, assistantText("final answer", at: now + 1))
 
         let (transport, vm) = await makeViewModel(
             historyResponses: [history1, history2],
@@ -6631,14 +6441,7 @@ struct ChatViewModelTests {
         let now = Date().timeIntervalSince1970 * 1000
         let refreshGate = AsyncGate()
         let historyCallCount = AsyncCounter()
-        let history1 = historyPayload(
-            sessionId: sessionId,
-            messages: [
-                chatTextMessage(
-                    role: "assistant",
-                    text: "earlier answer",
-                    timestamp: now + 1000),
-            ])
+        let history1 = textHistory(sessionId: sessionId, assistantText("earlier answer", at: now + 1000))
         let (_, vm) = await makeViewModel(
             historyResponses: [history1],
             requestHistoryHook: { _ in
@@ -6648,23 +6451,11 @@ struct ChatViewModelTests {
             },
             historyResponseHook: { _, index, sentRunIds in
                 guard index == 1, let runId = sentRunIds.last else { return nil }
-                return historyPayload(
+                return textHistory(
                     sessionId: sessionId,
-                    messages: [
-                        chatTextMessage(
-                            role: "assistant",
-                            text: "earlier answer",
-                            timestamp: now + 1000),
-                        chatTextMessage(
-                            role: "user",
-                            text: "hello from mac webchat",
-                            timestamp: now + 5000,
-                            idempotencyKey: "\(runId):user"),
-                        chatTextMessage(
-                            role: "assistant",
-                            text: "final answer",
-                            timestamp: now + 6000),
-                    ])
+                    assistantText("earlier answer", at: now + 1000),
+                    userText("hello from mac webchat", at: now + 5000, idempotencyKey: "\(runId):user"),
+                    assistantText("final answer", at: now + 6000))
             })
         try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
         let send = await sendUserMessage(vm, text: "hello from mac webchat")
@@ -6704,18 +6495,10 @@ struct ChatViewModelTests {
             },
             historyResponseHook: { _, index, _ in
                 guard index == 1 else { return nil }
-                return historyPayload(
+                return textHistory(
                     sessionId: sessionId,
-                    messages: [
-                        chatTextMessage(
-                            role: "user",
-                            text: "legacy echo",
-                            timestamp: now + 5000),
-                        chatTextMessage(
-                            role: "assistant",
-                            text: "legacy answer",
-                            timestamp: now + 6000),
-                    ])
+                    userText("legacy echo", at: now + 5000),
+                    assistantText("legacy answer", at: now + 6000))
             })
         try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
         let send = await sendUserMessage(vm, text: "legacy echo")
@@ -6746,19 +6529,10 @@ struct ChatViewModelTests {
             historyResponses: [historyPayload(sessionId: sessionId)],
             historyResponseHook: { _, index, _ in
                 guard index == 1 else { return nil }
-                return historyPayload(
+                return textHistory(
                     sessionId: sessionId,
-                    messages: [
-                        chatTextMessage(
-                            role: "user",
-                            text: "same words",
-                            timestamp: now + 5000,
-                            idempotencyKey: "other-client:user"),
-                        chatTextMessage(
-                            role: "assistant",
-                            text: "other client's answer",
-                            timestamp: now + 6000),
-                    ])
+                    userText("same words", at: now + 5000, idempotencyKey: "other-client:user"),
+                    assistantText("other client's answer", at: now + 6000))
             })
         try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
         await sendUserMessage(vm, text: "same words")?.value
@@ -6806,19 +6580,10 @@ struct ChatViewModelTests {
             historyResponses: [history1],
             historyResponseHook: { _, index, sentRunIds in
                 guard index > 0, let firstRunId = sentRunIds.first else { return nil }
-                return historyPayload(
+                return textHistory(
                     sessionId: sessionId,
-                    messages: [
-                        chatTextMessage(
-                            role: "user",
-                            text: "retry",
-                            timestamp: now + 5000,
-                            idempotencyKey: "\(firstRunId):user"),
-                        chatTextMessage(
-                            role: "assistant",
-                            text: "first answer",
-                            timestamp: now + 6000),
-                    ])
+                    userText("retry", at: now + 5000, idempotencyKey: "\(firstRunId):user"),
+                    assistantText("first answer", at: now + 6000))
             })
         try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
         try await sendMessageAndEmitFinal(
@@ -6865,12 +6630,12 @@ struct ChatViewModelTests {
         let sessionId = "sess-main"
         let now = Date().timeIntervalSince1970 * 1000
         let oldMessages = [
-            chatTextMessage(role: "user", text: "old question", timestamp: now - 2000),
-            chatTextMessage(role: "assistant", text: "old answer", timestamp: now - 1000),
+            userText("old question", at: now - 2000),
+            assistantText("old answer", at: now - 1000),
         ]
         let boundedRefreshMessages = [
-            chatTextMessage(role: "user", text: "current question", timestamp: now + 5000),
-            chatTextMessage(role: "assistant", text: "current answer", timestamp: now + 6000),
+            userText("current question", at: now + 5000),
+            assistantText("current answer", at: now + 6000),
         ]
         let (transport, vm) = await makeViewModel(
             historyResponses: [
@@ -6900,8 +6665,8 @@ struct ChatViewModelTests {
         let staleRefreshReleasedCount = AsyncCounter()
         let now = (Date().timeIntervalSince1970 * 1000) - 10000
         let firstTurn = [
-            chatTextMessage(role: "user", text: "retry", timestamp: now),
-            chatTextMessage(role: "assistant", text: "first answer", timestamp: now + 1),
+            userText("retry", at: now),
+            assistantText("first answer", at: now + 1),
         ]
         let (transport, vm) = await makeViewModel(
             historyResponses: [
@@ -6919,12 +6684,10 @@ struct ChatViewModelTests {
             historyResponseHook: { _, index, sentRunIds in
                 guard index == 2, let runId = sentRunIds.last else { return nil }
                 let responseTime = Date().timeIntervalSince1970 * 1000
-                return historyPayload(sessionId: sessionId, messages: [
-                    chatTextMessage(
-                        role: "user", text: "retry", timestamp: responseTime,
-                        idempotencyKey: "\(runId):user"),
-                    chatTextMessage(role: "assistant", text: "second answer", timestamp: responseTime + 1),
-                ])
+                return textHistory(
+                    sessionId: sessionId,
+                    userText("retry", at: responseTime, idempotencyKey: "\(runId):user"),
+                    assistantText("second answer", at: responseTime + 1))
             })
         try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
 
@@ -6956,8 +6719,8 @@ struct ChatViewModelTests {
         let historyCount = AsyncCounter()
         let now = Date().timeIntervalSince1970 * 1000
         let staleTurn = [
-            chatTextMessage(role: "user", text: "older question", timestamp: now - 2),
-            chatTextMessage(role: "assistant", text: "older answer", timestamp: now - 1),
+            userText("older question", at: now - 2),
+            assistantText("older answer", at: now - 1),
         ]
         let (transport, vm) = await makeViewModel(
             historyResponses: [
@@ -6973,20 +6736,10 @@ struct ChatViewModelTests {
             },
             historyResponseHook: { _, index, sentRunIds in
                 guard index == 2, let runId = sentRunIds.first else { return nil }
-                return historyPayload(
+                return textHistory(
                     sessionId: "sess-canonical",
-                    messages: [
-                        chatTextMessage(
-                            role: "user",
-                            text: "canonical redacted request",
-                            timestamp: now,
-                            idempotencyKey: "\(runId):user"),
-                        chatTextMessage(
-                            role: "assistant",
-                            text: "canonical answer",
-                            timestamp: now + 1,
-                            idempotencyKey: runId),
-                    ])
+                    userText("canonical redacted request", at: now, idempotencyKey: "\(runId):user"),
+                    assistantText("canonical answer", at: now + 1, idempotencyKey: runId))
             })
         try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-bootstrap")
 
@@ -7013,13 +6766,7 @@ struct ChatViewModelTests {
 
     @Test func `accepts canonical session key events for own pending run`() async throws {
         let history1 = historyPayload()
-        let history2 = historyPayload(
-            messages: [
-                chatTextMessage(
-                    role: "assistant",
-                    text: "from history",
-                    timestamp: Date().timeIntervalSince1970 * 1000),
-            ])
+        let history2 = textHistory(assistantText("from history", at: Date().timeIntervalSince1970 * 1000))
 
         let (transport, vm) = await makeViewModel(
             historyResponses: [history1, history2],
@@ -7104,12 +6851,8 @@ struct ChatViewModelTests {
 
     @Test func `accepts canonical session key events for external runs`() async {
         let now = Date().timeIntervalSince1970 * 1000
-        let history1 = historyPayload(messages: [chatTextMessage(role: "user", text: "first", timestamp: now)])
-        let history2 = historyPayload(
-            messages: [
-                chatTextMessage(role: "user", text: "first", timestamp: now),
-                chatTextMessage(role: "assistant", text: "from external run", timestamp: now + 1),
-            ])
+        let history1 = textHistory(userText("first", at: now))
+        let history2 = textHistory(userText("first", at: now), assistantText("from external run", at: now + 1))
 
         let (transport, vm) = await makeViewModel(historyResponses: [history1, history2])
 
@@ -7290,7 +7033,7 @@ struct ChatViewModelTests {
                     "sessionKey": sessionKey,
                     "agentId": "ops",
                     "messageId": text,
-                    "message": chatTextMessage(role: "user", text: text, timestamp: 1).value,
+                    "message": userText(text, at: 1).value,
                 ]))))
             vm.handleTransportEvent(event)
         }
@@ -7486,9 +7229,7 @@ struct ChatViewModelTests {
         let now = Date().timeIntervalSince1970 * 1000
         let (transport, vm) = await makeViewModel(
             historyResponses: [
-                historyPayload(messages: [
-                    chatTextMessage(role: "user", text: "repeat", timestamp: now),
-                ]),
+                textHistory(userText("repeat", at: now)),
             ])
 
         await MainActor.run { vm.load() }
@@ -7535,12 +7276,8 @@ struct ChatViewModelTests {
 
     @Test func `preserves message I ds across history refreshes`() async throws {
         let now = Date().timeIntervalSince1970 * 1000
-        let history1 = historyPayload(messages: [chatTextMessage(role: "user", text: "hello", timestamp: now)])
-        let history2 = historyPayload(
-            messages: [
-                chatTextMessage(role: "user", text: "hello", timestamp: now),
-                chatTextMessage(role: "assistant", text: "world", timestamp: now + 1),
-            ])
+        let history1 = textHistory(userText("hello", at: now))
+        let history2 = textHistory(userText("hello", at: now), assistantText("world", at: now + 1))
 
         let (transport, vm) = await makeViewModel(historyResponses: [history1, history2])
 
@@ -7579,10 +7316,7 @@ struct ChatViewModelTests {
     @Test func `seq gap clears pending runs and auto refreshes history`() async throws {
         let now = Date().timeIntervalSince1970 * 1000
         let history1 = historyPayload()
-        let history2 = historyPayload(messages: [chatTextMessage(
-            role: "assistant",
-            text: "resynced after gap",
-            timestamp: now)])
+        let history2 = textHistory(assistantText("resynced after gap", at: now))
 
         let (transport, vm) = await makeViewModel(
             historyResponses: [history1, history2],
@@ -7749,10 +7483,7 @@ struct ChatViewModelTests {
     }
 
     @Test func `new trigger starts fresh agent session without admin reset`() async throws {
-        let before = historyPayload(
-            messages: [
-                chatTextMessage(role: "assistant", text: "before new", timestamp: 1),
-            ])
+        let before = textHistory(assistantText("before new", at: 1))
         let after = historyPayload(sessionKey: "agent:aiden:ios-new", sessionId: nil, messages: [])
         let sessions = sessionsResponse(
             sessionEntry(key: "agent:aiden:main", updatedAt: 1),
@@ -7834,14 +7565,8 @@ struct ChatViewModelTests {
     }
 
     @Test func `new trigger falls back to reset when create session is unsupported`() async throws {
-        let before = historyPayload(
-            messages: [
-                chatTextMessage(role: "assistant", text: "before new", timestamp: 1),
-            ])
-        let after = historyPayload(
-            messages: [
-                chatTextMessage(role: "assistant", text: "after reset fallback", timestamp: 2),
-            ])
+        let before = textHistory(assistantText("before new", at: 1))
+        let after = textHistory(assistantText("after reset fallback", at: 2))
         let unsupported = NSError(
             domain: "OpenClawChatTransport",
             code: 0,
@@ -7942,14 +7667,8 @@ struct ChatViewModelTests {
     }
 
     @Test func `reset trigger resets session and reloads history`() async throws {
-        let before = historyPayload(
-            messages: [
-                chatTextMessage(role: "assistant", text: "before reset", timestamp: 1),
-            ])
-        let after = historyPayload(
-            messages: [
-                chatTextMessage(role: "assistant", text: "after reset", timestamp: 2),
-            ])
+        let before = textHistory(assistantText("before reset", at: 1))
+        let after = textHistory(assistantText("after reset", at: 2))
 
         let (transport, vm) = await makeViewModel(historyResponses: [before, after])
         try await loadAndWaitBootstrap(vm: vm)
@@ -8935,14 +8654,8 @@ struct ChatViewModelTests {
     }
 
     @Test func `compact trigger compacts session and reloads history`() async throws {
-        let before = historyPayload(
-            messages: [
-                chatTextMessage(role: "assistant", text: "before compact", timestamp: 1),
-            ])
-        let after = historyPayload(
-            messages: [
-                chatTextMessage(role: "assistant", text: "after compact", timestamp: 2),
-            ])
+        let before = textHistory(assistantText("before compact", at: 1))
+        let after = textHistory(assistantText("after compact", at: 2))
 
         let (transport, vm) = await makeViewModel(historyResponses: [before, after])
         try await loadAndWaitBootstrap(vm: vm)
@@ -8977,14 +8690,8 @@ struct ChatViewModelTests {
     }
 
     @Test @MainActor func `compact trigger ignores concurrent and immediate repeat requests`() async throws {
-        let before = historyPayload(
-            messages: [
-                chatTextMessage(role: "assistant", text: "before compact", timestamp: 1),
-            ])
-        let after = historyPayload(
-            messages: [
-                chatTextMessage(role: "assistant", text: "after compact", timestamp: 2),
-            ])
+        let before = textHistory(assistantText("before compact", at: 1))
+        let after = textHistory(assistantText("after compact", at: 2))
         let gate = AsyncGate()
         let (transport, vm) = await makeViewModel(
             historyResponses: [before, after],
@@ -9530,7 +9237,7 @@ struct ChatViewModelTests {
         eventSessionKey: String,
         refusesFirstRefresh: Bool) async throws
     {
-        let recovered = chatTextMessage(role: "assistant", text: "Stored message recovered", timestamp: 1)
+        let recovered = assistantText("Stored message recovered", at: 1)
         let historyCalls = AsyncCounter()
         let (_, vm) = await makeViewModel(
             activeAgentId: "main",
@@ -9571,7 +9278,7 @@ struct ChatViewModelTests {
     @Test @MainActor func `history invalidation survives a newer incremental message during retry`() async throws {
         let recoveryGate = AsyncGate()
         let historyCalls = AsyncCounter()
-        let missing = chatTextMessage(role: "assistant", text: "Missing message A", timestamp: 1)
+        let missing = assistantText("Missing message A", at: 1)
         let (transport, vm) = await makeViewModel(
             activeAgentId: "main", historyResponses: [historyPayload()],
             requestHistoryHook: { _ in _ = await historyCalls.increment() },
@@ -9639,7 +9346,7 @@ struct ChatViewModelTests {
                 guard index > 1 else { return nil }
                 return historyPayload(
                     sessionKey: sessionKey, sessionId: "replacement",
-                    messages: [chatTextMessage(role: "assistant", text: "Current transcript", timestamp: 2)],
+                    messages: [assistantText("Current transcript", at: 2)],
                     canonicalKey: sessionKey, agentId: retirement == "agent" ? "other" : "main")
             })
         defer { vm.detachTransport() }
@@ -10328,12 +10035,8 @@ struct ChatViewModelTests {
         let mainHistoryCount = AsyncCounter()
         let (_, vm) = await makeViewModel(
             historyResponses: [
-                historyPayload(
-                    sessionId: "sess-stale-load",
-                    messages: [chatTextMessage(role: "assistant", text: "stale load", timestamp: 1)]),
-                historyPayload(
-                    sessionId: "sess-current-refresh",
-                    messages: [chatTextMessage(role: "assistant", text: "current refresh", timestamp: 2)]),
+                textHistory(sessionId: "sess-stale-load", assistantText("stale load", at: 1)),
+                textHistory(sessionId: "sess-current-refresh", assistantText("current refresh", at: 2)),
             ],
             requestHistoryHook: { sessionKey in
                 guard sessionKey == "main" else { return }
@@ -10371,12 +10074,8 @@ struct ChatViewModelTests {
         let (_, vm) = await makeViewModel(
             historyResponses: [
                 historyPayload(),
-                historyPayload(
-                    sessionId: "sess-main-event-stale",
-                    messages: [chatTextMessage(role: "assistant", text: "stale same-session event", timestamp: 1)]),
-                historyPayload(
-                    sessionId: "sess-main-manual-refresh",
-                    messages: [chatTextMessage(role: "assistant", text: "current manual refresh", timestamp: 2)]),
+                textHistory(sessionId: "sess-main-event-stale", assistantText("stale same-session event", at: 1)),
+                textHistory(sessionId: "sess-main-manual-refresh", assistantText("current manual refresh", at: 2)),
             ],
             requestHistoryHook: { sessionKey in
                 guard sessionKey == "main" else { return }
@@ -10419,12 +10118,10 @@ struct ChatViewModelTests {
         let (transport, vm) = await makeViewModel(
             historyResponses: [
                 historyPayload(),
-                historyPayload(
+                textHistory(
                     sessionId: "sess-main-send-refresh",
-                    messages: [
-                        chatTextMessage(role: "user", text: "hello", timestamp: now),
-                        chatTextMessage(role: "assistant", text: "reply from older success", timestamp: now + 1),
-                    ]),
+                    userText("hello", at: now),
+                    assistantText("reply from older success", at: now + 1)),
             ],
             requestHistoryHook: { sessionKey in
                 guard sessionKey == "main" else { return }
@@ -10470,15 +10167,11 @@ struct ChatViewModelTests {
         let (transport, vm) = await makeViewModel(
             historyResponses: [
                 historyPayload(),
-                historyPayload(
+                textHistory(
                     sessionId: "sess-main-send-refresh",
-                    messages: [
-                        chatTextMessage(role: "user", text: "hello", timestamp: now),
-                        chatTextMessage(role: "assistant", text: "reply from older success", timestamp: now + 1),
-                    ]),
-                historyPayload(
-                    sessionId: "sess-main-terminal-empty-refresh",
-                    messages: [chatTextMessage(role: "user", text: "hello", timestamp: now)]),
+                    userText("hello", at: now),
+                    assistantText("reply from older success", at: now + 1)),
+                textHistory(sessionId: "sess-main-terminal-empty-refresh", userText("hello", at: now)),
             ],
             requestHistoryHook: { sessionKey in
                 guard sessionKey == "main" else { return }
@@ -10522,15 +10215,11 @@ struct ChatViewModelTests {
         let (transport, vm) = await makeViewModel(
             historyResponses: [
                 historyPayload(),
-                historyPayload(
+                textHistory(
                     sessionId: "sess-main-send-refresh",
-                    messages: [
-                        chatTextMessage(role: "user", text: "hello", timestamp: now),
-                        chatTextMessage(role: "assistant", text: "reply from durable history", timestamp: now + 1),
-                    ]),
-                historyPayload(
-                    sessionId: "sess-main-terminal-user-only-refresh",
-                    messages: [chatTextMessage(role: "user", text: "hello", timestamp: now)]),
+                    userText("hello", at: now),
+                    assistantText("reply from durable history", at: now + 1)),
+                textHistory(sessionId: "sess-main-terminal-user-only-refresh", userText("hello", at: now)),
             ],
             requestHistoryHook: { sessionKey in
                 guard sessionKey == "main" else { return }
@@ -10551,10 +10240,7 @@ struct ChatViewModelTests {
         let finalRefresh = vm.handleTransportEvent(
             finalChatEvent(
                 runId: runId,
-                message: chatTextMessage(
-                    role: "assistant",
-                    text: "reply from final event",
-                    timestamp: now + 0.5)))
+                message: assistantText("reply from final event", at: now + 0.5)))
         await sendRefreshGate.release()
         await finalRefresh?.value
         #expect(await MainActor.run {
@@ -10589,13 +10275,13 @@ struct ChatViewModelTests {
                 historyPayload(
                     sessionId: "sess-main-send-refresh",
                     messages: [
-                        chatTextMessage(role: "user", text: "hello", timestamp: now),
-                        chatTextMessage(role: "assistant", text: "reply from older success", timestamp: now + 1),
+                        userText("hello", at: now),
+                        assistantText("reply from older success", at: now + 1),
                     ],
                     deltaCursor: cursorBearing ? "1" : nil),
                 historyPayload(
                     sessionId: "sess-main-manual-user-only-refresh",
-                    messages: [chatTextMessage(role: "user", text: "hello", timestamp: now)],
+                    messages: [userText("hello", at: now)],
                     deltaCursor: cursorBearing ? "0" : nil),
             ],
             requestHistoryHook: { sessionKey in
@@ -10635,8 +10321,8 @@ struct ChatViewModelTests {
         let mainHistoryCount = AsyncCounter()
         let now = Date().timeIntervalSince1970 * 1000
         let olderCompleteMessages = [
-            chatTextMessage(role: "user", text: "older question", timestamp: now - 2),
-            chatTextMessage(role: "assistant", text: "older answer", timestamp: now - 1),
+            userText("older question", at: now - 2),
+            assistantText("older answer", at: now - 1),
         ]
         let (_, vm) = await makeViewModel(
             historyResponses: [
@@ -10646,8 +10332,8 @@ struct ChatViewModelTests {
                 historyPayload(
                     sessionId: "sess-main-send-refresh",
                     messages: olderCompleteMessages + [
-                        chatTextMessage(role: "user", text: "hello", timestamp: now),
-                        chatTextMessage(role: "assistant", text: "reply from pending turn", timestamp: now + 1),
+                        userText("hello", at: now),
+                        assistantText("reply from pending turn", at: now + 1),
                     ],
                     deltaCursor: cursorBearing ? "1" : nil),
                 historyPayload(
@@ -10696,8 +10382,8 @@ struct ChatViewModelTests {
         let mainHistoryCount = AsyncCounter()
         let now = Date().timeIntervalSince1970 * 1000
         let olderCompleteMessages = [
-            chatTextMessage(role: "user", text: "older question", timestamp: now - 2),
-            chatTextMessage(role: "assistant", text: "older answer", timestamp: now - 1),
+            userText("older question", at: now - 2),
+            assistantText("older answer", at: now - 1),
         ]
         let (transport, vm) = await makeViewModel(
             historyResponses: [
@@ -10707,8 +10393,8 @@ struct ChatViewModelTests {
                 historyPayload(
                     sessionId: "sess-main-send-refresh",
                     messages: olderCompleteMessages + [
-                        chatTextMessage(role: "user", text: "hello", timestamp: now),
-                        chatTextMessage(role: "assistant", text: "durable reply", timestamp: now + 1),
+                        userText("hello", at: now),
+                        assistantText("durable reply", at: now + 1),
                     ],
                     deltaCursor: cursorBearing ? "1" : nil),
                 historyPayload(
@@ -10742,7 +10428,7 @@ struct ChatViewModelTests {
         let finalRefresh = vm.handleTransportEvent(
             finalChatEvent(
                 runId: runId,
-                message: chatTextMessage(role: "assistant", text: "local final reply", timestamp: now + 0.5)))
+                message: assistantText("local final reply", at: now + 0.5)))
         await sendRefreshGate.release()
         await eventRefreshGate.waitUntilBlocked()
         #expect(await MainActor.run {
@@ -10831,12 +10517,8 @@ struct ChatViewModelTests {
             ts: Date().timeIntervalSince1970 * 1000)
         let (_, vm) = await makeViewModel(
             historyResponses: [
-                historyPayload(
-                    sessionId: "sess-main-bootstrap-stale",
-                    messages: [chatTextMessage(role: "assistant", text: "stale bootstrap", timestamp: 1)]),
-                historyPayload(
-                    sessionId: "sess-main-event-newer",
-                    messages: [chatTextMessage(role: "assistant", text: "newer event refresh", timestamp: 2)]),
+                textHistory(sessionId: "sess-main-bootstrap-stale", assistantText("stale bootstrap", at: 1)),
+                textHistory(sessionId: "sess-main-event-newer", assistantText("newer event refresh", at: 2)),
             ],
             sessionsResponses: [sessions],
             modelResponses: [[modelChoice(id: "glm-5.1", name: "GLM 5.1")]],
@@ -10894,23 +10576,14 @@ struct ChatViewModelTests {
                     }
                     return historyPayload(
                         sessionId: sessionId,
-                        messages: [chatTextMessage(
-                            role: "user", text: "hello", timestamp: responseTime,
-                            idempotencyKey: "\(runId):user")],
+                        messages: [userText("hello", at: responseTime, idempotencyKey: "\(runId):user")],
                         inFlightRun: OpenClawChatInFlightRun(runId: runId, text: ""))
                 }
                 guard index == 4 else { return nil }
-                return historyPayload(
+                return textHistory(
                     sessionId: "sess-main-next-fallback",
-                    messages: [
-                        chatTextMessage(
-                            role: "user", text: "hello", timestamp: responseTime,
-                            idempotencyKey: "\(runId):user"),
-                        chatTextMessage(
-                            role: "assistant",
-                            text: "reply from later fallback",
-                            timestamp: responseTime + 1),
-                    ])
+                    userText("hello", at: responseTime, idempotencyKey: "\(runId):user"),
+                    assistantText("reply from later fallback", at: responseTime + 1))
             },
             sendMessageStatus: "pending")
         vm.pendingRunRefreshDelaysMs = [20, 20, 60000]
@@ -10952,10 +10625,8 @@ struct ChatViewModelTests {
                 let responseTime = Date().timeIntervalSince1970 * 1000
                 return historyPayload(
                     messages: [
-                        chatTextMessage(
-                            role: "user", text: "hello", timestamp: responseTime,
-                            idempotencyKey: "\(runId):user"),
-                        chatTextMessage(role: "assistant", text: "done", timestamp: responseTime + 1),
+                        userText("hello", at: responseTime, idempotencyKey: "\(runId):user"),
+                        assistantText("done", at: responseTime + 1),
                     ],
                     hasActiveRun: true)
             },
@@ -10983,10 +10654,8 @@ struct ChatViewModelTests {
                 historyPayload(
                     sessionKey: "other",
                     sessionId: "sess-other-stale",
-                    messages: [chatTextMessage(role: "assistant", text: "stale other", timestamp: 1)]),
-                historyPayload(
-                    sessionId: "sess-main-current",
-                    messages: [chatTextMessage(role: "assistant", text: "current main", timestamp: 2)]),
+                    messages: [assistantText("stale other", at: 1)]),
+                textHistory(sessionId: "sess-main-current", assistantText("current main", at: 2)),
             ],
             requestHistoryHook: { sessionKey in
                 if sessionKey == "other" {
@@ -11027,16 +10696,15 @@ struct ChatViewModelTests {
         let staleBootstrapReleasedCount = AsyncCounter()
         let (_, vm) = await makeViewModel(
             historyResponses: [
-                historyPayload(
-                    messages: [chatTextMessage(role: "user", text: "main pending question", timestamp: 1)]),
+                textHistory(userText("main pending question", at: 1)),
                 historyPayload(
                     sessionKey: "other",
                     sessionId: "sess-other-bootstrap-stale",
-                    messages: [chatTextMessage(role: "assistant", text: "stale other bootstrap", timestamp: 2)]),
+                    messages: [assistantText("stale other bootstrap", at: 2)]),
                 historyPayload(
                     sessionKey: "other",
                     sessionId: "sess-other-newer-refresh",
-                    messages: [chatTextMessage(role: "assistant", text: "newer other refresh", timestamp: 3)]),
+                    messages: [assistantText("newer other refresh", at: 3)]),
             ],
             requestHistoryHook: { sessionKey in
                 guard sessionKey == "other" else { return }
@@ -11081,13 +10749,11 @@ struct ChatViewModelTests {
         let (_, vm) = await makeViewModel(
             historyResponses: [
                 historyPayload(),
-                historyPayload(
-                    sessionId: "sess-main-gap-stale",
-                    messages: [chatTextMessage(role: "assistant", text: "stale gap", timestamp: 1)]),
+                textHistory(sessionId: "sess-main-gap-stale", assistantText("stale gap", at: 1)),
                 historyPayload(
                     sessionKey: "other",
                     sessionId: "sess-other-current",
-                    messages: [chatTextMessage(role: "assistant", text: "current other", timestamp: 2)]),
+                    messages: [assistantText("current other", at: 2)]),
             ],
             requestHistoryHook: { sessionKey in
                 guard sessionKey == "main" else { return }
@@ -14629,7 +14295,7 @@ struct ChatHistoryDeltaTests {
     @Test @MainActor func `anchored completion after accepted wait reloads canonical order`() async {
         let calls = AsyncCounter()
         func row(_ text: String, rawSeq: Int, activity: [String: AnyCodable]? = nil) -> AnyCodable {
-            var record = chatTextMessage(role: "assistant", text: text, timestamp: Double(rawSeq))
+            var record = assistantText(text, at: Double(rawSeq))
                 .dictionaryValue ?? [:]
             var position: [String: AnyCodable] = [
                 "source": AnyCodable("history"), "rawSeq": AnyCodable(rawSeq),
@@ -14939,8 +14605,8 @@ struct ChatHistoryCoalescingTests {
         let confirmations = AsyncCounter()
         let entered = AsyncCounter()
         let before = historyPayload(messages: [
-            chatTextMessage(role: "user", text: "old question", timestamp: 1),
-            chatTextMessage(role: "assistant", text: "old answer", timestamp: 2),
+            userText("old question", at: 1),
+            assistantText("old answer", at: 2),
         ], deltaCursor: "old-route")
         let transport = TestChatTransport(historyResponses: [], historyCursorHook: { _, _ in
             let count = await reads.increment()
@@ -14980,10 +14646,7 @@ struct ChatHistoryCoalescingTests {
 
     @Test @MainActor func `publication honors replacement captured by the request`() async {
         let cache = HistoryDeltaCache()
-        let before = historyPayload(messages: [
-            chatTextMessage(role: "user", text: "old question", timestamp: 1),
-            chatTextMessage(role: "assistant", text: "old answer", timestamp: 2),
-        ])
+        let before = textHistory(userText("old question", at: 1), assistantText("old answer", at: 2))
         let model = OpenClawChatViewModel(
             sessionKey: "main", transport: TestChatTransport(historyResponses: [before]), transcriptCache: cache)
         defer { model.detachTransport() }
@@ -15003,16 +14666,11 @@ struct ChatHistoryCoalescingTests {
 
     @Test(arguments: [false, true])
     @MainActor func `route replacement keeps unconfirmed local users without old canonical anchors`(empty: Bool) async {
-        let before = historyPayload(messages: [
-            chatTextMessage(role: "user", text: "old question", timestamp: 1),
-            chatTextMessage(role: "assistant", text: "old answer", timestamp: 2),
-        ])
+        let before = textHistory(userText("old question", at: 1), assistantText("old answer", at: 2))
         let after = historyPayload(messages: empty ? [] : [
-            chatTextMessage(role: "assistant", text: "replacement", timestamp: 3),
+            assistantText("replacement", at: 3),
         ])
-        let confirmed = historyPayload(messages: [
-            chatTextMessage(role: "user", text: "submitted question", timestamp: 4, idempotencyKey: "local:user"),
-        ])
+        let confirmed = textHistory(userText("submitted question", at: 4, idempotencyKey: "local:user"))
         let cache = HistoryDeltaCache()
         let transport = TestChatTransport(historyResponses: [before, after, after, confirmed])
         let model = OpenClawChatViewModel(sessionKey: "main", transport: transport, transcriptCache: cache)
@@ -15039,11 +14697,11 @@ struct ChatHistoryCoalescingTests {
     @Test(arguments: [false, true])
     @MainActor func `route replacement removes the previous gateways answered turn and cache`(empty: Bool) async {
         let before = historyPayload(messages: [
-            chatTextMessage(role: "user", text: "route A question", timestamp: 1),
-            chatTextMessage(role: "assistant", text: "route A answer", timestamp: 2),
+            userText("route A question", at: 1),
+            assistantText("route A answer", at: 2),
         ], deltaCursor: "route-A")
         let after = historyPayload(messages: empty ? [] : [
-            chatTextMessage(role: "assistant", text: "route B history", timestamp: 3),
+            assistantText("route B history", at: 3),
         ], deltaCursor: "route-B")
         let cache = HistoryDeltaCache()
         let transport = TestChatTransport(historyResponses: [before, after])
@@ -15061,7 +14719,7 @@ struct ChatHistoryCoalescingTests {
     }
 
     @Test @MainActor func `a completed history refresh releases the replaced rows`() async {
-        let live = chatTextMessage(role: "assistant", text: "Live", timestamp: 2)
+        let live = assistantText("Live", at: 2)
         let transport = TestChatTransport(historyResponses: [
             .init(sessionKey: "main", sessionId: "main", messages: [live], thinkingLevel: "off"),
         ])
@@ -15209,7 +14867,7 @@ struct ChatHistoryCoalescingTests {
     @Test(arguments: [false, true])
     @MainActor func `chat opening retries a retryable access facts refusal`(retryable: Bool) async {
         let calls = AsyncCounter()
-        let reply = chatTextMessage(role: "assistant", text: "Resumed reply", timestamp: 1)
+        let reply = assistantText("Resumed reply", at: 1)
         let transport = TestChatTransport(
             historyResponses: [historyPayload(messages: [reply])],
             requestHistoryHook: { _ in
@@ -15300,9 +14958,7 @@ struct ChatHistoryCoalescingTests {
 struct ChatHistoryMutationTests {
     @Test(arguments: [false, true])
     @MainActor func `explicit mutation discards route retained local users from empty history`(compact: Bool) async {
-        let before = historyPayload(messages: [
-            chatTextMessage(role: "assistant", text: "old history", timestamp: 1),
-        ])
+        let before = textHistory(assistantText("old history", at: 1))
         let cache = HistoryDeltaCache()
         let transport = TestChatTransport(historyResponses: [before, historyPayload(), historyPayload()])
         let model = OpenClawChatViewModel(sessionKey: "main", transport: transport, transcriptCache: cache)
@@ -15329,10 +14985,7 @@ struct ChatHistoryMutationTests {
         let gate = SessionSubscribeGate()
         let calls = AsyncCounter()
         let cache = HistoryDeltaCache()
-        let before = historyPayload(messages: [
-            chatTextMessage(role: "user", text: "old question", timestamp: 1),
-            chatTextMessage(role: "assistant", text: "old answer", timestamp: 2),
-        ])
+        let before = textHistory(userText("old question", at: 1), assistantText("old answer", at: 2))
         let transport = TestChatTransport(historyResponses: [], historyCursorHook: { _, _ in
             let call = await calls.increment()
             if call == 2 { await gate.wait() }
@@ -15381,12 +15034,9 @@ struct ChatHistoryMutationTests {
         compact: Bool,
         empty: Bool) async
     {
-        let before = historyPayload(messages: [
-            chatTextMessage(role: "user", text: "old question", timestamp: 1),
-            chatTextMessage(role: "assistant", text: "old answer", timestamp: 2),
-        ])
+        let before = textHistory(userText("old question", at: 1), assistantText("old answer", at: 2))
         let after = historyPayload(messages: empty ? [] : [
-            chatTextMessage(role: "assistant", text: "replacement", timestamp: 3),
+            assistantText("replacement", at: 3),
         ])
         let cache = HistoryDeltaCache()
         let transport = TestChatTransport(historyResponses: [before, after])
@@ -15407,10 +15057,7 @@ struct ChatHistoryMutationTests {
     @Test @MainActor func `reset fences an outstanding cursorless read`() async {
         let gate = SessionSubscribeGate()
         let calls = AsyncCounter()
-        let before = historyPayload(messages: [
-            chatTextMessage(role: "user", text: "old question", timestamp: 1),
-            chatTextMessage(role: "assistant", text: "old answer", timestamp: 2),
-        ])
+        let before = textHistory(userText("old question", at: 1), assistantText("old answer", at: 2))
         let transport = TestChatTransport(historyResponses: [], historyCursorHook: { _, _ in
             let call = await calls.increment()
             if call == 2 { await gate.wait() }
