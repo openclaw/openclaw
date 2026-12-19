@@ -46,6 +46,12 @@ receives no conversation text.
 
 - `event.toolName`
 - `event.params`
+- optional `event.toolDescriptionLookup` for a full MCP ID passed to the built-in
+  `tool_describe`. The host checks `id` against the current visible catalog and
+  reports `status` as `found`, `ambiguous`, or `unknown`. Only an unknown ID can
+  include `candidateId`, a unique available ID on the same server followed in
+  the request by a hyphen and a suffix. The host leaves the request unchanged.
+  Check that `id` still matches `event.params.id` before using a suggestion.
 - optional `event.toolKind` and `event.toolInputKind`, host-authoritative
   discriminators for tools that intentionally share names; for example, outer
   code-mode `exec` calls use `toolKind: "code_mode_exec"` and include

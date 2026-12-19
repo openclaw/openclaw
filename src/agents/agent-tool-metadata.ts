@@ -4,6 +4,7 @@ import {
   getInternalToolExecutionPreparer,
 } from "../../packages/agent-core/src/internal-hooks.js";
 import type { WorkerToolSurface } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
+import type { PluginHookBeforeToolCallEvent } from "../plugins/hook-tool-context.types.js";
 import { PluginHostObject } from "../plugins/plugin-instance-owned-values.js";
 import { copyPluginToolMeta, getPluginToolMeta } from "../plugins/tool-metadata.js";
 import {
@@ -43,6 +44,7 @@ type ToolActionState = Readonly<{
   executionLocation?: AgentToolExecutionLocation;
   nodeInvocation?: { nodeId: string; command: string };
   gatewayPolicyControl?: true;
+  lookupToolDescription?: (id: string) => PluginHookBeforeToolCallEvent["toolDescriptionLookup"];
   listingScope?: string;
 }>;
 
@@ -75,8 +77,15 @@ export function getAgentToolListingScope(tool: AnyAgentTool): string | undefined
   return ToolActionMetadata.get(tool)?.listingScope;
 }
 
-export function bindGatewayToolPolicyControl<T extends AnyAgentTool>(tool: T): T {
-  ToolActionMetadata.set(tool, { gatewayPolicyControl: true });
+export function getToolDescriptionLookup(tool: object, id: string) {
+  return ToolActionMetadata.get(tool)?.lookupToolDescription?.(id);
+}
+
+export function bindGatewayToolPolicyControl<T extends AnyAgentTool>(
+  tool: T,
+  lookupToolDescription?: ToolActionState["lookupToolDescription"],
+): T {
+  ToolActionMetadata.set(tool, { gatewayPolicyControl: true, lookupToolDescription });
   return tool;
 }
 

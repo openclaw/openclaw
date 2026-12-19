@@ -401,6 +401,7 @@ export function wrapToolWithBeforeToolCallHook(
               toolName,
               params: hookParams,
               ...hookMetadata,
+              sourceTool: tool,
               toolCallId,
               attemptId: attempt?.attemptId,
               ctx: ctx

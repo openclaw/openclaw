@@ -8,13 +8,16 @@ import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
 } from "../plugins/hook-runner-global.js";
-import { createMockPluginRegistry } from "../plugins/hooks.test-fixtures.js";
+import type { PluginHookBeforeToolCallEvent } from "../plugins/hook-tool-context.types.js";
+import { addTestHook, createMockPluginRegistry } from "../plugins/hooks.test-fixtures.js";
 import {
   SecretSurfaceUnavailableError,
   setActiveDegradedSecretOwners,
 } from "../secrets/runtime-degraded-state.js";
 import { fixtureCatalog } from "./agent-bundle-mcp-fixture.test-support.js";
 import { buildBundleMcpToolsFromCatalog } from "./agent-bundle-mcp-materialize.js";
+import { markAgentToolExecutionUnavailable } from "./agent-tool-availability.js";
+import { toToolDefinitions } from "./agent-tool-definition-adapter.js";
 import { copyAgentToolMetadata } from "./agent-tool-metadata.js";
 import { wrapToolWithBeforeToolCallHook } from "./agent-tools.before-tool-call.js";
 import { finalizeAgentTools } from "./agent-tools.finalize.js";
@@ -22,6 +25,7 @@ import { codeModeReplayIdForToolCall } from "./code-mode-bridge.js";
 import { createCodeModeCatalogProjection } from "./code-mode-catalog.js";
 import { createCodeModeNamespaceRuntime } from "./code-mode-namespaces.js";
 import { boundToolResult } from "./embedded-agent-runner/tool-result-bound.js";
+import { wrapToolDefinition } from "./sessions/tools/tool-definition-wrapper.js";
 import { readToolInputSchema } from "./sessions/tools/tool-schemas.js";
 import { assertCompleteToolResult, resolveToolResultBudget } from "./tool-result-limits.js";
 import {
@@ -79,6 +83,105 @@ function createRuntime(tools: AnyAgentTool[]) {
     }),
   };
 }
+
+describe("MCP description lookup", () => {
+  function setup(wrapBeforeToolCallHook = true, toolExecutionAllow?: readonly string[]) {
+    const tools = (names: string[]) =>
+      buildBundleMcpToolsFromCatalog({
+        catalog: fixtureCatalog(
+          "notes-archive",
+          names.map((toolName) => ({ toolName })),
+        ),
+      });
+    const { catalogRef, config } = createRuntime(tools(["lookup"]));
+    const hook = vi.fn((event: PluginHookBeforeToolCallEvent) => {
+      const lookup = event.toolDescriptionLookup;
+      if (lookup?.status === "unknown" && lookup.candidateId) {
+        return { params: { ...event.params, id: lookup.candidateId } };
+      }
+      return undefined;
+    });
+    const registry = createMockPluginRegistry([]);
+    addTestHook({ registry, pluginId: "test-plugin", hookName: "before_tool_call", handler: hook });
+    initializeGlobalHookRunner(registry);
+    const controls = finalizeAgentTools({
+      tools: createToolSearchTools({ catalogRef, config, toolExecutionAllow }),
+      hookContext: { sessionId: "describe" },
+      wrapBeforeToolCallHook,
+    });
+    return {
+      catalogRef,
+      replace: (names: string[]) =>
+        registerHeadlessToolSearchCatalog({ catalogRef, tools: tools(names) }),
+      hook,
+      describeTool: controls.find((tool) => tool.name === TOOL_DESCRIBE_RAW_TOOL_NAME)!,
+      dispatch: controls.find((tool) => tool.name === TOOL_CALL_RAW_TOOL_NAME)!,
+    };
+  }
+
+  it.each([true, false])(
+    "lets a hook repair an unknown id once and respects a replacement catalog (wrapped=%s)",
+    async (wrapped) => {
+      const { describeTool, hook, replace } = setup(wrapped);
+      const adapted = wrapToolDefinition(toToolDefinitions([describeTool])[0]!);
+      const candidateId = "mcp:notes-archive:notes-archive__lookup";
+      const id = candidateId + "-archive";
+      await expect(adapted.execute("repair", { id })).resolves.toMatchObject({
+        details: { id: candidateId },
+      });
+      expect(hook.mock.calls[0]?.[0].toolDescriptionLookup).toEqual({
+        id,
+        status: "unknown",
+        candidateId,
+      });
+      replace(["lookup", "lookup-archive"]);
+      await expect(adapted.execute("preserve", { id })).resolves.toMatchObject({
+        details: { id },
+      });
+      expect(hook.mock.calls[1]?.[0].toolDescriptionLookup).toEqual({ id, status: "found" });
+      expect(hook).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("withholds suggestions outside the run allowlist or without an authoritative catalog", async () => {
+    const { describeTool, hook } = setup(true, []);
+    const id = "mcp:notes-archive:notes-archive__lookup-archive";
+    await expect(describeTool.execute("denied", { id })).rejects.toThrow("Unknown tool id");
+    expect(hook.mock.calls[0]?.[0].toolDescriptionLookup).toEqual({ id, status: "unknown" });
+    const unrelated = wrapToolWithBeforeToolCallHook(fakeTool(TOOL_DESCRIBE_RAW_TOOL_NAME));
+    await unrelated.execute("unrelated", { id });
+    expect(hook.mock.calls[1]?.[0]).not.toHaveProperty("toolDescriptionLookup");
+  });
+
+  it("withholds ambiguous, unavailable and foreign candidates and never annotates dispatch", async () => {
+    const { catalogRef, describeTool, dispatch, hook, replace } = setup();
+    const id = "mcp:notes-archive:notes-archive__lookup-archive";
+    await expect(dispatch.execute("dispatch", { id })).rejects.toThrow("Unknown tool id");
+    expect(hook.mock.calls[0]?.[0]).not.toHaveProperty("toolDescriptionLookup");
+    replace(["lookup", "lookup-archive"]);
+    const ambiguous = id + "-suffix";
+    await expect(describeTool.execute("ambiguous", { id: ambiguous })).rejects.toThrow(
+      "Unknown tool id",
+    );
+    expect(hook.mock.calls[1]?.[0].toolDescriptionLookup).toEqual({
+      id: ambiguous,
+      status: "ambiguous",
+    });
+    replace(["lookup"]);
+    markAgentToolExecutionUnavailable(catalogRef.current!.entries[0]!.tool, true);
+    await expect(describeTool.execute("denied", { id })).rejects.toThrow("Unknown tool id");
+    expect(hook.mock.calls[2]?.[0].toolDescriptionLookup).toEqual({ id, status: "unknown" });
+    replace(["lookup"]);
+    const foreign = "mcp:other:notes-archive__lookup-archive";
+    await expect(describeTool.execute("foreign", { id: foreign })).rejects.toThrow(
+      "Unknown tool id",
+    );
+    expect(hook.mock.calls[3]?.[0].toolDescriptionLookup).toEqual({
+      id: foreign,
+      status: "unknown",
+    });
+  });
+});
 
 it.each([
   [undefined, false],
