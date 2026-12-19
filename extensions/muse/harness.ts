@@ -531,7 +531,16 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
                     result.outcome.params.reason ??
                     "Muse model request failed. Run muse to check login and model access."),
             ),
-            quota ? { status: 429 } : authRequired ? { status: 401 } : {},
+            quota
+              ? {
+                  status: 429,
+                  ...(Number.isFinite(quota.resetsAtMs) && quota.resetsAtMs > 0
+                    ? { rateLimitResetAt: quota.resetsAtMs }
+                    : {}),
+                }
+              : authRequired
+                ? { status: 401 }
+                : {},
           );
         }
         if (result.outcome.params.terminal === "cancelled" && !failure) {

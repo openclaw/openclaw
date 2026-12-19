@@ -638,3 +638,37 @@ it.each([1_000, 1_051_200_000])(
     ).toEqual({ text: copy, isGenericRunnerFailure: false, summaryAsTitle: true });
   },
 );
+
+it("renders host-owned reset guidance for a wrapped direct 429 error carrying rateLimitResetAt", () => {
+  const resetAt = Date.UTC(2030, 0, 2, 3, 4);
+  const cause = Object.assign(new Error("Muse usage limit reached (tierLimit)."), {
+    status: 429,
+    rateLimitResetAt: resetAt,
+  });
+  const wrapped = new Error(
+    "Muse Code: Muse usage limit reached (tierLimit); resets at 2030-01-02T03:04:00.000Z. fixture quota exhausted\nRecent Muse stderr:\ninternal trace",
+    { cause },
+  );
+  const config = {
+    ui: { prefs: { locale: "en-US" } },
+    agents: { defaults: { userTimezone: "UTC" } },
+  };
+  const failoverFacts = resolveReplyFailoverFacts(wrapped, wrapped.message, config);
+  expect(failoverFacts.rateLimitResetAt).toBe(resetAt);
+  const failureSummary = resolveReplyFailureSummary({
+    error: wrapped,
+    message: wrapped.message,
+    facts: failoverFacts,
+    config,
+  });
+  const reply = buildExternalRunFailureReply(
+    { message: wrapped.message, error: wrapped },
+    { failoverFacts, failureSummary },
+  );
+  expect(reply.isGenericRunnerFailure).toBe(false);
+  expect(reply.text).toContain("rate-limited");
+  expect(reply.text).toContain("Jan 2, 2030");
+  expect(reply.text).not.toContain("in a few minutes");
+  expect(reply.text).not.toContain("fixture quota exhausted");
+  expect(reply.text).not.toContain("Recent Muse stderr");
+});
