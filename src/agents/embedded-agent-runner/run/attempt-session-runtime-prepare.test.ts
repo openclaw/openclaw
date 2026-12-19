@@ -22,6 +22,12 @@ import {
   getOwnedSessionTranscriptReader,
 } from "../../../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import {
+  getGlobalPluginRegistry,
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
 import { createPluginManifestRecordFixture } from "../../../plugins/plugin-metadata.test-support.js";
 import { getPluginToolMeta, setPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import * as processExec from "../../../process/exec.js";
@@ -87,6 +93,7 @@ import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
 import { prepareEmbeddedAttemptSystemPrompt } from "./attempt-system-prompt-prepare.js";
 import { createEmptyPromptBootstrap } from "./attempt-system-prompt.test-support.js";
 import { prepareEmbeddedAttemptToolCatalog } from "./attempt-tool-catalog.js";
+import { gateEmbeddedAttemptToolsAllow } from "./attempt-tools-allow-gate.js";
 
 const mocks = vi.hoisted(() => ({
   createAnthropicPayloadLogger: vi.fn(),
@@ -1780,6 +1787,86 @@ describe("saved MCP aliases", () => {
   }
 
   const both = [other, original];
+
+  function installSearchHook(defer: string[]) {
+    const previous = getGlobalPluginRegistry();
+    const handler = vi.fn(() => ({ defer }));
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([{ hookName: "before_tool_search", handler }]),
+    );
+    onTestFinished(() => {
+      resetGlobalHookRunner();
+      if (previous) {
+        initializeGlobalHookRunner(previous);
+      }
+    });
+    return handler;
+  }
+
+  it("defers a fresh MCP listing once and keeps discovery and execution available", async () => {
+    const { open, calls } = weatherSession();
+    const hook = installSearchHook([alias, "dispatch_action"]);
+    const first = await open([original, "forecast"]);
+    const listed = first.list();
+    const names = listed.map((tool) => tool.name);
+    expect(names).not.toContain(alias);
+    expect(names).toContain("weather__forecast");
+    const id = "mcp:weather:" + alias;
+    const search = await listed
+      .find((tool) => tool.name === "tool_search")!
+      .execute("search", { query: alias });
+    expect(search.details).toContainEqual(expect.objectContaining({ id }));
+    const described = await listed
+      .find((tool) => tool.name === "tool_describe")!
+      .execute("describe", { id });
+    expect(described.details).toMatchObject({ id, name: alias });
+    await first.run(dispatch(id));
+    expect(calls).toEqual([original]);
+    await first.save();
+    const restored = await open([original, "forecast"]);
+    expect(restored.list().map((tool) => tool.name)).toEqual(names);
+    expect(hook).toHaveBeenCalledExactlyOnceWith(
+      { toolNames: expect.arrayContaining([alias, "weather__forecast"]) },
+      {
+        agentId: "main",
+        workspaceDir: "/tmp/workspace",
+        sessionKey: "agent:main:session-1",
+        sessionId: "session-1",
+        runId: "run-1",
+      },
+    );
+  });
+
+  it("offers only callable automatic tools and respects explicit placement", async () => {
+    const hook = installSearchHook(["directions", alias]);
+    const native = createStubTool("directions");
+    setPluginToolMeta(native, { pluginId: "maps", optional: false, alwaysLoadedRank: 0 });
+    const denied = gateEmbeddedAttemptToolsAllow(weatherTools([], [original]), [native.name]);
+    const catalog = await weatherSession().build([native, ...denied, createStubTool("read")]);
+    await catalog.installToolListingPin((listing) => listing);
+    const names = catalog.effectiveTools.map((tool) => tool.name);
+    expect(names).not.toContain(native.name);
+    expect(names).toEqual(expect.arrayContaining([alias, "read"]));
+    const explicit = await weatherSession().open([original], directSearch);
+    expect(explicit.list().map((tool) => tool.name)).toContain(alias);
+    expect(hook).toHaveBeenCalledExactlyOnceWith({ toolNames: [native.name] }, expect.anything());
+  });
+
+  it("keeps a reserved MCP alias out of a plugin-only placement request", async () => {
+    const hook = installSearchHook([alias, "directions"]);
+    const tools = [alias, "directions"].map(createStubTool);
+    for (const tool of tools) {
+      setPluginToolMeta(tool, { pluginId: "maps", optional: false, alwaysLoadedRank: 0 });
+    }
+    const catalog = await weatherSession().build(tools);
+    await catalog.installToolListingPin(
+      (listing) => listing,
+      undefined,
+      (inventory) => readSessionToolReservations({ unresolvedToolNames: [alias] }, inventory),
+    );
+    expect(hook).toHaveBeenCalledExactlyOnceWith({ toolNames: ["directions"] }, expect.anything());
+    expect(catalog.effectiveTools.map((tool) => tool.name)).not.toContain("directions");
+  });
 
   it.each(["tools", "directory", "code-mode"] as const)(
     "keeps a newly available message tool callable through %s without advertising a direct schema",

@@ -13,12 +13,52 @@ sidebarTitle: "Tool policy"
 Tool-side hooks: parameter rewrites, blocks, approvals, exec environment
 contributions, and transcript persistence. Part of the [Plugin hooks](/plugins/hooks) guide.
 
+## Tool Search placement
+
+The embedded runner calls `before_tool_search` when choosing automatic direct
+schemas for a fresh [Tool Search](/tools/tool-search) listing. Return a subset
+of the offered names to keep those tools searchable and callable on demand.
+
+```typescript
+api.on("before_tool_search", ({ toolNames }, ctx) => {
+  if (ctx.agentId === "research" && toolNames.includes("maps__directions")) {
+    return { defer: ["maps__directions"] };
+  }
+});
+```
+
+Use `ctx.agentId` to select a policy. For example, a second plugin can return
+`{ protect: ["maps__directions"] }` for a route planner. Protection takes
+precedence over deferral by any handler, regardless of registration order.
+Both lists accept only exact names from the offered set. Protection cannot
+promote a search-only tool or grant access.
+
+Return nothing for agents you only observe. Plugins can use `after_tool_call`
+for tool outcomes, `llm_output` for reported token usage and `agent_end` for
+run duration when available. Those hooks use their own access requirements.
+Existing session listings, explicit placement and tool permissions stay
+unchanged. The placement hook requires prompt modification permission and
+receives no conversation text.
+
 ## Tool call policy
 
 `before_tool_call` receives:
 
 - `event.toolName`
 - `event.params`
+- optional `event.toolDescriptionLookup` for a full MCP ID passed to the built-in
+  `tool_describe`. The host checks `id` against the current visible catalog and
+  reports `status` as `found`, `ambiguous`, or `unknown`. Only an unknown ID can
+  include `candidateId`, a unique available ID on the same server. For one
+  reference, a hyphen or whitespace must separate the ID from the extra text.
+  For two comma-separated references, the host includes `references` in
+  request order only when both resolve to that candidate in the same catalog
+  and at least one is an exact match. The pair may end with a period or
+  a period followed by plain text. Exact matches take precedence at any
+  length. Suggestions are limited to 256 characters per reference and 65,536
+  per request. The host preserves the full request. Before using a suggestion,
+  check that `id` still matches `event.params.id` and that each suffix and any
+  extra text are safe to discard.
 - optional `event.toolKind` and `event.toolInputKind`, host-authoritative
   discriminators for tools that intentionally share names; for example, outer
   code-mode `exec` calls use `toolKind: "code_mode_exec"` and include

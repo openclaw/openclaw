@@ -342,8 +342,8 @@ The contracts intentionally split authority:
 - Reserved command ownership is bundled-only. External plugins should use their
   own command names or aliases.
 - `allowPromptModification=false` disables prompt-mutating hooks including
-  `agent_turn_prepare`, `before_prompt_build`, `heartbeat_prompt_contribution`,
-  and `enqueueNextTurnInjection`.
+  `agent_turn_prepare`, `before_prompt_build`, `before_tool_search`,
+  `heartbeat_prompt_contribution` and `enqueueNextTurnInjection`.
 
 Examples of non-Plan consumers:
 

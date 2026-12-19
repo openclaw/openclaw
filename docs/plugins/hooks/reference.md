@@ -95,6 +95,7 @@ The standard runner applies these defaults **per handler**:
 | `before_agent_run`, `before_tool_call`, `before_install`                                                       | 15 seconds                          | Block the run, tool call, or install                             |
 | `before_model_request`                                                                                         | 10 seconds                          | Fail the model request; the original payload is not sent         |
 | `before_channel_ingress`                                                                                       | 15 seconds                          | Refuse durable intake without logging policy exception contents  |
+| `before_tool_search`                                                                                           | 15 seconds                          | Log and skip the failed handler                                  |
 | `before_agent_finalize`, `before_prompt_build`, `message_sending`, `reply_payload_sending`, `resolve_exec_env` | 15 seconds                          | Log and skip the failed handler; retain other successful results |
 | `agent_end`, `before_compaction`, `after_compaction`, `skill_changed`                                          | 30 seconds                          | Log and continue                                                 |
 | `channel_pairing_requested`                                                                                    | 2 seconds                           | Log and continue                                                 |
@@ -168,13 +169,14 @@ they reach the provider; see
 
 **Tools**
 
-| Hook                   | Kind               | Purpose                                                    |
-| ---------------------- | ------------------ | ---------------------------------------------------------- |
-| `before_tool_call`     | Modify / gate      | Rewrite tool params, block execution, or require approval  |
-| `after_tool_call`      | Observe            | Observe tool results, errors, and duration                 |
-| `resolve_exec_env`     | Modify             | Contribute plugin-owned environment variables to `exec`    |
-| `tool_result_persist`  | Sync modify        | Rewrite a toolResult message before transcript persistence |
-| `before_message_write` | Sync modify / gate | Rewrite or block a message before transcript persistence   |
+| Hook                   | Kind               | Purpose                                                                    |
+| ---------------------- | ------------------ | -------------------------------------------------------------------------- |
+| `before_tool_search`   | Modify             | [Defer optional schemas](/plugins/hooks/tool-policy#tool-search-placement) |
+| `before_tool_call`     | Modify / gate      | Rewrite tool params, block execution, or require approval                  |
+| `after_tool_call`      | Observe            | Observe tool results, errors, and duration                                 |
+| `resolve_exec_env`     | Modify             | Contribute plugin-owned environment variables to `exec`                    |
+| `tool_result_persist`  | Sync modify        | Rewrite a toolResult message before transcript persistence                 |
+| `before_message_write` | Sync modify / gate | Rewrite or block a message before transcript persistence                   |
 
 **Messages and delivery**
 

@@ -142,6 +142,7 @@ export const PLUGIN_HOOK_METADATA: Readonly<Record<PluginHookName, PluginHookMet
   message_sending: { modifyingTimeoutMs: 15_000 },
   reply_payload_sending: { modifyingTimeoutMs: 15_000 },
   message_sent: {},
+  before_tool_search: { promptInjection: true, modifyingTimeoutMs: 15_000 },
   before_tool_call: { modifyingTimeoutMs: 15_000 },
   after_tool_call: {},
   tool_result_persist: {},
@@ -428,6 +429,15 @@ export type {
   PluginHookToolRequesterContext,
   PluginHookToolContext,
 } from "./hook-tool-context.types.js";
+
+export type PluginHookBeforeToolSearchEvent = {
+  toolNames: readonly string[];
+};
+
+export type PluginHookBeforeToolSearchResult = {
+  defer?: string[];
+  protect?: string[];
+};
 
 export type PluginHookAfterToolCallEvent = {
   toolName: string;
@@ -716,6 +726,11 @@ export type PluginHookHandlerMap = RuntimeHooks & {
     PluginHookReplyPayloadSendingEvent,
     PluginHookReplyPayloadSendingContext,
     PluginHookReplyPayloadSendingResult
+  >;
+  before_tool_search: AsyncPluginHook<
+    PluginHookBeforeToolSearchEvent,
+    PluginHookAgentContext,
+    PluginHookBeforeToolSearchResult
   >;
   before_tool_call: AsyncPluginHook<
     PluginHookBeforeToolCallEvent,

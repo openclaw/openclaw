@@ -17,6 +17,7 @@ import type {
   PluginHookToolKind,
 } from "../plugins/types.js";
 import { isPlainObject } from "../utils.js";
+import { getToolDescriptionLookup } from "./agent-tool-metadata.js";
 import {
   attachOrdinaryApproval,
   cancelPendingToolApproval,
@@ -34,6 +35,7 @@ import type {
   HookContext,
   HookOutcome,
 } from "./agent-tools.before-tool-call.types.js";
+import type { AnyAgentTool } from "./agent-tools.types.js";
 import { hasMixedCliInput } from "./cli-runner/input-attribution.js";
 import {
   getCodeModeExecBeforeHookMetadataForToolKind,
@@ -41,6 +43,7 @@ import {
 } from "./code-mode-control-tools.js";
 import type { OperationalRunInstanceRef } from "./operational-run-instance.js";
 import { normalizeToolPolicyName } from "./tool-policy.js";
+import { TOOL_DESCRIBE_RAW_TOOL_NAME } from "./tool-search-protocol.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 const BEFORE_TOOL_CALL_HOOK_FAILURE_REASON =
@@ -71,6 +74,7 @@ export function hasBeforeToolCallPolicy(): boolean {
 export function runBeforeToolCallHook(args: {
   toolName: string;
   params: unknown;
+  sourceTool?: AnyAgentTool;
   toolKind?: PluginHookToolKind;
   toolInputKind?: PluginHookToolInputKind;
   toolCallId?: string;
@@ -278,10 +282,17 @@ export async function runBeforeToolCallHookForRun(
               },
             }
           : undefined;
+      const toolDescriptionLookup =
+        toolName === TOOL_DESCRIBE_RAW_TOOL_NAME &&
+        args.sourceTool &&
+        typeof hookEventParams.id === "string"
+          ? getToolDescriptionLookup(args.sourceTool, hookEventParams.id)
+          : undefined;
       const hookResult = await hookRunner.runBeforeToolCall(
         {
           toolName,
           params: hookEventParams,
+          ...(toolDescriptionLookup && { toolDescriptionLookup }),
           ...policyAdjustedToolIdentity,
           ...(args.ctx?.runId && { runId: args.ctx.runId }),
           ...(args.toolCallId && { toolCallId: args.toolCallId }),
