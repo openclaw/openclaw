@@ -40,11 +40,15 @@ record exists or treat a retraction as evidence for its opposite. For an all-cle
   and the selected hit's `correctionRef` copied unchanged. Omit the ID and
   expected fields when using this reference. If using explicit fields, supply
   the exact ID, observed `expectedRevision`, `expectedHash`, vault UUID and
-  ontology fingerprint together. For a plain source statement from the current user, pass `replacement: {kind: "claim", userExcerpt: "..."}` with their
-  exact new statement (up to 500 characters). Keep its original capitalization,
-  including the first letter of a passage copied mid-sentence. Knowledge verifies
-  the quotation, saves it as the replacement body and evidence, and keeps the
-  claim kind and subject links. Use a complete replacement for a belief or when fields such
+  ontology fingerprint together. For a plain claim, show the exact change as
+  `old statement → new statement` and ask the user to send that line alone.
+  Copy the complete original body and new text into
+  `replacement: {kind: "claim", previousExcerpt, userExcerpt}` (up to 500
+  characters each). If either statement contains a line break or an arrow,
+  explain that you cannot use this format and stop. A valid reference can
+  still point to the wrong claim. If they cancel or the original is ambiguous, leave it
+  unchanged. Never bypass confirmation with a separate save or full write.
+  Knowledge keeps the claim kind and subject links. Use a complete replacement for a belief or when fields such
   as the owner, deadline or dependencies must change or carry forward.
   For a date-only claim correction, send
   `replacement: {kind: "claim", occurred_at: "YYYY-MM-DD"}`. Knowledge preserves
@@ -105,8 +109,8 @@ verbatim quotes, event dates and correction provenance. A confirmed author ident
 does not independently verify that author's factual claims.
 
 Changes go through these tools, not manual Markdown edits, browser forms, SQL,
-or separate “create then withdraw” calls. No additional approval ritual applies
-to an unambiguous user-authorized correction. Follow
+or separate “create then withdraw” calls. Require the confirmation above for
+plain claims. Other unambiguous user-authorized corrections need no extra reply. Follow
 [recovery](references/recovery.md) for retries and conflicts; a receipt in accepted/conflict state is not a completed repair.
 
 ## Inspect propagation and report honestly

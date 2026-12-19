@@ -350,6 +350,7 @@ const ClaimUserStatement = Type.Object(
   {
     kind: Type.Literal("claim"),
     userExcerpt: ClaimUserExcerpt,
+    previousExcerpt: Type.Optional(ClaimUserExcerpt),
   },
   { additionalProperties: false },
 );
@@ -385,11 +386,12 @@ export const CorrectToolInput = Type.Object(
       {
         kind: Type.Union([Type.Literal("claim"), Type.Literal("relationship")]),
         userExcerpt: Type.Optional(ClaimUserStatement.properties.userExcerpt),
+        previousExcerpt: ClaimUserStatement.properties.previousExcerpt,
       },
       {
         additionalProperties: true,
         description:
-          'Current user statement: {kind:"claim",userExcerpt}. Date only: {kind:"claim",occurred_at}. Other claim: {kind:"claim",title,body,claim_kind,assertion_origin,attribution,evidence}; preserve applicable entities. Relationship: use its create fields. No inner fences.',
+          'Confirmed change: {kind:"claim",previousExcerpt,userExcerpt}. Date only: {kind:"claim",occurred_at}. Other claim: {kind:"claim",title,body,claim_kind,assertion_origin,attribution,evidence}; preserve applicable entities. Relationship: use its create fields. No inner fences.',
       },
     ),
   },

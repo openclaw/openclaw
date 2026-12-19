@@ -31,6 +31,22 @@ function resolve(options: OpenClawPluginToolOptions) {
   }).context;
 }
 
+it("distinguishes a whole user reply from an excerpt, even after steering", () => {
+  const change = "Blue → Green";
+  const message = { role: "user" as const, content: change, timestamp: 1 };
+  let current = [message];
+  const context = resolve({ getCurrentUserMessages: () => current });
+  expect(context.matchesCurrentUserMessage?.(change)).toBe(true);
+  expect(context.matchesCurrentUserMessage?.("Blue → Green.")).toBe(false);
+  current = [{ ...message, content: `Cancel: ${change}` }];
+  expect(context.resolveUserMessageExcerpt?.(change)).toBe(change);
+  expect(context.matchesCurrentUserMessage?.(change)).toBe(false);
+  current = [message, { ...message, content: "Cancel" }];
+  expect(context.matchesCurrentUserMessage?.(change)).toBe(false);
+  current = [Object.assign({}, message, { synthetic: true })];
+  expect(context.matchesCurrentUserMessage?.(change)).toBe(false);
+});
+
 it("forwards one host-minted memory audience and its currency assertion", async () => {
   const sessionId = randomUUID();
   const sessionKey = "agent:main:direct:owner";

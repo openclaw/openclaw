@@ -108,9 +108,18 @@ export class StoragePublication extends StorageJournal {
     }
     let draft = input;
     if ("userExcerpt" in input) {
-      if (!Check(ClaimUserExcerpt, authoredExcerpt)) {
+      if (
+        [input.previousExcerpt, input.userExcerpt].some(
+          (text) => text && /[→\r\n\u2028\u2029]/u.test(text),
+        )
+      ) {
         throw new Error(
-          "Nothing was corrected. Copy up to 500 characters directly from the current user's message. Keep the exact first letter, including lowercase mid-sentence. Retry the same verified target. If you cannot verify it, ask. Do not save a second claim.",
+          "Nothing was corrected. Each statement must fit on one line without an arrow. Leave this claim unchanged and explain the limit. Do not retry or save a second claim.",
+        );
+      }
+      if (!Check(ClaimUserExcerpt, authoredExcerpt) || !input.previousExcerpt) {
+        throw new Error(
+          "Nothing was corrected. Ask for the old statement → new statement as the whole message. Copy both sides exactly from the current user's message, up to 500 characters each. Do not save a second claim.",
         );
       }
       draft = { ...input, userExcerpt: authoredExcerpt };
@@ -185,6 +194,14 @@ export class StoragePublication extends StorageJournal {
       : this.store.withDatabase((db) =>
           eligible(data, withdrawnIds(db, this.retrievalBinding(access)), false),
         );
+    if ("userExcerpt" in draft) {
+      const matches = allowed.filter((r) => r.kind === "claim" && r.body === draft.previousExcerpt);
+      if (matches.length !== 1 || matches[0]?.id !== corrected?.id) {
+        throw new Error(
+          "Nothing was corrected. The old statement must match exactly one active claim and its selected record. Check the original and ask which claim to change.",
+        );
+      }
+    }
     const references = [
       ...(input.dependencies ?? []),
       ...(input.entities ?? []),

@@ -688,8 +688,13 @@ export function createKnowledgeService(
               runtime.client.call("correct", access, {
                 value: correctionRequest(value),
                 authoredExcerpt:
-                  value.replacement?.userExcerpt && !context.tool.memoryFlush
-                    ? context.tool.resolveUserMessageExcerpt?.(value.replacement.userExcerpt)
+                  value.replacement?.previousExcerpt &&
+                  value.replacement.userExcerpt &&
+                  !context.tool.memoryFlush &&
+                  context.tool.matchesCurrentUserMessage?.(
+                    `${value.replacement.previousExcerpt} → ${value.replacement.userExcerpt}`,
+                  )
+                    ? value.replacement.userExcerpt
                     : undefined,
               }),
             ),

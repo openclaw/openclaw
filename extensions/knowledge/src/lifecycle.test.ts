@@ -303,22 +303,78 @@ it("serves only the corrected claim to a new memory reader while preserving the 
   }
 });
 
+it("does not discard a leading line break to match a saved statement", async () => {
+  const f = await foundation();
+  const previousExcerpt = "The workshop is on Friday.";
+  const userExcerpt = "The workshop is on Tuesday.";
+  const original = await f.service.create_claim(f.claim({ body: `\n${previousExcerpt}` }), f.owner);
+  const input = correction(f, original, {
+    replacement: { kind: "claim", previousExcerpt, userExcerpt },
+  });
+  await expect(
+    f.service.correct(input, withUserMessage(f.owner, `${previousExcerpt} → ${userExcerpt}`)),
+  ).rejects.toThrow(/one active claim/);
+  expect((await f.service.mutation({ requestId: input.requestId }, f.owner)).receipt).toBeNull();
+});
+
+it("leaves identical statements on separate claims unchanged even with one valid reference", async () => {
+  const f = await foundation();
+  const previousExcerpt = "The workshop is on Friday.";
+  const userExcerpt = "The workshop is on Tuesday.";
+  const first = await f.service.create_claim(f.claim({ body: previousExcerpt }), f.owner);
+  const second = await f.service.create_claim(
+    f.claim({ title: "Other workshop", body: previousExcerpt }),
+    f.owner,
+  );
+  const input = correction(f, first, {
+    replacement: { kind: "claim", previousExcerpt, userExcerpt },
+  });
+  await expect(
+    f.service.correct(input, withUserMessage(f.owner, `${previousExcerpt} → ${userExcerpt}`)),
+  ).rejects.toThrow(/one active claim/);
+  expect((await f.service.mutation({ requestId: input.requestId }, f.owner)).receipt).toBeNull();
+  for (const record of [first, second]) {
+    expect((await read(f, record.id)).lifecycle).toBe("active");
+  }
+});
+
 it("corrects only the selected claim with the current user's verified statement and replays its receipt", async () => {
   const f = await foundation();
   const original = await f.service.create_claim(f.claim(), f.owner);
   const sibling = await f.service.create_claim(f.claim({ body: "Keep the other hold." }), f.owner);
   const userExcerpt = "the hold for project A is lifted.";
-  const input = correction(f, original, { replacement: { kind: "claim", userExcerpt } });
-  const current = withUserMessage(f.owner, `Correction: ${userExcerpt}`);
+  const previousExcerpt = "Alex chose option B.";
+  const input = correction(f, original, {
+    replacement: { kind: "claim", previousExcerpt, userExcerpt },
+  });
+  const confirmation = `${previousExcerpt} → ${userExcerpt}`;
+  const current = withUserMessage(f.owner, confirmation);
+  for (const text of [`${userExcerpt}\nCancel this change.`, "Use A → B."]) {
+    await expect(
+      f.service.correct(
+        { ...input, replacement: { ...input.replacement, userExcerpt: text } },
+        withUserMessage(f.owner, `${previousExcerpt} → ${text}`),
+      ),
+    ).rejects.toThrow(/one line without an arrow.*Do not retry/);
+  }
+  await expect(f.service.correct({ ...input, ...target(sibling) }, current)).rejects.toThrow(
+    /one active claim/,
+  );
+  await expect(
+    f.service.correct(input, withUserMessage(f.owner, `Cancel: ${confirmation}`)),
+  ).rejects.toThrow(/whole message/);
+  await expect(
+    f.service.correct(input, withUserMessage(f.owner, `Correction: ${userExcerpt}`)),
+  ).rejects.toThrow(/whole message/);
   await expect(
     f.service.correct(
       {
         ...input,
-        replacement: { kind: "claim", userExcerpt: "The hold for project A is lifted." },
+        replacement: { ...input.replacement, userExcerpt: "The hold for project A is lifted." },
       },
       current,
     ),
-  ).rejects.toThrow(/exact first letter.*lowercase.*same verified target.*second claim/);
+  ).rejects.toThrow(/whole message/);
   await expect(f.service.correct(input, f.owner)).rejects.toThrow(/current user's message/);
   await expect(
     f.service.correct(input, withUserMessage(f.owner, "Keep the hold.")),

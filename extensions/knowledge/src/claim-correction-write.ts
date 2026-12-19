@@ -5,7 +5,7 @@ import { claimTitle } from "./remember.js";
 export function claimCorrectionWrite(record: LoadedRecord, change: ClaimCorrectionWrite) {
   const m = record.metadata;
   if ("userExcerpt" in change) {
-    const { userExcerpt, ...fences } = change;
+    const { userExcerpt, previousExcerpt: _previous, ...fences } = change;
     return {
       ...fences,
       title: claimTitle(userExcerpt),
