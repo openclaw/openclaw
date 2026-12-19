@@ -233,30 +233,29 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
       ),
     ],
   });
+  const isExcludedProfile = (profileId: string | undefined) =>
+    Boolean(profileId && originalAuthStore.profiles[profileId] && !authStore.profiles[profileId]);
   let preparedRuntimeAuthModes = params.preparedRuntimeAuthModes;
+  let preparedRuntimeAuthMaterializations = params.preparedRuntimeAuthMaterializations;
   if (authStore !== originalAuthStore) {
     const selectedProfileIds = new Map<string, string>();
     resolveAgentCredentialMapFromStore(originalAuthStore, {
       config: params.cfg,
       selectedProfileIds,
-      includeSecretRefPlaceholders: true,
+      readOnly: true,
     });
     preparedRuntimeAuthModes = Object.fromEntries(
       Object.entries(preparedRuntimeAuthModes ?? {}).filter(
         ([provider, mode]) =>
-          typeof mode !== "string" ||
-          !selectedProfileIds.has(provider) ||
-          Boolean(authStore.profiles[selectedProfileIds.get(provider)!]),
+          typeof mode !== "string" || !isExcludedProfile(selectedProfileIds.get(provider)),
       ),
+    );
+    preparedRuntimeAuthMaterializations = preparedRuntimeAuthMaterializations?.filter(
+      (fact) => !isExcludedProfile(fact.authProfileId),
     );
   }
   const accountOutcomes = createAccountCatalogOutcomes(
-    snapshot.providerOutcomes?.filter(
-      (outcome) =>
-        !outcome.profileId ||
-        !originalAuthStore.profiles[outcome.profileId] ||
-        Boolean(authStore.profiles[outcome.profileId]),
-    ),
+    snapshot.providerOutcomes?.filter((outcome) => !isExcludedProfile(outcome.profileId)),
   );
   const providerOutcomes = accountOutcomes.outcomes;
   const statusSource = snapshot;
@@ -322,7 +321,7 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
     env: process.env,
     metadataSnapshot,
     preparedRuntimeAuthModes,
-    preparedRuntimeAuthMaterializations: params.preparedRuntimeAuthMaterializations,
+    preparedRuntimeAuthMaterializations,
     preparedSyntheticAuthComplete:
       params.preparedSyntheticAuthComplete ?? isPreparedModelCatalogFull(params.snapshot),
     workspaceDir,
@@ -687,7 +686,7 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
       }
       return choices.length === 0 && unknown ? undefined : choices;
     },
-    authMaterializations: params.preparedRuntimeAuthMaterializations,
+    authMaterializations: preparedRuntimeAuthMaterializations,
     cliRuntimeBindings,
     pluginRegistry: params.pluginRegistry,
     isAuthCurrent,

@@ -51,6 +51,7 @@ import {
   resolveApiKeyForProviderCore as resolveAuth,
   resolveEnvApiKey,
 } from "./model-auth.js";
+import { scopeModelCatalogConfig } from "./model-catalog-auth-scope.js";
 
 function withAuthState(
   run: Parameters<typeof withOpenClawTestState>[1],
@@ -851,6 +852,23 @@ describe("resolveApiKeyForProviderCore — per-entry apiKey as profile ID refere
     "rejects invalid $provider binding instead of sending a profile ID as a bearer",
     async ({ error, ...input }) => {
       await expect(resolveAuth(input)).rejects.toThrow(error);
+      const [profileId, credential] = Object.entries(input.store.profiles)[0]!;
+      const config: OpenClawConfig = {
+        ...input.cfg,
+        tools: {
+          media: {
+            models: [
+              { provider: credential.provider, profile: profileId, capabilities: ["audio"] },
+            ],
+          },
+        },
+      };
+      await expect(
+        resolveAuth({
+          ...input,
+          cfg: scopeModelCatalogConfig({ config, store: input.store }),
+        }),
+      ).rejects.toThrow(error);
     },
   );
 });

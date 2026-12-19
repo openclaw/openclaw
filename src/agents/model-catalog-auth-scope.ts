@@ -110,7 +110,10 @@ export function scopeModelCatalogAuth(params: {
             provider: providerId,
             store,
           });
-          return binding.kind === "profile" && binding.profileId === id;
+          return (
+            (binding.kind === "profile" || binding.kind === "profile-incompatible") &&
+            binding.profileId === id
+          );
         })
       ) {
         return true;
