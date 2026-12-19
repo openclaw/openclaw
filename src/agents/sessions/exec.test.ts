@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
+import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { execCommand, type ExecOptions } from "./exec.js";
 
@@ -72,10 +73,7 @@ describe("execCommand", () => {
     vi.useRealTimers();
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
+  afterEach(restoreTimersAndMocks);
 
   it("bounds retained stdout and stderr independently", async () => {
     const { child, wait, resultPromise } = await startCommand({ maxOutputChars: 256 });

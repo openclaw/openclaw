@@ -42,7 +42,7 @@ it("builds the bundled Kimi coding defaults", () => {
         max: "max",
       },
       cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 0 },
-      compat: { codeMode: "preferred" },
+      compat: { codeMode: "preferred", defaultThinkingLevel: "high" },
     });
   }
   expect(provider.models.map((m) => [m.id, m.name, m.contextWindow, m.maxTokens])).toEqual([
@@ -60,6 +60,36 @@ it("builds the bundled Kimi coding defaults", () => {
     undefined,
     undefined,
   ]);
+});
+
+it("uses the captured K3 default only for its exact row without mutating the manifest", () => {
+  const defaults = {
+    models: [
+      { id: "k3[1m]", compat: { defaultThinkingLevel: "max" } },
+      { id: "k3", compat: { defaultThinkingLevel: "low" } },
+      { id: "k3-preview", compat: { defaultThinkingLevel: "off" } },
+    ],
+  } as const;
+  const originalDefaults = structuredClone(defaults);
+  const originalManifest = structuredClone(manifest);
+  const provider = buildKimiCodingProvider(defaults);
+  const standalone = buildKimiCodingProvider();
+  const [k3, ...siblings] = provider.models;
+  expect(k3).toMatchObject({
+    id: "k3",
+    compat: { codeMode: "preferred", defaultThinkingLevel: "low" },
+  });
+  expect(siblings).toStrictEqual(standalone.models.slice(1));
+  expect(k3).toStrictEqual({
+    ...standalone.models[0],
+    compat: { ...standalone.models[0]?.compat, defaultThinkingLevel: "low" },
+  });
+  expect(standalone.models[0]?.compat?.defaultThinkingLevel).toBe("high");
+  expect(Object.getOwnPropertySymbols(standalone.models[0]?.compat ?? {})).toEqual([]);
+  expect(catalog.models[0]?.compat?.defaultThinkingLevel).toBe("high");
+  expect(Object.getOwnPropertySymbols(catalog.models[0]?.compat ?? {})).toEqual([]);
+  expect(defaults).toStrictEqual(originalDefaults);
+  expect(manifest).toStrictEqual(originalManifest);
 });
 
 it("keeps the K3 policy for IDs without a Kimi Code row", () => {

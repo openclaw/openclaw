@@ -7,6 +7,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import * as harness from "../src/agents/decision-inference.test-support.js";
+import { isRecordedModelFallbackStop } from "../src/agents/model-fallback-stop.js";
+import * as builtIn from "../src/agents/model-profiles/built-in.js";
 import { withPreparedModelInference } from "../src/agents/prepared-model-inference.js";
 import type { OpenClawConfig } from "../src/config/types.openclaw.js";
 import { withEnvAsync } from "../src/test-utils/env.js";
@@ -126,6 +128,23 @@ it("runs the registered native ONNX worker and joins cancellation before replace
       route: { type: "choice" as const, criteria: { first: "high", second: "low" } },
     };
     const batch = { state: { type: "text" as const, text: "world" }, questions };
+    // Check refusal before the first successful call. Reuse of a warm worker would
+    // otherwise hide an unwanted dispatch from the process count.
+    const profileModel = { provider: "onnx", modelId };
+    const resolve = vi.spyOn(builtIn, "resolveBuiltInModelProfile");
+    const rejectUnsupported = async () => {
+      for (const reasoning of ["on", "off"] as const) {
+        resolve.mockImplementationOnce(harness.decisionProfiles({ reasoning }, profileModel));
+        const pending = runtime.evaluateV2(batch, harness.decisionOptions());
+        await expect(pending).rejects.toThrow(
+          `does not support model profile fixture/decision reasoning "${reasoning}"`,
+        );
+        await expect(pending).rejects.toSatisfy(isRecordedModelFallbackStop);
+      }
+    };
+    await rejectUnsupported();
+    expect(spawnedWorkers()).toHaveLength(0);
+    expect(usage).toHaveLength(0);
     const first = await runtime.evaluateV2(batch, harness.decisionOptions());
     expect(first.status, JSON.stringify(first)).toBe("ok");
     assert(first.status === "ok");
@@ -192,6 +211,38 @@ it("runs the registered native ONNX worker and joins cancellation before replace
     });
     expect(spawnedWorkers()).toHaveLength(2);
     expect(usage).toHaveLength(3);
+    const warm = spawnedWorkers()[1];
+    assert(warm);
+    const send = vi.spyOn(warm, "send");
+    const classifications = () =>
+      send.mock.calls.filter(
+        ([message]) =>
+          message &&
+          typeof message === "object" &&
+          "kind" in message &&
+          message.kind === "classify",
+      );
+    await rejectUnsupported();
+    expect(classifications()).toHaveLength(0);
+    expect(usage).toHaveLength(3);
+    resolve.mockImplementationOnce(harness.decisionProfiles({ reasoning: "auto" }, profileModel));
+    expect(await runtime.evaluateV2(batch, harness.decisionOptions())).toEqual(first);
+    expect(resolve.mock.results.at(-1)?.value).toMatchObject({
+      behavior: { reasoning: "auto" },
+      origins: {
+        "/behavior/decision/reasoning": { profileId: "fixture/defaults", inherited: true },
+      },
+    });
+    resolve.mockImplementationOnce(harness.decisionProfiles({ reasoning: "on" }, profileModel));
+    const explicit = await runtime.evaluateV2(
+      batch,
+      harness.decisionOptions({ reasoning: "auto" }),
+    );
+    expect(explicit).toEqual(first);
+    expect(resolve.mock.results.at(-1)?.value).toMatchObject({ behavior: { reasoning: "on" } });
+    expect(spawnedWorkers()).toHaveLength(2);
+    expect(usage).toHaveLength(5);
+    expect(classifications()).toHaveLength(2);
     expect(registry.decisionProviders[0]?.host.inspect(cfg).activeRequests).toBe(0);
   });
 }, 30_000);

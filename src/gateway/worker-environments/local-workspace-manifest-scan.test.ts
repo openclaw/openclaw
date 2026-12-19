@@ -47,6 +47,32 @@ afterEach(() => {
 });
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 
+it("reads only the scanned side's fingerprints during checkpoint prehash", () => {
+  using db = new DatabaseSync(":memory:");
+  const canonicalRoot = dirs.make("workspace-prehash-");
+  const row = {
+    ...localWorkspaceProjectionFixture("prehash", canonicalRoot),
+    canonical_fingerprints: Buffer.from([1]),
+    projection_fingerprints: Buffer.from([2]),
+  };
+  mutateLocalWorkspaceProjection(db, row.worktree_id, { kind: "create", row });
+  const read = (target: "canonical" | "projection", prehash?: true) =>
+    readLocalWorkspaceManifestRows(db, {
+      id: row.worktree_id,
+      revision: 0,
+      action: { kind: "scan", target, canonicalRoot, prehash },
+    }).row;
+  const toCanonical = read("canonical", true);
+  expect(toCanonical.canonical_fingerprints).toBeNull();
+  expect(toCanonical.projection_fingerprints?.[0]).toBe(2);
+  const toProjection = read("projection", true);
+  expect(toProjection.canonical_fingerprints?.[0]).toBe(1);
+  expect(toProjection.projection_fingerprints).toBeNull();
+  const ordinary = read("canonical");
+  expect(ordinary.canonical_fingerprints?.[0]).toBe(1);
+  expect(ordinary.projection_fingerprints?.[0]).toBe(2);
+});
+
 it("scans selected paths to the same result in any order", async () => {
   using db = new DatabaseSync(":memory:");
   const root = await fs.realpath(dirs.make("workspace-scan-order-"));

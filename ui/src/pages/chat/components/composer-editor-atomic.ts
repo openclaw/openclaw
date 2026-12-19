@@ -5,9 +5,11 @@ import { EditorView, type DecorationSet } from "@codemirror/view";
 export function composerAtomicEditing(
   readRanges: (state: EditorState) => DecorationSet,
   before: RegExp | undefined,
-  after: RegExp | undefined,
+  after: RegExp | ((state: EditorState, from: number) => RegExp) | undefined,
   canEdit: () => boolean,
 ) {
+  const boundaryAfter = (state: EditorState, from: number) =>
+    typeof after === "function" ? after(state, from) : after;
   const separateTypedText = EditorState.transactionFilter.of((transaction) => {
     if (
       !transaction.docChanged ||
@@ -36,9 +38,11 @@ export function composerAtomicEditing(
       (insertedText === "'" || insertedText === "’") &&
       transaction.startState.sliceDoc(typed.head - 1, typed.head) === " "
     ) {
+      const quote = insertedText;
       let chipPrecedes = false;
-      chips.between(typed.head - 1, typed.head - 1, (_from, to) => {
-        chipPrecedes ||= to === typed.head - 1;
+      chips.between(typed.head - 1, typed.head - 1, (from, to) => {
+        chipPrecedes ||=
+          to === typed.head - 1 && !boundaryAfter(transaction.startState, from)?.test(quote);
       });
       if (chipPrecedes) {
         return [
@@ -89,7 +93,7 @@ export function composerAtomicEditing(
             });
           }
           if (
-            after?.test(
+            boundaryAfter(transaction.startState, chipFrom)?.test(
               transaction.newDoc.sliceString(to, Math.min(transaction.newDoc.length, to + 2)),
             )
           ) {

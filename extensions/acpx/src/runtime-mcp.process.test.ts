@@ -23,6 +23,19 @@ import {
 } from "./runtime-process.test-support.js";
 import { AcpxRuntime } from "./runtime.js";
 
+function turnLoopback() {
+  return {
+    url: "http://127.0.0.1:9/mcp",
+    headers: { Authorization: "Bearer turn" },
+    stdio: {
+      command: process.execPath,
+      args: ["loopback-stdio-bridge.js"],
+      env: { OPENCLAW_MCP_TOKEN: "turn" },
+    },
+    toolNames: [],
+  };
+}
+
 function holdCheckpoint(
   runtime: AcpxRuntime,
   store: AcpSessionStore,
@@ -273,16 +286,7 @@ it("keeps changed session settings after a turn reattaches its tools", async () 
           mode: "prompt",
           requestId: "one",
           host: {
-            openToolLoopback: async () => ({
-              url: "http://127.0.0.1:9/mcp",
-              headers: { Authorization: "Bearer turn" },
-              stdio: {
-                command: process.execPath,
-                args: ["loopback-stdio-bridge.js"],
-                env: { OPENCLAW_MCP_TOKEN: "turn" },
-              },
-              toolNames: [],
-            }),
+            openToolLoopback: async () => turnLoopback(),
           },
         });
         expect(result.status).toBe("completed");
@@ -311,16 +315,7 @@ it("keeps a chosen session mode when it reattaches turn tools", async () => {
         ...fixtureSession("turn-tools-mode"),
         agentId: "main",
       });
-      const openToolLoopback = vi.fn(async () => ({
-        url: "http://127.0.0.1:9/mcp",
-        headers: { Authorization: "Bearer turn" },
-        stdio: {
-          command: process.execPath,
-          args: ["loopback-stdio-bridge.js"],
-          env: { OPENCLAW_MCP_TOKEN: "turn" },
-        },
-        toolNames: [],
-      }));
+      const openToolLoopback = vi.fn(async () => turnLoopback());
       try {
         await runtime.setMode({ handle, mode: "review" });
         const { text, result } = await runPrompt(runtime, {
@@ -355,16 +350,7 @@ it("forgets a oneshot record's turn tools once it closes", async () => {
       mode: "prompt",
       requestId: "one",
       host: {
-        openToolLoopback: async () => ({
-          url: "http://127.0.0.1:9/mcp",
-          headers: { Authorization: "Bearer turn" },
-          stdio: {
-            command: process.execPath,
-            args: ["loopback-stdio-bridge.js"],
-            env: { OPENCLAW_MCP_TOKEN: "turn" },
-          },
-          toolNames: [],
-        }),
+        openToolLoopback: async () => turnLoopback(),
       },
     });
     expect(result.status).toBe("completed");

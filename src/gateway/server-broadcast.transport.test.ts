@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import { listSystemPresence } from "../infra/system-presence.js";
+import { restoreMocksAndTimers } from "../test-utils/mock-cleanup.js";
 import { SerializedGatewayFrame } from "./serialized-json.js";
 import { createGatewayBroadcaster } from "./server-broadcast.js";
 import { createBroadcastPeer } from "./server-broadcast.test-support.js";
@@ -32,10 +33,7 @@ const liveText = (group: AbortSignal) => ({
 });
 
 describe("broadcast transport retirement", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-  });
+  afterEach(restoreMocksAndTimers);
 
   it("forgets presence baselines on rejected and asynchronously failed sends", () => {
     const peers = [controlledPeer("rejected"), controlledPeer("failed")];

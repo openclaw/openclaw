@@ -26,7 +26,6 @@ const { values } = parseArgs({
     "expected-inline-builds": { type: "string", default: "0" },
     "expected-commit": { type: "string" },
     "alternate-policy": { type: "boolean" },
-    prewarm: { type: "boolean" },
     "checkout-owner": { type: "string" },
     fixture: { type: "boolean" },
     "fixture-ignored": { type: "string", default: "12000" },
@@ -322,7 +321,7 @@ if (refreshCommit) {
     values["alternate-commit"] || process.platform === "darwin",
     "Clone identity proof requires APFS",
   );
-  assert(!values.prewarm && !values["alternate-policy"] && !values["default-base"]);
+  assert(!values["alternate-policy"] && !values["default-base"]);
   await new ManagedWorktreeService({ getConfig: () => config }).create({
     repoRoot: repo,
     name: `seed-${path.basename(output)}`,
@@ -851,10 +850,6 @@ try {
     gitTimings = {};
     workerTimings = {};
     const service = new ManagedWorktreeService({ getConfig: () => config });
-    let refill: Parameters<typeof service.prewarm>[0] | undefined;
-    const unsubscribe = service.onWarmPoolNeeded((request) => {
-      refill = request;
-    });
     const sourceOnly = projectSelection ? false : !values["alternate-policy"] || index % 2 === 1;
     let collecting: ReturnType<typeof service.gc> | undefined;
     let maintenanceStart = 0;
@@ -940,9 +935,6 @@ try {
       loadBefore,
       loadAfter: loadavg(),
       memory: process.memoryUsage(),
-      refillMs: 0,
-      refillMainCpuMs: 0,
-      refillMainAllocatedBytes: 0,
       baseScratchBytes: 0,
       managedScratchBytes: 0,
       sharedTrackedBytes: 0,
@@ -1034,17 +1026,6 @@ try {
         await fs.stat(path.join(created.path, "node_modules")).catch(() => undefined),
         undefined,
       );
-    }
-    unsubscribe();
-    if (values.prewarm && refill) {
-      const refillStart = performance.now();
-      const refillCpu = process.threadCpuUsage();
-      const refillAllocated = getHeapStatistics().total_allocated_bytes;
-      await service.prewarm(refill, { commitGuard: () => {} });
-      row.refillMs = performance.now() - refillStart;
-      const refillUsed = process.threadCpuUsage(refillCpu);
-      row.refillMainCpuMs = (refillUsed.user + refillUsed.system) / 1000;
-      row.refillMainAllocatedBytes = getHeapStatistics().total_allocated_bytes - refillAllocated;
     }
     rows.push(row);
     console.log(JSON.stringify(row));

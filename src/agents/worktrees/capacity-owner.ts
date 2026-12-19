@@ -13,7 +13,7 @@ import type {
   ForegroundSweep,
   RepositoryInventory,
 } from "./capacity-contract.js";
-import { WorktreePendingContentionError } from "./errors.js";
+import { WorktreePendingContentionError, WorktreeSlotLimitError } from "./errors.js";
 import { evictManagedWorktree } from "./eviction.js";
 import { indexWorktreeEvictionDependencies } from "./gc-dependencies.js";
 import { WorktreeGcProgress } from "./gc-progress.js";
@@ -148,8 +148,9 @@ export function createWorktreeCapacityOwner({
       const nextStep = owners
         ? "Wait for active runs to finish or raise worktreeMaxCount in the Gateway configuration."
         : "Run openclaw worktrees gc to continue cleanup or raise worktreeMaxCount in the Gateway configuration.";
-      throw new Error(
+      throw new WorktreeSlotLimitError(
         `Managed worktree cap ${maxCount} reached${owners ? `; live owners: ${owners}` : ""}. ${nextStep}`,
+        owners ? "capacity-active-runs" : "capacity-cleanup",
       );
     }
   }

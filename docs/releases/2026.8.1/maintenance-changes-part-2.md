@@ -62,7 +62,7 @@ Maintenance changes 753 to 1,504 of 6,016. See [Maintainer and Internal Changes]
 - Repair SQLite memory prerelease fixtures [#105303](https://github.com/openclaw/openclaw/pull/105303)
 - Wait for the real Control UI composer in QA [#105309](https://github.com/openclaw/openclaw/pull/105309)
 - Remove duplicate gateway test aliases [#105312](https://github.com/openclaw/openclaw/pull/105312)
-- Restore a previously passing Kova performance evaluator [#105314](https://github.com/openclaw/openclaw/pull/105314)
+- Restore a previously passing external performance evaluator performance evaluator [#105314](https://github.com/openclaw/openclaw/pull/105314)
 - Exercise graceful Gateway restart in Matrix replay QA [#105317](https://github.com/openclaw/openclaw/pull/105317)
 - Accept explicit disabled-Gateway performance evidence [#105324](https://github.com/openclaw/openclaw/pull/105324)
 - Remove obsolete auto-reply testing aliases [#105332](https://github.com/openclaw/openclaw/pull/105332)
@@ -501,7 +501,7 @@ Maintenance changes 753 to 1,504 of 6,016. See [Maintainer and Internal Changes]
 - Prevent stale changed-gate checkout state [#106979](https://github.com/openclaw/openclaw/pull/106979)
 - Remove obsolete Bonjour platform workarounds [#106990](https://github.com/openclaw/openclaw/pull/106990)
 - Make remote changed-gate bundles self-contained [#106991](https://github.com/openclaw/openclaw/pull/106991)
-- Pin corrected Kova memory calibration for release validation [#106992](https://github.com/openclaw/openclaw/pull/106992)
+- Pin corrected external performance evaluator memory calibration for release validation [#106992](https://github.com/openclaw/openclaw/pull/106992)
 - Update the macOS appcast for v2026.7.1 [#106993](https://github.com/openclaw/openclaw/pull/106993)
 - Add regression coverage for queued session rotation [#106995](https://github.com/openclaw/openclaw/pull/106995)
 - Move cwd-safe path formatting into its shared owner [#107003](https://github.com/openclaw/openclaw/pull/107003)
@@ -760,7 +760,7 @@ Maintenance changes 753 to 1,504 of 6,016. See [Maintainer and Internal Changes]
 - Remove internal plugin test exports [#107859](https://github.com/openclaw/openclaw/pull/107859)
 - Consolidate channel group policy resolution [#107865](https://github.com/openclaw/openclaw/pull/107865)
 - Privatize diagnostics, Meet, and QA test seams [#107869](https://github.com/openclaw/openclaw/pull/107869)
-- Pin the calibrated Kova performance evaluator [#107870](https://github.com/openclaw/openclaw/pull/107870)
+- Pin the calibrated external performance evaluator performance evaluator [#107870](https://github.com/openclaw/openclaw/pull/107870)
 - Speed up the type-suppression inventory check [#107874](https://github.com/openclaw/openclaw/pull/107874)
 
 </details>

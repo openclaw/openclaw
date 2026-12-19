@@ -28,6 +28,7 @@ import * as sessionReads from "../config/sessions/session-entry-read-runtime.js"
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { removeCronRunContinuationSessionIfIdle } from "../cron/run-continuation-cleanup.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
+import { withExecRequestTurn } from "../infra/exec-request-context.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { peekSystemEventEntries, resetSystemEventsForTest } from "../infra/system-events.js";
 import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
@@ -46,7 +47,8 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { readAdmittedRunOperatorAuthority } from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
-import { getSession, waitForExecScope } from "./bash-process-registry.js";
+import { captureExecRequestCancellation } from "./bash-process-control.js";
+import { getFinishedSession, getSession, waitForExecScope } from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import {
   awaitExecsForYield,
@@ -66,10 +68,13 @@ import {
 import { createProcessTool } from "./bash-tools.process.js";
 import type { RunEmbeddedAgentParams } from "./embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "./embedded-agent.js";
+import { createRequesterYieldCallback } from "./openclaw-tools.requester-yield.js";
 import {
   preparePluginToolExecutionCapabilities,
   type PluginToolExecutionCapabilities,
 } from "./plugin-tool-execution.js";
+import { createSubagentRunRecord } from "./subagent-test-fixtures.test-helpers.js";
+import { SessionFollowupCompletion } from "./subagents/completion/session-followup-completion.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 import { runWithAgentWorkspaceReadiness } from "./workspace-readiness.js";
 
@@ -168,6 +173,7 @@ async function completion(signal: AbortSignal) {
     status: "completed",
     executionStarted: true,
   });
+  return outcome;
 }
 
 function backgroundExec(sessionKey: string, overrides: ExecToolDefaults = {}) {
@@ -640,6 +646,54 @@ function waitForRelease(release: string) {
   return `const fs = require("node:fs"); const release = ${JSON.stringify(release)}; const done = () => { if (fs.existsSync(release)) { watcher.close(); process.stdout.write("WAITER_DONE"); } }; const watcher = fs.watch(${JSON.stringify(state.workspaceDir)}, done); done();`;
 }
 
+test.for(["launch", "later wait"])(
+  "Stop leaves a background service running without waking its %s request",
+  async (phase, { signal }) => {
+    const sessionKey = "agent:main:dashboard:stopped-waiter";
+    await seedOrigin(sessionKey);
+    const origin = {
+      agentId: "main",
+      sessionKey,
+      sessionId: sessionKey.replaceAll(":", "-"),
+      runId: "launch",
+    };
+    const release = path.join(state.workspaceDir, `release-stopped-${phase}`);
+    const notifyOnExitEmptySuccess = phase === "later wait";
+    const started = await withExecRequestTurn({ identity: origin }, async () => {
+      const exec = backgroundExec(sessionKey, { ...origin, notifyOnExitEmptySuccess });
+      return runningSession((await exec("service", waitForRelease(release))).details);
+    });
+    const identity = { ...origin, runId: phase };
+    if (phase === "later wait") {
+      identity.sessionId = "rotated-waiter";
+      await upsertSessionEntryCore(origin, { sessionId: identity.sessionId });
+      const claim = await withExecRequestTurn({ identity }, async () =>
+        createRequesterYieldCallback({
+          requesterSessionKey: sessionKey,
+          requesterAgentId: identity.agentId,
+          requesterTurnRunId: identity.runId,
+          sessionId: identity.sessionId,
+        }),
+      );
+      expect(await claim?.()).toEqual({ execWakeArmed: true });
+      expect(captureExecRequestCancellation(origin).cancel()).toBe(false);
+    }
+    const stop = captureExecRequestCancellation(identity);
+    stop.cancel();
+    await stop.settle();
+    const awaitable = listYieldAwaitableExecs(origin).map((session) => session.id);
+    await fs.writeFile(release, "release");
+    await withinTest(waitForExecScope(sessionKey), signal);
+    expect(getFinishedSession(started.sessionId)).toMatchObject({
+      exitCode: 0,
+      tail: "WAITER_DONE",
+    });
+    expect(peekSystemEventEntries(sessionKey)).toEqual([]);
+    expect(receipts).toHaveLength(0);
+    expect(awaitable).toEqual(notifyOnExitEmptySuccess ? [started.sessionId] : []);
+  },
+);
+
 test("tells a woken conversation to end its wait and names its other running commands", async ({
   signal,
 }) => {
@@ -933,6 +987,97 @@ test("resumes a hidden subagent on exit only after sessions_yield awaits the com
   expect(wakes.mock.calls.at(-1)?.[1]).toMatchObject({ source: "exec", sourceRunId: "hidden-run" });
   expect(wakes.mock.calls.at(-1)?.[0]).toMatch(/^Exec completed \([^)]*\):\nWAITER_DONE$/);
 });
+
+test.for(["before settlement", "after a later wait"])(
+  "hands a resumed self-followup to the command exit %s",
+  async (order, { signal }) => {
+    const early = order === "before settlement";
+    const key = "agent:main:dashboard:second-yield";
+    await seedOrigin(key);
+    const owner = SessionFollowupCompletion.bind({
+      runId: "first",
+      requesterSessionKey: key,
+      requesterSessionId: key.replaceAll(":", "-"),
+      requesterAgentId: "main",
+      targetAgentId: "main",
+      targetSessionKey: key,
+      custody: {
+        signal,
+        assertCurrent: () => signal.throwIfAborted(),
+        release() {},
+        run: (run) => run(),
+        runWithRequester: (run) => run(),
+      },
+    });
+    onTestFinished(() => owner.close());
+    owner.markAccepted("first");
+    const child = createSubagentRunRecord({
+      runId: "child",
+      requesterSessionKey: key,
+      endedAt: Date.now(),
+      requesterSettleWake: { status: "pending", attemptCount: 0, rearmGeneration: 1 },
+    });
+    owner.promoteYield("first", [child], 1);
+    const pause = { status: "ok", yielded: true } as const;
+    await owner.settle("first", pause);
+    owner.finishExecution("first");
+    const next = owner.successor([child], "resumed", () => {});
+    await owner.prepareSuccessor(next);
+    owner.adopt(next);
+    owner.markAccepted(next.runId);
+    const release = path.join(state.workspaceDir, "release-followup-" + order);
+    const answer = createDeferredCore();
+    model.mockImplementationOnce(async (params) => {
+      await admitModelTurn(params);
+      expect(params.prompt).toContain("WAITER_DONE");
+      await answer.promise;
+      return {
+        payloads: [{ text: "Command finished" }],
+        meta: {
+          durationMs: 1,
+          terminalReply: { disposition: "visible", text: "Command finished" },
+        },
+      };
+    });
+    await backgroundExec(key, { agentId: "main", runId: next.runId })(
+      "held",
+      waitForRelease(release),
+    );
+    const claim = (requesterTurnRunId: string) =>
+      createRequesterYieldCallback({
+        requesterSessionKey: key,
+        requesterAgentId: "main",
+        requesterTurnRunId,
+      })?.();
+    expect(await claim(next.runId)).toEqual({ execWakeArmed: true });
+    const finishCommand = async () => {
+      await fs.writeFile(release, "release");
+      await withinTest(waitForExecScope(key), signal);
+    };
+    try {
+      if (early) {
+        await finishCommand();
+      }
+      const second = await owner.settle(next.runId, pause);
+      owner.finishExecution(next.runId);
+      expect(second).toEqual({ kind: "yielded" });
+      expect(await owner.take(1)).toBeUndefined();
+      if (!early) {
+        expect(await claim("later")).toEqual({ execWakeArmed: true });
+        expect(await owner.take(1)).toBeUndefined();
+        await finishCommand();
+      }
+    } finally {
+      answer.resolve();
+    }
+    expect((await completion(signal)).summary).toBe("Command finished");
+    await expect(withinTest(owner.take(), signal)).resolves.toEqual({
+      status: "ok",
+      terminalReply: { disposition: "silent" },
+    });
+    expect(model).toHaveBeenCalledOnce();
+  },
+);
 
 test("resumes a yielded cron run in place with the exit instead of a session event", async ({
   signal,

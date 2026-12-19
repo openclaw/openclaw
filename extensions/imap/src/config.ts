@@ -100,7 +100,9 @@ export function resolveImapConfig(
           SENDER_STRENGTHS.find(
             (strength): strength is IdentifierAuthentication => strength === min,
           ) ?? "verified",
-        trustedAuthservIds: filterStringEntries(senderAuth?.trustedAuthservIds),
+        trustedAuthservIds: filterStringEntries(senderAuth?.trustedAuthservIds).map((entry) =>
+          entry.toLowerCase(),
+        ),
         acceptTrustedAuthservId: senderAuth?.acceptTrustedAuthservId === true,
       },
       addressTokens: Array.isArray(account.addressTokens)

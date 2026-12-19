@@ -83,6 +83,7 @@ export function prepareArchivedSessionDetachment(
       snapshot.generation !== archive.generation ||
       (snapshot.lastSeq ?? 0) > archive.last_seq ||
       snapshot.trajectoryLastSeq !== null ||
+      snapshot.trajectoryLogRevision !== undefined ||
       snapshot.acpParentStreamEventCount > 0
     ) {
       return undefined;

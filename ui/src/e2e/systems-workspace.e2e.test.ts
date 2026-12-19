@@ -855,6 +855,88 @@ suite.define(() => {
     );
   });
 
+  it("scrolls the command center and a machine page to their last content at 1440×800", async () => {
+    await suite.withPage(
+      { locale: "en-US", serviceWorkers: "block", viewport: { width: 1440, height: 800 } },
+      async ({ page }) => {
+        const nodes = ["Studio Mac", "Laptop", "Linux server", "Build box"];
+        const nodeId = (label: string) => label.toLowerCase().replaceAll(" ", "-");
+        await installSystemsGateway(page, 0, {
+          "environments.list": {
+            environments: [
+              { id: "gateway", type: "local", label: "Gateway machine", status: "available" },
+              ...nodes.map((label) => ({
+                id: "node:" + nodeId(label),
+                type: "node",
+                label,
+                status: "available",
+              })),
+            ],
+          },
+          "node.list": {
+            nodes: nodes.map((label) => ({
+              nodeId: nodeId(label),
+              displayName: label,
+              connected: true,
+              paired: true,
+              hostStats: {
+                cpuCount: 8,
+                loadAverage: [2, 1, 1],
+                memoryTotalBytes: 16 * 1024 ** 3,
+                memoryFreeBytes: 8 * 1024 ** 3,
+                diskTotalBytes: 1024 ** 4,
+                diskAvailableBytes: 256 * 1024 ** 3,
+                networkRxBytes: 1_000,
+                networkTxBytes: 1_000,
+                updatedAtMs: Date.now(),
+              },
+            })),
+          },
+        });
+        await page.goto(suite.server.baseUrl + "systems");
+        const content = page.locator("main.content");
+        const cards = page.locator("openclaw-systems-page .systems-card");
+        await expect.poll(() => cards.count()).toBe(5);
+        const reachable = async (selector: string) => {
+          const target = page.locator(selector).last();
+          await target.waitFor();
+          await page.locator("openclaw-systems-page .systems-workspace").hover();
+          await page.mouse.wheel(0, 4000);
+          await expect
+            .poll(() =>
+              target.evaluate((element) => {
+                const main = element.closest("main")!.getBoundingClientRect();
+                return element.getBoundingClientRect().bottom <= main.bottom + 1;
+              }),
+            )
+            .toBe(true);
+        };
+
+        expect(
+          await content.evaluate((element) => element.scrollHeight > element.clientHeight),
+        ).toBe(true);
+        await reachable("openclaw-systems-page .systems-card");
+        await reachable("openclaw-systems-page .systems-lower > *");
+        expect(await content.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+        const proof = async (name: string) => {
+          if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+            await page.screenshot({
+              path: `${suite.artifactDir}/${name}.png`,
+              animations: "disabled",
+            });
+          }
+        };
+        await proof("systems-scroll-overview-1440x800");
+
+        await page.mouse.wheel(0, -4000);
+        await openMachineCard(page, "Studio Mac");
+        await reachable('.systems-chart-row[data-metric="network"]');
+        await reachable("openclaw-systems-page .systems-chart-axis");
+        await proof("systems-scroll-machine-1440x800");
+      },
+    );
+  });
+
   it("loads the lazy workspace and keeps its machine selection after navigation", async () => {
     const context = await suite.browser.newContext({
       locale: "en-US",

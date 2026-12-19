@@ -127,6 +127,7 @@ function runGuard(options: Options = {}) {
       "scripts/github/guard-review.mjs",
       "scripts/github/guard-shared.mjs",
       "scripts/lib/bounded-response.mjs",
+      "scripts/lib/pnpm-lockfile-documents.mjs",
       "scripts/lib/release-version.mjs",
     ]) {
       const target = path.join(root, source);

@@ -20,6 +20,7 @@ import {
 import type {
   TelegramMediaRuntime,
   TelegramMessagePipeline,
+  TelegramBufferedCommandContext,
 } from "./bot-handlers.message-pipeline.js";
 import type {
   RegisterTelegramHandlerParams,
@@ -50,6 +51,7 @@ export type TelegramInboundMediaHydration =
   | { kind: "retry"; error: unknown };
 
 export type TelegramDebounceEntry = {
+  commandContext: TelegramBufferedCommandContext;
   ctx: TelegramContext;
   msg: Message;
   allMedia: TelegramMediaRef[];
@@ -85,6 +87,7 @@ export function createTelegramInboundBuffers({
     releaseDispatchDedupeClaims,
     settleSpooledReplayParticipants,
     processMessageWithReplyChain,
+    refreshBufferedMessages,
     resolveMediaRuntime,
   } = message;
   const readConfig = createRuntimeConfigReader(cfg);
@@ -115,6 +118,10 @@ export function createTelegramInboundBuffers({
   };
   const shouldDebounceTelegramEntry = (entry: TelegramDebounceEntry): boolean => {
     const textParts = getTelegramTextParts(entry.msg);
+    if (entry.debounceLane === "forward") {
+      // Forwarded text is content, so a forwarded command stays in its burst.
+      return Boolean(textParts.text.trim()) || resolveTelegramPrimaryMedia(entry.msg) !== undefined;
+    }
     if (textParts.entities.some((entity) => entity.type === "bot_command" && entity.offset === 0)) {
       return false;
     }
@@ -123,9 +130,6 @@ export function createTelegramInboundBuffers({
       cfg: readConfig(),
       commandOptions: { botUsername: entry.botUsername },
     });
-    if (entry.debounceLane === "forward") {
-      return hasDebounceableText || resolveTelegramPrimaryMedia(entry.msg) !== undefined;
-    }
     return typeof entry.msg.text === "string" && hasDebounceableText && entry.allMedia.length === 0;
   };
   const resolveTelegramDebounceLane = (msg: Message): TelegramDebounceLane =>
@@ -188,7 +192,24 @@ export function createTelegramInboundBuffers({
         dispatch: async (lifecycle) => {
           const participants = spooledReplayParticipants(bufferedEntries);
           try {
-            const entries = await hydrateBufferedMedia(bufferedEntries, participants);
+            const assembleText = (messages: readonly Message[]) =>
+              joinTelegramTextParts(
+                messages,
+                bufferedEntries.at(-1)?.debounceLane === "forward"
+                  ? "\n"
+                  : (previous) => {
+                      const previousEntry = bufferedEntries.find(
+                        (entry) => entry.msg.message_id === previous.message_id,
+                      );
+                      return previousEntry && isNearLimit(previousEntry) ? "" : "\n";
+                    },
+              );
+            const refreshed = await refreshBufferedMessages(
+              bufferedEntries,
+              bufferedEntries[0]?.commandContext,
+              assembleText,
+            );
+            const entries = await hydrateBufferedMedia(refreshed, participants);
             const first = entries[0];
             const last = entries.at(-1);
             if (!first || !last) {
@@ -197,14 +218,7 @@ export function createTelegramInboundBuffers({
             const batched = entries.length > 1;
             const original = batched ? undefined : first.ctx.update?.message;
             const messages = entries.map((entry) => entry.msg);
-            const textParts = batched
-              ? joinTelegramTextParts(
-                  messages,
-                  last.debounceLane === "forward"
-                    ? "\n"
-                    : (previous) => ((previous.text?.length ?? 0) >= 4000 ? "" : "\n"),
-                )
-              : undefined;
+            const textParts = batched ? assembleText(messages) : undefined;
             const allMedia = batched ? entries.flatMap((entry) => entry.allMedia) : first.allMedia;
             const dispatchDedupeClaims = batched
               ? mergeDispatchDedupeClaims(...entries.map((entry) => entry.dispatchDedupeClaims))

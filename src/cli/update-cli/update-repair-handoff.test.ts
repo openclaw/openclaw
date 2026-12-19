@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { ProcSafeError } from "@openclaw/proc-safe/errors";
 import * as nativeProcess from "@openclaw/proc-safe/identity";
+import * as nativeInspection from "@openclaw/proc-safe/inspect";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { writeJsonFile } from "../../../test/helpers/temp-repo.js";
 import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
@@ -42,6 +43,9 @@ vi.mock("../../infra/update-check.js", async (original) => ({
 }));
 vi.mock("@openclaw/proc-safe/identity", async (original) => ({
   ...(await original<typeof import("@openclaw/proc-safe/identity")>()),
+}));
+vi.mock("@openclaw/proc-safe/inspect", async (original) => ({
+  ...(await original<typeof import("@openclaw/proc-safe/inspect")>()),
 }));
 
 let state: OpenClawTestState;
@@ -369,6 +373,9 @@ it.each(preservedOwnerCases)(
           throw new ProcSafeError("access-denied", "permission denied");
         }
         return readIdentity(pid);
+      });
+      vi.spyOn(nativeInspection, "listProcesses").mockImplementation(() => {
+        throw new ProcSafeError("access-denied", "permission denied");
       });
     }
     const retained = fixture.store.read(key);

@@ -1,5 +1,5 @@
 import { createAgentHarnessAssistantMessage } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
-import { normalizeUsage, type AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { AgentsApiClient, type AgentsApiItem } from "./agentsapi-client.js";
 import { resolveAgentsApiReasoningEffort } from "./agentsapi-reasoning.js";
 import { createAgentsApiSession } from "./agentsapi-session.js";
@@ -95,13 +95,7 @@ export async function runAgentsApiIsolatedCompletion(
     }
     const turns = await native.readUsageTurns();
     assertCurrent();
-    const { usage, assistantUsage } = aggregateAgentsApiUsage(
-      model,
-      turns.flatMap((turn) => {
-        const normalized = normalizeUsage(turn.usage);
-        return normalized ? [normalized] : [];
-      }),
-    );
+    const { usage, assistantUsage } = aggregateAgentsApiUsage(model, turns);
     const assistant = createAgentHarnessAssistantMessage(
       { api: "openai-agents", provider: params.provider, modelId: model.id },
       readAgentsApiFinalText(

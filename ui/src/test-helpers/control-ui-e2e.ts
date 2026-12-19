@@ -8,10 +8,7 @@ import type { Locator, Page } from "playwright";
 import type { InlineConfig, Plugin, PreviewServer, ViteDevServer } from "vite";
 import type { MigrationsMemoryPlanResult } from "../../../packages/gateway-protocol/src/schema/migrations.ts";
 import type { SessionsProcessesListResult } from "../../../packages/gateway-protocol/src/schema/session-processes.ts";
-import type {
-  SessionsCompanionResetResult,
-  SessionsDiffResult,
-} from "../../../packages/gateway-protocol/src/schema/sessions.ts";
+import type { SessionsDiffResult } from "../../../packages/gateway-protocol/src/schema/sessions.ts";
 import { PROTOCOL_VERSION } from "../../../packages/gateway-protocol/src/version.js";
 import { CONTROL_UI_BOOTSTRAP_CONFIG_PATH } from "../../../src/gateway/control-ui-contract.js";
 import { normalizeControlUiBuildInfo } from "../build-info-normalizers.ts";
@@ -515,7 +512,20 @@ async function runProductionControlUiBuild(
         );
   await build({
     ...config,
-    plugins: [plugins, ...(await controlUiE2eBuildPlugins(options))],
+    plugins: [
+      plugins,
+      ...(await controlUiE2eBuildPlugins(options)),
+      ...(buildKind !== "bundled"
+        ? []
+        : [
+            {
+              name: "control-ui-e2e-source-maps",
+              outputOptions(output) {
+                return { ...output, sourcemapExcludeSources: true };
+              },
+            } satisfies Plugin,
+          ]),
+    ],
     configFile: false,
     logLevel: "info",
     root: path.join(resolveRepoRoot(), "ui"),
@@ -1716,8 +1726,6 @@ function installControlUiMockGateway(
           renames: groupsState.renames,
           archiveFiltering: scenario.sessionArchiveFiltering,
         });
-      case "sessions.companion.reset":
-        return { ok: true } satisfies SessionsCompanionResetResult;
       case "sessions.diff": {
         const key =
           isRecord(params) && typeof params.sessionKey === "string"

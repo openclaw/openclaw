@@ -260,6 +260,204 @@ class RealtimeAgentCoordinatorTest {
     }
 
   @Test
+  fun `consult opens with its tool call and closes once after its result submit returns`() =
+    runTest {
+      val ack = CompletableDeferred<String>()
+      val submit = CompletableDeferred<String>()
+      val phases = mutableListOf<String>()
+      val coordinator =
+        coordinator(
+          responses = { method -> if (method == "talk.client.toolCall") ack.await() else submit.await() },
+          onConsult = phases.recorder(),
+        )
+      coordinator.beginSession(RealtimeAgentSession("relay-1", "session-1"))
+
+      assertTrue(coordinator.consult("call-1"))
+      assertEquals("The consult is open before its request starts", listOf("call-1 Opened"), phases)
+      runCurrent()
+      ack.complete("""{"runId":"run-1"}""")
+      runCurrent()
+      assertEquals("The acknowledged run still owes its result", listOf("call-1 Opened"), phases)
+
+      assertTrue(coordinator.complete("session-1", "run-1", "done"))
+      runCurrent()
+      assertEquals(1, calls.count { it.method == "talk.session.submitToolResult" })
+      assertEquals(listOf("call-1 Opened", "call-1 AnswerSubmitting"), phases)
+
+      submit.complete("{}")
+      runCurrent()
+      assertEquals(listOf("call-1 Opened", "call-1 AnswerSubmitting", "call-1 Closed"), phases)
+    }
+
+  @Test
+  fun `overlapping consults close individually`() =
+    runTest {
+      val acks = List(2) { CompletableDeferred<String>() }
+      var requestIndex = 0
+      val phases = mutableListOf<String>()
+      val coordinator =
+        coordinator(
+          responses = { method -> if (method == "talk.client.toolCall") acks[requestIndex++].await() else "{}" },
+          onConsult = phases.recorder(),
+        )
+      coordinator.beginSession(RealtimeAgentSession("relay-1", "session-1"))
+
+      coordinator.consult("call-1")
+      coordinator.consult("call-2")
+      runCurrent()
+      acks[0].completeExceptionally(IllegalStateException("gateway offline"))
+      runCurrent()
+      assertEquals(listOf("call-1 Opened", "call-2 Opened", "call-1 Closed"), phases)
+
+      acks[1].complete("""{"runId":"run-2"}""")
+      runCurrent()
+      assertTrue(coordinator.complete("session-1", "run-2", "done"))
+      runCurrent()
+      assertEquals(
+        listOf("call-1 Opened", "call-2 Opened", "call-1 Closed", "call-2 AnswerSubmitting", "call-2 Closed"),
+        phases,
+      )
+    }
+
+  @Test
+  fun `early final keeps the consult open until its delayed submit ends`() =
+    runTest {
+      val ack = CompletableDeferred<String>()
+      val submit = CompletableDeferred<String>()
+      val phases = mutableListOf<String>()
+      val coordinator =
+        coordinator(
+          responses = { method -> if (method == "talk.client.toolCall") ack.await() else submit.await() },
+          onConsult = phases.recorder(),
+        )
+      coordinator.beginSession(RealtimeAgentSession("relay-1", "session-1"))
+      coordinator.consult("call-1")
+      runCurrent()
+
+      assertTrue(coordinator.complete("session-1", "run-early", "early"))
+      ack.complete("""{"runId":"run-early"}""")
+      runCurrent()
+      assertEquals(1, calls.count { it.method == "talk.session.submitToolResult" })
+      assertEquals(listOf("call-1 Opened", "call-1 AnswerSubmitting"), phases)
+
+      submit.complete("{}")
+      runCurrent()
+      assertEquals(listOf("call-1 Opened", "call-1 AnswerSubmitting", "call-1 Closed"), phases)
+    }
+
+  @Test
+  fun `overflowed consult stays open until its error submit ends`() =
+    runTest {
+      val submit = CompletableDeferred<String>()
+      val phases = mutableListOf<String>()
+      val coordinator =
+        coordinator(
+          responses = { method ->
+            if (method == "talk.client.toolCall") CompletableDeferred<String>().await() else submit.await()
+          },
+          onConsult = phases.recorder(),
+          maxCachedCompletions = 1,
+        )
+      coordinator.beginSession(RealtimeAgentSession("relay-1", "session-1"))
+      coordinator.consult("call-1")
+      runCurrent()
+
+      coordinator.complete("session-1", "run-1", "first")
+      coordinator.complete("session-1", "run-2", "second")
+      runCurrent()
+      assertTrue(calls.single { it.method == "talk.session.submitToolResult" }.params.contains("correlation buffer overflow"))
+      assertEquals("The overflow error has not been delivered yet", listOf("call-1 Opened"), phases)
+
+      submit.complete("{}")
+      runCurrent()
+      assertEquals(listOf("call-1 Opened", "call-1 Closed"), phases)
+    }
+
+  @Test
+  fun `only a spoken final result announces an answer`() =
+    runTest {
+      for (case in listOf("spoken", "empty", "error", "aborted")) {
+        val phases = mutableListOf<String>()
+        val coordinator = coordinator(responses = { """{"runId":"run-1"}""" }, onConsult = phases.recorder())
+        coordinator.beginSession(RealtimeAgentSession("relay-1", "session-1"))
+        coordinator.consult("call-1")
+        runCurrent()
+
+        when (case) {
+          "spoken" -> coordinator.complete("session-1", "run-1", "done")
+          "empty" -> coordinator.complete("session-1", "run-1", " ")
+          else -> coordinator.handleChatEvent("session-1", "run-1", case, null)
+        }
+        runCurrent()
+        assertEquals(case, 1, calls.count { it.method == "talk.session.submitToolResult" })
+        assertEquals(
+          case,
+          listOfNotNull("call-1 Opened", "call-1 AnswerSubmitting".takeIf { case == "spoken" }, "call-1 Closed"),
+          phases,
+        )
+        coordinator.endSession()
+      }
+    }
+
+  @Test
+  fun `a session that ends takes its consults with it`() =
+    runTest {
+      for (end in listOf("replaced", "ended", "transport reset")) {
+        val submit = CompletableDeferred<String>()
+        val phases = mutableListOf<String>()
+        var toolCalls = 0
+        val coordinator =
+          coordinator(
+            responses = { method ->
+              when {
+                method == "talk.session.submitToolResult" -> submit.await()
+                ++toolCalls == 1 -> """{"runId":"run-1"}"""
+                else -> CompletableDeferred<String>().await()
+              }
+            },
+            onConsult = phases.recorder(),
+          )
+        coordinator.beginSession(RealtimeAgentSession("relay-1", "session-1"))
+        coordinator.consult("call-1")
+        coordinator.consult("call-2")
+        runCurrent()
+        coordinator.complete("session-1", "run-1", "done")
+        runCurrent()
+        val open = listOf("call-1 Opened", "call-2 Opened", "call-1 AnswerSubmitting")
+        assertEquals(end, open, phases)
+
+        when (end) {
+          "replaced" -> coordinator.beginSession(RealtimeAgentSession("relay-2", "session-1"))
+          "ended" -> coordinator.endSession()
+          "transport reset" -> coordinator.resetTransport()
+        }
+        submit.complete("{}")
+        runCurrent()
+        assertEquals(end, open, phases)
+        coordinator.endSession()
+      }
+    }
+
+  @Test
+  fun `a rejected consult is never opened`() =
+    runTest {
+      val phases = mutableListOf<String>()
+      val coordinator =
+        coordinator(
+          responses = { method -> if (method == "talk.client.toolCall") CompletableDeferred<String>().await() else "{}" },
+          onConsult = phases.recorder(),
+          maxCachedCompletions = 1,
+        )
+      coordinator.beginSession(RealtimeAgentSession("relay-1", "session-1"))
+
+      coordinator.consult("call-1")
+      coordinator.consult("call-2")
+      runCurrent()
+      assertTrue(calls.single { it.method == "talk.session.submitToolResult" }.params.contains("too many concurrent"))
+      assertEquals(listOf("call-1 Opened"), phases)
+    }
+
+  @Test
   fun `forced consult reports working then returns gateway errors`() =
     runTest {
       val errors = mutableListOf<String>()
@@ -579,6 +777,7 @@ class RealtimeAgentCoordinatorTest {
     onWorking: (RealtimeAgentSession) -> Unit = {},
     onError: (String) -> Unit = {},
     onUnhandledCompletion: (RealtimeAgentUnhandledCompletion) -> Unit = {},
+    onConsult: (RealtimeAgentConsult, RealtimeAgentConsultPhase) -> Unit = { _, _ -> },
     maxCachedCompletions: Int = 128,
   ): RealtimeAgentCoordinator {
     calls = mutableListOf()
@@ -591,9 +790,12 @@ class RealtimeAgentCoordinatorTest {
       onWorking = onWorking,
       onError = { _, message -> onError(message) },
       onUnhandledCompletion = onUnhandledCompletion,
+      onConsult = onConsult,
       maxCachedCompletions = maxCachedCompletions,
     )
   }
+
+  private fun MutableList<String>.recorder(): (RealtimeAgentConsult, RealtimeAgentConsultPhase) -> Unit = { consult, phase -> add("${consult.callId} $phase") }
 
   private fun RealtimeAgentCoordinator.consult(
     callId: String,

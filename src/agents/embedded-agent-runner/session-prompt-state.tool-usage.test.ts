@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { SessionEntry } from "../sessions/session-manager-types.js";
-import type { ToolUsageRankingSnapshot } from "../tool-usage-ranking.js";
+import { selectUsageRankedToolRows, type ToolUsageRankingSnapshot } from "../tool-usage-ranking.js";
 import {
   buildSystemPromptRouteKey,
   clearEmbeddedSessionPromptStates,
@@ -216,5 +216,39 @@ it("keeps disabled sessions read-free and admits catalog newcomers without refre
   expect(next?.at).toBe(first?.at);
   expect(next?.newcomers?.["openclaw:new:tool"]).toBe(150);
   expect(readUsage).toHaveBeenCalledTimes(1);
+  current[Symbol.dispose]();
+});
+
+it("keeps the learned order when an MCP server drops out for a turn and returns", async () => {
+  const current = lease("usage-mcp-flap");
+  const mcp = "mcp:example:gamma";
+  const catalogIds = [...ids, mcp];
+  const readUsage = vi.fn(async () => ({ rankedIds: [mcp, ...ids], firstSeen: {} }));
+  const input = {
+    state: current.state,
+    routeKey: route,
+    entries: [],
+    enabled: true,
+    catalogIds,
+    now: 100,
+    readUsage,
+  };
+  const rows = catalogIds.map((id) => ({ id, line: id, pinned: false }));
+  const directory = (snapshot: ToolUsageRankingSnapshot | undefined, present = catalogIds) =>
+    selectUsageRankedToolRows(
+      rows.filter((row) => present.includes(row.id)),
+      snapshot!,
+      2 * (mcp.length + 1),
+      () => 0,
+    )
+      .map((row) => row.id)
+      .join("\n");
+  const first = await prepareSessionToolUsageRanking(input);
+  const flapped = await prepareSessionToolUsageRanking({ ...input, catalogIds: ids, now: 110 });
+  expect(flapped).toBe(first);
+  const returned = await prepareSessionToolUsageRanking({ ...input, now: 120 });
+  expect(directory(returned)).toBe(directory(first));
+  expect(returned).toBe(first);
+  expect(readUsage).toHaveBeenCalledOnce();
   current[Symbol.dispose]();
 });

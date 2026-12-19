@@ -35,6 +35,7 @@ export function createConnectedContext(
   const subscribe = () => () => undefined;
   const baseContext = {
     router: {
+      getState: () => ({ location: { search: "" } }),
       subscribe(listener: () => void) {
         routeListeners.add(listener);
         return () => routeListeners.delete(listener);
@@ -156,7 +157,7 @@ export const modelAccountProfile: UserProfile = {
   githubIdentity: null,
   hasAvatar: false,
 };
-export type ProfilePageElement = HTMLElement & { unmount(): void };
+type ProfilePageElement = HTMLElement & { unmount(): void };
 
 export function mountProfilePage(
   context: ApplicationContext,

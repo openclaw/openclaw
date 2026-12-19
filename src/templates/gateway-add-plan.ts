@@ -99,6 +99,8 @@ export type GatewayTemplateAddPlanningContext = {
   agentId?: string;
   admittedWorkspace?: string;
   packagePreflight?: TemplatePackagePreflight;
+  /** False when the caller cannot apply: bundled plugins are previewed without installing dependencies. */
+  prepareDependencies?: false;
   resolvePreferredModel?: TemplateAddPlanContext["resolvePreferredModel"];
 };
 
@@ -145,6 +147,7 @@ export async function buildGatewayTemplateAddPlan(
         ((pkg, destinationWorkspace, sourceContext) =>
           preflightTemplatePackage(pkg, destinationWorkspace, {
             config: context.config,
+            prepareDependencies: context.prepareDependencies,
             ...sourceContext,
           })),
     },

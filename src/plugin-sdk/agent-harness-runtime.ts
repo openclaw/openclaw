@@ -193,6 +193,7 @@ type EmbeddedRunAttemptParamsBase = Omit<
   | "thinkingExplicit"
   | "admittedRunContext"
   | "disableToolSearch"
+  | "exactToolGrant"
   | "sessionReadScopeKey"
   | "blindPrompt"
   | "authoredContextTokenCap"
@@ -229,7 +230,8 @@ export type {
   ContextEngineOperation,
   ContextEngineProjection,
 } from "../context-engine/types.js";
-export type { CompactEmbeddedAgentSessionParams } from "../agents/embedded-agent-runner/compact.js";
+export type CompactEmbeddedAgentSessionParams =
+  import("../agents/harness/types.js").AgentHarnessCompactParams;
 export type { EmbeddedAgentCompactResult } from "../agents/embedded-agent-runner/types.js";
 export type { AnyAgentTool } from "../agents/tools/common.js";
 export type {

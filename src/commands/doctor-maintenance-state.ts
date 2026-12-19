@@ -166,7 +166,7 @@ export async function createDoctorMaintenanceState(options: {
       resourcesParent = getOpenClawDatabaseMaintenanceScope();
       resources = createOpenClawDatabaseMaintenanceScope({
         schemaMaintenance: true,
-        sqliteIntegrityCheck: params.options.fullIntegrityCheck ? "full" : "quick",
+        sqliteIntegrityCheck: params.integrityCheck,
         assertDatabaseAccess: acquired.assertDatabaseAccess,
         assertOwnerCurrent: (access) => {
           acquired.assertCurrent(() => {

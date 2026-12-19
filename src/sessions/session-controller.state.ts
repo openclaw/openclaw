@@ -3,7 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { isEmbeddedRunHandleCompacting } from "../agents/embedded-agent-runner/runs.probes.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { notifyGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
-import { logSessionStateChange } from "../logging/diagnostic-runtime.js";
+import { diagnosticLogger as diag, logSessionStateChange } from "../logging/diagnostic-runtime.js";
 import {
   isDiagnosticSessionStateCurrent,
   peekDiagnosticSessionState,
@@ -11,6 +11,7 @@ import {
   type SessionStateValue,
 } from "../logging/diagnostic-session-state.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../routing/session-key.js";
+import { notifyListeners } from "../shared/listeners.js";
 import { assertTurnAdmission } from "./session-controller.admission-rule.js";
 import {
   REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
@@ -458,6 +459,21 @@ export function resolveSessionControllerOperationForSignal(
     : undefined;
 }
 
+// Observers run synchronously in registration order. A throw must not skip later
+// releases or turn the delivery barrier's continuation into a rejected promise.
+export function notifyReplyOperationAfterClear(
+  callbacks: Iterable<(sessionId: string) => void>,
+  sessionId: string,
+): void {
+  notifyListeners(callbacks, sessionId, () => {
+    try {
+      diag.warn("reply operation after-clear callback failed");
+    } catch {
+      // A failed diagnostic sink cannot interrupt the remaining releases either.
+    }
+  });
+}
+
 export function runAfterReplyOperationClear(
   operation: ReplyOperation,
   afterClear: (sessionId: string) => void,
@@ -469,10 +485,12 @@ export function runAfterReplyOperationClear(
       controllerStorage.lifecycleAdmissionByOperation.get(operation)?.databaseIdentity,
     );
     if (barrier && source) {
-      void barrier.settled.then(() => afterClear(source.sessionId));
+      void barrier.settled.then(() =>
+        notifyReplyOperationAfterClear([afterClear], source.sessionId),
+      );
       return;
     }
-    afterClear(operation.sessionId);
+    notifyReplyOperationAfterClear([afterClear], operation.sessionId);
     return;
   }
   const state = afterClearState ?? { callbacks: new Set<(sessionId: string) => void>() };

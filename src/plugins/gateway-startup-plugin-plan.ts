@@ -21,7 +21,6 @@ import { isPluginEnabledByDefaultForPlatform } from "./default-enablement.js";
 import type { PluginDiscoveryResult } from "./discovery.js";
 import { canStartGatewayStartupPlugin } from "./gateway-startup-plugin-activation.js";
 import {
-  resolveAuthorizedGatewayStartupDreamingPluginIds,
   resolveMemorySlotStartupPluginId,
   shouldConsiderForGatewayStartup,
 } from "./gateway-startup-plugin-config.js";
@@ -105,6 +104,7 @@ export function resolveGatewayStartupPluginPlanFromRegistry(params: {
   const configuredSpeechProviderIds = collectConfiguredSpeechProviderIds(activationSourceConfig);
   const startupParams = {
     config: params.config,
+    hasConfiguredChannels: configuredChannelIds.size > 0,
     pluginsConfig,
     activationSource,
     env: params.env,
@@ -152,15 +152,6 @@ export function resolveGatewayStartupPluginPlanFromRegistry(params: {
         })
       : [],
   );
-  const startupDreamingPluginIds = resolveAuthorizedGatewayStartupDreamingPluginIds({
-    config: params.config,
-    pluginsConfig,
-    activationSource,
-    activationSourcePlugins,
-    selectedMemoryPluginId: memorySlotStartupPluginId,
-    index: params.index,
-    platform: params.platform,
-  });
   const contextEngineSlotStartupPluginId = resolveSelectedContextEnginePluginIdFromConfig(
     activationSourcePlugins,
     activationSourcePlugins.slots.contextEngine,
@@ -208,16 +199,11 @@ export function resolveGatewayStartupPluginPlanFromRegistry(params: {
       !shouldConsiderForGatewayStartup({
         plugin,
         manifest,
-        startupDreamingPluginIds,
         memorySlotStartupPluginId,
         memoryBackendStartupPolicyIds,
         contextEngineSlotStartupPluginId,
       })
     ) {
-      continue;
-    }
-    if (startupDreamingPluginIds.has(plugin.pluginId)) {
-      pluginIds.push(plugin.pluginId);
       continue;
     }
     const isSourceExternalPlugin =

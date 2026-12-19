@@ -115,7 +115,7 @@ it.each(
     parser.finish();
     expect(parser.hasTerminalResult()).toBe(true);
     const expected = current ?? total;
-    const diagnostic = current ? expect.objectContaining(total) : undefined;
+    const diagnostic = expect.objectContaining(total);
     expect(parser.getOutput()?.usage).toMatchObject(expected);
     expect(parser.getOutput()?.diagnosticUsage).toEqual(diagnostic);
     const buffered = parseCliOutput({
@@ -147,9 +147,22 @@ it("refines only the current parent call when Claude reports partial usage", () 
   );
   expect(observed).toEqual([1001, 1040, 1041, 142]);
   expect(parser.getOutput()).toMatchObject({
-    usage: { input: 100, output: 42, cacheRead: undefined },
+    usage: { input: 100, output: 42, cacheRead: 0 },
     diagnosticUsage: { input: 1100, output: 51 },
   });
+});
+
+it.each([{}, { cacheRead: 0, cacheWrite: 0 }])("keeps plugin cache counters %j", (cache) => {
+  const usage = { input: 12, output: 5, ...cache };
+  const parser = createPluginParser({
+    parseJsonlEvent: () => ({ kind: "result", text: "Done", usage }),
+  });
+  finishFrames(parser, { type: "summary" });
+  const parsed = parser.getOutput();
+  expect(parsed?.usage).toEqual(usage);
+  expect(parsed?.diagnosticUsage).toMatchObject(usage);
+  expect(parsed?.diagnosticUsage?.cacheRead).toBe(parsed?.usage?.cacheRead);
+  expect(parsed?.diagnosticUsage?.cacheWrite).toBe(parsed?.usage?.cacheWrite);
 });
 
 it("keeps terminal-only usage available without publishing live context", () => {

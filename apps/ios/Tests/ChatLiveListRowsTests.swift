@@ -7,6 +7,55 @@ import XCTest
 
 @MainActor
 final class ChatLiveListRowsTests: XCTestCase {
+    func testQueuedLabelMovesToTheLastConsecutiveMessage() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let previousKeyWindow = scene.keyWindow
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appleReviewDemo))
+        let messages = ["Check the tests.", "Send the log."].map {
+            OpenClawChatMessage(role: "user", content: [.init(type: "text", text: $0)], timestamp: nil)
+        }
+        model.replaceMessages(messages)
+        for message in messages {
+            model.outboxSendContextByMessageID[message.id] = (mode: .followup, waitsForReply: true)
+            model.outboxStatesByMessageID[message.id] = .queued
+        }
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: OpenClawChatView(
+            viewModel: model, loadsOnAppear: false, showsComposer: false)
+            .transaction { $0.disablesAnimations = true })
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previousKeyWindow?.makeKey()
+            model.detachTransport()
+        }
+        func firstRowHeight(in view: UIView) -> CGFloat? {
+            if let row = view as? ChatReadingPosition.Marker, row.key == .cell(.row(messages[0].id)) {
+                return row.bounds.height
+            }
+            return view.subviews.lazy.compactMap { firstRowHeight(in: $0) }.first
+        }
+        func waitForHeight(_ matches: (CGFloat) -> Bool) async throws -> CGFloat {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            repeat {
+                window.layoutIfNeeded()
+                if let height = firstRowHeight(in: window), matches(height) { return height }
+                try await Task.sleep(for: .milliseconds(20))
+            } while ContinuousClock.now < deadline
+            return try XCTUnwrap(firstRowHeight(in: window))
+        }
+        let grouped = try await waitForHeight { $0 > 0 }
+        model.outboxStatesByMessageID[messages[1].id] = .failed(reason: nil)
+        let single = try await waitForHeight { $0 > grouped }
+        XCTAssertGreaterThan(single, grouped)
+        model.outboxStatesByMessageID[messages[1].id] = .queued
+        let restored = try await waitForHeight { $0 == grouped }
+        XCTAssertEqual(restored, grouped)
+    }
+
     func testOlderPageWaitsForTheReopenedReader() throws {
         final class DraggingList: UICollectionView {
             override var isDragging: Bool {

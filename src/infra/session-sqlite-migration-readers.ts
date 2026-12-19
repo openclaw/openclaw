@@ -509,11 +509,15 @@ function resolveSessionIdentityProjection(database: EngineConnection) {
     : undefined;
 }
 
-export function readOnlySqliteDbStats(target: SessionStoreTarget): ReadOnlySqliteDbStatsResult {
+export function readOnlySqliteDbStats(
+  target: SessionStoreTarget,
+  check: "quick" | "full",
+): ReadOnlySqliteDbStatsResult {
   const sqlitePath = resolveTargetSqlitePath(target);
   const result = readSessionDatabase(sqlitePath, (database) => {
     const hasTranscriptEvents = tableExists(database, "transcript_events");
-    const integrityRow = database.prepare("PRAGMA quick_check").get();
+    const pragma = check === "full" ? "integrity_check" : "quick_check";
+    const integrityRow = database.prepare(`PRAGMA ${pragma}`).get();
     let totalRow: { row_bytes?: unknown } | undefined;
     let largestRows: Array<{ events?: unknown; row_bytes?: unknown; session_id?: unknown }> = [];
     if (hasTranscriptEvents) {
@@ -537,8 +541,7 @@ export function readOnlySqliteDbStats(target: SessionStoreTarget): ReadOnlySqlit
     }
     return {
       dbSizeBytes: safeStatSync(sqlitePath)?.size ?? 0,
-      integrityCheck:
-        typeof integrityRow?.quick_check === "string" ? integrityRow.quick_check : undefined,
+      integrityCheck: typeof integrityRow?.[pragma] === "string" ? integrityRow[pragma] : undefined,
       largestSessions: largestRows.flatMap((row) => {
         if (typeof row.session_id !== "string") {
           return [];

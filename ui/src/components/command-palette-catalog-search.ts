@@ -151,18 +151,17 @@ function getCommandPaletteBaseItems(
 export function filterCommandPaletteItems(params: {
   query: string;
   includeSlashCommands: boolean;
-  sessionItems: readonly CommandPaletteItem[];
   catalogItems: readonly CommandPaletteItem[];
   desktopAvailable: boolean;
   custodianAvailable: boolean;
   primaryModelSearch?: boolean;
-}): CommandPaletteItem[] {
+}) {
   const baseItems = getCommandPaletteBaseItems(
     params.desktopAvailable,
     params.custodianAvailable,
   ).filter((item) => params.includeSlashCommands || item.category !== "search");
   if (!params.query) {
-    return baseItems;
+    return { named: baseItems, more: [] };
   }
   const query = normalizeLowercaseStringOrEmpty(params.query).normalize("NFC");
   const metadataRank = 1;
@@ -190,17 +189,27 @@ export function filterCommandPaletteItems(params: {
     ...ranked(baseItems),
     ...ranked(params.catalogItems).slice(0, CATALOG_SEARCH_LIMIT),
   ].toSorted((left, right) => right.rank - left.rank);
-  const sessions = (category: CommandPaletteItem["category"]) =>
-    params.sessionItems.filter((item) => item.category === category);
-  return [
-    ...commandMatches.filter(({ rank }) => rank > metadataRank).map(({ item }) => item),
-    ...sessions("chats"),
-    ...sessions("archived"),
-    ...commandMatches
+  return {
+    named: commandMatches.filter(({ rank }) => rank > metadataRank).map(({ item }) => item),
+    more: commandMatches
       .filter(({ rank }) => rank === metadataRank)
       .map(({ item }): CommandPaletteItem =>
         Object.assign({}, item, { category: "more" as const }),
       ),
+  };
+}
+
+export function mergeCommandPaletteItems(
+  commands: ReturnType<typeof filterCommandPaletteItems>,
+  sessionItems: readonly CommandPaletteItem[],
+) {
+  const sessions = (category: CommandPaletteItem["category"]) =>
+    sessionItems.filter((item) => item.category === category);
+  return [
+    ...commands.named,
+    ...sessions("chats"),
+    ...sessions("archived"),
+    ...commands.more,
     ...sessions("messages"),
   ];
 }

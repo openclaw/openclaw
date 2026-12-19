@@ -4,6 +4,7 @@ import {
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
 import type { FinalizedMsgContext } from "../auto-reply/templating.js";
+import { normalizeChatType } from "../channels/chat-type.js";
 import { getChannelPlugin, normalizeChannelId } from "../channels/plugins/index.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -114,7 +115,9 @@ function deriveInboundMessageHookContextBase(
     ctx.To ??
     ctx.From ??
     internalSessionConversationId(channelId, ctx.SessionKey);
-  const isGroup = Boolean(ctx.GroupSubject || ctx.GroupChannel);
+  // ChatType is the channel's own classification; a group title is optional (untitled groups).
+  const chatType = normalizeChatType(ctx.ChatType);
+  const isGroup = chatType ? chatType !== "direct" : Boolean(ctx.GroupSubject || ctx.GroupChannel);
   const media = normalizeMediaFacts(ctx.media);
   const hookMedia = projectMessageHookMediaFacts(media);
   const compact = (values: Array<string | undefined>) => {

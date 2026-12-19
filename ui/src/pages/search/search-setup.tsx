@@ -104,7 +104,7 @@ function searchCredentialFeedback(report: ConfigFieldFailureReporter): ConfigFie
   };
 }
 
-export function SearchSetup(
+function SearchSetup(
   props: SearchSettingsProps & {
     context: ApplicationContext;
     gateway: Pick<GatewayPageBinding, "capture" | "isCurrent" | "epoch" | "connected" | "client">;

@@ -209,4 +209,6 @@ export type DiscordAccountConfig = Omit<
     };
   };
 
-export type DiscordConfig = MultiAccountChannelConfig<DiscordAccountConfig>;
+export type DiscordConfig = Omit<MultiAccountChannelConfig<DiscordAccountConfig>, "accounts"> & {
+  accounts?: Record<string, DiscordAccountConfig & { dmAllowRoles?: string[] }>;
+};

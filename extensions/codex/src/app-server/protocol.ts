@@ -227,6 +227,7 @@ export type CodexThreadTurnsListResponse = CodexThreadPage<CodexTurn>;
 
 export type CodexThreadItemsListParams = JsonObject & {
   threadId: string;
+  turnId?: string;
   cursor?: string;
   limit: number;
   sortDirection: "desc";
