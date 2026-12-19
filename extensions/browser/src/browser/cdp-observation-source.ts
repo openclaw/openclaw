@@ -7,6 +7,8 @@ type ObservationContext = {
   kind: ObservationKind;
   source?: BrowserObservationSource;
   responseSource?: BrowserObservationSource;
+  /** Current origins of a dialog's frame and each ancestor up to the top frame, when all are known. */
+  frameOrigins?: readonly string[];
 };
 const observationContext = new AsyncLocalStorage<ObservationContext | undefined>();
 
@@ -26,6 +28,11 @@ export function currentBrowserObservationSource(kind: ObservationKind) {
       : undefined;
 }
 
+export function currentBrowserDialogFrameOrigins(): readonly string[] | undefined {
+  const context = observationContext.getStore();
+  return context?.kind === "dialog" ? context.frameOrigins : undefined;
+}
+
 function networkOrigin(url: string | undefined): string | undefined {
   const parsed = url ? URL.parse(url) : null;
   return parsed?.protocol === "http:" || parsed?.protocol === "https:" ? parsed.origin : undefined;
@@ -41,6 +48,7 @@ function withOrigin(
 type FrameSource = {
   parentId?: string;
   loaderId?: string;
+  origin?: string;
   source?: BrowserObservationSource;
 };
 type PageSources = {
@@ -68,6 +76,22 @@ function remember<K, V>(map: Map<K, V>, key: K, value: V): void {
       map.delete(oldest.value);
     }
   }
+}
+
+function frameOriginChain(page: PageSources, frameId: string | undefined): string[] | undefined {
+  const origins: string[] = [];
+  for (let id = frameId; id && origins.length <= page.frames.size;) {
+    const frame = page.frames.get(id);
+    if (!frame?.origin) {
+      return undefined;
+    }
+    origins.push(frame.origin);
+    if (!frame.parentId) {
+      return id === page.mainFrameId ? origins : undefined;
+    }
+    id = frame.parentId;
+  }
+  return undefined;
 }
 
 export function createCdpObservationSources() {
@@ -121,7 +145,7 @@ export function createCdpObservationSources() {
       page.mainFrameId = id;
       page.source = source;
     }
-    page.frames.set(id, { parentId, loaderId, source });
+    page.frames.set(id, { parentId, loaderId, origin, source });
     if (loaderId) {
       remember(page.loaders, loaderId, source);
     }
@@ -277,9 +301,11 @@ export function createCdpObservationSources() {
       } else if (method === "Page.javascriptDialogOpening") {
         const frameId = readStringField(params, "frameId");
         const source = frameId ? page.frames.get(frameId)?.source : undefined;
+        const frameOrigins = session.parent ? undefined : frameOriginChain(page, frameId);
         return {
           kind: "dialog",
           source: withOrigin(source, networkOrigin(readStringField(params, "url"))),
+          ...(frameOrigins ? { frameOrigins } : {}),
         };
       } else if (method === "Network.requestWillBeSent") {
         const loaderId = readStringField(params, "loaderId");
