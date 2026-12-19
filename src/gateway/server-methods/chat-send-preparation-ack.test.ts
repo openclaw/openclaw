@@ -135,10 +135,21 @@ it("records settled Memory input completion through directly committed chat cust
     );
     expect(userRows).toHaveLength(1);
     const dispatches = dispatchInboundMessageMock.mock.calls.length;
-    const replay = await fixture.send();
-    expect(replay.mock.calls[0]?.[1]).toMatchObject({ status: "ok", inputCompletion: "success" });
-    expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(dispatches);
-    expect(fixture.readTranscript()).toEqual(transcript);
+    expect(fixture.context.dedupe.has(`chat:${fixture.params.idempotencyKey}`)).toBe(true);
+    for (const cached of [true, false]) {
+      if (!cached) {
+        fixture.context.dedupe.delete(`chat:${fixture.params.idempotencyKey}`);
+      }
+      const replay = await fixture.send();
+      expect(replay.mock.calls[0]?.[0]).toBe(true);
+      expect(replay.mock.calls[0]?.[1]).toMatchObject({
+        runId: fixture.params.idempotencyKey,
+        status: "ok",
+        inputCompletion: "success",
+      });
+      expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(dispatches);
+      expect(fixture.readTranscript()).toEqual(transcript);
+    }
   } finally {
     await fixture.cleanup();
   }

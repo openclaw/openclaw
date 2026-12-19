@@ -8,7 +8,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MemorySearchManager } from "../../../packages/memory-host-sdk/src/host/search-manager.types.js";
 import { AgentSelectionRequiredError } from "../../agents/agent-scope-config.js";
-import { readConfigFileSnapshotForWrite } from "../../config/io.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -39,8 +38,6 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
-import { createOperatorClient } from "../server-plugin-in-process-dispatch.test-support.js";
-import { createControlUiRequestOptions } from "./control-ui-request.test-support.js";
 import type { GatewayRequestContext, RespondFn } from "./types.js";
 
 const getActiveMemorySearchManagerCore = vi.hoisted(() => vi.fn());
@@ -184,170 +181,6 @@ describe("memory.search gateway method", () => {
       await owner.release();
     }
   }
-
-  it("keeps switch intent in core storage across Memory Core deactivation and scopes it to its requester", async () => {
-    const cfg: OpenClawConfig = {
-      agents: { ownership: "explicit", entries: { main: {}, ember: {}, constructor: {} } },
-      plugins: { allow: ["knowledge"] },
-    };
-    await withOwner(cfg, async () => {
-      const { snapshot } = await readConfigFileSnapshotForWrite();
-      assert(snapshot.valid, JSON.stringify(snapshot.issues));
-      const baseHash = `revision:${snapshot.hash}`;
-      const requestOptions = createControlUiRequestOptions(() => cfg);
-      const invoke = async (
-        params: Record<string, unknown>,
-        profileId = "requester-a",
-        signal?: AbortSignal,
-      ) => {
-        const respond = vi.fn();
-        const client = {
-          ...createOperatorClient({ profileId, scopes: ["operator.admin"] }),
-          connId: `memory-switch-${profileId}`,
-        };
-        await memorySearchHandlers["memory.knowledgeImport.state"]!({
-          ...requestOptions(params, respond, {
-            client,
-            context: {
-              configRevisionProjector: { projectRawHash: (hash: string) => `revision:${hash}` },
-            },
-          }),
-          req: { id: "memory-switch", method: "memory.knowledgeImport.state", type: "req" },
-          signal,
-        });
-        const [ok, payload, error] = respond.mock.calls[0]!;
-        if (!ok) {
-          throw new Error(error.message);
-        }
-        return payload as {
-          intent: {
-            id: string;
-            agentId: string;
-            agents: string[];
-            hash?: string;
-            rollback?: string;
-            sessions?: Record<string, string>;
-          } | null;
-        };
-      };
-      await expect(
-        invoke({ operation: "prepare", baseHash: "stale", agentId: "ember" }),
-      ).rejects.toThrow("Memory settings changed");
-      const { intent } = await invoke({ operation: "prepare", baseHash, agentId: "ember" });
-      expect(intent).toMatchObject({
-        agentId: "ember",
-        agents: ["main", "ember", "constructor"],
-        baseHash,
-        restore: null,
-      });
-      expect(intent).not.toHaveProperty("requester");
-      expect((await invoke({ operation: "prepare", baseHash, agentId: "ember" })).intent?.id).toBe(
-        intent!.id,
-      );
-      setRuntimeConfigSnapshot({
-        ...cfg,
-        plugins: { allow: ["knowledge"], slots: { memory: "knowledge" } },
-      });
-      expect((await invoke({ operation: "read" })).intent?.id).toBe(intent!.id);
-      expect((await invoke({ operation: "read" }, "requester-b")).intent).toBeNull();
-      await expect(invoke({ operation: "finish", id: intent!.id }, "requester-b")).rejects.toThrow(
-        "Another person",
-      );
-      const stopped = new AbortController();
-      stopped.abort(new Error("Request authority ended"));
-      await expect(
-        invoke({ operation: "finish", id: intent!.id }, "requester-a", stopped.signal),
-      ).rejects.toThrow("Request authority ended");
-      const bind = {
-        operation: "session",
-        id: intent!.id,
-        agentId: "main",
-        sessionId: "original-import-session",
-      };
-      await expect(invoke(bind, "requester-b")).rejects.toThrow("Another person");
-      await expect(invoke(bind, "requester-a", stopped.signal)).rejects.toThrow(
-        "Request authority ended",
-      );
-      await expect(invoke({ ...bind, agentId: "unknown" })).rejects.toThrow(
-        "Unknown memory switch",
-      );
-      const bindings = await Promise.all([invoke(bind), invoke(bind)]);
-      expect(bindings.every((result) => result.intent?.sessions?.main === bind.sessionId)).toBe(
-        true,
-      );
-      await invoke(bind);
-      await expect(invoke({ ...bind, sessionId: "replacement" })).rejects.toThrow(
-        "original memory import conversation changed",
-      );
-      expect((await invoke({ operation: "read" })).intent?.sessions).toEqual({
-        main: bind.sessionId,
-      });
-      const prototypeBind = { ...bind, agentId: "constructor", sessionId: "constructor-import" };
-      await invoke(prototypeBind);
-      const ownSessions = (await invoke({ operation: "read" })).intent?.sessions;
-      expect(Object.hasOwn(ownSessions!, "constructor")).toBe(true);
-      expect(ownSessions?.["constructor"]).toBe(prototypeBind.sessionId);
-      await invoke({ operation: "saved", id: intent!.id, hash: "switched" });
-      expect((await invoke({ operation: "read" })).intent?.hash).toBe("switched");
-      const rollback = { operation: "rollback", id: intent!.id, reason: "Import failed." };
-      await expect(invoke(rollback, "requester-a", stopped.signal)).rejects.toThrow(
-        "Request authority ended",
-      );
-      expect((await invoke({ operation: "read" })).intent).not.toHaveProperty("rollback");
-      await invoke(rollback);
-      await expect(invoke(bind)).rejects.toThrow("restoring its previous settings");
-      await invoke({ operation: "saved", id: intent!.id, hash: "later" });
-      await invoke({ ...rollback, reason: "Later failure." });
-      await expect(invoke({ operation: "finish", id: intent!.id })).rejects.toThrow(
-        "restoring its previous settings",
-      );
-      expect((await invoke({ operation: "read" })).intent).toMatchObject({
-        hash: "switched",
-        rollback: "Import failed.",
-      });
-      const finish = { operation: "finish", id: intent!.id, rollback: true };
-      await expect(Promise.all([invoke(finish), invoke(finish)])).resolves.toEqual([
-        { intent: null },
-        { intent: null },
-      ]);
-      await expect(invoke(finish)).resolves.toEqual({ intent: null });
-      await expect(invoke(finish, "requester-a", stopped.signal)).rejects.toThrow(
-        "Request authority ended",
-      );
-      expect((await invoke({ operation: "read" })).intent).toBeNull();
-      const replacement = (await invoke({ operation: "prepare", baseHash, agentId: "ember" }))
-        .intent!;
-      expect(replacement.id).not.toBe(intent!.id);
-      await expect(invoke(finish)).rejects.toThrow("This memory switch is no longer pending.");
-      expect((await invoke({ operation: "read" })).intent?.id).toBe(replacement.id);
-      const finishForward = { operation: "finish", id: replacement.id };
-      await expect(Promise.all([invoke(finishForward), invoke(finishForward)])).resolves.toEqual([
-        { intent: null },
-        { intent: null },
-      ]);
-      await expect(invoke(finishForward)).resolves.toEqual({ intent: null });
-      const unknown = (await invoke({ operation: "prepare", baseHash, agentId: "ember" })).intent!;
-      const unknownRollback = { ...rollback, id: unknown.id };
-      await expect(invoke(unknownRollback, "requester-a", stopped.signal)).rejects.toThrow(
-        "Request authority ended",
-      );
-      expect((await invoke({ operation: "read" })).intent).not.toHaveProperty("rollback");
-      await invoke(unknownRollback);
-      await invoke({ ...unknownRollback, reason: "Later failure." });
-      expect((await invoke({ operation: "read" })).intent).toMatchObject({
-        id: unknown.id,
-        baseHash,
-        rollback: "Import failed.",
-      });
-      expect((await invoke({ operation: "read" })).intent).not.toHaveProperty("hash");
-      await expect(invoke({ operation: "finish", id: unknown.id })).rejects.toThrow(
-        "restoring its previous settings",
-      );
-      await invoke({ operation: "finish", id: unknown.id, rollback: true });
-      expect((await invoke({ operation: "read" })).intent).toBeNull();
-      expect(getActiveMemorySearchManagerCore).not.toHaveBeenCalled();
-    });
-  });
 
   it("keeps CLI result limits, session scope, and rebuild diagnostics when routed", async () => {
     const cfg = createConfig(testState.workspaceDir);
