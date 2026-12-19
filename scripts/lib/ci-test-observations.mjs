@@ -441,12 +441,15 @@ export function decodeTestObservations(observations) {
           encoded[0] >= 0 &&
           Number.isSafeInteger(encoded[1]) &&
           encoded[1] >= 0 &&
-          encoded[0] + encoded[1] <= previous.length &&
-          encoded
-            .slice(2)
-            .every((index) => Number.isSafeInteger(index) && index >= 0 && index < paths.length),
+          encoded[0] + encoded[1] <= previous.length,
         "Invalid dependency set",
       );
+      for (const index of encoded.slice(2)) {
+        assert(
+          Number.isSafeInteger(index) && index >= 0 && index < paths.length,
+          "Invalid dependency set",
+        );
+      }
       setEdges += encoded[0] + encoded[1] + encoded.length - 2;
       assert(setEdges <= maxDependencyEdges, "Dependency expansion exceeds limit");
       sets.push([
@@ -476,15 +479,16 @@ export function decodeTestObservations(observations) {
               "Invalid dependency set reference",
             );
             indexes = sets[dependencySet];
+          } else {
+            assert(
+              indexes === null ||
+                (Array.isArray(indexes) &&
+                  indexes.every(
+                    (index) => Number.isSafeInteger(index) && index >= 0 && index < paths.length,
+                  )),
+              "Invalid dependency path index",
+            );
           }
-          assert(
-            indexes === null ||
-              (Array.isArray(indexes) &&
-                indexes.every(
-                  (index) => Number.isSafeInteger(index) && index >= 0 && index < paths.length,
-                )),
-            "Invalid dependency path index",
-          );
           fileEdges += indexes?.length ?? 0;
           assert(fileEdges <= maxDependencyEdges, "Dependency expansion exceeds limit");
           return { ...rest, dependencies: indexes?.map((index) => paths[index]) ?? null };

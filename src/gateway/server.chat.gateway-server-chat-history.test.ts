@@ -2,11 +2,13 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, test, vi } from "vitest";
 import type { WebSocket } from "ws";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
 import { extractFirstTextBlock } from "../shared/chat-message-content.js";
 import { drainOpenClawAgentWriteQueuesForTest } from "../state/openclaw-agent-write-admission.test-support.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
+import { openWs } from "./server.auth.test-helpers.js";
 import { writeMainChatSessionTranscript } from "./server.chat-session-store.test-support.js";
 import { installGatewayServerChatTestSuite } from "./server.chat.gateway-server-chat.test-support.js";
 import {
@@ -17,6 +19,7 @@ import { removeChatTestDirectory as removeTempDir } from "./session-test-directo
 import { createResetKeptTailTranscriptFixture } from "./session-transcript-archive.test-support.js";
 import {
   agentDiscoveryMock,
+  connectOk,
   connectWebchatClient,
   dispatchInboundMessageMock,
   mockGetReplyFromConfigOnce,
@@ -86,6 +89,117 @@ describe("gateway server chat", () => {
       { sessionKey: "main" },
     );
   };
+
+  test("admits only one competing idle send and retries the other from its original leaf", async ({
+    signal,
+  }) => {
+    await withMainSessionStore(async () => {
+      await writeMainChatSessionTranscript([
+        { type: "message", id: "seed", message: { role: "user", content: "original" } },
+      ]);
+      const second = await openWs(port);
+      const started = createDeferred();
+      const release = createDeferred();
+      const keys = ["idle-a", "idle-b"] as const;
+      const anchor = {
+        sessionId: "sess-main",
+        expectedSessionId: "sess-main",
+        expectedLeafEntryId: "seed",
+        requireIdle: true,
+      };
+      const send = (key: string, client: WebSocket, changes: Record<string, unknown> = {}) =>
+        sendChat(key, { ...anchor, message: key, ...changes }, client);
+      dispatchInboundMessageMock
+        .mockImplementationOnce(async () => {
+          started.resolve();
+          await release.promise;
+          return {};
+        })
+        .mockResolvedValueOnce({});
+      try {
+        const hello = await connectOk(second);
+        const bothReady = createDeferred();
+        const chatAdmission = await import("./server-methods/chat-send-admission.js");
+        const begin = chatAdmission.admitChatSend;
+        let arrivals = 0;
+        using admission = vi.spyOn(chatAdmission, "admitChatSend");
+        admission.mockImplementation(async (...args) => {
+          if (++arrivals === 2) {
+            bothReady.resolve();
+          }
+          await withinTest(bothReady.promise, signal);
+          return begin(...args);
+        });
+        const responses = await Promise.all([send(keys[0], ws), send(keys[1], second)]);
+        expect(arrivals).toBe(2);
+        admission.mockRestore();
+        const winner = keys[responses[0].ok ? 0 : 1];
+        const loser = keys[responses[0].ok ? 1 : 0];
+        expect(responses.find((r) => r.ok)?.payload).toMatchObject({
+          runId: winner,
+          status: "started",
+        });
+        expect(responses.find((r) => !r.ok)?.error).toMatchObject({
+          code: "UNAVAILABLE",
+          retryable: true,
+          details: { reason: "chat-session-busy" },
+        });
+        expect(hello).toMatchObject({
+          features: { capabilities: expect.arrayContaining(["chat.send.requireIdle"]) },
+        });
+        await withinTest(started.promise, signal);
+        const other = responses[0].ok ? second : ws;
+        expect(await send(winner, other)).toMatchObject({
+          ok: true,
+          payload: { status: "in_flight" },
+        });
+        expect(await send(winner, other, { message: "changed" })).toMatchObject({
+          ok: false,
+          error: { details: { reason: "chat-request-conflict" } },
+        });
+        const history = await rpcReq<{ messages: unknown[] }>(ws, "chat.history", {
+          sessionKey: "main",
+          inputRunIds: keys,
+        });
+        expect(history).toMatchObject({
+          ok: true,
+          payload: { inputReceipts: [{ runId: winner }] },
+        });
+        expect(collectHistoryTextValues(history.payload?.messages ?? [])).toEqual([
+          "original",
+          winner,
+        ]);
+        expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
+        release.resolve();
+        await waitForAgentRunDrained(winner);
+        expect(await send(winner, other)).toMatchObject({ ok: true, payload: { status: "ok" } });
+        expect(
+          await send(loser, other, { sessionId: "old", expectedSessionId: "old" }),
+        ).toMatchObject({
+          ok: false,
+          error: { details: { reason: "session-incarnation-changed" } },
+        });
+        expect(await send(loser, other, { expectedLeafEntryId: "off-path" })).toMatchObject({
+          ok: false,
+          error: { details: { reason: "active-leaf-changed" } },
+        });
+        expect(await send(loser, other)).toMatchObject({
+          ok: true,
+          payload: { status: "started" },
+        });
+        await waitForAgentRunDrained(loser);
+        expect(collectHistoryTextValues((await readHistory())?.messages ?? [])).toEqual([
+          "original",
+          winner,
+          loser,
+        ]);
+        expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(2);
+      } finally {
+        release.resolve();
+        second.close();
+      }
+    });
+  });
 
   test("sanitizes inbound chat.send message text and rejects null bytes", async () => {
     const nullByteRes = await sendChat("idem-null-byte-1", { message: "hello\u0000world" });

@@ -160,11 +160,31 @@ export function deliveryStateWriter(
   host: ChatHost,
   storageMode: QueuedChatStorageMode,
   id: string,
+  beforeAttempt?: ChatQueueItem,
 ) {
-  return (sendState: ChatQueueItem["sendState"], sendError?: string) =>
-    updateQueuedSendItem(host, storageMode, id, (item) =>
-      item.sendState === "held" ? item : { ...item, sendError, sendState },
-    );
+  return (
+    sendState: ChatQueueItem["sendState"],
+    sendError?: string,
+    retryAbortedAttempt?: string,
+  ) =>
+    updateQueuedSendItem(host, storageMode, id, (item) => {
+      if (item.sendState === "held") {
+        return item;
+      }
+      const prior = beforeAttempt ?? item;
+      if (sendState === "failed" && prior.offlineTarget === "guarded") {
+        const { sendAttempts, sendRequestStartedAtMs } = prior;
+        return {
+          ...item,
+          sendAttempts,
+          sendRequestStartedAtMs,
+          sendError,
+          sendState: "held",
+          retryAbortedAttempt,
+        };
+      }
+      return { ...item, sendError, sendState };
+    });
 }
 
 export function finishChatDeliveryAdmission(
@@ -173,6 +193,10 @@ export function finishChatDeliveryAdmission(
   storageMode: QueuedChatStorageMode,
   options?: QueuedChatSendOptions,
 ): ChatQueueItem | QueuedChatSendResult {
+  const offline = options?.offlineAdmission;
+  if (offline && !offline.isCurrent()) {
+    return "pending";
+  }
   const setState = deliveryStateWriter(host, storageMode, item.id);
   const storageFailed = () =>
     reportChatQueueStorageFailure(
@@ -207,7 +231,11 @@ export function finishChatDeliveryAdmission(
     return setState("held", t("chat.queue.destinationMismatch")) ? "pending" : storageFailed();
   }
   if (
-    current.sendState === "held" ||
+    (options?.retryAbortedAttempt
+      ? current.sendState !== "held" ||
+        current.retryAbortedAttempt !== options.retryAbortedAttempt ||
+        !sameQueuedDeliveryVersion(current, item)
+      : current.sendState === "held") ||
     isQueuedMessageBeingEdited(host, current.id) ||
     parkedChatQueueRows(host, scope)?.has(current.id)
   ) {
@@ -246,10 +274,13 @@ export function finishChatDeliveryAdmission(
     chatOutboxOwner(host).admissions.has(scope) ||
     (options?.routingSessionKey && !routeVisible(current.agentId)) ||
     (!sendsDuringActiveRun &&
-      !current.sendAttempts &&
+      (!current.sendAttempts || options?.retryAbortedAttempt) &&
       routeVisible(current.agentId) &&
       (isChatBusy(host) || hasDirectSessionRun(host)))
   ) {
+    if (options?.retryAbortedAttempt) {
+      return "pending";
+    }
     const parked = setState(reconnectSafeQueuedSendState(host));
     if (!parked) {
       return storageFailed();
@@ -296,6 +327,14 @@ export async function settleDeliverySettings(
   let barrierWriteFailed = false;
 
   while (pendingSettings && !consumed.has(pendingSettings)) {
+    if (options?.retryAbortedAttempt) {
+      if (!(await pendingSettings) || !options.canDispatch?.()) {
+        return "pending";
+      }
+      consumed.add(pendingSettings);
+      pendingSettings = getPendingChatPickerPatch(host, route, item.agentId);
+      continue;
+    }
     if (current?.sendState === "held") {
       return "pending";
     }
@@ -327,7 +366,7 @@ export async function settleDeliverySettings(
     }
     pendingSettings = readPending(host, route, current.agentId);
   }
-  if (consumed.size) {
+  if (consumed.size && !options?.retryAbortedAttempt) {
     current = setState(reconnectSafeQueuedSendState(host));
   }
   if (!current) {
