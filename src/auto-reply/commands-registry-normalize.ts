@@ -58,6 +58,9 @@ function appendMultilineTail(head: string, tail: string | undefined, spec?: Text
     const normalizedTail = hasPayload && spec?.command.key !== "learn" ? tail : tail.trimStart();
     return `${head}\n${normalizedTail}`;
   }
+  if (/^\/tts audio(?:\s|$)/i.test(head)) {
+    return `${head}\n${tail}`;
+  }
   if (spec.command.key === "reset") {
     const flattened = tail.replace(/\s+/g, " ").trim();
     return flattened ? `${head} ${flattened}` : head;

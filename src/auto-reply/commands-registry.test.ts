@@ -430,6 +430,14 @@ describe("commands registry", () => {
     expect(resolved && resolved.command.key).toBe(key);
   });
 
+  it("keeps multiline text for /tts audio but not settings", () => {
+    expect(resolveTextCommand("/tts audio Gate changed.\nUse gate B.")?.args).toBe(
+      "audio Gate changed.\nUse gate B.",
+    );
+    expect(resolveTextCommand("/tts audio\nHello")?.args).toBe("audio\nHello");
+    expect(resolveTextCommand("/tts limit 500\nignored")?.args).toBe("limit 500");
+  });
+
   it("respects text command gating", () => {
     setActivePluginRegistry(createNativeCommandsRegistry("discord"));
     const cfg = { commands: { text: false } };
