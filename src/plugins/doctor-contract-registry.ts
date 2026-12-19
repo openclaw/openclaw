@@ -136,6 +136,7 @@ export type PluginDoctorRegistryParams = {
 };
 
 export type PluginDoctorConfigContracts = {
+  skippedForDiscovery?: ReturnType<typeof findUninspectedPluginDiagnostic>;
   legacyConfigRules: (pluginIds?: readonly string[]) => LegacyConfigRule[];
   providerRenames: ProviderRename[];
   isDeferred: (pluginId: string) => boolean;
@@ -289,8 +290,8 @@ function readSelectedDoctorContracts(
   const records = selectedRecords ?? selectDoctorContractRecords(params);
   switch (params.surface) {
     case "configRepair": {
-      const entries = params.activeOnly
-        ? loadPluginDoctorContractEntries({ records, surface: "configRepair" })
+      const { entries, skippedForDiscovery } = params.activeOnly
+        ? { entries: loadPluginDoctorContractEntries({ records, surface: "configRepair" }) }
         : resolvePluginDoctorContracts({ ...params, surface: "configRepair" }, records);
       const renameOwners = new Set(
         filterPluginDoctorRecordsByScope(
@@ -300,6 +301,7 @@ function readSelectedDoctorContracts(
         ).map(({ id }) => id),
       );
       return {
+        ...(skippedForDiscovery ? { skippedForDiscovery } : {}),
         legacyConfigRules(pluginIds) {
           const owners =
             pluginIds &&
@@ -590,7 +592,10 @@ function resolvePluginDoctorContracts(
     params,
     params.surface === "configRepair",
   ),
-): PluginDoctorContractEntry[] {
+): {
+  entries: PluginDoctorContractEntry[];
+  skippedForDiscovery?: ReturnType<typeof findUninspectedPluginDiagnostic>;
+} {
   const loadPaths = params.config?.plugins?.load?.paths ?? [];
   if (params.surface === "configRepair" && loadPaths.length > 0) {
     const warning = findUninspectedPluginDiagnostic(
@@ -598,7 +603,7 @@ function resolvePluginDoctorContracts(
     );
     if (warning) {
       log.warn(warning.message);
-      return [];
+      return { entries: [], skippedForDiscovery: warning };
     }
   }
   const includeDeferred = params.surface === "configRepair";
@@ -609,7 +614,7 @@ function resolvePluginDoctorContracts(
     surface: params.surface,
   });
   if (params.surface !== "configRepair") {
-    return entries;
+    return { entries };
   }
   for (const { channelId, pluginId } of GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA) {
     const owner = records.find(
@@ -671,7 +676,7 @@ function resolvePluginDoctorContracts(
       }
     }
   }
-  return entries;
+  return { entries };
 }
 
 function loadPluginDoctorContractEntries(params: {

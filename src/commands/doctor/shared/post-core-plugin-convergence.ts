@@ -7,6 +7,11 @@ import type { PluginInstallRecord } from "../../../config/types.plugins.js";
 import { filterRecordsToActive } from "../../../plugins/active-payload-verification.js";
 import type { PluginCapabilityConsentHandler } from "../../../plugins/capability-consent.js";
 import { resolveEffectivePluginActivationState } from "../../../plugins/config-state.js";
+import {
+  findUninspectedPluginDiagnostic,
+  isConfiguredPluginPathDiagnosticCode,
+} from "../../../plugins/discovery-availability.js";
+import { discoverConfiguredPluginLoadPaths } from "../../../plugins/discovery.js";
 import { prepareConfigForDisabledInstall } from "../../../plugins/enable.js";
 import {
   resolveDefaultPluginExtensionsDir,
@@ -218,6 +223,19 @@ async function runPostCorePluginConvergenceWithLease(
   // `openclaw plugins install`; otherwise the next start refuses the saved config.
   let config = recovered.config;
   const configChanges = [...recovered.changes];
+  const loadPaths = config.plugins?.load?.paths ?? [];
+  if (params.configPersistence === "caller" && loadPaths.length > 0) {
+    const diagnostic = findUninspectedPluginDiagnostic(
+      discoverConfiguredPluginLoadPaths({ loadPaths, env }).diagnostics,
+    );
+    if (diagnostic && isConfiguredPluginPathDiagnosticCode(diagnostic.code)) {
+      notices.push({
+        reason: diagnostic.code ?? diagnostic.message,
+        message: diagnostic.message,
+        guidance: [],
+      });
+    }
+  }
   const newPluginIds = (repair.repairedPluginIds ?? []).filter(
     (pluginId) => convergenceBaseline && !Object.hasOwn(convergenceBaseline, pluginId),
   );

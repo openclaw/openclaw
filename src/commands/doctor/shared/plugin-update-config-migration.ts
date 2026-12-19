@@ -8,6 +8,7 @@ import {
   withDeferredPluginConfigCompletion,
 } from "../../../infra/deferred-plugin-migrations.js";
 import { withPluginMetadataSnapshotScope } from "../../../plugins/current-plugin-metadata-snapshot.js";
+import { isConfiguredPluginPathDiagnosticCode } from "../../../plugins/discovery-availability.js";
 import { resolvePluginDoctorContractArtifact } from "../../../plugins/doctor-contract-artifact.js";
 import {
   collectDoctorConfigRepairPluginIds,
@@ -94,6 +95,12 @@ export async function preparePluginUpdateConfigMigration(params: {
           inspected.get(plugin.id) !== true,
       );
       if (unavailable.length > 0) {
+        if (
+          contracts.skippedForDiscovery &&
+          isConfiguredPluginPathDiagnosticCode(contracts.skippedForDiscovery.code)
+        ) {
+          throw new Error(contracts.skippedForDiscovery.message);
+        }
         throw new Error(
           `Plugin config repair could not be inspected: ${unavailable.map((plugin) => plugin.id).join(", ")}. Repair the plugin's Doctor artifact, then retry the update.`,
         );
