@@ -12,6 +12,7 @@ import {
   type FactoryGitHubProofVerdict,
 } from "../factory-github-proof.js";
 import { handleGatewayRequest } from "../server-methods.js";
+import { git, initRepo } from "./sessions-diff.test-support.js";
 
 const host = "engineering.ghe.com";
 const apiBaseUrl = "https://api.engineering.ghe.com";
@@ -35,6 +36,7 @@ afterEach(() => {
 it.each([
   "allowed",
   "multiple-repositories",
+  "switched-origin",
   "admission-denied",
   "foreign-repository",
   "foreign-host",
@@ -45,7 +47,7 @@ it.each([
 ] as const)(
   "reads Enterprise previews only through the current session and selected App (%s)",
   async (scenario) => {
-    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async ({ workspaceDir }) => {
       vi.stubEnv("FACTORY_AUTH_MODE", "github");
       vi.stubEnv("OPENCLAW_GATEWAY_PASSWORD", "synthetic-broker-password");
       const f = await createFixture("operator.read", true);
@@ -78,17 +80,29 @@ it.each([
             },
           },
         });
-        const repository = await getSessionRepositoryWorkspaceStore().create({
-          agentId: "main",
-          sessionKey,
-          url: `https://${host}/example/project`,
-          branch: "synthetic",
-          assertCurrent() {},
-        });
-        await f.seed(sessionKey, f.profile.id, {
-          repositoryWorkspaceId: repository.workspaceId,
-          lifecycleRevision: "synthetic-lifecycle",
-        });
+        const originUrl = `https://${host}/example/project`;
+        const lifecycleRevision = "synthetic-lifecycle";
+        if (scenario === "switched-origin") {
+          initRepo(workspaceDir);
+          git(workspaceDir, "commit", "--allow-empty", "-qm", "initial");
+          git(workspaceDir, "remote", "add", "origin", originUrl);
+          vi.stubEnv("GIT_CONFIG_COUNT", "1");
+          vi.stubEnv("GIT_CONFIG_KEY_0", "safe.directory");
+          vi.stubEnv("GIT_CONFIG_VALUE_0", workspaceDir);
+          await f.seed(sessionKey, f.profile.id, { spawnedCwd: workspaceDir, lifecycleRevision });
+        } else {
+          const repository = await getSessionRepositoryWorkspaceStore().create({
+            agentId: "main",
+            sessionKey,
+            url: originUrl,
+            branch: "synthetic",
+            assertCurrent() {},
+          });
+          await f.seed(sessionKey, f.profile.id, {
+            repositoryWorkspaceId: repository.workspaceId,
+            lifecycleRevision,
+          });
+        }
         const claims: FactoryGitHubProofVerdict[] = [];
         const requests: string[] = [];
         const fetcher = vi.fn<typeof fetch>(async (input, init) => {
@@ -183,14 +197,20 @@ it.each([
           agentId: "main",
         };
         const respond = vi.fn();
-        await handleGatewayRequest({
-          req: { id: "private-preview", type: "req", method: "controlUi.githubPreview", params },
-          context: f.context,
-          client: f.client,
-          isWebchatConnect: () => false,
-          respond,
-        });
-        if (scenario === "allowed" || scenario === "multiple-repositories") {
+        const readPreview = () =>
+          handleGatewayRequest({
+            req: { id: "private-preview", type: "req", method: "controlUi.githubPreview", params },
+            context: f.context,
+            client: f.client,
+            isWebchatConnect: () => false,
+            respond,
+          });
+        await readPreview();
+        if (
+          scenario === "allowed" ||
+          scenario === "multiple-repositories" ||
+          scenario === "switched-origin"
+        ) {
           expect(respond).toHaveBeenCalledExactlyOnceWith(
             true,
             expect.objectContaining(preview),
@@ -211,6 +231,16 @@ it.each([
             },
           });
           expect(requests.at(-1)).toBe(`${apiBaseUrl}/installation/token`);
+          if (scenario === "switched-origin") {
+            git(workspaceDir, "remote", "set-url", "origin", `https://${host}/example/other`);
+            respond.mockClear();
+            fetcher.mockClear();
+            await readPreview();
+            expect(respond.mock.calls.map((args) => args.slice(0, 2))).toEqual([
+              [false, undefined],
+            ]);
+            expect(fetcher).not.toHaveBeenCalled();
+          }
         } else {
           expect(respond.mock.calls.map((args) => args.slice(0, 2))).toEqual([[false, undefined]]);
           if (["foreign-repository", "foreign-host", "actor-mismatch"].includes(scenario)) {

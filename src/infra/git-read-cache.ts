@@ -476,7 +476,7 @@ function createReadCaches() {
     context: createReadCache(
       (input: GitReadOperations["checkout.context"]["input"], signal) =>
         runGitWorkerOperation({ type: "checkout.context", input }, { signal }),
-      Number.POSITIVE_INFINITY,
+      { milliseconds: 0 },
       ({ root }) => ({ root, scope: "context" }),
     ),
     branchFacts: createReadCache(

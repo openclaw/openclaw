@@ -4,6 +4,7 @@ import os from "node:os";
 import nodePath from "node:path";
 import { unavailableDiffRevision, type DiffReadTiming } from "../infra/diff-read-timing.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
+import { createGitCommandError } from "../infra/git-exec.js";
 import type { GitReadOperations } from "../infra/git-read-operations.js";
 import { readGitMetadataDirectories, readGitMetadataPrefix } from "../infra/git-root.js";
 import { gitFilesystemEnvironmentRevision } from "../infra/git-worker-context.js";
@@ -45,17 +46,14 @@ async function readGitInstallationFiles(
           maxOutputBytes: 64 * 1024,
           terminateOnOutputLimit: true,
         });
-        if (
-          result.termination === "exit" &&
-          result.code === 1 &&
-          !result.stdout.trim() &&
-          !result.stderr.trim()
-        ) {
+        if (result.termination !== "exit") {
+          throw createGitCommandError("git var", result);
+        }
+        if (result.code === 1 && !result.stdout.trim() && !result.stderr.trim()) {
           return [];
         }
         const paths = result.stdout.replace(/\n$/, "").split("\n").filter(Boolean);
-        return result.termination === "exit" &&
-          result.code === 0 &&
+        return result.code === 0 &&
           !result.stdoutTruncatedBytes &&
           paths.every((file) => nodePath.isAbsolute(file))
           ? paths

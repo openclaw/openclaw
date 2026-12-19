@@ -802,7 +802,8 @@ describe("typed Git read ownership", () => {
     await expect(second).resolves.toEqual({ ...captured, sessionId: "b" });
   });
 
-  it("observes an unversioned refresh without an older completion replacing it", async () => {
+  it("shares a pending unversioned refresh and reads the origin again after settlement", async () => {
+    vi.useFakeTimers();
     const old = holdRead("checkout.context", null);
     const fresh = holdRead("checkout.context", null);
     const operation = contextRead("/refresh-generation");
@@ -816,12 +817,18 @@ describe("typed Git read ownership", () => {
       branch: "new",
       root: operation.input.root,
     };
-    fresh.resolve(refreshed);
-    await expect(refresh).resolves.toEqual(refreshed);
     old.resolve({ ...refreshed, branch: "old" });
     await expect(pending).resolves.toMatchObject({ branch: "old" });
-    await expect(runGitReadOperation(operation)).resolves.toEqual(refreshed);
+    const concurrent = runGitReadOperation(operation);
+    await vi.advanceTimersByTimeAsync(0);
+    fresh.resolve(refreshed);
+    await expect(refresh).resolves.toEqual(refreshed);
+    await expect(concurrent).resolves.toEqual(refreshed);
     expect(gitRead).toHaveBeenCalledTimes(2);
+    const switched = { ...refreshed, repo: "other" };
+    gitRead.mockResolvedValueOnce(switched);
+    await expect(runGitReadOperation(operation)).resolves.toEqual(switched);
+    expect(gitRead).toHaveBeenCalledTimes(3);
   });
 
   it.each([-3_600_000, 3_600_000])("expires facts across %dms steps", async (step) => {

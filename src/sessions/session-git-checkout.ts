@@ -38,12 +38,30 @@ function discoveryCeilings(value: string | undefined) {
   return ceilings;
 }
 
+function allowsCrossFilesystemDiscovery(value = "") {
+  if (!value) {
+    return false;
+  }
+  if (/^(?:true|yes|on)$/i.test(value)) {
+    return true;
+  }
+  const match = /^[ \t\n\v\f\r]*([+-]?)(0x[\da-f]+|0[0-7]*|[1-9]\d*)([kmg]?)$/i.exec(value);
+  if (!match) {
+    return false;
+  }
+  const [, sign, digits = "", suffix = ""] = match;
+  const base = /^0[0-7]/.test(digits) ? 8 : 0;
+  const multiplier = 1024 ** ["", "k", "m", "g"].indexOf(suffix.toLowerCase());
+  const magnitude = Number.parseInt(digits, base) * multiplier;
+  return magnitude > 0 && magnitude <= (sign === "-" ? 2 ** 31 : 2 ** 31 - 1);
+}
+
 export function findSessionGitRoot(
   directory: string,
   discovery?: GitCheckoutDiscovery,
 ): string | undefined {
   const ceilings = discoveryCeilings(discovery?.ceilings);
-  const crossDevices = /^(?:true|yes|on|1)$/i.test(discovery?.acrossFilesystem ?? "");
+  const crossDevices = allowsCrossFilesystemDiscovery(discovery?.acrossFilesystem);
   let device: number | undefined;
   let current = directory;
   for (;;) {
@@ -101,7 +119,7 @@ export async function readSessionGitCheckout(
       "rev-parse",
       "--show-object-format",
       ...(marker
-        ? ["--path-format=relative", "--show-toplevel", "--absolute-git-dir"]
+        ? ["--is-inside-work-tree", "--show-cdup", "--absolute-git-dir"]
         : ["--show-toplevel"]),
       "--verify",
       "--quiet",
@@ -124,7 +142,7 @@ export async function readSessionGitCheckout(
   const lines = result.stdout.replace(/\n$/, "").split("\n");
   const objectFormat = lines.shift();
   const head = result.code === 0 ? lines.pop() : undefined;
-  if (marker && lines.shift() !== "./") {
+  if (marker && (lines.shift() !== "true" || lines.shift() !== "")) {
     return undefined;
   }
   const selected = physicalPath(normalizeGitPathForFilesystem(lines.join("\n")));

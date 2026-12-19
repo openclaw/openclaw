@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WorktreeRemovalContentionError } from "../../agents/worktrees/errors.js";
+import * as worktreeGit from "../../agents/worktrees/git.js";
 import * as worktreeRegistryRead from "../../agents/worktrees/registry-read.js";
 import * as worktreeRegistry from "../../agents/worktrees/registry.js";
 import {
@@ -790,8 +791,37 @@ describe("loadSessionDiff", () => {
     vi.stubEnv("GIT_DISCOVERY_ACROSS_FILESYSTEM", undefined);
     expect((await collectCheckoutDiff({ cwd })).unavailableReason).toBe("not_git");
     expect(lookups.mock.calls.some(([file]) => file === path.join(repoRoot, ".git"))).toBe(false);
-    vi.stubEnv("GIT_DISCOVERY_ACROSS_FILESYSTEM", "true");
-    expect((await collectCheckoutDiff({ cwd })).root).toBe(repoRoot);
+    for (const value of ["true", "2", "-1"]) {
+      vi.stubEnv("GIT_DISCOVERY_ACROSS_FILESYSTEM", value);
+      expect((await collectCheckoutDiff({ cwd })).root).toBe(repoRoot);
+    }
+    vi.stubEnv("GIT_DISCOVERY_ACROSS_FILESYSTEM", "0");
+    expect((await collectCheckoutDiff({ cwd })).unavailableReason).toBe("not_git");
+  });
+
+  it("reads the same checkout when Git echoes unsupported path formatting options", async () => {
+    seedRepo({ "note.txt": "initial\n" });
+    repoGit("remote", "add", "origin", "https://github.com/example/project.git");
+    append("note.txt", "later\n");
+    const { runGitBytes } = worktreeGit;
+    vi.spyOn(worktreeGit, "runGitBytes").mockImplementation((cwd, args, options) =>
+      runGitBytes(
+        cwd,
+        args.map((arg) => arg.replace(/^--path-format=/, "--unknown-path-format=")),
+        options,
+      ),
+    );
+    const expected = { root: repoRoot, branch: "main" };
+    expect.soft(await checkoutContext(repoRoot)).toMatchObject({ ...expected, repo: "project" });
+    expect.soft(await baseline()).toMatchObject({ root: repoRoot, files: [{ path: "note.txt" }] });
+    for (const summaryOnly of [false, true]) {
+      expect
+        .soft(await readDiff({ summaryOnly }))
+        .toMatchObject({ ...expected, files: [{ path: "note.txt" }] });
+    }
+    vi.stubEnv("GIT_WORK_TREE", path.dirname(repoRoot));
+    expect(await checkoutContext(repoRoot)).toBeNull();
+    expect((await readDiff()).unavailableReason).toBe("not_git");
   });
 
   it("retains indexed Git settings for checkout discovery and subsequent reads", async () => {
@@ -1164,6 +1194,35 @@ describe("loadSessionDiff", () => {
       expect(filePaths(await readDiff())).toContain("nested/empty/new.txt");
       write(".gitignore", "");
       expect(filePaths(await readDiff({ summaryOnly: true }))).toContain("ignored.txt");
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "retries Git installation probes after a timeout without restarting the worker",
+    async () => {
+      seedRepo({ "tracked.txt": "base\n" });
+      await drainGlobalSingletonLifecycleState("restart");
+      const probe = vi.spyOn(worktreeGit, "runGitBytes").mockResolvedValueOnce({
+        stdout: Buffer.alloc(0),
+        stderr: Buffer.alloc(0),
+        code: null,
+        signal: "SIGTERM",
+        killed: true,
+        termination: "timeout",
+        timeoutMs: 120_000,
+        windowsEncoding: null,
+      });
+      const readRevision = () =>
+        runGitWorkerOperation({
+          type: "checkout.revision",
+          input: { root: repoRoot, scope: "diff", summaryOnly: true },
+        });
+      expect(await readRevision()).toBeNull();
+      expect(probe.mock.calls[0]?.[1]).toContain("var");
+      expect(await readRevision()).not.toBeNull();
+      expect((await readDiff({ summaryOnly: true })).files).toEqual([]);
+      append("tracked.txt", "edit\n");
+      expect(filePaths(await readDiff({ summaryOnly: true }))).toEqual(["tracked.txt"]);
     },
   );
 
