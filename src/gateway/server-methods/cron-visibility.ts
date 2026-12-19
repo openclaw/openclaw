@@ -1,11 +1,14 @@
 import { listAgentIds } from "../../agents/agent-scope-config.js";
+import {
+  holdsRetainedCronRun,
+  retainedCronRunBaseKey,
+} from "../../config/sessions/cron-run-retention.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { tryResolveCronJobEffectiveAgentId } from "../../cron/agent-id.js";
 import type { CronRunLogEntry } from "../../cron/run-log-types.js";
 import { resolveCronSessionTargetSessionKey } from "../../cron/session-target.js";
 import type { CronJob } from "../../cron/types.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
-import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
 import { getCronManagementAuthority } from "../cron-creator-authority-grant.js";
 import { requireSessionRowProjection } from "../session-row-projection-access.js";
 import { prepareProjectedSessionSharing } from "../session-sharing.js";
@@ -77,16 +80,11 @@ export function createCronSessionVisibility(
           }
         }
         let target = projection.sharingTarget(query);
-        if (!target && run?.sessionId) {
-          const { baseSessionKey, runId } = parseCronRunScopeSuffix(query.key);
-          if (
-            runId === run.sessionId &&
-            baseSessionKey === `agent:${query.agentId}:cron:${run.jobId}`
-          ) {
-            const base = projection.sharingTarget({ agentId: query.agentId, key: baseSessionKey });
-            if (base?.entry.sessionId === run.sessionId) {
-              target = base;
-            }
+        const baseSessionKey = run && retainedCronRunBaseKey(query.key, query.agentId, run);
+        if (!target && run && baseSessionKey) {
+          const base = projection.sharingTarget({ agentId: query.agentId, key: baseSessionKey });
+          if (holdsRetainedCronRun(base?.entry, run)) {
+            target = base;
           }
         }
         const sharing = prepareProjectedSessionSharing({

@@ -9,6 +9,7 @@ import {
   type BindingEvidence,
   type ClawPin,
   type FreshnessState,
+  sameGeneration,
 } from "../../packages/openclaw-id-protocol/src/index.js";
 import { parseNodeV2Target, type NodeV2Target } from "./openclaw-id-v2-target.js";
 
@@ -164,7 +165,7 @@ export function sameNodeHostOpenClawIdIdentity(
       b.v === 2 &&
       a.hostname === b.hostname &&
       a.clawId === b.clawId &&
-      a.generation === b.generation &&
+      sameGeneration(a, b) &&
       a.bindingDigest === b.bindingDigest &&
       a.inviteId === b.inviteId &&
       a.requestId === b.requestId &&

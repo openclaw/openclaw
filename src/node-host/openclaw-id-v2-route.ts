@@ -4,6 +4,7 @@ import {
   verifyDiscoveryRoute,
   type ClawBinding,
   type DiscoveryRouteCheckpoint,
+  sameGeneration,
 } from "../../packages/openclaw-id-protocol/src/index.js";
 import { OpenClawIdNodeRemovedError } from "./openclaw-id-discovery.js";
 import { isNodeDigest, isNodeIdField, type NodeV2Pin } from "./openclaw-id-v2-target.js";
@@ -17,7 +18,8 @@ function matchesPin(value: unknown, pin: NodeV2Pin): value is ClawBinding {
     value.role === "owner" &&
     value.clawId === pin.clawId &&
     value.hostname === pin.hostname &&
-    value.generation === pin.generation &&
+    typeof value.generation === "string" &&
+    sameGeneration({ generation: value.generation }, pin) &&
     isNodeIdField(value.accountId) &&
     isNodeDigest(value.rootPin) &&
     isNodeDigest(value.grantDigest) &&

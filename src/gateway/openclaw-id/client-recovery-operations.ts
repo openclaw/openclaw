@@ -25,6 +25,7 @@ import type {
   PendingReset,
   ResetScheduler,
   Subject,
+  V2Node,
 } from "./client-trust.js";
 import { registrationForRun, type ExclusiveRegistration } from "./exclusive-registration.js";
 import { deliver, planDelivery, type GrantPublisher } from "./grant-publisher.js";
@@ -118,12 +119,12 @@ export async function advance(
   previous: ClientTrust | undefined,
   binding: Binding,
   subjects: Subject[],
-  nodes = previous?.binding.generation === binding.generation ? (previous.nodes ?? []) : [],
+  nodes = previous && sameGeneration(previous.binding, binding) ? (previous.nodes ?? []) : [],
 ): Promise<ClientTrust> {
   const revision = (previous?.revision ?? 0) + 1;
   const { membership, digest } = await recoveryMembership(binding, revision, subjects, nodes);
   const activity =
-    previous?.activity && previous.binding.generation === binding.generation
+    previous?.activity && sameGeneration(previous.binding, binding)
       ? Object.fromEntries(
           [...subjects.flatMap((s) => s.devices), ...nodes].flatMap((d) => {
             const time = previous.activity?.[d.peerKey];

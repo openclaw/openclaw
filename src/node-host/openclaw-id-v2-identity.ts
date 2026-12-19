@@ -8,6 +8,7 @@ import {
   nodeKeyId,
   type BrowserDeviceContext,
   type IrohEndpointKey,
+  sameGeneration,
 } from "../../packages/openclaw-id-protocol/src/index.js";
 import { resolveStateDir } from "../config/paths.js";
 import {
@@ -73,7 +74,7 @@ export async function loadNodeV2Identity(
         if (
           context.role !== "node" ||
           context.clawId !== clawId ||
-          context.generation !== generation ||
+          !sameGeneration(context, { generation }) ||
           (context.purpose !== "channel" && context.purpose !== "enroll")
         ) {
           throw new Error("Unexpected OpenClaw ID node signing context");

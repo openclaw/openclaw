@@ -15,17 +15,16 @@ import {
   isIrohEndpointKey,
   isMemberRole,
   type JoinProof,
+  sameGeneration,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { StoredClaw } from "./claw-store.js";
 import {
   advance,
   deviceLimitReached,
-  type ClientTrust,
-  type Subject,
-  type V2Invite,
   type ClientRecoveryTrustSource,
 } from "./client-recovery-operations.js";
+import type { ClientTrust, Subject, V2Invite } from "./client-trust.js";
 import { registrationForRun } from "./exclusive-registration.js";
 import { ownerScopeDigest, validateLiveTrust } from "./live-authority-inventory.js";
 import type { OpenClawIdMemberActivityReader } from "./member-activity.js";
@@ -277,7 +276,7 @@ export function createLiveMembership(owner: {
           !invite ||
           request.bindingDigest !== trust.binding.bindingDigest ||
           request.clawId !== trust.binding.clawId ||
-          request.generation !== trust.binding.generation ||
+          !sameGeneration(request, trust.binding) ||
           request.target.role !== invite.kind
         ) {
           return { ok: false };

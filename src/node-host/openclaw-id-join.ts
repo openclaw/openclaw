@@ -1,6 +1,7 @@
 import {
   ed25519SignerFromSeed,
   parseNodeJoinLink,
+  sameGeneration,
 } from "../../packages/openclaw-id-protocol/src/index.js";
 import { runNodeDaemonInstall } from "../cli/node-cli/daemon.js";
 import { captureRuntimeConfigAsyncReader } from "../config/config.js";
@@ -110,11 +111,7 @@ export async function runNodeJoin(linkText: string, opts: NodeJoinOptions): Prom
           : undefined,
     });
   } else {
-    if (
-      previous?.v === 2 &&
-      previous.clawId === link.clawId &&
-      previous.generation === link.generation
-    ) {
+    if (previous?.v === 2 && previous.clawId === link.clawId && sameGeneration(previous, link)) {
       const admitted = await refreshNodeV2Route(
         previous,
         enrollment.signal ?? new AbortController().signal,
