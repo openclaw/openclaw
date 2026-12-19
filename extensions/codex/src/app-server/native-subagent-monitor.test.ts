@@ -403,6 +403,38 @@ describe("CodexNativeSubagentMonitor", () => {
     },
   );
 
+  it("recovers the live worker's own reply on a paginated context fork", async () => {
+    const { client, runtime, monitor } = createFixture();
+    await registerDetachedChild(client, monitor);
+    const { thread } = threadRead();
+    // Native paginated forks inherit the parent's model context, but only
+    // turns created by this worker appear on its turn and item pages.
+    client.setThreadRead("child-thread", {
+      thread: { ...thread, historyMode: "paginated", forkedFromId: "parent-thread", turns: [] },
+    });
+    client.setThreadTurns("child-thread", {
+      data: [{ id: "worker-turn", status: "completed", items: [] }],
+    });
+    const original = client.request.getMockImplementation();
+    if (!original) {
+      throw new Error("missing fixture request");
+    }
+    client.request.mockImplementation(async (method, params, options) => {
+      if (method === "thread/items/list") {
+        return {
+          data: [
+            { turnId: "worker-turn", item: agentMessage("a", "worker answer", "final_answer") },
+          ],
+        };
+      }
+      return original(method, params, options);
+    });
+    await monitor.reconcileChildThread("child-thread");
+    expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ result: "worker answer", status: "succeeded" }),
+    );
+  });
+
   it.each(["thread/read", "thread/turns/list", "thread/items/list"])(
     "discards the old turn when a live turn starts during %s",
     async (blocked) => {
@@ -455,6 +487,8 @@ describe("CodexNativeSubagentMonitor", () => {
     { status: "completed", outcome: "unbound stale error" },
     { status: "failed", outcome: "recovered" },
     { status: "failed", outcome: "unavailable" },
+    { status: "failed", outcome: "late empty success" },
+    { status: "failed", outcome: "late empty success with details" },
   ] as const)(
     "preserves both recovery polls for $status when the final page is $outcome",
     async ({ status, outcome }) => {
@@ -473,8 +507,19 @@ describe("CodexNativeSubagentMonitor", () => {
         client.setThreadRead("child-thread", {
           thread: { ...thread, historyMode: "paginated", turns: [] },
         });
+        // The older parent notice has no worker turn ID. The newer
+        // failed header is authoritative even while its detail is offline.
         client.setThreadTurns("child-thread", {
-          data: [{ id: "turn-1", status, items: [], completedAt: 1_779_000_000 }],
+          data: [
+            {
+              id: "turn-1",
+              status,
+              items: [],
+              completedAt: 1_779_000_000,
+              error: status === "failed" ? { message: "" } : null,
+            },
+            { id: "prior", status: "completed", items: [] },
+          ],
         });
         let ready = false;
         const request = client.request.getMockImplementation();
@@ -521,7 +566,7 @@ describe("CodexNativeSubagentMonitor", () => {
             });
           }
           client.setThreadTurns("child-thread", { data: [{ id: "turn-1", status, items: [] }] });
-        } else if (status === "failed") {
+        } else if (status === "failed" && !outcome.startsWith("late empty")) {
           await expect(monitor.reconcileChildThread("child-thread")).resolves.toBe(false);
         } else {
           await client.notify(nativeCompletionNotification({ result: null }));
@@ -533,7 +578,7 @@ describe("CodexNativeSubagentMonitor", () => {
           expect.anything(),
         );
         expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
-        ready = outcome === "recovered";
+        ready = outcome === "recovered" || outcome === "late empty success with details";
         await vi.advanceTimersByTimeAsync(5_000);
         if (stale) {
           expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
@@ -545,7 +590,7 @@ describe("CodexNativeSubagentMonitor", () => {
         expect(runtime.deliverAgentHarnessCompletion).toHaveBeenCalledWith(
           expect.objectContaining(
             ready
-              ? { result: "recovered" }
+              ? { status: status === "failed" ? "failed" : "succeeded", result: "recovered" }
               : status === "failed"
                 ? { statusLabel: "task_failed", result: "Subagent failed." }
                 : {

@@ -1874,7 +1874,9 @@ class Monitor {
       return this.processCompletion(state, child, completion, completion.completedAt);
     }
     const fallback = recovery.completion ?? recovery.fallbackCompletion;
-    if (fallback && !awaitsFinalMessage(child)) {
+    // A failed turn outranks an empty parent success even when its detail
+    // page is offline. A thread-level system error cannot identify that turn.
+    if (fallback && (fallback.statusLabel === "task_failed" || !awaitsFinalMessage(child))) {
       this.recovery.setRecoveryFallback(child, fallback, fallback.completedAt ?? Date.now());
     }
     return undefined;

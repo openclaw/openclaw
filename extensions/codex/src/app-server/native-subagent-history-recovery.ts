@@ -181,7 +181,11 @@ export class CodexNativeSubagentHistoryRecovery {
         }
       }
     }
-    const { turns: historyTurns, reachedStart } = await history.turns(thread, lookup, {
+    const {
+      turns: historyTurns,
+      reachedStart,
+      older,
+    } = await history.turns(thread, lookup, {
       needFirst:
         needFirst ||
         (!forkedFromId &&
@@ -306,6 +310,7 @@ export class CodexNativeSubagentHistoryRecovery {
     let precedingTurnIds: Set<string> | undefined;
     let interruptedTurnIds: Set<string> | undefined;
     let priorInterruptions: string[] | undefined;
+    let interruptedToPageEdge = false;
     let fallbackCompletion: RecoveredCompletion | undefined;
     let interruptedSuccessorId: string | undefined;
     let threadState: ThreadRecovery["threadState"] =
@@ -321,12 +326,15 @@ export class CodexNativeSubagentHistoryRecovery {
     } else if (turnId) {
       const turns = rawTurns.filter(isJsonObject);
       let index = turns.findIndex((turn) => readString(turn, "id") === turnId);
-      for (let i = index - 1; i >= 0 && readNativeTurnEnd(turns[i]) === "interrupted"; i--) {
-        const id = readString(turns[i], "id");
+      let before = index;
+      while (before > 0 && readNativeTurnEnd(turns[before - 1]) === "interrupted") {
+        before -= 1;
+        const id = readString(turns[before], "id");
         if (id) {
           (priorInterruptions ??= []).push(id);
         }
       }
+      interruptedToPageEdge = before === 0;
       while (
         options.resumeInterrupted &&
         index >= 0 &&
@@ -428,6 +436,29 @@ export class CodexNativeSubagentHistoryRecovery {
       fallbackCompletion = undefined;
       threadState = "other";
     }
+    // Delayed starts for earlier interruptions must not restart a restored
+    // worker. Read this optional tail after the answer so an outage cannot erase it.
+    if (
+      older &&
+      interruptedToPageEdge &&
+      options.restoreParentThreadId &&
+      identity.parentThreadId === options.restoreParentThreadId &&
+      nativeTurnState !== "active"
+    ) {
+      try {
+        for await (const { data } of older) {
+          const end = data.findIndex((turn) => turn.status !== "interrupted");
+          for (const turn of end < 0 ? data : data.slice(0, end)) {
+            (priorInterruptions ??= []).push(turn.id);
+          }
+          if (end >= 0) {
+            break;
+          }
+        }
+      } catch (error) {
+        logRecoveryFailure(childThreadId, error);
+      }
+    }
     // A partial read can start at a follow-up. Do not transfer a wait
     // or retire the unbound row using the first visible turn alone.
     let confirmedInitialTurnId: string | undefined;
@@ -502,7 +533,7 @@ export async function readHistoryCompletion(
           break;
         }
       }
-      detailed = { ...turn, items: items.reverse() };
+      detailed = { ...turn, items: items.toReversed() };
     } catch (error) {
       if (!options.retryMissingItems) {
         throw error;

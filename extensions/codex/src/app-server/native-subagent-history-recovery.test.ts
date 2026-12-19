@@ -62,6 +62,9 @@ describe("native child history", () => {
         if (method === "thread/items/list") {
           return { data: [message("final", "Answer")] };
         }
+        if (method === "thread/turns/list" && (params as { cursor?: string }).cursor === "older") {
+          throw new Error("Prior interruptions unavailable");
+        }
         throw new Error("Unexpected history read");
       });
       const result = await owner.read(assignment, {
@@ -74,6 +77,7 @@ describe("native child history", () => {
         "thread/read",
         "thread/turns/list",
         "thread/items/list",
+        ...(start ? [] : ["thread/turns/list"]),
       ]);
     },
   );

@@ -305,14 +305,16 @@ export class CodexThreadHistory {
       allowMissingLatest,
       activeTurnId,
     }: { needFirst?: boolean; allowMissingLatest?: boolean; activeTurnId?: string } = {},
-  ): Promise<{ turns: CodexTurn[]; reachedStart: boolean }> {
+  ) {
     if (thread.historyMode !== "paginated") {
       return { turns: thread.turns ?? [], reachedStart: true };
     }
     const missing = new Set(ids.filter((id) => id !== undefined));
     const turns: CodexTurn[] = [];
     let reachedStart = false;
-    for await (const { data, hasMore } of this.reader.turnPages({ allowMissingLatest })) {
+    const pages = this.reader.turnPages({ allowMissingLatest });
+    for (let page = await pages.next(); !page.done; page = await pages.next()) {
+      const { data, hasMore } = page.value;
       reachedStart = !hasMore;
       for (const turn of data) {
         turns.push(turn);
@@ -326,7 +328,7 @@ export class CodexThreadHistory {
         break;
       }
     }
-    return { turns: turns.toReversed(), reachedStart };
+    return { turns: turns.toReversed(), reachedStart, older: reachedStart ? undefined : pages };
   }
 
   itemPages(turnId: string) {

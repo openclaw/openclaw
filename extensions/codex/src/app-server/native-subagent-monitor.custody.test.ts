@@ -2095,13 +2095,11 @@ it.each(["predecessor", "successor", "empty", "interrupted", "paged", "paged fai
           requested();
           await headers.promise;
           return {
-            data: ["turn-c", "turn-b", "turn-a"].map((id) => ({
-              id,
-              ...(id === "turn-c" && during === "paged failure"
-                ? { status: "failed", error: { message: "" } }
-                : { status: "completed" }),
-              items: [],
-            })),
+            data: ["turn-c", "turn-b", "turn-a"].map((id) =>
+              id === "turn-c" && during === "paged failure"
+                ? { id, status: "failed", error: { message: "" }, items: [] }
+                : { id, status: "completed", items: [] },
+            ),
           };
         }
         if (method === "thread/items/list") {

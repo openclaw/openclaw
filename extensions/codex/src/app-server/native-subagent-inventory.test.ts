@@ -5565,6 +5565,62 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
+  it.each(["at", "across"])(
+    "keeps interrupted turns from restarting a worker resumed %s the page boundary",
+    async (position) => {
+      const f = await fixture();
+      const { first } = initialAndRecorded(f);
+      expect(await f.record({ ...first, nativeTurnId: "resumed-turn" })).toBe(true);
+      const client = createClient();
+      const { thread } = emptyHistory();
+      client.setThreadRead(first.childThreadId, {
+        thread: { ...thread, historyMode: "paginated" },
+      });
+      const request = client.request.getMockImplementation();
+      assert(request);
+      const turns = vi.fn();
+      const interrupted = (id: string) => ({ id, status: "interrupted", items: [] });
+      client.request.mockImplementation(async (method, params, options) => {
+        if (method === "thread/turns/list") {
+          const cursor = (params as { cursor?: string }).cursor;
+          turns(cursor);
+          if (cursor) {
+            return {
+              data: [interrupted("first-turn"), { id: "prior", status: "completed", items: [] }],
+              nextCursor: "unrelated",
+            };
+          }
+          return {
+            data:
+              position === "at"
+                ? [{ id: "resumed-turn", status: "completed", items: [] }]
+                : [
+                    { id: "resumed-turn", status: "completed", items: [] },
+                    ...Array.from({ length: 99 }, (_, i) => interrupted(`middle-${i}`)),
+                  ],
+            nextCursor: "older",
+          };
+        }
+        if (method === "thread/items/list") {
+          return {
+            data: [
+              { turnId: "resumed-turn", item: agentMessage("a", "Resumed result", "final_answer") },
+            ],
+          };
+        }
+        return request(method, params, options);
+      });
+      const parent = await f.register(client);
+      onTestFinished(() => closeAssignment(parent, client));
+      await parent.ready;
+      parent.bindTurn("parent-turn");
+      expect(workerRoster(f, client)).toEqual([["child-thread", "completed"]]);
+      await client.startTurn("first-turn");
+      expect(workerRoster(f, client)).toEqual([["child-thread", "completed"]]);
+      expect(turns.mock.calls).toEqual([[undefined], ["older"]]);
+    },
+  );
+
   it("ignores delayed starts from the interrupted history of a resumed worker", async () => {
     const { f, client, parent: first } = await startAssignment(false);
     await first.unregister();
