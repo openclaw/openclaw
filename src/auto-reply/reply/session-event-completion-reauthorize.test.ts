@@ -107,7 +107,11 @@ const channelRevocations = {
 };
 type Revocation = "sender" | "Signal UUID" | keyof typeof channelRevocations;
 
-function policy(revoke?: Revocation, commandOwner?: true): Partial<OpenClawConfig> {
+function policy(
+  revoke?: Revocation,
+  commandOwner?: true,
+  wildcard?: "allow",
+): Partial<OpenClawConfig> {
   return {
     ...(commandOwner ? { commands: { ownerAllowFrom: [OWNER] } } : {}),
     channels:
@@ -123,7 +127,7 @@ function policy(revoke?: Revocation, commandOwner?: true): Partial<OpenClawConfi
         [`id:${SLACK_USER}`]: {},
         // Matched before the phone-number entry, as on the sender's ordinary turn.
         ...(revoke === "Signal UUID" ? { [`channel:signal:${SIGNAL_UUID}`]: denyExec } : {}),
-        "*": { deny: ["exec", "process", "nodes", "gateway"] },
+        "*": wildcard === "allow" ? {} : { deny: ["exec", "process", "nodes", "gateway"] },
       },
     },
   };
@@ -139,6 +143,7 @@ const rows: Array<{
   to?: string;
   thread?: string;
   commandOwner?: true;
+  wildcard?: "allow";
   outcome: string;
 }> = [
   { label: "owner", requester: OWNER, outcome: "ran" },
@@ -174,6 +179,24 @@ const rows: Array<{
     requester: SLACK_USER,
     on: "slack",
     stored: "user:U100002",
+    outcome: "gated",
+  },
+  // An exec completion returns to the requester's own DM, whatever DM the shared session stored.
+  {
+    label: "completion to the requester's DM while the shared session stores another DM",
+    requester: OWNER,
+    stored: `telegram:${GUEST}`,
+    to: `telegram:${OWNER}`,
+    outcome: "ran",
+  },
+  // There the requester's own restriction applies, even where the wildcard allows exec.
+  {
+    label: "sender revoked, completion to the requester's DM while another DM is stored",
+    requester: OWNER,
+    revoke: "sender",
+    wildcard: "allow",
+    stored: `telegram:${GUEST}`,
+    to: `telegram:${OWNER}`,
     outcome: "gated",
   },
   // The stored route has no thread (a Slack DM with replyToMode "off", #212904); the completion
@@ -255,7 +278,10 @@ it.for(rows)(
           { pluginId: "signal", source: "test", plugin: signalPlugin },
         ]),
       );
-      const config = await configureEventState(state, policy(undefined, row.commandOwner));
+      const config = await configureEventState(
+        state,
+        policy(undefined, row.commandOwner, row.wildcard),
+      );
       await replaceSessionEntry(scope, {
         sessionId: "completion-reauthorize",
         permissionMode: "full",
@@ -294,7 +320,10 @@ it.for(rows)(
           }),
       );
       const revoke = () =>
-        setRuntimeConfigSnapshot({ ...config, ...policy(row.revoke, row.commandOwner) });
+        setRuntimeConfigSnapshot({
+          ...config,
+          ...policy(row.revoke, row.commandOwner, row.wildcard),
+        });
       if (row.revoke && !row.after) {
         revoke();
       }

@@ -409,17 +409,10 @@ export function buildSessionEventContext(params: {
       normalizeAccountId(deliveryContext.accountId) === normalizeAccountId(requester.accountId) &&
       channelRouteTargetsShareConversation({ left: deliveryContext, right: requester.route })
     ) {
-      // A route that differs from the stored one only by its thread (a Slack DM stores none
-      // when replyToMode is "off") still reaches the requester's conversation and takes its type.
-      if (
-        ctx.ChatType === undefined &&
-        requester.chatType &&
-        normalizeChatType(target.chatType) === requester.chatType &&
-        channelRouteTargetsShareConversation({
-          left: deliveryContext,
-          right: target.deliveryContext,
-        })
-      ) {
+      // The route reaches the requester's conversation even where it is not the session's
+      // stored route (a Slack DM stores no thread when replyToMode is "off", and a shared
+      // session stores whichever chat spoke last), so the turn takes that conversation's type.
+      if (ctx.ChatType === undefined) {
         ctx.ChatType = requester.chatType;
       }
       if (normalizeChatType(ctx.ChatType) === requester.chatType) {
