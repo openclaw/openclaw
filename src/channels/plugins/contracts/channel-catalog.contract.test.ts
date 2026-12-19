@@ -169,6 +169,88 @@ it.each([
       },
     },
   ],
+  [
+    "work",
+    "oc_inherited:topic:om_topic",
+    ["read"],
+    {
+      groups: {
+        oc_inherited: { tools: { allow: ["read", "write"] } },
+        "*": { tools: { allow: ["read"] } },
+      },
+      accounts: { Work: {} },
+    },
+  ],
+  [
+    "work",
+    "oc_mention_parent:topic:om_topic",
+    ["read"],
+    {
+      groups: { oc_mention_parent: { tools: { allow: ["read"] } } },
+      accounts: {
+        Work: {
+          groups: {
+            "oc_mention_parent:topic:om_topic": { requireMention: true },
+            "*": { tools: { allow: ["write"] } },
+          },
+        },
+      },
+    },
+  ],
+  [
+    "work",
+    "oc_fallback:topic:om_topic:sender:ou_sender",
+    ["read"],
+    {
+      groups: undefined,
+      accounts: {
+        Work: {
+          groups: {
+            "oc_fallback:topic:om_topic:sender:ou_sender": { requireMention: true },
+            "oc_fallback:topic:om_topic": { tools: { allow: ["read", "write"] } },
+            "*": { tools: { allow: ["read"] } },
+          },
+        },
+      },
+    },
+  ],
+  [
+    "work",
+    "oc_empty_tools",
+    ["read", "write"],
+    { accounts: { Work: { groups: { oc_empty_tools: { tools: {} } } } } },
+  ],
+  [
+    "work",
+    "oc_empty_root:topic:om_topic",
+    ["read"],
+    {
+      groups: {
+        "oc_empty_root:topic:om_topic": { tools: {} },
+        oc_empty_root: { tools: { allow: ["read"] } },
+      },
+      accounts: {
+        Work: {
+          groups: {
+            "oc_empty_root:topic:om_topic": { requireMention: true },
+            "*": { tools: { allow: ["write"] } },
+          },
+        },
+      },
+    },
+  ],
+  [
+    "work",
+    "oc_empty_allow",
+    ["read", "edit", "write"],
+    { accounts: { Work: { groups: { oc_empty_allow: { tools: { allow: [] } } } } } },
+  ],
+  [
+    "work",
+    "oc_empty_deny",
+    ["read", "edit", "write"],
+    { accounts: { Work: { groups: { oc_empty_deny: { tools: { deny: [] } } } } } },
+  ],
 ] as const)(
   "limits Feishu coding tools for account %s in %s to %j",
   async (accountId, groupId, expectedTools, overrides) => {

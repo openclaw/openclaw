@@ -9,7 +9,10 @@ import {
   type ChannelIngressIdentitySubjectInput,
   type ResolveChannelMessageIngressParams,
 } from "openclaw/plugin-sdk/channel-ingress-runtime";
-import { resolveChannelGroups } from "openclaw/plugin-sdk/channel-policy";
+import {
+  resolveChannelGroups,
+  resolveChannelGroupToolsPolicy,
+} from "openclaw/plugin-sdk/channel-policy";
 import { evaluateSupplementalContextVisibility } from "openclaw/plugin-sdk/context-visibility-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/core";
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -260,23 +263,46 @@ export function hasExplicitFeishuGroupConfig(params: {
 }
 
 export function resolveFeishuGroupToolPolicy(params: ChannelGroupContext) {
-  const cfg = {
-    groups: resolveChannelGroups(params.cfg, "feishu", resolveFeishuAccount(params).accountId),
-  };
-  const conversation = params.groupId
-    ? resolveFeishuSessionConversation({ kind: "group", rawId: params.groupId })
-    : null;
-  const groupId =
-    [params.groupId, conversation?.id, ...(conversation?.parentConversationCandidates ?? [])].find(
-      (candidate) => resolveFeishuExplicitGroupConfigKey({ cfg, groupId: candidate }),
-    ) ?? params.groupId;
-  return (
-    resolveFeishuGroupConfig({ cfg, groupId })?.tools ??
-    resolveFeishuGroupConfig({
-      cfg: params.cfg.channels?.feishu,
-      groupId: params.groupId,
-    })?.tools
-  );
+  const groupId = params.groupId?.trim();
+  if (!groupId) {
+    return undefined;
+  }
+  const rootCfg = params.cfg.channels?.feishu;
+  const accountId = resolveFeishuAccount(params).accountId;
+  const groups = resolveChannelGroups(params.cfg, "feishu", accountId);
+  const accountOverride = groups !== rootCfg?.groups;
+  const conversation = resolveFeishuSessionConversation({ kind: "group", rawId: groupId });
+  const groupIds = [
+    ...new Set([
+      groupId,
+      conversation?.id ?? groupId,
+      ...(conversation?.parentConversationCandidates ?? []),
+    ]),
+  ];
+  if (accountOverride) {
+    const cfg = { groups };
+    const accountGroupId =
+      groupIds.find((id) => resolveFeishuExplicitGroupConfigKey({ cfg, groupId: id })) ?? groupId;
+    const tools = resolveFeishuGroupConfig({ cfg, groupId: accountGroupId })?.tools;
+    if (Array.isArray(tools?.allow) || Array.isArray(tools?.deny)) {
+      return tools;
+    }
+  }
+  for (const candidate of groupIds) {
+    const tools = resolveFeishuGroupConfig({ cfg: rootCfg, groupId: candidate })?.tools;
+    if (Array.isArray(tools?.allow) || Array.isArray(tools?.deny)) {
+      return tools;
+    }
+  }
+  return accountOverride
+    ? resolveChannelGroupToolsPolicy({
+        ...params,
+        channel: "feishu",
+        accountId,
+        groupId,
+        groupIdCandidates: groupIds.slice(1),
+      })
+    : undefined;
 }
 
 export function resolveFeishuReplyPolicy(params: {
