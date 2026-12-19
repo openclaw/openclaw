@@ -91,8 +91,6 @@ export function sanitizeSessionRow(row: GatewaySessionRow): GatewaySessionRow {
   if (!values.includes(undefined)) {
     return row;
   }
-  // Plain session rows have the same own field order for keys and values.
-  // Only rows with explicit undefined values need field names and a writable copy.
   const next = { ...row };
   Object.keys(row).forEach((key, index) => {
     if (values[index] === undefined) {
