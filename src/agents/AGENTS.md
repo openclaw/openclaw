@@ -2,6 +2,7 @@
 
 ## Guardrails
 
+- Follow the [source-comment rule](../../AGENTS.md#design) in agent code. Preserve model-facing prompt text.
 - Describe enabled capabilities, next actions and optional feature discovery without extra turns. Derive references from enabled tools. Drop stale arguments.
 - Test performance: [openclaw-test-performance](../../.agents/skills/openclaw-test-performance/SKILL.md).
 - Test schemas, capabilities, routing and discovery with light typed public artifacts, not direct plugin imports or cold runtimes. Isolate expensive bootstrap and runners while preserving runtime fallbacks.
