@@ -5,6 +5,7 @@ import {
   executeSqliteQuerySync,
   getCompileOnlyPostgresKysely,
   getNodeSqliteKysely,
+  iterateSqliteQuerySync,
   prepareSqliteQuerySync,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
@@ -283,11 +284,41 @@ export function createSessionTranscriptFtsInserter(
   };
 }
 
+// FTS5 tokenizes the old text on DELETE. Keep the measured IDs together:
+// an unordered LIMIT on the delete need not choose the same rows as this join.
+export function selectSessionTranscriptFtsDeletePage(
+  db: EngineConnection,
+  sessionId: string,
+  maxRows: number,
+  maxBytes: number,
+): { maxRows: number; rowIds?: number[] } {
+  const page = getNodeSqliteKysely<TranscriptFtsDatabase>(db)
+    .selectFrom("session_transcript_fts_rows as mapping")
+    .leftJoin("session_transcript_fts as fts", "fts.rowid", "mapping.id")
+    .select("mapping.id")
+    .select((eb) => eb.fn<number | null>("octet_length", ["fts.text"]).as("bytes"))
+    .where("mapping.session_id", "=", sessionId)
+    .limit(maxRows);
+  const rowIds: number[] = [];
+  let remaining = maxBytes;
+  for (const row of iterateSqliteQuerySync(db, page)) {
+    const bytes = row.bytes ?? 0;
+    // Always admit one row, even if it exceeds the byte budget.
+    if (rowIds.length && bytes > remaining) {
+      return { maxRows: rowIds.length, rowIds };
+    }
+    rowIds.push(row.id);
+    remaining -= bytes;
+  }
+  return rowIds.length === maxRows ? { maxRows, rowIds } : { maxRows };
+}
+
 export function deleteSessionTranscriptFtsRowsInTransaction(
   db: EngineConnection,
   sessionIds: string | readonly string[],
   options: {
     messageIds?: readonly string[];
+    rowIds?: readonly number[];
     maxRows?: number;
     condition?: Expression<SqlBool>;
   } = {},
@@ -298,6 +329,9 @@ export function deleteSessionTranscriptFtsRowsInTransaction(
     typeof sessionIds === "string"
       ? selected.where("session_id", "=", sessionIds)
       : selected.where("session_id", "in", sqliteStringSet(sessionIds));
+  if (options.rowIds) {
+    selected = selected.where("id", "in", options.rowIds);
+  }
   if (options.messageIds) {
     selected = selected.where(
       "message_id",
