@@ -52,13 +52,13 @@ function settle(trace: ReturnType<typeof traceGatewayRequest>, ok: boolean, erro
 it("exports the chat reply wait, aborts without error status and each reconnect", async () => {
   vi.useFakeTimers();
   const batches: TraceBatch[] = [];
-  let send = async (batch: TraceBatch) => {
+  let exportBatch = async (batch: TraceBatch) => {
     batches.push(batch);
   };
   const listeners = new Set<() => void>();
   let snapshot = {
     phase: "connected",
-    client: { request: async (_method: string, batch: TraceBatch) => send(batch) },
+    client: { request: async (_method: string, batch: TraceBatch) => exportBatch(batch) },
     hello: {
       features: { methods: [BROWSER_TELEMETRY_EXPORT_METHOD] },
       auth: { role: "operator", scopes: ["operator.write"] },
@@ -161,7 +161,7 @@ it("exports the chat reply wait, aborts without error status and each reconnect"
       faro.api.pushEvent("retry", { index: String(event) });
     }
     let interrupted = false;
-    send = async () => {
+    exportBatch = async () => {
       interrupted = true;
       publish({ hello: offlineHello });
       throw new Error("fixture disconnect");
@@ -171,7 +171,7 @@ it("exports the chat reply wait, aborts without error status and each reconnect"
     expect(interrupted).toBe(true);
     faro.api.pushEvent("retry", { index: "200" });
     const beforeRetry = batches.length;
-    send = async (batch) => {
+    exportBatch = async (batch) => {
       batches.push(batch);
     };
     publish({ hello });
@@ -206,7 +206,7 @@ it("exports the chat reply wait, aborts without error status and each reconnect"
     );
 
     let rejectedAggregates = 0;
-    send = async (batch) => {
+    exportBatch = async (batch) => {
       const bytes = new TextEncoder().encode(JSON.stringify(batch)).byteLength;
       if (bytes > 8_000) {
         rejectedAggregates += 1;
