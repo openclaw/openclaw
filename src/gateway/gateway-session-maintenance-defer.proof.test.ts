@@ -338,6 +338,14 @@ describe("production-flow proof: automatic session maintenance", () => {
     const aged = ageSyntheticEntries(databasePath, 120_000);
     proof.push(`[proof] gealterte synthetische Eintraege: ${aged}`);
 
+    // Vakuum-Guard: ohne diese Eintraege waere der ganze Proof bedeutungslos.
+    // Ein gruener Test, der nichts gemessen hat, ist schlimmer als gar keiner.
+    const expectedSynthetic = 1 + IDLE_KEYS.length;
+    expect(seeded, "Seeding muss genau die synthetischen Eintraege erzeugen").toBe(
+      expectedSynthetic,
+    );
+    expect(aged, "Alle gesetzten Eintraege muessen gealtert sein").toBe(expectedSynthetic);
+
     // Decoder-Diagnose: sind die gesetzten Zeilen ueberhaupt lesbar?
     const decoderDatabase = new DatabaseSync(databasePath, { readOnly: true });
     const decoderRows = decoderDatabase
@@ -369,6 +377,23 @@ describe("production-flow proof: automatic session maintenance", () => {
     if (firstBroken) {
       proof.push(`[proof] decoder-erster-verworfen: ${firstBroken}`);
     }
+    // Der kanonische Decoder verwirft Eintraege stillschweigend, wenn
+    // `updated_at` (Spalte) und `updatedAt` (JSON) nicht exakt uebereinstimmen.
+    // Ein verworfener Eintrag waere nie ein Loesch-Kandidat - der Proof waere
+    // dann wertlos.
+    expect(
+      decoderRows.length,
+      "Die Datenbank muss die gesetzten Eintraege enthalten",
+    ).toBeGreaterThan(expectedSynthetic);
+    expect(readable, "Jeder Eintrag muss vom kanonischen Decoder lesbar sein").toBe(
+      decoderRows.length,
+    );
+
+    // Zustand VOR der ersten Welle: die Geschwister muessen existieren.
+    const idleBefore = readEntryKeys(databasePath).filter((key) =>
+      key.startsWith("agent:main:subagent:223360-idle-"),
+    ).length;
+    proof.push(`[proof] Geschwister vor der Welle: ${idleBefore}`);
 
     // --- KONKURRIERENDE ARBEIT: ein Chat-Turn auf dem Opfer-Key --------
     // Ab jetzt blockiert der Provider: der Turn haelt den Session-Effekt
@@ -441,6 +466,11 @@ describe("production-flow proof: automatic session maintenance", () => {
       if (stagedIdle.length === 0) {
         expect(staged).toContain(VICTIM_KEY);
         expect(stagedIdle).toHaveLength(0);
+        // Gegenprobe: die Geschwister MUSSEN vorher existiert haben,
+        // sonst waere "0 ueberlebt" ein Vakuum-Ergebnis.
+        expect(idleBefore, "Die Geschwister muessen vor der Welle existiert haben").toBe(
+          IDLE_KEYS.length,
+        );
         break;
       }
     }
