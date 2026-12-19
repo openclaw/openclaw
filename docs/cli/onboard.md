@@ -216,11 +216,15 @@ for you to type. The agent uses the name you supplied or wrote in `IDENTITY.md`,
 Molty with the lobster avatar by default. If you pass `--tui` and decline the
 background service, no Gateway is running, so the terminal opens an ordinary first
 chat without the saved welcome.
-If applying setup fails after inference succeeds, the status identifies workspace,
-Gateway, or general setup failure rather than an AI check failure. The detailed
-error keeps its recovery guidance, and onboarding falls back to the conversational OpenClaw
-chat to finish interactively. Channels, agents,
-plugins, and other optional features remain OpenClaw chat territory: run
+
+If local single-agent setup fails after inference succeeds, guided onboarding
+identifies the workspace, Gateway, or general setup failure. By default, it
+opens the OpenClaw setup chat with details. With `--skip-ui`, it reports the
+failure and returns to the terminal. Resolve the error, then run `openclaw onboard --skip-ui`
+with your other setup options. Omit `--reset` and `--reset-scope` so onboarding
+resumes the saved setup.
+
+Channels, agents, plugins, and other optional features remain OpenClaw chat territory: run
 `openclaw` and use `open channel wizard for <channel>` to hand channel
 credential collection to a masked terminal wizard. To change the model
 provider or its authentication, exit OpenClaw and run `openclaw onboard`;
