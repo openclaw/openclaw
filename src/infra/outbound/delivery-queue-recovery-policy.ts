@@ -8,6 +8,7 @@ import {
 } from "./delivery-queue-types.js";
 
 const DEFAULT_MAX_RETRIES = 5;
+const PROVEN_UNSENT_MAX_AGE_MS = 3 * 60 * 60_000;
 const TEXT_FINAL_FIELDS: Record<string, true> = {
   text: true,
   replyToId: true,
@@ -118,6 +119,23 @@ export function resolveMaxRetries(entry: QueuedDelivery): number {
   return typeof configured === "number" && Number.isInteger(configured) && configured > 0
     ? configured
     : DEFAULT_MAX_RETRIES;
+}
+
+export function resolveRecoveryMaxRetries(entry: QueuedDelivery, now: number): number {
+  const maxRetries = resolveMaxRetries(entry);
+  return entry.maxRetries === undefined &&
+    entry.lastFailureProvenUnsent === true &&
+    (entry.recoveryState === undefined || entry.recoveryState === "producer_claimed") &&
+    now - entry.enqueuedAt < PROVEN_UNSENT_MAX_AGE_MS
+    ? Math.max(maxRetries, resolveDeliveryQueueAttemptCount(entry) + 1)
+    : maxRetries;
+}
+
+export function describeRetryExhaustion(entry: QueuedDelivery, now: number): string {
+  const attempts = `${resolveDeliveryQueueAttemptCount(entry)}/${resolveMaxRetries(entry)}`;
+  return entry.lastFailureProvenUnsent === true && entry.maxRetries === undefined
+    ? `expired unsent after ${Math.floor((now - entry.enqueuedAt) / 60_000)}m (${attempts} attempts)`
+    : `exceeded max retries (${attempts})`;
 }
 
 export function isPermanentDeliveryError(error: string): boolean {

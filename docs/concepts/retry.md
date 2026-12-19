@@ -53,6 +53,11 @@ up to 30000 ms between them.
 Unfinished replies are saved and retried after a Gateway restart. Each channel
 account recovers separately, so a slow account does not block the others.
 
+Delivery normally stops after five attempts. When the last failure proves that nothing
+was sent, as in a platform outage, OpenClaw tries again about every 10 minutes until the
+message is 3 hours old. It can therefore arrive late. After that, the message is dropped
+and the Gateway logs `expired unsent`.
+
 If a send was interrupted and the channel can tell OpenClaw whether it arrived,
 OpenClaw resends only what did not arrive. Otherwise it resends only plain final
 text, and only once.

@@ -7,6 +7,7 @@ import {
   asDeliverFn,
   createRecoveryLog,
   installDeliveryQueueTmpDirHooks,
+  readQueuedEntry,
   readQueueStatus,
   setQueuedEntryState,
 } from "./delivery-queue.test-helpers.js";
@@ -148,5 +149,142 @@ describe("outbound delivery recovery retry backoff", () => {
     });
     expect(deliver).toHaveBeenCalledTimes(1);
     await expect(loadPendingDeliveries(stateDir)).resolves.toEqual([]);
+  });
+
+  const MINUTE_MS = 60_000;
+  const MAX_AGE_MS = 180 * MINUTE_MS;
+  const mediaUploadFailure = () =>
+    new PlatformMessageNotDispatchedError("WhatsApp Media upload failed on all hosts", {
+      cause: new Error("Media upload failed on all hosts"),
+    });
+  const connectionRefused = () =>
+    Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED", syscall: "connect" });
+
+  async function queueDelivery(
+    channel = "demo-channel-a",
+    options: Partial<Parameters<typeof enqueueDelivery>[0]> = {},
+  ) {
+    const stateDir = tmpDir();
+    const id = await enqueueDelivery(
+      {
+        channel,
+        to: "+1",
+        payloads: [{ text: "report" }],
+        completionRetention: "permanent",
+        ...options,
+      },
+      stateDir,
+    );
+    const deliver = vi.fn();
+    const log = createRecoveryLog();
+    const recoverAtAge = async (
+      ageMs: number,
+      state: Partial<Parameters<typeof setQueuedEntryState>[2]> = {},
+    ) => {
+      const now = Date.now();
+      setQueuedEntryState(stateDir, id, {
+        retryCount: Number(readQueuedEntry(stateDir, id).retryCount),
+        enqueuedAt: now - ageMs,
+        lastAttemptAt: now - 10 * MINUTE_MS,
+        ...state,
+      });
+      return recoverPendingDeliveries({
+        deliver: asDeliverFn(deliver),
+        log,
+        cfg: {},
+        stateDir,
+        maxRecoveryMs: MINUTE_MS,
+      });
+    };
+    return { id, stateDir, deliver, log, recoverAtAge };
+  }
+
+  it.each([
+    ["a media upload outage", "demo-channel-a", mediaUploadFailure],
+    ["a connection outage on another channel", "demo-channel-b", connectionRefused],
+  ])("sends a proven-unsent delivery once after %s of 130 minutes", async (_, channel, fail) => {
+    const { id, stateDir, deliver, recoverAtAge } = await queueDelivery(channel);
+    deliver.mockImplementation(async () => {
+      throw fail();
+    });
+    for (let minutes = 10; minutes <= 130; minutes += 10) {
+      await recoverAtAge(minutes * MINUTE_MS);
+    }
+    expect(deliver).toHaveBeenCalledTimes(13);
+    expect(readQueueStatus(stateDir, id)).toBe("pending");
+
+    deliver.mockReset().mockResolvedValue([{ channel, messageId: "sent" }]);
+    await expect(recoverAtAge(140 * MINUTE_MS)).resolves.toMatchObject({ recovered: 1 });
+    expect(deliver).toHaveBeenCalledOnce();
+    await expect(loadPendingDeliveries(stateDir)).resolves.toEqual([]);
+  });
+
+  it("expires a proven-unsent delivery at three hours without another send", async () => {
+    const { id, stateDir, deliver, log, recoverAtAge } = await queueDelivery();
+    deliver.mockRejectedValue(mediaUploadFailure());
+    await recoverAtAge(10 * MINUTE_MS);
+
+    await recoverAtAge(MAX_AGE_MS - MINUTE_MS, { retryCount: 18 });
+    expect(deliver).toHaveBeenCalledTimes(2);
+    expect(readQueueStatus(stateDir, id)).toBe("pending");
+
+    await expect(recoverAtAge(MAX_AGE_MS)).resolves.toMatchObject({ skippedMaxRetries: 1 });
+    expect(deliver).toHaveBeenCalledTimes(2);
+    expect(readQueueStatus(stateDir, id)).toBe("failed");
+    expect(readQueuedEntry(stateDir, id)).not.toHaveProperty("preparedBatch");
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.stringContaining("expired unsent after 180m (19/5 attempts)"),
+    );
+  });
+
+  it("does not resend an interrupted send that follows a proven-unsent failure", async () => {
+    const { id, stateDir, deliver, recoverAtAge } = await queueDelivery();
+    deliver.mockRejectedValue(mediaUploadFailure());
+    await recoverAtAge(10 * MINUTE_MS);
+
+    await recoverAtAge(20 * MINUTE_MS, {
+      retryCount: 5,
+      platformSendStartedAt: Date.now() - MINUTE_MS,
+      recoveryState: "send_attempt_started",
+    });
+    expect(deliver).toHaveBeenCalledOnce();
+    expect(readQueueStatus(stateDir, id)).toBe("failed");
+  });
+
+  it("keeps the attempt limit once a later failure is not proven unsent", async () => {
+    const { id, stateDir, deliver, recoverAtAge } = await queueDelivery();
+    deliver.mockRejectedValueOnce(mediaUploadFailure()).mockRejectedValue(new Error("timed out"));
+    for (let minutes = 10; minutes <= 60; minutes += 10) {
+      await recoverAtAge(minutes * MINUTE_MS);
+    }
+    expect(deliver).toHaveBeenCalledTimes(5);
+    expect(readQueueStatus(stateDir, id)).toBe("failed");
+  });
+
+  it("keeps an explicit attempt limit for proven-unsent failures", async () => {
+    const { id, stateDir, deliver, recoverAtAge } = await queueDelivery("demo-channel-a", {
+      maxRetries: 2,
+    });
+    deliver.mockRejectedValue(mediaUploadFailure());
+    for (let minutes = 10; minutes <= 30; minutes += 10) {
+      await recoverAtAge(minutes * MINUTE_MS);
+    }
+    expect(deliver).toHaveBeenCalledTimes(2);
+    expect(readQueueStatus(stateDir, id)).toBe("failed");
+  });
+
+  it("retries a proven-unsent delivery whose sender stopped before sending", async () => {
+    const { id, stateDir, deliver, recoverAtAge } = await queueDelivery();
+    deliver.mockRejectedValue(mediaUploadFailure());
+    await recoverAtAge(10 * MINUTE_MS);
+
+    await recoverAtAge(20 * MINUTE_MS, {
+      retryCount: 5,
+      availableAt: Date.now() - 1,
+      producerClaimId: "stopped-sender",
+      recoveryState: "producer_claimed",
+    });
+    expect(deliver).toHaveBeenCalledTimes(2);
+    expect(readQueueStatus(stateDir, id)).toBe("pending");
   });
 });

@@ -95,6 +95,7 @@ export type DeliveryQueueEntryState = {
   acknowledgedAt?: number;
   lastAttemptAt?: number;
   lastError?: string;
+  lastFailureProvenUnsent?: true;
   platformSendAttemptId?: string;
   platformSendStartedAt?: number;
   recoveryState?: string;
