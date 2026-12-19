@@ -383,23 +383,29 @@ it("routes helper progress through activity while failures stay visible with too
         showToolCalls,
       }),
     );
-  expect(pendingItems(true)).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({ kind: "group", role: "tool" }),
-      expect.objectContaining({
-        kind: "notice",
-        retiredPendingInput: expect.objectContaining({ id: "input-1" }),
-      }),
-    ]),
-  );
+  const visiblePending = pendingItems(true);
+  expect(visiblePending).toMatchObject([
+    {
+      kind: "group",
+      role: "tool",
+      messages: [
+        {
+          message: {
+            activity: [{ kind: "helper-update", progressText: "The test run completed." }],
+          },
+        },
+      ],
+    },
+  ]);
   const hiddenPending = pendingItems(false);
   expect(hiddenPending).not.toContainEqual(
     expect.objectContaining({ kind: "group", role: "tool" }),
   );
-  expect(hiddenPending).not.toContainEqual(
-    expect.objectContaining({ retiredPendingInput: expect.anything() }),
-  );
-  expect(hiddenPending.some((item) => item.kind === "notice" && item.text)).toBe(false);
+  for (const items of [visiblePending, hiddenPending]) {
+    expect(
+      items.some((item) => item.kind === "notice" && (item.text || item.retiredPendingInput)),
+    ).toBe(false);
+  }
   const items = buildCachedChatItems(
     createProps({
       paneId: "quiet",
@@ -411,6 +417,9 @@ it("routes helper progress through activity while failures stay visible with too
     { kind: "notice", failure: true, text: "A helper couldn’t finish its task" },
   ]);
   expect(JSON.stringify(items)).not.toContain("raw error");
+  expect(render([], pending(task("codex run failed: raw error"), "cancelled"))).toMatchObject([
+    { kind: "notice", failure: true, text: "A helper couldn’t finish its task" },
+  ]);
 });
 
 describe("server notices without a dedicated renderer", () => {

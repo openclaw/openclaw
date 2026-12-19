@@ -12,7 +12,6 @@ import {
   resolveStoredUiConversationIdentity,
   resolveUiSelectedSessionAgentId,
 } from "../../lib/sessions/session-key.ts";
-import { hasHumanPendingInput } from "./chat-pending-input-display.ts";
 import {
   applyChatPendingInputs,
   clearChatPendingInputs,
@@ -74,12 +73,7 @@ export async function executePendingInputAction(
     return;
   }
   if (
-    view.page.items.some(
-      (input) =>
-        input.id === action.inputId &&
-        input.endCause === "revoked" &&
-        (view.ownOnly || hasHumanPendingInput(input.message)),
-    )
+    view.page.items.some((input) => input.id === action.inputId && input.endCause === "revoked")
   ) {
     const result = await client.request<{ pendingInputs: ChatPendingInputsPage }>(
       "chat.pendingInputs.own",

@@ -164,35 +164,6 @@ const firstLabel = "Dismiss unsent message: Draft the release notes";
 const cancelledLabel = "Dismiss unsent message: Rename the staging bucket";
 
 describe("cancelled pending input dismissal", () => {
-  it("dismisses a revoked host update through the shared session action", async () => {
-    const update = cancelledInput("revoked-update", "The garden check could not run.", 100);
-    const view = await setup(() => dismissed([update.id]), {
-      retained: {
-        total: 1,
-        items: [
-          {
-            ...update,
-            endCause: "revoked",
-            message: {
-              ...update.message,
-              provenance: { kind: "internal_system", sourceTool: "cron" },
-            },
-          },
-        ],
-      },
-    });
-    expect(view.text()).toContain("The garden check could not run.");
-    view.rowButton("Dismiss unsent message: The garden check could not run.").click();
-    await view.refreshed();
-    view.expectDismiss([update.id]);
-    expect(view.historyState.request).not.toHaveBeenCalledWith(
-      "chat.pendingInputs.own",
-      expect.anything(),
-    );
-    view.rerender();
-    expect(view.hasRow(update.id)).toBe(false);
-  });
-
   it("keeps individual dismissal available to a writer when sending is unavailable", async () => {
     const writer = await setup(() => dismissed([]), {
       canSend: false,

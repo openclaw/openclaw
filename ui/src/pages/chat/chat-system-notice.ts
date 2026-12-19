@@ -213,7 +213,6 @@ export function projectChatSystemNotice(
     }
   }
   const provenance = asRecord(raw?.provenance);
-  const agentUpdate = provenance?.kind === "inter_session";
   let pendingText: string | undefined;
   if (pending?.status === "cancelled") {
     const { endCause, canResend } = pending;
@@ -223,13 +222,7 @@ export function projectChatSystemNotice(
     ) {
       pendingText = t(`chat.pendingInputs.${canResend ? "endCause" : "reason"}.${endCause}`);
     } else if (endCause !== "user-stop") {
-      pendingText = t(
-        agentUpdate
-          ? "chat.pendingInputs.agentUpdate.cancelled"
-          : canResend
-            ? "chat.pendingInputs.cancelled"
-            : "common.cancelled",
-      );
+      pendingText = t(canResend ? "chat.pendingInputs.cancelled" : "common.cancelled");
     }
   } else if (pending && pending.status !== "queued") {
     pendingText = t(`chat.pendingInputs.${pending.status}`);
@@ -249,11 +242,7 @@ export function projectChatSystemNotice(
   const notice = (
     timestamp: number,
     fields: Omit<Extract<ChatItem, { kind: "notice" }>, "kind" | "key" | "timestamp">,
-    showPendingState = true,
-  ): ChatItem[] => [
-    { kind: "notice", key: item.key, timestamp, ...fields },
-    ...(showPendingState ? pendingItems : []),
-  ];
+  ): ChatItem[] => [{ kind: "notice", key: item.key, timestamp, ...fields }, ...pendingItems];
   const skillChanges = readSkillWorkshopChangeNotice(item.message);
   const runError = readRunFailureNotice(item.message, { audience: "desktop" });
   if (runError) {
@@ -335,38 +324,29 @@ export function projectChatSystemNotice(
       .trim() ?? "";
   const fields = readNoticeContent().eventNotice(sourceTool, text, item.key);
   if (sourceTool === "plugin" && !fields) {
-    return notice(
-      message.timestamp,
-      {
-        text: "",
-        startsTurn: true,
-        handoffBoundary: true,
-        ...optionalBoundaryIdentity(userTurnRunId(item.message)),
-      },
-      false,
-    );
+    return notice(message.timestamp, {
+      text: "",
+      startsTurn: true,
+      handoffBoundary: true,
+      ...optionalBoundaryIdentity(userTurnRunId(item.message)),
+    });
   }
   if (sourceTool === "cli_harness_context" || !fields || "activity" in fields) {
-    const activity = fields && "activity" in fields && showToolCalls ? fields.activity : undefined;
-    const items = notice(
-      message.timestamp,
-      {
-        text: "",
-        activityBoundary: true,
-        ...(sourceTool === "cli_harness_context" || sourceTool === "claude_cli_task_notification"
-          ? {}
-          : { startsTurn: true }),
-      },
-      activity !== undefined,
-    );
-    if (activity) {
+    const items = notice(message.timestamp, {
+      text: "",
+      activityBoundary: true,
+      ...(sourceTool === "cli_harness_context" || sourceTool === "claude_cli_task_notification"
+        ? {}
+        : { startsTurn: true }),
+    });
+    if (fields && "activity" in fields && showToolCalls) {
       items.splice(1, 0, {
         ...item,
         message: {
           role: "assistant",
           timestamp: message.timestamp,
           content: [],
-          activity: [activity],
+          activity: [fields.activity],
         },
       });
     }

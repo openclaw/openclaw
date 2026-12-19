@@ -132,19 +132,23 @@ afterEach(() => {
 
 describe("server-owned pending input display", () => {
   it.each(["restart-unrecoverable", "revoked"] as const)(
-    "keeps visible automation updates without offering to resend invisible input (%s)",
+    "keeps visible automation updates without a pending failure notice (%s)",
     async (endCause) => {
       const wake = (content: string) => ({
         ...input,
         endCause,
         message: {
-          ...input.message,
-          content,
+          ...userMessage(content, { id: `pending:${input.id}` }),
+          timestamp: input.acceptedAt,
           provenance: { kind: "internal_system", sourceTool: "cron" },
         },
       });
       const hidden = wake("script job Garden check completed");
-      const queued = { ...hidden, state: "queued" as const, queued: true };
+      const queued: ChatPendingInputsPage["items"][number] = {
+        ...hidden,
+        state: "queued",
+        queued: true,
+      };
       expect(
         buildPendingInputQueueItems([queued, { ...input, state: "queued", queued: true }]).map(
           (item) => item.pendingRunId,
@@ -158,13 +162,9 @@ describe("server-owned pending input display", () => {
         expect.objectContaining({ retiredPendingInput: expect.anything() }),
       );
       const visible = buildPendingInputItems([wake("The tomatoes need watering.")], options);
-      expect(noticeText(visible)).toContain("The tomatoes need watering.");
-      expect(noticeText(visible).join(" ")).not.toMatch(/send it again/i);
-      expect(visible).toContainEqual(
-        expect.objectContaining({
-          kind: "notice",
-          retiredPendingInput: { id: input.id, preview: "The tomatoes need watering." },
-        }),
+      expect(noticeText(visible)).toEqual(["The tomatoes need watering."]);
+      expect(visible).not.toContainEqual(
+        expect.objectContaining({ retiredPendingInput: expect.anything() }),
       );
     },
   );
