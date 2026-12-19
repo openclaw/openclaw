@@ -219,10 +219,18 @@ export class DurableChatComposerPersistence {
     reportDurableComposerStorageError(scope, () => this.onStorageError("save"));
   }
 
+  private setRestorePending(pending: boolean) {
+    if (this.restorePending === pending) {
+      return;
+    }
+    this.restorePending = pending;
+    this.onRestoreChanged();
+  }
+
   resetRestoreScope() {
     this.restoreGeneration += 1;
     this.restoredScopeKey = "";
-    this.restorePending = false;
+    this.setRestorePending(false);
   }
 
   async persist(snapshot: DurableChatComposerSnapshot) {
@@ -267,7 +275,7 @@ export class DurableChatComposerPersistence {
     const baseline = { scope, ...prepared };
     this.restoredScopeKey = scopeIdentity;
     const generation = ++this.restoreGeneration;
-    this.restorePending = true;
+    this.setRestorePending(baseline.goalMode?.action === "edit");
     const isCurrent = () => {
       const active = current();
       return (
@@ -304,6 +312,9 @@ export class DurableChatComposerPersistence {
         baseline.attachmentVersion === attachmentVersion;
       const newerTab = revision !== undefined && revision < baseline.latestRevision;
       let goalMode = newerTab ? baseline.goalMode : draft?.goalMode;
+      if (isCurrent()) {
+        this.setRestorePending(goalMode?.action === "edit");
+      }
       const activeSelection = newerTab
         ? readChatAttachmentSelection(baseline.attachmentVersion)
         : undefined;
@@ -406,10 +417,8 @@ export class DurableChatComposerPersistence {
       });
     })().finally(() => {
       if (generation === this.restoreGeneration) {
-        this.restorePending = false;
-        this.onRestoreChanged();
+        this.setRestorePending(false);
       }
     });
-    this.onRestoreChanged();
   }
 }

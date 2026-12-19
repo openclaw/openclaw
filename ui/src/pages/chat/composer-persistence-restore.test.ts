@@ -251,7 +251,7 @@ it("reports a failed draft read without consuming the warning for a later failed
   vi.mocked(write).mockResolvedValue({ status: "storage-failed" });
   const state = createState();
   const persistence = persistenceFor(state);
-  expect(persistence.restorePending).toBe(true);
+  expect(persistence.restorePending).toBe(false);
   await settleStorage();
   expect(persistence.restorePending).toBe(false);
   expect(state.chatError).toContain("Couldn’t access your saved messages.");
@@ -265,9 +265,12 @@ it("reports a failed draft read without consuming the warning for a later failed
 
 it("retires pending restoration on stop and restores again after restart", async () => {
   const state = createState();
-  const { pending, persistence } = pendingRestore(state);
-  expect(persistence.restorePending).toBe(true);
+  const { pending, read, persistence } = pendingRestore(state);
+  const changed = vi.fn();
+  persistence.subscribe(changed);
+  expect(persistence.restorePending).toBe(false);
   await settleStorage();
+  expect(read).toHaveBeenCalledOnce();
   persistence.stop();
   expect(persistence.restorePending).toBe(false);
   pending.resolve(foundDraft("Saved draft"));
@@ -276,12 +279,66 @@ it("retires pending restoration on stop and restores again after restart", async
   expect(load(state, state.sessionKey).snapshot).toBeNull();
 
   persistence.start();
-  expect(persistence.restorePending).toBe(true);
+  expect(persistence.restorePending).toBe(false);
   await settleStorage();
   expect(persistence.restorePending).toBe(false);
   expect(state.chatMessage).toBe("Saved draft");
   expect(load(state, state.sessionKey).snapshot?.draft).toBe("Saved draft");
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(changed).not.toHaveBeenCalled();
 });
+
+it.each([false, true])(
+  "blocks goal-edit rollback until the original bytes are restored (tab metadata: %s)",
+  async (tabMetadata) => {
+    const goalMode: ChatGoalDraftMode = {
+      action: "edit",
+      goalId: "saved-goal",
+      previousDraft: { chatMessage: "Conversation draft" },
+    };
+    const state = createState(
+      tabMetadata ? { chatMessage: "Edit objective", chatGoalDraftMode: goalMode } : {},
+    );
+    if (tabMetadata) {
+      expect(persist(state, state.sessionKey, { draftRevision: 1 })).toBe(true);
+    }
+    const bytes = createDeferred<string>();
+    const hydrate = vi.spyOn(blobDataUrl, "readBlobAsDataUrl").mockReturnValue(bytes.promise);
+    draftRead().mockResolvedValue(
+      foundDraft("Edit objective", {
+        goalMode,
+        attachments: [],
+        goalPreviousAttachments: [
+          { blob: new Blob(["original"]), mimeType: "text/plain", fileName: "original.txt" },
+        ],
+      }),
+    );
+    const persistence = persistenceFor(state, false, () =>
+      bytes.resolve("data:text/plain,original"),
+    );
+    const changed = vi.fn();
+    persistence.subscribe(changed);
+    expect(persistence.restorePending).toBe(tabMetadata);
+    await settleStorage();
+    expect(hydrate).toHaveBeenCalledOnce();
+    expect(persistence.restorePending).toBe(true);
+    expect(
+      state.chatGoalDraftMode?.action === "edit" &&
+        state.chatGoalDraftMode.previousDraft.chatAttachments,
+    ).toBeFalsy();
+    bytes.resolve("data:text/plain,original");
+    await persistence.restoring;
+    expect(persistence.restorePending).toBe(false);
+    expect(state.chatGoalDraftMode).toMatchObject({
+      action: "edit",
+      previousDraft: {
+        chatMessage: "Conversation draft",
+        chatAttachments: [{ fileName: "original.txt", dataUrl: "data:text/plain,original" }],
+      },
+    });
+    expect(changed).toHaveBeenCalledTimes(tabMetadata ? 1 : 2);
+  },
+);
 
 it("captures once per restore admission while pending, settled, reset, and switching scope", async () => {
   const capture = vi.spyOn(durableComposer, "captureDurableChatAttachments");

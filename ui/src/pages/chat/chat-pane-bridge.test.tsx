@@ -170,7 +170,7 @@ it("updates held Send as a mounted composer's draft changes between commands and
   expect(sendChat).toHaveBeenCalledOnce();
 });
 
-it("unlocks and focuses a mounted composer when its empty durable restore completes without a Gateway event", async () => {
+it("allows immediate typing and focus while an ordinary durable restore is pending", async () => {
   const read =
     createDeferred<Awaited<ReturnType<typeof composerDatabase.readDurableComposerDraft>>>();
   const history = createDeferred();
@@ -186,20 +186,32 @@ it("unlocks and focuses a mounted composer when its empty durable restore comple
     history.resolve();
     vi.restoreAllMocks();
   });
-  const { pane } = mountedFixture("restore-readiness", {}, history.promise).render({
-    active: true,
-    presented: true,
-    focusComposer: true,
-  });
+  const fixture = mountedFixture("restore-readiness", {}, history.promise);
+  const container = document.body.appendChild(createApplicationContextProvider(fixture.context));
+  onTestFinished(() => container.remove());
+  const pane = fixture.mount(fixture.sessionKey);
+  Object.assign(pane, { active: true, presented: true, focusComposer: true });
+  container.appendChild(pane.element);
   const input = await waitForSolid(() =>
     expectDefined(pane.querySelector<HTMLTextAreaElement>(composerSelector), "composer"),
   );
   await waitForSolid(() => expect(restore).toHaveBeenCalled());
   expect(input.disabled).toBe(false);
-  expect(input.readOnly).toBe(true);
+  expect(input.readOnly).toBe(false);
   expect(document.activeElement).toBe(input);
-  read.resolve({ status: "not-found", revision: 0 });
-  await waitForSolid(() => expect(input.readOnly).toBe(false));
+  input.value = "Who owns this?";
+  input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+  await pane.updateComplete;
+  expect(pane.state.chatMessage).toBe("Who owns this?");
+  read.resolve({
+    status: "found",
+    draft: { revision: 1, text: "Older saved draft", attachments: [], writeId: "stored" },
+  });
+  await pane.chatState.composerPersistence.restoring;
+  await pane.updateComplete;
+  expect(input.readOnly).toBe(false);
+  expect(input.value).toBe("Who owns this?");
+  expect(pane.state.chatMessage).toBe("Who owns this?");
   expect(document.activeElement).toBe(input);
   expect(pane.querySelector(composerSelector)).toBe(input);
 });
