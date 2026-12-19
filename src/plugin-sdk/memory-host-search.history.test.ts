@@ -307,6 +307,7 @@ it("keeps the normal host deadline for an ordinary signalled transcript callback
     const entered = createDeferredCore();
     const release = createDeferredCore();
     let outcome: unknown = "pending";
+    const warning = vi.spyOn(process, "emitWarning");
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const pending = streamSessionEntry(
       scope.sessionKey,
@@ -331,11 +332,17 @@ it("keeps the normal host deadline for an ordinary signalled transcript callback
     try {
       await entered.promise;
       await vi.advanceTimersByTimeAsync(60_001);
+      expect(warning).toHaveBeenCalledWith(
+        "worker task timed out waiting for host callback session-entries",
+        { code: "WORKER_HOST_CALLBACK_TIMEOUT" },
+      );
+      await pending;
       expect(outcome).toMatchObject({ code: "timeout" });
     } finally {
       controller.abort();
       release.resolve();
       await pending;
+      warning.mockRestore();
       vi.useRealTimers();
     }
   }));
@@ -553,6 +560,9 @@ it("publishes final history data and completion together at short and exact wind
         .all();
       expect(terminal).toHaveLength(3);
       for (const window of terminal) {
+        if (typeof window.start !== "number" || typeof window.end !== "number") {
+          throw new Error("Expected numeric stored history offsets.");
+        }
         expect(window.end).toBeGreaterThan(window.start);
       }
     } finally {
@@ -686,6 +696,9 @@ it("imports a canonical multi-source corpus from one inventory without growing a
       sourcePaths.toSorted((left, right) => left.localeCompare(right)),
     );
     for (const window of windows) {
+      if (typeof window.start !== "number" || typeof window.end !== "number") {
+        throw new Error("Expected numeric stored history offsets.");
+      }
       expect(window.start).toBeLessThan(window.end);
       expect(window.end).toBeGreaterThan(0);
       expect(window.prefixHash).toMatch(/^[a-f0-9]{64}$/u);

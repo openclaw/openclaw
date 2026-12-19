@@ -394,9 +394,8 @@ export class StorageConversations extends StorageIngestion {
           sourceWindow.start < 0 ||
           sourceWindow.end < sourceWindow.start ||
           typeof sourceWindow.complete !== "boolean" ||
-          (!sourceWindow.complete && sourceWindow.end === sourceWindow.start) ||
-          (sourceWindow.complete &&
-            (sourceWindow.start !== sourceWindow.end || input.lessons.length !== 0)) ||
+          (sourceWindow.start === sourceWindow.end &&
+            (!sourceWindow.complete || input.lessons.length !== 0)) ||
           (sourceWindow.start > 0 && !sourceWindow.previousRequestId) ||
           (sourceWindow.previousRequestId !== undefined &&
             !Check(requestIdSchema, sourceWindow.previousRequestId)))) ||
