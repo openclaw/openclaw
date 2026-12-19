@@ -12,6 +12,12 @@ final class SpeechCaptureResources {
         case voiceWake = "VoiceWakeRuntime"
     }
 
+    struct InputUnavailable: LocalizedError {
+        var errorDescription: String? {
+            "No usable audio input device available"
+        }
+    }
+
     struct Update: Sendable {
         let transcript: String?
         let segments: [WakeWordSegment]
@@ -68,8 +74,12 @@ final class SpeechCaptureResources {
 
         guard AudioInputDeviceObserver.hasUsableDefaultInputDevice() else {
             self.engine = nil
+            let error = InputUnavailable()
+            if self.mode == .voiceWake {
+                throw error
+            }
             throw NSError(domain: self.mode.rawValue, code: self.mode == .dictation ? 2 : 1, userInfo: [
-                NSLocalizedDescriptionKey: "No usable audio input device available",
+                NSLocalizedDescriptionKey: error.localizedDescription,
             ])
         }
         let engine = self.engine ?? AVAudioEngine()

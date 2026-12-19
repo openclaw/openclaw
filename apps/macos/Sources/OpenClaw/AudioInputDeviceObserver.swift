@@ -141,6 +141,24 @@ final class AudioInputDeviceObserver: @unchecked Sendable {
         return self.aliveInputDeviceUIDs().contains(uid)
     }
 
+    static func waitForUsableDefaultInputDevice() async {
+        guard !Task.isCancelled else { return }
+        let (changes, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let observer = Self()
+        observer.start {
+            continuation.yield(())
+        }
+        defer {
+            continuation.finish()
+            observer.stop()
+        }
+        // Check after subscribing in case the device returned before registration.
+        continuation.yield(())
+        for await _ in changes {
+            if Task.isCancelled || Self.hasUsableDefaultInputDevice() { return }
+        }
+    }
+
     static func defaultInputDeviceSummary() -> String {
         guard let deviceID = self.defaultInputDeviceID() else {
             return "defaultInput=unknown"

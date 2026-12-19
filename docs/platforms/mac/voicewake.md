@@ -33,6 +33,7 @@ Voice Wake requires Apple Speech to support on-device recognition for the select
 ## Lifecycle invariants
 
 - If Voice Wake is enabled and permissions are granted, the wake-word recognizer stays listening, except while push-to-talk or Talk Mode owns the microphone.
+- If startup fails because no usable microphone is available, Voice Wake starts listening when one becomes available.
 - Overlay dismissal, including manual dismiss via the X button, requests a recognizer refresh. Listening resumes only after all active voice owners have released their pauses; dismissing an overlay cannot restart it during capture or Talk shutdown. See [Voice overlay](/platforms/mac/voice-overlay) for the session/token model.
 
 ## Push-to-talk specifics
