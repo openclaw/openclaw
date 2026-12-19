@@ -530,6 +530,26 @@ it("accepts only an explicit Scribe start from the operator UI, without general 
   expect((await normalizeValue({ ...plain, ...automatic })).toolBindings).toEqual(
     automatic.toolBindings,
   );
+  const edited = {
+    toolBindings: {
+      knowledge_scribe: {
+        kind: "memory",
+        sources: ["memory-md", "sessions"],
+        automatic: true,
+        instructionsFromInput: true,
+      },
+    },
+  };
+  expect((await normalizeValue({ ...plain, ...edited })).toolBindings).toEqual(edited.toolBindings);
+  for (const selection of [
+    { kind: "memory", sources: ["sessions"] },
+    { kind: "memory", sources: ["memory-md"], instructionsFromInput: true },
+    { ...edited.toolBindings.knowledge_scribe, instructionsFromInput: false },
+    { ...edited.toolBindings.knowledge_scribe, instructionsFromInput: "true" },
+  ]) {
+    await expectRejected({ toolBindings: { knowledge_scribe: selection } });
+  }
+  await expectRejected(edited, { ...humanClient(), internal: { syntheticClient: true } });
   await expectRejected(automatic, { ...humanClient(), internal: { syntheticClient: true } });
   await expectRejected({
     toolBindings: {

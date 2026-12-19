@@ -3,6 +3,7 @@ import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { t } from "./i18n/index.js";
 import type { Page } from "./page-context.js";
 import {
+  automaticMemoryPrompt,
   checkRunMessage,
   defaultOptions,
   rescheduledRunMessage,
@@ -10,7 +11,6 @@ import {
   SCRIBE_SESSION_TARGET,
   scribeAutomationName,
   scribeById,
-  setupPrompt,
   scribeDeclarationKey,
   scribeLabel,
   scribeSetup,
@@ -189,7 +189,7 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
   const setup = scribeSetup("memory", "once", {
     sources: [...defaultOptions("memory").sources, "sessions"],
   });
-  const text = setupPrompt(setup);
+  const text = automaticMemoryPrompt();
   for (const { id } of agents) {
     const incomplete = () => failure(id, "importIncomplete");
     try {
@@ -244,7 +244,7 @@ export async function startScribe(
   setup: ScribeSetup,
   text: string,
   attempt: string,
-  options: { automatic?: true } = {},
+  options: { automatic?: true; instructionsFromInput?: true } = {},
 ) {
   if (snapshot.scribe.requiredTools) {
     const { missing } = await base.invoke("scribe_preflight", {
@@ -264,7 +264,10 @@ export async function startScribe(
         ? {
             kind: "memory",
             sources: setup.options.sources,
-            ...(options.automatic && { automatic: true }),
+            ...(options.automatic && {
+              automatic: true,
+              ...(options.instructionsFromInput && { instructionsFromInput: true }),
+            }),
           }
         : setup.scribe;
     return host.request<{ runId: string }>("chat.send", {

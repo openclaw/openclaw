@@ -49,6 +49,20 @@ it("reports only the checkpoint outcomes observed during this Memory import", as
   expect(rerun.formatReport("Scribe status: failed — Import stopped.")).toBeUndefined();
 });
 
+it("leaves legacy manual history explicitly unfinished after its selected notes finish", async () => {
+  const work = createEmbeddedRunTerminalRetryState({
+    kind: "memory",
+    sources: ["memory-md", "sessions"],
+  }).completionCheck!.memoryScribe!;
+  const file = { path: "MEMORY.md", sha256: "a" };
+  await work.observe({ files: [file], completed: [file.path] });
+  for (const status of ["done", "on"]) {
+    expect(work.formatReport(`Scribe status: ${status} — All sources imported.`)).toMatch(
+      /^Scribe status: needs attention.*Chat history still needs importing/,
+    );
+  }
+});
+
 it("reports the saved-memory outcome independently of workspace progress", async () => {
   const work = new MemoryScribeWork(["memory-md", "lancedb", "daily-notes"]);
   const file = { path: "MEMORY.md", sha256: "a" };

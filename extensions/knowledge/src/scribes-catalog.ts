@@ -508,6 +508,10 @@ export function runPrompt(setup: ScribeSetup, wording = CURRENT_WORDING, amounts
   ].join("\n");
 }
 
+export function automaticMemoryPrompt() {
+  return "Extract durable facts, decisions, preferences, commitments, events and beliefs from the selected sources. Preserve who said them and any uncertainty. Keep only information supported by the source text; omit secrets and temporary progress. Use dates stated or implied by the source, and leave unknown dates unspecified.";
+}
+
 export function setupPrompt(setup: ScribeSetup) {
   const scribe = scribeById(setup.scribe)!;
   return [

@@ -853,6 +853,7 @@ async function runPreparedCliAgentOwned(
     if (isAutomaticMemoryImport(params.toolBindings?.knowledge_scribe)) {
       const text = await runAutomaticMemoryImport({
         selection: params.toolBindings?.knowledge_scribe,
+        inputMessage: params.userTurnTranscriptRecorder?.message,
         tools: context.automaticMemoryImportTool ? [context.automaticMemoryImportTool] : [],
         signal: params.abortSignal,
         assertCurrent: params.assertCurrent,

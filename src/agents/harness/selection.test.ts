@@ -533,16 +533,30 @@ describe("runAgentHarnessAttempt", () => {
         runAttempt,
       });
       const manager = SessionManager.inMemory();
+      const instructions = "Keep the notebook decisions.\nPreserve uncertainty.";
+      const admission = createTranscriptAdmission("memory-import");
+      const recorder: UserTurnTranscriptRecorder = {
+        ...createTranscriptRecorder(admission),
+        message: { role: "user", content: instructions, timestamp: 1 },
+        getPersistedMessage: () => ({
+          role: "user",
+          content: "Hook-rewritten content.",
+          timestamp: 1,
+          __openclaw: { modelPromptProjection: { version: 1, text: "Compiled model context." } },
+        }),
+      };
       const result = await runAgentHarnessAttempt({
         ...createAttemptParams(providerRuntimeConfig("codex", "codex")),
-        sessionKey: "agent:main:memory-import",
+        prompt: "Assembled runtime context.",
+        sessionKey: admission.sessionKey,
+        userTurnTranscriptRecorder: recorder,
         sessionManager: manager,
         toolExecutionAllow: Object.freeze(["knowledge_memory_import_progress"]),
         toolBindings: {
           knowledge_scribe: {
             kind: "memory",
             sources: ["memory-md"],
-            ...(automatic ? { automatic } : {}),
+            ...(automatic ? { automatic, instructionsFromInput: true } : {}),
           },
         },
       });
@@ -550,6 +564,10 @@ describe("runAgentHarnessAttempt", () => {
       if (automatic) {
         expect(runAttempt).not.toHaveBeenCalled();
         expect(execute).toHaveBeenCalledOnce();
+        expect(execute.mock.calls[0]?.slice(0, 2)).toEqual([
+          expect.any(String),
+          { operation: "import", instructions },
+        ]);
         expect(result.preparedTerminalReply).toMatchObject({
           text: expect.stringMatching(/^Scribe status: done/),
           terminalReply: { disposition: "visible" },

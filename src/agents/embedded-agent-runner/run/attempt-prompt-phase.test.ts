@@ -12,6 +12,7 @@ import type { Context, ImageContent, Model } from "../../../llm/types.js";
 import type { PluginHookBeforeAgentRunEvent } from "../../../plugins/hook-types.js";
 import { createHookRunner } from "../../../plugins/hooks.js";
 import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
+import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../../state/openclaw-agent-db.js";
 import {
   prepareSystemAgentRunAdmission,
@@ -87,11 +88,30 @@ afterEach(() => {
 });
 
 describe("runEmbeddedAttemptPromptPhase", () => {
-  it.each([true, undefined])(
-    "dispatches only an explicit automatic Memory import (automatic=%s)",
-    async (automatic) => {
+  it.each([
+    { automatic: true, instructionsFromInput: true },
+    { automatic: true, instructionsFromInput: undefined },
+    { automatic: undefined, instructionsFromInput: undefined },
+  ] as const)(
+    "dispatches automatic=$automatic with edited instructions=$instructionsFromInput",
+    async ({ automatic, instructionsFromInput }) => {
       const { input, promptState } = createFixture({ pendingImageCount: 0 });
       const manager = SessionManager.inMemory();
+      const instructions = "Keep the notebook decisions.\nPreserve uncertainty.";
+      const recorder = createUserTurnTranscriptRecorder({
+        input: { text: instructions },
+        target: () => undefined,
+      });
+      input.attempt.userTurnTranscriptRecorder = {
+        ...recorder,
+        getPersistedMessage: () => ({
+          role: "user",
+          content: "Hook-rewritten content.",
+          timestamp: 1,
+          __openclaw: { modelPromptProjection: { version: 1, text: "Compiled model context." } },
+        }),
+      };
+      input.attempt.prompt = "Assembled runtime context.";
       input.prepared.sessionRuntime.sessionManager = manager;
       Object.assign(input.prepared, {
         toolBase: { toolAbortSignal: input.runAbortController.signal },
@@ -102,6 +122,7 @@ describe("runEmbeddedAttemptPromptPhase", () => {
           kind: "memory",
           sources: ["memory-md"],
           ...(automatic ? { automatic } : {}),
+          ...(instructionsFromInput && { instructionsFromInput }),
         },
       };
       const execute = vi.fn(async () => ({
@@ -131,7 +152,7 @@ describe("runEmbeddedAttemptPromptPhase", () => {
       if (automatic) {
         expect(execute).toHaveBeenCalledExactlyOnceWith(
           expect.any(String),
-          { operation: "import" },
+          { operation: "import", ...(instructionsFromInput && { instructions }) },
           input.runAbortController.signal,
         );
         expect(mocks.submitPrompt).not.toHaveBeenCalled();

@@ -2279,14 +2279,31 @@ describe("runCliAgent reliability", () => {
   });
 });
 
-it("finishes an automatic Memory import through the prepared native tool without starting the CLI", async () => {
+it("finishes an automatic Memory import with canonical instructions without starting the CLI", async () => {
   const { dir, sessionTarget, storePath } = createSessionFixture();
+  const instructions = "Keep the notebook decisions.\nPreserve uncertainty.";
+  const recorder = createUserTurnTranscriptRecorder({
+    input: { text: instructions },
+    target: createTestUserTurnTranscriptTarget({ ...sessionTarget, cwd: dir }),
+    beforeMessageWrite: ({ message }) => ({
+      ...message,
+      content: "Hook-rewritten content.",
+      __openclaw: { modelPromptProjection: { version: 1, text: "Compiled model context." } },
+    }),
+  });
   const context = withParams(buildPreparedContext({ sessionKey: sessionTarget.sessionKey }), {
     ...sessionParams(sessionTarget, dir),
     storePath,
     persistAssistantTranscript: true,
+    prompt: "Assembled runtime context.",
+    userTurnTranscriptRecorder: recorder,
     toolBindings: {
-      knowledge_scribe: { kind: "memory", sources: ["memory-md"], automatic: true },
+      knowledge_scribe: {
+        kind: "memory",
+        sources: ["memory-md"],
+        automatic: true,
+        instructionsFromInput: true,
+      },
     },
   });
   const execute = vi.fn(async () => ({
@@ -2312,6 +2329,11 @@ it("finishes an automatic Memory import through the prepared native tool without
   const result = await runPreparedCliAgent(context);
 
   expect(execute).toHaveBeenCalledOnce();
+  expect(execute.mock.calls[0]?.slice(0, 2)).toEqual([
+    expect.any(String),
+    { operation: "import", instructions },
+  ]);
+  expect(recorder.getPersistedMessage?.()?.content).toBe("Hook-rewritten content.");
   expect(supervisorSpawnMock).not.toHaveBeenCalled();
   expect(cleanup).toHaveBeenCalledOnce();
   expect(result.meta).toMatchObject({
@@ -2327,21 +2349,40 @@ it("finishes an automatic Memory import through the prepared native tool without
   );
 });
 
-it.each(["missing", "denied", "stopped"] as const)(
+it.each(["missing", "denied", "stopped", "missing instructions"] as const)(
   "cleans up an automatic native import when %s without model recovery",
   async (outcome) => {
     const context = buildPreparedContext();
     const controller = new AbortController();
     context.params.abortSignal = controller.signal;
     context.params.toolBindings = {
-      knowledge_scribe: { kind: "memory", sources: ["memory-md"], automatic: true },
+      knowledge_scribe: {
+        kind: "memory",
+        sources: ["memory-md"],
+        automatic: true,
+        ...(outcome === "missing instructions" && { instructionsFromInput: true }),
+      },
     };
+    if (outcome === "missing instructions") {
+      context.params.prompt = "Assembled runtime context.";
+      context.params.userTurnTranscriptRecorder = {
+        ...createUserTurnTranscriptRecorder({ target: () => undefined }),
+        getPersistedMessage: () => ({
+          role: "user",
+          content: "Hook-rewritten content.",
+          timestamp: 1,
+        }),
+      };
+    }
     const started = createDeferred();
     const stopReason = new Error("Import stopped");
     if (outcome !== "missing") {
       context.automaticMemoryImportTool = {
         ...createStubTool("knowledge_memory_import_progress"),
         execute: async (_id, _args, signal) => {
+          if (outcome === "missing instructions") {
+            throw new Error("The importer must not start without the marked input.");
+          }
           if (outcome === "denied") {
             return {
               content: [],
@@ -2381,7 +2422,9 @@ it.each(["missing", "denied", "stopped"] as const)(
         ? /Memory import was refused/
         : outcome === "stopped"
           ? /Import stopped/
-          : /Memory import is unavailable/,
+          : outcome === "missing instructions"
+            ? /Your edited instructions are unavailable/
+            : /Memory import is unavailable/,
     );
     if (outcome === "stopped") {
       await started.promise;

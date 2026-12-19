@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { PersistedUserTurnMessage } from "../sessions/user-turn-input.types.js";
+import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { recordModelFallbackStop } from "./failover-error.js";
 import { isAutomaticMemoryImport } from "./knowledge-scribe-scope.js";
 import { readToolExecutionRefusal } from "./tool-effect-receipt.js";
@@ -10,6 +12,7 @@ export const MEMORY_IMPORT_TOOL = "knowledge_memory_import_progress";
 
 export async function runAutomaticMemoryImport(params: {
   selection: unknown;
+  inputMessage?: PersistedUserTurnMessage;
   tools: readonly AnyAgentTool[];
   signal?: AbortSignal;
   assertCurrent?: () => void;
@@ -26,7 +29,24 @@ export async function runAutomaticMemoryImport(params: {
         "Memory import is unavailable in this chat. Review this agent’s tool permissions.",
       );
     }
-    const result = await tool.execute(randomUUID(), { operation: "import" }, params.signal);
+    let instructions: string | undefined;
+    if (params.selection.instructionsFromInput) {
+      const text = extractTextFromChatContent(params.inputMessage?.content, {
+        joinWith: "\n",
+        normalizeText: (value) => value,
+      });
+      if (!text?.trim()) {
+        throw new Error(
+          "Your edited instructions are unavailable. Open Knowledge → Scribes and enter them again.",
+        );
+      }
+      instructions = text;
+    }
+    const result = await tool.execute(
+      randomUUID(),
+      { operation: "import", ...(instructions !== undefined && { instructions }) },
+      params.signal,
+    );
     params.signal?.throwIfAborted();
     const failure = resolveToolResultFailureKind(result);
     if (readToolExecutionRefusal(result) || failure === "blocked") {

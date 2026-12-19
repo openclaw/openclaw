@@ -85,29 +85,24 @@ title. If setup stopped before scheduling, choose **Turn on** next to
   weekdays at 8 AM, 12 PM, and 4 PM in your time zone. A thread is read again
   only when it gets new mail ([scribe progress](#scribe-progress)). Defaults
   are the last 7 days, including threads you wrote in.
-- **Learn from Memory** brings `memory-core` notes into Knowledge once and
-  saves progress as each file finishes. Your original Memory files stay intact.
-  **Memory notes** includes notes under `memory/` and configured extra paths,
-  including notes saved by `/new` and `/reset`. Search can be off, and file
+- **Learn from Memory** imports notes and selected chat history, saving progress
+  without changing your originals. **Memory notes** includes `memory/`, configured
+  extra paths, and notes saved by `/new` and `/reset`. Search can be off. File
   exclusions still apply. After a Gateway restart,
-  [restart recovery](/gateway/restart-recovery#automatic-resume)
-  continues eligible runs in the same session. Starting again with the same
-  files skips unchanged files it already finished; the reply reports what this
-  run processed. A daily note's filename dates the note, not its facts, unless
-  the text says so; relative expressions resolve against the note's date, not
-  the import date. Explicit event dates take precedence, and undated facts stay
-  undated. Occurrence dates can stay at year or month precision, a deadline
-  without a known day stays in the claim's words, and a file with an
-  unresolved proposed date stays pending for the next import. **This agent’s
-  saved memories and MEMORY.md** also works when the file is missing; if
-  prompted, install or update the
-  [Memory LanceDB plugin](/plugins/memory-lancedb). The import copies the
-  original text into private Knowledge without sending it to the Scribe. The
-  saved time identifies the source, not the date of the event. **Start again**
-  keeps the previous selection; after a file-only import, select **Include this
-  agent’s saved memories** to copy them too. If a table has no agent
-  assignments, run `openclaw doctor --fix` and restart OpenClaw before
-  retrying.
+  [restart recovery](/gateway/restart-recovery#automatic-resume) continues
+  eligible runs in the same session. **Start again** keeps your source choices,
+  including **Chat history**, and skips unchanged work already finished.
+  A daily note's filename dates the note, not its facts. Relative expressions
+  resolve against the note's date, not the import date. Explicit event dates
+  take precedence. Undated facts stay undated, and occurrence dates can retain
+  year or month precision. A deadline without a known day stays in the claim's
+  words. Unresolved proposed dates leave the file pending. **This agent’s saved
+  memories and MEMORY.md** works even without the file. If prompted, install
+  or update the [Memory LanceDB plugin](/plugins/memory-lancedb). Saved memories
+  copy directly into private Knowledge without model extraction. Their saved
+  time identifies the source, not the event date. After a file-only import,
+  select **Include this agent’s saved memories** to copy them too. If a table
+  has no agent assignments, run `openclaw doctor --fix` and restart before retrying.
 - **Learn from Notion** reads Notion pages, read-only, through the
   [Notion plugin](#the-notion-plugin) and saves the decisions, commitments, and
   project state in them, updating the people, companies, and projects involved.
@@ -355,10 +350,13 @@ start. Running a scribe once needs `operator.write`. An ongoing scribe is an
 automation, so starting or changing one needs `operator.admin`; without it, the
 dialog only offers **Once**.
 
-The dialog's **Prompt** area shows the text the scribe gets: the full message
-for a once run, or the run message of every scheduled run. Expand it to read or
-edit it. After a hand edit, changing a choice no longer regenerates it; **Use
-generated prompt** or switching between once and ongoing discards your edits.
+Expand **Prompt** to read or edit the once or scheduled run's instructions.
+Changing choices preserves your edits. **Use generated prompt** or switching
+between once and ongoing discards them.
+
+For automatic Memory imports, source choices control what gets imported. Edits
+guide newly read facts. They don't redo finished work or replace work already
+being saved. **Start again** restores your edits and resumes the full import.
 
 1. Knowledge creates a session titled `Scribe · <title>` for the viewed agent,
    or reuses the scribe's session (restoring it if archived).
@@ -444,10 +442,9 @@ citations to find them, then withdraw or correct them. See
 Choose **Stop** on the **Learn from Memory** card (or in the **Waiting for a
 reply** notice) to cancel an import. With several imports active, **Stop**
 appears only when session history identifies the running one. **Stop** cancels
-only the import; if it was waiting behind a question, you see "Import stopped."
-and the question continues. To retry, choose
-**Start again…** with the same sources. If OpenClaw can't confirm the import
-stopped, open the session to check.
+only the import. If it was waiting behind a question, you see "Import stopped."
+and the question continues. Choose **Start again…** to resume. If OpenClaw
+can't confirm it stopped, open the session to check.
 
 | State             | Meaning                                                                                                                                     |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |

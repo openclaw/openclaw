@@ -273,6 +273,7 @@ function start(ui: Page, snapshot: ScribeSnapshot, detection: ScribeDetection) {
     scribe: snapshot.scribe,
     memorySources: snapshot.memorySources,
     memoryAutomatic: snapshot.memoryAutomatic,
+    memoryInstructions: snapshot.memoryInstructions,
     agentName,
     detection,
     canWrite: host.connection.canWrite,

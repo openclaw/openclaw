@@ -397,7 +397,10 @@ export class MemoryScribeWork {
       .findLast((line) =>
         /^Scribe status\s*:\s*(?:on|done|failed|needs[ -]attention)\b/i.test(line),
       );
-    if (this.savedMemories && this.savedMemories !== "complete") {
+    if (
+      this.sources?.includes("sessions") ||
+      (this.savedMemories && this.savedMemories !== "complete")
+    ) {
       const report = this.report();
       const failure = /^Scribe status\s*:\s*(?:failed|needs[ -]attention)\s*[—–:-]?\s*(.+)$/i.exec(
         status ?? "",
@@ -442,7 +445,10 @@ export class MemoryScribeWork {
       : missing.length
         ? `Couldn’t finish checking ${missing.join(", ")}.`
         : "";
-    const issues = [workspaceIssue, savedIssue].filter(Boolean).join(" ");
+    const historyIssue = this.sources?.includes("sessions")
+      ? "Chat history still needs importing. Start the full Memory import from Knowledge settings."
+      : undefined;
+    const issues = [workspaceIssue, savedIssue, historyIssue].filter(Boolean).join(" ");
     let counts: string;
     if (!states.length) {
       counts = issues
@@ -465,7 +471,10 @@ export class MemoryScribeWork {
     }
     const summary = [counts, issues].filter(Boolean).join(" ");
     const needsRetry =
-      Boolean(savedIssue) || !this.workspaceChecked || missing.length > 0 || unverified > 0;
+      Boolean(savedIssue || historyIssue) ||
+      !this.workspaceChecked ||
+      missing.length > 0 ||
+      unverified > 0;
     return needsRetry
       ? `Scribe status: needs attention — ${summary} Try again.`
       : `Scribe status: done — ${summary}`;

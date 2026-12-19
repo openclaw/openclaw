@@ -20,7 +20,10 @@ import type {
   QueueMode,
 } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { SessionGoal } from "../../../packages/gateway-protocol/src/schema/sessions-goal.js";
-import { isKnowledgeScribeScope } from "../../agents/knowledge-scribe-scope.js";
+import {
+  isKnowledgeScribeScope,
+  isMemoryScribeSelection,
+} from "../../agents/knowledge-scribe-scope.js";
 import { isAbortRequestText } from "../../auto-reply/reply/abort-primitives.js";
 import { isBtwRequestText } from "../../auto-reply/reply/btw-command.js";
 import {
@@ -322,6 +325,13 @@ export function normalizeChatSendRequest(params: {
       !isKnowledgeScribeScope(scribe)
     ) {
       return reject("Start this Knowledge Scribe from the Scribes page.");
+    }
+    if (
+      isMemoryScribeSelection(scribe) &&
+      scribe.automatic !== true &&
+      scribe.sources.includes("sessions")
+    ) {
+      return reject("Chat history needs the full Memory import. Start it from Knowledge settings.");
     }
   } else if (p.toolBindings) {
     if (

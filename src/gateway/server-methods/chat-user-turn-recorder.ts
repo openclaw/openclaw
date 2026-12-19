@@ -282,6 +282,11 @@ export function createGatewayChatUserTurnController(params: {
         return event.message;
       }
       const originalInput = event.message.idempotencyKey === sourceId;
+      const scribe = request.toolBindings?.knowledge_scribe;
+      const canonicalContent =
+        originalInput && isMemoryScribeSelection(scribe) && scribe.instructionsFromInput === true
+          ? structuredClone(event.message.content)
+          : undefined;
       const next = runAgentHarnessBeforeMessageWriteHook(event);
       if (originalInput && next?.role === "user") {
         if (params.commandTranscriptInput?.text === undefined && params.commandTranscriptInput) {
@@ -298,11 +303,14 @@ export function createGatewayChatUserTurnController(params: {
         delete metadata.modelSelection;
         delete metadata.knowledgeMemorySources;
         delete metadata.knowledgeMemoryAutomatic;
-        const scribe = request.toolBindings?.knowledge_scribe;
+        delete metadata.knowledgeMemoryInstructionsFromInput;
         if (isMemoryScribeSelection(scribe)) {
           metadata.knowledgeMemorySources = [...scribe.sources];
           if (scribe.automatic === true) {
             metadata.knowledgeMemoryAutomatic = true;
+            if (scribe.instructionsFromInput === true) {
+              metadata.knowledgeMemoryInstructionsFromInput = true;
+            }
           }
         }
         const visibleHumanInput =
@@ -313,13 +321,15 @@ export function createGatewayChatUserTurnController(params: {
           (!userMessage.provenance || userMessage.provenance.kind === "external_user");
         return {
           ...next,
-          ...(params.commandTranscriptInput
-            ? {
-                content: [
-                  { type: "text" as const, text: params.commandTranscriptInput.text ?? "" },
-                ],
-              }
-            : {}),
+          ...(canonicalContent !== undefined
+            ? { content: canonicalContent }
+            : params.commandTranscriptInput
+              ? {
+                  content: [
+                    { type: "text" as const, text: params.commandTranscriptInput.text ?? "" },
+                  ],
+                }
+              : {}),
           ...(contextFreeCommand ? { excludeFromContext: true } : {}),
           __openclaw: {
             ...metadata,

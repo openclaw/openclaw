@@ -287,6 +287,7 @@ export async function runEmbeddedAttemptPromptPhase(
       runAbortController.signal.throwIfAborted();
       const text = await runAutomaticMemoryImport({
         selection: attempt.toolBindings?.knowledge_scribe,
+        inputMessage: attempt.userTurnTranscriptRecorder?.message,
         tools: promptToolPolicy.current.uncompactedEffectiveTools,
         signal: prepared.toolBase.toolAbortSignal,
         assertCurrent: promptAssembly.assertHostActive,

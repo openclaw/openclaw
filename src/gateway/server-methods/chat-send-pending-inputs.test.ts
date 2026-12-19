@@ -101,7 +101,7 @@ async function admitPending(fixture: FollowupFixture) {
 }
 
 describe("ordinary chat input admission", () => {
-  it.each(["automatic", "manual", "ordinary"] as const)(
+  it.each(["automatic", "edited", "manual", "ordinary"] as const)(
     "records only admitted Memory selection for %s input, including while queued",
     async (mode) => {
       await using fixture = await createBrowserFollowupFixture({ preserveContent: true });
@@ -111,14 +111,16 @@ describe("ordinary chat input admission", () => {
         mode: "webchat",
       };
       fixture.params.queueMode = "followup";
-      const sources = ["memory-md", "lancedb", "sessions"];
-      fixture.params.message = "- Memory sources: MEMORY.md.";
+      const automatic = mode === "automatic" || mode === "edited";
+      const sources = ["memory-md", "lancedb", ...(automatic ? ["sessions"] : [])];
+      fixture.params.message = "Keep the notebook naming decisions.\nPreserve uncertainty.";
       if (mode !== "ordinary") {
         fixture.params.toolBindings = {
           knowledge_scribe: {
             kind: "memory",
             sources,
-            ...(mode === "automatic" ? { automatic: true } : {}),
+            ...(automatic ? { automatic: true } : {}),
+            ...(mode === "edited" ? { instructionsFromInput: true } : {}),
           },
         };
       }
@@ -129,8 +131,12 @@ describe("ordinary chat input admission", () => {
             ...(isRecord(metadata) ? metadata : {}),
             knowledgeMemorySources: ["dreams"],
             knowledgeMemoryAutomatic: true,
+            knowledgeMemoryInstructionsFromInput: true,
           }),
         ).toBe(true);
+        if (mode === "edited") {
+          Reflect.set(message, "content", "Hook-rewritten runtime instructions.");
+        }
       });
       const expectSelection = (message: unknown) => {
         expect(isRecord(message) && message.role).toBe("user");
@@ -140,17 +146,26 @@ describe("ordinary chat input admission", () => {
         } else {
           expect(metadata).toMatchObject({ knowledgeMemorySources: sources });
         }
-        if (mode === "automatic") {
+        if (automatic) {
           expect(metadata).toMatchObject({ knowledgeMemoryAutomatic: true });
         } else {
           expect(metadata).not.toHaveProperty("knowledgeMemoryAutomatic");
+        }
+        if (mode === "edited") {
+          expect(metadata).toMatchObject({ knowledgeMemoryInstructionsFromInput: true });
+          expect(isRecord(message) && message.content).toBe(fixture.params.message);
+        } else {
+          expect(metadata).not.toHaveProperty("knowledgeMemoryInstructionsFromInput");
         }
       };
       expectStarted(await fixture.send());
       const queued = await pending(fixture);
       expect(queued.items[0]?.state).toBe("queued");
       expectSelection(queued.items[0]?.message);
-      const committed = await (await fixture.dispatchedRecorder).persistApproved();
+      const recorder = await fixture.dispatchedRecorder;
+      expect(recorder.message?.content).toEqual(fixture.params.message);
+      const committed = await recorder.persistApproved();
+      expect(recorder.message?.content).toEqual(fixture.params.message);
       expect(committed?.message.content).toEqual(fixture.params.message);
       expectSelection(committed?.message);
       const reader = {

@@ -91,6 +91,7 @@ export async function runHarnessAutomaticMemoryImport(
     : tools;
   const text = await runAutomaticMemoryImport({
     selection: params.toolBindings?.knowledge_scribe,
+    inputMessage: params.userTurnTranscriptRecorder?.message,
     tools: applyEmbeddedAttemptToolsAllow(executionTools, prompt.toolsAllow),
     signal: params.abortSignal,
     assertCurrent: host.assertActive,

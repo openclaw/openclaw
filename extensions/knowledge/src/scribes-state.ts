@@ -110,6 +110,7 @@ export type ScribeSnapshot = {
   runMessage?: RunMessageCheck;
   memorySources?: MemorySource[];
   memoryAutomatic?: true;
+  memoryInstructions?: string;
 };
 
 export type PluginReadiness = "missing" | "disabled" | "needs-sign-in" | "ready";
@@ -543,7 +544,12 @@ function selectMemoryReport(
   const answer = {
     memorySources,
     ...(memorySources.length && isRecord(metadata) && metadata.knowledgeMemoryAutomatic === true
-      ? { memoryAutomatic: true as const }
+      ? {
+          memoryAutomatic: true as const,
+          ...(metadata.knowledgeMemoryInstructionsFromInput === true
+            ? { memoryInstructions: messageText(setup) }
+            : {}),
+        }
       : {}),
     ...parseScribeResult(messages, { answers }),
   };
@@ -708,6 +714,9 @@ export async function loadScribes(
         snapshot.memorySources = imported?.memorySources ?? [];
         if (imported?.memoryAutomatic) {
           snapshot.memoryAutomatic = true;
+          if (imported.memoryInstructions !== undefined) {
+            snapshot.memoryInstructions = imported.memoryInstructions;
+          }
         }
       }
       if (feature && verifiesSaves(result)) {

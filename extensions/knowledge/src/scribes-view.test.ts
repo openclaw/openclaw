@@ -1,7 +1,13 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, expect, it, vi } from "vitest";
-import { defaultOptions, runPrompt, scribeSetup, setupPrompt } from "./scribes-catalog.js";
+import {
+  automaticMemoryPrompt,
+  defaultOptions,
+  runPrompt,
+  scribeSetup,
+  setupPrompt,
+} from "./scribes-catalog.js";
 import { countScribesOn } from "./scribes-view.js";
 import {
   buttonNamed,
@@ -821,23 +827,34 @@ it.each([
   { second: "sessions", automatic: true, edit: "unchanged" },
   { second: "sessions", automatic: true, edit: "edited" },
   { second: "sessions", automatic: true, edit: "reset" },
+  { second: "sessions", automatic: true, edit: "restored" },
+  { second: "sessions", automatic: true, edit: "missing" },
   { second: "sessions", automatic: "true", edit: "unchanged" },
 ] as const)(
   "restarts MEMORY.md and $second with prior automatic=$automatic and prompt $edit",
   async ({ second, automatic, edit }) => {
     const label = "Scribe · Learn from Memory";
     const sources = ["memory-md", second] as const;
+    const custom = "Review only the notebook naming decisions.\nPreserve uncertainty.";
     const { render, ui, calls, create, page } = fixture({
       sessions: { [label]: { key: "s-mem", displayName: label } },
       history: {
         "s-mem": [
           {
             ...userText(
-              setupPrompt(scribeSetup("memory", "once", { sources: ["memory-md"] }, "UTC")),
+              edit === "missing"
+                ? ""
+                : edit === "restored"
+                  ? custom
+                  : setupPrompt(scribeSetup("memory", "once", { sources: ["memory-md"] }, "UTC")),
             ),
+            idempotencyKey: "knowledge:scribe:memory:s-mem:first:user",
             __openclaw: {
               knowledgeMemorySources: [...sources],
               ...(automatic !== undefined ? { knowledgeMemoryAutomatic: automatic } : {}),
+              ...(edit === "restored" || edit === "missing"
+                ? { knowledgeMemoryInstructionsFromInput: true }
+                : {}),
             },
           },
           statusLine("failed", "Store was not writable"),
@@ -854,8 +871,29 @@ it.each([
     expect(dialog.querySelector<HTMLInputElement>("#scribe-memory-saved")?.checked).toBe(
       second === "lancedb",
     );
-    const custom = "Review only the notebook naming decisions.";
-    if (edit !== "unchanged") {
+    const history = dialog.querySelector<HTMLInputElement>("#scribe-memory-sessions");
+    if (second === "sessions") {
+      expect(history?.checked).toBe(true);
+      if (automatic !== true) {
+        expect(buttonNamed(dialog, "Copy to Knowledge").disabled).toBe(true);
+        history!.click();
+      }
+    }
+    if (edit === "restored") {
+      expect(dialog.querySelector("textarea")!.value).toBe(custom);
+      dialog.querySelector<HTMLInputElement>("#scribe-memory-daily")!.click();
+      expect(dialog.querySelector("textarea")!.value).toBe(custom);
+    }
+    if (edit === "missing") {
+      expect(dialog.querySelector("textarea")!.value).toBe("");
+      expect(buttonNamed(dialog, "Copy to Knowledge").disabled).toBe(true);
+    }
+    if (automatic === true && edit === "unchanged") {
+      expect(dialog.querySelector("textarea")!.value).not.toContain(
+        "knowledge_memory_import_progress",
+      );
+    }
+    if (edit === "edited" || edit === "reset" || edit === "missing") {
       const text = dialog.querySelector("textarea")!;
       text.value = custom;
       text.dispatchEvent(new Event("input"));
@@ -867,18 +905,31 @@ it.each([
     await vi.waitFor(() => expect(calls.at(-1)?.[0]).toBe("chat.send"));
     expect(create).not.toHaveBeenCalled();
     const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const expectedSources =
+      edit === "restored"
+        ? (["memory-md", "daily-notes", "sessions"] as const)
+        : second === "sessions" && automatic !== true
+          ? (["memory-md"] as const)
+          : sources;
     expect(calls.at(-1)![1]).toEqual({
       sessionKey: "s-mem",
       agentId: "main",
       message:
-        edit === "edited"
+        edit === "edited" || edit === "restored" || edit === "missing"
           ? custom
-          : setupPrompt(scribeSetup("memory", "once", { sources: [...sources] }, timezone)),
+          : automatic === true
+            ? automaticMemoryPrompt()
+            : setupPrompt(
+                scribeSetup("memory", "once", { sources: [...expectedSources] }, timezone),
+              ),
       toolBindings: {
         knowledge_scribe: {
           kind: "memory",
-          sources,
-          ...(automatic === true && edit !== "edited" ? { automatic: true } : {}),
+          sources: expectedSources,
+          ...(automatic === true ? { automatic: true } : {}),
+          ...(edit === "edited" || edit === "restored" || edit === "missing"
+            ? { instructionsFromInput: true }
+            : {}),
         },
       },
       idempotencyKey: expect.stringMatching(/^knowledge:scribe:memory:s-mem:[0-9a-f-]{36}$/),
@@ -1420,7 +1471,7 @@ it("confirms stopping an import queued behind a running question", async () => {
   expect(create).not.toHaveBeenCalled();
 });
 
-it("keeps Memory available after stopping a queued retry of a failed import", async () => {
+it.each([true, false])("retains cancelled input (automatic=%s)", async (automatic) => {
   const label = "Scribe · Learn from Memory";
   const session = { key: "memory", displayName: label, activeRunIds: ["question"] };
   const runId = "knowledge:scribe:memory:memory:retry";
@@ -1431,7 +1482,8 @@ it("keeps Memory available after stopping a queued retry of a failed import", as
     timestamp: 500,
     __openclaw: { knowledgeMemorySources: ["memory-md"], knowledgeMemoryAutomatic: true },
   };
-  const sources = ["memory-md", "sessions"];
+  const sources = automatic ? ["memory-md", "sessions"] : ["memory-md"];
+  const custom = "Keep only notebook decisions.\nPreserve who said them.";
   const { ui, render, calls, page } = fixture({
     sessions: { [label]: session },
     history: { memory: [prompt, report, userText("Why?")] },
@@ -1442,9 +1494,15 @@ it("keeps Memory available after stopping a queued retry of a failed import", as
         acceptedAt: 2000,
         endCause: "user-stop",
         message: {
-          ...userText("The newer request uses an edited prompt."),
+          ...userText(custom),
           idempotencyKey: `${runId}:user`,
-          __openclaw: { knowledgeMemorySources: sources },
+          __openclaw: {
+            knowledgeMemorySources: sources,
+            ...(automatic && {
+              knowledgeMemoryAutomatic: true,
+              knowledgeMemoryInstructionsFromInput: true,
+            }),
+          },
         },
       },
     ],
@@ -1466,11 +1524,23 @@ it("keeps Memory available after stopping a queued retry of a failed import", as
   expect(failed.querySelector(".scribe-status")?.textContent).toBe("Failing");
   expect(calls.filter(([method]) => method === "chat.history")).toHaveLength(6);
   buttonNamed(failed, "Start again…").click();
-  buttonNamed(page.querySelector("dialog")!, "Copy to Knowledge").click();
+  const dialog = page.querySelector("dialog")!;
+  if (automatic) {
+    expect(dialog.querySelector<HTMLInputElement>("#scribe-memory-sessions")?.checked).toBe(true);
+    expect(dialog.querySelector("textarea")!.value).toBe(custom);
+  }
+  buttonNamed(dialog, "Copy to Knowledge").click();
   await vi.waitFor(() => expect(calls.at(-1)?.[0]).toBe("chat.send"));
   expect(calls.at(-1)![1]?.toolBindings).toEqual({
-    knowledge_scribe: { kind: "memory", sources },
+    knowledge_scribe: {
+      kind: "memory",
+      sources,
+      ...(automatic && { automatic: true, instructionsFromInput: true }),
+    },
   });
+  if (automatic) {
+    expect(calls.at(-1)![1]?.message).toBe(custom);
+  }
 });
 
 it("recovers a conversation whose start never arrived or whose once turn stopped", async () => {

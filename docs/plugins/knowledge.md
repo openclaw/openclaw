@@ -78,8 +78,9 @@ dates leave the import incomplete.
 If an import fails, OpenClaw tries to restore Memory Core without overwriting
 newer settings. Original files and saved facts stay intact. Retry the switch
 to resume unfinished work. If the browser disconnects, check each agent under
-**Knowledge → Scribes**. Its editable **Learn from Memory** run can also import
-a historical `DREAMS.md` diary.
+**Knowledge → Scribes**. Its [**Learn from Memory** run](/plugins/knowledge/scribes#start-a-scribe)
+keeps your source choices and edits when resuming. You can also select a
+historical `DREAMS.md` diary.
 
 To switch without importing, select Knowledge for the memory slot in your configuration:
 

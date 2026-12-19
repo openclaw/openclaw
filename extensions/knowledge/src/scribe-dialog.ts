@@ -5,6 +5,7 @@ import { notionFields } from "./scribe-notion-fields.js";
 import { slackFields } from "./scribe-slack-fields.js";
 import { ScribeActionError } from "./scribes-actions.js";
 import {
+  automaticMemoryPrompt,
   CONVERSATIONS_SCHEDULE,
   defaultOptions,
   GRANOLA_SCHEDULE,
@@ -36,10 +37,15 @@ export type StartDialogInput = {
   detection: ScribeDetection;
   memorySources?: MemorySource[];
   memoryAutomatic?: true;
+  memoryInstructions?: string;
   canWrite: boolean;
   canAdmin: boolean;
   basePath: string;
-  start: (setup: ScribeSetup, text: string, options?: { automatic?: true }) => Promise<void>;
+  start: (
+    setup: ScribeSetup,
+    text: string,
+    options?: { automatic?: true; instructionsFromInput?: true },
+  ) => Promise<void>;
 };
 
 export function scribeTile(scribe: ScribeDefinition, size = 36) {
@@ -391,7 +397,7 @@ function reviewFields(changed: () => void) {
 }
 
 function memoryFields(
-  { detection, agentName, memorySources }: StartDialogInput,
+  { detection, agentName, memorySources, memoryAutomatic }: StartDialogInput,
   changed: () => void,
 ) {
   const sources = new Set<MemorySource>(memorySources ?? defaultOptions("memory").sources);
@@ -471,9 +477,26 @@ function memoryFields(
       sources.has("dreams"),
     ),
   );
+  if (memoryAutomatic || sources.has("sessions")) {
+    picks.append(
+      choice(
+        "checkbox",
+        "scribe-memory-sessions",
+        t("knowledge.scribeDialog.memory.history"),
+        t(
+          memoryAutomatic
+            ? "knowledge.scribeDialog.memory.historyHint"
+            : "knowledge.scribeDialog.memory.historyManualHint",
+        ),
+        false,
+        toggle("sessions"),
+        sources.has("sessions"),
+      ),
+    );
+  }
   return {
     nodes: [picks],
-    valid: () => sources.size > 0,
+    valid: () => sources.size > 0 && (memoryAutomatic === true || !sources.has("sessions")),
     options: () => ({
       sources: (["memory-md", "lancedb", "daily-notes", "dreams", "sessions"] as const).filter(
         (s) => sources.has(s),
@@ -507,14 +530,15 @@ function effectText(input: StartDialogInput, mode: ScribeMode) {
   return effect;
 }
 
-function promptField(generate: () => string, changed: () => void) {
+function promptField(generate: () => string, changed: () => void, initial?: string) {
   const details = el("details", undefined, "scribe-prompt");
   const text = el("textarea", undefined, "scribe-prompt-text");
   text.rows = 14;
   text.spellcheck = false;
   text.setAttribute("aria-label", t("knowledge.scribeDialog.prompt"));
   const note = el("small");
-  let edited = false;
+  let edited = initial !== undefined;
+  text.value = initial ?? "";
   const sync = () => {
     if (!edited) {
       text.value = generate();
@@ -590,8 +614,14 @@ export function openStartDialog(input: StartDialogInput) {
   };
   const setup = () => scribeSetup(scribe.id, mode(), options());
   const prompt = promptField(
-    () => (mode() === "once" ? setupPrompt(setup()) : runPrompt(setup())),
+    () =>
+      scribe.id === "memory" && input.memoryAutomatic
+        ? automaticMemoryPrompt()
+        : mode() === "once"
+          ? setupPrompt(setup())
+          : runPrompt(setup()),
     refresh,
+    input.memoryAutomatic ? input.memoryInstructions : undefined,
   );
   let shownMode = mode();
   const changed = () => {
@@ -658,8 +688,11 @@ export function openStartDialog(input: StartDialogInput) {
     frame.feedback.textContent = "";
     frame.feedback.className = "knowledge-dialog-feedback";
     try {
-      if (scribe.id === "memory" && input.memoryAutomatic && !prompt.edited()) {
-        await input.start(setup(), prompt.value(), { automatic: true });
+      if (scribe.id === "memory" && input.memoryAutomatic) {
+        await input.start(setup(), prompt.value(), {
+          automatic: true,
+          ...(prompt.edited() && { instructionsFromInput: true }),
+        });
       } else {
         await input.start(setup(), prompt.value());
       }

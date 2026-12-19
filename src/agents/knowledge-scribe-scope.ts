@@ -7,6 +7,7 @@ export type MemoryScribeSelection = {
   kind: "memory";
   sources: MemoryScribeSource[];
   automatic?: true;
+  instructionsFromInput?: true;
 };
 
 export function isMemoryScribeSelection(value: unknown): value is MemoryScribeSelection {
@@ -21,9 +22,17 @@ export function isMemoryScribeSelection(value: unknown): value is MemoryScribeSe
   }
   const sources = value.sources;
   return (
-    Object.keys(value).length === ("automatic" in value ? 3 : 2) &&
-    Object.keys(value).every((key) => ["kind", "sources", "automatic"].includes(key)) &&
+    Object.keys(value).length ===
+      2 + Number("automatic" in value) + Number("instructionsFromInput" in value) &&
+    Object.keys(value).every((key) =>
+      ["kind", "sources", "automatic", "instructionsFromInput"].includes(key),
+    ) &&
     (!Object.hasOwn(value, "automatic") || ("automatic" in value && value.automatic === true)) &&
+    (!Object.hasOwn(value, "instructionsFromInput") ||
+      ("instructionsFromInput" in value &&
+        value.instructionsFromInput === true &&
+        "automatic" in value &&
+        value.automatic === true)) &&
     Array.isArray(sources) &&
     sources.length > 0 &&
     sources.length <= 5 &&

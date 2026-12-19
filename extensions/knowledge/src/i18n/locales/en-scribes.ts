@@ -318,6 +318,10 @@ export default {
         "Notes in memory/ and your configured memory folders, including daily and reset notes.",
       dreams: "Dreaming diary",
       dreamsHint: "DREAMS.md. Mostly summaries of the above.",
+      history: "Chat history",
+      historyHint: "Past conversations selected for memory search.",
+      historyManualHint:
+        "To include chat history, start the full Memory import from Knowledge settings.",
     },
     effect: {
       once: "Knowledge sends the prompt to {session}, creating the session if needed. Nothing is scheduled.",
