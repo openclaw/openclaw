@@ -32,6 +32,8 @@ assert(
     "rolling-save",
     "guarded-cold",
     "guarded-warm",
+    "guarded-append-cold",
+    "guarded-append-warm",
   ].includes(values.mode),
 );
 const turns = parseStrictIntegerOption({
@@ -167,7 +169,9 @@ async function measureRolling(readEachTurn: boolean) {
   console.log(JSON.stringify({ workMs, final }));
 }
 
-async function measureGuardedRoll(cold: boolean) {
+async function measureGuardedPersistence() {
+  const cold = values.mode.endsWith("-cold");
+  const append = values.mode.startsWith("guarded-append-");
   assert.equal(process.platform, "linux", "Use Linux to count process writes");
   const { setRuntimeConfigSnapshot } = await import("../../src/config/runtime-snapshot.js");
   const { trajectoryLogPath } = await import("../../src/trajectory/runtime-log.js");
@@ -209,7 +213,7 @@ async function measureGuardedRoll(cold: boolean) {
       ...target,
       sessionTarget: target,
       maxRuntimeFileBytes: 1024 * 1024,
-      runId: turn < -1 ? "previous-" + Math.abs(turn) : "active",
+      runId: turn < -1 ? "previous-" + Math.abs(turn) : append ? "turn-" + turn : "active",
     });
     assert(recorder);
     for (const text of payloads) {
@@ -226,7 +230,11 @@ async function measureGuardedRoll(cold: boolean) {
     assert.equal(recorder.describeFlushState(), undefined);
     if (before) {
       const after = fs.statSync(file);
-      assert.notEqual(after.ino, before.ino);
+      if (append && !cold) {
+        assert.equal(after.ino, before.ino);
+      } else {
+        assert.notEqual(after.ino, before.ino);
+      }
       samples.push({
         bytes,
         fileBytes: after.size,
@@ -238,11 +246,11 @@ async function measureGuardedRoll(cold: boolean) {
   }
   const events = loadSqliteTrajectoryRuntimeEventRowsSync(target);
   const count = payloads.length;
-  assert.equal(events.length, (previous + 1) * count);
+  assert.equal(events.length, (previous + 1 + (append ? turns : 0)) * count);
   assert.equal(events.at(-1)?.seq, (previous + 1 + turns) * count - 1);
   const digest = createHash("sha256");
   for (const [i, { seq, event }] of events.entries()) {
-    assert.equal(seq, i < previous * count ? i : i + turns * count);
+    assert.equal(seq, append || i < previous * count ? i : i + turns * count);
     assert.deepEqual(event.data?.text, payloads[i % count]);
     digest.update(JSON.stringify([seq, { ...event, ts: "<time>" }]) + "\n");
   }
@@ -576,8 +584,8 @@ async function measureIndependentTurns() {
 }
 
 try {
-  if (values.mode === "guarded-cold" || values.mode === "guarded-warm") {
-    await measureGuardedRoll(values.mode === "guarded-cold");
+  if (values.mode.startsWith("guarded-")) {
+    await measureGuardedPersistence();
   } else if (values.mode === "rolling" || values.mode === "rolling-save") {
     await measureRolling(values.mode === "rolling");
   } else {
