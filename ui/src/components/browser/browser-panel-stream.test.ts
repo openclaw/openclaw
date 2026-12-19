@@ -830,6 +830,9 @@ describe("Browser panel streaming", () => {
       if (path === "/login" && method === "GET") {
         return { pendingCancellationId: "closed" };
       }
+      if (path === "/login" && method === "DELETE") {
+        throw new Error("Cancellation already pending in chat");
+      }
       return undefined;
     });
     host.sessionKey = "agent:main:chat";
@@ -839,6 +842,8 @@ describe("Browser panel streaming", () => {
       { method: "GET" },
       { method: "DELETE", body: { id: "closed" } },
     ]);
+    controller.handleGatewayEvent({ ...ended, payload: "closed" });
+    expect(controller.noticeText).toBeNull();
     expect(calls("/start")).toHaveLength(0);
     expect(calls("/control")).toHaveLength(0);
   });
