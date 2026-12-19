@@ -207,11 +207,11 @@ it("preserves native non-browser discovery and shallow extension bounds", () => 
   expect(filterFiles(files, narrow(owner, "ui/src")!).toSorted()).toEqual(withTsx(uiTs).toSorted());
 });
 
-it.each([
-  ["ui/src/**/*.e2e.test.ts", "ui/src/e2e/*.e2e.test.ts"],
-  ["ui/src/**/prefix" + cliPatterns.nonBrowserTestBasenamePattern, "ui/src/**/*.test.ts"],
-])("retains the ambiguity guard for glob-owned inventory %s", (owner, requested) => {
-  expect(() => intersect([owner], [requested])).toThrow(
-    "cannot safely intersect non-literal include path",
-  );
-});
+it.each([["ui/src/**/prefix" + cliPatterns.nonBrowserTestBasenamePattern, "ui/src/**/*.test.ts"]])(
+  "retains the ambiguity guard for glob-owned inventory %s",
+  (owner, requested) => {
+    expect(() => intersect([owner], [requested])).toThrow(
+      "cannot safely intersect non-literal include path",
+    );
+  },
+);

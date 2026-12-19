@@ -120,7 +120,7 @@ export function isPlainRepoRelativePath(value: string): boolean {
 
 function directoryTestPatternRoot(value: string): string | null {
   const normalized = value.trim().replaceAll("\\", "/").replace(/^\.\//u, "");
-  const suffix = normalized.match(/(?:^|\/)\*\*\/\*\.test\.(?:tsx?|\{ts,tsx\})$/u)?.[0];
+  const suffix = normalized.match(/(?:^|\/)\*\*\/\*(?:\.e2e)?\.test\.(?:tsx?|\{ts,tsx\})$/u)?.[0];
   if (suffix === normalized) {
     return "";
   }
@@ -190,6 +190,17 @@ function intersectDirectoryTestPattern(
 }
 
 function intersectTestExtensions(pattern: string, constraint: string): string[] {
+  // A broader directory glob must retain the E2E owner's file kind.
+  if (
+    /\.e2e\.test\.(?:tsx?|\{ts,tsx\})$/u.test(constraint) &&
+    !/\.e2e\.test\.(?:tsx?|\{ts,tsx\})$/u.test(pattern)
+  ) {
+    const narrowed = pattern.replace(/(^|\/)\*\.test\./u, "$1*.e2e.test.");
+    if (narrowed === pattern) {
+      throw new Error(`cannot safely intersect E2E include path: ${pattern}`);
+    }
+    pattern = narrowed;
+  }
   const normalized = resolveNonBrowserTestPattern(pattern) ?? pattern;
   const suffix = /\.test\.(tsx?|\{ts,tsx\})$/u;
   const extension = normalized.match(suffix)?.[1];
