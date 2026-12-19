@@ -432,6 +432,8 @@ export async function handleDirectiveOnly(
       touchedSessionFields.push("modelFallback");
     }
     if (modelSelection) {
+      delete sessionEntry.modelFallback;
+      touchedSessionFields.push("modelFallback");
       const applied = applyModelOverrideWithAuthProfileCompatibility({
         cfg: params.cfg,
         agentDir,

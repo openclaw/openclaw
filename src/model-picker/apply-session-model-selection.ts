@@ -242,6 +242,7 @@ export async function applySessionModelSelectionInternal(
   const thinkingCatalog = prepared.catalog;
   const selectedCatalogEntry = findSelectedCatalogEntry({ catalog: thinkingCatalog, ...request });
   const nextEntry = { ...startingEntry };
+  delete nextEntry.modelFallback;
   const modelChange = applyModelOverrideWithAuthProfileCompatibility({
     cfg: params.cfg,
     agentDir,
@@ -308,7 +309,7 @@ export async function applySessionModelSelectionInternal(
       allowCreate: params.allowCreate,
       reassertLiveModelSwitchPending: selectionChanged && nextEntry.liveModelSwitchPending === true,
       requireModelSelectionUnlocked: true,
-      touchedFields: SESSION_MODEL_OVERRIDE_TRANSACTION_FIELDS,
+      touchedFields: [...SESSION_MODEL_OVERRIDE_TRANSACTION_FIELDS, "modelFallback"],
       commitGuard: composeSessionSourceAssertion([
         operatorScope?.assertCurrent,
         createOperatorModelSelectionAssertion(operatorAuthority, selectedRef),
