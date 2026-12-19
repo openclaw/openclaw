@@ -776,31 +776,17 @@ describe("sending", () => {
     }
   });
 
-  it("retries once on a fresh connection after a transient network error", async () => {
-    const selected = await registerSubscription("https://push.example.com/retry");
+  it("closes idle pooled push connections instead of replaying a failed send", async () => {
+    const selected = await registerSubscription("https://push.example.com/idle");
     const send = await prepareWebPushNotificationSender(tmpDir);
-    const payload = { title: "Retry" };
     sendNotification.mockRejectedValueOnce(
       Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }),
     );
-    await expect(send({ subscriptions: [selected], payload })).resolves.toEqual([
-      { ok: true, subscriptionId: selected.subscriptionId, statusCode: 201 },
-    ]);
-    expect(sendNotification).toHaveBeenCalledTimes(2);
-  });
-
-  it("does not retry a push service HTTP rejection", async () => {
-    const selected = await registerSubscription("https://push.example.com/rejected");
-    const send = await prepareWebPushNotificationSender(tmpDir);
-    sendNotification.mockRejectedValueOnce(
-      Object.assign(new Error("Received unexpected response code"), {
-        statusCode: 400,
-        code: "ECONNRESET",
-      }),
-    );
-    const [result] = await send({ subscriptions: [selected], payload: { title: "No retry" } });
-    expect(result).toMatchObject({ ok: false, statusCode: 400 });
+    const [result] = await send({ subscriptions: [selected], payload: { title: "Idle" } });
+    expect(result).toMatchObject({ ok: false, subscriptionId: selected.subscriptionId });
     expect(sendNotification).toHaveBeenCalledOnce();
+    const options = sendNotification.mock.calls[0]?.[2] as { agent?: https.Agent } | undefined;
+    expect(options?.agent?.options).toMatchObject({ keepAlive: true, timeout: 15_000 });
   });
 
   it("sends a bounded high-urgency notification only to selected subscriptions", async () => {

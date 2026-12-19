@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import https from "node:https";
 import type { LookupFunction } from "node:net";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { expectDefined, normalizeOptionalString } from "@openclaw/normalization-core";
 import {
   extractErrorCode,
@@ -105,28 +104,18 @@ const lookupWebPushEndpoint: LookupFunction = (hostname, options, callback) => {
   );
 };
 
-const webPushEndpointAgent = new https.Agent({ keepAlive: true, lookup: lookupWebPushEndpoint });
+// Push services and NAT gateways can drop an idle keep-alive connection without the client seeing
+// it; the next POST on that pooled socket then fails with ECONNRESET. Replaying the POST is unsafe
+// (the service may already have accepted it), so pooled sockets are closed before they can go
+// stale: the agent timeout destroys a free socket that sat idle this long, and in-flight requests
+// keep their own timeout handling.
+const WEB_PUSH_IDLE_SOCKET_TIMEOUT_MS = 15_000;
 
-// Push services close idle keep-alive sockets, and short network drops happen; a send that never
-// got an HTTP response is retried once on a fresh connection.
-const WEB_PUSH_TRANSIENT_ERROR_CODES = new Set([
-  "ECONNRESET",
-  "ECONNABORTED",
-  "EPIPE",
-  "ETIMEDOUT",
-  "ENETUNREACH",
-  "EHOSTUNREACH",
-  "EAI_AGAIN",
-]);
-const WEB_PUSH_RETRY_DELAY_MS = 1_500;
-
-function isTransientWebPushError(error: unknown): boolean {
-  if (isRecord(error) && typeof error.statusCode === "number") {
-    return false;
-  }
-  const code = extractErrorCode(error);
-  return code !== undefined && WEB_PUSH_TRANSIENT_ERROR_CODES.has(code);
-}
+const webPushEndpointAgent = new https.Agent({
+  keepAlive: true,
+  timeout: WEB_PUSH_IDLE_SOCKET_TIMEOUT_MS,
+  lookup: lookupWebPushEndpoint,
+});
 
 function assertLegacyWebPushMigrationComplete(baseDir?: string): void {
   const stateDir = baseDir ?? resolveStateDir();
@@ -293,23 +282,10 @@ export async function prepareWebPushNotificationSender(
           const agent = shouldUseEnvHttpProxyForUrl(subscription.endpoint)
             ? undefined
             : webPushEndpointAgent;
-          const send = () =>
-            webPush.sendNotification(pushSubscription, encodedPayload, {
-              ...deliveryOptions,
-              headers,
-              ...(agent ? { agent } : {}),
-            });
-          const result = await send().catch(async (error: unknown) => {
-            if (!isTransientWebPushError(error)) {
-              throw error;
-            }
-            log.debug("Web Push delivery retrying after a transient network error", {
-              subscriptionId: subscription.subscriptionId,
-              endpointHost: new URL(subscription.endpoint).host,
-              errorCode: extractErrorCode(error),
-            });
-            await delay(WEB_PUSH_RETRY_DELAY_MS);
-            return await send();
+          const result = await webPush.sendNotification(pushSubscription, encodedPayload, {
+            ...deliveryOptions,
+            headers,
+            ...(agent ? { agent } : {}),
           });
           return {
             ok: true,
