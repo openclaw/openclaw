@@ -649,7 +649,10 @@ export function createOpenClawIdService(params: {
       if (!enabled() || !params.v2) {
         return undefined;
       }
-      if (!authority?.current()?.client_trust) {
+      if (!authority) {
+        return null;
+      }
+      if (!authority.current()?.client_trust) {
         return undefined;
       }
       if (!current?.isCurrent()) {
