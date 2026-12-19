@@ -287,50 +287,61 @@ it.each([
   },
 );
 
-it("accepts a Gemini recording on the AI Studio Interactions route and replays its audio", async () => {
-  await withOpenClawTestState({ label: "gemini-recording" }, async (state) => {
-    const params = attachmentParams("gemini-recording", "clip.wav", wav);
-    assert(params.attachments[0]);
-    Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
-    const cfg = enabledConfig(state, { mode: "off" });
-    const model = {
-      provider: "google",
-      id: "gemini-2.5-flash",
-      name: "Gemini",
-      api: "google-generative-ai" as const,
-      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
-      input: ["text" as const, "image" as const],
-    };
-    const { result, respond } = await prepareAttachmentFixture({
-      params,
-      session: { cfg, resolvedSessionModel: { provider: model.provider, model: model.id } },
-      abortCleanup: () => {},
-      context: {
-        logGateway: createSubsystemLogger("test/native-audio"),
-        loadGatewayModelCatalog: async () => [model],
-      },
+it.each(["gemini-2.5-flash", "gemini-3.5-flash-lite"])(
+  "accepts a recording for a possible Interactions route on %s and replays it only on that transport",
+  async (id) => {
+    await withOpenClawTestState({ label: "gemini-recording" }, async (state) => {
+      const params = attachmentParams("gemini-recording", "clip.wav", wav);
+      assert(params.attachments[0]);
+      Object.assign(params.attachments[0], { type: "native-audio", mimeType: "audio/wav" });
+      const cfg = enabledConfig(state, { mode: "off" });
+      const model = {
+        provider: "google",
+        id,
+        name: "Gemini",
+        api: "google-generative-ai" as const,
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+        input: ["text" as const, "image" as const],
+      };
+      if (id === "gemini-3.5-flash-lite") {
+        cfg.models = {
+          providers: { google: { api: model.api, baseUrl: model.baseUrl, models: [] } },
+        };
+      }
+      const { result, respond } = await prepareAttachmentFixture({
+        params,
+        session: { cfg, resolvedSessionModel: { provider: model.provider, model: model.id } },
+        abortCleanup: () => {},
+        context: {
+          logGateway: createSubsystemLogger("test/native-audio"),
+          loadGatewayModelCatalog: async () => [model],
+        },
+      });
+      expect(respond).not.toHaveBeenCalled();
+      assert(result.ok);
+      const input = resolveAttemptProviderInput({ ...model, api: "google-interactions" }, cfg);
+      const replay = await materializeProviderContext({
+        workspaceDir: state.workspaceDir,
+        supportsNativeAudio: input?.includes("audio"),
+        context: {
+          messages: [
+            buildPersistedUserTurnMessage({
+              text: "listen",
+              media: result.value.mediaPathOffloads,
+            }),
+            { role: "user", content: "again", timestamp: 2 },
+          ],
+        },
+      });
+      expect(replay.messages[0]?.content).toContainEqual({
+        type: "audio",
+        data: wav.toString("base64"),
+        mimeType: "audio/wav",
+      });
+      expect(resolveAttemptProviderInput(model, cfg)).toBeUndefined();
     });
-    expect(respond).not.toHaveBeenCalled();
-    assert(result.ok);
-    const input = resolveAttemptProviderInput({ ...model, api: "google-interactions" }, cfg);
-    const replay = await materializeProviderContext({
-      workspaceDir: state.workspaceDir,
-      supportsNativeAudio: input?.includes("audio"),
-      context: {
-        messages: [
-          buildPersistedUserTurnMessage({ text: "listen", media: result.value.mediaPathOffloads }),
-          { role: "user", content: "again", timestamp: 2 },
-        ],
-      },
-    });
-    expect(replay.messages[0]?.content).toContainEqual({
-      type: "audio",
-      data: wav.toString("base64"),
-      mimeType: "audio/wav",
-    });
-    expect(resolveAttemptProviderInput(model, cfg)).toBeUndefined();
-  });
-});
+  },
+);
 
 it.each([true, false])(
   "uses the discovered Responses endpoint when refreshed audio support is %s",

@@ -4,7 +4,10 @@ import {
   resolveMergedModelProviderConfig,
 } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { createProviderModelCatalogIdNormalizer } from "../plugins/provider-model-routes.js";
+import {
+  createProviderModelCatalogIdNormalizer,
+  resolveProviderModelRoutes,
+} from "../plugins/provider-model-routes.js";
 import { resolveDirectBundledProviderPolicySurface } from "../plugins/provider-policy-surface.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
@@ -43,27 +46,42 @@ export function configuredModelSupportsNativeVideo(params: ConfiguredModelRef): 
   );
 }
 
+type RecordingRoute = { api?: string; baseUrl?: string };
+
 export function supportsRecordingInput(
-  model: Pick<ModelCatalogEntry, "provider" | "id" | "baseUrl"> & {
-    api?: string;
-    input?: readonly string[];
-  },
-  cfg?: OpenClawConfig,
+  model: RecordingRoute & { provider: string; id: string; input?: readonly string[] },
+  route: RecordingRoute = model,
 ): boolean {
-  if (model.api === "openai-responses") {
+  if (route.api === "openai-responses") {
     return model.input?.includes("audio") === true;
   }
-  if (model.api !== "google-interactions" && model.api !== "google-generative-ai") {
-    return false;
-  }
   return (
+    route.api === "google-interactions" &&
     resolveDirectBundledProviderPolicySurface(model.provider)?.supportsNativeAudioInput?.({
       provider: model.provider,
       modelId: model.id,
-      api: model.api,
-      baseUrl: model.baseUrl,
-      providerConfig: resolveMergedModelProviderConfig(cfg, model.provider),
+      api: route.api,
+      baseUrl: route.baseUrl,
     }) === true
+  );
+}
+
+export function canPrepareRecording(model: ModelCatalogEntry, cfg: OpenClawConfig): boolean {
+  if (model.api !== "google-generative-ai" && model.api !== "google-interactions") {
+    return supportsRecordingInput(model);
+  }
+  const resolution = resolveProviderModelRoutes({
+    provider: model.provider,
+    modelId: model.id,
+    api: model.api,
+    baseUrl: model.baseUrl,
+    config: cfg,
+  });
+  return (
+    resolution?.kind === "routes" &&
+    resolution.routes.some((route) =>
+      supportsRecordingInput(model, { api: route.api, baseUrl: model.baseUrl ?? route.baseUrl }),
+    )
   );
 }
 

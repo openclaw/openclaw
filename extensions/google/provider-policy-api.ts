@@ -5,7 +5,7 @@ import type {
   ProviderResolveModelRoutesContext,
 } from "openclaw/plugin-sdk/provider-model-types";
 import { GOOGLE_PLAN_MODEL_IDS } from "./plan-models.js";
-import { isGoogleGeminiTextModelId, resolveGoogleModelApi } from "./provider-models.js";
+import { isGoogleGeminiTextModelId } from "./provider-models.js";
 import { normalizeGoogleProviderConfig } from "./provider-policy.js";
 import {
   DEFAULT_GOOGLE_API_BASE_URL,
@@ -20,14 +20,17 @@ export function normalizeConfig(params: { provider: string; providerConfig: Mode
   return normalizeGoogleProviderConfig(params.provider, params.providerConfig);
 }
 
-export function supportsNativeAudioInput(
-  ctx: Parameters<typeof resolveGoogleModelApi>[0],
-): boolean {
+export function supportsNativeAudioInput(ctx: {
+  provider: string;
+  modelId: string;
+  api: string;
+  baseUrl?: string;
+}): boolean {
   return (
     ctx.provider === "google" &&
     isOfficialGoogleAiStudioBaseUrl(ctx.baseUrl) &&
-    isGoogleGeminiTextModelId(ctx.modelId) &&
-    resolveGoogleModelApi(ctx) === "google-interactions"
+    ctx.api === "google-interactions" &&
+    isGoogleGeminiTextModelId(ctx.modelId)
   );
 }
 

@@ -314,6 +314,60 @@ async function exercisePhoneRecording(
 
 suite.define(() => {
   it.each([
+    { saved: "plain", allowed: "voice", label: "Voice", action: "Record audio" },
+    { saved: "voice", allowed: "plain", label: "Text only", action: "Dictation" },
+  ])(
+    "follows the restricted picker default when $saved is removed",
+    ({ saved, allowed, label, action }) =>
+      suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+        const { gateway } = await openDictation(page, {
+          ...recordingScenario,
+          sessions: recordingScenario.sessions.map((row) => ({
+            ...row,
+            model: saved,
+            modelOverrideSource: "user",
+          })),
+        });
+        const picker = page.locator('[data-chat-model-select="true"]');
+        const mic = page.locator(".chat-send-btn--voice");
+        await expect
+          .poll(() => picker.textContent())
+          .toContain(saved === "voice" ? "Voice" : "Text only");
+        await expect
+          .poll(() => mic.getAttribute("aria-label"))
+          .toBe(saved === "voice" ? "Record audio" : "Dictation");
+        await gateway.setMethodResponse("models.list", {
+          models: recordingScenario.models.filter((model) => model.id === allowed),
+          modelSelectionPolicy: { restricted: true, defaultModel: `demo/${allowed}` },
+        });
+        await gateway.emitGatewayEvent("chat.metadata.changed", {});
+        await expect.poll(() => picker.textContent()).toContain(label);
+        await expect.poll(() => mic.getAttribute("aria-label")).toBe(action);
+        expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
+      }),
+  );
+  it("offers recording when only the selected alternate runtime accepts audio", () =>
+    suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+      const agentRuntime = { id: "agentsapi", source: "session" } as const;
+      await openDictation(page, {
+        ...recordingScenario,
+        sessions: recordingScenario.sessions.map((row) => ({ ...row, agentRuntime })),
+        models: [
+          runtimeModel("voice", "demo", "Voice", [], {
+            input: ["text"],
+            runtimeChoices: [
+              {
+                agentRuntime: { id: agentRuntime.id, source: "model" },
+                available: true,
+                input: ["text", "audio"],
+              },
+            ],
+          }),
+        ],
+      });
+      await button(page, "Record audio", true).waitFor();
+    }));
+  it.each([
     { id: "alternate runtime", agentRuntime: { id: "agentsapi", source: "session" } },
     { id: "remote execution", placement: createActiveSessionPlacement() },
     { id: "worker inference", placement: createActiveSessionPlacement({ inference: "worker" }) },

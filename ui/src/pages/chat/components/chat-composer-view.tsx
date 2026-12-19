@@ -7,14 +7,12 @@ import { isCloudWorkerPlacementState } from "../../../components/session-row-bad
 import { IconButton } from "../../../components/solid/icon-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { McpAppContextStrip } from "../../../components/solid/mcp-app-context-strip.tsx";
-import { resolveChatModelSelectValues } from "../../../lib/chat/model-select-state.ts";
 import {
   composerInputHasFocus,
   preserveComposerActionTarget,
 } from "../../../lib/composer-input.ts";
 import { isGatewayMethodAdvertised } from "../../../lib/gateway-methods.ts";
 import type { createMcpAppCatalog } from "../../../lib/mcp-app-catalog.ts";
-import { resolveModelRuntimeEntry } from "../../../lib/model-runtime-choice.ts";
 import { handleNavigationClick } from "../../../lib/navigation-click.ts";
 import { projectGateway } from "../../../lib/reactive/application.ts";
 import "../../../styles/chat/composer-surface.css";
@@ -56,7 +54,7 @@ import { renderComposerTextarea, type ComposerTextareaProps } from "./chat-compo
 import type { ChatComposerProps, ChatComposerState } from "./chat-composer-types.ts";
 import { ComposerWidthEdge, prepareComposerWidthEdge } from "./chat-composer-width-ref.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
-import { prepareChatModelCatalog } from "./chat-model-catalog-presentation.ts";
+import { createChatModelSelection } from "./chat-model-controls.tsx";
 import { ChatPermissionPicker } from "./chat-permission-picker.tsx";
 import { ChatVoiceStatus, ComposerDictationStatus } from "./chat-voice-activity.tsx";
 
@@ -122,8 +120,15 @@ export function renderChatComposerView(
     },
   );
 
-  const modelCatalog = createMemo(() => props.composerControls?.model.modelCatalog);
-  const models = createMemo(() => prepareChatModelCatalog(modelCatalog() ?? []), { lazy: true });
+  const hasLiveModel = createMemo(() => {
+    const model = props.composerControls?.model;
+    return model && !model.snapshot;
+  });
+  const modelSelection = createMemo(
+    () =>
+      hasLiveModel() ? createChatModelSelection(() => props.composerControls!.model) : undefined,
+    { lazy: true },
+  );
   const supportsAudioInput = () => {
     const model = props.composerControls?.model;
     const catalogState = model?.modelCatalogState;
@@ -141,22 +146,7 @@ export function renderChatComposerView(
     ) {
       return false;
     }
-    const { currentOverride, defaultModel } = resolveChatModelSelectValues({
-      activeSession: session,
-      agentDefaultModel: model.agentDefaultModel,
-      chatModelCatalog: model.modelCatalog,
-      modelOverrides: model.modelOverrides ?? {},
-      sessionKey: model.sessionKey,
-      sessionsResult: model.sessionsResult,
-      modelSelectionPolicy: catalogState.modelSelectionPolicy,
-    });
-    const entry = models().entry(currentOverride || defaultModel);
-    const runtime =
-      model.selectedAgentRuntime ??
-      session?.agentRuntime?.id ??
-      entry?.agentRuntime?.id ??
-      model.sessionsResult?.defaults.agentRuntime?.id;
-    const choice = resolveModelRuntimeEntry(entry, runtime);
+    const choice = modelSelection()?.().runtimeEntry;
     return choice?.available !== false && choice?.input?.includes("audio");
   };
   const mobileMicrophoneOptions = createMemo(() =>
@@ -780,7 +770,7 @@ export function renderChatComposerView(
                       <>
                         <div class="agent-chat__composer-controls">
                           <ComposerContent>
-                            <Controls model={controls().model} />
+                            <Controls model={controls().model} readSelection={modelSelection()} />
                           </ComposerContent>
                         </div>
                       </>

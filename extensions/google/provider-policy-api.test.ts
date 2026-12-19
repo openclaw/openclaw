@@ -44,14 +44,7 @@ describe("google provider policy public artifact", () => {
       { provider: "google-vertex" },
       { modelId: "gemma-4-26b-a4b-it" },
       { modelId: "gemini-2.5-flash-image" },
-      {
-        api: "google-generative-ai",
-        providerConfig: {
-          api: "google-generative-ai" as const,
-          baseUrl: gemini.baseUrl,
-          models: [],
-        },
-      },
+      { api: "google-generative-ai" },
       { baseUrl: "https://proxy.example.test/v1beta" },
     ]) {
       expect(supportsNativeAudioInput({ ...gemini, ...override })).toBe(false);

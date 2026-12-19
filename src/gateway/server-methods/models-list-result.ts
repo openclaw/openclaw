@@ -465,7 +465,7 @@ export async function prepareModelsListResult({
             ...buildPublicModelProjection(publicEntry, {
               includeDetails,
               runtime: agentRuntime.id,
-              cfg,
+              route: evaluation.selectedRoute,
             }),
             ...(providerName ? { providerName } : {}),
             ...(manualSelectionAllowed

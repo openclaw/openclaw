@@ -394,25 +394,40 @@ it.each([false, true])("projects cooldown only when unavailable (%s)", async (av
   expect(evaluateEntry).toHaveBeenCalledTimes(hostEvaluations);
 });
 
-it.each(["google-interactions", "google-generative-ai"] as const)(
-  "projects the microphone capability for a configured %s Gemini route",
-  async (api) => {
+it.each([
+  { id: "gemini-2.5-flash", api: undefined, plan: false, recording: true },
+  { id: "gemini-2.5-flash", api: "google-interactions", plan: false, recording: true },
+  { id: "gemini-2.5-flash", api: "google-generative-ai", plan: false, recording: false },
+  { id: "gemini-3.5-flash-lite", api: "google-generative-ai", plan: true, recording: true },
+  { id: "gemini-3.5-flash-lite", api: "google-generative-ai", plan: false, recording: false },
+] as const)(
+  "uses the selected Gemini route for $id with $api (plan: $plan)",
+  async ({ id, api, plan, recording }) => {
     const provider = "google";
-    const id = "gemini-2.5-flash";
     const baseUrl = "https://generativelanguage.googleapis.com/v1beta";
     const context = createModelsListTestContext({
       cfg: { models: { providers: { google: { api, baseUrl, models: [] } } } },
-      catalog: [{ provider, id, name: "Gemini", api, baseUrl, input: ["text", "image", "video"] }],
+      catalog: [
+        {
+          provider,
+          id,
+          name: "Gemini",
+          api: api ?? "google-generative-ai",
+          baseUrl,
+          input: ["text", "image", "video"],
+        },
+      ],
       catalogComplete: true,
       preparedAuthStore: modelAuthStore({
-        "google:default": { type: "api_key", provider, key: "fixture" },
+        "google:key": { type: "api_key", provider, key: "fixture" },
+        ...(plan ? { "google:plan": { ...oauth("google"), provider } } : {}),
       }),
     });
     const response = await requestModelsList(context, { agentId: "main", provider });
     const result = response.mock.calls[0]?.[1];
-    expect(result).toMatchObject({ models: [{ provider, id }] });
+    expect(result).toMatchObject({ models: [{ provider, id, available: true }] });
     const acceptsAudio = { models: [{ input: expect.arrayContaining(["audio"]) }] };
-    if (api === "google-interactions") {
+    if (recording) {
       expect(result).toMatchObject(acceptsAudio);
     } else {
       expect(result).not.toMatchObject(acceptsAudio);

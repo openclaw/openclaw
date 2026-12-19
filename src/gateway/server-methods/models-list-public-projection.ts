@@ -110,12 +110,16 @@ export function projectModelServiceTiers(
 
 export function buildPublicModelProjection(
   entry: ModelCatalogEntry,
-  options: { includeDetails?: boolean; runtime: string; cfg: OpenClawConfig },
+  options: {
+    includeDetails?: boolean;
+    runtime: string;
+    route?: ModelAuthAvailabilityEvaluation["selectedRoute"];
+  },
 ): ModelChoice {
   const contextWindow = resolvePositiveSafeInteger(entry.contextWindow);
   const contextTokens = resolvePositiveSafeInteger(entry.contextTokens);
   const family = normalizeModelFamily(entry.family);
-  const recording = options.runtime === "openclaw" && supportsRecordingInput(entry, options.cfg);
+  const recording = options.runtime === "openclaw" && supportsRecordingInput(entry, options.route);
   const input =
     recording && !entry.input?.includes("audio")
       ? [...(entry.input ?? ["text"]), "audio" as const]
