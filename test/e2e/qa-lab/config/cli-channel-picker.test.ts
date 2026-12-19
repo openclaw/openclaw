@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { readSecretStoreValue } from "../../../../src/secrets/store/secret-store.js";
 import { cliChannelPickerTestApi } from "./cli-channel-picker.js";
+
+vi.mock("../../../../src/secrets/store/secret-store.js", () => ({ readSecretStoreValue: vi.fn() }));
 
 function validPickerConfig() {
   return {
@@ -7,7 +10,7 @@ function validPickerConfig() {
     channels: {
       telegram: {
         enabled: true,
-        botToken: cliChannelPickerTestApi.testBotToken,
+        botToken: { source: "store", provider: "default", id: "PICKER_TOKEN" },
         groups: { "*": { requireMention: true } },
       },
     },
@@ -16,8 +19,20 @@ function validPickerConfig() {
 }
 
 describe("CLI channel picker producer", () => {
-  it("accepts only the expected isolated Telegram configuration", () => {
-    expect(cliChannelPickerTestApi.assertPickerConfig(validPickerConfig())).toMatchObject({
+  it("accepts only the expected isolated Telegram configuration", async () => {
+    const stateDir = "isolated-picker-state";
+    const check = (config: unknown) => cliChannelPickerTestApi.assertPickerConfig(config, stateDir);
+    const config = validPickerConfig();
+    const read = vi.mocked(readSecretStoreValue);
+    read.mockResolvedValueOnce({
+      ok: false,
+      error: { code: "SECRET_STORE_NOT_FOUND", message: "missing" },
+    });
+    await expect(check(config)).rejects.toThrow("entered Telegram bot token");
+    read.mockResolvedValueOnce({ ok: true, value: "wrong" });
+    await expect(check(config)).rejects.toThrow("entered Telegram bot token");
+    read.mockResolvedValueOnce({ ok: true, value: cliChannelPickerTestApi.testBotToken });
+    await expect(check(config)).resolves.toMatchObject({
       channelEnabled: true,
       defaultGroupRequiresMention: true,
       pluginEnabled: true,
@@ -26,12 +41,22 @@ describe("CLI channel picker producer", () => {
       wizardMode: "local",
     });
 
-    expect(() =>
-      cliChannelPickerTestApi.assertPickerConfig({
-        ...validPickerConfig(),
-        channels: { telegram: { enabled: true, botToken: "wrong" } },
+    expect(read).toHaveBeenCalledWith({
+      scope: { kind: "team" },
+      name: "PICKER_TOKEN",
+      database: { env: { OPENCLAW_STATE_DIR: stateDir } },
+    });
+    await expect(
+      check({
+        ...config,
+        channels: {
+          telegram: { ...config.channels.telegram, botToken: cliChannelPickerTestApi.testBotToken },
+        },
       }),
-    ).toThrow("entered Telegram bot token");
+    ).rejects.toThrow("protect");
+    await expect(
+      check({ ...config, leaked: cliChannelPickerTestApi.testBotToken }),
+    ).rejects.toThrow("protect");
   });
 
   it("removes the synthetic token and ANSI control sequences from evidence", () => {
