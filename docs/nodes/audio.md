@@ -285,6 +285,8 @@ provider-wide rather than scoped to the audio model entry.
 - OpenAI auto-detect default is `gpt-transcribe`; set `model: "gpt-4o-mini-transcribe"` for a cheaper/faster option.
 - Transcript is available to templates as `{{Transcript}}`.
 - `tools.media.audio.echoTranscript` is off by default; `echoFormat` accepts a `{transcript}` placeholder.
+- Telegram groups and DMs can override echo delivery with `channels.telegram.groups.<chatId>.echoTranscript` or `channels.telegram.direct.<chatId>.echoTranscript`; topic `echoTranscript` overrides its parent chat. `false` suppresses only the echo: transcription remains available to the agent. Global `tools.media.audio.echoTranscript: false` disables echo everywhere.
+- Telegram uses the exact group or DM entry when present. The `"*"` entry only applies when the chat has no entry of its own. With global echo enabled, adding a chat just for `requireMention` can turn echo back on. Set `echoTranscript: false` on that chat too if you want it to stay quiet.
 - Telegram suppresses duplicate echoes for the same source message for 24 hours.
 - For deliverable channels (Telegram, Discord, WhatsApp, …) the echo is sent as an outbound message before agent processing. In WebChat/Control UI and the mobile apps, the formatted transcript is saved as part of the user's own turn, so it stays visible in `chat.history` after reload. An empty `echoFormat` or one without `{transcript}` adds no transcript text.
 - CLI stdout is capped at 5MB; keep CLI output concise.

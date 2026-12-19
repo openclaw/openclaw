@@ -94,6 +94,8 @@ export type TelegramTopicConfig = Omit<CommonChannelGroupConfig, "tools" | "tool
   ingest?: boolean;
   groupPolicy?: GroupPolicy;
   disableAudioPreflight?: boolean;
+  /** Override transcript echo for this group or topic; transcription remains enabled. */
+  echoTranscript?: boolean;
   agentId?: string;
   errorPolicy?: "always" | "once" | "silent";
 };
@@ -111,6 +113,8 @@ export type AutoTopicLabelConfig =
     };
 
 export type TelegramDirectConfig = Omit<CommonChannelGroupConfig, "requireMention"> & {
+  /** Override transcript echo for this DM; transcription remains enabled. */
+  echoTranscript?: boolean;
   dmPolicy?: DmPolicy;
   topics?: Record<string, Omit<TelegramTopicConfig, "requireMentionInBotThreads">>;
   requireTopic?: boolean;

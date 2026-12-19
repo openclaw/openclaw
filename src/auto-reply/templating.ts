@@ -271,6 +271,8 @@ export type MsgContext = Partial<CanonicalInboundText> & {
   BotUsername?: string;
   WasMentioned?: boolean;
   GroupRequireMention?: boolean;
+  /** Channel-resolved per-turn restriction on audio transcript echo. */
+  AudioTranscriptEchoEnabled?: boolean;
   ExplicitlyMentionedBot?: boolean;
   MentionedUserIds?: string[];
   MentionedSubteamIds?: string[];

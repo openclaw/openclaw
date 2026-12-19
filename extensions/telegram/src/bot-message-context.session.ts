@@ -622,6 +622,7 @@ export async function buildTelegramInboundContextPayload(
     extra: {
       CommandInterpretationSuppressed: commandInterpretationSuppressed || undefined,
       GroupThread: groupThread,
+      AudioTranscriptEchoEnabled: params.bodyResult.audioTranscriptEchoEnabled,
       BotUsername: primaryCtx.me?.username ?? undefined,
       AmbientTranscriptWatermarkKey: ambientTranscriptWatermarkKey,
       AmbientTranscriptBody: options?.ambientTranscriptBody,
