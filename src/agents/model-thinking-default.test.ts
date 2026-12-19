@@ -141,6 +141,43 @@ describe("resolveThinkingDefault", () => {
   });
 });
 
+describe.each(["gemini-4-neon", "gemini-4-hydrogen"])("%s thinking default", (modelId) => {
+  const provider = "google";
+  const agentRuntime = "openclaw";
+  const model = { provider, id: modelId, name: modelId, reasoning: true };
+  const preparedModelProfile = prepareCandidateModelProfile({
+    provider,
+    modelId,
+    wireModelId: modelId,
+    runtime: agentRuntime,
+  });
+  const session = { provider, model: modelId, agentRuntime, catalog: [model], cfg: {} };
+  const run = { provider, modelId, agentRuntime, model };
+
+  it("selects high in a new session and a standalone run", () => {
+    expect.soft(resolveThinkingSelection(session).level).toBe("high");
+    expect.soft(resolveThinkingSelection({ ...session, preparedModelProfile })).toMatchObject({
+      level: "high",
+      requestedProfileDefault: true,
+    });
+    expect.soft(resolveInitialThinkLevel(run)).toBe("high");
+    expect.soft(resolveInitialThinkLevel({ ...run, preparedModelProfile })).toBe("high");
+  });
+
+  it("respects a per-model preference with no session override", () => {
+    const cfg = config({ models: modelThinking(`google/${modelId}`, "low") });
+    expect(resolveThinkingSelection({ ...session, preparedModelProfile, cfg }).level).toBe("low");
+    expect(resolveInitialThinkLevel({ ...run, preparedModelProfile, config: cfg })).toBe("low");
+  });
+
+  it.each(["low", "medium", "adaptive"] as const)("honors explicit %s", (level) => {
+    expect(resolveThinkingSelection({ ...session, preparedModelProfile, level }).level).toBe(level);
+    expect(resolveInitialThinkLevel({ ...run, preparedModelProfile, requested: level })).toBe(
+      level,
+    );
+  });
+});
+
 describe("Gemini 3.5 Flash profile default", () => {
   const modelId = "gemini-3.5-flash";
   const studio = "https://generativelanguage.googleapis.com/v1beta";

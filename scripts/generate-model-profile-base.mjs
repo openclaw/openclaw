@@ -89,6 +89,16 @@ const profileSources = /** @type {const} */ ([
     { provider: "google", canonicalModelId: "gemini-4-argon", defaultThinkingLevels: ["medium"] },
   ],
   [
+    "GOOGLE_GEMINI_4_HIGH",
+    "extensions/google/model-profiles/gemini-4-high.yml",
+    {
+      provider: "google",
+      canonicalModelId: ["gemini-4-neon", "gemini-4-hydrogen"],
+      defaultThinkingLevels: ["high"],
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
     "GOOGLE_BATCH_TRANSCRIPTION",
     "extensions/google/model-profiles/batch-transcription.yml",
     {
