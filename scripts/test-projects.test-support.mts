@@ -137,7 +137,6 @@ import { resolveVitestCacheRoot, resolveVitestCacheSlotPath } from "./lib/vitest
 import {
   appendVitestFileFilters,
   collectVitestFileFilters,
-  getVitestSubcommandIndex,
   replaceVitestFileFilters,
   resolveBooleanModeFlag,
   resolveTestProjectsCliBoundary,
@@ -4418,7 +4417,7 @@ export function createVitestPreflightPnpmArgs(config: string) {
 }
 
 export function parseTestProjectsArgs(argv: string[], cwd = process.cwd()) {
-  const { args, nativeSeparator } = resolveTestProjectsCliBoundary(argv);
+  const { args, nativeSeparator, commandIndex } = resolveTestProjectsCliBoundary(argv);
   const forwardedArgs: string[] = [];
   const nonTargetArgs: string[] = [];
   const targetArgs: string[] = [];
@@ -4426,8 +4425,7 @@ export function parseTestProjectsArgs(argv: string[], cwd = process.cwd()) {
   let nativeTail: string[] = [];
   let watchMode = false;
   let passthrough = false;
-  let commandIndex = getVitestSubcommandIndex(args);
-  let nativeCommand = commandIndex < 0 ? undefined : args[commandIndex];
+  const nativeCommand = commandIndex < 0 ? undefined : args[commandIndex];
 
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!;
@@ -4447,15 +4445,6 @@ export function parseTestProjectsArgs(argv: string[], cwd = process.cwd()) {
         forwardedArgs.push(...nativeTail);
         nonTargetArgs.push(...nativeTail);
         break;
-      }
-      const forwardedCommandIndex = getVitestSubcommandIndex(args.slice(index + 1));
-      if (
-        !nativeCommand &&
-        forwardedCommandIndex >= 0 &&
-        args[index + 1 + forwardedCommandIndex] === "list"
-      ) {
-        nativeCommand = "list";
-        commandIndex = index + 1 + forwardedCommandIndex;
       }
       passthrough = targetArgs.length > 0 || nativeCommand === "list";
       continue;

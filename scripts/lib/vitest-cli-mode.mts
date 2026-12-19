@@ -255,10 +255,17 @@ export function getVitestSubcommand(argv: string[]): string | undefined {
 
 export function resolveTestProjectsCliBoundary(argv: string[]) {
   const args = argv[0] === "--" ? argv.slice(1) : argv;
+  let commandIndex = getVitestSubcommandIndex(args);
   const first = args.indexOf("--");
   const nativeSeparator =
-    first < 0 || getVitestSubcommand(args) === "list" ? first : args.indexOf("--", first + 1);
-  return { args, nativeSeparator };
+    first < 0 || args[commandIndex] === "list" ? first : args.indexOf("--", first + 1);
+  if (commandIndex < 0 && first >= 0 && first !== nativeSeparator) {
+    const forwardedIndex = getVitestSubcommandIndex(args.slice(first + 1));
+    if (forwardedIndex >= 0 && args[first + 1 + forwardedIndex] === "list") {
+      commandIndex = first + 1 + forwardedIndex;
+    }
+  }
+  return { args, nativeSeparator, commandIndex };
 }
 
 export function withoutVitestRunSubcommand(args: string[], command?: string): string[] {

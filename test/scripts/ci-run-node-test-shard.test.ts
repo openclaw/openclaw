@@ -312,17 +312,23 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       expect(runChild).not.toHaveBeenCalled();
     },
   );
-  it("rejects discovery supplied through shard selectors before CI preparation", async () => {
-    const prepare = vi
-      .spyOn(buildPrerequisites, "prepareE2eVitestRuntime")
-      .mockRejectedValue(new Error("unexpected build"));
-    const runChild = vi.fn().mockResolvedValue(0);
-    await expect(
-      runPlans([group("inventory", ["list", gatewayMethodsConfig])], { runChild }),
-    ).rejects.toThrow("Use pnpm test <config> -- list");
-    expect(prepare).not.toHaveBeenCalled();
-    expect(runChild).not.toHaveBeenCalled();
-  });
+  it.each([
+    { selectors: ["list", gatewayMethodsConfig] },
+    { selectors: [gatewayMethodsConfig, "--", "list", "--filesOnly"] },
+  ])(
+    "rejects discovery supplied through shard selectors before CI preparation: %j",
+    async ({ selectors }) => {
+      const prepare = vi
+        .spyOn(buildPrerequisites, "prepareE2eVitestRuntime")
+        .mockRejectedValue(new Error("unexpected build"));
+      const runChild = vi.fn().mockResolvedValue(0);
+      await expect(runPlans([group("inventory", selectors)], { runChild })).rejects.toThrow(
+        "Use pnpm test <config> -- list",
+      );
+      expect(prepare).not.toHaveBeenCalled();
+      expect(runChild).not.toHaveBeenCalled();
+    },
+  );
 
   it("keeps explicit run list selectors as execution", async () => {
     const { code, calls } = await recordPlans([group("literal-list", ["run", "list"])]);

@@ -333,14 +333,19 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
     },
   );
 
-  reportTest.for(["unmatched-filter", "models.set"])(
-    "intersects a changed listing with its native filter: %s",
-    async (filter, { expect, reports }) => {
-      const result = await reports.run("changed-selection", {
+  reportTest.for([
+    { mode: "changed-selection", filter: undefined },
+    { mode: "changed-selection", filter: "unmatched-filter" },
+    { mode: "changed-selection", filter: "models.set" },
+    { mode: "changed-package", filter: undefined },
+  ] as const)(
+    "intersects a changed listing with its native filter: %j",
+    async ({ mode, filter }, { expect, reports }) => {
+      const result = await reports.run(mode, {
         entry: "projects",
         report: false,
         wrapperArgs: ["--changed", "HEAD"],
-        nativeArgs: ["list", filter, "--filesOnly", "--json"],
+        nativeArgs: ["list", ...(filter ? [filter] : []), "--filesOnly", "--json"],
         env: { OPENCLAW_E2E_SKIP_BUILD: "1" },
       });
       expect(result.code, result.stderr).toBe(0);
@@ -348,7 +353,13 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
       expect(files.map(({ file }) => path.relative(reports.root, file))).toEqual(
         filter === "unmatched-filter"
           ? []
-          : [path.normalize("src/commands/models.set.e2e.test.ts")],
+          : [
+              path.normalize(
+                mode === "changed-package"
+                  ? "packages/sdk/src/app-sdk-external-boundary.e2e.test.ts"
+                  : "src/commands/models.set.e2e.test.ts",
+              ),
+            ],
       );
       expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
     },

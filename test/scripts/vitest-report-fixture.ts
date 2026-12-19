@@ -10,6 +10,7 @@ import {
   type FixtureReceiptChannel,
 } from "../helpers/fixture-receipts.js";
 import { withinTest } from "../helpers/promise.js";
+import { packageContractTestFiles } from "../vitest/vitest.package-contract-paths.mjs";
 import { testRunnerFixtureEnv } from "./prepared-script-wrapper.test-support.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "../..");
@@ -49,6 +50,7 @@ export type ReportFixtureMode =
   | "empty"
   | "empty-selection"
   | "changed-selection"
+  | "changed-package"
   | "retry"
   | "watchdog"
   | "cancel"
@@ -238,11 +240,13 @@ if(output&&path.basename(path.dirname(output))==='1'&&process.argv.some(arg=>arg
             "src/utils.test.ts",
             "src/agents/embedded-agent-runner/model-resolution-consistency.test.ts",
           ]
-        : mode === "file-list" || mode === "changed-selection"
-          ? ["src/commands/models.set.e2e.test.ts", "beta.test.ts"]
-          : mode === "bench-filter"
-            ? ["bench.test.ts", "beta.test.ts"]
-            : ["alpha.test.ts", "beta.test.ts"];
+        : mode === "changed-package"
+          ? packageContractTestFiles
+          : mode === "file-list" || mode === "changed-selection"
+            ? ["src/commands/models.set.e2e.test.ts", "beta.test.ts"]
+            : mode === "bench-filter"
+              ? ["bench.test.ts", "beta.test.ts"]
+              : ["alpha.test.ts", "beta.test.ts"];
     const mergeAfterJoins = path.join(evidence, "merge-after-joins");
     const asyncPlugin = mode.endsWith("async-plugin");
     if (asyncPlugin) {
@@ -333,12 +337,12 @@ ${index === 0 ? "test('alpha/two',()=>expect(2).toBe(2));" : "test.skip('beta/sk
     if (mode === "invalid-list") {
       targets = [configs[0]!, "test/vitest/vitest.ui-e2e.config.ts"];
     }
-    if (mode === "empty-selection" || mode === "changed-selection") {
+    if (mode === "empty-selection" || mode === "changed-selection" || mode === "changed-package") {
       targets = [];
       write(path.join(root, ".gitignore"), "*\n");
       for (const gitArgs of [
         ["init", "--quiet"],
-        ["add", "--force", ".gitignore", ...(mode === "changed-selection" ? [testFiles[0]!] : [])],
+        ["add", "--force", ".gitignore", ...(mode === "empty-selection" ? [] : [testFiles[0]!])],
         [
           "-c",
           "user.name=Fixture",
@@ -362,8 +366,23 @@ ${index === 0 ? "test('alpha/two',()=>expect(2).toBe(2));" : "test.skip('beta/sk
           throw new Error(result.stderr || String(result.error));
         }
       }
-      if (mode === "changed-selection") {
+      if (mode !== "empty-selection") {
         fs.appendFileSync(path.join(root, testFiles[0]!), "\n// changed fixture\n");
+        const config =
+          mode === "changed-package"
+            ? "test/vitest/vitest.package-contract.config.ts"
+            : "test/vitest/vitest.e2e.config.ts";
+        if (mode === "changed-selection") {
+          write(
+            path.join(root, "src/commands/unchanged.e2e.test.ts"),
+            "import {test} from 'vitest';test('unchanged',()=>{});",
+          );
+        }
+        writeConfig(
+          path.join(root, config),
+          "changed-selection",
+          `import ownedConfig from ${JSON.stringify(pathToFileURL(path.join(repoRoot, config)).href)};const config = {...ownedConfig,root:${JSON.stringify(root)},test:{...ownedConfig.test,globalSetup:[],setupFiles:[],maxWorkers:1}};`,
+        );
       }
     }
     const originalSource =

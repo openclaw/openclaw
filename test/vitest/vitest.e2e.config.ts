@@ -2,7 +2,12 @@ import { defineConfig } from "vitest/config";
 import { BUNDLED_PLUGIN_E2E_TEST_GLOB } from "./vitest.bundled-plugin-paths.ts";
 import baseConfig from "./vitest.config.ts";
 import { RepoE2eSequencer } from "./vitest.e2e.sequencer.ts";
-import { vitestE2eTestGlob } from "./vitest.pattern-file.ts";
+import { intersectIncludePatterns } from "./vitest.include-patterns.ts";
+import {
+  loadPatternListFromEnv,
+  matchesVitestGlob,
+  vitestE2eTestGlob,
+} from "./vitest.pattern-file.ts";
 import { resolveRepoRootPath, sharedVitestConfig } from "./vitest.shared.config.ts";
 import { tuiPtyTestFiles } from "./vitest.test-shards.mjs";
 import { controlUiE2eTestGlobs, getUiE2eRealGatewayTestFiles } from "./vitest.ui-paths.mjs";
@@ -33,6 +38,13 @@ const exclude = [
 export function createE2EVitestConfig(env: Record<string, string | undefined> = process.env) {
   const e2eWorkers = resolveE2EWorkerCount(env);
   const verboseE2E = env.OPENCLAW_E2E_VERBOSE === "1";
+  const include = [
+    "test/**/*.e2e.test.ts",
+    "src/**/*.e2e.test.ts",
+    "packages/**/*.e2e.test.ts",
+    "src/gateway/gateway.test.ts",
+    BUNDLED_PLUGIN_E2E_TEST_GLOB,
+  ];
 
   return defineConfig({
     ...base,
@@ -52,13 +64,12 @@ export function createE2EVitestConfig(env: Record<string, string | undefined> = 
           ),
         ),
       ],
-      include: [
-        "test/**/*.e2e.test.ts",
-        "src/**/*.e2e.test.ts",
-        "packages/**/*.e2e.test.ts",
-        "src/gateway/gateway.test.ts",
-        BUNDLED_PLUGIN_E2E_TEST_GLOB,
-      ],
+      include:
+        intersectIncludePatterns(
+          include,
+          loadPatternListFromEnv("OPENCLAW_VITEST_INCLUDE_FILE", env),
+          matchesVitestGlob,
+        ) ?? include,
       exclude,
     },
   });
