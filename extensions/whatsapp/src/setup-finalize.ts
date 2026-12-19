@@ -1,3 +1,4 @@
+import { resolveAccountKey } from "openclaw/plugin-sdk/account-resolution";
 import {
   DEFAULT_ACCOUNT_ID,
   createSetupTranslator,
@@ -6,90 +7,46 @@ import {
 } from "openclaw/plugin-sdk/setup";
 import { formatCliCommand, formatDocsLink } from "openclaw/plugin-sdk/setup-tools";
 import type { WhatsAppAccountConfig } from "./account-types.js";
-import {
-  resolveDefaultWhatsAppAccountId,
-  resolveWhatsAppAccount,
-  resolveWhatsAppAuthDir,
-} from "./accounts.js";
+import { resolveWhatsAppAccount } from "./accounts.js";
 import { hasWebCredsSync } from "./creds-files.js";
 import {
   normalizeWhatsAppAllowFromEntries,
   normalizeWhatsAppAllowFromEntry,
 } from "./normalize-target.js";
-import { whatsappSetupAdapter } from "./setup-core.js";
 import { promptWhatsAppDmAccess } from "./setup-dm-access.js";
 
 const t = createSetupTranslator();
 
 type SetupPrompter = Parameters<NonNullable<ChannelSetupWizard["finalize"]>>[0]["prompter"];
 type SetupRuntime = Parameters<NonNullable<ChannelSetupWizard["finalize"]>>[0]["runtime"];
-type WhatsAppConfig = NonNullable<NonNullable<OpenClawConfig["channels"]>["whatsapp"]>;
-
-function isDefaultWhatsAppAccountKey(accountId: string): boolean {
-  return accountId.trim().toLowerCase() === DEFAULT_ACCOUNT_ID;
-}
 
 function resolveWhatsAppAccountWriteKey(
   cfg: OpenClawConfig,
   accountId: string,
 ): string | undefined {
-  if (accountId !== DEFAULT_ACCOUNT_ID) {
-    return accountId;
-  }
   const accounts = cfg.channels?.whatsapp?.accounts;
-  const keys = Object.keys(accounts ?? {});
-  if (!accounts?.default && !keys.some((key) => !isDefaultWhatsAppAccountKey(key))) {
+  if (accountId === DEFAULT_ACCOUNT_ID && Object.keys(accounts ?? {}).length === 0) {
     return undefined;
   }
-  return keys.find(isDefaultWhatsAppAccountKey) ?? DEFAULT_ACCOUNT_ID;
-}
-
-function resolveWhatsAppConfigPathPrefix(cfg: OpenClawConfig, accountId: string): string {
-  const key = resolveWhatsAppAccountWriteKey(cfg, accountId);
-  return key === undefined ? "channels.whatsapp" : `channels.whatsapp.accounts.${key}`;
+  return resolveAccountKey(accounts, accountId) ?? accountId;
 }
 
 function mergeWhatsAppConfig(
   cfg: OpenClawConfig,
-  accountId: string,
-  patch: Partial<WhatsAppAccountConfig>,
-  options?: { unsetOnUndefined?: string[] },
+  accountKey: string | undefined,
+  patch: Pick<WhatsAppAccountConfig, "enabled" | "selfChatMode" | "dmPolicy" | "allowFrom">,
 ): OpenClawConfig {
-  const channelConfig: WhatsAppConfig = { ...cfg.channels?.whatsapp };
-  const targetAccountId = resolveWhatsAppAccountWriteKey(cfg, accountId);
-  const atRoot = targetAccountId === undefined;
-  const accounts = { ...channelConfig.accounts };
-  const lowerDefaultAccount =
-    accountId === DEFAULT_ACCOUNT_ID && targetAccountId !== DEFAULT_ACCOUNT_ID
-      ? accounts[DEFAULT_ACCOUNT_ID]
-      : undefined;
-  const target: WhatsAppAccountConfig = atRoot
-    ? channelConfig
-    : { ...accounts[targetAccountId], ...lowerDefaultAccount };
-  const mutableTarget = target as Record<string, unknown>;
-  for (const [key, value] of Object.entries(patch)) {
-    if (value === undefined) {
-      if (options?.unsetOnUndefined?.includes(key)) {
-        delete mutableTarget[key];
-      }
-      continue;
-    }
-    mutableTarget[key] = value;
+  const channel = cfg.channels?.whatsapp;
+  const current = accountKey === undefined ? channel : channel?.accounts?.[accountKey];
+  const updated = { ...current, ...patch };
+  if ("allowFrom" in patch && patch.allowFrom === undefined) {
+    delete updated.allowFrom;
   }
-  if (!atRoot) {
-    accounts[targetAccountId] = target;
-    if (lowerDefaultAccount) {
-      delete accounts[DEFAULT_ACCOUNT_ID];
-    }
-    channelConfig.accounts = accounts;
-  }
-  return {
-    ...cfg,
-    channels: {
-      ...cfg.channels,
-      whatsapp: channelConfig,
-    },
-  };
+  const whatsapp =
+    accountKey === undefined
+      ? updated
+      : { ...channel, accounts: { ...channel?.accounts, [accountKey]: updated } };
+  return { ...cfg, channels: { ...cfg.channels, whatsapp } };
 }
 
 export function addWhatsAppLinkedOwner(
@@ -108,7 +65,8 @@ export function addWhatsAppLinkedOwner(
   ) {
     return undefined;
   }
-  return mergeWhatsAppConfig(cfg, accountId, { allowFrom: [...allowFrom, owner] });
+  const accountKey = resolveWhatsAppAccountWriteKey(cfg, account.accountId);
+  return mergeWhatsAppConfig(cfg, accountKey, { allowFrom: [...allowFrom, owner] });
 }
 
 export async function finalizeWhatsAppSetup(params: {
@@ -119,17 +77,9 @@ export async function finalizeWhatsAppSetup(params: {
   runtime: SetupRuntime;
   options?: Parameters<NonNullable<ChannelSetupWizard["finalize"]>>[0]["options"];
 }) {
-  const selectedAccountId = params.accountId.trim() || resolveDefaultWhatsAppAccountId(params.cfg);
-  const cfg =
-    selectedAccountId === DEFAULT_ACCOUNT_ID
-      ? params.cfg
-      : whatsappSetupAdapter.applyAccountConfig({
-          cfg: params.cfg,
-          accountId: selectedAccountId,
-          input: {},
-        });
-
-  const { authDir } = resolveWhatsAppAuthDir({ cfg, accountId: selectedAccountId });
+  const { cfg } = params;
+  const account = resolveWhatsAppAccount({ cfg, accountId: params.accountId });
+  const { accountId, authDir } = account;
   const linked = hasWebCredsSync(authDir);
 
   if (!params.options?.deferDeviceLinkToClient) {
@@ -162,7 +112,7 @@ export async function finalizeWhatsAppSetup(params: {
               }
             }
           : undefined;
-        await loginWeb(false, undefined, params.runtime, selectedAccountId, {
+        await loginWeb(false, undefined, params.runtime, accountId, {
           beforeCredentialPersistence,
         });
       } catch (error) {
@@ -186,8 +136,17 @@ export async function finalizeWhatsAppSetup(params: {
   }
 
   const { forceAllowFrom, prompter } = params;
-  const accountId = selectedAccountId.trim() || DEFAULT_ACCOUNT_ID;
-  const account = resolveWhatsAppAccount({ cfg, accountId });
+  const accountKey = resolveWhatsAppAccountWriteKey(cfg, accountId);
+  function saveAccess(
+    access: Pick<WhatsAppAccountConfig, "selfChatMode" | "dmPolicy" | "allowFrom">,
+  ) {
+    const patch =
+      accountKey !== undefined && accountId !== DEFAULT_ACCOUNT_ID
+        ? { ...access, enabled: cfg.channels?.whatsapp?.accounts?.[accountKey]?.enabled ?? true }
+        : access;
+    return mergeWhatsAppConfig(cfg, accountKey, patch);
+  }
+
   async function promptWhatsAppLinkedPhone(): Promise<OpenClawConfig> {
     const phone = await prompter.select({
       message: t("wizard.whatsapp.linkedPhonePrompt"),
@@ -210,21 +169,16 @@ export async function finalizeWhatsAppSetup(params: {
       const keepsPolicy =
         account.dmPolicy !== undefined &&
         (account.dmPolicy !== "allowlist" || Boolean(account.allowFrom?.length));
-      return mergeWhatsAppConfig(cfg, accountId, {
+      return saveAccess({
         selfChatMode: false,
         dmPolicy: keepsPolicy ? account.dmPolicy : "pairing",
       });
     }
-    return mergeWhatsAppConfig(
-      cfg,
-      accountId,
-      {
-        selfChatMode: true,
-        dmPolicy: "allowlist",
-        allowFrom: allowFrom?.length ? allowFrom : undefined,
-      },
-      { unsetOnUndefined: ["allowFrom"] },
-    );
+    return saveAccess({
+      selfChatMode: true,
+      dmPolicy: "allowlist",
+      allowFrom: allowFrom?.length ? allowFrom : undefined,
+    });
   }
   if (params.options?.deferDeviceLinkToClient && !forceAllowFrom) {
     return { cfg: await promptWhatsAppLinkedPhone() };
@@ -232,9 +186,10 @@ export async function finalizeWhatsAppSetup(params: {
 
   const access = await promptWhatsAppDmAccess({
     account,
-    configPathPrefix: resolveWhatsAppConfigPathPrefix(cfg, accountId),
+    configPathPrefix:
+      accountKey === undefined ? "channels.whatsapp" : `channels.whatsapp.accounts.${accountKey}`,
     forceAllowFrom,
     prompter,
   });
-  return { cfg: mergeWhatsAppConfig(cfg, accountId, access, { unsetOnUndefined: ["allowFrom"] }) };
+  return { cfg: saveAccess(access) };
 }
