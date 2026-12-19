@@ -11,6 +11,13 @@ type ThinkingCase = [
 
 const thoughts = { includeThoughts: true };
 const budget = { thinkingBudget: 0 };
+const heliumThinkingMap = {
+  minimal: "minimal",
+  low: "low",
+  medium: "medium",
+  high: "high",
+  xhigh: "xhigh",
+} as const;
 
 describe("sanitizeGoogleThinkingPayload", () => {
   it.each<ThinkingCase>([
@@ -73,4 +80,32 @@ describe("sanitizeGoogleThinkingPayload", () => {
       }
     },
   );
+
+  it.each([
+    [
+      "gemini-helium",
+      undefined,
+      { thinkingBudget: 8192, ...thoughts },
+      { thinkingLevel: "MEDIUM", ...thoughts },
+    ],
+    ["gemini-helium", "off" as const, budget, { thinkingLevel: "MINIMAL" }],
+    ["gemini-4-helium", "minimal" as const, budget, { thinkingLevel: "MINIMAL" }],
+    [
+      "gemini-helium",
+      "adaptive" as const,
+      { thinkingBudget: 8192, thinkingLevel: "HIGH", ...thoughts },
+      thoughts,
+    ],
+  ])("normalizes mapped %s / %s / %j", (modelId, thinkingLevel, initial, expected) => {
+    const config: { thinkingConfig?: Record<string, unknown> } = {
+      thinkingConfig: { ...initial },
+    };
+    sanitizeGoogleThinkingPayload({
+      payload: { generationConfig: config },
+      modelId,
+      thinkingLevel,
+      thinkingLevelMap: heliumThinkingMap,
+    });
+    expect(config.thinkingConfig).toEqual(expected);
+  });
 });

@@ -159,8 +159,13 @@ describe("Google Interactions provider parity", () => {
     expect(headers.has("x-goog-api-key")).toBe(false);
   });
 
-  it("sends Helium plan tools without enabling streamed arguments", async () => {
-    const id = "gemini-helium";
+  it.each([
+    { id: "gemini-4-neon", plan: true, streams: false },
+    { id: "gemini-4-carbon", plan: true, streams: false },
+    { id: "gemini-4-hydrogen", plan: true, streams: false },
+    { id: "gemini-helium", plan: true, streams: true },
+    { id: "gemini-helium", plan: false, streams: false },
+  ])("streams tool arguments for $id when plan=$plan: $streams", async ({ id, plan, streams }) => {
     const fetch = vi.fn<typeof globalThis.fetch>(async () => success());
     vi.stubGlobal("fetch", fetch);
     const requestModel = { ...model, id };
@@ -170,14 +175,15 @@ describe("Google Interactions provider parity", () => {
       await streamFn(
         requestModel,
         { ...context, tools: [{ name: "write", description: "Write", parameters: {} }] },
-        { apiKey: JSON.stringify({ token: "synthetic-plan-token" }) },
+        { apiKey: plan ? JSON.stringify({ token: "synthetic-plan-token" }) : "synthetic-key" },
       )
     ).result();
     const body = fetch.mock.calls[0]?.[1]?.body;
     assert(typeof body === "string", "Expected a serialized Interactions request");
     const request = JSON.parse(body);
-    expect(request.model).toBe(id);
-    expect(request.generation_config?.stream_function_call_arguments).toBeUndefined();
+    expect(request.generation_config?.stream_function_call_arguments).toBe(
+      streams ? true : undefined,
+    );
   });
 
   it("preserves a plan allowance decision and reset without rotating to an API key", async () => {

@@ -8,3 +8,8 @@ export const GOOGLE_PLAN_MODEL_IDS: ReadonlySet<string> = new Set([
   "gemini-3.5-flash-lite",
   "gemini-flash-lite-latest",
 ]);
+
+/** Stable only opts Helium into streamed tool arguments on createPerUserQuota. */
+export const GOOGLE_PLAN_STREAMED_TOOL_ARGUMENT_MODEL_IDS: ReadonlySet<string> = new Set([
+  "gemini-helium",
+]);
