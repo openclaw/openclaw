@@ -568,6 +568,36 @@ describe("tool terminal outcome observer", () => {
     ).toEqual([executionStarted ? "⚠️ Exec failed" : "⚠️ Exec blocked"]);
   });
 
+  it("does not mark a refused write as a mutating failure", () => {
+    const observe = createToolTerminalObserver("run-refused-write");
+    const terminal = observe(
+      failed("write", "Path escapes sandbox root (/workspace): /workspace/ops/x.md", {
+        arguments: { path: "/workspace/ops/x.md", content: "body" },
+        executionStarted: true,
+      }),
+    );
+    expect(terminal.lastToolError).toMatchObject({
+      toolName: "write",
+      executionStarted: true,
+      mutatingAction: false,
+    });
+  });
+
+  it("keeps a genuine write failure as a mutating failure", () => {
+    const observe = createToolTerminalObserver("run-disk-full-write");
+    const terminal = observe(
+      failed("write", "ENOSPC: no space left on device", {
+        arguments: { path: "/tmp/x.md", content: "body" },
+        executionStarted: true,
+      }),
+    );
+    expect(terminal.lastToolError).toMatchObject({
+      toolName: "write",
+      executionStarted: true,
+      mutatingAction: true,
+    });
+  });
+
   it("retains a genuine message failure across suppression until a real send succeeds", () => {
     const observe = createToolTerminalObserver("run-suppression");
     const suppression = {

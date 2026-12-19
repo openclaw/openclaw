@@ -21,7 +21,11 @@ import {
   readToolEffectReceipt,
 } from "./tool-effect-receipt.js";
 import type { ToolErrorSummary } from "./tool-error-summary.js";
-import { buildToolMutationState, isReplaySafeToolCall } from "./tool-mutation.js";
+import {
+  buildToolMutationState,
+  isReplaySafeToolCall,
+  isToolMutationRefusal,
+} from "./tool-mutation.js";
 import { normalizeToolPolicyName } from "./tool-policy-shared.js";
 import { readToolResultDetails } from "./tool-result-error.js";
 import { TOOL_DESCRIBE_RAW_TOOL_NAME, TOOL_SEARCH_RAW_TOOL_NAME } from "./tool-search-protocol.js";
@@ -123,7 +127,13 @@ export function createToolTerminalObserver(
       }
     }
     if (!preservesFailure && observation.outcome === "failure") {
-      const mutatingAction = executionStarted && mutation.mutatingAction;
+      // A refused mutation never ran, even when the tool itself started and
+      // threw. Keep it out of the sticky mutating-failure state so a later
+      // successful tool can clear it and a productive run is not scored
+      // "agent-tool-failure".
+      const refusalError = observation.failure?.error ?? extractToolErrorMessage(observation.result);
+      const mutatingAction =
+        executionStarted && mutation.mutatingAction && !isToolMutationRefusal(refusalError);
       const terminalDiagnostic =
         observation.failure?.terminalDiagnostic ??
         (executionStarted ? readTimeoutDiagnostic(observation.result) : undefined);
