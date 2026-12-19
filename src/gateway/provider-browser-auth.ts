@@ -33,7 +33,7 @@ type PendingAuthorization = {
   accept: (result: AuthorizationResult) => void;
   reject: (error: Error) => void;
   isCurrent: () => boolean;
-  continuationUrl?: string;
+  relay?: { startUrl: string; continuationUrl: string; refusal?: ProviderAuthFailure };
   browserBinding?: { cookieName: string; cookieValue: string };
   onRefusal?: (failure: ProviderAuthFailure) => void;
 };
@@ -207,7 +207,7 @@ export function createProviderBrowserAuthSession(params: {
         openUrl = new URL("/oauth/relay/start", prepared.callbackRelayUrl);
         openUrl.searchParams.set("gateway", published.origin);
         openUrl.searchParams.set("state", state);
-        pending.continuationUrl = authorizationUrl.href;
+        pending.relay = { startUrl: openUrl.href, continuationUrl: authorizationUrl.href };
       }
       const [result] = await Promise.all([
         callback.promise,
@@ -271,6 +271,14 @@ function respond(res: ServerResponse, status: number, message: string): void {
   );
 }
 
+function redirect(res: ServerResponse, location: string): void {
+  res.statusCode = 302;
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Location", location);
+  res.end();
+}
+
 export function handleProviderOAuthCallback(req: IncomingMessage, res: ServerResponse): boolean {
   const rawUrl = req.url ?? "/";
   const url = new URL(rawUrl, "http://localhost");
@@ -308,15 +316,17 @@ export function handleProviderOAuthCallback(req: IncomingMessage, res: ServerRes
     return true;
   }
   if (continuation) {
-    if (!pending.continuationUrl) {
+    if (!pending.relay) {
       respond(res, 410, "This sign-in link expired or was already used.");
       return true;
     }
-    res.statusCode = 302;
-    res.setHeader("Cache-Control", "no-store");
-    res.setHeader("Referrer-Policy", "no-referrer");
-    res.setHeader("Location", pending.continuationUrl);
-    res.end();
+    const { refusal } = pending.relay;
+    if (refusal) {
+      pending.relay.refusal = undefined;
+      respond(res, 400, refusal.message);
+      return true;
+    }
+    redirect(res, pending.relay.continuationUrl);
     return true;
   }
   const code = url.searchParams.get("code");
@@ -331,6 +341,11 @@ export function handleProviderOAuthCallback(req: IncomingMessage, res: ServerRes
   if (denied) {
     const failure = providerAuthFailureFromOAuthError(url.searchParams.get("error") ?? "");
     pending.onRefusal?.(failure);
+    if (pending.relay) {
+      pending.relay.refusal = failure;
+      redirect(res, pending.relay.startUrl);
+      return true;
+    }
     respond(res, 400, failure.message);
     return true;
   }
