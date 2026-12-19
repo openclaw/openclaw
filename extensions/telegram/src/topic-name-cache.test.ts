@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
 import { getTelegramRuntime } from "./runtime.js";
 import {
@@ -32,6 +32,7 @@ describe("topic-name-cache", () => {
   });
 
   afterEach(async () => {
+    vi.restoreAllMocks();
     resetTelegramTopicNameCacheForTest();
     clearTelegramRuntimeForTest();
     resetPluginStateStoreForTests();
@@ -113,6 +114,40 @@ describe("topic-name-cache", () => {
     await updateTopicName(123, 43, { name: "Manual" });
     expect(await updateTopicNameIfRevision(123, 43, { name: "Recovered" }, null)).toBe(false);
     expect(await getTopicName(123, 43)).toBe("Manual");
+  });
+
+  it("retains the last refinement task after a failed write and a later cache touch", async () => {
+    const opened = vi.spyOn(getTelegramRuntime().state, "openKeyedStore");
+    const refinement = {
+      sessionId: "s1",
+      generatedName: "Generated",
+      generatedNameRevision: 1,
+      remainingMessages: 1,
+      approvedTasks: ["Approved task"],
+    };
+    await updateTopicName(123, 42, { name: "Generated", refinement });
+    const store = opened.mock.results[0].value;
+    vi.spyOn(store, "register").mockRejectedValueOnce(new Error("write failed"));
+    const spent = { ...refinement, remainingMessages: 0, approvedTasks: [] };
+    await expect(updateTopicNameIfRevision(123, 42, { refinement: spent }, 1)).rejects.toThrow(
+      "write failed",
+    );
+    expect(await getTopicName(123, 42)).toBe("Generated");
+    resetTelegramTopicNameCacheForTest();
+    resetPluginStateStoreForTests();
+    expect((await getTopicLabelMetadata(123, 42))?.refinement).toEqual(refinement);
+    expect(await updateTopicNameIfRevision(123, 42, { refinement: spent }, 1)).toBe(true);
+    expect((await getTopicLabelMetadata(123, 42))?.refinement).toEqual(spent);
+  });
+
+  it("lets only one concurrent rename consume an observed revision", async () => {
+    await updateTopicName(123, 42, { name: "Generated" });
+    const results = await Promise.all([
+      updateTopicNameIfRevision(123, 42, { name: "First" }, 1),
+      updateTopicNameIfRevision(123, 42, { name: "Second" }, 1),
+    ]);
+    expect(results).toEqual([true, false]);
+    expect(await getTopicLabelMetadata(123, 42)).toMatchObject({ name: "First", nameRevision: 2 });
   });
 
   it("drops approved excerpts when an observed manual name replaces the generated name", async () => {
