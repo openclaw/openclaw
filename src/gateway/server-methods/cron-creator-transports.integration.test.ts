@@ -663,13 +663,15 @@ it("edits the requester’s personal automations from any conversation without b
 });
 
 it.each([
-  { scope: "operator.cron", ocid: false, target: "current" },
-  { scope: "operator.write", ocid: false, target: "current" },
-  { scope: "operator.write", ocid: true, target: "isolated" },
-  { scope: "operator.write", ocid: true, target: "main" },
-])(
-  "admits $scope automation creation without owner authority (OCID=$ocid target=$target)",
-  async ({ scope, ocid, target }) => {
+  { scope: "operator.cron", ocid: false, target: "current", transport: "embedded" },
+  { scope: "operator.write", ocid: false, target: "current", transport: "embedded" },
+  { scope: "operator.cron", ocid: false, target: "current", transport: "cli" },
+  { scope: "operator.write", ocid: false, target: "current", transport: "cli" },
+  { scope: "operator.write", ocid: true, target: "isolated", transport: "embedded" },
+  { scope: "operator.write", ocid: true, target: "main", transport: "embedded" },
+] as const)(
+  "admits $scope automation creation without owner authority (OCID=$ocid target=$target transport=$transport)",
+  async ({ scope, ocid, target, transport }) => {
     const profile = ensureProfileForEmail("scoped-cron@example.test");
     const client = createOperatorClient({ profileId: profile.id, scopes: [scope] });
     const principal: OpenClawIdTunnelPrincipal = {
@@ -722,7 +724,11 @@ it.each([
     );
     expect(creatorAdmission.managementEntitlement).toBeUndefined();
     expect(creatorAdmission.callerOrigin).toEqual({ kind: "unknown" });
+    let transportTools: CreatorTransportTools | undefined;
     try {
+      if (transport === "cli") {
+        await ensureMcpLoopbackServer();
+      }
       await withPluginRuntimeGatewayRequestScope(
         { client, context: fixture.context, isWebchatConnect: () => false },
         () =>
@@ -731,19 +737,22 @@ it.each([
             creatorAdmission,
             boundTo(fixture, async (_identity, admitted, creator) => {
               const tools = await createCreatorTransportTools({
-                transport: "embedded",
+                transport,
                 config,
                 admitted,
                 creator,
                 senderIsOwner: false,
               });
+              transportTools = tools;
               const result = await addJob(tools, "Restricted caller job", {
                 ...(ocid ? { sessionTarget: target } : {}),
                 payload: ocid
                   ? { kind: "script", script: "return {}", timeoutSeconds: 30 }
                   : { ...timedPayload },
               });
-              expect(result).toHaveProperty("details.id");
+              expect(
+                JSON.parse(expectDefined(extractFirstTextBlock(result), "created automation")),
+              ).toHaveProperty("id");
               const jobs = await fixture.read();
               expect(jobs).toMatchObject([
                 {
@@ -791,9 +800,18 @@ it.each([
           ),
       );
     } finally {
-      original.release();
-      if (ocid) {
-        setOpenClawIdTunnelPrincipalLookup(undefined);
+      if (transportTools?.mcpCapture) {
+        revokeMcpLoopbackClientGrant(transportTools.mcpCapture.token);
+      }
+      try {
+        if (transport === "cli") {
+          await closeMcpLoopbackServer();
+        }
+      } finally {
+        original.release();
+        if (ocid) {
+          setOpenClawIdTunnelPrincipalLookup(undefined);
+        }
       }
     }
   },

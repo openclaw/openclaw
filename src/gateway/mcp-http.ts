@@ -380,6 +380,9 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                   authProfileStoreAgentDir: boundClientGrant?.toolAuth?.agentDir || undefined,
                   isGrantCurrent: authorizeToolCall,
                   onYield: yieldContext?.onYield,
+                  ...(boundClientGrant?.mintCronRequesterGrant
+                    ? { cronRequesterGrantAvailable: true as const }
+                    : {}),
                   ...(boundClientGrant?.skillLibraryAuthoring
                     ? { skillLibraryAuthoring: boundClientGrant.skillLibraryAuthoring }
                     : {}),
