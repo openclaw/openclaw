@@ -129,7 +129,6 @@ export async function prepareEmbeddedAttemptBootstrap(params: {
       preloadedBootstrapFiles ?? (await resolveWorkspaceBootstrapFiles());
     resolvedContextFiles = buildBootstrapContextForFiles(hookAdjustedBootstrapFiles, {
       profileBudget,
-      admittedRunContext: attempt.admittedRunContext,
       config: attempt.config,
       agentId: params.setup.sessionAgentId,
       warn: bootstrapWarn,
