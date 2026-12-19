@@ -654,20 +654,39 @@ it("holds workspace transitions until its old writer is retired", async () => {
     lastUsedAtMs: 1,
   });
   await recordRecovery();
+  const execute = vi.mocked(execContainer).getMockImplementation();
+  if (!execute) {
+    throw new Error("Container execution fixture is missing");
+  }
   const active = await acquireSandboxRuntimeUse({ scopeKey: "shared" });
-  vi.mocked(execContainer).mockClear();
+  const discoveryStarted = Promise.withResolvers<void>();
+  vi.mocked(execContainer)
+    .mockClear()
+    .mockImplementation(async (...args) => {
+      if (args[1][0] === "info") {
+        discoveryStarted.resolve();
+      }
+      return await execute(...args);
+    });
   const pending = prepare();
-  await vi.waitFor(() =>
-    expect(vi.mocked(execContainer).mock.calls.some(([, args]) => args[0] === "info")).toBe(true),
-  );
-  expect(vi.mocked(retainSharedWorkspaceRuntime)).not.toHaveBeenCalled();
-  await expect(fs.stat(generatedDirectory())).rejects.toMatchObject({ code: "ENOENT" });
-  expect(await fs.readFile(path.join(root, "old-work.txt"), "utf8")).toBe("recoverable work");
+  try {
+    await Promise.race([
+      discoveryStarted.promise,
+      pending.then(() => {
+        throw new Error("Workspace preparation completed before discovery");
+      }),
+    ]);
+    expect(vi.mocked(retainSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+    await expect(fs.stat(generatedDirectory())).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readFile(path.join(root, "old-work.txt"), "utf8")).toBe("recoverable work");
 
-  config.agents!.defaults!.sandbox!.workspaceRoot = path.join(state.root, "unaffected");
-  expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
-  config.agents!.defaults!.sandbox!.workspaceRoot = root;
-  active[Symbol.dispose]();
+    config.agents!.defaults!.sandbox!.workspaceRoot = path.join(state.root, "unaffected");
+    expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+  } finally {
+    config.agents!.defaults!.sandbox!.workspaceRoot = root;
+    active[Symbol.dispose]();
+    await pending;
+  }
   expect((await pending)?.workspaceDir).toBe(generatedDirectory());
   expect(legacyExists).toBe(false);
   expect((await readRegistry()).entries).toEqual([]);
