@@ -255,7 +255,8 @@ export async function sessionsCommand(
       const acpMeta = acpSessionMetadata[index];
       const acpRuntime = acpMeta != null;
       let modelRef = resolveSessionDisplayModelRef(cfg, row, classifyCliProvider, agentId);
-      if (acpRuntime && isAcpSessionKey(acpSessionKey)) {
+      const acpDisplayRef = acpRuntime && isAcpSessionKey(acpSessionKey);
+      if (acpDisplayRef) {
         const acpAgentId = parseAgentSessionKey(acpSessionKey)?.agentId ?? "acp";
         modelRef = { provider: "acpx", model: `${acpAgentId}-acp` };
       }
@@ -281,9 +282,11 @@ export async function sessionsCommand(
         acpRuntime,
         acpBackend: acpMeta?.backend,
       });
-      const catalogKey = `${agentId}\0${entry.spawnedWorkspaceDir ?? ""}\0${modelRef.provider}`;
-      let pendingCatalog = catalogs.get(catalogKey);
-      if (!pendingCatalog) {
+      const catalogKey = acpDisplayRef
+        ? undefined
+        : `${agentId}\0${entry.spawnedWorkspaceDir ?? ""}\0${modelRef.provider}`;
+      let pendingCatalog = catalogKey === undefined ? undefined : catalogs.get(catalogKey);
+      if (catalogKey !== undefined && !pendingCatalog) {
         const readSavedCatalog = () =>
           limitSavedCatalog(() => {
             if (signal?.aborted) {
@@ -335,7 +338,9 @@ export async function sessionsCommand(
         catalogs.set(catalogKey, pendingCatalog);
       }
       const catalog = await pendingCatalog;
-      catalogs.delete(catalogKey);
+      if (catalogKey !== undefined) {
+        catalogs.delete(catalogKey);
+      }
       const logicalEntry = findModelInCatalog(
         catalog?.entries ?? [],
         modelRef.provider,
