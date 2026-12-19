@@ -634,14 +634,30 @@ describe("loadSessionDiff", () => {
       mockSession(path.dirname(repoRoot), { worktree, archivedAt: 1 });
       await expect(readDiff()).rejects.toThrow("Local workspace review owner changed");
       mockSession(repoRoot, { worktree, archivedAt: 1 });
-      const removedMessage = "worktree was removed";
       await worktreeRegistry.updateRegistryWorktree(process.env, id, { removedAt: 0 });
-      await expect(requestDiff({ sessionKey })).rejects.toThrow(removedMessage);
+      expect(await requestDiff({ sessionKey })).toEqual([
+        {
+          ok: false,
+          error: {
+            code: "UNAVAILABLE",
+            message:
+              "This session's worktree was removed. Agents can't restore it. Its creator or an admin can open this session and choose Restore workspace (admins: Settings > Worktrees), or start a new session.",
+          },
+        },
+      ]);
       await worktreeRegistry.updateRegistryWorktree(process.env, id, { removedAt: undefined });
       await withLocalWorkspaceStore({ worktreeId: id }, (store) => store.delete(store.get()!));
       expect(filePaths(await readDiff())).toEqual(["task.txt", "upstream.txt"]);
       await worktreeRegistry.deleteRegistryWorktree(process.env, id);
-      await expect(requestDiff({ sessionKey })).rejects.toThrow(removedMessage);
+      expect(await requestDiff({ sessionKey })).toMatchObject([
+        {
+          ok: false,
+          error: {
+            code: "UNAVAILABLE",
+            message: expect.stringContaining("worktree was removed"),
+          },
+        },
+      ]);
     } finally {
       await closeOpenClawStateDatabaseAsync();
       await drainGlobalSingletonLifecycleState("restart");

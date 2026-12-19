@@ -10,6 +10,7 @@ import {
 import { raceWithTimeout } from "../../../packages/retry/src/index.js";
 import { getRuntimeConfig } from "../../config/io.js";
 import { getRuntimeConfigSnapshotMetadata } from "../../config/runtime-snapshot.js";
+import { SessionWorkStartInvalidatedError } from "../../config/sessions/work-start-error.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { startDiffReadTiming, type DiffReadTiming } from "../../infra/diff-read-timing.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
@@ -375,16 +376,19 @@ export const sessionsDiffHandlers: GatewayRequestHandlers = {
         diffTiming.durations.encode = performance.now() - encodeStarted;
       }
     } catch (error) {
-      if (!(error instanceof SessionFileWorkspaceChangedError)) {
+      if (error instanceof SessionFileWorkspaceChangedError) {
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.UNAVAILABLE, `${error.message}. Retry the diff.`, {
+            retryable: true,
+          }),
+        );
+      } else if (error instanceof SessionWorkStartInvalidatedError) {
+        respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, error.message));
+      } else {
         throw error;
       }
-      respond(
-        false,
-        undefined,
-        errorShape(ErrorCodes.UNAVAILABLE, `${error.message}. Retry the diff.`, {
-          retryable: true,
-        }),
-      );
     } finally {
       read?.release();
       if (!read) {
