@@ -306,6 +306,11 @@
   white-space: nowrap;
 }
 
+.chat-tool-row--command .chat-tool-row__target {
+  flex-shrink: 0;
+  max-width: 50%;
+}
+
 .chat-tool-row--command,
 .chat-tool-row--command:focus-within,
 .chat-tool-row--command:hover {
