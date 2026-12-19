@@ -467,7 +467,7 @@ it.for(["default", "shared"])(
 
 it.for(
   ["default", "shared"].flatMap((store) =>
-    ["local", "linked", "registered"].map((source) => ({ store, source })),
+    ["local", "linked", "registered", "originless"].map((source) => ({ store, source })),
   ),
 )(
   "resumes setup only for the admitted opening request after restart ($store store, $source)",
@@ -484,7 +484,7 @@ it.for(
       } = await prepareRestartSetup(store, stateDir, workspaceDir);
       const selected = source === "linked" ? path.join(workspaceDir, "linked") : repo;
       const originUrl = "https://github.com/example/restart.git";
-      if (source !== "local") {
+      if (source === "linked" || source === "registered") {
         await requireGit(repo, ["config", "protocol.https.allow", "never"]);
         await requireGit(repo, ["remote", "add", "origin", originUrl]);
       }
@@ -494,7 +494,7 @@ it.for(
         await registerClonedProjectRegistry({ path: repo, name: "Canonical", originUrl });
       }
       const projectId =
-        source === "registered"
+        source === "registered" || source === "originless"
           ? (await registerProjectRegistry({ path: selected })).id
           : undefined;
       const legacyIntent = { workspace: selected, name: "original", titleSource: "" };
@@ -539,10 +539,13 @@ it.for(
       await resume("opening");
       const withoutSetup = await resume("another-turn");
       if (source !== "local") {
-        const rewrite = "url.https://github.com/example/other.git.insteadOf";
-        await requireGit(repo, ["config", rewrite, originUrl]);
+        const [key, value] =
+          source === "originless"
+            ? ["remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]
+            : ["url.https://github.com/example/other.git.insteadOf", originUrl];
+        await requireGit(repo, ["config", key, value]);
         await resume("opening");
-        await requireGit(repo, ["config", "--unset", rewrite]);
+        await requireGit(repo, ["config", "--unset", key]);
       }
       const withSetup = await resume("opening");
       const original = path.join(workspaceDir, "original");

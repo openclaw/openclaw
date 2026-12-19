@@ -303,11 +303,10 @@ export async function captureSessionSetupRepository(
     ) {
       return undefined;
     }
-    const localOrigin = local?.originUrl;
-    if (localOrigin || cloneOrigin) {
+    if (local || cloneOrigin) {
       const matchesOrigin = (url: string) =>
         !/[\r\n]/u.test(url) &&
-        (!localOrigin || url === localOrigin) &&
+        (!local || url === (local.originUrl ?? "")) &&
         (!cloneOrigin || setupGitUrl(url) === cloneOrigin);
       if (!matchesOrigin(originUrl)) {
         return undefined;
@@ -317,6 +316,17 @@ export async function captureSessionSetupRepository(
       }
       for (const cwd of checkouts) {
         const origins = await runGit(cwd, ["remote", "get-url", "--all", "origin"]);
+        if (!originUrl) {
+          const missing =
+            origins.termination === "exit" &&
+            origins.code === 2 &&
+            !origins.stdout &&
+            !origins.stdoutTruncatedBytes;
+          if (!missing) {
+            return undefined;
+          }
+          continue;
+        }
         const effective = requireGitCommandOutput("git remote get-url --all origin", origins);
         if (!matchesOrigin(effective.replace(/\r?\n$/u, ""))) {
           return undefined;

@@ -479,6 +479,9 @@ test.each([
   { project: "missing origin", deferred: true, allowed: false },
   { project: "matching", deferred: true, allowed: true },
   { project: "local", deferred: true, allowed: true },
+  { project: "local replacement", deferred: false, allowed: false },
+  { project: "local multiple", deferred: true, allowed: false },
+  { project: "local launch", deferred: true, allowed: false },
   { project: "removed", deferred: false, allowed: false },
   { project: "nondefault port", deferred: false, allowed: false },
   { project: "recorded port", deferred: true, allowed: false },
@@ -494,7 +497,9 @@ test.each([
     const { root, storePath } = await workspaceFixture("project-identity");
     const repo = await initializeRepository(root, "selected");
     await git(repo, "branch", "base");
-    if (project === "local" || project === "missing origin") {
+    const local = project.startsWith("local");
+    if (local || project === "missing origin") {
+      await git(repo, "config", "protocol.https.allow", "never");
       await git(repo, "remote", "remove", "origin");
       expect((await git(repo, "remote")).stdout.trim()).toBe("");
     } else if (project !== "registered file") {
@@ -504,20 +509,27 @@ test.each([
       await git(repo, "remote", "set-url", "origin", other ? otherOrigin : origin);
     }
     const selected =
-      project === "local" || project.startsWith("registered ")
+      local || project.startsWith("registered ")
         ? await registerProjectRegistry({ path: repo })
         : await registerClonedProjectRegistry({
             path: repo,
             name: "Selected",
             originUrl: project === "recorded port" ? alternatePort : gitUrl,
           });
-    if (project === "registered replacement") {
+    if (local) {
+      expect(selected.originUrl).toBeUndefined();
+    }
+    if (project === "registered replacement" || project === "local replacement") {
       const replacement = await initializeRepository(root, "replacement");
       await git(replacement, "config", "protocol.https.allow", "never");
       await git(replacement, "remote", "set-url", "origin", otherOrigin);
       await git(replacement, "branch", "base");
       await fs.rename(repo, path.join(root, "original"));
       await fs.rename(replacement, repo);
+    } else if (project === "local multiple") {
+      await git(repo, "config", "--add", "remote.origin.url", otherOrigin);
+      await git(repo, "config", "--add", "remote.origin.url", "");
+      expect((await git(repo, "config", "--get", "remote.origin.url")).stdout.trim()).toBe("");
     } else if (project === "registered missing") {
       await git(repo, "remote", "remove", "origin");
     } else if (project === "registered multiple" || project === "multiple origins") {
@@ -540,11 +552,19 @@ test.each([
     }
     const complete = repositorySetup.completeRepositoryWorktreeSetup;
     using preparation = vi.spyOn(repositorySetup, "completeRepositoryWorktreeSetup");
-    const rewrite = project.startsWith("rewrite") || project === "registered launch";
-    if (project === "removed" || rewrite) {
+    const lateChange = project.startsWith("rewrite") || project.endsWith(" launch");
+    if (project === "removed" || lateChange) {
       preparation.mockImplementationOnce(async (...args) => {
         if (project === "removed") {
           expect(await removeProjectRegistry(selected)).toBe(true);
+        } else if (project === "local launch") {
+          const included = path.join(root, "destination.config");
+          await git(repo, "config", "--file", included, "remote.origin.url", otherOrigin);
+          await git(repo, "config", "includeIf.onbranch:openclaw/**.path", included);
+          expect((await git(repo, "remote")).stdout.trim()).toBe("");
+          expect(
+            (await git(args[3].worktreePath, "remote", "get-url", "origin")).stdout.trim(),
+          ).toBe(otherOrigin);
         } else {
           await git(repo, "config", `url.${otherOrigin}.insteadOf`, gitUrl);
         }
@@ -575,7 +595,7 @@ test.each([
         projectId: selected.id,
         worktree: { repoRoot: repo },
       });
-      if (project === "removed" || rewrite) {
+      if (project === "removed" || lateChange) {
         expect(preparation.mock.calls[0]?.[3].runRepositorySetup).toBe(true);
       }
       expect(setup.start).toHaveBeenCalledTimes(allowed ? 1 : 0);
@@ -586,9 +606,9 @@ test.each([
       if (project === "no script" || (allowed && !deferred)) {
         expect(created.warnings).toBeUndefined();
       } else {
-        expect(created.warnings).toEqual([allowed || rewrite ? pendingWarning : skippedWarning]);
+        expect(created.warnings).toEqual([allowed || lateChange ? pendingWarning : skippedWarning]);
       }
-      expectNotice(created, project === "rewrite at launch" || project === "registered launch");
+      expectNotice(created, project.endsWith(" launch"));
     } finally {
       await cleanupRun(context, storePath, key);
     }
@@ -725,6 +745,7 @@ test.each([
   { origin: "matching", nested: true, allowed: true },
   { origin: "linked only", nested: false, allowed: true },
   { origin: "registered local", nested: false, allowed: true },
+  { origin: "registered new origin", nested: false, allowed: false },
   { origin: "registered over clone", nested: false, allowed: false },
   { origin: "local", nested: true, allowed: true },
 ] as const)(
@@ -737,7 +758,7 @@ test.each([
     await git(repo, "config", "protocol.https.allow", "never");
     await git(repo, "config", "core.hooksPath", path.join(workspace, "no-hooks"));
     await git(repo, "worktree", "add", "-b", "review", linked);
-    if (origin === "local" || origin === "registered local") {
+    if (origin === "local" || origin === "registered local" || origin === "registered new origin") {
       await git(repo, "remote", "remove", "origin");
     } else {
       const wrong = origin === "wrong" || origin === "registered over clone";
@@ -758,9 +779,17 @@ test.each([
     const project =
       origin === "conflicting registrations" || origin === "linked only"
         ? await registerClonedProjectRegistry({ path: linked, name: "Linked", originUrl: gitUrl })
-        : origin === "registered local" || origin === "registered over clone"
+        : origin.startsWith("registered ")
           ? await registerProjectRegistry({ path: linked })
           : undefined;
+    if (origin === "registered new origin") {
+      expect(project?.originUrl).toBeUndefined();
+      const include = path.join(workspace, "linked.config");
+      await git(repo, "config", "--file", include, "remote.origin.url", otherOrigin);
+      await git(repo, "config", "includeIf.onbranch:review.path", include);
+      expect((await git(repo, "remote")).stdout.trim()).toBe("");
+      expect((await git(linked, "remote", "get-url", "origin")).stdout.trim()).toBe(otherOrigin);
+    }
     const cwd = nested ? path.join(linked, "app") : linked;
     await fs.mkdir(cwd, { recursive: true });
     const key = "agent:main:dashboard:linked";
