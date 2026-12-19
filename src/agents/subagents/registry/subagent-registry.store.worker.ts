@@ -1,6 +1,7 @@
 import { requestSessionEntryCurrentAdmission } from "../../../config/sessions/session-entry-current-admission.worker.js";
 import type { EngineConnection } from "../../../infra/sql-connection.js";
 import { deferSqlitePostCommitPublication } from "../../../infra/sqlite-post-commit.js";
+import { retryBusyWorkerBegin } from "../../../infra/sqlite-worker-admission-retry.js";
 import {
   deferSqliteWorkerCommitReceipt,
   requestSqliteWorkerOperationAdmission,
@@ -82,8 +83,9 @@ export const subagentRegistryOperations = {
     const { writeId, values, deleteRunIds, terminalEvents = [] } = input;
     let committed = false;
     try {
+      const database = context.open();
       requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: writeId });
-      context.write((writer) => {
+      const write = (writer: typeof database) => {
         writeSubagentRunValuesInDatabase(writer, values, deleteRunIds, {
           reason: input.removalReason ?? "owner_released",
           terminalRows: input.terminalRows,
@@ -104,7 +106,10 @@ export const subagentRegistryOperations = {
         deferSqlitePostCommitPublication(writer.db, () => {
           committed = true;
         });
-      });
+      };
+      retryBusyWorkerBegin(database, write, (operation, busyTimeoutMs) =>
+        context.write(operation, { busyTimeoutMs }),
+      );
     } catch (error) {
       if (!committed) {
         throw error;
