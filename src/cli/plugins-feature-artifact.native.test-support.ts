@@ -111,6 +111,26 @@ void describe("plugin artifact authoring", () => {
       path.join(rootDir, "dist/name.cjs"),
       '\nif (typeof require("openclaw/plugin-sdk/feature-plugin").defineFeaturePlugin !== "function") throw new Error("CommonJS SDK dependency failed");\n',
     );
+    const manifestPath = path.join(rootDir, "openclaw.plugin.json");
+    const sourceManifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+    sourceManifest.skills = [".", "./skills", "./skills/demo"];
+    sourceManifest.controlUi.panelIcon = "skills/demo/icon.svg";
+    await fs.writeFile(manifestPath, JSON.stringify(sourceManifest));
+    const skillFiles = {
+      "SKILL.md":
+        "---\nname: root-demo\ndescription: Package-root skill\n---\nRead skills/demo/references/guide.md.\n",
+      "skills/demo/SKILL.md":
+        "---\nname: demo\ndescription: Packed skill\n---\nRead references/guide.md.\n",
+      "skills/demo/icon.svg":
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>',
+      "skills/demo/references/guide.md": "The skill resource survives packing.\n",
+      "skills/demo/scripts/demo.sh": "#!/bin/sh\nprintf 'Packed skill\\n'\n",
+    };
+    for (const [name, content] of Object.entries(skillFiles)) {
+      await fs.mkdir(path.dirname(path.join(rootDir, name)), { recursive: true });
+      await fs.writeFile(path.join(rootDir, name), content);
+    }
+    await fs.chmod(path.join(rootDir, "skills/demo/scripts/demo.sh"), 0o755);
     const jsonOutput: unknown[] = [];
     defaultRuntime.writeJson = (value) => jsonOutput.push(value);
     const archive = path.join(await fs.realpath(rootDir), "draft-review.tgz");
@@ -134,6 +154,7 @@ void describe("plugin artifact authoring", () => {
     assert.equal(metadata.dependencies, undefined);
     assert.equal(metadata.scripts, undefined);
     assert.equal(metadata.openclaw.controlUi, undefined);
+    await assert.rejects(fs.stat(path.join(packageRoot, "node_modules")), { code: "ENOENT" });
     const manifest = JSON.parse(
       await fs.readFile(path.join(packageRoot, "openclaw.plugin.json"), "utf8"),
     );
@@ -148,6 +169,15 @@ void describe("plugin artifact authoring", () => {
       errors: [],
     });
     assert.deepEqual(manifest.contracts.tools, ["draft_review_analyze"]);
+    assert.deepEqual(manifest.skills, sourceManifest.skills);
+    for (const [name, content] of Object.entries(skillFiles)) {
+      assert.equal(await fs.readFile(path.join(packageRoot, name), "utf8"), content);
+    }
+    if (process.platform !== "win32") {
+      assert.ok(
+        (await fs.stat(path.join(packageRoot, "skills/demo/scripts/demo.sh"))).mode & 0o111,
+      );
+    }
     const sourceExtracted = path.join(parent, "source-extracted");
     await fs.mkdir(sourceExtracted);
     await extract({ file: archive, cwd: sourceExtracted, strict: true });

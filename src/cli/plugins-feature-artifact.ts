@@ -17,6 +17,7 @@ import {
 } from "../plugins/package-entry-resolution.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { defaultRuntime } from "../runtime.js";
+import { shouldSyncSkillPath } from "../skills/loading/skill-paths.js";
 import { throwExpectedCliError } from "./expected-cli-error.js";
 import { collectPluginsValidationResult } from "./plugins-authoring-command.js";
 import { buildPluginBundle } from "./plugins-build-bundle.js";
@@ -147,6 +148,31 @@ async function packFeaturePlugin(opts: PluginsPackOptions) {
           await destination.mkdir(iconDirectory);
         }
         await destination.create(icon.path, icon.body);
+      }
+    }
+    const skillDirectories = new Set(
+      (loaded.manifest.skills ?? []).map((directory) =>
+        path.relative(rootDir, path.resolve(rootDir, directory)),
+      ),
+    );
+    for (const directory of skillDirectories) {
+      if (directory) {
+        await destination.mkdir(directory);
+      }
+      for await (const skillEntry of source.entries(directory)) {
+        const relativePath = path.join(directory, skillEntry.name);
+        if (!shouldSyncSkillPath(relativePath)) {
+          continue;
+        }
+        if (skillEntry.isDirectory) {
+          skillDirectories.add(relativePath);
+        } else if (!(await destination.exists(relativePath))) {
+          await destination.copyIn(
+            relativePath,
+            { root: source, relativePath },
+            { overwrite: false, preserveSourceMode: true },
+          );
+        }
       }
     }
     const archive = path.join(staging, "plugin.tgz");

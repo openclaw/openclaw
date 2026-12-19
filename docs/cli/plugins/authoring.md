@@ -82,9 +82,11 @@ entries whose `openclaw.plugin.json` is authored by hand (`definePluginEntry`,
 checked without running `register`.
 
 `plugins pack` validates a built project, bundles its backend dependencies, and
-writes an archive containing compiled code and UI with no install scripts or
-runtime package dependencies. `--json` returns its absolute path, SHA-256 digest,
-and exact `plugin_activate_artifact` request. The output file must not exist.
+writes an archive containing compiled code, UI, and declared skill directories
+with their supporting files, excluding `.git` and `node_modules`. There are no
+install scripts or runtime package dependencies. `--json` returns its absolute
+path, SHA-256 digest, and exact `plugin_activate_artifact` request. The output file
+must not exist.
 The default filename is `<plugin-id>.tgz` in the project root, with `/` replaced
 by `__` for scoped ids (for example, `@author__tools.tgz`). Use `--out` to choose
 another path. Packing follows the package's runtime entry selection, including
