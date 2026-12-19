@@ -33,7 +33,10 @@ defineDiscordVoiceTests(
   }) => {
     it("uses agent-proxy realtime voice by default", async () => {
       agentCommandMock.mockResolvedValueOnce({ payloads: [{ text: "agent proxy answer" }] });
-      const cfg = { auth: { order: { openai: ["openai:codex-cli"] } } } as never;
+      const cfg = {
+        plugins: { enabled: false },
+        auth: { order: { openai: ["openai:codex-cli"] } },
+      } as never;
       const manager = createManager(
         {
           groupPolicy: "open",

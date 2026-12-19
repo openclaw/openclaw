@@ -161,11 +161,13 @@ function buildVoiceTestHarness(defaultConfig: OpenClawConfig) {
     accountId = "default",
     botUserId?: string,
   ) => {
+    // Mocked joins need real audio budgets, not discovery of installed media providers.
+    const cfg = cfgOverride.plugins ? cfgOverride : { ...cfgOverride, plugins: { enabled: false } };
     const manager = new managerModule.DiscordVoiceManager({
       scheduler: createTestPluginServiceScheduler(),
       client: (clientOverride ?? createClient()) as never,
       // Same reader the Discord monitor passes: follows the runtime snapshot when one is published.
-      readConfig: createRuntimeConfigReader(cfgOverride),
+      readConfig: createRuntimeConfigReader(cfg),
       discordConfig,
       accountId,
       runtime: createRuntime(),

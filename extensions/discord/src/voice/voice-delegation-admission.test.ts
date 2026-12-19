@@ -48,7 +48,10 @@ defineDiscordVoiceTests(
             guilds: { g1: { channels: { "1001": { roles: ["role:voice-role"] } } } },
           },
         );
-        let cfg: OpenClawConfig = { channels: { discord: discordConfig } };
+        let cfg: OpenClawConfig = {
+          plugins: { enabled: false },
+          channels: { discord: discordConfig },
+        };
         const readPolicy = createDiscordLivePolicyReader({
           cfg,
           accountId: "default",
@@ -107,7 +110,7 @@ defineDiscordVoiceTests(
           await vi.waitFor(() => expect(client.fetchMember).toHaveBeenCalledWith("g1", "444"));
           expect(agentCommandMock).not.toHaveBeenCalled();
           if (revocation === "policy") {
-            cfg = { channels: { discord: { ...discordConfig, groupPolicy: "disabled" } } };
+            cfg = { ...cfg, channels: { discord: { ...discordConfig, groupPolicy: "disabled" } } };
           } else if (revocation === "role") {
             speakerHasRole = false;
           }
