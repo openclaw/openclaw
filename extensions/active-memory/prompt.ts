@@ -260,9 +260,12 @@ const ASSISTANT_CHITCHAT_PATTERNS = [
 ];
 
 export function normalizeActiveSummary(rawReply: string): string | null {
-  const singleLine = rawReply.replace(/\s+/g, " ").trim();
+  const trimmed = rawReply.trim();
+  const singleLine = trimmed.replace(/\s+/g, " ");
   if (
     NO_RECALL_VALUES.has(singleLine.toLowerCase()) ||
+    // A helper may explain its decision before giving the requested NONE on its own.
+    /(?:^|\n[ \t]*|[.!?]\s+)NONE[.!]?$/u.test(trimmed) ||
     TIMEOUT_BOILERPLATE_PATTERNS.some((pattern) => pattern.test(singleLine)) ||
     ASSISTANT_CHITCHAT_PATTERNS.some((pattern) => pattern.test(singleLine))
   ) {
