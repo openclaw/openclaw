@@ -68,6 +68,7 @@ import {
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
 import { defaultRuntime } from "../../runtime.js";
+import { isSystemServiceSource } from "../../update/convert-service.js";
 import { formatCliCommand } from "../command-format.js";
 import { resolveNodeRunner } from "./shared.js";
 import type {
@@ -355,6 +356,7 @@ export async function inspectManagedGatewayServiceBeforeUpdate(params: {
       capability.kind === "writable" && (params.updateInstallKind === "package" || !attached),
     ...(params.updateInstallKind === "package" &&
     !attached &&
+    !isSystemServiceSource(command.sourcePath) &&
     capability.kind !== "writable" &&
     (capability.kind === "unknown" ||
       (capability.reason !== "system-owned" && isNamedProfile(state.env)))

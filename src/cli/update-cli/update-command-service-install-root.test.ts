@@ -105,16 +105,20 @@ itOnPosix.each([
 );
 
 itOnPosix.each([
-  ["package", "unknown", true],
-  ["git", "unknown", false],
-  ["package", "writable", false],
+  ["package", "unknown", true, undefined],
+  ["package", "unknown", false, "/etc/systemd/user/openclaw-gateway.service"],
+  ["git", "unknown", false, undefined],
+  ["package", "writable", false, undefined],
 ] as const)(
-  "a %s update plan with a %s service definition previews the staging refusal: %s",
-  async (updateInstallKind, kind, refused) => {
+  "a %s update plan with a %s service definition previews the staging refusal: %s (%s)",
+  async (updateInstallKind, kind, refused, sourcePath) => {
     const root = path.join(home, "npm", "lib", "node_modules", "openclaw");
     await writeInstall(root, "2026.11.4");
     const dropIn = path.join(home, ".config/systemd/user/openclaw-gateway.service.d/50-x.conf");
     const state = stoppedService(await fs.realpath(root));
+    if (sourcePath && state.command) {
+      state.command.sourcePath = sourcePath;
+    }
     state.definitionMutationCapability =
       kind === "writable"
         ? { kind }
