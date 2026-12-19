@@ -37,7 +37,11 @@ import { CommandLane } from "../process/lanes.js";
 import { hasOperatorBoundary } from "./operator-role-policy.js";
 import { ADMIN_SCOPE, hasGatewayAdminScope } from "./operator-scopes.js";
 import type { GatewayContextResolver, GatewayRequestOptions } from "./server-methods/types.js";
-import { forkPluginSession, runPluginForkedTurn } from "./server-plugin-forked-turn.js";
+import {
+  forkPluginSession,
+  runPluginForkedTurn,
+  type SessionForkSettlementDiagnostics,
+} from "./server-plugin-forked-turn.js";
 import {
   dispatchGatewayMethodInProcess,
   getInProcessGatewayRequestContext,
@@ -57,6 +61,57 @@ function normalizePluginSubagentRunRuntime(
   const provider = normalizeOptionalString(record?.provider);
   const model = normalizeOptionalString(record?.model);
   return harness && provider && model ? { harness, provider, model } : undefined;
+}
+
+export const SESSION_FORK_NO_ANSWER_CODE = "SESSION_FORK_NO_ANSWER";
+
+export type SessionForkNoAnswerDiagnostics =
+  | ({ outcome: "empty" } & SessionForkSettlementDiagnostics)
+  | { outcome: "refused"; refusedReason: string };
+
+function formatSessionForkNoAnswerDetails(
+  diagnostics: SessionForkNoAnswerDiagnostics | undefined,
+): string | undefined {
+  if (!diagnostics) {
+    return undefined;
+  }
+  if (diagnostics.outcome === "refused") {
+    return `refused: ${diagnostics.refusedReason}`;
+  }
+  const fields = [
+    `payloads=${diagnostics.payloadCount}`,
+    `errorPayloads=${diagnostics.errorPayloadCount}`,
+    `textPayloads=${diagnostics.textPayloadCount}`,
+  ];
+  if (diagnostics.resultClassification) {
+    fields.push(`classification=${diagnostics.resultClassification}`);
+  }
+  if (diagnostics.stopReason) {
+    fields.push(`stopReason=${diagnostics.stopReason}`);
+  }
+  if (diagnostics.finishReason) {
+    fields.push(`finishReason=${diagnostics.finishReason}`);
+  }
+  if (diagnostics.refusal) {
+    fields.push("refusal=true");
+  }
+  return `empty: ${fields.join(" ")}`;
+}
+
+export class SessionForkNoAnswerError extends Error {
+  readonly code = SESSION_FORK_NO_ANSWER_CODE;
+  override name = "SessionForkNoAnswerError";
+  readonly details?: string;
+
+  constructor(readonly diagnostics?: SessionForkNoAnswerDiagnostics) {
+    const details = formatSessionForkNoAnswerDetails(diagnostics);
+    super(
+      details
+        ? `Session fork produced no answer (${details}).`
+        : "Session fork produced no answer.",
+    );
+    this.details = details;
+  }
 }
 
 type PluginSubagentOverridePolicy = CompiledModelAllowlist & {
@@ -363,6 +418,7 @@ export function createGatewaySubagentRuntime(
                     // The session's harness decides who forks: Codex runs its own tool-free
                     // side question; the built-in runtime forks through `runSessionFork`.
                     sessionFork: async () => {
+                      let noAnswerDiagnostics: SessionForkNoAnswerDiagnostics | undefined;
                       const forked = await forkPluginSession({
                         cfg,
                         agentId,
@@ -386,17 +442,35 @@ export function createGatewaySubagentRuntime(
                             throw outcome.error;
                           }
                           recordUsage(value);
+                          if (!outcome.text) {
+                            noAnswerDiagnostics = {
+                              outcome: "empty",
+                              ...(outcome.diagnostics ?? {
+                                payloadCount: 0,
+                                errorPayloadCount: 0,
+                                textPayloadCount: 0,
+                              }),
+                            };
+                          }
                           return outcome.text ?? "";
                         },
                       });
-                      return { text: forked.status === "settled" ? forked.value : "" };
+                      if (forked.status !== "settled") {
+                        noAnswerDiagnostics = {
+                          outcome: "refused",
+                          refusedReason: forked.reason,
+                        };
+                      } else if (forked.value) {
+                        return { text: forked.value };
+                      }
+                      throw new SessionForkNoAnswerError(noAnswerDiagnostics);
                     },
                   }),
                 );
                 assertCurrent();
                 runSignal.throwIfAborted();
                 if (!result?.text) {
-                  throw new Error("Session fork produced no answer.");
+                  throw new SessionForkNoAnswerError();
                 }
                 return { text: result.text, ...(usage ? { usage } : {}) };
               },

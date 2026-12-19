@@ -61,6 +61,31 @@ function parseReview(text: string): string | null | undefined {
   return decision.trim() === "CORRECTION" && finding ? finding : undefined;
 }
 
+type ForkSkipReason = "turn_changed" | "no_answer";
+
+function forkSkipReason(error: Error): ForkSkipReason | undefined {
+  const code = (error as { code?: unknown }).code;
+  if (error.name === "SessionWorkStartChangedError" || code === "SESSION_WORK_START_CHANGED") {
+    return "turn_changed";
+  }
+  if (
+    error.name === "SessionForkNoAnswerError" ||
+    code === "SESSION_FORK_NO_ANSWER" ||
+    /produced no answer|completed without an answer/iu.test(error.message)
+  ) {
+    return "no_answer";
+  }
+  return undefined;
+}
+
+function forkSkipDetails(error: Error): string | undefined {
+  const details = (error as { details?: unknown }).details;
+  if (typeof details === "string" && details.trim()) {
+    return details.trim();
+  }
+  return /^Session fork produced no answer \((.+)\)\.$/u.exec(error.message)?.[1];
+}
+
 function readTrigger(config: Record<string, unknown> | undefined, key: string, fallback: number) {
   const value = config?.[key];
   return typeof value === "number" ? value : fallback;
@@ -135,6 +160,15 @@ export default definePluginEntry({
               : undefined;
           if (skipped) {
             api.logger.warn(`advisor: review skipped for session ${sessionKey}: ${skipped}`);
+            return;
+          }
+          const skipReason = error instanceof Error ? forkSkipReason(error) : undefined;
+          if (skipReason) {
+            const details =
+              skipReason === "no_answer" ? forkSkipDetails(error as Error) : undefined;
+            api.logger.info(
+              `advisor: review skipped for session ${sessionKey}: ${skipReason}${details ? ` (${details})` : ""}`,
+            );
             return;
           }
           const reason =

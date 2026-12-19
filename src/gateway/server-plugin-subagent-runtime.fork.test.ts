@@ -33,7 +33,12 @@ import type {
   GatewayRequestContext,
   GatewayRequestOptions,
 } from "./server-methods/types.js";
-import { createGatewaySubagentRuntime } from "./server-plugin-subagent-runtime.js";
+import { buildSessionForkSettlementDiagnostics } from "./server-plugin-forked-turn.js";
+import {
+  createGatewaySubagentRuntime,
+  SESSION_FORK_NO_ANSWER_CODE,
+  SessionForkNoAnswerError,
+} from "./server-plugin-subagent-runtime.js";
 import { requireSessionRowProjection } from "./session-row-projection-access.js";
 
 const sideQuestion = vi.hoisted(() => vi.fn<typeof runBtwSideQuestion>());
@@ -175,6 +180,46 @@ describe("plugin session forks", () => {
         expect.objectContaining({ taskKind: "plugin-session-fork" }),
       );
     });
+  });
+
+  it("reports an empty side-question answer as a typed no-answer error", async () => {
+    await withSession(async (client) => {
+      sideQuestion.mockResolvedValue({ text: "" });
+      await expect(fork(client)).rejects.toMatchObject({
+        name: "SessionForkNoAnswerError",
+        code: SESSION_FORK_NO_ANSWER_CODE,
+        message: "Session fork produced no answer.",
+      });
+    });
+  });
+
+  it("summarizes the provider payloads behind an empty settlement", () => {
+    const diagnostics = buildSessionForkSettlementDiagnostics(
+      {
+        meta: {
+          durationMs: 1,
+          stopReason: "stop",
+          completion: { finishReason: "length", refusal: false },
+          agentHarnessResultClassification: "empty",
+        },
+      },
+      [{ isError: true, text: "  provider\nfailed  " }],
+      0,
+    );
+    expect(diagnostics).toEqual({
+      payloadCount: 1,
+      errorPayloadCount: 1,
+      textPayloadCount: 0,
+      stopReason: "stop",
+      finishReason: "length",
+      resultClassification: "empty",
+    });
+    expect(new SessionForkNoAnswerError({ outcome: "empty", ...diagnostics }).message).toBe(
+      "Session fork produced no answer (empty: payloads=1 errorPayloads=1 textPayloads=0 classification=empty stopReason=stop finishReason=length).",
+    );
+    expect(
+      new SessionForkNoAnswerError({ outcome: "refused", refusedReason: "tool_policy" }).message,
+    ).toBe("Session fork produced no answer (refused: tool_policy).");
   });
 
   it("shares the configured subagent cap with completions and serializes concurrent forks", async () => {

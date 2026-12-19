@@ -203,6 +203,60 @@ it.each([
   expect(run.steer).not.toHaveBeenCalled();
 });
 
+it("logs a replay-admission turn change as info turn_changed instead of fork_failed", async () => {
+  const run = await startAdvisor();
+  run.forkSession.mockRejectedValue(
+    Object.assign(
+      new Error("Persisted user turn changed before replay admission. Retry the turn."),
+      { name: "SessionWorkStartChangedError" },
+    ),
+  );
+  await run.tool(1);
+  expect(run.info).toHaveBeenCalledWith(
+    "advisor: review skipped for session agent:main:main: turn_changed",
+  );
+  expect(run.warn).not.toHaveBeenCalled();
+  expect(run.steer).not.toHaveBeenCalled();
+});
+
+it.each([
+  [
+    "empty settlement diagnostics",
+    Object.assign(
+      new Error(
+        "Session fork produced no answer (empty: payloads=1 errorPayloads=0 textPayloads=0 finishReason=length).",
+      ),
+      {
+        name: "SessionForkNoAnswerError",
+        code: "SESSION_FORK_NO_ANSWER",
+        details: "empty: payloads=1 errorPayloads=0 textPayloads=0 finishReason=length",
+      },
+    ),
+    "advisor: review skipped for session agent:main:main: no_answer (empty: payloads=1 errorPayloads=0 textPayloads=0 finishReason=length)",
+  ],
+  [
+    "refused settlement diagnostics",
+    Object.assign(new Error("Session fork produced no answer (refused: tool_policy)."), {
+      name: "SessionForkNoAnswerError",
+      code: "SESSION_FORK_NO_ANSWER",
+      details: "refused: tool_policy",
+    }),
+    "advisor: review skipped for session agent:main:main: no_answer (refused: tool_policy)",
+  ],
+  [
+    "legacy plain no-answer error",
+    new Error("Session fork produced no answer."),
+    "advisor: review skipped for session agent:main:main: no_answer",
+  ],
+])("logs %s as info no_answer instead of fork_failed", async (_name, error, line) => {
+  const run = await startAdvisor();
+  run.forkSession.mockRejectedValue(error);
+  await run.tool(1);
+  expect(run.info).toHaveBeenCalledWith(line);
+  expect(run.warn).not.toHaveBeenCalled();
+  expect(run.steer).not.toHaveBeenCalled();
+});
+
 it("reviews subagent runs, ignores non-user runs and does not review at run end", async () => {
   const run = await startAdvisor(1, "NO_CHANGE", "cron");
   await run.tool();

@@ -6,6 +6,7 @@ import {
   type AdmittedRunOperatorAuthority,
 } from "../agents/admitted-run-context.js";
 import { resolveAgentWorkspaceDir, resolveSessionAgentIdsStrict } from "../agents/agent-scope.js";
+import type { EmbeddedAgentRunResult } from "../agents/embedded-agent-runner/types.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import type { ModelRef } from "../agents/model-ref-shared.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../agents/model-selection-config.js";
@@ -30,10 +31,47 @@ import {
 import { resolvePluginSubagentToolsAlsoAllow } from "./server-plugin-runtime-client.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
-type ForkOutcome = Parameters<SubagentForkedTurnParams<unknown>["onSettled"]>[0];
+type PublicForkOutcome = Parameters<SubagentForkedTurnParams<unknown>["onSettled"]>[0];
+
+export type SessionForkSettlementDiagnostics = {
+  payloadCount: number;
+  errorPayloadCount: number;
+  textPayloadCount: number;
+  stopReason?: string;
+  finishReason?: string;
+  refusal?: boolean;
+  resultClassification?: string;
+};
+
+type InternalForkOutcome =
+  | (Extract<PublicForkOutcome, { ok: true }> & {
+      diagnostics?: SessionForkSettlementDiagnostics;
+    })
+  | Extract<PublicForkOutcome, { ok: false }>;
 
 /** Core tools a plugin fork may run under the source session's own policy. */
 const FORK_SESSION_TOOLS = new Set(["read", "ls", "exec"]);
+
+export function buildSessionForkSettlementDiagnostics(
+  result: EmbeddedAgentRunResult,
+  payloads: NonNullable<EmbeddedAgentRunResult["payloads"]>,
+  textPayloadCount: number,
+): SessionForkSettlementDiagnostics {
+  const errorPayloads = payloads.filter((payload) => payload.isError);
+  const { meta } = result;
+  const completion = meta.completion;
+  return {
+    payloadCount: payloads.length,
+    errorPayloadCount: errorPayloads.length,
+    textPayloadCount,
+    ...(meta.stopReason ? { stopReason: meta.stopReason } : {}),
+    ...(completion?.finishReason ? { finishReason: completion.finishReason } : {}),
+    ...(completion?.refusal ? { refusal: true } : {}),
+    ...(meta.agentHarnessResultClassification
+      ? { resultClassification: meta.agentHarnessResultClassification }
+      : {}),
+  };
+}
 
 /**
  * Plugin adapter over the core session fork owner: resolves the caller's identity, its own
@@ -208,7 +246,7 @@ export async function forkPluginSession<T>(input: {
   abortSignal: AbortSignal;
   assertCurrent: () => void;
   run: <R>(work: () => Promise<R>) => Promise<R>;
-  onSettled: (outcome: ForkOutcome, usage: NormalizedUsage | undefined) => Promise<T> | T;
+  onSettled: (outcome: InternalForkOutcome, usage: NormalizedUsage | undefined) => Promise<T> | T;
 }): Promise<SubagentForkedTurnResult<T>> {
   const { cfg, agentId, session, assertCurrent } = input;
   // Lazy: the fork runtime stays out of the Gateway startup chunk.
@@ -351,12 +389,14 @@ export async function forkPluginSession<T>(input: {
             undefined,
           );
         }
-        const text = outcome.result.payloads
-          ?.filter((payload) => !payload.isError && payload.text)
-          .map((payload) => payload.text)
-          .join("\n");
+        const payloads = outcome.result.payloads ?? [];
+        const textPayloads = payloads.filter((payload) => !payload.isError && payload.text);
+        const text = textPayloads.map((payload) => payload.text).join("\n");
+        const diagnostics = text
+          ? undefined
+          : buildSessionForkSettlementDiagnostics(outcome.result, payloads, textPayloads.length);
         return await input.onSettled(
-          { ...base, ok: true, ...(text ? { text } : {}) },
+          { ...base, ok: true, ...(text ? { text } : {}), ...(diagnostics ? { diagnostics } : {}) },
           outcome.result.meta?.agentMeta?.usage,
         );
       },
