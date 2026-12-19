@@ -60,6 +60,7 @@ export type ExecRequestOwner = {
   readonly signal: AbortSignal;
   readonly pendingProcesses: Map<Promise<void>, Promise<void>>;
   cleanupUncertain: boolean;
+  unansweredUserReply: boolean;
 };
 
 type ExecRequestTurn = {
@@ -134,7 +135,34 @@ export function createExecRequestOwner(identity: ExecRequestIdentity): ExecReque
     signal: controller.signal,
     pendingProcesses: new Map(),
     cleanupUncertain: false,
+    unansweredUserReply: false,
   };
+}
+
+export function captureCurrentExecRequestOwners(): readonly ExecRequestOwner[] | undefined {
+  return state.context.getStore()?.owners;
+}
+
+export function setExecRequestOwnersUnansweredUserReply(
+  owners: readonly ExecRequestOwner[] | undefined,
+  unanswered: boolean,
+): void {
+  if (!owners?.length) {
+    return;
+  }
+  for (const owner of owners) {
+    owner.unansweredUserReply = unanswered;
+  }
+}
+
+export function setCurrentExecRequestUnansweredUserReply(unanswered: boolean): void {
+  setExecRequestOwnersUnansweredUserReply(captureCurrentExecRequestOwners(), unanswered);
+}
+
+export function hasUnansweredUserReplyExecRequestOwner(
+  owners: readonly ExecRequestOwner[] | undefined,
+): boolean {
+  return owners?.some((owner) => owner.unansweredUserReply) === true;
 }
 
 function forkExecRequestOwners(

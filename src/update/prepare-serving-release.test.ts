@@ -174,7 +174,11 @@ it.each([
       await git("worktree", "add", "--detach", releaseRoot, sha);
       await fs.mkdir(path.join(releaseRoot, "dist"));
       await fs.writeFile(path.join(releaseRoot, overridden), candidateBytes);
-      return { ok: true, releaseRoot, version: targetVersion, buildId: "walker-build" };
+      await fs.writeFile(
+        path.join(releaseRoot, "dist", "build-info.json"),
+        JSON.stringify({ buildId: "walker-build" }),
+      );
+      return { ok: true, releaseRoot, version: targetVersion };
     });
     const outcome = await prepareUpdate({
       runId,
@@ -362,7 +366,7 @@ it("replaces an unstarted first dev switch when the package switches to dev agai
   vi.spyOn(prepareGitModule, "prepareGit").mockImplementation(async (params) => {
     const releaseRoot = path.join(params.staging, "openclaw");
     await exec("git", ["-C", checkout, "worktree", "add", "--detach", releaseRoot, sha]);
-    return { ok: true, releaseRoot, version: targetVersion, buildId: params.staging };
+    return { ok: true, releaseRoot, version: targetVersion };
   });
   const runs = [];
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -1237,7 +1241,7 @@ describe("preparing the selected Git release", () => {
     const built = vi.spyOn(prepareGitModule, "prepareGit").mockImplementation(async (params) => {
       const releaseRoot = path.join(params.staging, "openclaw");
       await exec("git", ["-C", checkout, "worktree", "add", "--detach", releaseRoot, sha]);
-      return { ok: true, releaseRoot, version: targetVersion, buildId: "after-clear-build" };
+      return { ok: true, releaseRoot, version: targetVersion };
     });
     const devResult = await prepareUpdate({
       runId: devRun.runId,

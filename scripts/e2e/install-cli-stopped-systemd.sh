@@ -130,14 +130,66 @@ stopped() {
   test "$reinstall_status" -eq 0
   echo "Stopped: stayed inactive and enabled with candidate $build."
 }
+check_published_unit() {
+  local command
+  command="$(field ExecStart)"
+  [[ "$command" == *"$HOME/.local/lib/node_modules/openclaw/"* && "$command" != *openclaw-launcher.mjs* ]]
+  [[ " $command " == *" --port $port "* ]]
+  test "$(field FragmentPath)" = "$HOME/.config/systemd/user/$unit"
+}
+explain_published_starts() {
+  node --input-type=module - "$unit" "$(id -u)" "$before" "$before_pid" "$(field InvocationID)" "$(field MainPID)" "$build" "$predecessor_build" <<'NODE'
+import { readFileSync, statSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+const [unit, uid, before, oldPid, after, newPid, build, previous] = process.argv.slice(2);
+function bounded(name) {
+  const file = `${process.env.HOME}/${name}`;
+  if (statSync(file).size > 4 * 1024 * 1024) throw new Error('Oversize published-running evidence');
+  return readFileSync(file, 'utf8');
+}
+const rows = bounded('starts.json').trim().split('\n').map(line => JSON.parse(line));
+const starts = rows.filter(row => row._COMM === 'systemd' && row.MESSAGE_ID === '39f53479d3a045ac8e11786248231fbf');
+const db = new DatabaseSync(`${process.env.HOME}/.openclaw/state/openclaw.sqlite`, { readOnly: true });
+const boots = db.prepare(`SELECT pid, started_at_ms, completed_at_ms, outcome, reason
+  FROM gateway_boot_lifecycle ORDER BY started_at_ms LIMIT 4`).all();
+db.close();
+const [old, replacement, current] = boots;
+const invocations = starts.map(row => row.USER_INVOCATION_ID);
+const ids = [before, ...invocations];
+const linked = (pid, id) => rows.some(row => row._SYSTEMD_USER_UNIT === unit && row._UID === uid &&
+  row._SYSTEMD_INVOCATION_ID === id && row._PID === String(pid));
+const native = starts.length === 2 && starts.every(row => row.USER_UNIT === unit && row._UID === uid) &&
+  ids.every(id => typeof id === 'string' && /^[a-f0-9]{32}$/.test(id)) && new Set(ids).size === 3 &&
+  invocations[1] === after && linked(replacement?.pid, invocations[0]) && linked(newPid, after);
+const lifecycle = boots.length === 3 && boots.every(row => Number.isSafeInteger(row.pid) && row.pid > 0) &&
+  new Set(boots.map(row => row.pid)).size === 3 &&
+  String(old.pid) === oldPid && String(current.pid) === newPid && old.outcome === 'planned_restart' &&
+  old.reason?.startsWith(`gateway.installation_replaced: Installation replaced: running 2026.11.33 build ${previous}; on-disk 2026.11.34 build ${build}.`) === true &&
+  old.started_at_ms < old.completed_at_ms && old.completed_at_ms <= replacement.started_at_ms &&
+  replacement.outcome === 'clean_stop' && replacement.started_at_ms < replacement.completed_at_ms &&
+  replacement.completed_at_ms <= current.started_at_ms && current.outcome === null && current.completed_at_ms === null;
+const log = bounded('installer.log').split(/\r?\n/);
+const markers = [
+  'WARNING: The running Gateway restarted itself for the replaced installation during this stop; its service was inspected again and the restarted process is drained and stopped instead.',
+  'Stopped the managed Gateway for Doctor repair.',
+  `Restarted systemd service: ${unit}`,
+  'Gateway restarted and verified after Doctor maintenance.',
+  `Warning: Replaced stale Gateway PID ${oldPid} through its service manager; verified 2026.11.34 build ${build} after Doctor maintenance.`,
+];
+const doctor = markers.every((line, i) => log.indexOf(line) > (i ? log.indexOf(markers[i-1]) : -1) &&
+  log.indexOf(line) === log.lastIndexOf(line));
+const observed = ids.map(id => typeof id === 'string' && /^[a-f0-9]{32}$/.test(id) ? id.slice(0, 8) : 'unknown');
+console.error(`Published-running: invocations=${observed.join('->')} starts=${starts.length} boots=${boots.length} native=${native} lifecycle=${lifecycle} doctor=${doctor} replacement-correlated=${native && lifecycle && doctor}`);
+NODE
+}
 running() {
   systemctl --user start "$unit"
   ready
-  local cursor command
+  local cursor before_pid predecessor_build starts
   if [[ $baseline == 2026.11.33 ]]; then
-    command="$(field ExecStart)"
-    [[ -n "$command" && "$command" != *openclaw-launcher.mjs* ]]
-    rpc | jq -e --arg version "$baseline" '.rpc.ok and .rpc.server.version == $version'
+    check_published_unit
+    before_pid="$(field MainPID)"
+    predecessor_build="$(rpc | jq -er --arg version "$baseline" 'select(.rpc.ok and .rpc.server.version == $version) | .rpc.server.buildId | select(type == "string" and length > 0)')"
     cursor="$(journalctl --user -u "$unit" -n 1 --show-cursor -o cat | sed -n 's/^-- cursor: //p')"
     test -n "$cursor"
   else
@@ -149,12 +201,27 @@ running() {
   reinstall --no-prompt --no-onboard --verify
   candidate_cli
   ready
-  rpc | jq -e --arg build "$build" '.rpc.ok and .rpc.server.buildId == $build'
+  if [[ $baseline == 2026.11.33 ]]; then
+    rpc | jq -e --arg build "$build" --arg version "$version" '.rpc.ok and .rpc.server.buildId == $build and .rpc.server.version == $version'
+  else
+    rpc | jq -e --arg build "$build" '.rpc.ok and .rpc.server.buildId == $build'
+  fi
   test "$(field ActiveState)" = active
   test "$(field InvocationID)" != "$before"
   if [[ $baseline == 2026.11.33 ]]; then
-    journalctl --user -u "$unit" --after-cursor "$cursor" -o json | \
-      jq -se '[.[] | select(._COMM == "systemd" and .MESSAGE_ID == "39f53479d3a045ac8e11786248231fbf")] | length == 1' >/dev/null
+    check_published_unit
+    if grep -Fq 'Gateway daemon detected; restarting' "$HOME/installer.log"; then
+      echo 'Unexpected installer fallback after published Gateway upgrade.' >&2
+      return 1
+    fi
+    journalctl --user -u "$unit" --after-cursor "$cursor" --no-pager -o json \
+      --output-fields=_COMM,_UID,_PID,USER_UNIT,USER_INVOCATION_ID,_SYSTEMD_USER_UNIT,_SYSTEMD_INVOCATION_ID,MESSAGE_ID | \
+      head -n 4097 > "$HOME/starts.json"
+    test "$(wc -l < "$HOME/starts.json")" -le 4096
+    starts="$(jq -s '[.[] | select(._COMM == "systemd" and .MESSAGE_ID == "39f53479d3a045ac8e11786248231fbf")] | length' "$HOME/starts.json")"
+    if [[ $starts == 2 ]]; then explain_published_starts; fi
+    if [[ $starts != 1 ]]; then echo "Expected one published-running systemd start, observed $starts" >&2; fi
+    test "$starts" = 1
   fi
   if grep -F 'Gateway restart failed' "$HOME/installer.log"; then
     echo 'Installer reported restart failure although the replacement Gateway is ready and serving RPC.' >&2

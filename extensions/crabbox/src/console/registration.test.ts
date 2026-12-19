@@ -23,6 +23,7 @@ function capture(consoleConfig?: unknown) {
   registerConsole(api);
   return { tools, service, method, ui };
 }
+
 it("keeps existing users off the host CLI until explicitly configured", () => {
   const { tools, service, method, ui } = capture();
   expect(tools.size).toBe(0);
@@ -32,7 +33,8 @@ it("keeps existing users off the host CLI until explicitly configured", () => {
     expect.objectContaining({ surface: "widget", id: "fleet", requiredScopes: ["operator.read"] }),
   );
 });
-it("does not expose a new operator RPC or give sandboxed tools host access", () => {
+
+it("defaults console access to strict owner-only outside sandboxes", () => {
   const { tools, service, method, ui } = capture({ mode: "observe" });
   expect([...tools.keys()]).toEqual(consoleTools.map((t) => t.name));
   expect(method).not.toHaveBeenCalled();
@@ -46,14 +48,74 @@ it("does not expose a new operator RPC or give sandboxed tools host access", () 
     }),
   );
   const base = {
-    sessionKey: "agent:main:one",
+    sessionKey: "agent:main:dashboard:one",
     sessionId: "one",
     agentId: "main",
     assertInvocationCurrent: vi.fn(),
   };
   for (const factory of tools.values()) {
     expect(factory.create({ ...base, senderIsOwner: false })).toBeNull();
+    expect(factory.create({ ...base, senderIsOwner: false, messageChannel: "webchat" })).toBeNull();
     expect(factory.create({ ...base, senderIsOwner: true, sandboxed: true })).toBeNull();
     expect(factory.create({ ...base, senderIsOwner: true })).toMatchObject({ ownerOnly: true });
+  }
+});
+
+it("allows unsandboxed operator.write dashboard/main webchat sessions when access is write and denies cron, hooks, subagents, and external channels", () => {
+  const { tools, ui } = capture({ mode: "observe", access: "write" });
+  expect(ui).toHaveBeenCalledWith(
+    expect.objectContaining({
+      surface: "inline",
+      id: "snapshot",
+      version: 1,
+      requiredScopes: ["operator.write"],
+    }),
+  );
+  const dashboard = {
+    sessionKey: "agent:roboclaw:dashboard:abc-123",
+    sessionId: "abc-123",
+    agentId: "roboclaw",
+    assertInvocationCurrent: vi.fn(),
+  };
+  for (const factory of tools.values()) {
+    expect(factory.create({ ...dashboard, senderIsOwner: false })).not.toBeNull();
+    expect(
+      factory.create({ ...dashboard, senderIsOwner: false, messageChannel: "webchat" }),
+    ).not.toBeNull();
+    expect(
+      factory.create({
+        ...dashboard,
+        sessionKey: "agent:main:main",
+        senderIsOwner: false,
+        messageChannel: "webchat",
+      }),
+    ).not.toBeNull();
+    expect(
+      factory.create({ ...dashboard, senderIsOwner: false, messageChannel: "telegram" }),
+    ).toBeNull();
+    expect(
+      factory.create({ ...dashboard, sessionKey: "agent:main:cron:job-1", senderIsOwner: false }),
+    ).toBeNull();
+    expect(
+      factory.create({ ...dashboard, sessionKey: "agent:main:hook:ingress", senderIsOwner: false }),
+    ).toBeNull();
+    expect(
+      factory.create({
+        ...dashboard,
+        sessionKey: "agent:main:subagent:child-1",
+        senderIsOwner: false,
+      }),
+    ).toBeNull();
+    expect(
+      factory.create({ ...dashboard, sessionKey: "agent:main:one", senderIsOwner: false }),
+    ).toBeNull();
+    expect(
+      factory.create({ ...dashboard, senderIsOwner: true, messageChannel: "telegram" }),
+    ).not.toBeNull();
+    expect(factory.create({ ...dashboard, senderIsOwner: false, sandboxed: true })).toBeNull();
+    expect(factory.create({ ...dashboard, senderIsOwner: false })).not.toHaveProperty(
+      "ownerOnly",
+      true,
+    );
   }
 });

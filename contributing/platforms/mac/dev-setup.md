@@ -343,11 +343,11 @@ node scripts/test-macos-native.mts named \
 
 Parallel CI invocations bound Swift Testing parallelism to the runner's logical
 CPU count, capped at 12, for both the app and OpenClawKit package suites. The app runs
-four disjoint partitions sequentially with coverage
-instrumentation: the default-profile suite, Dashboard experience, rendered Quick Chat,
-and named-profile fixtures. Quick Chat and Dashboard experience each use a fresh
-default-profile process so other suites cannot steal key status or reactivate the app
-during menu, backgrounding, and reopening assertions.
+five disjoint partitions sequentially with coverage instrumentation: the default-profile
+suite, Dashboard experience, Dashboard OpenClaw ID sign-in, rendered Quick Chat,
+and named-profile fixtures. Each Dashboard partition and Quick Chat use a fresh
+default-profile process. This isolates WebKit document loading from other suites'
+main-actor work and prevents interference with menu, backgrounding, and reopening assertions.
 The interactive Quick Chat and profile-chat fixtures use Swift Testing and start an
 AppKit-owned run loop before exercising native menus, so XCTest does not have to regain
 its outer wait loop afterward. Historical targets retain only partitions whose suites exist.

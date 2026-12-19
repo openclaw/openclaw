@@ -89,10 +89,15 @@ export function createSessionRowProvenance() {
     const previous = observations.get(row);
     const facts = sample(row, revision);
     facts.snapshotAt = snapshotAt ?? previous?.facts.snapshotAt ?? row.snapshotAt;
+    const resolved = owner(row, agentId);
     observations.set(row, {
       facts,
       children: previous?.children ?? facts,
-      agentId: owner(row, agentId),
+      agentId: resolved,
+      identity:
+        previous?.facts.revision === revision && previous.agentId === resolved
+          ? previous.identity
+          : undefined,
       archived: archived ?? previous?.archived,
     });
   };

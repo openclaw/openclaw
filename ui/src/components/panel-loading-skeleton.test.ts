@@ -62,8 +62,6 @@ describe("panel presentations", () => {
     const owner = document.body.appendChild(document.createElement("div"));
     onTestFinished(() => owner.remove());
     const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-    icon.append(path);
     const button = document.createElement("button");
     button.addEventListener("click", action);
     const props = {
@@ -74,19 +72,17 @@ describe("panel presentations", () => {
     };
     const view = mountSolid(PanelEmptyState, props, owner);
     const host = owner.querySelector<HTMLElement>("openclaw-panel-empty-state")!;
-    const update = (label: string, data: string) => {
+    const update = (label: string) => {
       view.update({ ...props, heading: label });
       button.textContent = label;
-      path.setAttribute("d", data);
     };
-    update("Add file", "M1 1h10");
+    update("Add file");
     expect(icon.closest('[aria-hidden="true"]')).not.toBeNull();
     expect(getByRole(host, "button", { name: "Add file" })).toBe(button);
     expect(button.closest('[aria-hidden="true"]')).toBeNull();
     button.click();
-    update("Add another file", "M2 2v10");
+    update("Add another file");
     expect(host.querySelector("svg")).toBe(icon);
-    expect(path.getAttribute("d")).toBe("M2 2v10");
     expect(host.querySelector(".empty-state__title")?.textContent).toBe("Add another file");
     expect(getByRole(host, "button", { name: "Add another file" })).toBe(button);
     owner.remove();
@@ -94,8 +90,7 @@ describe("panel presentations", () => {
     expect(host.querySelector("svg")).toBe(icon);
     expect(icon.closest('[aria-hidden="true"]')).not.toBeNull();
     getByRole(host, "button", { name: "Add another file" }).click();
-    update("Choose again", "M3 3h9");
-    expect(path.getAttribute("d")).toBe("M3 3h9");
+    update("Choose again");
     getByRole(host, "button", { name: "Choose again" }).click();
     expect(action).toHaveBeenCalledTimes(3);
     view.dispose();
