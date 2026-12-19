@@ -2,7 +2,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
 import { isSystemCreatedSessionRow } from "../../../src/shared/session-list-visibility.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
-import { serializeSidebarEntry } from "../app-navigation.ts";
+import { DEFAULT_SETTINGS_ROUTE, serializeSidebarEntry } from "../app-navigation.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { createQuestionPromptState } from "../app/question-prompt.ts";
 import type { PresencePayload } from "../app/user-profile.ts";
@@ -372,10 +372,11 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     }
   }
 
-  childSessionParents(): Set<string> {
+  childSessionParents(moved?: Set<string>): Set<string> {
     return this.sessionProjection.childSessionParents(
       [...this.visibleSessionRowsInOrder(), ...this.catalogSessionRows().values()],
       this,
+      moved,
     );
   }
 
@@ -594,7 +595,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
           }),
         );
       } else {
-        this.onNavigate?.("appearance");
+        this.onNavigate?.(DEFAULT_SETTINGS_ROUTE);
       }
     }
   }
@@ -819,7 +820,7 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
 
   readonly openMainSession = (agentId: string) => {
     if (!this.connected) {
-      this.onNavigate?.("appearance");
+      this.onNavigate?.(DEFAULT_SETTINGS_ROUTE);
       return;
     }
     this.clearSessionSelection();

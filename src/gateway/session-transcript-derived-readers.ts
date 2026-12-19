@@ -11,6 +11,7 @@ import {
   normalizeUsage,
   type ContextUsage,
   type UsageLike,
+  unmeasuredCacheInput,
 } from "../agents/usage.js";
 
 export type SessionTranscriptUsageSnapshot = {
@@ -20,6 +21,7 @@ export type SessionTranscriptUsageSnapshot = {
   outputTokens?: number;
   cacheRead?: number;
   cacheWrite?: number;
+  cacheUnmeasuredInput?: number;
   contextUsage?: ContextUsage;
   usageReport?: UsageLike["usageReport"];
   totalTokens?: number;
@@ -45,6 +47,7 @@ function extractTranscriptUsageSnapshot(
     : undefined;
   const usage = normalizeUsage(usageRaw);
   const normalizedUsage = usage ?? {};
+  const gap = unmeasuredCacheInput(normalizedUsage);
   const api =
     source === "artifact" && typeof record.api === "string" ? record.api.trim() : record.api;
   const legacyCliUsage = api === "cli" && usageRaw && usageRaw.contextUsage === undefined;
@@ -86,6 +89,7 @@ function extractTranscriptUsageSnapshot(
     ...(typeof normalizedUsage.cacheWrite === "number"
       ? { cacheWrite: normalizedUsage.cacheWrite }
       : {}),
+    ...(gap ? { cacheUnmeasuredInput: gap } : {}),
     ...(legacyCliUsage
       ? { contextUsage: { state: "unavailable" } as const }
       : normalizedUsage.contextUsage
@@ -134,6 +138,7 @@ export function createSessionTranscriptUsageAccumulator(source: TranscriptUsageS
     "outputTokens",
     "cacheRead",
     "cacheWrite",
+    "cacheUnmeasuredInput",
     "costUsd",
   ] as const;
   const totals: Pick<SessionTranscriptUsageSnapshot, (typeof summedFields)[number]> = {};

@@ -7,6 +7,22 @@ import { createPluginMaintenanceRetry, renderUpdateRunSummary } from "./update-r
 import type { UpdateRunRecord } from "./update-run-record.js";
 
 describe("update conversation notices", () => {
+  const migration = {
+    step: "doctor-config:openclaw doctor:0",
+    status: "completed" as const,
+    configChange: {
+      kind: "migration" as const,
+      message: "Moved legacy heartbeat settings to Automations.",
+    },
+  };
+  const legacyProgress = {
+    ...migration,
+    step: "doctor-config:openclaw doctor:1",
+    configChange: {
+      ...migration.configChange,
+      message: "Saved a config migration stage; remaining repairs are still pending.",
+    },
+  };
   const cases: [UpdateRunRecord["status"], string | null, string][] = [
     ["succeeded", null, "✅ OpenClaw updated."],
     [
@@ -29,7 +45,12 @@ describe("update conversation notices", () => {
     ],
   ];
   it.each(cases)("explains %s (%s) with its outcome", (status, reason, headline) => {
-    const record = { status, phase: "finished" as const, reason };
+    const record = {
+      status,
+      phase: "finished" as const,
+      reason,
+      steps: [legacyProgress, migration],
+    };
     const text = renderUpdateRunSummary(record);
     expect(isUpdateRunTerminalNoticeText(text)).toBe(status !== "running");
     expect(
@@ -37,9 +58,26 @@ describe("update conversation notices", () => {
     ).toBe(status !== "running");
     expect(text.split("\n")).toEqual([
       headline,
+      ...(status === "rolled-back" ? ["Update failed before completion (restart-unhealthy)."] : []),
+      ...(status === "succeeded" || reason === "already-current"
+        ? ["Settings changed:", `- ${migration.configChange.message}`]
+        : []),
       "For details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.",
     ]);
   });
+
+  it.each([
+    ["succeeded", null],
+    ["skipped", "already-current"],
+  ] as const)(
+    "does not present retained progress as settings changed for %s (%s)",
+    (status, reason) => {
+      const text = renderUpdateRunSummary({ status, reason, steps: [legacyProgress] });
+      expect(text).not.toContain("Settings changed:");
+      expect(text).not.toContain(legacyProgress.configChange.message);
+      expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
+    },
+  );
 
   it.each([
     ["succeeded", null, "⚠️ OpenClaw updated to 2026.9.2."],
@@ -54,11 +92,20 @@ describe("update conversation notices", () => {
         phase: "finished" as const,
         reason,
         after: { version: "2026.9.2" },
-        steps: [{ step: "plugins", status: "failed" as const }],
+        steps: [{ step: "plugins", status: "failed" as const }, migration],
         origin: { nextAction: action },
       };
       const text = renderUpdateRunSummary(record);
-      expect(text).toBe(`${expectedHeadline}\nFailed step: plugins.\nNext: ${action}`);
+      expect(text).toBe(
+        [
+          expectedHeadline,
+          "Plugin maintenance didn't finish.",
+          ...(status === "succeeded" || reason === "already-current"
+            ? ["Settings changed:", `- ${migration.configChange.message}`]
+            : []),
+          `Next: ${action}`,
+        ].join("\n"),
+      );
       const core =
         status === "succeeded"
           ? "OpenClaw updated to 2026.9.2"
@@ -213,7 +260,7 @@ describe("update conversation notices", () => {
       ],
     });
     expect(text).toBe(
-      "⚠️ OpenClaw updated.\nFailed step: plugins.\nFor details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.",
+      "⚠️ OpenClaw updated.\nPlugin maintenance didn't finish.\nFor details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.",
     );
     expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
   });
@@ -260,19 +307,137 @@ describe("update conversation notices", () => {
     ).toBeNull();
   });
 
-  it("keeps the recorded failure cause in the shared terminal summary", () => {
+  it("states the recorded failure cause once, without stack frames or internal labels", () => {
+    const cause = "ENOENT: no such file or directory, open '/opt/openclaw/dist/manifest.json'";
     const run = {
       status: "failed" as const,
       phase: "finished" as const,
-      reason: "build-failed",
-      steps: [{ step: "build", status: "failed" as const, detail: "Disk is full\nFree space" }],
+      reason: "release-check-failed",
+      steps: [
+        { step: "staging", status: "failed" as const },
+        {
+          step: "outcome",
+          status: "failed" as const,
+          detail: `file:///opt/openclaw/dist/check-release.js:4\n  ^\n\nError: ${cause}\n    at Object.readFileSync (node:fs:441:20)\nCaused by: quota exceeded\n    at x (/opt/x.js:1:1)\n\nNode.js v24.22.1`,
+          stdoutTail: `npm error Error: ${cause}\nnpm error     at main (/opt/x.js:1:1)`,
+          stderrTail: `openclaw: WARNING: old Node\n[openclaw] The CLI command failed.\n[openclaw] Reason: ${cause}\n[openclaw] For help, run \`openclaw doctor\`.`,
+          failureFacts: [
+            {
+              check: "config",
+              code: "invalid",
+              affectedKey: "gateway.port",
+              message: "Expected a number.",
+            },
+          ],
+        },
+      ],
     };
     const text = renderUpdateRunSummary(run);
-    expect(text).toContain("(build-failed). Disk is full Free space");
-    expect(renderUpdateRunNotice(run, "finished", { settingsAvailable: true })).toBe(
-      "OpenClaw couldn’t finish the update. Check Settings → Updates in the OpenClaw app.",
+    expect(text.split("\n")[1]).toBe(
+      `Update failed while preparing the update. file:///opt/openclaw/dist/check-release.js:4 ${cause} Caused by: quota exceeded gateway.port: Expected a number.`,
+    );
+    expect(
+      isUpdateRunTerminalNoticeText(
+        `${text.split("\n")[0]}\nUpdate failed while preparing the update (build-failed). Disk is full Failed step: build.\n${text.split("\n")[2]}`,
+      ),
+    ).toBe(true);
+    expect(renderUpdateRunSummary({ ...run, steps: [run.steps[0]!] }).split("\n")[1]).toBe(
+      "Update failed while preparing the update (release-check-failed).",
     );
     expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
+  });
+
+  it("keeps a recorded trial outcome once alongside its rollback reason", () => {
+    const text = renderUpdateRunSummary({
+      status: "failed",
+      reason: "new build failed to start; v2.0.0 is still running",
+      steps: [{ step: "restarting", status: "failed" }],
+      verification: {
+        rollbackOutcome: { status: "succeeded", reason: "new build failed to start" },
+      },
+    });
+    expect(text.split("\n")[1]).toBe(
+      "Update failed while restarting the Gateway. new build failed to start; v2.0.0 is still running",
+    );
+  });
+
+  it.each([
+    [
+      "Error: Build failed\n    at build (/opt/x.js:1:1)\n…\nwarning: unused\nsrc/broken.ts:1:30 Unexpected token",
+      "Build failed src/broken.ts:1:30 Unexpected token",
+    ],
+    [
+      "Error: Build failed\n…\nwarning: unused\nsrc/broken.ts:1:30 Unexpected token\n    at build (/opt/build.js:1:1)\n[openclaw] For help, run `openclaw doctor`.",
+      "Build failed src/broken.ts:1:30 Unexpected token",
+    ],
+    [
+      "/checkout/src/build.js:42\nconst value = ;\n              ^\n\nSyntaxError: Unexpected token ';'\n    at compile (node:internal:1:1)\n\nNode.js v24.22.1",
+      "/checkout/src/build.js:42 const value = ; Unexpected token ';'",
+    ],
+  ])("keeps the build cause and its location in %#", (detail, expected) => {
+    const text = renderUpdateRunSummary({
+      status: "failed",
+      reason: "build-failed",
+      steps: [{ step: "staging", status: "failed", detail }],
+    });
+    expect(text.split("\n")[1]).toBe(`Update failed while preparing the update. ${expected}`);
+  });
+
+  it("keeps fatal installer errors in the failure summary", () => {
+    const failure = (reason: string, stderrTail: string) =>
+      renderUpdateRunSummary({
+        status: "failed",
+        reason,
+        steps: [{ step: "staging", status: "failed", stderrTail }],
+      }).split("\n")[1];
+    expect(
+      failure(
+        "install-failed",
+        "npm error [openclaw] error: could not remove the legacy package install guard: EPERM\n[openclaw] For help, run `openclaw doctor`.",
+      ),
+    ).toBe(
+      "Update failed while preparing the update. [openclaw] error: could not remove the legacy package install guard: EPERM",
+    );
+  });
+
+  it("keeps structured recovery facts in the failure summary", () => {
+    const text = renderUpdateRunSummary({
+      status: "failed",
+      reason: "plugin-load-failed",
+      steps: [
+        {
+          step: "staging",
+          status: "failed",
+          failureFacts: [
+            {
+              check: "candidate",
+              code: "plugin-load",
+              pluginId: "acme",
+              message: "plugin load failed",
+            },
+            {
+              check: "npm",
+              code: "destination",
+              message: "Use the destination's owning installation",
+              destination: {
+                ownership: "foreign",
+                cause: "package-mismatch",
+                destinationKind: "npm-global",
+                prefix: "/usr/local",
+                packageRoot: null,
+                runningRoot: "/opt/other",
+                runningPrefix: null,
+                launcher: null,
+                launcherTarget: null,
+              },
+            },
+          ],
+        },
+      ],
+    });
+    expect(text).toContain("plugin acme: plugin load failed");
+    expect(text).toContain("ownership foreign; cause package-mismatch");
+    expect(text).toContain("running install `/opt/other`");
   });
 
   it.each([
@@ -296,7 +461,6 @@ describe("update conversation notices", () => {
         },
       ],
     });
-    expect(text).toContain(`(${reason}).`);
     expect(text).toContain(detail);
     expect(text).toContain(`Next: ${action}`);
     expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
@@ -328,7 +492,7 @@ describe("update conversation notices", () => {
     expect(text.split("\n")[0]).toBe(
       status === "succeeded"
         ? "✅ OpenClaw repair completed for 2.0.0."
-        : "⚠️ OpenClaw repair failed: repair-failed.",
+        : "⚠️ OpenClaw couldn't finish the repair.",
     );
     expect(text).not.toContain("OpenClaw updated");
     if (status === "succeeded") {
@@ -375,7 +539,6 @@ describe("update conversation notices", () => {
       verification: { rollbackOutcome: { status: "not-attempted", reason: compensation } },
     });
     for (const fact of [
-      "gateway verification",
       message,
       "EACCES",
       compensation,

@@ -24,7 +24,7 @@ import { readControlUiE2eDownload } from "../test-helpers/control-ui-e2e-downloa
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
-import { connectChatGateway } from "./chat-real-gateway.test-support.ts";
+import { createChatGatewayFixture } from "./chat-real-gateway.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 
 const sessionKey = "agent:main:managed-media-order";
@@ -126,19 +126,12 @@ async function startProvider() {
 }
 
 let instance: OpenClawTestInstance;
-let client: Awaited<ReturnType<typeof connectChatGateway>> | undefined;
+const { resources, getClient } = createChatGatewayFixture(() => instance);
 let provider: Awaited<ReturnType<typeof startProvider>>;
 const suite = createControlUiE2eSuite({
   name: "Managed image ordering through real chat.send and history",
   startServerBeforeBrowser: true,
-  resources: {
-    async run(signal) {
-      client = await connectChatGateway(instance, signal);
-    },
-    async close() {
-      await client?.stopAndWait();
-    },
-  },
+  resources,
   async startServer() {
     provider = await startProvider();
     const close = () =>
@@ -243,10 +236,7 @@ async function runCli(args: string[]) {
 }
 
 async function callGateway(method: string, params: Record<string, unknown>) {
-  if (!client) {
-    throw new Error("Gateway fixture client is not connected");
-  }
-  return asOptionalRecord(await client.request(method, params));
+  return asOptionalRecord(await getClient().request(method, params));
 }
 
 const writeEvidence = (name: string, value: unknown) =>
@@ -368,7 +358,7 @@ async function runManagedMediaScenario() {
       });
       await page.addInitScript(() => {
         localStorage.setItem(
-          "openclaw:control-ui:community-invite:v2",
+          "openclaw:control-ui:community-invite:v3",
           JSON.stringify({ dismissedAtMs: 1770000000000 }),
         );
       });

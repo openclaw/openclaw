@@ -512,7 +512,7 @@ Each `openEngineStore` caller supplies `inspectSqlite()` with explicit
 whether an engine switch is safe. See
 [`admission-scope.ts`](https://github.com/openclaw/openclaw/blob/main/src/infra/database-engine/admission-scope.ts),
 [`open.ts`](https://github.com/openclaw/openclaw/blob/main/src/infra/database-engine/open.ts),
-and [Database engines](https://docs.openclaw.ai/reference/database-engines#anchors-and-backups).
+and [PostgreSQL operator guide](https://docs.openclaw.ai/gateway/postgresql#backup-and-restore).
 
 The [generated inventory](worker-access-inventory.md)
 classifies static call sites, not observed query counts:
@@ -4941,7 +4941,7 @@ Synchronous corpus callers and process-held transcripts keep their existing owne
 Cold bootstrap retains its existing owner. Schemas, stored formats, and update
 behavior are unchanged.
 
-Memory dreaming and backfill retain the selected physical corpus file across
+Historical memory readers retain the selected physical corpus file across
 filesystem discovery in the existing history reader. Read scopes that explicitly
 capture a physical source recheck its retained identity after asynchronous
 preparation and before disclosure or writable admission. Deleted or replaced files
@@ -7168,6 +7168,8 @@ their separate native adapter.
 The hydration owner freezes shared bounded transcript snapshots, including navigation
 maps. Actor seeding consumes row sizes and sequences before publishing the shared
 read. Actor replicas and identical in-flight readers share sealed event payloads.
+Omitted cache-TTL replay rows are borrowed read-only. Their prefix containers are
+sealed, and the public projection getter detaches the rows before returning them.
 Full exports and compaction reads each own their decoded events. Public SessionManager
 getters detach shared hydrated entries before exposing them, and extension context
 hooks retain writable copies. Rewrite preparation, publication,

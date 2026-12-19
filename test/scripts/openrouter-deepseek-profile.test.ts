@@ -10,6 +10,7 @@ import {
 } from "../../src/agents/embedded-agent-runner/utils.js";
 import { prepareCandidateModelProfile } from "../../src/agents/model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "../../src/agents/model-profile-thinking.test-support.js";
+import { resolveConfiguredModelRef } from "../../src/agents/model-selection-shared.js";
 import { resolveThinkingSelectionCore } from "../../src/agents/model-thinking-default-core.js";
 import { resolveProviderRequestCapabilities } from "../../src/agents/provider-attribution.js";
 import { buildAgentRuntimePlan } from "../../src/agents/runtime-plan/build.js";
@@ -228,8 +229,31 @@ it("retains the existing GPT-5 prompt class when a V4 suffix overlaps", () => {
   });
 });
 
-it("applies the explicit profile to the normalized wire alias and rejects a stale wire", async () => {
-  const modelId = "openrouter/deepseek/deepseek-v4-flash";
+it.each([
+  ["openrouter/deepseek-v4-flash", "openrouter/deepseek-v4-flash", flash],
+  ["openrouter/openrouter/deepseek-v4-pro", "openrouter/deepseek-v4-pro", pro],
+  ["openrouter/deepseek-v4-flash:nitro", "openrouter/deepseek-v4-flash:nitro", `${flash}:nitro`],
+])("selects the V4 profile from configured route %s", (primary, canonical, wire) => {
+  const ref = expectDefined(
+    resolveConfiguredModelRef({
+      defaultProvider: "openai",
+      cfg: { agents: { defaults: { model: { primary } } } },
+    }),
+    "configured model",
+  );
+  expect(ref).toEqual({ provider, model: canonical });
+  expect(candidate(ref.model, wire).preparedModelProfile.modelProfile.resolved.profileId).toBe(
+    profileId,
+  );
+});
+
+it.each([
+  ["openrouter/deepseek/deepseek-v4-flash", flash],
+  ["openrouter/deepseek-v4-flash", flash],
+  ["openrouter/deepseek-v4-pro", pro],
+  ["openrouter/deepseek-v4-flash:nitro", `${flash}:nitro`],
+  ["openrouter/deepseek-v4-pro:floor:exacto", `${pro}:floor:exacto`],
+])("binds %s to its normalized wire alias and rejects a stale wire", async (modelId, wire) => {
   const model = makeProviderModelFixture<"openai-completions">({
     ...route,
     id: modelId,
@@ -239,14 +263,20 @@ it("applies the explicit profile to the normalized wire alias and rejects a stal
     plugin.normalizeResolvedModel?.({ provider, modelId, model }),
     "normalized OpenRouter route",
   );
-  expect(normalized).toMatchObject({ id: flash, baseUrl: route.baseUrl });
+  expect(normalized).toMatchObject({ id: wire, baseUrl: route.baseUrl });
+  expect(candidate(modelId, wire).preparedModelProfile.modelProfile.resolved).toMatchObject({
+    profileId,
+    selection: { source: "class" },
+    context: { canonicalModelId: modelId, wireModelId: wire },
+  });
+  expect(plugin.isCacheTtlEligible?.({ provider, modelId })).toBe(true);
   const params = candidate(modelId, normalized.id, {
     agents: { defaults: { modelProfile: profileId } },
   });
   expect(params.preparedModelProfile.modelProfile.resolved).toMatchObject({
     profileId,
     selection: { source: "defaults-explicit" },
-    context: { canonicalModelId: modelId, wireModelId: flash },
+    context: { canonicalModelId: modelId, wireModelId: wire },
   });
   const selected = resolveThinkingSelectionCore({ ...params, catalogResolver: () => normalized });
   expect(selected).toEqual({
@@ -256,13 +286,13 @@ it("applies the explicit profile to the normalized wire alias and rejects a stal
     requestedProfileDefault: true,
   });
   expect(await request(normalized.id, selected.level, normalized.baseUrl, params)).toMatchObject({
-    model: flash,
+    model: wire,
     reasoning: { effort: "high" },
   });
   expect(
     resolveThinkingSelectionCore({
       ...params,
-      catalogResolver: () => ({ ...normalized, id: pro }),
+      catalogResolver: () => ({ ...normalized, id: wire === flash ? pro : flash }),
     }),
   ).toEqual({ requestedLevel: "high", level: "high", supported: true });
 });
@@ -433,6 +463,16 @@ it("never attributes the fallback to a stale candidate or a different route", ()
       level: "high",
       supported: true,
     });
+  }
+});
+
+it("leaves cache pruning disabled for unmatched short references", () => {
+  for (const modelId of [
+    "openrouter/deepseek-v4-flash:free:nitro",
+    "openrouter/auto",
+    "deepseek-v4-pro",
+  ]) {
+    expect(plugin.isCacheTtlEligible?.({ provider, modelId })).toBe(false);
   }
 });
 

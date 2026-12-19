@@ -49,15 +49,15 @@ bash /tmp/openclaw-source/scripts/install-cli.sh \
   --version "$OPENCLAW_SOURCE_SHA" \
   --no-git-update \
   --prefix /tmp/openclaw-prefix \
-  --node-version 24.22.1 \
+  --node-version 24.24.0 \
   --no-onboard
 
 prefix_node=/tmp/openclaw-prefix/tools/node/bin/node
 prefix_cli=/tmp/openclaw-prefix/bin/openclaw
 test -x "$prefix_node"
 test -x "$prefix_cli"
-grep -Fq "exec \"$prefix_node\"" "$prefix_cli"
-grep -Fq "/tmp/openclaw-source/dist/entry.js" "$prefix_cli"
+printf -v expected_command 'exec %q %q "$@"' "$prefix_node" /tmp/openclaw-source/dist/entry.js
+grep -Fxq "$expected_command" "$prefix_cli"
 export PATH="/tmp/openclaw-prefix/bin:$PATH"
 test "$(command -v openclaw)" = "$prefix_cli"
 test "$(git -C /tmp/openclaw-source rev-parse HEAD)" = "$OPENCLAW_SOURCE_SHA"

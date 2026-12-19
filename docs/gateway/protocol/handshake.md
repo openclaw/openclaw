@@ -149,6 +149,27 @@ and `--tailscale`, which the config file can't show. Older Gateways omit
 `bindHost` and `tailscaleMode`, so clients must not infer exposure from their
 absence.
 
+### Reusing hello feature lists on reconnect
+
+A client that can restore an in-memory copy of the feature lists can add
+`hello-feature-catalog-v1` to `connect.params.caps`. The first opted-in hello
+includes the full lists and a `features.catalogRevision` (a 43-character
+base64url digest). A reconnect can also offer
+`hello-feature-catalog-v1:<revision>` if it still holds those lists.
+
+On an exact match, the Gateway sends that revision and
+`features.catalogUnchanged: true`, with empty `methods` and `events` arrays
+and no `capabilities` property. Restore only the cached feature lists before
+publishing the hello. Use the current hello for authentication, snapshot, and
+policy. If the lists changed, the Gateway sends the full lists with a new
+revision. Without the base opt-in, the Gateway sends the normal feature lists
+without either catalog field. The negotiation tokens do not become effective
+client capabilities.
+
+If the acknowledgment does not match an offered and retained revision, reject
+the hello and reconnect without either catalog token. A legacy Gateway sends
+the full lists and no revision.
+
 ### Attachment limits
 
 `policy.attachments` is optional (older gateways omit it) and advertises
@@ -197,7 +218,10 @@ retryable `UNAVAILABLE` error with `details.reason: "startup-sidecars"` and
 a terminal handshake failure. Once that state is ready, authenticated clients can
 connect and read available sessions while background recovery continues. Writes
 retain their startup and per-agent recovery gates; node enrollment retains its
-startup-specific admission checks.
+startup-specific admission checks. Until startup plugins have registered their
+methods, a call to a method the Gateway does not know yet returns the same
+retryable `UNAVAILABLE` error with `details.method` instead of a scope refusal;
+after startup, unknown methods are refused as before.
 
 When a device token is issued, `hello-ok.auth` adds it:
 
@@ -305,6 +329,11 @@ infer support from the protocol version or method list. Examples:
 
 - `chat-input-custody-v1`: chat queue modes and exact input receipts; see
   [Chat input reconciliation](/gateway/protocol/rpc-session-control#chat-input-reconciliation).
+- `chat.send.requireIdle`: send an ordinary message only when the session is idle.
+  Set `requireIdle: true` with matching `sessionId` and `expectedSessionId` and a
+  nonempty `expectedLeafEntryId` on the active branch. Omit queue modes and intents.
+  A retryable `UNAVAILABLE` with `details.reason: "chat-session-busy"` means the
+  Gateway did not accept the input. Retry the same request and key when idle.
 - `chat-send-routing-contract`: chat send routing; see
   [Session control](/gateway/protocol/rpc-session-control).
 - `ios-agent-finished-v1`: opt-in agent completion alerts for the [iOS app](/platforms/ios#agent-finished-alerts).
@@ -315,6 +344,9 @@ infer support from the protocol version or method list. Examples:
 
 Declare optional capabilities in `connect.params.caps`. Older Gateways ignore
 unsupported capability declarations.
+
+Offer `long-operation-receipts-v1` only if the client waits for the final response
+after a [long-operation receipt](/gateway/protocol/transport#long-operation-receipts).
 
 | Capability                 | Effect                                                                                                                                                                                 |
 | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

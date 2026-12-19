@@ -2,8 +2,10 @@ import path from "node:path";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { iterateProjectedAgentRunSessionKeys } from "../../infra/agent-run-projection.js";
 import { buildProjectedAgentRunIndex } from "../../infra/agent-run-registry.js";
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import { tryWithSessionColdFileUnlink } from "../../infra/session-cold-backup-custody.js";
 import { readDatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
+import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   collectSessionControllerTargets,
@@ -110,6 +112,48 @@ async function archiveSessionColdBatch(
     signal: options.signal,
     fn: async () => {
       assertCurrent();
+      const databaseOptions = workerDatabaseOptions(options.databaseOptions);
+      if (
+        !getDatabaseEngineInput("agent") &&
+        options.detachBeforeMs === undefined &&
+        !pendingSweeps.has(storePath)
+      ) {
+        const idle = await withSessionHistoryWorkerDatabase(
+          { ...databaseOptions, ...source },
+          async (owner) => {
+            const result = await owner
+              .isColdStoreIdle(
+                {
+                  env: databaseOptions.env,
+                  beforeMs: options.beforeMs,
+                  deferIdlePageReclamation: options.deferIdlePageReclamation === true,
+                },
+                options.signal,
+              )
+              .catch((error: unknown) => {
+                // A busy reader can't rule out work. Leave selection to the archive process.
+                if (
+                  error instanceof WorkerTaskError &&
+                  (error.code === "overloaded" || error.code === "timeout")
+                ) {
+                  return false;
+                }
+                throw error;
+              });
+            owner.assertCurrent();
+            return result;
+          },
+        );
+        assertCurrent();
+        if (idle) {
+          return {
+            archivedTranscripts: 0,
+            externalizedTranscripts: 0,
+            envelopeBytes: 0,
+            attemptedTranscripts: 0,
+          };
+        }
+      }
       const cooled = new Set<string>();
       const now = Date.now();
       const storeIdentity = [
@@ -136,7 +180,7 @@ async function archiveSessionColdBatch(
         cleanupCursor: cleanupCursors.get(storePath),
         cleanupIdleFingerprint: idleFingerprint,
         source,
-        databaseOptions: workerDatabaseOptions(options.databaseOptions),
+        databaseOptions,
         admissionIdentities: [
           ...(collectSessionControllerTargets(undefined, options.ownerStorePath).get(
             options.ownerStorePath,
@@ -247,6 +291,7 @@ async function archiveSessionColdBatch(
         ...included,
         ...batch.cleanupSessionIds,
       ]);
+      const cleanupBudget = { deferredMs: 0 };
       let remainingSweepUnits = MAX_SWEEP_UNITS_PER_BATCH;
       for (const sessionId of sweepIds) {
         let afterSeq = pendingSweep?.sessionId === sessionId ? pendingSweep.afterSeq : -1;
@@ -265,18 +310,19 @@ async function archiveSessionColdBatch(
             source,
             assertCurrent,
             options.signal,
+            { cleanupBudget },
           );
           const unit = swept.sweep!;
-          if (unit.rows === 0) {
+          if (unit.rows === 0 || unit.phaseComplete) {
             if (afterSeq === undefined) {
               complete = true;
               break;
             }
             afterSeq = undefined;
-          } else {
-            if (afterSeq !== undefined) {
-              afterSeq = unit.afterSeq;
-            }
+          } else if (afterSeq !== undefined) {
+            afterSeq = unit.afterSeq;
+          }
+          if (unit.rows > 0) {
             maxRows = Math.max(
               1,
               Math.min(256, Math.floor((unit.rows * 20) / Math.max(1, unit.elapsedMs))),
@@ -309,6 +355,7 @@ async function archiveSessionColdBatch(
           source,
           assertCurrent,
           options.signal,
+          { cleanupBudget },
         );
       }
       assertCurrent();
@@ -513,7 +560,7 @@ export async function restoreSessionColdTranscript(
         initial.source,
         assertCurrent,
         signal,
-        preparation.acceptSourceValidation,
+        { acceptSourceValidation: preparation.acceptSourceValidation },
       );
       if (result.turnRebound) {
         throw new SessionColdTurnReboundError(result.turnRebound);

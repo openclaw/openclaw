@@ -11,6 +11,10 @@ describe("GOOGLE_GEMINI_PROVIDER_HOOKS.wrapStreamFn", () => {
     ["google-vertex", "gemma-4-26b-a4b-it", "off", undefined],
     ["google-vertex", "gemini-2.5-flash", "adaptive", { thinkingBudget: -1 }],
     ["google-vertex", "gemini-3-flash-preview", "adaptive", undefined],
+    ["google", "gemini-helium", "off", { thinkingLevel: "MINIMAL" }],
+    ["google", "gemini-4-helium", "minimal", { thinkingLevel: "MINIMAL" }],
+    ["google-vertex", "gemini-helium", "adaptive", undefined],
+    ["google-vertex", "gemini-helium", "high", { thinkingLevel: "HIGH" }],
     ["google-gemini-cli", "gemini-3-pro-preview", "high", { thinkingLevel: "HIGH" }],
     ["other", "gemma-4-26b-a4b-it", "high", { thinkingBudget: -1 }],
   ] as const)("normalizes %s %s at %s", (provider, modelId, thinkingLevel, expected) => {
@@ -66,6 +70,7 @@ describe("GOOGLE_GEMINI_PROVIDER_HOOKS.classifyFailoverReason", () => {
   it.each([
     { provider: "google", code: "UNAVAILABLE", expected: "overloaded" },
     { provider: "google-vertex", code: "DEADLINE_EXCEEDED", expected: "timeout" },
+    { provider: "google", code: "malformed_response", expected: "timeout" },
     { provider: "google-antigravity", code: "INTERNAL", expected: "server_error" },
     { provider: "google-vertex", code: "INSUFFICIENT_QUOTA", expected: undefined },
   ] as const)("classifies $provider $code as $expected", ({ provider, code, expected }) => {

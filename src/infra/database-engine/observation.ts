@@ -6,10 +6,10 @@ import { observeGcSamples } from "../gc-observer.js";
 import type { SqlConnection, SqlStatement } from "../sql-connection.js";
 import type { DatabaseEngineId } from "./types.js";
 
-export const DEFAULT_SLOW_DATABASE_STATEMENT_MS = 100;
+const DEFAULT_SLOW_DATABASE_STATEMENT_MS = 100;
 const SLOW_STATEMENT_SQL_PREVIEW_CHARS = 512;
 
-export type SlowDatabaseStatementEvent = {
+type SlowDatabaseStatementEvent = {
   engine: DatabaseEngineId;
   id: string;
   operation: string;
@@ -90,6 +90,7 @@ export function attributesSqliteStatements(operationLabel: string): boolean {
     operationLabel.startsWith("trajectory.") ||
     operationLabel.startsWith("audit.writer.") ||
     operationLabel.startsWith("knowledge.") ||
+    operationLabel === "session.archive.materialize" ||
     operationLabel === "session.lifecycle.delete" ||
     operationLabel === "cold transcript selection" ||
     operationLabel === "cold transcript snapshot" ||

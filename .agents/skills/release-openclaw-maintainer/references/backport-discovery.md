@@ -140,6 +140,21 @@ under [Close Selected Contracts Before Qualification](#close-selected-contracts-
 If the commit needs companions, probe and assess the smallest ordered final fix
 rather than treating each clean commit as an independent candidate.
 
+### Optional: preview an unmerged PR against the destination
+
+If the scope of a release-first exception is unclear, you can preview a
+whole-PR merge without changing the checkout:
+
+```bash
+pnpm release:backport-probe -- --baseline "$release_sha" --preview-head "$pr_head_sha"
+```
+
+The `preview-only` JSON lists destination-relative changed paths, conflicts
+and commits reachable only from the PR side. That list can include unrelated
+history or already-covered changes. Conflicted paths are provisional. This
+preview does not model individual cherry-picks or replace the pinned-main
+probe or approval rules.
+
 ## Close Selected Contracts Before Qualification
 
 Extend the same backport ledger; do not create another release-state store or
@@ -323,6 +338,10 @@ Every porting brief contains these steps for each pick, in order:
 5. Commit, then append the pick's result to the lane report before the next
    pick. Time-box a pick to about 40 minutes and report it as blocked rather
    than continuing past that.
+
+Integrate worker results by exact commit SHA, not by moving branch tips.
+Report late corrections separately and recheck overlapping changes before
+integration.
 
 Reuse the lead checkout's dependencies instead of a fresh install per lane when
 the lockfile matches.

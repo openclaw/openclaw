@@ -546,6 +546,7 @@ it("preserves requester custody and resumes a subagent yielded on a background e
           runId: childRunId,
           entry: child,
           complete: earlyComplete,
+          detachRequester: vi.fn(async () => {}),
         }),
       ).resolves.toBe(false);
       expect(earlyComplete).not.toHaveBeenCalled();
