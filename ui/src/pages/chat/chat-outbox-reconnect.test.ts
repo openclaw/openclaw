@@ -21,6 +21,7 @@ import {
   createStagedAttachment,
   reloadChatDocumentStorage,
 } from "./chat-delivery-attachments.test-support.ts";
+import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-support.ts";
 import {
@@ -948,6 +949,33 @@ it.each([
   ]);
   expect(host.chatRunId).toBe(input.sendRunId);
   expect(listStoredChatOutboxes(host)).toEqual([]);
+});
+
+it("waits for the visible reply subscription before replaying a send with a lost acknowledgment", async () => {
+  const { sent } = await loseGuardedAck();
+  const subscribed = createDeferred<{ key: string }>();
+  const host = makeChatHost({
+    currentSessionId: "original",
+    reconnectResumeSessionId: "original",
+    requestHandlers: {
+      "sessions.messages.subscribe": () => subscribed.promise,
+      "chat.send": ack("in_flight"),
+    },
+  });
+  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  const ready = syncSelectedSessionMessageSubscription(host);
+  const replay = resumeStoredChatOutboxes(host);
+  try {
+    await vi.dynamicImportSettled();
+    expect(requestCalls(host.request, "sessions.messages.subscribe")).toHaveLength(1);
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+  } finally {
+    subscribed.resolve({ key: host.sessionKey });
+    await Promise.all([ready, replay]);
+  }
+  expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toEqual([
+    { ...requireRecord(sent, "original"), __controlUiReconnectResume: true },
+  ]);
 });
 
 it("keeps a guarded send identical after losing the ACK and reconnecting without the capability", async () => {

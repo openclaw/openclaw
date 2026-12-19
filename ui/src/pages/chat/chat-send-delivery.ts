@@ -11,6 +11,7 @@ import {
   visibleDeliverySessionMatches,
 } from "../../lib/sessions/navigation.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
+import { chatHistoryRequests } from "./chat-history-state.ts";
 import {
   flushStoredChatOutbox,
   scheduleStoredChatOutboxDrain as scheduleOutboxDrain,
@@ -74,6 +75,20 @@ export async function sendQueuedChatMessage(
     (!options.retryAbortedAttempt && failPreparation(INTERRUPTED_SETTINGS_WAIT_ERROR));
   if (!retryOwnerIsCurrent()) {
     return preparationStorageFailed ? "storage-failed" : "failed";
+  }
+  if (
+    queued.sendAttempts &&
+    queued.sendState === "waiting-reconnect" &&
+    queued.sessionId &&
+    queued.sessionId === host.reconnectResumeSessionId &&
+    visibleDeliverySessionMatches(
+      host,
+      { sessionKey: retrySessionKey, agentId: retryAgentId },
+      queued.routingSessionKey,
+      options?.routingSessionKey,
+    )
+  ) {
+    await chatHistoryRequests(host).subscriptionReady;
   }
   let expectedLeafEntryId = resolveQueuedChatLeaf(host, queued, options);
   const history =
