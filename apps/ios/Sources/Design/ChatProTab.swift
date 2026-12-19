@@ -769,7 +769,7 @@ struct ChatProTab: View {
     }
 
     private var titleHalo: Color {
-        self.usesNativeToolbar ? .clear : OpenClawBrand.canvas
+        self.usesNativeToolbar && self.verticalSizeClass == .compact ? .clear : OpenClawBrand.canvas
     }
 
     /// Use the tapped row while the chat's own facts have no title yet.
