@@ -8,7 +8,12 @@ import { replaceConfigFile } from "../config/config.js";
 import { logConfigUpdated } from "../config/logging.js";
 import { normalizeAgentId, normalizeAgentIdSelectorStrict } from "../routing/session-key.js";
 import { defaultRuntime as runtime, writeRuntimeJson } from "../runtime.js";
-import { describeBinding, describeBindingConflict } from "./agents.binding-format.js";
+import {
+  bindingSessionFields,
+  describeBinding,
+  describeBindingConflict,
+  describeBindingDetails,
+} from "./agents.binding-format.js";
 import { requireValidConfig, requireValidConfigForWrite } from "./config-validation.js";
 
 type AgentConfig = NonNullable<Awaited<ReturnType<typeof requireValidConfig>>>;
@@ -51,6 +56,7 @@ export async function agentsBindingsCommand(opts: { agent?: string; json?: boole
         agentId: normalizeAgentId(binding.agentId),
         match: binding.match,
         description: describeBinding(binding),
+        ...bindingSessionFields(binding),
       })),
     );
     return;
@@ -70,7 +76,7 @@ export async function agentsBindingsCommand(opts: { agent?: string; json?: boole
       "Routing bindings:",
       ...filtered.map(
         (binding) =>
-          terminalText`- ${normalizeAgentId(binding.agentId)} <- ${describeBinding(binding)}`,
+          terminalText`- ${normalizeAgentId(binding.agentId)} <- ${describeBindingDetails(binding)}`,
       ),
     ].join("\n"),
   );

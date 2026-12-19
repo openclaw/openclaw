@@ -144,6 +144,16 @@ describe("agentsListCommand", () => {
       { id: "orphan" },
     ]);
   });
+  it("distinguishes explicit group scopes in full routing rules", async () => {
+    const binding = { agentId: "main", match: { channel: "telegram" } };
+    setEntries({ main: {} }, [
+      { ...binding, session: { groupScope: "main" } },
+      { ...binding, session: { groupScope: "per-group" } },
+    ]);
+    expect((await list({ bindings: true })).text).toContain(
+      "    - telegram session.groupScope=main\n    - telegram session.groupScope=per-group",
+    );
+  });
   it("lists configured, inherited, and local avatar identities without changing the workspace", async () => {
     await withTestDir({ prefix: "openclaw-agent-identity-list-" }, async (workspace) => {
       const identityPath = path.join(workspace, "IDENTITY.md");
