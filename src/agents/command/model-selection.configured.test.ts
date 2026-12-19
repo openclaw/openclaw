@@ -334,25 +334,6 @@ describe("subagent completion turn with its spawning run's model", () => {
 });
 
 describe("command selection with configured model facts", () => {
-  it("preserves an unloaded command account preference without loading credentials", () => {
-    const load = vi.spyOn(authProfiles, "ensureAuthProfileStoreAsync");
-    expect(
-      resolveCommandAuthProfileSelection({
-        sessionEntry: sessionEntry({
-          authProfileOverride: "custom:missing",
-          authProfileOverrideSource: "user",
-        }),
-        providerOverride: "custom",
-        modelOverride: "child",
-        authProfileProvider: "custom",
-        configuredAuthProfileId: "custom:named",
-        cfg: { plugins: { enabled: false } },
-        metadataSnapshot: createPluginMetadataSnapshotFixture(),
-      }),
-    ).toEqual({ id: "custom:missing", source: "user" });
-    expect(load).not.toHaveBeenCalled();
-  });
-
   it("prepares the selected model profile before returning its thinking selection", async () => {
     const fixture = createFixture();
     for (const model of fixture.custom.models) {

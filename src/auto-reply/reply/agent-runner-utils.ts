@@ -11,7 +11,6 @@ import {
   type PreparedModelThinkingCapability,
 } from "../../agents/model-catalog-lookup.js";
 import type { ModelFallbackProbeOptions } from "../../agents/model-fallback-attempt.js";
-import { modelFallbackOverrideFromAvailability } from "../../agents/model-selection-config.js";
 import { normalizeThinkingCatalogProviders } from "../../agents/thinking-runtime.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
@@ -430,20 +429,16 @@ export async function buildEmbeddedRunExecutionParams(params: {
   runId: string;
   promptCacheKey?: string;
   cooldownProbe?: ModelFallbackProbeOptions;
-  modelFallbackAvailability?: ReturnType<
-    typeof resolveModelFallbackOptions
-  >["modelFallbackAvailability"];
 }) {
-  const authProfile = resolveRunAuthProfile(params.run, params.provider, { model: params.model });
+  const authProfile = resolveRunAuthProfile(params.run, params.provider);
   const embeddedContext = buildEmbeddedRunContext(params);
   const config = params.run.config;
   const automation = params.run.scheduledAutomation;
   automation?.assertCurrent();
   const job = automation?.job;
   const scheduledToolPolicy = resolveReplyScheduledToolPolicy(params.run);
-  const modelFallbackAvailability =
-    params.modelFallbackAvailability ??
-    resolveModelFallbackOptions(params.run).modelFallbackAvailability;
+  const { modelFallbackAvailability, fallbacksOverride: modelFallbacksOverride } =
+    resolveModelFallbackOptions(params.run);
   let modelThinkingCapability: PreparedModelThinkingCapability | undefined;
   if (params.agentRuntime) {
     const { loadProviderScopedThinkingCatalog } =
@@ -509,7 +504,7 @@ export async function buildEmbeddedRunExecutionParams(params: {
     requestedRouteResolution: "resolved" as const,
     modelSelectionLocked: params.run.modelSelectionLocked,
     modelFallbackAvailability,
-    modelFallbacksOverride: modelFallbackOverrideFromAvailability(modelFallbackAvailability),
+    modelFallbacksOverride,
     ...authProfile,
     thinkLevel: params.run.thinkLevel,
     thinkingExplicit: params.run.thinkingExplicit,

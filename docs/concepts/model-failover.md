@@ -474,8 +474,8 @@ OpenClaw builds the candidate list from the currently requested `provider/model`
     - The requested model is first unless rate-limit session stickiness tries a fallback ahead of it.
     - Configured fallbacks are deduplicated by provider, model, and named account, but not filtered by the model allowlist. A same-model fallback such as `anthropic/claude-sonnet-4-6@anthropic:backup` stays separate from a primary without a named account.
     - If the run is already on a configured fallback in the same provider family, OpenClaw keeps using the full chain.
-    - An inherited default chain tries configured fallbacks before appending the configured primary, even across providers.
-    - A supplied `fallbacksOverride` is exhaustive: only the requested model plus that list. An empty list disables fallback; no explicit list appends a hidden primary.
+    - Without an explicit fallback override, configured fallbacks are tried before the configured primary even if the requested model uses a different provider, and the configured primary is appended at the end.
+    - When a caller supplies `fallbacksOverride`, the runner uses exactly the requested model plus that list. An empty list disables fallback and does not append the primary.
     - Plugins can return `fallbacksOverride` from `before_model_resolve` to select a run-scoped chain, including `[]`. See [local model routing](/plugins/hooks/prompt-and-session#restrict-a-run-to-local-models).
     - After context overflow recovery runs out, candidates with a known larger context window are tried first, keeping configured order within each group. Effective `contextTokens` caps apply. Unknown or smaller-window candidates stay eligible afterward.
 
@@ -569,7 +569,7 @@ Live model switching follows these rules:
 - Stored auto fallback overrides are cleared when their origin recovers, or immediately by `/new`, `/reset`, and `sessions.reset`.
 - Outside group and channel conversations, replies announce fallback transitions and recovery once per change.
 - `/status` shows the selected model and, when different, the active fallback model and reason.
-- Live switches jump directly to later candidates. Command and child runs recompute backups for the selected model; strict nondefault assignments discard launch backups, while configured-primary selections restore theirs.
+- If a live switch points at a later candidate in the fallback chain, OpenClaw jumps directly to it.
 - A live switch can select a model outside the fallback chain; that model can complete the same turn.
 
 ### History after a switch

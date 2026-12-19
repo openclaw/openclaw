@@ -13,7 +13,6 @@ import {
   resolveConfigAwareEnvApiKey,
   resolveUsableCustomProviderApiKey,
 } from "./model-auth-provider-config.js";
-import { resolveModelProviderAuthConfig } from "./model-auth-provider-route.js";
 import { resolveFallbackRateLimitModel } from "./model-fallback-rate-limit-model.js";
 import {
   MODEL_FALLBACK_SKIPPED_CODE,
@@ -25,17 +24,14 @@ import {
   getPreparedModelRuntimePluginGeneration,
 } from "./prepared-model-runtime-generation-scope.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
-import { providersShareAuthScope } from "./provider-auth-aliases.js";
-import { resolveAgentRuntimeAuthPreparation } from "./runtime-plan/prepare-auth.js";
+import { prepareAgentRuntimeAuth } from "./runtime-plan/prepare-auth.js";
 
 type CandidateRateLimit = { eligible: boolean; retryAt?: number };
 type RateLimitSnapshot = ReadonlyMap<ModelFallbackCandidate, CandidateRateLimit>;
 type RateLimitContext = {
   cfg: OpenClawConfig | undefined;
-  provider?: string;
   agentId?: string;
   agentDir?: string;
-  workspaceDir?: string;
   sessionId?: string;
   sessionKey?: string;
   userLockedAuthProfileId?: string;
@@ -80,7 +76,6 @@ function orderFallbackCandidatesByRateLimit(
 export function prepareModelFallbackRateLimit(
   candidates: ModelFallbackCandidate[],
   context: RateLimitContext,
-  options: { preserveFirstCandidate?: boolean } = {},
 ) {
   const generation = getPreparedModelRuntimePluginGeneration();
   const prepared = generation && getPreparedModelRuntimeBorrowedSnapshot(generation);
@@ -94,18 +89,12 @@ export function prepareModelFallbackRateLimit(
         ])
       : [],
   );
-  const fixed = options.preserveFirstCandidate ? candidates.slice(0, 1) : [];
-  const ordered = orderFallbackCandidatesByRateLimit(candidates.slice(fixed.length), snapshot);
   return {
-    ...ordered,
-    candidates: [...fixed, ...ordered.candidates],
+    ...orderFallbackCandidatesByRateLimit(candidates, snapshot),
     cooldownReset: (candidate: ModelFallbackCandidate, authStore: AuthProfileStore) => {
       try {
-        const result = prepareFallbackCandidateAuth(
-          { ...context, candidate, authStore, preparedModels },
-          false,
-        )?.preparation;
-        const error = result?.kind === "unusable" ? result.error : undefined;
+        prepareFallbackCandidateAuth({ ...context, candidate, authStore, preparedModels }, false);
+      } catch (error) {
         if (
           isFailoverError(error) &&
           error.code === AUTH_PROFILE_COOLDOWN_ERROR_CODE &&
@@ -116,24 +105,15 @@ export function prepareModelFallbackRateLimit(
             rateLimitAccounts: error.rateLimitAccounts,
           };
         }
-      } catch {
-        return {};
       }
       return {};
     },
-    isFinalAttempt(
-      chain: ModelFallbackCandidate[],
-      index: number,
-      excluded: ReadonlySet<string>,
-      isCandidateEligible?: (candidate: ModelFallbackCandidate) => boolean | undefined,
-    ) {
+    isFinalAttempt(chain: ModelFallbackCandidate[], index: number, excluded: ReadonlySet<string>) {
       return !chain
         .slice(index + 1)
         .some(
           (candidate) =>
-            !excluded.has(candidate.provider) &&
-            snapshot.get(candidate)?.eligible !== false &&
-            isCandidateEligible?.(candidate) !== false,
+            !excluded.has(candidate.provider) && snapshot.get(candidate)?.eligible !== false,
         );
     },
   };
@@ -172,40 +152,27 @@ function prepareFallbackCandidateAuth(
   }
   const userProfileId = params.userLockedAuthProfileId;
   const userProfile = userProfileId ? authStore?.profiles[userProfileId] : undefined;
-  const authConfig = resolveModelProviderAuthConfig({
-    config: cfg,
-    provider: candidate.provider,
-    modelId: candidate.model,
-    modelBaseUrl: model?.baseUrl,
-    workspaceDir: params.workspaceDir,
-  });
-  const aliasParams = { config: authConfig, workspaceDir: params.workspaceDir };
-  const userProfileApplies = userProfileId
-    ? userProfile
-      ? isStoredCredentialCompatibleWithAuthProvider({
-          cfg: authConfig,
-          authAliasLookupParams: aliasParams,
-          provider: candidate.provider,
-          credential: userProfile,
-        })
-      : params.provider
-        ? providersShareAuthScope(candidate.provider, params.provider, aliasParams)
-        : undefined
-    : undefined;
-  if (userProfileId && userProfileApplies === undefined && !candidate.configuredFallbackProfileId) {
+  const authProfileId =
+    userProfileId &&
+    (!userProfile ||
+      isStoredCredentialCompatibleWithAuthProvider({
+        cfg,
+        provider: candidate.provider,
+        credential: userProfile,
+      }))
+      ? userProfileId
+      : candidate.configuredFallbackProfileId;
+  if (authProfileId && !authStore?.profiles[authProfileId]) {
     return undefined;
   }
-  const authProfileId =
-    userProfileId && userProfileApplies ? userProfileId : candidate.configuredFallbackProfileId;
-  const preparation = resolveAgentRuntimeAuthPreparation({
+  const prepared = prepareAgentRuntimeAuth({
     provider: candidate.provider,
     modelId: candidate.model,
     modelApi: model?.api,
     modelBaseUrl: model?.baseUrl,
-    config: authConfig,
+    config: cfg,
     agentId: params.agentId,
     agentDir: params.agentDir,
-    workspaceDir: params.workspaceDir,
     authProfileStore: authStore ?? { version: 1, profiles: {} },
     sessionAuthProfileId: authProfileId,
     sessionAuthProfileSource: authProfileId ? "user" : undefined,
@@ -213,21 +180,17 @@ function prepareFallbackCandidateAuth(
     harnessId: allowTransientCooldownProbe ? "openclaw" : runtime,
   });
 
-  return { preparation, model };
+  return { prepared, model };
 }
 
 function readFallbackCandidateRateLimit(params: FallbackAuthContext): CandidateRateLimit {
   const { candidate, cfg, authStore } = params;
   try {
     const auth = prepareFallbackCandidateAuth(params, true);
-    if (auth?.preparation.kind === "unusable") {
-      return { eligible: authStore === null };
-    }
     if (!auth?.model) {
       return { eligible: true };
     }
-    const { model, preparation } = auth;
-    const prepared = preparation.auth;
+    const { model, prepared } = auth;
     const authScope = prepared.plan.forwardedAuthProfileId;
     if (
       candidate.routeOrigin !== "requested" &&
@@ -281,7 +244,7 @@ function readFallbackCandidateRateLimit(params: FallbackAuthContext): CandidateR
       retryAt = Math.min(retryAt, state.retryAt);
     }
     return { eligible: true, ...(Number.isFinite(retryAt) ? { retryAt } : {}) };
-  } catch {
-    return { eligible: true };
+  } catch (error) {
+    return { eligible: !isFailoverError(error) };
   }
 }

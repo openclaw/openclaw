@@ -778,17 +778,3 @@ it("does not reuse routed plans for other compaction models", () => {
     ),
   ).toEqual([true, false]);
 });
-
-it("rejects a linked account with a conflicting declaration rather than charging another account", () => {
-  expectAuthError({
-    provider: "xai",
-    modelId: "model",
-    config: { auth: { profiles: { selected: { provider: "other", mode: "token" } } } },
-    profiles: {
-      selected: { type: "token", provider: "xai", token: "selected" },
-      automatic: xaiKey("automatic"),
-    },
-    sessionAuthProfileId: "selected",
-    sessionAuthProfileSource: "user-link",
-  }).toThrow('Auth profile "selected" is not configured for xai.');
-});

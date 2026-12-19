@@ -52,7 +52,7 @@ it.each(["none", "same", "other", "unloaded"] as const)(
       },
     };
     if (pin === "unloaded") {
-      config.models!.providers!["synthetic-first"]!.apiKey = "limited-key";
+      delete authStore.profiles["synthetic-first:backup"];
     }
     withPluginRuntimeRegistryScope(fixture.generation.pluginRegistry!, () =>
       withPluginMetadataSnapshotScope(
@@ -77,7 +77,7 @@ it.each(["none", "same", "other", "unloaded"] as const)(
           });
           const result = prepareModelFallbackRateLimit(chain, {
             cfg: config,
-            authStore: pin === "unloaded" ? null : authStore,
+            authStore,
             userLockedAuthProfileId:
               pin === "same"
                 ? "synthetic-first:default"
@@ -358,64 +358,4 @@ it("replaces routes on config republication and registry replacement", () => {
   );
   expect(scoped?.baseUrl).toBe("https://changed-route.invalid/v1/replacement");
   expect(read()).toBe(changed);
-});
-
-it.each(["missing", "expired-token"] as const)(
-  "keeps primary recovery available until the named backup reconnects (%s)",
-  (failure) => {
-    const cfg = structuredClone(createFallbackRateLimitFixture().config);
-    cfg.agents!.defaults!.model = {
-      primary: "synthetic-first/primary",
-      fallbacks: ["synthetic-second/backup@synthetic-second:named"],
-    };
-    const profileId = "synthetic-second:named";
-    const store: AuthProfileStore = { version: 1, profiles: {} };
-    if (failure === "expired-token") {
-      store.profiles[profileId] = {
-        type: "token",
-        provider: "synthetic-second",
-        token: "expired",
-        expires: 1,
-      };
-    }
-    const chain = resolveModelCandidateChain({
-      cfg,
-      provider: "synthetic-first",
-      model: "primary",
-      manifestPlugins: [],
-    });
-    const final = (authStore: AuthProfileStore | null = store) =>
-      prepareModelFallbackRateLimit(chain, { cfg, authStore }).isFinalAttempt(chain, 0, new Set());
-    expect(final()).toBe(true);
-    if (failure === "missing") {
-      expect(final(null)).toBe(false);
-    }
-    store.profiles[profileId] = createApiKeyCredential("synthetic-second", "reconnected");
-    expect(final()).toBe(false);
-  },
-);
-
-it("evaluates a named backup independently of an orphaned pin with unknown origin", () => {
-  const cfg = structuredClone(createFallbackRateLimitFixture().config);
-  cfg.agents!.defaults!.model = {
-    primary: "synthetic-first/primary",
-    fallbacks: ["synthetic-second/backup", "synthetic-third/last@synthetic-third:named"],
-  };
-  const chain = resolveModelCandidateChain({
-    cfg,
-    provider: "synthetic-first",
-    model: "primary",
-    manifestPlugins: [],
-  });
-  const store: AuthProfileStore = { version: 1, profiles: {} };
-  const prepare = () =>
-    prepareModelFallbackRateLimit(chain, {
-      cfg,
-      authStore: store,
-      userLockedAuthProfileId: "orphaned-account",
-    });
-  expect(prepare().isFinalAttempt(chain, 0, new Set())).toBe(false);
-  expect(prepare().isFinalAttempt(chain, 1, new Set())).toBe(true);
-  store.profiles["synthetic-third:named"] = createApiKeyCredential("synthetic-third", "ready");
-  expect(prepare().isFinalAttempt(chain, 1, new Set())).toBe(false);
 });

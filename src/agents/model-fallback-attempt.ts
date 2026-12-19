@@ -428,50 +428,30 @@ export function resolveHarnessPreflightFallbackIndex(params: {
   return undefined;
 }
 
-function resolveImmediateProviderAuthCooldownBypass(
-  params: ModelFallbackRuntimeContext & ModelCandidate & { skipAuthProfileRuntime?: boolean },
-  selection: ReturnType<typeof resolveModelFallbackCandidateAgentRuntime>,
-): boolean | undefined {
-  if (!params.cfg || params.skipAuthProfileRuntime) {
-    return false;
-  }
-  if (!selection.explicitAgentRuntime && isCliProvider(params.provider, params.cfg)) {
-    return true;
-  }
-  if (
-    !selection.runtime ||
-    selection.runtime === "openclaw" ||
-    selection.runtime === "auto" ||
-    (selection.runtime === "codex" && selection.runtimeSource === "implicit")
-  ) {
-    return false;
-  }
-  return undefined;
-}
-
-export function canForecastModelFallbackProviderAuthCooldown(
-  params: ModelFallbackRuntimeContext & ModelCandidate & { skipAuthProfileRuntime?: boolean },
-): boolean {
-  return (
-    resolveImmediateProviderAuthCooldownBypass(
-      params,
-      resolveModelFallbackCandidateAgentRuntime(params),
-    ) === false
-  );
-}
-
 export async function resolveModelFallbackCandidateHarnessAuthPrecheck(
   params: ModelFallbackRuntimeContext & ModelCandidate & { skipAuthProfileRuntime?: boolean },
 ): Promise<{ skipsProviderAuthCooldown: boolean; agentHarnessRuntimeOverride?: string }> {
-  const selection = resolveModelFallbackCandidateAgentRuntime(params);
-  const { agentHarnessRuntimeOverride, runtime } = selection;
+  const { agentHarnessRuntimeOverride, explicitAgentRuntime, runtime, runtimeSource } =
+    resolveModelFallbackCandidateAgentRuntime(params);
   const result = (skipsProviderAuthCooldown: boolean) => ({
     skipsProviderAuthCooldown,
     agentHarnessRuntimeOverride,
   });
-  const bypass = resolveImmediateProviderAuthCooldownBypass(params, selection);
-  if (bypass !== undefined || !runtime) {
-    return result(bypass ?? false);
+  if (!params.cfg || params.skipAuthProfileRuntime) {
+    return result(false);
+  }
+  if (!explicitAgentRuntime && isCliProvider(params.provider, params.cfg)) {
+    return result(true);
+  }
+  if (!runtime) {
+    return result(false);
+  }
+  if (
+    runtime === "openclaw" ||
+    runtime === "auto" ||
+    (runtime === "codex" && runtimeSource === "implicit")
+  ) {
+    return result(false);
   }
   await params.prepareAgentHarnessRuntime?.({
     provider: params.provider,
@@ -650,7 +630,6 @@ export function throwFallbackFailureSummary(params: {
   attempts: FallbackAttempt[];
   candidates: ModelFallbackCandidate[];
   lastError: unknown;
-  requestedCandidate?: ModelCandidate;
   requestedModelMemoryNotice?: typeof MODEL_MEMORY_FAILURE_NOTICE;
   label: string;
   formatAttempt: (attempt: FallbackAttempt) => string;
@@ -687,9 +666,7 @@ export function throwFallbackFailureSummary(params: {
     reason: attempt.reason ?? "unknown",
   }));
   const lastAttempt = attempts.at(-1);
-  const requested =
-    params.requestedCandidate ??
-    params.candidates.find((candidate) => candidate.routeOrigin === "requested");
+  const requested = params.candidates.find((candidate) => candidate.routeOrigin === "requested");
   const lastPublicError =
     params.lastError instanceof FailoverError &&
     lastAttempt &&

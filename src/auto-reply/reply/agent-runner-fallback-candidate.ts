@@ -176,17 +176,6 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
       },
       selection: {
         ...buildRunEntrySelection(selection, turn.followupRun.run),
-        resolveLiveSwitchFallbackPolicy: (selectedModel) =>
-          resolveModelFallbackOptions(
-            {
-              ...params.effectiveRun,
-              ...selectedModel,
-              hasSessionModelOverride: true,
-              modelOverrideSource: "user",
-              hasAutoFallbackProvenance: false,
-            },
-            params.runtimeConfig,
-          ).modelFallbackAvailability,
         sessionEntry: turn.getActiveSessionEntry(),
         pinnedHarnessId,
       },
@@ -210,14 +199,11 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           run: (prepare) => params.timing.measure("fallback_prepare_harness", prepare),
         },
         resolveRuntimeOverride,
-        resolveAuthProfileId: (provider, model, configuredAuthProfileId) =>
+        resolveAuthProfileId: (provider, model) =>
           resolveRunAuthProfile(
-            resolveFallbackCandidateRun(params.effectiveRun, provider, model, {
-              configuredAuthProfileId,
-              config: params.runtimeConfig,
-            }),
+            resolveFallbackCandidateRun(params.effectiveRun, provider, model),
             provider,
-            { config: params.runtimeConfig, model },
+            { config: params.runtimeConfig },
           ).authProfileId,
       },
       behavior: {
@@ -267,10 +253,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         params.state.attemptedRuntimeProvider = provider;
         params.state.attemptedRuntimeModel = model;
         const useCliExecution = runOptions.route.kind === "cli";
-        const candidateRun = resolveFallbackCandidateRun(params.effectiveRun, provider, model, {
-          configuredAuthProfileId: runOptions.authProfileId,
-          config: params.runtimeConfig,
-        });
+        const candidateRun = resolveFallbackCandidateRun(params.effectiveRun, provider, model);
         bindSourceReplyDeliveryRuntime(candidateRun, sourceReplyDeliveryRuntime);
         const candidateSourceReplyDeliveryMode =
           sourceReplyDeliveryModeOrigin === "runtime_default" && useCliExecution

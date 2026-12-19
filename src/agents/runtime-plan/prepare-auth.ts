@@ -59,7 +59,6 @@ import { buildAgentRuntimeAuthPlan } from "./auth.js";
 import type { PrepareAgentRuntimeAuthPlanParams } from "./prepare-auth.types.js";
 import type {
   AgentRuntimeAuthPlan,
-  AgentRuntimeAuthPreparation,
   PreparedAgentRuntimeAuth,
   PreparedAgentRuntimeAuthAttempt,
 } from "./types.js";
@@ -203,47 +202,64 @@ function resolveProfile(
   };
 }
 
+function resolvePreparedProviderEntryApiKeyProfileReference(
+  params: PrepareAgentRuntimeAuthPlanParams & { store: AuthProfileStore },
+) {
+  const reference = resolveProviderEntryApiKeyProfileReference({
+    cfg: params.config,
+    authAliasLookupParams: params,
+    provider: params.provider,
+    store: params.store,
+  });
+  if (reference.kind !== "profile") {
+    return reference;
+  }
+  const eligibility = resolveAuthProfileEligibility({
+    cfg: params.config,
+    authAliasLookupParams: params,
+    store: params.store,
+    provider: params.provider,
+    profileId: reference.profileId,
+  });
+  if (!eligibility.eligible) {
+    throw new Error(
+      `Per-entry apiKey profile "${reference.profileId}" has no usable credentials for ${params.provider}.`,
+    );
+  }
+  if (isProfileInCooldown(params.store, reference.profileId, undefined, params.modelId)) {
+    throw createAuthProfileCooldownError({
+      store: params.store,
+      provider: params.provider,
+      modelId: params.modelId,
+      profileIds: [reference.profileId],
+    });
+  }
+  return reference;
+}
+
 export function prepareAgentRuntimeAuth(
   input: PrepareAgentRuntimeAuthPlanParams,
 ): PreparedAgentRuntimeAuth {
-  const result = resolveAgentRuntimeAuthPreparation(input);
-  if (result.kind === "unusable") {
-    throw result.error;
-  }
-  return result.auth;
-}
-
-export function resolveAgentRuntimeAuthPreparation(
-  unprojected: PrepareAgentRuntimeAuthPlanParams,
-): AgentRuntimeAuthPreparation {
-  const input = { ...unprojected, config: resolveModelProviderAuthConfig(unprojected) };
-  const unusable = (error: Error): AgentRuntimeAuthPreparation => ({ kind: "unusable", error });
   const harnessOwnsOpenAIAuth =
     input.harnessId?.trim().toLowerCase() === "codex" ||
     input.harnessRuntime?.trim().toLowerCase() === "codex";
   const authProfileSelectionProvider = harnessOwnsOpenAIAuth ? "openai" : input.provider;
   const sessionProfileId = input.sessionAuthProfileId?.trim();
-  const profileProviders = sessionProfileId
-    ? [
-        input.config?.auth?.profiles?.[sessionProfileId]?.provider,
-        input.authProfileStore?.profiles[sessionProfileId]?.provider,
-      ].filter((provider): provider is string => Boolean(provider))
-    : [];
+  const profileProvider =
+    sessionProfileId &&
+    (input.config?.auth?.profiles?.[sessionProfileId]?.provider ??
+      input.authProfileStore?.profiles[sessionProfileId]?.provider);
   const sessionAuthProfileId =
-    profileProviders.length > 0 &&
-    profileProviders.every(
-      (profileProvider) =>
-        normalizeProviderId(profileProvider) !== normalizeProviderId(input.provider) &&
-        normalizeProviderId(profileProvider) !==
-          normalizeProviderId(authProfileSelectionProvider) &&
-        resolveProviderIdForAuth(profileProvider, { ...input, storedCredential: true }) !==
-          resolveProviderIdForAuth(authProfileSelectionProvider, input),
-    )
+    profileProvider &&
+    normalizeProviderId(profileProvider) !== normalizeProviderId(input.provider) &&
+    normalizeProviderId(profileProvider) !== normalizeProviderId(authProfileSelectionProvider) &&
+    resolveProviderIdForAuth(profileProvider, { ...input, storedCredential: true }) !==
+      resolveProviderIdForAuth(authProfileSelectionProvider, input)
       ? undefined
       : input.sessionAuthProfileId;
   const native = prepareNativeCommandAuth({ ...input, sessionAuthProfileId });
   if (native) {
-    return { kind: "usable", auth: native };
+    return native;
   }
   if (
     resolveProviderAuthScope({
@@ -255,11 +271,9 @@ export function resolveAgentRuntimeAuthPreparation(
     }) === "plugin"
   ) {
     if (input.requiredAuthProfileId !== undefined || sessionAuthProfileId !== undefined) {
-      return unusable(
-        pluginProviderAuthUnavailable(
-          input.provider,
-          "agent profile pins cannot select plugin credentials",
-        ),
+      throw pluginProviderAuthUnavailable(
+        input.provider,
+        "agent profile pins cannot select plugin credentials",
       );
     }
     const plan = buildAgentRuntimeAuthPlan({
@@ -275,21 +289,18 @@ export function resolveAgentRuntimeAuthPreparation(
       credentialSource: { kind: "direct", evidence: "synthetic", authorization: "declared" },
     });
     return {
-      kind: "usable",
-      auth: {
-        plan,
-        attempts: [
-          {
-            kind: "direct",
-            plan,
-            allowAuthProfileFallback: false,
-            requiresPriorProfileAttempt: false,
-          },
-        ],
-      },
+      plan,
+      attempts: [
+        {
+          kind: "direct",
+          plan,
+          allowAuthProfileFallback: false,
+          requiresPriorProfileAttempt: false,
+        },
+      ],
     };
   }
-  const params = { ...input, sessionAuthProfileId };
+  const params = { ...input, sessionAuthProfileId, config: resolveModelProviderAuthConfig(input) };
   const requestedProfileId = params.sessionAuthProfileId?.trim() || undefined;
   const lockedProfileId =
     params.requiredAuthProfileId ??
@@ -303,10 +314,8 @@ export function resolveAgentRuntimeAuthPreparation(
       : undefined;
   const harnessAllowsAuthProfileForwarding = params.allowHarnessAuthProfileForwarding !== false;
   if (lockedProfileId && !harnessAllowsAuthProfileForwarding) {
-    return unusable(
-      new Error(
-        `Auth profile "${lockedProfileId}" cannot be forwarded to the selected agent harness. Configure that harness's native account instead.`,
-      ),
+    throw new Error(
+      `Auth profile "${lockedProfileId}" cannot be forwarded to the selected agent harness. Configure that harness's native account instead.`,
     );
   }
   const store = params.authProfileStore;
@@ -320,24 +329,21 @@ export function resolveAgentRuntimeAuthPreparation(
           profileId: lockedProfileId,
           includePendingOAuthRefresh: true,
         })
-      : { eligible: false };
+      : { eligible: false, reasonCode: "profile_missing" as const };
     if (!eligibility.eligible) {
       if (
-        !store?.profiles[lockedProfileId] &&
+        eligibility.reasonCode !== "provider_mismatch" &&
+        eligibility.reasonCode !== "mode_mismatch" &&
         params.config?.auth?.profiles?.[lockedProfileId]?.mode !== "aws-sdk"
       ) {
-        return unusable(
-          createSelectedAuthProfileUnavailableError({
-            profileId: lockedProfileId,
-            provider: authProfileSelectionProvider,
-            modelId: params.modelId,
-          }),
-        );
+        throw createSelectedAuthProfileUnavailableError({
+          profileId: lockedProfileId,
+          provider: authProfileSelectionProvider,
+          modelId: params.modelId,
+        });
       }
-      return unusable(
-        new Error(
-          `Auth profile "${lockedProfileId}" is not configured for ${authProfileSelectionProvider}.`,
-        ),
+      throw new Error(
+        `Auth profile "${lockedProfileId}" is not configured for ${authProfileSelectionProvider}.`,
       );
     }
   }
@@ -352,45 +358,15 @@ export function resolveAgentRuntimeAuthPreparation(
   const providerHasApiKeySecretRef = Boolean(providerApiKeySecretRef);
   const providerBinding =
     harnessAllowsAuthProfileForwarding && !lockedProfileId && store && !configuredAwsSdkAuth
-      ? resolveProviderEntryApiKeyProfileReference({
-          cfg: params.config,
-          authAliasLookupParams: params,
-          provider: params.provider,
+      ? resolvePreparedProviderEntryApiKeyProfileReference({
+          ...params,
           store,
         })
       : { kind: "none" as const };
   if (providerBinding.kind === "profile-incompatible") {
-    return unusable(
-      new Error(
-        `Per-entry apiKey "${providerBinding.profileId}" is not a compatible bearer profile for ${params.provider}.`,
-      ),
+    throw new Error(
+      `Per-entry apiKey "${providerBinding.profileId}" is not a compatible bearer profile for ${params.provider}.`,
     );
-  }
-  if (providerBinding.kind === "profile" && store) {
-    const eligibility = resolveAuthProfileEligibility({
-      cfg: params.config,
-      authAliasLookupParams: params,
-      store,
-      provider: params.provider,
-      profileId: providerBinding.profileId,
-    });
-    if (!eligibility.eligible) {
-      return unusable(
-        new Error(
-          `Per-entry apiKey profile "${providerBinding.profileId}" has no usable credentials for ${params.provider}.`,
-        ),
-      );
-    }
-    if (isProfileInCooldown(store, providerBinding.profileId, undefined, params.modelId)) {
-      return unusable(
-        createAuthProfileCooldownError({
-          store,
-          provider: params.provider,
-          modelId: params.modelId,
-          profileIds: [providerBinding.profileId],
-        }),
-      );
-    }
   }
   const boundProfileId = providerBinding.kind === "profile" ? providerBinding.profileId : undefined;
   const providerHasUsableMarker =
@@ -672,17 +648,18 @@ export function resolveAgentRuntimeAuthPreparation(
     }
     return new Error(decision.message);
   };
-  const forwardedProfileError = (profileId: string | undefined, plan: AgentRuntimeAuthPlan) =>
-    profileId && harnessOwnsOpenAIAuth && plan.forwardedAuthProfileId !== profileId
-      ? new Error(`Auth profile "${profileId}" cannot be forwarded to the codex runtime.`)
-      : undefined;
+  const assertForwardedProfile = (profileId: string | undefined, plan: AgentRuntimeAuthPlan) => {
+    if (profileId && harnessOwnsOpenAIAuth && plan.forwardedAuthProfileId !== profileId) {
+      throw new Error(`Auth profile "${profileId}" cannot be forwarded to the codex runtime.`);
+    }
+  };
   if (!resolution || resolution.kind === "indeterminate") {
     const sourceDecision = selectProviderModelAuthSources({
       provider: authProfileSelectionProvider,
       plan: sourcePlan,
     });
     if (sourceDecision.kind === "rejected") {
-      return unusable(rejectionError(sourceDecision));
+      throw rejectionError(sourceDecision);
     }
     const buildGenericPlan = (
       attempt: (typeof sourceDecision.attempts)[number] | undefined,
@@ -694,11 +671,11 @@ export function resolveAgentRuntimeAuthPreparation(
       return buildAttemptPlan(attempt?.source, candidateIds.length > 0 ? candidateIds : undefined);
     };
     const prepared = prepareAuthAttempts(sourceDecision.attempts, buildGenericPlan);
-    const error = forwardedProfileError(selectedProfileId, prepared.plan);
-    return error ? unusable(error) : { kind: "usable", auth: prepared };
+    assertForwardedProfile(selectedProfileId, prepared.plan);
+    return prepared;
   }
   if (resolution.kind === "incompatible") {
-    return unusable(new Error(resolution.message));
+    throw new Error(resolution.message);
   }
   const toPreparedRoute = (route: (typeof resolution.routes)[number]) => ({
     provider: params.provider,
@@ -724,10 +701,10 @@ export function resolveAgentRuntimeAuthPreparation(
       ...authPlanParams,
       deferredRouteSupport: routeAuthDecision.routeSupport,
     });
-    return { kind: "usable", auth: { plan, attempts: [{ kind: "implicit", plan }] } };
+    return { plan, attempts: [{ kind: "implicit", plan }] };
   }
   if (routeAuthDecision.kind !== "selected") {
-    return unusable(rejectionError(routeAuthDecision));
+    throw rejectionError(routeAuthDecision);
   }
   const buildRoutedPlan = (attempt: (typeof routeAuthDecision.attempts)[number] | undefined) => {
     const route = attempt?.route ?? routeAuthDecision.selection.route;
@@ -740,11 +717,8 @@ export function resolveAgentRuntimeAuthPreparation(
   const prepared = prepareAuthAttempts(routeAuthDecision.attempts, buildRoutedPlan);
   for (const attempt of prepared.attempts) {
     if (attempt.kind !== "implicit") {
-      const error = forwardedProfileError(attempt.profileId, attempt.plan);
-      if (error) {
-        return unusable(error);
-      }
+      assertForwardedProfile(attempt.profileId, attempt.plan);
     }
   }
-  return { kind: "usable", auth: prepared };
+  return prepared;
 }

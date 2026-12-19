@@ -53,7 +53,6 @@ import {
   getGeneratedMediaTaskIdsForSessionKey,
   hasNewGeneratedMediaTaskForSessionKey,
 } from "../media-generation-activity.js";
-import { resolveModelProviderAuthConfig } from "../model-auth-provider-route.js";
 import { isCliProvider } from "../model-selection.js";
 import { hasVerifiedRequesterCompletionHandoff } from "../requester-tool-policy.js";
 import { buildAgentRuntimeAuthPlan } from "../runtime-plan/auth.js";
@@ -260,13 +259,7 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
           sessionKey: params.sessionKey ?? params.sessionId,
         });
   const harnessAuthContext = {
-    config: resolveModelProviderAuthConfig({
-      config: params.cfg,
-      provider: params.providerOverride,
-      modelId: params.modelOverride,
-      workspaceDir: params.workspaceDir,
-      metadataSnapshot: params.metadataSnapshot,
-    }),
+    config: params.cfg,
     workspaceDir: params.workspaceDir,
     provider: params.providerOverride,
     harnessId: requestedAgentHarnessId,
@@ -652,7 +645,6 @@ export async function runAgentAttempt(params: AgentAttemptParams) {
     preparedModelProfile: params.preparedModelProfile,
     modelThinkingCapability: params.modelThinkingCapability,
     modelFallbacksOverride: params.modelFallbacksOverride,
-    modelFallbackAvailability: params.modelFallbackAvailability,
     authProfileId,
     authProfileIdSource: authProfileId ? harnessAuthSelection.authProfileIdSource : undefined,
     isFinalFallbackAttempt: params.isFinalFallbackAttempt,

@@ -27,8 +27,11 @@ import {
 import { isAgentHarnessPreflightError, isMissingAgentHarnessError } from "./harness/errors.js";
 import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
 import {
+  resolveProviderEntryApiKeyProfileReference,
+  shouldPreferExplicitConfigApiKeyAuth,
+} from "./model-auth-provider-config.js";
+import {
   appendFailedCandidateAttempt,
-  canForecastModelFallbackProviderAuthCooldown,
   hasDifferentLiveSessionAuthProfileSelection,
   hasDifferentLiveSessionRuntimeSelection,
   isTranscriptNotContinuableError,
@@ -55,8 +58,6 @@ import {
 import {
   isKnownPreDispatchProbeFailure,
   prepareCooldownProbeAttempt,
-  resolveCooldownProbeDecision,
-  resolveModelFallbackAuthProfiles,
   releaseProbeAttempt,
 } from "./model-fallback-cooldown.js";
 import {
@@ -163,7 +164,7 @@ async function runWithModelFallbackInternal<T>(
         }),
       })
     : null;
-  let rateLimit = prepareModelFallbackRateLimit(candidates, { ...params, authStore });
+  const rateLimit = prepareModelFallbackRateLimit(candidates, { ...params, authStore });
   candidates = rateLimit.candidates;
   const attempts: FallbackAttempt[] = [...(stickyFallback?.attempts ?? []), ...rateLimit.attempts];
   const profileIdsByCandidate = new Map<ModelFallbackCandidate, string[]>();
@@ -221,50 +222,8 @@ async function runWithModelFallbackInternal<T>(
     }
   };
 
-  let hasFallbackCandidates = candidates.length > 1;
-  let requestedCandidate = candidates.find((candidate) => candidate.routeOrigin === "requested");
-  const isCandidateCooldownEligible = (candidate: ModelFallbackCandidate): boolean | undefined => {
-    if (
-      !authRuntime ||
-      !authStore ||
-      !canForecastModelFallbackProviderAuthCooldown({ ...params, ...candidate })
-    ) {
-      return undefined;
-    }
-    const { profileIds } = resolveModelFallbackAuthProfiles({
-      ...params,
-      candidate,
-      authRuntime,
-      authStore,
-      userLockedAuthProfileId,
-      readinessMode: "read-only",
-    });
-    if (
-      authRuntime.hasPendingWhamProfilePreparation({
-        store: authStore,
-        profileIds,
-        forModel: candidate.model,
-      })
-    ) {
-      return undefined;
-    }
-    const decision = resolveCooldownProbeDecision({
-      candidate,
-      isPrimary: candidate.routeOrigin === "requested",
-      requestedModel:
-        requestedCandidate !== undefined &&
-        candidate.provider === requestedCandidate.provider &&
-        candidate.model === requestedCandidate.model,
-      hasFallbackCandidates,
-      authRuntime,
-      authStore,
-      candidateAuthProfileIds: profileIds,
-      transientProbeAlreadyUsed: cooldownProbeUsedProviders.has(candidate.provider),
-      agentDir: params.agentDir,
-      now: Date.now(),
-    });
-    return decision === undefined || decision.type === "attempt";
-  };
+  const hasFallbackCandidates = candidates.length > 1;
+  const requestedCandidate = candidates.find((candidate) => candidate.routeOrigin === "requested");
   const runAttribution = { runId: params.runId, sessionId: params.sessionId, lane: params.lane };
   const runObs = {
     ...runAttribution,
@@ -346,22 +305,40 @@ async function runWithModelFallbackInternal<T>(
     let quotaRequiresAuthPreparation = false;
     let eligiblePin: string | undefined;
     if (authRuntime && authStore) {
-      const profiles = resolveModelFallbackAuthProfiles({
-        ...params,
-        candidate,
-        authRuntime,
-        authStore,
-        userLockedAuthProfileId,
-      });
-      eligiblePin = profiles.eligiblePin;
-      const profileIds = profiles.profileIds;
+      const authSelection = { cfg: params.cfg, store: authStore, provider: candidate.provider };
+      eligiblePin = [userLockedAuthProfileId, candidate.configuredFallbackProfileId].find(
+        (profileId) =>
+          profileId &&
+          authRuntime.resolveAuthProfileEligibility({
+            ...authSelection,
+            profileId,
+            includePendingOAuthRefresh: true,
+          }).eligible,
+      );
+      const usesExplicitApiKey =
+        !eligiblePin &&
+        shouldPreferExplicitConfigApiKeyAuth(params.cfg, candidate.provider) &&
+        !candidate.configuredFallbackProfileId &&
+        !params.resolveConfiguredAuthProfileId?.(candidate.provider, candidate.model) &&
+        resolveProviderEntryApiKeyProfileReference(authSelection).kind === "literal";
+      const profileOrder = usesExplicitApiKey
+        ? undefined
+        : authRuntime.resolveAuthProfileOrderWithMetadata({
+            ...authSelection,
+            forModel: candidate.model,
+            includePendingOAuthRefresh: true,
+          });
+      let profileIds = profileOrder?.profileIds ?? [];
       candidateAuthProfileReason =
-        profiles.unavailableReason &&
+        profileOrder?.unavailableReason &&
         !eligiblePin &&
         !candidateHarnessAuth.skipsProviderAuthCooldown &&
-        !authRuntime.hasRuntimeAvailableProviderAuth(profiles.authSelection)
-          ? profiles.unavailableReason
+        !authRuntime.hasRuntimeAvailableProviderAuth(authSelection)
+          ? profileOrder.unavailableReason
           : undefined;
+      if (eligiblePin) {
+        profileIds = [...new Set([eligiblePin, ...profileIds])];
+      }
       const quota = await authRuntime.maybeReprobeWhamBlockedProfiles({
         store: authStore,
         profileIds,
@@ -495,12 +472,7 @@ async function runWithModelFallbackInternal<T>(
           ...(candidate.configuredFallbackProfileId
             ? { configuredFallbackProfileId: candidate.configuredFallbackProfileId }
             : {}),
-          isFinalFallbackAttempt: rateLimit.isFinalAttempt(
-            candidates,
-            i,
-            tlsFailedProviders,
-            isCandidateCooldownEligible,
-          ),
+          isFinalFallbackAttempt: rateLimit.isFinalAttempt(candidates, i, tlsFailedProviders),
           modelRoutingProvenance: {
             requestedProvider: params.provider,
             requestedModel: params.model,
@@ -643,54 +615,11 @@ async function runWithModelFallbackInternal<T>(
       ) {
         throw err;
       }
-      let liveSwitchTargetIndex = resolveLiveSessionModelSwitchRedirectIndex({
+      const liveSwitchTargetIndex = resolveLiveSessionModelSwitchRedirectIndex({
         error: err,
         candidates,
         currentIndex: i,
       });
-      if (params.resolveLiveSwitchFallbacksOverride) {
-        const retained = candidates.slice(0, i + 1);
-        const candidateKey = (item: ModelFallbackCandidate) =>
-          JSON.stringify([item.provider, item.model, item.configuredFallbackProfileId]);
-        const traversed = new Set(retained.map(candidateKey));
-        const policyCandidates = resolveModelCandidateChain({
-          cfg: params.cfg,
-          agentId: params.agentId,
-          provider: err.provider,
-          model: err.model,
-          fallbacksOverride: params.resolveLiveSwitchFallbacksOverride(err),
-          requestedRouteResolution: "resolved",
-          manifestPlugins: params.manifestPlugins,
-        });
-        const remaining = policyCandidates
-          .slice(liveSwitchTargetIndex !== null ? 0 : 1)
-          .filter((item) => {
-            const key = candidateKey(item);
-            if (traversed.has(key) || operatorModelPolicy?.allows(item) === false) {
-              return false;
-            }
-            traversed.add(key);
-            return true;
-          });
-        await params.prepareCandidateChain?.(remaining);
-        rateLimit = prepareModelFallbackRateLimit(
-          remaining,
-          { ...params, authStore },
-          { preserveFirstCandidate: liveSwitchTargetIndex !== null },
-        );
-        attempts.push(...rateLimit.attempts);
-        candidates = [...retained, ...rateLimit.candidates];
-        requestedCandidate = policyCandidates.find((item) => item.routeOrigin === "requested");
-        hasFallbackCandidates = rateLimit.candidates.some(
-          (item) => item.routeOrigin !== "requested",
-        );
-        runObs.requestedProvider = err.provider;
-        runObs.requestedModel = err.model;
-        runObs.fallbackConfigured = hasFallbackCandidates;
-        if (liveSwitchTargetIndex !== null) {
-          liveSwitchTargetIndex = retained.length;
-        }
-      }
       if (liveSwitchTargetIndex !== null) {
         i = liveSwitchTargetIndex - 1;
         continue;
@@ -802,7 +731,6 @@ async function runWithModelFallbackInternal<T>(
     attempts,
     candidates,
     lastError,
-    requestedCandidate,
     requestedModelMemoryNotice,
     label: "models",
     formatAttempt: ({ provider, model, error, reason }) =>

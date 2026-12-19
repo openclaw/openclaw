@@ -34,12 +34,13 @@ import {
 } from "../agents/model-runtime-aliases.js";
 import {
   modelFallbackOverrideFromAvailability,
+  resolveDefaultModelForAgent,
   resolveSessionModelFallbackAvailability,
 } from "../agents/model-selection-config.js";
-import { resolveFallbackModelSelection } from "../agents/model-selection-resolve.js";
 import { resolveConfiguredThinkingDefault } from "../agents/model-thinking-default.js";
 import { resolveOpenAITextVerbosity } from "../agents/openai-text-verbosity.js";
 import { resolveSandboxRuntimeStatusAsync } from "../agents/sandbox/runtime-status.js";
+import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../agents/session-runtime-compat.js";
 import {
   resolveInternalSessionKey,
@@ -531,13 +532,12 @@ export async function buildStatusReplyParts(
         workspaceDir: getActivePluginRegistryWorkspaceDirFromState(),
         allowWorkspaceScopedSnapshot: true,
       });
-  const configuredFallbackSelection = resolveFallbackModelSelection({
+  const configuredDefaultRef = resolveDefaultModelForAgent({
     cfg,
     agentId: statusAgentId,
     allowPluginNormalization: false,
     manifestPlugins: fallbackManifestPlugins,
   });
-  const configuredDefaultRef = configuredFallbackSelection.primary;
   const configuredDefaultModelLabel =
     configuredDefaultRef && `${configuredDefaultRef.provider}/${configuredDefaultRef.model}`;
   const pluginHealthLine = Object.hasOwn(params, "pluginHealthLineOverride")
@@ -762,36 +762,37 @@ export async function buildStatusReplyParts(
   const usageLine =
     (await Promise.all([providerUsageLine, sessionCostLine])).filter(Boolean).join("\n") ||
     undefined;
+  const fallbackSessionEntry = params.fallbackSessionEntry ?? sessionEntry;
+  const fallbackModel = params.fallbackSessionEntry
+    ? (resolveSessionModelRef(cfg, fallbackSessionEntry, statusAgentId, {
+        allowPluginNormalization: false,
+      }) ?? modelRefs.selected)
+    : modelRefs.selected;
   const isChatCli =
-    params.preparedFallbackSelection === undefined &&
     params.modelSelectionContext === "chat" &&
-    (sessionEntry?.modelOverrideSource === "user" ||
-      sessionEntry?.agentRuntimeOverrideSource === "user") &&
+    (fallbackSessionEntry?.modelOverrideSource === "user" ||
+      fallbackSessionEntry?.agentRuntimeOverrideSource === "user") &&
     resolveRunEntryCliRuntime({
       config: cfg,
-      provider: selectedLookupProvider,
-      model: selectedLookupModel,
+      ...fallbackModel,
       agentId: statusAgentId,
-      authProfileId: sessionEntry?.authProfileOverride,
+      authProfileId: fallbackSessionEntry?.authProfileOverride,
       sessionRuntimeOverride: resolveSessionRuntimeOverrideForProvider({
-        provider: selectedLookupProvider,
-        entry: sessionEntry,
+        provider: fallbackModel.provider,
+        entry: fallbackSessionEntry,
         cfg,
       }),
-      pinnedHarnessId: resolveSessionPinnedHarnessId(sessionEntry),
+      pinnedHarnessId: resolveSessionPinnedHarnessId(fallbackSessionEntry),
     }).useCliExecution;
-  const preparedFallbackSelection = params.preparedFallbackSelection ?? {
-    model: modelRefs.selected,
-    availability: resolveSessionModelFallbackAvailability(
-      cfg,
-      statusAgentId,
-      sessionKey,
-      sessionEntry,
-      modelRefs.selected,
-      params.modelSelectionContext === "chat" && !isChatCli ? "chat" : undefined,
-      isChatCli,
-    ),
-  };
+  const fallbackAvailability = resolveSessionModelFallbackAvailability(
+    cfg,
+    statusAgentId,
+    sessionKey,
+    fallbackSessionEntry,
+    fallbackModel,
+    params.modelSelectionContext === "chat" && !isChatCli ? "chat" : undefined,
+    isChatCli,
+  );
   const statusArgs = {
     config: cfg,
     preparedSandboxRuntime,
@@ -808,20 +809,15 @@ export async function buildStatusReplyParts(
     },
     agentId: statusAgentId,
     configuredDefaultModelLabel,
-    preparedFallbacks: resolveFallbackCandidatesUncached(
-      {
-        cfg,
-        agentId: statusAgentId,
-        ...preparedFallbackSelection.model,
-        requestedRouteResolution: "resolved",
-        allowPluginNormalization: false,
-        manifestPlugins: fallbackManifestPlugins,
-        fallbacksOverride: modelFallbackOverrideFromAvailability(
-          preparedFallbackSelection.availability,
-        ),
-      },
-      configuredFallbackSelection,
-    )
+    preparedFallbacks: resolveFallbackCandidatesUncached({
+      cfg,
+      agentId: statusAgentId,
+      ...fallbackModel,
+      requestedRouteResolution: "resolved",
+      allowPluginNormalization: false,
+      manifestPlugins: fallbackManifestPlugins,
+      fallbacksOverride: modelFallbackOverrideFromAvailability(fallbackAvailability),
+    })
       .slice(1)
       .map(({ provider: fallbackProvider, model: fallbackModel, configuredFallbackProfileId }) => {
         const ref = buildModelCatalogRef(fallbackProvider, fallbackModel);

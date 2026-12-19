@@ -123,7 +123,6 @@ export function buildRunEntrySelection(
     requestedRouteResolution: selection.requestedRouteResolution,
     agentDir: selection.agentDir,
     fallbacksOverride: selection.fallbacksOverride,
-    modelFallbackAvailability: selection.modelFallbackAvailability,
     cyberAccessProgram: run.cyberAccessProgram,
     userLockedAuthProfileId: run.authProfileIdSource === "user" ? run.authProfileId : undefined,
   };
@@ -213,7 +212,6 @@ export function buildFallbackCandidateTurnParams(params: AgentFallbackCandidateC
     resolvedModelSelection: params.resolvedModelSelection,
     modelRoutingProvenance: params.modelRoutingProvenance,
     modelFallbacksOverride: params.modelFallbacksOverride,
-    modelFallbackAvailability: params.modelFallbackAvailability,
     prompt,
     finalizePromptForResolvedTools:
       turn.followupRun.run.scheduledAutomation?.finalizePromptForResolvedTools,

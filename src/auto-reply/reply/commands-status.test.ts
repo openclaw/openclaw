@@ -11,6 +11,7 @@ import {
 } from "../../agents/cli-backends.test-support.js";
 import { clearAgentHarnesses, registerAgentHarness } from "../../agents/harness/registry.js";
 import type { AgentHarness } from "../../agents/harness/types.js";
+import { withActiveStatusModelIdentity } from "../../agents/tools/session-status-model.js";
 import {
   seedSubagentRunForReadTest,
   resetSubagentRegistryForTests,
@@ -561,20 +562,27 @@ describe("status fallback policy", () => {
       modelOverrideFallbackOriginModel: "chosen",
     };
     const before = structuredClone(entry);
-    const text = await renderStatus({
-      cfg,
-      sessionKey: "agent:main:subagent:status-policy",
-      sessionEntry: entry,
-      provider: "child",
-      model: "chosen",
-      resolvedHarness: "openclaw",
-      modelAuthOverride: "api-key",
-      activeModelAuthOverride: "api-key",
-    });
+    const render = () =>
+      renderStatus({
+        cfg,
+        sessionKey: "agent:main:subagent:status-policy",
+        sessionEntry: entry,
+        provider: "child",
+        model: "chosen",
+        resolvedHarness: "openclaw",
+        modelAuthOverride: "api-key",
+        activeModelAuthOverride: "api-key",
+      });
+    const text = await render();
     expect(text).toContain("Model: child/chosen");
     expect(text.match(/Fallback chain: ([^\n]+)/)?.[1]).toBe("backup/rescue, origin/default");
     expect(text).not.toContain("child/default");
     expect(entry).toEqual(before);
+    applyModelOverrideToSessionEntry({
+      entry,
+      selection: { provider: "child", model: "chosen", isDefault: false },
+    });
+    expect(await render()).not.toContain("Fallback chain:");
   });
 
   it("shows aliased backups for a human pin but keeps host status strict", async () => {
@@ -602,6 +610,17 @@ describe("status fallback policy", () => {
       });
     expect((await render("external_user"))?.text).toContain("Fallback chain: backup/rescue");
     expect((await render("internal_system"))?.text).not.toContain("Fallback chain:");
+    const active = await renderStatus({
+      cfg: config,
+      sessionEntry: withActiveStatusModelIdentity(pinned, { provider: "backup", model: "rescue" }),
+      fallbackSessionEntry: pinned,
+      modelSelectionContext: "chat",
+      resolvedHarness: "openclaw",
+      modelAuthOverride: "api-key",
+      activeModelAuthOverride: "api-key",
+    });
+    expect(active).toContain("Fallback chain: backup/rescue");
+    expect(pinned.modelOverride).toBe("chosen");
   });
 
   it("keeps a same-primary CLI pin strict until an explicit reset to default", async () => {

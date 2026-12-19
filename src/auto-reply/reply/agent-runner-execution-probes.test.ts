@@ -1,7 +1,6 @@
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createCliTimeoutError } from "../../agents/cli-runner/no-output-timeout-policy.js";
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
-import { prepareAuthFixture } from "../../agents/runtime-plan/prepare-auth.test-support.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { withSessionControllerOwner } from "../../sessions/session-controller.context.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
@@ -17,7 +16,6 @@ import {
   createMockReplyOperation,
   expectMockCallArgFields,
   createMinimalRunAgentTurnParams,
-  useProductionEmbeddedRunExecutionParamsForTest,
 } from "./agent-runner-execution.test-support.js";
 import type {
   FallbackRunnerParams,
@@ -629,47 +627,5 @@ describe("executeAgentTurn: primary probe routing", () => {
       authProfileId: "openai:primary",
       authProfileIdSource: "auto",
     });
-  });
-});
-
-it("uses a named backup instead of carrying the primary's automatic login", async () => {
-  await useProductionEmbeddedRunExecutionParamsForTest();
-  const followupRun = createFollowupRun({
-    provider: "fixture",
-    model: "primary",
-    authProfileId: "fixture:auto",
-    authProfileIdSource: "auto",
-    config: { plugins: { enabled: false } },
-  });
-  state.runWithModelFallbackMock.mockImplementationOnce((params: FallbackRunnerParams) =>
-    runFallbackCandidate(params, "fixture", "backup", {
-      ...fallbackAttemptOptions(params, "model_not_found"),
-      configuredFallbackProfileId: "fixture:named",
-    }),
-  );
-  let selected: string | undefined;
-  state.runEmbeddedAgentMock.mockImplementationOnce(async (attempt) => {
-    selected = prepareAuthFixture({
-      provider: "fixture",
-      modelId: "backup",
-      config: attempt.config,
-      env: {},
-      authProfileStore: {
-        version: 1,
-        profiles: {
-          "fixture:auto": { type: "api_key", provider: "fixture", key: "automatic-key" },
-          "fixture:named": { type: "api_key", provider: "fixture", key: "named-key" },
-        },
-      },
-      sessionAuthProfileId: attempt.authProfileId,
-      sessionAuthProfileSource: attempt.authProfileIdSource,
-    }).plan.forwardedAuthProfileId;
-    return createRunResult("backup reply");
-  });
-  expect((await execute({ followupRun })).kind).toBe("success");
-  expect(selected).toBe("fixture:named");
-  expect(followupRun.run).toMatchObject({
-    authProfileId: "fixture:auto",
-    authProfileIdSource: "auto",
   });
 });

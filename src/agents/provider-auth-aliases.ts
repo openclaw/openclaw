@@ -154,18 +154,6 @@ export function resolveProviderAuthAliasMap(
   return aliases;
 }
 
-export function providersShareAuthScope(
-  provider: string,
-  otherProvider: string,
-  params?: ProviderAuthAliasLookupParams,
-): boolean {
-  const providerId = normalizeProviderId(provider);
-  return (
-    (providerId !== "" && providerId === normalizeProviderId(otherProvider)) ||
-    resolveProviderIdForAuth(provider, params) === resolveProviderIdForAuth(otherProvider, params)
-  );
-}
-
 export function resolveProviderIdForAuth(
   provider: string,
   params?: ProviderAuthAliasLookupParams,

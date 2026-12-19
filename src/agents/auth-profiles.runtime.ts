@@ -13,7 +13,6 @@ export {
 } from "./auth-profiles/store-runtime.js";
 export {
   getSoonestCooldownExpiry,
-  hasPendingWhamProfilePreparation,
   isProfileInCooldown,
   maybeReprobeWhamBlockedProfiles,
   resolveProfilesUnavailableReason,

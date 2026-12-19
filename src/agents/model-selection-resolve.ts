@@ -116,16 +116,14 @@ export function resolveFallbackModelSelection(
   const defaultProvider = primary?.provider ?? DEFAULT_PROVIDER;
   const allowPluginModelAliases =
     params.allowPluginNormalization !== false && params.cfg?.plugins?.enabled !== false;
-  let aliasIndex: ReturnType<typeof buildModelAliasIndex> | undefined;
-  const getAliasIndex = () =>
-    (aliasIndex ??= buildModelAliasIndex({
-      cfg: params.cfg ?? {},
-      agentId: params.agentId,
-      defaultProvider,
-      allowPluginNormalization: allowPluginModelAliases,
-      manifestPlugins: params.manifestPlugins,
-    }));
-  return { primary, defaultProvider, allowPluginModelAliases, getAliasIndex };
+  const aliasIndex = buildModelAliasIndex({
+    cfg: params.cfg ?? {},
+    agentId: params.agentId,
+    defaultProvider,
+    allowPluginNormalization: allowPluginModelAliases,
+    manifestPlugins: params.manifestPlugins,
+  });
+  return { primary, defaultProvider, allowPluginModelAliases, aliasIndex };
 }
 
 export function resolvePreparedModelFallbackInputs(cfg: OpenClawConfig, agentId?: string) {

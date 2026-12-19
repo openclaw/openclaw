@@ -25,7 +25,6 @@ import {
   resolveModelAliasFromPair,
   resolveModelRefFromString,
 } from "./model-selection-resolve.js";
-import { resolveModelRefWithAliasIndex } from "./model-selection-shared.js";
 import { normalizeProviderModelIdWithRuntime } from "./provider-model-normalization.runtime.js";
 
 const log = createSubsystemLogger("model-selection");
@@ -139,9 +138,9 @@ export function configuredImageRoutes(cfg: OpenClawConfig) {
 
 export function resolveFallbackCandidatesUncached(
   params: ModelCandidateChainParams,
-  selection = resolveFallbackModelSelection(params),
 ): ModelFallbackCandidate[] {
-  const { primary, defaultProvider, getAliasIndex, allowPluginModelAliases } = selection;
+  const selection = resolveFallbackModelSelection(params);
+  const { primary, defaultProvider, aliasIndex, allowPluginModelAliases } = selection;
   const providerRaw = normalizeOptionalString(params.provider) || defaultProvider;
   const modelRaw = normalizeOptionalString(params.model) || primary?.model;
   const requestedRouteResolution = params.requestedRouteResolution ?? "raw";
@@ -162,19 +161,16 @@ export function resolveFallbackCandidatesUncached(
             manifestPlugins: params.manifestPlugins,
           });
     let requestedCandidate = normalizedPrimary;
-    if (
-      requestedRouteResolution === "raw" &&
-      !(
-        hasExactConfiguredProviderModel({
-          cfg: params.cfg,
-          provider: normalizedPrimary.provider,
-          model: normalizedPrimary.model,
-        }) ||
-        getAliasIndex().byKey.has(
-          buildModelCatalogRef(normalizedPrimary.provider, normalizedPrimary.model),
-        )
-      )
-    ) {
+    const exactRequestedRouteConfigured =
+      hasExactConfiguredProviderModel({
+        cfg: params.cfg,
+        provider: normalizedPrimary.provider,
+        model: normalizedPrimary.model,
+      }) ||
+      aliasIndex.byKey.has(
+        buildModelCatalogRef(normalizedPrimary.provider, normalizedPrimary.model),
+      );
+    if (requestedRouteResolution === "raw" && !exactRequestedRouteConfigured) {
       requestedCandidate =
         resolveModelAliasFromPair({
           cfg: params.cfg,
@@ -182,7 +178,7 @@ export function resolveFallbackCandidatesUncached(
           provider: providerRaw,
           model: modelRaw,
           defaultProvider,
-          aliasIndex: getAliasIndex(),
+          aliasIndex,
           allowPluginNormalization:
             params.allowPluginNormalization !== false &&
             allowsPluginModelNormalization({
@@ -224,7 +220,7 @@ function appendFallbackRoutes(
   selection: ReturnType<typeof resolveFallbackModelSelection>,
   addCandidate: ReturnType<typeof createModelCandidateCollector>["addCandidate"],
 ) {
-  const { defaultProvider, getAliasIndex, allowPluginModelAliases } = selection;
+  const { defaultProvider, aliasIndex, allowPluginModelAliases } = selection;
   const modelFallbacks =
     params.fallbacksOverride !== undefined
       ? params.fallbacksOverride
@@ -232,17 +228,15 @@ function appendFallbackRoutes(
         ? resolveConfiguredModelFallbacks({ cfg: params.cfg, agentId: params.agentId })
         : [];
   for (const raw of modelFallbacks) {
-    const resolved = resolveModelRefWithAliasIndex(
-      {
-        cfg: params.cfg,
-        agentId: params.agentId,
-        raw,
-        defaultProvider,
-        allowPluginNormalization: allowPluginModelAliases,
-        manifestPlugins: params.manifestPlugins,
-      },
-      getAliasIndex,
-    );
+    const resolved = resolveModelRefFromString({
+      cfg: params.cfg,
+      agentId: params.agentId,
+      raw,
+      defaultProvider,
+      aliasIndex,
+      allowPluginNormalization: allowPluginModelAliases,
+      manifestPlugins: params.manifestPlugins,
+    });
     if (!resolved) {
       continue;
     }

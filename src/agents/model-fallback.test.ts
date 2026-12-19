@@ -10,9 +10,6 @@ import {
 } from "../infra/diagnostic-events.js";
 import { resetLogger, setLoggerOverride } from "../logging/logger.js";
 import { createWarnLogCapture } from "../logging/test-helpers/warn-log-capture.js";
-import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
-import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
-import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { GatewayDrainingError } from "../process/gateway-work-admission.js";
 import { AUTH_STORE_VERSION } from "./auth-profiles/constants.js";
 import { createApiKeyCredential } from "./auth-profiles/credential-fixtures.test-support.js";
@@ -31,7 +28,6 @@ import { testing as cliBackendsTesting } from "./cli-backends.test-support.js";
 import { createCliTimeoutError } from "./cli-runner/no-output-timeout-policy.js";
 import { classifyEmbeddedAgentRunResultForModelFallback } from "./embedded-agent-runner/result-fallback-classifier.js";
 import { abortable } from "./embedded-agent-runner/run/abortable.js";
-import { createRetryController } from "./embedded-agent-runner/run/failover-retry-controller.test-support.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
 import { FailoverError } from "./failover-error.js";
 import { markFallbackCandidateSkipped } from "./fallback-skip-cache.js";
@@ -48,8 +44,7 @@ import { clearAgentHarnesses, registerAgentHarness } from "./harness/registry.js
 import { assertPluginHarnessConversationToolPolicySupport } from "./harness/support.js";
 import type { AgentHarness } from "./harness/types.js";
 import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
-import { modelDefinition, providerEntry } from "./model-auth.fixtures.test-support.js";
-import { isFallbackSummaryError, type ModelFallbackRunOptions } from "./model-fallback-attempt.js";
+import { isFallbackSummaryError } from "./model-fallback-attempt.js";
 import { resolveModelCandidateChain } from "./model-fallback-candidates.js";
 import { runWithImageModelFallback } from "./model-fallback-image.js";
 import { runWithModelFallback as runWithModelFallbackBase } from "./model-fallback-runner.js";
@@ -58,6 +53,7 @@ import {
   createAgentRunRestartAbortError,
   resolveAgentRunErrorLifecycleFields,
 } from "./run-termination.js";
+import { prepareAuthFixture } from "./runtime-plan/prepare-auth.test-support.js";
 import * as sessionSuspension from "./session-suspension.js";
 import {
   makeModelFallbackCfg,
@@ -125,8 +121,6 @@ vi.mock("./auth-profiles.runtime.js", async () => {
       .resolveAuthProfileOrderWithMetadata,
     hasRuntimeAvailableProviderAuth: (await import("./model-auth-runtime.js"))
       .hasRuntimeAvailableProviderAuth,
-    hasPendingWhamProfilePreparation: (await import("./auth-profiles/usage.js"))
-      .hasPendingWhamProfilePreparation,
     getSoonestCooldownExpiry: usage.getSoonestCooldownExpiry,
     isProfileInCooldown: usage.isProfileInCooldown,
     resolveProfilesUnavailableReason: usage.resolveProfilesUnavailableReason,
@@ -1701,245 +1695,49 @@ describe("runWithModelFallback quota recovery", () => {
   });
 });
 
-describe("fallback recovery eligibility", () => {
-  const primary = "recovery-primary";
-  const backup = "recovery-backup";
-  function recoveryConfig(fallbacks: string[]): OpenClawConfig {
-    return {
-      ...createModelFallbackConfig(`${primary}/m1`, fallbacks),
-      plugins: { enabled: false },
-      models: {
-        providers: Object.fromEntries(
-          [primary, backup, "openai"].map((provider) => [
-            provider,
-            providerEntry(`https://${provider}.example.test/v1`, {
-              api: "openai-completions",
-              auth: "api-key",
-              agentRuntime: { id: "openclaw" },
-              models: ["m1", "m2", "m3"].map((id) => modelDefinition(id)),
-            }),
-          ]),
-        ),
+it.each(["failed refresh", "expired grant"] as const)(
+  "reaches the configured backup after a pinned OAuth %s fails auth preparation",
+  async (failure) => {
+    const provider = "oauth-primary";
+    const profileId = "oauth-primary:selected";
+    const credential = oauthCredential(provider);
+    const store: AuthProfileStore = {
+      version: 1,
+      profiles: {
+        [profileId]:
+          failure === "failed refresh"
+            ? createFailedOAuthRefreshFence(createOAuthRefreshFence({ profileId, credential }))
+            : { ...credential, refreshExpiresAt: 1 },
       },
     };
-  }
-  async function recover(options: ModelFallbackRunOptions | undefined, visits: string[]) {
-    let account = 0;
-    const retry = createRetryController({
-      fallbackConfigured: true,
-      runParams: { isFinalFallbackAttempt: options?.isFinalFallbackAttempt },
-      runtime: { advanceAttemptAuthProfile: async () => ++account < 3 },
-    });
-    const context = {
-      failoverProvider: primary,
-      failoverModel: "m1",
-      logFallbackDecision: () => {},
-    };
-    visits.push("A1");
-    expect(await retry.advanceAuthProfile("rate_limit", context)).toBe(true);
-    visits.push("A2");
-    expect(await retry.advanceAuthProfile("rate_limit", context)).toBe(true);
-    visits.push("A3");
-    expect(await retry.advanceAuthProfile("rate_limit", context)).toBe(false);
-    return "primary recovered";
-  }
-
-  it("recovers through A3 while a named backup is missing, then uses the reconnected backup", async () => {
-    const cfg = recoveryConfig([`${backup}/m1@${backup}:named`]);
-    const store = apiKeyStore([primary]);
-    const visits: string[] = [];
-    const run = () =>
-      runWithModelFallback({
-        cfg,
-        provider: primary,
-        model: "m1",
-        agentDir: installAuthStore(store),
-        run: async (provider, _model, options) => {
-          if (provider === primary) {
-            return recover(options, visits);
-          }
-          visits.push("backup");
-          return "backup reply";
-        },
-      });
-    expect((await run()).result).toBe("primary recovered");
-    expect(visits).toEqual(["A1", "A2", "A3"]);
-    store.profiles[`${backup}:named`] = createApiKeyCredential(backup, "reconnected");
-    visits.length = 0;
-    expect((await run()).result).toBe("backup reply");
-    expect(visits).toEqual(["A1", "A2", "backup"]);
-  });
-
-  it("uses an available native backup after A2 despite unrelated API-profile cooldowns", async () => {
-    const cfg = recoveryConfig([`${backup}/m1`]);
-    const harness = registerFallbackHarness("forecast-native");
-    cfg.models!.providers![backup]!.agentRuntime = { id: harness.id };
-    const store = apiKeyStore([primary, backup], {
-      [`${backup}:default`]: {
-        cooldownReason: "auth",
-        cooldownUntil: Date.now() + 60_000,
-      },
-    });
-    const visits: string[] = [];
-    const result = await runWithModelFallback({
-      cfg,
-      provider: primary,
-      model: "m1",
-      agentDir: installAuthStore(store),
-      run: async (provider, _model, options) => {
-        if (provider === primary) {
-          return recover(options, visits);
-        }
-        visits.push("native backup");
-        return "native backup reply";
-      },
-    });
-    expect(result.result).toBe("native backup reply");
-    expect(visits).toEqual(["A1", "A2", "native backup"]);
-  });
-
-  it("leaves a pending subscription backup eligible without consuming its quota preparation", async () => {
-    const cfg = recoveryConfig(["openai/m1"]);
-    Object.assign(cfg.models!.providers!.openai!, {
-      api: "openai-chatgpt-responses",
-      baseUrl: "https://chatgpt.com/backend-api/codex",
-      auth: undefined,
-    });
-    const store = apiKeyStore([primary]);
-    store.profiles["openai:default"] = {
-      ...oauthCredential("openai"),
-      expires: Date.now() + 60_000,
-    };
-    store.usageStats = {
-      "openai:default": {
-        blockedReason: "subscription_limit",
-        blockedSource: "wham",
-        blockedUntil: Date.now() + 3_600_000,
-      },
-    };
-    authRuntimeMock.runtime.maybeReprobeWhamBlockedProfiles.mockImplementation(
-      async ({ profileIds }: { profileIds: string[] }) =>
-        profileIds.includes("openai:default") ? { requiresAuthPreparation: true } : undefined,
-    );
     const before = structuredClone(store);
     const visits: string[] = [];
     const result = await runWithModelFallback({
-      cfg,
-      provider: primary,
-      model: "m1",
-      agentDir: installAuthStore(store),
-      run: async (provider, _model, options) => {
-        if (provider === primary) {
-          expect(authRuntimeMock.runtime.maybeReprobeWhamBlockedProfiles).toHaveBeenCalledTimes(1);
-          return recover(options, visits);
-        }
-        visits.push("quota preparation");
-        return "subscription reply";
-      },
-    });
-    expect(result.result).toBe("subscription reply");
-    expect(visits).toEqual(["A1", "A2", "quota preparation"]);
-    expect(store).toEqual(before);
-  });
-
-  it.each(["consumed probe", "live switch"] as const)(
-    "recovers through A3 after a %s leaves no usable backup",
-    async (context) => {
-      const switched = context === "live switch";
-      const cfg = recoveryConfig(
-        switched
-          ? [`${primary}/m2`, `${backup}/m1`]
-          : [`${backup}/m1`, `${primary}/m2`, `${backup}/m3`],
-      );
-      const store = apiKeyStore([primary, backup], {
-        [`${backup}:default`]: {
-          cooldownReason: switched ? "billing" : "overloaded",
-          cooldownUntil: Date.now() + 60_000,
-        },
-      });
-      const visits: string[] = [];
-      const result = await runWithModelFallback({
-        cfg,
-        provider: primary,
-        model: "m1",
-        agentDir: installAuthStore(store),
-        ...(switched ? { resolveLiveSwitchFallbacksOverride: () => [`${backup}/m1`] } : {}),
-        run: async (provider, model, options) => {
-          if (provider === primary && model === "m1") {
-            if (switched) {
-              throw new LiveSessionModelSwitchError({ provider, model: "m2" });
-            }
-            throw new FailoverError("Primary model unavailable", {
-              reason: "model_not_found",
-              provider,
-              model,
-            });
-          }
-          if (provider === backup) {
-            visits.push("probe");
-            throw new FailoverError("Backup still limited", {
-              reason: "rate_limit",
-              provider,
-              model,
-            });
-          }
-          return recover(options, visits);
-        },
-      });
-      expect(result.result).toBe("primary recovered");
-      expect(visits).toEqual(switched ? ["A1", "A2", "A3"] : ["probe", "A1", "A2", "A3"]);
-    },
-  );
-
-  it("ignores unrelated endpoint cooldowns but stops when the named backup account cools", async () => {
-    const cfg = recoveryConfig([`${backup}/m1@${backup}:named`]);
-    const aliasEndpoint = "https://alias.example.test/v1";
-    cfg.models!.providers![primary]!.apiKey = "direct-primary";
-    const routed = cfg.models!.providers![backup]!;
-    routed.baseUrl = aliasEndpoint;
-    routed.models.find((model) => model.id === "m1")!.baseUrl = "https://direct.example.test/v1";
-    const blocked = { cooldownReason: "auth" as const, cooldownUntil: Date.now() + 60_000 };
-    const store = apiKeyStore([primary], { [`${primary}:default`]: blocked });
-    store.profiles[`${backup}:named`] = createApiKeyCredential(backup, "backup-key");
-    const metadataSnapshot = createPluginMetadataSnapshotFixture({
-      plugins: [
-        {
-          id: backup,
-          providers: [backup],
-          providerAuthAliases: { [backup]: { provider: primary, baseUrls: [aliasEndpoint] } },
-        },
-      ],
-    });
-    await withPluginRuntimeGenerationScope(
-      { metadataSnapshot, pluginRegistry: createEmptyPluginRegistry() },
-      async () => {
-        const visits: string[] = [];
-        const run = () =>
-          runWithModelFallback({
-            cfg,
-            provider: primary,
-            model: "m1",
-            manifestPlugins: metadataSnapshot,
-            agentDir: installAuthStore(store),
-            run: async (provider, model) => {
-              visits.push(provider);
-              if (provider === primary) {
-                throw new FailoverError("Primary model unavailable", {
-                  reason: "model_not_found",
-                  provider,
-                  model,
-                });
-              }
-              return "backup reply";
-            },
+      ...configuredFallback(`${provider}/selected`, ["backup/recovery"]),
+      skipAuthProfileRuntime: true,
+      run: async (candidate, model) => {
+        visits.push(candidate);
+        if (candidate === provider) {
+          prepareAuthFixture({
+            provider,
+            modelId: model,
+            config: { plugins: { enabled: false } },
+            env: {},
+            authProfileStore: store,
+            sessionAuthProfileId: profileId,
+            sessionAuthProfileSource: "user",
+            harnessId: "openclaw",
           });
-        expect((await run()).result).toBe("backup reply");
-        expect(visits).toEqual([primary, backup]);
-        store.usageStats![`${backup}:named`] = blocked;
-        visits.length = 0;
-        await expect(run()).rejects.toThrow();
-        expect(visits).toEqual([primary]);
+        }
+        return "backup answer";
       },
-    );
-  });
-});
+    });
+    expect(result.result).toBe("backup answer");
+    expect(visits).toEqual([provider, "backup"]);
+    expect(result.attempts[0]).toMatchObject({
+      reason: "auth",
+      code: "selected_auth_profile_unavailable",
+    });
+    expect(store).toEqual(before);
+  },
+);

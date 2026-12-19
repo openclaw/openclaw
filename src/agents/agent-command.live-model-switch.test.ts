@@ -598,17 +598,11 @@ vi.mock("./model-visibility-policy.js", () => ({
   createModelVisibilityPolicy: createTestModelVisibilityPolicy,
 }));
 
-vi.mock("./provider-auth-aliases.js", async (importOriginal) => {
-  const resolveProviderIdForAuth = (provider: string) =>
-    provider.trim().toLowerCase() === "codex-cli" ? "openai" : provider.trim().toLowerCase();
-  return {
-    ...(await importOriginal<typeof import("./provider-auth-aliases.js")>()),
-    resolveProviderAuthAliasMap: () => ({}),
-    resolveProviderIdForAuth,
-    providersShareAuthScope: (provider: string, otherProvider: string) =>
-      resolveProviderIdForAuth(provider) === resolveProviderIdForAuth(otherProvider),
-  };
-});
+vi.mock("./provider-auth-aliases.js", () => ({
+  resolveProviderAuthAliasMap: () => ({}),
+  resolveProviderIdForAuth: (provider: string) =>
+    provider.trim().toLowerCase() === "codex-cli" ? "openai" : provider.trim().toLowerCase(),
+}));
 
 vi.mock("../skills/discovery/agent-filter.js", () => ({
   resolveEffectiveAgentSkillFilter: (_cfg: unknown, agentId: string) =>

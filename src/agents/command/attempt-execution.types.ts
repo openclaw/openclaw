@@ -66,7 +66,6 @@ export type AgentAttemptParams = Pick<
     deferTerminalLifecycle?: boolean;
     deferredLifecycle?: DeferredEmbeddedRunLifecycleManager;
     authProfileProvider: string;
-    authProfileCredential?: { profileId: string; provider: string };
     sessionStore?: Record<string, SessionEntry>;
     storePath?: string;
     pluginsEnabled?: boolean;

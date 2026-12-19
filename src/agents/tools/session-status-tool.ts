@@ -22,6 +22,7 @@ import {
   parseAgentSessionKey,
   resolveAgentIdFromSessionKey,
 } from "../../routing/session-key.js";
+import type { InputProvenance } from "../../sessions/input-provenance.js";
 import {
   getSessionStateVersion,
   listSessionStateEventsSince,
@@ -45,15 +46,10 @@ import {
 } from "../agent-scope.js";
 import { readBackgroundProcessActivity } from "../bash-process-observation.js";
 import type { EmbeddedRunFastModeParam } from "../embedded-agent-runner/run/types.js";
-import type {
-  ModelFallbackAttemptProvenance,
-  ModelFallbackAvailability,
-} from "../model-fallback.types.js";
-import { resolveSessionModelFallbackAvailability } from "../model-selection-config.js";
 import { resolveDefaultModelForAgent } from "../model-selection.js";
 import { resolveThinkingDefault } from "../model-thinking-default.js";
 import { loadPublishedPreparedModelCatalog } from "../prepared-model-catalog.js";
-import { resolveSessionModelIdentityRef, resolveSessionModelRef } from "../session-model-ref.js";
+import { resolveSessionModelIdentityRef } from "../session-model-ref.js";
 import { readLiveSessionSubagentYieldWait } from "../subagents/registry/subagent-registry-read.js";
 import {
   describeSessionStatusTool,
@@ -208,8 +204,8 @@ export function createSessionStatusTool(opts?: {
   sandboxed?: boolean;
   activeModelProvider?: string;
   activeModelId?: string;
-  modelRoutingProvenance?: ModelFallbackAttemptProvenance;
-  modelFallbackAvailability?: ModelFallbackAvailability;
+  inputProvenance?: InputProvenance;
+  recordedInputProvenance?: InputProvenance;
   requesterThinkingLevel?: ThinkLevel;
   requesterFastMode?: EmbeddedRunFastModeParam;
   metadataSnapshot?: PluginMetadataSnapshot;
@@ -638,24 +634,6 @@ export function createSessionStatusTool(opts?: {
             (runSessionKey
               ? scopedResolved.key.trim() === runSessionKey
               : liveSessionKeys.has(scopedResolved.key.trim()));
-          const route = opts?.modelRoutingProvenance;
-          const selectedModelForPolicy = activeModelIdentity
-            ? route && !route.selectionChanged
-              ? { provider: route.requestedProvider, model: route.requestedModel }
-              : resolveSessionModelRef(cfg, scopedResolved.entry, agentId)
-            : undefined;
-          const preparedFallbackSelection = selectedModelForPolicy && {
-            model: selectedModelForPolicy,
-            availability:
-              (isLiveRunSession ? opts?.modelFallbackAvailability : undefined) ??
-              resolveSessionModelFallbackAvailability(
-                cfg,
-                agentId,
-                scopedResolved.key,
-                scopedResolved.entry,
-                selectedModelForPolicy,
-              ),
-          };
           const statusSessionEntry = activeModelIdentity
             ? withActiveStatusModelIdentity(scopedResolved.entry, activeModelIdentity)
             : !hasExplicitModelOverride && !runtimeProviderForCard && runtimeModelForCard
@@ -687,7 +665,12 @@ export function createSessionStatusTool(opts?: {
           const statusText = await buildStatusText({
             cfg,
             agentId,
-            preparedFallbackSelection,
+            fallbackSessionEntry: activeModelIdentity ? scopedResolved.entry : undefined,
+            modelSelectionContext:
+              isLiveRunSession &&
+              (opts?.inputProvenance ?? opts?.recordedInputProvenance)?.kind === "external_user"
+                ? "chat"
+                : undefined,
             sessionEntry: statusSessionEntry,
             sessionKey: scopedResolved.key,
             parentSessionKey: statusSessionEntry.parentSessionKey,
