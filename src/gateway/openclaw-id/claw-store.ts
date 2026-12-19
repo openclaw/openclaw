@@ -4,7 +4,7 @@ import type {
   SignedStatement,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { prepareCorePluginStateReplacement } from "../../plugin-state/plugin-state-store.js";
-import type { ClientTrust } from "./client-recovery-operations.js";
+import type { ClientTrust } from "./client-trust.js";
 import type { DeviceTokenBinding } from "./device-token-binding.js";
 import type { PreparedMemberRole } from "./member-profile-role-contract.js";
 import type { MemberRecoveryUse } from "./member-recovery-use-contract.js";

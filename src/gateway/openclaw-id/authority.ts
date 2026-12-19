@@ -47,8 +47,8 @@ import {
 import {
   createClientRecoveryOperations,
   type ClientRecoveryTrustSource,
-  type ResetScheduler,
 } from "./client-recovery-operations.js";
+import type { ResetScheduler } from "./client-trust.js";
 import { nextPeopleExpiry } from "./invite-expiry.js";
 import {
   deleteEndedInvitePlaceholders,

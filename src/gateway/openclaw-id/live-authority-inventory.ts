@@ -12,7 +12,8 @@ import {
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { checkPinnedBinding } from "../../../packages/openclaw-id-protocol/src/v2/grant-publication.js";
 import { CONTROL_UI_OWNER_BOOTSTRAP_OPERATOR_SCOPES } from "../../shared/device-bootstrap-profile.js";
-import { recoveryMembership, type ClientTrust } from "./client-recovery-operations.js";
+import { recoveryMembership } from "./client-recovery-operations.js";
+import type { ClientTrust } from "./client-trust.js";
 import { verifyPendingReset } from "./publication-reset.js";
 
 export async function ownerScopeDigest() {

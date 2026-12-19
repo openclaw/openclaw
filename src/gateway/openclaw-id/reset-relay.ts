@@ -10,10 +10,8 @@ import {
   type ResetRequest,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { ResetImpact } from "../../shared/openclaw-id-reset.js";
-import type { GrantDelivery } from "./grant-publisher.js";
-import type { ResetApproval, ResetPublication } from "./publication-reset.js";
-
-type Head = NonNullable<GrantDelivery["accepted"]>;
+import type { DeliveryHead as Head, ResetPublication } from "./client-trust.js";
+import type { ResetApproval } from "./publication-reset.js";
 type Sign = (message: Bytes) => Promise<Bytes>;
 export type RelayedKeys = {
   generation: string;

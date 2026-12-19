@@ -1,13 +1,26 @@
 import type { Bytes } from "../../../packages/openclaw-id-protocol/src/bytes.js";
-import type { BrowserChannelStart, BrowserChannelAdmission } from "./live-authority.js";
+import type { BrowserChannel } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { TunnelChannelRequest, TunnelChannelReply } from "./tunnel-ipc.js";
-import type { OpenClawIdTunnelPrincipal } from "./tunnel-principal.js";
+import { guardBrowserChannel, type OpenClawIdTunnelPrincipal } from "./tunnel-principal.js";
 
-const channelGuards = new WeakMap<OpenClawIdTunnelPrincipal, () => boolean>();
-export function browserChannelGuard(principal: OpenClawIdTunnelPrincipal) {
-  return channelGuards.get(principal);
-}
-
+export type BrowserChannelStart = Pick<
+  BrowserChannel,
+  "clientKey" | "serverKey" | "channelBinding"
+> & { hello: Bytes };
+export type BrowserChannelAdmission = {
+  receipt: Bytes;
+  grant: Readonly<{
+    v: 2;
+    clawId: string;
+    generation: string;
+    bindingDigest: string;
+    accountId: string;
+    role: "owner";
+    grantId: string;
+    scopeDigest: string;
+  }>;
+  isCurrent(): boolean;
+};
 type Challenge = { challenge: Bytes; finish(response: Bytes): Promise<BrowserChannelAdmission> };
 export type BrowserChannelOwner = (start: BrowserChannelStart) => Promise<Challenge | null>;
 type Entry = {
@@ -90,7 +103,7 @@ export function createTunnelChannelOwner(
         }
         return true;
       };
-      channelGuards.set(principal, current);
+      guardBrowserChannel(principal, current);
       existing.admission = { isCurrent: current, principal };
       send({ type: "channel-accepted", id, receipt });
     } catch {

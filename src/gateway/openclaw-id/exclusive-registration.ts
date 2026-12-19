@@ -1,7 +1,6 @@
-import type { ClientRecoveryTrustSource, ClientTrust } from "./client-recovery-operations.js";
-import type { RegistrationLeaseState } from "./registration-lease.js";
+import type { RecoveryAuthority } from "./client-recovery.js";
 
-type Binding = ClientTrust["binding"];
+type Binding = RecoveryAuthority["binding"];
 export type ExclusiveRegistration = {
   readonly run: symbol;
   current(
@@ -9,14 +8,9 @@ export type ExclusiveRegistration = {
   ): { run: symbol; instance: symbol; clawId: string; bindingDigest: string } | null;
 };
 
-/** The run's registration plus change notification and release on shutdown. */
-export type RegistrationOwner = ExclusiveRegistration & {
-  subscribe(listener: () => void): () => void;
-  stop(): Promise<void>;
-  status(): RegistrationLeaseState;
-};
-
-export function registrationForRun(source: ClientRecoveryTrustSource | undefined) {
+export function registrationForRun(
+  source: { readonly exclusiveRegistration?: ExclusiveRegistration } | undefined,
+) {
   const owner = source?.exclusiveRegistration;
   const run = owner?.run;
   return (binding: Binding) => {

@@ -86,7 +86,7 @@ export function createOpenClawIdService(params: {
   log: OpenClawIdLogger;
   memberRolePresets?: ReturnType<typeof createMemberRolePresetActivation>;
   scheduledWorkImpact?: ScheduledWorkImpact;
-  resetScheduler?: () => import("./client-recovery-operations.js").ResetScheduler | undefined;
+  resetScheduler?: () => import("./client-trust.js").ResetScheduler | undefined;
   createAuthority?: () => Promise<OpenClawIdAuthority>;
   v2?: LiveAuthorityInputs;
   onOwnerAttention?: (item: OwnerAttention, isCurrent: () => boolean) => void;

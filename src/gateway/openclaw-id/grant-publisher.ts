@@ -5,7 +5,6 @@ import {
   nativeMlDsa87,
   prepareGrantSnapshot,
   prepareClawBinding,
-  type BindingRequest,
   signDiscoveryProjection,
   signDiscoveryRoute,
   signGrantPublication,
@@ -14,14 +13,12 @@ import {
   type Bytes,
   type DiscoveryCheckpoint,
   type DiscoveryProjection,
-  type DiscoveryRouteCheckpoint,
   type GrantInventory,
   type IrohEndpointKey,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
-import type { ClientRecoveryTrustSource, ClientTrust } from "./client-recovery-operations.js";
-import { matchesInventory } from "./joint-binding.js";
+import type { ClientTrust, DeliveryEvidence, DeliveryHead, SetupRequest } from "./client-trust.js";
+import { matchesInventory, type LiveGrantSource } from "./joint-binding.js";
 
-type SetupRequest = Extract<BindingRequest, { kind: "setup" }>;
 type Peers = readonly IrohEndpointKey[];
 type Listing = {
   membershipRevision: number;
@@ -31,29 +28,18 @@ type Listing = {
   nodes: readonly { grantId: string; peer: IrohEndpointKey }[];
   serverKey: IrohEndpointKey;
 };
-type Head = {
-  checkpoint: DiscoveryCheckpoint;
-  route: DiscoveryRouteCheckpoint;
-  serverKey: IrohEndpointKey;
-};
-type Evidence =
-  | { publication: string; projection: string; route?: string }
-  | { route: string; publication?: never };
-export type GrantDelivery = {
-  accepted: Head | null;
-  pending: { target: Head; evidence: Evidence; receipt?: string; request?: SetupRequest } | null;
-};
+type PublicationSource = LiveGrantSource & { readonly publication?: GrantPublisher };
 export type GrantPublisher = {
   inputs(binding: ClientTrust["binding"]): Listing | null;
   sign(bindingDigest: string, message: Bytes): Promise<Bytes>;
-  read(clawId: string, signal: AbortSignal): Promise<Head | null>;
+  read(clawId: string, signal: AbortSignal): Promise<DeliveryHead | null>;
   send(
     clawId: string,
-    evidence: Evidence,
+    evidence: DeliveryEvidence,
     signal: AbortSignal,
     receipt?: string,
     request?: SetupRequest,
-  ): Promise<Head>;
+  ): Promise<DeliveryHead>;
 };
 function check(value: unknown): asserts value {
   if (!value) {
@@ -93,7 +79,7 @@ function project(input: Listing): DiscoveryProjection {
 }
 export async function planDelivery(
   trust: ClientTrust,
-  source: ClientRecoveryTrustSource,
+  source: PublicationSource,
   receipt?: string,
   request?: SetupRequest,
 ) {
@@ -120,7 +106,7 @@ export async function planDelivery(
   check(!route || routing);
   const routeHead = routing?.checkpoint ?? previous?.route;
   check(routeHead);
-  let evidence: Evidence;
+  let evidence: DeliveryEvidence;
   let checkpoint: DiscoveryCheckpoint;
   if (
     route &&
@@ -167,7 +153,7 @@ export async function planDelivery(
 
 export async function deliver(
   trust: ClientTrust,
-  source: ClientRecoveryTrustSource,
+  source: PublicationSource,
   signal: AbortSignal,
   assertRegistered: () => void,
 ) {

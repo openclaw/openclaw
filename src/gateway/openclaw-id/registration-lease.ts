@@ -1,8 +1,8 @@
 import type { RegistrationLeaseRequest } from "../../../packages/openclaw-id-protocol/src/index.js";
-import type { ClientTrust } from "./client-recovery-operations.js";
+import type { RecoveryAuthority } from "./client-recovery.js";
 import type { ExclusiveRegistration } from "./exclusive-registration.js";
 
-type Binding = ClientTrust["binding"];
+type Binding = RecoveryAuthority["binding"];
 export type LeasePin = { clawId: string; bindingDigest: string };
 export type LeaseSigner = {
   /** The pinned binding this run may lease, or null until setup has settled. */
@@ -27,6 +27,13 @@ export type RegistrationLeaseState =
    */
   | { state: "stopped" | "checking" | "held_elsewhere" | "unreachable" | "stale" }
   | { state: "held"; holder: string; remainingMs: number };
+
+/** The run's registration plus change notification and release on shutdown. */
+export type RegistrationOwner = ExclusiveRegistration & {
+  subscribe(listener: () => void): () => void;
+  stop(): Promise<void>;
+  status(): RegistrationLeaseState;
+};
 
 type Held = LeasePin & { holder: string; instance: symbol; deadline: number };
 

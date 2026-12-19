@@ -75,13 +75,10 @@ import {
 import { gatewayKeyPath } from "./gateway-key.js";
 import type { GrantPublisher } from "./grant-publisher.js";
 import type { BindingApproval, LocalBindingOwner } from "./joint-binding.js";
-import type {
-  BrowserChannelStart,
-  BrowserChannelAdmission,
-  LiveAuthorityInputs,
-} from "./live-authority.js";
+import type { LiveAuthorityInputs } from "./live-authority.js";
 import { createRegistrationLease } from "./registration-lease.js";
 import { createOpenClawIdService } from "./service.js";
+import type { BrowserChannelAdmission, BrowserChannelStart } from "./tunnel-channel-owner.js";
 import { loadOrCreateEndpointKey } from "./tunnel-child/keyfile.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "./tunnel-principal.js";
 

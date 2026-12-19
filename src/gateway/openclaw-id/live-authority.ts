@@ -5,7 +5,6 @@ import {
   bytesToBase64url,
   randomBytes,
   type Bytes,
-  type BrowserChannel,
   canonicalize,
   nativeMlDsa87,
   prepareClawBinding,
@@ -17,13 +16,10 @@ import {
 import { createOpenClawIdAuthority, type OpenClawIdAuthority } from "./authority.js";
 import type { EnrollRelay } from "./ceremony-relay.js";
 import { readStoredClaw, writeStoredClaw, type StoredClaw } from "./claw-store.js";
-import type {
-  ClientRecoveryTrustSource,
-  ClientTrust,
-  ResetScheduler,
-} from "./client-recovery-operations.js";
+import type { ClientRecoveryTrustSource } from "./client-recovery-operations.js";
+import type { ClientTrust, ResetScheduler } from "./client-trust.js";
 import { createDeviceEnrollment } from "./device-enrollment.js";
-import { registrationForRun, type RegistrationOwner } from "./exclusive-registration.js";
+import { registrationForRun } from "./exclusive-registration.js";
 import type { GrantPublisher } from "./grant-publisher.js";
 import type { BindingApproval, LocalBindingOwner } from "./joint-binding.js";
 import {
@@ -38,27 +34,10 @@ import {
   stageV2GatewaySigner,
   type V2GatewaySigner,
 } from "./live-authority-key.js";
-import type { LeaseSigner } from "./registration-lease.js";
+import type { LeaseSigner, RegistrationOwner } from "./registration-lease.js";
 import { createResetRelay, type CeremonyRelay } from "./reset-relay.js";
 import { resetSchedulePreview } from "./reset-schedule-preview.js";
-export type BrowserChannelStart = Pick<
-  BrowserChannel,
-  "clientKey" | "serverKey" | "channelBinding"
-> & { hello: Bytes };
-export type BrowserChannelAdmission = {
-  receipt: Bytes;
-  grant: Readonly<{
-    v: 2;
-    clawId: string;
-    generation: string;
-    bindingDigest: string;
-    accountId: string;
-    role: "owner";
-    grantId: string;
-    scopeDigest: string;
-  }>;
-  isCurrent(): boolean;
-};
+import type { BrowserChannelAdmission, BrowserChannelStart } from "./tunnel-channel-owner.js";
 export type LocalSetup = {
   clawId: string;
   generation: string;

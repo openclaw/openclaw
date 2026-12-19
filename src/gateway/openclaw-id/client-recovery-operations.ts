@@ -8,28 +8,27 @@ import {
   type BrowserDeviceKeys,
   type ClientRecoveryRequest,
   isIrohEndpointKey,
-  type ClawBinding,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
-import type { GatewayCronServiceContract } from "../server-cron-contract.js";
 import { emptyRecord, type StoredClaw } from "./claw-store.js";
 import {
   completeClientRecovery,
   prepareClientRecovery,
   type RecoveryAuthority,
 } from "./client-recovery.js";
+import type {
+  ClientTrust,
+  GrantDelivery,
+  PendingReset,
+  ResetScheduler,
+  Subject,
+} from "./client-trust.js";
 import { registrationForRun, type ExclusiveRegistration } from "./exclusive-registration.js";
-import {
-  deliver,
-  planDelivery,
-  type GrantPublisher,
-  type GrantDelivery,
-} from "./grant-publisher.js";
+import { deliver, planDelivery, type GrantPublisher } from "./grant-publisher.js";
 import { prepareJointBinding, type LocalBindingOwner } from "./joint-binding.js";
 import {
   preparePublicationReset,
   reconcileReset,
   type PublicationResetOwner,
-  type ResetPublication,
 } from "./publication-reset.js";
 import type { GenerationLineage } from "./schedule-lineage.js";
 
@@ -71,45 +70,6 @@ export type ClientRecoveryTrustSource = {
 export function scheduleLineageOfBinding({ clawId, generation }: Binding): GenerationLineage {
   return { v: 2, clawId, generation };
 }
-
-export type ResetScheduler = Pick<
-  GatewayCronServiceContract,
-  | "getLoadedJobs"
-  | "prepareStoreKey"
-  | "getStoreKey"
-  | "openClawIdResetImpact"
-  | "suspendOpenClawIdJobs"
->;
-type Suspension = Awaited<ReturnType<NonNullable<ResetScheduler["suspendOpenClawIdJobs"]>>>;
-type PendingReset = Omit<Reset, "successor"> & {
-  requestId?: string;
-  lineage: GenerationLineage;
-  storeKey: string;
-  suspension?: Suspension;
-  publication?: Omit<ResetPublication, "evidence">;
-};
-
-type Subject = {
-  registration: Registration;
-  devices: {
-    keys: BrowserDeviceKeys;
-    peerKey: ClientRecoveryRequest["peerKey"];
-    scopeDigest: string;
-    operationId: string;
-    enrolledAtMs: number;
-  }[];
-  pending: ClientRecoveryRequest | null;
-};
-export type ClientTrust = {
-  binding: Binding;
-  publicBinding: ClawBinding | null;
-  delivery?: GrantDelivery;
-  revision: number;
-  digest: string;
-  subjects: Subject[];
-  pendingReset?: PendingReset;
-  notices: { type: "notify_owners"; event: "kit_used"; ref: string }[];
-};
 
 function bindingOf({ clawId, generation, rootPin, bindingDigest }: Binding): Binding {
   return { clawId, generation, rootPin, bindingDigest };

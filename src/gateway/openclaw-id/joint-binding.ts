@@ -9,7 +9,8 @@ import {
   type GrantInventory,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { StoredClaw } from "./claw-store.js";
-import type { ClientTrust, ClientRecoveryTrustSource } from "./client-recovery-operations.js";
+import type { RecoveryAuthority } from "./client-recovery.js";
+import type { ClientTrust } from "./client-trust.js";
 import type { RegistrationForRun } from "./exclusive-registration.js";
 
 type Setup = Pick<Extract<BindingRequest, { kind: "setup" }>, "kind" | "initial">;
@@ -31,10 +32,17 @@ export type LocalBindingOwner = {
   approves(approval: BindingApproval): boolean;
 };
 
+export type LiveGrantSource = {
+  liveGrant(
+    binding: ClientTrust["binding"],
+    accountId: string,
+  ): NonNullable<RecoveryAuthority["liveGrant"]> | null;
+};
+
 export function matchesInventory(
   trust: ClientTrust,
   inventory: GrantInventory,
-  source: ClientRecoveryTrustSource,
+  source: LiveGrantSource,
 ) {
   const registered = new Map(trust.subjects.map((s) => [s.registration.accountId, s]));
   for (const { grant, registration, devices } of inventory.subjects) {
@@ -63,7 +71,7 @@ export function matchesInventory(
 
 export async function prepareJointBinding(
   current: StoredClaw | undefined,
-  source: ClientRecoveryTrustSource | undefined,
+  source: (LiveGrantSource & { readonly binding?: LocalBindingOwner }) | undefined,
   registrationFor: RegistrationForRun,
 ) {
   const local = source?.binding;

@@ -14,15 +14,19 @@ import {
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { matchesOpenClawIdJob } from "../../cron/service/openclaw-id-impact.js";
 import type {
-  ClientRecoveryTrustSource,
   ClientTrust,
+  DeliveryHead as Head,
+  ResetPublication,
   ResetScheduler,
-} from "./client-recovery-operations.js";
+} from "./client-trust.js";
 import type { RegistrationForRun } from "./exclusive-registration.js";
-import type { GrantDelivery } from "./grant-publisher.js";
-import { matchesInventory } from "./joint-binding.js";
+import type { GrantPublisher } from "./grant-publisher.js";
+import { matchesInventory, type LiveGrantSource } from "./joint-binding.js";
 
-type Head = NonNullable<GrantDelivery["accepted"]>;
+type ResetSource = LiveGrantSource & {
+  readonly publication?: GrantPublisher;
+  readonly resetOwner?: PublicationResetOwner;
+};
 type Replacement = Parameters<typeof prepareResetSuccessor>[2];
 type Inputs = {
   replacement: Replacement;
@@ -33,12 +37,6 @@ type Inputs = {
   sessionIds: string[];
 };
 type Outcome = { operationId: string; resetDigest: string; head: Head };
-export type ResetPublication = {
-  request: ResetRequest;
-  evidence: ResetEvidence;
-  proof: string;
-  resetDigest: string;
-};
 export type ResetApproval = {
   request: ResetRequest;
   evidence: ResetEvidence;
@@ -67,12 +65,7 @@ function requireCurrent(value: unknown): asserts value {
     throw new Error("OpenClaw ID reset approval or predecessor unavailable or changed");
   }
 }
-function impact(
-  trust: ClientTrust,
-  source: ClientRecoveryTrustSource,
-  cron: ResetScheduler,
-  inputs: Inputs,
-) {
+function impact(trust: ClientTrust, source: ResetSource, cron: ResetScheduler, inputs: Inputs) {
   const listing = source.publication?.inputs(trust.binding);
   const { clawId, generation } = trust.binding;
   const lineage = { v: 2, clawId, generation } as const;
@@ -115,7 +108,7 @@ function impact(
 }
 export async function preparePublicationReset(
   trust: ClientTrust | undefined,
-  source: ClientRecoveryTrustSource | undefined,
+  source: ResetSource | undefined,
   cron: ResetScheduler | undefined,
   registered: () => boolean,
 ) {
@@ -286,7 +279,7 @@ export async function verifyPendingReset(trust: ClientTrust) {
 }
 export async function reconcileReset(
   trust: ClientTrust,
-  source: ClientRecoveryTrustSource,
+  source: ResetSource,
   signal: AbortSignal,
   registrationFor: RegistrationForRun,
 ) {

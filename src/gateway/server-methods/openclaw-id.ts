@@ -19,7 +19,7 @@ import type { OpenClawIdAccount } from "../openclaw-id/claw-store.js";
 import { decodeInviteProfile, decodeInviteProofKey } from "../openclaw-id/invites-view.js";
 import { resolveOpenClawIdOwnerAccount } from "../openclaw-id/owner-account.js";
 import type { OpenClawIdService } from "../openclaw-id/service.js";
-import { browserChannelGuard } from "../openclaw-id/tunnel-channel-owner.js";
+import { browserChannelGuard } from "../openclaw-id/tunnel-principal.js";
 import {
   hasCurrentPersonalGatewaySource,
   resolveAuthenticatedPersonalGatewayProfileId,

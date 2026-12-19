@@ -36,7 +36,7 @@ import { normalizeNodeHostCompatibilityMetadata } from "../../node-legacy-protoc
 import { isScopelessNodePairingRequest } from "../../node-pairing-auto-approve.js";
 import { recordDeviceTokenPeer } from "../../openclaw-id/device-token-binding.js";
 import { approveOpenClawIdNodePairing } from "../../openclaw-id/node-pairing.js";
-import { browserChannelGuard } from "../../openclaw-id/tunnel-channel-owner.js";
+import { browserChannelGuard } from "../../openclaw-id/tunnel-principal.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "../../operator-role-enforcement.js";
 import { normalizeChromeExtensionOrigin } from "../../origin-check.js";
 import { broadcastRejectedDevicePairing } from "../../pairing-events.js";

@@ -67,8 +67,8 @@ import {
   isOpenClawIdBrowserDevice,
   prepareDeviceTokenBindingLookup,
 } from "./openclaw-id/device-token-binding.js";
-import { browserChannelGuard } from "./openclaw-id/tunnel-channel-owner.js";
 import {
+  browserChannelGuard,
   isOpenClawIdScheduledPrincipalCurrent,
   isOpenClawIdTunnelPrincipalCurrent,
   readOpenClawIdTunnelPrincipal,

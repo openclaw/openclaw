@@ -5,10 +5,9 @@ import type { StoredClaw } from "./claw-store.js";
 import {
   scheduleLineageOfBinding,
   type ClientRecoveryTrustSource,
-  type ClientTrust,
-  type ResetScheduler,
 } from "./client-recovery-operations.js";
 import { matchesRecoveryRegistration } from "./client-recovery.js";
+import type { ClientTrust, ResetScheduler } from "./client-trust.js";
 import { listOwnerAttention } from "./owner-attention.js";
 
 export function remoteAccessCounts(state: AuthorityState) {

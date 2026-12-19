@@ -7,7 +7,6 @@ import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import { notifyListeners, registerListener } from "../../shared/listeners.js";
 import { OperatorRefusalError } from "../operator-refusal.js";
 import { sameScheduleLineage, type GenerationLineage } from "./schedule-lineage.js";
-import { browserChannelGuard } from "./tunnel-channel-owner.js";
 
 type Listing = { clawId: string; rootPub: string; listedSeq: number; ownerDevice?: string };
 type ClientAuthority = Listing | (GenerationLineage & { grantId: string });
@@ -115,6 +114,16 @@ export function readOpenClawIdTunnelPrincipal(
   peerKey: string,
 ): OpenClawIdTunnelPrincipal | undefined | null {
   return lookup ? lookup(peerKey) : null;
+}
+
+const channelGuards = new WeakMap<OpenClawIdTunnelPrincipal, () => boolean>();
+
+export function guardBrowserChannel(principal: OpenClawIdTunnelPrincipal, current: () => boolean) {
+  channelGuards.set(principal, current);
+}
+
+export function browserChannelGuard(principal: OpenClawIdTunnelPrincipal) {
+  return channelGuards.get(principal);
 }
 
 export function snapshotTunnelPrincipal(principal: OpenClawIdTunnelPrincipal) {
