@@ -21,6 +21,8 @@ import {
 } from "../../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
+import { prepareConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
+import { projectConversationToolNames } from "../../agents/conversation-tool-policy-pipeline.js";
 import { registerAgentHarness } from "../../agents/harness/registry.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import {
@@ -728,6 +730,32 @@ describe("runMemoryFlushIfNeeded", () => {
       }
     },
   );
+
+  it("keeps the first allowlist warning available after checking daily note writers", async () => {
+    const sessionEntry = createFlushSessionEntry();
+    const storePath = path.join(rootDir, "sessions.json");
+    await writeTestSessionStore(storePath, "main", sessionEntry);
+    const config = {
+      ...compactionConfig({ memoryFlush: {} }),
+      tools: { allow: ["write", "unknown_daily_note_tool"] },
+    };
+    const result = await runDefaultMemoryFlush(sessionEntry, {
+      cfg: config,
+      followupRun: createTestFollowupRun({ workspaceDir: rootDir }),
+      storePath,
+    });
+    expect(result.outcome).toBe("completed");
+
+    const warn = vi.fn();
+    projectConversationToolNames({
+      capabilityProfile: await prepareConversationCapabilityProfile({ config, sessionKey: "main" }),
+      toolNames: ["write"],
+      warn,
+    });
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining("unknown_daily_note_tool"),
+    );
+  });
 
   it("leaves the daily note absent when routing selects a provider that denies write", async () => {
     const storePath = path.join(rootDir, "sessions.json");

@@ -117,7 +117,7 @@ export function buildDefaultToolPolicyPipelineSteps(params: {
 export function applyToolPolicyPipeline<TTool extends { name: string }>(params: {
   tools: TTool[];
   toolMeta: (tool: TTool) => { pluginId: string; ownerUnverified?: boolean } | undefined;
-  warn: (message: string) => void;
+  warn?: (message: string) => void;
   steps: ToolPolicyPipelineStep[];
   declaredToolAllowlist?: DeclaredToolAllowlistContext;
   onFilter?: (event: ToolPolicyFilterEvent<TTool>) => void;
@@ -142,7 +142,7 @@ export function applyToolPolicyPipeline<TTool extends { name: string }>(params: 
 
     const policy = step.policy;
     const frozenAllow = isFrozenTemplateToolAllowPolicy(policy);
-    if (step.stripPluginOnlyAllowlist) {
+    if (step.stripPluginOnlyAllowlist && params.warn) {
       const resolved = analyzeAllowlistByToolType(
         policy,
         pluginGroups,
