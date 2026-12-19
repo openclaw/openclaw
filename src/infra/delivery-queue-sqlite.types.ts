@@ -14,7 +14,6 @@ export type DeliveryQueueCompletionRetention =
 export type DeliveryQueueFailureRetention = DeliveryQueueCompletionRetention | "receipt";
 export const DELIVERY_QUEUE_FAILED_RECEIPT_STATE = "failed_receipt";
 
-/** Parse only the shipped completion-retention shape for one exact producer ID. */
 export function parseDeliveryQueueCompletionRetention(
   value: unknown,
   id: string,
@@ -49,7 +48,6 @@ type DeliveryQueueFailureFacts = Partial<
 const finite = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
 
-/** Recover only authored or shipped producer ownership from a failed entry. */
 export function inferDeliveryQueueFailureRetention(
   entry: DeliveryQueueFailureFacts,
   id: string,
@@ -95,29 +93,23 @@ export function inferDeliveryQueueFailureRetention(
   return durable || ambiguous ? "permanent" : undefined;
 }
 
-/** Persisted queue entry fields common to all delivery queue payloads. */
 export type DeliveryQueueEntryState = {
   id: string;
   enqueuedAt: number;
   retryCount: number;
   availableAt?: number;
-  /** Only explicit reusable producers retain a platform-send ownership lease. */
   requiresProducerClaim?: boolean;
   producerClaimId?: string;
-  /** Durable delivery-call count reserved before invoking the provider path. */
   attemptCount?: number;
   completionRetention?: DeliveryQueueCompletionRetention;
   cronRunReceipt?: CronRunDeliveryReceipt;
-  /** Failure-only ownership fence; successful acknowledgement ignores this field. */
   retainOnFailure?: true;
   acknowledgedAt?: number;
   lastAttemptAt?: number;
   lastError?: string;
-  /** UUID fencing one platform attempt even when clock timestamps collide. */
   platformSendAttemptId?: string;
   platformSendStartedAt?: number;
   recoveryState?: string;
-  /** Producer-specific durable attempt budget; an unconfirmed final-text replay caps it. */
   maxRetries?: number;
 };
 
@@ -129,7 +121,6 @@ export function resolveDeliveryQueueAttemptCount(
   return Math.max(persisted, entry.retryCount);
 }
 
-/** Additional work needs a live claim; settling an observed outcome only needs exact ownership. */
 export function hasLiveDeliveryQueueClaim(
   entry: DeliveryQueueEntryState,
   claimId: string,
@@ -144,7 +135,6 @@ export function hasLiveDeliveryQueueClaim(
         (entry.requiresProducerClaim !== true || unexpired);
 }
 
-/** Strip a terminal queue row to the producer policy needed for admission. */
 export function projectDeliveryQueueTerminalEntry(
   entry: Pick<DeliveryQueueEntryState, "id" | "retryCount">,
   terminalAt: number,

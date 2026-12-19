@@ -4,7 +4,6 @@ import type {
 } from "./harness/types.js";
 import { completeWithPreparedSimpleCompletionModel } from "./simple-completion-execution.js";
 
-/** Executes one zero-tool completion using the exact host-prepared model and credential. */
 export async function runHostPreparedIsolatedCompletion(
   params: AgentHarnessIsolatedCompletionParamsV2,
 ): Promise<AgentHarnessIsolatedCompletionResult> {
@@ -40,7 +39,6 @@ export async function runHostPreparedIsolatedCompletion(
         temperature: params.streamParams?.temperature,
         reasoning: params.thinkLevel,
         responseFormat: params.outputSchema,
-        // Title callers must select strict parsing before transport recovery loses tag provenance.
         strictReasoningTags: params.outputTextPolicy === "strict-visible",
         signal,
       },

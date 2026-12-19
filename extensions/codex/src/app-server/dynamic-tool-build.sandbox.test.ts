@@ -107,7 +107,6 @@ it("keeps required-root Codex file tools confined without native or shell tools"
 
   expect(await nativeSurface()).toBe(false);
   const tools = await buildTools();
-  // Client-capability and grant tools stay listed and refuse; the callable set is the file tools.
   expect(tools.filter((tool) => isCodexDynamicToolCallable(tool)).map((tool) => tool.name)).toEqual(
     ["read", "edit", "write"],
   );
@@ -198,7 +197,6 @@ it("adds no shell alias for a listed exec and process this turn refuses", async 
 
 it("preserves completion-only sandbox exec when policy denies process", async () => {
   const buildExecSpec = vi.fn(async () => ({
-    // A synthetic backend transport proves dispatch without Docker or SSH access.
     argv: [
       process.execPath,
       "-e",

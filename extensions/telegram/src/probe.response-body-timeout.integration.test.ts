@@ -90,7 +90,6 @@ describe("probeTelegram cancellation and body deadlines over real sockets", () =
     const sleepSpy =
       phase === "backoff"
         ? vi.spyOn(runtimeEnv, "sleepWithAbort").mockImplementation((...args) => {
-            // Register the real abort listener before signaling readiness.
             const sleep = realSleepWithAbort(...args);
             backoffStarted.resolve({ sleep });
             return sleep;
@@ -135,7 +134,6 @@ describe("probeTelegram cancellation and body deadlines over real sockets", () =
     ["stall", expect.stringMatching(/response body stalled/i), 100],
     ["trickle", expect.stringMatching(/response body timed out/i), 200],
   ] as const)("times out %s bodies", async (bodyMode, error, elapsedMs) => {
-    // Connection setup and socket scheduling must not consume the probe's budget.
     vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     mode = bodyMode;
     socketClosed = createDeferred<void>();
@@ -163,7 +161,6 @@ describe("probeTelegram cancellation and body deadlines over real sockets", () =
           const reader = getReader();
           const read = reader.read.bind(reader);
           vi.spyOn(reader, "read").mockImplementation(async () => {
-            // A new read means prior bytes were consumed and the idle deadline refreshed.
             consumedBytes = receivedBytes;
             readProgress.resolve();
             readProgress = createDeferred<void>();

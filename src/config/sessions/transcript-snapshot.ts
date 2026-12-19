@@ -2,7 +2,6 @@ import { isProxy } from "node:util/types";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   freezeJsonSnapshot,
-  freezeTrustedJsonSnapshot,
   freezeTrustedTranscriptJsonTree,
   isDeeplyFrozenPlainData,
 } from "../../shared/immutable-data.js";
@@ -20,7 +19,6 @@ const immutableMapMethods = {
   clear: { value: rejectTranscriptMapMutation },
 };
 
-/** Seal decoded transcript rows and retain ownership of their message payloads. */
 export function freezeTranscriptEvents<T extends readonly unknown[]>(events: T): T {
   if (isOwnedTranscriptPayload(events)) {
     return events;
@@ -39,7 +37,6 @@ export function freezeTranscriptEvents<T extends readonly unknown[]>(events: T):
   return Object.freeze(events);
 }
 
-/** Admit decoded history roots independently of the generic freezer's rotating memo. */
 export function freezeTranscriptSnapshot<
   T extends SessionTranscriptReadSnapshot | SessionTranscriptBoundedActiveContext,
 >(snapshot: T): T {
@@ -55,7 +52,15 @@ export function freezeTranscriptSnapshot<
     for (const map of [snapshot.opaqueParents, snapshot.parents, snapshot.firstKeptRanges]) {
       Object.freeze(Object.defineProperties(map, immutableMapMethods));
     }
-    freezeTrustedJsonSnapshot(snapshot.cacheTtlProjectionPrefixes);
+    const prefixes = snapshot.cacheTtlProjectionPrefixes;
+    if (prefixes) {
+      for (const prefix of prefixes) {
+        Object.freeze(prefix.anchorIds);
+        Object.freeze(prefix.entries);
+        Object.freeze(prefix);
+      }
+      Object.freeze(prefixes);
+    }
   } else {
     Object.freeze(snapshot.eventJson);
     Object.freeze(snapshot.eventSeqs);
@@ -70,7 +75,6 @@ class NativeCloneRequired extends Error {
   }
 }
 
-/** Detach mutable containers while sharing sealed transcript payloads. */
 export function cloneTranscriptView<T>(
   snapshot: T,
   {
@@ -93,7 +97,6 @@ export function cloneTranscriptView<T>(
     if (isProxy(value)) {
       throw new NativeCloneRequired();
     }
-    // Public mutable SDK views can also alias frozen descendants outside admitted roots.
     if (
       shareImmutablePayloads &&
       (isOwnedTranscriptPayload(value) || isDeeplyFrozenPlainData(value))
@@ -154,7 +157,6 @@ export function cloneTranscriptView<T>(
       if (!plain) {
         return freezeJsonSnapshot(cloned);
       }
-      // Copied containers are private and all shared descendants are already sealed.
       for (const container of copies.values()) {
         Object.freeze(container);
       }
@@ -164,8 +166,6 @@ export function cloneTranscriptView<T>(
     if (!(error instanceof NativeCloneRequired)) {
       throw error;
     }
-    // fromEntries accepts opaque structured-cloneable SDK data. Clone the whole
-    // graph so references crossing an opaque value retain their original identity.
     const cloned = structuredClone(snapshot);
     return freeze ? freezeJsonSnapshot(cloned) : cloned;
   }

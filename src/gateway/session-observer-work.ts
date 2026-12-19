@@ -19,7 +19,6 @@ export type SessionObserverEventSteps = Generator<
   SessionEntry | undefined
 >;
 
-/** The observer's accepted work settles independently of scheduler cancellation. */
 export function createSessionObserverWork(params: {
   deps: SessionObserverDeps;
   companionReader: ReturnType<typeof createSessionObserverCompanionSnapshotReader>;
@@ -99,8 +98,6 @@ export function createSessionObserverWork(params: {
           ? captureSessionObserverRead(params.deps, sessionKey, agentId)
           : undefined));
     return enqueue(async () => {
-      // Stdout can advance an admitted observer, but cannot admit or replace one.
-      // Resolve after preceding events so a queued start can establish the state.
       const state = outputOnly ? getRunState(event) : undefined;
       if (outputOnly && !state) {
         return;
@@ -133,7 +130,6 @@ export function createSessionObserverWork(params: {
 
   function disposeAsync() {
     if (!disposal) {
-      // Reject new events now; accepted events still own their publication and persistence.
       disposal = eventTail
         .then(() => {
           closing = true;

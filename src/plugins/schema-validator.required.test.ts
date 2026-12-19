@@ -1,8 +1,6 @@
-/** Covers plugin schema validation for manifests and exported config schemas. */
 import { describe, expect, it, vi } from "vitest";
 import { parseJsonSchemaIssuePath, validateJsonSchemaValue } from "./schema-validator.js";
 
-// Config validation is a CLI startup dependency; codecs and value transforms are not.
 vi.mock("typebox/compile", () => {
   throw new Error("schema validation must not load the TypeBox value-transform compiler");
 });

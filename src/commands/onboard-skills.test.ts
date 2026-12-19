@@ -245,7 +245,6 @@ describe("setupSkills", () => {
         return;
       }
       sent = true;
-      // Ctrl-C last: a prompt still open after Enter cancels instead of hanging.
       setImmediate(() => {
         for (const key of [...keys, { name: "c", ctrl: true, sequence: "\x03" }]) {
           process.stdin.emit("keypress", key.name === "space" ? " " : undefined, key);

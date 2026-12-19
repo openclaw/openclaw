@@ -1,19 +1,12 @@
-/**
- * Count fallback catalog work through the real createDecisionTool constructor.
- * node --import ./scripts/tsx.mjs scripts/perf/decision-tool-catalog-measure.ts \
- *   --sample 1 [--owner-revision <full-before-commit>]
- * Alternate five before/current processes. Report first-for-selection and warm calls.
- * Only the selected complete owner module changes; its imports remain real.
- * These instrumented counts do not measure allocations, CPU or Gateway latency.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { registerHooks, stripTypeScriptTypes } from "node:module";
+import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import { parseArgs } from "node:util";
 import type { ModelDecisionCapabilities } from "@openclaw/model-catalog-core/model-catalog-types";
+import { createPerfSourceLoader } from "../lib/perf-source-loader.ts";
 
 const { values } = parseArgs({
   options: { "owner-revision": { type: "string" }, sample: { type: "string", default: "1" } },
@@ -37,20 +30,14 @@ const source = revision
       { encoding: "utf8" },
     )
   : readFileSync(ownerUrl, "utf8");
-let loaded = false;
+const sourceLoader = createPerfSourceLoader(ownerUrl, source);
 const hook = registerHooks({
-  load(url, context, next) {
-    if (url !== ownerUrl.href) {
-      return next(url, context);
-    }
-    loaded = true;
-    return { format: "module", source: stripTypeScriptTypes(source), shortCircuit: true };
-  },
+  load: sourceLoader.load,
 });
 const { createDecisionTool }: typeof import("../../src/agents/tools/decision-tool.js") =
   await import(ownerUrl.href);
 hook.deregister();
-assert(loaded, "selected complete owner source was not loaded");
+assert(sourceLoader.loaded, "selected complete owner source was not loaded");
 const { createPluginMetadataSnapshotFixture } =
   await import("../../src/plugins/plugin-metadata.test-support.js");
 const { setCurrentPluginMetadataSnapshotState } =

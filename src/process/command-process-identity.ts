@@ -6,7 +6,6 @@ import {
   parseLinuxProcessStat,
 } from "../shared/pid-alive.js";
 
-/** Linux birth ticks are shared by lease and custody identities; Darwin's units differ. */
 export function readCommandProcessStartTime(
   pid: number,
   options: {
@@ -19,7 +18,6 @@ export function readCommandProcessStartTime(
   }
   return fs.readFile(`/proc/${pid}/stat`, "utf8").then(
     (stat) => {
-      // A completed read may name a successor after libuv observed the original exit.
       if (options.child && (options.child.exitCode != null || options.child.signalCode != null)) {
         return null;
       }

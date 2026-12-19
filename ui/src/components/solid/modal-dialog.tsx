@@ -1,6 +1,5 @@
 import type { JSX } from "@solidjs/web";
 
-/** The caller's content range and transient overlays have separate DOM owners. */
 export function ModalDialogContent(props: {
   label: string;
   description: string;

@@ -3,7 +3,6 @@ import { resolveOpenClawCliInvocation } from "../../../cli-invocation.mjs";
 import { resolveRuntimeCompilerArgs } from "../../infra/runtime-worker-url.js";
 import { runExec, type RunExecOptions } from "../../process/exec.js";
 
-/** Same-version artifacts can advertise different options; inspect the selected target. */
 export async function readUpdateTargetCliOptions(
   params: { nodeRunner: string; entryPath: string; command: "doctor" | "update" },
   options: RunExecOptions,

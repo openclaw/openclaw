@@ -174,3 +174,69 @@ it("returns no provider wrapper for non-target Fireworks requests", () => {
     wrapModel(createModel({ provider: "openai" })),
   ]).toEqual([undefined, undefined, expect.any(Function), undefined]);
 });
+
+it.each<
+  [string, string[], number | undefined, [number, number, number], "available" | "unavailable"]
+>([
+  // A body write leaves 40 uncached tokens; an 80-token header read cannot come out of them.
+  ["header read beyond the uncached input", ["100", "80"], undefined, [40, 0, 60], "unavailable"],
+  ["header read beside a body write", ["100", "30"], undefined, [10, 30, 60], "available"],
+  ["explicit body zero beside a write", ["100", "30"], 0, [40, 0, 60], "available"],
+])("keeps billed writes for %s", async (_name, headers, bodyRead, expected, state) => {
+  const model = createModel({
+    id: glmId,
+    cost: { input: 2, output: 4, cacheRead: 1, cacheWrite: 3 },
+  });
+  const message = makeAgentAssistantMessage({
+    content: [{ type: "text", text: "Synthetic reply." }],
+    usage: {
+      input: 40,
+      output: 10,
+      cacheRead: 0,
+      cacheWrite: 60,
+      cacheTelemetry: { state: bodyRead === undefined ? "unavailable" : "available" },
+      totalTokens: 110,
+      cost: {
+        input: 80 / 1e6,
+        output: 40 / 1e6,
+        cacheRead: 0,
+        cacheWrite: 180 / 1e6,
+        total: 0.5,
+        totalOrigin: "provider-billed",
+      },
+    },
+  });
+  const baseStreamFn: StreamFn = async (nextModel, _context, options) => {
+    await options?.onResponse?.(
+      {
+        status: 200,
+        headers: Object.fromEntries(
+          headers.map((value, i) => [`fireworks-${i ? "cached-" : ""}prompt-tokens`, value]),
+        ),
+      },
+      nextModel,
+    );
+    const stream = createAssistantMessageEventStream();
+    stream.push({ type: "done", reason: "stop", message });
+    return stream;
+  };
+  const stream = await (wrapModel(model, baseStreamFn, "openai-completions") ?? baseStreamFn)(
+    model,
+    { messages: [] },
+    {},
+  );
+  const [input, cacheRead, cacheWrite] = expected;
+  const result = (await stream.result()).usage;
+  expect(result).toMatchObject({
+    input,
+    cacheRead,
+    cacheWrite,
+    totalTokens: 110,
+    cacheTelemetry: { state },
+  });
+  expect(result.cost.total).toBe(0.5);
+  expect(result.cost.totalOrigin).toBe("provider-billed");
+  expect(result.cost.input).toBeCloseTo((input * 2) / 1e6, 12);
+  expect(result.cost.cacheRead).toBeCloseTo(cacheRead / 1e6, 12);
+  expect(result.cost.cacheWrite).toBeCloseTo((cacheWrite * 3) / 1e6, 12);
+});

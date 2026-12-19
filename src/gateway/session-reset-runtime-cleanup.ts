@@ -78,8 +78,6 @@ export async function ensureSessionRuntimeCleanup(params: {
     }
     throw error;
   }
-  // Parent admissions are already drained. Reject stale or incomplete child cleanup
-  // before discarding queues or interrupting a newly accepted reply operation.
   assertCurrent();
   const runtimeStateError = await clearSessionScopeRuntimeState(params, {
     controllerTarget: captureSessionTarget({
@@ -113,8 +111,6 @@ export async function ensureSessionRuntimeCleanup(params: {
       );
     }
   };
-  // The controller mutation already joined the actual turn and effect producers.
-  // Retire resources only after that settlement, before admitting a successor.
   await retireSessionMcpRuntime({
     sessionId,
     reason: "gateway-session-cleanup",

@@ -1,4 +1,3 @@
-// GPT-Live backend bridge over the Frameless Bidi WebSocket protocol used by Codex realtime v3.
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type { PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import {
@@ -197,7 +196,6 @@ export class OpenAIQuicksilverVoiceBridge implements RealtimeVoiceBridge {
       if (!this.lifecycle.acceptsEvents(connection) || ready.ready) {
         return;
       }
-      // Settle the provider error before lifecycle failure aborts the connection.
       ready.reject(new Error(projectOpenAIQuicksilverErrorMessage("transport")));
       this.failLifecycle(connection);
       this.closeSocket(reason, connected.socket);
@@ -459,7 +457,6 @@ export class OpenAIQuicksilverVoiceBridge implements RealtimeVoiceBridge {
       }
       return;
     }
-    // Audio frames are consumed by the media worker, never by the control plane.
     if (event.kind === "audio") {
       return;
     }
@@ -693,9 +690,7 @@ export class OpenAIQuicksilverVoiceBridge implements RealtimeVoiceBridge {
   ): void {
     try {
       socket?.close(1000, reason);
-    } catch {
-      // Closing is best effort once the bridge reaches a terminal state.
-    }
+    } catch {}
   }
 
   private notifyClose(

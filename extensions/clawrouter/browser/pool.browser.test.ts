@@ -32,7 +32,6 @@ async function fixture() {
     locale: "en",
     redact: (text) => text.replaceAll("fixture-private", "[redacted]"),
     connection,
-    // Vitest's mock wrapper erases the SDK request method's generic return type.
     request: request as ControlUiHost["request"],
     onEvent: unused,
     subscribe: (listener) => {

@@ -149,7 +149,6 @@ it("restores the exact removed Codex row after A fails", () =>
       async () => {
         await expect(remove()).rejects.toBe(failure);
         expect(agentCommit).toBe(true);
-        // Exclude only this test's explicit before-image write, not the owner's restoration.
         expect(native.bindingWrites(measured)).toEqual([]);
       },
       (query) => {
@@ -200,7 +199,6 @@ it.each(["absent", "expired lease"] as const)(
         if (condition === "absent") {
           expect(readBinding()).toEqual(current);
         } else {
-          // Normal lease release may remove the expired lease after the veto; the native value survives.
           expect(readBinding()).toMatchObject(binding!);
         }
       },
@@ -295,7 +293,6 @@ it("keeps other sessions' binding authority readable while one session's deletio
       { namespace: "app-server-thread-bindings", maxEntries: 50_000, overflowPolicy: "reject-new" },
       { assertCurrent() {} },
     );
-    // A codex turn starts while another session's deletion holds its binding settlement open.
     const reads: Array<Promise<unknown>> = [];
     native.observeNativeGrants(admission, (_request, facts) => {
       if (facts.kind !== "native-binding-ready" || reads.length > 0) {
@@ -317,7 +314,6 @@ it("keeps other sessions' binding authority readable while one session's deletio
     });
     await expect(remove()).resolves.toMatchObject({ deleted: true });
     expect(reads).toHaveLength(2);
-    // The deleted session's own key stays denied until its outcome publishes.
     await expect(Promise.all(reads)).resolves.toEqual([
       sibling,
       "Error: Plugin state authority is unavailable",

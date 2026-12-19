@@ -162,7 +162,6 @@ function buildSkillWorkshopMocks(baseTime: number): SkillWorkshopMockSeed {
       createdAtMs: baseTime - 5 * hour,
     },
     {
-      // Its saved version was pruned; the row stays, without Compare or Undo.
       id: "change-trip-packing-pruned",
       agentId: "main",
       skillName: "trip-packing",
@@ -240,14 +239,12 @@ function buildSkillWorkshopMocks(baseTime: number): SkillWorkshopMockSeed {
       createdAtMs: baseTime - 22 * day,
     },
   ];
-  // Large enough on both sides that a line diff would exceed the comparison budget.
   const largeContactsBefore = skill(
     "contacts-cleanup",
     "Use when deduplicating the address book export.",
     Array.from({ length: 3000 }, (_, index) => `- Old rule ${index}: merge by email`).join("\n"),
     baseTime - 2 * day,
   );
-  // Each saved version is the copy from before the change with the same version id.
   const releaseNotesBeforePatch = skill(
     "release-notes",
     "Use when drafting release notes from merged PRs; group by user impact.",
@@ -298,7 +295,6 @@ function buildSkillWorkshopMocks(baseTime: number): SkillWorkshopMockSeed {
         createdAtMs: baseTime - day,
         skill: budgetBeforeScript,
       },
-      // Retained, but its change row fell out of the agent-wide recent feed.
       {
         id: "20251215T000000000Z-patch",
         action: "patch" as const,
@@ -333,7 +329,6 @@ function buildSkillWorkshopMocks(baseTime: number): SkillWorkshopMockSeed {
       },
     ],
   };
-  // Drafts a background review proposed in Propose mode, oldest first like the Gateway.
   const draft = (id: string, reason: string, proposed: MockWorkshopSkill): MockWorkshopDraft => ({
     draft: {
       id,
@@ -400,7 +395,6 @@ function buildSkillWorkshopMocks(baseTime: number): SkillWorkshopMockSeed {
   return { skills, versions, changes, drafts };
 }
 
-/** Each agent's Workshop owns its skills, versions, and change feed. */
 function installSkillWorkshopMock(seed: SkillWorkshopMockSeed): void {
   const gateway = (window as Window & { openclawControlUiE2eGateway?: ControlUiMockGateway })
     .openclawControlUiE2eGateway;
@@ -485,7 +479,6 @@ function installSkillWorkshopMock(seed: SkillWorkshopMockSeed): void {
       const result: SkillsWorkshopChangesResult = {
         changes: scopeFor(agentId)
           .changes.filter((change) => change.createdAtMs < beforeMs)
-          // Newest first, like the Gateway's feed.
           .toSorted((a, b) => b.createdAtMs - a.createdAtMs)
           .slice(0, limit),
       };
@@ -576,7 +569,6 @@ function installSkillWorkshopMock(seed: SkillWorkshopMockSeed): void {
         reject(respond, `No saved version of ${name} to restore.`);
         return;
       }
-      // Same wording as the Gateway's restoreWorkshopSkill summaries.
       const summary =
         version.action === "archive"
           ? "restored from archive"

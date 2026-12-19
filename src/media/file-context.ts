@@ -2,7 +2,6 @@ import { sanitizeUntrustedFileName } from "@openclaw/fs-safe/advanced";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { escapeXml } from "../shared/xml.js";
 
-/** Renders sanitized attachment text as a model-visible file block without allowing file-tag injection. */
 export function renderFileContextBlock(params: {
   filename?: string | null;
   fallbackName?: string;

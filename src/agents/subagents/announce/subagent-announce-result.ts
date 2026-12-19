@@ -55,7 +55,6 @@ export class SubagentAnnouncePreparationConflictError extends Error {
   override name = "SubagentAnnouncePreparationConflictError";
 }
 
-/** Read the final assistant message from the transcript identity owned by this run. */
 export async function readSubagentRunAnnounceResultUsing(
   observed: SubagentRunRecord,
   deps: SubagentAnnounceResultDeps,
@@ -66,7 +65,6 @@ export async function readSubagentRunAnnounceResultUsing(
       "The completed child run's owner changed before announcement.",
     );
   }
-  // Terminal result metadata is best-effort; replacement executions still lose ownership.
   const isCurrent = () => {
     const current = deps.readSubagentRun(child.runId);
     return (
@@ -123,10 +121,6 @@ export async function readSubagentRunAnnounceResultUsing(
   };
 }
 
-/**
- * Read the complete visible final answer this exact run recorded, including an archived
- * transcript after delete-mode cleanup. The bounded lifecycle preview is not consulted.
- */
 export async function readSubagentRunFinalAnswerUsing(
   child: SubagentRunRecord,
   deps: SubagentFinalAnswerDeps,
@@ -171,14 +165,11 @@ async function readSubagentRunFinalMessageUsing(
         : undefined;
     let event: unknown = found?.event;
     if (!event && !isIncognitoSessionKey(sessionKey)) {
-      // Delete commits the canonical archive before its derived file is published.
       event = (await deps.findSessionTranscriptArchiveEventReadOnly({ ...scope, sessionId }, runId))
         ?.event;
     }
     assertCurrent?.();
     const message = isRecord(event) ? asOptionalObjectRecord(event.message) : undefined;
-    // Explicit delivery records already own their display text, including literal NO_REPLY.
-    // Parent review keeps media references as data rather than extracting channel attachments.
     // An ordinary stop can be a checkpoint or a CLI diagnostic, not the run's final.
     const metadata = asOptionalObjectRecord(message?.["__openclaw"]);
     const completedAt =
@@ -336,8 +327,6 @@ export function prepareChildCompletionFindings(children: ChildCompletionRow[]) {
     if (aEnded !== bEnded) {
       return aEnded - bEnded;
     }
-    // Parallel children commonly share millisecond timestamps; their stable
-    // session identity keeps parent-visible findings and prompt bytes ordered.
     return a.childSessionKey < b.childSessionKey
       ? -1
       : a.childSessionKey > b.childSessionKey
@@ -368,7 +357,6 @@ export function prepareChildCompletionFindings(children: ChildCompletionRow[]) {
       child.childSessionKey.trim() ||
       `child ${index + 1}`;
     const displayIndex: number = sections.length + 1;
-    // Requesters may quote results verbatim, so keep the child's characters.
     const result = {
       label: "Child result",
       text: resultText?.trim() || "(no output)",
@@ -417,7 +405,6 @@ export function prepareChildCompletionFindings(children: ChildCompletionRow[]) {
   );
   let included = sections.length;
   let summary = "";
-  // Keep a stable prefix at the result-head floor, reserving the actual overflow line.
   for (const omitted of sections.toReversed()) {
     if (minimumChars + (summary ? summary.length + 2 : 0) <= available) {
       break;
@@ -436,7 +423,6 @@ export function prepareChildCompletionFindings(children: ChildCompletionRow[]) {
   }
   let remaining = available - minimumChars - (summary ? summary.length + 2 : 0);
   const visible = sections.slice(0, included);
-  // Allocate small outstanding answers first, then share the rest above each child's floor.
   const bySize = visible.toSorted(
     (a, b) => a.resultBlock.length - a.minimumChars - (b.resultBlock.length - b.minimumChars),
   );

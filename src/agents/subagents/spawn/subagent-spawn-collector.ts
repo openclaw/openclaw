@@ -42,7 +42,6 @@ export type CollectorCleanupOptions = Pick<
   "waitForSessionDeletion" | "waitForCleanup"
 >;
 
-/** Hands preparation cleanup to its reservation before registration can wait on Stop. */
 export function createCollectorPreparationHold(params: {
   reservation: ReturnType<typeof holdQueuedSwarmRun>;
   gatewayContextResolver?: GatewayContextResolver;
@@ -100,7 +99,6 @@ export function createCollectorPreparationHold(params: {
   };
 }
 
-/** Owns registered collector launch and settlement while the caller retains its FIFO reservation. */
 export function createCollectorLaunchCallbacks(params: {
   childRunId: string;
   childSessionKey: string;
@@ -213,8 +211,6 @@ export function createCollectorLaunchCallbacks(params: {
         releaseSubagentSpawnAcceptanceHoldForRun(childRunId);
         throw error;
       }
-      // Queued registration already owns the task row before either dispatch route starts.
-      // Out-of-process Gateway tracking finds that exact runId and suppresses its CLI row.
       const gatewayRunId = readGatewayRunId(launch.response) ?? childRunId;
       if (registrationScope?.canAcceptLaunch() === false) {
         try {
@@ -256,8 +252,6 @@ export function createCollectorLaunchCallbacks(params: {
           launchRegistered = true;
           return;
         }
-        // Publication temporarily blocks cleanup authority. Settle rollback after
-        // that barrier so a paused owner cannot count as confirmed termination.
         pendingLaunchTermination = gatewayRunId;
         // Record the accepted-spawn rollback owner before termination or settlement so
         // the sweeper can reconcile the accepted child if termination fails or the
@@ -275,8 +269,6 @@ export function createCollectorLaunchCallbacks(params: {
     await Promise.allSettled([
       Promise.resolve().then(() => preparation?.rollback()),
       params.cleanupFailedSpawn({
-        // A launch RPC can fail after acceptance. Keep the FIFO slot until
-        // deleting the child session proves no accepted run remains active.
         waitForSessionDeletion: !launchTerminationConfirmed,
         waitForCleanup: () =>
           registrationScope?.waitForClaim() ?? registrationScope?.waitForRetirementPublication(),
@@ -329,7 +321,6 @@ export function createCollectorLaunchCallbacks(params: {
   };
   const settleLaunchFailure = async (error: unknown) => {
     if (launchRegistered && hasRetainedPluginRuntimeCloseError(error)) {
-      // The accepted child keeps its outcome; only its preparation still needs closure.
       throw error;
     }
     if (error instanceof GatewayDrainingError) {
@@ -427,8 +418,6 @@ export function createCollectorLaunchCallbacks(params: {
           const [settlement] = await Promise.allSettled([
             settleLaunchFailure(params.operatorAuthority.signal.reason),
           ]);
-          // Logical failure settlement can outlive cleanup ownership. Rejoin the
-          // cached disposer so retained native resources never certify cancellation.
           try {
             await preparation?.dispose();
           } catch (error) {
@@ -456,7 +445,6 @@ export function createCollectorLaunchCallbacks(params: {
             throw new Error("Collector source revocation cleanup is incomplete");
           }
         } else if (canCleanupCreatedSession?.() === false) {
-          // A replacement owns the session; cleanup must not roll it back.
           await preparation?.dispose();
         } else {
           await preparation?.rollback();

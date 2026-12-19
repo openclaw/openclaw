@@ -166,8 +166,6 @@ export async function runHandlerBoundaryProof() {
   return {
     cacheHitSameTimestamp:
       (firstResponse?.payload as { ts?: unknown } | undefined)?.ts === cached.ts,
-    // meta is wire-typed Record<string, unknown>: assert the literal boolean so a
-    // truthy non-boolean (e.g. "true") cannot satisfy the cached contract.
     cachedMeta: firstResponse?.meta?.cached === true,
     passiveRefreshBounded:
       sharedRefreshCalls.length === 1 && second.responses[0]?.meta?.cached === true,

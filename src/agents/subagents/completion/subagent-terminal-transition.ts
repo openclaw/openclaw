@@ -75,8 +75,6 @@ function resolveTerminalRequest(
     entry.endedReason === completeParams.reason &&
     previousOutcome?.status === completeParams.outcome.status &&
     (previousOutcome.status !== "error" || previousOutcome.error === completeParams.outcome.error);
-  // Preserve the newer canonical timing while allowing this duplicate
-  // caller to rescue a stalled cleanup and delivery tail.
   const drainedEndedAt =
     typeof existingEndedAt === "number" && olderEquivalent ? existingEndedAt : undefined;
   const shouldDrainExistingTerminal = drainedEndedAt !== undefined;
@@ -94,8 +92,6 @@ function resolveTerminalRequest(
     completionOutcome.status === "error" &&
     completionOutcome.error === "completed"
   ) {
-    // Tool-only collector turns use this runner sentinel after the result is
-    // durably recorded. Normalize before every task/session/hook projection.
     completionOutcome = { status: "ok" };
     completionReason = SUBAGENT_ENDED_REASON_COMPLETE;
   }
@@ -111,7 +107,6 @@ function resolveTerminalRequest(
     completionOutcome = { status: "timeout" };
     completionReason = SUBAGENT_ENDED_REASON_COMPLETE;
   }
-  // Reply evidence follows producer order; duplicate receipts may still drain cleanup.
   const terminalReply = mergeAgentRunTerminalReplySnapshot(
     entry.completion?.terminalReply,
     entry.completion?.terminalReply &&
@@ -165,7 +160,6 @@ function recordTerminalExecution(
     startedAt: entry.execution.startedAt,
     endedAt,
   });
-  // Lifecycle events and agent.wait can report the same terminal facts.
   const executionOutcome =
     isDeepStrictEqual(entry.execution.outcome, timedOutcome) && entry.execution.outcome
       ? entry.execution.outcome
@@ -204,7 +198,6 @@ function planTerminalCompletion(
   if (isCompletionHeldByYield(currentEntry, completeParams)) {
     return undefined;
   }
-  // Only the crash fallback lacks evidence to supersede Stop. A live shutdown settles it.
   if (completeParams.restartResult === "unconfirmed" && hasSubagentKill(currentEntry)) {
     return undefined;
   }
@@ -233,7 +226,6 @@ function planTerminalCompletion(
         typeof entry.execution.endedAt === "number" &&
         Number.isFinite(entry.execution.endedAt)))
   ) {
-    // A delayed abort must not replace a finalized result or reopen a confirmed cancellation.
     return undefined;
   }
   if (shouldPreservePublishedExplicitRunTimeout(entry)) {
@@ -289,8 +281,6 @@ function planTerminalCompletion(
     entry.endedReason === SUBAGENT_ENDED_REASON_KILLED &&
     entry.killReconciliation === undefined
   ) {
-    // Only current-version provisional kills carry reconciliation state.
-    // Legacy or already-stabilized killed rows are terminal cancellation.
     return undefined;
   }
   const isSteerRestartKill =
@@ -314,8 +304,6 @@ function planTerminalCompletion(
     const completionPredatesCancellation =
       typeof cancellationEndedAt === "number" && endedAt < cancellationEndedAt;
     if (stableTaskCancellation && !completionPredatesCancellation) {
-      // Native cancellation promotes the provisional marker to durable operator
-      // intent. Only an already-durable earlier completion may reopen it.
       return undefined;
     }
     replacedProvisionalKill = true;
@@ -340,8 +328,6 @@ function planTerminalCompletion(
     completionOutcome.status !== "error" &&
     replacedProvisionalKill
   ) {
-    // A killed lifecycle may freeze an empty result before the canonical end
-    // wins. Preserve any reply already captured by an earlier successful callback.
     const completion = ensureCompletionState(entry);
     const hasCapturedReply =
       typeof completion.resultText === "string" && completion.resultText.trim().length > 0;
@@ -353,10 +339,7 @@ function planTerminalCompletion(
       completion.capturedAt = undefined;
     }
   }
-  // Lifecycle events and agent.wait both settle here. A required success
-  // needs producer evidence before any transcript fallback can freeze it.
   if (missingRequiredReply && completionOutcome.status === "ok") {
-    // An unproven success cannot replace the cancellation already owned by this run.
     if (replacedProvisionalKill) {
       return undefined;
     }
@@ -419,8 +402,6 @@ function planTerminalCompletion(
     !hasRequesterTurnYielded(entry) &&
     entry.requesterSettleWake === undefined;
   if (closesAsIntentionalNonDelivery) {
-    // Producer-owned empty success is a terminal fact, not a failed send.
-    // Close it before terminal persistence so no requester delivery can start.
     entry.delivery = { status: "not_required" };
     entry.suppressCompletionDelivery = true;
   }
@@ -449,7 +430,6 @@ function planTerminalCompletion(
       entry,
       params.getRuntimeConfig(),
       { entry: prepared.collectorSession?.entry },
-      // Mark only the sweeper's diagnostic settlement of a yield with no recorded outcome.
       completeParams.settleYielded === true && currentEntry.execution.outcome === undefined
         ? "yielded_without_result"
         : undefined,
@@ -590,9 +570,6 @@ function planTerminalTermination(
     !isSubagentPausedByYield(entry) &&
     !wasKilledLifecycle
   ) {
-    // An abort lifecycle event can mark the run killed before this shared
-    // termination path runs. Re-enter only for that provisional state so
-    // it receives the same reconciliation tombstone as a direct kill.
     return undefined;
   }
   const wasYielded = isSubagentPausedByYield(entry);
@@ -669,7 +646,6 @@ function planCleanupBookkeeping(
   continuationRetainsRow = false,
 ) {
   const isDeleteCleanup = !params.provisionalKill && params.cleanup === "delete";
-  // Cron reads settled rows until archive; expired discards have no remaining reader.
   const retireAfterSettle =
     !params.provisionalKill &&
     !entry.collect &&
@@ -723,13 +699,11 @@ function planCompletionRetry(
   params: SubagentCompletionRequest,
 ): { kind: "none" } | { kind: "completion" | "cleanup"; entry: SubagentRunRecord } {
   if (entry && typeof entry.execution.endedAt !== "number") {
-    // Retain live result evidence until the terminal row is durably published.
     return { kind: "completion", entry };
   }
   if (!entry || typeof entry.cleanupCompletedAt === "number" || isSubagentPausedByYield(entry)) {
     return { kind: "none" };
   }
-  // A collector has no announce tail to retry terminal resource cleanup.
   const retryCompletion =
     entry.collect &&
     entry.collectorCompletion &&
@@ -739,7 +713,6 @@ function planCompletionRetry(
   return { kind: retryCompletion ? "completion" : "cleanup", entry };
 }
 
-// The transition owner decides row changes and owed work. Adapters own publication and dispatch.
 export const subagentTerminalTransition = {
   prepare: prepareTerminalCompletion,
   complete: planTerminalCompletion,

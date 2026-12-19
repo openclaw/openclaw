@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// Fails when a PR raises a store's reader floor or makes a non-additive schema change.
-// Usage: pnpm check:schema-reader-floor <base-ref>
-// The base is the tested merge commit's first parent in CI; head is the working tree.
 import childProcess from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -65,7 +62,6 @@ function gitShow(ref: string, file: string): string | undefined {
 }
 
 function readConstant(source: string, name: string, seen = new Set<string>()): number | undefined {
-  // Module-private constants (the fresh-store floor) are read the same way as exported ones.
   if (seen.has(name)) {
     throw new Error(`Circular alias for ${name} in ${SCHEMA_READER_FLOOR_VERSION_FILE}.`);
   }
@@ -147,7 +143,6 @@ function floorSide(
             | FloorSide["agentReaderFloor"]
             | undefined,
           agentReaderFloors: {
-            // Releases before these named constants used schema43 and the current writer.
             strict: readConstant(versions, "AGENT_STRICT_READER_FLOOR") ?? 43,
             fresh: readConstant(versions, "AGENT_SCHEMA_READER_FLOOR") ?? version,
           },
@@ -167,7 +162,6 @@ function floorSide(
   };
 }
 
-/** Agent modules the base history evaluates; anything else resolves to head code. */
 const BASE_HISTORY_CLOSURE = /^src\/state\/openclaw-(?:agent-[^/]*|schema-versions)\.ts$/u;
 
 function relativeImports(file: string, source: string): string[] {
@@ -176,7 +170,6 @@ function relativeImports(file: string, source: string): string[] {
   );
 }
 
-/** The base history's own agent schema helpers, so a helper edit cannot shift both sides. */
 function baseHistoryClosure(base: string): string[] {
   const found = new Set<string>();
   const pending = ["src/state/openclaw-agent-schema-history.ts"];
@@ -193,7 +186,6 @@ function baseHistoryClosure(base: string): string[] {
   return [...found];
 }
 
-/** Load the family's base modules; their imports outside these files resolve to head code. */
 async function importBaseModules(
   base: string,
   family: SchemaFamily,
@@ -202,19 +194,16 @@ async function importBaseModules(
   const files = [
     ...new Set([
       ...familyFiles(family),
-      // Before the shared floor owner, the agent engine imported its floor helper here.
       ...(family === "agent"
         ? [
             "src/state/openclaw-agent-member-access-schema.ts",
             ...baseHistoryClosure(base),
-            // Base steps derive their SQL from the base generated PostgreSQL schema.
             "src/state/postgres-schema.generated/agent-runtime.ts",
             "src/state/postgres-schema.generated/agent-search-runtime.ts",
           ]
         : []),
     ]),
   ];
-  // `.mts` keeps the copies ES modules outside the repo's package.json scope.
   const copies = new Map(
     files.map((file) => [file, path.join(directory, file.replace(/\.ts$/u, ".mts"))]),
   );
@@ -282,7 +271,6 @@ async function readBaseFloorSides(base: string): Promise<Record<SchemaFamily, Fl
   }
 }
 
-/** Exercise head's real admission path; only the expected policy and reader catalog come from base. */
 export async function simulateAgentReaderFloors(base: FloorSide, headVersion: number) {
   const started = performance.now();
   if (!base.agentReaderFloors || !base.migrationSchema) {
@@ -311,7 +299,6 @@ export async function simulateAgentReaderFloors(base: FloorSide, headVersion: nu
         const db = new DatabaseSync(pathname);
         try {
           if (seed.version > 0) {
-            // Released schemas come from the base history, so a rewritten head history cannot agree with itself.
             db.exec(
               seed.version <= base.version
                 ? base.migrationSchema!(seed.version)
@@ -381,10 +368,6 @@ export async function simulateAgentReaderFloors(base: FloorSide, headVersion: nu
   return { messages, seconds: (performance.now() - started) / 1000 };
 }
 
-/**
- * The port copies a store's floor only through the guarded owner functions; a descriptor that
- * drops or replaces them would publish the descriptor version, a raise.
- */
 export async function checkAgentPortFloorOwners(
   load?: (version: number) => Promise<PortDescriptor>,
 ): Promise<string[]> {
@@ -404,7 +387,6 @@ export async function checkAgentPortFloorOwners(
     try {
       descriptor = await loadDescriptor(version);
     } catch {
-      // A version the port refuses has no descriptor that could publish a floor.
       continue;
     }
     if (

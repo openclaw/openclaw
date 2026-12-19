@@ -67,8 +67,6 @@ function resolveMigrationAgentSettings(config: OpenClawConfig, agent: AgentConfi
   const portableDefaults = new Set(["model", "subagents", "heartbeat", "sandbox", "humanDelay"]);
   const unsupportedDefaults = Object.keys(defaults).flatMap((key) => {
     const compaction = record(defaults.compaction);
-    // Config materialization injects this effective default even when the user
-    // has no compaction settings. It has the same behavior as an unset value.
     if (
       key === "compaction" &&
       (Object.keys(compaction ?? {}).length === 0 ||
@@ -183,8 +181,6 @@ export function collectTemplateToolPolicyCandidates(
         agentId: agent.id,
         agentConfigDigest: digestTemplateOwnedAgentConfig(agent),
         legacyAgentConfigDigest: digestTemplateValue(agent),
-        // Adoption resolves effective settings and the canonical workspace
-        // without rewriting authored config. Keep the older full digest readable.
         adoptedAgentConfigDigests: (env) => {
           if (adoptedDigests) {
             return adoptedDigests;

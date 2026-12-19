@@ -17,7 +17,6 @@ describe("web monitor inbox", () => {
     const onMessage = vi.fn();
     const { listener, sock } = await startInboxMonitor(onMessage);
     sock.ev.emit("messages.upsert", upsert);
-    // The monitor owns async media and delivery work; wait for its drain instead of polling.
     await waitForInboundWorkDrained();
     return { onMessage, listener, sock };
   }

@@ -29,8 +29,6 @@ export async function validateTriageDoctor(params: {
   if (!entrypoint) {
     throw new Error("The installed OpenClaw entrypoint is unavailable.");
   }
-  // A fresh child reads the repaired installation and can be cancelled without
-  // leaving Doctor's temporary process-global state active in this CLI.
   const execPath = isNodeRuntime(process.execPath) ? process.execPath : "node";
   const invocation = resolveOpenClawCliInvocation({
     execPath,

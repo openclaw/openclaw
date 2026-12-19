@@ -13,8 +13,6 @@ import { readHotSessionTranscriptSnapshot } from "./session-cold-storage-state.j
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
 import { transcriptEventJsonSql } from "./transcript-payload.js";
 
-// Enumerable symbols survive the resolver's shallow normalization copies, but
-// never enter transcript JSON. IDs cannot carry provenance: duplicates are legal.
 const sourceSeq = Symbol("parent-fork-source-seq");
 type PlannedRecord = Record<string, unknown> & { [sourceSeq]?: number };
 
@@ -24,7 +22,6 @@ function pick(record: Record<string, unknown>, keys: readonly string[]) {
   );
 }
 
-/** Retain navigation/classification/pairing facts, not historical bodies. */
 function compact(event: TranscriptEvent): PlannedRecord | null {
   if (!isRecord(event)) {
     return null;
@@ -90,8 +87,6 @@ function compact(event: TranscriptEvent): PlannedRecord | null {
         "command",
         "output",
       ]);
-      // Only indexed messages enter reset pairing. Invalid messages still own
-      // tree and last-completed semantics, but must never become indexed here.
       if (indexed && event.type === "message" && event.message.role === "assistant") {
         message.content = Array.isArray(event.message.content)
           ? extractToolCallsFromAssistant(event.message).map(({ id, name }) => ({
@@ -111,8 +106,6 @@ function compact(event: TranscriptEvent): PlannedRecord | null {
       }
       message.details = {
         ...(isRecord(event.message.details) ? pick(event.message.details, ["kind"]) : {}),
-        // Legacy ID inference can set isError later; retain the evidence now,
-        // while keeping the original error flag for the pairing owner.
         openclawSyntheticMissingToolResult: isSyntheticMissingToolResult({
           ...event.message,
           isError: true,
@@ -124,7 +117,6 @@ function compact(event: TranscriptEvent): PlannedRecord | null {
   return entry;
 }
 
-/** The transaction owns this plan and all later point hydration. */
 export function planSqliteParentForkSource(
   database: OpenClawAgentDatabase,
   sessionId: string,
@@ -148,7 +140,6 @@ export function planSqliteParentForkSource(
   });
 }
 
-/** Generated headers/controls pass through; source rows receive only effective ancestry edits. */
 export function hydrateSqliteParentForkEvent(
   database: OpenClawAgentDatabase,
   sessionId: string,

@@ -1,4 +1,3 @@
-// Tests compact-command authority and settlement through the real session controller.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../../config/config.js";

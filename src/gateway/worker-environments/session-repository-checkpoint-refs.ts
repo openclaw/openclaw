@@ -63,7 +63,6 @@ export async function aliasSessionRepositoryCheckpoint(params: {
   if (!object) {
     throw new Error("Repository publication checkpoint is no longer available");
   }
-  // Include the source pair so the immutable-ref owner also rejects changed source identities.
   await publishCheckpointRefs(
     root,
     workspace,

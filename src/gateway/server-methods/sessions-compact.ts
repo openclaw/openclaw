@@ -29,12 +29,15 @@ import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { getSessionBindingService } from "../../infra/outbound/session-binding-service.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { DEFAULT_ACCOUNT_ID } from "../../routing/account-id.js";
 import {
   captureSessionTarget,
   runSessionMutation,
   SessionMutationPreemptTimeoutError,
 } from "../../sessions/session-controller.lifecycle.js";
+import { isAcpSessionKey, resolveSessionDispatchKind } from "../../sessions/session-key-utils.js";
 import { recordSessionCompacted } from "../../sessions/session-state-events.js";
 import {
   abortSessionTransitionJournal,
@@ -44,6 +47,7 @@ import {
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import {
   resolveRequestedSessionAgentId as resolveRequestedGlobalAgentId,
@@ -230,6 +234,26 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
         );
         return;
       }
+      if (
+        maxLines === undefined &&
+        (resolveSessionDispatchKind(compactPrimaryKey, entry) === "acp" ||
+          isAcpSessionKey(
+            (
+              await getSessionBindingService().resolveByConversationAsync({
+                channel: INTERNAL_MESSAGE_CHANNEL,
+                accountId: DEFAULT_ACCOUNT_ID,
+                conversationId: compactPrimaryKey,
+              })
+            )?.targetSessionKey,
+          ))
+      ) {
+        respondNotCompacted({
+          ok: false,
+          reason:
+            "this conversation is bound to an ACP harness, which manages its own context; nothing was compacted",
+        });
+        return;
+      }
       const transcriptScope = {
         agentId: target.agentId,
         sessionId,
@@ -330,7 +354,6 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
         },
         run: async () => {
           assertRequestCurrent();
-          // The controller has settled its captured competitors; remote projections still block.
           if (
             !admissionError &&
             !compactionNoopReason &&
@@ -424,7 +447,6 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
               const trimResult = await trimSessionTranscriptForManualCompact(transcriptScope, {
                 maxLines,
                 authority: {
-                  // Router authorization already includes the request's live authority.
                   source:
                     options.sessionMutationAuthorization?.assertCurrent ??
                     requestAuthority.assertCurrent,
@@ -500,7 +522,6 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
               return;
             }
 
-            // The lifecycle owner spans preparation and execution.
             const latestEntry = preparedEntry;
             if (!latestEntry) {
               respond(false, undefined, sessionChangedError());

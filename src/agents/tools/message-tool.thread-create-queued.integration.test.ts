@@ -1,4 +1,3 @@
-// Real message action, receipt capture, queued dedupe, and Discord transport; loopback HTTP only.
 import { createServer } from "node:http";
 import path from "node:path";
 import { text as readText } from "node:stream/consumers";
@@ -140,7 +139,6 @@ it.each(["unchanged", "deleted", "edited", "unadopted"] as const)(
           };
           setRuntimeConfigSnapshot(cfg);
           stubMessageSecrets();
-          // Keep the shipped action adapter; only the Gateway RPC hop is in-process for this test.
           setActivePluginRegistry(
             createTestRegistry([
               {

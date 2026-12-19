@@ -19,7 +19,6 @@ function normalizeManagedInboundMediaRef(value: string): string {
   const candidate = stripDarwinPrivatePrefix(path.resolve(value));
   const inboundDir = path.join(mediaDir, "inbound");
   const relativeToInbound = path.relative(inboundDir, candidate);
-  // Managed inbound media gets a stable URI so prompts do not leak host-specific temp paths.
   if (
     !relativeToInbound ||
     relativeToInbound.startsWith("..") ||
@@ -47,9 +46,6 @@ function formatMediaAttachedLine(fact: MediaFact, index: number, total: number):
   const typeRaw = sanitizeInlineMediaNoteValue(fact.contentType ?? fact.kind);
   const typePart = typeRaw ? ` (${typeRaw})` : "";
   const urlRaw = sanitizeInlineMediaNoteValue(fact.url);
-  // When the channel mirrors the local path into the fact URL (Telegram album
-  // media is the canonical case), rendering ` | ${url}` adds no information
-  // and clutters the prompt with `path | path` duplication.
   const urlPart = urlRaw && urlRaw !== pathValue ? ` | ${urlRaw}` : "";
   const fileName = truncateUtf16Safe(
     sanitizeInlineMediaNoteValue(basenameFromAnyPath(fact.fileName ?? "")),
@@ -59,7 +55,6 @@ function formatMediaAttachedLine(fact: MediaFact, index: number, total: number):
   return `${prefix}${pathValue}${typePart}${urlPart}${fileNamePart}]`;
 }
 
-// WebM is ambiguous, while WMA and ALAC do not have canonical extension mappings.
 const AUDIO_EXTENSIONS_WITHOUT_CANONICAL_MIME = [".webm", ".wma", ".alac"] as const;
 
 function isAudioPath(pathLocal: string | undefined): boolean {
@@ -81,9 +76,6 @@ function collectTranscribedAudioAttachmentIndices(
   ctx: MsgContext,
   attachmentCount: number,
 ): Set<number> {
-  // Only audio transcription should suppress the raw attachment in prompt notes.
-  // Image/video descriptions are lossy derived context, so the original attachment
-  // must stay available to multimodal models and downstream tools.
   const transcribedAudioIndices = new Set<number>();
   for (const output of ctx.MediaUnderstanding ?? []) {
     if (
@@ -112,27 +104,26 @@ function collectTranscribedAudioAttachmentIndices(
 type InboundMediaNoteProjection = {
   text?: string;
   media: MediaFact[];
-  /** Original ctx.media fact positions aligned with `media`, for index-based identity. */
   mediaIndexes: number[];
 };
 
-/** Formats prompt-visible attachment text and retains facts that still need native hydration. */
-export function buildInboundMediaNoteProjection(ctx: MsgContext): InboundMediaNoteProjection {
+export function buildInboundMediaNoteProjection(
+  ctx: MsgContext,
+  omitIndexes?: ReadonlySet<number>,
+): InboundMediaNoteProjection {
   const facts = normalizeMediaFacts(ctx.media);
-  const entries = facts.flatMap((fact, index) => (fact.path || fact.url ? [{ fact, index }] : []));
+  const entries = facts.flatMap((fact, index) =>
+    (fact.path || fact.url) && !omitIndexes?.has(index) ? [{ fact, index }] : [],
+  );
   if (entries.length === 0) {
     return { media: [], mediaIndexes: [] };
   }
 
   const transcribedAudioIndices = collectTranscribedAudioAttachmentIndices(ctx, facts.length);
-  // Transcript alone does not identify an attachment index; only use it as a fallback
-  // when there is a single attachment to avoid stripping unrelated audio files.
   const canStripSingleAttachmentByTranscript =
     Boolean(ctx.Transcript?.trim()) && facts.length === 1;
 
   const visibleEntries = entries.filter((entry) => {
-    // Strip audio attachments when transcription succeeded - the transcript is already
-    // available in the context, so raw audio would only waste tokens.
     const normalizedType = normalizeLowercaseStringOrEmpty(
       entry.fact.contentType ?? entry.fact.kind,
     );

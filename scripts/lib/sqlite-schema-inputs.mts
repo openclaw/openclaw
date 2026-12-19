@@ -17,6 +17,8 @@ import { extractSqliteTableSchema } from "../../src/infra/sqlite-schema-sql.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../src/state/openclaw-agent-db-contract.js";
 import {
   AGENT_PROGRESS_CARD_SCHEMA_SQL,
+  AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS,
+  AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX,
   AGENT_V14_ADDITIVE_SCHEMA_SQL,
   AGENT_V14_BOARD_SCHEMA_SQL,
   AGENT_V14_CORE_SCHEMA_SQL,
@@ -26,8 +28,16 @@ import {
   RETIRED_AGENT_STATE_LEASE_SCHEMA_SQL,
 } from "../../src/state/openclaw-agent-schema-history.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../src/state/openclaw-agent-schema.js";
-import { withLegacyAgentStorageSchema } from "../../src/state/openclaw-agent-storage-schema.js";
+import { withoutAgentColdCleanupMarks } from "../../src/state/openclaw-agent-session-transcript-archive-schema.js";
+import {
+  withLegacyAgentStorageSchema,
+  withoutAgentOptionalReferencesIndex,
+} from "../../src/state/openclaw-agent-storage-schema.js";
 import { DEPLOYED_FTS_ROWS_SCHEMA } from "../../src/state/openclaw-agent-transcript-fts-schema-source.js";
+import {
+  AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
+  AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
+} from "../../src/state/openclaw-schema-versions.js";
 import { withLegacyWorkspaceBootstrapDeferred } from "../../src/state/openclaw-state-db-schema-v40-lazy-additions.js";
 import { withLegacyWorkerProvisionSource } from "../../src/state/openclaw-state-db-schema-v40-worker-provision-source.js";
 import { withLegacyApprovalProfile } from "../../src/state/openclaw-state-db-schema-v41-approval-profile.js";
@@ -45,6 +55,7 @@ import {
   withLegacyContinuationFoldCohortTargets,
   withLegacyContinuationFoldCohorts,
   withLegacySessionInbox,
+  withLegacySubagentMaintenanceProtected,
   withLegacyWorkshopActivity,
 } from "../../src/state/openclaw-state-schema-runtime.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../../src/state/openclaw-state-schema.js";
@@ -53,11 +64,9 @@ export type SqliteSchemaInput = {
   id: string;
   store: string;
   sql: string;
-  /** Build-only setup for computed fragments that require extensions, such as dimensioned vec0 DDL. */
   prepare?: (database: DatabaseSync) => void | Promise<void>;
 };
 
-/** Exact source strings accepted by each owner's expected-schema inspection. */
 export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
   const inputs: SqliteSchemaInput[] = [];
   const add = (id: string, store: SqliteSchemaInput["store"], sql: string) => {
@@ -67,7 +76,11 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
   for (const version of [43, 42, 41, 40, 39, 38, 37, 36, 35, 31, 27, 26]) {
     add(`state-before-v${version}`, "state", getOpenClawStatePredecessorSchema(version - 1));
   }
-  // An already-loaded updater can read replacement catalog assets after a build swap.
+  // Continuation (karmaterminal): upstream's in-place v42 maintenance_protected column lands in
+  // the fork's current v43, so the fork's earlier v43 builds hash the current layout without it.
+  const beforeSubagentMaintenanceProtected =
+    withLegacySubagentMaintenanceProtected(OPENCLAW_STATE_SCHEMA_SQL);
+  add("state-before-subagent-maintenance-protected", "state", beforeSubagentMaintenanceProtected);
   // Continuation (karmaterminal): earlier fork v42 builds shipped without fold-cohort targets or fold-cohort tables.
   const beforeFoldCohortTargets = withLegacyContinuationFoldCohortTargets(
     getOpenClawStatePredecessorSchema(42),
@@ -86,6 +99,26 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
   const beforeBootstrap = withLegacyWorkspaceBootstrapDeferred(beforeProvisionSource);
   add("state-before-bootstrap-deferred", "state", beforeBootstrap);
   add("agent", "agent", OPENCLAW_AGENT_SCHEMA_SQL);
+  add("agent-before-cold-cleanup-marks", "agent", AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS);
+  add(
+    "agent-before-optional-references-index",
+    "agent",
+    AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX,
+  );
+  // Continuation (karmaterminal): the fork's v48 and v49 builds predate both same-version
+  // additions, which arrive at those versions with the fork's current v50.
+  for (const version of [
+    AGENT_TRAJECTORY_ARCHIVE_SCHEMA_VERSION,
+    AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION,
+  ]) {
+    add(
+      `agent-version-${version}-before-cold-cleanup`,
+      "agent",
+      withoutAgentColdCleanupMarks(
+        withoutAgentOptionalReferencesIndex(getOpenClawAgentMigrationSchema(version)),
+      ),
+    );
+  }
   add("daemon-runtime-pins-v1", "daemon", DAEMON_RUNTIME_PIN_SCHEMA_SQL);
   add("client-credentials-v1", "client", CLIENT_CREDENTIAL_SCHEMA_SQL);
 
@@ -168,6 +201,7 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
         }),
       );
       for (const [era, schema] of [
+        ["before-subagent-maintenance-protected", beforeSubagentMaintenanceProtected],
         ["before-continuation-fold-cohort-targets", beforeFoldCohortTargets],
         ["before-continuation-fold-cohorts", beforeFoldCohorts],
         ["before-session-inbox", beforeSessionInbox],
@@ -190,7 +224,6 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
     }
   }
 
-  // These owner subsets are intentionally narrower than their declared feature fragments.
   for (const table of [
     "agent_database_leases",
     "agent_deletion_journal",
@@ -259,7 +292,6 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
   add("state-retired-commitments", "state", RETIRED_COMMITMENTS_SCHEMA_SQL);
   add("state-retired-commitments-shipped", "state", SHIPPED_RETIRED_COMMITMENTS_SCHEMA_SQL);
 
-  // Pre-v8 stores are supported without legacy session tables. Equal targets share one input.
   for (let version = 1; version <= OPENCLAW_AGENT_SCHEMA_VERSION; version += 1) {
     add(`agent-version-${version}`, "agent", getOpenClawAgentMigrationSchema(version));
   }

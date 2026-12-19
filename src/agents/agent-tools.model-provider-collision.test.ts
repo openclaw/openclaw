@@ -21,7 +21,6 @@ beforeEach(() => {
   for (const name of listKnownProviderAuthEnvVarNamesCore()) {
     vi.stubEnv(name, undefined);
   }
-  // Route selection needs a configured managed fallback without forcing a provider.
   vi.stubEnv("BRAVE_API_KEY", "test-managed-search-key");
 });
 afterEach(() => {

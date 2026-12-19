@@ -4,6 +4,7 @@ import {
   estimateRenderedLlmBoundaryTokenPressure,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ImageContent } from "openclaw/plugin-sdk/llm";
+import { projectCodexModelHistory } from "./codex-model-history.js";
 import {
   CodexContextAttachmentError,
   formatCodexContextSenderSuffix,
@@ -95,7 +96,6 @@ function appendHistoryItems(items: JsonValue[], text: string, images?: ImageCont
   }
 }
 
-/** Selected history has one finite allowance and no tail-clipping fallback. */
 export async function buildCodexSelectedHistoryItems(params: {
   messages: AgentMessage[];
   tokenBudget: number | undefined;
@@ -109,9 +109,8 @@ export async function buildCodexSelectedHistoryItems(params: {
   const pending: string[] = [];
   let used = 0;
   let hasMessage = false;
-  for (const message of params.messages) {
+  for (const message of projectCodexModelHistory(params.messages)) {
     const label = `[${message.role}${formatCodexContextSenderSuffix(message)}]\n`;
-    // The shared serializer retains complete parts; this owner rejects aggregate overage.
     const body = renderMessageBody(message, {
       maxTextPartChars: Infinity,
       toolPayloadMode: "preserve",

@@ -19,7 +19,6 @@ it.each(["memory_index_chunks", "chunks"])(
       using db = new DatabaseSync(filename);
       db.exec(`CREATE TABLE ${table} (id TEXT PRIMARY KEY)`);
     }
-    // Bind this live owner before each short-lived status reader admits and closes its catalog.
     expect(readSqliteDatabaseWriteTokenForPath(filename)).toBeDefined();
     using owner = openNodeSqliteDatabase(filename);
     const observed = observeHostDataSql();

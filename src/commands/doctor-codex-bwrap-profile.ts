@@ -3,9 +3,6 @@ import { note } from "../../packages/terminal-core/src/note.js";
 import { spawnProcess } from "../process/spawn-utils.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
 
-// One literal recipe for both entry points. No shell source, cwd, executable search path,
-// or staging template comes from the caller. Keep staged policy off AppArmor's boot path
-// until the kernel accepts the non-replacing load; never remove a racing admin's policy.
 const repairRecipe = String.raw`cd /
 umask 022
 die() { echo "$*" >&2; exit 1; }
@@ -84,7 +81,6 @@ export const ubuntuBwrapRepairCommands = [
   "BWRAP_PROFILE",
 ].join("\n");
 
-/** Called only after explicit interactive consent on an affected Ubuntu 24.04 host. */
 async function installUbuntuBwrapProfile(): Promise<void> {
   const args = ["--", "/usr/bin/env", "-i", ...rootEnv, "/bin/sh", "-eu", "-c", repairRecipe];
   const child = spawnProcess("/usr/bin/sudo", args, {

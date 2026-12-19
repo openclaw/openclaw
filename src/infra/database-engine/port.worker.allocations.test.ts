@@ -44,8 +44,6 @@ afterEach(() => {
 describe("readDatabasePortAllocations for AUTOINCREMENT tables", () => {
   it("treats a zero sqlite_sequence row as an uncalled sequence", async () => {
     const db = openDb();
-    // SQLite writes 0 for an AUTOINCREMENT table that never held a row; a
-    // called value of 0 is outside PostgreSQL's 1.. sequence bounds.
     db.exec("INSERT INTO sqlite_sequence (name, seq) VALUES ('audit_events', 0)");
 
     const allocations = await readDatabasePortAllocations(

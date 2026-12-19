@@ -1,4 +1,3 @@
-// Extension test setup installs extension-specific mocks and cleanup.
 import { afterAll, afterEach, beforeEach, expect, vi } from "vitest";
 import { installSharedTestSetup } from "./setup.shared.js";
 
@@ -10,7 +9,6 @@ const codexContinuationOriginTestPattern =
 const usesCodexAttemptRuntime = (testPath: string) =>
   codexAppServerTestPattern.test(testPath) || codexContinuationOriginTestPattern.test(testPath);
 if (usesCodexAttemptRuntime(expect.getState().testPath?.replaceAll("\\", "/") ?? "")) {
-  // Prepare declarations before collection without binding worker-cpu ahead of file mocks.
   await import("../src/test-utils/prepare-compiled-subprocesses.js");
 }
 
@@ -59,7 +57,6 @@ beforeEach(async (context) => {
   ) {
     return;
   }
-  // Shared initialization calls the core owner; extension fixtures keep their public SDK mocks.
   const [owner, facade] = await Promise.all([
     vi.importActual<typeof import("../src/sessions/session-upstream-links.js")>(
       "../src/sessions/session-upstream-links.js",
@@ -89,7 +86,6 @@ afterAll(async () => {
   const { drainAgentDatabaseResources } = await vi.importActual<
     typeof import("../src/state/openclaw-agent-db-resources.js")
   >("../src/state/openclaw-agent-db-resources.js");
-  // File-owned homes must survive until retained Worker leases have been released.
   await drainAgentDatabaseResources({}, async () => {
     const { drainGlobalSingletonLifecycleState } = await vi.importActual<
       typeof import("../src/shared/global-singleton.js")

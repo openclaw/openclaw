@@ -1,4 +1,3 @@
-/** Tests degraded-owner attribution during runtime SecretRef preparation. */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";

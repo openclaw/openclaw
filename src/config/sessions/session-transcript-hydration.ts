@@ -71,7 +71,6 @@ type PendingHydration = {
   promise: Promise<PreparedSessionTranscriptHydration>;
   signal?: AbortSignal;
 };
-// Only in-flight reads share transport work; completed snapshots belong to the actor replica.
 const pendingHydrations = new WeakMap<SessionHistoryWorkerLane, Map<string, PendingHydration>>();
 
 function ownHydration(prepared: PreparedSessionTranscriptHydration) {
@@ -90,6 +89,7 @@ type SessionTranscriptHydrationReader = {
   readCohort?: (
     selection: NonNullable<SessionEntryCohortRequest["transcript"]>,
     consume: (prepared: PreparedSessionTranscriptHydration) => void,
+    readBeforeWriteSettlement?: boolean,
   ) => Promise<void>;
   readCurrentTurnEntry: (
     request: SessionTranscriptCurrentTurnEntryRequest,
@@ -105,7 +105,6 @@ type SessionTranscriptHydrationReader = {
   >;
 };
 
-/** Capture identity before queueing; a missing file remains the creation owner's responsibility. */
 export function prepareSessionTranscriptHydration(
   source: SessionTranscriptRuntimeTarget & { env?: NodeJS.ProcessEnv },
   limits?: SessionTranscriptContextSelection,
@@ -246,7 +245,6 @@ export function prepareSessionTranscriptHydration(
               () => readInWorker(owner, resolvedScope),
             );
           } finally {
-            // An absent-store reply must not hide a revoked read owner.
             owner.assertCurrent();
           }
         },
@@ -290,8 +288,6 @@ export function prepareSessionTranscriptHydration(
     if (!prepared) {
       return undefined;
     }
-    // The target may name a session-store locator (sessions.json); the resident state names
-    // the physical database the admission was committed to.
     const databasePath =
       hot.target.database.kind === "file" ? hot.target.database.nativeLocation : target.storePath;
     observeSessionTranscriptDatabase(selectedTarget, databasePath);
@@ -430,7 +426,7 @@ export function prepareSessionTranscriptHydration(
     );
   };
   const readCohort: SessionTranscriptHydrationReader["readCohort"] = contextLimits
-    ? (selection, consume) => {
+    ? (selection, consume, readBeforeWriteSettlement) => {
         return withSessionTranscriptReadSource(
           target,
           async ({ scope, resolved, owner, expectedIdentity, assertCurrent: assertSource }) => {
@@ -441,7 +437,6 @@ export function prepareSessionTranscriptHydration(
               env: scope.env,
               expectedIdentity,
             };
-            // Restoration needs the writer too; leave FIFO before handling a cold miss.
             await readRestoredSessionTranscriptInWorker(
               { scope, resolved, owner, assertCurrent: assertSource },
               () =>
@@ -474,11 +469,11 @@ export function prepareSessionTranscriptHydration(
                   assertSource,
                   signal,
                   "history.hydration",
+                  readBeforeWriteSettlement,
                 ),
             );
           },
           signal,
-          // Keep discovery separate from the bounded history worker.
           sessionStoreLane,
         );
       }
@@ -490,6 +485,7 @@ export function prepareSessionTranscriptHydration(
       entryId: input.entryId,
       version: { ...input.version },
       includeEntry: input.includeEntry,
+      allowLaterAppends: input.allowLaterAppends,
     };
     return readInOwner((owner, resolvedScope) =>
       owner.readCurrentTurnEntry({ ...request, target, resolvedScope, admission }, signal),

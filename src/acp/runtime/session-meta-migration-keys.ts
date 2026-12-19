@@ -53,7 +53,6 @@ function parseLegacyAcpSessionKeyCandidates(
 
 type AcpSessionKeyCandidate = { agentId: string; storeSessionKey: string; ownerRecorded: boolean };
 
-/** Doctor and startup admission share the complete set of historical owner interpretations. */
 export function legacyAcpSessionKeyCandidates(
   sessionKey: string,
   agentIds: readonly string[],
@@ -76,7 +75,6 @@ export function legacyAcpSessionKeyCandidates(
   );
 }
 
-/** Legacy file imports inspect every supported prior key before deciding whether metadata is superseded. */
 export function selectAcpMigrationRowForStoreEntry(
   database: EngineConnection,
   sessionKey: string,

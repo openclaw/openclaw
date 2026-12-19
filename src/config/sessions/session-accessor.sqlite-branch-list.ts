@@ -61,7 +61,7 @@ export async function listSessionBranches(
     const writeToken = readSqliteDatabaseWriteTokenForPath(database.path);
     const cached = readCachedSessionBranchSummaries(database.path, sourceKey, writeToken);
     if (writeToken !== undefined && cached?.writeToken === writeToken) {
-      return { status: "ok", branches: cloneSessionBranchSummaries(cached.branches) };
+      return { status: "ok", branches: cached.branches };
     }
     const key = JSON.stringify([database.path, sourceKey, writeToken]);
     const load = async () => {
@@ -93,14 +93,12 @@ export async function listSessionBranches(
         return read();
       }
     };
-    // Independently cancellable callers must not abort another viewer's read or restoration.
     const snapshot = await (params.signal
       ? load()
       : getOrCreatePromise(pendingBranchReads, key, load, { evictOnSettled: true }));
     if (snapshot.status !== "ok") {
       return snapshot;
     }
-    // A concurrent write may finish this snapshot; its receipt invalidates the next lookup.
     cacheSessionBranchSummaries(database.path, sourceKey, writeToken, snapshot);
     return { status: "ok", branches: cloneSessionBranchSummaries(snapshot.branches) };
   } catch {

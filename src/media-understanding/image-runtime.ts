@@ -1,5 +1,3 @@
-// Lazy image-runtime facade that avoids loading model/provider code until image
-// understanding is invoked.
 import { createLazyRuntimeMethodBinder, createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 
 const loadImageRuntime = createLazyRuntimeModule(() => import("./image.js"));

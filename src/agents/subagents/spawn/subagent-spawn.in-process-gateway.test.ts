@@ -7,7 +7,6 @@ import { withinTest } from "../../../../test/helpers/promise.js";
 import { createExecutionIdentityAdmissionToken } from "../../../audit/execution-identity-admission.js";
 import {
   captureRuntimeConfigAsyncReader,
-  clearConfigCache,
   clearRuntimeConfigSnapshot,
   type OpenClawConfig,
 } from "../../../config/config.js";
@@ -128,7 +127,6 @@ function parentAuthority() {
 async function configure(cfg: OpenClawConfig) {
   await writeFile(path.join(stateDir, "openclaw.json"), JSON.stringify(cfg));
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
   await captureRuntimeConfigAsyncReader()();
 }
 
@@ -148,7 +146,6 @@ describe("spawnSubagentDirect in-process Gateway collector launch", () => {
     resetGatewayWorkAdmission();
     await resetSubagentRegistryForTests({ persist: false });
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     vi.mocked(loadAgentRuntimePluginRegistryHandle).mockReturnValue(createTestRegistry([]));
     persistRegistryRows.mockReset();
     await configureMockSubagentRegistryPersistence({ persistRegistryRows });
@@ -174,7 +171,6 @@ describe("spawnSubagentDirect in-process Gateway collector launch", () => {
     vi.mocked(restoreSubagentRunsFromDisk).mockReset();
     subagentSpawnTesting.setDepsForTest();
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
     await cleanupSessionStateForTest({ stateDir });
     envSnapshot.restore();
     if (stateDir) {
@@ -579,7 +575,6 @@ describe("spawnSubagentDirect in-process Gateway collector launch", () => {
       inGateway(
         () =>
           Promise.all([
-            // Arrival order may differ from Promise.all result order.
             firstDispatch.promise.then(() =>
               spawn({
                 task: "queued collector",

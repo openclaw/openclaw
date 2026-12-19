@@ -17,7 +17,6 @@ import {
 } from "./agent-tools.params.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
 import { assertNewMemoryFlushContent } from "./memory-flush-content.js";
-import type { MemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
 import { recordModelFallbackStop } from "./model-fallback-stop.js";
 import { resolveToolPathAgainstWorkspaceRoot } from "./path-policy.js";
 import { resolveSandboxFileMutationQueueKey } from "./sandbox/file-mutation-identity.js";
@@ -27,7 +26,6 @@ import { isToolResultError } from "./tool-result-error.js";
 
 type MemoryFlushToolProjection = MemoryFlushAppendOnlyWriteOptions | MemoryFlushToolRunContext;
 
-/** Validate the memory trigger's persistence arm and expose its plugin identity. */
 export function resolveMemoryFlushToolSetup(options?: OpenClawCodingToolsOptions) {
   const isMemoryFlushRun = options?.trigger === "memory";
   if (isMemoryFlushRun && !options?.memoryFlushWritePath && !options?.memoryFlushTools) {
@@ -40,7 +38,6 @@ export function resolveMemoryFlushToolSetup(options?: OpenClawCodingToolsOptions
   };
 }
 
-/** Warn when policy removes the append-only writer from a file-arm flush. */
 export function warnIfMemoryFlushFileWriterUnavailable(params: {
   tools: readonly AnyAgentTool[];
   relativePath: string | undefined;
@@ -49,23 +46,14 @@ export function warnIfMemoryFlushFileWriterUnavailable(params: {
   if (
     params.relativePath &&
     !params.tools.some((tool) => tool.name === "write") &&
-    // A transport whose allowlist never carries `write`, such as node, is an intended
-    // configuration, not a lost writer, so it stays quiet instead of warning per flush.
     !messageProviderExcludesTool(params.messageProvider, "write")
   ) {
-    // Checked on the final authorized list, not the earlier flush surface: tools.deny,
-    // the model-provider policy and the rest of the pipeline all run after that surface
-    // is built, so a flush can hold `write` there and lose it here.
-    // Otherwise the run completes normally, the model reports the save as done, and the
-    // memory is lost with no record that it was never persisted. The text names no
-    // single config key because any of those filters can be the one that removed it.
     logWarn(
       `memory flush cannot persist ${params.relativePath}: no write tool survived this agent's tool policy, so this run will not save anything.`,
     );
   }
 }
 
-/** A pre-inference skip when the provider has no authorized persistence tool. */
 export class MemoryFlushToolsUnavailableError extends Error {
   constructor(readonly missingToolNames: readonly string[]) {
     const names = missingToolNames.length > 0 ? missingToolNames.join(", ") : "<none declared>";
@@ -75,7 +63,6 @@ export class MemoryFlushToolsUnavailableError extends Error {
   }
 }
 
-// A resolved error result is not persistence evidence, just like a thrown error.
 function wrapPersistenceTool(
   tool: AnyAgentTool,
   recordPersistenceToolSuccess: () => void,
@@ -92,7 +79,6 @@ function wrapPersistenceTool(
   });
 }
 
-/** Project a memory flush onto its file writer or selected provider-owned persistence tools. */
 export function projectMemoryFlushTools(
   tools: AnyAgentTool[],
   projection: MemoryFlushToolProjection | undefined,
@@ -125,7 +111,6 @@ export function projectMemoryFlushTools(
   });
 }
 
-/** Reject a tools-arm flush before inference when policy removed every declared writer. */
 export function assertMemoryFlushPersistenceToolAvailable(
   tools: readonly AnyAgentTool[],
   context: MemoryFlushToolRunContext | undefined,
@@ -133,7 +118,6 @@ export function assertMemoryFlushPersistenceToolAvailable(
   if (!context) {
     return;
   }
-  // A listed writer this turn refuses cannot persist; the flush must fail loudly instead.
   const availableNames = new Set(
     tools
       .filter(
@@ -149,7 +133,6 @@ export function assertMemoryFlushPersistenceToolAvailable(
       context.persistenceToolNames.filter((name) => !isPersistenceToolAvailable(name)),
     );
   }
-  // Missing lookup tools warn without blocking an available persistence tool.
   const missingNames = [
     ...new Set((context.lookupToolNames ?? []).filter((name) => !availableNames.has(name))),
   ];
@@ -163,7 +146,6 @@ export function assertMemoryFlushPersistenceToolAvailable(
 type MemoryFlushAppendOnlyWriteOptions = {
   root: string;
   relativePath: string;
-  memoryWriteProvenance?: MemoryWriteProvenanceObserver;
   containerWorkdir?: string;
   sandbox?: {
     root: string;
@@ -222,7 +204,6 @@ async function appendMemoryFlushContent(params: {
     });
     return;
   }
-  // Share write/edit ordering; the bridge has no cross-process append primitive.
   const queueKey = resolveSandboxFileMutationQueueKey({
     ...sandbox,
     filePath: params.absolutePath,
@@ -246,7 +227,6 @@ async function appendMemoryFlushContent(params: {
   });
 }
 
-/** Restrict a write tool to appending memory-flush content to one path. */
 function wrapToolMemoryFlushAppendOnlyWrite(
   tool: AnyAgentTool,
   options: MemoryFlushAppendOnlyWriteOptions,
@@ -294,32 +274,14 @@ function wrapToolMemoryFlushAppendOnlyWrite(
       });
       signal?.throwIfAborted();
       assertNewMemoryFlushContent(contentBefore, content);
-      const separator =
-        contentBefore.length > 0 && !contentBefore.endsWith("\n") && !content.startsWith("\n")
-          ? "\n"
-          : "";
-      const commit = () =>
-        appendMemoryFlushContent({
-          absolutePath: allowedAbsolutePath,
-          root: options.root,
-          relativePath: options.relativePath,
-          content,
-          sandbox: options.sandbox,
-          signal,
-        });
-      const memoryWriteProvenance = options.memoryWriteProvenance;
-      if (memoryWriteProvenance && (await memoryWriteProvenance.classifies(allowedAbsolutePath))) {
-        await memoryWriteProvenance.write({
-          absolutePath: allowedAbsolutePath,
-          contentBefore,
-          contentAfter: `${contentBefore}${separator}${content}`,
-          commit,
-        });
-      } else {
-        await commit();
-      }
-      // This wrapper inherits the write tool's output schema, so report only
-      // the authoritative `changed`; deriving `created` before append is racy.
+      await appendMemoryFlushContent({
+        absolutePath: allowedAbsolutePath,
+        root: options.root,
+        relativePath: options.relativePath,
+        content,
+        sandbox: options.sandbox,
+        signal,
+      });
       return {
         content: [{ type: "text", text: `Appended content to ${options.relativePath}.` }],
         details: { changed: true },

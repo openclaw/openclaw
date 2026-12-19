@@ -264,7 +264,6 @@ describe("importMemoryWikiOkfBundle", () => {
       const pagePath = page(first.pagePaths, sample.name);
       const raw = await read(pagePath);
       const slot = raw.lastIndexOf(emptyBlock);
-      // Legacy pages may lack a slot; append the note so regressions fail on data loss.
       await fs.writeFile(
         pagePath,
         slot < 0

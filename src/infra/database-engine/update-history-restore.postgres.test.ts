@@ -1,3 +1,4 @@
+// @module-tag postgres-backup
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
@@ -191,8 +192,6 @@ describe.skipIf(!connection)("PostgreSQL update rollback of update history", () 
 
   it("refuses a portable SQLite capture with a mixed-case update history view", async () => {
     await withFixture(async ({ capture, refuse }) => {
-      // Model a non-table history layout while the new fixture is being written. The normal
-      // exporter seals these bytes; neither the verified image nor its manifest is edited.
       const materialize = portWorker.materializeDatabasePort;
       const writer = vi
         .spyOn(portWorker, "materializeDatabasePort")

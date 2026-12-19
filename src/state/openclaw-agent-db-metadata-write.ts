@@ -7,15 +7,10 @@ import type { DB as OpenClawAgentKyselyDatabase } from "./openclaw-agent-db.gene
 import { AGENT_RECIPIENT_AUTHORITY_SCHEMA_VERSION } from "./openclaw-agent-recipient-authority-schema.js";
 import { ensureColumn, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
 
-// The additive admission metadata is deliberately independent of canonical application DDL.
 type OpenClawAgentMetadataDatabase = {
   schema_meta: OpenClawAgentKyselyDatabase["schema_meta"] & { min_reader: number | null };
 };
 
-/**
- * Read-only: whether `persistAgentSchemaMetadata` with the same arguments would leave the
- * primary row unchanged (its upsert writes only when one of these facts differs).
- */
 export function hasCurrentAgentSchemaMetadata(
   db: DatabaseSync,
   agentId: string,
@@ -59,7 +54,6 @@ export function persistAgentSchemaMetadata(
   targetVersion: number,
   minReader = targetVersion,
 ): void {
-  // Creation and migration callers already hold the schema writer transaction.
   const strictFloorVersion =
     targetVersion >= AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION
       ? AGENT_CONTINUATION_LINEAGE_SCHEMA_VERSION
@@ -91,9 +85,6 @@ export function persistAgentSchemaMetadata(
         conflict
           .column("meta_key")
           .doUpdateSet({ ...metadata, updated_at: now })
-          // updated_at records when schema metadata last changed, not when
-          // the database was last opened; unconditional bumps make every
-          // open dirty the row and defeat no-change backup detection.
           .where((eb) =>
             eb.or([
               eb("schema_meta.schema_version", "!=", targetVersion),

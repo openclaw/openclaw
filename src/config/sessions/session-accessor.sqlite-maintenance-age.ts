@@ -31,7 +31,6 @@ export type SessionEntryMaintenanceAgeFact = {
   next: { at: number };
   recheckAt: number;
 };
-/** The scheduling owner can retain its deadline while acknowledged activity stays below capacity. */
 export function canDeferMaintenance(
   fact: SessionEntryMaintenanceAgeFact,
   maintenance: ResolvedSessionMaintenanceConfig,
@@ -97,7 +96,6 @@ export function restartSessionMaintenanceAgeScan(
       ({ entry }) => entry.archivedAt === undefined && entry.updatedAt <= after.updatedAt,
     )
   ) {
-    // A late historical write can sort behind the cursor. Keep the initial age policy.
     return { at: continuation.at, modelRunPrune: continuation.modelRunPrune };
   }
   return undefined;
@@ -172,7 +170,6 @@ type Activity = Parameters<typeof getSessionMaintenanceActivityAt>[0];
 
 export const SESSION_ENTRY_MAINTENANCE_INTERVAL_MS = 30 * 60 * 1_000;
 
-// Ordinary updates retain this age lower bound across entry-cache revision churn.
 const ageFacts = new WeakMap<EngineConnection, SessionEntryMaintenanceAgeCapture>();
 
 export function stageSessionEntryMaintenanceAgeFact(
@@ -221,7 +218,6 @@ function isDashboardKey(key: string): boolean {
   return parseAgentSessionKey(key)?.rest.startsWith("dashboard:") === true;
 }
 
-/** Tracked writes can only bring the conservative age boundary forward. */
 export function advanceSessionEntryMaintenanceAgeFact(
   db: EngineConnection,
   update: SessionEntryMaintenanceAgeChange,
@@ -247,12 +243,9 @@ export function applySessionEntryMaintenanceAgeChange(
   update: SessionEntryMaintenanceAgeChange,
 ): void {
   const fact = updateSessionEntryMaintenanceAgeFact(ageFacts.get(db)?.fact, update);
-  // Reader handles can receive a coalesced change already applied by their writer.
-  // Only the scheduling replica counts deltas; a database pass takes a fresh count.
   stageSessionEntryMaintenanceAgeFact(db, fact && { ...fact, entryCount: undefined });
 }
 
-/** The scheduling replica consumes the same acknowledged entry changes as the worker. */
 export function updateSessionEntryMaintenanceAgeFact(
   fact: SessionEntryMaintenanceAgeFact | undefined,
   update: SessionEntryMaintenanceAgeChange,
@@ -276,7 +269,6 @@ export function updateSessionEntryMaintenanceAgeFact(
       previousEntry.sessionId !== entry.sessionId ||
       previousEntry.parentSessionKey !== entry.parentSessionKey)
   ) {
-    // Exact replacement/lifecycle writers also own backdates and archive restores.
     return undefined;
   }
   const protectionReleased =
@@ -291,7 +283,6 @@ export function updateSessionEntryMaintenanceAgeFact(
       entry.preserved ??
       shouldPreserveMaintenanceEntry({ key: update.sessionKey, entry, preserveRecentMs: null })
     );
-  // Newly eligible historical entries must retain already-due transitions too.
   const at = nextEntryAgeAt(
     update.sessionKey,
     entry,
@@ -359,8 +350,6 @@ function activityUpdatedAtBefore(
   nextAt: number,
   age: number | null | undefined,
 ): number | undefined {
-  // Activity includes updatedAt. Keep the full read when subtraction cannot preserve
-  // exact millisecond boundaries, including disabled ages and overflowing deadlines.
   if (age == null || age <= 0 || !Number.isSafeInteger(age) || !Number.isSafeInteger(nextAt)) {
     return undefined;
   }
@@ -382,7 +371,6 @@ function readActivityAt(row: {
   });
 }
 
-/** The caller's transaction keeps these indexed probes in one snapshot. */
 export function recordSessionEntryMaintenanceAgeFact(
   database: Pick<OpenClawAgentDatabase, "db">,
   maintenance: ResolvedSessionMaintenanceConfig,
@@ -407,8 +395,6 @@ export function recordSessionEntryMaintenanceAgeFact(
   }
   const dashboardAge = maintenance.archiveDashboardAfterMs;
   if (dashboardAge != null && dashboardAge > 0) {
-    // Certified keys support indexed namespaces; pending aliases retain the canonical decoder.
-    // Older maintenance readers have no pending projection and keep their full row path.
     const dashboardMaximum = activityUpdatedAtBefore(next.at, dashboardAge);
     const dashboardRows = hasCanonicalSessionValidationProjection(database)
       ? dashboardMaximum === undefined
@@ -435,7 +421,6 @@ export function recordSessionEntryMaintenanceAgeFact(
         ? queries.activity(undefined)
         : queries.activityBefore(recentMaximum);
     for (const row of recentRows) {
-      // Activity includes updatedAt, so later indexed rows cannot improve this finite bound.
       if (row.updated_at + recentAge + 1 >= next.at) {
         break;
       }
@@ -448,7 +433,6 @@ export function recordSessionEntryMaintenanceAgeFact(
   return fact;
 }
 
-/** The kick uses the same periodic deadline as inline maintenance callers. */
 export function readSessionEntryMaintenanceNextAgeAt(
   database: Pick<OpenClawAgentDatabase, "db">,
   maintenance: ResolvedSessionMaintenanceConfig,

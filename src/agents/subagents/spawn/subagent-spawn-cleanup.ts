@@ -23,7 +23,6 @@ type AcceptedRunAbortParams = {
 };
 type AcceptedRunTerminationResult = { status: "settled" } | { status: "failed"; error: unknown };
 
-/** Keep the committed incarnation pair together; never rediscover it from a reused key. */
 export function captureSubagentSessionCleanupIdentity(entry?: SessionEntry) {
   return {
     expectedSessionId: entry?.sessionId,
@@ -31,7 +30,6 @@ export function captureSubagentSessionCleanupIdentity(entry?: SessionEntry) {
   };
 }
 
-/** Binds rollback to the session this spawn created, independently of its operator's lifetime. */
 export function bindSubagentSpawnCleanup(params: {
   childSessionKey: string;
   target: SessionTarget;
@@ -150,7 +148,6 @@ export function bindSubagentSpawnCleanup(params: {
             }
             return { status: "settled" };
           } catch (error) {
-            // Keep uncertain children discoverable; their Gateway still owns execution and shutdown.
             return { status: "failed", error };
           }
         }
@@ -314,7 +311,6 @@ export async function terminateAcceptedCollectorRun(params: {
     if (params.sessionCleanup === "preserve") {
       throw error;
     }
-    // Exact-session deletion can still stop a provisional child after an RPC failure.
   }
   if (!hasFrozenSessionIdentity(params)) {
     throw new Error("Gateway did not confirm accepted child termination");

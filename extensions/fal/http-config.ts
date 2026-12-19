@@ -33,7 +33,6 @@ export async function resolveFalHttpRequestConfig(params: {
     request: sanitizeConfiguredModelProviderRequest(
       params.req.cfg?.models?.providers?.fal?.request,
     ),
-    // Configured relay URLs retain the same strict SSRF policy as public fal endpoints.
     allowPrivateNetwork: false,
     defaultHeaders: {
       Authorization: `Key ${auth.apiKey}`,

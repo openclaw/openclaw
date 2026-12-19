@@ -185,8 +185,6 @@ function isCanonicalIMessageDirectHandle(raw: string, normalized: string): boole
   if (!trimmed || !normalized) {
     return false;
   }
-  // Inbound DMs key sessions by normalized phone number or email. Names and
-  // other bridge aliases can deliver, but cannot prove the reply identity.
   if (normalized.startsWith("+")) {
     return isIMessagePhoneLikeHandle(trimmed);
   }
@@ -446,7 +444,6 @@ export const imessagePlugin: ChannelPlugin<ResolvedIMessageAccount, IMessageProb
         }
         const existingReplyToId = normalizeOptionalString(replyToId);
         const explicitCurrentReply = replyToIsExplicit === true && replyToCurrent === true;
-        // Queued replies carry the originating message separately from explicit reply targets.
         const implicitReplyToId =
           replyToCurrent === false ||
           (replyDelivery?.replyToMode === "off" && !explicitCurrentReply)
@@ -470,7 +467,6 @@ export const imessagePlugin: ChannelPlugin<ResolvedIMessageAccount, IMessageProb
         chunker: chunkMarkdownText,
         chunkerMode: "markdown",
         textChunkLimit: 4000,
-        // Native formatting consumes Markdown ranges, so preserve bold and strike semantics.
         sanitizeText: ({ text }) =>
           sanitizeForPlainText(sanitizeIMessageFinalOutboundText(sanitizeOutboundText(text)).text, {
             style: "markdown",

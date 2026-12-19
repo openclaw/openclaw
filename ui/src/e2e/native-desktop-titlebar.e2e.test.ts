@@ -135,12 +135,10 @@ async function keepsWindowControlsClear(page: Page, platform: "linux" | "windows
   const toolbar = page.locator(".macos-titlebar-controls");
   await toolbar.waitFor();
   const assertChromeClear = async () => {
-    // Closing native popovers retain light-DOM buttons outside the toolbar's hit targets.
     const controls = page.locator(
       ":is(.chat-pane__header, [data-region-header='side'], .sidebar-rail, .sidebar-session-toolbar, .settings-sidebar__header, .content-header, .new-session-page__incognito-rail) button:visible:not([role='menu'] button):not([popover] button)",
     );
     expect(await controls.count()).toBeGreaterThan(0);
-    // Wait for sidebar transitions before testing hit targets.
     await expect
       .poll(() =>
         controls.evaluateAll((buttons, viewportWidth) => {
@@ -166,9 +164,6 @@ async function keepsWindowControlsClear(page: Page, platform: "linux" | "windows
       .toEqual([]);
     for (const control of await controls.all()) {
       if (await control.isEnabled()) {
-        // Resting on a closed rail item opens its floating section peek, which stays open while
-        // the pointer is inside the sidebar. Start each trial click outside it so a slow click
-        // on a rail item cannot leave that peek covering the next header control.
         await page.mouse.move(width - 1, 899);
         await control.click({ trial: true });
       }
@@ -187,7 +182,6 @@ async function keepsWindowControlsClear(page: Page, platform: "linux" | "windows
     .getByText("Titlebar selection regression.", { exact: true });
   await transcript.waitFor();
   const beforeTextPress = await actions();
-  // Scrolled transcript hits can have titlebar coordinates: exercise real bubbling.
   expect(
     await transcript.evaluate((element) =>
       element.dispatchEvent(
@@ -239,7 +233,6 @@ async function keepsWindowControlsClear(page: Page, platform: "linux" | "windows
   await assertChromeClear();
   await openChatSidePanelType(page, "Side chat");
   await assertChromeClear();
-  // Narrow panes intentionally omit the dock selector.
   if (width > 900) {
     for (const dock of ["left", "bottom", "right"] as const) {
       await dockChatSidePanel(page, dock);
@@ -248,7 +241,6 @@ async function keepsWindowControlsClear(page: Page, platform: "linux" | "windows
   }
   await focusChatSidePanel(page);
   await assertChromeClear();
-  // New session lives in the Sessions panel header; open the panel when it is closed.
   const create = page.locator(".sidebar-session-toolbar .sidebar-new-session");
   if (!(await create.isVisible())) {
     await page.locator('[data-navigation-view="sessions"]').click();
@@ -294,11 +286,8 @@ async function keepsWindowControlsClear(page: Page, platform: "linux" | "windows
   await namedButton(caption, "Minimize window").click({ trial: true });
 }
 
-// Linux and Windows publish the same caption width, so one platform covers both.
 async function keepsHomeActionsClearOfCaption(page: Page) {
   await installWindowChrome(page, "linux");
-  // Home opens the side dock from a conversation, and stays disabled until the
-  // Gateway advertises chat history.
   const sessionKey = "agent:main:work";
   await installMockGateway(page, {
     sessionKey,
@@ -331,7 +320,6 @@ async function keepsHomeActionsClearOfCaption(page: Page) {
       box.y >= captionBox.y + captionBox.height || box.x + box.width <= captionBox.x,
       label,
     ).toBe(true);
-    // A trial click fails when a caption button receives the pointer instead.
     await action.click({ trial: true });
   }
 }
@@ -357,7 +345,6 @@ async function alignsNativeHeaders(
     : row.getByRole("button", { name: "Collapse sidebar" });
   await collapse.waitFor();
   expect(await collapse.getAttribute("aria-expanded")).toBe("true");
-  // The header's only link is New session, beside Filter & sort and Collapse.
   expect(await row.locator("a").count()).toBe(1);
   expect(await row.getByRole("link", { name: "New session", exact: true }).count()).toBe(1);
   const geometry = await row.evaluate((element) => {
@@ -387,7 +374,6 @@ async function alignsNativeHeaders(
     expect(bar!.x).toBe(content!.x + 12);
     expect(title!.x).toBeGreaterThanOrEqual(bar!.x + bar!.width + 8);
   }
-  // Measure the Users panel on Activity before Sessions returns to the chat.
   await page.locator('[data-navigation-view="online"]').click();
   await waitForControlUiRoute(page, { routeId: "activity" });
   const header = page.locator(".sidebar-panel-header");
@@ -417,7 +403,6 @@ async function alignsNativeHeaders(
     expect(panelGeometry.collapseCenter).toBeCloseTo(panelGeometry.center, 1);
     expect(panelGeometry.collapseRight).toBe(panelGeometry.right - 8);
   }
-  // Empty header space must stay non-interactive so it can drag the window.
   const dragGap = await header.evaluate((element) => {
     const bounds = element.getBoundingClientRect();
     const controls = [...element.querySelectorAll("button")]
@@ -443,7 +428,6 @@ async function alignsNativeHeaders(
     expect(panelGeometry.x).toBe(macos ? 92 : 68);
   }
   await toggle.click();
-  // Native shells reopen with their own control; on the web Sessions reopens the panel.
   if (native) {
     await page
       .locator(

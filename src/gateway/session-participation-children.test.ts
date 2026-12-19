@@ -479,7 +479,12 @@ it.each(["read", "suggest"] as const)(
       context.getRuntimeConfig = () => f.cfg;
       context.resolveGatewayContext = () => context;
       context.cron = { ...context.cron, getJob: () => job };
-      const target = await captureCronJobTurnTarget({ job, ...f.source, context });
+      const target = await captureCronJobTurnTarget({
+        job,
+        ...f.source,
+        context,
+        purpose: "notice",
+      });
       await expect(prepareSessionEventTargetForHost(target)).rejects.toThrow();
     });
   },

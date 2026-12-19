@@ -30,7 +30,7 @@ import { withSessionDeliveryQueue } from "./session-delivery-queue.test-helpers.
 type Delivery = Parameters<typeof enqueue>[0];
 function agentTurn(
   messageId: string,
-  overrides: Partial<Extract<Delivery, { kind: "agentTurn" }>> = {},
+  overrides: Partial<Extract<Delivery, { kind: "agentTurn" }>>,
 ): Extract<Delivery, { kind: "agentTurn" }> {
   return {
     kind: "agentTurn",
@@ -40,7 +40,7 @@ function agentTurn(
     ...overrides,
   };
 }
-function systemEvent(idempotencyKey: string, permanent = false): Delivery {
+function systemEvent(idempotencyKey: string, permanent: boolean): Delivery {
   return {
     kind: "systemEvent",
     sessionKey: "agent:main:main",
@@ -530,7 +530,6 @@ describe("session-delivery queue storage", () => {
   });
 
   it("preserves prepared media through delivery retries", async () => {
-    // Keep the one-time SQLite capability check outside the queue observation window.
     requireNodeSqlite();
     const sqlCalls = observeMainThreadSql();
     try {

@@ -62,7 +62,6 @@ const liveDispatch = (params: Parameters<typeof dispatch>[0]) =>
   resolveSkillDispatchTools({ ...dispatchDefaults, ...params });
 
 beforeEach(() => {
-  // Exercise auth-source preparation even on hosts with configured search providers.
   for (const name of listKnownProviderAuthEnvVarNamesCore({ config: {} })) {
     vi.stubEnv(name, undefined);
   }
@@ -86,7 +85,6 @@ it.each([
     };
     setRuntimeConfigSnapshot(cfg);
     const tools = await liveDispatch({ message, cfg });
-    // ask_user stays listed for the session; the inbound surface decides whether it can ask.
     const askUser = tools.find((tool) => tool.name === "ask_user");
     expect(askUser !== undefined).toBe(!deny);
     expect(askUser !== undefined && isAgentToolExecutionAvailable(askUser)).toBe(available);

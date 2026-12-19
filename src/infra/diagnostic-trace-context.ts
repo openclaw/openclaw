@@ -15,13 +15,9 @@ const DIAGNOSTIC_TRACEPARENT_RE = new RegExp(DIAGNOSTIC_TRACEPARENT_PATTERN);
 const DIAGNOSTIC_TRACE_SCOPE_STATE_KEY = Symbol.for("openclaw.diagnosticTraceScope.state.v1");
 
 export type DiagnosticTraceContext = {
-  /** W3C trace id, 32 lowercase hex chars. */
   readonly traceId: string;
-  /** Current span id, 16 lowercase hex chars. */
   readonly spanId?: string;
-  /** Parent span id, 16 lowercase hex chars. */
   readonly parentSpanId?: string;
-  /** W3C trace flags, 2 lowercase hex chars. Defaults to sampled. */
   readonly traceFlags?: string;
   /** Marks a current span id parsed from a remote W3C traceparent. */
   readonly spanIdSource?: "remote";
@@ -47,22 +43,18 @@ function randomNonZeroHex(bytes: number, initial = randomBytes(bytes).toString("
 
 const traceContext = new AsyncContext<DiagnosticTraceContext>(DIAGNOSTIC_TRACE_SCOPE_STATE_KEY);
 
-/** Returns whether a value is a non-zero W3C trace id. */
 export function isValidDiagnosticTraceId(value: unknown): value is string {
   return typeof value === "string" && TRACE_ID_RE.test(value) && isNonZeroHex(value);
 }
 
-/** Returns whether a value is a non-zero W3C span id. */
 export function isValidDiagnosticSpanId(value: unknown): value is string {
   return typeof value === "string" && SPAN_ID_RE.test(value) && isNonZeroHex(value);
 }
 
-/** Returns whether a value is a valid W3C trace-flags byte. */
 export function isValidDiagnosticTraceFlags(value: unknown): value is string {
   return typeof value === "string" && TRACE_FLAGS_RE.test(value);
 }
 
-/** Validates external trace fields without generating ids or changing their case. */
 export function normalizeDiagnosticTraceContext(
   value: unknown,
 ): DiagnosticTraceContext | undefined {
@@ -102,7 +94,6 @@ function normalizeTraceField(
   return isValid(normalized) ? normalized : undefined;
 }
 
-/** Parses a W3C `traceparent` header into a normalized diagnostic trace context. */
 export function parseDiagnosticTraceparent(
   traceparent: string | undefined,
 ): DiagnosticTraceContext | undefined {
@@ -144,7 +135,6 @@ export function normalizeDiagnosticTraceparent(
   return parseDiagnosticTraceparent(normalized) ? normalized : undefined;
 }
 
-/** Formats a diagnostic trace context as a W3C `traceparent` header. */
 export function formatDiagnosticTraceparent(
   context: DiagnosticTraceContext | undefined,
 ): string | undefined {
@@ -161,7 +151,6 @@ export function formatDiagnosticTraceparent(
   return `${TRACEPARENT_VERSION}-${traceId}-${spanId}-${traceFlags}`;
 }
 
-/** Creates a normalized trace context from explicit fields, traceparent, or generated ids. */
 export function createDiagnosticTraceContext(
   input: DiagnosticTraceContextInput = {},
 ): DiagnosticTraceContext {
@@ -169,7 +158,6 @@ export function createDiagnosticTraceContext(
   const explicitSpanId = normalizeTraceField(input.spanId, isValidDiagnosticSpanId);
   let traceId = normalizeTraceField(input.traceId, isValidDiagnosticTraceId) ?? parsed?.traceId;
   let spanId = explicitSpanId ?? parsed?.spanId;
-  // A fresh root draws both independent IDs at once. Each must still reject its own all-zero value.
   const bytes = !traceId && !spanId ? randomBytes(24) : undefined;
   traceId ??= randomNonZeroHex(16, bytes?.toString("hex", 0, 16));
   spanId ??= randomNonZeroHex(8, bytes?.toString("hex", 16));
@@ -192,7 +180,6 @@ export function createDiagnosticTraceContext(
   };
 }
 
-/** Creates a child context that preserves the parent trace id and records the parent span id. */
 export function createChildDiagnosticTraceContext(
   parent: DiagnosticTraceContext,
   input: Omit<DiagnosticTraceContextInput, "traceId" | "traceparent"> = {},
@@ -209,7 +196,6 @@ export function createChildDiagnosticTraceContext(
   });
 }
 
-/** Creates a child of the active trace scope, or a new root context when no scope is active. */
 export function createDiagnosticTraceContextFromActiveScope(
   input: Omit<DiagnosticTraceContextInput, "traceId" | "traceparent"> = {},
 ): DiagnosticTraceContext {
@@ -220,7 +206,6 @@ export function createDiagnosticTraceContextFromActiveScope(
   return createChildDiagnosticTraceContext(active, input);
 }
 
-/** Returns an immutable defensive copy of a trace context. */
 export function freezeDiagnosticTraceContext(
   context: DiagnosticTraceContext,
 ): DiagnosticTraceContext {
@@ -234,7 +219,6 @@ export function freezeDiagnosticTraceContext(
   });
 }
 
-/** Returns the trace context bound to the current async scope. */
 export function getActiveDiagnosticTraceContext(): DiagnosticTraceContext | undefined {
   return traceContext.getStore();
 }
@@ -249,7 +233,6 @@ export function formatActiveDiagnosticTraceparent(): string | undefined {
   return formatDiagnosticTraceparent(getActiveDiagnosticTraceContext());
 }
 
-/** Runs a callback with a frozen trace context, or explicitly without a trace. */
 export function runWithDiagnosticTraceContext<T>(
   trace: DiagnosticTraceContext | undefined,
   callback: () => T,

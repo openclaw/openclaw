@@ -10,6 +10,7 @@ This directory, `src/infra/update-*` and `src/infra/package-update-*` bridge v20
 
 ## Rules
 
+- Follow the [source-comment rule](../../../AGENTS.md#design) in the bridge. Preserve capability strings, flag names and exports consumed by shipped updaters.
 - No features. Name the affected route. Preserve shipped contracts. Fix shared behavior in `src/update/` in the same PR.
 - Only a stable backport reaches steps before new code starts. Name that stable line in the PR. Main alone affects only the routes above.
 - Migrate remaining routes first. Delete the bridge only once the oldest supported source uses `src/update/`.

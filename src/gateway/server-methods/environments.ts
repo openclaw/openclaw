@@ -18,6 +18,7 @@ import {
   validateEnvironmentsAdoptSuggestedProfileParams,
   type SuggestedWorkerProfileSummary,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import { readConfigFileSnapshotForWrite, resolveConfigSnapshotHash } from "../../config/io.js";
 import { resolveSuggestedWorkerProfile } from "../../plugins/worker-profile-suggestions.js";
 import { NODE_DESKTOP_STREAM_COMMAND } from "../../shared/node-desktop-stream.js";
@@ -115,7 +116,6 @@ const adoptSuggestedWorkerProfile = defineValidatedGatewayHandler(
       const { configHandlers } = await import("./config.js");
       authority.assertCurrent();
       let saved = false;
-      // The config owner commits with its snapshot CAS; restart-required writes may stay inactive.
       await configHandlers["config.patch"]!({
         ...options,
         req: { ...options.req, method: "config.patch" },
@@ -286,8 +286,6 @@ function summarizeNodeEnvironment(
   requiredCommands: readonly string[],
   liveNode: NodeSession | undefined,
 ): EnvironmentSummary {
-  // Expose both declared capabilities and command names so older node
-  // runtimes still advertise useful execution surfaces in one stable list.
   const capabilities = uniqueSortedStrings(node.caps, node.commands);
   const platform = node.platform?.trim();
   const allowlist =
@@ -356,10 +354,8 @@ export async function listGatewayEnvironments(
   const placement = runtimeId ? resolveWorkerPlacementCapabilities(runtimeId) : undefined;
   const { nodes, connectedNodes } = await readKnownNodeCatalog(
     context.nodeRegistry,
-    placement?.executionMode === "worker-turn" ? "worker-environments" : "environments",
+    runtimeId?.trim() === OPENCLAW_AGENT_RUNTIME_ID ? "worker-environments" : "environments",
   );
-  // Orphaned or failed rows that retain a node binding still own its pairing role.
-  // Only destroyed proves enrollment retirement; teardown-failed rows clear nodeDeviceId.
   const managedCloudNodeIds = new Set(
     inventory.workers.flatMap((environment) =>
       environment.providerId !== "device" &&
@@ -386,7 +382,6 @@ export async function listGatewayEnvironments(
   return [
     gateway,
     ...nodes
-      // Unknown worker ownership cannot advertise a node as a fresh placement target.
       .filter((node) => !inventory.unreadable.length && !managedCloudNodeIds.has(node.nodeId))
       .map((node) =>
         summarizeNodeEnvironment(
@@ -644,13 +639,9 @@ export const environmentsHandlers: GatewayRequestHandlers = {
             assertCurrent,
           )
         : await service.destroyUnattached(params.environmentId, assertCurrent);
-      // Destruction is authoritative. Project the dead worker into its owning
-      // placement before returning, or immediate session deletion stays fenced.
       try {
         await placementService?.reconcileActive?.(params.environmentId);
       } catch (error) {
-        // The provider mutation has committed. Keep its success authoritative;
-        // the periodic recovery sweep will retry this projection.
         context.logGateway.warn(
           `worker placement reconciliation after destroy failed: ${formatForLog(error)}`,
         );

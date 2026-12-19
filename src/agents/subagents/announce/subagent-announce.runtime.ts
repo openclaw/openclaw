@@ -2,6 +2,11 @@ import { readSessionEntryReadOnlyInWorker } from "../../../config/sessions/sessi
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import type { callGateway as GatewayCaller } from "../../../gateway/call.js";
 import { bindGatewayLifecycleRequest } from "../../../gateway/server-lifecycle-runtime-context.js";
+import {
+  readSessionMessagesWithSourceAsync,
+  type SessionTranscriptReadScope,
+} from "../../../gateway/session-transcript-readers.js";
+import { iterateSessionTranscriptSourcePages } from "../../../gateway/session-transcript-source-pages.js";
 import { normalizeDiagnosticTraceparent } from "../../../infra/diagnostic-trace-context.js";
 import { isIncognitoSessionKey } from "../../../routing/session-key.js";
 import { resolveSubagentChildAgentId } from "../registry/subagent-child-owner-match.js";
@@ -92,3 +97,7 @@ export async function readSubagentSessionEntry(
 export const callSubagentLifecycleGateway: typeof GatewayCaller = (request) =>
   bindGatewayLifecycleRequest()(request);
 export { readSessionMessagesAsync } from "../../../gateway/session-transcript-readers.js";
+
+export function readCollectorTranscriptPages(scope: SessionTranscriptReadScope) {
+  return iterateSessionTranscriptSourcePages(readSessionMessagesWithSourceAsync, scope);
+}

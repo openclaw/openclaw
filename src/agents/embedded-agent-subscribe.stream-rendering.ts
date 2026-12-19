@@ -173,8 +173,6 @@ export function createStreamRendering({
     let lastIndex = 0;
     let lastCodeIndex = 0;
     let reasoningDepth = stateLocal.reasoningDepth;
-    // Hidden reasoning has its own code state: malformed hidden fences must not
-    // mark later visible text as code, but literal close tags there stay hidden.
     let hiddenInlineState: InlineCodeState = stateLocal.reasoningInlineCode
       ? { ...stateLocal.reasoningInlineCode }
       : createInlineCodeState();
@@ -221,8 +219,6 @@ export function createStreamRendering({
       if ((reasoningDepth === 0 && codeSpans.isInside(idx)) || isInsideHiddenCode) {
         continue;
       }
-      // Code ownership comes first: quotes inside literal tags must not consume
-      // later real tags when the canonical parser scans their attributes.
       const parsed = parseReasoningTagAt(scanText, idx, true);
       if (parsed.kind !== "tag") {
         continue;
@@ -253,7 +249,6 @@ export function createStreamRendering({
         }
         processed += scanText.slice(lastIndex, idx);
       }
-      // Like the canonical reducer, only the outer close releases hidden text.
       reasoningDepth += isClose ? -1 : 1;
       if (reasoningDepth === 1 && !isClose) {
         hiddenInlineState = createInlineCodeState();
@@ -274,7 +269,6 @@ export function createStreamRendering({
     stateLocal.reasoningPendingFenceFragment =
       reasoningDepth > 0 ? hiddenPendingFenceFragment : undefined;
 
-    // Even without enforcement, strip provider-emitted tags from visible text.
     const finalCodeSpans =
       processed === scanText
         ? codeSpans
@@ -315,7 +309,6 @@ export function createStreamRendering({
     }
     stateLocal.final = inFinal;
 
-    // Untagged narration must stay hidden until the first final tag.
     if (!everInFinal) {
       stateLocal.inlineCode = createInlineCodeState();
       stateLocal.fence = finalCodeSpans.fenceState;
@@ -324,7 +317,6 @@ export function createStreamRendering({
       return "";
     }
 
-    // Nested final tags still need stripping.
     const finalResultInlineStateStart = stateLocal.finalInlineCode ?? createInlineCodeState();
     const finalResultFenceStateStart = stateLocal.finalFence;
     const resultCodeSpans = buildCodeSpanIndex(
@@ -383,7 +375,6 @@ export function createStreamRendering({
     const blockReplySuffix = lastDeliveredBlockReplyText
       ? blockReplyText.slice(lastDeliveredBlockReplyText.length)
       : "";
-    // A deferred prefix was never delivered and may be superseded at terminal release.
     const prefixReplayCandidate = Boolean(
       !state.deferBlockReplyDelivery &&
       state.blockReplyBreak === "text_end" &&
@@ -402,8 +393,6 @@ export function createStreamRendering({
     }
 
     const normalizedChunk = normalizeTextForComparison(chunk);
-    // Only check committed (successful) messaging tool texts - checking pending texts
-    // is risky because if the tool fails after suppression, the user gets no response
     const repeatedTexts = prefixReplayCandidate
       ? [chunk.trim(), blockReplySuffix.trim()]
       : [chunk.trim()];
@@ -411,7 +400,6 @@ export function createStreamRendering({
       state.currentSourceMessagingToolSentTexts.some(
         (sent) => sent.text && repeatedTexts.includes(sent.text.trim()),
       ) ||
-      // Legacy subscriptions without a source route can only compare their visible aggregate.
       (!params.currentChannelId &&
         !params.currentMessagingTarget &&
         visibleMessagingToolEvidence(
@@ -481,8 +469,6 @@ export function createStreamRendering({
       markBlockReplyTextHandled();
       return;
     }
-    // Prepared chunks already removed real directives with full source context;
-    // a chunk boundary can separate a remaining literal from its code opener.
     // The chunker buffers RAW streamed text, so a turn cut off mid-marker
     // ("Done.\nCONTINUE_WOR") reaches a reply with the partial control token
     // still attached when message_end flushes the buffer. Every other display
@@ -608,8 +594,6 @@ export function createStreamRendering({
       options?.final ||
       state.pendingAssistantReplyDirectives?.audioAsVoice === true
     ) {
-      // Only the final chunk can select attachments or consume fallback tool
-      // media. Intermediate chunks remain text-only until that selection exists.
       emitBlockChunk(pendingChunk?.text ?? "", {
         ...options,
         final: options?.final === true,
@@ -642,11 +626,9 @@ export function createStreamRendering({
     if (!trimmed || trimmed === state.lastStreamedReasoning) {
       return;
     }
-    // Transcript persistence completes this same occurrence receipt after message_end.
     const source = readAgentAssistantSource(state.lastAssistant);
     const itemId = source ? (source.itemId ??= randomUUID()) : undefined;
     flushAssistantStream();
-    // Partial callbacks can advance reasoning while the assistant scope flushes.
     const prior = state.lastStreamedReasoning ?? "";
     const delta =
       previousProjectedText === prior && projected.delta !== null
@@ -656,7 +638,6 @@ export function createStreamRendering({
           : trimmed;
     state.lastStreamedReasoning = trimmed;
 
-    // Archive thinking regardless of /reasoning; that setting gates the rendering hook.
     emitAgentEventWithAssistantSourceIfCurrent(
       {
         runId: params.runId,
@@ -666,8 +647,6 @@ export function createStreamRendering({
       source,
     );
 
-    // A completed source reply suppresses later reasoning from channel rendering,
-    // including reasoning attached to tool calls. The archive above still receives it.
     if (
       state.streamReasoning &&
       !shouldSuppressSourceReplyOutput({ params, state }) &&

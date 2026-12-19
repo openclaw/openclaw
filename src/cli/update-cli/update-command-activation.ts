@@ -21,8 +21,6 @@ export function assertWindowsPackageActivationBudget(
   remainingMs: number | undefined,
   retainedRuntimeDurationMs: number | undefined,
 ): void {
-  // Budget for a local package-tree pass at this host's observed speed, plus the service
-  // stop/replacement windows. This is an admission floor, not a new Doctor deadline.
   const minimumMs =
     (retainedRuntimeDurationMs ?? 0) +
     GATEWAY_SERVICE_STOP_TIMEOUT_MS +

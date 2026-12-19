@@ -200,7 +200,6 @@ it.for(["next-heartbeat", "now"] as const)(
           await replacement.start();
           expect(history(job.id)).toEqual(interrupted);
 
-          // A later real turn cannot consume or replay the cancelled occurrence.
           afterRestart = await enqueueForeground("Synthetic work after restart", signal);
           await expect(withinTest(afterRestart.settled, signal)).resolves.toMatchObject({
             status: "completed",

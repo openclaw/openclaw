@@ -1,4 +1,3 @@
-// Synthetic TTS persistence over real Gateway WebSocket RPCs; approved benchmark hosts only.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { registerHooks, syncBuiltinESMExports } from "node:module";
@@ -13,7 +12,11 @@ import {
   readGatewayGcTrace,
 } from "../lib/gateway-bench-profile.ts";
 import { BASE_GATEWAY_BENCH_CONFIG, createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
-import { recordGcCollections } from "../lib/perf-gc-collections.ts";
+import {
+  summarizeDurationTails as distribution,
+  summarizeFlatEventLoopDelay,
+} from "../lib/perf-duration-distribution.ts";
+import { createGcSummarizer, recordGcCollections } from "../lib/perf-gc-collections.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -75,7 +78,6 @@ process.env = createGatewayBenchEnv(path.join(directory, "home"), configPath, {
     OPENCLAW_SKIP_CHANNELS: "1",
   },
 });
-// Materialize these two baseline files alongside their originals with `git show <base>:<path>`.
 const baselineLoads = new Set<string>();
 if (values.baseline) {
   const replacements = new Map(
@@ -102,7 +104,6 @@ const profilePath = path.join(directory, "main-isolate");
 writeGatewayGcTraceMarker("identify-start", profilePath);
 global.gc();
 writeGatewayGcTraceMarker("identify-stop", profilePath);
-// Give every isolate the same injected storage delay; counts stay in this fixture's buffer.
 const workerProbe = new Int32Array(new SharedArrayBuffer(4 * Int32Array.BYTES_PER_ELEMENT));
 workerThreads.setEnvironmentData("openclaw.synthetic-tts-fsync", {
   control: workerProbe.buffer,
@@ -177,7 +178,6 @@ fs.fsyncSync = (fd) => {
   }
 };
 syncBuiltinESMExports();
-// Calibrate the probe through the real RPC before accepting a relocated-worker comparison.
 measuring = true;
 Atomics.store(workerProbe, 0, 1);
 await run(-1);
@@ -201,17 +201,6 @@ const observer = new PerformanceObserver((entries) =>
   recordGcCollections(entries.getEntries(), collections, begin, end),
 );
 observer.observe({ entryTypes: ["gc"] });
-function distribution(samples: number[]) {
-  const sorted = samples.toSorted((a, b) => a - b);
-  return {
-    samples: sorted.length,
-    totalMs: sorted.reduce((sum, ms) => sum + ms, 0),
-    maxMs: sorted.at(-1) ?? 0,
-    p95Ms: sorted[Math.ceil(sorted.length * 0.95) - 1] ?? null,
-    p99Ms: sorted[Math.ceil(sorted.length * 0.99) - 1] ?? null,
-  };
-}
-// Include worker collection cost so moving writes off main cannot hide their GC work.
 function processGcTrace(logPath: string) {
   let capturing = false;
   const processCollections: Array<{ kind: string; ms: number; promoted: number }> = [];
@@ -265,7 +254,6 @@ try {
   console.log("FSYNC_READY", JSON.stringify({ startAt, pid: process.pid }));
   if (startAt) {
     assert.ok(Date.now() < startAt, "Missed --start-at after warmup");
-    // Keep the candidate's idle-retiring writer warm while both sides await placement.
     while (Date.now() + 10_000 < startAt) {
       await delay(10_000);
       await run(-1);
@@ -296,12 +284,7 @@ try {
   loop.disable();
   await nextTurn();
   observer.disconnect();
-  const gc = (kind?: number) =>
-    distribution(
-      collections
-        .filter((entry) => kind === undefined || entry.kind === kind)
-        .map((entry) => entry.ms),
-    );
+  const gc = createGcSummarizer(collections, distribution);
   const result = {
     scope:
       "Real isolated Gateway TTS enable/disable RPCs; equal synchronous-flush simulation across main and worker isolates",
@@ -330,12 +313,7 @@ try {
     promotion: values["gc-log"]
       ? readGatewayGcTrace(path.resolve(values["gc-log"]), profilePath)
       : null,
-    eventLoop: {
-      samples: loop.count,
-      p95Ms: loop.percentile(95) / 1e6,
-      p99Ms: loop.percentile(99) / 1e6,
-      maxMs: loop.max / 1e6,
-    },
+    eventLoop: summarizeFlatEventLoopDelay(loop),
   };
   fs.writeFileSync(path.join(directory, "result.json"), `${JSON.stringify(result, null, 2)}\n`);
   console.log(JSON.stringify(result, null, 2));

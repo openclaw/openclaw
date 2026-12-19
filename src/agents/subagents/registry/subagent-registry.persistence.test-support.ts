@@ -1,8 +1,3 @@
-/**
- * Test helpers for subagent registry persistence scenarios. They seed minimal
- * SQLite-backed session entries and runtime dependency mocks without loading
- * the production embedded-agent stack.
- */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
@@ -81,7 +76,6 @@ export async function waitForRegistryWork(
   });
 }
 
-/** Seed the requester identity for completion bookkeeping. */
 export async function prepareSubagentRequesterFixture(
   run: SubagentRunRecord,
   fixture: { stateDir?: string; entries?: Record<string, SessionEntry>; storePath?: string },
@@ -120,7 +114,6 @@ export async function prepareSubagentRequesterFixture(
   });
 }
 
-/** Gates owned by a test must be released before waiting for imports and detached tails. */
 export async function settleSubagentRegistryPersistenceWork(
   settleOwnedWork?: () => void | Promise<void>,
 ) {
@@ -150,7 +143,6 @@ export async function cleanupSubagentRegistryPersistenceTest(params: Persistence
   await fs.rm(params.stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 }
 
-/** Finish fixture-owned writes before withEnvAsync restores their database location. */
 export async function withSubagentRegistryPersistenceState<T>(
   params: PersistenceCleanup,
   run: () => Promise<T>,
@@ -175,7 +167,6 @@ function resolveSubagentSessionStorePath(stateDir: string, agentId: string): str
   return path.join(stateDir, "agents", agentId, "sessions", "sessions.json");
 }
 
-/** Expands shorthand test records into the canonical nested persistence shape. */
 export function createCanonicalSubagentRunFixture(run: SubagentRunFixture): SubagentRunRecord {
   const { startedAt, endedAt, outcome, ...record } = run;
   const terminal = typeof endedAt === "number";
@@ -204,14 +195,12 @@ export function canonicalSubagentRunFixtures(
   return new Map([...runs].map(([runId, run]) => [runId, createCanonicalSubagentRunFixture(run)]));
 }
 
-/** Reads test session entries through the active SQLite accessor. */
 export async function readSubagentSessionStore(storePath: string): Promise<SessionStore> {
   return Object.fromEntries(
     listSessionEntriesCore({ storePath }).map(({ sessionKey, entry }) => [sessionKey, entry]),
   ) as unknown as SessionStore;
 }
 
-/** Writes or updates one SQLite-backed subagent session entry for persistence tests. */
 export async function writeSubagentSessionEntry(params: {
   stateDir: string;
   sessionKey: string;
@@ -237,7 +226,6 @@ export async function writeSubagentSessionEntry(params: {
   return storePath;
 }
 
-/** Removes one SQLite-backed subagent session entry for persistence tests. */
 export async function removeSubagentSessionEntry(params: {
   stateDir: string;
   sessionKey: string;

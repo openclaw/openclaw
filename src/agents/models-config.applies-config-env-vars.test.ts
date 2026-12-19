@@ -70,7 +70,7 @@ const provider = (overrides: Partial<ProviderConfig> = {}): ProviderConfig => ({
   models: [structuredClone(defaultModel)],
   ...overrides,
 });
-async function generate(params: Partial<Parameters<typeof planModelsJsonForTest>[0]> = {}) {
+async function generate(params: Partial<Parameters<typeof planModelsJsonForTest>[0]>) {
   const authStore = params.authStore ?? { version: 1, profiles: {} };
   vi.spyOn(authProfileStoreRuntime, "ensureAuthProfileStoreAsync").mockResolvedValue(authStore);
   const plan = await planModelsJsonForTest({
@@ -168,7 +168,6 @@ describe("models-config planning", () => {
     const { api: _api, ...withoutApi } = provider({ baseUrl: "https://legacy.example/v1" });
     const plan = await generate({
       cfg: { models: { providers: { valid: provider(), legacy: withoutApi } } },
-      // Rows an older planner wrote for these keys are replaced, even malformed ones.
       existingParsed: {
         providers: {
           legacy: withoutApi,

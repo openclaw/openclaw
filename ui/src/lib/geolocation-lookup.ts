@@ -7,7 +7,6 @@ import {
   registerAvatarGatewayReset,
 } from "./identity-avatar-context.ts";
 
-/** Coarse placement for one address, plus the credit its data license requires. */
 export type ClientGeolocation = {
   city?: string;
   region?: string;
@@ -15,7 +14,6 @@ export type ClientGeolocation = {
   attribution?: { text: string; url: string };
 };
 
-// An unavailable database is retryable; an address it cannot place is a final miss.
 type ClientGeolocationResult =
   | { status: "located"; location: ClientGeolocation }
   | { status: "absent" }
@@ -26,7 +24,6 @@ const LOOKUP_CACHE_MAX_ENTRIES = 256;
 
 const lookupCache = new Map<string, Promise<ClientGeolocationResult>>();
 
-// Gateway switches must not reuse placements from the previous credential context.
 registerAvatarGatewayReset(() => lookupCache.clear());
 
 function readLocation(payload: unknown): ClientGeolocationResult {
@@ -58,26 +55,18 @@ async function requestGeolocation(ip: string): Promise<ClientGeolocationResult> 
       `${origin ?? ""}/plugins/geolocation/lookup?ip=${encodeURIComponent(ip)}`,
       LOOKUP_TIMEOUT_MS,
     );
-    // Only a 200 is a real answer. 503 means the database is still downloading
-    // or missing, which the caller may retry.
     return response.ok ? readLocation(await response.json()) : { status: "unavailable" };
   } catch {
     return { status: "unavailable" };
   }
 }
 
-/**
- * Resolves one address through the geolocation plugin. Definitive answers are
- * cached; unavailable ones are not, so a later attempt can still succeed once
- * the database is ready.
- */
 export function lookupClientGeolocation(ip: string): Promise<ClientGeolocationResult> {
   const cached = lookupCache.get(ip);
   if (cached) {
     return cached;
   }
   const pending = requestGeolocation(ip).then((result) => {
-    // An old context's aborted lookup must not evict its replacement.
     if (result.status === "unavailable" && lookupCache.get(ip) === pending) {
       lookupCache.delete(ip);
     }

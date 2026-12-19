@@ -22,7 +22,6 @@ export function isAssistantResultEventForRun(event: unknown, runId: string): boo
     !isRecord(event.message) ||
     readSessionTranscriptRunId(event.message) !== runId ||
     resolveTerminalAssistantTranscriptRunId(event.message, runId) === undefined ||
-    // An interim stop asked the provider to continue, so it is progress, not the answer.
     event.message.endTurn === false ||
     isIntermediateAssistantTranscriptMessage(event.message)
   ) {
@@ -81,7 +80,6 @@ export function isEligibleRawContinuationBracketEventForRun(
   return parts.some((part) => stripContinuationSignal(part).signal?.kind === "delegate");
 }
 
-/** Matches newest-first without resurrecting unsent output after an explicit silent final. */
 export function createVisibleAssistantResultEventMatcher(
   runId: string,
   options?: { excludeMirrors?: boolean },
@@ -113,7 +111,6 @@ export function createVisibleAssistantResultEventMatcher(
 
 export type { SessionTranscriptEventMatch } from "../config/sessions/session-history-read.types.js";
 
-/** Reads a successful inline widget result from either transcript tool representation. */
 export function readInlineWidgetReceipt(message: unknown): Record<string, unknown> | undefined {
   const record = asOptionalRecord(message);
   if (!record) {
@@ -131,7 +128,6 @@ export function readInlineWidgetReceipt(message: unknown): Record<string, unknow
     : undefined;
 }
 
-/** Navigation only filters candidates; canonical content and active identity remain authoritative. */
 export function matchesTranscriptEvent(
   event: unknown,
   match: SessionTranscriptEventMatch,

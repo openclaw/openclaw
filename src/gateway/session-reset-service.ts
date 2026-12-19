@@ -1,5 +1,3 @@
-// Gateway session reset/delete service.
-// Rotates transcripts and coordinates lifecycle cleanup across runtimes/hooks.
 import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -113,8 +111,6 @@ import {
   retireSessionWorkerPlacementBeforeMutation,
 } from "./worker-environments/session-placement-lifecycle.js";
 
-// Reset starts no model work, so a pending provider review does not block it; its new
-// lifecycle drops the review.
 const RESET_WORK = { allowPendingWorkspace: true, purpose: "lifecycle-reset" } as const;
 
 export {
@@ -173,7 +169,6 @@ export async function performGatewaySessionReset(
         initialResetEntry: entry,
       }),
     );
-  // Effect checks below own caller authority; accepted cleanup keeps its actor after caller closure.
   const reset = await withSessionActorStorage(
     {
       sessionKey: resetTarget.target.canonicalKey,
@@ -263,8 +258,6 @@ async function performPreparedGatewaySessionReset({
   if (initialEntryError) {
     return { ok: false, error: initialEntryError };
   }
-  // Reject before interrupting admitted work or firing reset hooks. The model lock is
-  // session-id scoped, so rotating first would silently detach native harness ownership.
   if (isModelSelectionLocked(initialResetEntry)) {
     return invalidSessionRequest(MODEL_SELECTION_LOCKED_RESET_MESSAGE);
   }
@@ -281,7 +274,6 @@ async function performPreparedGatewaySessionReset({
     if (placementError) {
       return errorShape(ErrorCodes.INVALID_REQUEST, placementError.message);
     }
-    // Reset drains pending preparation before replacing the session.
     const archivedSessionError = resolveSessionWorkStartError(canonicalKey, entry, RESET_WORK);
     if (archivedSessionError) {
       return errorShape(ErrorCodes.INVALID_REQUEST, archivedSessionError);
@@ -359,8 +351,6 @@ async function performPreparedGatewaySessionReset({
           }
         },
       },
-      // Mark the mutation first, then interrupt outside the identity lock. This
-      // lets aborted runs finish admission cleanup without deadlocking reset.
       prepare: async () => {
         assertReadAuthorized();
         const { entry: currentEntry, canonicalKey: currentCanonicalKey } =
@@ -370,8 +360,6 @@ async function performPreparedGatewaySessionReset({
           sessionId: normalizeOptionalString(currentEntry?.sessionId),
         });
         assertReadAuthorized();
-        // Check the locked generation before interrupting any work; a replaced
-        // foreign row must not be reset or have its admitted run cancelled.
         resetPreparationError =
           resolveResetCreationError(currentEntry) ??
           resolveResetEntryAccessError(currentEntry, resetTarget.target.canonicalKey) ??
@@ -409,8 +397,6 @@ async function performPreparedGatewaySessionReset({
             ? unavailableSessionRequest(`Session ${params.key} changed before reset. Retry.`)
             : { ok: false, error: sessionChangedError() };
         }
-        // Admitted directives can finish persisting while reset drains them.
-        // Recheck their final selection before retiring placement or running cleanup.
         const entryStateError =
           resolveResetEntryAccessError(entry, canonicalKey) ??
           resolveResetEntryStateError(entry, canonicalKey);
@@ -418,9 +404,6 @@ async function performPreparedGatewaySessionReset({
           return { ok: false, error: entryStateError };
         }
         const incognito = entry?.incognito === true || isIncognitoSessionKey(target.canonicalKey);
-        // Drain first so a legitimate local turn can release its claim. Retire only
-        // after every non-destructive guard is rechecked; a placement race must abort
-        // before hooks, runtime cleanup, or session mutation begins.
         const placementRetirementError = await retireSessionWorkerPlacementBeforeMutation({
           action: "reset",
           context: workerPlacementContext,
@@ -489,8 +472,6 @@ async function performPreparedGatewaySessionReset({
         };
         assertPermissionAuthorized();
         // Cleanup can fail before rotation when continuation cancellation cannot persist.
-        // Destructive cleanup adopts only this existing generation. Finish its durable
-        // transition after caller closure; missing-row creation still needs live authority.
         const assertCompletionAuthorized = hadExistingEntry
           ? undefined
           : () => {
@@ -579,7 +560,6 @@ async function performPreparedGatewaySessionReset({
             try {
               return await reset();
             } catch (error) {
-              // This exact guard runs before mutation; SQL and postcommit failures never replay.
               if (
                 attempt >= 2 ||
                 error !== rejectedRevocation ||
@@ -736,14 +716,11 @@ async function performPreparedGatewaySessionReset({
               throw new Error(`Session ${params.key} changed before reset boundary commit.`);
             }
             if (currentEntry && currentEntry.lifecycleRevision !== resetLifecycleRevision) {
-              // A newer owner already replaced or removed the session while cleanup
-              // targeted the old lifecycle. Preserve that newer state instead of resetting it.
               resetSkipped = true;
               return currentEntry;
             }
             permissionEntry = currentEntry;
             assertPermissionAuthorized();
-            // Revoke only the selected session, after no-op generation checks and before reset commits.
             validateCleanupRevocation = await prepareSubagentSessionCleanupRevocation(
               target.canonicalKey,
               agentId,
@@ -810,8 +787,6 @@ async function performPreparedGatewaySessionReset({
                 : {}),
               responseUsage: currentEntry?.responseUsage,
               ...preserveResetSessionPresentation(currentEntry),
-              // Resets should keep the user's explicit selection, but clear any
-              // temporary fallback model that was pinned during the previous run.
               ...resetPreservedSelection,
               groupActivation: currentEntry?.groupActivation,
               groupActivationNeedsSystemIntro: currentEntry?.groupActivationNeedsSystemIntro,
@@ -827,7 +802,6 @@ async function performPreparedGatewaySessionReset({
               ...buildResetWorkspaceFields(currentEntry, params, preparedLifecycle),
               ...creationStamp,
               delivery: currentEntry?.delivery,
-              pendingDeliveryNotice: currentEntry?.pendingDeliveryNotice,
               groupId: currentEntry?.groupId,
               subject: currentEntry?.subject,
               groupChannel: currentEntry?.groupChannel,
@@ -838,10 +812,6 @@ async function performPreparedGatewaySessionReset({
               claudeCliSessionId: currentEntry?.claudeCliSessionId,
               usageFamilyKey: currentEntry?.usageFamilyKey,
               usageFamilySessionIds: currentEntry?.usageFamilySessionIds,
-              // Do not carry the cached skills catalog across /new. Long-lived channel
-              // sessions (Signal DMs/groups in particular) otherwise keep advertising a
-              // stale <available_skills> block even after reset/restart, because the
-              // skills snapshot version is runtime-local and may reset to 0.
               inputTokens: 0,
               outputTokens: 0,
               totalTokens: 0,
@@ -853,12 +823,6 @@ async function performPreparedGatewaySessionReset({
               nextEntry.permissionMode,
               params.recordFullAccessConsent === true && params.permissionMode === "full",
             );
-            // Drop CLI provider bindings so the next turn after reset starts a fresh
-            // CLI conversation on the provider side. Preserved only for spawned
-            // subagents (canonical `:subagent:` keys), where Tak Hoffman's
-            // regression fix intentionally protects CLI continuity for
-            // orchestration-driven resets. Non-subagent sessions that happen to set
-            // `parentSessionKey` (e.g. dashboard children) are not exempt.
             if (resetBoundaryAppended && !isSubagentSessionKey(primaryKey)) {
               clearAllCliSessions(nextEntry);
             } else {
@@ -875,7 +839,6 @@ async function performPreparedGatewaySessionReset({
             }
             lifecyclePreparationCommitted = true;
             let committedAcpResetState: { sessionKey: string; meta: SessionAcpMeta } | undefined;
-            // Record completion before synchronous publications can fail after the row commits.
             postCommitActions.push(
               async () => {
                 if (committedAcpResetState && isResetLifecycleCurrent()) {
@@ -960,8 +923,6 @@ async function performPreparedGatewaySessionReset({
             }
             if (deferredAcpResetState) {
               const meta = buildPendingAcpMeta(deferredAcpResetState.meta, Date.now());
-              // Bind the captured ACP shell to the committed canonical entry, including
-              // fallback/legacy metadata. Never recreate a consumed alias.
               await rebindDurableAcpSessionMetaAfterReset({
                 sessionKey: target.canonicalKey,
                 agentId,
@@ -1012,8 +973,6 @@ async function performPreparedGatewaySessionReset({
           modelProvider: selectedModel?.provider,
           model: selectedModel?.model,
         };
-        // Runtime model identity is a response projection, not reset persistence. Keep the
-        // established RPC entry shape while the stored row retains selection intent only.
         const responseEntry: SessionEntry = {
           ...projectPublicSessionEntry(next),
           modelProvider: resolved.modelProvider,

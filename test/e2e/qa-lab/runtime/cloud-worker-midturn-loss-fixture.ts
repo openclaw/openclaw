@@ -6,13 +6,11 @@ export const BASELINE_REPLY = "CLOUD-MIDTURN-BASELINE";
 export const WORKER_PERMISSION_PROMPT =
   "WORKER-PERMISSION-PROOF: run the requested workspace and exec checks.";
 export const WORKER_PERMISSION_REPLY = "WORKER-PERMISSION-PROOF-OK";
-export const MIDTURN_PROMPT =
-  "CLOUD-MIDTURN-KILL: persist two checkpoints, then stream the final reply.";
-export const CONTEXT_PROMPT =
-  "CLOUD-MIDTURN-CONTEXT: prove the committed checkpoints are in context.";
-export const CONTEXT_REPLY = "CLOUD-MIDTURN-CONTEXT-OK";
-export const VOLATILE_TEXT = "CLOUD-MIDTURN-VOLATILE-PARTIAL";
-export const COMMITTED_MARKERS = [
+const MIDTURN_PROMPT = "CLOUD-MIDTURN-KILL: persist two checkpoints, then stream the final reply.";
+const CONTEXT_PROMPT = "CLOUD-MIDTURN-CONTEXT: prove the committed checkpoints are in context.";
+const CONTEXT_REPLY = "CLOUD-MIDTURN-CONTEXT-OK";
+const VOLATILE_TEXT = "CLOUD-MIDTURN-VOLATILE-PARTIAL";
+const COMMITTED_MARKERS = [
   "CLOUD-MIDTURN-ASSISTANT-1",
   "CLOUD-MIDTURN-TOOL-1",
   "CLOUD-MIDTURN-ASSISTANT-2",
@@ -297,8 +295,8 @@ export async function startMidturnProvider(
         }
         execOutput = deniedExecOutput;
         const visibleDenial =
-          execOutput.split("\n", 1)[0] ===
-          "Exec denied (SYSTEM_RUN_DENIED: approval cannot safely bind this command): printf WORKER_EXEC_ESCAPED > worker-exec-escaped.txt";
+          execOutput.includes("SYSTEM_RUN_DENIED") &&
+          execOutput.includes("Headless runs cannot wait for interactive exec approval");
         const outsideRejected = /escape|outside|containment|workspace/iu.test(outsideWriteOutput);
         writeCompletedAssistant(
           response,
@@ -346,7 +344,6 @@ export async function startMidturnProvider(
           });
           await delay(50);
         }
-        // Finish the text item to flush the coalesced preview, but keep the response uncommitted.
         writeSseEvent(response, {
           type: "response.output_text.done",
           item_id: item.id,

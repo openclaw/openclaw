@@ -81,7 +81,6 @@ async function fixture(overflow = false, evicted = false, source = false) {
   };
   const a = catalogClient(respond);
   const b = catalogClient(source ? undefined : respond);
-  // Worker startup is fixture setup, outside the live-settings request deadline.
   const reader = overflow ? b.client : a.client;
   if (!source) {
     await reader.request("thread/list", { limit: 1 }, { catalogPreview: true });
@@ -93,7 +92,6 @@ async function fixture(overflow = false, evicted = false, source = false) {
     homeId,
     readNative: async (params: CodexThreadListParams) =>
       projectNativeCatalogFixture(
-        // Overflow queries still have a native reader after the live settings source closes.
         await reader.request("thread/list", params, {
           catalogPreview: true,
           ...(source ? { timeoutMs: 1_000 } : {}),

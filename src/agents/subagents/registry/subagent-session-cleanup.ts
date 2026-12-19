@@ -19,7 +19,6 @@ import { createLazyRuntimeModule } from "../../../shared/lazy-runtime.js";
 import type { SpawnSubagentMode } from "../spawn/subagent-spawn.types.js";
 import { resolveSubagentChildAgentId } from "./subagent-child-owner-match.js";
 
-// Shutdown preparation must retain this importer's promise before installed chunks can change.
 export const loadSubagentSessionCleanupRuntime = createLazyRuntimeModule(
   () => import("../../../gateway/server-methods/sessions-delete.js"),
 );
@@ -40,7 +39,6 @@ const log = createSubsystemLogger("agents/subagent-session-cleanup");
 
 type DeleteSubagentSessionForCleanupParams = {
   callGateway: CallGateway;
-  /** Transferred owner; omission keeps the caller scope, undefined resolver stays unbound. */
   gatewayBinding?: { resolveGatewayContext: GatewayContextResolver | undefined };
   prepareCurrent?: () => Promise<boolean>;
   isCurrent?: () => boolean;
@@ -235,7 +233,6 @@ export async function deleteSubagentSessionForCleanup(
             }
             assertCurrent();
           };
-          // Join the captured Gateway before yielding; its closed ingress is not this cleanup's owner.
           return context.trackExecution(async () => {
             assertOwner();
             await prepareDispatchCurrent?.();
@@ -261,8 +258,6 @@ export async function deleteSubagentSessionForCleanup(
         ...(isCurrent ? { assertDispatchCurrent: assertCurrent } : {}),
       });
     };
-    // Provisional cleanup already carries its admitted Gateway in the request scope.
-    // Cleanup retains its captured Gateway and child authority, not the parent's cancelled turn.
     await runOutsideAdmittedTurnScopes(() =>
       runWithSessionControllerCleanup(() =>
         params.gatewayBinding

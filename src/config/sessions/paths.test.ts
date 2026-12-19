@@ -1,4 +1,3 @@
-// Session path helper tests pin default store path contracts used by CLI commands.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -116,8 +115,6 @@ describe("resolveSessionFilePath cross-root reroot", () => {
   );
 
   it("re-roots foreign-root absolute paths when the file exists in the current sessions dir", async () => {
-    // Restored backups and moved state dirs persist absolute sessionFile
-    // paths from the old root; migration must find the local copy.
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-reroot-")));
     tempDirs.push(root);
     const sessionsDir = path.join(root, "agents", "main", "sessions");

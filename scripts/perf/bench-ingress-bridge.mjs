@@ -1,4 +1,3 @@
-// Synthetic imsg JSON-RPC transport; never connects to Messages or reads chat.db.
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 const base = process.env.INGRESS_BENCH_URL;

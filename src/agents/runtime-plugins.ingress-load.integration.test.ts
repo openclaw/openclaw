@@ -17,7 +17,6 @@ type Probe = { ticks: number; seen: Record<string, number>; evaluations: number 
 const probeKey = "__openclawIngressLoadProbe";
 
 function writeProbePlugin(id: string) {
-  // Records the event-loop tick count at module evaluation time.
   return writePlugin({
     id,
     body: `const probe = globalThis[${JSON.stringify(probeKey)}];
@@ -70,7 +69,6 @@ it("lets the event loop run between plugins while building an ingress run regist
     expect(loaded).toEqual(expect.arrayContaining([first.id, second.id]));
     return probe.seen;
   });
-  // A synchronous load evaluates every plugin inside one macrotask.
   expect(seen[second.id]).toBeGreaterThan(seen[first.id]!);
 });
 

@@ -81,8 +81,6 @@ import {
 
 const POST_CORE_UPDATE_RESULT_POLL_MS = 100;
 const POST_CORE_UPDATE_STOP_GRACE_MS = 1000;
-// v2026.4.29 first shipped target-owned channel persistence during resume.
-// Earlier targets can ignore the handoff and start another core update.
 const POST_CORE_CONFIG_WRITER_MIN_VERSION = "2026.4.29";
 
 type PostCoreUpdateFailure = {
@@ -91,12 +89,10 @@ type PostCoreUpdateFailure = {
   failureFacts?: UpdateFailureFact[];
 };
 
-/** Restore operator intent only when the private handoff matches this child command. */
 export async function resolvePostCoreUpdateHandoff(params: {
   opts: UpdateCommandOptions;
   resultPath: string | undefined;
 }): Promise<{ opts: UpdateCommandOptions; parentOwnsCompletion: boolean }> {
-  // Transient handoff only; absent preserves the shipped child-owned completion contract.
   const handoff = params.resultPath
     ? await readJsonIfExists<{ completionOwner?: string; sourceRuntimePrepared?: boolean }>(
         path.join(path.dirname(params.resultPath), "handoff.json"),
@@ -106,7 +102,6 @@ export async function resolvePostCoreUpdateHandoff(params: {
     typeof handoff?.sourceRuntimePrepared === "boolean"
       ? { ...params.opts, sourceRuntimePrepared: handoff.sourceRuntimePrepared }
       : params.opts;
-  // Shipped parents have no provenance. Their received deadline remains explicit-looking.
   if (opts.timeout !== undefined && isOmittedUpdateTimeout(opts.timeout, handoff)) {
     opts = { ...opts, timeout: undefined };
   }
@@ -167,9 +162,6 @@ export async function readPostCorePluginInstallRecordsFile(
       `${message}: ${filePath}. Run openclaw doctor to inspect and repair plugin installation state.`,
       { cause },
     );
-  // Missing handoff is optional (parent may omit the path). Corrupt / unreadable
-  // handoff must fail closed: silent undefined previously dropped parent install
-  // recovery context when the post-doctor index was still empty.
   let raw: string;
   try {
     raw = await fs.readFile(filePath, "utf-8");
@@ -232,16 +224,13 @@ async function readPostCoreUpdateResultFile(
 async function stopPostCoreUpdateChild(child: ChildProcess): Promise<void> {
   if (process.platform === "win32" && child.pid) {
     try {
-      // The canonical exec owner joins the helper, including timeout cleanup.
       await runExec(
         getWindowsSystem32ExePath("taskkill.exe"),
         ["/PID", String(child.pid), "/T", "/F"],
         { logOutput: false, timeoutMs: 5000 },
       );
       return;
-    } catch {
-      // Fall back to signaling the direct child.
-    }
+    } catch {}
   }
   child.kill();
 }
@@ -315,8 +304,6 @@ export async function continuePostCoreUpdateInFreshProcess(params: {
   const baseEnv = stripGatewayServiceMarkerEnv(disableUpdatedPackageCompileCacheEnv(process.env));
   let fullIntegrityCheck = false;
   if (!delegated && (params.opts.acceptCapabilities || params.opts.fullIntegrityCheck)) {
-    // Same-version artifacts can expose different CLI options. Keep consent in
-    // the current process when the installed target cannot receive it.
     const options = await readUpdateTargetCliOptions(
       { nodeRunner, entryPath, command: "update" },
       { baseEnv, timeoutMs: params.timeoutMs },
@@ -329,8 +316,6 @@ export async function continuePostCoreUpdateInFreshProcess(params: {
       params.opts.fullIntegrityCheck && options.has("--full-integrity-check"),
     );
   }
-  // The fresh process runs Doctor repair and cannot copy itself. Once it will launch, and
-  // before its tentative plugin index, copy the originals (a no-op if this run already did).
   await params.opts.run?.captureOriginal?.();
   authority.assertCurrent();
 
@@ -343,8 +328,6 @@ export async function continuePostCoreUpdateInFreshProcess(params: {
     ...(params.opts.acceptCapabilities ? ["--accept-capabilities"] : []),
     ...(fullIntegrityCheck ? ["--full-integrity-check"] : []),
   ];
-  // Older targets need the existing allowance. New targets recover operator intent
-  // from the private handoff instead of treating this compatibility value as explicit.
   const handoff = {
     ...createUpdateTimeoutHandoff(params.opts.timeout, params.timeoutMs),
     sourceRuntimePrepared: params.sourceRuntimePrepared,
@@ -398,7 +381,6 @@ export async function continuePostCoreUpdateInFreshProcess(params: {
     await writePostCoreSourceConfigFile(sourceConfigPath, params.preUpdateConfig);
     await writeJson(path.join(resultDir, "handoff.json"), handoff, { dirMode: 0o700 });
     const jsonMode = params.opts.json === true;
-    // Windows descendants must not retain console handles after the updater exits.
     const childStdio = process.platform === "win32" || jsonMode ? "pipe" : "inherit";
     const handoffEnv = mergeProcessEnv([
       baseEnv,
@@ -413,8 +395,6 @@ export async function continuePostCoreUpdateInFreshProcess(params: {
     const sentinelMeta = await readControlPlaneUpdateSentinelMeta(baseEnv);
     authority.assertCurrent();
     if (sentinelMeta?.root) {
-      // Activation can replace a pnpm generation. Bind only this child to the
-      // activated root; the helper retains its original recovery/lease identity.
       const sentinelPath = path.join(resultDir, "sentinel-meta.json");
       const sentinel: ControlPlaneUpdateSentinelMetaFile = {
         version: 1,
@@ -536,7 +516,6 @@ export async function continuePostCoreUpdateInFreshProcess(params: {
       stdio: childStdio,
       env: childEnv,
     });
-    // JSON callers own stdout, so child diagnostics must remain off that protocol stream.
     if (childStdio === "pipe") {
       child.stdout?.pipe(jsonMode ? process.stderr : process.stdout);
       child.stderr?.pipe(process.stderr);
@@ -567,8 +546,6 @@ export async function continuePostCoreUpdateInFreshProcess(params: {
               return;
             }
             committed = pluginUpdate;
-            // Preserve committed convergence even if stopping its writer fails.
-            // Neither a termination signal nor a helper error can undo that commit.
             tentativePluginIndex = undefined;
             clearInterval(resultPoll);
             if (process.platform !== "win32") {
@@ -607,12 +584,8 @@ export async function continuePostCoreUpdateInFreshProcess(params: {
         closed = true;
         clearInterval(resultPoll);
         clearTimeout(forceStop);
-        // A result file commits plugin work, but does not settle its writer.
-        // Also join taskkill before handing control to Doctor or checkpoint capture.
         void termination
           .then(async () => {
-            // Close may beat an in-flight poll. Read the final committed result
-            // without signaling an exited writer or treating its signal as rollback.
             const finalResult = committed ?? (await readPostCoreUpdateResultFile(resultPath));
             if (finalResult && finalResult.status !== "failed") {
               tentativePluginIndex = undefined;
@@ -638,8 +611,6 @@ export async function continuePostCoreUpdateInFreshProcess(params: {
     authority.assertCurrent();
     const exitCode = childResult.kind === "exit" ? childResult.exitCode : 0;
     if (postCoreResult?.status === "failed") {
-      // A phase exception did not commit plugin convergence. Keep its original
-      // rollback behavior and carry the child cause through the existing handoff.
       await restoreTentativePluginIndex();
       return {
         resumed: false,
@@ -688,9 +659,6 @@ export function shouldResumePostCoreUpdateInFreshProcess(params: {
   ) {
     return false;
   }
-  // A package-to-git switch can retain the target SHA and version while moving
-  // the package root; the old process's hashed chunks are still unsafe.
-  // Successful Git activation replaces dist even when local commits leave HEAD unchanged.
   return (
     params.installKindChanged === true ||
     isPackageManagerUpdateMode(result.mode) ||

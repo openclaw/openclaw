@@ -48,7 +48,6 @@ import {
 import { resolveMatrixTargetIdentity } from "./matrix/target-ids.js";
 import type { CoreConfig } from "./types.js";
 
-// OpenClaw Matrix custom event content for capable clients; body and reactions remain fallback.
 const MATRIX_APPROVAL_METADATA_KEY = "com.openclaw.approval" as const;
 
 type PendingMessage = {
@@ -113,13 +112,9 @@ async function retryMatrixApprovalDelivery<T>(
   operation: () => Promise<T>,
   params: { shouldRetry?: (error: unknown) => boolean } = {},
 ): Promise<T> {
-  // With a 3-attempt budget the core exponential schedule (250ms, 500ms)
-  // matches the previous linear attempt*250ms backoff exactly; revisit the
-  // delay curve if MATRIX_APPROVAL_DELIVERY_ATTEMPTS grows.
   return await retryAsync(operation, {
     attempts: MATRIX_APPROVAL_DELIVERY_ATTEMPTS,
     minDelayMs: MATRIX_APPROVAL_DELIVERY_RETRY_DELAY_MS,
-    // Deliveries default to retryable; callers opt out per error class.
     shouldRetry: (error) => params.shouldRetry?.(error) !== false,
   });
 }

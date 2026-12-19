@@ -1,4 +1,3 @@
-// Install the native service fixtures before loading the maintenance owner.
 import "./update-command-service-maintenance.test-support.js";
 import { expect, it } from "vitest";
 import { ServiceInspectionError } from "../../daemon/service-inspection-error.js";

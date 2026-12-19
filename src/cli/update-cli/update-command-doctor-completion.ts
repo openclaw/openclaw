@@ -42,7 +42,6 @@ export function createPackageUpdateDoctorCompletion(params: {
       ? recordUpdateDatabaseWrites(context.databaseBackup, doctorResult?.databaseWrites, doctorStep)
       : undefined;
     if (databaseReceipt) {
-      // The verifier attributes thrown completion failures to the last Doctor step.
       params.results.unshift(databaseReceipt);
     }
     try {
@@ -88,7 +87,6 @@ export function createPackageUpdateDoctorCompletion(params: {
         delete doctorStep.advisory;
       }
       if (configSnapshot) {
-        // Only the child writer can attribute bytes to Doctor; a later read may contain an operator save.
         const { hash } = await readUpdateConfigSnapshot(configSnapshot.path);
         const doctorHash = doctorResult?.configHash;
         const doctorInputHash = doctorResult?.configInputHash;
@@ -148,7 +146,6 @@ export function createPackageUpdateDoctorCompletion(params: {
       );
       delete doctorStep.advisory;
     }
-    // Join callback failures with the settled Doctor error; authority checks keep their own outcome.
     const reportCompletion = async (step: Parameters<typeof reportUpdateStepCompletion>[1]) => {
       try {
         await (completionFailure

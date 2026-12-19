@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Shared session menus and lazy placement surfaces register their placement copy.
 const enSessionPlacement = {
   sessionsView: {
     placementFactService: "Service",

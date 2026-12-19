@@ -19,7 +19,6 @@ type SubagentRunLivenessRecord = Pick<
   execution: Pick<SubagentRunRecord["execution"], "startedAt" | "endedAt">;
 };
 
-/** Routing metadata alone does not own an execution. */
 export function isSubagentRunLive(
   entry:
     | (SubagentRunIdentity & { execution: Pick<SubagentRunRecord["execution"], "endedAt"> })
@@ -38,7 +37,6 @@ export function isSubagentRunLive(
   );
 }
 
-/** Queued admission belongs to the exact current registration and scheduler reservation. */
 export function isSubagentRunQueued(entry: SubagentRunIdentity | null | undefined): boolean {
   const current = entry ? subagentRuns.get(entry.runId) : undefined;
   return Boolean(
@@ -74,7 +72,6 @@ export function isYieldedSubagentRun(entry: SubagentRunRecord): boolean {
   );
 }
 
-/** A finished result a requester can receive; a yielded pause owns a continuation instead. */
 export function isRequesterSettleMemberReady(entry: SubagentRunRecord): boolean {
   return (
     entry.execution.status !== "running" &&
@@ -96,7 +93,6 @@ export function getSubagentRunStaleAt(
   if (hasSubagentRunEnded(entry)) {
     return Infinity;
   }
-  // Creation bounds stale admission, but must not become a displayed execution start.
   const startedAt = getSubagentSessionStartedAt(entry) ?? entry.createdAt;
   if (
     typeof startedAt !== "number" ||
@@ -157,9 +153,6 @@ export function classifySubagentRunLiveness(
   return now > getSubagentRunStaleAt(entry, floorMs) ? "confident-terminal" : "alive";
 }
 
-/** Admission/display retention includes current owners and a bounded registration grace.
- * This is not an executor-liveness assertion; use isSubagentRunLive for that.
- */
 export function isRetainedUnendedSubagentRun(
   entry: SubagentRunLivenessRecord & { runId: string },
   now = Date.now(),

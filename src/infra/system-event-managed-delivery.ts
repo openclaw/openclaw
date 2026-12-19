@@ -120,15 +120,15 @@ export function isSame(
   );
 }
 
-/** Whether a queued event duplicates this enqueue: same text, the queue's own match, same delivery. */
+/** Whether a queued event duplicates this enqueue: same identity, the queue's own match, same delivery. */
 export function sameAs<E extends ManagedEvent>(
   options: ManagedSystemEventOptions & { replace?: boolean },
-  text: string,
+  sameIdentity: (event: E) => boolean,
   matches: (event: E) => boolean,
 ): (event: E) => boolean {
   const incoming = fields(options);
   return (event) =>
-    event.text === text && matches(event) && isSame(event, incoming, options.replace === true);
+    sameIdentity(event) && matches(event) && isSame(event, incoming, options.replace === true);
 }
 
 /**

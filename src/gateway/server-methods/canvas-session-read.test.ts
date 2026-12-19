@@ -195,7 +195,6 @@ it("reads retained widget receipts and waits only for current live presentations
       await waitForSessionTranscriptIndexReconcile(database);
       expect((await view(bound))[1]).toEqual(first[1]);
 
-      // Use the maintenance owner's age selection, not rewritten stored timestamps.
       const future = Date.now() + 31 * 24 * 60 * 60 * 1000;
       const clock = vi.spyOn(Date, "now").mockReturnValue(future);
       try {
@@ -218,7 +217,6 @@ it("reads retained widget receipts and waits only for current live presentations
           reader.readColdMetadata({ sessionId: scope.sessionId, env: state.env });
         expect((await readCold()).archive).toBeDefined();
         expect((await view(bound))[1]).toEqual(first[1]);
-        // Read-only probes stream the verified archive without restoring it.
         expect((await readCold()).archive).toBeDefined();
       });
 
@@ -336,7 +334,6 @@ it("reads retained widget receipts and waits only for current live presentations
         live.bufferIsCurrent = () => true;
         releaseAgentRunContext(runId, claim);
         await forbidden(liveRequest);
-        // Code Mode and tool-search persist this existing canonical receipt format.
         await append("live-widget-result", nestedActivity(liveResult));
         await expectHtml(liveRequest, "Committed live widget");
       } finally {
@@ -394,7 +391,6 @@ it("reads retained widget receipts and waits only for current live presentations
       });
       const legacyRequest = { docId: legacyId, sessionKey: legacyScope.sessionKey };
       await expectHtml(legacyRequest, "Retained reset archive widget");
-      // Ordinary history stops selecting this archive once native displayed history exists.
       await append("native-reply", textMessage("user", "New native history", 3), legacyScope);
       await forbidden(legacyRequest);
 

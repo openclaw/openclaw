@@ -1,7 +1,6 @@
 import type { WorkerEnvironmentServiceContract } from "./service-contract.js";
 import type { WorkerEnvironmentSessionIdentity } from "./session-attachment.js";
 
-/** Captures a dedicated machine target; authorization remains with the session caller. */
 export function captureSessionPortalTarget(
   environments: WorkerEnvironmentServiceContract,
   identity: WorkerEnvironmentSessionIdentity,
@@ -22,8 +21,6 @@ export function captureSessionPortalTarget(
   const assertCurrent = () => {
     signal.throwIfAborted();
     attachment.assertCurrent();
-    // The provider owner validates the lease/node/epoch tuple; the attachment owner
-    // validates its exact generation. Do not duplicate either owner's projection here.
     if (environments.getDedicatedNodeLeaseSignal(binding.environmentId) !== signal) {
       throw new Error("Session preview machine ownership changed");
     }

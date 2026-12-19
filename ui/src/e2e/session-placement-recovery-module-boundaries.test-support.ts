@@ -50,7 +50,6 @@ export function defineSessionPlacementRecoveryModuleBoundaryTests(
           sessionInfo: { key: sessionKey, sessionId, hasActiveRun: false, status: "done" },
         };
         const gateway = await installMockGateway(page, {
-          // The offline reload below must return before this test reconnects.
           awaitInitialRoster: false,
           methodResponses: {
             "sessions.list": createdSessionListResult(sessionKey),
@@ -100,8 +99,6 @@ export function defineSessionPlacementRecoveryModuleBoundaryTests(
         await page.locator(".chat-queue__item", { hasText: "queued while offline" }).waitFor();
         expect(await composer.inputValue()).toBe("");
         if (recoveryKind !== "none") {
-          // Accepted retirement can fail to remove its sending row after the map owner
-          // retires. A malformed target represents the reader's existing corruption boundary.
           const recoveryRecord =
             recoveryKind === "invalid" ? { ...recovery, target: { kind: "profile" } } : recovery;
           await page.evaluate(

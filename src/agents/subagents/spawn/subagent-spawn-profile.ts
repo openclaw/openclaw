@@ -1,6 +1,5 @@
 import type { SpawnSubagentContext, SpawnSubagentParams } from "./subagent-spawn-contract.js";
 
-/** The profile can add denies, never replace the inherited ceiling or delegation floor. */
 export function applySubagentProfile<Params extends SpawnSubagentParams>(
   input: Params,
   context: SpawnSubagentContext,

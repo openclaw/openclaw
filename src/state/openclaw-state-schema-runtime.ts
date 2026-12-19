@@ -19,11 +19,11 @@ import { withLegacyWorkerProvisionSource } from "./openclaw-state-db-schema-v40-
 import { withLegacyApprovalProfile } from "./openclaw-state-db-schema-v41-approval-profile.js";
 import { withLegacyWorkerLossRecovery } from "./openclaw-state-db-schema-v42-worker-loss-recovery.js";
 import { withLegacyContinuationLineage } from "./openclaw-state-db-schema-v43-continuation-lineage.js";
+import { withLegacySubagentMaintenanceProtected } from "./openclaw-state-schema-legacy.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
 const runtimeSchemaCache = new Map<string, string>();
 
-/** Project canonical SQL to the tables the shared runtime may create during this open. */
 export function getOpenClawStateRuntimeSchema(
   options: {
     includeVersionLazyAdditiveTables: boolean;
@@ -32,8 +32,6 @@ export function getOpenClawStateRuntimeSchema(
   schemaSql = OPENCLAW_STATE_SCHEMA_SQL,
 ): string {
   const { includeVersionLazyAdditiveTables, includeAgentDeletionJournal = true } = options;
-  // Catalog generation interleaves historical sources with current runtime requests.
-  // Sharing this comparison keeps the bundler from inlining the full SQL at both use sites.
   const isCurrentSchema = schemaSql === OPENCLAW_STATE_SCHEMA_SQL;
   const sourceKey = isCurrentSchema ? "current" : schemaSql;
   const key = `${includeVersionLazyAdditiveTables}:${includeAgentDeletionJournal}:${sourceKey}`;
@@ -50,7 +48,6 @@ export function getOpenClawStateRuntimeSchema(
     ? FIRST_USE_STATE_INDEXES
     : LAZY_ADDITIVE_STATE_INDEXES;
   for (const tableName of omittedTables) {
-    // Historical source layouts can predate today's optional tables.
     if (!isCurrentSchema && !schema.includes(`CREATE TABLE IF NOT EXISTS ${tableName} (`)) {
       continue;
     }
@@ -78,13 +75,13 @@ export function getOpenClawStateRuntimeSchema(
   return schema;
 }
 
-/** The activity table was added during v42; installed readers hash the exact earlier SQL. */
 export function withLegacyWorkshopActivity(schema: string): string {
   const activityTable = extractSqliteTableSchema(schema, "skill_workshop_activity");
   return schema.replace(`${activityTable}\n\n`, "");
 }
 
-/** The session inbox was added during v42; installed readers hash the exact earlier SQL. */
+export { withLegacySubagentMaintenanceProtected } from "./openclaw-state-schema-legacy.js";
+
 export function withLegacySessionInbox(schema: string): string {
   const inbox = extractSqliteTableSchema(schema, "session_inbox", {
     endMarker: "WHERE state <> 'delivered';",
@@ -123,11 +120,11 @@ export function withLegacyContinuationFoldCohorts(schema: string): string {
   return `${withoutTargets.slice(0, start)}${withoutTargets.slice(end + endMarker.length)}`;
 }
 
-/** Keep runtime predecessor admission and generated catalog inputs on the same transform chain. */
 export function getOpenClawStatePredecessorSchema(version: number): string {
   let schema = OPENCLAW_STATE_SCHEMA_SQL;
   for (const [introduced, transform] of [
     [43, withLegacyContinuationLineage],
+    [43, withLegacySubagentMaintenanceProtected],
     [42, withLegacyContinuationFoldCohorts],
     [42, withLegacySessionInbox],
     [42, withLegacyWorkshopActivity],

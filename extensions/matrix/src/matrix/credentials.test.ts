@@ -82,7 +82,6 @@ it.each([
       Object.entries(values).map(([key, value]) => [mixedCase ? key : key.toUpperCase(), value]),
     );
     if (platform === "win32" && mixedCase) {
-      // Windows lookups ignore casing without changing the enumerated key spelling.
       for (const key of Object.keys(env)) {
         Object.defineProperty(env, key.toUpperCase(), {
           get: () => env[key],
@@ -213,7 +212,6 @@ const removalOrders = removalAccounts.flatMap((first) =>
 it.each(removalOrders.map((order) => ({ order })))(
   "revokes only removed Matrix accounts in order $order",
   async ({ order }) => {
-    // The CLI resolves the setup plugin, whose removal hook reads process.env.
     vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
     const credentials = (accountId: string) => ({
       homeserver: auth.homeserver,
@@ -299,7 +297,6 @@ it("keeps persisted-auth presence scoped to valid live records and the supplied 
   store.register(key, credentials, { ttlMs: 60_000 });
   expect(await hasAuth()).toBe(true);
   expect(await hasAuth(path.join(stateDir, "other"))).toBe(false);
-  // Commit an expired record through the owner so its receipt invalidates the warm list.
   const now = vi.spyOn(Date, "now").mockReturnValue(1);
   store.register(key, credentials, { ttlMs: 60_000 });
   now.mockRestore();

@@ -65,7 +65,6 @@ setRuntimeConfigSnapshot(config);
 
 const agentPaths = ["warm", "cold"].map((agentId) => resolveOpenClawAgentSqlitePath({ agentId }));
 try {
-  // Bootstrap alone has synchronous admission; the runtime entry writer below does not.
   const state = withEngineStoreAdmission(() => openOpenClawStateDatabase());
   withEngineStoreAdmission(() => {
     const warm = openOpenClawAgentDatabase({ agentId: "warm" });
@@ -118,8 +117,6 @@ try {
     const rpcCallId = `rpc-consult-${agentId}`;
     const dedupe = new Map<string, DedupeEntry>();
     const rawDedupeGet = dedupe.get.bind(dedupe);
-    // Replay the internal chat.send dedupe slot after prepareVoiceSession + prepareChatSendSession
-    // complete against real storage so no detached LLM turn starts in the probe child.
     dedupe.get = (key) =>
       rawDedupeGet(key) ??
       (key.startsWith("chat:talk-")
@@ -211,7 +208,6 @@ try {
         ...createPluginRuntime().agent,
         runEmbeddedAgent: async (request) => {
           runs.push({ sessionId: request.sessionId, sessionKey: request.sessionKey });
-          // Hold the consult's run open so a second utterance can steer it.
           await withSessionTurn(
             { sessionKey, sessionId, agentId, storePath: sessionTarget.storePath },
             async (operation) => {
@@ -302,7 +298,6 @@ try {
       assert.equal(steer.ok, true, steer.message);
       assert.equal(steer.queued, true);
       assert.deepEqual(steered, ["Use the release branch instead."]);
-      // The injection's admission rereads caller policy instead of reusing the selection read.
       assert(authorityReads > 1);
     } finally {
       finish.resolve();

@@ -260,6 +260,7 @@ const tableNames: readonly (readonly [string, readonly string[]])[] = [
     [
       "idx_subagent_runs_child_session_key",
       "idx_subagent_runs_controller_session_key",
+      "idx_subagent_runs_maintenance_protected",
       "idx_subagent_runs_requester_session_key",
     ],
   ],
@@ -380,6 +381,14 @@ const tableNames: readonly (readonly [string, readonly string[]])[] = [
   ["skill_usage", ["idx_skill_usage_key"]],
   ["state_leases", ["idx_state_leases_expiry", "idx_state_leases_owner"]],
   ["session_state_heads", []],
+  [
+    "subagent_runs",
+    [
+      "idx_subagent_runs_child_session_key",
+      "idx_subagent_runs_controller_session_key",
+      "idx_subagent_runs_requester_session_key",
+    ],
+  ],
   ["user_profile_emails", ["idx_user_profile_emails_profile_id"]],
   ["user_profiles", []],
   ["user_profile_identities", []],
@@ -425,9 +434,9 @@ const tableNames: readonly (readonly [string, readonly string[]])[] = [
 ];
 const fingerprints: Readonly<Record<string, CatalogReference>> = {
   // state
-  "20c39c8cc4b2c477ad55430d2d0d68494f28907f1599e584f2e7ddefacf5b544": [
+  "0da2d62fe3420f00d435f15a82a1062f5adec89faab057f6a46e8617f75e0bca": [
     "state",
-    "d480426d77bd55e189ea3ab4c3443ef540d32654bb9b8a082e241efa97d3975d",
+    "336850a5d3817bf9508992a69ccb15cc161a56ee89f7f5ce28dda334b1b56022",
     [
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
       26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
@@ -440,7 +449,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-before-v43
-  e2d1e0071120100fc6a8a1357e74a1316dfeb0440c74c1cde69ebe08d9d6beea: [
+  "3f33c44f0805ae4acc744e821bc842f34f621a703f75fbd35fd727233bea0c49": [
     "state-before-v43",
     "15598b8cdc7d3888f3a91a413d09f7fc2e07e8b67a21941a22bfd1308f595939",
     [
@@ -455,7 +464,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-before-v42
-  a4fc61e3b76f699587decb5ecb41e8995fb4e4b06a4a7854d50698160d854b0f: [
+  ae2dd320471262ead16676eb96286b31909dca953b203eb56df4ab51dff0baf7: [
     "state-before-v42",
     "b590a03142ca98620a9cb63b953735fc3364a5f8942c12ebaae7b046b9313d9b",
     [
@@ -470,7 +479,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-before-v41
-  e44990102d313dc828cc00df8516fc48ed88e22220a360590cda900c8b56fe35: [
+  "8dc7f29004cebf39168ec37a4311b14bd97f847f92acfa579239fe015a8d50cd": [
     "state-before-v41",
     "1ef84ca45b8145621cc45b53018a2adc4efedbcd3b079d6e8df02e76696a1b71",
     [
@@ -485,7 +494,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-before-v40
-  "9791a6e8d4e0150fbb73f19768f964990990b51e574c7a9a7b768103641127ca": [
+  "4231d211b8a9c984721828112ee4c5f999e90aac1b744afe9bece257ed45869e": [
     "state-before-v40",
     "8294d882ebfdd686c9d5ea0e2599294f2d444e530c9f988efb1d4593ee8395ee",
     [
@@ -500,7 +509,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-before-v39
-  "0a51825b90935f3017653809907177ce996548daceb543ccc8047e5f0ce01b8d": [
+  "655ad9f85a9026d29a1f2138d34b97724ee428a1618e3f2200ce06d9702fb3f3": [
     "state-before-v39",
     "62886ebddeb72718dae4696b46e4f906262deec96410bedb62609d44c3568f8d",
     [
@@ -515,7 +524,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-before-v38
-  af4eabc459744070c174e02c84f76dbf221f01e79e10df0bef5f187320e86c8d: [
+  "26c609b6eeb265fe12782300bcc21675680659c919be382929903f9e82ef98f9": [
     "state-before-v38",
     "dd7318a036c378c7c496abcf4b22cee588cdd489a2722b6739f2fd5318e5e755",
     [
@@ -530,7 +539,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-before-v37
-  "302fc00c11aa1154636ed4f2f93a73a0a3ee69291a64417d16f5b62d8e679c6d": [
+  "0d9ada64c945cfcb7ac4ed8bcc1e1832c750b6546645204674afefd5a59092d1": [
     "state-before-v37",
     "71b5670f34d6c0a59c5858f269a3614db659a03d802920d22ab715fa8c02746d",
     [
@@ -545,7 +554,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-before-v36
-  "2f37b1acb4c7f4a7d2376a9e3508adcf9ed83cbd93fc109d03391df0b925fb01": [
+  ae96a930c08fd2c3d2809e19c737fc62d181f69cb7b30027fe2b59ac168552d6: [
     "state-before-v36",
     "b19a95461eee68426fe9fecc278773c5843c62383f892298b4a0c393f22a2ac2",
     [
@@ -560,7 +569,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-before-v35
-  "254a73d093eed1dd8a9aeb60c5dda14260c2f79ce68edf94dd15af3426469b4e": [
+  "29583f20c793a7c8fd42cb2d749d38b73726d2179715dbd4aa09423f7b0eed6a": [
     "state-before-v35",
     "dff7eca2a33757098d588d6e03fd5e9887599bde83446b047e7b8b9e1d90a2d6",
     [
@@ -575,7 +584,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-before-v31
-  "60494c08144e7f4971ac1e4bf55c1a7d1e671450e6bdcf272d621350b9c217fb": [
+  c306bfcfe1ee0e5d35cd4bd85ed343af08fc9313f1a968537b4e75908f348d03: [
     "state-before-v31",
     "91f8817f3e48e125aea8645c838458aa6a706c13a4dc20c2cc04bb44f8a0fbaf",
     [
@@ -590,7 +599,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-before-v27
-  aa0b8ace6107ee31c8819aa0d01537e77c4415f3b2530f491a63065ad1cd2339: [
+  "732964ebaec2b140fd26b32c0e7afa39873be0af7af8fe3b0de9e202a9186896": [
     "state-before-v27",
     "8126e8928fe9afd325afbd3573e91cb94a81f30057ec0f64bdc533a4b244ea54",
     [
@@ -605,7 +614,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-before-v26
-  b5f527040ca56b01485c1364a1eb9471bf0d7e181997d13d4e1882abebffeb25: [
+  "35f96ed54cc710e61e716627229be124dfab5f278d74471b96729f2920fa4856": [
     "state-before-v26",
     "ad09ca5ae7fa56fc52e20c0b6b02cadd85872a2645b188a98c0b26e05d5b0d79",
     [
@@ -619,8 +628,23 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
+  // state-before-subagent-maintenance-protected
+  "68bdaf505e07465add5c0cb82db158eedb1646ae5d01bb97d9fe474899b4c15f": [
+    "state-before-subagent-maintenance-protected",
+    "d480426d77bd55e189ea3ab4c3443ef540d32654bb9b8a082e241efa97d3975d",
+    [
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+      26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48,
+      49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71,
+      72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94,
+      95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 169,
+      115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133,
+      134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145,
+    ],
+    [],
+  ],
   // state-before-continuation-fold-cohort-targets
-  "2828fb51f5fd629d66f0bccf88f81c16302b4373e6483350faa71246a01d9057": [
+  eddf0127e624e43d567eecefa0a0f983b5c3e10755799dad2ef4386a904c0ca5: [
     "state-before-continuation-fold-cohort-targets",
     "4b0b0a194f7df7f4946cc845759b057d781533928edafed43e99f17a67e82bda",
     [
@@ -635,7 +659,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-before-continuation-fold-cohorts
-  "266234081c8fa458c13e15287df86c2b09aa1c2bf14a9ca4dc8f33c68eedfc92": [
+  "63abb0263db4a59be84e9ce3e91a8acce0556acce7a5de60e066530cb90cd23f": [
     "state-before-continuation-fold-cohorts",
     "929bd9e4329b56a214b92270aab742aab16cc162fcb3516aa90b77311fe2e1f2",
     [
@@ -650,7 +674,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-before-session-inbox
-  b0e9ce74dbfe63722acc9d3104933edcc89398b8f1b7d6d9f6631258cc39aa68: [
+  "0f185eab27703d7d922ecffc56d41f9d109cdb7a7afc737de974db62d5be37a8": [
     "state-before-session-inbox",
     "85d030a2d17061f83b09e554aa747d304358f6f3950fed04058968ff1a0a754c",
     [
@@ -665,7 +689,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-before-workshop-activity
-  "918e87a3f3d7238aaa7648da8003238a8143c488bcfb573da9b61902c043d02c": [
+  "1c1e944526df1f971de58f9799b1940d7bdd0b79da697f1905987434e5c0ed7d": [
     "state-before-workshop-activity",
     "5c5fd2aec09c6e86177483a12365712718034585e29cd3b9ec69f4d221cc7c41",
     [
@@ -680,7 +704,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-before-provision-source
-  "366afdc558c9d87ea9673c7d73b91272aa98725439858610dace8ea6ece15deb": [
+  "54215ef1df40742175288a150c8d58bbbcd5e6c75704cd66cecaec28a0137662": [
     "state-before-provision-source",
     "e64b5aaf51cb0b59bf813e46b786ee646a59643c15c13181d6ac90a3315cbc86",
     [
@@ -695,7 +719,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-before-bootstrap-deferred
-  "1966d25c7cce335df986363076ee55650cb5b24fc43e25b17c182321676e062f": [
+  b46e33fbb0b538ed88c299f744999c0bc344915df58d6a906dfb5206789c7583: [
     "state-before-bootstrap-deferred",
     "74acfe837a7c11abf491e0b3cbe02711c32d80d7cecb1ae8b6d4ec3827e89e8e",
     [
@@ -745,42 +769,42 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // fragment-user_profiles
-  bc86e378ea153c42527b6106b01ba4cb8285cca40378ffa0142656577309723e: [
+  "36068b47e27aab9b61cf1aea426a6f672f0df0a400742986a9702aefe4e59b62": [
     "fragment-user_profiles",
     "268e6f3b53eb2048a3edf527da424f8df229a01166befc8137ea94dbb560227e",
-    [169, 125, 170],
+    [170, 125, 171],
     [],
   ],
   // state-feature-user_profiles
-  f5b54f0fedd88d94c24add8a1fd987ac8592b05d4615424bab9dbc0d19c9cd4a: [
+  "32c6bd4761fb7fe2552682e59be500de106e7ec1f03ef8bff2562be2dc18bcf0": [
     "state-feature-user_profiles",
     "2c2611b7d0c64f467494ae3922f763dee7fc023a5ee6b92d5821639b18e825aa",
-    [169, 171, 170],
+    [170, 172, 171],
     [],
   ],
   // state-feature-user_profile_emails
   "9eaae0feb245733106045a2c6766d2a2a729a9bdb22b98ec4434c09d76663264": [
     "state-feature-user_profile_emails",
     "202fadb0df4fc5da385edddbda27e96126d0d7a2db6a63375fa506221163a4fb",
-    [172],
+    [173],
     [],
   ],
   // state-feature-user_profile_identities
-  "45451969c6ea5bebf37bbfba310467e482af74731a7cb0f2affb316059e21528": [
+  "401134c11b287b7ab07003edaf8dab40793734c298bbb87ec9ce75d638c07894": [
     "state-feature-user_profile_identities",
     "3a24e89bd446dffbef50b7bd4b87288abc6eb470c290eaabcb1761fbe5244c06",
-    [171],
+    [172],
     [],
   ],
   // fragment-skill_library_entries
-  "561e14603e294368a12a2b5f6ecb0cc509d0b8847a93817286bd5a14d076ad0f": [
+  "9802b7408123ef40f58840979174bcc1b0e362d3940af84275f323bcb6073452": [
     "fragment-skill_library_entries",
     "c04324d292a056ed135e3b5fad5ddf61bd7fa1bfc44ec905aa32cc220956bf8d",
     [104, 105, 106, 107],
     [],
   ],
   // state-feature-skill_library_entries
-  "6b07280274e87ca0fa5bbc1887818497375298fa700b24852dc981f3da1da555": [
+  "798e6192482247c1ea60a84899d752419b2e0d1906779cd91ee25a7483572248": [
     "state-feature-skill_library_entries",
     "c04324d292a056ed135e3b5fad5ddf61bd7fa1bfc44ec905aa32cc220956bf8d",
     [104, 105, 106, 107],
@@ -832,7 +856,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "7b8bf2fd3ae786c589bf138b32270450c1a2582bcb9a825c1eaf7fb3a7bcea06": [
     "fragment-worker_environment_session_attachments",
     "b95d7054311f0f2d1e0885104c66ff243dfe4f68b84ed2d814ae68e748574417",
-    [173],
+    [174],
     [],
   ],
   // fragment-durable_background_processes, state-feature-durable_background_processes
@@ -853,7 +877,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "156673e9396f27223073abdbbd2e13269bd7f45f577ed6aff00e017ab232d940": [
     "state-feature-sandbox_persistent_execs",
     "026ac7355b83187c8f7eef5cbd48ab36ba7de1b4fe40413ee1168ebff6c2d67a",
-    [174],
+    [175],
     [],
   ],
   // fragment-user_background_images, state-feature-user_background_images
@@ -874,7 +898,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   c3db4ffcf4092146e5d923b60516a00a8db41825f8bffb138b848195576b987b: [
     "state-feature-update_runs",
     "4caad814f837565106a1a17b982bf4ff004bbdba00a6ff05a3b9c5ef2e5a5945",
-    [175],
+    [176],
     [],
   ],
   // fragment-session_repository_workspaces, state-feature-session_repository_workspaces
@@ -895,7 +919,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "6d205ed705fcf89e34e2679f192b2dd50e4cbcb9b06b473c3e81dd48c8811102": [
     "state-feature-github_repository_publication_requests",
     "bc5c46f3cc22c0572b25d10344108465509d7189e1d51b0f6fa335b1d86497cf",
-    [176],
+    [177],
     [],
   ],
   // fragment-github_publication_session_lifecycles, state-feature-github_publication_session_lifecycles
@@ -916,7 +940,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "8a4a42e9e8549a0f2e73b33b4031673e2e939624d95586693bc2ac43742bf30f": [
     "state-feature-github_personal_publication_requests",
     "aeb05b8ff41f64e5bab165feac6f1abcdb6dfefc2a5bfbbe88e34861cc40922e",
-    [177],
+    [178],
     [],
   ],
   // fragment-cron_job_runtime_authorities, state-feature-cron_job_runtime_authorities
@@ -944,7 +968,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "7683ab1fd0bccb8e29499c3b6df0070d9cc7cd6249c8c103d654b015ce309417": [
     "state-feature-execution_identity_contexts",
     "2dc283d04b315fd0199a9e13653edb03c8614d12be2ca6f005c7e110aab62d2a",
-    [178],
+    [179],
     [],
   ],
   // fragment-mcp_oauth_pending_authorizations, state-feature-mcp_oauth_pending_authorizations
@@ -993,7 +1017,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "5dc1cf9bb59834e9497e191514c7bfb850e062f7744047c7a4289516b4b0e214": [
     "state-feature-node_worker_launches",
     "f07514c3996f79e89f46d771b58859826342f72a12f024b29726a82f6481d6f9",
-    [179],
+    [180],
     [],
   ],
   // fragment-node_worker_prepared_workspaces, state-feature-node_worker_prepared_workspaces
@@ -1014,7 +1038,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "64cf0d044c7dede24d58a370a2f52cf19616efc9523343a698f7127c4d187f1d": [
     "state-feature-node_worker_turns",
     "d1d9be01c96d9dd47e4e23d0099074f561aedb976de062622daffd173443c17d",
-    [180],
+    [181],
     [],
   ],
   // fragment-operator_approval_execution_identities, state-feature-operator_approval_execution_identities
@@ -1035,7 +1059,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "74b05c720f6b4a8ff88824c9843816992d5233b93ccd85bea66c2fbd2a3480c5": [
     "state-feature-web_push_approval_deliveries",
     "92bd2e9265be63167980a22960aa201502864ec59e283821ad3eab6e765744ce",
-    [181],
+    [182],
     [],
   ],
   // fragment-execution_decision_facts
@@ -1049,7 +1073,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "9cd9f63b1002094a7e0538c52b75f2c8d26664937ff5559f64a004feabe47816": [
     "state-feature-execution_decision_facts",
     "8235ed3d9eb951894768fa49670db7390f7950e96618daded2851a55c2e827ed",
-    [182],
+    [183],
     [],
   ],
   // fragment-execution_owner_lifecycle_bindings, state-feature-execution_owner_lifecycle_bindings
@@ -1070,7 +1094,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   f782e56e1dca81426ff88a94a9702580d0c6bdd1a420e8c1741fef3aa7c18b81: [
     "state-feature-outbound_message_execution_bindings",
     "c29af535c3d6cf16bb31a085c7b68d150c132921b51f560495e75dd1f5451f2d",
-    [183],
+    [184],
     [],
   ],
   // fragment-outbound_message_progress
@@ -1084,7 +1108,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "6e2c6c197a77c179716d6ddead9a7226c49db5e8b69c1775ea8808e5e24cf271": [
     "state-feature-outbound_message_progress",
     "b1fdd16f1d29ceeed6d32e873b0ef54831ad693b4e910c1fe55bc59aa60c4709",
-    [184],
+    [185],
     [],
   ],
   // fragment-continuation_records
@@ -1098,7 +1122,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   eb0560e5d38eab008276b960b24f7aa1f286748603b417137ccc28d0d09904a0: [
     "state-feature-continuation_records",
     "fb4ca03edbe972c78c6209745a110db64b70778468fc0d64da2bf22012e3bc3c",
-    [185],
+    [186],
     [],
   ],
   // fragment-continuation_fold_cohorts, state-feature-continuation_fold_cohorts
@@ -1119,7 +1143,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "10e574ace74e62437e63f7b07a411e38a4c14731e64992d48f0092861134bb8b": [
     "state-feature-continuation_fold_cohort_members",
     "6ad12635294b00ba6a60bc9bc7d0e7bb5909b31642e1fdac4d3f65b3b62cc8a6",
-    [186],
+    [187],
     [],
   ],
   // fragment-continuation_fold_cohort_targets, state-feature-continuation_fold_cohort_targets
@@ -1147,7 +1171,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "41824738e9d17ef8abfa9bda96824ab259ca9e81d3ad647b16b407a6bc4dc28f": [
     "state-feature-cron_run_receipts",
     "1c1c9f4b60d18e51e0db6940a6813c5a7a1a14dffbe38921318e61c295597112",
-    [187],
+    [188],
     [],
   ],
   // fragment-config_revision_keys, state-feature-config_revision_keys
@@ -1168,7 +1192,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "10e3ba9552ac35206e3f3d467a44f71602f4b1d3404204836f72106155b5fe6d": [
     "state-feature-secret_store_entries",
     "1eefc2ba0eecf91c8fd96442e750b4e555fb97485569f3bd2bf7205c02466cee",
-    [188],
+    [189],
     [],
   ],
   // fragment-projects, state-feature-projects
@@ -1210,7 +1234,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "4c1eb061476b0ecbfc022fb1bd4c927c7c4b3868f40702507c9911ccd3504b2f": [
     "state-feature-github_publication_requests",
     "0375d1a5a88363e5cd216f3addbf170f8be1098ea8626e0e0f95ebb91768588d",
-    [189],
+    [190],
     [],
   ],
   // fragment-device_pairing_join_codes, state-feature-device_pairing_join_codes
@@ -1238,7 +1262,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   d3bf805006eb83550c1d4a662610e8897cd41ce52de6e370424d3f3ed26e3d80: [
     "state-feature-skill_workshop_changes",
     "01b83680a33b4f2e7d46a70f3e122ebe40044b44ff733891a29a340bdcbba3fb",
-    [190],
+    [191],
     [],
   ],
   // fragment-skill_workshop_activity, state-feature-skill_workshop_activity
@@ -1259,7 +1283,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   "5e94e123db67d84c1f3beb53c4a8055dab32cec9b6ff6e480dfeed87069dae0e": [
     "state-feature-session_inbox",
     "7f4094872921a0a64aef24c54dc7c210b77f2d295cd8f3b1693b5175802a3fe8",
-    [191],
+    [192],
     [],
   ],
   // fragment-worker_environment_ssh_fallback_ports, state-feature-worker_environment_ssh_fallback_ports
@@ -1270,16 +1294,16 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // fragment-worker_session_placement_moves, state-feature-worker_session_placement_moves
-  "62bf1862f7ce3c0abcaaf4cc070834c5f402e1696b78d22e7ca7bd23b0fec36d": [
+  "042dc820f9ee6910c1c9e5dbd9ebb1a11fb9e7daef84c499f677916d665752a1": [
     "fragment-worker_session_placement_moves",
     "8188e7a581a51d08faad38cdf6b07041e2b2e760d17bcfa109df49ec0c83c430",
     [132],
     [],
   ],
   // state-runtime-0-0
-  b1701c553351a79ee879740d1068283be0c0b8d11a0aaaf6af8b3814927ee9ec: [
+  "009b047c3a9646cc47152c4bc24f839aaaf493acf6654126bea996b49cb3f90a": [
     "state-runtime-0-0",
-    "678dca4f671a7ee0488e95aa18dea3493761d67754a92a12b256f73f077a8691",
+    "ebe35bbdb40c4a12d5f2ea6f360abd268979213744652a150f0ce868093aa393",
     [
       0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 25, 28, 29, 32, 33, 34,
       35, 39, 40, 41, 43, 47, 48, 49, 50, 51, 60, 61, 63, 64, 65, 66, 67, 68, 69, 77, 81, 82, 85,
@@ -1289,8 +1313,21 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
+  // state-runtime-before-subagent-maintenance-protected-0-0
+  "707258a72bbbd38dd9bb8279169a4cb4dd2b3b0cd92dd9ce268e0a2d7461ba04": [
+    "state-runtime-before-subagent-maintenance-protected-0-0",
+    "678dca4f671a7ee0488e95aa18dea3493761d67754a92a12b256f73f077a8691",
+    [
+      0, 1, 2, 3, 4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 25, 28, 29, 32, 33, 34,
+      35, 39, 40, 41, 43, 47, 48, 49, 50, 51, 60, 61, 63, 64, 65, 66, 67, 68, 69, 77, 81, 82, 85,
+      86, 87, 90, 91, 93, 95, 96, 97, 98, 100, 101, 102, 103, 108, 109, 110, 113, 169, 115, 116,
+      117, 118, 119, 120, 121, 127, 128, 130, 131, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142,
+      143, 145,
+    ],
+    [],
+  ],
   // state-runtime-before-continuation-fold-cohort-targets-0-0
-  "149ec3401ba144c8603ac0b26c604ce942ea347300d24da2e9ffcf3c44380405": [
+  "8f496b66af4ea9461400ac35863275c26295146196508df4c13baddb59730c2a": [
     "state-runtime-before-continuation-fold-cohort-targets-0-0",
     "e4269effe4857bb036cf9700fc55f5a91f4738dd85961aa800922844534bc790",
     [
@@ -1302,7 +1339,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-continuation-fold-cohorts-0-0
-  "627bc6200c72c309b31a33137be72e1f41f902078e7f4315f0cebf80bf51ccfa": [
+  "8b45bb691e00f08db6c1e520cebe36e8f3bf7a9af1a07f79721edf3daa39953c": [
     "state-runtime-before-continuation-fold-cohorts-0-0",
     "e4269effe4857bb036cf9700fc55f5a91f4738dd85961aa800922844534bc790",
     [
@@ -1314,7 +1351,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-session-inbox-0-0
-  "403c0d0e08ef125c7fdf718eb8f454a26fd06ba4b04c7b3ed4199fff83ed2efc": [
+  e4c6c8a4fbb1f724ba4009ec302bda0288099ce6b7a0b55aff64870e646e89f2: [
     "state-runtime-before-session-inbox-0-0",
     "e4269effe4857bb036cf9700fc55f5a91f4738dd85961aa800922844534bc790",
     [
@@ -1326,7 +1363,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-workshop-activity-0-0
-  "801336312c38a9d7f4a0ab2f4288f43bf342b0fab705ebc9346e2152ad7b5e16": [
+  "0d08bad4f6cc1d4d1c99eb955dd3286e2f498efa22832d6363ca623a9d33f11f": [
     "state-runtime-before-workshop-activity-0-0",
     "e4269effe4857bb036cf9700fc55f5a91f4738dd85961aa800922844534bc790",
     [
@@ -1338,7 +1375,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-v42-0-0
-  "35d37f11bd674846c4bb4549eff8cf46cdf209574eaf8d522fdb640968d9cdfc": [
+  "79611dd8c97df02313571e2f2114c151573e588c16c65f598316439200684c12": [
     "state-runtime-before-v42-0-0",
     "4f9399cc149bf2db295e215b148a6d7d8f5f8353ef087521c01bfdaee21687b1",
     [
@@ -1350,7 +1387,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-v41-0-0
-  "33538141f1a98f68c7b34df1ddd6fca3ffd6ce927b2ca9e2fa41aea1b46270f4": [
+  "7ffeeb8437b0690e9bf7f4b682503ad9a78fdff4c70d5642bffbe4cf1a1d195e": [
     "state-runtime-before-v41-0-0",
     "cf307d842aa556e9f0bbaae9cf448744d4991310b34333f0fbf8c7e894c1a86a",
     [
@@ -1362,7 +1399,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-provision-source-0-0
-  c176dae2ea8e1ba6422d6b5611736afeb9b16be8a3489e39a1d961027524d34e: [
+  d58b8105d62ad5d1da6d5922f8f93648bfc0faf850d9cfbeeee494f97d12cade: [
     "state-runtime-before-provision-source-0-0",
     "16da1fa5ae0e4e4c25f75803a1b39c8971b93c0a0a311edf4fbdefd50f33d0a2",
     [
@@ -1374,7 +1411,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-bootstrap-deferred-0-0
-  "506b29bf0a911e407549995ebe89fd785407347a8f79cc97aa11839843d01e9e": [
+  d3c2900af3315745f4b3609e88581850223ad027c3bdb5baba7375d7136d6ba6: [
     "state-runtime-before-bootstrap-deferred-0-0",
     "0d8a0829977f7e6ec02a3fa9febb23562a521779369ad959613d26c4a96d72fe",
     [
@@ -1386,7 +1423,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-v40-0-0
-  "687760588dc693e66cb48d950a4ae8b51417eb03e2452885cea613f4f51988d1": [
+  "857772732e7c0c43de24376eff6a2b2ab8584518e29c0d80a1e9ccd31e601370": [
     "state-runtime-before-v40-0-0",
     "0d8a0829977f7e6ec02a3fa9febb23562a521779369ad959613d26c4a96d72fe",
     [
@@ -1398,9 +1435,9 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-0-1
-  df89d2a1288b2d7ec4df9d201774d950f44c1fd1f4cc1e4eeb233fdb46f21c88: [
+  "9dc075ec27f8355b349f7d43fb786b6608471ff2b6e5624f3c6a219bd405e0c3": [
     "state-runtime-0-1",
-    "97cb1711d6f4557129ff11f0733ec87ab1f86ddd45c09fb9a9169e1664e2eff0",
+    "88df9d1c16a03ef46d2ecdbda1e8a276933fd42c7cd71bbefac39f049cf032ef",
     [
       0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 25, 28, 29, 32, 33, 34,
       35, 39, 40, 41, 43, 47, 48, 49, 50, 51, 60, 61, 63, 64, 65, 66, 67, 68, 69, 77, 81, 82, 85,
@@ -1410,8 +1447,21 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
+  // state-runtime-before-subagent-maintenance-protected-0-1
+  "5744cb374cf8761dd6904db5688b17e01895b9b38b8540cd60f247da50ecb3fb": [
+    "state-runtime-before-subagent-maintenance-protected-0-1",
+    "97cb1711d6f4557129ff11f0733ec87ab1f86ddd45c09fb9a9169e1664e2eff0",
+    [
+      0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 25, 28, 29, 32, 33, 34,
+      35, 39, 40, 41, 43, 47, 48, 49, 50, 51, 60, 61, 63, 64, 65, 66, 67, 68, 69, 77, 81, 82, 85,
+      86, 87, 90, 91, 93, 95, 96, 97, 98, 100, 101, 102, 103, 108, 109, 110, 113, 169, 115, 116,
+      117, 118, 119, 120, 121, 127, 128, 130, 131, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142,
+      143, 145,
+    ],
+    [],
+  ],
   // state-runtime-before-continuation-fold-cohort-targets-0-1
-  "424df0478fb73dcc8341167f0bc9cd7e4b8c97250dc0a421f8d6ef68b54f9b3e": [
+  abad6b3112a36f445a1c57541e8283d97417179e909a16c2fd827471e1955947: [
     "state-runtime-before-continuation-fold-cohort-targets-0-1",
     "2cc7cdddc696451dabcb794cabd63052ba02e02accc1f872e71cf27db7644c47",
     [
@@ -1423,7 +1473,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-continuation-fold-cohorts-0-1
-  f46c04953787c9777b628b19e0f27c8e6a499657137cbd911f31fc6aa343f772: [
+  c85babd8b275c03df627a690a6c2b537d9bd1a8ec7c25d7ed5a995aa5ead90aa: [
     "state-runtime-before-continuation-fold-cohorts-0-1",
     "2cc7cdddc696451dabcb794cabd63052ba02e02accc1f872e71cf27db7644c47",
     [
@@ -1435,7 +1485,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-session-inbox-0-1
-  b0391eed6617fe749ef59b7fbcab2862e6db0c799afd9b0b08d2b15eaeb1a6e0: [
+  b3cf817a2ac06618d7d1a0ab458fe71b6eeb0076b5dd0bb90b84546ce72a01da: [
     "state-runtime-before-session-inbox-0-1",
     "2cc7cdddc696451dabcb794cabd63052ba02e02accc1f872e71cf27db7644c47",
     [
@@ -1447,7 +1497,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-workshop-activity-0-1
-  "720f7c8632b80f864fb79d2251eec62b02d883ea1c819d04a342800a7e0ad9a1": [
+  "36cda06061c61aacaa9cd1c1d6b9d4a1dfc92b56dce7ef1cc2e7de271847e639": [
     "state-runtime-before-workshop-activity-0-1",
     "2cc7cdddc696451dabcb794cabd63052ba02e02accc1f872e71cf27db7644c47",
     [
@@ -1459,7 +1509,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-v42-0-1
-  "963901fa37823c0308d62963efaba499feeb87943965c7eea1b06ed728cc0b2f": [
+  d8e47823c4d29628e3f2c2bac07612a04e63a12d9f6d2abdab1c022111b75884: [
     "state-runtime-before-v42-0-1",
     "1f3def6c4e972ae3d91dcbccc2c76df76c97d91f91de383a01e5e4697d982263",
     [
@@ -1471,7 +1521,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-v41-0-1
-  "48bd49c8283da3e7c307fab1af6e9ea81fda333ead758ba04a763e45331bc3da": [
+  "246089a182cf11e73df5a6f3c4ffdcdf44817aa3e3c9eb4db4ca2bcd630f958a": [
     "state-runtime-before-v41-0-1",
     "c913a89e38b081c27405542ec53903e985f81b91564d3f87c237818c1bca9e34",
     [
@@ -1483,7 +1533,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-provision-source-0-1
-  f1162d0c39e8451d2460b7ff6ed8ec7435e05def696b909a0882be4a43dd6f27: [
+  "9c4d14acb793461116587eeeaf85f60d494984db3ec700c31e575275e2889450": [
     "state-runtime-before-provision-source-0-1",
     "350780aa0d95ca738450fff1e3479414d25bc3dca09cbe9741d6e52fb03879f4",
     [
@@ -1495,7 +1545,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-bootstrap-deferred-0-1
-  ec644a69c7560d37ae3c3877e0deabeac5cc65e676bd9625e698a4808f9ec043: [
+  f9dc96e8b5af267fcb89e71a3b52a8124c643d6c9e426f1418b8c784f0ed10d5: [
     "state-runtime-before-bootstrap-deferred-0-1",
     "b866dbf70f630e748a46d2ad5a2c48c5d95bd4070784a9f7fcec3dc349d28af1",
     [
@@ -1507,7 +1557,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-v40-0-1
-  a3bcac79284646968953a403e67220f39e42de8820b8d567050a07cc3675719c: [
+  c7644240a3b73c453ab14d10ca34149903cfe3576ddbf9d960039d2663f907dd: [
     "state-runtime-before-v40-0-1",
     "b866dbf70f630e748a46d2ad5a2c48c5d95bd4070784a9f7fcec3dc349d28af1",
     [
@@ -1519,9 +1569,9 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-1-0
-  "048f0b63dc72eed7e151c8089051fac08e88a4a5ab1c2e8fa49aaed50c384b78": [
+  ae09b8371c820042009aac17d3f986f602cd68fa5a59b707c3cfcd8fa3293ece: [
     "state-runtime-1-0",
-    "9f1c686c8b1d7d3ff337e5d6548f0e95ca191ebfeea6118ef67ae15e7c0500c9",
+    "24df6a1d74bc8e5db088babb122a932fcae745be02e69dc93cf476a1f099cf02",
     [
       0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 25, 28, 29, 30, 32,
       33, 34, 35, 36, 37, 38, 39, 40, 41, 43, 47, 48, 49, 50, 51, 53, 60, 61, 63, 64, 65, 66, 67,
@@ -1531,8 +1581,21 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
+  // state-runtime-before-subagent-maintenance-protected-1-0
+  "2be37b46622610b0a2c280dddcd46836eb5303759c6c6db3b67f9b7a6f3565aa": [
+    "state-runtime-before-subagent-maintenance-protected-1-0",
+    "9f1c686c8b1d7d3ff337e5d6548f0e95ca191ebfeea6118ef67ae15e7c0500c9",
+    [
+      0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 25, 28, 29, 30, 32,
+      33, 34, 35, 36, 37, 38, 39, 40, 41, 43, 47, 48, 49, 50, 51, 53, 60, 61, 63, 64, 65, 66, 67,
+      68, 69, 77, 81, 82, 85, 86, 87, 88, 90, 91, 92, 93, 94, 95, 96, 97, 98, 100, 101, 102, 103,
+      108, 109, 110, 111, 112, 113, 169, 115, 116, 117, 118, 119, 120, 121, 124, 127, 128, 129, 130,
+      131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145,
+    ],
+    [],
+  ],
   // state-runtime-before-continuation-fold-cohort-targets-1-0
-  "71dca21e3c4b2d1f0a661da433bc51d913b8c4b889f65a1f729e5f68cbedb857": [
+  a2a23bc50aa2f2a87219d6f66d8f8659dc0fed00e8ff3de5787522764e372af3: [
     "state-runtime-before-continuation-fold-cohort-targets-1-0",
     "27d07642858d5eb68405742c23571c90dba1382bb5af5d56cc4d89cd0b60c6eb",
     [
@@ -1545,7 +1608,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-continuation-fold-cohorts-1-0
-  "8c6565709bf3c6354de7bb58f658e009a774acdc0b59b3721b61feb68b018476": [
+  ae191cd49f1d69da48ae39ea45b7b78ded04f1fb934dffe31c62c71bb44d12f9: [
     "state-runtime-before-continuation-fold-cohorts-1-0",
     "27d07642858d5eb68405742c23571c90dba1382bb5af5d56cc4d89cd0b60c6eb",
     [
@@ -1558,7 +1621,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-session-inbox-1-0
-  fe150e1ffb18f117ed2478f2d386608ab61002241b235de48db956a5a9874040: [
+  "9460f473ef23a7b3ac83afdbcc253e509abb0769880a2193682a795d9ed83a3d": [
     "state-runtime-before-session-inbox-1-0",
     "741a29dcfc9d07fd321a5ab1e68335a2b669f0b621784956820b16196865682a",
     [
@@ -1571,7 +1634,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-workshop-activity-1-0
-  "9d396aded6e2fa35a95a0afc99d378753bd0098f3469947f6394bf7862fadf3b": [
+  e08093a33979937b728549f386c52df29caf4174822810dbbb9c7ab75e22670a: [
     "state-runtime-before-workshop-activity-1-0",
     "c3bada33b27e7685a7fc5d7eb3d699dfc2efcabf56e167f7835e9f2cb5206282",
     [
@@ -1584,7 +1647,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-v42-1-0
-  "318e01ad359bd13d380d4b399200be5a90fc861a1498e45b36764f5937a687ec": [
+  a8f635cc4bfb6f6b324f34092e6d024bf9ac5f9a752ab89b1b7481e76c6c841b: [
     "state-runtime-before-v42-1-0",
     "a3fdf467e241f535cad80e80fa4e0ae141d97d161c5b576a20eff616ab07d99c",
     [
@@ -1597,7 +1660,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-v41-1-0
-  "3028836cbf6bc64bb39860e0c42da7a6c3ac41e972f7a2721ffa6e5b901cea9d": [
+  de204ab8b8f84de81d660b63ad0242a9b9ca8270c036b68462db0c80cc661ee0: [
     "state-runtime-before-v41-1-0",
     "0c8dde495615c5c2a57ec8598ca9ece53f0ea5e72e963b92f1716a5e961106da",
     [
@@ -1610,7 +1673,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-provision-source-1-0
-  fae5baec48054d5067c84636cfa282848043ff315f885529b4e277fb6cc6f785: [
+  "105ea8626b3796795245d748f8f753d8591854fcc9ba155c572e8700d7810614": [
     "state-runtime-before-provision-source-1-0",
     "77e32f62ae9edd8ad44e5c9995e71e6c19d5ce8c55f468b0b202379b7e27dc54",
     [
@@ -1623,7 +1686,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-bootstrap-deferred-1-0
-  "1a4f3df902d8bb01df8bdb62af7cc03d61e64487a2c6e1f41c48608aab9bee2a": [
+  "6f3be20e17471f889890ab8c0743135df1de6b50fe0976564ff60ea3634eac00": [
     "state-runtime-before-bootstrap-deferred-1-0",
     "0fc6212e574b5022f924a9ed41c6ffadb979ca10c37deb9fc7f3ecd8af9c03f8",
     [
@@ -1636,7 +1699,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-v40-1-0
-  "764748c089a87d796b6e56f2004a2db9b36327efa5b6acd6e5ca617878f7a96d": [
+  "4112b1bfe697569bf5dbe193f6437d2d6774abcee186cdc45a5631c6b70790ed": [
     "state-runtime-before-v40-1-0",
     "c070d1efc0b3e1f67ac4d5d5cc01bb5d57a7ddbf6f72b67da1888dd8a1cb4144",
     [
@@ -1649,9 +1712,9 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-1-1
-  "008bd988bdd77b89a9c0602d561978696d78f381d5ad3796d2c6dd4a20a5b23e": [
+  "9a71633adb924cfb86abc4848bf1c19be4f32e5ce16066379f2a73be3908e9f4": [
     "state-runtime-1-1",
-    "920b260478a5439f3d184f49a109cf4186fd7be69a62e10e23db1deb2c8e7a1e",
+    "eae5595bac07043d3a696f899bcdfb75b1f27866553e3f292b257e7af95ff7d4",
     [
       0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 25, 28, 29, 30,
       32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 43, 47, 48, 49, 50, 51, 53, 60, 61, 63, 64, 65, 66,
@@ -1661,8 +1724,21 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     ],
     [],
   ],
+  // state-runtime-before-subagent-maintenance-protected-1-1
+  "850a81d84cacb5a4591be37f5faebcb7a81e9058f4b0a67fb36f2b1bfb77062b": [
+    "state-runtime-before-subagent-maintenance-protected-1-1",
+    "920b260478a5439f3d184f49a109cf4186fd7be69a62e10e23db1deb2c8e7a1e",
+    [
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 25, 28, 29, 30,
+      32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 43, 47, 48, 49, 50, 51, 53, 60, 61, 63, 64, 65, 66,
+      67, 68, 69, 77, 81, 82, 85, 86, 87, 88, 90, 91, 92, 93, 94, 95, 96, 97, 98, 100, 101, 102,
+      103, 108, 109, 110, 111, 112, 113, 169, 115, 116, 117, 118, 119, 120, 121, 124, 127, 128, 129,
+      130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145,
+    ],
+    [],
+  ],
   // state-runtime-before-continuation-fold-cohort-targets-1-1
-  "7a524c0a5fe8e49938bdf5f69339da3492bf2b8a1ac22297a5b96e1a79c42465": [
+  e14c1c6f8bb38b1fee0e462a59e4d31d9941b04b507e7ed4ac4762d8d309f154: [
     "state-runtime-before-continuation-fold-cohort-targets-1-1",
     "c996a448c92c01e56601f0db4fcc6f0ec49aafec796042ef541df07f76b0ab3f",
     [
@@ -1675,7 +1751,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-continuation-fold-cohorts-1-1
-  "6f586d705135cf1efed4b79167533c4fd47f8347612ea83e8084b3be4e662311": [
+  fa74fef7434d74cd62eb54224c5ba928d85770c8c74fd5e8d3660678fe8a8611: [
     "state-runtime-before-continuation-fold-cohorts-1-1",
     "c996a448c92c01e56601f0db4fcc6f0ec49aafec796042ef541df07f76b0ab3f",
     [
@@ -1688,7 +1764,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-session-inbox-1-1
-  dfbc3abeb58f85b7b09233eb2e71052671ba7d5158bb8622e1d3bf5279dc977a: [
+  "27b34e811e08adf54fcd15e86e9913e52e05f7ee2723b68ed5634a12c2263bb7": [
     "state-runtime-before-session-inbox-1-1",
     "e914eb7c086bd061da7ce126f5fa8d0ee988d50c81e6bedd43f1f977a7853040",
     [
@@ -1701,7 +1777,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-workshop-activity-1-1
-  d6f0f60fb24c0863aec9905f93c397c6e7a6bbf4d0dfb1f451ec13ceb7ae8dbf: [
+  "20bb8a580bc2a72495e607f1a68fa6b6a2d25a753ab14675b375d0dda7e39d24": [
     "state-runtime-before-workshop-activity-1-1",
     "5cff3a1cdf0e50c118a54583ea5cc9f88c409106a21f88a4f3619cc8d1742f05",
     [
@@ -1714,7 +1790,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-v42-1-1
-  "9feb57170f4cb01b7085dc49c1d3b6e2713564e2e7e11479c531f1036c5c535d": [
+  fa69f46c152337d9c98b8011ec019190142617f62199e2851593ceec963dd0f3: [
     "state-runtime-before-v42-1-1",
     "68f1ff461226ef090e9535b40c6b08a642f72a34479f575476e1c0d2bfc91aea",
     [
@@ -1727,7 +1803,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-v41-1-1
-  "7c68c74182e1caa01b7f2add4016288a30252e239b297b8d928c378958b2d74d": [
+  "0e6d74607f241b95ad740b8efe6867ef45f8603945b0598e69ca746eb5f104e6": [
     "state-runtime-before-v41-1-1",
     "26adf2401aaa91b57cac91157367732c55e904f417428fed0a8f7d01510e55fc",
     [
@@ -1740,7 +1816,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-provision-source-1-1
-  "3e6714720e0ddf6518ca2b8caa7a95723be61b8ce1e1ce63f727c2a3d29080dc": [
+  c209259a2a9d6211eb7e5b1de12c2b7d5db25178fe8d3d3ba0feb63a44dd8f96: [
     "state-runtime-before-provision-source-1-1",
     "8060a02d609b6c8fe37e25568727275eaa76fb8908a93581083675afbdf3bd80",
     [
@@ -1753,7 +1829,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-bootstrap-deferred-1-1
-  dcde1d20a7336914b9d4362632eb6da03a83cccf7aa67ade676dd9d83e7a1fa3: [
+  "0300292fa828d7aecc83d6414b3580664ee109db6da4487a9231897f05c7e94e": [
     "state-runtime-before-bootstrap-deferred-1-1",
     "288cbad6e819ed548b3fc769bc808be2a06f2b837db943abf969ff334872d540",
     [
@@ -1766,7 +1842,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
     [],
   ],
   // state-runtime-before-v40-1-1
-  "576c513fad56bbc76b30c02526f93ba2ca987c86d3ba68f179e5a8764ceb7a3d": [
+  bcc6665ef634c4c08452c4c973d65d9a96ba9d854434815b3081d3012a2e87fb: [
     "state-runtime-before-v40-1-1",
     "8a47e464e648029da13f34055cf04b4337e35a37bfc83f8ff130959ecfeb29cc",
     [
@@ -1817,7 +1893,7 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   cb1f3279e7e3b90290d5ab10856edf532f9c69f278116dd1a8002a4b050f2c1c: [
     "state-table-state_leases",
     "6117e088b6b48fe1007de8ef29868981f820404cc3be99040c2bcd899902b7cc",
-    [192],
+    [193],
     [],
   ],
   // state-table-worker_session_tool_operations
@@ -1852,52 +1928,249 @@ const fingerprints: Readonly<Record<string, CatalogReference>> = {
   d40fd26bedb861443248d33289dc8d89a1750f3631730dfde2ae285f2c7988ca: [
     "state-existing-state_leases",
     "4289076cebb114b14ac96672941b2be0679f1033e23fe059eedce8dc2b1eea57",
-    [91, 192],
+    [91, 193],
     [],
   ],
   // state-existing-agent_database_leases
   "13150d745ef24ab5e6aafe0b365af15d6c5d471a659e5eb2a1c38e359984a47f": [
     "state-existing-agent_database_leases",
     "9fe50268db674b01265b7e77701aedcfffe36567086fc763de8b89f87f4cb67d",
-    [3, 91, 192],
+    [3, 91, 193],
     [],
   ],
   // state-existing-migration_runs
   cc6464642f0f115776287e4d0966e2fc564b8e62db519c2bfad7a25c9e67de51: [
     "state-existing-migration_runs",
     "c8d7a60b14124212b817fab783e7e9e97253d27ae97c14dd6107ba9f1ad727f1",
-    [193, 91],
+    [194, 91],
     [],
   ],
   // state-node-worker-lineage
   "789bdcc904f4b35b57f9cb829909f2c9cda541c86179beb6904977146665c0c9": [
     "state-node-worker-lineage",
     "f235501e3f5767c362c7aebce3e678d33cdb45e3b776391980019cdf7cc0f37d",
-    [71, 179],
+    [71, 180],
     [],
   ],
   // state-node-worker-descendants
   "7c5c2640b3ec45cbac611c07c67f478f0ddc85a4bbfceb9c3576f0d7aa3bd14a": [
     "state-node-worker-descendants",
     "0991532bbc3ca042fc5c1c2026b8aa8d50b24a5bccf26e53675340a4853a665e",
-    [71, 73, 179],
+    [71, 73, 180],
     [],
   ],
   // state-retired-commitments
   "72c354791974ce88794c96c16135a89f07b48b9b03542f968beadf05b76aae1e": [
     "state-retired-commitments",
     "19bef9367d336bb367e75740610741cb67deeef86a7f54065758609d67ae8a38",
-    [194],
+    [195],
     [],
   ],
   // state-retired-commitments-shipped
   "2309aff06f4bac77072697764926a0042e6b6069c9504d5bb8c6a0601e9d1314": [
     "state-retired-commitments-shipped",
     "f4d088664f133eea8b1e83fd342d1effaa86d836f8593e02778531468372a303",
-    [195],
+    [196],
     [],
   ],
 };
+
+Object.assign(fingerprints, {
+  "008bd988bdd77b89a9c0602d561978696d78f381d5ad3796d2c6dd4a20a5b23e":
+    fingerprints["850a81d84cacb5a4591be37f5faebcb7a81e9058f4b0a67fb36f2b1bfb77062b"],
+  "048f0b63dc72eed7e151c8089051fac08e88a4a5ab1c2e8fa49aaed50c384b78":
+    fingerprints["2be37b46622610b0a2c280dddcd46836eb5303759c6c6db3b67f9b7a6f3565aa"],
+  "0a51825b90935f3017653809907177ce996548daceb543ccc8047e5f0ce01b8d":
+    fingerprints["655ad9f85a9026d29a1f2138d34b97724ee428a1618e3f2200ce06d9702fb3f3"],
+  "0c3068a4622b9151d2321f80af94861f162d8288b6391c38d89822e20f856639":
+    fingerprints["857772732e7c0c43de24376eff6a2b2ab8584518e29c0d80a1e9ccd31e601370"],
+  "126f5f0137d7c19fb0907ad7f763a83d4b675d38190526623081dff1dad6ab99":
+    fingerprints["bcc6665ef634c4c08452c4c973d65d9a96ba9d854434815b3081d3012a2e87fb"],
+  "149ec3401ba144c8603ac0b26c604ce942ea347300d24da2e9ffcf3c44380405":
+    fingerprints["0d08bad4f6cc1d4d1c99eb955dd3286e2f498efa22832d6363ca623a9d33f11f"],
+  "1966d25c7cce335df986363076ee55650cb5b24fc43e25b17c182321676e062f":
+    fingerprints["b46e33fbb0b538ed88c299f744999c0bc344915df58d6a906dfb5206789c7583"],
+  "1a4f3df902d8bb01df8bdb62af7cc03d61e64487a2c6e1f41c48608aab9bee2a":
+    fingerprints["6f3be20e17471f889890ab8c0743135df1de6b50fe0976564ff60ea3634eac00"],
+  "1e2662ff71a59cc056f70d661bddb4c6c0e86b36c4151490343ffd787b15891a":
+    fingerprints["d58b8105d62ad5d1da6d5922f8f93648bfc0faf850d9cfbeeee494f97d12cade"],
+  "20c39c8cc4b2c477ad55430d2d0d68494f28907f1599e584f2e7ddefacf5b544":
+    fingerprints["68bdaf505e07465add5c0cb82db158eedb1646ae5d01bb97d9fe474899b4c15f"],
+  "254a73d093eed1dd8a9aeb60c5dda14260c2f79ce68edf94dd15af3426469b4e":
+    fingerprints["29583f20c793a7c8fd42cb2d749d38b73726d2179715dbd4aa09423f7b0eed6a"],
+  "266234081c8fa458c13e15287df86c2b09aa1c2bf14a9ca4dc8f33c68eedfc92":
+    fingerprints["63abb0263db4a59be84e9ce3e91a8acce0556acce7a5de60e066530cb90cd23f"],
+  "269874b20b213faf7f8c8ecb6cc4c759853ffd1d63b5f6a395180667ffb2a9b3":
+    fingerprints["c209259a2a9d6211eb7e5b1de12c2b7d5db25178fe8d3d3ba0feb63a44dd8f96"],
+  "2828fb51f5fd629d66f0bccf88f81c16302b4373e6483350faa71246a01d9057":
+    fingerprints["eddf0127e624e43d567eecefa0a0f983b5c3e10755799dad2ef4386a904c0ca5"],
+  "2f37b1acb4c7f4a7d2376a9e3508adcf9ed83cbd93fc109d03391df0b925fb01":
+    fingerprints["ae96a930c08fd2c3d2809e19c737fc62d181f69cb7b30027fe2b59ac168552d6"],
+  "3028836cbf6bc64bb39860e0c42da7a6c3ac41e972f7a2721ffa6e5b901cea9d":
+    fingerprints["de204ab8b8f84de81d660b63ad0242a9b9ca8270c036b68462db0c80cc661ee0"],
+  "302fc00c11aa1154636ed4f2f93a73a0a3ee69291a64417d16f5b62d8e679c6d":
+    fingerprints["0d9ada64c945cfcb7ac4ed8bcc1e1832c750b6546645204674afefd5a59092d1"],
+  "3075984cf7583cf173b40648a7b27d0cf683b2c9d38d218e6584da4efd0ef951":
+    fingerprints["c7644240a3b73c453ab14d10ca34149903cfe3576ddbf9d960039d2663f907dd"],
+  "318e01ad359bd13d380d4b399200be5a90fc861a1498e45b36764f5937a687ec":
+    fingerprints["a8f635cc4bfb6f6b324f34092e6d024bf9ac5f9a752ab89b1b7481e76c6c841b"],
+  "33538141f1a98f68c7b34df1ddd6fca3ffd6ce927b2ca9e2fa41aea1b46270f4":
+    fingerprints["7ffeeb8437b0690e9bf7f4b682503ad9a78fdff4c70d5642bffbe4cf1a1d195e"],
+  "35d37f11bd674846c4bb4549eff8cf46cdf209574eaf8d522fdb640968d9cdfc":
+    fingerprints["79611dd8c97df02313571e2f2114c151573e588c16c65f598316439200684c12"],
+  "366afdc558c9d87ea9673c7d73b91272aa98725439858610dace8ea6ece15deb":
+    fingerprints["54215ef1df40742175288a150c8d58bbbcd5e6c75704cd66cecaec28a0137662"],
+  "381aa534d8d5eb4bec164b7e73e83221d4d78bd8058c425a554dcb91c0e34c58":
+    fingerprints["de204ab8b8f84de81d660b63ad0242a9b9ca8270c036b68462db0c80cc661ee0"],
+  "3e6714720e0ddf6518ca2b8caa7a95723be61b8ce1e1ce63f727c2a3d29080dc":
+    fingerprints["c209259a2a9d6211eb7e5b1de12c2b7d5db25178fe8d3d3ba0feb63a44dd8f96"],
+  "40222aeec53b8897045719a8d38a4b0658ffd1d21d4fd0fef11458c48ed5625b":
+    fingerprints["857772732e7c0c43de24376eff6a2b2ab8584518e29c0d80a1e9ccd31e601370"],
+  "403c0d0e08ef125c7fdf718eb8f454a26fd06ba4b04c7b3ed4199fff83ed2efc":
+    fingerprints["0d08bad4f6cc1d4d1c99eb955dd3286e2f498efa22832d6363ca623a9d33f11f"],
+  "41b7ccaf89f2ce0b2e8898c714693b62ccdeba93e7eea48612a2783d77a97f28":
+    fingerprints["4112b1bfe697569bf5dbe193f6437d2d6774abcee186cdc45a5631c6b70790ed"],
+  "424df0478fb73dcc8341167f0bc9cd7e4b8c97250dc0a421f8d6ef68b54f9b3e":
+    fingerprints["36cda06061c61aacaa9cd1c1d6b9d4a1dfc92b56dce7ef1cc2e7de271847e639"],
+  "42740e063461d52643265d479219da2387ab3fa5e5cc81b4d6246f9aa0d635db":
+    fingerprints["0d08bad4f6cc1d4d1c99eb955dd3286e2f498efa22832d6363ca623a9d33f11f"],
+  "45451969c6ea5bebf37bbfba310467e482af74731a7cb0f2affb316059e21528":
+    fingerprints["401134c11b287b7ab07003edaf8dab40793734c298bbb87ec9ce75d638c07894"],
+  "48bd49c8283da3e7c307fab1af6e9ea81fda333ead758ba04a763e45331bc3da":
+    fingerprints["246089a182cf11e73df5a6f3c4ffdcdf44817aa3e3c9eb4db4ca2bcd630f958a"],
+  "4e56c5e41efc168b041616342ae4f82d5a8ed156094aa21c0e3af94f42818f84":
+    fingerprints["a8f635cc4bfb6f6b324f34092e6d024bf9ac5f9a752ab89b1b7481e76c6c841b"],
+  "506b29bf0a911e407549995ebe89fd785407347a8f79cc97aa11839843d01e9e":
+    fingerprints["857772732e7c0c43de24376eff6a2b2ab8584518e29c0d80a1e9ccd31e601370"],
+  "537b715e8837d0ad7ba5c85a331e69c24f2d4e3594d5b2ce84dffd909f000242":
+    fingerprints["e08093a33979937b728549f386c52df29caf4174822810dbbb9c7ab75e22670a"],
+  "561e14603e294368a12a2b5f6ecb0cc509d0b8847a93817286bd5a14d076ad0f":
+    fingerprints["798e6192482247c1ea60a84899d752419b2e0d1906779cd91ee25a7483572248"],
+  "576c513fad56bbc76b30c02526f93ba2ca987c86d3ba68f179e5a8764ceb7a3d":
+    fingerprints["bcc6665ef634c4c08452c4c973d65d9a96ba9d854434815b3081d3012a2e87fb"],
+  "5b971c4a36389f5654e0ef2b717fa98d2021f93c0d83871c3a8473a98ac80eb4":
+    fingerprints["36cda06061c61aacaa9cd1c1d6b9d4a1dfc92b56dce7ef1cc2e7de271847e639"],
+  "5ed7c4627eed8b68ddfcf5b4ffbd98c2085cc17c1ab55a1d69f07aee108f202d":
+    fingerprints["c7644240a3b73c453ab14d10ca34149903cfe3576ddbf9d960039d2663f907dd"],
+  "60494c08144e7f4971ac1e4bf55c1a7d1e671450e6bdcf272d621350b9c217fb":
+    fingerprints["c306bfcfe1ee0e5d35cd4bd85ed343af08fc9313f1a968537b4e75908f348d03"],
+  "6264725828330326643dd5229ef663b504c464533b83d89609c62fd1a039317b":
+    fingerprints["ae191cd49f1d69da48ae39ea45b7b78ded04f1fb934dffe31c62c71bb44d12f9"],
+  "627bc6200c72c309b31a33137be72e1f41f902078e7f4315f0cebf80bf51ccfa":
+    fingerprints["0d08bad4f6cc1d4d1c99eb955dd3286e2f498efa22832d6363ca623a9d33f11f"],
+  "62bf1862f7ce3c0abcaaf4cc070834c5f402e1696b78d22e7ca7bd23b0fec36d":
+    fingerprints["042dc820f9ee6910c1c9e5dbd9ebb1a11fb9e7daef84c499f677916d665752a1"],
+  "687760588dc693e66cb48d950a4ae8b51417eb03e2452885cea613f4f51988d1":
+    fingerprints["857772732e7c0c43de24376eff6a2b2ab8584518e29c0d80a1e9ccd31e601370"],
+  "6b07280274e87ca0fa5bbc1887818497375298fa700b24852dc981f3da1da555":
+    fingerprints["798e6192482247c1ea60a84899d752419b2e0d1906779cd91ee25a7483572248"],
+  "6f586d705135cf1efed4b79167533c4fd47f8347612ea83e8084b3be4e662311":
+    fingerprints["fa74fef7434d74cd62eb54224c5ba928d85770c8c74fd5e8d3660678fe8a8611"],
+  "70d4911da3a20eea5722d511ecba901aa2b2038fe796e1a08a70526746823ac2":
+    fingerprints["9460f473ef23a7b3ac83afdbcc253e509abb0769880a2193682a795d9ed83a3d"],
+  "71dca21e3c4b2d1f0a661da433bc51d913b8c4b889f65a1f729e5f68cbedb857":
+    fingerprints["ae191cd49f1d69da48ae39ea45b7b78ded04f1fb934dffe31c62c71bb44d12f9"],
+  "720f7c8632b80f864fb79d2251eec62b02d883ea1c819d04a342800a7e0ad9a1":
+    fingerprints["36cda06061c61aacaa9cd1c1d6b9d4a1dfc92b56dce7ef1cc2e7de271847e639"],
+  "72b159c32d775aad20b4d6e68d3f587c7d870d3b246e511ac241a0c6924e3047":
+    fingerprints["0d08bad4f6cc1d4d1c99eb955dd3286e2f498efa22832d6363ca623a9d33f11f"],
+  "764748c089a87d796b6e56f2004a2db9b36327efa5b6acd6e5ca617878f7a96d":
+    fingerprints["4112b1bfe697569bf5dbe193f6437d2d6774abcee186cdc45a5631c6b70790ed"],
+  "7a524c0a5fe8e49938bdf5f69339da3492bf2b8a1ac22297a5b96e1a79c42465":
+    fingerprints["fa74fef7434d74cd62eb54224c5ba928d85770c8c74fd5e8d3660678fe8a8611"],
+  "7c68c74182e1caa01b7f2add4016288a30252e239b297b8d928c378958b2d74d":
+    fingerprints["0e6d74607f241b95ad740b8efe6867ef45f8603945b0598e69ca746eb5f104e6"],
+  "7d11d7d4697bc1801299780d997ea946e5a9f2ac83c42266505ceceed9b16736":
+    fingerprints["79611dd8c97df02313571e2f2114c151573e588c16c65f598316439200684c12"],
+  "801336312c38a9d7f4a0ab2f4288f43bf342b0fab705ebc9346e2152ad7b5e16":
+    fingerprints["0d08bad4f6cc1d4d1c99eb955dd3286e2f498efa22832d6363ca623a9d33f11f"],
+  "8c6565709bf3c6354de7bb58f658e009a774acdc0b59b3721b61feb68b018476":
+    fingerprints["ae191cd49f1d69da48ae39ea45b7b78ded04f1fb934dffe31c62c71bb44d12f9"],
+  "90569dbff4f9ac27a68a4c13ddd2baaeb92962f32e1a58a6790eb5baeeb453fc":
+    fingerprints["6f3be20e17471f889890ab8c0743135df1de6b50fe0976564ff60ea3634eac00"],
+  "9096cf259c2e77d4fe259f16d621ec058ce4c0eba8c825922241e394a2529226":
+    fingerprints["fa74fef7434d74cd62eb54224c5ba928d85770c8c74fd5e8d3660678fe8a8611"],
+  "918e87a3f3d7238aaa7648da8003238a8143c488bcfb573da9b61902c043d02c":
+    fingerprints["1c1e944526df1f971de58f9799b1940d7bdd0b79da697f1905987434e5c0ed7d"],
+  "963901fa37823c0308d62963efaba499feeb87943965c7eea1b06ed728cc0b2f":
+    fingerprints["d8e47823c4d29628e3f2c2bac07612a04e63a12d9f6d2abdab1c022111b75884"],
+  "9791a6e8d4e0150fbb73f19768f964990990b51e574c7a9a7b768103641127ca":
+    fingerprints["4231d211b8a9c984721828112ee4c5f999e90aac1b744afe9bece257ed45869e"],
+  "9d396aded6e2fa35a95a0afc99d378753bd0098f3469947f6394bf7862fadf3b":
+    fingerprints["e08093a33979937b728549f386c52df29caf4174822810dbbb9c7ab75e22670a"],
+  "9feb57170f4cb01b7085dc49c1d3b6e2713564e2e7e11479c531f1036c5c535d":
+    fingerprints["fa69f46c152337d9c98b8011ec019190142617f62199e2851593ceec963dd0f3"],
+  a3bcac79284646968953a403e67220f39e42de8820b8d567050a07cc3675719c:
+    fingerprints["c7644240a3b73c453ab14d10ca34149903cfe3576ddbf9d960039d2663f907dd"],
+  a45a311ca45ef1a2814feada0479c1f948470534ccb4bd6b10cf41f2a4ab6d57:
+    fingerprints["246089a182cf11e73df5a6f3c4ffdcdf44817aa3e3c9eb4db4ca2bcd630f958a"],
+  a4fc61e3b76f699587decb5ecb41e8995fb4e4b06a4a7854d50698160d854b0f:
+    fingerprints["ae2dd320471262ead16676eb96286b31909dca953b203eb56df4ab51dff0baf7"],
+  a65a121da4de231f2d96dcf4503136c5f7cc2f80e54aa9d630fb2e5a9de9a97a:
+    fingerprints["9c4d14acb793461116587eeeaf85f60d494984db3ec700c31e575275e2889450"],
+  a94ed392027d1cb53c4464ff5856ac1bbbfeda88bdaf48c0e404a41f3d06b12f:
+    fingerprints["fa69f46c152337d9c98b8011ec019190142617f62199e2851593ceec963dd0f3"],
+  a99f466c73b07f39b54a6711d7e5df7767e45c7c9b2a45943ed96726ba8f4608:
+    fingerprints["105ea8626b3796795245d748f8f753d8591854fcc9ba155c572e8700d7810614"],
+  aa0b8ace6107ee31c8819aa0d01537e77c4415f3b2530f491a63065ad1cd2339:
+    fingerprints["732964ebaec2b140fd26b32c0e7afa39873be0af7af8fe3b0de9e202a9186896"],
+  af4eabc459744070c174e02c84f76dbf221f01e79e10df0bef5f187320e86c8d:
+    fingerprints["26c609b6eeb265fe12782300bcc21675680659c919be382929903f9e82ef98f9"],
+  b0391eed6617fe749ef59b7fbcab2862e6db0c799afd9b0b08d2b15eaeb1a6e0:
+    fingerprints["36cda06061c61aacaa9cd1c1d6b9d4a1dfc92b56dce7ef1cc2e7de271847e639"],
+  b0e9ce74dbfe63722acc9d3104933edcc89398b8f1b7d6d9f6631258cc39aa68:
+    fingerprints["0f185eab27703d7d922ecffc56d41f9d109cdb7a7afc737de974db62d5be37a8"],
+  b1701c553351a79ee879740d1068283be0c0b8d11a0aaaf6af8b3814927ee9ec:
+    fingerprints["707258a72bbbd38dd9bb8279169a4cb4dd2b3b0cd92dd9ce268e0a2d7461ba04"],
+  b5f527040ca56b01485c1364a1eb9471bf0d7e181997d13d4e1882abebffeb25:
+    fingerprints["35f96ed54cc710e61e716627229be124dfab5f278d74471b96729f2920fa4856"],
+  bc824158b3f37196bed2b9fdff4845fb8d2f975fd7aff836e48280515dcfe1ec:
+    fingerprints["27b34e811e08adf54fcd15e86e9913e52e05f7ee2723b68ed5634a12c2263bb7"],
+  bc86e378ea153c42527b6106b01ba4cb8285cca40378ffa0142656577309723e:
+    fingerprints["36068b47e27aab9b61cf1aea426a6f672f0df0a400742986a9702aefe4e59b62"],
+  c176dae2ea8e1ba6422d6b5611736afeb9b16be8a3489e39a1d961027524d34e:
+    fingerprints["d58b8105d62ad5d1da6d5922f8f93648bfc0faf850d9cfbeeee494f97d12cade"],
+  cc59fb921d6be3730c729838875b379b1aec8edb9acd5e2ed09ea41f9b9ace33:
+    fingerprints["0e6d74607f241b95ad740b8efe6867ef45f8603945b0598e69ca746eb5f104e6"],
+  cd810031ebe032b872b86ea1247f997d65ad0c2d40ed67e39d956133a5659e90:
+    fingerprints["d8e47823c4d29628e3f2c2bac07612a04e63a12d9f6d2abdab1c022111b75884"],
+  d6f0f60fb24c0863aec9905f93c397c6e7a6bbf4d0dfb1f451ec13ceb7ae8dbf:
+    fingerprints["20bb8a580bc2a72495e607f1a68fa6b6a2d25a753ab14675b375d0dda7e39d24"],
+  d99906589af97e0bc4e77af6f5e155e6eb689abfde8ef42d8534862f0c0f4d7d:
+    fingerprints["0300292fa828d7aecc83d6414b3580664ee109db6da4487a9231897f05c7e94e"],
+  dcde1d20a7336914b9d4362632eb6da03a83cccf7aa67ade676dd9d83e7a1fa3:
+    fingerprints["0300292fa828d7aecc83d6414b3580664ee109db6da4487a9231897f05c7e94e"],
+  df787440d666b59909bf906a96936af7f802c1e747e5928f8863de00aea0b9c1:
+    fingerprints["20bb8a580bc2a72495e607f1a68fa6b6a2d25a753ab14675b375d0dda7e39d24"],
+  df89d2a1288b2d7ec4df9d201774d950f44c1fd1f4cc1e4eeb233fdb46f21c88:
+    fingerprints["5744cb374cf8761dd6904db5688b17e01895b9b38b8540cd60f247da50ecb3fb"],
+  dfbc3abeb58f85b7b09233eb2e71052671ba7d5158bb8622e1d3bf5279dc977a:
+    fingerprints["27b34e811e08adf54fcd15e86e9913e52e05f7ee2723b68ed5634a12c2263bb7"],
+  e2d1e0071120100fc6a8a1357e74a1316dfeb0440c74c1cde69ebe08d9d6beea:
+    fingerprints["3f33c44f0805ae4acc744e821bc842f34f621a703f75fbd35fd727233bea0c49"],
+  e44990102d313dc828cc00df8516fc48ed88e22220a360590cda900c8b56fe35:
+    fingerprints["8dc7f29004cebf39168ec37a4311b14bd97f847f92acfa579239fe015a8d50cd"],
+  e6d30202c860978255f4bbf626fbe7e3faf153aa8265209337f96df157283cb0:
+    fingerprints["0d08bad4f6cc1d4d1c99eb955dd3286e2f498efa22832d6363ca623a9d33f11f"],
+  ec644a69c7560d37ae3c3877e0deabeac5cc65e676bd9625e698a4808f9ec043:
+    fingerprints["c7644240a3b73c453ab14d10ca34149903cfe3576ddbf9d960039d2663f907dd"],
+  f01d4e41642436ccdf0ba63450989879b094bd74a7a97cd98b2ec0c4accd4ad4:
+    fingerprints["7ffeeb8437b0690e9bf7f4b682503ad9a78fdff4c70d5642bffbe4cf1a1d195e"],
+  f1162d0c39e8451d2460b7ff6ed8ec7435e05def696b909a0882be4a43dd6f27:
+    fingerprints["9c4d14acb793461116587eeeaf85f60d494984db3ec700c31e575275e2889450"],
+  f2e053ad7604ae15e5a34978176ec85d2518032642cce0f2a47d5a669d88caf4:
+    fingerprints["36cda06061c61aacaa9cd1c1d6b9d4a1dfc92b56dce7ef1cc2e7de271847e639"],
+  f46c04953787c9777b628b19e0f27c8e6a499657137cbd911f31fc6aa343f772:
+    fingerprints["36cda06061c61aacaa9cd1c1d6b9d4a1dfc92b56dce7ef1cc2e7de271847e639"],
+  f5b54f0fedd88d94c24add8a1fd987ac8592b05d4615424bab9dbc0d19c9cd4a:
+    fingerprints["32c6bd4761fb7fe2552682e59be500de106e7ec1f03ef8bff2562be2dc18bcf0"],
+  fae5baec48054d5067c84636cfa282848043ff315f885529b4e277fb6cc6f785:
+    fingerprints["105ea8626b3796795245d748f8f753d8591854fcc9ba155c572e8700d7810614"],
+  fd75d14c461be122b3be65bb932877064d07466e3a240f4bac997cdbba78983f:
+    fingerprints["36cda06061c61aacaa9cd1c1d6b9d4a1dfc92b56dce7ef1cc2e7de271847e639"],
+  fe150e1ffb18f117ed2478f2d386608ab61002241b235de48db956a5a9874040:
+    fingerprints["9460f473ef23a7b3ac83afdbcc253e509abb0769880a2193682a795d9ed83a3d"],
+});
 
 type CatalogData = {
   tables: SqliteSchemaCatalog["tables"];

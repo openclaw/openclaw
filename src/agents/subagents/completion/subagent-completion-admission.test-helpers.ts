@@ -26,7 +26,6 @@ import { writeSubagentRunValuesInDatabase } from "../registry/subagent-registry.
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
 import { mutateRequesterCompletionBatch } from "./subagent-completion-admission.store.js";
 
-/** Admit the actual worker before tests add deliberate runtime write-failure triggers. */
 export async function admitCompletionFixtureDatabase(): Promise<void> {
   await loadPendingSessionDeliveries(captureOpenClawStateWorkerContext());
 }
@@ -158,6 +157,7 @@ export function requesterWakeDriver(inputs: ReturnType<typeof records>[]) {
         notifyContextEngineSubagentEnded: vi.fn(async () => {}),
         retireSupersededRun: vi.fn(async () => {}),
         retireObligations: vi.fn(async () => {}),
+        detachRequester: vi.fn(async () => {}),
         getRunsForChildSession: () => [],
         getRunsForCollectorGroup: () => [],
         // Continuation's accepted-spawn custody and archive-deferral members, as in
@@ -281,7 +281,6 @@ export function updateCompletionOwner(
   );
 }
 
-/** Fixture convenience; production callers use the guarded mutation owner directly. */
 export function settleRequesterCompletionBatch(
   params: Omit<
     Parameters<typeof mutateRequesterCompletionBatch>[0],

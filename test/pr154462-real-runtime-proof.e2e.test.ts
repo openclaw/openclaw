@@ -1,4 +1,3 @@
-/** Real Gateway reload/failover proof with final-request account and capability checks. */
 import fs from "node:fs/promises";
 import { createServer, type ServerResponse } from "node:http";
 import path from "node:path";
@@ -8,7 +7,7 @@ import {
   loadProviderScopedThinkingCatalog,
 } from "../src/agents/prepared-model-catalog.js";
 import { registerPreparedModelRuntimePublicationListener } from "../src/agents/prepared-model-runtime.publication-events.js";
-import { clearConfigCache, getRuntimeConfig } from "../src/config/config.js";
+import { getRuntimeConfig } from "../src/config/config.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../src/config/types.models.js";
 import {
   disconnectGatewayClient,
@@ -188,7 +187,6 @@ it(
           response.end(textTurn(model, model === FALLBACK_MODEL_ID ? REPLY_MARKER : "warmup-ok"));
         });
       });
-      // The undeclared fallback must hydrate capabilities through the real catalog owner.
       const provider = {
         baseUrl: await listenLoopback(providerServer),
         apiKey: ACCOUNT_A,
@@ -396,7 +394,6 @@ it(
         });
       }
       await fixture.close(undefined, undefined);
-      clearConfigCache();
     }
   },
 );

@@ -4,15 +4,10 @@ export type PluginsHubTab = "plugins" | "skills" | "skill-workshop" | "templates
 
 export const PLUGINS_HUB_PANEL_ID = "plugins-hub-panel";
 
-/**
- * The Customize sidebar lists these pages; the native apps have no sidebar, so
- * there the pages keep their header tabs.
- */
 export function pluginsHubTabsShown(): boolean {
   return isNativeEmbedHost();
 }
 
-/** A Customize page's content, labelled by its tab while the tabs show. */
 export function pluginsHubPanel(tab: PluginsHubTab) {
   return pluginsHubTabsShown()
     ? {

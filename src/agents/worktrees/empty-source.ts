@@ -67,7 +67,6 @@ async function validateSource(
   }
 }
 
-/** Only the session's immutable empty source permits adopting unrelated Git ancestry. */
 export async function isEmptyWorktreeSource(params: {
   env: NodeJS.ProcessEnv;
   ownerId: string;
@@ -90,7 +89,6 @@ export async function isEmptyWorktreeSource(params: {
   return true;
 }
 
-/** Creation retains this session's empty-source lease through pending publication. */
 export async function ensureEmptyWorktreeSource(params: {
   env: NodeJS.ProcessEnv;
   ownerId: string;
@@ -100,7 +98,6 @@ export async function ensureEmptyWorktreeSource(params: {
   const { env, commitGuard } = params;
   const context = captureWorktreeRunEndContext(env);
   const sourceDirectory = sourceParent(context.environment);
-  // Isolate each session's Git metadata and configuration from other tasks.
   const gitOptions = sourceGitOptions(params);
   params.signal?.throwIfAborted();
   commitGuard();
@@ -112,7 +109,7 @@ export async function ensureEmptyWorktreeSource(params: {
       (await readPendingWorktrees(context.environment)).some(
         ({ record }) => path.relative(sourceRoot, record.repoRoot) === "",
       ) ||
-      (await readRegistryWorktrees(context.environment, {}, context)).some(
+      (await readRegistryWorktrees(context.environment, { unordered: true }, context)).some(
         (record) => path.relative(sourceRoot, record.repoRoot) === "",
       );
     context.admission.assertCurrent();
@@ -167,7 +164,6 @@ export async function ensureEmptyWorktreeSource(params: {
   return sourceRoot;
 }
 
-/** Serialize source deletion with creation without retaining global allocation custody. */
 export async function removeUnusedEmptyWorktreeSource(params: {
   env: NodeJS.ProcessEnv;
   record: Pick<ManagedWorktreeRecord, "repoRoot" | "ownerKind" | "ownerId"> & { id?: string };
@@ -177,7 +173,6 @@ export async function removeUnusedEmptyWorktreeSource(params: {
   if (params.record.ownerKind !== "session" || !params.record.ownerId) {
     return;
   }
-  // Creation holds source before checkout custody; retirement must not wait in reverse order.
   return withWorktreeMutationLease(
     { ...params, id: `empty-source:${params.record.ownerId}`, waitBudget: { remainingMs: 0 } },
     (guard) => removeUnusedSource({ ...params, ...guard }),
@@ -209,7 +204,7 @@ async function removeUnusedSource(
   ) {
     return;
   }
-  const records = await readRegistryWorktrees(context.environment, {}, context);
+  const records = await readRegistryWorktrees(context.environment, { unordered: true }, context);
   context.admission.assertCurrent();
   params.signal?.throwIfAborted();
   commitGuard();

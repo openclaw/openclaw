@@ -1,5 +1,3 @@
-// Server runtime-state test helper builds minimal gateway runtime state with a
-// configurable plugin registry.
 import { randomUUID } from "node:crypto";
 import { onTestFinished } from "vitest";
 import {
@@ -11,12 +9,8 @@ import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-cloc
 import { createGatewayConnectionState } from "./server-connection-state.js";
 import { createGatewayHttpTransport } from "./server-runtime-state.js";
 
-/**
- * Runtime-state fixture factory for gateway server tests.
- */
 type GatewayRuntimeStateParams = Omit<Parameters<typeof createGatewayHttpTransport>[0], "clients">;
 
-/** Creates a minimal gateway runtime state with optional plugin registry fixture. */
 export async function createGatewayRuntimeStateForTest(
   pluginRegistry: GatewayRuntimeStateParams["pluginRegistry"] = createEmptyPluginRegistry(),
   overrides: Partial<GatewayRuntimeStateParams> = {},

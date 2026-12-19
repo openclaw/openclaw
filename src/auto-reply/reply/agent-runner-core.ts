@@ -1,7 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { hasSessionAutoModelFallbackProvenance } from "../../agents/agent-scope.js";
 import { hasVisibleCommittedMessagingToolDeliveryEvidence } from "../../agents/embedded-agent-runner/delivery-evidence.js";
-import { MODEL_FALLBACK_SKIPPED_CODE } from "../../agents/model-fallback.types.js";
+import { renderOverloadCause } from "../../agents/failover/user-copy.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
 import { areRuntimeModelRefsEquivalent } from "../../agents/model-runtime-aliases.js";
 import {
@@ -75,7 +75,6 @@ export function scheduleFollowupDrainAfterReplyOperationClear(params: {
 }): void {
   runAfterReplyOperationClear(params.operation, (admissionSessionId) => {
     const completedSessionId = params.operation.sessionId;
-    // Same-key sessions in other physical stores may retain their own dedupe mailbox.
     scheduleFollowupDrain(
       params.queueKey,
       params.runFollowup,
@@ -115,27 +114,19 @@ export function buildSilentFallbackFailurePayload(params: {
       config: params.cfg,
     }),
   );
-  let primary = `⚠️ The configured model backend ${selected} produced no usable reply. `;
-  // Local skips retain old failure reasons, not evidence of a new backend attempt.
-  if (
+  // A raw diagnostic can be local, and 503 can be synthesized from the overload reason.
+  const hasConfirmedOverload =
     selectedAttempts.length > 0 &&
-    selectedAttempts.every((attempt) => attempt.code !== MODEL_FALLBACK_SKIPPED_CODE) &&
-    attempts.every((attempt) => attempt.provider.trim() && attempt.model.trim())
-  ) {
-    if (
-      selectedAttempts.every(({ reason }) =>
-        ["timeout", "server_error", "overloaded", "tls_certificate"].includes(reason),
-      )
-    ) {
-      primary = `⚠️ I couldn't reach the configured model backend ${selected}. `;
-    } else if (
-      selectedAttempts.every(({ reason }) => reason === "format" || reason === "empty_response")
-    ) {
-      primary = `⚠️ The configured model backend ${selected} responded but produced no usable reply. `;
-    }
-  }
+    selectedAttempts.every(
+      ({ reason, status, errorIsProviderDiagnostic }) =>
+        reason === "overloaded" && status === 529 && errorIsProviderDiagnostic === true,
+    ) &&
+    attempts.every((attempt) => attempt.provider.trim() && attempt.model.trim());
+  const primary = hasConfirmedOverload
+    ? renderOverloadCause(selected)
+    : `OpenClaw couldn’t confirm a usable reply from ${selected}.`;
   return markReplyPayloadForSourceSuppressionDelivery({
-    text: `${primary}Fallback used ${active}, but it produced no visible reply.`,
+    text: `⚠️ ${primary} The backup model ${active} returned no visible reply.`,
     isError: true,
   });
 }
@@ -231,8 +222,6 @@ export async function resolveTerminalReplyDelivery(params: {
   if (sourceDelivery === "delivered") {
     return sourceDelivery;
   }
-  // Runtime facts can miss host-owned block/direct sends. Their terminal
-  // receipts still confirm delivery or retain custody before recovery.
   let pending =
     sourceDelivery === "pending" ||
     blockReplyPipeline?.hasRetryBlockedTerminalDelivery?.(minimumAssistantMessageIndex) === true;
@@ -261,7 +250,6 @@ export function resolveFallbackOriginModel(params: {
   fallbackStateEntry?: SessionEntry;
   runtimeModelSelection?: ModelRef;
 }): { provider: string; model: string; persistedAutoFallback: boolean } {
-  // Runtime-owned selection is not a fallback from the caller's nominal model.
   if (params.runtimeModelSelection) {
     return { ...params.runtimeModelSelection, persistedAutoFallback: false };
   }
@@ -315,7 +303,6 @@ export async function refreshSessionEntryFromStore(params: {
       undefined,
       params.reader,
     );
-    // Completion may refresh facts, but only admission can adopt a replacement generation.
     if (
       !latestEntry ||
       (params.expectedGeneration &&
@@ -398,8 +385,6 @@ export async function handleReplyAgentRunError(
     );
   }
   replyOperation.fail("run_failed", error);
-  // Keep the followup queue moving even when an unexpected exception escapes
-  // the run path; the caller still receives the original error.
   returnWithQueuedFollowupDrain(undefined);
   throw error;
 }
@@ -471,13 +456,10 @@ export async function cleanupReplyAgentRun(context: {
       );
     }
   }
-  // Early exits may never reach dispatcher onIdle, leaving typing's other half open.
-  // The typing controller seals cleanup, so repeated completion is safe.
   typing.markDispatchIdle();
 }
 
 export type RunReplyAgentParams = ReplyAgentTurnContext & {
-  /** Absent only for legacy callers, which retain fresh incoming-policy checks. */
   steeringIntent?: ReplySteeringIntent;
   queueKey: string;
   resolvedQueue: QueueSettings;

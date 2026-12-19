@@ -125,6 +125,13 @@ it.each([
   },
 );
 
+it("uses the captured row's key when deleting guarded metadata", async () => {
+  const { scope } = await fixture();
+  const remove = await capture({ ...scope, sessionKey: "agent:main:Compound-Worker" });
+  await expect(remove()).resolves.toMatchObject(deleted);
+  await expect(read(scope)).resolves.toBeUndefined();
+});
+
 it.each([
   { change: "metadata", sessionId: "original", label: "new metadata" },
   { change: "identity", sessionId: "replacement", label: "replacement session" },
@@ -293,7 +300,6 @@ it.each([false, true])(
         .get(initial.sessionId),
     ).toEqual({ session_key: changed ? scope.sessionKey : survivor });
     expect(await read(scope)).toBeUndefined();
-    // Repeating the lifecycle request finds no logical entry and does not scan survivors.
     await expect(deleteSessionEntryLifecycle(plan.deleteParams)).resolves.toMatchObject({
       deleted: false,
     });

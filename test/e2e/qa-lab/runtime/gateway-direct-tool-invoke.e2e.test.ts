@@ -207,7 +207,6 @@ it(
         });
       }
 
-      // Repeated calls still traverse the hook; this asserts stable IDs, not deduplication.
       expect(observedToolCallIds).toEqual([
         expect.stringMatching(/^http-direct-operator-\d+$/),
         "http-direct-operator-qa-http-stable",
@@ -304,7 +303,6 @@ it(
       controlUiEnabled: false,
     });
     try {
-      // secrets.store.list needs operator.admin, directly and from inside the secrets tool.
       const writer = await connect(WRITE_SCOPE);
       await expect(writer.request("secrets.store.list", {})).rejects.toMatchObject({
         message: "missing scope: operator.admin",

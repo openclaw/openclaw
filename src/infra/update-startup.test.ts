@@ -1,4 +1,3 @@
-// Covers startup update check and auto-update behavior.
 import { createServer } from "node:http";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -231,7 +230,6 @@ describe("update-startup", () => {
   afterAll(closeUpdateFixtureDatabases);
 
   it("does not campaign or record a run for an unwritable package and rechecks discovery", async () => {
-    // Module reset in beforeEach requires the current mocked module instance.
     const { canWriteUpdatePackage } = await import("../update/package-write-access.js");
     const writable = vi.mocked(canWriteUpdatePackage);
     writable.mockResolvedValueOnce(false).mockResolvedValue(true);
@@ -295,7 +293,8 @@ describe("update-startup", () => {
     mockNpmChannelTag(tag, version);
   }
 
-  function mockPackageInstallStatus(root = "/opt/openclaw") {
+  function mockPackageInstallStatus() {
+    const root = "/opt/openclaw";
     vi.mocked(resolveOpenClawPackageRoot).mockResolvedValue(root);
     const status = {
       root,
@@ -360,7 +359,6 @@ describe("update-startup", () => {
         >[0],
       ) => {
         if (!schedule.campaign) {
-          // The observer outlives the campaign job publishing its terminal schedule.
           sentinels.push(runOutsideAsyncWorkScope(() => readRestartSentinel()));
         }
       },
@@ -526,8 +524,6 @@ describe("update-startup", () => {
       if (request.url === "/openclaw/extended-stable") {
         response.on("close", () => selectorClosed.resolve(response.writableEnded));
         response.setHeader("content-type", "application/json");
-        // Keep the selector body unfinished. Normal response completion must
-        // never be mistaken for cancellation of the active registry fetch.
         response.write('{"version":"');
         selectorSeen.resolve();
         return;
@@ -1382,7 +1378,6 @@ describe("update-startup", () => {
       await clock.advanceBy(0);
       expect(refreshCatalog).toHaveBeenCalledTimes(1);
       if (adoption === "failed") {
-        // A failed adoption retries with the stored catalog, not after a full TTL.
         expect(info).toHaveBeenCalledWith("remote model catalog check failed", {
           error: expect.stringContaining("SyntaxError"),
         });

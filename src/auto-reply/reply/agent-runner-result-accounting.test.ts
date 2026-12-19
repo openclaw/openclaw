@@ -219,6 +219,7 @@ function createParams(
     session: {
       kind: "session",
       key: "main",
+      storePath: "/synthetic/accounting/sessions.sqlite",
       current: () => entry,
       publish: () => {},
     },
@@ -323,7 +324,11 @@ it.each([
     expect(mocks.refreshQueuedFollowupSession).toHaveBeenCalledOnce();
     expect(mocks.refreshQueuedFollowupSession).toHaveBeenCalledWith(
       expect.objectContaining({
-        key: "main",
+        target: expect.objectContaining({
+          sessionKey: "main",
+          storeScope: "/synthetic/accounting/sessions.sqlite",
+          agentId: "agent",
+        }),
         nextProvider: "openai",
         nextModel: "gpt-4o",
         nextAuthProfileId: "openai:work",

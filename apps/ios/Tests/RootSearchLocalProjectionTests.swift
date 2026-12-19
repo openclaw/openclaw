@@ -1,3 +1,4 @@
+import Observation
 import OpenClawChatUI
 import XCTest
 @testable import OpenClaw
@@ -6,6 +7,24 @@ import XCTest
 final class RootSearchLocalProjectionTests: XCTestCase {
     private func page(_ id: String, _ title: String) -> RootSearchPage {
         RootSearchPage(id: id, title: title, systemImage: "doc", kind: .skill, target: .newChat)
+    }
+
+    func testPluginsOpenWhileSkillsAreLoading() async {
+        let model = RootSearchModel()
+        let published = XCTestExpectation(description: "Plugin names appeared")
+        withObservationTracking { _ = model.plugins } onChange: { published.fulfill() }
+
+        await model.loadCatalog(agentID: "main", namesOnly: true) { request in
+            if request.method == "plugins.list" {
+                return Data(#"{"plugins":[{"name":"Alpine"}]}"#.utf8)
+            }
+            _ = await XCTWaiter.fulfillment(of: [published], timeout: 3)
+            await MainActor.run {
+                XCTAssertEqual(model.plugins.first?.target, .settings(.plugins, query: "Alpine"))
+            }
+            return Data(#"{"skills":[{"name":"Reader"}]}"#.utf8)
+        }
+        XCTAssertEqual(model.skills.first?.target, .settings(.skills, query: "Reader"))
     }
 
     func testLateCatalogKeepsOrderAndRefreshesPageMetadata() {

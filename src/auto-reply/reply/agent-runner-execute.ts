@@ -8,6 +8,7 @@ import {
   type AgentRunTerminalOutcome,
 } from "../../channels/turn/agent-run-terminal-outcome.js";
 import type { SessionEntry } from "../../config/sessions.js";
+import { captureSessionGoalBudget } from "../../config/sessions/goals-transitions.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withBeforeAgentReplyObserver } from "../../plugins/before-agent-reply.js";
 import { getGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
@@ -23,6 +24,7 @@ import {
 } from "../continuation/context-pressure.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
+import { withAgentTurnCompletion } from "./agent-runner-completion.js";
 import {
   resolveReplyRunDeliveryContext,
   resolveSourceReplyPolicy,
@@ -37,11 +39,13 @@ import {
   resolveFollowupContextTokens,
 } from "./agent-runner-memory-runtime.js";
 import { computeRequestCompactionContextUsage } from "./agent-runner-post-compaction-release.js";
-import { accountAgentTurnCompaction } from "./agent-runner-result-accounting.js";
+import {
+  accountAgentTurnCompaction,
+  prepareRejectedGoalUsage,
+} from "./agent-runner-result-accounting.js";
 import { finalizeReplyAgentRun } from "./agent-runner-result.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
 import { createFollowupRunner } from "./followup-runner.js";
-import { createGoalContinuationReturn } from "./goal-continuation.js";
 import { resolveBuiltInCompactionTrigger } from "./memory-flush-plan.js";
 import { evaluateNoOpRearmAdmission, type NoOpRearmWakeClass } from "./no-op-rearm-guard.js";
 import {
@@ -76,7 +80,6 @@ export function prependCompactionNotices(
   return [...notices, ...(Array.isArray(result) ? result : result ? [result] : [])];
 }
 
-/** Continues a saved stalled request once, retaining its final-feedback obligation. */
 export function continueStalledReplyTurn({
   followupRun,
   queueKey,
@@ -89,25 +92,20 @@ export function continueStalledReplyTurn({
   runFollowupTurn: FinalizeReplyAgentRunInput["runFollowupTurn"];
   guidance?: string;
 }): boolean {
-  // A rerun would hit the same saturated quota.
   if (replyOperation.staleExpiryReason === "rate_limited") {
     return false;
   }
-  // Preflight can stall before admission persists the request. Transcript-only
-  // recovery cannot answer that input; leave its notice with dispatch.
   if (
     followupRun.stalledTurnRecovery ||
     followupRun.userTurnTranscriptRecorder?.hasPersisted() !== true
   ) {
     return false;
   }
-  // Refusing this continuation does not revoke or settle any queued source.
   if (followupRun.operatorAuthority?.signal?.aborted) {
     return false;
   }
   const queuedRequest = !guidance && claimNextQueuedFollowupRequestFrom(queueKey, followupRun);
   if (queuedRequest) {
-    // The handoff owns the same last-resort feedback as a dedicated recovery.
     queuedRequest.stalledTurnRecovery = true;
     followupRun.stalledTurnRecovery = true;
     queuedRequest.currentInboundContext = appendCurrentInboundContext(
@@ -116,8 +114,6 @@ export function continueStalledReplyTurn({
     );
     return true;
   }
-  // Group-thread participants declare no queued reply owner, so a recovery's
-  // answer would be dropped; leave the notice with the stalled turn's dispatch.
   if (followupRun.queuedFollowupReplyDisposition?.kind === "drop") {
     return false;
   }
@@ -237,7 +233,6 @@ export async function executePreparedReplyAgentRun(
       executionOpts,
     );
   } catch (error) {
-    // A stopped run that unwinds with an error still reads as stopped.
     if (terminalOutcome === "completed") {
       terminalOutcome = "failed";
     }
@@ -279,7 +274,6 @@ async function executePreparedReplyAgentRunWithCompletion(
   } = context;
   let activeSessionEntry = getActiveSessionEntry();
 
-  // Queued turns outlive this invocation and must not inherit its terminal buffer.
   const runFollowupTurn = createFollowupRunner({
     resolveGatewayContext: getGatewayContextResolver(replyOperation),
     opts,
@@ -349,6 +343,7 @@ async function executePreparedReplyAgentRunWithCompletion(
   const runStartedAt = Date.now();
   await admitUserTurn(followupRun.userTurnTranscriptRecorder);
   activeSessionEntry = getActiveSessionEntry();
+  const admittedGoalBudget = captureSessionGoalBudget(activeSessionEntry?.goal);
 
   // Pre-provider no-op replay guard. This is the visible-turn and
   // continuation (getReplyFromConfig) provider path; suppress a self-rearm wake
@@ -374,24 +369,7 @@ async function executePreparedReplyAgentRunWithCompletion(
       return returnWithQueuedFollowupDrain(undefined);
     }
   }
-  // Adoption transfers the accepted input into ordinary execution custody.
   await admitFollowupRunLifecycle(followupRun);
-  const runWithGoalReturn = createGoalContinuationReturn(
-    sessionKey && storePath && activeSessionEntry
-      ? {
-          base: followupRun,
-          initialGoalId:
-            activeSessionEntry.goal?.status === "active" ? activeSessionEntry.goal.id : undefined,
-          expectedSession: activeSessionEntry,
-          sessionKey,
-          storePath,
-          queueKey: context.queueKey,
-          settings: context.resolvedQueue,
-          operation: replyOperation,
-          runFollowup: runFollowupTurn,
-        }
-      : undefined,
-  );
   const runOutcome = await withBeforeAgentReplyObserver(
     {
       beforeDispatch: async () => {
@@ -445,14 +423,12 @@ async function executePreparedReplyAgentRunWithCompletion(
     () =>
       withCurrentUserTurnInput(followupRun.userTurnTranscriptRecorder, () =>
         traceAgentPhase("reply.run_agent_turn", () =>
-          runWithGoalReturn(() =>
-            executeAgentTurn({
-              ...context,
-              opts: executionOpts,
-              resolveVisibleReplyDelivery: context.resolveVisibleReplyDelivery,
-              replyThreading: replyThreadingOverride ?? sessionCtx.ReplyThreading,
-            }),
-          ),
+          executeAgentTurn({
+            ...context,
+            opts: executionOpts,
+            resolveVisibleReplyDelivery: context.resolveVisibleReplyDelivery,
+            replyThreading: replyThreadingOverride ?? sessionCtx.ReplyThreading,
+          }),
         ),
       ),
   );
@@ -465,7 +441,6 @@ async function executePreparedReplyAgentRunWithCompletion(
   activeSessionEntry = getActiveSessionEntry();
 
   if (runOutcome.outcome.kind !== "settled") {
-    // Only captured facts cross cancellation; no successor adoption, hooks, or reply work.
     await accountAgentTurnCompaction({
       compaction: runOutcome.outcome.compaction,
       sessionStore: activeSessionStore,
@@ -476,6 +451,33 @@ async function executePreparedReplyAgentRunWithCompletion(
     return {};
   }
   if (runOutcome.outcome.kind !== "settled") {
+    const goalUsage = prepareRejectedGoalUsage({
+      outcome: runOutcome.outcome,
+      admittedGoalBudget,
+      followupRun,
+    });
+    if (goalUsage) {
+      await withAgentTurnCompletion(
+        {
+          agentId: followupRun.run.agentId,
+          storePath,
+          sessionKey,
+          entry: activeSessionEntry,
+          writer: runOutcome.outcome.sessionWriter,
+          operation: replyOperation,
+          activitySummaryCompletion: context.activitySummaryCompletion,
+          publish(entry) {
+            activeSessionEntry = entry;
+            if (activeSessionStore && sessionKey) {
+              activeSessionStore[sessionKey] = entry;
+            }
+          },
+        },
+        async (completion) => {
+          completion?.patch(goalUsage);
+        },
+      );
+    }
     if (
       runOutcome.outcome.kind === "rejected" &&
       !replyOperation.result &&
@@ -494,20 +496,19 @@ async function executePreparedReplyAgentRunWithCompletion(
   }
 
   const execution = runOutcome.outcome;
-  const result = await runWithGoalReturn(() =>
-    finalizeReplyAgentRun({
-      ...context,
-      opts: executionOpts,
-      activeSessionEntry,
-      noOpRearmWakeClass,
-      preflightCompactionApplied,
-      replySessionKey,
-      runFollowupTurn,
-      execution,
-      runId: runOutcome.runId,
-      runStartedAt,
-    }),
-  );
+  const result = await finalizeReplyAgentRun({
+    ...context,
+    opts: executionOpts,
+    activeSessionEntry,
+    admittedGoalBudget,
+    noOpRearmWakeClass,
+    preflightCompactionApplied,
+    replySessionKey,
+    runFollowupTurn,
+    execution,
+    runId: runOutcome.runId,
+    runStartedAt,
+  });
   const { postCompactionModelFailure } = execution;
   if (Array.isArray(result)) {
     return result.map((payload) =>

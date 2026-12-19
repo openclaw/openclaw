@@ -50,8 +50,6 @@ it.each([
     const allocated = new Set<string>();
     const builder = createTestPluginRegistry(createPluginRuntime());
     let current: ReturnType<typeof createStandingService> | undefined;
-    // The real plugin/CLI adapter and subprocess runner are untouched. Only the
-    // external CLI is local: it acknowledges commands without any cloud API access.
     const server = createServer((request, response) => {
       const url = new URL(request.url!, "http://127.0.0.1");
       const action = url.pathname.slice(1);

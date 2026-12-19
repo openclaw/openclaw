@@ -138,13 +138,14 @@ export function stripSubagentLaunchPolicy(
   prompt: string | undefined,
   standing: string,
 ): string | undefined {
-  if (prompt === standing || prompt === standing.trimEnd()) {
+  const block = standing.trimEnd();
+  if (prompt?.trimEnd() === block) {
     return undefined;
   }
-  if (!prompt?.startsWith(`${standing}\n\n`)) {
+  if (!prompt?.startsWith(`${block}\n\n`)) {
     return prompt;
   }
-  let suffix = prompt.slice(standing.length).trimStart();
+  let suffix = prompt.slice(block.length).trimStart();
   for (const section of [CHILD_TOOL_CHAIN, CHILD_TEXT_CHAIN, CHILD_SELF_WORK]) {
     if (suffix === section || suffix === `${section}\n`) {
       return undefined;

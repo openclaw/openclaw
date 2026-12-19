@@ -24,6 +24,7 @@ import { createEmptyPluginRegistry } from "./registry-empty.js";
 import {
   markPluginRegistryActive,
   markPluginRegistryRetired,
+  revokePluginRecord,
   withPluginRegistryPreparationScope,
 } from "./registry-lifecycle.js";
 import {
@@ -143,7 +144,20 @@ afterEach(async () => {
   audits.clear();
 });
 
-it("keeps adopted channel operations usable after their captured registry is collected", async () => {
+it("accepts a runtime without optional command recognition", () => {
+  const runtime: PluginRuntime = createPluginRuntime();
+  delete runtime.channel.commands.hasExecutableCommand;
+  const registryBuilder = createRegistry(runtime);
+  const record = createPluginRecord({ id: "older-runtime", origin: "bundled" });
+  const api = registryBuilder.createApi(record, { config: {} });
+  registryBuilder.registry.plugins.push(record);
+  markPluginRegistryActive(registryBuilder.registry);
+  cleanups.push(() => markPluginRegistryRetired(registryBuilder.registry));
+  expect(api.runtime.channel.commands.hasExecutableCommand).toBeUndefined();
+  expect(api.runtime.channel.commands.isControlCommandMessage("/status")).toBe(true);
+});
+
+it("keeps adopted channel operations usable before and after their captured registry is collected", async () => {
   const references: WeakRef<object>[] = [];
   class RetainedService {
     id = "retired-channel-scope";
@@ -170,16 +184,30 @@ it("keeps adopted channel operations usable after their captured registry is col
       conversationBindings: bindings,
     },
   });
+  const commandHandler = vi.fn(async () => ({ text: "not executed" }));
+  api.registerCommand({
+    name: "buffer-scope-probe",
+    description: "Check command recognition after channel adoption",
+    handler: commandHandler,
+  });
   registryBuilder.registry.plugins.push(record);
   markPluginRegistryActive(registryBuilder.registry);
   const capturedChannel = api.runtime.channel;
+  const retainedRecognizer = capturedChannel.commands.hasExecutableCommand;
+  if (!retainedRecognizer) {
+    throw new Error("Host command recognizer is missing");
+  }
   const current = createEmptyPluginRegistry();
   current.plugins.push(record);
   current.channels.push(...registryBuilder.registry.channels);
+  current.commands.push(...registryBuilder.registry.commands);
+  let retainedRegistry: ReturnType<typeof createEmptyPluginRegistry> | undefined;
   const resource = (() => {
     const intermediate = createEmptyPluginRegistry();
+    retainedRegistry = intermediate;
     intermediate.plugins.push(record);
     intermediate.channels.push(...registryBuilder.registry.channels);
+    intermediate.commands.push(...registryBuilder.registry.commands);
     intermediate.services.push({
       id: "retired-channel-scope",
       pluginId: record.id,
@@ -196,10 +224,24 @@ it("keeps adopted channel operations usable after their captured registry is col
   })();
   const input = { channelId: record.id, targetSessionKey: "agent:main:channel:dm:fixture" };
   try {
+    await expect(
+      resource.runInAsyncScope(() =>
+        retainedRecognizer("/buffer-scope-probe", {}, { channel: record.id }),
+      ),
+    ).resolves.toBe(true);
+    expect(retainedRegistry?.plugins).toContain(record);
+    retainedRegistry = undefined;
     await expectCollected(...references);
     for (const readChannel of [() => capturedChannel, () => api.runtime.channel]) {
       await resource.runInAsyncScope(async () => {
         const channel = readChannel();
+        expect(
+          await channel.commands.hasExecutableCommand?.(
+            "/buffer-scope-probe",
+            {},
+            { channel: record.id },
+          ),
+        ).toBe(true);
         expect(await channel.outbound.loadAdapter(record.id)).toBe(
           current.channels[0]?.plugin.outbound,
         );
@@ -228,7 +270,17 @@ it("keeps adopted channel operations usable after their captured registry is col
     }
     await withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), async () => {
       expect(await capturedChannel.outbound.loadAdapter(record.id)).toBeUndefined();
+      expect(await retainedRecognizer("/buffer-scope-probe", {}, { channel: record.id })).toBe(
+        false,
+      );
     });
+    expect(commandHandler).not.toHaveBeenCalled();
+    revokePluginRecord(current, record);
+    await expect(
+      Promise.resolve().then(() =>
+        retainedRecognizer("/buffer-scope-probe", {}, { channel: record.id }),
+      ),
+    ).rejects.toThrow("runtime is no longer active");
   } finally {
     resource.emitDestroy();
     markPluginRegistryRetired(current);
@@ -272,7 +324,6 @@ function createLegacyReceiver(
     audit,
     prepare: (api) => {
       const descriptor = defineStableChannelIngressIdentity(identity);
-      // The released factory is created before registerChannel publishes its owner.
       const factory = createChannelIngressResolver({ ...input, identity: descriptor });
       resolvers = {
         direct: () =>
@@ -439,7 +490,6 @@ describe("bundled channel ingress runtime ownership", () => {
       foreignApi.runtime.agent.runCommandFromIngress(options, commandRuntime),
     ).rejects.toThrow('Plugin "foreign" cannot run turns for channel "discord"');
 
-    // A community plugin's owner claim no longer fails the turn; the host decides owner.
     const claimed = { ...options, messageChannel: "community", senderIsOwner: true };
     const retainedCommunity = communityApi.runtime.agent.runCommandFromIngress;
     await expect(retainedCommunity(claimed, commandRuntime)).resolves.toEqual({ payloads: [] });
@@ -502,7 +552,6 @@ describe("bundled channel ingress runtime ownership", () => {
       { ...guest, senderIsOwner: false, messageChannel: undefined },
       commandRuntime,
     );
-    // A bundled bridge that authenticated its owner (FaceTime owner handles) may elevate.
     await expect(bundled({ ...guest, senderIsOwner: true }, commandRuntime)).resolves.toEqual({
       payloads: [],
     });

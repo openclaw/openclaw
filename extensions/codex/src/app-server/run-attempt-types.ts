@@ -8,7 +8,6 @@ export type CodexRunAttemptOptions = {
   bindingStore: CodexAppServerBindingStore;
   runtime?: PluginRuntime;
   pluginConfig?: unknown;
-  /** Private app-server request identity; public attempt identity remains params.modelId. */
   runtimeModelId?: string;
   startupTimeoutFloorMs?: number;
   nativeHookRelay?: {

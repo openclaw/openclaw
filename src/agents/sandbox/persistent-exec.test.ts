@@ -88,7 +88,6 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
 
 type StartInput = Parameters<ReturnType<typeof createSandboxPersistentExecOwner>["start"]>[0];
 
-// This lane substitutes physical Docker removal; the store suite exercises real proof minting.
 const extinctionTargets = new WeakMap<
   DockerPersistentExecExtinctionProof,
   DockerPersistentExecCleanupTarget
@@ -104,7 +103,6 @@ function replaceProcessOwner(record: SandboxPersistentExecRecord, foreign = fals
   if (record.owner.startedAt === null) {
     throw new Error("Fixture process identity is unavailable");
   }
-  // A mismatched birth time models controller death without spawning or killing a process.
   setProcessOwner(record, {
     ...record.owner,
     startedAt: record.owner.startedAt + 1,
@@ -354,7 +352,6 @@ it.each(["stop", "exit", "retirement", "checkpoint retry", "resume retry"] as co
     let paused = false;
     let failResume = ending === "resume retry";
     const reply = (stdout = "", code = 0, stderr = "") => ({ code, stdout, stderr });
-    // Docker is the external boundary; projection, checkpoint, and custody writes stay real.
     vi.spyOn(containerEngine, "execContainer").mockImplementation(async (_engine, args) => {
       if (args[0] === "info") {
         return reply("fixture-daemon");
@@ -489,7 +486,6 @@ it("recovers removed-job custody even when orphan discovery fails", async () => 
   await expect(f.owner.recover()).rejects.toThrow("cleanup is incomplete");
   expect(stopDockerPersistentExec).toHaveBeenCalledExactlyOnceWith(f.receipt, expect.any(Function));
   expect(await f.store.list()).toEqual([]);
-  // A late allocation still needs cleanup after its job and custody have gone.
   vi.mocked(listDockerPersistentExecContainers).mockResolvedValueOnce([f.receipt]);
   await f.owner.recover();
   expect(stopDockerPersistentExec).toHaveBeenCalledTimes(2);

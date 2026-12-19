@@ -1,8 +1,3 @@
-/**
- * Resolves model catalog entries visible to browse/UI surfaces. Visibility
- * combines explicit policy, configured models, defaults, and runtime
- * auth-backed availability.
- */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { dedupeByKey } from "../shared/dedupe-by-key.js";
@@ -39,7 +34,6 @@ export type ModelCatalogAuthChecker = (
 
 type LogicalModelCatalogEntryState = ReturnType<typeof resolveLogicalModelCatalogEntryState>;
 
-/** Maps one shared auth evaluation into logical catalog selection state. */
 export function resolveLogicalModelCatalogEntryState(params: {
   evaluation: ModelAuthAvailabilityEvaluation;
   authBacked?: boolean;
@@ -73,11 +67,9 @@ type LogicalModelCatalogParams = {
   retainedModel?: ModelRef;
   selectedModel?: ModelRef;
   metadataSnapshot?: PluginMetadataSnapshot;
-  /** Only a lifecycle owner can certify that captured catalog policy remains current. */
   isCurrent?: () => boolean;
 };
 
-/** Resolves logical rows while keeping provider-owned physical route precedence. */
 export async function resolveLogicalVisibleModelCatalog(
   params: LogicalModelCatalogParams & {
     evaluateEntry(
@@ -96,7 +88,6 @@ export async function resolveLogicalVisibleModelCatalog(
   return read();
 }
 
-/** Prepare host facts once; observe revocable state only in the synchronous publication. */
 export async function prepareLogicalVisibleModelCatalog(
   params: LogicalModelCatalogParams & {
     projection?: "entry" | "runtimeEntry";
@@ -116,8 +107,6 @@ export async function prepareLogicalVisibleModelCatalog(
       agentId: params.agentId,
       ...RUNTIME_MODEL_VISIBILITY_NORMALIZATION,
     });
-  // Typed-only rows (chat:false, such as Decision models) are never chat choices; the policy
-  // above still sees them so authored refs to them do not become placeholder chat rows.
   const chatCatalog = params.catalog.filter((entry) => entry.inference?.chat !== false);
   const keyOf = createModelCatalogIdentityKeyResolver();
   const catalogView = createModelCatalogView({
@@ -148,12 +137,10 @@ export async function prepareLogicalVisibleModelCatalog(
         ];
   const readers = new Map<string, () => LogicalModelCatalogEntryState>();
   for (const entry of candidates) {
-    // Preparation can mutate later rows or replace the policy owner across each await.
     const key = resolveModelCatalogIdentityKey(entry);
     if (!readers.has(key)) {
       const variants = catalogView.variantsOf(entry, key) ?? [entry];
       const prepared = params.prepareEntry(variants[0] ?? entry, variants);
-      // Prepared-fact readers stay in the caller's synchronous authority boundary.
       readers.set(key, typeof prepared === "function" ? prepared : await prepared);
     }
   }
@@ -168,7 +155,6 @@ export async function prepareLogicalVisibleModelCatalog(
   let previousStates: Map<string, LogicalModelCatalogEntryState> | undefined;
   let previousCatalog: ModelCatalogEntry[] | undefined;
   return () => {
-    // Observe revocable readiness each time; stable membership keeps its prepared ordering.
     const states = new Map([...readers].map(([key, read]) => [key, read()]));
     const retainedStates = previousStates;
     if (
@@ -219,7 +205,6 @@ export async function prepareLogicalVisibleModelCatalog(
           state.routeProjection,
           publicationKeyOf(entry),
         )[params.projection ?? "entry"];
-        // A selected native runtime owns its opaque model; a donor label does not.
         if (
           row.inference?.chat === false ||
           (!state.nativeRuntime &&
@@ -239,7 +224,6 @@ export async function prepareLogicalVisibleModelCatalog(
     if (params.view === "all") {
       return publish(projectEntries(chatCatalog));
     }
-    // Authored refs stay listed, unavailable, until their login or key returns.
     const defaultVisibleCatalog = wildcard
       ? dedupeModelCatalogEntries([
           ...configuredCatalog,
@@ -297,9 +281,6 @@ export async function prepareLogicalVisibleModelCatalog(
         (!state.routeManaged || configured || routeBacked.has(entry))
       );
     });
-    // Selected physical routes must lead dedupe so sibling metadata cannot win.
-    // Deprecated, disabled and unlikely-chat rows stay selectable by ref and in the "all"
-    // view; configured and current refs remain picker-visible.
     return publish(
       projectEntries([...preferred, ...kept, ...retained, ...routeBacked]).filter(
         (entry) =>

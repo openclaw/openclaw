@@ -58,7 +58,5 @@ function resolveGatewayBaseUrl(config: OpenClawConfig): string {
     return `${scheme}://${customHost}:${port}`;
   }
 
-  // Viewer links are used by local canvas/clients; default to loopback to avoid
-  // container/bridge interfaces that are often unreachable from the caller.
   return `${scheme}://127.0.0.1:${port}`;
 }

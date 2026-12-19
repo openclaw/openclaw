@@ -1,7 +1,3 @@
-/**
- * JSON parser compatibility helper for persisted config, manifests, and legacy stores.
- * Strict JSON stays the fast path; JSON5 is only the authored/legacy fallback.
- */
 import { createRequire } from "node:module";
 import { getSealedRuntimeJson5 } from "../infra/sealed-runtime-registry.js";
 
@@ -45,7 +41,6 @@ function loadJson5Parser(): Json5Parser {
   return setJson5Runtime(createRequire(import.meta.url)("json5"));
 }
 
-/** Parses strict JSON first, then accepts JSON5 syntax such as comments and trailing commas. */
 export function parseJsonWithJson5Fallback(raw: string, json5?: Json5Parser): unknown {
   try {
     return JSON.parse(raw);

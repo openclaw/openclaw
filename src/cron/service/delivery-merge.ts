@@ -82,8 +82,6 @@ export function mergeCronDelivery(
     const previousMode = next.mode;
     next.mode = patch.mode;
     if (previousMode !== next.mode && (previousMode === "webhook" || next.mode === "webhook")) {
-      // `to` has different meaning for channel targets and webhook URLs; clear
-      // it when crossing that boundary so stale destinations do not leak.
       next.to = undefined;
     }
     if (next.mode === "webhook") {
@@ -113,9 +111,10 @@ export function mergeCronDelivery(
     next.threadId = normalizeOptionalThreadValue(patch.threadId);
   } else if (
     next.threadId != null &&
-    next.to &&
+    "to" in patch &&
     next.to !== existing?.to &&
-    (!existing?.to ||
+    (!next.to ||
+      !existing?.to ||
       next.channel !== existing.channel ||
       !canKeepRecipientThread(existing.to, next.to, next.channel))
   ) {
@@ -197,7 +196,6 @@ export function mergeCronDelivery(
     next.completionDestination === undefined &&
     next.failureDestination === undefined
   ) {
-    // Clearing an absent override must preserve implicit detached-job delivery.
     return undefined;
   }
 

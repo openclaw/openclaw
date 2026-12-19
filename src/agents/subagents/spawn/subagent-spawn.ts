@@ -249,6 +249,7 @@ export async function spawnSubagentDirect(
         targetAgentId,
         childSessionKey,
         label: label || undefined,
+        task: params.task,
         incognito,
         requesterInternalKey,
         parentTarget: requestResolution.resolved.requesterTarget,
@@ -296,8 +297,6 @@ export async function spawnSubagentDirect(
     }
     const childEntry = preparedSpawnContext.childEntry ?? initialSession.entry;
     if (childEntry) {
-      // Only preparation's committed entry can advance cleanup ownership. A reread
-      // of the key could capture a reset/rebound successor that this spawn does not own.
       provisionalSessionIdentity = captureSubagentSessionCleanupIdentity(childEntry);
     }
     if (requestThreadBinding) {
@@ -529,7 +528,6 @@ export async function spawnSubagentDirect(
         });
       },
     };
-    // The pipeline now owns initialization, dispatch and registration failures.
     cleanupUnlaunchedSession = undefined;
     pipelineEntered = true;
     const runPipeline = () =>
@@ -666,7 +664,6 @@ export async function spawnSubagentDirect(
       swarmReservationPending = false;
     }
 
-    // Publish only after preparation releases its hold and exposes the scheduler's capacity state.
     await swarmReservation?.release();
     emitSessionLifecycleEvent({
       sessionKey: childSessionKey,

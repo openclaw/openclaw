@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { buildMemoryStorageSchema } from "../../packages/memory-host-sdk/src/host/memory-schema-base.js";
@@ -12,7 +11,11 @@ import {
 import { fingerprintSqliteSchemaCatalog } from "../../src/infra/sqlite-schema-fingerprint.js";
 import { extractSqliteTableSchema } from "../../src/infra/sqlite-schema-sql.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../src/state/openclaw-agent-db-contract.js";
-import { getOpenClawAgentMigrationSchema } from "../../src/state/openclaw-agent-schema-history.js";
+import {
+  AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS,
+  AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX,
+  getOpenClawAgentMigrationSchema,
+} from "../../src/state/openclaw-agent-schema-history.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "../../src/state/openclaw-agent-schema.js";
 import { withLegacyWorkspaceBootstrapDeferred } from "../../src/state/openclaw-state-db-schema-v40-lazy-additions.js";
 import { withLegacyWorkerProvisionSource } from "../../src/state/openclaw-state-db-schema-v40-worker-provision-source.js";
@@ -21,6 +24,10 @@ import {
   getOpenClawStatePredecessorSchema,
 } from "../../src/state/openclaw-state-schema-runtime.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../../src/state/openclaw-state-schema.js";
+import {
+  readSqliteAgentCatalog,
+  readSqliteAgentFingerprint,
+} from "../../src/state/postgres-schema.generated/sqlite-agent-catalogs.js";
 import {
   readGeneratedSqliteCatalog,
   readGeneratedSqliteFingerprint,
@@ -38,6 +45,13 @@ function createDatabase(allowExtension = false) {
   return database;
 }
 
+function expectHistoricalStateCatalog(hash: string, sql: string): void {
+  const current = readGeneratedSqliteFingerprint(sql);
+  expect(current).toBeDefined();
+  expect(readSqliteStateFingerprint(hash)?.fingerprint).toBe(current?.fingerprint);
+  expect(readSqliteStateCatalog(hash)).toEqual(readGeneratedSqliteCatalog(sql));
+}
+
 describe("generated SQLite schema catalogs", () => {
   it.each(distinctInputs)(
     "matches native catalog facts and admission for $id",
@@ -47,7 +61,6 @@ describe("generated SQLite schema catalogs", () => {
       database.exec(sql);
       const generated = readGeneratedSqliteCatalog(sql);
       const fingerprint = readGeneratedSqliteFingerprint(sql);
-      // Native per-object PRAGMAs are independent of the batched runtime reader.
       const nativeCatalog = readNativeCatalog(database);
       expect(generated).toEqual(nativeCatalog);
       expect(
@@ -68,11 +81,9 @@ describe("generated SQLite schema catalogs", () => {
       OPENCLAW_AGENT_SCHEMA_SQL,
       DAEMON_RUNTIME_PIN_SCHEMA_SQL,
     ];
-    // Include pre-v8 non-session stores as well as released session layouts.
     for (let version = 1; version <= OPENCLAW_AGENT_SCHEMA_VERSION; version += 1) {
       expected.push(getOpenClawAgentMigrationSchema(version));
     }
-    // Runtime projections depend on these flags, not individual migration versions.
     for (const includeVersionLazyAdditiveTables of [false, true]) {
       for (const includeAgentDeletionJournal of [false, true]) {
         expected.push(
@@ -107,7 +118,6 @@ describe("generated SQLite schema catalogs", () => {
     ["runtime 1/0", "9d396aded6e2fa35a95a0afc99d378753bd0098f3469947f6394bf7862fadf3b"],
     ["runtime 1/1", "d6f0f60fb24c0863aec9905f93c397c6e7a6bbf4d0dfb1f451ec13ceb7ae8dbf"],
   ])("serves the pre-Workshop-activity %s catalog after a build swap", (_layout, hash) => {
-    // An installed reader supplies the hash of its original SQL to the replacement assets.
     expect(readSqliteStateFingerprint(hash)).toBeDefined();
     expect(readSqliteStateCatalog(hash)).toBeDefined();
   });
@@ -125,24 +135,42 @@ describe("generated SQLite schema catalogs", () => {
     expect(readSqliteStateCatalog(hash)).toBeDefined();
   });
 
+  it("keeps the pre-cleanup-marks agent catalog readable after a build swap", () => {
+    const hash = "17c181664b539d35b50016dc2b1ffd8ec42a163ca32de3e58728dc7b5f6ca6ff";
+    const preMarks = readGeneratedSqliteFingerprint(AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS);
+    expect(preMarks).toBeDefined();
+    expect(readSqliteAgentFingerprint(hash)?.fingerprint).toBe(preMarks?.fingerprint);
+    expect(readSqliteAgentCatalog(hash)).toEqual(
+      readGeneratedSqliteCatalog(AGENT_SCHEMA_BEFORE_COLD_CLEANUP_MARKS),
+    );
+  });
+
+  it("keeps the pre-cleanup agent catalog readable after a build swap", () => {
+    const hash = "c4271ef24258ea0af60ecb090554a6f2c58b3ac00ae648e0a7273f9ba080341e";
+    const preIndex = readGeneratedSqliteFingerprint(AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX);
+    expect(preIndex).toBeDefined();
+    expect(readSqliteAgentFingerprint(hash)?.fingerprint).toBe(preIndex?.fingerprint);
+    expect(readSqliteAgentCatalog(hash)).toEqual(
+      readGeneratedSqliteCatalog(AGENT_SCHEMA_BEFORE_OPTIONAL_REFERENCES_INDEX),
+    );
+  });
+
   it("keeps predecessor schemas free of objects introduced after their version", () => {
-    // A state schema edit without a matching predecessor transform retires every
-    // derived hash, stranding real databases on the previous layout.
     const predecessor41 = getOpenClawStatePredecessorSchema(41);
     // Continuation (karmaterminal): the v41 schema of the preceding build (a329243b), which also
     // carries the continuation tables; upstream's own v41 hashes to f410ba90….
-    expect(createHash("sha256").update(predecessor41).digest("hex")).toBe(
+    expectHistoricalStateCatalog(
       "a4fc61e3b76f699587decb5ecb41e8995fb4e4b06a4a7854d50698160d854b0f",
+      predecessor41,
     );
-    expect(readGeneratedSqliteCatalog(predecessor41)).toBeDefined();
     const predecessor40 = getOpenClawStatePredecessorSchema(40);
     expect(predecessor40).not.toContain("requested_by_profile_id");
     // Continuation (karmaterminal): the v40 schema of the preceding build (16541aa5a8), which also
     // carries the continuation tables; upstream's own v40 hashes to fcbb0021….
-    expect(createHash("sha256").update(predecessor40).digest("hex")).toBe(
+    expectHistoricalStateCatalog(
       "e44990102d313dc828cc00df8516fc48ed88e22220a360590cda900c8b56fe35",
+      predecessor40,
     );
-    expect(readGeneratedSqliteCatalog(predecessor40)).toBeDefined();
     const predecessor39 = getOpenClawStatePredecessorSchema(39);
     expect(predecessor39).not.toContain(
       "CREATE TABLE IF NOT EXISTS device_pairing_browser_requests",
@@ -170,8 +198,7 @@ describe("generated SQLite schema catalogs", () => {
       options,
       getOpenClawStatePredecessorSchema(39),
     );
-    expect(createHash("sha256").update(historical).digest("hex")).toBe(hash);
-    expect(readGeneratedSqliteCatalog(historical)).toBeDefined();
+    expectHistoricalStateCatalog(hash, historical);
     expect(getOpenClawStateRuntimeSchema(options)).toBe(current);
   });
 
@@ -191,10 +218,7 @@ describe("generated SQLite schema catalogs", () => {
             predecessor,
           )
         : predecessor;
-      // These are the actual source hashes embedded in the immediately preceding build.
-      expect(createHash("sha256").update(historical).digest("hex")).toBe(hash);
-      expect(readGeneratedSqliteCatalog(historical)).toBeDefined();
-      expect(readGeneratedSqliteFingerprint(historical)).toBeDefined();
+      expectHistoricalStateCatalog(hash, historical);
     },
   );
 
@@ -207,11 +231,11 @@ describe("generated SQLite schema catalogs", () => {
         withLegacyWorkerProvisionSource(getOpenClawStatePredecessorSchema(40)),
       ),
     );
-    expect(createHash("sha256").update(historical).digest("hex")).toBe(
-      "dcde1d20a7336914b9d4362632eb6da03a83cccf7aa67ade676dd9d83e7a1fa3",
-    );
     expect(historical).toContain("CREATE TABLE IF NOT EXISTS device_pairing_browser_requests");
-    expect(readGeneratedSqliteCatalog(historical)).toBeDefined();
+    expectHistoricalStateCatalog(
+      "dcde1d20a7336914b9d4362632eb6da03a83cccf7aa67ade676dd9d83e7a1fa3",
+      historical,
+    );
     expect(getOpenClawStateRuntimeSchema(options)).toBe(current);
   });
 

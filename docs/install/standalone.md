@@ -16,7 +16,7 @@ Use this path to prepare application or deployment artifacts from a source
 checkout. For a normal CLI installation, start with [Install](/install).
 
 For a manually enabled, unsigned macOS 27-only CI artifact, see
-[Experimental AOT Actions builds](/install/standalone-aot-actions). This experiment
+[Experimental AOT Actions builds](https://github.com/openclaw/openclaw/blob/main/contributing/install/standalone-aot-actions.md). This experiment
 does not replace the Mac app release or qualify macOS 15 support.
 
 ## Build the default JIT executable
@@ -109,7 +109,7 @@ follows the current canary and keeps no support for older ones. Selecting `--com
 capability stops with a diagnostic; it does not silently fall back to JIT or
 bytecode. An AOT artifact needs its own runtime and signing qualification.
 
-AOT artifacts select the `embedded-aot` [runtime execution profile](/concepts/runtime-profiles).
+AOT artifacts select the `embedded-aot` [runtime execution profile](https://github.com/openclaw/openclaw/blob/main/contributing/concepts/runtime-profiles.md).
 Host Code Mode using the Node executor, QA expressions, and plugins fetched after
 the build run interpreted. Each feature emits one performance notice per process;
 use a JIT build for full speed. Fetched CJS/TypeScript plugins load from disk
@@ -150,6 +150,11 @@ Rerun it when the builder reports missing or stale metadata.
 After source discovery, source AOT relinks the emitted graph from its declared
 entries so exports used only by removed imports do not fail module URL validation.
 This packaging pass preserves the original TypeScript inputs for native compilation.
+Build constants such as `SEALED_RUNTIME_BUILD` select the same code as the completed
+build: statements after an exit that a constant makes unconditional are not compiled,
+and neither are the modules only they import.
+Imports with a computed specifier are resolved by the runtime loader, even when the
+native compiler can work out their value. This matches emitted-JavaScript builds.
 Emitted-JavaScript builds keep the first bundle and its resource ownership; they
 may retain unused outputs from eliminated dynamic imports.
 Source AOT also requires the repository-supported Node executable on `PATH` for

@@ -14,7 +14,7 @@ import type { AgentHarness } from "./types.js";
 
 const input = { sessionId: "policy-session", provider: "fixture", modelId: "fixture-model" };
 type PolicyParams = Partial<Parameters<typeof preparePluginHarnessToolPolicies>[0]>;
-const prepare = (params: PolicyParams = {}) =>
+const prepare = (params: PolicyParams) =>
   preparePluginHarnessToolPolicies({ ...input, ...params, preparedSessionEntry: null });
 const denyExec = { tools: { deny: ["exec"] } };
 const grant = { pluginId: "fixture", toolNames: ["fixture_lookup"] };
@@ -86,6 +86,32 @@ it.each([
   },
 );
 
+it.each([
+  ["an ordinary conversation", {}, true],
+  ["a conversation-wide deny", { config: denyExec }, true],
+  ["a wildcard request allowlist", { toolsAllow: ["*"] }, true],
+  ["a finite request allowlist", { toolsAllow: ["read"] }, false],
+  ["disabled tools", { disableTools: true }, false],
+  ["a scheduled wildcard turn", scheduled(["*"]), false],
+  ["a plugin grant", { runtimePluginToolGrant: grant }, false],
+  ["a swarm collector", { swarmCollector: true }, false],
+  ["a group restriction", { conversationToolPolicy: { deny: ["exec"] } }, false],
+  [
+    "a restricted sender",
+    {
+      config: { tools: { toolsBySender: { "*": { deny: ["browser"] } } } },
+      messageProvider: "webchat",
+      senderIsOwner: false,
+    },
+    false,
+  ],
+] satisfies Array<[string, PolicyParams, boolean]>)(
+  "classifies wake steering eligibility for %s",
+  async (_name, params, eligible) => {
+    expect((await prepare(params)).sessionEventSteerEligible).toBe(eligible);
+  },
+);
+
 it.each([true, false])("uses the current delegated grant lifetime (active: %s)", async (active) => {
   const requester = "agent:front:main";
   const child = "agent:worker:dashboard:task";
@@ -124,6 +150,9 @@ it.each([true, false])("uses the current delegated grant lifetime (active: %s)",
     requiresLiveToolAuthority: active,
     toolPolicyRestricted: true,
   });
+  if (active) {
+    expect(policies.sessionEventSteerEligible).toBe(false);
+  }
 });
 
 it.each([true, false])(
@@ -143,10 +172,59 @@ it.each([true, false])(
   },
 );
 
+it("keeps a placing group's exec deny on a native voice run without its member's grant", async () => {
+  const policies = await preparePluginHarnessToolPolicies({
+    ...input,
+    preparedSessionEntry: null,
+    sessionKey: "agent:main:voice:15550001111",
+    messageProvider: "voice",
+    config: {
+      channels: {
+        signal: {
+          groups: { g1: { toolsBySender: { "*": { deny: ["exec"] }, "id:+15550002222": {} } } },
+        },
+      },
+    },
+    toolPolicyCeilingOrigin: {
+      sessionKey: "agent:main:signal:group:g1",
+      messageProvider: "signal",
+      chatType: "group",
+      groupId: "g1",
+      senderId: "+15550002222",
+    },
+  });
+  expect(policies.groupPolicy).toEqual({ deny: ["exec"] });
+  expect(policies.toolPolicyRestricted).toBe(true);
+});
+
+it("classifies a sender alias deny-all group rule as sender-specific", async () => {
+  const policies = await preparePluginHarnessToolPolicies({
+    ...input,
+    preparedSessionEntry: null,
+    config: {
+      channels: {
+        signal: { groups: { g1: { toolsBySender: { "id:uuid:abc": { deny: ["*"] } } } } },
+      },
+    },
+    requesterOrigin: {
+      sessionKey: "agent:main:signal:group:g1",
+      messageProvider: "signal",
+      chatType: "group",
+      groupId: "g1",
+      senderId: "+15550001111",
+      senderAliases: ["uuid:abc"],
+    },
+  });
+  expect(policies).toMatchObject({
+    groupPolicy: { deny: ["*"] },
+    senderScopedGroupPolicy: { deny: ["*"] },
+    toolPolicyScope: "turn",
+  });
+});
+
 it.each([
   ["an owner chat with unset modes", {}, true, true],
   ["a guest chat with unset modes", {}, false, false],
-  // A stored spawn receipt is not current owner authority.
   ["a subagent with only an owner spawn receipt", { spawnedBySenderIsOwner: true }, false, false],
   ["an explicit Full Access chat", { permissionMode: "full", sandboxMode: "off" }, false, true],
   ["an owner chat with explicit workspace mode", { permissionMode: "workspace" }, true, "refused"],
@@ -183,8 +261,7 @@ it.each([
       await expect(preflight).rejects.toThrow("requires Full access");
       return;
     }
-    await expect(preflight).resolves.toBe(expected);
-    // Admission (chat.send) classifies the stored chat with the same owner rule.
+    await expect(preflight).resolves.toMatchObject({ consented: expected });
     const restriction = resolveAgentHarnessSessionExecutionRestriction({
       harness,
       cfg: config,

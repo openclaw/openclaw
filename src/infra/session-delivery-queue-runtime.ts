@@ -1,4 +1,3 @@
-// Process-local retry scheduler for the durable session delivery queue.
 import { createDeferredCore } from "../shared/deferred.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { computeBackoffMs } from "./delivery-recovery.shared.js";
@@ -165,8 +164,6 @@ function armSessionDelivery(
   activeRuntime: ActiveSessionDeliveryRuntime,
   minimumDelayMs = 0,
 ): boolean {
-  // The active drain owns rearming after its authoritative reload. Coalesce
-  // duplicate schedules so they cannot poll the same due row in a timer loop.
   if (
     (!isProducedSessionDelivery(entry) && !isContinuationSessionDelivery(entry)) ||
     activeRuntime.runningEntries.has(entry.id)
@@ -307,8 +304,6 @@ async function runScheduledSessionDelivery(
     drained = true;
   } catch (error) {
     activeRuntime.log.error(`session delivery: runtime drain failed for ${id}: ${String(error)}`);
-    // The durable row may still be pending. Retry the exact drain so one
-    // transient database error cannot orphan it until the next restart.
     armSessionDeliveryId(id, RUNTIME_RELOAD_RETRY_MS, activeRuntime);
   } finally {
     activeRuntime.runningEntries.delete(id);
@@ -337,13 +332,10 @@ async function runScheduledSessionDelivery(
     return;
   }
   if (pending) {
-    // Any still-pending row means the drain deferred, failed, or was owned
-    // elsewhere. Never poll an unchanged immediately-due row at timer speed.
     armSessionDelivery(pending, activeRuntime, RUNTIME_RELOAD_RETRY_MS);
   }
 }
 
-/** Register callbacks; stop fences scheduling and joins admitted reads and drains. */
 export function startSessionDeliveryRuntime(params: SessionDeliveryRuntime): () => Promise<void> {
   runtime?.scheduler.beginClose();
   const activeRuntime = {
@@ -363,8 +355,6 @@ export function startSessionDeliveryRuntime(params: SessionDeliveryRuntime): () 
     if (runtime === activeRuntime) {
       runtime = undefined;
     }
-    // Public scheduling reads begin outside scheduler callbacks and must also
-    // settle before this owner's queue database or environment is disposed.
     stopPromise ??= Promise.all([
       activeRuntime.scheduler.stop(),
       ...activeRuntime.pendingSchedules,
@@ -373,7 +363,6 @@ export function startSessionDeliveryRuntime(params: SessionDeliveryRuntime): () 
   };
 }
 
-/** Schedule one durable entry when a gateway runtime is available. */
 export async function scheduleSessionDelivery(
   id: string,
   queueContext: OpenClawStateWorkerContext,

@@ -33,7 +33,6 @@ export function isSafeResponsesReplayItemId(id: unknown): id is string {
   );
 }
 
-/** Marks the input item that carries the system prompt when `instructions` is not used. */
 export const RESPONSES_SYSTEM_PROMPT = Symbol("responsesSystemPrompt");
 export const OPENAI_RESPONSES_APIS: ReadonlySet<Api> = new Set([
   "openai-responses",
@@ -112,10 +111,6 @@ function readWebSocketServerError(value: unknown) {
   };
 }
 
-// A continuation reference the server refuses to honor: the response expired or never
-// existed (`previous_response_not_found`), or the organization cannot reference stored
-// responses at all (Zero Data Retention rejects the `previous_response_id` parameter).
-// Both reject before any output is accepted, so the turn resends full history instead.
 export function isPreviousResponseRejection(error: { code?: unknown; param?: unknown }): boolean {
   return (
     error.code === "previous_response_not_found" ||
@@ -166,6 +161,8 @@ export type ReplayableResponseReasoningItem = Omit<ResponseReasoningItem, "id"> 
 
 export type OpenAIResponsesOptions = BaseOpenAIStreamOptions & {
   persistentReasoning?: import("./openai-responses-continuation.js").PersistentResponsesTurn;
+  missingCompactedDeadline?: import("./openai-responses-input-replay.js").CompactedDeadlineEvidence;
+  takeCompactedInput?: import("./openai-responses-params-internal.js").TakeCompactedInput;
   reasoning?: OpenAIRequestReasoningEffort;
   reasoningEffort?: OpenAIReasoningEffort;
   reasoningSummary?: "auto" | "detailed" | "concise" | null;

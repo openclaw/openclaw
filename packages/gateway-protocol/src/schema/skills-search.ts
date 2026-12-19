@@ -3,7 +3,6 @@ import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
 import { NonEmptyString } from "./primitives.js";
 
-/** Wire copy of the core trust state; this package intentionally depends on typebox only. */
 const CLAWHUB_SKILLS_SH_TRUST_STATE_VALUE = "not-scanned-by-clawhub";
 
 const SkillCategorySlug = Type.String({
@@ -25,7 +24,6 @@ export const SkillsCategoriesResultSchema = closedObject({
   ),
 });
 
-/** Searches the skill registry, or browses a page when query is omitted. */
 export const SkillsSearchParamsSchema = closedObject({
   query: Type.Optional(NonEmptyString),
   category: Type.Optional(SkillCategorySlug),
@@ -33,7 +31,6 @@ export const SkillsSearchParamsSchema = closedObject({
   limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
 });
 
-/** Ranked skill registry search results. */
 export const SkillsSearchResultSchema = closedObject({
   nextCursor: Type.Optional(BrowseCursor),
   results: Type.Array(

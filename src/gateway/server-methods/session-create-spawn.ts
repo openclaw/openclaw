@@ -28,22 +28,11 @@ import type { TrustedSessionCreation } from "../session-creation-provenance.js";
 import { sessionLog } from "./sessions-shared.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
-/**
- * A supervised spawn child exists only to run its opening task, so the request
- * that created it removes it when that task never started. The delete runs
- * under the create request's admitted authority and lifetime while holding a
- * transcript lease on the exact transcript this request committed: a
- * write-only caller does not strand a child it could create but not delete,
- * while a reset or replaced child, or a stopped request, keeps the child for
- * the tool's existing recovery message.
- */
 export async function rollBackUnstartedSpawnChild(params: {
   client: GatewayClient | null;
   context: GatewayRequestContext;
-  /** The create request's lifetime; its authority was decided at admission. */
   assertCurrent: () => void;
   chat: ChatRef;
-  /** The transcript this request committed. */
   pin: TranscriptPin;
 }): Promise<boolean> {
   let lease: TranscriptLease | undefined;
@@ -82,7 +71,6 @@ export async function rollBackUnstartedSpawnChild(params: {
   }
 }
 
-/** Opening input keeps its selected person while recording the agent that actually sent it. */
 export function prepareSessionCreateOpening(params: {
   client: GatewayClient | null;
   context: Pick<GatewayRequestContext, "validateAgentRuntimeApprovalAuthority">;
@@ -153,7 +141,19 @@ export function prepareSessionCreateOpening(params: {
       spawnAdmission,
     }),
   );
-  // Creator/access identity stays with the person; their agent wrote the opening message.
+  if (params.agentCreated && toolCaller && creation.actor?.type === "human") {
+    principal.internal = {
+      ...principal.internal,
+      agentToolCaller: { ...toolCaller, workerMessageOwner: creation.actor.id },
+    };
+    return {
+      client: principal,
+      internalInput: {
+        systemInputProvenance: { kind: "external_user" as const },
+        suppressCommandInterpretation: true,
+      },
+    };
+  }
   principal.internal = {
     ...principal.internal,
     senderAttribution: { id: "agent:" + caller.agentId },
@@ -308,8 +308,6 @@ export function resolveSessionCreateSpawnContext(params: {
     }
     return { spawnToolPolicy };
   }
-  // Permission policy belongs to the live caller even for a different target
-  // agent. Model inheritance and active transcript forks still require the same agent.
   const preparedPermissionSelection = params.creation.inheritedPermissionMode
     ? { mode: params.creation.inheritedPermissionMode, assertCurrent: requester.assertCurrent }
     : undefined;

@@ -174,7 +174,6 @@ export function registerMattermostPreviewDeliveryTests(harness: {
         phase: "start" as const,
         args: { command: "date" },
       };
-      // This boundary is sequential, unlike the interleaved starts above.
       await reply?.onItemEvent?.(projectAgentToolActivity(finalEvent));
       await reply?.onToolStart?.({ ...finalEvent, detailMode: "raw" });
       boundaries.toolBeforeFinal = forceNewMessage.mock.calls.length;

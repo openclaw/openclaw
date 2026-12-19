@@ -15,7 +15,6 @@ const log = createSubsystemLogger("skills/usage");
 
 export type SkillUsage = { useCount: number; lastUsedAtMs: number };
 
-/** Usage counters for SKILL.md files, keyed by the paths as given; lookup uses canonical paths. */
 export async function readSkillUsage(
   options: Pick<OpenClawStateDatabaseOptions, "path" | "env">,
   skillFiles: readonly string[],
@@ -50,7 +49,6 @@ async function recordSkillUsage(
   context: OpenClawStateWorkerContext,
 ): Promise<void> {
   const rawSkillFile = event.skillFile?.trim();
-  // File identity prevents a same-named skill in another workspace from inheriting usage.
   if (!rawSkillFile || !path.isAbsolute(rawSkillFile)) {
     log.debug(`skipping skill usage without file identity: ${event.skillName}`);
     return;
@@ -69,12 +67,10 @@ async function recordSkillUsage(
 
 let activeTrackers = 0;
 
-/** True while this process persists skill.used events (the Gateway registers the listener). */
 export function isSkillUsageTracked(): boolean {
   return activeTrackers > 0;
 }
 
-/** Listener failures must never propagate into the tool execution that emitted usage. */
 export function registerSkillUsageTracking(
   options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> = {},
 ): () => Promise<void> {
@@ -105,7 +101,6 @@ export function registerSkillUsageTracking(
       activeTrackers -= 1;
     }
     unregister();
-    // Stop acceptance first; closing the scope must not cancel accepted persistence.
     return (closing ??= AsyncWorkScope.runWhenAllIdle(
       () => [work],
       () => work.drain(),

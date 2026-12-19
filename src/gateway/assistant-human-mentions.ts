@@ -29,29 +29,18 @@ function invalid(message: string): Result<never, ErrorShape> {
   return err(errorShape(ErrorCodes.INVALID_REQUEST, message));
 }
 
-/**
- * Insert a Gateway-authored assistant message that mentions people.
- *
- * Trusted Gateway callers only: no RPC method exposes this. The transcript row
- * carries the same `__openclaw.humanMentions` spans as a human message, and the
- * Mention Inbox applies the human mention policy (recipient can read, no
- * self-mention, no incognito) when it records involvement and Inbox items.
- */
 export async function injectAssistantMessageWithHumanMentions(
   context: GatewayAssistantInjectionContext & { mentionInbox?: MentionInbox },
   params: {
     sessionKey: string;
     agentId?: string;
-    /** Exact displayed Markdown; mention spans are UTF-16 offsets into it. */
     text: string;
     mentions: readonly HumanMention[];
     notification?: {
       page: MentionPluginPage;
       client: GatewayClient;
     };
-    /** Human profile the Inbox names as sender, for example the session owner. */
     onBehalfOfProfileId: string;
-    /** Stable caller key; a retry replays the same transcript row and Inbox source. */
     idempotencyKey: string;
   },
   sessionMutationCommitGuard?: () => void,
@@ -98,10 +87,7 @@ export async function injectAssistantMessageWithHumanMentions(
       idempotencyKey: sourceId,
       humanMentions: mentions,
       notificationHash,
-      // Mention offsets bind the exact bytes; Gateway-authored text carries no model directives.
       literal: true,
-      // Replays reach this callback too, so a retry finishes an interrupted delivery;
-      // the Inbox source key and involvement source keep it from alerting twice.
       onMessageCommitted: ({ anchor, message }) => {
         const row = asOptionalRecord(message);
         const timestamp = row?.timestamp;
@@ -119,7 +105,6 @@ export async function injectAssistantMessageWithHumanMentions(
     },
     sessionMutationCommitGuard,
   );
-  // Deliver after the transcript write admission is released; delivery writes session metadata.
   if (injected.ok && notification && !committed) {
     return invalid("The notification does not match the original message.");
   }

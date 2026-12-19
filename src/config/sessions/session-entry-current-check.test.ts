@@ -87,7 +87,6 @@ it.each<{ change: string; patch: Partial<InternalSessionEntry>; current: boolean
     replaceSessionEntrySync(scope, initial);
     await closeOpenClawAgentDatabaseByPathAsync(scope.storePath, scope.agentId);
     let changed = false;
-    // Delay delivery, not the read: the writer commits after the worker selected its snapshot.
     // oxlint-disable-next-line typescript/unbound-method -- forwarding preserves the worker receiver.
     const emit = Worker.prototype.emit;
     const spy = vi.spyOn(Worker.prototype, "emit").mockImplementation(function (
@@ -197,12 +196,10 @@ it("keeps prepared entry authority current through native and worker writes with
     beginOtherAgentDeletion(env);
     await expectCurrent(generation, true);
     await expectCurrent(policy, true);
-    // Borrowed snapshots may be frozen; caller edits cannot change retained policy either way.
     Reflect.set(policy.entry!, "execNode", "caller-local-edit");
     await expectCurrent(policy, true);
     const released = await policy.source.prepareSessionSource();
     await released.release?.();
-    // A mutation borrows the selected entry; finishing it does not revoke its caller.
     await expectCurrent(policy, true);
 
     replaceSessionEntrySync(scope, { ...initial, displayName: "Native metadata edit" });
@@ -215,7 +212,6 @@ it("keeps prepared entry authority current through native and worker writes with
     await expectCurrent(policy, true);
     await expectCurrent(generation, true);
 
-    // Final effect guards must observe revocation after awaited owner work.
     await patchSessionEntryCore(scope, () => ({ execNode: "replacement-node" }), {
       skipMaintenance: true,
     });
@@ -256,7 +252,6 @@ it("keeps prepared entry authority current through native and worker writes with
   }
 });
 
-// Retained sources follow owner publications; unmanaged replacement is checked at write admission.
 it.skipIf(process.platform === "win32").each(["before preparation", "during preparation"] as const)(
   "refuses a guarded entry write after database replacement %s",
   async (phase) => {
@@ -456,7 +451,6 @@ it.each([true, false])(
       );
       expectConversationCurrentWithoutSql(check, true);
 
-      // Another node can win the route while the selected entry stays byte-identical.
       await replaceSessionEntry(competitor, conversationEntry("competitor", 20));
       expectConversationCurrentWithoutSql(check, false);
       await expect(check.isCurrent()).resolves.toBe(false);
@@ -465,7 +459,6 @@ it.each([true, false])(
         target: { canonicalKey: competitor.sessionKey, storeKeys: [competitor.sessionKey] },
         archiveTranscript: false,
       });
-      // Deleting the winner exposes the older candidate; retaining only the winner loses it.
       expectConversationCurrentWithoutSql(check, true);
 
       await replaceSessionEntry(scope, conversationEntry("replacement", 30));
@@ -603,7 +596,6 @@ it.each([
       } else {
         await replaceSessionEntry(foreign, conversationEntry("foreign", 30));
       }
-      // Exercise the publication owner directly, without platform path-currentness guards.
       assertBinding(foreign.sessionKey);
       expectConversationCurrentWithoutSql(check, false);
       await expect(check.isCurrent()).resolves.toBe(false);

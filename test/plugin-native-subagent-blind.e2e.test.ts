@@ -1,5 +1,3 @@
-// Real isolated Gateway proof: a blind child's actual model request omits its model, identity and
-// workspace, while receipts keep the real model and a non-blind sibling's prompt is unchanged.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -41,7 +39,6 @@ type Trial = keyof typeof TASKS;
 
 type ModelRequest = { visible: string; tools: string[] };
 
-// Everything the model can read: instructions, conversation input and tool schemas.
 function readModelRequest(body: Record<string, unknown>): ModelRequest {
   const tools = Array.isArray(body.tools) ? body.tools : [];
   return {
@@ -97,7 +94,6 @@ it.skipIf(process.platform === "win32")(
     onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
     const workspaceDir = path.join(root, "blind-proof-workspace-q7");
     await fs.mkdir(workspaceDir, { recursive: true });
-    // The prompt may name either spelling (for example /tmp and /private/tmp on macOS).
     const workspaceSpellings = [...new Set([workspaceDir, await fs.realpath(workspaceDir)])];
 
     const trials = new Map<Trial, ModelRequest>();
@@ -120,7 +116,6 @@ it.skipIf(process.platform === "win32")(
             responseId: "resp_" + randomUUID(),
           });
         if (body.stream === false) {
-          // Session title generation.
           response.writeHead(200, { "content-type": "application/json" });
           response.end(
             JSON.stringify({
@@ -149,7 +144,6 @@ it.skipIf(process.platform === "win32")(
           reply("done");
           return;
         }
-        // The tool-session parent: spawn a blind child through the model-facing tool once.
         toolParentCalls += 1;
         if (toolParentCalls > 1) {
           reply("PARENT_DONE");
@@ -250,7 +244,6 @@ it.skipIf(process.platform === "win32")(
         onEvent: (event) => events.push(event),
       });
       try {
-        // Native plugin spawn: one blind and one ordinary child, same model and task shape.
         await client.request("sessions.create", { key: COMMAND_SESSION, agentId: "main" });
         const runId = randomUUID();
         await client.request("chat.send", {
@@ -281,7 +274,6 @@ it.skipIf(process.platform === "win32")(
         };
         expect(proof.fork).toContain('Blind spawns require context="isolated"');
 
-        // Model-facing tool: the parent model asks sessions_spawn for a blind child.
         await client.request(
           "agent",
           {
@@ -312,7 +304,6 @@ it.skipIf(process.platform === "win32")(
         );
         expect(toolChild).toBeDefined();
 
-        // The ordinary child still sees every fact the blind children must not.
         expect(plain.visible).toContain("Current model identity: " + TRIAL_REF);
         expect(plain.visible).toContain("default_model=" + PROVIDER + "/" + PARENT_MODEL);
         expect(plain.visible).toContain("session=" + proof.plain.childSessionKey);
@@ -339,13 +330,10 @@ it.skipIf(process.platform === "win32")(
             expect(request.visible, withheld).not.toContain(withheld);
           }
           expect(request.visible).toContain("Working directory: <workspace>");
-          // Blinding changes prompt text only: the child keeps the same tool surface.
           expect(request.tools).toEqual(plain.tools);
         }
-        // The parent model is offered the opt-in on the ordinary tool schema.
         expect(toolParentRequest?.visible).toContain("Blind trial");
 
-        // Receipts and the parent's session view keep the real route.
         for (const accepted of [proof.blind, proof.plain]) {
           expect(accepted.selection).toMatchObject({
             requested: { model: TRIAL_REF },

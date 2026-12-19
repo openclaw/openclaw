@@ -1,5 +1,6 @@
 import { matchesContinuationRequesterIncarnation } from "../../../auto-reply/continuation/delegate-fold-payment.js";
 import { stripContinuationSignal } from "../../../auto-reply/continuation/signal.js";
+import { deliverGoalCommandResult } from "../../../auto-reply/reply/goal-continuation.js";
 import { isSilentReplyText } from "../../../auto-reply/tokens.js";
 import { getRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
@@ -25,7 +26,7 @@ import {
 import { wrapPromptDataBlock } from "../../sanitize-for-prompt.js";
 import { buildSubagentAnnounceMessages } from "../../subagent-announce-message.js";
 import { subagentWorkerOutcomeStatus } from "../registry/subagent-lifecycle-events.js";
-import { describeEndedSubagentCommands } from "../registry/subagent-registry-execution-cleanup.js";
+import { describeReadyEndedSubagentCommands } from "../registry/subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import {
   countPendingDescendantRuns,
@@ -182,7 +183,6 @@ async function runSubagentAnnounceFlowBound(
         shouldDeleteChildSession = false;
       } else if (!settled && isSessionRunActive(childSessionId)) {
         shouldDeleteChildSession = false;
-        // Keep the child session until the active child can be removed.
         if (!reviewedFinal && (outcome.status !== "timeout" || params.cleanup === "delete")) {
           return "undelivered";
         }
@@ -283,7 +283,6 @@ async function runSubagentAnnounceFlowBound(
         (!reviewedFinal || shouldDeleteChildSession) &&
         (await countPendingDescendantRuns(params.childSessionKey, assertChildSessionCurrent)) > 0
       ) {
-        // Settled descendant delivery may retain cleanup but cannot hold this completion.
         shouldDeleteChildSession = false;
         if (
           !reviewedFinal &&
@@ -320,9 +319,7 @@ async function runSubagentAnnounceFlowBound(
           );
         }
       }
-    } catch {
-      // Best-effort only.
-    }
+    } catch {}
 
     if (
       childCompletionRows &&
@@ -692,7 +689,7 @@ async function runSubagentAnnounceFlowBound(
         const childStatsAllowed =
           (await prepareChildSessionEffects()) && childSessionEffectsAllowed();
         const leftoverCommands = childStatsAllowed
-          ? describeEndedSubagentCommands(params.childSessionKey, params.childAgentId)
+          ? describeReadyEndedSubagentCommands(subagentRuns.get(params.childRunId))
           : undefined;
         const statsLine =
           [
@@ -785,7 +782,7 @@ async function runSubagentAnnounceFlowBound(
         // Send to the requester session. For nested subagents this is an internal
         // follow-up injection (deliver=false) so the orchestrator receives it.
         const directIdempotencyKey = buildAnnounceIdempotencyKey(announceId);
-        const delivery = await deliverSubagentAnnouncement({
+        const announcement: Parameters<typeof deliverSubagentAnnouncement>[0] = {
           requesterSessionKey: targetRequesterSessionKey,
           requesterAgentId: targetRequesterAgentId,
           ...(continuation.continuationEnabled && continuation.expectedRequesterTarget
@@ -824,7 +821,18 @@ async function runSubagentAnnounceFlowBound(
           onExecutionStarted: params.onExecutionStarted,
           resolveGatewayContext: params.resolveGatewayContext,
           controllerInput: params.controllerInput,
-        });
+        };
+        const deliver = () => deliverSubagentAnnouncement(announcement);
+        const delivery = params.controllerInput
+          ? await deliverGoalCommandResult(
+              {
+                sessionKey: targetRequesterSessionKey,
+                runId: directIdempotencyKey,
+                input: params.controllerInput,
+              },
+              deliver,
+            )
+          : await deliver();
         if (delivery.reason === "requester_incarnation_mismatch") {
           shouldDeleteChildSession = false;
           params.onRequesterIdentityUnproven?.();
@@ -890,7 +898,6 @@ async function runSubagentAnnounceFlowBound(
   return obligation.outcome;
 }
 
-/** A stall notice is not a completion: it never reserves, steers or records the result. */
 export async function deliverSubagentStallNotice(params: {
   requesterSessionKey: string;
   requesterAgentId?: string;
@@ -930,7 +937,6 @@ export async function deliverSubagentStallNotice(params: {
   });
 }
 
-/** Read one authoritative child result; legacy transcript recovery stays confined here. */
 async function prepareChildAnnounceReply(
   params: SubagentAnnounceFlowParams,
   context: {
@@ -1034,8 +1040,6 @@ async function prepareChildAnnounceReply(
       outcome,
       params.childAgentId,
     );
-    // Empty remains the authoritative terminal fact. Transcript text is a
-    // timeout-only progress hint and must never reclassify silence as output.
     if (timeoutProgress) {
       reply = timeoutProgress;
     }

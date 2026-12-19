@@ -1,15 +1,3 @@
-/**
- * Run in an isolated Linux PID namespace alongside the existing forest fixture:
- *   cc -O2 -pthread scripts/perf/child-memory-thread-fixture.c -o /tmp/procfs-forest
- *   /tmp/procfs-forest forest 96 24 2 /tmp/procfs-roots.json
- * After FOREST_READY, run five A/A and five A/B pairs serially on the same forest:
- *   node --import ./scripts/tsx.mjs scripts/perf/codex-procfs-snapshot-measure.ts timing
- *   node --import ./scripts/tsx.mjs scripts/perf/codex-procfs-snapshot-measure.ts allocation
- * An optional second argument selects a frozen snapshot module for crossovers.
- * Acceptance: every sample sees >2,000 live rows. Warm wall, main-thread CPU,
- * and allocation must fall beyond A/A spread, with no material p95 or total CPU
- * regression. Cold is the first scan in a fresh JS process, with warm procfs.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";

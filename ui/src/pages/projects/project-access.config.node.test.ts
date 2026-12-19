@@ -27,7 +27,6 @@ function apply(config: Record<string, unknown>, projectId: string, enabled: bool
     throw new Error(built.error);
   }
   const { raw, replacePaths } = built.options;
-  // config.patch applies RFC 7396 merge patches (null deletes) with array replacement intent.
   const merged = applyMergePatch(config, raw, {
     mergeObjectArraysById: true,
     replaceArrayPaths: normalizeConfigPatchReplacePaths(replacePaths),

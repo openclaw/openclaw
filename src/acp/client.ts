@@ -67,8 +67,6 @@ async function terminateAcpServer(child: ChildProcess): Promise<void> {
   }
 
   if (child.pid) {
-    // This child is not detached, so Unix cleanup must stay on its direct PID.
-    // Windows still reaps descendants; both paths escalate if SIGTERM is ignored.
     killProcessTree(child.pid, {
       detached: false,
       graceMs: ACP_SERVER_KILL_GRACE_MS,
@@ -90,7 +88,6 @@ async function terminateAcpServer(child: ChildProcess): Promise<void> {
 }
 
 function resolveSelfEntryPath(): string | null {
-  // Prefer a path relative to the built module location (dist/acp/client.js -> dist/entry.js).
   try {
     const here = fileURLToPath(import.meta.url);
     const packageRoot = path.resolve(path.dirname(here), "..", "..");
@@ -100,9 +97,7 @@ function resolveSelfEntryPath(): string | null {
     if (path.basename(path.dirname(path.dirname(here))) === "dist" && fs.existsSync(candidate)) {
       return candidate;
     }
-  } catch {
-    // ignore
-  }
+  } catch {}
 
   const argv1 = resolveOpenClawCliEntryPath(process.argv[1]);
   if (argv1) {
@@ -217,20 +212,16 @@ async function createAcpClient(opts: AcpClientOptions = {}) {
   const defaultServerArgs = defaultInvocation.args;
   const serverCommand = opts.serverCommand ?? defaultServerCommand;
   const effectiveArgs = opts.serverCommand ? serverArgs : defaultServerArgs;
-  const { getActiveSkillEnvKeysCore } = await import("../skills/runtime/env-overrides.js");
   const normalizedServerCommand = normalizeOptionalString(serverCommand);
   const stripProviderAuthEnvVars =
     !normalizedServerCommand ||
     (normalizedServerCommand === normalizeOptionalString(defaultServerCommand) &&
       effectiveArgs.length === defaultServerArgs.length &&
       effectiveArgs.every((arg, index) => arg === defaultServerArgs[index]));
-  const stripKeys = new Set(getActiveSkillEnvKeysCore());
-  if (stripProviderAuthEnvVars) {
-    for (const key of listKnownProviderAuthEnvVarNamesCore()) {
-      stripKeys.add(key);
-    }
-  }
-  const spawnEnv = omitEnvKeysCaseInsensitive(process.env, stripKeys);
+  const spawnEnv = omitEnvKeysCaseInsensitive(
+    process.env,
+    stripProviderAuthEnvVars ? listKnownProviderAuthEnvVarNamesCore() : [],
+  );
   spawnEnv.OPENCLAW_SHELL = "acp-client";
   const spawnProgram = resolveWindowsSpawnProgram({
     command: serverCommand,
@@ -252,7 +243,6 @@ async function createAcpClient(opts: AcpClientOptions = {}) {
   });
 
   const permissions = new AbortController();
-  // Close joins stdio as well as process exit; install before the handshake.
   const closed = new Promise<void>((resolve) => {
     agent.once("close", () => resolve());
   });
@@ -265,7 +255,6 @@ async function createAcpClient(opts: AcpClientOptions = {}) {
   const interruptStartup = (code: number) => {
     startupSignalCode ??= code;
     permissions.abort();
-    // The handshake reader must settle before its owner can join shutdown.
     void terminate().catch(() => {});
   };
   const onStartupSigint = () => interruptStartup(130);
@@ -397,7 +386,6 @@ async function createAcpClient(opts: AcpClientOptions = {}) {
   }
 }
 
-/** Runs until the interactive session and its owned server have closed. */
 export async function runAcpClientInteractive(opts: AcpClientOptions = {}): Promise<number> {
   const connection = await createAcpClient(opts);
   if (connection.exitCode !== undefined) {
@@ -414,16 +402,11 @@ export async function runAcpClientInteractive(opts: AcpClientOptions = {}): Prom
       return shutdown;
     }
     quitting = true;
-    // Readable schedules read-ahead after dispatching the data callback. Closing
-    // readline inside that callback queues stdin's native readStop too early:
-    // read-ahead can restart the pipe even though stdin is already paused.
     shutdown = Promise.resolve().then(async () => {
       cancelPermissions();
       rl.close();
       process.stdin.pause();
       if (!hasChildExited(agent)) {
-        // Let the peer settle a prompt before closing its transport. Keep the
-        // reader alive for final updates and the prompt's cancellation response.
         const activePrompt = promptTask;
         if (activePrompt) {
           await settlesWithin(
@@ -498,8 +481,6 @@ export async function runAcpClientInteractive(opts: AcpClientOptions = {}): Prom
     );
     return code !== 0 ? code : (signalCode ?? code);
   } finally {
-    // Unexpected server exit takes the same cleanup path, without claiming a
-    // successful client-owned cancellation for its exit status.
     await quit();
     await client.closed;
     await promptTask;

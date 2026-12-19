@@ -5,8 +5,6 @@ import type {
   QueuedSessionDeliveryPayload as CoreQueuedSessionDeliveryPayload,
 } from "./session-delivery-queue-codec.js";
 
-// Session delivery queue persists session-scoped messages until channel
-// delivery acknowledges them or recovery exhausts retry policy.
 export const SESSION_DELIVERY_QUEUE_NAME = "session";
 
 export type {
@@ -30,7 +28,6 @@ export type QueuedSessionDelivery =
       SessionDeliveryStorageFields & { agentId?: string })
   | (Exclude<CoreQueuedSessionDelivery, { kind: "systemEvent" }> & SessionDeliveryStorageFields);
 
-/** Old queued inference remains readable but cannot launch work after restart. */
 export function isProducedSessionDelivery(entry: QueuedSessionDelivery): boolean {
   return entry.kind === "agentTurn" && (entry.expectedMediaUrls?.length ?? 0) > 0;
 }
@@ -107,22 +104,18 @@ export class SessionDeliveryDeferredError extends Error {
   }
 }
 
-/** Signals that retry budget was already persisted before a later transition failed. */
 export class SessionDeliveryRetryChargedError extends Error {
   override name = "SessionDeliveryRetryChargedError";
 }
 
-/** Signals that durable pre-delivery ownership could not be established. */
 export class SessionDeliveryAttemptStartError extends Error {
   override name = "SessionDeliveryAttemptStartError";
 }
 
-/** Signals that delivery proved no external or transcript side effect committed. */
 export class SessionDeliverySafeRetryError extends Error {
   override name = "SessionDeliverySafeRetryError";
 }
 
-/** Signals that recovery must settle this pending row as failed without replaying delivery. */
 export class SessionDeliveryDeadLetteredError extends Error {
   override name = "SessionDeliveryDeadLetteredError";
   /**
@@ -147,7 +140,6 @@ function buildEntryId(idempotencyKey?: string): string {
   return sha256Hex(idempotencyKey);
 }
 
-/** Signals that a delivered result still needs durable settlement finalization. */
 export class SessionDeliveryAcknowledgementFinalizeError extends Error {
   constructor(id: string, options?: ErrorOptions) {
     super(`Session delivery ${id} still needs settlement finalization`, options);

@@ -12,7 +12,6 @@ export function decayToolUsage(row: ToolUsageRow, at: number): number {
   return row.score * 2 ** (-Math.max(0, at - row.updatedAt) / TOOL_USAGE_HALF_LIFE_MS);
 }
 
-/** Both contributions retain the timestamp of the most recent successful call. */
 export function mergeToolUsage(a: ToolUsageRow, b: ToolUsageRow): ToolUsageRow {
   if (a.toolId !== b.toolId) {
     throw new Error("Cannot merge usage for different tools");
@@ -34,7 +33,6 @@ export type ToolUsageOutcome = {
   executionStarted?: boolean;
 };
 
-/** Shared by terminal runtime observations and transcript import. */
 export function classifyToolUsage(input: ToolUsageOutcome): ToolUsageExclusion | undefined {
   if (input.incognito) {
     return "incognito";
@@ -82,16 +80,10 @@ export function isToolUsageWrapper(name: string): boolean {
 
 const MCP_TOOL_USAGE_ID_RE = /^mcp:([A-Za-z0-9_-]{1,64}):([A-Za-z0-9_-]{1,128})$/u;
 
-/** The bare tool name of a self-describing `mcp:<server>:<tool>` catalog ID. */
 export function readMcpToolUsageIdName(id: string): string | undefined {
   return MCP_TOOL_USAGE_ID_RE.exec(id)?.[2];
 }
 
-/**
- * History records MCP calls by bare name; the result's `mcpServer` detail, set by
- * OpenClaw's MCP runtime, names the server. Accepted edge case: a server whose
- * safe name needed a collision suffix does not match and stays uncounted.
- */
 function resolveMcpToolUsageId(name: string, result: unknown): string | undefined {
   const details = asOptionalRecord(asOptionalRecord(result)?.details);
   if (typeof details?.mcpServer !== "string") {
@@ -104,12 +96,6 @@ function resolveMcpToolUsageId(name: string, result: unknown): string | undefine
     : undefined;
 }
 
-/**
- * Names resolve only when unique; exact catalog IDs never depend on catalog order.
- * Exact MCP IDs name their own server, so they resolve without a live MCP catalog.
- * A bare name resolves from its MCP result evidence; when that evidence contradicts
- * a catalog owner of the same name, the call stays uncounted.
- */
 export function createToolUsageCatalogResolver(catalog: readonly ToolUsageCatalogEntry[]) {
   const ids = new Set<string>();
   const names = new Map<string, string | null>();

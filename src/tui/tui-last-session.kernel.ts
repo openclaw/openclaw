@@ -75,7 +75,6 @@ export function clearRetiredTuiPointers(
   const writeOptions = { ...options, database: open() };
   let cleared = 0;
   for (const stateKey of stateKeys) {
-    // Recheck inside each write transaction: a replacement after the scan must survive.
     updateConfigMachineState<string>(
       stateKey,
       (current) => {

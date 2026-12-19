@@ -13,11 +13,17 @@ import { withGatewayServiceOperationLock } from "../../daemon/service-operation-
 import { GatewayServiceDefinitionBackupReceiptSchema } from "../../daemon/service-stage.js";
 import {
   resolveManagedGatewayServiceCommand,
+  type GatewayServiceControlArgs,
   type GatewayServiceRestartResult,
 } from "../../daemon/service-types.js";
 import { GATEWAY_UPDATE_EXECUTOR_CONTRACT } from "../../daemon/service-update-authority.js";
 import { resolveGatewayService } from "../../daemon/service.js";
+import { readSystemdUserGatewayCommand } from "../../daemon/systemd-scope.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import {
+  assertGatewayServiceMutationAllowed,
+  resolveGatewayServiceInspectionIdentity,
+} from "../../infra/gateway-supervision.js";
 import {
   GIT_RELEASE_LAUNCHER,
   resolveGitReleaseLauncherForEntrypoint,
@@ -57,7 +63,6 @@ import {
 
 export const DEFINITION_DENIAL = /\bSERVICE_DEFINITION_(?:SEALED|UNKNOWN):[^\n]*/;
 
-/** The installed CLI observed failed health after accepting activation, not a refusal. */
 export class GatewayRestartHealthError extends Error {
   override name = "GatewayRestartHealthError";
 }
@@ -68,7 +73,6 @@ export function isPackageManagerUpdateMode(
   return mode === "npm" || mode === "pnpm" || mode === "bun";
 }
 
-/** Stage without activation; ordinary publication failures leave the definition refresh owed. */
 export async function stageUpdatedInstallGatewayService(
   params: Pick<
     UpdateServiceRestartParams,
@@ -84,7 +88,6 @@ export async function stageUpdatedInstallGatewayService(
   try {
     const service = resolveGatewayService();
     const command = await service.readCommand(params.serviceEnv, { requireEffective: true });
-    // A definition that names the launcher already starts the release the link selects.
     if (command?.programArguments.some((arg) => path.basename(arg) === GIT_RELEASE_LAUNCHER)) {
       return;
     }
@@ -95,7 +98,6 @@ export async function stageUpdatedInstallGatewayService(
     if (!managed) {
       throw new Error("The managed service command is unavailable.");
     }
-    // Use the install command's environment and planner, but publish through stage only.
     const env = stripGatewayServiceMarkerEnv(
       resolveUpdatedInstallCommandEnv({
         processEnv: params.serviceInstallEnv ?? params.serviceEnv,
@@ -156,7 +158,6 @@ export async function stageUpdatedInstallGatewayService(
 function formatCommandFailure(stdout: string, stderr: string): string {
   const error = safeParseJsonRecord(stdout)?.error;
   const diagnostics = `${stderr}\n${typeof error === "string" ? error : stdout}`;
-  // Failed recovery can contain a nested writer denial; retain the outer failure.
   const detail =
     diagnostics.match(/\bUPDATE_NATIVE_AUTHORITY:[^\n]*/)?.[0] ??
     diagnostics.match(DEFINITION_DENIAL)?.[0] ??
@@ -167,7 +168,6 @@ function formatCommandFailure(stdout: string, stderr: string): string {
 async function runSettledGatewayCommand(argv: string[], options: CommandOptions) {
   const result = await runCommandWithTimeout(argv, {
     ...options,
-    // The complete owned env must not regain selectors removed during capture.
     baseEnv: {},
     killProcessTree: true,
     requireProcessTreeExtinction: true,
@@ -178,7 +178,6 @@ async function runSettledGatewayCommand(argv: string[], options: CommandOptions)
   return result;
 }
 
-/** Failure reports carry closed status and field names, never the child's output. */
 function describeUnsupportedExecutorCheck(
   check: Awaited<ReturnType<typeof runSettledGatewayCommand>>,
   capability: Record<string, unknown> | undefined,
@@ -187,8 +186,6 @@ function describeUnsupportedExecutorCheck(
   if (check.code !== 0 || check.termination !== "exit" || check.signal !== null || check.killed) {
     return `code=${check.code}, termination=${check.termination}${check.signal ? `, signal=${check.signal}` : ""}${check.killed ? ", killed=true" : ""}`;
   }
-  // The child wrapper has joined the complete process tree before returning.
-  // Graceful descendant settlement is not an unsupported target capability.
   if (check.cleanup !== "normal" && check.cleanup !== "cooperative") {
     return `cleanup=${check.cleanup ?? "unreported"}`;
   }
@@ -208,7 +205,6 @@ function describeUnsupportedExecutorCheck(
   return missing ? `missing ${missing}` : undefined;
 }
 
-/** Probe the staged target before activation, retaining the original child owner. */
 export async function isUpdatedInstallGatewayExecutorSupported(params: {
   root: string;
   env: NodeJS.ProcessEnv;
@@ -268,8 +264,6 @@ export async function isUpdatedInstallGatewayExecutorSupported(params: {
   return !unsupported;
 }
 
-// Loaded before package replacement: activation dependencies must stay eager.
-// Candidate version/preservation guards reject older targets before repair, without retry.
 export async function runUpdatedInstallGatewayCommand(
   params: {
     result: Partial<Pick<UpdateRunResult, "root" | "mode">>;
@@ -285,7 +279,6 @@ export async function runUpdatedInstallGatewayCommand(
     assertCurrent?: () => void;
     definitionRecovery?: UpdateServiceDefinitionRecovery;
     onWarnings?: (warnings: string[]) => void;
-    /** Receives each completed probe or child phase with its measured wall time. */
     onTimedStep?: (step: UpdateStepResult) => void;
     onGatewayStartAttempted?: (action?: "install" | "restart") => void;
     onReadiness?: (health: GatewayRestartSnapshot | undefined) => void;
@@ -313,16 +306,13 @@ export async function runUpdatedInstallGatewayCommand(
       `updated install entrypoint not found under ${params.result.root ?? "unknown"}`,
     );
   }
-  // Update retries must not bypass the installer's backup and drift audit.
   const args = ["gateway", action, installing ? "--force" : "--preserve-definition"];
   if (installing && params.gatewayPort !== undefined) {
     args.push("--port", String(params.gatewayPort));
   }
   args.push("--json");
   const nodeRunner = params.nodeRunner ?? resolveNodeRunner();
-  // The child manages this service from outside it. Captured Gateway markers
-  // would misclassify recovery as an in-service restart and refuse native activation.
-  const commandEnv = stripGatewayServiceMarkerEnv(
+  const requestedEnv = stripGatewayServiceMarkerEnv(
     resolveUpdatedInstallCommandEnv({
       processEnv: installing
         ? (params.serviceInstallEnv ?? params.invocationEnv)
@@ -331,6 +321,19 @@ export async function runUpdatedInstallGatewayCommand(
       invocationCwd: params.invocationCwd,
     }),
   );
+  const commandEnv = resolveGatewayServiceInspectionIdentity(requestedEnv);
+  if (commandEnv !== requestedEnv) {
+    const user = await readSystemdUserGatewayCommand(commandEnv);
+    assertGatewayServiceMutationAllowed(
+      "manage the gateway service during update",
+      requestedEnv,
+      undefined,
+      user
+        ? { unitName: user.unitName, savedUnit: user.command.environment?.OPENCLAW_SYSTEMD_UNIT }
+        : undefined,
+    );
+    assertCurrent();
+  }
   if (executor) {
     commandEnv.OPENCLAW_NO_RESPAWN = "1";
   }
@@ -487,8 +490,6 @@ export async function runUpdatedInstallGatewayCommand(
       typeof receipt.runtimePinAfter === "string" &&
       /^[a-f0-9]{64}$/.test(receipt.runtimePinAfter)
     ) {
-      // A verified no-change receipt is not a cutover. In particular, a failed
-      // pre-write admission must not restart the still-healthy retained service.
       if (
         receipt.mutated === true ||
         receipt.after !== receipt.before ||
@@ -536,9 +537,8 @@ export async function runUpdatedInstallGatewayCommand(
   throw new Error(message);
 }
 
-/** Await inside the admitted executor. This restarts retained A using candidate code,
- * not A's older CLI. The caller owns compatibility/identity checks and later health. */
 export async function restartRetainedUpdateGatewayService(params: {
+  updateUserUnit?: GatewayServiceControlArgs["updateUserUnit"];
   run: NonNullable<UpdateCommandOptions["run"]>;
   root: string;
   env: NodeJS.ProcessEnv;
@@ -557,6 +557,7 @@ export async function restartRetainedUpdateGatewayService(params: {
       return await resolveGatewayService().restart({
         stdout: params.stdout,
         env,
+        updateUserUnit: params.updateUserUnit,
         beforeMutation: params.revalidate,
         onRestartAttempted: params.onGatewayStartAttempted,
         assertCurrent: () => {

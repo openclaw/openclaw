@@ -20,7 +20,11 @@ import {
   hasContinuationQueueMotion,
   safeGetDiagnosticContinuationQueueMetrics,
 } from "./diagnostic-continuation-queue-log.js";
-import { captureDiagnosticSessionOperation } from "./diagnostic-controller-projection.js";
+import {
+  captureDiagnosticSessionOperation,
+  describeMailboxWait,
+  resolveDiagnosticControllerEntry,
+} from "./diagnostic-controller-projection.js";
 import { reconcileDiagnosticGcObserver, stopDiagnosticGcObserver } from "./diagnostic-gc.js";
 import {
   DEFAULT_LIVENESS_EVENT_LOOP_DELAY_WARN_MS,
@@ -113,7 +117,6 @@ type StartDiagnosticHeartbeatOptions = {
   sampleLiveness?: (now: number, work: DiagnosticWorkSnapshot) => DiagnosticLivenessSample | null;
   recoverStuckSession?: RecoverStuckSession;
   startupGraceMs?: number;
-  /** Bounds diagnostic reporting in tests, never the controller-owned watchdog policy. */
   testTimings?: {
     stuckSessionWarnMs: number;
     stuckSessionAbortMs: number;
@@ -127,7 +130,6 @@ const loadCommandPollBackoffRuntime = createLazyRuntimeModule(
 async function recoverStuckSession(
   params: StuckSessionRecoveryRequest,
 ): Promise<StuckSessionRecoveryOutcome> {
-  // Runtime loading can outlive the diagnostic alias used by an ID-only request.
   const incognito = isIncognitoDiagnosticSession(params);
   return loadStuckSessionRecoveryRuntime()
     .then(({ recoverStuckDiagnosticSession }) => recoverStuckDiagnosticSession(params))
@@ -162,8 +164,6 @@ function emitDiagnosticLivenessWarning(
   now: number,
 ): void {
   const phase = getCurrentDiagnosticPhase();
-  // Attribute only phases completed during this measured liveness interval.
-  // The retained ring is capacity-bounded history, not a temporal recency signal.
   const recentPhases = getRecentDiagnosticPhases(now - Math.max(0, sample.intervalMs));
   const recentPhaseSummary = formatRecentDiagnosticPhases(recentPhases);
   const workLabelSummary = formatDiagnosticWorkLabels(work);
@@ -456,7 +456,6 @@ export function startGatewayDiagnosticHeartbeat(
   let ownsLivenessSampler = false;
   let livenessGraceUntil = 0;
   const reconcileObservations = () => {
-    // Collection policy is explicit process/heartbeat state, not recovery's config lookup.
     if (!areDiagnosticsEnabledForProcess() || !isDiagnosticsEnabled(config)) {
       if (observing) {
         stopDiagnosticObservations();
@@ -476,7 +475,6 @@ export function startGatewayDiagnosticHeartbeat(
           : 0;
       observing = true;
     }
-    // Gateway supplies its own monitor; SDK callers retain the built-in sampler.
     const needsLivenessSampler = !opts?.sampleLiveness;
     if (needsLivenessSampler !== ownsLivenessSampler) {
       if (needsLivenessSampler) {
@@ -525,9 +523,6 @@ export function startGatewayDiagnosticHeartbeat(
     lastDiagnosticHeartbeatTickAt = now;
     const heartbeatOverdueMs = Math.max(0, heartbeatElapsedMs - DIAGNOSTIC_HEARTBEAT_INTERVAL_MS);
     const inStartupGrace = livenessGraceUntil > 0 && now < livenessGraceUntil;
-    // Observe ordinary timer jitter at the scheduled tick so it cannot consume
-    // a run's remaining recovery budget. Material lateness can also hide queued
-    // progress events, so the next healthy heartbeat owns recovery instead.
     const recoveryObservationNow = now - heartbeatOverdueMs;
     const shouldDeferRecovery = heartbeatOverdueMs >= DEFAULT_LIVENESS_EVENT_LOOP_DELAY_WARN_MS;
     if (shouldDeferRecovery && !inStartupGrace) {
@@ -539,7 +534,6 @@ export function startGatewayDiagnosticHeartbeat(
     const work = getDiagnosticWorkSnapshot(now);
     const continuationQueue = safeGetDiagnosticContinuationQueueMetrics(now);
     const rawLivenessSample = (opts?.sampleLiveness ?? sampleDiagnosticLiveness)(now, work);
-    // Keep sampling during grace so event-loop delay baselines reset, but suppress startup-only reports.
     const livenessSample = inStartupGrace ? null : rawLivenessSample;
     const shouldEmitLivenessEvent =
       livenessSample !== null && shouldEmitDiagnosticLivenessEvent(now);
@@ -605,8 +599,6 @@ export function startGatewayDiagnosticHeartbeat(
       const recoveryBlocker = observation.sessionId
         ? resolveActiveEmbeddedRunRecoveryBlocker(observation.sessionId)
         : undefined;
-      // Wait probes can expire questions or replace owners. Logging may reenter too;
-      // recovery must carry this observation's generation, never a refreshed one.
       if (
         recoveryBlocker === "stale_session_state" ||
         !isDiagnosticSessionStateCurrent({
@@ -619,14 +611,11 @@ export function startGatewayDiagnosticHeartbeat(
       }
       const operation = captureDiagnosticSessionOperation(observation);
       const activity = getDiagnosticSessionActivitySnapshot(observation, recoveryObservationNow);
-      // Also detect orphaned activity (model_call or tool_call left behind
-      // without an active embedded owner) so recovery can pump the stale queue.
       const idleQueuedRecoverableStall =
         observation.expectedState === "idle" &&
         observation.queueDepth > 0 &&
         (activity.activeWorkKind !== undefined || activity.hasActiveEmbeddedRun === true) &&
         (activity.lastProgressAgeMs ?? 0) > stuckSessionWarnMs;
-      // Inbound traffic refreshes session age; owned work stalls on its progress clock.
       const ownedWorkAgeMs = activity.activeWorkKind ? (activity.lastProgressAgeMs ?? 0) : 0;
       const attentionAgeMs = idleQueuedRecoverableStall
         ? (activity.lastProgressAgeMs ?? ageMs)
@@ -648,7 +637,6 @@ export function startGatewayDiagnosticHeartbeat(
             stuckSessionAbortMs,
             runtimeOwnsLiveness: recoveryBlocker === "runtime_owned_wait",
           });
-          // Warning backoff throttles reports, never the captured controller's own decision.
           const warningAgeField =
             classification.eventType === "session.stuck"
               ? "lastStuckWarnAgeMs"
@@ -666,13 +654,19 @@ export function startGatewayDiagnosticHeartbeat(
             }
             state[warningAgeField] = attentionAgeMs;
           }
-          // Stalls are reported only by the `session.stalled` event; the controller owns recovery.
           const label =
             classification.eventType === "session.stuck" ? "stuck session" : "long-running session";
           if (
             classification.eventType !== "session.stalled" &&
             !isIncognitoDiagnosticSession(state)
           ) {
+            // Read with this observation; log context enrichment may finish later.
+            const mailboxWait = describeMailboxWait(
+              resolveDiagnosticControllerEntry(operation, observation.sessionKey),
+              observation.sessionId,
+              stuckSessionWarnMs,
+              now,
+            );
             void logWithSessionDiagnosticContext({
               level:
                 classification.eventType === "session.long_running" && queueDepth <= 0
@@ -680,7 +674,11 @@ export function startGatewayDiagnosticHeartbeat(
                   : "warn",
               sessionKey: observation.sessionKey,
               format: (sessionFields) => {
-                const detailFields = [formatSessionActivityLogFields(activity), sessionFields]
+                const detailFields = [
+                  formatSessionActivityLogFields(activity),
+                  mailboxWait,
+                  sessionFields,
+                ]
                   .filter(Boolean)
                   .join(" ");
                 return `${label}: sessionId=${observation.sessionId ?? "unknown"} sessionKey=${
@@ -757,7 +755,6 @@ export function startGatewayDiagnosticHeartbeat(
             ...observation,
             ageMs: attentionAgeMs,
             operation,
-            // SDK callback fields describe this observation, not recovery authority.
             staleActiveProgressAbortMs: stuckSessionAbortMs,
             ...(classification.reason === "repeated_model_requests_without_progress"
               ? { repeatedRequestNoProgressAbortMs: stuckSessionAbortMs }
@@ -776,7 +773,6 @@ export function startGatewayDiagnosticHeartbeat(
     run: tick,
   });
   heartbeatJob = job;
-  // Startup can exhaust memory before the first diagnostic heartbeat.
   memoryPressureJob = scheduler.schedule({
     id: "diagnostic-memory-pressure",
     atMs: scheduler.now() + MEMORY_PRESSURE_INTERVAL_MS,

@@ -134,7 +134,6 @@ export async function applyPostPluginUpdateReadiness(params: {
     doctorLint.signal = execution.signal;
     doctorLint.killed = execution.killed;
     doctorLint.outputLimitExceeded = execution.outputLimitExceeded;
-    // Redact before bounding diagnostics, and never copy command argv into the warning.
     const stderr = redactSupportString(
       execution.stderr,
       { env: process.env, stateDir: resolveStateDir() },
@@ -156,7 +155,6 @@ export async function applyPostPluginUpdateReadiness(params: {
     if (readCommandProcessFailure(error)?.cleanup === "uncertain") {
       throw new CommandProcessCleanupError({ cause: error });
     }
-    // A settled lint execution failure is not evidence that installed state is unsafe.
     return createPostPluginReadinessExecutionWarning(
       pluginUpdate,
       executionFailure ?? String(error),

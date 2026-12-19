@@ -6,6 +6,7 @@ Use the [SDK guide](../src/plugin-sdk/AGENTS.md), `src/plugin-sdk/channel-contra
 
 ## Boundary Rules
 
+- Follow the [source-comment rule](../AGENTS.md#design) in plugin source, including JSDoc prose. Express plugin contracts in SDK types and contract tests.
 - Import OpenClaw only via `openclaw/plugin-sdk/*` or local barrels. Keep `src/**`, `onboard.ts` and helpers private. Share through `api.ts` per [SDK import rules](../src/plugin-sdk/AGENTS.md#bundled-plugin-imports). Check `pnpm lint:extensions:no-src-outside-plugin-sdk` and `pnpm lint:extensions:no-relative-outside-package`.
 - Discover and set up from `openclaw.plugin.json` and package `openclaw` metadata. Activate only targeted plugins. No global seeding or import side effects.
 - Declare and provide runtime dependencies and peers in the importing plugin, not root unless root or its distribution imports them. Repair at install/update/Doctor, never runtime. Test ownership in `package-manifest.contract.test.ts` and `extension-runtime-dependencies.contract.test.ts`, not plugin E2E.

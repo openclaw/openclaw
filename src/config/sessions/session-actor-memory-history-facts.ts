@@ -232,6 +232,7 @@ function maintenance(
           yield { seq: row.rawSeq, facts };
         }
       })(),
+      "custom-branch",
     );
     if (window.events.length > 0) {
       assertCurrentSessionTranscriptHeader(header);
@@ -359,7 +360,6 @@ function branches(navigation: Navigation): SessionBranchSummary[] {
     });
 }
 
-/** Reads run synchronously in the owner's queue; its facade detaches only the selected result. */
 export function readSessionActorMemoryHistoryFacts(
   window: SessionActorMemoryWindow,
   query: SessionActorMemoryHistoryFactsQuery,

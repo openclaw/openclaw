@@ -70,7 +70,7 @@ Use `openclaw plugins inspect <id>` to see a plugin's shape.
 
 Managed agent-database schema extension belongs to private worker backends, not
 the typed public Plugin SDK. Bundled backend authors should follow the
-[private worker schema-extension contract](/reference/database-schemas/worker-access#private-worker-schema-extensions).
+[private worker schema-extension contract](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/worker-access.md#private-worker-schema-extensions).
 
 ## Related
 
@@ -226,6 +226,9 @@ Use `openclaw/plugin-sdk/agent-workspace-runtime` to declare, register, and acqu
 configured remote workspace during registration so callers cannot fall back to
 local files before its service starts. Register its bridge when ready and release
 it when the service stops. Callers keep their existing document authorization.
+Provide the optional version-1 `memoryResource` identity to find retained write
+history. See [workspace files on the harness host](/plugins/sdk-agent-harness/core-ownership#workspace-files-on-the-harness-host)
+and [memory SDK migration](/concepts/memory-provenance#memory-sdk-migration).
 
 `AgentHarnessHostCapabilities.prepareLocalExecScratch({ cwd })` prepares the admitted local workspace's
 `.openclaw/tmp/` and returns `TMPDIR`, `TMP`, and `TEMP` for its child shells.
@@ -268,14 +271,14 @@ errors for this worker. Supply `request` for one JSON exchange and `subscribe`
 for the `--watch-files` JSON-line stream, plus the binding's abort signal.
 Neither callback depends on Codex; providers own transport and authorization.
 
-`memoryFiles.maintenance` routes existing dreaming, promotion, corpus and forget
+`memoryFiles.maintenance` routes historical corpus and forget
 file operations to the host. Compound writes reuse native atomic publication and
 conflict handling; maintenance decisions, locks and SQLite state stay on Gateway.
 A remote binding without maintenance support fails instead of using Gateway files.
 The file worker implements these operations and native change notifications.
 The paired-node file-transfer adapter connects these operations through the
 existing service-owned node channel and node file policy.
-Requester-scoped `writeDreams` and `appendCorpus` calls carry `assertCurrent`
+Requester-scoped `commitContent` calls carry `assertCurrent`
 separately from the serialized request. Transports must retain that callback in
 node dispatch and recheck it after preparation, immediately before starting the
 remote write. Refusal closes the prepared channel and waits for accepted cleanup.
@@ -439,20 +442,22 @@ available for bounded reviewer presentation; its 16,384-character limit is uncha
 `agent-sessions` exposes awaited SessionManager mutations and versioned extension
 actions. `session-store-runtime` provides `prepareSessionEntryPatch` for host
 preparation followed by a conditional worker commit, and `applySessionEntryPatch`
-for already prepared data. `session-transcript-runtime` provides
-`withSessionTranscriptWrite` and duplicate-aware message preparation. Released
-synchronous and opaque transaction callback forms remain deprecated through
-2026-12-31, with removal in the first January 2027 stable release. See [session entry migration](/plugins/sdk-migration/how-to-migrate#prepare-session-entry-changes)
-and [transcript migration](/plugins/sdk-migration/how-to-migrate#await-locked-transcript-preparation).
+for already prepared data. For raw transcript reads, await `loadTranscriptEvents`
+from `session-store-runtime`. See [session entry migration](/plugins/sdk-migration/how-to-migrate#prepare-session-entry-changes).
 
-To post a notice into a session's chat without sending it to the model, call
-`appendAssistantMirrorMessageByIdentity` with `text` and
-`deliveryMirror: { kind: "plugin-notice", pluginId, type, data }`. Every client
-shows the text. `data` is JSON that a client can use to render a richer row for a
-notice type it knows. The row is never replayed to the model. For a notice from
-background work that must skip a reset session or also reach the session's
-channel, use `api.runtime.system.postSessionNotice`; see
-[background session notices](/plugins/sdk-runtime#background-session-notices).
+For background work, capture the session generation before starting. Then
+await `api.runtime.system.postSessionNotice` to add a notice to that generation.
+Omit `deliver` for a transcript-only notice. See [background session notices](/plugins/sdk-runtime#background-session-notices).
+
+Bundled integrations use the private-local `session-transcript-runtime` subpath
+for `appendAssistantMirrorMessageByIdentity` and duplicate-aware preparation
+with `withSessionTranscriptWrite`. This subpath has no public TypeScript
+declarations. See [transcript migration](/plugins/sdk-migration/how-to-migrate#await-locked-transcript-preparation).
+
+The [compatibility timeline](/plugins/sdk-migration/removal-timeline) keeps
+released synchronous SQLite helpers and opaque transaction callbacks through
+2026-12-31. Removal targets the first January 2027 stable release after the
+required warnings and migration instructions ship.
 
 For ordinary session preparation, await `getSessionEntryAsync`,
 `readSessionUpdatedAtAsync`, `getConversationSessionAsync`, or

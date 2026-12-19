@@ -18,7 +18,6 @@ const activeComputerUseArtifactReconciliations = new Map<
   { appliedCacheBinding?: string; active: number; tail: Promise<void> }
 >();
 
-/** Reconciles Computer Use artifacts for the exact managed command about to start. */
 export async function reconcileCodexComputerUseStartArtifacts(params: {
   startOptions: CodexAppServerStartOptions;
   agentDir?: string;

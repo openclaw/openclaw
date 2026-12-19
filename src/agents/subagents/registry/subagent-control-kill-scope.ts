@@ -1,4 +1,3 @@
-/** Retains cancellation selection, session facts, and exact dispatch ownership. */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isDeepStrictEqual } from "node:util";
 import { isSessionDeliveryGenerationRevokedError } from "../../../config/sessions/session-delivery-generation.js";
@@ -9,11 +8,15 @@ import {
 } from "../../../infra/agent-events.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
-import { getCurrentSessionControllerOwner } from "../../../sessions/session-controller.context.js";
+import {
+  getCurrentSessionControllerOwner,
+  isCurrentSessionControllerTurnInput,
+} from "../../../sessions/session-controller.context.js";
 import {
   SESSION_CONTROLLER_DRAIN_TIMEOUT_MS,
   waitForSessionControllerSettlement,
 } from "../../../sessions/session-controller.lifecycle.js";
+import { isDashboardSessionKey } from "../../../sessions/session-key-utils.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import { holdQueuedSwarmRun } from "../swarm/swarm-scheduler.js";
@@ -47,6 +50,7 @@ import { listRunsForControllerFromRuns } from "./subagent-registry-queries.js";
 import { resolveControllerSessionKey } from "./subagent-registry-read-topology.js";
 import { withSubagentRunReadSnapshot } from "./subagent-registry-state.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { sameRequesterSettleRunIdentity } from "./subagent-requester-settle-identity.js";
 import { compareSubagentRunGeneration, isSameSubagentRunOwner } from "./subagent-run-generation.js";
 
 type KillBinding = {
@@ -60,6 +64,7 @@ type KillBinding = {
 
 export type KillTree = KillBinding & {
   children: KillTree[];
+  detachRequester?: boolean;
   errors: Set<string>;
   completedCleanupError?: string;
   cleanupPending?: true;
@@ -70,12 +75,14 @@ export type KillTree = KillBinding & {
 export type KillSelection = {
   cfg: OpenClawConfig;
   runs: Iterable<SubagentRunRecord>;
+  includeInteractive?: "root" | "all";
   exactRunSelection?: boolean;
   assertCurrent?: () => void;
   prepareRead?: () => Promise<void> | undefined;
   ownsRoot?: (entry: SubagentRunRecord) => boolean;
   selectPublishedRoot?: (entry: SubagentRunRecord) => boolean;
   controller?: Pick<ResolvedSubagentController, "controllerSessionKey" | "controllerAgentId">;
+  deferInertRoots?: boolean;
 };
 
 type PendingKillTree = { tree: KillTree; prepare: () => Promise<void> };
@@ -93,12 +100,9 @@ export async function withSubagentKillScope<T>(
   onSnapshot?: (result: T) => void,
   finishResult?: (result: T) => T,
 ): Promise<T> {
-  // Discovery retains the cancellation scope, not a child's temporary write admission.
   const runInScope = AsyncLocalStorage.snapshot();
   const lifecycleGeneration = getAgentEventLifecycleGeneration();
   const stateContext = captureOpenClawStateWorkerContext();
-  // The caller's authority is checked while the Stop selects its tree. Once the kill runs,
-  // the admitted Stop finishes; a later revocation applies to the caller's next request.
   let admitted = false;
   const assertCurrent = () => {
     assertSubagentRegistryWriteSourceCurrent(stateContext);
@@ -107,7 +111,6 @@ export async function withSubagentKillScope<T>(
     }
   };
   const cancellationControl = {
-    // The caller's read preparation also checks its authority, so it ends with admission.
     prepareRead: () => (admitted ? undefined : params.prepareRead?.()),
     assertCurrent,
   };
@@ -115,6 +118,7 @@ export async function withSubagentKillScope<T>(
   const unresolvedRunIds = new Set<string>();
   let selectedCount = 0;
   const releaseSessions: Array<SubagentKillSession["release"]> = [];
+  const deferredRoots = new Map<KillTree, PendingKillTree["prepare"]>();
   const retirements: Array<ReturnType<typeof subagentRuns.captureRetirement>> = [];
   const holds: Array<NonNullable<ReturnType<typeof holdQueuedSwarmRun>>> = [];
   const hold = (tree: KillTree) => {
@@ -149,6 +153,17 @@ export async function withSubagentKillScope<T>(
         parent &&
         (params.exactRunSelection || !isCurrentSubagentRun(parent.entry, params.cfg)) &&
         snapshot.requesterTurnRunId !== parent.entry.runId
+      ) {
+        continue;
+      }
+      const detachRequester =
+        params.includeInteractive !== "all" &&
+        (parent !== undefined || params.includeInteractive !== "root") &&
+        isDashboardSessionKey(snapshot.childSessionKey);
+      if (
+        detachRequester &&
+        !snapshot.requesterSettleWake &&
+        (snapshot.expectsCompletionMessage !== true || snapshot.cleanupCompletedAt !== undefined)
       ) {
         continue;
       }
@@ -191,6 +206,7 @@ export async function withSubagentKillScope<T>(
       }
       const ownerCurrent = (candidate: SubagentRunRecord) =>
         isAgentEventLifecycleGenerationCurrent(lifecycleGeneration) &&
+        (!detachRequester || sameRequesterSettleRunIdentity(candidate, snapshot)) &&
         parent?.canTraverse() !== false &&
         ownsRoot?.(candidate) !== false &&
         (!controller ||
@@ -210,8 +226,6 @@ export async function withSubagentKillScope<T>(
       );
       retirements.push(retirement);
       const selectedEntry = () => retirement.observation.entry;
-      // The retirement owner exposes only this run (including its accepted rekey),
-      // or no entry once it is superseded/released.
       const ownsRun = () =>
         selectedEntry() !== undefined &&
         isAgentEventLifecycleGenerationCurrent(lifecycleGeneration);
@@ -252,13 +266,16 @@ export async function withSubagentKillScope<T>(
         canTraverse,
         prepareRead,
         session,
+        detachRequester,
         children: [],
         errors,
         discoveryFailed: false,
       };
-      hold(tree);
-      // Publish each captured hold before another candidate's authority read can throw.
       trees.push(tree);
+      if (detachRequester) {
+        continue;
+      }
+      hold(tree);
       pending.push({
         tree,
         prepare: async () => {
@@ -290,8 +307,6 @@ export async function withSubagentKillScope<T>(
     }
   };
   const captureResidentDescendants = (pending: PendingKillTree[]) => {
-    // Resident reservations can dispatch on the first await. Capture all known roots and
-    // descendants first; persisted-only discovery below remains worker-owned.
     const hasRetainedWork = captureSubagentRetainedWork();
     for (const { tree } of pending) {
       const controller = controllerFor(tree);
@@ -315,8 +330,6 @@ export async function withSubagentKillScope<T>(
     parent?: KillBinding,
     ownsRoot?: (entry: SubagentRunRecord) => boolean,
   ) => {
-    // New descendants need their own admission to the captured parent's incarnation.
-    // Previously selected rows keep settling under their existing kill claims.
     if (parent?.session) {
       try {
         parent.session.assertCurrent();
@@ -330,20 +343,36 @@ export async function withSubagentKillScope<T>(
     const pending: PendingKillTree[] = [];
     capture(pending, runs, trees, owner, parent, ownsRoot);
     captureResidentDescendants(pending);
-    // Hold every resident target before preparing the caller's source generation.
     const preparation = cancellationControl.prepareRead();
     if (preparation) {
       await preparation;
     }
+    const hasRetainedWork =
+      params.deferInertRoots && !parent ? captureSubagentRetainedWork() : undefined;
     for (const item of pending) {
-      await item.prepare();
+      if (hasRetainedWork?.(item.tree.entry) === false) {
+        deferredRoots.set(item.tree, item.prepare);
+      } else {
+        await item.prepare();
+      }
     }
   };
   const refreshTree = async (tree: KillTree) => {
-    if (tree.discoveryFailed) {
+    if (tree.discoveryFailed || tree.detachRequester) {
       return;
     }
     try {
+      const prepareDeferred = deferredRoots.get(tree);
+      if (prepareDeferred) {
+        if (!captureSubagentRetainedWork()(tree.entry)) {
+          return;
+        }
+        deferredRoots.delete(tree);
+        await prepareDeferred();
+        if (tree.discoveryFailed) {
+          return;
+        }
+      }
       for (let pending = tree.prepareRead(); pending; pending = tree.prepareRead()) {
         await pending;
       }
@@ -354,7 +383,6 @@ export async function withSubagentKillScope<T>(
       if (tree.isCurrent(tree.entry)) {
         hold(tree);
         const controller = controllerFor(tree);
-        // Retirement preserves captured work, not discovery beneath a missing ancestor.
         const candidates = await withSubagentRunReadSnapshot(
           subagentRuns,
           (snapshot) => ({
@@ -484,7 +512,6 @@ export async function withSubagentKillScope<T>(
             }
           });
         } catch (error) {
-          // This Stop owns observation failure; it cannot reject another registration.
           rootObservationFailure = { error };
           disposeRootObservation?.();
         }
@@ -498,7 +525,6 @@ export async function withSubagentKillScope<T>(
       sealRootSelection,
     };
     await scope.refresh();
-    // Admission: a caller revoked while the tree was selected is refused before any effect.
     assertCurrent();
     admitted = true;
     const result = await run(scope, trees);
@@ -542,13 +568,9 @@ export async function withSubagentKillScope<T>(
       ),
     };
   }
-  // Failed-launch cleanup may own the same provisional session. Let it proceed only
-  // after the selected snapshot publishes (including failure), before releasing a
-  // scheduler hold that can itself await that cleanup.
   retirements.forEach(({ completePublication }) => completePublication());
   const withdrawRetainedKills = (selectedTrees: KillTree[]) => {
     for (const tree of selectedTrees) {
-      // A committed kill still owns its reservation when a later session read fails.
       if (tree.entry.killIntent && tree.ownsRun()) {
         tree.dispatchHold?.withdraw();
       }
@@ -565,6 +587,7 @@ export async function withSubagentKillScope<T>(
     }
     if (
       capturedExecution &&
+      !isCurrentSessionControllerTurnInput(capturedExecution.execution.input) &&
       (!currentOperation || currentOperation !== capturedExecution.execution.input.claim?.operation)
     ) {
       try {

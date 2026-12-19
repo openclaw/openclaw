@@ -35,7 +35,7 @@ const DashboardBoard = lazy(() => import("./control-ui-dashboard-board.tsx"), {
   export: "PluginSessionDashboardBoard",
 });
 
-export type PluginSessionDashboardProps = {
+type PluginSessionDashboardProps = {
   session: BoardGetParams | null;
   client: GatewayBrowserClient | null;
   connected: boolean;
@@ -120,7 +120,6 @@ function PluginSessionDashboardContent(
     };
     return { lease, projection, callbacks };
   });
-  // Keep the shared transport and this lease's mutation authority current.
   observeSolidBridgeProperties(
     host,
     ["session", "client", "connected", "canMutate", "canGrant"],
@@ -137,7 +136,6 @@ function PluginSessionDashboardContent(
       }
     },
   );
-  // Preserve manual choices within a scope; a replacement initializes only after its first snapshot.
   const [presentation, setPresentation] = createStore<{
     scope: ReturnType<typeof scope>;
     expanded: boolean;
@@ -158,7 +156,6 @@ function PluginSessionDashboardContent(
       draft.scope = current;
     },
     { scope: null, expanded: false, initialized: false, activeTabId: "" },
-    // Scope is an immutable identity, not nested presentation state.
     { shallow: true },
   );
   const board = createMemo(() => {

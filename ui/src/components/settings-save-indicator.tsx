@@ -30,7 +30,6 @@ export type SettingsSaveIndicatorProps = {
   status: ConfigAutoSaveStatus | "recovery";
   lastError: string | null;
   needsApply: boolean;
-  /** Edits waiting on their autosave, which runs a moment after the last change. */
   pending: boolean;
   savedNotice: boolean;
   saving: boolean;
@@ -99,7 +98,6 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
       if (current(view)) {
         view.setCommand(command);
         view.setSaving(true);
-        // The owner decides whether the accepted operation still needs an Apply.
         affects(view.needsApply);
       }
       yield Promise.race([pending, retired]);
@@ -118,7 +116,6 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
     if (busy() || (command === "apply" && props.applyDisabled)) {
       return;
     }
-    // Capture before the owner clears its failure while admitting the retry.
     if (command === "retry") {
       view.setRetryFailure(failure());
     }
@@ -132,8 +129,6 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
             : command === "refresh"
               ? props.onRefresh()
               : props.onApply();
-    // Reload publishes its editor lock after draining writes. Keep that read
-    // outside the write action so the lock can land before the read finishes.
     if (command === "reload" || command === "refresh") {
       void setCompletion(
         Promise.race([pending, retired]).catch((error: unknown) => {
@@ -175,8 +170,6 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
     }
     return latest(presentation().needsApply) ? "apply" : undefined;
   });
-  // Retry keeps the failure in place until it has an outcome, so the card does not
-  // collapse into Saving… and grow back when the same write fails again.
   const retrying = () => presentation().retryFailure() !== undefined;
   const failure = createMemo<Failure | undefined>(
     () => {
@@ -195,7 +188,6 @@ export function SettingsSaveIndicator(props: SettingsSaveIndicatorProps) {
         previous?.kind === next?.kind && previous?.reason === next?.reason,
     },
   );
-  // Discarding drops edits the Gateway never saved, so it always asks first.
   function discard() {
     if (busy()) {
       return;

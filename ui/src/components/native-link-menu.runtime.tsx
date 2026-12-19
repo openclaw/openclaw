@@ -122,7 +122,6 @@ export const NativeLinkMenu = defineSolidBridge<Props>(
   },
 );
 
-/** Native-only menu placement and actions load with the menu, not the browser shell. */
 export function mountNativeLinkMenu(options: {
   path: EventTarget[];
   anchor: HTMLAnchorElement;

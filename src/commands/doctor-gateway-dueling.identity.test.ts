@@ -112,7 +112,6 @@ async function exerciseDoctor(
   }
   await fs.writeFile(systemFile, `${unit(systemName)}User=gateway\n`);
 
-  // System-unit discovery uses its real paths; only this fixture's file lives under HOME.
   const access = fs.access.bind(fs);
   const readFile = fs.readFile.bind(fs);
   vi.spyOn(fs, "access").mockImplementation(async (filename, mode) => {
@@ -269,7 +268,6 @@ async function exerciseDoctor(
       DBUS_SESSION_BUS_ADDRESS: `unix:path=${path.join(home, "run/bus")}`,
     },
     async () => {
-      // A malformed transport fixture must not masquerade as a safe Doctor refusal.
       await expect(
         readSystemdServiceExecStart(process.env, {
           requireEffective: true,

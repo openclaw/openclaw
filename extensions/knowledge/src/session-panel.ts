@@ -384,7 +384,6 @@ export function registerSessionPanel(host: ControlUiHost) {
           void load();
         }
       });
-      // Do not collapse loaded history on every poll. Reopening returns to the newest window.
       const changes = coalesceChanges(
         () => {
           if (rows.length <= 40 && !selected) {
@@ -404,7 +403,6 @@ export function registerSessionPanel(host: ControlUiHost) {
         update(nextContext) {
           const opened = !context.presented && nextContext.presented;
           context = nextContext;
-          // Key or agent changes remount the panel; host publications track same-key replacements.
           if (opened) {
             void load();
           }

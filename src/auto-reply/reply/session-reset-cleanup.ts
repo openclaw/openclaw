@@ -44,7 +44,6 @@ export class SessionResetCleanupConflictError extends SessionResetCleanupError {
   }
 }
 
-/** Prepare parent facts once; cleanup observes the entry writer's in-process receipts. */
 export async function prepareSessionResetCleanupGuard(params: {
   agentId: string;
   storePath: string;
@@ -103,7 +102,6 @@ export async function prepareSessionResetCleanupGuard(params: {
   );
 }
 
-/** Reset must report unfinished child cleanup before committing a fresh conversation. */
 export async function stopSessionResetSubagents(
   params: Parameters<typeof killSessionSubagentRuns>[0] & {
     assertCurrent: () => void;
@@ -111,8 +109,6 @@ export async function stopSessionResetSubagents(
   },
 ): Promise<{ stopped: number; failed: number }> {
   try {
-    // Hooks and child finalizers can yield after reset accepted its parent. Fence
-    // that incarnation before selection and at every child cancellation boundary.
     params.assertCurrent();
     const result = await killSessionSubagentRuns(params);
     params.assertCurrent();
@@ -131,12 +127,6 @@ export async function stopSessionResetSubagents(
   }
 }
 
-/**
- * Every reset path (chat `/new` and `/reset`, Gateway reset and delete) stops the
- * session's exec processes here, before the replacement conversation is committed:
- * in-flight commands, `background: true` services and adopted survivors. After a
- * reset nothing would manage them. Durable processes are kept.
- */
 export async function stopSessionResetProcesses(params: {
   scopeKeys: Array<string | undefined>;
   assertCurrent: () => void;
@@ -158,7 +148,6 @@ export async function stopSessionResetProcesses(params: {
   }
 }
 
-/** Chat reset: stop the session's subagents, then (with the parent stopped) its processes. */
 export async function stopSessionResetWork(
   params: Parameters<typeof stopSessionResetSubagents>[0],
 ): Promise<{ stopped: number; failed: number }> {

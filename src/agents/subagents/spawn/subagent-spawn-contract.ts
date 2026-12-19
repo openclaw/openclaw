@@ -62,9 +62,7 @@ export type SpawnSubagentParams = {
   collect?: boolean;
   outputSchema?: Record<string, unknown>;
   groupId?: string;
-  /** Host bridge identity used to recover a replay-safe collector launch. */
   swarmLaunchReplayKey?: string;
-  /** Canonical request hash checked before reusing a host-reserved collector. */
   swarmLaunchRequestFingerprint?: string;
   cwd?: string;
   projectId?: string;
@@ -78,7 +76,6 @@ export type SpawnSubagentParams = {
   sandbox?: SpawnSubagentSandboxMode;
   context?: SpawnSubagentContextMode;
   lightContext?: boolean;
-  /** The child's rendered prompt omits its model, agent/session identity and workspace path. */
   blind?: boolean;
   expectsCompletionMessage?: boolean;
   completionTarget?: "parent";
@@ -95,20 +92,14 @@ export type SpawnSubagentContext = SpawnedToolContext &
   SpawnRequesterConversationSource & {
     onSpawnEffectsStart?: () => void;
     agentSessionKey?: string;
-    /** Trusted parent tool construction facts; never read from model arguments. */
     senderIsOwner?: boolean;
     expectedParentSessionId?: string;
     requesterTurnRunId?: string;
-    /** Host-only SDK provenance, never accepted from model/plugin spawn arguments. */
     nativePluginOwner?: import("../registry/subagent-registry.types.js").SubagentRunRecord["nativePluginOwner"];
-    /** Host-captured plugin profile, never read from tool arguments. */
     subagentProfile?: import("../../../plugins/subagent-profile.types.js").RegisteredSubagentProfile;
-    /** Separate key used only for completion routing, not sandbox policy. */
     completionOwnerKey?: string;
     /** Chain ID being assigned to the requester by a first-hop dispatch, to be persisted on acceptance. */
     plannedRequesterChainId?: string;
-    /** Active requester sandbox classification, preserved separately from the durable lineage key.
-     * Hidden native spawn derives sandbox admission from this when set, mirroring visible/ACP paths. */
     sandboxed?: boolean;
     agentChannel?: string;
     agentAccountId?: string;
@@ -116,9 +107,7 @@ export type SpawnSubagentContext = SpawnedToolContext &
     requesterAgentIdOverride?: string;
     requesterRunId?: string;
     continuationDelegateAdmission?: SpawnSubagentAdmissionAuthority;
-    /** Private invocation fence, consumed only before registration transfers ownership. */
     assertActive?: SessionSourceAssertion;
-    /** Cancels initial preparation only; accepted children own their execution lifetime. */
     signal?: AbortSignal;
   };
 
@@ -133,16 +122,12 @@ export type SpawnSubagentResult = {
   expectsCompletionMessage?: boolean;
   completionTarget?: "parent";
   note?: string;
-  /** Fully resolved model ref applied to the spawned child session. */
   resolvedModel?: string;
-  /** Provider prefix parsed from resolvedModel when the ref includes one. */
   resolvedProvider?: string;
-  /** Runtime and credential the child resolves to; together they name its billing route. */
   resolvedRuntime?: string;
   resolvedAuth?: SpawnResolvedAuth;
   resolvedAuthProfile?: string;
   modelApplied?: boolean;
-  /** Session Access applied to the child; omitted when the child uses its model default. */
   cyberAccessProgram?: CyberAccessProgram;
   error?: string;
   /**
@@ -176,7 +161,6 @@ export function rejectSubagentSpawnRequest(status: "error" | "forbidden", error:
   return { ok: false as const, result: { status, error } satisfies SpawnSubagentResult };
 }
 
-/** Report both the launch boundary and any still-owed accepted-run cleanup. */
 export function buildSubagentSpawnFailureResult(params: {
   failure: { phase: "initialize" | "dispatch" | "register"; error: unknown; runId?: string };
   childSessionKey: string;

@@ -31,7 +31,6 @@ export function levenshteinDistance(
     const leftCode = left.charCodeAt(leftIndex);
     for (let rightIndex = 0; rightIndex < right.length; rightIndex += 1) {
       const cost = leftCode === right.charCodeAt(rightIndex) ? 0 : 1;
-      // The index is within the initialized row; save the next diagonal before overwrite.
       const above = row[rightIndex + 1]!;
       current = Math.min(current + 1, above + 1, diagonal + cost);
       row[rightIndex + 1] = current;

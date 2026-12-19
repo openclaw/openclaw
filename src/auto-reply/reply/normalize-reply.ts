@@ -49,14 +49,11 @@ function resolveNormalizeReplyTransformOwner(
 }
 
 type NormalizeReplyOptions = {
-  /** Destination-owned names, command permissions and resolved setting presentation. */
   providerNotice?: ProviderNoticeOptions;
   responsePrefix?: string;
   applyChannelTransforms?: boolean;
   preserveLeadingSourceBoundary?: boolean;
-  /** The same delivery owner already applied filtering, transforms, and prefix. */
   prepared?: boolean;
-  /** Context for template variable interpolation in responsePrefix */
   responsePrefixContext?: ResponsePrefixContext;
   onHeartbeatStrip?: () => void;
   transformReplyPayload?: (payload: ReplyPayload) => ReplyPayload | null;
@@ -70,8 +67,6 @@ export function normalizeReplyPayloadOutcome(
 ): NormalizeReplyOutcome {
   const payload = prepareProviderFailurePayload(input, opts.providerNotice);
   if (opts.prepared) {
-    // A prepared continuation can change dispatch lanes without repeating its
-    // prefix or channel transform; only the block's leading boundary changes.
     return {
       kind: "deliver",
       payload:
@@ -113,7 +108,6 @@ export function normalizeReplyPayloadOutcome(
     text = "";
   }
   if (text && !trimmed) {
-    // Keep empty text when media exists so media-only replies still send.
     text = "";
   }
 

@@ -54,7 +54,6 @@ function readableResult(
   return { ...result, message };
 }
 
-/** The actor's transaction owns this working copy; no operation opens a database. */
 export function createSessionActorMemoryTranscript(options: {
   state: SessionActorMemoryState;
   agentId: string;
@@ -157,8 +156,6 @@ export function createSessionActorMemoryTranscript(options: {
       try {
         value.reload = { ok: true, value: readSessionActorMemoryHistory(state, input.view.limits) };
       } catch (error) {
-        // Pure reload failures are ordinary errors or limit RangeErrors; keep append success
-        // without importing the native database error registry into the memory backend.
         const reloadError: OpenClawStateWorkerErrorPayload | undefined =
           error instanceof Error
             ? {
@@ -267,7 +264,6 @@ export function createSessionActorMemoryTranscript(options: {
     turn(input: SessionTurnPlan): SessionTurnCommitted {
       const opts = input.options;
       if (opts.voiceTranscript) {
-        // Incognito voice metadata deliberately stays with the separate durable voice worker.
         throw new Error(
           "Incognito transcript commits confirm Talk metadata through the durable voice worker",
         );

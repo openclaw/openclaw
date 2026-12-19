@@ -1,10 +1,7 @@
 /**
- * Session-store maintenance protection for subagent runs.
- * Preserves child session keys while runs are active, pending delivery, or
- * awaiting completion announces so pruning cannot delete needed transcripts.
- *
- * Continuation (karmaterminal/openclaw#1544): also every session that holds live continuation
- * custody, which entry-cap eviction, age pruning and disk-budget cleanup then never select. A deleted
+ * Continuation (karmaterminal/openclaw#1544): session-store maintenance also preserves every
+ * session that holds live continuation custody, which entry-cap eviction, age pruning and
+ * disk-budget cleanup then never select. A deleted
  * session loses the elections it owns ("source session owner is unavailable"), and the returns owed
  * to it are refused, because its recipient authority advanced. A session holds custody while it owns
  * a live election (`hasLiveContinuationCustody`'s rule, from the custody projection), while an

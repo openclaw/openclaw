@@ -201,7 +201,6 @@ export function chatPaneLayoutModel(props: ChatPaneLayoutMenuProps) {
     sideHeaderLink: sideDefinition?.headerLink,
   };
 }
-/** Renders definition-owned controls without mounting the panel's content/view. */
 export function ChatPanelHeaderActions(
   props: Pick<SidebarPanelDefinition, "headerActionView" | "headerLink"> & {
     controls?: MenuControls;
@@ -230,7 +229,6 @@ export type ChatPanelMenuContentProps = {
   onReady: (handlers: ChatPanelMenuHandlers | undefined) => void;
 };
 
-/** Keep registered content and initial focus owned by the same panel menu. */
 function createPanelMenu(
   menuProps: ChatPanelMenuContentProps["menuProps"],
   Content: (props: ChatPanelMenuContentProps) => Element,
@@ -333,7 +331,6 @@ function createPanelMenu(
   };
 }
 
-/** External Dashboard controls reuse the layout and page-widget owners. */
 export function ChatDashboardMenu(
   props: ChatPaneLayoutMenuProps & {
     widgetMenu?: BoardWidgetPageMenu;
@@ -370,7 +367,6 @@ export function ChatDashboardMenu(
 export function ChatPaneLayoutHeaderActions(props: {
   model: ReturnType<typeof chatPaneLayoutModel>;
   controls?: MenuControls;
-  /** Set only when the corresponding visible panel header supplies these controls. */
   omitMain?: boolean;
   omitSide?: boolean;
 }) {

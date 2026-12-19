@@ -10,9 +10,6 @@ import {
   writeMigrationReport,
 } from "./migration-runtime.js";
 import { createMigrationItem, summarizeMigrationItems } from "./migration.js";
-/**
- * Tests plugin SDK migration runtime facades and migration helper behavior.
- */
 import { createMigrationSummaryFixture } from "./migration.test-support.js";
 import type { MigrationProviderContext } from "./plugin-entry.js";
 

@@ -56,12 +56,10 @@ function compactSystemEvent(event: SystemEvent): string | null {
   if (!trimmed) {
     return null;
   }
-  // Creation metadata may mention heartbeat work; it is not a retired wake prompt.
   if (event.contextKey?.startsWith(SESSION_CREATED_NOTICE_CONTEXT_PREFIX)) {
     return trimmed;
   }
   const lower = normalizeLowercaseStringOrEmpty(trimmed);
-  // Keep retired heartbeat prompts out of replayed legacy system events.
   if (
     lower.includes("reason periodic") ||
     lower.startsWith("read heartbeat.md") ||
@@ -123,7 +121,6 @@ export async function prepareFormattedSystemEvents(params: {
 }): Promise<PreparedFormattedSystemEvents> {
   const blocks: PreparedSystemEventBlock[] = [];
   const queueKey = resolveSystemEventQueueKey(params.sessionKey, params.agentId);
-  // Passive selection leaves held notices with their delivery owner.
   // The queue is keyed by the owning agent, so peeking the resolved queue key is
   // the ownership filter; our delivery-ack/session filtering runs after it.
   // Claimed turns retain their own execution and delivery owner (#167113).
@@ -330,7 +327,6 @@ export async function prepareFormattedSystemEvents(params: {
   // row stays pending so replay can still deliver it where it belongs.
   const formattedEvents: SystemEvent[] = [];
   for (const event of promptEvents) {
-    // A same-store resolver handoff does not retire already-consumed events.
     if (!isSystemEventStoreCurrent(params.sessionKey, event.sessionStorePath, params.agentId)) {
       continue;
     }
@@ -343,9 +339,6 @@ export async function prepareFormattedSystemEvents(params: {
     const lines = compacted
       .split("\n")
       .map((subline, index) => `System: ${index === 0 ? `${timestamp} ` : ""}${subline}`);
-    // Inbound text is deliberately not rewritten to neutralize look-alike `System:` lines.
-    // Role separation plus external-content wrapping is the boundary.
-    // This is an explicit product decision.
     const authorityKey = readPreparedSystemEventAuthorityKey(event);
     blocks.push({
       ...(event.sessionDeliveryAckId
@@ -407,8 +400,6 @@ export async function prepareFormattedSystemEvents(params: {
       claimSystemEventDeliveryAdoption(event, turnHold);
     }
   }
-  // Each sub-line gets its own prefix so continuation lines can't be mistaken
-  // for regular user content.
   const summaryLines =
     params.isMainSession && params.isNewSession
       ? (await buildChannelSummary(params.cfg)).flatMap((line) =>

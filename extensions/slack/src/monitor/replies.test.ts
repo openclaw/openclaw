@@ -346,7 +346,6 @@ describe("deliverReplies identity passthrough", () => {
         },
       ],
     });
-    // Preview materialization must not consume the media caption or add it to the chart message.
     params.replies[0]?.resolvePreview();
     const result = await deliverReplies(params);
     expect(sendMock).toHaveBeenCalledTimes(2);

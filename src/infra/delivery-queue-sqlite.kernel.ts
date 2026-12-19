@@ -1,4 +1,3 @@
-// Connection-bound delivery queue operations shared by standalone and compound owners.
 import { safeParseJsonRecord } from "@openclaw/normalization-core";
 import {
   createCronExecutionId,
@@ -64,7 +63,6 @@ export function upsertDeliveryQueueEntryInDatabase(
 
 type DeliveryQueueOwner = { status: DeliveryQueueStoredStatus; settlementPending?: true };
 
-/** Keeps namespace reads and receipt pruning on the caller's exact transaction handle. */
 export function getDeliveryQueueEntryOwnersInDatabase(
   database: OpenClawStateDatabase,
   queueNames: readonly string[],
@@ -88,7 +86,6 @@ export function getDeliveryQueueEntriesOwnersInDatabase(
   );
 }
 
-/** Read receipt and live custody within the same pruning transaction. */
 export function inspectDeliveryQueueReceiptInDatabase(
   database: OpenClawStateDatabase,
   input: { queueName: string; id: string; includePending: boolean },
@@ -177,7 +174,6 @@ function selectDeliveryQueueEntryOwners(
         id === undefined ? query.where("id", "in", chunk) : query.where("id", "=", id),
       ).rows;
     };
-    // Bound parameter counts while retaining one transaction across the complete batch.
     return chunkItems(uniqueIds, 500).flatMap(readChunk);
   };
   let rows = readExact();
@@ -279,7 +275,6 @@ function pruneBoundedDeliveryQueueTombstones(
   }
 }
 
-/** Shared completion policy; reuse a prior read only while its write transaction remains held. */
 export function completeLoadedDeliveryQueueEntryInDatabase(
   database: OpenClawStateDatabase,
   queueName: string,
@@ -464,7 +459,6 @@ export type TerminalizePendingDeliveryQueueEntryParams = {
   keepFailedReceipt?: true;
 };
 
-/** Validate and serialize terminal custody before a standalone call opens its database. */
 export function prepareDeliveryQueueTerminalEntry(
   params: TerminalizePendingDeliveryQueueEntryParams,
 ) {

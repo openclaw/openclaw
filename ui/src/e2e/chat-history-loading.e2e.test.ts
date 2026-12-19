@@ -312,8 +312,6 @@ suite.define(() => {
       Array.from({ length: count }, (_, index) => message(first + index));
     const gateway = await installMockGateway(page, {
       deferredRequests: [{ method: "chat.history", match: { cursor: "older-40" } }],
-      // A landed page stages the next one in the background; holding it keeps
-      // the post-load boundary state independent of that prefetch.
       heldRequests: [{ method: "chat.history", match: { cursor: "older-60" } }],
       featureMethods: ["chat.metadata", "chat.startup"],
       methodResponses: {
@@ -335,8 +333,6 @@ suite.define(() => {
     await page.getByText("Conversation message 80", { exact: true }).waitFor();
     await expectHistoryBoundaryState(pane, false);
     const action = pane.locator(".chat-history-boundary__action");
-    // Chromium keeps reporting a control that turns disabled as focused until its
-    // next rendering step; without two frames the busy check passes on the old code.
     const actionFocused = async () => {
       await page.evaluate(
         () =>
@@ -346,8 +342,6 @@ suite.define(() => {
       );
       return action.evaluate((element) => element === document.activeElement);
     };
-    // Scrolling the control into view is reader intent: it starts the automatic
-    // load and arms the next one. Focus without scrolling so Enter is the trigger.
     await action.evaluate((element) => (element as HTMLElement).focus({ preventScroll: true }));
     await page.keyboard.press("Enter");
     await gateway.waitForRequest("chat.history");

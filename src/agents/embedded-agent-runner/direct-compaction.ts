@@ -75,7 +75,6 @@ export async function compactEmbeddedAgentSessionDirectOnce(
       callerResult.reject(error);
     } finally {
       try {
-        // Session retirement has already revoked authority. Its accepted work still needs tools.
         await AsyncWorkScope.runWhenAllIdle(
           () => [work],
           () => context(() => work.beginClose()),

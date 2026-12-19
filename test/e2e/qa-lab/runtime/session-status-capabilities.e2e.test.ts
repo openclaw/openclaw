@@ -1,4 +1,3 @@
-// QA Lab proof that session_status reports the Gateway's live tool inventory and its reasons.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";

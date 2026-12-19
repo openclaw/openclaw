@@ -28,7 +28,6 @@ import {
   withDoctorSqliteMaintenanceLock,
 } from "./doctor-sqlite-maintenance-lock.js";
 
-// An update's activation Doctor that cannot stage its disposable read-only snapshot.
 let state: OpenClawTestState;
 
 beforeEach(async () => {
@@ -54,7 +53,6 @@ function seedLegacyEntry() {
       "INSERT INTO session_windows (session_id, session_key, session_scope, created_at, updated_at) VALUES (?, ?, 'conversation', 42, 42)",
     )
     .run(entry.sessionId, "agent:main:legacy");
-  // Unapplied WAL frames need a private snapshot; a drained family is read in place.
   const sidecars = ["-wal", "-shm"].map((suffix) => {
     const file = `${database.path}${suffix}`;
     return { file, bytes: fs.readFileSync(file) };
@@ -70,7 +68,6 @@ function seedLegacyEntry() {
 const repairEntryStates = (authority: DoctorSqliteMaintenanceAuthority) =>
   repairLegacySessionEntryStates({ apply: true, cfg: {}, env: state.env, authority });
 
-/** Run Doctor work inside the update's migration capture, as activation does. */
 async function runDuringCapture<T>(
   databasePath: string,
   run: (authority: DoctorSqliteMaintenanceAuthority) => Promise<T>,
@@ -184,7 +181,6 @@ it("records the deferred inspection and continues the activation migration", asy
     ].includes(id),
   );
 
-  // An open read transaction keeps WAL frames in place, so the scan still needs a private snapshot.
   const reader = new DatabaseSync(databasePath, { readOnly: true });
   reader.exec("BEGIN");
   reader.prepare("SELECT count(*) FROM session_nodes").get();

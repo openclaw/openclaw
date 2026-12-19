@@ -11,7 +11,6 @@ const MCP_LIFECYCLE_WAIT_MS = 10 * 60_000;
 
 type McpLifecycleLeaseOptions = Pick<OpenClawStateDatabaseOptions, "env" | "path">;
 
-/** Serialize ownership decisions and global config mutations for one MCP server. */
 export async function withMcpLifecycleLease<T>(
   name: string,
   options: McpLifecycleLeaseOptions,

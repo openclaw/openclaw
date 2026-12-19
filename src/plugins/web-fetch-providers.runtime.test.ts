@@ -1,4 +1,3 @@
-// Covers web fetch provider runtime hooks supplied by plugins.
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import "../test-utils/prepare-compiled-subprocesses.js";
@@ -18,10 +17,9 @@ let setActivePluginRegistry: RuntimeModule["setActivePluginRegistry"];
 let resetPluginRuntimeStateForTest: RuntimeModule["resetPluginRuntimeStateForTest"];
 let resolvePluginWebFetchProviders: WebFetchProvidersRuntimeModule["resolvePluginWebFetchProviders"];
 
-function createWebFetchEnv(overrides?: Partial<NodeJS.ProcessEnv>) {
+function createWebFetchEnv() {
   return {
     OPENCLAW_HOME: "/tmp/openclaw-home",
-    ...overrides,
   } as NodeJS.ProcessEnv;
 }
 
@@ -103,7 +101,6 @@ describe("resolvePluginWebFetchProviders", () => {
         }),
       };
     });
-    // The snapshot-backed fixture must load after the discovery mock is registered.
     ({ createPluginManifestRecordFixture } = await import("./plugin-metadata.test-support.js"));
     loaderModule = await import("./loader.js");
     manifestRegistryModule = await import("./manifest-registry.js");

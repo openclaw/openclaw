@@ -68,6 +68,7 @@ it.each([false, true])(
         runId: subagent.runId,
         entry: subagent,
         complete,
+        detachRequester: vi.fn(async () => {}),
       }),
     ).toBe(retired);
     if (retired) {
@@ -109,6 +110,7 @@ it("retains a restored yielded child until fresh requester admission can deliver
       runId: subagent.runId,
       entry: subagent,
       complete,
+      detachRequester: vi.fn(async () => {}),
     }),
   ).toBe(false);
   expect(warning).not.toHaveBeenCalled();

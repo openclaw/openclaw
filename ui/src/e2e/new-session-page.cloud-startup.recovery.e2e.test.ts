@@ -185,9 +185,7 @@ suite.define(() => {
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
       const composer = page.locator(".agent-chat__composer-combobox textarea");
       await pollDisabled(composer).toBe(false);
-      // Pending history permits editing before the authenticated recovery scope is ready.
       await waitForGatewayRecoveryScope(page);
-      // The unit regression covers timeout expiry; this GUI starts from its persisted result.
       const { storageKey } = await saveRecovery(page, {
         sessionKey,
         messageId,

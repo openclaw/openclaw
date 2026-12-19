@@ -272,7 +272,6 @@ describe("DraftPlaceState repository selection", () => {
   });
 
   it("keeps a route-selected model in the unsent composer instead of restoring a remembered model", async () => {
-    // This test owns draft selection; settle lazy code loading before the interaction deadline.
     await import("../chat/components/chat-model-picker-panel.tsx");
     const { state, context, readPreference, persistModelPreference, request } =
       createRepositoryFixture({
@@ -867,7 +866,7 @@ describe("DraftPlaceState cloud machine selection", () => {
 describe("device folder selection", () => {
   const workerRuntime: NonNullable<GatewayAgentRow["agentRuntime"]> = {
     id: "openclaw",
-    cloudPlacementExecutionMode: "worker-turn",
+    cloudPlacementExecutionMode: "remote-exec",
     devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
     source: "model",
   };
@@ -883,7 +882,7 @@ describe("device folder selection", () => {
     return f;
   }
 
-  it("rejects an existing device folder without a worker-turn execution mode", () => {
+  it("rejects an existing device folder without a remote-exec execution mode", () => {
     const f = folderFixture(true, { ...workerRuntime, cloudPlacementExecutionMode: undefined });
     expect(f.state.devicePlacement().ready).toBe(true);
     expect(f.state.deviceFolderAvailable).toBe(false);

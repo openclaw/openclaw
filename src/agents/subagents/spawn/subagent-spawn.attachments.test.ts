@@ -235,7 +235,6 @@ it.each(["foo/bar", "..", ".manifest.json", "receipt<final>.jpg", "", "foo\nbar"
 );
 
 it("rejects a raw-valid path list whose wrapped prompt exceeds the budget", async () => {
-  // Raw path stays under 4096; wrapper label/tags push the rendered block over.
   // Measure the staged directory and wrapper overhead from a real spawn, then pick
   // portable basenames (<=255 bytes) whose raw path list stays under 4096 while the
   // wrapped block exceeds it. A raw-length check would accept this input.

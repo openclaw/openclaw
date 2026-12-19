@@ -14,6 +14,7 @@ import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js"
 import { hasRecordedModelFallbackStop } from "../failover-error.js";
 import { resolveAgentRunErrorLifecycleFields } from "../run-termination.js";
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
+import { classifyEmbeddedAgentRunResultForModelFallback } from "./result-fallback-classifier.js";
 import { makeAttemptResult } from "./run.overflow-compaction.fixture.js";
 import {
   mockedClassifyAssistantFailoverReason,
@@ -57,8 +58,6 @@ function emptyErrorAttempt(
   content: AssistantContent = [],
   errorMessage?: string,
 ): EmbeddedRunAttemptResult {
-  // Models can report stopReason=error with no output after tool activity; that
-  // is replay-safe only when the attempt metadata records no side effects.
   const assistant = {
     role: "assistant",
     stopReason: "error",
@@ -194,20 +193,62 @@ describe("runEmbeddedAgent silent-error retry", () => {
     expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(1);
   });
 
-  it("records a private incomplete-turn failure after exhausting retries", async () => {
-    for (let i = 0; i < 4; i += 1) {
-      mockedRunEmbeddedAttempt.mockResolvedValueOnce(emptyErrorAttempt("ollama", "glm-5.1:cloud"));
-    }
+  it.each([
+    { retryTransientErrors: undefined, attempts: 4 },
+    { retryTransientErrors: false, attempts: 1 },
+  ])(
+    "records a private incomplete-turn failure with retryTransientErrors=$retryTransientErrors",
+    async ({ retryTransientErrors, attempts }) => {
+      for (let i = 0; i < attempts; i += 1) {
+        mockedRunEmbeddedAttempt.mockResolvedValueOnce(
+          emptyErrorAttempt("ollama", "glm-5.1:cloud"),
+        );
+      }
 
-    const result = await run({ provider: "ollama", model: "glm-5.1:cloud" });
+      const result = await run({
+        provider: "ollama",
+        model: "glm-5.1:cloud",
+        retryTransientErrors,
+      });
 
-    expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(4);
-    expect(result.payloads).toBeUndefined();
+      expect(mockedRunEmbeddedAttempt).toHaveBeenCalledTimes(attempts);
+      expect(result.payloads).toBeUndefined();
+      expect(result.meta.error).toMatchObject({
+        kind: "incomplete_turn",
+        message: "No answer was returned. Ask again if you still need one.",
+        fallbackSafe: true,
+      });
+    },
+  );
+
+  it("stops after one provider policy refusal without a format failure", async () => {
+    useOpenAIPlatformAuthFixture();
+    const refusal = makeAssistantMessageFixture({
+      api: "openai-responses",
+      ...openai,
+      stopReason: "error",
+      content: [],
+      errorCode: "cyber_policy",
+      errorType: "invalid_request",
+      errorMessage: "This content was flagged for possible cybersecurity risk.",
+    });
+    mockedRunEmbeddedAttempt.mockResolvedValue(
+      makeAttemptResult({
+        assistantTexts: [],
+        lastAssistant: refusal,
+        currentAttemptAssistant: refusal,
+      }),
+    );
+
+    const result = await run({ ...openai });
+
+    expect(mockedRunEmbeddedAttempt).toHaveBeenCalledOnce();
     expect(result.meta.error).toMatchObject({
       kind: "incomplete_turn",
-      message: "No answer was returned. Ask again if you still need one.",
-      fallbackSafe: true,
+      code: "cyber_policy",
+      fallbackSafe: false,
     });
+    expect(classifyEmbeddedAgentRunResultForModelFallback({ ...openai, result })).toBeNull();
   });
 
   describe("current-assistant provenance", () => {

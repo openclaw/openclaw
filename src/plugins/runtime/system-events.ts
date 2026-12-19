@@ -5,7 +5,6 @@ import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.j
 import * as events from "../../infra/system-events.js";
 import { normalizeAgentIdStrict, parseAgentSessionKey } from "../../routing/session-key.js";
 
-/** Published SDK aliases resolve here; the process queues retain only qualified identities. */
 function resolveSystemEventSessionKey(sessionKey: string, agentId?: string): string {
   const explicitOwner = agentId === undefined ? undefined : normalizeAgentIdStrict(agentId);
   if (explicitOwner && !explicitOwner.ok) {
@@ -23,7 +22,17 @@ function resolveSystemEventSessionKey(sessionKey: string, agentId?: string): str
   );
 }
 
-type SdkSystemEventOptions = Parameters<typeof events.enqueueSystemEvent>[1];
+type SdkSystemEventOptions = Omit<Parameters<typeof events.enqueueSystemEvent>[1], "dedupeText">;
+type SdkSystemEventEntryOptions = Omit<
+  Parameters<typeof events.enqueueSystemEventEntry>[1],
+  "dedupeText"
+>;
+
+function withoutDedupeText<T extends object>(options: T): T {
+  const rest = { ...options };
+  Reflect.deleteProperty(rest, "dedupeText");
+  return rest;
+}
 
 /**
  * SDK consumers are untrusted by construction: force `trusted: false` so a plugin
@@ -45,7 +54,7 @@ function sanitizeSdkSystemEventOptions<T extends SdkSystemEventOptions>(
     traceparent: _traceparent,
     trusted: _trusted,
     ...rest
-  } = options;
+  } = withoutDedupeText(options);
   return { ...rest, trusted: false };
 }
 
@@ -60,7 +69,7 @@ export const enqueueSystemEventFromSdk = (
 
 export const enqueueSystemEventEntryFromSdk = (
   text: string,
-  options: Parameters<typeof events.enqueueSystemEventEntry>[1],
+  options: SdkSystemEventEntryOptions,
 ): ReturnType<typeof events.enqueueSystemEventEntry> =>
   events.enqueueSystemEventEntry(text, {
     ...sanitizeSdkSystemEventOptions(options),
@@ -70,7 +79,7 @@ export const enqueueSystemEventEntryFromSdk = (
 export function enqueueRoutedSystemEvent(
   text: string,
   route: { agentId: string; sessionKey: string },
-  options: Omit<Parameters<typeof events.enqueueSystemEvent>[1], "sessionKey"> = {},
+  options: Omit<SdkSystemEventOptions, "sessionKey"> = {},
 ): boolean {
   if (!route.agentId.trim()) {
     throw new Error("routed system events require route.agentId");

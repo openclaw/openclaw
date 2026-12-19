@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { SESSION_LIST_EXCLUDE_SUBAGENT_KEYS } from "../../../packages/gateway-protocol/src/server-capabilities.ts";
 import { SIDEBAR_SESSION_ROSTER_LIMIT } from "../../../src/shared/session-list-limits.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { pauseVirtualClock } from "../test-helpers/control-ui-e2e.ts";
@@ -38,6 +39,7 @@ suite.define(() => {
         );
         const lastResearch = research[pageSize]!;
         const gateway = await installMockGateway(page, {
+          featureCapabilities: [SESSION_LIST_EXCLUDE_SUBAGENT_KEYS],
           sessions: [main, ...targets, ...research],
           sessionKey: main.key,
           sessionArchiveFiltering: true,
@@ -75,6 +77,8 @@ suite.define(() => {
         const researchListQuery = {
           source: "sidebar",
           excludeDock: true,
+          excludeSubagentKeys: true,
+          excludeCronKeys: true,
           agentId: "research",
           archivedFilter: "archived",
           limit: pageSize,
@@ -146,8 +150,6 @@ suite.define(() => {
         await loadMore.waitFor({ state: "visible" });
         await expect.poll(settledResearchRevision).toBeGreaterThan(0);
         const revision = await settledResearchRevision();
-        // Both deletes settle before the mutation owner reconciles the current
-        // roster. Wait for its accepted publication before testing pagination.
         const researchQuery = { agentId: "research", includeGlobal: true };
         const previous = (await gateway.getRequests("sessions.list", researchQuery)).length;
         const filteredQuery = { agentId: "research", archived: true };
@@ -156,7 +158,6 @@ suite.define(() => {
         await page.clock.install();
         await pauseVirtualClock(page);
         await gateway.resolveDeferred("sessions.delete");
-        // Advance the managed-list refresh window and nested mock response timers.
         await page.clock.runFor(5_001);
         await page.clock.resume();
         await gateway.waitForRequest("sessions.delete", { match: { key: targets[1]!.key } });

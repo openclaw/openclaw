@@ -46,7 +46,6 @@ it("clears restored context usage after a live withdrawal and subsequent partial
     totalTokensFresh: false,
     contextTokens: 200_000,
   });
-  // Admission must hide the old ring even before its saved display is replaced.
   renderComposerInto(container, { ...props, selectedSession: unavailable });
   expect(container.querySelector(".context-ring")).toBeNull();
   const cleared = projectChatSessionStateSnapshot(state, unavailable, restored);

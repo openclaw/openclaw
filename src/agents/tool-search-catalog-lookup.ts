@@ -1,6 +1,8 @@
+import { markMissingCatalogTarget } from "./tool-effect-receipt.js";
 import { visibleCatalogEntries } from "./tool-search-catalog.js";
 import type { CatalogVisibilityOptions } from "./tool-search-protocol.js";
 import { formatUnknownToolIdError, type ToolLookupErrorOptions } from "./tool-search-recovery.js";
+import { lookupToolSearchTarget } from "./tool-search-target.js";
 import type { ToolSearchCatalogEntry, ToolSearchCatalogSession } from "./tool-search-types.js";
 import { ToolInputError } from "./tools/common.js";
 
@@ -12,24 +14,17 @@ export function findToolSearchCatalogEntry(
 ): ToolSearchCatalogEntry {
   const needle = id.trim();
   const entries = match === "exact-id" ? catalog.entries : visibleCatalogEntries(catalog, options);
-  const exactIdEntry = entries.find((candidate) => candidate.id === needle);
-  if (exactIdEntry) {
-    return exactIdEntry;
+  const target = lookupToolSearchTarget(entries, needle, match);
+  if (target.kind === "found") {
+    return target.entry;
   }
-  const namedEntries =
-    match === "exact-id" ? [] : entries.filter((candidate) => candidate.name === needle);
-  if (namedEntries.length > 1 || namedEntries[0]?.requiresExactId) {
+  if (target.kind === "ambiguous") {
     throw new ToolInputError(`Ambiguous tool name: ${needle}; use an exact tool id.`);
   }
-  const namedEntry = namedEntries[0];
-  if (!namedEntry) {
-    throw new ToolInputError(
-      formatUnknownToolIdError(
-        needle,
-        entries,
-        match === "exact-id" ? { ...options, exactIdOnly: true } : options,
-      ),
-    );
-  }
-  return namedEntry;
+  const message = formatUnknownToolIdError(
+    needle,
+    entries,
+    match === "exact-id" ? { ...options, exactIdOnly: true } : options,
+  );
+  throw markMissingCatalogTarget(new ToolInputError(message));
 }

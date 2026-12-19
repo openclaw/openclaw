@@ -5,7 +5,6 @@ import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { HEARTBEAT_PROMPT } from "../auto-reply/heartbeat.js";
 import { composeTranscriptDisplay } from "../chat/transcript-display-position.js";
-import { clearConfigCache } from "../config/config.js";
 import {
   appendTranscriptEvent,
   appendTranscriptMessage,
@@ -156,7 +155,6 @@ afterEach(async () => {
     closeOpenClawAgentDatabasesForTest(directory);
   }
   testState.sessionStorePath = undefined;
-  clearConfigCache();
   tempDirs.cleanup();
 });
 
@@ -443,7 +441,6 @@ describe("chat.history cursor catch-up", () => {
       messages: Array<{ messageId: string; message: Record<string, unknown> }>;
     }>(context, "chat.history", { cursor: cached.payload?.deltaCursor });
     expect(delta).toMatchObject({ ok: true, payload: { kind: "delta" } });
-    // Hidden commentary must not consume the boundary owed to the next visible row.
     expect(
       delta.payload?.messages.map(({ messageId, message }) => ({
         messageId,

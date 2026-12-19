@@ -186,16 +186,12 @@ export function createDiscordGatewayPlugin(params: {
 
     override registerClient(client: DiscordGatewayClient) {
       const registration = this.registerClientInternal(client);
-      // Client construction starts plugin hooks without awaiting them. Mark the
-      // promise handled immediately, then let startup await the original promise.
       registration.catch(() => {});
       registrationPromises.set(this, registration);
       return registration;
     }
 
     private async registerClientInternal(client: DiscordGatewayClient) {
-      // Publish the client reference before the metadata fetch can yield, so an external
-      // connect()->identify() cannot silently drop IDENTIFY.
       this.client = client;
 
       if (!this.gatewayInfo || this.gatewayInfoUsedFallback) {
@@ -218,8 +214,6 @@ export function createDiscordGatewayPlugin(params: {
         this.gatewayInfo = resolved.info;
         this.gatewayInfoUsedFallback = resolved.usedFallback;
       }
-      // If the lifecycle timeout already started a socket while metadata was
-      // loading, do not register again; it would close that socket and open another one.
       if (this.ws != null || this.isConnecting) {
         return;
       }
@@ -229,9 +223,6 @@ export function createDiscordGatewayPlugin(params: {
     override createWebSocket(url: string) {
       assertDiscordEndpointGatewayUrl(url, endpoint?.gatewayOrigin);
       const wsFlowId = randomUUID();
-      // Avoid Node's undici-backed global WebSocket here. We have seen late
-      // close-path crashes during Discord gateway teardown; the ws transport is
-      // already our proxy path and behaves predictably for lifecycle cleanup.
       const socket = new WebSocket(url, {
         ...discordGateway.DISCORD_GATEWAY_WS_CLIENT_OPTIONS,
         ...(wsAgent ? { agent: wsAgent } : {}),
@@ -243,7 +234,6 @@ export function createDiscordGatewayPlugin(params: {
         }
         this.emitter.emit(DISCORD_GATEWAY_TRANSPORT_ACTIVITY_EVENT, { at: Date.now() });
       };
-      // Finalization retains capture failures; observe Promises returned by the SDK view.
       const captureEvent = (
         event: () => Omit<Parameters<typeof captureWsEventAsync>[0], "url" | "flowId" | "meta">,
       ) => {

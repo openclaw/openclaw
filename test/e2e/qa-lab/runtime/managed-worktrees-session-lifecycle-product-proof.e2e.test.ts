@@ -1,4 +1,3 @@
-// QA Lab product proof for the session-owned managed-worktree lifecycle.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";

@@ -1,4 +1,3 @@
-// Matrix tests cover thread bindings plugin behavior.
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -34,7 +33,6 @@ const classifyBindingTarget = vi.hoisted(() =>
     typeof import("openclaw/plugin-sdk/thread-bindings-session-runtime").resolveThreadBindingTargetKind
   >(),
 );
-// Matrix has no ACP cleanup-reader consumer; isolate only its public classification operation.
 vi.mock("openclaw/plugin-sdk/thread-bindings-session-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/thread-bindings-session-runtime")>()),
   resolveThreadBindingTargetKind: classifyBindingTarget,
@@ -417,7 +415,6 @@ describe("matrix thread bindings", () => {
       maxEntries: 10_000,
       env: { ...process.env, OPENCLAW_STATE_DIR: path.dirname(bindingsPath) },
     });
-    // v2026.7.1: account id plus sha256(account id, parent room, thread), NUL-separated.
     const key = "ops:df4863925b4d3d0c82df25928e615588bf4a6bd9544af82cf52100573eba9b8b";
     const stored = {
       accountId,
@@ -952,7 +949,6 @@ describe("matrix thread bindings", () => {
             idleTimeoutMs: 5_000,
           }),
         ).rejects.toThrow("snapshot write failed");
-        // The worker read crosses the event-loop boundary where orphaned rejections surface.
         persisted = await readPersistedBindings(await resolveBindingsFilePath());
         expect(onUnhandledRejection).not.toHaveBeenCalled();
       } finally {

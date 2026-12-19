@@ -32,9 +32,6 @@
   "ui/src/pages/chat/components/chat-subagents-panel-desktop.css": {
     "b1facc9c424345ff0d24e984a746d26d491060e0296d6d34fb7924d13572523a": 1
   },
-  "ui/src/styles/chat/composer-mobile.css": {
-    "2d31880116178149981934d5c3e8997debe33640e3027865eec760281537eaa2": 1
-  },
   "ui/src/styles/chat/composer-progress.css": {
     "0f1e7634b7632c1363a5ac6c2cb86dd3a2c3f076a5f728853d5489b3faf6f607": 1,
     "2193772fe0a324606a3cd0b3f3b84ee86ef0d8e0b0108e760656d71eec946fba": 1,
@@ -54,16 +51,8 @@
     "faa750e3d25312a7431c276f0266bd6e6bdb24daab2045892c611693e023d528": 1
   },
   "ui/src/styles/chat/details-desktop.css": {
-    "26d5bcaa5e6ceb78d52bef519b194de650643f46f929177011f16c2458d930cb": 1,
-    "6e007ffd99a24b44f51aaaa8035d74e0fc8311cb556dbe5ce0a03d4c6432cb48": 1,
-    "88eccb85882723f4bbc2c4c4633f84eb8473ecf9c280d536990c13cba07b6c9e": 1,
     "982c2dcae5df68b3abf945196c743e1625c0b8333fd322bf223f320399990989": 1,
-    "9fa18c9485df55b8e6b1424f616afc1277baf2dec6f5a649b83d72a2b97e1c98": 1,
-    "b16396dbea0d83ff720a3e6463315b7a04b5b4de61c87e6aba33acd53fb2bd3b": 1
-  },
-  "ui/src/styles/chat/details-mobile-root.css": {
-    "84bdab8a5d725819fc392ef415a18dba760f9eac8497019b75525bda494b5c87": 1,
-    "d2d35d6a76f1df96bf9887fab0db3d5dc734421bb3c7a8fe3b3bf34a212fe96d": 1
+    "9fa18c9485df55b8e6b1424f616afc1277baf2dec6f5a649b83d72a2b97e1c98": 1
   },
   "ui/src/styles/chat/grouped.css": {
     "1a2b0a9e9ae474e5e79122b587b51dc9293f3080a98209a620caa6c2af644292": 1,
@@ -83,7 +72,6 @@
     "da6420c03e1290476dabea8a43ec76a535155aa749e0f75cd7a316981757f2f5": 1
   },
   "ui/src/styles/chat/message-layout.css": {
-    "9fefb32819da4acb6a8c010bac440530e0641c5b054356542a968b260db0a200": 1,
     "bf378bb0bf4f71867c140ec885e5633d4c7726ba3c445aa09d8bb29a26d481c9": 1
   },
   "ui/src/styles/chat/mobile-host.css": {
@@ -103,7 +91,6 @@
     "aa6e5e9244db56f4c5f8b4727f59d65b4b5fcc1b9acb178b07287821e019cb2f": 1
   },
   "ui/src/styles/chat/sidebar-panels.css": {
-    "3b53f16430d776bd70e6040fa1b02e9b3d9836194cbc5ed66aa28f6fc4190b5a": 1,
     "4531385cc266561d505c192cb00cf50300a6577bd7573812f6e7f36fd4fa5f46": 1,
     "73989266b81356d12396c45a75795fee48808425c2cfc1ef27460edca8b68b3c": 1
   },

@@ -1,7 +1,3 @@
-// Exercise the Teams SDK's real JWT validators against locally signed tokens and JWKS.
-// Internal SDK imports pin audience validation and the v1 Entra issuer regression.
-// HTTP routing is covered by monitor.lifecycle.test.ts.
-
 import { createServer, type Server } from "node:http";
 import { PUBLIC, withOverrides } from "@microsoft/teams.api/dist/auth/cloud-environment.js";
 import { InboundActivityTokenValidator } from "@microsoft/teams.apps/dist/middleware/auth/inbound-activity-token-validator.js";
@@ -20,7 +16,6 @@ const TEST_KID = "test-key-id";
 
 let privateKey: CryptoKey;
 let jwksServer: Server;
-// Entra appends its tenant JWKS path, so this endpoint must have no path.
 let loginEndpoint: string;
 let openIdMetadataUrl: string;
 let jwksUri: string;
@@ -56,7 +51,6 @@ beforeAll(async () => {
 
 afterAll(() => jwksServer[Symbol.asyncDispose]());
 
-// Surface rejection reasons without the SDK's routine diagnostics.
 const debugLogger: ILogger = {
   child: () => debugLogger,
   debug: () => {},
@@ -84,7 +78,6 @@ describe("InboundActivityTokenValidator (inbound Bot Framework)", () => {
   });
 
   it("rejects a token with aud=api.botframework.com even when the appid claim matches the bot", async () => {
-    // Connector-resource tokens must fail even when appid/azp identify this bot.
     const token = await mintToken("https://api.botframework.com", {
       aud: "https://api.botframework.com",
       appid: APP_ID,
@@ -112,8 +105,6 @@ describe("createEntraTokenValidator (Entra access tokens — SDK 2.0.10 v1 issue
   });
 
   it("accepts the v2 login.microsoftonline.com issuer for an allowed tenant", async () => {
-    // Explicit JWKS URI decouples local keys from the public v2 issuer allowlist;
-    // createEntraTokenValidator instead ties both to loginEndpoint.
     const v2Validator = new JwtValidator(
       {
         clientId: APP_ID,

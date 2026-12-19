@@ -38,7 +38,7 @@ The Control UI asks for notification permission automatically the first time you
 
 Behind the scenes, enabling creates a push subscription in this browser and registers its endpoint and keys with the Gateway. The Gateway binds the subscription to the browser's paired device and, when operator roles are enabled, its authenticated user profile. The Gateway keeps browser subscriptions and its VAPID signing key in `state/openclaw.sqlite` — there is no `openclaw.json` key to edit. When the Control UI reconnects, existing subscriptions are reconciled with the Gateway automatically.
 
-Browser registration and notification settings reads do not wait for background notifications to load conversation access data. The Gateway still rechecks current access before sending each notification.
+You can register a browser or change its notification settings while the Gateway prepares alerts. The Gateway checks each recipient's current access before sending, even when an alert waits for a detailed summary.
 
 Approval notifications use generic lock-screen text. Command, working-directory, prompt, and plugin details stay out of the push payload. Selecting the notification opens the authenticated `/approve/<approvalId>` page. Before each send, the Gateway rechecks the paired device's current approval scopes, operator role, user profile, and approval visibility. A revoked or downgraded browser stops receiving approval pushes without needing to unsubscribe first.
 
@@ -60,6 +60,8 @@ By default, approval request and resolution notifications and [OpenClaw ID accou
 Selecting an attention notification opens its question, conversation, or automation run on the Gateway that produced it. **Agent finished** waits for completion. A parent waiting for child agents does not count as finished. The device currently showing that conversation does not receive its **Agent finished** push; other subscribed devices still do. Hiding the conversation or opening another one restores normal notification delivery for that device. Automation failures use **Scheduled task failures**, without also generating a **Background task failures** alert for the same run.
 
 **Agent finished** is sent only when an agent actually replied. A message addressed only to people doesn't start the agent, so it sends a mention but no **Agent finished**. An injected message doesn't send it either.
+
+If a question is answered, cancelled, or expires before the Gateway hands off its notification, the Gateway skips the browser push or linked chat message. A notification that was already sent still opens the question's current state.
 
 **Sessions** chooses which sessions' **Agent finished** and agent question notifications reach you:
 
@@ -182,7 +184,7 @@ Some notifications are skipped because you already see them:
 - The chat account the conversation is happening in. A mention inside a Slack thread does not also arrive as a Slack DM on that workspace account.
 - For **Agent finished**, the chat conversation the run's reply went to. A turn you start from a Slack DM already answers you there, so it sends no extra Slack DM; a turn you start from the Control UI in the same session still does, and so does a turn answered in a Slack channel. Browser notifications are unaffected.
 - Any session you are currently viewing in the Control UI.
-- Approvals that [approval forwarding](/tools/exec-approvals-advanced) already sends to that direct message, or that a channel account's native approval handler delivers.
+- Approvals that [approval forwarding](/tools/exec-approvals) already sends to that direct message, or that a channel account's native approval handler delivers.
 
 An approval alert reaches the person who requested it, or anyone whose role includes `operator.admin`. A request restricted to specific reviewer devices reaches administrators only. An account whose native approval handler is running is skipped for every approval, even ones that handler filters out.
 
@@ -291,7 +293,7 @@ For Discord:
 - **You don't share a server with it**: Discord bots can only message people in a server with them. Join a server the bot is in.
 - **Discord has no user with this ID** or **link the numeric Discord user ID**: the link is wrong or uses a username. Link your numeric Discord user ID instead.
 
-[Set up Discord notifications](/channels/discord/messaging#receive-openclaw-notifications) covers linking.
+[Set up Discord notifications](/channels/discord/sessions-and-events#receive-openclaw-notifications) covers linking.
 
 ### Tests arrive but approval requests do not
 

@@ -40,14 +40,12 @@ export function findSourceImportBackedges(
           includeCommonJs: true,
           includeDynamicImports,
           sourceImports: true,
-          // Keep raw imports distinguishable from executable source dependencies.
           normalizeSpecifier: (specifier) =>
             rawImportPattern.test(specifier) ? specifier : specifier.split("?", 1)[0]!,
         });
         const resolved: string[] = [];
         for (const { specifier, resolvedFileName } of graph.dependencies(file)) {
           const assetPath = specifier.split("?", 1)[0]!;
-          // Stylesheets and raw file contents are assets; missing paths still fail.
           if (
             specifier.startsWith(".") &&
             (assetPath.endsWith(".css") || rawImportPattern.test(specifier)) &&
@@ -68,7 +66,6 @@ export function findSourceImportBackedges(
             fs.existsSync(
               path.join(repoRoot, "packages", specifier.split("/")[1]!, "package.json"),
             );
-          // Installed external packages terminate this repository-source graph.
           if (
             !specifier.startsWith(".") &&
             !path.isAbsolute(specifier) &&

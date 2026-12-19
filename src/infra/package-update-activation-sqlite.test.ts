@@ -42,7 +42,6 @@ it
         sqliteProbe: { available: true, version: "3.53.4", text: true, blob: true, json: true },
         nodeSharedSqlite: false,
       }));
-    // The delivery helper exposes the environment actually seen by the new process.
     fs.writeFileSync(
       path.join(root, "sealed.mjs"),
       "console.log(JSON.stringify({library:process.env.OPENCLAW_SQLITE_LIBRARY,args:process.argv.slice(2)}));\n",
@@ -68,7 +67,6 @@ it
       library,
       args: ["--anchor", prepared.anchor, "--operation", prepared.operationId, "status"],
     });
-    // The old empty-environment admission loses the supported selection before custody.
     await expect(fixture.prepare(undefined, undefined, { ...runtime, env: {} })).rejects.toThrow(
       "supported external Bun executable",
     );
