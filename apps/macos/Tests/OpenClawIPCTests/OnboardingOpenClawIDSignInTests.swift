@@ -178,7 +178,9 @@ struct OnboardingOpenClawIDSignInTests {
         member.memberRole = "viewer"
         #expect(!member.sameOperator(as: device))
         #expect(store.nodeTarget(member) == nil)
-        #expect(OpenClawIDSettingsModel.enrolledPresentation(member, device: "Mac", session: nil) == .member(
+        let presentation = OpenClawIDSettingsModel.enrolledPresentation(
+            member, device: "Mac", needsSignIn: store.needsSignIn(member))
+        #expect(presentation == .member(
             claw: device.hostname, device: "Mac", approvedWith: "Viewer", needsSignIn: true))
         await #expect(throws: OpenClawIDNodeEnrollmentError.unsupportedVersion) { try await store.deviceKey(device) }
     }
