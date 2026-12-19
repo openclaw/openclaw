@@ -95,7 +95,9 @@ service Node.
 
 `openclaw update --tag v2026.12.7` on a Git checkout selects that release tag
 (the `v` is optional). A missing tag stops the update. To prepare an exact
-commit without a tracking branch, run `openclaw update --sha <commit> --no-restart`.
+commit without a tracking branch, run `openclaw update --sha <commit>`; the CLI
+prepares it, then restarts the Gateway (`--no-restart` keeps the serving
+release until the next start). An older commit needs confirmation or `--yes`.
 `--sha` cannot be combined with `--channel stable` or `--channel beta`; the
 update and its `--dry-run` stop before any change.
 

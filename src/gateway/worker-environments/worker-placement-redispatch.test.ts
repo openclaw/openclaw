@@ -95,3 +95,50 @@ it("does not redispatch after authority is revoked during node requirement resol
   ).rejects.toThrow("recovery revoked");
   expect(dispatch).not.toHaveBeenCalled();
 });
+
+it.each([
+  { inference: undefined, outcome: "redispatches" },
+  { inference: "worker" as const, outcome: "Ask an operator" },
+])(
+  "redispatches a required worker-inference placement once its profile is repaired ($outcome)",
+  async ({ inference, outcome }) => {
+    const environment = {
+      ...environmentBase,
+      providerId: "device",
+      nodeDeviceId: "paired-node",
+      profileSnapshot: { settings: { device: "paired-node", inference: "worker" } },
+    };
+    runtimeConfig.setRuntimeConfigSnapshot({
+      cloudWorkers: {
+        requiredProfile: environment.profileId,
+        profiles: {
+          [environment.profileId]: {
+            provider: "device",
+            settings: { device: " paired-node ", ...(inference ? { inference } : {}) },
+          },
+        },
+      },
+    });
+    const dispatch = vi.fn<Parameters<typeof createWorkerPlacementRedispatch>[0]["dispatch"]>(
+      async () => ACTIVE_PLACEMENT,
+    );
+    const redispatch = createWorkerPlacementRedispatch({
+      placements: reader(environment),
+      dispatch,
+      resolveDevicePlacementRequirement: async () => ({
+        requiredNodeCommands: [],
+        consumesWorkerSlot: false,
+        sandboxExec: true,
+      }),
+    });
+    if (outcome === "redispatches") {
+      await expect(redispatch(placement, dispatchOptions)).resolves.toBe(ACTIVE_PLACEMENT);
+      const settings = dispatch.mock.calls[0]?.[0].inheritedProfile?.profileSnapshot.settings;
+      expect(settings).toMatchObject({ device: expect.stringMatching(/^\s*paired-node\s*$/u) });
+      expect(settings).not.toHaveProperty("inference");
+    } else {
+      await expect(redispatch(placement, dispatchOptions)).rejects.toThrow(outcome);
+      expect(dispatch).not.toHaveBeenCalled();
+    }
+  },
+);
