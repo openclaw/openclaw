@@ -242,8 +242,8 @@ export async function submitEmbeddedAttemptPrompt(input: {
                 options,
                 observation?.previousRequest,
                 fixedTokenPressure,
-                assembledView,
                 observation?.projectedPressure,
+                assembledView,
               );
               assertRequestCurrent();
             };

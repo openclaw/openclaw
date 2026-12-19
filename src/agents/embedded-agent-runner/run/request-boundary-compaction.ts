@@ -149,8 +149,8 @@ export function createRequestBoundaryCompaction(params: {
   options: Parameters<StreamFn>[2],
   requestAnchor?: MeasuredRequestContext,
   fixedTokenPressure?: FixedRequestTokenPressure,
-  assembledView?: ReturnType<typeof captureSessionModelContextView>,
   projectedPressure?: LlmBoundaryTokenPressure,
+  assembledView?: ReturnType<typeof captureSessionModelContextView>,
 ) => Promise<void> {
   let failed = false;
   const engineBoundary =
@@ -163,8 +163,8 @@ export function createRequestBoundaryCompaction(params: {
     options,
     requestAnchor,
     fixedTokenPressure,
-    assembledView,
     projectedPressure,
+    assembledView,
   ) => {
     if (engineBoundary && params.engineRequest?.owner.info.ownsCompaction) {
       return engineBoundary(

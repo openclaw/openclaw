@@ -456,16 +456,16 @@ export function installEmbeddedAttemptStreamGuards(
       }
     },
     onModelRequest: async (
-      ...args: [
-        ...Parameters<typeof cacheObserver.onModelRequest>,
-        fixedTokenPressure?: FixedRequestTokenPressure,
-        extendsRequest?: MeasuredRequestContext,
-      ]
+      model: Parameters<StreamFn>[0],
+      context: Parameters<StreamFn>[1],
+      signal?: AbortSignal,
+      fixedTokenPressure?: FixedRequestTokenPressure,
+      extendsRequest?: MeasuredRequestContext,
     ) => {
       const previous = cacheObserver.getContextUsage();
       const measurePrepWait = modelCallSequence.value < firstModelCallNumber;
       const cacheStartedAt = measurePrepWait ? Date.now() : undefined;
-      const request = await cacheObserver.onModelRequest(args[0], args[1], args[2]);
+      const request = await cacheObserver.onModelRequest(model, context, signal);
       if (cacheStartedAt !== undefined) {
         input.setup.recordPrepWait?.("model-dispatch.prompt-cache", cacheStartedAt);
       }
@@ -476,24 +476,24 @@ export function installEmbeddedAttemptStreamGuards(
           ({ code }) => code === "pruning" || code === "aggregateToolResultTruncation",
         );
       const previousRequest =
-        args[4] ??
+        extendsRequest ??
         (adjacent && prefixKept ? previous : undefined) ??
         (request.requestIndex === 1 && prefixKept && request.systemPromptSeries === "pinned"
-          ? resolvePersistedRequestAnchor(args[1].messages, args[0])
+          ? resolvePersistedRequestAnchor(context.messages, model)
           : undefined);
       const accountingStartedAt = measurePrepWait ? Date.now() : undefined;
       const pressure = await contextGuards.observeRequestPressure({
-        context: args[1],
-        fixedTokenPressure: args[3],
+        context,
+        fixedTokenPressure,
         previousRequest,
       });
       if (accountingStartedAt !== undefined) {
         input.setup.recordPrepWait?.("model-dispatch.context-accounting", accountingStartedAt);
       }
-      if (args[0].api === "openai-completions") {
+      if (model.api === "openai-completions") {
         measuredRequestPressure.set(
-          args[0],
-          args[1],
+          model,
+          context,
           previousRequest && previousRequest.contextTokens > 0
             ? pressure.estimatedPromptTokens
             : undefined,
@@ -502,7 +502,7 @@ export function installEmbeddedAttemptStreamGuards(
       return {
         previousRequest,
         projectedPressure:
-          requestImagePressure(attempt.model) === requestImagePressure(args[0])
+          requestImagePressure(attempt.model) === requestImagePressure(model)
             ? pressure
             : undefined,
       } satisfies RequestContextObservation;
