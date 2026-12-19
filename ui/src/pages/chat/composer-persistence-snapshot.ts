@@ -4,7 +4,11 @@ import {
   resolveStoredUiConversationIdentity,
   hasUiSessionDefaults,
 } from "../../lib/sessions/session-key.ts";
-import { chatAttachmentPayloadSignature, normalizeChatComposerDraft } from "./composer-draft.ts";
+import {
+  chatAttachmentPayloadSignature,
+  normalizeChatComposerDraft,
+  readChatAttachmentSelection,
+} from "./composer-draft.ts";
 import {
   captureChatComposerOwner,
   isChatComposerOwnerCurrent,
@@ -45,6 +49,13 @@ export function captureChatComposerDraftSnapshot(
     replyTarget: state.chatReplyTarget ?? undefined,
   };
   const attachments = state.chatAttachments ?? [];
+  const previousDraft =
+    previous?.durable &&
+    durableScope &&
+    durableComposerScopeIdentity(previous.durable.scope) ===
+      durableComposerScopeIdentity(durableScope)
+      ? previous
+      : undefined;
   const writeId = `${draftRevision}:${Math.random().toString(36).slice(2)}`;
   const durable = durableScope
     ? {
@@ -52,15 +63,7 @@ export function captureChatComposerDraftSnapshot(
         expectedRevision: expectedDraftRevision,
         revision: draftRevision,
         attachmentVersion:
-          restoredAttachmentVersion ??
-          (previous?.durable &&
-          durableComposerScopeIdentity(previous.durable.scope) ===
-            durableComposerScopeIdentity(durableScope) &&
-          chatAttachmentPayloadSignature(previous.attachments) ===
-            chatAttachmentPayloadSignature(attachments)
-            ? previous.durable.attachmentVersion
-            : undefined) ??
-          chatAttachmentPayloadSignature(attachments),
+          restoredAttachmentVersion ?? captureAttachmentSelection(attachments, previousDraft),
         text,
         ...input,
         storedAttachments: captureDurableChatAttachments(attachments),
@@ -85,4 +88,25 @@ export function captureChatComposerDraftSnapshot(
     attachments,
     ...(durable ? { durable } : {}),
   };
+}
+
+function captureAttachmentSelection(
+  attachments: ChatComposerDraftSnapshot["attachments"],
+  previous: ChatComposerDraftSnapshot | undefined,
+): string {
+  const selection = chatAttachmentPayloadSignature(attachments);
+  if (!previous?.durable) {
+    return selection;
+  }
+  if (chatAttachmentPayloadSignature(previous.attachments) === selection) {
+    return previous.durable.attachmentVersion ?? selection;
+  }
+  const hydrated = new Set(previous.attachments.map(({ id, draftId }) => draftId ?? id));
+  const unhydrated =
+    readChatAttachmentSelection(previous.durable.attachmentVersion)?.filter(
+      (id) => !hydrated.has(id),
+    ) ?? [];
+  return unhydrated.length
+    ? `attachments:${JSON.stringify([...new Set([...unhydrated, ...attachments.map(({ id, draftId }) => draftId ?? id)])])}`
+    : selection;
 }

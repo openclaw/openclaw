@@ -191,10 +191,7 @@ export class ChatComposerPersistence {
         continuation = () => {};
       }
     });
-    if (this.#durablePersistence.restoreStatus === "failed") {
-      this.#durablePersistence.resetRestoreScope();
-      this.#synchronizeDurablePersistence();
-    }
+    this.#retryDurableRestore();
     void (async () => {
       try {
         let restoring: Promise<void>;
@@ -425,7 +422,15 @@ export class ChatComposerPersistence {
       this.#latestDraftRevision = snapshot.draftRevision;
     }
     this.#clearTimer();
+    this.#retryDurableRestore();
     this.#persistSnapshot(state, snapshot);
+  }
+
+  #retryDurableRestore() {
+    if (this.#durablePersistence.restoreStatus === "failed") {
+      this.#durablePersistence.resetRestoreScope();
+      this.#synchronizeDurablePersistence();
+    }
   }
 
   persistChangedState() {

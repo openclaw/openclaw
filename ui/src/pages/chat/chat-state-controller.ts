@@ -399,7 +399,13 @@ export function createChatState<TState extends ChatPageHost>(
   ) {
     const availableDraftBytes = (attachments = state.chatAttachments) => {
       const goal = state.chatGoalDraftMode;
-      if (goal?.action !== "edit") {
+      if (
+        goal?.action !== "edit" ||
+        isIncognitoComposerScope(
+          state,
+          resolveStoredUiConversationIdentity(state, state.sessionKey),
+        )
+      ) {
         return undefined;
       }
       return (

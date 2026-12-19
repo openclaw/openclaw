@@ -246,22 +246,97 @@ it.each([false, true])(
   },
 );
 
-it("preserves the unread durable draft when a later edit follows a failed restore", async () => {
-  draftRead().mockResolvedValue({ status: "storage-failed" });
-  vi.mocked(write).mockResolvedValue({ status: "storage-failed" });
+it("preserves the unread durable draft and resumes ordinary autosave when storage recovers", async () => {
+  installOutboxBrowserStorage();
+  vi.mocked(write).mockRestore();
+  write = vi.spyOn(draftStore, "writeDurableComposerDraft");
   const state = createState();
-  const persistence = persistenceFor(state);
+  const persistence = new ChatComposerPersistence(() => state);
+  const scope = persistence.durableScope!;
+  const original = {
+    draftId: "original",
+    blob: new Blob(["saved bytes"], { type: "text/plain" }),
+    mimeType: "text/plain",
+    fileName: "saved.txt",
+  };
+  expect(
+    await write(
+      scope,
+      {
+        revision: 1,
+        text: "Saved draft",
+        attachmentVersion: 'attachments:["original"]',
+        attachments: [original],
+      },
+      { expectedRevision: 0, writeId: "saved" },
+    ),
+  ).toMatchObject({ status: "persisted" });
+  expect(
+    persist(state, state.sessionKey, {
+      draft: "Saved draft",
+      draftRevision: 1,
+      attachmentVersion: 'attachments:["original"]',
+    }),
+  ).toBe(true);
+  const read = draftRead().mockResolvedValue({ status: "storage-failed" });
+  cleanups.push(() => {
+    persistence.stop();
+    releaseChatAttachmentPayloads(state.chatAttachments);
+  });
+  persistence.restore();
+  persistence.start();
   expect(persistence.restorePending).toBe(false);
-  await settleStorage();
+  await persistence.restoring;
   expect(persistence.restorePending).toBe(false);
   expect(state.chatError).toContain("Couldn’t access your saved messages.");
-  expect(write).not.toHaveBeenCalled();
+  vi.mocked(write).mockClear();
   state.chatMessage = "Keep my edit";
   persistence.persistNow();
-  await settleStorage();
+  await persistence.restoring;
   expect(state.chatError).toContain("Couldn’t access your saved messages.");
   expect(write).not.toHaveBeenCalled();
   expect(state.chatMessage).toBe("Keep my edit");
+  state.chatAttachments = [
+    {
+      id: "fresh",
+      mimeType: "text/plain",
+      fileName: "fresh.txt",
+      dataUrl: "data:text/plain;base64," + btoa("fresh bytes"),
+    },
+  ];
+  read.mockRestore();
+  persistence.schedule();
+  persistence.persistNow();
+  await vi.waitFor(async () => {
+    const saved = await draftStore.readDurableComposerDraft(scope);
+    expect(saved).toMatchObject({
+      status: "found",
+      draft: {
+        text: "Keep my edit",
+        attachments: [{ fileName: "saved.txt" }, { fileName: "fresh.txt" }],
+      },
+    });
+    if (saved.status === "found") {
+      expect(
+        await Promise.all(saved.draft.attachments.map((file) => new Blob([file.blob]).text())),
+      ).toEqual(["saved bytes", "fresh bytes"]);
+    }
+  });
+  expect(state.chatError).toBeNull();
+  persistence.stop();
+  const reopened = createState();
+  const restored = new ChatComposerPersistence(() => reopened);
+  cleanups.push(() => {
+    restored.stop();
+    releaseChatAttachmentPayloads(reopened.chatAttachments);
+  });
+  restored.restore();
+  restored.start();
+  await restored.restoring;
+  expect(reopened.chatMessage).toBe("Keep my edit");
+  expect(reopened.chatAttachments?.map(getChatAttachmentDataUrl)).toEqual(
+    ["saved bytes", "fresh bytes"].map((value) => "data:text/plain;base64," + btoa(value)),
+  );
 });
 
 it("retires pending restoration on stop and restores again after restart", async () => {

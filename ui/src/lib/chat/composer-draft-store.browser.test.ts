@@ -179,8 +179,8 @@ it.each(["oversized", "missing payload"])(
   },
 );
 
-it.each(["existing", "entry", "start-entry"])(
-  "recovers attachments across interrupted goal %s writes, but not removal",
+it.each(["ordinary", "existing", "entry", "start-entry"])(
+  "recovers attachments across interrupted %s writes, but not removal",
   async (scenario) => {
     type State = NonNullable<
       ReturnType<ConstructorParameters<typeof composer.ChatComposerPersistence>[0]>
@@ -278,7 +278,7 @@ it.each(["existing", "entry", "start-entry"])(
     onTestFinished(() => {
       IDBObjectStore.prototype.put = put;
     });
-    if (scenario !== "existing") {
+    if (scenario === "entry" || scenario === "start-entry") {
       first.state.chatGoalDraftMode = {
         action: "edit",
         goalId: "goal",
@@ -306,17 +306,21 @@ it.each(["existing", "entry", "start-entry"])(
       .toEqual(["saved.txt"]);
     expect(reloaded.state.chatMessage).toBe("Review this!");
     const mode = reloaded.state.chatGoalDraftMode;
-    if (mode?.action !== "edit") {
-      throw new Error("Expected a restored goal edit");
-    }
-    expect(mode.previousDraft.chatAttachments?.map((file) => file.fileName)).toEqual(
-      scenario === "existing" ? ["saved.txt", "original.txt"] : ["saved.txt"],
-    );
-    expect(mode.previousDraft.chatAttachments?.[0]).toBe(reloaded.state.chatAttachments?.[0]);
-    if (scenario === "existing") {
-      expect(mode.previousDraft.chatAttachments?.[1]?.dataUrl).toBe(
-        "data:text/plain;base64," + btoa("removed original"),
+    if (scenario === "ordinary") {
+      expect(mode ?? null).toBeNull();
+    } else {
+      if (mode?.action !== "edit") {
+        throw new Error("Expected a restored goal edit");
+      }
+      expect(mode.previousDraft.chatAttachments?.map((file) => file.fileName)).toEqual(
+        scenario === "existing" ? ["saved.txt", "original.txt"] : ["saved.txt"],
       );
+      expect(mode.previousDraft.chatAttachments?.[0]).toBe(reloaded.state.chatAttachments?.[0]);
+      if (scenario === "existing") {
+        expect(mode.previousDraft.chatAttachments?.[1]?.dataUrl).toBe(
+          "data:text/plain;base64," + btoa("removed original"),
+        );
+      }
     }
     expect(reloaded.state.chatAttachments?.[0]?.dataUrl).toBe(
       "data:text/plain;base64,c2F2ZWQgYnl0ZXM=",
@@ -340,10 +344,12 @@ it.each(["existing", "entry", "start-entry"])(
     expect(removed.state.chatAttachments).toEqual([]);
     expect(removed.state.chatMessage).toBe("Review this!");
     const restoredMode = removed.state.chatGoalDraftMode;
-    expect(restoredMode?.action).toBe("edit");
+    expect(restoredMode?.action).toBe(scenario === "ordinary" ? undefined : "edit");
     if (restoredMode?.action === "edit") {
       expect(restoredMode.previousDraft.chatAttachments?.map((file) => file.dataUrl)).toEqual(
-        mode.previousDraft.chatAttachments?.map((file) => file.dataUrl),
+        mode?.action === "edit"
+          ? mode.previousDraft.chatAttachments?.map((file) => file.dataUrl)
+          : undefined,
       );
     }
     if (scenario === "existing") {

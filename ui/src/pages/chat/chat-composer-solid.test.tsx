@@ -404,40 +404,46 @@ it("reserves the goal draft budget across reads and leaves a refused paste selec
   owner.dispose();
 });
 
-it("counts shared original files once, includes pasted text, and keeps ordinary admission unchanged", () => {
-  const { owner, state } = mountOwnedComposer();
-  const original: ChatAttachment = {
-    id: "restored-original",
-    draftId: "original",
-    mimeType: "text/plain",
-    sizeBytes: 13 * 1024 * 1024,
-  };
-  state.chatAttachments = [original];
-  state.chatGoalDraftMode = {
-    action: "edit",
-    goalId: "goal",
-    previousDraft: {
-      chatMessage: "Unsent draft",
-      chatAttachments: [{ ...original, id: "snapshot-original" }],
-    },
-  };
-  const controls = owner.attachmentInputProps(state);
-  const pasted: ChatAttachment = {
-    id: "pasted",
-    origin: "paste",
-    mimeType: "text/plain",
-    sizeBytes: 12 * 1024 * 1024,
-  };
-  expect(controls.onAttachmentsChange([original, pasted])).toBe(true);
-  const overflow = { id: "extra", mimeType: "text/plain", sizeBytes: 1 };
-  expect(controls.onAttachmentsChange([original, pasted, overflow])).toBe(false);
-  expect(state.chatAttachments).toEqual([original, pasted]);
-  expect(controls.onAttachmentsChange([pasted])).toBe(true);
-  expect(controls.onAttachmentsChange([pasted, overflow])).toBe(false);
-  owner.setGoalDraftMode(null);
-  expect(controls.onAttachmentsChange([...state.chatAttachments, overflow])).toBe(true);
-  owner.dispose();
-});
+it.each([false, true])(
+  "counts shared originals and applies only the saved-draft budget (Incognito: %s)",
+  (incognito) => {
+    const { owner, state } = mountOwnedComposer();
+    state.selectedChatSessionIncognito = incognito;
+    const original: ChatAttachment = {
+      id: "restored-original",
+      draftId: "original",
+      mimeType: "text/plain",
+      sizeBytes: 13 * 1024 * 1024,
+    };
+    state.chatAttachments = [original];
+    state.chatGoalDraftMode = {
+      action: "edit",
+      goalId: "goal",
+      previousDraft: {
+        chatMessage: "Unsent draft",
+        chatAttachments: [{ ...original, id: "snapshot-original" }],
+      },
+    };
+    const controls = owner.attachmentInputProps(state);
+    const pasted: ChatAttachment = {
+      id: "pasted",
+      origin: "paste",
+      mimeType: "text/plain",
+      sizeBytes: 12 * 1024 * 1024,
+    };
+    expect(controls.onAttachmentsChange([original, pasted])).toBe(true);
+    const overflow = { id: "extra", mimeType: "text/plain", sizeBytes: 1 };
+    expect(controls.onAttachmentsChange([original, pasted, overflow])).toBe(incognito);
+    expect(state.chatAttachments).toEqual(
+      incognito ? [original, pasted, overflow] : [original, pasted],
+    );
+    expect(controls.onAttachmentsChange([pasted])).toBe(true);
+    expect(controls.onAttachmentsChange([pasted, overflow])).toBe(incognito);
+    owner.setGoalDraftMode(null);
+    expect(controls.onAttachmentsChange([...state.chatAttachments, overflow])).toBe(true);
+    owner.dispose();
+  },
+);
 
 it.each(["Cancel goal entry", "Save goal"])(
   "restores goal-edit attachments after reload and %s",
