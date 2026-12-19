@@ -53,6 +53,8 @@ usage accounting. Tool schemas for both providers drop `minLength`,
 `maxLength`, `minItems`, `maxItems`, `minContains`, and `maxContains`, because
 the Volcengine tool-call API rejects them.
 
+A custom `openai-responses` model on an Ark host (`ark.*.volces.com` or `ark.*.bytepluses.com`) replays tool calls and reasoning items with `status: "completed"` when they have none, which Ark requires. Other custom Responses hosts still have replayed `status` stripped.
+
 ## Text-to-speech
 
 Volcengine TTS uses the BytePlus Seed Speech HTTP API
