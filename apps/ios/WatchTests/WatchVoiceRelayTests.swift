@@ -23,6 +23,60 @@ struct WatchVoiceRelayTests {
         #expect(try relay.accept(other) == nil)
     }
 
+    @Test func `relay error frames recover only the approved Gateway guidance`() throws {
+        var relay = try WatchVoiceRelay(response: Self.session())
+        let approved: [(String, WatchVoiceRelay.ErrorReason)] = [
+            (
+                "Realtime provider authentication failed. Check the provider credentials and try again.",
+                .authentication),
+            (
+                "Realtime session configuration was rejected. Check the provider and model settings.",
+                .configuration),
+            (
+                "Realtime provider cannot start this session right now. Try again later.",
+                .rateLimitOrBilling),
+            ("Realtime provider is unavailable. Try again later.", .unavailable),
+        ]
+        for (message, reason) in approved {
+            let connecting = try Self.frame("error", fields: [
+                "code": "realtime_unavailable", "transport": "gateway-relay", "message": message,
+            ])
+            #expect(try relay.accept(connecting) == .error(reason))
+        }
+        _ = try relay.accept(Self.frame("ready"))
+        let active = try Self.frame("error", fields: [
+            "code": "realtime_unavailable", "transport": "gateway-relay",
+            "message": "Realtime provider authentication failed. Check the provider credentials and try again.",
+        ])
+        #expect(try relay.accept(active) == .error(.authentication))
+    }
+
+    @Test func `relay error frames redact opaque, untrusted and unknown guidance`() throws {
+        var relay = try WatchVoiceRelay(response: Self.session())
+        let approved = "Realtime provider is unavailable. Try again later."
+        let rejected: [[String: String]] = [
+            ["code": "realtime_unavailable", "transport": "gateway-relay", "message": "Realtime provider error."],
+            [
+                "code": "realtime_unavailable", "transport": "gateway-relay",
+                "message": "Provider rejected the session at https://api.example.invalid/v1 with key sk-42",
+            ],
+            ["code": "realtime_unavailable", "transport": "gateway-relay"],
+            ["message": approved],
+            ["code": "realtime_unavailable", "message": approved],
+            ["transport": "gateway-relay", "message": approved],
+            ["code": "provider_busy", "transport": "gateway-relay", "message": approved],
+            ["code": "realtime_unavailable", "transport": "webrtc", "message": approved],
+        ]
+        for fields in rejected {
+            let frame = try Self.frame("error", fields: fields)
+            #expect(try relay.accept(frame) == .error(nil))
+        }
+        let foreign = try Self.frame("error", id: "another", fields: [
+            "code": "realtime_unavailable", "transport": "gateway-relay", "message": approved,
+        ])
+        #expect(try relay.accept(foreign) == nil)
+    }
+
     private static func session(_ changes: [String: Any] = [:]) throws -> Data {
         var session: [String: Any] = [
             "sessionId": "relay-1", "voiceSessionId": "relay-1", "transport": "gateway-relay",

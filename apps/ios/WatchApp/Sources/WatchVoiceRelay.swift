@@ -25,8 +25,15 @@ struct WatchVoiceRelay {
         let audio: Audio
     }
 
+    enum ErrorReason: String {
+        case authentication = "Realtime provider authentication failed. Check the provider credentials and try again."
+        case configuration = "Realtime session configuration was rejected. Check the provider and model settings."
+        case rateLimitOrBilling = "Realtime provider cannot start this session right now. Try again later."
+        case unavailable = "Realtime provider is unavailable. Try again later."
+    }
+
     enum Event: Equatable {
-        case ready, audio(Data), audioDone, clear, mark(String), talkEvent, error, close
+        case ready, audio(Data), audioDone, clear, mark(String), talkEvent, error(ErrorReason?), close
         case toolCall, toolCallCancelled(String)
     }
 
@@ -58,7 +65,7 @@ struct WatchVoiceRelay {
             self.ready = true
             return .ready
         case "close": return .close
-        case "error": return .error
+        case "error": return .error(Self.errorReason(in: data))
         default: break
         }
         guard self.ready else { return nil }
@@ -85,5 +92,13 @@ struct WatchVoiceRelay {
             return data["talkEvent"] == nil ? nil : .talkEvent
         default: return nil
         }
+    }
+
+    private static func errorReason(in data: [String: AnyCodable]) -> ErrorReason? {
+        guard data["code"]?.stringValue == "realtime_unavailable",
+              data["transport"]?.stringValue == "gateway-relay",
+              let message = data["message"]?.stringValue
+        else { return nil }
+        return ErrorReason(rawValue: message)
     }
 }

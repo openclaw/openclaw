@@ -141,10 +141,11 @@ struct WatchRealtimeCallView: View {
 
     private func details(availableHeight: CGFloat) -> some View {
         let room = availableHeight - (self.controller.errorText == nil ? 33 : 68)
+        let compactError = self.controller.errorText != nil && room < 34
         let size = max(34, min(self.controller.hasCall ? 87 : 54, room))
         return ScrollView {
             VStack(alignment: .leading, spacing: 5) {
-                if self.directNode.voiceConnection != nil, self.controller.state != .choosingAgent {
+                if !compactError, self.directNode.voiceConnection != nil, self.controller.state != .choosingAgent {
                     Group {
                         if let avatar = self.avatar, self.avatarAgentID != nil {
                             WatchClawAvatar(size: size, imageSource: avatar.imageSource, text: avatar.text)

@@ -487,7 +487,12 @@ final class WatchRealtimeCallController {
                 guard let event = try attempt.relay?.accept(frame) else { return }
                 switch event {
                 case .ready: return self.becomeActiveIfReady(attempt)
-                case let .audio(bytes): return attempt.media.acceptRelayAudio(bytes)
+                case let .audio(bytes):
+                    if attempt.relayFailureNotice != nil {
+                        attempt.relayFailureNotice = nil
+                        self.errorText = nil
+                    }
+                    return attempt.media.acceptRelayAudio(bytes)
                 case .audioDone: return attempt.media.finishRelayOutput()
                 case .clear:
                     attempt.media.clearRelayAudio()
@@ -503,19 +508,24 @@ final class WatchRealtimeCallController {
                     self.isWorking = attempt.talkEvents.isWorking
                     return
                 case .talkEvent: break
-                case .error:
+                case let .error(reason):
+                    let notice = Self.relayFailureNotice(reason)
                     guard self.state == .active else {
-                        throw Self.unavailable(String(localized: "Could not start Gateway audio."))
+                        throw Self.unavailable(
+                            notice ?? String(localized: "Could not start Gateway audio."))
                     }
-                    self.errorText = String(localized: "Voice encountered an error. Try speaking again.")
+                    attempt.relayFailureNotice = notice
+                    self.errorText = notice ?? String(localized: "Voice encountered an error. Try speaking again.")
                     return
                 case .close:
                     throw WatchRealtimeMediaFailure(
                         kind: .sessionEnded,
-                        message: String(localized: "The voice call ended. Start a new call to continue."))
+                        message: attempt.relayFailureNotice ??
+                            String(localized: "The voice call ended. Start a new call to continue."))
                 }
             }
             guard try attempt.talkEvents.accept(frame) else { return }
+            attempt.relayFailureNotice = nil
             self.errorText = attempt.talkEvents.errorText
             self.latestUserTranscript = attempt.talkEvents.latestUserTranscript
             self.latestAssistantTranscript = attempt.talkEvents.latestAssistantTranscript
@@ -657,6 +667,24 @@ final class WatchRealtimeCallController {
         WatchRealtimeMediaFailure(kind: .protocolError, message: message)
     }
 
+    nonisolated static func relayFailureNotice(_ reason: WatchVoiceRelay.ErrorReason?) -> String? {
+        switch reason {
+        case .authentication:
+            String(
+                localized: "Check the provider credentials.")
+        case .configuration:
+            String(
+                localized:
+                "Check provider and model settings.")
+        case .rateLimitOrBilling:
+            String(localized: "Can't start now. Try again later.")
+        case .unavailable:
+            String(localized: "Provider unavailable. Try again later.")
+        case .none:
+            nil
+        }
+    }
+
     private static func isNetworkFailure(_ error: Error) -> Bool {
         if let failure = error as? WatchRealtimeMediaFailure { return failure.kind == .network }
         let error = error as NSError
@@ -724,6 +752,7 @@ extension WatchRealtimeCallController {
         var talkTask: Task<Void, Never>?
         var uploadTask: Task<Void, Never>?
         var relay: WatchVoiceRelay?
+        var relayFailureNotice: String?
         var toolTasks: [String: Task<Void, Never>] = [:]
         var deadlineTask: Task<Void, Never>?
         var meterTask: Task<Void, Never>?

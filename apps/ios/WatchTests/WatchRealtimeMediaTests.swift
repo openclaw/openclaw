@@ -229,6 +229,29 @@ struct WatchRealtimeMediaTests {
         #expect(controller.errorText == nil)
     }
 
+    @Test func `voice relay failures project only the approved localized guidance`() throws {
+        let cases: [(WatchVoiceRelay.ErrorReason?, String?)] = [
+            (
+                .authentication,
+                String(
+                    localized:
+                    "Check the provider credentials.")),
+            (
+                .configuration,
+                String(
+                    localized:
+                    "Check provider and model settings.")),
+            (
+                .rateLimitOrBilling,
+                String(localized: "Can't start now. Try again later.")),
+            (.unavailable, String(localized: "Provider unavailable. Try again later.")),
+            (nil, nil),
+        ]
+        for (reason, notice) in cases {
+            #expect(WatchRealtimeCallController.relayFailureNotice(reason) == notice)
+        }
+    }
+
     @Test func `pre-offer Opus leaves offer creation usable`() async throws {
         let eventCount = Mutex(0)
         let transport = WatchRealtimeTransport { _ in eventCount.withLock { $0 += 1 } }
