@@ -3,7 +3,7 @@ import path from "node:path";
 import { isPathInside } from "@openclaw/fs-safe/path";
 import { runGit } from "../agents/worktrees/git.js";
 import { createGitCommandError, normalizeGitPathForFilesystem } from "../infra/git-exec.js";
-import type { GitCheckoutLocation } from "../infra/git-read-operations.js";
+import type { GitCheckoutComparison, GitCheckoutLocation } from "../infra/git-read-operations.js";
 import { readGitMetadataDirectories } from "../infra/git-root.js";
 import { hasGitWorkerContext } from "../infra/git-worker-context.js";
 import {
@@ -166,13 +166,13 @@ async function probeSessionCheckout(
   if (!selected || (marker && selected !== readGitMetadataDirectories(marker)?.gitDir)) {
     return undefined;
   }
-  return { checkout: { root: marker ? directory : selected, head, objectFormat } };
+  return { checkout: { root: marker ? directory : selected, marker, head, objectFormat } };
 }
 
 let warnedMissingWorktree = false;
 
 export async function readSessionGitCheckout(
-  input: GitCheckoutLocation,
+  input: GitCheckoutComparison,
   discovery = captureGitCheckoutDiscovery(process.env),
 ) {
   const location = resolveCheckoutLocation(input);
@@ -182,7 +182,6 @@ export async function readSessionGitCheckout(
   const { directory, limit } = location;
   const explicit = discovery.hasGitDir ? await probeSessionCheckout(directory) : undefined;
   const bound = explicit?.checkout;
-  const selected = (checkout: typeof bound) => checkout && { ...checkout, workspaceRoot: limit };
   if (
     bound &&
     (!isPathInside(bound.root, directory) || (limit && !isPathInside(limit, bound.root)))
@@ -190,6 +189,12 @@ export async function readSessionGitCheckout(
     return undefined;
   }
   const marker = findGitMarker(directory, discovery, bound?.root ?? limit);
+  const selected = (checkout: typeof bound) =>
+    checkout && {
+      ...checkout,
+      baseCommit:
+        !limit || (checkout.marker ?? checkout.root) === limit ? input.baseCommit : undefined,
+    };
   if (marker) {
     if (bound && marker !== bound.root) {
       return undefined;
@@ -204,6 +209,16 @@ export async function readSessionGitCheckout(
       return undefined;
     }
     return selected((await probeSessionCheckout(nested.root, marker))?.checkout);
+  }
+  if (
+    bound &&
+    input.baseCommit &&
+    limit &&
+    bound.root !== limit &&
+    findGitMarker(directory, discovery, limit) === limit
+  ) {
+    const verified = await probeSessionCheckout(bound.root, limit);
+    return selected(verified?.checkout ?? bound);
   }
   if (explicit?.missingWorktree && !warnedMissingWorktree) {
     warnedMissingWorktree = true;

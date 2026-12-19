@@ -22,19 +22,25 @@ import { initRepo, seedManagedReview } from "./sessions-diff.test-support.js";
 
 afterEach(() => resetPluginRuntimeStateForTest());
 
-it("reads the accepted base immediately after a real same-session reset", async () => {
+it.each([".", "app"])("reads the accepted base after reset in %s", async (directory) => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     setActivePluginRegistry(createEmptyPluginRegistry());
-    const repo = state.workspaceDir;
+    const workspace = state.workspaceDir;
+    const repo = path.join(workspace, directory);
+    const cwd = directory === "." ? repo : path.join(repo, "src");
     const cfg = {
-      agents: { entries: { main: { workspace: repo } } },
+      agents: { entries: { main: { workspace } } },
       session: { maintenance: { mode: "warn" as const } },
     };
     await state.writeConfig(cfg);
     await captureRuntimeConfigAsyncReader()();
     const git = (...args: string[]) =>
       execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
-    initRepo(repo);
+    initRepo(workspace);
+    if (repo !== workspace) {
+      await fs.mkdir(cwd, { recursive: true });
+      git("config", "--local", "core.worktree", repo);
+    }
     await fs.writeFile(path.join(repo, "base.txt"), "base\n");
     git("add", ".");
     git("commit", "-qm", "base");
@@ -52,7 +58,7 @@ it("reads the accepted base immediately after a real same-session reset", async 
     const sessionKey = "agent:main:review-reset";
     const worktree = {
       id,
-      repoRoot: repo,
+      repoRoot: workspace,
       branch: "task",
       githubPullRequest: {
         url: "https://github.com/example/project/pull/7",
@@ -80,7 +86,7 @@ it("reads the accepted base immediately after a real same-session reset", async 
         sessionId,
         updatedAt: 1,
         lifecycleRevision: "before-reset",
-        spawnedCwd: repo,
+        spawnedCwd: cwd,
         execHost: "gateway",
         execNode: "test-node",
         worktree,
@@ -93,9 +99,9 @@ it("reads the accepted base immediately after a real same-session reset", async 
       acceptedBase,
       "review-reset",
     );
-    expect((await loadSessionDiff({ sessionKey })).files.map((file) => file.path)).toEqual([
-      "task.txt",
-    ]);
+    expect
+      .soft((await loadSessionDiff({ sessionKey })).files.map((file) => file.path))
+      .toEqual(["task.txt"]);
     const reset = {
       key: sessionKey,
       agentId: "main",
@@ -111,8 +117,10 @@ it("reads the accepted base immediately after a real same-session reset", async 
     expect(after.entry?.lifecycleRevision).not.toBe("before-reset");
     expect((await readLocalWorkspaceProjection(id))?.lifecycle_revision).toBe("before-reset");
     const diff = await loadSessionDiff({ sessionKey });
-    expect(diff.files.map((file) => file.path)).toEqual(["task.txt"]);
-    expect(diff).toMatchObject({ baseRef: acceptedBase, additions: 1, deletions: 0 });
+    expect.soft(diff.files.map((file) => file.path)).toEqual(["task.txt"]);
+    expect
+      .soft(diff)
+      .toMatchObject({ root: repo, baseRef: acceptedBase, additions: 1, deletions: 0 });
     expect((await readLocalWorkspaceProjection(id))?.lifecycle_revision).toBe("before-reset");
 
     const armed = { ...reset, armSessionDiffBaselineCapture: true };
@@ -134,7 +142,7 @@ it("reads the accepted base immediately after a real same-session reset", async 
         sessionKey,
         storePath,
         cfg,
-        cwd: repo,
+        cwd,
         isNewSession: false,
       });
     await expect(start("stale")).rejects.toBeInstanceOf(SessionWorkStartInvalidatedError);
@@ -142,11 +150,38 @@ it("reads the accepted base immediately after a real same-session reset", async 
       entry.sessionDiffBaselineCapture,
     );
     const captured = await start(worktree.branch);
-    expect(captured.sessionDiffBaseline?.files.map((file) => file.path)).toEqual(["task.txt"]);
+    expect
+      .soft(captured.sessionDiffBaseline)
+      .toMatchObject({ root: repo, files: [{ path: "task.txt" }] });
     await fs.writeFile(path.join(repo, "first.txt"), "first edit\n");
     expect((await loadSessionDiff({ sessionKey })).files.map((file) => file.path)).toEqual([
       "first.txt",
     ]);
+    git("add", "first.txt");
+    git("commit", "-qm", "task commit");
+    const commit = git("rev-parse", "HEAD");
+    for (const summaryOnly of [false, true]) {
+      const input = { sessionKey, summaryOnly };
+      const all = await loadSessionDiff(input);
+      const task = {
+        root: repo,
+        baseRef: acceptedBase,
+        files: [{ path: "first.txt" }],
+        additions: 1,
+        deletions: 0,
+      };
+      expect.soft(all).toMatchObject(task);
+      expect
+        .soft(all.commits?.map((item) => item.subject))
+        .toEqual(summaryOnly ? undefined : ["task commit"]);
+      expect
+        .soft(await loadSessionDiff({ ...input, scope: "commit", commit: acceptedBase }))
+        .toMatchObject({
+          files: [],
+          unavailableReason: "unknown_commit",
+        });
+      expect.soft(await loadSessionDiff({ ...input, scope: "commit", commit })).toMatchObject(task);
+    }
 
     expect(await performGatewaySessionReset({ ...armed, clearSpawnedCwd: true })).toMatchObject({
       ok: true,

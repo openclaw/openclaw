@@ -68,11 +68,7 @@ async function loadCheckoutRevision(
   const branch = checkout.head
     ? (await gitOut(checkout.root, ["branch", "--show-current"]))?.trim()
     : undefined;
-  const baseCommit =
-    !checkout.workspaceRoot || checkout.workspaceRoot === checkout.root
-      ? location.baseCommit
-      : undefined;
-  return { ...checkout, branch: branch || undefined, baseCommit };
+  return { ...checkout, branch: branch || undefined };
 }
 
 type CheckoutRevision = NonNullable<Awaited<ReturnType<typeof loadCheckoutRevision>>>;

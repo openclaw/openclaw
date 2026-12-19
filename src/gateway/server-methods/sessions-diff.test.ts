@@ -1343,10 +1343,12 @@ describe("loadSessionDiff", () => {
       git(inner, "commit", "--allow-empty", "-qm", "independent");
       fs.writeFileSync(path.join(inner, "local.txt"), "local\n");
       mockSession(inner, { worktree, sessionRoot: repoRoot, sandbox: "required" });
-      const independent = await readDiff();
-      expect(independent.root).toBe(inner);
-      expect(independent.baseRef).not.toBe(acceptedBase);
-      expect(filePaths(independent)).toEqual(["local.txt"]);
+      for (const summaryOnly of [false, true]) {
+        const independent = await readDiff({ summaryOnly });
+        expect(independent.root).toBe(inner);
+        expect(independent.baseRef).not.toBe(acceptedBase);
+        expect(filePaths(independent)).toEqual(["local.txt"]);
+      }
       expect(
         await captureSessionDiffBaseline({
           cwd: inner,
@@ -1366,6 +1368,47 @@ describe("loadSessionDiff", () => {
     } finally {
       await closeOpenClawStateDatabaseAsync();
       await drainGlobalSingletonLifecycleState("restart");
+    }
+  });
+
+  it("keeps a nested checkout's managed base only for its own explicit Git directory", async () => {
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+    seedRepo({ "base.txt": "original\n" });
+    repoGit("update-ref", "refs/remotes/origin/main", revision());
+    repoGit("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    write("upstream.txt", "accepted\n");
+    commitFiles("accepted");
+    const baseCommit = revision();
+    repoGit("checkout", "-qb", "task");
+    const linked = tempDir("openclaw-linked-base-");
+    repoGit("worktree", "add", "-qb", "other", linked);
+    const other = git(linked, "rev-parse", "--absolute-git-dir").trim();
+    const root = path.join(repoRoot, "app");
+    const cwd = path.join(root, "src");
+    fs.mkdirSync(cwd, { recursive: true });
+    for (const name of ["base.txt", "upstream.txt"]) {
+      fs.copyFileSync(path.join(repoRoot, name), path.join(root, name));
+    }
+    vi.stubEnv("GIT_WORK_TREE", root);
+    for (const metadata of [other, path.join(repoRoot, ".git")]) {
+      vi.stubEnv("GIT_DIR", metadata);
+      const input = { cwd, workspaceRoot: repoRoot, baseCommit };
+      const files = metadata === other ? [{ path: "upstream.txt" }] : [];
+      expect
+        .soft(await captureSessionDiffBaseline({ ...input, sessionId: "s1" }))
+        .toMatchObject({ root, files });
+      for (const summaryOnly of [false, true]) {
+        expect
+          .soft(
+            await runGitReadOperation({ type: "checkout.diff", input: { ...input, summaryOnly } }),
+          )
+          .toMatchObject({
+            root,
+            files,
+            baseRef: metadata === other ? "main" : baseCommit,
+          });
+      }
     }
   });
 
