@@ -296,64 +296,75 @@ function renderDeferredToolDirectory(groups: ReadonlyMap<string, ReadonlySet<str
   const compare = (left: string, right: string) => left.localeCompare(right);
   const renderLine = (parts: string[], tail?: string) =>
     `${DEFERRED_TOOL_DIRECTORY_PREFIX}${[...parts.toSorted(compare), ...(tail ? [tail] : [])].join(", ")}.`;
-  const coreFirst = (left: string, right: string) =>
-    Number(right === DEFERRED_TOOL_CORE_GROUP_KEY) - Number(left === DEFERRED_TOOL_CORE_GROUP_KEY);
-  const fits = (line: string) =>
-    Buffer.byteLength(line, "utf8") <= MAX_DEFERRED_TOOL_DIRECTORY_BYTES;
-  const full = renderLine([...groups.values()].flatMap((names) => Array.from(names)));
-  if (fits(full)) {
-    return full;
-  }
-  const ordered = [...groups.entries()].toSorted(
-    (left, right) => coreFirst(left[0], right[0]) || compare(left[0], right[0]),
-  );
-  const expanded = new Set<string>();
-  const renderCollapsed = (hidden: number) => {
-    const parts = ordered
-      .slice(0, ordered.length - hidden)
-      .flatMap(([group, names]) =>
-        expanded.has(group)
-          ? Array.from(names)
-          : [
-              `${group === DEFERRED_TOOL_CORE_GROUP_KEY ? DEFERRED_TOOL_CORE_GROUP : group} (${names.size} tools)`,
-            ],
-      );
-    const hiddenTools = ordered
-      .slice(ordered.length - hidden)
-      .reduce((total, [, names]) => total + names.size, 0);
-    return renderLine(
-      parts,
-      hidden > 0 ? `${hidden} more groups (${hiddenTools} tools)` : undefined,
-    );
+  const cost = (parts: Iterable<string>) => {
+    let total = 0;
+    for (const part of parts) {
+      total += Buffer.byteLength(part, "utf8") + 2;
+    }
+    return total;
   };
-  const bySize = ordered.toSorted(
-    (left, right) =>
-      coreFirst(left[0], right[0]) || left[1].size - right[1].size || compare(left[0], right[0]),
+  const budget =
+    MAX_DEFERRED_TOOL_DIRECTORY_BYTES +
+    1 -
+    Buffer.byteLength(DEFERRED_TOOL_DIRECTORY_PREFIX, "utf8");
+  const allNames = [...groups.values()].flatMap((names) => Array.from(names));
+  if (cost(allNames) <= budget) {
+    return renderLine(allNames);
+  }
+  const core = groups.get(DEFERRED_TOOL_CORE_GROUP_KEY);
+  const servers = [...groups]
+    .filter(([group]) => group !== DEFERRED_TOOL_CORE_GROUP_KEY)
+    .toSorted(([left], [right]) => compare(left, right))
+    .map(([group, names]) => ({ group, names, label: `${group} (${names.size} tools)` }));
+  let labelCost = 0;
+  let labelTools = 0;
+  const prefixes = [{ labelCost, labelTools }];
+  for (const server of servers) {
+    labelCost += cost([server.label]);
+    labelTools += server.names.size;
+    prefixes.push({ labelCost, labelTools });
+  }
+  const tail = (shown: number) =>
+    shown < servers.length
+      ? `${servers.length - shown} more groups (${labelTools - (prefixes[shown]?.labelTools ?? 0)} tools)`
+      : undefined;
+  const fit = (coreParts: string[]) => {
+    const coreCost = cost(coreParts);
+    const used = (shown: number) => {
+      const tailText = tail(shown);
+      return coreCost + (prefixes[shown]?.labelCost ?? 0) + (tailText ? cost([tailText]) : 0);
+    };
+    let shown = servers.length;
+    while (shown > 0 && used(shown) > budget) {
+      shown -= 1;
+    }
+    return { coreParts, shown, total: used(shown) };
+  };
+  let layout = fit(core ? [...core] : []);
+  if (core && layout.total > budget) {
+    layout = fit([`${DEFERRED_TOOL_CORE_GROUP} (${core.size} tools)`]);
+  }
+  const shownServers = servers.slice(0, layout.shown);
+  const expanded = new Set<(typeof servers)[number]>();
+  let total = layout.total;
+  for (const server of shownServers.toSorted(
+    (left, right) => left.names.size - right.names.size || compare(left.group, right.group),
+  )) {
+    const growth = cost(server.names) - cost([server.label]);
+    if (total + growth <= budget) {
+      total += growth;
+      expanded.add(server);
+    }
+  }
+  return renderLine(
+    [
+      ...layout.coreParts,
+      ...shownServers.flatMap((server) =>
+        expanded.has(server) ? Array.from(server.names) : [server.label],
+      ),
+    ],
+    tail(layout.shown),
   );
-  for (const [group] of bySize) {
-    expanded.add(group);
-    if (!fits(renderCollapsed(0))) {
-      expanded.delete(group);
-      break;
-    }
-  }
-  if (groups.has(DEFERRED_TOOL_CORE_GROUP_KEY) && !expanded.has(DEFERRED_TOOL_CORE_GROUP_KEY)) {
-    expanded.add(DEFERRED_TOOL_CORE_GROUP_KEY);
-    for (let hidden = 1; hidden < ordered.length; hidden += 1) {
-      const line = renderCollapsed(hidden);
-      if (fits(line)) {
-        return line;
-      }
-    }
-    expanded.delete(DEFERRED_TOOL_CORE_GROUP_KEY);
-  }
-  for (let hidden = 0; hidden < ordered.length; hidden += 1) {
-    const line = renderCollapsed(hidden);
-    if (fits(line)) {
-      return line;
-    }
-  }
-  return renderCollapsed(ordered.length);
 }
 
 export function buildDeveloperInstructions(
@@ -366,7 +377,6 @@ export function buildDeveloperInstructions(
     omitConversationTurnContext?: boolean;
   } = {},
 ): string {
-  const deferredToolNames = new Set<string>();
   const deferredToolGroups = new Map<string, Set<string>>();
   const toolNames = new Map<string, string>();
   let messageTool: Parameters<typeof buildUiPresentationPrompt>[0]["messageTool"];
@@ -384,15 +394,10 @@ export function buildDeveloperInstructions(
     for (const tool of spec.type === "namespace" ? spec.tools : [spec]) {
       const name = tool.name.trim();
       const qualifiedName = spec.type === "namespace" ? `${spec.name}.${name}` : name;
-      if (tool.deferLoading === true && name && !deferredToolNames.has(qualifiedName)) {
-        deferredToolNames.add(qualifiedName);
+      if (tool.deferLoading === true && name) {
         const groupKey = deferredToolGroup(name);
-        let group = deferredToolGroups.get(groupKey);
-        if (!group) {
-          group = new Set<string>();
-          deferredToolGroups.set(groupKey, group);
-        }
-        group.add(qualifiedName);
+        const group = deferredToolGroups.get(groupKey) ?? new Set<string>();
+        deferredToolGroups.set(groupKey, group.add(qualifiedName));
       }
       if (!toolNames.has(name)) {
         toolNames.set(name, qualifiedName);
@@ -426,7 +431,7 @@ export function buildDeveloperInstructions(
     params.delegationCapability !== "report_only" &&
     !isMessageOnlyCodexSourceReply(params);
   const deferredToolDiscoveryGuidance = (
-    options.nativeCodeModeEnabled === true ? deferredToolNames.size > 0 : toolNames.size > 0
+    options.nativeCodeModeEnabled === true ? deferredToolGroups.size > 0 : toolNames.size > 0
   )
     ? options.nativeCodeModeEnabled === true
       ? options.nativeCodeModeOnlyEnabled === true
@@ -438,7 +443,7 @@ export function buildDeveloperInstructions(
     policyInDeveloperCarrier
       ? "You are a personal agent running inside OpenClaw. OpenClaw has dynamic tools for OpenClaw-owned messaging, cron, sessions, media, gateway, and nodes."
       : "OpenClaw has dynamic tools for OpenClaw-owned messaging, cron, sessions, media, gateway, and nodes.",
-    deferredToolNames.size > 0 ? renderDeferredToolDirectory(deferredToolGroups) : undefined,
+    deferredToolGroups.size > 0 ? renderDeferredToolDirectory(deferredToolGroups) : undefined,
     deferredToolDiscoveryGuidance,
     policyInDeveloperCarrier ? listToolPromptGuidance(toolNames.keys()).join("\n\n") : undefined,
     delegationGuidanceAvailable

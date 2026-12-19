@@ -273,6 +273,7 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
                   })),
                 ]).tools,
                 loading: "searchable",
+                directToolNames: ["message"],
               })
             : [namespace([tool("dashboard", {}, true)])];
       const instructions = render(
@@ -294,41 +295,43 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
         for (let server = 0; server < 40; server += 1) {
           expect(line).toMatch(new RegExp(`svc${server}(?: \\(|__)`));
         }
-        expect(line).toContain("openclaw.message");
+        expect(line).toContain("openclaw.core_0,");
+        expect(line).not.toContain("openclaw.message");
         expect(instructions).toContain("`tool_search`");
       }
     },
   );
 
-  it.each([
-    [40, 33],
-    [300, 1],
-  ])(
-    "keeps core tool names when an MCP server is named openclaw (%i x %i)",
-    (servers, perServer) => {
-      const params = { type: "object", properties: {} };
-      const core = Array.from({ length: 52 }, (_, index) => `core_tool_${index}`);
-      const dynamicTools = createCodexDynamicToolSpecs({
-        entries: projectCodexDynamicTools([
-          { name: "message", description: "message", parameters: params },
-          ...core.map((name) => ({ name, description: name, parameters: params })),
-          ...Array.from({ length: servers * perServer }, (_, index) => ({
-            name: `openclaw__op_${index}`,
-            description: "op",
-            parameters: params,
-          })),
-        ]).tools,
-        loading: "searchable",
-      });
-      const instructions = render({}, { nativeCodeModeEnabled: true, dynamicTools });
-      const line =
-        instructions.split("\n").find((entry) => entry.startsWith("Deferred searchable")) ?? "";
-      expect(Buffer.byteLength(line, "utf8")).toBeLessThanOrEqual(4096);
-      expect(line).toContain("openclaw.message");
-      expect(line).toContain("openclaw (");
-      expect(line).not.toContain("\x00");
-    },
-  );
+  it("keeps core names and counts folded servers when an MCP server is named openclaw", () => {
+    const params = { type: "object", properties: {} };
+    const dynamicTools = createCodexDynamicToolSpecs({
+      entries: projectCodexDynamicTools(
+        [
+          "message",
+          "web_search",
+          ...Array.from({ length: 50 }, (_, index) => `core_tool_${index}`),
+          ...Array.from({ length: 200 }, (_, index) => `openclaw__op_${index}`),
+          ...Array.from({ length: 300 }, (_, index) => `s${String(index).padStart(3, "0")}__op`),
+        ].map((name) => ({ name, description: name, parameters: params })),
+      ).tools,
+      loading: "searchable",
+      directToolNames: ["message"],
+    });
+    const instructions = render({}, { nativeCodeModeEnabled: true, dynamicTools });
+    const line =
+      instructions.split("\n").find((entry) => entry.startsWith("Deferred searchable")) ?? "";
+    expect(Buffer.byteLength(line, "utf8")).toBeLessThanOrEqual(4096);
+    expect(line).toContain("openclaw.web_search,");
+    expect(line).toContain("openclaw.core_tool_49,");
+    expect(line).not.toContain("openclaw.message");
+    expect(line).toContain("openclaw (200 tools)");
+    expect(line).not.toContain("\x00");
+    const folded = /, (\d+) more groups \((\d+) tools\)\.$/.exec(line);
+    const shown = line.match(/\bs\d{3}(?= \(|__)/g) ?? [];
+    expect(new Set(shown).size).toBe(shown.length);
+    expect(Number(folded?.[1])).toBe(300 - shown.length);
+    expect(Number(folded?.[2])).toBe(300 - shown.length);
+  });
 });
 
 describe("buildDeveloperInstructions delegation guidance", () => {
