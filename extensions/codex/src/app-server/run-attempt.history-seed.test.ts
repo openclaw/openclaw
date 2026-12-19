@@ -6,12 +6,14 @@ import { openFileBackedSessionManagerForTest } from "openclaw/plugin-sdk/agent-r
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { appendSessionTranscriptMessageByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { expect, it, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import { buildCodexSelectedHistoryItems } from "./context-engine-history-items.js";
 import { isJsonObject, type JsonValue } from "./protocol.js";
 import {
   assistantMessage,
+  bindProductionHarnessHostCapabilitiesForTest,
   setupRunAttemptTestHooks,
   tempDir,
   threadStartResult,
@@ -614,6 +616,69 @@ it.each(["ordinary", "expanded-text", "expanded-image"] as const)(
   },
 );
 
+it("keeps a fitting bootstrap view after real host seed rendering overflows", async () => {
+  const { params, previous } = hostSeedParams();
+  const storePath = path.join(tempDir, "bootstrap-history.sqlite");
+  await attachSqliteSessionTarget(params, storePath, "bootstrap-history");
+  params.contextTokenBudget = 40_000;
+  params.config!.agents!.defaults!.contextHandoff = { maxBytes: 46_000 };
+  const messages: AgentMessage[] = [userMessage("BOOTSTRAP_GOAL", 1)];
+  for (const [id, arguments_, timestamp] of [
+    ["older-call", { ranges: Array.from({ length: 1_200 }, () => [0]) }, 2],
+    ["latest-call", { path: "latest.txt" }, 4],
+  ] as const) {
+    messages.push(
+      {
+        ...previous("", timestamp),
+        content: [{ type: "toolCall", id, name: "read", arguments: arguments_ }],
+        stopReason: "toolUse",
+      },
+      {
+        role: "toolResult",
+        toolCallId: id,
+        toolName: "read",
+        content: [{ type: "text", text: `${id}-result` }],
+        isError: false,
+        timestamp: timestamp + 1,
+      },
+    );
+  }
+  messages.push(userMessage("BOOTSTRAP_LATEST", 6), previous("a".repeat(42_000), 7));
+  for (const message of messages) {
+    await appendSessionTranscriptMessageByIdentity({
+      agentId: "main",
+      sessionId: params.sessionId,
+      sessionKey: params.sessionKey!,
+      storePath,
+      message,
+      now: 1,
+    });
+  }
+  params.runId = "bootstrap-overflow";
+  const close = await bindProductionHarnessHostCapabilitiesForTest(params);
+  try {
+    const seed = await params.hostCapabilities.prepareBoundedSeed!({
+      assertCurrent: () => {},
+      tokenBudget: 13_000,
+    });
+    expect(Buffer.byteLength(JSON.stringify(seed))).toBeLessThanOrEqual(52_000);
+    expect(JSON.stringify(seed)).toContain("older-call");
+    const requests = await runTurn(params, selectedHarness(), "bootstrap-overflow");
+    const delivered = historyText(
+      selectedItems(requests).flatMap((item) =>
+        isJsonObject(item) && Array.isArray(item.content) ? item.content : [],
+      ),
+    );
+    expect(delivered).toContain("BOOTSTRAP_GOAL");
+    expect(delivered).toContain("BOOTSTRAP_LATEST");
+    expect(delivered).toContain("a".repeat(42_000));
+    expect(delivered).toContain("latest-call-result");
+    expect(delivered).not.toContain("older-call");
+  } finally {
+    close();
+  }
+});
+
 it("fails a resume whose missed turns fit in no form instead of dropping them", async () => {
   const { params, transcript, previous } = hostSeedParams();
   const harness = selectedHarness();
@@ -704,27 +769,39 @@ it("delivers missed turns as text when their restored media cannot fit", async (
   expect(delivered).toContain("SCREENSHOT_ANSWER");
 });
 
-it("seeds the host history when restored media outgrows the switch allowance", async () => {
-  const { params, prepareBoundedSeed, transcript, previous } = hostSeedParams();
-  params.contextTokenBudget = 300_000;
-  params.hostCapabilities = {
-    ...params.hostCapabilities,
-    prepareContextMedia: async ({ message }) => ({
-      images: JSON.stringify(message).includes("LATEST_REQUEST")
-        ? [{ type: "image" as const, mimeType: "image/png", data: "A".repeat(150_000) }]
-        : [],
-    }),
-  };
-  await transcript.appendMessageAsync(userMessage("ORIGINAL_GOAL", 1));
-  await transcript.appendMessageAsync(previous("first answer", 2));
-  await transcript.appendMessageAsync(userMessage("界".repeat(30_000), 3));
-  await transcript.appendMessageAsync(previous("second answer", 4));
-  await transcript.appendMessageAsync(userMessage("LATEST_REQUEST", 5));
-  await transcript.appendMessageAsync(previous("LATEST_REPLY", 6));
-  const requests = await runTurn(params, selectedHarness(), "switch-with-media");
-  expect(prepareBoundedSeed).toHaveBeenCalledOnce();
-  expect(JSON.stringify(selectedItems(requests))).toContain("BOUNDED_SELECTED_HISTORY");
-});
+it.each([false, true])(
+  "seeds bounded host history without hiding attachment failures (failed media: %s)",
+  async (failedMedia) => {
+    const { params, prepareBoundedSeed, transcript, previous } = hostSeedParams();
+    params.contextTokenBudget = 300_000;
+    params.hostCapabilities = {
+      ...params.hostCapabilities,
+      prepareContextMedia: async ({ message }) => {
+        if (failedMedia && JSON.stringify(message).includes("BOUNDED_SELECTED_HISTORY")) {
+          throw new Error("fixture attachment unavailable");
+        }
+        return {
+          images: JSON.stringify(message).includes("LATEST_REQUEST")
+            ? [{ type: "image" as const, mimeType: "image/png", data: "A".repeat(150_000) }]
+            : [],
+        };
+      },
+    };
+    await transcript.appendMessageAsync(userMessage("ORIGINAL_GOAL", 1));
+    await transcript.appendMessageAsync(previous("first answer", 2));
+    await transcript.appendMessageAsync(userMessage("界".repeat(30_000), 3));
+    await transcript.appendMessageAsync(previous("second answer", 4));
+    await transcript.appendMessageAsync(userMessage("LATEST_REQUEST", 5));
+    await transcript.appendMessageAsync(previous("LATEST_REPLY", 6));
+    const run = runTurn(params, selectedHarness(), "switch-with-media");
+    if (failedMedia) {
+      await expect(run).rejects.toThrow("Saved attachment preparation failed");
+    } else {
+      expect(JSON.stringify(selectedItems(await run))).toContain("BOUNDED_SELECTED_HISTORY");
+    }
+    expect(prepareBoundedSeed).toHaveBeenCalledOnce();
+  },
+);
 
 it("resumes acknowledged history after a cold restart without reinjecting user items", async () => {
   const { params } = seedParams();

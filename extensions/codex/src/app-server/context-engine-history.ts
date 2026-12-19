@@ -186,38 +186,11 @@ export async function prepareCodexContextEngineHistory(params: {
       throw error;
     }
   };
-  const historyBootstrapItems = !configured
-    ? undefined
-    : prepareSeed
-      ? async (assertSeedCurrent: () => void) => {
-          params.recordSwitch?.(undefined);
-          const switched = await buildSwitchSeed(selectSwitchSeed(messages));
-          const items =
-            switched ??
-            (await buildSeed(
-              projectCodexModelHistory(
-                await prepareSeed({
-                  assertCurrent: assertSeedCurrent,
-                  signal: params.runtimeParams.abortSignal,
-                  tokenBudget: params.historyTokenBudget,
-                }),
-                projectionParams.currentUserMessage,
-              ).filter(includeMessage),
-            ));
-          assertSeedCurrent();
-          return items;
-        }
-      : await buildSeed(messages);
-  // A reused thread under the host seed gets the rows it missed: whole or as a switch view, with
-  // attachments when they fit and as text otherwise. Rows that fit in no form fail the turn
-  // before its coverage advances.
-  params.recordSwitch?.(undefined);
-  const missed =
-    configured && prepareSeed && !params.hasContinuation
-      ? params.missedHistory?.(messages)
-      : undefined;
-  const buildMissedSeed = async (seedMessages: AgentMessage[]) => {
-    const normal = selectSwitchSeed(seedMessages);
+  const buildHistorySeed = async (
+    seedMessages: AgentMessage[],
+    normal: ReturnType<typeof selectSwitchSeed>,
+    textFallback: boolean,
+  ) => {
     let required: ReturnType<typeof selectSwitchSeed>;
     let replayTooLarge = false;
     for (let attachments = true; ; attachments = false) {
@@ -236,14 +209,46 @@ export async function prepareCodexContextEngineHistory(params: {
             return recovered;
           }
         }
-        if (!attachments || !(error instanceof CodexContextAttachmentError)) {
+        if (!textFallback || !attachments || !(error instanceof CodexContextAttachmentError)) {
           throw error;
         }
       }
     }
   };
+  const historyBootstrapItems = !configured
+    ? undefined
+    : prepareSeed
+      ? async (assertSeedCurrent: () => void) => {
+          params.recordSwitch?.(undefined);
+          const switched = await buildSwitchSeed(selectSwitchSeed(messages));
+          const items =
+            switched ??
+            (await buildHistorySeed(
+              projectCodexModelHistory(
+                await prepareSeed({
+                  assertCurrent: assertSeedCurrent,
+                  signal: params.runtimeParams.abortSignal,
+                  tokenBudget: params.historyTokenBudget,
+                }),
+                projectionParams.currentUserMessage,
+              ).filter(includeMessage),
+              undefined,
+              false,
+            ));
+          assertSeedCurrent();
+          return items;
+        }
+      : await buildSeed(messages);
+  // A reused thread under the host seed gets the rows it missed: whole or as a switch view, with
+  // attachments when they fit and as text otherwise. Rows that fit in no form fail the turn
+  // before its coverage advances.
+  params.recordSwitch?.(undefined);
+  const missed =
+    configured && prepareSeed && !params.hasContinuation
+      ? params.missedHistory?.(messages)
+      : undefined;
   const historyDeltaItems = missed?.length
-    ? await buildMissedSeed(missed)
+    ? await buildHistorySeed(missed, selectSwitchSeed(missed), true)
     : configured && selection?.prefixLength !== undefined && !projectionDecision.project
       ? await buildSeed(messages.slice(selection.prefixLength))
       : undefined;

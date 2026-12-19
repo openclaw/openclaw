@@ -11,6 +11,7 @@ import {
   projectSessionContextMessage,
 } from "../../../packages/agent-core/src/harness/session/session.js";
 import { selectResetKeptEntries } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
+import type { AgentMessage } from "../../../packages/agent-core/src/types.js";
 import {
   formatContextJsonBlock,
   MAX_CONTEXT_JSON_STRING_CHARS,
@@ -166,25 +167,12 @@ function renderHistoryMessage(entry: CliSessionReseedMessage, fallback = ""): st
   return `${timestamp ? `[${timestamp}] ` : ""}${role}: ${text}`;
 }
 
-export async function prepareCliSessionHistoryInput(
-  params: CliForkImageInput & {
-    messages: CliSessionReseedMessage[];
-    prompt: string;
-    maxHistoryChars?: number;
-    abortSignal?: AbortSignal;
-  },
-) {
+function renderCliSessionHistory(messages: CliSessionReseedMessage[]) {
   const images: { kind: "image"; url: string; start: number }[] = [];
-  const maxHistoryChars = params.maxHistoryChars ?? MAX_CLI_SESSION_RESEED_HISTORY_CHARS;
-  const historyBudget = maxHistoryChars - CLI_SESSION_RESEED_CURRENCY_GUIDANCE.length - "\n".length;
-  if (historyBudget <= 0) {
-    return undefined;
-  }
-
-  const firstEntry = params.messages[0];
+  const firstEntry = messages[0];
   const firstIsCompaction = firstEntry?.role === "compactionSummary";
   const summaryRendered = firstIsCompaction ? renderHistoryMessage(firstEntry) : undefined;
-  const tailMessages = firstIsCompaction ? params.messages.slice(1) : params.messages;
+  const tailMessages = firstIsCompaction ? messages.slice(1) : messages;
 
   let tailRaw = "";
   const noticeSpans: Array<[start: number, end: number]> = [];
@@ -203,6 +191,27 @@ export async function prepareCliSessionHistoryInput(
       }
     }
   }
+  const prefix = summaryRendered && tailRaw ? summaryRendered + "\n\n" : (summaryRendered ?? "");
+  return { images, summaryRendered, tailRaw, noticeSpans, prefix };
+}
+
+export async function prepareCliSessionHistoryInput(
+  params: CliForkImageInput & {
+    messages: CliSessionReseedMessage[];
+    prompt: string;
+    maxHistoryChars?: number;
+    abortSignal?: AbortSignal;
+  },
+) {
+  const maxHistoryChars = params.maxHistoryChars ?? MAX_CLI_SESSION_RESEED_HISTORY_CHARS;
+  const historyBudget = maxHistoryChars - CLI_SESSION_RESEED_CURRENCY_GUIDANCE.length - "\n".length;
+  if (historyBudget <= 0) {
+    return undefined;
+  }
+
+  const { images, summaryRendered, tailRaw, noticeSpans, prefix } = renderCliSessionHistory(
+    params.messages,
+  );
   let kept = tailRaw;
   const keepTail = (budget: number) => {
     const cut = tailRaw.length - budget;
@@ -237,7 +246,6 @@ export async function prepareCliSessionHistoryInput(
     return [truncationMarker, summaryTruncated, tailTruncated].filter(Boolean).join("\n");
   };
 
-  const prefix = summaryRendered && tailRaw ? summaryRendered + "\n\n" : (summaryRendered ?? "");
   const tailBudget = historyBudget - prefix.length;
   let renderedHistory = prefix + tailRaw;
   if (
@@ -979,9 +987,9 @@ export async function loadCliSessionPromptContext(
   );
   const history = [...projectTranscriptForModel(transcriptHistory, currentTurn)];
   const admittedKey = params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.idempotencyKey;
-  const switched =
+  const switchParams =
     params.switchRoute && params.sessionKey
-      ? selectNativeSwitchHistory({
+      ? {
           messages: [...(hasSummary ? [summary] : []), ...history].filter(
             (message) => !admittedKey || Reflect.get(message, "idempotencyKey") !== admittedKey,
           ),
@@ -991,37 +999,55 @@ export async function loadCliSessionPromptContext(
           searchTool: params.tools?.some((tool) => tool.name === "sessions_search") === true,
           contextTokens: params.contextTokens,
           config: params.config,
-        })
+        }
       : undefined;
-  const selected =
-    switched?.messages.filter(
-      (message) =>
-        message.role === "compactionSummary" ||
-        message.role === "user" ||
-        message.role === "assistant" ||
-        message.role === "toolResult",
-    ) ?? (hasSummary ? [summary, ...history] : history);
-  const reseedMessages = selected.map((message): CliSessionReseedMessage => {
-    const timestamp = timestampMsToIsoString(message.timestamp);
-    return message.role === "compactionSummary"
-      ? { role: message.role, summary: message.summary.trim(), timestamp }
-      : {
-          role: message.role,
-          content: message.content,
-          images:
-            params.recoverForkImages &&
-            message.role === "user" &&
-            !isExcludedFromModelReplay(message) &&
-            normalizeInputProvenance("provenance" in message ? message.provenance : undefined)
-              ?.kind !== "internal_system"
-              ? savedCliForkImages(message)
-              : undefined,
-          timestamp,
-          toolName: message.role === "toolResult" ? message.toolName : undefined,
-          isError: message.role === "toolResult" ? message.isError : undefined,
-          synthetic: isSchedulerNoticeContextMessage(message) ? true : undefined,
-        };
-  });
+  let switched = switchParams ? selectNativeSwitchHistory(switchParams) : undefined;
+  const projectSeed = (selected: AgentMessage[]) =>
+    selected
+      .filter(
+        (message) =>
+          message.role === "compactionSummary" ||
+          message.role === "user" ||
+          message.role === "assistant" ||
+          message.role === "toolResult",
+      )
+      .map((message): CliSessionReseedMessage => {
+        const timestamp = timestampMsToIsoString(message.timestamp);
+        return message.role === "compactionSummary"
+          ? { role: message.role, summary: message.summary.trim(), timestamp }
+          : {
+              role: message.role,
+              content: message.content,
+              images:
+                params.recoverForkImages &&
+                message.role === "user" &&
+                !isExcludedFromModelReplay(message) &&
+                normalizeInputProvenance("provenance" in message ? message.provenance : undefined)
+                  ?.kind !== "internal_system"
+                  ? savedCliForkImages(message)
+                  : undefined,
+              timestamp,
+              toolName: message.role === "toolResult" ? message.toolName : undefined,
+              isError: message.role === "toolResult" ? message.isError : undefined,
+              synthetic: isSchedulerNoticeContextMessage(message) ? true : undefined,
+            };
+      });
+  let reseedMessages = projectSeed(
+    switched?.messages ?? (hasSummary ? [summary, ...history] : history),
+  );
+  if (switchParams && !switched) {
+    const maxBytes =
+      resolveAutoCliSessionReseedHistoryChars(params.contextTokens ?? 0) -
+      CLI_SESSION_RESEED_CURRENCY_GUIDANCE.length -
+      "\n".length;
+    const rendered = renderCliSessionHistory(reseedMessages);
+    if (rendered.prefix.length + rendered.tailRaw.length > maxBytes) {
+      switched = selectNativeSwitchHistory({ ...switchParams, maxBytes, replayTooLarge: true });
+      if (switched) {
+        reseedMessages = projectSeed(switched.messages);
+      }
+    }
+  }
   return {
     reseedMessages,
     durableContext,
