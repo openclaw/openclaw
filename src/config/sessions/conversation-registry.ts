@@ -162,7 +162,7 @@ export async function captureConversationBindingFacts(
   if (memory) {
     let active = true;
     return {
-      currentSessionKey(conversationRef: string): string | null {
+      currentSessionKey(conversationRef: string, primarySessionId?: string): string | null {
         if (!active) {
           throw new Error("Conversation binding reader was released");
         }
@@ -182,7 +182,11 @@ export async function captureConversationBindingFacts(
                   path: memory.path,
                 })
               )?.readConversations(input, memory.authority);
-        return rows?.[0]?.sessionKey ?? null;
+        const row = rows?.[0];
+        return primarySessionId !== undefined &&
+          (row?.role !== "primary" || row.sessionId !== primarySessionId)
+          ? null
+          : (row?.sessionKey ?? null);
       },
       release() {
         active = false;
@@ -206,9 +210,9 @@ export async function captureConversationBindingFacts(
       });
       facts.acknowledge(snapshot);
       return {
-        currentSessionKey(conversationRef: string) {
+        currentSessionKey(conversationRef: string, primarySessionId?: string) {
           assertCurrent();
-          return facts.currentSessionKey(conversationRef);
+          return facts.currentSessionKey(conversationRef, primarySessionId);
         },
         release,
       };

@@ -29,6 +29,7 @@ export type TelegramOutboundPromptContextMessage = {
   text?: string;
   caption?: string;
   message_thread_id?: number;
+  is_topic_message?: boolean;
   direct_messages_topic?: { topic_id?: number };
 };
 
@@ -56,12 +57,21 @@ export async function recordOutboundMessageForPromptContext(params: {
   ownerAgentId?: string;
 }): Promise<boolean> {
   try {
-    const providerObservedThread = resolveTelegramProviderObservedThreadSpec({
-      message: params.message,
-      successfulSendThread: params.successfulSendThread,
-    });
-    const messageThreadId = providerObservedThread?.id ?? params.messageThreadId;
     const chat = params.message.chat ?? {};
+    const flatDm =
+      chat.type === "private" &&
+      chat.id != null &&
+      String(chat.id) === String(params.chatId) &&
+      params.message.message_id === params.messageId &&
+      params.successfulSendThread?.id == null &&
+      params.messageThreadId == null &&
+      params.message.message_thread_id == null &&
+      params.message.direct_messages_topic == null &&
+      params.message.is_topic_message !== true;
+    const providerObservedThread: TelegramThreadSpec | undefined = flatDm
+      ? { scope: "none" }
+      : resolveTelegramProviderObservedThreadSpec(params);
+    const messageThreadId = providerObservedThread?.id ?? params.messageThreadId;
     const text = params.message.text ?? params.message.caption ?? params.text;
     const rawSender = params.message.from;
     const stableSender = params.message.sender_chat ? undefined : rawSender;

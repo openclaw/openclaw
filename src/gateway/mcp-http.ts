@@ -24,8 +24,15 @@ import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
 } from "../agents/tools/gateway-caller-context.js";
+import { getLoadedChannelPlugin } from "../channels/plugins/registry.js";
 import { getRuntimeConfig } from "../config/io.js";
+import {
+  captureConversationBindingFacts,
+  resolveCurrentSessionPrimaryConversation,
+} from "../config/sessions/conversation-registry.js";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { readResolvedSessionEntryInWorker } from "../config/sessions/session-accessor.entry.js";
+import { captureSessionEntryCurrentCheckAsyncInternal } from "../config/sessions/session-entry-current-check.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isRequestBodyLimitError, readRequestBodyWithLimit } from "../infra/http-body.js";
 import { writeJsonWithoutCharset } from "../infra/http-json.js";
@@ -39,6 +46,7 @@ import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayContextResolver,
 } from "../plugins/runtime/gateway-request-scope.js";
+import { normalizeAccountId, parseAgentSessionKey } from "../routing/session-key.js";
 import {
   AGENT_HARNESS_SESSION_KEY_RESERVED_MESSAGE,
   isAgentHarnessSessionKey,
@@ -46,6 +54,7 @@ import {
 } from "../sessions/agent-harness-session-key.js";
 import { runWithTrackedCancellation } from "../shared/async-work-resources.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
+import { sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
 import { revokeMcpLoopbackClientGrantsForRuntime } from "./mcp-grant-store.js";
 import {
   resolveInMcpGrantRequestScope,
@@ -211,6 +220,8 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
     void work.track(async () => {
       let parsed: unknown;
       let stopKeepalive: (() => void) | undefined;
+      let releaseBinding: (() => void) | undefined;
+      let releaseSession: (() => void) | undefined;
       let cliCaptureHandles: Array<ReturnType<typeof markMcpLoopbackToolCallStarted>> = [];
       try {
         const body = await readRequestBodyWithLimit(req, {
@@ -235,41 +246,45 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
         }
         const messages = workspaceRequest.messages;
         auth.boundClientGrant = workspaceRequest.grant;
+        const { boundClientGrant, isAttachCurrent } = auth;
+        const attachCurrent = isAttachCurrent?.();
+        const attachedCalls = attachCurrent ? new Set<JsonRpcRequest>() : undefined;
         cliCaptureHandles = messages.map((message) => {
+          if (!isJsonRpcRequest(message) || message.method !== "tools/call") {
+            return undefined;
+          }
+          const { name, arguments: args } = message.params ?? {};
+          const toolName = typeof name === "string" ? name : "";
+          const toolArgs = isRecord(args) ? args : {};
+          if (
+            attachedCalls &&
+            name === "message" &&
+            (toolArgs.channel == null ||
+              normalizeConcreteToolName(toolArgs.channel) === "telegram") &&
+            (toolArgs.action === "react" || toolArgs.action === "emoji-list")
+          ) {
+            attachedCalls.add(message);
+          }
           if (
             !cliRequestCaptureHandle ||
-            !isJsonRpcRequest(message) ||
-            message.method !== "tools/call"
+            (boundClientGrant?.context.toolSurfacePresentation &&
+              TOOL_SEARCH_CONTROL_TOOL_NAMES.has(toolName))
           ) {
             return undefined;
           }
-          const admittedToolName =
-            isRecord(message.params) && typeof message.params.name === "string"
-              ? message.params.name
-              : "";
-          if (
-            auth.boundClientGrant?.context.toolSurfacePresentation &&
-            TOOL_SEARCH_CONTROL_TOOL_NAMES.has(admittedToolName)
-          ) {
-            return undefined;
-          }
-          const toolArgs =
-            isRecord(message.params) && isRecord(message.params.arguments)
-              ? message.params.arguments
-              : {};
           return markMcpLoopbackToolCallStarted({
             requestCaptureHandle: cliRequestCaptureHandle,
-            toolName: admittedToolName,
+            toolName,
             args: toolArgs,
           });
         });
         markMcpLoopbackRequestClassified(cliRequestCaptureHandle);
-        const { boundClientGrant } = auth;
-        const grantRow = boundClientGrant?.row;
-        if (boundClientGrant && !boundClientGrant.isCurrent()) {
-          writeJsonWithoutCharset(res, 401, { error: "unauthorized" });
-          return;
+        const unauthorized = () => writeJsonWithoutCharset(res, 401, { error: "unauthorized" });
+        if (attachCurrent === false || boundClientGrant?.isCurrent() === false) {
+          return unauthorized();
         }
+        const grantCurrent = () => boundClientGrant?.isCurrent() ?? isAttachCurrent?.() ?? true;
+        const grantRow = boundClientGrant?.row;
         const cfg = getRuntimeConfig();
         const requestContext = resolveMcpRequestContext(req, cfg, auth);
         await withPreparedSessionCapabilityRead(
@@ -284,15 +299,40 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
           const authorizeToolCall = () =>
             !work.isClosing &&
             getActiveMcpLoopbackRuntime()?.ownerToken === ownerToken &&
-            (boundClientGrant?.isCurrent() ?? true) &&
+            grantCurrent() &&
             lineage.isCurrent();
-          const harnessEntry = isAgentHarnessSessionKey(requestContext.sessionKey)
-            ? await readResolvedSessionEntryInWorker({ cfg, sessionKey: requestContext.sessionKey })
+          const { sessionKey } = requestContext;
+          const harness = isAgentHarnessSessionKey(sessionKey);
+          const owner = attachedCalls?.size
+            ? (requestContext.agentId ?? parseAgentSessionKey(sessionKey)?.agentId)
             : undefined;
+          const store = owner && {
+            agentId: owner,
+            storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId: owner }),
+          };
+          const preparationFailed = (error: unknown) => {
+            requestAbort.signal.throwIfAborted();
+            if (grantCurrent() && !authorizeToolCall()) {
+              throw error;
+            }
+            return null;
+          };
+          const selected = store
+            ? await captureSessionEntryCurrentCheckAsyncInternal({
+                ...store,
+                sessionKey,
+                fields: ["delivery"],
+                errorMessage: "MCP tool grant is no longer current",
+              }).catch(preparationFailed)
+            : undefined;
+          releaseSession = selected?.release;
+          const session =
+            harness && !selected
+              ? await readResolvedSessionEntryInWorker({ cfg, sessionKey })
+              : selected?.entry;
           if (
-            isAgentHarnessSessionKey(requestContext.sessionKey) &&
-            (!harnessEntry ||
-              isAgentHarnessSessionStoreEntryProtected(requestContext.sessionKey, harnessEntry))
+            harness &&
+            (!session || isAgentHarnessSessionStoreEntryProtected(sessionKey, session))
           ) {
             const errors = collectJsonRpcResponses(messages, (message) =>
               jsonRpcError(
@@ -310,6 +350,104 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             res.writeHead(200, { "Content-Type": "application/json" });
             res.end(payload);
             return;
+          }
+          async function prepareAttachedMessage() {
+            const origin = sessionDeliveryOrigin(session);
+            if (!store || !selected?.entry || origin?.provider !== "telegram" || !origin.from) {
+              return undefined;
+            }
+            const { sessionId } = selected.entry;
+            const row = await resolveCurrentSessionPrimaryConversation({
+              ...store,
+              sessionKey,
+              sessionId,
+            });
+            const scope = getPluginRuntimeGatewayRequestScope();
+            if (
+              !isAttachCurrent?.() ||
+              !scope ||
+              row?.channel !== "telegram" ||
+              !row.routeContextObserved
+            ) {
+              return undefined;
+            }
+            const messaging = getLoadedChannelPlugin("telegram")?.messaging;
+            const currentThreadTs = origin.threadId?.toString();
+            const { parentConversationId: chat, conversationId: currentChannelId } =
+              messaging?.resolveInboundConversation?.({
+                conversationId: "telegram:" + (row.routeContext?.peerId ?? ""),
+                threadId: currentThreadTs,
+                isGroup: origin.chatType === "group",
+              }) ?? {};
+            const route = (id: string) =>
+              messaging?.resolveDeliveryTarget?.({ conversationId: "telegram:" + id });
+            const matchesTarget = (id: string) => {
+              const target = route(id)?.to;
+              return target != null && (target === chat || target === currentChannelId);
+            };
+            const requesterAccountId = normalizeAccountId(origin.accountId);
+            if (
+              normalizeAccountId(row.accountId) === requesterAccountId &&
+              row.threadId === currentThreadTs &&
+              chat &&
+              /^-?[0-9]+$/.test(chat) &&
+              currentChannelId &&
+              route(currentChannelId)?.threadId === currentThreadTs &&
+              matchesTarget(origin.from) &&
+              matchesTarget(row.target) &&
+              (origin.to == null || matchesTarget(origin.to))
+            ) {
+              const binding = await captureConversationBindingFacts(store, [row.conversationRef]);
+              releaseBinding = () => binding.release();
+              if (!isAttachCurrent()) {
+                return undefined;
+              }
+              const assertCurrent = (args?: Record<string, unknown>) => {
+                if (
+                  !authorizeToolCall() ||
+                  binding.currentSessionKey(row.conversationRef, sessionId) !== sessionKey
+                ) {
+                  throw new Error("MCP tool grant is no longer current");
+                }
+                requestAbort.signal.throwIfAborted();
+                selected.source();
+                if (!args) {
+                  return;
+                }
+                const targets = ["target", "to", "channelId", "channel_id", "chatId", "chat_id"];
+                const threads = ["threadId", "thread_id", "messageThreadId", "message_thread_id"];
+                const selector = (value: unknown) => {
+                  if (typeof value !== "string" && typeof value !== "number") {
+                    throw new Error("Expected a Telegram selector to be a string or number");
+                  }
+                  return String(value).trim();
+                };
+                if (
+                  targets.some((k) => args[k] != null && !matchesTarget(selector(args[k]))) ||
+                  threads.some((k) => args[k] != null && selector(args[k]) !== currentThreadTs) ||
+                  (args.account_id != null &&
+                    normalizeAccountId(selector(args.account_id)) !== requesterAccountId)
+                ) {
+                  throw new Error(
+                    "Message selector does not match the attached Telegram conversation",
+                  );
+                }
+              };
+              const toolContext = {
+                currentChannelProvider: origin.provider,
+                currentChannelId,
+                currentThreadTs,
+                sameChannelThreadRequired: true,
+              };
+              const attachedMessage = { requesterAccountId, toolContext, assertCurrent };
+              const attachedMessageCaller = { agentId: store.agentId, sessionKey, attachedMessage };
+              return { ...scope, attachedMessageCaller };
+            }
+            return undefined;
+          }
+          const attachScope = selected && (await prepareAttachedMessage().catch(preparationFailed));
+          if (store && !grantCurrent()) {
+            return unauthorized();
           }
           const yieldContext = resolveMcpLoopbackYieldContext(cliRequestCaptureHandle);
           const createCallerIdentity = (
@@ -417,17 +555,15 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             }
           } catch (error) {
             requestAbort.signal.throwIfAborted();
-            if (boundClientGrant && !boundClientGrant.isCurrent()) {
-              writeJsonWithoutCharset(res, 401, { error: "unauthorized" });
-              return;
+            if (!grantCurrent()) {
+              return unauthorized();
             }
             throw error;
           }
 
           requestAbort.signal.throwIfAborted();
-          if (boundClientGrant && !boundClientGrant.isCurrent()) {
-            writeJsonWithoutCharset(res, 401, { error: "unauthorized" });
-            return;
+          if (!grantCurrent()) {
+            return unauthorized();
           }
           if (grantRow && scopedTools.reusable) {
             grantTools.set(grantRow, { cfg: toolCfg, registry, mixedInput, tools: scopedTools });
@@ -537,16 +673,19 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
               );
               continue;
             }
+            const unavailable = attachScope === null && attachedCalls?.has(message);
             if (
               message.method === "tools/call" &&
-              requestContext.nativeCronCreatorToolAllowlist === null
+              (unavailable || requestContext.nativeCronCreatorToolAllowlist === null)
             ) {
               if (shouldSendJsonRpcResponse(message)) {
                 responses.push(
                   jsonRpcError(
                     readJsonRpcRequestId(message),
                     -32000,
-                    "Native tool authority is not initialized. Retry after native startup, or start a fresh session; no tool action was taken.",
+                    unavailable
+                      ? "The attached Telegram conversation is unavailable. No action was taken."
+                      : "Native tool authority is not initialized. Retry after native startup, or start a fresh session; no tool action was taken.",
                   ),
                 );
               }
@@ -616,7 +755,9 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                   }
                 };
               }
-              const runRequestScope = boundClientGrant?.requestScope;
+              const runRequestScope =
+                boundClientGrant?.requestScope ??
+                (attachedCalls?.has(message) ? attachScope : undefined);
               const handleAsCaller = () =>
                 withGatewayToolCallerIdentity(callerIdentity, () =>
                   runWithTrackedCancellation(
@@ -709,6 +850,8 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
           }
         }
       } finally {
+        releaseBinding?.();
+        releaseSession?.();
         stopKeepalive?.();
         requestAbort.cleanup();
         for (const captureHandle of cliCaptureHandles) {

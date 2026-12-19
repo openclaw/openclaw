@@ -3,6 +3,7 @@ import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-con
 import type { RuntimeContextFragment } from "../../agents/internal-runtime-context.js";
 import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import type { ExecutionIdentityAdmissionToken } from "../../audit/execution-identity-admission.js";
+import type { ChannelThreadingToolContext } from "../../channels/plugins/types.core.js";
 import type { TranscriptSenderIdentity } from "../../chat/sender-identity.js";
 import type { PluginSubagentRequesterContext } from "../../plugins/runtime/subagent-requester-context.js";
 import type { RuntimePluginToolGrant } from "../../plugins/runtime/tool-grant.js";
@@ -22,6 +23,11 @@ export type TrustedAgentToolCaller = Readonly<{
   /** Mode of the sending session when it is restricted; the target turn runs within it. */
   senderPermissionMode?: SessionPermissionMode;
   assertCurrent?: () => void;
+  attachedMessage?: {
+    requesterAccountId: string;
+    toolContext: ChannelThreadingToolContext;
+    assertCurrent: (args?: Record<string, unknown>) => void;
+  };
 }>;
 
 export type GatewayNodeInvokeStream = {

@@ -3,6 +3,7 @@ import type { SessionStoreReadCustody } from "./session-store-read-candidates.js
 import type { SessionEntry } from "./types.js";
 export type SessionEntryCurrentFacts = {
   sessionId: string;
+  delivery?: SessionEntry["delivery"];
   clientCapabilities?: string[];
   createdVia?: unknown;
   createdActor?: SessionEntry["createdActor"];

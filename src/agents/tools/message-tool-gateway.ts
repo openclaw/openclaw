@@ -5,6 +5,7 @@ import {
 import type { ConversationReadInvocationOrigin } from "../../channels/plugins/conversation-read-origin.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withMessageActionInvocationConfig } from "../../gateway/message-action-turn-capability.js";
+import type { TrustedAgentToolCaller } from "../../gateway/server-methods/client-types.js";
 import type { MessageActionGateway } from "../../infra/outbound/message-action-contracts.js";
 import type {
   OutboundGatewayRequest,
@@ -33,6 +34,7 @@ export function createMessageToolGateway(
   },
   signal?: AbortSignal,
   invocation?: {
+    attachedCaller?: TrustedAgentToolCaller;
     resolveConfig: () => OpenClawConfig;
     preserveWriteOutcome: boolean;
     hasScheduledAuthority: boolean;
@@ -43,7 +45,10 @@ export function createMessageToolGateway(
   if (options?.conversationReadOrigin === "direct-operator") {
     return undefined;
   }
-  const boundRequest = hasInProcessGatewayToolCaller()
+  const agentToolCaller = invocation?.attachedCaller;
+  const assertAttached = agentToolCaller?.attachedMessage?.assertCurrent;
+  const inProcess = assertAttached || hasInProcessGatewayToolCaller();
+  const boundRequest = inProcess
     ? withMessageActionInvocationConfig(
         options?.messageActionTurnCapability,
         invocation?.resolveConfig,
@@ -84,12 +89,26 @@ export function createMessageToolGateway(
                 ...identityParams,
                 ...context,
               });
-              return boundRequest<T>(
-                withAgentToolGatewayRuntimeIdentity(
-                  { ...request, signal: request.signal ?? signal },
-                  identity,
-                ),
-              );
+              let settled = false;
+              const binding = assertAttached && {
+                agentToolCaller,
+                assertDispatchCurrent() {
+                  if (settled) {
+                    throw new Error("Attached message action has ended");
+                  }
+                  assertAttached();
+                },
+              };
+              try {
+                return await boundRequest<T>(
+                  withAgentToolGatewayRuntimeIdentity(
+                    { ...request, ...binding, signal: request.signal ?? signal },
+                    identity,
+                  ),
+                );
+              } finally {
+                settled = true;
+              }
             },
           }
         : {

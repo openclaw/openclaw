@@ -8,10 +8,13 @@ import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { resolveDefaultTelegramAccountId } from "./accounts.js";
-import { hasProviderObservedTelegramThreadBinding } from "./message-cache-codec.js";
+import {
+  hasProviderObservedTelegramThreadBinding,
+  resolveProviderObservedTelegramThreadSpec,
+} from "./message-cache-codec.js";
 import { resolveTelegramMessageCacheScope } from "./message-cache-persistence.js";
 import { createTelegramMessageCache } from "./message-cache.js";
-import { parseTelegramTarget } from "./targets.js";
+import { parseTelegramTarget, type TelegramTarget } from "./targets.js";
 
 type ConversationReadInvocationOrigin = NonNullable<
   ChannelMessageActionContext["conversationReadOrigin"]
@@ -28,32 +31,36 @@ const TOPIC_BINDING_ERROR =
 const CONVERSATION_BINDING_ERROR =
   "Delegated Telegram conversation read requires the exact current chat and account.";
 
-type CurrentTelegramConversation = {
-  matchesChat: boolean;
-  threadId?: number;
-};
-
 function resolveCurrentTelegramConversation(
   toolContext: ChannelThreadingToolContext | undefined,
-  chatId: string,
-): CurrentTelegramConversation {
+  requested: TelegramTarget,
+  reaction = false,
+) {
   if (toolContext?.currentChannelProvider?.trim().toLowerCase() !== "telegram") {
-    return { matchesChat: false };
+    return undefined;
   }
-  const targets = [toolContext.currentChannelId, toolContext.currentMessagingTarget].filter(
-    (value): value is string => typeof value === "string" && Boolean(value.trim()),
+  const targets = [toolContext.currentChannelId, toolContext.currentMessagingTarget]
+    .filter((value): value is string => typeof value === "string" && Boolean(value.trim()))
+    .map(parseTelegramTarget);
+  const contextThread = parseStrictPositiveInteger(toolContext.currentThreadTs);
+  const threaded = targets.find(
+    (t) => t.messageThreadId !== undefined || (reaction && t.directMessagesTopicId !== undefined),
   );
-  const parsedTargets = targets.map((value) => parseTelegramTarget(value));
-  const threadIds = [
-    ...parsedTargets.map((target) => target.messageThreadId),
-    parseStrictPositiveInteger(toolContext.currentThreadTs),
-  ].filter((value): value is number => value !== undefined);
-  const threadId = threadIds[0];
+  const directTopic = threaded?.directMessagesTopicId !== undefined;
+  const threadId = contextThread ?? threaded?.directMessagesTopicId ?? threaded?.messageThreadId;
   const matchesChat =
     targets.length > 0 &&
-    parsedTargets.every((target) => target.chatId === chatId) &&
-    (threadId === undefined || threadIds.every((value) => value === threadId));
-  return { matchesChat, threadId };
+    (!reaction || toolContext.currentThreadTs == null || contextThread !== undefined) &&
+    [...targets, requested].every(
+      (target) =>
+        target.chatId === requested.chatId &&
+        (!reaction ||
+          target.directMessagesTopicId === undefined ||
+          (directTopic && target.directMessagesTopicId === threadId)) &&
+        (target.messageThreadId === undefined ||
+          (!directTopic && target.messageThreadId === threadId)),
+    );
+  return matchesChat ? { threadId, directTopic } : undefined;
 }
 
 function resolveMatchingTelegramRequesterAccount(params: {
@@ -85,15 +92,9 @@ export function resolveTelegramConversationReadChatId(params: {
   if (params.context?.conversationReadOrigin === "direct-operator") {
     return target.chatId;
   }
-  const currentConversation = resolveCurrentTelegramConversation(
-    params.context?.toolContext,
-    target.chatId,
-  );
   if (
     !resolveMatchingTelegramRequesterAccount(params) ||
-    !currentConversation.matchesChat ||
-    (target.messageThreadId !== undefined &&
-      target.messageThreadId !== currentConversation.threadId)
+    !resolveCurrentTelegramConversation(params.context?.toolContext, target, true)
   ) {
     throw new Error(CONVERSATION_BINDING_ERROR);
   }
@@ -101,6 +102,7 @@ export function resolveTelegramConversationReadChatId(params: {
 }
 
 export async function resolveTelegramMessageMutationChatId(params: {
+  reaction?: boolean;
   chatId: string | number;
   messageId: number;
   cfg: OpenClawConfig;
@@ -114,19 +116,20 @@ export async function resolveTelegramMessageMutationChatId(params: {
 
   const currentConversation = resolveCurrentTelegramConversation(
     params.context?.toolContext,
-    target.chatId,
+    target,
+    params.reaction,
   );
   const selectedAccountId = resolveMatchingTelegramRequesterAccount(params);
-  if (!selectedAccountId || !currentConversation.matchesChat) {
+  if (!selectedAccountId || !currentConversation) {
     throw new Error(TOPIC_BINDING_ERROR);
   }
 
-  const threadId = target.messageThreadId ?? currentConversation.threadId;
-  if (threadId === undefined) {
+  const { threadId, directTopic } = currentConversation;
+  if (
+    threadId === undefined &&
+    !(params.reaction && params.context?.toolContext?.sameChannelThreadRequired)
+  ) {
     return target.chatId;
-  }
-  if (currentConversation.threadId !== threadId) {
-    throw new Error(TOPIC_BINDING_ERROR);
   }
 
   const currentMessageId = parseStrictPositiveInteger(
@@ -151,7 +154,17 @@ export async function resolveTelegramMessageMutationChatId(params: {
     chatId: target.chatId,
     messageId: String(params.messageId),
   });
-  if (!hasProviderObservedTelegramThreadBinding(cached, threadId)) {
+  if (params.reaction) {
+    const observed = resolveProviderObservedTelegramThreadSpec(cached);
+    if (
+      !cached?.threadBinding ||
+      cached.threadId !== threadId?.toString() ||
+      observed?.id !== threadId ||
+      (observed?.scope === "direct-messages") !== directTopic
+    ) {
+      throw new Error(TOPIC_BINDING_ERROR);
+    }
+  } else if (!hasProviderObservedTelegramThreadBinding(cached, threadId)) {
     throw new Error(TOPIC_BINDING_ERROR);
   }
   return target.chatId;

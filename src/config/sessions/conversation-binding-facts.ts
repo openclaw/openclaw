@@ -172,7 +172,7 @@ export function retainConversationBindingFacts(
       queued.length = 0;
       prune();
     },
-    currentSessionKey(conversationRef: string): string | null {
+    currentSessionKey(conversationRef: string, primarySessionId?: string): string | null {
       if (!active || !known || acquiring || pending.size) {
         throw new Error("Conversation binding publication is unavailable");
       }
@@ -185,7 +185,9 @@ export function retainConversationBindingFacts(
       if (catalogue?.kind !== "catalogue" || !catalogue.row.bindable) {
         return null;
       }
-      let selected: { key: string; seen: number; updated: number } | undefined;
+      let selected:
+        | { key: string; primarySessionId?: string; seen: number; updated: number }
+        | undefined;
       for (const fact of current.values()) {
         if (fact.kind !== "association" || fact.row.conversation_id !== conversationRef) {
           continue;
@@ -216,12 +218,15 @@ export function retainConversationBindingFacts(
         ) {
           selected = {
             key: node.row.session_key,
+            primarySessionId: association.role === "primary" ? association.session_id : undefined,
             seen: association.last_seen_at,
             updated: node.row.updated_at,
           };
         }
       }
-      return selected?.key ?? null;
+      return primarySessionId !== undefined && selected?.primarySessionId !== primarySessionId
+        ? null
+        : (selected?.key ?? null);
     },
     release() {
       active = false;
