@@ -90,11 +90,15 @@ def stage(name, budget, args, *, isolated=True, cwd=None, extra=None, check=None
                 "RuntimeMaxSec="+str(budget)+"s","UMask=0077"]
     if check is not None:
         scratch=check["scratch"]
-        work=scratch/"src"
-        settings.extend(("ReadWritePaths="+str(scratch),
-                         "BindReadOnlyPaths="+str(repo/"node_modules/.pnpm")+":"+str(work/"node_modules/.pnpm")))
-        cwd=work
-        args=["/bin/bash","-euc",r"""
+        settings.append("ReadWritePaths="+str(scratch))
+        if name=="static-format":
+            cwd=repo
+            settings.append("ReadOnlyPaths="+str(repo))
+        else:
+            work=scratch/"src"
+            settings.append("BindReadOnlyPaths="+str(repo/"node_modules/.pnpm")+":"+str(work/"node_modules/.pnpm"))
+            cwd=work
+            args=["/bin/bash","-euc",r"""
 set -o pipefail
 tar -C "$1" --exclude='./node_modules/.pnpm' -cf - . | tar -C "$2" -xf -
 shift 2
@@ -742,11 +746,16 @@ os.close(parent)
     discovery=str(qa/"storage-exploration.test.ts")
     locked="explores witnessed branch membership and replays retained choices on fresh stores"
     tooling=[p for p in suites if p.startswith(str(qa)+"/") and p!=discovery]
-    owners=[p for p in suites if not p.startswith(str(qa)+"/")]
-    groups=[("tooling",tooling),("discovery",[discovery]),
-            *(("owner-"+str(i+1),[p]) for i,p in enumerate(owners))]
-    need(len(tooling)==17 and len(owners)==5 and
-         sorted(p for _,group in groups for p in group)==sorted(suites) and
+    owners={"extensions/qa-channel/src/bus-client.test.ts":20,
+            "extensions/qa-lab/src/lab-server.test.ts":35,
+            "extensions/qa-lab/src/storage-reply-hold.test.ts":6,
+            "src/infra/sqlite-append-witness.test.ts":10,
+            "test/qa-channel-message-tool-delivery.test.ts":14}
+    groups=[("tooling",tooling,1+len(owners)),("discovery",[discovery],len(owners)),
+            ("owners",list(owners),0)]
+    need(len(tooling)==17 and sum(suites[p]["count"] for p in tooling)==392 and
+         suites[discovery]["count"]==4 and all(suites.get(p,{}).get("count")==n for p,n in owners.items()) and
+         sorted(p for _,group,_reserve in groups for p in group)==sorted(suites) and
          sum(s["count"] for s in suites.values())==481,"suite partition")
 
     runner=r"""
@@ -759,20 +768,28 @@ const [group,spec,discovery,locked]=process.argv.slice(1);
 const expected=JSON.parse(spec), selected=Object.keys(expected);
 const root=mkdtempSync('/tmp/cc-checks-');
 const files=join(root,'files.json'),report=join(root,'report.json');
-writeFileSync(files,JSON.stringify(selected),{flag:'wx',mode:0o400});
 const tooling=group==='tooling'||group==='discovery';
 const options=tooling?['--config','test/vitest/vitest.tooling-isolated.config.ts','--pool=forks','--isolate']:[];
 const env={...process.env,TMPDIR:root,TMP:root,TEMP:root,
   OPENCLAW_VITEST_FS_MODULE_CACHE_PATH:join(root,'vitest-fs'),
   BUN_RUNTIME_TRANSPILER_CACHE_PATH:join(root,'bun')};
-if(tooling) env.OPENCLAW_VITEST_INCLUDE_FILE=files;
+if(tooling){
+  writeFileSync(files,JSON.stringify(selected),{flag:'wx',mode:0o400});
+  env.OPENCLAW_VITEST_INCLUDE_FILE=files;
+}else{
+  assert.equal(group,'owners');
+  options.push('--isolate');
+  delete env.OPENCLAW_VITEST_INCLUDE_FILE;
+  delete env.OPENCLAW_TEST_PROJECTS_PARALLEL;
+  env.OPENCLAW_TEST_PROJECTS_SERIAL='1';
+}
 if(group==='discovery'){
   assert.deepEqual(selected,[discovery]);
   const escaped=expected[discovery].titles.map(s=>s.replace(/[.*+?^$(){}|[\]\\]/g,'\\$&'));
   assert.equal(escaped.length,4);
   options.push('--testNamePattern','^(?:'+escaped.join('|')+')$');
 }
-const workers=group==='tooling'?['--maxWorkers=2','--fileParallelism']:['--maxWorkers=1','--no-file-parallelism'];
+const workers=group==='discovery'?['--maxWorkers=1','--no-file-parallelism']:['--maxWorkers=2','--fileParallelism'];
 const digest=b=>createHash('sha256').update(b).digest('hex');
 for(const file of selected) assert.equal(digest(readFileSync(file)),expected[file].sha256);
 const result=spawnSync(process.execPath,['scripts/run-vitest.mjs','run',...options,...selected,
@@ -832,13 +849,14 @@ process.exitCode=reportState==='verified'?0:1;
                 raise SystemExit("insufficient group budget: "+name)
             as_user("/usr/bin/python3","-I","-S","-c",r"""
 import pathlib,sys
-seed,work=map(pathlib.Path,sys.argv[1:])
+seed,work=map(pathlib.Path,sys.argv[1:3])
 store=seed/"node_modules/.pnpm"
 if store.resolve(strict=True)!=store or not store.is_dir() or work.parent.resolve(strict=True)!=work.parent:
     raise SystemExit(2)
 work.mkdir(mode=0o700)
-(work/"src/node_modules/.pnpm").mkdir(parents=True)
-""",repo,scratch,timeout=min(15,cutoff-time.monotonic()),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+if sys.argv[3]!="static-format":
+    (work/"src/node_modules/.pnpm").mkdir(parents=True)
+""",repo,scratch,name,timeout=min(15,cutoff-time.monotonic()),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             result=stage(name,1200,args,check=stage_state)
             rows=[]
             if selected:
@@ -890,8 +908,8 @@ work.mkdir(mode=0o700)
     phase("reservation-checks")
     suite_end=min(start+1200,time.monotonic()+540)
     results=[]
-    for i,(group,selected) in enumerate(groups):
-        cutoff=suite_end-15*(len(groups)-i-1)
+    for group,selected,reserve in groups:
+        cutoff=suite_end-15*reserve
         spec={p:suites[p] for p in selected}
         results.extend(checked_group(group,cutoff,[node,"--input-type=module","-e",runner,group,
                        json.dumps(spec,separators=(",",":")),discovery,locked],selected=selected))
