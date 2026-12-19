@@ -132,9 +132,14 @@ the original command once through `resolveCliActionRequest`. Use the hook
 to validate or translate options like media. The declared action and
 the destination from `resolveTarget` take precedence. OpenClaw removes
 the selected action's `deliveryTargetAliases` from the hook result and
-keeps resource references such as a post ID. Without a reply declaration,
-the hook also selects the action. For creation, `operations.create` selects
-the advertised action after the hook has translated the options.
+keeps resource references such as a post ID. If you provide
+`resolveDeliveryTarget` without a delivery list, OpenClaw treats all
+declared aliases as destinations. Set `deliveryTargetAliases` explicitly
+when the same action also accepts resource references.
+
+Without a reply declaration, the hook also selects the action. For
+creation, `operations.create` selects the advertised action after the hook
+has translated the options.
 
 Use `actions.describeOperatorThreadActions` to report enabled administrator operations separately. The Gateway requires `operator.admin` for `thread-delete`. The message tool never exposes that action to agents. A plugin must also verify the operator's confirmation, the complete destination, and the platform's deletion permissions before acting.
 

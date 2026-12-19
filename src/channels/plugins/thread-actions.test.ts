@@ -127,6 +127,45 @@ describe("channel thread operations", () => {
     });
   });
 
+  it.each(["callback", "resource"] as const)(
+    "distinguishes a %s alias without a delivery list",
+    (kind) => {
+      const callback = vi.fn(({ args }: { args: Record<string, unknown> }) =>
+        typeof args.conversationId === "string" ? args.conversationId : undefined,
+      );
+      const delivery = kind === "callback";
+      const field = delivery ? { conversationId: "room" } : { postId: "resource" };
+      const result = resolveCliThreadAction(
+        {
+          threading: {
+            operations: {
+              reply: { action: "send", resolveTarget: () => ({ target: "room/001" }) },
+            },
+          },
+          actions: {
+            describeMessageTool: () => ({ actions: [] }),
+            resolveCliActionRequest: ({ action, args }) => ({
+              action,
+              args: { ...args, ...field },
+            }),
+            messageActionTargetAliases: {
+              send: delivery
+                ? { aliases: ["conversationId"], resolveDeliveryTarget: callback }
+                : { aliases: ["postId"] },
+            },
+          },
+        },
+        "thread-reply",
+        { target: "room", threadId: "001", replyTo: "quote" },
+      );
+      expect(result).toEqual({
+        action: "send",
+        args: { target: "room/001", replyTo: "quote", ...(delivery ? {} : field) },
+      });
+      expect(callback).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["send", "thread-reply"] as const)(
     "adapts typed reply options once without replacing the resolved %s address",
     (action) => {

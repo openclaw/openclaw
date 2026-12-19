@@ -65,6 +65,11 @@ export function resolveCliThreadAction(
       // The hook validates and translates plugin options. A copied alias must
       // never restore a second destination after the adapter resolved it.
       const options = { ...adapt().args };
+      const aliases = plugin?.actions?.messageActionTargetAliases?.[operations.reply.action];
+      // A resolver without a delivery list owns the entire alias set. Mixed
+      // resource and delivery aliases must declare which fields route the send.
+      const deliveryAliases =
+        aliases?.deliveryTargetAliases ?? (aliases?.resolveDeliveryTarget ? aliases.aliases : []);
       for (const key of [
         "to",
         "channelId",
@@ -73,8 +78,7 @@ export function resolveCliThreadAction(
         "thread_id",
         "messageId",
         "message_id",
-        ...(plugin?.actions?.messageActionTargetAliases?.[operations.reply.action]
-          ?.deliveryTargetAliases ?? []),
+        ...deliveryAliases,
       ]) {
         delete options[key];
       }
