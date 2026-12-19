@@ -1221,7 +1221,7 @@ describe("checkpoint compaction", () => {
     await run({ cold });
 
     expect(sentCounts).toHaveLength(2);
-    expect(sentCounts[1]).toBeLessThan(sentCounts[0]);
+    expect(sentCounts[1]).toBeLessThan(Math.max(...sentCounts));
   });
 
   it("sends earlier images to the cold request as text stubs", async () => {
