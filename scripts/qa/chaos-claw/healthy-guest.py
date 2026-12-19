@@ -74,17 +74,34 @@ def unloaded(name):
         time.sleep(0.1)
     return False
 
-def stage(name, budget, args, *, isolated=True, cwd=None, extra=None):
+def stage(name, budget, args, *, isolated=True, cwd=None, extra=None, check=None):
     global unit, joined
     phase(name)
     # Keep six minutes of the 26-minute step for capture, teardown and readback.
     budget=min(budget,int(1200-(time.monotonic()-start)))
+    if check is not None:
+        need(isolated,"checks require private network")
+        budget=min(budget,int(check["deadline"]-time.monotonic()))
     need(budget>=(221 if name=="chat" else 15),"runner time reserved for cleanup")
     unit = user+"-"+name
     joined = False
     settings = ["NoNewPrivileges=yes","PrivateTmp=yes","ProtectHome=yes","ProtectSystem=strict",
                 "CapabilityBoundingSet=","KillMode=control-group","TimeoutStopSec=1s","Restart=no",
-                "RuntimeMaxSec="+str(budget)+"s","UMask=0077","ReadWritePaths="+str(home)]
+                "RuntimeMaxSec="+str(budget)+"s","UMask=0077"]
+    if check is not None:
+        scratch=check["scratch"]
+        work=scratch/"src"
+        settings.extend(("ReadWritePaths="+str(scratch),
+                         "BindReadOnlyPaths="+str(repo/"node_modules/.pnpm")+":"+str(work/"node_modules/.pnpm")))
+        cwd=work
+        args=["/bin/bash","-euc",r"""
+set -o pipefail
+tar -C "$1" --exclude='./node_modules/.pnpm' -cf - . | tar -C "$2" -xf -
+shift 2
+exec "$@"
+""","cc-check",str(repo),str(work),*args]
+    else:
+        settings.append("ReadWritePaths="+str(home))
     if isolated:
         settings.append("PrivateNetwork=yes")
     if name=="chat":
@@ -94,16 +111,34 @@ def stage(name, budget, args, *, isolated=True, cwd=None, extra=None):
                   OPENCLAW_BUILD_PRIVATE_QA="1",OPENCLAW_ENABLE_PRIVATE_QA_CLI="1",
                   OPENCLAW_QA_REDACT_PUBLIC_METADATA="1",OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB="8192",
                   OPENCLAW_CONTROL_UI_REQUIRE_PLUGIN_DISTRIBUTIONS="1",OPENCLAW_BUILD_ALL_NO_PNPM="1")
+    if check is not None:
+        values.update(HOME=str(check["scratch"]),XDG_CACHE_HOME="/tmp/cc-cache",
+                      COREPACK_HOME=str(home/".cache/node/corepack"))
     values.update(extra or {})
     action = ["sudo","-n","systemd-run","--expand-environment=no","--quiet","--wait","--pipe","--collect","--service-type=exec",
               "--unit="+unit,"--uid="+user,"--gid="+user,"--working-directory="+str(cwd or repo)]
     for setting in settings:
         action.extend(("-p",setting))
     action += ["/usr/bin/env","-i",*(k+"="+v for k,v in values.items()),*args]
-    limited = name in ("smoke","load","chat","reservation-checks")
-    result = supervise_chat(action,budget) if name=="chat" else subprocess.run(action, stdin=subprocess.DEVNULL,stdout=subprocess.PIPE if limited else subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL,timeout=budget+10)
+    limited = name in ("smoke","load","chat") or name.startswith("suite-")
+    if check is None:
+        result = supervise_chat(action,budget) if name=="chat" else subprocess.run(action, stdin=subprocess.DEVNULL,stdout=subprocess.PIPE if limited else subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,timeout=budget+10)
+    else:
+        wait=min(budget,check["deadline"]-time.monotonic())
+        if wait<=0:
+            check["timedOut"]=True
+            raise SystemExit("group deadline before unit start: "+name)
+        try:
+            result=subprocess.run(action,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE if limited else subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL,timeout=wait)
+        except subprocess.TimeoutExpired:
+            check["timedOut"]=True
+            raise SystemExit("group deadline during unit wait: "+name) from None
+        check.update(exit=result.returncode,timedOut=False)
     joined = unloaded(unit)
+    if check is not None:
+        check["unloaded"]=joined
     record(name+".json",dict(exit=result.returncode,unloaded=joined))
     need(joined,"unconfirmed unit stop")
     unit = None
@@ -704,75 +739,185 @@ os.close(parent)
         pins[name]=wanted["sha256"]
     pins[str(planner)]=sha(planner)
     verify()
-    check_result=stage("reservation-checks",540,[node,"--input-type=module","-e",r"""
+    discovery=str(qa/"storage-exploration.test.ts")
+    locked="explores witnessed branch membership and replays retained choices on fresh stores"
+    tooling=[p for p in suites if p.startswith(str(qa)+"/") and p!=discovery]
+    owners=[p for p in suites if not p.startswith(str(qa)+"/")]
+    groups=[("tooling",tooling),("discovery",[discovery]),
+            *(("owner-"+str(i+1),[p]) for i,p in enumerate(owners))]
+    need(len(tooling)==17 and len(owners)==5 and
+         sorted(p for _,group in groups for p in group)==sorted(suites) and
+         sum(s["count"] for s in suites.values())==481,"suite partition")
+
+    runner=r"""
 import assert from 'node:assert/strict';
-import {readFileSync,writeFileSync,mkdtempSync} from 'node:fs';
+import {readFileSync,writeFileSync,mkdtempSync,lstatSync,existsSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {relative,join} from 'node:path';
 import {createHash} from 'node:crypto';
+const [group,spec,discovery,locked]=process.argv.slice(1);
+const expected=JSON.parse(spec), selected=Object.keys(expected);
 const root=mkdtempSync('/tmp/cc-checks-');
-const expected=JSON.parse(process.argv[1]), results=[];
-const qa='scripts/qa/chaos-claw/', discovery=qa+'storage-exploration.test.ts';
-const all=Object.keys(expected);
-const locked='explores witnessed branch membership and replays retained choices on fresh stores';
-const groups=[all.filter(f=>f.startsWith(qa)&&f!==discovery),[discovery],...all.filter(f=>!f.startsWith(qa)).map(f=>[f])];
+const files=join(root,'files.json'),report=join(root,'report.json');
+writeFileSync(files,JSON.stringify(selected),{flag:'wx',mode:0o400});
+const tooling=group==='tooling'||group==='discovery';
+const options=tooling?['--config','test/vitest/vitest.tooling-isolated.config.ts','--pool=forks','--isolate']:[];
+const env={...process.env,TMPDIR:root,TMP:root,TEMP:root,
+  OPENCLAW_VITEST_FS_MODULE_CACHE_PATH:join(root,'vitest-fs'),
+  BUN_RUNTIME_TRANSPILER_CACHE_PATH:join(root,'bun')};
+if(tooling) env.OPENCLAW_VITEST_INCLUDE_FILE=files;
+if(group==='discovery'){
+  assert.deepEqual(selected,[discovery]);
+  const escaped=expected[discovery].titles.map(s=>s.replace(/[.*+?^$(){}|[\]\\]/g,'\\$&'));
+  assert.equal(escaped.length,4);
+  options.push('--testNamePattern','^(?:'+escaped.join('|')+')$');
+}
+const workers=group==='tooling'?['--maxWorkers=2','--fileParallelism']:['--maxWorkers=1','--no-file-parallelism'];
 const digest=b=>createHash('sha256').update(b).digest('hex');
-const titlesHash=names=>digest(JSON.stringify([...names].sort()));
-for(const [index,selected] of groups.entries()){
-  const files=join(root,index+'-files.json'),report=join(root,index+'-result.json');
-  writeFileSync(files,JSON.stringify(selected),{flag:'wx',mode:0o400});
-  const options=index<2?['--config','test/vitest/vitest.tooling-isolated.config.ts']:[];
-  const env=index<2?{...process.env,OPENCLAW_VITEST_INCLUDE_FILE:files}:process.env;
-  if(index===1) options.push('--testNamePattern','(does not qualify reversed arms|deletes a redundant read|covers every known support|selects one safe affordable action)');
-  const result=spawnSync(process.execPath,['scripts/run-vitest.mjs','run',...options,...selected,
-    '--configLoader=runner','--maxWorkers=1','--no-file-parallelism','--reporter=json','--outputFile.json='+report],
-    {stdio:'ignore',env});
-  let doc;
-  try {doc=JSON.parse(readFileSync(report,'utf8'))} catch {process.stdout.write(JSON.stringify({group:index,exit:result.status,report:false}));process.exit(1)}
-  for (const row of doc.testResults) {
-    const file=relative(process.cwd(),row.name);
-    const tests=row.assertionResults.filter(t=>!(file===discovery&&t.title===locked&&['pending','skipped'].includes(t.status)));
+for(const file of selected) assert.equal(digest(readFileSync(file)),expected[file].sha256);
+const result=spawnSync(process.execPath,['scripts/run-vitest.mjs','run',...options,...selected,
+  '--configLoader=runner',...workers,'--reporter=json','--outputFile.json='+report],{stdio:'ignore',env});
+let reportState=existsSync(report)?'malformed':'missing', rows=[];
+try {
+  const info=lstatSync(report);
+  assert.ok(info.isFile()&&info.nlink===1&&info.size>0&&info.size<=16*1024*1024);
+  const doc=JSON.parse(readFileSync(report,'utf8'));
+  assert.deepEqual(doc.testResults.map(r=>relative(process.cwd(),r.name)).sort(),[...selected].sort());
+  let excluded=0;
+  for(const row of doc.testResults){
+    const file=relative(process.cwd(),row.name), want=expected[file];
+    const tests=row.assertionResults.filter(t=>{
+      if(group==='discovery'&&file===discovery&&t.title===locked&&['pending','skipped'].includes(t.status)){
+        excluded++;return false;
+      }
+      return true;
+    });
+    assert.equal(tests.length,want.count);
     const names=tests.map(t=>t.title);
-    const expectedFile=expected[file];
-    assert.ok(selected.includes(file)&&expectedFile);
+    assert.ok(names.every(n=>typeof n==='string'&&n.length>0));
     const failed=tests.flatMap((t,i)=>t.status==='passed'?[]:[i]);
-    const titleOk=expectedFile.titles.every(title=>names.filter(name=>name===title).length===1);
-    const required=file===qa+'storage-io.test.ts'?'requires a real data grant in the failing buffered-write iteration':
-      file===qa+'storage-outcome.test.ts'?'does not infer usable data capacity from a metadata error or a nonempty sample':null;
-    const pass=row.status==='passed' && tests.length===expectedFile.count && failed.length===0 &&
-      titleOk && (!required||names.filter(n=>n===required).length===1) && digest(readFileSync(file))===expectedFile.sha256;
-    results.push({file,pass,count:tests.length,failed,titlesHash:titlesHash(names)});
+    const required=file==='scripts/qa/chaos-claw/storage-io.test.ts'?'requires a real data grant in the failing buffered-write iteration':
+      file==='scripts/qa/chaos-claw/storage-outcome.test.ts'?'does not infer usable data capacity from a metadata error or a nonempty sample':null;
+    const pass=row.status==='passed'&&tests.length===want.count&&!failed.length&&
+      want.titles.every(t=>names.filter(n=>n===t).length===1)&&
+      (!required||names.filter(n=>n===required).length===1)&&digest(readFileSync(file))===want.sha256;
+    rows.push({file,pass,count:tests.length,failed,titlesHash:digest(JSON.stringify(names.sort()))});
   }
   const total=selected.reduce((n,f)=>n+expected[f].count,0);
-  const excluded=index===1?doc.testResults.flatMap(row=>row.assertionResults).filter(t=>t.title===locked&&['pending','skipped'].includes(t.status)).length:0;
-  if(result.status!==0||doc.success!==true||doc.numPassedTests!==total||doc.numTotalTests!==total+excluded||excluded>1||
-     !results.every(r=>r.pass)||!selected.every(f=>results.filter(r=>r.file===f).length===1)){
-     process.stdout.write(JSON.stringify({group:index,exit:result.status,results})); process.exit(1)
-  }
-}
-assert.equal(results.length,all.length);
-process.stdout.write(JSON.stringify({results}));
-""",json.dumps(suites,separators=(",",":"))])
-    need(0<len(check_result.stdout)<=16384,"suite report missing")
-    suite_result=json.loads(check_result.stdout)
-    for row in suite_result.get("results",[]):
-        need(set(row)=={"file","pass","count","failed","titlesHash"} and row["file"] in suites and
-             type(row["pass"]) is bool and type(row["count"]) is int and
-             re.fullmatch("[a-f0-9]{64}",row["titlesHash"]) and
-             all(type(i) is int and i>=0 for i in row["failed"]),"invalid case record")
-    record("suites.json",dict(revision=head,attempt=trial,rows=suite_result.get("results",[]),
-                               excluded="historical-branch-only discovery"))
-    need(check_result.returncode==0 and sorted(r["file"] for r in suite_result["results"])==sorted(suites)
-         and all(r["pass"] and r["count"]==suites[r["file"]]["count"] and not r["failed"]
-                 for r in suite_result["results"]),"case mismatch")
+  reportState=(result.status===0&&doc.success===true&&doc.numPassedTests===total&&
+    doc.numTotalTests===total+excluded&&excluded<=1&&rows.every(r=>r.pass))?'verified':'rejected';
+} catch { rows=[]; }
+process.stdout.write(JSON.stringify({runnerExit:result.status,reportState,rows}));
+process.exitCode=reportState==='verified'?0:1;
+"""
+
+    def checked_group(group, cutoff, args, selected=None, prior_static=None):
+        name=("suite-" if selected else "static-")+group
+        expected=sum(suites[p]["count"] for p in selected) if selected else 0
+        began=time.monotonic()
+        status=dict(outcome="started",exit=None,runnerExit=None,timedOut=None,unloaded=None,
+                    report="unavailable" if selected else None,verified=0,lastCompletedStaticCheck=prior_static)
+        def progress(event):
+            now=time.monotonic()
+            record(name+"-"+event+".json",dict(attempt=trial,revision=head,group=group,event=event,
+                   elapsedMs=int((now-start)*1000),groupMs=int((now-began)*1000),
+                   cutoffMs=int((cutoff-start)*1000),expected=expected,files=list(selected or ()),**status))
+        progress("start")
+        status["outcome"]="incomplete"
+        scratch=home/("check-"+name)
+        stage_state=dict(deadline=cutoff,scratch=scratch,exit=None,timedOut=None,unloaded=None)
+        try:
+            if cutoff-time.monotonic()<15:
+                status["outcome"]="insufficient-budget"
+                raise SystemExit("insufficient group budget: "+name)
+            as_user("/usr/bin/python3","-I","-S","-c",r"""
+import pathlib,sys
+seed,work=map(pathlib.Path,sys.argv[1:])
+store=seed/"node_modules/.pnpm"
+if store.resolve(strict=True)!=store or not store.is_dir() or work.parent.resolve(strict=True)!=work.parent:
+    raise SystemExit(2)
+work.mkdir(mode=0o700)
+(work/"src/node_modules/.pnpm").mkdir(parents=True)
+""",repo,scratch,timeout=min(15,cutoff-time.monotonic()),stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            result=stage(name,1200,args,check=stage_state)
+            rows=[]
+            if selected:
+                need(0<len(result.stdout)<=16384,"missing group summary: "+name)
+                status["report"]="malformed"
+                try:
+                    summary=json.loads(result.stdout)
+                    need(type(summary) is dict and set(summary)=={"runnerExit","reportState","rows"} and
+                         (summary["runnerExit"] is None or type(summary["runnerExit"]) is int) and
+                         summary["reportState"] in ("missing","malformed","rejected","verified") and type(summary["rows"]) is list,
+                         "malformed group summary: "+name)
+                    status["runnerExit"]=summary["runnerExit"]
+                    status["report"]=summary["reportState"]
+                    rows=summary["rows"]
+                    for row in rows:
+                        need(type(row) is dict and set(row)=={"file","pass","count","failed","titlesHash"} and
+                             row["file"] in selected and type(row["pass"]) is bool and type(row["count"]) is int and
+                             type(row["failed"]) is list and all(type(i) is int and i>=0 for i in row["failed"]) and
+                             re.fullmatch("[0-9a-f]{64}",row["titlesHash"]),"invalid case record: "+name)
+                        wanted=suites[row["file"]]["titles"]
+                        if wanted and row["pass"]:
+                            encoded=json.dumps(sorted(wanted),separators=(",",":"),ensure_ascii=False).encode()
+                            need(row["titlesHash"]==hashlib.sha256(encoded).hexdigest(),"pinned title digest: "+name)
+                    need(status["report"]=="verified" and status["runnerExit"]==0 and result.returncode==0 and
+                         sorted(row["file"] for row in rows)==sorted(selected) and
+                         all(row["pass"] and row["count"]==suites[row["file"]]["count"] and
+                             not row["failed"] for row in rows),"incomplete suite verification: "+name)
+                except (ValueError,TypeError,KeyError):
+                    raise SystemExit("malformed group summary: "+name) from None
+            need(result.returncode==0 and stage_state["unloaded"] is True,"check did not complete: "+name)
+            status.update(verified=expected,lastCompletedStaticCheck=prior_static if selected else group)
+            status["outcome"]="scratch-cleanup-incomplete"
+            as_user("rm","-rf","--one-file-system","--",scratch,timeout=max(.001,min(30,cutoff-time.monotonic())),
+                    stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            need(time.monotonic()<cutoff,"late check: "+name)
+            status["outcome"]="passed"
+            return rows
+        except (OSError,subprocess.CalledProcessError):
+            raise SystemExit("group supervision incomplete: "+name) from None
+        except subprocess.TimeoutExpired:
+            status["outcome"]="supervisor-operation-timeout"
+            raise SystemExit("check supervision timed out: "+name) from None
+        finally:
+            status.update({k:stage_state[k] for k in ("exit","timedOut","unloaded")})
+            if status["timedOut"] is True:
+                status["outcome"]="timeout"
+            progress("finish")
+
+    phase("reservation-checks")
+    suite_end=min(start+1200,time.monotonic()+540)
+    results=[]
+    for i,(group,selected) in enumerate(groups):
+        cutoff=suite_end-15*(len(groups)-i-1)
+        spec={p:suites[p] for p in selected}
+        results.extend(checked_group(group,cutoff,[node,"--input-type=module","-e",runner,group,
+                       json.dumps(spec,separators=(",",":")),discovery,locked],selected=selected))
+    need(time.monotonic()<suite_end and joined and sorted(r["file"] for r in results)==sorted(suites)
+         and sum(r["count"] for r in results)==481,"incomplete aggregate suite result")
+    record("suites.json",dict(revision=head,attempt=trial,rows=results,excluded="historical-branch-only discovery"))
+    record("reservation-checks.json",dict(exit=0,unloaded=joined))
     verify()
-    success("static-checks",190,["/bin/bash","-euc",r"""
-      files=(scripts/qa/chaos-claw/{lineage-simulation,lineage-simulation.test,storage-outcome.test,storage-replay-comparison}.ts)
-      node scripts/run-tsgo.mjs --ignoreConfig --noEmit --strict --skipLibCheck --target es2023 --module nodenext --types node "${files[@]}"
-      node scripts/run-oxlint.mjs --tsconfig config/tsconfig/oxlint.scripts.json "${files[@]}"
-      node_modules/.bin/oxfmt --check "${files[@]}"
-      node scripts/run-tsgo.mjs --ignoreConfig --noEmit --strict --skipLibCheck --target es2023 --module nodenext --allowImportingTsExtensions --types node scripts/qa/chaos-claw/healthy-storage-nomination.ts
-    """])
+
+    files=[str(qa/(name+".ts")) for name in
+           ("lineage-simulation","lineage-simulation.test","storage-outcome.test","storage-replay-comparison")]
+    types=[node,"scripts/run-tsgo.mjs","--ignoreConfig","--noEmit","--strict","--skipLibCheck",
+           "--target","es2023","--module","nodenext"]
+    checks=[("types",[*types,"--types","node",*files]),
+            ("lint",[node,"scripts/run-oxlint.mjs","--tsconfig","config/tsconfig/oxlint.scripts.json",*files]),
+            ("format",["node_modules/.bin/oxfmt","--check",*files]),
+            ("nomination-types",[*types,"--allowImportingTsExtensions","--types","node",
+                                 str(qa/"healthy-storage-nomination.ts")])]
+    phase("static-checks")
+    static_end=min(start+1200,time.monotonic()+190)
+    last_static=None
+    for i,(group,args) in enumerate(checks):
+        checked_group(group,static_end-15*(len(checks)-i-1),args,prior_static=last_static)
+        last_static=group
+    need(time.monotonic()<static_end and joined and last_static=="nomination-types","incomplete static checks")
+    record("static-checks.json",dict(exit=0,unloaded=joined))
 
     verify()
     success("build",600,["/bin/bash","-ec",'export PATH="$HOME/bin:$PATH"; pnpm build qaRuntime; pnpm run ui:build'],isolated=False)
