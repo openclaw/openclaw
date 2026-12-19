@@ -1941,7 +1941,7 @@ export async function runAcpHarnessAttempt(params: {
       throw new AgentHarnessPreflightError(message, { userMessage: message });
     }
     if (
-      (emptyReply ||
+      ((emptyReply && !cancelled) ||
         (text === SILENT_REPLY_TOKEN &&
           (input.trigger === "cron" || cancelled) &&
           toolFacts?.didSendViaMessagingTool)) &&
