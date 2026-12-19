@@ -9,6 +9,7 @@ import {
   formatSchemaRefusalLines,
   hasSchemaRefusal,
 } from "../cli/update-cli/schema-preflight.js";
+import { projectLegacyConfigForUpdateAdmission } from "../commands/doctor-automatic-heartbeat-repair.js";
 import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { resolveBunRuntimeInfo } from "../daemon/runtime-paths.js";
 import { findPinnedGatewayReleaseEntry } from "../daemon/service-layout.js";
@@ -22,6 +23,7 @@ import { gitCleanCheckArgs } from "../infra/update-runner-git-commands.js";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { shellEscape } from "../shared/shell-quote.js";
+import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import type { UpdateTarget } from "./target.js";
 
 export type PreflightResult = { ok: true } | { ok: false; reason: string; message: string };
@@ -202,7 +204,12 @@ export async function preflight(params: {
     if (params.target.schemaVersions) {
       reason = "database-schema-preflight";
       const schemas = await checkTargetDatabaseSchemasForContexts(params.target.schemaVersions, [
-        await captureTargetDatabaseSchemaContext(env),
+        await withArtifactPreservingStateReads(() =>
+          captureTargetDatabaseSchemaContext(env, {
+            validateConfigForAdmission: (config) =>
+              projectLegacyConfigForUpdateAdmission(config, env, false),
+          }),
+        ),
       ]);
       if (hasSchemaRefusal(schemas)) {
         return refuse(reason, formatSchemaRefusalLines(schemas).join("\n"));
