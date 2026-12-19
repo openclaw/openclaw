@@ -462,6 +462,12 @@ describe("Gateway core reload policy", () => {
         expect(isNoopGatewayReloadPlan(plan)).toBe(true);
         expect(
           planInstallChange(
+            { telemetry: { ...current, spec: `${prefix}other-telemetry@1.0.0` } },
+            { telemetry: previous },
+          ).reloadPlugins,
+        ).toBe(true);
+        expect(
+          planInstallChange(
             { telemetry: { ...current, integrity: "replacement-integrity" } },
             { telemetry: previous },
           ).reloadPlugins,

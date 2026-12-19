@@ -527,6 +527,12 @@ async function verifyInstalledPackageRetention(
       );
       expect(receipt.runtime.pluginIds).toEqual(["sibling"]);
       expect(await probe("installed-probe")).toEqual(first);
+      expect(
+        runtime.pluginMetadataSnapshot?.byPluginId.get("installed-probe")?.trust,
+      ).toMatchObject({
+        reason: "third-party-npm",
+        installSpec: "installed-probe",
+      });
       const changed = await probe("sibling");
       expect(changed.instance).not.toBe(sibling.instance);
       expect(changed.settings).toEqual({ mode: "manual" });

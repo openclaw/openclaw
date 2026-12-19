@@ -5,6 +5,7 @@ import {
 } from "../config/plugin-install-record-map.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import { parseClawHubPluginSpec } from "../infra/clawhub-spec.js";
 import { parseRegistryNpmSpec, type NpmSpecResolution } from "../infra/npm-registry-spec.js";
 import { resolveUserPath } from "../utils.js";
 import { hashStableJson } from "./installed-plugin-index-hash.js";
@@ -27,15 +28,29 @@ export function artifactKey(record: Readonly<Record<string, unknown>> | undefine
   if (!record) {
     return undefined;
   }
-  const resolvedSpec =
-    record.source === "npm"
-      ? record.resolvedSpec
-      : record.source === "clawhub" && typeof record.version === "string" && record.version
-        ? record.clawhubPackage
-        : undefined;
+  let spec = record.spec;
+  if (record.source === "npm" && typeof record.resolvedSpec === "string") {
+    const resolved = parseRegistryNpmSpec(record.resolvedSpec);
+    if (
+      resolved?.selectorKind === "exact-version" &&
+      (spec === undefined ||
+        (typeof spec === "string" && parseRegistryNpmSpec(spec)?.name === resolved.name))
+    ) {
+      spec = record.resolvedSpec;
+    }
+  } else if (
+    record.source === "clawhub" &&
+    typeof record.clawhubPackage === "string" &&
+    typeof record.version === "string" &&
+    record.version &&
+    (spec === undefined ||
+      (typeof spec === "string" && parseClawHubPluginSpec(spec)?.name === record.clawhubPackage))
+  ) {
+    spec = record.clawhubPackage;
+  }
   return hashStableJson({
     ...record,
-    ...(typeof resolvedSpec === "string" && resolvedSpec ? { spec: resolvedSpec } : {}),
+    spec,
     ...UNSET_PLUGIN_INSTALL_TIMESTAMPS,
   });
 }
