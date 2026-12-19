@@ -96,14 +96,6 @@
           miami: 1,
         };
         var MODES = { system: 1, light: 1, dark: 1 };
-        var LEGACY = {
-          dark: "claw:dark",
-          light: "claw:light",
-          openknot: "knot:dark",
-          fieldmanual: "dash:dark",
-          clawdash: "dash:light",
-          system: "claw:system",
-        };
         var root = document.documentElement;
         var reader = root.hasAttribute("data-openclaw-public-reader");
         function scope(value) {
@@ -322,17 +314,6 @@
           s = readSettings(selectedGateway || defaultGateway);
           if (!s && !nativeGateway && !pageBound && !devGateway?.content)
             s = readSettings(defaultGateway);
-          if (!s && !selectedGateway) {
-            var legacySettings = JSON.parse(
-              localStorage.getItem("openclaw.control.settings.v1") || "null",
-            );
-            if (
-              legacySettings &&
-              (!legacySettings.gatewayUrl || scope(legacySettings.gatewayUrl) === bootScope)
-            ) {
-              s = legacySettings;
-            }
-          }
           if (
             !reader &&
             bootRoute === "chat" &&
@@ -365,9 +346,8 @@
           var m = nativeIOS ? "system" : s && s.themeMode;
           if (typeof t !== "string") t = "";
           if (typeof m !== "string") m = "";
-          var legacy = LEGACY[t];
-          var theme = t === "custom" || THEMES[t] ? t : legacy ? legacy.split(":")[0] : "claw";
-          var mode = MODES[m] ? m : legacy ? legacy.split(":")[1] : "system";
+          var theme = t === "custom" || THEMES[t] ? t : "claw";
+          var mode = MODES[m] ? m : "system";
           var media = mode === "system" && window.matchMedia("(prefers-color-scheme: light)");
           if (media) mode = media.matches ? "light" : "dark";
           var family = theme === "knot" ? "openknot" : theme;

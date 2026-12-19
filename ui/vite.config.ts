@@ -52,7 +52,7 @@ const CONTROL_UI_GIT_READ_TIMEOUT_MS = 2_000;
 const require = createRequire(import.meta.url);
 const json5EsmPath = require.resolve("json5/dist/index.mjs");
 
-function controlUiThemePresentationPlugin(inputs: Set<string>, isBuild: boolean): Plugin {
+function buildControlUiThemePresentation(inputs: Set<string>) {
   const base = path.join(here, "src/styles/base.css");
   inputs.add(base);
   const tokens = postcss.parse(fs.readFileSync(base, "utf8"));
@@ -108,24 +108,37 @@ function controlUiThemePresentationPlugin(inputs: Set<string>, isBuild: boolean)
   const digest = createHash("sha256").update(source).digest();
   const fileName = `assets/theme-presentation-${digest.toString("hex")}.js`;
   const integrity = `sha256-${digest.toString("base64")}`;
+  return { source, fileName, integrity };
+}
+
+function controlUiThemePresentationPlugin(inputs: Set<string>, isBuild: boolean): Plugin {
+  let presentation = isBuild ? buildControlUiThemePresentation(inputs) : undefined;
   return {
     name: "control-ui-theme-presentation",
     buildStart() {
-      if (isBuild) this.emitFile({ type: "asset", fileName, source });
+      if (isBuild && presentation) {
+        this.emitFile({
+          type: "asset",
+          fileName: presentation.fileName,
+          source: presentation.source,
+        });
+      }
     },
     transformIndexHtml: {
       order: "pre",
-      handler: (html) =>
-        html.replace(
+      handler(html) {
+        if (!isBuild || !presentation) presentation = buildControlUiThemePresentation(inputs);
+        return html.replace(
           "/* control-ui-theme-presentation */",
-          `bootPresentationAsset = ${JSON.stringify([fileName, integrity])};`,
-        ),
+          `bootPresentationAsset = ${JSON.stringify([presentation.fileName, presentation.integrity])};`,
+        );
+      },
     },
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
-        if (req.url?.split("?")[0] !== `/${fileName}`) return next();
+        if (!presentation || req.url?.split("?")[0] !== `/${presentation.fileName}`) return next();
         res.setHeader("Content-Type", "text/javascript; charset=utf-8");
-        res.end(source);
+        res.end(presentation.source);
       });
     },
   };
@@ -1036,7 +1049,7 @@ export default function controlUiViteConfig(
       controlUiBootPreloadsPlugin(),
       controlUiNavigationPreloadsPlugin(),
       controlUiPrecompressedAssetsPlugin(),
-      controlUiThemePresentationPlugin(copiedInputs, options.command === "build"),
+      controlUiThemePresentationPlugin(copiedInputs, options.command !== "serve"),
       {
         name: "control-ui-status-sidebar",
         transformIndexHtml: {

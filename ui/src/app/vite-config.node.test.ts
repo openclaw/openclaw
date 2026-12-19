@@ -73,6 +73,57 @@ const buildInfo = {
   buildId: "mock-artifact",
 };
 
+it("refreshes the development first-paint asset and integrity after token edits", async () => {
+  const read = fsMocks.readFileSync.getMockImplementation()!;
+  const base = path.join(repoRoot, "ui/src/styles/base.css");
+  let tokens = readFileSync(base, "utf8");
+  await fsMocks.readFileSync.withImplementation(
+    (...args: Parameters<typeof readFileSync>) => (args[0] === base ? tokens : read(...args)),
+    async () => {
+      const owner = controlUiViteConfig({ command: "serve", buildInfo }).plugins?.find(
+        (plugin) =>
+          plugin &&
+          typeof plugin === "object" &&
+          "name" in plugin &&
+          plugin.name === "control-ui-theme-presentation",
+      );
+      expect(owner).toBeDefined();
+      const server = await createServer({
+        configFile: false,
+        publicDir: false,
+        logLevel: "silent",
+        plugins: [owner],
+        optimizeDeps: { noDiscovery: true },
+        server: { host: "127.0.0.1", port: 0, hmr: false, watch: null },
+      });
+      try {
+        await server.listen();
+        const origin = server.resolvedUrls!.local[0]!;
+        const reload = async () => {
+          const html = await server.transformIndexHtml(
+            "/",
+            "<html><head><script>var bootPresentationAsset; /* control-ui-theme-presentation */</script></head></html>",
+          );
+          const asset = html.match(/assets\/theme-presentation-[a-f0-9]+\.js/u)?.[0];
+          expect(asset).toBeDefined();
+          const response = await fetch(new URL(asset!, origin));
+          expect(response.status).toBe(200);
+          const source = await response.text();
+          expect(html).toContain("sha256-" + createHash("sha256").update(source).digest("base64"));
+          return { asset, source };
+        };
+        const first = await reload();
+        tokens += "\n:root { --example-color: #123456; }";
+        const next = await reload();
+        expect(next.asset).not.toBe(first.asset);
+        expect(next.source).toContain("--example-color:");
+      } finally {
+        await server.close();
+      }
+    },
+  );
+});
+
 it("preloads CSS-gated route entries without promoting optional chunks", async () => {
   const config = controlUiViteConfig({ buildInfo });
   const preload = config.build?.modulePreload;

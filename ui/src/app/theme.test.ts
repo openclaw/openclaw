@@ -50,6 +50,7 @@ it.each([
   ["manuscript", "manuscript", "manuscript-light"],
   ["rose", "rose", "rose-light"],
   ["miami", "miami", "miami-light"],
+  ["fieldmanual", "dark", "light"],
 ])("keeps %s first-paint names and palette URLs in both modes", async (theme, dark, light) => {
   const html = await readFile(new URL("../../index.html", import.meta.url), "utf8");
   for (const [mode, resolved] of [
@@ -61,7 +62,7 @@ it.each([
       runScripts: "dangerously",
       beforeParse(window) {
         window.localStorage.setItem(
-          "openclaw.control.settings.v1",
+          "openclaw.control.settings.v1:wss://gateway.example",
           JSON.stringify({ theme, themeMode: mode }),
         );
       },
@@ -75,7 +76,7 @@ it.each([
         ...root.querySelectorAll<HTMLLinkElement>('link[id^="openclaw-theme-palette-"]'),
       ];
       expect(palettes.map((link) => new URL(link.href).pathname)).toEqual(
-        theme === "claw" ? [] : [`/themes/${theme}.css`],
+        dark === "dark" ? [] : [`/themes/${theme}.css`],
       );
     } finally {
       page.window.close();
@@ -100,6 +101,7 @@ async function bootPage(options: {
   native?: boolean;
   selectedGateway?: string;
   settings?: object;
+  legacySettings?: object;
   cached?: object | string;
   mediaQuery?: MediaQueryList;
 }) {
@@ -152,6 +154,12 @@ async function bootPage(options: {
           window.localStorage.setItem(
             "openclaw.control.settings.v1:" + pageScope,
             JSON.stringify({ gatewayUrl: pageScope, ...options.settings }),
+          );
+        }
+        if (options.legacySettings) {
+          window.localStorage.setItem(
+            "openclaw.control.settings.v1",
+            JSON.stringify(options.legacySettings),
           );
         }
         if (options.cached) {
@@ -238,14 +246,21 @@ it("uses the correct colour mode without borrowing another theme or unsafe CSS",
   }
 });
 
-it("uses light system defaults for an unsaved native destination, not the other Gateway", async () => {
-  const page = await bootPage({ hash: "#nativeControlAuth=" + encodeURIComponent(pageScope) });
-  try {
-    expect(page.window.document.documentElement.dataset.theme).toBe("light");
-  } finally {
-    page.window.close();
-  }
-});
+it.each(["", "#nativeControlAuth=" + encodeURIComponent(pageScope)])(
+  "uses system defaults for an unsaved destination, not legacy settings (%s)",
+  async (hash) => {
+    const page = await bootPage({
+      hash,
+      selectedGateway: hash ? otherScope : "",
+      legacySettings: { theme: "rose", themeMode: "dark" },
+    });
+    try {
+      expect(page.window.document.documentElement.dataset.theme).toBe("light");
+    } finally {
+      page.window.close();
+    }
+  },
+);
 
 it("keeps native iOS on Claw/system instead of the cached palette", async () => {
   const page = await bootPage({
