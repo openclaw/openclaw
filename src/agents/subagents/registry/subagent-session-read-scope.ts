@@ -175,11 +175,7 @@ export class SubagentSessionReadLookup {
 
   #sessionBuckets(): SessionBuckets {
     if (!this.#sessions) {
-      this.#sessions = {
-        children: new Map(),
-        byChild: new Map(),
-        byOwner: new Map(),
-      };
+      this.#sessions = { children: new Map(), byChild: new Map(), byOwner: new Map() };
       for (const membership of this.#memberships.values()) {
         membership.child = membership.entry.childSessionKey.trim();
         membership.requester = membership.entry.requesterSessionKey;
@@ -202,13 +198,8 @@ export class SubagentSessionReadLookup {
       const children = buckets.children.get(requester) ?? new Map<string, number>();
       const count = (children.get(child) ?? 0) + (add ? 1 : -1);
       if (count > 0) {
-        children.set(child, count);
-      } else {
-        children.delete(child);
-      }
-      if (children.size) {
-        buckets.children.set(requester, children);
-      } else {
+        buckets.children.set(requester, children.set(child, count));
+      } else if (children.delete(child) && !children.size) {
         buckets.children.delete(requester);
       }
       this.#updateBucket(buckets.byChild, child, membership, add);
@@ -225,14 +216,12 @@ export class SubagentSessionReadLookup {
   }
 
   selectSessions(sessionKeys: readonly string[], live: SubagentSessionReadLookup) {
-    const buckets = this.#sessionBuckets();
-    const liveBuckets = live.#sessionBuckets();
     const selected = collectKeys(
       sessionKeys,
-      (requester) => buckets.children.get(requester)?.keys() ?? [],
-      (requester) => liveBuckets.children.get(requester)?.keys() ?? [],
+      (key) => this.childrenForRequester(key),
+      (key) => live.childrenForRequester(key),
     );
-    return { sessionKeys: selected, cacheKeys: this.#select(buckets.byChild, selected) };
+    return { sessionKeys: selected, cacheKeys: this.selectChildren(selected) };
   }
 
   selectChildren(
@@ -240,6 +229,16 @@ export class SubagentSessionReadLookup {
     additionalCacheKeys: readonly string[] = [],
   ): string[] {
     return this.#select(this.#sessionBuckets().byChild, childKeys, additionalCacheKeys);
+  }
+
+  someController(key: string, matches: (cacheKey: string) => boolean): boolean {
+    for (const row of this.#byControllerOrSwarmRequester.get(key) ?? []) {
+      const id = row.cacheKey;
+      if (row.controller === key && this.#memberships.get(id) === row && matches(id)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   selectControllers(controllerKeys: ReadonlySet<string>, includeSwarmRequesters = false): string[] {
@@ -279,14 +278,8 @@ export class SubagentSessionReadLookup {
         }
       }
     }
-    const keys = new Set([
-      ...this.#select(buckets.byOwner, owners),
-      ...this.selectChildren(children),
-      ...additionalCacheKeys.filter((key) => this.#memberships.has(key)),
-    ]);
-    return [...keys].toSorted(
-      (a, b) => this.#memberships.get(a)!.order - this.#memberships.get(b)!.order,
-    );
+    const childIds = this.selectChildren(children, additionalCacheKeys);
+    return this.#select(buckets.byOwner, owners, childIds);
   }
 
   #select<K>(
@@ -320,15 +313,10 @@ export class SubagentSessionReadLookup {
     membership: LookupMembership,
     add = true,
   ) {
-    const bucket = buckets.get(key) ?? new Set<LookupMembership>();
+    const bucket = buckets.get(key);
     if (add) {
-      bucket.add(membership);
-    } else {
-      bucket.delete(membership);
-    }
-    if (bucket.size) {
-      buckets.set(key, bucket);
-    } else {
+      buckets.set(key, (bucket ?? new Set<LookupMembership>()).add(membership));
+    } else if (bucket?.delete(membership) && !bucket.size) {
       buckets.delete(key);
     }
   }

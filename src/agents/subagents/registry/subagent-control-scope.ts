@@ -3,6 +3,7 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import {
   execRequestMatches,
+  execRequestRunIds,
   type ExecRequestIdentity,
   type ExecRequestOwner,
 } from "../../../infra/exec-request-context.js";
@@ -93,25 +94,19 @@ export async function prepareSessionSubagentKillSelection(params: {
       runs.delete(entry.runId);
     }
   }
+  const suppressed = (run: SubagentRunRecord) =>
+    run.execution.status === "terminal" &&
+    run.execution.suppressSessionEffects === true &&
+    !isSubagentPausedByYield(run) &&
+    ownsRoot(run);
   for (const entry of runs.values()) {
-    if (
-      entry.execution.status !== "terminal" ||
-      entry.execution.suppressSessionEffects !== true ||
-      isSubagentPausedByYield(entry) ||
-      !ownsRoot(entry)
-    ) {
+    if (!suppressed(entry)) {
       continue;
     }
     const assertCurrent = () => {
       params.assertCurrent?.();
       const current = getCurrentSubagentRunOwner(subagentRuns, entry);
-      if (
-        !current ||
-        !ownsRoot(current) ||
-        current.execution.status !== "terminal" ||
-        current.execution.suppressSessionEffects !== true ||
-        isSubagentPausedByYield(current)
-      ) {
+      if (!current || !suppressed(current)) {
         throw new Error("Subagent completion changed during session cleanup; retry.");
       }
     };
@@ -212,7 +207,7 @@ export function captureExecRequestSubagentSelection(params: {
   const lookup = subagentRuns.readLookup;
   const controlled = lookup
     .selectControllers(new Set([admittedController.controllerSessionKey.trim()]))
-    .map((id) => subagentRuns.get(id)!)
+    .flatMap((id) => subagentRuns.get(id) ?? [])
     .filter(
       (entry) => !ensureSubagentControllerOwnsRun({ cfg, controller: admittedController, entry }),
     );
@@ -253,29 +248,20 @@ export function captureExecRequestSubagentSelection(params: {
     return controller !== undefined && capture(entry, controller, acceptsCapturedOwner);
   };
   if (requesterTurnRunId && controlled.length) {
-    const turnIds = new Set([requesterTurnRunId]);
-    for (const owner of owners) {
-      for (const turnRunId of owner.turnRunIds) {
-        turnIds.add(turnRunId);
+    const turnIds = new Set([requesterTurnRunId, ...owners.flatMap(execRequestRunIds)]);
+    const { controllerSessionKey: requesterSessionKey, controllerAgentId: requesterAgentId } =
+      admittedController;
+    const runsById = new Map<string, SubagentRunRecord>();
+    for (const entry of listSubagentRunsForRequester(requesterSessionKey, { requesterAgentId })) {
+      const latest = getLatestLiveSubagentRunByChildSessionKey(
+        entry.childSessionKey,
+        undefined,
+        entry.childAgentId,
+      );
+      if (isSameSubagentRun(latest, entry)) {
+        runsById.set(entry.runId, entry);
       }
     }
-    const requesterRuns = listSubagentRunsForRequester(admittedController.controllerSessionKey, {
-      requesterAgentId: admittedController.controllerAgentId,
-    });
-    const runsById = new Map(
-      requesterRuns
-        .filter((entry) =>
-          isSameSubagentRun(
-            getLatestLiveSubagentRunByChildSessionKey(
-              entry.childSessionKey,
-              undefined,
-              entry.childAgentId,
-            ),
-            entry,
-          ),
-        )
-        .map((entry) => [entry.runId, entry]),
-    );
     for (const runId of turnIds) {
       for (const entry of controlled) {
         if (
@@ -283,8 +269,8 @@ export function captureExecRequestSubagentSelection(params: {
           isRequesterSettleWakeForRun({
             entry,
             runId,
-            requesterSessionKey: admittedController.controllerSessionKey,
-            requesterAgentId: admittedController.controllerAgentId,
+            requesterSessionKey,
+            requesterAgentId,
             runsById,
           })
         ) {
@@ -299,7 +285,10 @@ export function captureExecRequestSubagentSelection(params: {
   }
   let selectedByOrigin = false;
   for (const id of native) {
-    const entry = subagentRuns.get(id)!;
+    const entry = subagentRuns.get(id);
+    if (!entry) {
+      continue;
+    }
     const controller = readSubagentExecRequestController(entry, acceptsCapturedOwner);
     if (controller) {
       capture(entry, controller, acceptsCapturedOwner);
@@ -334,11 +323,7 @@ export function captureExecRequestSubagentSelection(params: {
               captured.acceptsOwner?.(owner) === true &&
               (params.acceptsRequest?.(owner.identity) ?? true),
           )) &&
-        !ensureSubagentControllerOwnsRun({
-          cfg: params.cfg,
-          controller: captured.controller,
-          entry,
-        }),
+        !ensureSubagentControllerOwnsRun({ cfg, controller: captured.controller, entry }),
       );
     },
   };

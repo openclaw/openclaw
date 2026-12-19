@@ -15,10 +15,7 @@ import {
 import { sessionTargetOwnersMatch } from "../../../sessions/session-controller.target.js";
 import { isDashboardSessionKey } from "../../../sessions/session-key-utils.js";
 import { runInDetachedAsyncContext } from "../../../shared/detached-async-context.js";
-import {
-  captureExecRequestCancellation,
-  stopTaskExecProcesses,
-} from "../../bash-process-control.js";
+import { captureExecRequestPresence, stopTaskExecProcesses } from "../../bash-process-control.js";
 import { describeEndedTaskCommands } from "../../bash-process-observation.js";
 import {
   listExecSessionsForCancellation,
@@ -557,29 +554,56 @@ export function describeReadyEndedSubagentCommands(
 }
 
 export function captureSubagentRetainedWork() {
-  const hasRetainedWork = (entry: SubagentRunRecord, visited = new Set<string>()): boolean => {
-    if (visited.has(entry.runId)) {
-      return false;
+  let hasExec: ReturnType<typeof captureExecRequestPresence> | undefined;
+  const direct = (entry: SubagentRunRecord) =>
+    entry.execution.status !== "terminal" ||
+    !entry.execution.endedAt ||
+    isSubagentPausedByYield(entry) ||
+    Boolean(entry.requesterSettleWake) ||
+    pendingLateExecRunId(entry) !== undefined ||
+    captureSubagentEmbeddedExecution(entry) !== undefined ||
+    hasRetainedControllerExecution(entry) ||
+    (hasExec ??= captureExecRequestPresence())({
+      runId: entry.runId,
+      sessionKey: entry.childSessionKey,
+      sessionId: entry.childSessionIdentity?.sessionId,
+      agentId: entry.childAgentId,
+    });
+  const retained = new Map<string, boolean>();
+  const scan = (root: string) => {
+    const parents = new Map<string, string[]>([[root, []]]);
+    const live = new Set<string>();
+    for (const key of parents.keys()) {
+      const found = subagentRuns.readLookup.someController(key, (id) => {
+        const child = subagentRuns.get(id);
+        if (!child) {
+          return false;
+        }
+        const next = child.childSessionKey;
+        if (direct(child) || retained.get(next)) {
+          return true;
+        }
+        if (!retained.has(next)) {
+          const incoming = parents.get(next) ?? [];
+          incoming.push(key);
+          parents.set(next, incoming);
+        }
+        return false;
+      });
+      if (found) {
+        live.add(key);
+      }
     }
-    visited.add(entry.runId);
-    return (
-      entry.execution.status !== "terminal" ||
-      !entry.execution.endedAt ||
-      isSubagentPausedByYield(entry) ||
-      Boolean(entry.requesterSettleWake) ||
-      pendingLateExecRunId(entry) !== undefined ||
-      captureSubagentEmbeddedExecution(entry) !== undefined ||
-      hasRetainedControllerExecution(entry) ||
-      captureExecRequestCancellation({
-        runId: entry.runId,
-        sessionKey: entry.childSessionKey,
-        sessionId: entry.childSessionIdentity?.sessionId,
-        agentId: entry.childAgentId,
-      }).owners.length > 0 ||
-      subagentRuns.readLookup
-        .selectControllers(new Set([entry.childSessionKey]))
-        .some((id) => hasRetainedWork(subagentRuns.get(id)!, visited))
-    );
+    for (const key of live) {
+      for (const parent of parents.get(key)!) {
+        live.add(parent);
+      }
+    }
+    for (const key of parents.keys()) {
+      retained.set(key, live.has(key));
+    }
+    return live.has(root);
   };
-  return (entry: SubagentRunRecord) => hasRetainedWork(entry);
+  return (entry: SubagentRunRecord) =>
+    direct(entry) || (retained.get(entry.childSessionKey) ?? scan(entry.childSessionKey));
 }

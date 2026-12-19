@@ -97,6 +97,9 @@ it("keeps physical IDs, aliases, and requester/controller closures distinct thro
   ]);
   expect(lookup.selectRunIds(new Set(["slot"]))).toEqual(["slot", "second-cache-key"]);
   expect(lookup.selectRunIds(new Set(["physical"]))).toEqual(["slot"]);
+  const matches = vi.fn(() => true);
+  expect(lookup.someController(root, matches)).toBe(true);
+  expect(matches.mock.calls).toEqual([["second-cache-key"]]);
   expect(lookup.selectControllers(new Set([root]))).toEqual(["second-cache-key"]);
   expect(lookup.selectControllers(new Set([root]), true)).toEqual(["slot", "second-cache-key"]);
   expect([...lookup.selectSessions([root], lookup).sessionKeys]).toEqual([
@@ -111,6 +114,10 @@ it("keeps physical IDs, aliases, and requester/controller closures distinct thro
     swarmRequesterSessionKey: controller,
   };
   lookup.set("slot", moved);
+  matches.mockClear();
+  expect(lookup.someController(controller, matches)).toBe(false);
+  expect(lookup.someController(root, matches)).toBe(true);
+  expect(matches).toHaveBeenCalledTimes(1);
   expect(lookup.selectControllers(new Set([controller]))).toEqual([]);
   expect(lookup.selectControllers(new Set([controller]), true)).toEqual(["slot"]);
   expect(lookup.selectControllers(new Set([root]))).toEqual(["slot", "second-cache-key"]);

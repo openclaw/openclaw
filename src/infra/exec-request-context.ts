@@ -211,9 +211,19 @@ function matchesExecRequestSession(identity: ExecRequestIdentity, target: ExecRe
   );
 }
 
-export function execRequestMatches(owner: ExecRequestOwner, target: ExecRequestIdentity): boolean {
+export type ExecRequestSource = ExecRequestOwner | ExecRequestTurn;
+
+export function execRequestRunIds(source: ExecRequestSource) {
+  const ids = "turnRunIds" in source ? source.turnRunIds : undefined;
+  const id = source.identity.runId;
+  return id !== undefined && !ids?.has(id) ? [id, ...(ids ?? [])] : Array.from(ids ?? []);
+}
+
+export function execRequestMatches(owner: ExecRequestSource, target: ExecRequestIdentity): boolean {
   return (
-    (target.runId === undefined || owner.turnRunIds.has(target.runId)) &&
+    (target.runId === undefined ||
+      owner.identity.runId === target.runId ||
+      ("turnRunIds" in owner && owner.turnRunIds.has(target.runId))) &&
     matchesExecRequestSession(owner.identity, target)
   );
 }
@@ -254,36 +264,32 @@ export function captureExecRequestCustodySelection(
 
 export type ExecRequestSelection = ExecRequestIdentity & { includeUnboundActions?: boolean };
 
+export const activeExecRequestTurns: ReadonlySet<Readonly<ExecRequestTurn>> = state.turns;
+
 export function activeExecRequestOwners(
   target: ExecRequestSelection,
   accept: (identity: ExecRequestIdentity) => boolean,
 ): ExecRequestOwner[] {
-  return Array.from(
-    new Set(
-      [...state.turns].flatMap(({ identity, owners }) => {
-        const active =
-          (target.runId === undefined || identity.runId === target.runId) &&
-          matchesExecRequestSession(
-            identity,
-            target.includeUnboundActions &&
-              identity.sessionAction &&
-              identity.sessionId === undefined
-              ? { ...target, sessionId: undefined }
-              : target,
-          );
-        const hasBoundActor = Boolean(
-          identity.ownerConnId?.trim() || identity.ownerDeviceId?.trim(),
-        );
-        return owners.filter((owner) => {
-          const current = hasBoundActor ? identity : { ...owner.identity, ...identity };
-          return (
-            (active && accept(current)) ||
-            (execRequestMatches(owner, target) && accept(owner.identity))
-          );
-        });
-      }),
-    ),
-  );
+  const selected = new Set<ExecRequestOwner>();
+  for (const turn of state.turns) {
+    const { identity, owners } = turn;
+    const unbound =
+      target.includeUnboundActions && identity.sessionAction && identity.sessionId === undefined;
+    const active = execRequestMatches(turn, unbound ? { ...target, sessionId: undefined } : target);
+    for (const owner of owners) {
+      const current =
+        identity.ownerConnId?.trim() || identity.ownerDeviceId?.trim()
+          ? identity
+          : { ...owner.identity, ...identity };
+      if (
+        (active && accept(current)) ||
+        (execRequestMatches(owner, target) && accept(owner.identity))
+      ) {
+        selected.add(owner);
+      }
+    }
+  }
+  return [...selected];
 }
 
 export function adoptExecRequestSession(params: {

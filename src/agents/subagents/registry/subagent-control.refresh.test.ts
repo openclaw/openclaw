@@ -6,11 +6,17 @@ import { createDeferred, withinTest } from "../../../../test/helpers/promise.js"
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../../config/config.js";
 import * as sessions from "../../../config/sessions/session-accessor.js";
 import * as generations from "../../../config/sessions/session-delivery-generation.js";
+import {
+  getAgentEventLifecycleGeneration,
+  rotateAgentEventLifecycleGeneration,
+} from "../../../infra/agent-events.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import { runSessionMutation } from "../../../sessions/session-controller.lifecycle.js";
 import { createEmbeddedRunHandle } from "../../embedded-agent-runner/runs.test-support.js";
-import { releaseSwarmRun } from "../swarm/swarm-scheduler.js";
+import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
+import { holdQueuedSwarmRun, releaseSwarmRun } from "../swarm/swarm-scheduler.js";
 import * as killScope from "./subagent-control-kill-scope.js";
+import { killSessionSubagentRuns } from "./subagent-control-kill.js";
 import {
   attachActiveEmbeddedRun,
   detachActiveEmbeddedRun,
@@ -26,10 +32,14 @@ import {
 import { killAllControlledSubagentRuns } from "./subagent-control.js";
 import type { KillScope } from "./subagent-control.types.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
+import * as cleanup from "./subagent-registry-execution-cleanup.js";
+import { captureSubagentRetainedWork } from "./subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
+import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
 import * as registryState from "./subagent-registry-state.js";
 import { type registerSubagentRun, startQueuedSubagentRun } from "./subagent-registry.js";
+import { testing } from "./subagent-registry.test-helpers.js";
 import { resolveSubagentSessionStatus } from "./subagent-session-metrics.js";
 
 const fixture = useSubagentControlFixture();
@@ -59,6 +69,297 @@ const registerRun = (
     collect: true,
     ...overrides,
   });
+
+it("does not traverse or kill a stale root when the lifecycle rotates during preparation", async () => {
+  const id = "rotating-root";
+  const key = "agent:main:subagent:" + id;
+  const child = "late-after-selection";
+  const childKey = "agent:main:subagent:" + child;
+  await writeSession(id, key);
+  await writeSession(child, childKey);
+  await registerRun(id, key, owner, { queued: true });
+  const generation = getAgentEventLifecycleGeneration();
+  const prepare = killSession.prepareSubagentKillSession;
+  using prepared = vi
+    .spyOn(killSession, "prepareSubagentKillSession")
+    .mockImplementationOnce(async (...args) => {
+      const session = await prepare(...args);
+      await registerRun(child, childKey, key, { queued: true });
+      rotateAgentEventLifecycleGeneration();
+      return session;
+    });
+  using reads = vi.spyOn(registryState, "withSubagentRunReadSnapshot");
+  const onCancelled = vi.fn();
+  const result = await killAllControlledSubagentRuns({
+    cfg: getRuntimeConfig(),
+    controller,
+    runs: [subagentRuns.get(id)!],
+    onCancelled,
+  });
+  expect(getAgentEventLifecycleGeneration()).not.toBe(generation);
+  expect(prepared.mock.calls.map((args) => args[1])).toEqual([key]);
+  expect(
+    reads.mock.calls.some((call) => {
+      const scope = call[3];
+      return scope !== "all" && "sessionKeys" in scope && scope.sessionKeys.includes(key);
+    }),
+  ).toBe(false);
+  expect(result).toMatchObject({ status: "ok", killed: 0, labels: [] });
+  expect(onCancelled).not.toHaveBeenCalled();
+  for (const runId of [id, child]) {
+    expect(subagentRuns.get(runId)?.execution.status).toBe("queued");
+    expect(subagentRuns.get(runId)?.killIntent).toBeUndefined();
+  }
+});
+
+it("finishes queued reconciliation and releases both sessions after pre-admission refusal", async () => {
+  const queued = "drain-queued";
+  const sibling = "drain-sibling";
+  const key = (id: string) => "agent:main:subagent:" + id;
+  for (const id of [queued, sibling]) {
+    await writeSession(id, key(id));
+    await registerRun(id, key(id), owner, { queued: true });
+  }
+  const removed = vi.fn(async () => {});
+  enqueueControlRun("drain-group", queued, ["drain-blocker"], async () => {}, {
+    onRemoved: removed,
+  });
+  const reservation = holdQueuedSwarmRun(queued)!;
+  const refusal = new Error("revoked before admission");
+  const released: string[] = [];
+  const prepare = killSession.prepareSubagentKillSession;
+  let revoked = false;
+  let drained = 0;
+  using _ = vi
+    .spyOn(killSession, "prepareSubagentKillSession")
+    .mockImplementation(async (...args) => {
+      const session = await prepare(...args);
+      return {
+        ...session,
+        prepareRead() {
+          if (args[1] === key(sibling) && !revoked) {
+            const row = subagentRuns.get(queued)!;
+            const killedAt = Date.now();
+            subagentRuns.set(queued, {
+              ...row,
+              execution: { status: "terminal", endedAt: killedAt },
+              endedReason: SUBAGENT_ENDED_REASON_KILLED,
+              killReconciliation: { killedAt },
+            });
+            reservation.withdraw();
+            revoked = true;
+          }
+          if (args[1] === key(queued) && revoked && drained < 2) {
+            return Promise.resolve().then(() => {
+              drained++;
+            });
+          }
+          return session.prepareRead();
+        },
+        async release() {
+          await session.release();
+          released.push(args[1]);
+        },
+      };
+    });
+  const beforeKill = vi.fn(() => true);
+  try {
+    const stop = killAllControlledSubagentRuns({
+      cfg: getRuntimeConfig(),
+      controller,
+      runs: [subagentRuns.get(queued)!, subagentRuns.get(sibling)!],
+      beforeKill,
+      assertCurrent() {
+        if (revoked) {
+          throw refusal;
+        }
+      },
+    });
+    await expect.soft(stop).rejects.toBe(refusal);
+    expect(beforeKill).not.toHaveBeenCalled();
+    expect(removed).toHaveBeenCalledExactlyOnceWith("cancelled");
+    expect.soft(drained).toBe(2);
+    expect(released.toSorted()).toEqual([key(queued), key(sibling)]);
+    expect(subagentRuns.get(sibling)?.execution.status).toBe("queued");
+  } finally {
+    await reservation.release();
+    releaseSwarmRun("drain-blocker");
+  }
+});
+
+it("promotes a deferred root when a sibling preparation publishes a late completion", async () => {
+  const key = (id: string) => "agent:main:subagent:" + id;
+  for (const id of ["deferred", "sibling"]) {
+    await writeSession(id, key(id));
+    await registerRun(id, key(id), owner, { queued: id === "sibling" });
+  }
+  const publish = (late: boolean) =>
+    mutateSubagentRuns(["deferred"], (rows) => {
+      const row = rows.get("deferred")!;
+      return {
+        value: undefined,
+        postimages: new Map([
+          [
+            row.runId,
+            {
+              ...row,
+              execution: { status: "terminal", endedAt: Date.now(), outcome: { status: "ok" } },
+              lateExecCompletion: late ? { runId: "late-command" } : undefined,
+            },
+          ],
+        ]),
+      };
+    });
+  await publish(false);
+  const original = subagentRuns.get("deferred")!;
+  const prepare = killSession.prepareSubagentKillSession;
+  const prepared: string[] = [];
+  using _ = vi
+    .spyOn(killSession, "prepareSubagentKillSession")
+    .mockImplementation(async (...args) => {
+      prepared.push(args[1]);
+      const session = await prepare(...args);
+      if (args[1] === key("sibling")) {
+        await publish(true);
+      }
+      return session;
+    });
+  const result = await killAllControlledSubagentRuns({
+    cfg: getRuntimeConfig(),
+    controller,
+    runs: [original, subagentRuns.get("sibling")!],
+    deferInertRoots: true,
+    suppressTaskDelivery: true,
+  });
+  expect(prepared).toEqual([key("sibling"), key("deferred")]);
+  expect(result).toMatchObject({ status: "ok", killed: 1, continuationRetired: true });
+  expect(subagentRuns.get("sibling")?.endedReason).toBe(SUBAGENT_ENDED_REASON_KILLED);
+  expect(original.lateExecCompletion).toBeUndefined();
+  expect(subagentRuns.get("deferred")?.lateExecCompletion?.settled).toBe(true);
+});
+
+it("ignores a missing controller row during reset discovery", async () => {
+  const run = createSubagentRunRecord({
+    runId: "history-root",
+    endedAt: 2,
+    createdAt: 1,
+    requesterSessionKey: owner,
+  });
+  const live = "missing-row-sibling";
+  const key = "agent:main:subagent:" + live;
+  await writeSession(live, key);
+  await registerRun(live, key, owner, { queued: true });
+  subagentRuns.set(run.runId, run);
+  subagentRuns.readLookup.set("absent", {
+    ...run,
+    runId: "absent",
+    controllerSessionKey: run.childSessionKey,
+  });
+  try {
+    expect(
+      await killSessionSubagentRuns({
+        cfg: getRuntimeConfig(),
+        sessionKey: owner,
+        agentId: "main",
+      }),
+    ).toMatchObject({ status: "ok", killed: 1 });
+    expect(subagentRuns.get(live)?.endedReason).toBe(SUBAGENT_ENDED_REASON_KILLED);
+  } finally {
+    subagentRuns.readLookup.set("absent", undefined);
+  }
+});
+
+it("uses one work-index selection and no per-row retention scans on a 4096-row sweep", async () => {
+  let reads = 0;
+  for (let i = 0; i < 4096; i++) {
+    const runId = "settled-" + i;
+    subagentRuns.set(
+      runId,
+      createSubagentRunRecord({
+        runId,
+        childSessionKey: "agent:main:subagent:" + runId,
+        expectsCompletionMessage: false,
+        createdAt: 1,
+        cleanupCompletedAt: 2,
+        execution: {
+          status: "terminal",
+          get endedAt() {
+            reads++;
+            return 2;
+          },
+        },
+      }),
+    );
+  }
+  using selection = vi.spyOn(subagentRuns.workIndex, "sweepCandidates");
+  using retention = vi.spyOn(cleanup, "captureSubagentRetainedWork");
+  reads = 0;
+  const start = performance.now();
+  const slice = new Promise<number>((resolve) => {
+    setImmediate(() => resolve(performance.now() - start));
+  });
+  await testing.sweepOnceForTests();
+  const sliceMs = await slice;
+  expect(selection).toHaveBeenCalledTimes(1);
+  expect(retention).not.toHaveBeenCalled();
+  expect(reads).toBe(0);
+  expect(sliceMs).toBeLessThan(250);
+  expect(subagentRuns.size).toBe(4096);
+  console.info({ sweepReads: reads, sweepSliceMs: sliceMs });
+});
+
+it("propagates a live exit back through a cycle but not into an inert sibling", () => {
+  const add = (id: string, parent: string) => {
+    const run = createSubagentRunRecord({
+      runId: id,
+      childSessionKey: "agent:main:subagent:" + id,
+      controllerSessionKey: "agent:main:subagent:" + parent,
+      endedAt: 2,
+      createdAt: 1,
+    });
+    subagentRuns.set(id, run);
+    return run;
+  };
+  const a = add("a", "b");
+  const b = add("b", "a");
+  const inert = add("inert", "a");
+  const exit = add("exit", "b");
+  expect(captureSubagentRetainedWork()(a)).toBe(false);
+  subagentRuns.set(exit.runId, { ...exit, generation: 2, execution: { status: "queued" } });
+  const retained = captureSubagentRetainedWork();
+  expect([a, b, inert, exit].map(retained)).toEqual([true, true, false, false]);
+  subagentRuns.delete(exit.runId);
+  expect(captureSubagentRetainedWork()(b)).toBe(false);
+});
+
+it("rejects a revoked reset during discovery and stops the original child on a fresh retry", async () => {
+  const id = "revoked-discovery";
+  const key = "agent:main:subagent:" + id;
+  await writeSession(id, key);
+  await registerRun(id, key, owner, { queued: true });
+  const prepare = killSession.prepareSubagentKillSession;
+  let revoked = false;
+  vi.spyOn(killSession, "prepareSubagentKillSession").mockImplementationOnce(async (...args) => {
+    const session = await prepare(...args);
+    revoked = true;
+    return session;
+  });
+  const params = { cfg: getRuntimeConfig(), sessionKey: owner, agentId: "main" };
+  await expect(
+    killSessionSubagentRuns({
+      ...params,
+      assertCurrent() {
+        if (revoked) {
+          throw new Error("Reset generation revoked");
+        }
+      },
+    }),
+  ).rejects.toThrow("Reset generation revoked");
+  expect(subagentRuns.get(id)?.execution.status).toBe("queued");
+  expect(subagentRuns.get(id)?.killIntent).toBeUndefined();
+  expect(await killSessionSubagentRuns(params)).toMatchObject({ status: "ok", killed: 1 });
+  expect(subagentRuns.get(id)?.endedReason).toBe(SUBAGENT_ENDED_REASON_KILLED);
+});
 
 it.each([0, 20_000])(
   "stops a live tree without visiting %i unrelated terminal runs",
