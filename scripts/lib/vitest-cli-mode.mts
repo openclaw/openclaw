@@ -3,7 +3,7 @@ import { createCLI } from "vitest/node";
 const NON_RUN_VITEST_SUBCOMMANDS = new Set(["bench", "list", "related"]);
 const VITEST_OPTION_TAKES_VALUE = (() => {
   const cli = createCLI();
-  return new Map(
+  return new Map<string, boolean>(
     [cli.globalCommand, ...cli.commands].flatMap((command) =>
       command.options.flatMap((option) =>
         option.names.map(
