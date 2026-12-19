@@ -87,7 +87,16 @@ path; do not assume it is JSONL on disk.
 and `nextSessionKey`.
 
 **`agent:bootstrap`:** `workspaceDir`, mutable `bootstrapFiles`, and optional
-`cfg`, `sessionKey`, `sessionId`, `agentId`. Each bootstrap record has `name`,
+`cfg`, `sessionKey`, `sessionId`, `agentId`, and `connection`. When present,
+`connection` contains the authenticated ingress plugin `source` and its opaque
+connection `id` (for MCP Relay, `source: "mcp-relay"` and the grant ID). These
+run-scoped facts come from host admission, not message or tool arguments. They
+identify a connection, not the person currently using it, and confer no
+authority. Direct web chat has no connection. Hooks run when the harness
+resolves bootstrap; this does not refresh an already retained native-session
+instruction snapshot or erase prior conversation context.
+
+Each bootstrap record has `name`,
 `path`, `missing`, and optional `content`. A handler can replace or extend the
 array, but final path deduplication, session/privacy filtering, and context
 budgets still apply.

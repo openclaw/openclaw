@@ -2,7 +2,9 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AgentHarnessAttemptParamsV2 as Attempt } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import * as harnessRuntime from "openclaw/plugin-sdk/agent-harness-runtime";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createCopilotTestHostCapabilities } from "./host-capability.test-support.js";
 import { loadCopilotWorkspaceInstructions } from "./workspace-bootstrap.js";
 
 function makeAttempt(workspaceDir: string | undefined): Attempt {
@@ -57,4 +59,26 @@ it("rewrites rendered context paths from host workspace to sandbox workspace whe
   for (const line of headerLines) {
     expect(line).not.toContain(workspaceDir);
   }
+});
+
+it("forwards the exact host capability while preserving rendered workspace context", async () => {
+  await write("SOUL.md", "Bound workspace persona.");
+  const prepare = vi.spyOn(harnessRuntime, "prepareAgentWorkspaceContext");
+  const attempt = {
+    ...makeAttempt(workspaceDir),
+    hostCapabilities: createCopilotTestHostCapabilities(),
+  };
+  const result = await loadCopilotWorkspaceInstructions({
+    attempt,
+    effectiveWorkspaceDir: workspaceDir,
+  });
+  expect(result).toContain("Bound workspace persona.");
+  expect(prepare).toHaveBeenCalledWith(
+    expect.objectContaining({
+      scope: "full",
+      workspaceDir,
+      hostCapabilities: attempt.hostCapabilities,
+    }),
+  );
+  prepare.mockRestore();
 });
