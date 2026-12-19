@@ -65,6 +65,8 @@ async function expectUnavailableStatus(
       expect.objectContaining({
         status,
         link: { version: 2, linked: false },
+        remoteAccessSetup: null,
+        accountSignIn: null,
         owner: false,
         connection: { kind: "none" },
       }),

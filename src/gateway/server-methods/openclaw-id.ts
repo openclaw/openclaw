@@ -589,16 +589,31 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       return;
     }
     const config = opts.context.getRuntimeConfig().gateway?.openclawId;
-    const ownerCheck = await service.prepareOwnerClientCheck(
-      resolveOpenClawIdClientChannel(opts.client),
-      resolveOpenClawIdClientPeerKey(opts.client),
-    );
+    const channel = resolveOpenClawIdClientChannel(opts.client);
+    const services = {
+      issuerUrl: config?.issuerUrl ?? null,
+      discoveryUrl: config?.discoveryUrl ?? null,
+      loaderDomain: config?.loaderDomain ?? null,
+      clientId: config?.clientId ?? null,
+    };
+    if (service.isV2AuthorityUnavailable()) {
+      opts.respond(true, {
+        status: service.status(),
+        link: { version: 2, linked: false },
+        channel: channel ?? null,
+        remoteAccessSetup: null,
+        accountSignIn: null,
+        owner: false,
+        connection: { kind: "none" },
+        services,
+      });
+      return;
+    }
+    const peerKey = resolveOpenClawIdClientPeerKey(opts.client);
+    const ownerCheck = await service.prepareOwnerClientCheck(channel, peerKey);
     const ownerDeviceCount = ownerCheck() ? await service.ownerDeviceCount() : undefined;
-    const connection = await service.connectionIdentity(
-      resolveOpenClawIdClientChannel(opts.client),
-      resolveOpenClawIdClientPeerKey(opts.client),
-    );
-    const link = await service.linkSummary(resolveOpenClawIdClientChannel(opts.client));
+    const connection = await service.connectionIdentity(channel, peerKey);
+    const link = await service.linkSummary(channel);
     const remoteAccessSetup = resolveRemoteAccessSetupRoute(opts.client);
     const setup =
       remoteAccessSetup === "personal_admin" && link.linked && !ownerCheck()
@@ -614,17 +629,12 @@ export const openclawIdHandlers: GatewayRequestHandlers = {
       ...(publication && setup && !("ok" in setup) && isCurrent(setup) ? { publication } : {}),
       status: service.status(),
       link,
-      channel: resolveOpenClawIdClientChannel(opts.client) ?? null,
+      channel: channel ?? null,
       accountSignIn: resolveOpenClawIdSignInRoute(opts.client),
       owner,
       ...(owner ? { ownerDeviceCount: ownerDeviceCount ?? 0 } : {}),
       connection,
-      services: {
-        issuerUrl: config?.issuerUrl ?? null,
-        discoveryUrl: config?.discoveryUrl ?? null,
-        loaderDomain: config?.loaderDomain ?? null,
-        clientId: config?.clientId ?? null,
-      },
+      services,
     });
   },
 

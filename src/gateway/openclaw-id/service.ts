@@ -1043,6 +1043,10 @@ export function createOpenClawIdService(params: {
     },
     observeConfigApplication: memberRolePresets.observeConfigApplication,
     status: () => memberRolePresets.status(status),
+    isV2AuthorityUnavailable: () =>
+      v2 === "production" &&
+      !authority &&
+      (status.state === "unconfigured" || status.state === "failed"),
 
     async linkSummary(channel?: Channel) {
       if (!isOpenClawIdEnabled(params.getConfig())) {
