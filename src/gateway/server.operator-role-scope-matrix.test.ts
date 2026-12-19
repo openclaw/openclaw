@@ -121,15 +121,18 @@ async function fixture(row: Row, column: Column, signal: AbortSignal, password =
     .spyOn(https.Server.prototype, "emit")
     .mockImplementation(transport.getMockImplementation()!);
   const close = async () => {
-    for (const client of clients) {
-      await client.stopAndWait();
+    try {
+      for (const client of clients) {
+        await client.stopAndWait();
+      }
+      await server?.close();
+    } finally {
+      transport.mockRestore();
+      tlsTransport.mockRestore();
+      access?.mockRestore();
+      await closeProvider(provider);
+      await state.cleanup();
     }
-    await server?.close();
-    transport.mockRestore();
-    tlsTransport.mockRestore();
-    access?.mockRestore();
-    await closeProvider(provider);
-    await state.cleanup();
   };
   try {
     const member = row.startsWith("member");
@@ -233,6 +236,7 @@ async function fixture(row: Row, column: Column, signal: AbortSignal, password =
     server = await startClaimedGateway(claim, () =>
       startGatewayServerCore(port, { bind: "loopback", controlUiEnabled: false }),
     );
+    await server.startupSettled;
     if (cloudflare) {
       delete process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS;
       process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = path.resolve("extensions");
@@ -357,7 +361,7 @@ async function fixture(row: Row, column: Column, signal: AbortSignal, password =
               idempotencyKey: randomUUID(),
             }),
           )
-        : await settled(sendChatAndWait(connected.client, ownKey, marker, 20_000));
+        : await settled(sendChatAndWait(connected.client, ownKey, marker, signal));
       if (readerAssignment) {
         expect(sent).toEqual({ ok: false, error: `Session "${ownKey}" was not found.` });
       }
