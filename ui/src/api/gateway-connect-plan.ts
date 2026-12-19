@@ -5,10 +5,12 @@ import {
   buildDeviceAuthPayload,
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
+  LONG_OPERATION_RECEIPTS,
   resolveGatewayConnectScopes,
   resolveModelCatalogConnect,
   selectGatewayConnectAuth,
   MIN_CLIENT_PROTOCOL_VERSION,
+  OPTIONAL_AUTH_ACCOUNT_NAME_CAP,
   PROTOCOL_VERSION,
   type ConnectParams,
   type GatewayClientMode,
@@ -68,7 +70,7 @@ export type GatewayBrowserClientOptions = GatewayBrowserConnectOptions & {
 
 export type GatewayEventListener = (evt: EventFrame) => void;
 
-export type GatewayBrowserConnectOptions = {
+type GatewayBrowserConnectOptions = {
   includeSessionMessageBodies?: boolean;
   url: string;
   nativeConnectAuth?: NativeGatewayConnectAuth;
@@ -281,6 +283,7 @@ export async function buildBrowserGatewayConnectPlan({
           "agent-kind",
           "approvals",
           "approval-review-evidence",
+          "template-greeting-pending",
           "template-scripts",
           "terminal-offset-seq",
           "terminal-session-metadata",
@@ -306,6 +309,8 @@ export async function buildBrowserGatewayConnectPlan({
           "invite-pending-profiles",
           "model-selection-policy",
           "model-wait-status",
+          LONG_OPERATION_RECEIPTS,
+          OPTIONAL_AUTH_ACCOUNT_NAME_CAP,
           "question-form-message",
           "question-requester-session",
           ...(!mobileHost ? ["ui-agent-github-settings", "ui-commands"] : []),

@@ -6,6 +6,9 @@ import { INWORLD_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
 const DEFAULT_INWORLD_BASE_URL = "https://api.inworld.ai";
 export const DEFAULT_INWORLD_VOICE_ID = INWORLD_SPEECH_DEFAULTS.voice;
+export const DEFAULT_INWORLD_AUDIO_ENCODING = ({ mp3: "MP3", opus: "OGG_OPUS" } as const)[
+  INWORLD_SPEECH_DEFAULTS.outputFormat
+];
 export const DEFAULT_INWORLD_MODEL_ID = "inworld-tts-1.5-max";
 
 const INWORLD_UPSTREAM_IDLE_TIMEOUT_MS = 30_000;
@@ -137,7 +140,7 @@ export async function inworldTTS(params: {
     voiceId: params.voiceId ?? DEFAULT_INWORLD_VOICE_ID,
     modelId,
     audioConfig: {
-      audioEncoding: params.audioEncoding ?? "MP3",
+      audioEncoding: params.audioEncoding ?? DEFAULT_INWORLD_AUDIO_ENCODING,
       ...(params.sampleRateHertz && { sampleRateHertz: params.sampleRateHertz }),
       ...(params.speakingRate != null && { speakingRate: params.speakingRate }),
     },

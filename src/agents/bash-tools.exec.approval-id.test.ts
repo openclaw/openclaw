@@ -16,6 +16,7 @@ import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js
 import { buildSystemRunPreparePayload } from "../test-utils/system-run-prepare-payload.js";
 import { createExecTool as createExecToolImpl } from "./bash-tools.exec-run.js";
 import { callGatewayTool } from "./tools/gateway.js";
+import { listNodes } from "./tools/nodes-utils.js";
 
 type ToolOptions = Parameters<typeof createExecToolImpl>[0];
 const createExecTool = (defaults?: ToolOptions) =>
@@ -362,6 +363,15 @@ it.each([
   },
 );
 
+it("does not offer notes when node approval must finish outside the initiating turn", async () => {
+  const followup = mockFollowup("deny", { "node.invoke": nodeFixture().handle });
+  const tool = approvalTool({ host: "node", ...externalRoute("discord-voice") });
+  const result = await tool.execute("node-voice", { command: "ls" });
+  expect(result.details.status).toBe("approval-unavailable");
+  expect(gatewayParams(requestApproval)[0]).not.toHaveProperty("acceptsNote");
+  await followup;
+});
+
 it("keeps ask=always prompts for gateway runs with durable trust", async () => {
   const allowlist: ExecApprovalsAgent["allowlist"] = [
     { pattern: process.execPath, source: "allow-always" },
@@ -624,4 +634,212 @@ describe.each(["gateway", "node"] as const)("inline %s denial", (host) => {
       expect(text).toContain(explanation);
     },
   );
+});
+
+describe("placed device sessions", () => {
+  function placedTool(placementNodeId: string | undefined, overrides: ToolOptions = {}) {
+    const buildExecSpec = vi.fn(async () => ({
+      argv: ["/bin/sh", "-lc", "echo ok"],
+      env: process.env,
+      stdinMode: "pipe-closed" as const,
+    }));
+    const tool = createExecTool({
+      host: "gateway",
+      mode: "ask",
+      sandbox: {
+        containerName: "placed-review-test",
+        workspaceDir: tempDir,
+        containerWorkdir: "/workspace",
+        placement: true,
+        ...(placementNodeId ? { placementNodeId } : {}),
+        buildExecSpec,
+      },
+      ...overrides,
+    });
+    return { tool, buildExecSpec };
+  }
+
+  function expectDeviceReview() {
+    const [request] = gatewayParams(requestApproval);
+    expect(request).toMatchObject({ host: "node", nodeId: "node-1", cwd: "/workspace" });
+    expect(request?.unavailableDecisions).toContain("allow-always");
+  }
+
+  it.each(["allow-once", "deny"] as const)(
+    "reviews an Ask-mode device command on its device, then runs it in the placement (%s)",
+    async (decision) => {
+      const node = nodeFixture();
+      mockApproval(decision, { "node.invoke": node.handle });
+      const { tool, buildExecSpec } = placedTool("node-1");
+      const execution = tool.execute("placed-review", { command: "echo ok" });
+      if (decision === "allow-once") {
+        expectCompleted(await execution, "ok");
+        expect(buildExecSpec).toHaveBeenCalledOnce();
+      } else {
+        await expect(execution).rejects.toThrow(/exec denied/);
+        expect(buildExecSpec).not.toHaveBeenCalled();
+      }
+      expectDeviceReview();
+      expect(node.runs).toEqual([]);
+    },
+  );
+
+  it("asks the device for an unbound plan, so an interpreter command still prompts", async () => {
+    const node = nodeFixture();
+    const prepared: unknown[] = [];
+    mockApproval("allow-once", {
+      "node.invoke": (params: unknown) => {
+        const invoke = requireRecord(params, "node invoke");
+        if (invoke.command === "system.run.prepare") {
+          const { command, security, ask } = requireRecord(invoke.params, "prepare params");
+          prepared.push({ command, security, ask });
+        }
+        return node.handle(params);
+      },
+    });
+    const { tool, buildExecSpec } = placedTool("node-1");
+    expectCompleted(await tool.execute("placed-argv", { command: "node --version" }), "ok");
+    expect(prepared).toEqual([
+      { command: expect.arrayContaining(["node --version"]), security: "full", ask: "off" },
+    ]);
+    expectDeviceReview();
+    expect(buildExecSpec).toHaveBeenCalledOnce();
+    expect(node.runs).toEqual([]);
+  });
+
+  it.each([
+    ["off", 0],
+    ["always", 1],
+  ] as const)(
+    "applies the device's own ask=%s policy to a Full-access placed command",
+    async (deviceAsk, prompts) => {
+      const node = nodeFixture();
+      const calls = mockApproval("deny", {
+        "node.invoke": (params: unknown) => {
+          const result = node.handle(params);
+          return requireRecord(params, "node invoke").command === "system.run.prepare"
+            ? {
+                ...result,
+                payload: {
+                  ...requireRecord(requireRecord(result, "prepare").payload, "payload"),
+                  execPolicy: { security: "full", ask: deviceAsk },
+                },
+              }
+            : result;
+        },
+      });
+      const { tool, buildExecSpec } = placedTool("node-1", { mode: "full" });
+      const execution = tool.execute("placed-full", { command: "echo ok" });
+      if (prompts) {
+        await expect(execution).rejects.toThrow(/exec denied/);
+        expect(buildExecSpec).not.toHaveBeenCalled();
+        expectDeviceReview();
+      } else {
+        expectCompleted(await execution, "ok");
+        expect(buildExecSpec).toHaveBeenCalledOnce();
+      }
+      expect(calls.filter((method) => method === requestApproval)).toHaveLength(prompts);
+      expect(node.runs).toEqual([]);
+    },
+  );
+
+  it.each([
+    [true, 0],
+    [false, 1],
+  ] as const)(
+    "applies recorded Full access consent (%s) to a placed inline-eval command",
+    async (sessionFullAccessConsent, prompts) => {
+      const node = nodeFixture();
+      const calls = mockApproval("deny", {
+        "node.invoke": (params: unknown) => node.handle(params),
+      });
+      const { tool, buildExecSpec } = placedTool("node-1", {
+        mode: "full",
+        strictInlineEval: true,
+        sessionFullAccessConsent,
+      });
+      const execution = tool.execute("placed-inline", { command: "python3 -c 'print(1)'" });
+      if (prompts) {
+        await expect(execution).rejects.toThrow(/exec denied/);
+        expect(buildExecSpec).not.toHaveBeenCalled();
+      } else {
+        expectCompleted(await execution, "ok");
+        expect(buildExecSpec).toHaveBeenCalledOnce();
+      }
+      expect(calls.filter((method) => method === requestApproval)).toHaveLength(prompts);
+      expect(node.runs).toEqual([]);
+    },
+  );
+
+  it("runs a placed command with no session exec policy like host=node", async () => {
+    const node = nodeFixture();
+    const calls = mockApproval("deny", { "node.invoke": (params: unknown) => node.handle(params) });
+    const { tool, buildExecSpec } = placedTool("node-1", { mode: undefined });
+    expectCompleted(await tool.execute("placed-default", { command: "echo ok" }), "ok");
+    expect(buildExecSpec).toHaveBeenCalledOnce();
+    expect(calls).not.toContain(requestApproval);
+    expect(node.runs).toEqual([]);
+  });
+
+  it("refuses a Full-access placed command the device can't review", async () => {
+    vi.mocked(listNodes).mockResolvedValueOnce([
+      { nodeId: "node-1", commands: ["system.run"], connected: true, platform: "darwin" },
+    ]);
+    const calls = mockApproval("allow-once");
+    const { tool, buildExecSpec } = placedTool("node-1", { mode: "full" });
+    await expect(tool.execute("placed-no-review", { command: "echo ok" })).rejects.toThrow(
+      /needs its command review \(system\.run\.prepare\).*Ask the device's admin/,
+    );
+    expect(buildExecSpec).not.toHaveBeenCalled();
+    expect(calls).not.toContain(requestApproval);
+  });
+
+  it("tells the user to reconnect a disconnected placed device", async () => {
+    vi.mocked(listNodes).mockResolvedValueOnce([
+      { nodeId: "node-1", commands: ["system.run.prepare"], connected: false, platform: "darwin" },
+    ]);
+    const calls = mockApproval("allow-once");
+    const { tool, buildExecSpec } = placedTool("node-1", { mode: "full" });
+    const execution = tool.execute("placed-offline", { command: "echo ok" });
+    await expect(execution).rejects.toThrow(/isn't connected\. Reconnect the device/);
+    await expect(execution).rejects.not.toThrow(/gateway\.nodes\.commands|admin/);
+    expect(buildExecSpec).not.toHaveBeenCalled();
+    expect(calls).not.toContain(requestApproval);
+  });
+
+  it("reviews a placed command on a device that allows only system.run.prepare", async () => {
+    vi.mocked(listNodes).mockResolvedValueOnce([
+      { nodeId: "node-1", commands: ["system.run.prepare"], connected: true, platform: "darwin" },
+    ]);
+    const node = nodeFixture();
+    mockApproval("allow-once", { "node.invoke": (params: unknown) => node.handle(params) });
+    const { tool, buildExecSpec } = placedTool("node-1", { mode: "full" });
+    expectCompleted(await tool.execute("placed-prepare-only", { command: "echo ok" }), "ok");
+    expect(buildExecSpec).toHaveBeenCalledOnce();
+    expect(node.runs).toEqual([]);
+  });
+
+  it("runs a device command approved after the tool returned in the placement", async () => {
+    const node = nodeFixture();
+    const followup = mockFollowup("allow-once", { "node.invoke": node.handle });
+    const { elevated: _elevated, ...route } = externalRoute("discord");
+    const { tool, buildExecSpec } = placedTool("node-1", { ...agentFollowup, ...route });
+    const result = await tool.execute("placed-followup", { command: "echo ok" });
+    expect(pendingDetails(result)).toMatchObject({ host: "node", nodeId: "node-1" });
+    const message = String((await followup).message);
+    expect(message).toContain("Exec finished (node=node-1");
+    expect(buildExecSpec).toHaveBeenCalledOnce();
+    expectDeviceReview();
+    expect(node.runs).toEqual([]);
+  });
+
+  it("keeps refusing a reviewed command on an SSH worker", async () => {
+    const calls = mockApproval("allow-once");
+    const { tool, buildExecSpec } = placedTool(undefined);
+    await expect(tool.execute("placed-ssh", { command: "echo ok" })).rejects.toThrow(
+      "commands on an SSH worker can't request yet",
+    );
+    expect(buildExecSpec).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+  });
 });

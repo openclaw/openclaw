@@ -164,14 +164,14 @@
   justify-content: center;
   width: var(--mobile-list-lead);
   height: var(--mobile-list-lead);
-}
 
-.chat-details-mobile-root__step-marker[data-status="in_progress"] {
-  color: var(--accent);
-}
+  &[data-status="in_progress"] {
+    color: var(--accent);
+  }
 
-.chat-details-mobile-root__step-marker[data-status="completed"] {
-  color: var(--ok);
+  &[data-status="completed"] {
+    color: var(--ok);
+  }
 }
 
 :is(.chat-details-mobile-root) {

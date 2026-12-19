@@ -582,11 +582,27 @@ it.each([
   );
 });
 
-const execStatus = { exitCode: 7, durationMs: 12.5, cwd: "/workspace", ok: false };
+const execStatus = {
+  exitCode: 7,
+  durationMs: 12.5,
+  cwd: "/workspace",
+  ok: false,
+  bridgeDispatchStarted: true,
+};
 it.each([
   ["exec", { ...execStatus, sessionKey: "agent:helper:main" }, {}],
   ["exec", {}, { exitCode: Number.NaN, durationMs: Infinity, sessionKey: " padded ", ok: "true" }],
-  ["exec", {}, { exitCode: "0", durationMs: -Infinity, sessionKey: "s".repeat(33), ok: 1 }],
+  [
+    "exec",
+    {},
+    {
+      exitCode: "0",
+      durationMs: -Infinity,
+      sessionKey: "s".repeat(33),
+      ok: 1,
+      bridgeDispatchStarted: "true",
+    },
+  ],
 ] as const)(
   "preserves valid %s status and strips malformed fields (%j, %j)",
   (toolName, valid, invalid) => {

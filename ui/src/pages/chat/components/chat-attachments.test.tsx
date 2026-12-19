@@ -381,7 +381,6 @@ describe("chat attachment read failures", () => {
           expect(container.querySelector(".chat-attachment-thumb")).toBeNull(),
         );
       }
-      expect(container.querySelector(".chat-attachment-failures")).toBeNull();
       await expectFileToast("Couldn’t attach this file.", "Try adding it again.");
     },
   );

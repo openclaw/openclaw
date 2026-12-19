@@ -76,12 +76,22 @@ it.each([
   ["off", "low"],
   ["minimal", "low"],
   ["medium", "medium"],
+  ["high", "high"],
   ["xhigh", "xhigh"],
   ["max", "max"],
 ] as const)("sends Ergo %s as native Converse effort %s", async (reasoning, expected) => {
   const model = bedrockModel({ id: "us.amazon.ergo-1.0" });
   const payload = await capturePayload(model, userContext(), { reasoning });
   expect(payload.additionalModelRequestFields).toEqual({ reasoning_config: expected });
+});
+
+it("omits Ergo effort on a bare request, including an opaque deployment", async () => {
+  const model = bedrockModel({
+    id: opaqueProfile,
+    params: { canonicalModelId: "amazon.ergo-1.0" },
+  });
+  const payload = await capturePayload(model, userContext());
+  expect(payload.additionalModelRequestFields).toBeUndefined();
 });
 
 it("destroys the client after an aborted Bedrock request", async () => {

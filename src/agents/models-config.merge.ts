@@ -11,6 +11,7 @@ import type {
   ModelDefinitionConfig,
   ModelProviderConfig as ProviderConfig,
 } from "../config/types.models.js";
+import type { PluginMetadataSnapshotOwnerMaps } from "../plugins/plugin-metadata-snapshot.types.js";
 import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
 import { mergeConfiguredRequestThinking } from "./model-catalog-metadata.js";
 import {
@@ -21,6 +22,7 @@ import {
   hasDeclaredModelReasoningEfforts,
   resolveCatalogOwnedModelCompat,
 } from "./model-thinking-compat.js";
+import { resolveVendorAlias } from "./vendor-model-alias.js";
 
 export function normalizeProviderMapKeys<T>(
   providers: Record<string, T> | null | undefined,
@@ -53,6 +55,9 @@ export type SourceModelFields = ReadonlyMap<
   string,
   {
     inputOmitted: boolean;
+    contextWindowOmitted: boolean;
+    reasoningOmitted: boolean;
+    maxTokensOmitted: boolean;
     cost: ProviderConfig["models"][number]["cost"] | undefined;
     thinking: ReturnType<typeof authoredModelThinking>;
   }
@@ -78,6 +83,7 @@ type ProviderModelMergeOptions = {
   providerId: string;
   modelIdMatching?: "exact";
   sourceModelFields?: SourceModelFields;
+  owners?: PluginMetadataSnapshotOwnerMaps;
 };
 
 export function buildSourceModelFields(
@@ -91,6 +97,10 @@ export function buildSourceModelFields(
             JSON.stringify([providerId, model.id.trim()]),
             {
               inputOmitted: !Object.hasOwn(model, "input"),
+              contextWindowOmitted: !Object.hasOwn(model, "contextWindow"),
+              reasoningOmitted: !Object.hasOwn(model, "reasoning"),
+              maxTokensOmitted:
+                !Object.hasOwn(model, "maxTokens") && provider.maxTokens === undefined,
               cost: model.cost,
               thinking: authoredModelThinking(model),
             },
@@ -154,27 +164,8 @@ export function mergeProviderModels(
       implicitModel.cost,
       sourceFields ? sourceFields.cost : explicitModel.cost,
     );
-    const input =
-      sourceFields?.inputOmitted && implicitModel.input !== undefined
-        ? implicitModel.input
-        : "input" in explicitModel
-          ? explicitModel.input
-          : implicitModel.input;
 
-    const configuredWindow = asPositiveFiniteNumber(explicitModel.contextWindow);
-    const contextWindow = configuredWindow ?? asPositiveFiniteNumber(implicitModel.contextWindow);
-    const inheritedTokens = asPositiveFiniteNumber(implicitModel.contextTokens);
-    const contextTokens =
-      asPositiveFiniteNumber(explicitModel.contextTokens) ??
-      (inheritedTokens && configuredWindow
-        ? Math.min(inheritedTokens, configuredWindow)
-        : inheritedTokens);
     const explicitMaxTokens = asPositiveFiniteNumber(explicitModel.maxTokens);
-    const maxTokens = explicitMaxTokens ?? asPositiveFiniteNumber(implicitModel.maxTokens);
-    const maxTokensSource =
-      explicitMaxTokens === undefined
-        ? implicitModel.maxTokensSource
-        : explicitModel.maxTokensSource;
     const catalogRoute = {
       api: implicitModel.api ?? implicit?.api,
       baseUrl: implicitModel.baseUrl ?? implicit?.baseUrl,
@@ -193,7 +184,46 @@ export function mergeProviderModels(
       configuredRoute,
       configuredCompat: configured.compat,
     });
-    const catalogRouteMatches = modelTransportRoutesMatch(catalogRoute, configuredRoute);
+    const catalogRouteMatches = modelTransportRoutesMatch(
+      catalogRoute,
+      configuredRoute,
+      options?.owners,
+    );
+    const alias = catalogRoute.api === "openai-completions" && resolveVendorAlias(id);
+    const useListing = alias && modelTransportRoutesPhysicallyMatch(catalogRoute, configuredRoute);
+    const input =
+      sourceFields?.inputOmitted && (!alias || useListing) && implicitModel.input !== undefined
+        ? implicitModel.input
+        : "input" in explicitModel
+          ? explicitModel.input
+          : implicitModel.input;
+    const listedWindow = asPositiveFiniteNumber(implicitModel.contextWindow);
+    const configuredWindow = asPositiveFiniteNumber(explicitModel.contextWindow);
+    const contextWindow =
+      sourceFields?.contextWindowOmitted && useListing && listedWindow
+        ? listedWindow
+        : (configuredWindow ?? listedWindow);
+    const inheritedTokens = asPositiveFiniteNumber(implicitModel.contextTokens);
+    const contextTokens =
+      asPositiveFiniteNumber(explicitModel.contextTokens) ??
+      (inheritedTokens && configuredWindow
+        ? Math.min(inheritedTokens, configuredWindow)
+        : inheritedTokens);
+    const listedLimit = asPositiveFiniteNumber(implicitModel.maxTokens);
+    const useListedLimit =
+      explicitMaxTokens === undefined ||
+      (sourceFields?.maxTokensOmitted &&
+        useListing &&
+        listedLimit !== undefined &&
+        listedLimit < explicitMaxTokens);
+    const selectedLimit = useListedLimit ? listedLimit : explicitMaxTokens;
+    const maxTokens =
+      useListing && contextWindow && selectedLimit
+        ? Math.min(contextWindow, selectedLimit)
+        : selectedLimit;
+    const maxTokensSource = useListedLimit
+      ? implicitModel.maxTokensSource
+      : explicitModel.maxTokensSource;
     const parameterCount =
       explicitModel.parameterCount ??
       (catalogRouteMatches ? implicitModel.parameterCount : undefined);
@@ -248,7 +278,12 @@ export function mergeProviderModels(
       {
         input,
         cost,
-        reasoning: `reasoning` in explicitModel ? explicitModel.reasoning : implicitModel.reasoning,
+        reasoning:
+          sourceFields?.reasoningOmitted && useListing && implicitModel.reasoning !== undefined
+            ? implicitModel.reasoning
+            : "reasoning" in explicitModel
+              ? explicitModel.reasoning
+              : implicitModel.reasoning,
       },
       contextWindow === undefined ? {} : { contextWindow },
       contextTokens === undefined ? {} : { contextTokens },
@@ -280,7 +315,27 @@ export function mergeProviderModels(
       continue;
     }
     seen.add(id);
-    mergedModels.push(implicitModel);
+    // A provider override can move even an unlisted row. Keep its tool restrictions,
+    // but never classify the new server's model from the old server's size or family.
+    if (
+      (implicitModel.parameterCount !== undefined || implicitModel.family !== undefined) &&
+      !modelTransportRoutesMatch(
+        {
+          api: implicitModel.api ?? implicit?.api,
+          baseUrl: implicitModel.baseUrl ?? implicit?.baseUrl,
+        },
+        {
+          api: implicitModel.api ?? mergedProvider.api,
+          baseUrl: implicitModel.baseUrl ?? mergedProvider.baseUrl,
+        },
+        options?.owners,
+      )
+    ) {
+      const { parameterCount: _count, family: _family, ...inventory } = implicitModel;
+      mergedModels.push(inventory);
+    } else {
+      mergedModels.push(implicitModel);
+    }
   }
 
   return {
@@ -293,12 +348,14 @@ export function mergeProviders(params: {
   implicit?: Record<string, ProviderConfig> | null;
   explicit?: Record<string, ProviderConfig> | null;
   sourceModelFields?: SourceModelFields;
+  owners?: PluginMetadataSnapshotOwnerMaps;
 }): Record<string, ProviderConfig> {
   const out = normalizeProviderMapKeys(params.implicit);
   for (const [providerKey, explicit] of Object.entries(normalizeProviderMapKeys(params.explicit))) {
     out[providerKey] = mergeProviderModels(out[providerKey], explicit, {
       providerId: providerKey,
       sourceModelFields: params.sourceModelFields,
+      owners: params.owners,
     });
   }
   return out;
@@ -417,8 +474,11 @@ function isWritableProviderConfig(entry: ProviderConfig): boolean {
 export function modelForChangedRoute(
   model: ProviderConfig["models"][number],
   declared?: ProviderConfig["models"][number],
+  sizeSource = declared,
 ) {
   const {
+    parameterCount: _count,
+    family: _family,
     thinkingLevelMap: _map,
     catalogReasoningEfforts: _efforts,
     compat: _compat,
@@ -427,6 +487,10 @@ export function modelForChangedRoute(
   const authored = declared && authoredModelThinking(declared);
   return {
     ...inventory,
+    ...(sizeSource?.parameterCount !== undefined
+      ? { parameterCount: sizeSource.parameterCount }
+      : {}),
+    ...(sizeSource?.family !== undefined ? { family: sizeSource.family } : {}),
     ...(authored?.thinkingLevelMap ? { thinkingLevelMap: authored.thinkingLevelMap } : {}),
     ...(authored?.compat ? { compat: authored.compat } : {}),
   };
@@ -437,6 +501,7 @@ export function mergeWithExistingProviderSecrets(params: {
   nextProviders: Record<string, ProviderConfig>;
   existingProviders: Record<string, ExistingProviderConfig>;
   secretRefManagedProviders: ReadonlySet<string>;
+  owners?: PluginMetadataSnapshotOwnerMaps;
 }): Record<string, ProviderConfig> {
   const { nextProviders, existingProviders, secretRefManagedProviders } = params;
   const normalizedExistingProviders = normalizeProviderMapKeys(existingProviders);
@@ -480,7 +545,16 @@ export function mergeWithExistingProviderSecrets(params: {
           const source = { api: model.api ?? newEntry.api, baseUrl: newEntry.baseUrl };
           return model.baseUrl || modelTransportRoutesPhysicallyMatch(source, target)
             ? model
-            : modelForChangedRoute(model, declared.get(model.id));
+            : modelForChangedRoute(
+                model,
+                declared.get(model.id),
+                // Declared regions share catalog metadata. Observed limits and
+                // endpoint-specific reasoning still follow the physical route.
+                (model.parameterCount !== undefined || model.family !== undefined) &&
+                  modelTransportRoutesMatch(source, target, params.owners)
+                  ? model
+                  : undefined,
+              );
         });
       }
     }

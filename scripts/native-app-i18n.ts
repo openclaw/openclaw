@@ -15,6 +15,8 @@ import {
 import type { translateNativeEntries } from "./control-ui-i18n.ts";
 import { compareAscii as compareCodePoints } from "./lib/canonical-json.mjs";
 import {
+  expandNativeTranslations,
+  groupNativeTranslations,
   type NativeI18nInventoryEntry,
   type NativeI18nSite,
   type NativeI18nSurface,
@@ -52,7 +54,7 @@ type NativeTranslationArtifactV1 = {
 type NativeTranslationArtifact = {
   locale: string;
   translations: Record<string, string>;
-  version: 2;
+  version: 2 | 3;
 };
 export type NativeI18nQualityFinding = {
   code:
@@ -68,6 +70,7 @@ export type NativeI18nQualityFinding = {
   words?: string[];
 };
 type NativeLocaleSyncOptions = {
+  outputVersion?: NativeTranslationArtifact["version"];
   force?: boolean;
   refreshIds?: string[];
   translate?: typeof translateNativeEntries;
@@ -1218,8 +1221,8 @@ export function validateNativeLocaleArtifact(
     throw new Error(`invalid native locale artifact ${locale}: expected an object`);
   }
   const artifact = artifactValue;
-  if (artifact.version !== 2) {
-    errors.push(`version must be 2, got ${JSON.stringify(artifact.version)}`);
+  if (artifact.version !== 2 && artifact.version !== 3) {
+    errors.push(`version must be 2 or 3, got ${JSON.stringify(artifact.version)}`);
   }
   if (artifact.locale !== locale) {
     errors.push(`locale must be ${JSON.stringify(locale)}, got ${JSON.stringify(artifact.locale)}`);
@@ -1228,7 +1231,9 @@ export function validateNativeLocaleArtifact(
     errors.push("translations must be a plain object");
   }
 
-  const translations = isRecord(artifact.translations) ? artifact.translations : {};
+  const translations = isRecord(artifact.translations)
+    ? expandNativeTranslations(locale, artifact.version, artifact.translations)
+    : {};
   const inventoryById = new Map(inventory.map((entry) => [entry.id, entry]));
   for (const id of Object.keys(translations)) {
     if (!inventoryById.has(id)) {
@@ -1317,6 +1322,7 @@ export async function syncNativeLocale(
   entries: NativeI18nEntry[],
   options: NativeLocaleSyncOptions = {},
 ) {
+  const version = options.outputVersion ?? 3;
   const refreshIds = new Set(normalizeNativeRefreshIds(options.refreshIds ?? [], options.force));
   const inventoryIds = new Set(entries.map((entry) => entry.id));
   for (const id of refreshIds) {
@@ -1333,9 +1339,13 @@ export async function syncNativeLocale(
   } catch {}
   const migratingV1 = previous?.version === 1;
   const reusableById = new Map<string, string>();
-  if (previous?.version === 2 && isRecord(previous.translations)) {
+  const previousTranslations =
+    (previous?.version === 2 || previous?.version === 3) && isRecord(previous.translations)
+      ? expandNativeTranslations(locale, previous.version, previous.translations)
+      : undefined;
+  if (previousTranslations) {
     for (const entry of entries) {
-      const translated = previous.translations[entry.id];
+      const translated = previousTranslations[entry.id];
       if (typeof translated === "string" && translated.trim()) {
         reusableById.set(entry.id, translated);
       }
@@ -1368,6 +1378,17 @@ export async function syncNativeLocale(
       sourcePath: entry.sites[0]?.path ?? "apps/.i18n/native-source.json",
       sourceContext: entry.sourceContext,
     }));
+  if (
+    version === 2 &&
+    (previous?.locale !== locale ||
+      !previousTranslations ||
+      pending.length > 0 ||
+      Object.keys(previousTranslations).length !== reusableById.size)
+  ) {
+    throw new Error(
+      `cannot restore ${locale} to v2 without changing stored translations; resolve the inventory or refresh request under v3 first`,
+    );
+  }
   const translatePending = !migratingV1 || options.force || refreshIds.size > 0;
   const translated =
     pending.length && translatePending
@@ -1389,9 +1410,9 @@ export async function syncNativeLocale(
       .toSorted(([left], [right]) => compareCodePoints(left, right)),
   );
   const artifact: NativeTranslationArtifact = {
-    version: 2,
+    version,
     locale,
-    translations,
+    translations: version === 3 ? groupNativeTranslations(translations) : translations,
   };
   validateNativeLocaleArtifact(locale, entries, artifact);
   const rendered = `${JSON.stringify(artifact, null, 2)}\n`;
@@ -1508,6 +1529,7 @@ async function main() {
   });
   if (parsed.locale) {
     await syncNativeLocale(parsed.locale, entries, {
+      outputVersion: 3,
       force: parsed.force,
       refreshIds: parsed.refreshIds,
     });

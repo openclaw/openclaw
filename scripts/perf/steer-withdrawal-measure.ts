@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { expectDefined } from "@openclaw/normalization-core/expect";
+import { activateBenchmarkBaseline } from "../lib/benchmark-baseline.ts";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
@@ -33,10 +34,7 @@ mkdirSync(output);
 const configPath = path.join(output, "openclaw.json");
 writeFileSync(configPath, JSON.stringify({ plugins: { enabled: false } }));
 process.env = createGatewayBenchEnv(output, configPath, { startupTrace: false });
-if (values["baseline-dir"]) {
-  process.env.OPENCLAW_BENCH_BASELINE_DIR = path.resolve(values["baseline-dir"]);
-  await import("./worker-retained-heap-preload.ts");
-}
+await activateBenchmarkBaseline(values["baseline-dir"]);
 const fallback = values.scenario === "send-now-fallback";
 const sendNow = values.scenario === "send-now" || fallback;
 const sourceRoot = values["baseline-dir"] ?? fileURLToPath(new URL("../../", import.meta.url));

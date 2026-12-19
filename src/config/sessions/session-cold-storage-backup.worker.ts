@@ -35,6 +35,11 @@ export async function embedSessionColdArchivesInSnapshotInWorker(params: {
   ) {
     return;
   }
+  if (tableExists(params.database, "trajectory_archive_state")) {
+    const { embedTrajectoryLogsInSnapshot } =
+      await import("../../trajectory/runtime-log-source.worker.js");
+    await embedTrajectoryLogsInSnapshot(params.database, params.sourceStorePath);
+  }
   if (tableExists(params.database, "cache_entries")) {
     clearRetainedSessionColdFiles({ db: params.database });
   }

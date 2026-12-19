@@ -114,6 +114,61 @@ require("node:fs").cpSync(${JSON.stringify(modules)}, "node_modules", {recursive
     expect(readFileSync(join(fixture.tooling, "node_modules/.pnpm/lock.yaml"), "utf8")).toBe(
       "lockfileVersion: '6.0'\n",
     );
+
+    // Another checkout flips the selection back; the same dependency set must reuse the
+    // published install instead of creating and installing another full copy.
+    git("config", "openclaw.pr.toolingRoot", fixture.tooling);
+    writeFileSync(pnpm, `#!${process.execPath}\nprocess.exit(1);\n`);
+    expectRun(fixture, 0, "qualified bootstrap OK\n");
+    expect(git("config", "--get", "openclaw.pr.toolingRoot")).toBe(replacement);
+    expect(
+      git("worktree", "list", "--porcelain")
+        .split("\n")
+        .filter((line) => line.includes("shared-pr-tooling-")),
+    ).toEqual([`worktree ${replacement}`]);
+
+    // The published install goes stale (lost its installed lockfile): the launch must select a fresh
+    // verified install and leave the stale one untouched, as before keyed reuse.
+    rmSync(join(replacement, "node_modules/.pnpm/lock.yaml"));
+    writeFileSync(
+      pnpm,
+      `#!${process.execPath}
+require("node:fs").cpSync(${JSON.stringify(modules)}, "node_modules", {recursive:true});
+`,
+    );
+    expectRun(fixture, 0, "qualified bootstrap OK\n");
+    const recovered = git("config", "--get", "openclaw.pr.toolingRoot");
+    expect(recovered).not.toBe(replacement);
+    expect(existsSync(join(replacement, "node_modules"))).toBe(true);
+    writeFileSync(pnpm, `#!${process.execPath}\nprocess.exit(1);\n`);
+    expectRun(fixture, 0, "qualified bootstrap OK\n");
+    expect(git("config", "--get", "openclaw.pr.toolingRoot")).toBe(recovered);
+
+    expect(recovered).toBe(`${replacement}-1`);
+
+    // Another dependency set takes the selection; returning must reuse the recovered install
+    // (installation disabled), not install again beside the stale one.
+    git("config", "openclaw.pr.toolingRoot", fixture.tooling);
+    expectRun(fixture, 0, "qualified bootstrap OK\n");
+    expect(git("config", "--get", "openclaw.pr.toolingRoot")).toBe(recovered);
+
+    // A malformed cached lockfile on the stale slot is a miss, not a launch failure.
+    writeFileSync(join(replacement, "node_modules/.pnpm/lock.yaml"), "---\n");
+    git("config", "openclaw.pr.toolingRoot", fixture.tooling);
+    expectRun(fixture, 0, "qualified bootstrap OK\n");
+    expect(git("config", "--get", "openclaw.pr.toolingRoot")).toBe(recovered);
+
+    // Once the recovery slot goes stale too, the next free slot is used; neither stale one is touched.
+    rmSync(join(recovered, "node_modules/.pnpm/lock.yaml"));
+    writeFileSync(
+      pnpm,
+      `#!${process.execPath}
+require("node:fs").cpSync(${JSON.stringify(modules)}, "node_modules", {recursive:true});
+`,
+    );
+    expectRun(fixture, 0, "qualified bootstrap OK\n");
+    expect(git("config", "--get", "openclaw.pr.toolingRoot")).toBe(`${replacement}-2`);
+    expect(existsSync(join(recovered, "node_modules"))).toBe(true);
   },
 );
 
@@ -161,7 +216,7 @@ console.log(value, privateValue, local, process.env.TOOLING_FIXTURE_PRELOADED);
   mkdirSync(join(donor, "node_modules"));
   const link = join(donor, "node_modules/fixture-pkg");
   symlinkSync(installed, link, directoryLink);
-  return { ...fixture, source, donor, entry, wrapper, installed, link, manifest };
+  return { ...fixture, source, donor, entry, wrapper, installed, manifest };
 }
 
 it("qualifies a donor independently of inherited hook Git context", () => {

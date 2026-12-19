@@ -1,13 +1,9 @@
 /* @vitest-environment jsdom */
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
 import { message } from "./chat-position-rail.test-support.ts";
 import { projectChatTranscript } from "./chat-transcript-projection.ts";
-import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
-  threadProps,
-} from "./chat-transcript.test-support.ts";
+import { threadProps, useTranscriptDom } from "./chat-transcript.test-support.ts";
 
 function toolResult(id: string, text: string, seq: number, toolCallId = "read-1") {
   return { ...message(id, "toolResult", text, seq, "run-1"), toolName: "read", toolCallId };
@@ -30,8 +26,7 @@ function withPositionIndex(
   }
 }
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 it.each([
   {
     name: "keeps completed answers and attachment landmarks",

@@ -56,6 +56,7 @@ export function readBackgroundProcessActivity(
 
 export function prepareBackgroundProcessActivity() {
   const activity = new Map<string, Map<string | undefined, BackgroundProcessActivity>>();
+  const waitingScopes = new Set<string>();
   for (const session of listRunningSessions()) {
     const { scopeKey, agentId } = session;
     if (session.exited || !scopeKey || (scopeKey === "global" && agentId === undefined)) {
@@ -66,12 +67,16 @@ export function prepareBackgroundProcessActivity() {
       activity.set(scopeKey, (agents = new Map()));
     }
     const current = agents.get(agentId);
+    const waiting = isAwaited(session);
     agents.set(agentId, {
       count: (current?.count ?? 0) + 1,
-      waiting: current?.waiting === true || isAwaited(session),
+      waiting: current?.waiting === true || waiting,
     });
+    if (waiting) {
+      waitingScopes.add(scopeKey);
+    }
   }
-  return ({ scopeKeys, agentId }: ProcessObservationScope): BackgroundProcessActivity => {
+  const read = ({ scopeKeys, agentId }: ProcessObservationScope): BackgroundProcessActivity => {
     let count = 0;
     let waiting = false;
     for (let i = 0; i < scopeKeys.length; i++) {
@@ -87,6 +92,9 @@ export function prepareBackgroundProcessActivity() {
     }
     return { count, waiting };
   };
+  return Object.assign(read, {
+    candidateSessionIdsOrKeys: (): ReadonlySet<string> => waitingScopes,
+  });
 }
 
 export function readBackgroundProcesses(scope: ProcessObservationScope): {

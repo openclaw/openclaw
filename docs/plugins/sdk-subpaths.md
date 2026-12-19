@@ -24,17 +24,17 @@ inventory of every internal runtime helper. Four files define the boundary:
   supported bundled facades, and plugin-owned public surfaces.
 
 After changing the entrypoint inventories, run `pnpm plugin-sdk:sync-exports`,
-then `pnpm plugin-sdk:check-exports`. The same registration command maintains
-package exports, private artifact exclusions in `package.json`'s `files`, and
-private workspace declaration aliases in
-`extensions/tsconfig.package-boundary.paths.json` and `extensions/xai/tsconfig.json`.
+then `pnpm plugin-sdk:check-exports`. The registration command maintains
+package exports and private artifact exclusions in `package.json`'s `files`.
 It owns literal flat `!dist/plugin-sdk/<name>.js` and `.d.ts` exclusions, including
 names with underscores, uppercase letters, dots, or Unicode, and removes obsolete
 exclusions when entries become public or are removed. Nested paths, glob or escape
-syntax, non-entrypoint metadata, and other file rules retain their order; unrelated
-mappings and XAI's intentional private-alias omissions are preserved.
-These local declaration aliases do not add types to JavaScript-only published
-SDK exports; test-only entries remain unexported.
+syntax, non-entrypoint metadata, and other file rules retain their order.
+
+Bundled plugin typechecks resolve SDK declarations through the workspace
+`openclaw/plugin-sdk/*` path. Registration adds individual private aliases only
+when that wildcard points elsewhere. Published JavaScript-only SDK exports keep
+their existing visibility, and test-only entries remain unexported.
 
 Maintainers audit the public export count with `pnpm plugin-sdk:surface` and
 the compatibility queue with `pnpm plugins:boundary-report:summary`.
@@ -107,9 +107,10 @@ viewer cannot open displays the pane's normal error state. Docking grants no
 additional session access.
 
 The optional `context` supplies an untrusted reference that the composer shows
-as a removable "Working on" line naming `title`, or the dock `label` when
-`title` is omitted. It joins the next accepted send only: a send the host
-refuses keeps it attached, and each `openSession` call attaches it again.
+as a removable attachment chip labeled with `title` or, if omitted, the dock
+`label`. The reference accompanies only the next accepted send. If the host
+refuses the send, the reference stays attached. Each `openSession` call
+attaches it again.
 `page` can name a plugin page; `detail` is a flat record of string fields.
 The host retains up
 to four detail fields in sorted key order, omits empty or oversized keys,
@@ -198,7 +199,7 @@ longer package exports: `agent-runtime-test-contracts`,
 `ssrf-runtime-internal` is a JavaScript-only host runtime reserved for exact
 trusted local-service plugins; it is not a public plugin authoring API.
 
-The private-local `session-key-runtime` provides pure cron/dreaming session-key
+The private-local `session-key-runtime` provides cron and historical session-key
 classification and usage-counted transcript filename parsing. Bundled memory
 readers use it without loading session storage, artifact cleanup, or archive
 compression. Filename parsing shares a pure grammar with the artifact helpers.
@@ -317,6 +318,16 @@ runtime splinters have been removed; bundled-only helpers are private-local.
     | `plugin-sdk/group-activation` | Private-local after July 2026; Narrow group activation mode and command parsing helpers |
   </Accordion>
 
+For official plugins already using the JavaScript-only provider helpers,
+move `generateOAuthState` from `openclaw/plugin-sdk/provider-auth-runtime` to
+`openclaw/plugin-sdk/provider-oauth-runtime`. The state stays opaque.
+
+Replace `parseOAuthCallbackInput` with `parseOAuthAuthorizationInput(input, { state })`
+from the same OAuth module. The new parser also accepts a bare code. If your flow
+requires the full redirect URL and a returned state, keep both checks. Handle a
+thrown parse error where the old helper returned `{ error }`. The deprecated
+one-argument parser can return `{}` and does not validate the expected state.
+
 `createBoundedProviderBinaryStream` requires a request `cleanup` callback.
 Stream cancellation and `release()` start source cancellation, unlock the reader,
 and run cleanup once, then wait for both operations. Cancellation propagates
@@ -426,7 +437,7 @@ Use `isLoopbackHost(host)` when a plugin must accept only the local machine. It 
     | `plugin-sdk/agent-harness-completion` | Private-local JavaScript-only host runtime for official harness plugins; registered native completion obligations, host-issued requester scope, retained completion custody, and a source-bound event sink; no generic Task lifecycle |
     | `plugin-sdk/agent-harness-session-runtime` | Private-local JavaScript-only host runtime for official harness plugins; binding leases, generation admission, initialization rollback, transactional deletion, and switch history selection with the record its replies carry; not a third-party plugin API |
     | `plugin-sdk/agent-harness-attempt-runtime` | Private-local JavaScript-only host runtime for official harness plugins; execution/settlement deadlines, cancellation, and lifecycle/event publication; not a third-party plugin API |
-    | `plugin-sdk/agent-harness-runtime` | Agent-harness runtime helpers, including the bounded `agentHarnessStructuredInput` form/URL compilation and execution surface. `acquireSessionWriteLock`, `resolveSessionWriteLockAcquireTimeoutMs`, `resolveSessionWriteLockOptions`, and `SessionWriteLockAcquireTimeoutConfig` are deprecated no-op compatibility exports scheduled for removal in the 2026.10 release train. They no longer block or create lock sidecars; harnesses should rely on OpenClaw's per-session lane plus the durable writer claim and in-transaction fence. |
+    | `plugin-sdk/agent-harness-runtime` | Agent-harness runtime helpers, including the bounded `agentHarnessStructuredInput` form/URL compilation and execution surface. `acquireSessionWriteLock`, `resolveSessionWriteLockAcquireTimeoutMs`, `resolveSessionWriteLockOptions`, and `SessionWriteLockAcquireTimeoutConfig` are deprecated. The timeout helpers return historical defaults. The handle provides no mutual exclusion and creates no lock file. Its `assertOwned()` and `release()` methods do nothing. Rely on OpenClaw's per-session lane, durable writer claim and in-transaction fence. |
     | `plugin-sdk/codex-mcp-projection` | Private-local after July 2026; Bundled Codex helper for projecting user MCP server config into Codex thread config; not for third-party plugins |
     | `plugin-sdk/native-hook-relay-runtime` | Private-local bundled runtime helper for retained native direct-child hook policy; not for third-party plugins |
     | `plugin-sdk/codex-session-transcript-runtime` | Private-local bundled Codex helper for transcript-mirror writes and owner-bound context reads, including the inactive incognito actor adapter; not for third-party plugins |
@@ -627,7 +638,7 @@ Use `isLoopbackHost(host)` when a plugin must accept only the local machine. It 
     | Subpath | Key exports |
     | --- | --- |
     | `plugin-sdk/memory-core-host-embedding-registry` | Private-local after July 2026; Lightweight memory embedding provider registry helpers |
-    | `plugin-sdk/memory-core-host-engine-curated` | Private-local focused curated-memory annotation parsing for doctor and promotion paths |
+    | `plugin-sdk/memory-core-host-engine-curated` | Private-local helper for extracting project keys from curated memory entries |
     | `plugin-sdk/memory-core-host-engine-foundation` | Memory host foundation engine exports |
     | `plugin-sdk/memory-core-host-engine-fs` | Private-local filesystem, file classification, and extra-path selection helpers for memory workers and doctor migrations; excludes index, database, and embedding runtimes |
     | `plugin-sdk/memory-core-host-engine-embeddings` | Private-local after July 2026; Memory host embedding contracts and batch/remote helpers. Providers register through the generic embedding provider API. |

@@ -3,7 +3,12 @@ import { createFakeCodexAppServerClient } from "./codex-app-server.test-fixtures
 import { CodexNativeSubagentHistoryRecovery } from "./native-subagent-history-recovery.js";
 
 const childThreadId = "child";
-const assignment = { childThreadId, nativeTurnId: "second", runId: "run" };
+const assignment = {
+  childThreadId,
+  nativeParentThreadId: "parent",
+  nativeTurnId: "second",
+  runId: "run",
+};
 const options = { resumeInterrupted: false, predecessorNativeTurnId: "first" };
 const first = { id: "first", status: "completed", items: [] };
 const second = { id: "second", status: "completed", items: [] };
@@ -15,10 +20,104 @@ function message(id: string, text: string, phase = "final_answer") {
 function recovery(read: Parameters<typeof createFakeCodexAppServerClient>[0]) {
   const { client, request, close } = createFakeCodexAppServerClient(read);
   onTestFinished(() => close());
-  return { request, owner: new CodexNativeSubagentHistoryRecovery(client, new Map(), new Map()) };
+  return {
+    request,
+    owner: new CodexNativeSubagentHistoryRecovery(client, new Map(), new Map(), () => false),
+  };
 }
 
 describe("native child history", () => {
+  it.each(["legacy", "paginated"])(
+    "does not read a fork's inherited %s history to guess an unbound first turn",
+    async (historyMode) => {
+      const { owner, request } = recovery(async () => ({
+        thread: { ...thread, historyMode, forkedFromId: "parent" },
+      }));
+      await expect(
+        owner.read(
+          { ...assignment, nativeTurnId: undefined },
+          { resumeInterrupted: true, initialAssignment: true },
+        ),
+      ).resolves.toMatchObject({
+        parentThreadId: "parent",
+        awaitingTurn: "fork",
+        resumable: false,
+      });
+      expect(request.mock.calls.map(([method, params]) => [method, params])).toEqual([
+        ["thread/read", { threadId: childThreadId, includeTurns: false }],
+      ]);
+    },
+  );
+
+  it.each([true, false])(
+    "identifies the first named turn only at the start of paginated history (start=%s)",
+    async (start) => {
+      const { owner, request } = recovery(async (method, params) => {
+        if (method === "thread/read") {
+          return { thread: { ...thread, historyMode: "paginated" } };
+        }
+        if (method === "thread/turns/list" && !(params as { cursor?: string }).cursor) {
+          return { data: [second], ...(start ? {} : { nextCursor: "older" }) };
+        }
+        if (method === "thread/items/list") {
+          return { data: [message("final", "Answer")] };
+        }
+        throw new Error("Unexpected history read");
+      });
+      const result = await owner.read(assignment, {
+        resumeInterrupted: true,
+        restoreParentThreadId: "parent",
+      });
+      expect(result.initialTurnId).toBe(start ? "second" : undefined);
+      expect(result.completion?.result).toBe("Answer");
+      expect(request.mock.calls.map(([method]) => method)).toEqual([
+        "thread/read",
+        "thread/turns/list",
+        "thread/items/list",
+      ]);
+    },
+  );
+
+  it.each(["first", undefined])(
+    "reads the page for an older saved assignment (%s)",
+    async (older) => {
+      const { owner, request } = recovery(async (method, params) => {
+        if (method === "thread/read") {
+          return { thread: { ...thread, historyMode: "paginated" } };
+        }
+        if (method === "thread/turns/list") {
+          return (params as { cursor?: string }).cursor
+            ? { data: [first] }
+            : { data: [second], nextCursor: "prev" };
+        }
+        if (method === "thread/items/list") {
+          expect(params).toMatchObject({ turnId: "second" });
+          return { data: [message("final", "Answer")] };
+        }
+        throw new Error("Unknown read");
+      });
+      const result = await owner.read(assignment, {
+        resumeInterrupted: true,
+        restoreParentThreadId: "parent",
+        savedAssignments: [
+          { runId: assignment.runId, nativeTurnId: "second" },
+          { runId: "older", nativeTurnId: older },
+        ],
+      });
+      expect(result.initialTurnId).toBe("first");
+      expect(result.observedPendingTurns.map(({ turnId }) => turnId)).toEqual(
+        older ? ["first", "second"] : ["second"],
+      );
+      expect(result.completion?.result).toBe("Answer");
+      expect(request.mock.calls.map(([method]) => method)).toEqual([
+        "thread/read",
+        "thread/turns/list",
+        "thread/turns/list",
+        "thread/items/list",
+      ]);
+    },
+  );
+
   it("matches a successor across pages and reads only that turn's final answer", async () => {
     const { owner, request } = recovery(async (method, params) => {
       const cursor = (params as { cursor?: string }).cursor;
@@ -224,10 +323,10 @@ describe("native child history", () => {
     },
   );
 
-  it.each(["verified", "missing", "other parent", "unreadable"])(
+  it.each(["verified", "missing", "other parent", "unreadable", "reversed"])(
     "checks succession before using saved results when history is %s",
     async (scenario) => {
-      const { owner } = recovery(async (method, params) => {
+      const { owner, request } = recovery(async (method, params) => {
         if (method === "thread/read") {
           return {
             thread: {
@@ -240,6 +339,11 @@ describe("native child history", () => {
         if (method === "thread/turns/list") {
           if (scenario === "unreadable") {
             throw new Error("missing headers");
+          }
+          if (scenario === "reversed") {
+            return (params as { cursor?: string }).cursor === "earlier"
+              ? { data: [second] }
+              : { data: [first], nextCursor: "earlier" };
           }
           return { data: scenario === "missing" ? [first] : [second, first] };
         }
@@ -267,7 +371,18 @@ describe("native child history", () => {
           completion: recordedCompletion,
         });
       } else if (scenario === "missing") {
-        expect((await reading).completion).toBeUndefined();
+        expect((await reading).completion).toEqual(recordedCompletion);
+      } else if (scenario === "reversed") {
+        await expect(reading).resolves.toEqual({
+          threadState: "unavailable",
+          resumable: false,
+          observedPendingTurns: [],
+        });
+        expect(request.mock.calls.map(([method]) => method)).toEqual([
+          "thread/read",
+          "thread/turns/list",
+          "thread/turns/list",
+        ]);
       } else {
         await expect(reading).rejects.toThrow(
           scenario === "unreadable" ? "missing headers" : "missing items",
@@ -287,6 +402,8 @@ describe("native child history", () => {
       return { data: [{ ...second, id: "unrelated" }, first], nextCursor: "older" };
     });
     await expect(owner.read(assignment, options)).resolves.toEqual({
+      parentThreadId: "parent",
+      awaitingTurn: "submission",
       resumable: false,
       threadState: "unavailable",
       observedPendingTurns: [],

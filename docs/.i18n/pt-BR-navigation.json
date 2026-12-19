@@ -10,7 +10,7 @@
         },
         {
           "group": "Primeiros passos",
-          "pages": ["pt-BR/start/getting-started", "pt-BR/start/wizard"]
+          "pages": ["pt-BR/start/getting-started", "pt-BR/start/onboarding"]
         }
       ]
     }

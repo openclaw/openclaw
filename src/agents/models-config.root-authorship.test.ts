@@ -286,7 +286,7 @@ it.each([
   ["retained URL", manualProvider.baseUrl, native.api],
   ["inherited API", manualProvider.baseUrl, undefined],
   ["same route", native.baseUrl, native.api],
-] as const)("keeps thinking fields on the saved route for %s", async (_, baseUrl, api) => {
+] as const)("refreshes thinking and size on the saved route for %s", async (_, baseUrl, api) => {
   const rootId = "fixture-alias";
   const cap = { xhigh: null };
   const authored = { ...cap, high: "low" };
@@ -305,6 +305,8 @@ it.each([
     ...native,
     models: declared.models.map(({ id }) =>
       modelDefinition(id, {
+        parameterCount: 4_000_000_000,
+        family: "meta",
         thinkingLevelMap: listed,
         compat: { defaultThinkingLevel: "high" },
         catalogReasoningEfforts: true,
@@ -318,7 +320,11 @@ it.each([
     models: [
       ...native.models,
       { id: "explicit", thinkingLevelMap: { high: "medium", xhigh: "xhigh" } },
-      { id: "plain", thinkingLevelMap: { max: null } },
+      modelDefinition("plain", {
+        thinkingLevelMap: { max: null },
+        parameterCount: 70_000_000_000,
+        family: "legacy",
+      }),
     ],
   };
   const manual = { ...manualProvider, models: [{ id: "manual", thinkingLevelMap: authored }] };
@@ -332,6 +338,16 @@ it.each([
       }),
     },
   });
+
+  const initial = readCatalog({}, await fs.readFile(rootPath, "utf8"));
+  expect(initial.getError()).toBeUndefined();
+  for (const provider of [rootId, "fixture"]) {
+    expect(initial.find(provider, "plain")).toMatchObject({
+      baseUrl,
+      parameterCount: 70_000_000_000,
+      family: "legacy",
+    });
+  }
 
   const providers = { fixture: declared, [rootId]: declared };
   await ensureModels(configForProviders(providers), agentDir, context());
@@ -365,6 +381,11 @@ it.each([
       const model = registry.find(provider, id);
       expect(model?.baseUrl).toBe(id === "pinned" ? native.baseUrl : baseUrl);
       expect(model?.thinkingLevelMap).toEqual(expected);
+      const sharesRoute = same || id === "pinned";
+      for (const projection of [row, model]) {
+        expect(projection?.parameterCount).toBe(sharesRoute ? 4_000_000_000 : undefined);
+        expect(projection?.family).toBe(sharesRoute ? "meta" : undefined);
+      }
     }
   }
   const replanned = await planSource(configForProviders(providers), agentDir, context());
@@ -377,7 +398,11 @@ it("reuses a learned custom window only on the same route and respects an explic
   await using server = await startCompletionServer((req, res) => {
     requests.push(req.url ?? "");
     res.setHeader("content-type", "application/json");
-    res.end(JSON.stringify({ data: [{ id: "local", context_length: 524_288 }] }));
+    res.end(
+      JSON.stringify({
+        data: [{ id: "local", context_length: 524_288, parameterCount: 500_000_000 }],
+      }),
+    );
   });
   const custom = {
     ...native,
@@ -390,6 +415,8 @@ it("reuses a learned custom window only on the same route and respects an explic
   const reload = (provider: ModelProviderConfig) =>
     readCatalog({ custom: provider }, contents).find("custom", "local")?.contextWindow;
   expect(reload(custom)).toBe(524_288);
+  expect(readCatalog({ custom }, contents).find("custom", "local")?.parameterCount).toBeUndefined();
+  expect(contents).not.toContain("parameterCount");
   expect(reload({ ...custom, baseUrl: server.baseUrl + "/other" })).toBe(128_000);
   const capped = modelDefinition("local", { contextWindow: 32_768 });
   const pinned = { ...custom, models: [capped] };

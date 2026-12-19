@@ -50,6 +50,7 @@ export type MusicGenerationModeCapabilities = {
 export type MusicGenerationEditCapabilities = MusicGenerationModeCapabilities & {
   enabled: boolean;
   maxInputImages?: number;
+  maxInputImagesByModel?: Readonly<Record<string, number>>;
 };
 
 export type MusicGenerationProviderCapabilities = MusicGenerationModeCapabilities & {

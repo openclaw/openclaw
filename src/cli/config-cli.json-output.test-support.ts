@@ -16,7 +16,7 @@ type JsonOutputFixture = {
 
 export function registerConfigJsonOutputTests(fixture: () => JsonOutputFixture) {
   describe("config JSON output", () => {
-    it("keeps --json as a strict parsing alias", async () => {
+    it.each(["--strict-json", "--json"])("rejects invalid JSON with %s", async (flag) => {
       const {
         runConfigCommand,
         mockReadConfigFileSnapshot,
@@ -27,7 +27,7 @@ export function registerConfigJsonOutputTests(fixture: () => JsonOutputFixture) 
       } = fixture();
 
       await expect(
-        runConfigCommand(["config", "set", "gateway.auth.mode", "{bad", "--json"]),
+        runConfigCommand(["config", "set", "gateway.auth.mode", "{bad", flag]),
       ).rejects.toThrow(ExitError);
 
       expect(mockWriteConfigFile).not.toHaveBeenCalled();

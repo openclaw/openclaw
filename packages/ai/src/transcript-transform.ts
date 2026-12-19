@@ -3,9 +3,11 @@ import {
   escapeRuntimeContextFooter,
   getRuntimeContextDataRanges,
   hasLegacyRuntimeContextEnvelope,
+  hasRuntimeContextMarker,
   isRuntimeContextMessage,
   labelRuntimeContextContent,
   RUNTIME_CONTEXT_HEADER,
+  RUNTIME_CONTEXT_FOOTER,
   setRuntimeContextDataRanges,
 } from "@openclaw/llm-core/types";
 import type { AiTransportHost } from "./host.js";
@@ -33,11 +35,48 @@ const NON_VISION_USER_IMAGE_PLACEHOLDER = "(image omitted: model does not suppor
 const NON_VISION_TOOL_IMAGE_PLACEHOLDER = "(tool image omitted: model does not support images)";
 const legacyRuntimeContextProjections = new WeakMap<UserMessage, UserMessage>();
 
+function projectPromptUpdateMessage(
+  message: UserMessage,
+  immutable?: AiTransportHost["immutableData"],
+): UserMessage {
+  if (
+    typeof message.content !== "string" &&
+    !message.content.every((block) => block.type === "text")
+  ) {
+    return message;
+  }
+  const text =
+    typeof message.content === "string"
+      ? message.content
+      : message.content.map((block) => (block.type === "text" ? block.text : "")).join("");
+  if (
+    text.startsWith(`${RUNTIME_CONTEXT_HEADER}\n`) &&
+    text.endsWith(`\n${RUNTIME_CONTEXT_FOOTER}`)
+  ) {
+    return message;
+  }
+  const cached = immutable && legacyRuntimeContextProjections.get(message);
+  if (cached) {
+    return cached;
+  }
+  const projected = { ...message, content: labelRuntimeContextContent(message.content) };
+  if (immutable?.isDeeplyFrozenPlainData(message)) {
+    legacyRuntimeContextProjections.set(message, immutable.freezeJsonSnapshot(projected));
+  }
+  return projected;
+}
+
 export function projectLegacyRuntimeContextMessage(
   message: UserMessage,
   immutable?: AiTransportHost["immutableData"],
 ): UserMessage {
-  if (!message.operatorMessage || !isRuntimeContextMessage(message)) {
+  if (!message.operatorMessage) {
+    return message;
+  }
+  if (!hasRuntimeContextMarker(message)) {
+    return projectPromptUpdateMessage(message, immutable);
+  }
+  if (!isRuntimeContextMessage(message)) {
     return message;
   }
   const cached = immutable && legacyRuntimeContextProjections.get(message);
@@ -104,6 +143,7 @@ function transformAssistant<TApi extends Api>(
   toolCallIdMap: Map<string, string>,
   thinkingReplay: ReturnType<typeof prepareModelBoundThinkingReplay>,
   toolArgumentReplay: "normalized" | "raw",
+  preserveUnsignedThinking: boolean,
   normalizeToolCallId?: (id: string, model: Model<TApi>, source: AssistantHistoryMessage) => string,
 ): AssistantHistoryMessage {
   const replayMode = thinkingReplay({
@@ -112,11 +152,8 @@ function transformAssistant<TApi extends Api>(
     modelId: message.model,
     responseModelId: message.responseModel,
   });
-  const sameModel =
-    replayMode === "preserve" ||
-    (message.provider === model.provider &&
-      message.api === model.api &&
-      message.model === model.id);
+  const sameProviderApi = message.provider === model.provider && message.api === model.api;
+  const sameModel = replayMode === "preserve" || (sameProviderApi && message.model === model.id);
   const blocks =
     typeof message.content === "string"
       ? [{ type: "text" as const, text: message.content }]
@@ -139,7 +176,15 @@ function transformAssistant<TApi extends Api>(
       if (!block.thinking?.trim()) {
         return [];
       }
-      return sameModel ? block : { type: "text" as const, text: block.thinking };
+      // Native transports may retain a separate reasoning field across model switches.
+      // Never carry model-bound signatures or redactions under that opt-in.
+      if (
+        sameModel ||
+        (preserveUnsignedThinking && sameProviderApi && block.thinkingSignature === undefined)
+      ) {
+        return block;
+      }
+      return { type: "text" as const, text: block.thinking };
     }
     if (block.type === "text") {
       return !sameModel
@@ -152,7 +197,12 @@ function transformAssistant<TApi extends Api>(
     if (sameModel) {
       return trimmedId === block.id ? block : Object.assign({}, block, { id: trimmedId });
     }
-    const { thoughtSignature: _, async: _async, ...unsigned } = block;
+    const {
+      thoughtSignature: _,
+      thoughtSignatureFormat: _format,
+      async: _async,
+      ...unsigned
+    } = block;
     const id = normalizeToolCallId?.(trimmedId, model, message) ?? trimmedId;
     if (id !== trimmedId) {
       toolCallIdMap.set(trimmedId, id);
@@ -184,11 +234,16 @@ function transformAssistant<TApi extends Api>(
 export function transformMessages<TApi extends Api>(
   messages: Message[],
   model: Model<TApi>,
-  normalizeToolCallId?: (id: string, model: Model<TApi>, source: AssistantHistoryMessage) => string,
+  replay?:
+    | ((id: string, model: Model<TApi>, source: AssistantHistoryMessage) => string)
+    | { preserveUnsignedThinkingForApi: TApi },
   toolResultOrder: "adjacent" | "recorded" = "adjacent",
   toolArgumentReplay: "normalized" | "raw" = "normalized",
   immutable?: AiTransportHost["immutableData"],
 ): Message[] {
+  const normalizeToolCallId = typeof replay === "function" ? replay : undefined;
+  const preserveUnsignedThinking =
+    typeof replay === "object" && replay.preserveUnsignedThinkingForApi === model.api;
   const toolCallIdMap = new Map<string, string>();
   const thinkingReplay = prepareModelBoundThinkingReplay(model);
   const asyncOwners = new Map<string, AssistantHistoryMessage>();
@@ -272,6 +327,7 @@ export function transformMessages<TApi extends Api>(
         toolCallIdMap,
         thinkingReplay,
         toolArgumentReplay,
+        preserveUnsignedThinking,
         normalizeToolCallId,
       );
       flushToolCalls();

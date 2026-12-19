@@ -1,4 +1,4 @@
-import { streamSimple, type SimpleStreamOptions } from "openclaw/plugin-sdk/llm";
+import { streamSimple, type SimpleStreamOptions, type Model } from "openclaw/plugin-sdk/llm";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
 import {
@@ -14,6 +14,19 @@ import { TOKEN_SHARING_AUTH_FLOW } from "./token-sharing.js";
 
 const { wrapStreamFn } = buildProviderStreamFamilyHooks("openai-responses-defaults");
 const SIWC_SERVICE_TIERS = ["default", "priority", "ultrafast", "slow"];
+
+export function addsHostedSearch(ctx: ProviderWrapStreamFnContext, model: Model) {
+  return (
+    ctx.nativeWebSearchAllowedByToolPolicy !== false &&
+    resolveNativeWebSearch({
+      config: ctx.config,
+      provider: model.provider,
+      modelId: model.id,
+      api: model.api,
+      baseUrl: model.baseUrl,
+    })
+  );
+}
 
 export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
   let streamContext = ctx;
@@ -77,7 +90,7 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
                     new Error(
                       `${model.id} does not support ${tier === "ultrafast" ? "Ultrafast" : "Fast"}. Choose a supported speed.`,
                     ),
-                    { type: "invalid_request_error" },
+                    { type: "invalid_request_error", code: "unsupported_service_tier" },
                   );
                 }
                 return transformed;
@@ -172,7 +185,7 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
                     "Sign in with ChatGPT does not support this service tier. " +
                       `Remove serviceTier/service_tier from the model params or select one of: ${SIWC_SERVICE_TIERS.join(", ")}.`,
                   ),
-                  { type: "invalid_request_error" },
+                  { type: "invalid_request_error", code: "unsupported_service_tier" },
                 );
               }
               request.store = false;
@@ -201,18 +214,7 @@ export function wrapOpenAIResponsesStream(ctx: ProviderWrapStreamFnContext) {
     };
   }
   const baseStreamFn = wrapStreamFn?.(streamContext) ?? streamContext.streamFn;
-  const config = ctx.config;
-  const nativeWebSearchAllowedByToolPolicy = ctx.nativeWebSearchAllowedByToolPolicy;
-  return createOpenAIHostedWebSearchWrapper(
-    baseStreamFn,
-    ({ model }) =>
-      nativeWebSearchAllowedByToolPolicy !== false &&
-      resolveNativeWebSearch({
-        config,
-        provider: model.provider,
-        modelId: model.id,
-        api: model.api,
-        baseUrl: model.baseUrl,
-      }),
+  return createOpenAIHostedWebSearchWrapper(baseStreamFn, ({ model }) =>
+    addsHostedSearch(ctx, model),
   );
 }

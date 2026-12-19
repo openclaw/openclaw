@@ -14,7 +14,7 @@ scenario:
     - Final answer attributes delegated work clearly.
   docsRefs:
     - docs/tools/subagents.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - src/agents/system-prompt.ts
     - extensions/qa-lab/src/report.ts

@@ -29,6 +29,7 @@ import { handoffUpdateFromGateway } from "./update-command-handoff.js";
 import type { StagedPackageInstallUpdate } from "./update-command-package.js";
 import type { UpdateAdmissionReportParams } from "./update-command-result.js";
 import type { prepareUpdateCommand } from "./update-command-run.js";
+import { assertNodeServiceReleasesUpdateState } from "./update-command-schema.js";
 import { withOwnedManagedUpdateEnv } from "./update-command-service-env.js";
 import type { resolveUpdateCommandTarget } from "./update-command-target.js";
 import { UpdateCommandAbort } from "./update-command-windows-task.js";
@@ -254,6 +255,9 @@ export async function withUpdateCandidateAdmission<T>(
     applyUpdateCandidateAdmission({ target, opts, result });
   };
   try {
+    if (!opts.dryRun && target.updateInstallKind === "package" && !target.packageAlreadyCurrent) {
+      await assertNodeServiceReleasesUpdateState({ env: run.env, timeoutMs: params.timeoutMs });
+    }
     const inspect = async (stage: StagedPackageInstallUpdate): Promise<T> => {
       const result = await inspectStagedUpdateCandidateAdmission({
         ...params,

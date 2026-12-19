@@ -13,7 +13,7 @@ import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
 import { isGatewayAuthPolicyCurrent } from "./auth-policy.js";
 import { GATEWAY_EVENT_UPDATE_RUN_CHANGED } from "./events.js";
 import {
-  approvalEventWithoutReviewEvidence,
+  approvalEventForReleasedClient,
   supportsApprovalReviewEvidence,
 } from "./exec-approval-participation-detail.js";
 import { projectHealthSummary } from "./health/presentation.js";
@@ -259,7 +259,7 @@ export function createGatewayBroadcaster(params: {
     const unscopedConnIds = params.clients.unscopedSessionRecipients(event, payload);
     const sessionMessageSubscribers = params.sessionMessageSubscribers;
     const narrationPayload = narration.prepareNarrationPayload(event, payload);
-    const withoutReviewEvidence = approvalEventWithoutReviewEvidence(event, payload);
+    const withoutReviewEvidence = approvalEventForReleasedClient(event, payload);
     const tool =
       narrationPayload && isPlainEventPayload(payload) && payload.stream === "tool"
         ? payload

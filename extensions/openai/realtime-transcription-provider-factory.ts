@@ -54,7 +54,10 @@ const OPENAI_REALTIME_TRANSCRIPTION_API_KEY_REQUIRED =
 const OPENAI_REALTIME_TRANSCRIPTION_API_KEY_REJECTED =
   "OpenAI Realtime transcription rejected the selected API key. Update or remove the active OpenAI API-key source";
 
-function normalizeProviderConfig(config: RealtimeTranscriptionProviderConfig) {
+function normalizeProviderConfig(
+  config: RealtimeTranscriptionProviderConfig,
+  requestedModel?: string,
+) {
   const raw = resolveOpenAIProviderConfigRecord(config);
   return {
     apiKey:
@@ -67,7 +70,8 @@ function normalizeProviderConfig(config: RealtimeTranscriptionProviderConfig) {
         path: "plugins.entries.voice-call.config.streaming.openaiApiKey",
       }),
     language: normalizeOptionalString(raw.language),
-    model: normalizeOptionalString(raw.model) ?? normalizeOptionalString(raw.sttModel),
+    model:
+      requestedModel ?? normalizeOptionalString(raw.model) ?? normalizeOptionalString(raw.sttModel),
     prompt: normalizeOptionalString(raw.prompt),
     silenceDurationMs: asSafeIntegerInRange(raw.silenceDurationMs, { min: 0 }),
     vadThreshold: asFiniteNumberInRange(raw.vadThreshold, { min: 0, max: 1 }),
@@ -82,10 +86,13 @@ export function buildOpenAIRealtimeTranscriptionProvider(
   return {
     id: "openai",
     label: "OpenAI Realtime Transcription",
+    local: false,
+    apiKeyRequired: true,
     aliases: ["openai-realtime"],
     defaultModel: OPENAI_REALTIME_TRANSCRIPTION_DEFAULT_MODEL,
     autoSelectOrder: 10,
-    resolveConfig: ({ rawConfig }) => normalizeProviderConfig(rawConfig),
+    resolveConfig: ({ rawConfig, requestedModel }) =>
+      normalizeProviderConfig(rawConfig, requestedModel),
     isConfigured: ({ cfg, providerConfig }) =>
       Boolean(
         normalizeProviderConfig(providerConfig).apiKey ||

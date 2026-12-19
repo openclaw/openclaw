@@ -105,6 +105,89 @@ describe("models-config merge", () => {
     expect(added.thinkingLevelMap).toEqual(authored);
   });
 
+  it("keeps catalog facts across regions in one declared endpoint class", async () => {
+    const { createPluginMetadataSnapshotFixture } =
+      await import("../plugins/plugin-metadata.test-support.js");
+    const { withPluginRuntimeGenerationScope } =
+      await import("../plugins/runtime/generation-scope.js");
+    const metadataSnapshot = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "fixture",
+          providers: ["fixture"],
+          providerEndpoints: [
+            { endpointClass: "modelstudio-native", baseUrls: [configUrl, agentUrl] },
+          ],
+        },
+      ],
+    });
+    const facts = { parameterCount: 4_000_000_000, family: "meta" };
+    const catalog = provider({ models: [model(facts)] });
+    const { owners } = metadataSnapshot;
+    withPluginRuntimeGenerationScope(
+      { metadataSnapshot: createPluginMetadataSnapshotFixture({ plugins: [] }) },
+      () => {
+        for (const models of [[], [model()]]) {
+          const regional = provider({ baseUrl: agentUrl, models });
+          expect(
+            merge.mergeProviders({
+              implicit: { fixture: catalog },
+              explicit: { fixture: regional },
+              owners,
+            }).fixture?.models[0],
+          ).toMatchObject(facts);
+          const saved = merge.mergeWithExistingProviderSecrets({
+            declarations: { fixture: provider({ models }) },
+            nextProviders: { fixture: catalog },
+            existingProviders: { fixture: regional },
+            owners,
+            secretRefManagedProviders: new Set(),
+          }).fixture;
+          expect(saved?.baseUrl).toBe(agentUrl);
+          expect(saved?.models[0]).toMatchObject(facts);
+        }
+      },
+    );
+  });
+
+  it.each([{ baseUrl: agentUrl }, { api: "openai-completions" }] as const)(
+    "drops discovered model facts when a provider override moves an unlisted row %j",
+    (route) => {
+      const policy = {
+        compat: { supportsTools: false },
+        thinkingLevelMap: { high: "high" },
+        catalogReasoningEfforts: true,
+      } as const;
+      const facts = { parameterCount: 4_000_000_000, family: "meta", ...policy };
+      const fixed = model({ ...facts, id: "fixed", baseUrl: configUrl, api: "openai-responses" });
+      const catalog = provider({ models: [model(facts), fixed] });
+      const merged = merge.mergeProviderModels(catalog, provider({ ...route, models: [] }));
+      expect(merged.models).toEqual([model(policy), fixed]);
+      expect(merge.mergeProviderModels(merged, provider({ ...route, models: [] }))).toEqual(merged);
+      expect(catalog.models[0]).toEqual(model(facts));
+      const same = provider({ baseUrl: configUrl + "/", models: [] });
+      expect(merge.mergeProviderModels(catalog, same).models).toEqual(catalog.models);
+    },
+  );
+
+  it.each([undefined, 7_000_000_000])(
+    "retains only declared totals when restoring a saved endpoint (declared %s)",
+    (parameterCount) => {
+      const listed = model({ parameterCount: 4_000_000_000, family: "meta" });
+      const fixed = model({ ...listed, id: "fixed", baseUrl: configUrl });
+      const merged = merge.mergeWithExistingProviderSecrets({
+        declarations: { custom: provider({ models: [model({ parameterCount })] }) },
+        nextProviders: { custom: provider({ models: [listed, fixed] }) },
+        existingProviders: { custom: provider({ baseUrl: agentUrl }) },
+        secretRefManagedProviders: new Set(),
+      }).custom;
+      expect(merged?.baseUrl).toBe(agentUrl);
+      expect(merged?.models[0]?.parameterCount).toBe(parameterCount);
+      expect(merged?.models[0]?.family).toBeUndefined();
+      expect(merged?.models[1]).toEqual(fixed);
+    },
+  );
+
   it("scopes seeded fields even without a matching catalog row", async () => {
     const { recordModelThinkingDefaults } = await import("../config/model-provider-rows.js");
     const row = model({

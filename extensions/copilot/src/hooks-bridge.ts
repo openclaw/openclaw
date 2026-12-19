@@ -1,6 +1,4 @@
-import type { SessionConfig } from "@github/copilot-sdk";
-
-type SdkSessionHooks = NonNullable<SessionConfig["hooks"]>;
+import type { SessionHooks as SdkSessionHooks } from "@microsoft/copilot-sdk";
 
 interface CopilotHooksBridgeOptions {
   onUserPromptSubmitted?: (submission: { prompt: string; additionalContext?: string }) => void;

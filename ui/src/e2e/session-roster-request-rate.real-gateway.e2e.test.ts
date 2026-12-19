@@ -214,47 +214,66 @@ suite.define(() => {
           });
         const rosterReads = () =>
           lists.filter(({ params }) => params.source === "agent-roster").length;
-        await expect.poll(() => rosterReads()).toBeGreaterThan(0);
+        const query = {
+          source: "agent-roster",
+          unreadAgentsOnly: true,
+          rowMode: "sidebar",
+          backgroundOnly: true,
+          excludeDock: true,
+          force: true,
+        } as const;
+        await expect
+          .poll(async () => {
+            const settled = await evaluateControlUiContext(
+              page,
+              ({ sessions }, scope) => {
+                const { loading, readSucceeded } = sessions.listSnapshot(scope);
+                return !loading && readSucceeded === true;
+              },
+              query,
+            );
+            const observed = readStatus(
+              lists.find(
+                ({ params }) =>
+                  params.source === query.source &&
+                  params.unreadAgentsOnly === query.unreadAgentsOnly &&
+                  params.rowMode === query.rowMode &&
+                  params.excludeDock === query.excludeDock,
+              ),
+            );
+            return { settled, observed };
+          })
+          .toEqual({ settled: true, observed: { present: true, acknowledged: true } });
         const start = rosterReads();
         const activity = await evaluateControlUiContext(
           page,
-          async ({ sessions }, parent) => {
-            const query = {
-              source: "agent-roster",
-              archivedFilter: "all",
-              rowMode: "sidebar",
-              limit: 300,
-              backgroundOnly: true,
-              excludeDock: true,
-              force: true,
-            } as const;
+          async ({ sessions }, { parent, query: refreshQuery }) => {
             const current = () => sessions.state.result?.sessions.find((row) => row.key === parent);
-            await sessions.refreshList(query);
+            await sessions.refreshList(refreshQuery);
             const initial = current();
             let published = 0;
             const stop = sessions.subscribe(() => published++);
             const samples = [];
             for (let i = 0; i < 5; i++) {
-              await sessions.refreshList(query);
-              const all = sessions
-                .listSnapshot(query)
-                .result?.sessions.find((row) => row.key === parent);
+              await sessions.refreshList(refreshQuery);
+              const summary = sessions.listSnapshot(refreshQuery).result;
               samples.push([
                 initial === current(),
                 current()?.childSessions?.length,
-                all?.childSessions?.length,
+                summary?.sessions.length,
+                summary?.unreadAgentIds,
               ]);
             }
             stop();
             return { published, samples };
           },
-          scopeParent,
+          { parent: scopeParent, query },
         );
         expect(activity).toEqual({
           published: 0,
-          samples: Array.from({ length: 5 }, () => [true, 1, 2]),
+          samples: Array.from({ length: 5 }, () => [true, 1, 0, []]),
         });
-        expect(rosterReads() - start).toBe(6);
+        await expect.poll(() => rosterReads() - start).toBe(6);
         const badge = sidebar.locator(".sidebar-agent-card__menu-unread");
         expect(await badge.count()).toBe(0);
         await emitter.request("sessions.patch", {

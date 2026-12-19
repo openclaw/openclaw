@@ -426,6 +426,22 @@ describe("status commands", () => {
     },
   );
 
+  it("excludes unmeasured prompts from both cache percentages in verbose status", async () => {
+    const recent = currentScan.summary.sessions.recent.map((row) => ({
+      ...row,
+      inputTokens: 1100,
+      cacheRead: 900,
+      cacheWrite: 0,
+      cacheUnmeasuredInput: 1000,
+    }));
+    setScan({
+      summary: { ...currentScan.summary, sessions: { ...currentScan.summary.sessions, recent } },
+    });
+    const text = await runStatusOutput({ verbose: true });
+    expect(text).toContain("90% cached");
+    expect(text).toContain("90% hit");
+  });
+
   it("prints verbose session cache details and compatibility warnings", async () => {
     const recent = currentScan.summary.sessions.recent.map((row) => ({
       ...row,

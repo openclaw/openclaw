@@ -3,11 +3,6 @@ import { Portal } from "@solidjs/web";
 import { For, Show, createSignal, onSettled } from "solid-js";
 import { registryFor } from "../../../components/overlay-registry.ts";
 import { PANEL_HOSTED_TABS_CHANGE_EVENT } from "../../../components/panel-hosted-tabs.ts";
-import {
-  BROWSER_PANEL_TOGGLE_EVENT,
-  LINK_READER_PANEL_TOGGLE_EVENT,
-  TERMINAL_PANEL_TOGGLE_EVENT,
-} from "../../../components/panel-toggle-contract.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
@@ -32,6 +27,7 @@ import { SidebarRegionDivider } from "./chat-sidebar-region-divider.tsx";
 import { createSidebarRegionGeometry } from "./chat-sidebar-region-geometry.ts";
 import {
   SidebarRegionHeader,
+  HOSTED_TAB_REQUESTS,
   closeEmptyMobileHost,
   PanelTypeOption,
   SidebarPanelLauncher,
@@ -246,16 +242,24 @@ function Region(props: RegionProps, host: RegionElement) {
     if (!alreadyOpen) {
       return;
     }
-    const request =
-      slot === "browser"
-        ? ([BROWSER_PANEL_TOGGLE_EVENT, { open: true, newTab: true }] as const)
-        : slot === "link-reader"
-          ? ([LINK_READER_PANEL_TOGGLE_EVENT, { open: true, newTab: true }] as const)
-          : slot === "terminal"
-            ? ([TERMINAL_PANEL_TOGGLE_EVENT, { open: true, newSession: true }] as const)
-            : undefined;
+    const request = HOSTED_TAB_REQUESTS.find(([panel]) => panel === slot);
     if (request) {
-      host.deliverPanelEvent(slot, new CustomEvent(request[0], { detail: request[1] }));
+      const event = new CustomEvent(request[1], { detail: { ...request[2] } });
+      if (slot !== "browser") {
+        host.deliverPanelEvent(slot, event);
+        return;
+      }
+      const panel = host.readPanelHost(slot);
+      void host.awaitPanelCommit(slot).then(() => {
+        if (
+          host.isConnected &&
+          panel &&
+          host.readPanelHost(slot) === panel &&
+          sidebarActivePanel(props.layout)?.slot === slot
+        ) {
+          host.deliverPanelEvent(slot, event);
+        }
+      });
     }
   };
   const hasNativeFileBack = () => {
@@ -445,6 +449,7 @@ function Region(props: RegionProps, host: RegionElement) {
                 <SidebarRegionHeader
                   {...props}
                   host={host}
+                  onOpenPanel={openPanelFromLauncher}
                   onOpenMobileLauncher={props.mobileHost ? openMobileLauncher : undefined}
                   hostedRevision={hostedRevision}
                   refreshHostedTabs={refreshHostedTabs}

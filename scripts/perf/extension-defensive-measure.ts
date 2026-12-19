@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import type { RegistrySnapshot } from "../../extensions/knowledge/src/store-registry.js";
 import { parsePolicy, storesRevision } from "../../extensions/knowledge/src/stores-config.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const [mode = "timing", rawIterations = "4000", sourceRoot = process.cwd()] = process.argv.slice(2);
 const { Stores }: typeof import("../../extensions/knowledge/src/stores.js") = await import(
@@ -140,8 +140,7 @@ for (const [workload, run] of Object.entries(workloads)) {
   observer.disconnect();
   let sampledBytes: number | undefined;
   if (mode === "allocation") {
-    const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    sampledBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+    sampledBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
     inspector.disconnect();
   }
   results.push({

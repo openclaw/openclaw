@@ -1,3 +1,5 @@
+export const MODEL_WITHOUT_TOOLS_SURFACE = "no-tools";
+
 const MODEL_TOOLS_UNAVAILABLE_PROMPT =
   "## Tool availability\n\nThis model cannot use tools in this run. Do not claim that you ran commands, read or wrote files, browsed the web, generated media, or performed any other tool-backed action. If a request requires tools, say they are unavailable in this chat and ask the user to switch to a tool-capable model.";
 
