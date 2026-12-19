@@ -565,6 +565,17 @@ it.each([
   },
 );
 
+it("does not inherit wildcard echo suppression when an exact group only sets requireMention", async () => {
+  const cfg = audioConfig(config({ requireMention: true, echoTranscript: false }));
+  cfg.channels!.telegram!.groups!["-10042001"] = { requireMention: true };
+  transcribe.mockResolvedValue("assistant please help");
+  mentionConfig(["assistant"], cfg);
+  await receive(await inputBot(cfg), voiceMessage());
+  expect(transcribe.mock.calls[0]?.[0].ctx.AudioTranscriptEchoEnabled).toBeUndefined();
+  expect(agentInput()?.AudioTranscriptEchoEnabled).toBeUndefined();
+  expect(agentInput()?.BodyForAgent).toContain("assistant please help");
+});
+
 it.each([
   { direct: { echoTranscript: false }, expected: false },
   { direct: { echoTranscript: false, topics: { "77": { echoTranscript: true } } }, expected: true },
