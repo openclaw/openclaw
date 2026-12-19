@@ -294,6 +294,17 @@ describe("idle WAL checkpoint ticks", () => {
     }
   });
 
+  it("finishes an explicit checkpoint without requesting missing tick state", () => {
+    const { maintenance } = fixture();
+    const exchange = vi.fn(() => {
+      throw new Error("unavailable checkpoint state");
+    });
+    const completed = withSqliteDatabaseAdmissionExchange(exchange, () => maintenance.checkpoint());
+    expect(completed).toBe(true);
+    expect(maintenance.health?.state).toBe("complete");
+    expect(exchange).not.toHaveBeenCalled();
+  });
+
   it.each(["passive", "explicit", "reclaim"])(
     "allows a fresh yield after a sibling completes a %s checkpoint",
     async (mode) => {

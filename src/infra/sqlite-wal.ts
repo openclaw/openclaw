@@ -369,15 +369,17 @@ function configureSqliteWalMaintenanceInternal(
     options,
     DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES,
   );
+  const currentState = () => {
+    const shared = getSqliteDatabaseAdmission(db, checkpointStateKey, { retainedOnly: true });
+    return shared ? new BigInt64Array(shared) : undefined;
+  };
   const runCheckpoint: typeof checkpointOwner.checkpoint = (mode, checkpointOptions) => {
     const completed = checkpointOwner.checkpoint(mode, checkpointOptions);
-    if (completed) {
-      // Explicit and reclamation checkpoints also end a wait. They do not certify
-      // that a particular write revision is clean for idle tick suppression.
-      const shared = getSqliteDatabaseAdmission(db, checkpointStateKey, { existingOnly: true });
-      if (shared) {
-        Atomics.add(new BigInt64Array(shared), CHECKPOINT_COUNT, 1n);
-      }
+    // Never wait for another worker after SQLite has finished. A peer completion
+    // can end a yield without marking a write revision clean for idle ticks.
+    const state = completed ? currentState() : undefined;
+    if (state) {
+      Atomics.add(state, CHECKPOINT_COUNT, 1n);
     }
     return completed;
   };
@@ -639,10 +641,6 @@ function configureSqliteWalMaintenanceInternal(
   if (checkpointTickMs > 0 && !isSqliteWalWorkerMaintained(db)) {
     let stopped = false;
     let tick: GatewayScheduledJob | undefined;
-    const currentState = () => {
-      const shared = getSqliteDatabaseAdmission(db, checkpointStateKey, { retainedOnly: true });
-      return shared ? new BigInt64Array(shared) : undefined;
-    };
     let delayedUntil = 0;
     const cancelTick = () => {
       tick?.cancel();
