@@ -181,7 +181,9 @@ struct OnboardingOpenClawIDMemberJoinTests {
                 Issue.record("Expected the claw picker after issuer sign-in")
                 return
             }
-            #expect(try await reopened.perform(.selectClaw("test-claw")) == .requestV2(claw: "claw.example.test"))
+            #expect(try await reopened.perform(.selectClaw("test-claw")) == .requestV2(
+                claw: "claw.example.test",
+                member: false))
         } else {
             #expect(cancelled == .problem(.notInvited(account: "bob@example.test")))
         }
