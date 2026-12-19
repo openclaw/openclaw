@@ -1,4 +1,4 @@
-import { resolveMemorySearchIndexConfig } from "../agents/memory-search.js";
+import { resolveMemorySearchSourceConfig } from "../agents/memory-search.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { assertMemoryCallerCurrent } from "../plugins/memory-audience.js";
 import { waitForMemoryCallerRead } from "../plugins/memory-provider-open.js";
@@ -56,9 +56,15 @@ export async function openMemoryHistoryReader(
     entry.transcriptSource === "sqlite"
       ? sessionPathForSessionIdentity(entry.agentId, entry.sessionId)
       : sessionPathForFile(entry.sessionFile);
-  const selected = async (sourcePath?: string) => {
+  type Source = Awaited<ReturnType<typeof listMemorySessionCorpusEntries>>[number];
+  let listedSources: Source[] | undefined;
+  const historyEnabled = () => {
+    const config = resolveMemorySearchSourceConfig(cfg, agentId);
+    return config.enabled && config.searchSources.includes("sessions");
+  };
+  const selected = async (sourcePath?: string, target?: Source) => {
     await readCurrent();
-    if (!resolveMemorySearchIndexConfig(cfg, agentId)?.searchSources.includes("sessions")) {
+    if (!historyEnabled()) {
       return [];
     }
     const sources = (
@@ -66,6 +72,16 @@ export async function openMemoryHistoryReader(
         config: cfg,
         agentId,
         readOnly: true,
+        ...(target
+          ? {
+              target: {
+                sessionId: target.sessionId,
+                ...(target.transcriptSource === "sqlite"
+                  ? {}
+                  : { artifactPath: target.sessionFile }),
+              },
+            }
+          : {}),
         ...(sourcePath
           ? {
               selectTargets: (
@@ -97,7 +113,8 @@ export async function openMemoryHistoryReader(
   await readCurrent();
   return {
     async listSources() {
-      return (await selected()).map((entry) => ({
+      listedSources = await selected();
+      return listedSources.map((entry) => ({
         providerId: "memory-core",
         id: pathOf(entry),
         revision: entry.contentRevision,
@@ -105,11 +122,12 @@ export async function openMemoryHistoryReader(
     },
     async open(sourcePath) {
       await readCurrent();
-      if (!resolveMemorySearchIndexConfig(cfg, agentId)?.searchSources.includes("sessions")) {
+      if (!historyEnabled()) {
         return null;
       }
+      let target = listedSources?.find((entry) => pathOf(entry) === sourcePath);
       const select = async () => {
-        const [source] = await selected(sourcePath);
+        const [source] = await selected(sourcePath, target);
         if (!source?.contentRevision) {
           throw new Error(
             "The selected Memory Core history source is unavailable or not visible to this requester.",
@@ -118,6 +136,7 @@ export async function openMemoryHistoryReader(
         return source;
       };
       const source = await select();
+      target = source;
       const assertUnchanged = async () => {
         if ((await select()).contentRevision !== source.contentRevision) {
           throw new Error(

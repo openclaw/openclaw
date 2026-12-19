@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   openOpenClawAgentDatabase,
   resolveOpenClawAgentSqlitePath,
@@ -29,6 +30,7 @@ import {
   recordMemorySessionTombstonesInDatabase,
 } from "./memory-session-tombstones.js";
 import * as cpuRuntime from "./memory/manager-cpu-worker-runtime.js";
+import { listMemorySessionCorpusEntries } from "./memory/manager-session-corpus.js";
 import {
   configureMemoryCoreStateForTests,
   readMemoryForgetTombstonesForTest,
@@ -167,6 +169,19 @@ describe("memory entry origins", () => {
     await record([origin("candidate", "session-1")]);
     expect(table("memory_session_tombstones")).toBeUndefined();
 
+    await upsertSessionEntry({
+      agentId: "main",
+      sessionKey: "agent:main:synthetic-forgotten",
+      entry: { sessionId: "session-1", updatedAt: 1 },
+    });
+    const selectedCorpus = () =>
+      listMemorySessionCorpusEntries({
+        config: {},
+        agentId: "main",
+        readOnly: true,
+        target: { sessionId: "session-1" },
+      });
+    expect(await selectedCorpus()).toMatchObject([{ sessionId: "session-1" }]);
     expect(seedTombstones(["session-2", "session-1", "session-1"])).toBe(2);
     const deletionRevision = revision();
     expect(deletionRevision).not.toEqual(revisionBefore);
@@ -177,6 +192,7 @@ describe("memory entry origins", () => {
       { sessionId: "session-2", agentId: "main", reason: "forgotten", createdAt: 1_000 },
     ]);
     expect(await forgotten(["session-2"])).toEqual(new Set(["session-2"]));
+    expect(await selectedCorpus()).toEqual([]);
     expect(db.prepare("PRAGMA user_version").get()).toEqual(version);
   });
 

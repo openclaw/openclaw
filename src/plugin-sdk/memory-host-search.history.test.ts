@@ -1,26 +1,133 @@
+import { randomUUID } from "node:crypto";
 import { getEventListeners } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { resolveMemorySearchIndexConfig } from "../agents/memory-search.js";
 import { resolveSessionTranscriptsDirForAgent } from "../config/sessions/paths.js";
-import { persistSessionTranscriptTurn } from "../config/sessions/session-accessor.js";
+import {
+  appendTranscriptEvent,
+  persistSessionTranscriptTurn,
+  upsertSessionEntryCore,
+} from "../config/sessions/session-accessor.js";
+import { replaceTranscriptEventsSync } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import {
   AUDIENCE_ROOT_KEY,
+  AUDIENCE_CHILD_KEY,
   childMemoryContext,
   withChildAudience,
 } from "../plugins/memory-provider-runtime.audience.test-support.js";
+import {
+  SecretSurfaceUnavailableError,
+  setActiveDegradedSecretOwners,
+} from "../secrets/runtime-degraded-state.js";
+import { runtimeMemorySecretOwnerId } from "../secrets/runtime-memory-secret-owner.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { resolveRelativeBundledPluginPublicModuleId } from "../test-utils/bundled-plugin-public-surface.js";
+import * as memoryCore from "./memory-core-bundled-runtime.js";
 import {
   readSessionResetRecallCutoff,
   sessionPathForFile,
   sessionPathForSessionIdentity,
 } from "./memory-core-host-engine-sessions.js";
 import { openMemoryHistoryReader, type MemoryHistoryOpenParams } from "./memory-host-search.js";
+import type { OpenClawPluginApi, OpenClawPluginToolContext } from "./plugin-entry.js";
+
+const { memoryFixture, useTestTempDirs } = await import(
+  resolveRelativeBundledPluginPublicModuleId({
+    fromModuleUrl: import.meta.url,
+    pluginId: "knowledge",
+    artifactBasename: "test-api.js",
+  })
+);
+const tempDirs = useTestTempDirs();
 
 const cfg: MemoryHistoryOpenParams["cfg"] = {
   memory: { search: { sources: ["sessions"], experimental: { sessionMemory: true } } },
   tools: { sessions: { visibility: "all" } },
 };
+
+it("reads selected raw history without embedding secrets while honoring source settings", () =>
+  withChildAudience(true, async ({ audience, root, storePath }) => {
+    const sourcePath = sessionPathForSessionIdentity("main", root.sessionId);
+    await persistSessionTranscriptTurn(
+      { agentId: "main", sessionId: root.sessionId, sessionKey: AUDIENCE_ROOT_KEY, storePath },
+      {
+        messages: [{ message: { role: "user", content: "Keep the blue notebook." } }],
+        touchSessionEntry: true,
+        updateMode: "none",
+      },
+    );
+    setActiveDegradedSecretOwners([
+      {
+        ownerKind: "capability",
+        ownerId: runtimeMemorySecretOwnerId("main"),
+        state: "unavailable",
+        paths: ["memory.search.remote.apiKey"],
+        refKeys: ["env:default:MISSING_MEMORY_KEY"],
+        reason: "secret reference was not found",
+      },
+    ]);
+    try {
+      expect(() => resolveMemorySearchIndexConfig(cfg, "main")).toThrow(
+        SecretSurfaceUnavailableError,
+      );
+      for (const search of [
+        { sources: ["sessions"], enabled: true },
+        { sources: ["memory"], enabled: true },
+        { sources: ["sessions"], enabled: false },
+      ] satisfies NonNullable<MemoryHistoryOpenParams["cfg"]["memory"]>["search"][]) {
+        const reader = await openMemoryHistoryReader({
+          cfg: {
+            ...cfg,
+            plugins: { slots: { memory: "knowledge" } },
+            memory: { search: { ...search, experimental: { sessionMemory: true } } },
+          },
+          agentId: "main",
+          context: childMemoryContext(audience),
+        });
+        if (search.enabled && search.sources.some((source) => source === "sessions")) {
+          expect(await reader.listSources()).toContainEqual(
+            expect.objectContaining({ id: sourcePath }),
+          );
+          const source = await reader.open(sourcePath);
+          const lines: string[] = [];
+          await expect(
+            source!.read(async (page) => {
+              lines.push(...page.lines);
+            }),
+          ).resolves.toEqual({
+            complete: true,
+            lineCount: 1,
+          });
+          expect(lines).toEqual(["User: Keep the blue notebook."]);
+        } else {
+          await expect(reader.listSources()).resolves.toEqual([]);
+          await expect(reader.open(sourcePath)).resolves.toBeNull();
+        }
+      }
+      const f = await historyImport(audience);
+      try {
+        const config: MemoryHistoryOpenParams["cfg"] = {
+          ...f.api.runtime.config.current(),
+          memory: { search: { sources: ["memory"] } },
+        };
+        f.api.runtime.config.current = () => config;
+        f.tool.tool.config = config;
+        f.tool.tool.workspaceDir = f.root;
+        f.tool.tool.toolBindings = {
+          knowledge_scribe: { kind: "memory", sources: ["memory-md", "sessions"] },
+        };
+        await fs.writeFile(path.join(f.root, "MEMORY.md"), "Synthetic saved notebook preference.");
+        await expect(f.run()).resolves.toMatchObject({ files: [{ path: "MEMORY.md" }] });
+        expect(f.complete).not.toHaveBeenCalled();
+      } finally {
+        await f.stop();
+      }
+    } finally {
+      setActiveDegradedSecretOwners([]);
+    }
+  }));
 
 it("reads archives without live timestamps and excludes rendered system-only sources", () =>
   withChildAudience(true, async ({ audience, root }) => {
@@ -146,5 +253,257 @@ it("lets a bound history callback validate and outlive the read budget, then can
       release.resolve();
       releaseLearning.resolve();
       vi.useRealTimers();
+    }
+  }));
+
+async function historyImport(audience: Parameters<typeof childMemoryContext>[0]) {
+  const f = await memoryFixture(tempDirs);
+  const api: OpenClawPluginApi = f.api;
+  const tool: OpenClawPluginToolContext = f.tool.tool;
+  const current = api.runtime.config.current();
+  api.runtime.config.current = () => ({ ...current, ...cfg });
+  tool.sessionKey = AUDIENCE_CHILD_KEY;
+  tool.memoryAudience = audience;
+  tool.toolBindings = { knowledge_scribe: { kind: "memory", sources: ["sessions"] } };
+  const complete = vi.fn<OpenClawPluginApi["runtime"]["llm"]["complete"]>(async (input) => {
+    const prompt: { fragments: { text: string }[] } = JSON.parse(input.messages[0]!.content);
+    return {
+      text: JSON.stringify({
+        lessons: prompt.fragments.map(({ text }, fragment) => ({
+          fragment,
+          kind: "fact",
+          text: text.slice(0, 100),
+          excerpt: text.slice(0, 100),
+        })),
+      }),
+      provider: "fixture",
+      model: "fake-metadata-cost",
+      agentId: "main",
+      usage: {},
+      execution: { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "fixture" } },
+      audit: { caller: { kind: "plugin", id: "knowledge" } },
+      stopReason: "stop",
+    };
+  });
+  api.runtime.llm = {
+    complete,
+    acquireLocalService: async () => {
+      throw new Error("unused");
+    },
+  };
+  return {
+    ...f,
+    complete,
+    run: () => f.service.memory_import_progress({ operation: "check" }, f.tool),
+    claims: () => f.service.records_detail({ kind: "claim" }, f.tool),
+    checkpoint: async () => {
+      const found = await f.service.lookup(
+        { query: "Knowledge scribe checkpoint · Learn from conversations" },
+        f.tool,
+      );
+      return found.outcome === "found" ? f.current(found.hits[0].record.id) : undefined;
+    },
+    async stop() {
+      for (const service of f.services) {
+        await service.stop?.();
+      }
+    },
+  };
+}
+
+it("imports a synthetic canonical multi-source corpus without revisiting completed predecessors (fake model metadata cost)", async () => {
+  await withChildAudience(true, async ({ audience, root, storePath }) => {
+    const sourceCount = 4;
+    for (let index = 0; index < sourceCount - 1; index++) {
+      const sessionId = index === 0 ? root.sessionId : randomUUID();
+      const sessionKey = index === 0 ? AUDIENCE_ROOT_KEY : `agent:main:synthetic-history-${index}`;
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey, storePath },
+        { sessionId, updatedAt: 1 },
+      );
+      await persistSessionTranscriptTurn(
+        { agentId: "main", sessionId, sessionKey, storePath },
+        {
+          messages: [
+            {
+              message: {
+                role: "user",
+                content: `Synthetic harbor fact ${index}.`,
+                __openclaw: { senderIsOwner: true },
+              },
+            },
+          ],
+          touchSessionEntry: true,
+          updateMode: "none",
+        },
+      );
+    }
+    const archive = path.join(
+      resolveSessionTranscriptsDirForAgent("main"),
+      "synthetic-history.jsonl.deleted.2026-10-01T12-00-00.000Z",
+    );
+    await fs.writeFile(
+      archive,
+      JSON.stringify({
+        type: "message",
+        timestamp: "2026-10-01T11:00:00.000Z",
+        message: {
+          role: "user",
+          content: "Synthetic archived harbor fact.",
+          __openclaw: { senderIsOwner: true },
+        },
+      }),
+    );
+    const f = await historyImport(audience);
+    using inventory = vi.spyOn(memoryCore, "listMemorySessionCorpusEntries");
+    using stats = vi.spyOn(fs, "stat");
+    try {
+      for (let step = 0; step < sourceCount; step++) {
+        inventory.mockClear();
+        stats.mockClear();
+        const result = await f.run();
+        expect(inventory.mock.calls.filter(([options]) => !options.target)).toHaveLength(1);
+        const targets = inventory.mock.calls.flatMap(([options]) =>
+          options.target ? [options.target] : [],
+        );
+        expect(new Set(targets.map((target) => target.artifactPath ?? target.sessionId)).size).toBe(
+          1,
+        );
+        expect(
+          stats.mock.calls.filter(
+            ([file, options]) =>
+              file === archive && typeof options === "object" && options?.bigint === true,
+          ).length,
+        ).toBe(1 + targets.filter((target) => target.artifactPath === archive).length);
+        if (step < sourceCount - 1) {
+          expect(result.nextAction).toContain("past conversations");
+        } else {
+          expect(result).toMatchObject({ completed: [], files: [] });
+        }
+      }
+      expect((await f.claims()).total).toBe(sourceCount);
+      expect(f.complete).toHaveBeenCalledTimes(sourceCount);
+      inventory.mockClear();
+      await expect(f.run()).resolves.toMatchObject({ files: [], completed: [] });
+      expect(inventory).toHaveBeenCalledTimes(1);
+      expect(f.complete).toHaveBeenCalledTimes(sourceCount);
+      const checkpoint = await f.checkpoint();
+      expect(checkpoint.body.trim().split("\n")).toHaveLength(sourceCount);
+      await persistSessionTranscriptTurn(
+        { agentId: "main", sessionId: root.sessionId, sessionKey: AUDIENCE_ROOT_KEY, storePath },
+        {
+          messages: [
+            {
+              message: {
+                role: "user",
+                content: "Synthetic appended harbor fact.",
+                __openclaw: { senderIsOwner: true },
+              },
+            },
+          ],
+          touchSessionEntry: true,
+          updateMode: "none",
+        },
+      );
+      f.complete.mockClear();
+      await f.run();
+      expect(f.complete).toHaveBeenCalledTimes(1);
+      expect(f.complete.mock.calls[0]![0].messages[0]!.content).not.toContain(
+        "Synthetic harbor fact 0.",
+      );
+      expect((await f.claims()).total).toBe(sourceCount + 1);
+      f.revoke();
+      await expect(f.run()).rejects.toThrow("revoked");
+    } finally {
+      await f.stop();
+    }
+  });
+});
+
+it("settles a trailing Dreaming exclusion without lessons or checkpoint before continuing to valid history", () =>
+  withChildAudience(true, async ({ audience, root, storePath }) => {
+    const scope = {
+      agentId: "main",
+      sessionId: root.sessionId,
+      sessionKey: AUDIENCE_ROOT_KEY,
+      storePath,
+    };
+    const messages = Array.from({ length: 6 }, (_, index) => ({
+      message: { role: "user", content: `row${index} `.repeat(200_000) },
+    }));
+    await persistSessionTranscriptTurn(scope, {
+      messages,
+      touchSessionEntry: true,
+      updateMode: "none",
+    });
+    await appendTranscriptEvent(scope, {
+      type: "custom",
+      customType: "openclaw:bootstrap-context:full",
+      data: { runId: "dreaming-narrative-synthetic-history" },
+    });
+    const f = await historyImport(audience);
+    try {
+      await expect(f.run()).resolves.toMatchObject({ files: [], completed: [] });
+      expect(f.complete).not.toHaveBeenCalled();
+      expect((await f.claims()).total).toBe(0);
+      expect(await f.checkpoint()).toBeUndefined();
+      const archive = path.join(
+        resolveSessionTranscriptsDirForAgent("main"),
+        "valid-history.jsonl.deleted.2026-10-01T12-00-00.000Z",
+      );
+      await fs.writeFile(
+        archive,
+        JSON.stringify({
+          type: "message",
+          timestamp: "2026-10-01T11:00:00.000Z",
+          message: {
+            role: "user",
+            content: "Synthetic valid harbor fact.",
+            __openclaw: { senderIsOwner: true },
+          },
+        }),
+      );
+      await expect(f.run()).resolves.toMatchObject({ files: [], completed: [] });
+      expect(f.complete).toHaveBeenCalledTimes(1);
+      expect((await f.claims()).total).toBe(1);
+      expect((await f.checkpoint()).body).not.toContain(
+        sessionPathForSessionIdentity("main", root.sessionId),
+      );
+      expect((await f.checkpoint()).body).toContain(sessionPathForFile(archive));
+      expect(
+        replaceTranscriptEventsSync(
+          scope,
+          messages.map(({ message }, index) => ({
+            type: "message",
+            id: `row-${index}`,
+            message,
+          })),
+        ),
+      ).toBe(true);
+      const [entry] = await memoryCore.listMemorySessionCorpusEntries({
+        config: cfg,
+        agentId: "main",
+        readOnly: true,
+        target: { sessionId: root.sessionId },
+      });
+      let rewritten = false;
+      await expect(
+        memoryCore.readMemorySessionSource({ entry: entry! }, async () => {
+          if (!rewritten) {
+            rewritten = true;
+            expect(
+              replaceTranscriptEventsSync(scope, [
+                {
+                  type: "message",
+                  id: "replacement",
+                  message: { role: "user", content: "Synthetic replacement." },
+                },
+              ]),
+            ).toBe(true);
+          }
+        }),
+      ).rejects.toThrow("The selected transcript changed");
+    } finally {
+      await f.stop();
     }
   }));

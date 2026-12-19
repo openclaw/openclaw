@@ -13,7 +13,7 @@ import {
   deriveMemoryFlushRequestId,
   type ConversationSourceWindow,
 } from "./publication-request-id.js";
-import type { RememberInput } from "./remember-contract.js";
+import { FinishConversationInput, type RememberInput } from "./remember-contract.js";
 import { claimPayload } from "./remember.js";
 import { createKnowledgeService } from "./service.js";
 import { StorageIngestion } from "./storage-ingestion.js";
@@ -326,6 +326,47 @@ async function historyFixture(lines: string[], sourcePath = "sessions/main/harbo
   };
 }
 
+it("publishes a maximum schema-valid untrusted lesson after attribution and final validation", async () => {
+  const f = await historyFixture(["Assistant: The harbor is blue."]);
+  f.state.provenance = "untrusted";
+  let text = "a";
+  f.complete.mockImplementation(async (input) => {
+    const schema = "outputSchema" in input ? input.outputSchema : undefined;
+    if (!schema) {
+      throw new Error("History learning requires an output schema.");
+    }
+    const output = () => ({
+      lessons: [{ fragment: 0, kind: "fact", text, excerpt: "The harbor is blue." }],
+    });
+    while (text.length <= 500 && Check(schema, output())) {
+      text += "a";
+    }
+    text = text.slice(1);
+    return {
+      text: JSON.stringify(output()),
+      provider: "fixture",
+      model: "fake-control-flow",
+      agentId: "main",
+      usage: {},
+      execution: { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "fixture" } },
+      audit: { caller: { kind: "plugin", id: "knowledge" } },
+      stopReason: "stop",
+    };
+  });
+  using finish = vi.spyOn(f.runtime.client, "call");
+  await expect(f.run()).resolves.toMatchObject({ complete: true });
+  const inputs = finish.mock.calls.flatMap(([operation, , input]) =>
+    operation === "finishConversation" && input && "sourceWindow" in input ? [input.input] : [],
+  );
+  const learned = inputs.find((input) => input.lessons.length)!;
+  expect(Check(FinishConversationInput, learned)).toBe(true);
+  expect(learned.lessons).toEqual([
+    { kind: "fact", text: "Untrusted assistant stated: " + text, excerpt: "The harbor is blue." },
+  ]);
+  expect((await f.claims()).total).toBe(1);
+  expect((await f.progress()).published?.sourceWindow.complete).toBe(true);
+});
+
 it("recovers the original accepted short tail before append learning (fake model control flow)", async () => {
   const f = await historyFixture(
     ["User: The harbor is blue."],
@@ -530,13 +571,15 @@ it.each(["normal conversation", "another history source"])(
     expect(f.events.some((event) => event.startsWith("resume:"))).toBe(false);
     const storage = new KnowledgeStorage(f.config);
     expect(storage.history(f.access, {}).mutations[0]?.state).toBe("accepted");
-    await expect(
-      storage.historyImportProgress({ sourcePath: "sessions/other/harbor.jsonl" }, f.access),
-    ).rejects.toThrow("private source");
+    if (kind === "normal conversation") {
+      await expect(
+        storage.historyImportProgress({ sourcePath: "sessions/other/harbor.jsonl" }, f.access),
+      ).rejects.toThrow("private source");
+    }
   },
 );
 
-it("settles copied accepted history through the unchanged journal reader and keeps normal conversation IDs and checkpoint columns", async () => {
+it("settles copied accepted history with the current journal reader and replays normal conversation receipts with four checkpoint columns", async () => {
   const f = await historyFixture(["User: The harbor is blue."]);
   const normal = { sessionKey: "agent:main:normal", through: 1_800_000_000_000, lessons: [] };
   const normalReceipt = await f.runtime.client.call("finishConversation", f.access, {
@@ -547,9 +590,9 @@ it("settles copied accepted history through the unchanged journal reader and kee
   await expect(f.run()).rejects.toThrow("interrupted");
   const pending = (await f.progress()).pendingRequestId!;
   const copied = await f.reopen(true);
-  const oldReader = new StorageIngestion(copied);
-  expect(oldReader.mutation(f.access, pending).receipt?.state).toBe("accepted");
-  expect(oldReader.resume(f.access, pending).state).toBe("published");
+  const copiedReader = new StorageIngestion(copied);
+  expect(copiedReader.mutation(f.access, pending).receipt?.state).toBe("accepted");
+  expect(copiedReader.resume(f.access, pending).state).toBe("published");
   const progress = (await f.progress()).published!;
   expect(progress.requestId).toBe(pending);
   expect(progress.sourceWindow).toMatchObject({

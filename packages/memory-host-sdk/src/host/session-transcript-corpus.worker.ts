@@ -3,6 +3,9 @@ import { resolveSessionAgentId } from "../../../../src/agents/agent-scope.js";
 import { parseUsageCountedSessionIdFromFileName } from "../../../../src/config/sessions/artifacts.js";
 import { canonicalizeMainSessionAlias } from "../../../../src/config/sessions/main-session.js";
 import { listSessionEntriesReadOnly } from "../../../../src/config/sessions/session-accessor.sqlite-entry-list.read.js";
+import { readSelectedSessionEntriesInDatabase } from "../../../../src/config/sessions/session-accessor.sqlite-entry-selected.read.js";
+import { resolveSqliteScope } from "../../../../src/config/sessions/session-accessor.sqlite-read-scope.js";
+import { toDatabaseOptions } from "../../../../src/config/sessions/session-accessor.sqlite-scope-helpers.js";
 import { readTranscriptStatsBatchReadOnlySync } from "../../../../src/config/sessions/session-accessor.sqlite-transcript-stats-read.js";
 import type { CanonicalSessionReaderContinuation } from "../../../../src/config/sessions/session-canonical-key.js";
 import {
@@ -10,9 +13,11 @@ import {
   listSessionTranscriptInstances,
 } from "../../../../src/config/sessions/session-history-read.js";
 import type { SessionEntry } from "../../../../src/config/sessions/types.js";
+import { withOpenClawAgentDatabaseReadOnly } from "../../../../src/state/openclaw-agent-db-readonly.js";
 import {
   classifySessionEntry,
   collectCronGeneratedSessionKeys,
+  readParentSessionKeys,
 } from "./session-transcript-corpus-policy.js";
 import type {
   SessionTranscriptCorpusEntry,
@@ -74,7 +79,12 @@ function projectSessionTranscriptCorpusEntries(
   scope: SessionTranscriptCorpusScope,
   options: SessionTranscriptCorpusOptions,
   artifacts: readonly SessionTranscriptCorpusArtifact[],
+  archivedIdentitiesByName: ReadonlyMap<
+    string,
+    ReturnType<typeof listSessionTranscriptArchivesReadOnly>[number]
+  >,
   sessionEntries: readonly SessionEntrySummary[],
+  lineageEntries: readonly SessionEntrySummary[],
   databasePath = scope.storePath,
   continuation?: CanonicalSessionReaderContinuation,
 ): SessionTranscriptCorpusEntry[] {
@@ -119,17 +129,9 @@ function projectSessionTranscriptCorpusEntries(
       pluginOwnersBySessionId.set(instance.sessionId, instance.entry.pluginOwnerId);
     }
   }
-  const archivedIdentitiesByName = new Map(
-    listSessionTranscriptArchivesReadOnly({
-      agentId: normalizedAgentId,
-      env,
-      archiveNames: artifacts.map((artifact) => path.basename(artifact.path)),
-      storePath: databasePath,
-    }).map((archive) => [archive.archiveName, archive]),
-  );
   const cronGeneratedSessionKeys = collectCronGeneratedSessionKeys([
     ...retainedInstances.map(({ entry, sessionKey }) => ({ entry, sessionKey })),
-    ...sessionEntries,
+    ...lineageEntries,
   ]);
   const toSqliteEntry = (
     agentId: string,
@@ -142,15 +144,16 @@ function projectSessionTranscriptCorpusEntries(
     const classification = classifySessionEntry(sessionKey, entry, cronGeneratedSessionKeys);
     const transcriptKey = artifactKind === "active-session" ? sessionKey.trim() : sessionKey;
     const pluginOwnerId = pluginOwnersBySessionId.get(sessionId);
-    const contentRevision = includeContentRevision
-      ? sqliteContentRevision({
-          agentId,
-          env,
-          sessionId,
-          ...(transcriptKey ? { sessionKey: transcriptKey } : {}),
-          storePath: databasePath,
-        })
-      : undefined;
+    const contentRevision =
+      includeContentRevision && !options.target?.artifactPath
+        ? sqliteContentRevision({
+            agentId,
+            env,
+            sessionId,
+            ...(transcriptKey ? { sessionKey: transcriptKey } : {}),
+            storePath: databasePath,
+          })
+        : undefined;
     return {
       agentId,
       artifactKind,
@@ -191,7 +194,10 @@ function projectSessionTranscriptCorpusEntries(
       continue;
     }
     entryOwnersBySessionId.set(sessionId, ownerAgentId);
-    if (ownerAgentId !== normalizedAgentId) {
+    if (
+      ownerAgentId !== normalizedAgentId ||
+      (options.target && sessionId !== options.target.sessionId)
+    ) {
       continue;
     }
     const entry = toSqliteEntry(
@@ -205,10 +211,14 @@ function projectSessionTranscriptCorpusEntries(
     activeEntriesBySessionId.set(sessionId, entry);
   }
   const includeUnownedArtifacts = !isSharedFixedStore;
-  const corpusEntries = [...activeEntriesBySessionId.values()];
+  const corpusEntries = options.target?.artifactPath ? [] : [...activeEntriesBySessionId.values()];
   if (options.includeRetainedSqlite) {
     for (const instance of retainedInstances) {
-      if (activeEntriesBySessionId.has(instance.sessionId)) {
+      if (
+        activeEntriesBySessionId.has(instance.sessionId) ||
+        (options.target &&
+          (options.target.artifactPath || instance.sessionId !== options.target.sessionId))
+      ) {
         continue;
       }
       const { sessionKey, ownerAgentId } = resolveSessionOwnership(instance.sessionKey);
@@ -266,8 +276,9 @@ function projectSessionTranscriptCorpusEntries(
 
 function readCorpusSessionEntries(
   scope: SessionTranscriptCorpusScope,
+  options: SessionTranscriptCorpusOptions,
   continuation?: CanonicalSessionReaderContinuation,
-): SessionEntrySummary[] {
+): { entries: SessionEntrySummary[]; lineage: SessionEntrySummary[] } {
   const input = {
     agentId: scope.normalizedAgentId,
     clone: false,
@@ -276,7 +287,35 @@ function readCorpusSessionEntries(
     projection: "list",
     storePath: scope.storePath,
   } as const;
-  return listSessionEntriesReadOnly(input, { continuation });
+  const target = options.target;
+  if (!target || options.includeRetainedSqlite) {
+    const entries = listSessionEntriesReadOnly(input, { continuation });
+    return { entries, lineage: entries };
+  }
+  const result = withOpenClawAgentDatabaseReadOnly(
+    (database) => {
+      const entries = readSelectedSessionEntriesInDatabase(database, [], {
+        continuation,
+        transcriptSessionIds: [target.sessionId],
+      });
+      const lineage = [...entries];
+      const visited = new Set(entries.map(({ sessionKey }) => sessionKey));
+      let parents = entries.flatMap(({ entry }) => readParentSessionKeys(entry));
+      while (parents.length) {
+        const keys = [...new Set(parents)].filter((key) => !visited.has(key));
+        if (!keys.length) {
+          break;
+        }
+        keys.forEach((key) => visited.add(key));
+        const ancestors = readSelectedSessionEntriesInDatabase(database, keys, { continuation });
+        lineage.push(...ancestors);
+        parents = ancestors.flatMap(({ entry }) => readParentSessionKeys(entry));
+      }
+      return { entries, lineage };
+    },
+    toDatabaseOptions(resolveSqliteScope({ ...input, sessionKey: "" })),
+  );
+  return result.found ? result.value : { entries: [], lineage: [] };
 }
 
 export function readSessionTranscriptCorpusInventory(
@@ -286,11 +325,38 @@ export function readSessionTranscriptCorpusInventory(
   databasePath: string,
   continuation?: CanonicalSessionReaderContinuation,
 ): SessionTranscriptCorpusEntry[] {
+  const selectedArtifacts = options.target
+    ? artifacts.filter((artifact) => artifact.path === options.target?.artifactPath)
+    : artifacts;
+  const archivedIdentitiesByName = new Map(
+    listSessionTranscriptArchivesReadOnly({
+      agentId: scope.normalizedAgentId,
+      env: scope.env,
+      archiveNames: selectedArtifacts.map((artifact) => path.basename(artifact.path)),
+      storePath: databasePath,
+    }).map((archive) => [archive.archiveName, archive]),
+  );
+  const artifactName = options.target?.artifactPath && path.basename(options.target.artifactPath);
+  const targetSessionId = artifactName
+    ? (archivedIdentitiesByName.get(artifactName)?.sessionId ??
+      parseUsageCountedSessionIdFromFileName(artifactName))
+    : options.target?.sessionId;
+  const selectedOptions =
+    targetSessionId && options.target
+      ? { ...options, target: { ...options.target, sessionId: targetSessionId } }
+      : options;
+  const { entries, lineage } = readCorpusSessionEntries(
+    { ...scope, storePath: databasePath },
+    selectedOptions,
+    continuation,
+  );
   return projectSessionTranscriptCorpusEntries(
     scope,
-    options,
-    artifacts,
-    readCorpusSessionEntries({ ...scope, storePath: databasePath }, continuation),
+    selectedOptions,
+    selectedArtifacts,
+    archivedIdentitiesByName,
+    entries,
+    lineage,
     databasePath,
     continuation,
   );

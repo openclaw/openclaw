@@ -13,6 +13,7 @@ export async function listMemorySessionCorpusEntries(params: {
   agentId: string;
   readOnly?: boolean;
   includeContentRevision?: boolean;
+  target?: NonNullable<Parameters<typeof listSessionTranscriptCorpusEntriesForAgent>[1]>["target"];
   selectTargets?: (entries: SessionTranscriptCorpusEntry[]) => SessionTranscriptCorpusEntry[];
 }) {
   const { agentId, selectTargets, ...options } = params;
@@ -36,6 +37,7 @@ export async function readMemorySessionSource(
   onPage: (page: SessionEntryPage) => Promise<void>,
 ) {
   const { entry, signal } = params;
+  let reset = false;
   const summary = await streamSessionEntry(
     entry.sessionFile,
     {
@@ -49,12 +51,23 @@ export async function readMemorySessionSource(
         : {}),
     },
     {
-      onPage,
+      onPage: async (page) => {
+        if (!reset) {
+          await onPage(page);
+        }
+      },
       onReset: () => {
-        throw new Error("The selected transcript changed; retry the source.");
+        reset = true;
       },
     },
     signal,
   );
-  return summary ? { summary, indexable: isMemorySessionIndexable(summary) } : null;
+  if (!summary) {
+    return null;
+  }
+  const indexable = isMemorySessionIndexable(summary);
+  if (reset && indexable) {
+    throw new Error("The selected transcript changed; retry the source.");
+  }
+  return { summary, indexable };
 }

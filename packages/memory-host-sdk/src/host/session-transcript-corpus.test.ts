@@ -11,6 +11,7 @@ import {
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { describe, expect, it, vi } from "vitest";
 import { upsertSessionEntryCore } from "../../../../src/config/sessions/session-accessor.js";
+import * as entryReads from "../../../../src/config/sessions/session-accessor.sqlite-entry-selected.read.js";
 import * as transcriptStats from "../../../../src/config/sessions/session-accessor.sqlite-transcript-stats-read.js";
 import { markCanonicalSessionValidationPending } from "../../../../src/config/sessions/session-canonical-key.js";
 import { seedCanonicalSessionValidation } from "../../../../src/config/sessions/session-canonical-validation.js";
@@ -346,6 +347,99 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
         scopes.map((scope) => scope.agentId),
       );
       expect(new Set(revisionOwners)).toEqual(new Set(["main"]));
+      for (const sessionId of ["local-last", "other-last"]) {
+        const scope = {
+          cfg: { session: { store: storePath } },
+          env: state.env,
+          normalizedAgentId: "main",
+          storePath,
+          isSharedFixedStore: true,
+          artifactDirs: [],
+        };
+        const artifact = {
+          path: path.join(
+            state.sessionsDir(),
+            `${sessionId}.jsonl.deleted.2026-02-16T22-27-33.000Z`,
+          ),
+        };
+        const selected = readSessionTranscriptCorpusInventory(
+          scope,
+          { target: { sessionId } },
+          [artifact],
+          storePath,
+        );
+        expect(selected).toEqual(
+          entries.filter(
+            (entry) => entry.sessionId === sessionId && entry.artifactKind === "active-session",
+          ),
+        );
+        expect(
+          readSessionTranscriptCorpusInventory(
+            scope,
+            { target: { sessionId, artifactPath: artifact.path } },
+            [artifact],
+            storePath,
+          ),
+        ).toEqual(
+          entries.filter(
+            (entry) => entry.sessionId === sessionId && entry.artifactKind === "archive-artifact",
+          ),
+        );
+      }
+    });
+  });
+
+  it("targets current transcripts without losing cron ancestry or retaining replaced windows", async () => {
+    await withCorpusState(async (state) => {
+      const storePath = path.join(state.sessionsDir(), "sessions.json");
+      const parent = "agent:main:cron:synthetic:run:one";
+      await upsertSessionEntryCore(
+        { sessionKey: parent, storePath },
+        { sessionId: "cron-parent", updatedAt: 1 },
+      );
+      await seedSession(storePath, "ancestor", { parentSessionKey: parent });
+      await seedSession(storePath, "child", { spawnedBy: "agent:main:ancestor" });
+      await seedSession(storePath, "unrelated");
+      const replaced = await seedSession(storePath, "replaced");
+      await upsertSessionEntryCore(
+        { sessionKey: replaced.sessionKey, storePath },
+        { sessionId: "replacement" },
+      );
+      const scope = {
+        cfg: {},
+        env: state.env,
+        normalizedAgentId: "main",
+        storePath,
+        isSharedFixedStore: false,
+        artifactDirs: [],
+      };
+      const all = readSessionTranscriptCorpusInventory(scope, {}, [], storePath);
+      using revisions = vi.spyOn(transcriptStats, "readTranscriptStatsBatchReadOnlySync");
+      using metadata = vi.spyOn(entryReads, "readSelectedSessionEntriesInDatabase");
+      const selected = readSessionTranscriptCorpusInventory(
+        scope,
+        { target: { sessionId: "child" } },
+        [],
+        storePath,
+      );
+      expect(selected).toEqual(all.filter((entry) => entry.sessionId === "child"));
+      expect(selected[0]).toMatchObject({ generatedByCronRun: true, sessionKind: "cron" });
+      expect(
+        revisions.mock.calls.flatMap(([scopes]) => scopes.map((scope) => scope.sessionId)),
+      ).toEqual(["child"]);
+      expect(
+        metadata.mock.results.flatMap((result) =>
+          result.type === "return" ? result.value.map((row) => row.sessionKey) : [],
+        ),
+      ).toEqual(["agent:main:child", "agent:main:ancestor", parent]);
+      expect(
+        readSessionTranscriptCorpusInventory(
+          scope,
+          { target: { sessionId: "replaced" } },
+          [],
+          storePath,
+        ),
+      ).toEqual([]);
     });
   });
 
@@ -376,6 +470,7 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
     { readOnly: true, change: "config" },
     { readOnly: false, change: "registry environment" },
     { readOnly: true, change: "registry environment" },
+    { readOnly: true, change: "target" },
   ])(
     "retains captured $change while discovery yields (readOnly: $readOnly)",
     async ({ readOnly, change }) => {
@@ -385,7 +480,7 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
         const unsuffixedDatabase = path.join(sessionsDir, "openclaw-agent.sqlite");
         await fs.mkdir(sessionsDir, { recursive: true });
         await configureStore(state, storePath);
-        if (change === "config") {
+        if (change === "config" || change === "target") {
           await upsertSessionEntryCore(
             { sessionKey: "agent:main:chat:original", storePath },
             { sessionId: "original", updatedAt: 1 },
@@ -394,15 +489,19 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
           registerOpenClawAgentDatabase({ agentId: "ops", path: unsuffixedDatabase });
         }
         const { entered, release, discoverySpy } = pauseDirectoryDiscovery(sessionsDir);
+        const target = { sessionId: "original" };
         const listing = listCorpus("main", {
           readOnly,
+          ...(change === "target" ? { target } : {}),
           ...(readOnly ? { includeContentRevision: false } : {}),
         });
         try {
           await expect(
             Promise.race([entered.promise.then(() => "waiting"), listing.then(() => "completed")]),
           ).resolves.toBe("waiting");
-          if (change === "config") {
+          if (change === "target") {
+            target.sessionId = "changed-after-handoff";
+          } else if (change === "config") {
             await new Promise<void>((resolve) => {
               setImmediate(resolve);
             });
@@ -416,7 +515,9 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
           }
           release.resolve();
           const entries = await listing;
-          if (change === "config") {
+          if (change === "target") {
+            expect(entries.map((entry) => entry.sessionId)).toEqual(["original"]);
+          } else if (change === "config") {
             expect(entries.map((entry) => entry.sessionId).toSorted()).toEqual([
               "fresh",
               "original",

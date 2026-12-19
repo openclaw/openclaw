@@ -35,7 +35,7 @@ const HistoryLessons = Type.Object(
         {
           fragment: Type.Integer({ minimum: 0 }),
           kind: RememberItem.properties.kind,
-          text: RememberItem.properties.text,
+          text: Type.String({ ...RememberItem.properties.text, maxLength: 450 }),
           excerpt: Type.String({ minLength: 1, maxLength: REMEMBER_EXCERPT_MAX_BYTES }),
         },
         { additionalProperties: false },
@@ -322,12 +322,7 @@ export async function importMemoryHistorySource(params: {
                 excerptEnd: excerptStart + item.excerpt.length,
               }),
           );
-          const lesson = { kind: item.kind, text: label + item.text, excerpt: item.excerpt };
-          const learned = { ...input, lessons: [lesson] };
-          if (!Check(FinishConversationInput, learned)) {
-            throw new Error("History learning returned an invalid lesson.");
-          }
-          input.lessons.push(...learned.lessons);
+          input.lessons.push({ kind: item.kind, text: label + item.text, excerpt: item.excerpt });
         }
         if (!Check(FinishConversationInput, input)) {
           throw new Error("History learning exceeded the requested window's lesson limit.");
@@ -413,6 +408,19 @@ export async function importMemoryHistorySource(params: {
   }
   const references = await reader.listSources();
   for (const [index, reference] of references.entries()) {
+    const saved = await runtime.enqueue(
+      assertCurrent,
+      () => runtime.client.call("historyImportProgress", access, { sourcePath: reference.id }),
+      { signal: access.signal },
+    );
+    if (
+      !saved.pendingRequestId &&
+      reference.revision &&
+      saved.published?.sourceWindow.complete &&
+      saved.published.sourceWindow.revision === reference.revision
+    ) {
+      continue;
+    }
     const result = await importSource(reference.id);
     if (!("covered" in result)) {
       return index === references.length - 1 ? result : { complete: false };
