@@ -477,6 +477,54 @@ describe("Telegram registered action authority and input contracts", () => {
     },
   );
 
+  it.each(["edit", "delete"] as const)(
+    "preserves %s with a channel inbox target alone",
+    async (action) => {
+      await invoke(
+        action,
+        { chatId: "-1001", messageId: 150, message: "updated" },
+        {
+          ...trusted,
+          toolContext: {
+            currentChannelProvider: "telegram",
+            currentChannelId: "telegram:-1001:direct-topic:77",
+          },
+        },
+      );
+      expect(requests.map(({ method }) => method)).toEqual([
+        action === "edit" ? "editMessageText" : "deleteMessage",
+      ]);
+    },
+  );
+
+  it("keeps embedded channel Direct Messages distinct from forum topics with the same ID", async () => {
+    const chatId = "telegram:-1001:direct-topic:77";
+    const context = {
+      ...trusted,
+      toolContext: { ...trusted.toolContext, currentChannelId: chatId, currentThreadTs: "77" },
+    };
+    fixture.responseFor = (method) =>
+      method === "getChat"
+        ? { id: -1001, type: "supergroup", title: "Channel inbox", available_reactions: [] }
+        : undefined;
+    for (const other of ["telegram:-1001:topic:77", "telegram:-1001:direct-topic:78"]) {
+      await expect(invoke("emoji-list", { chatId: other }, context)).rejects.toThrow(
+        /exact current chat/,
+      );
+      await expect(invoke("react", { chatId: other, emoji: "👍" }, context)).resolves.toMatchObject(
+        { details: { ok: false } },
+      );
+    }
+    expect(requests).toEqual([]);
+    await expect
+      .soft(invoke("react", { chatId, emoji: "👍" }, context))
+      .resolves.toMatchObject({ details: { ok: true } });
+    await expect
+      .soft(invoke("emoji-list", { chatId }, context))
+      .resolves.toMatchObject({ details: { ok: true } });
+    expect(requests.map(({ method }) => method)).toEqual(["setMessageReaction", "getChat"]);
+  });
+
   it("discovers only the delegated current chat and bounds provider reaction lists", async () => {
     fixture.responseFor = () => ({
       id: -1001,

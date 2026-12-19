@@ -32,7 +32,7 @@ type TelegramTypingOpts = Omit<TelegramApiCallOpts, "gatewayClientScopes"> &
 
 export async function getTelegramAllowedReactions(
   chatId: string | number,
-  opts: TelegramApiCallOpts,
+  opts: TelegramMessageActionOpts,
 ): ReturnType<typeof resolveTelegramAllowedReactions> {
   return withTelegramApiContext(opts, (context) =>
     resolveTelegramAllowedReactions({

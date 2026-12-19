@@ -32,6 +32,7 @@ import { isDeliveredCurrentSourceReplyAsync } from "../../infra/outbound/source-
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { getPreparedMessageToolCatalog } from "../../plugins/prepared-message-tool-catalog.js";
+import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { isCronSessionKey, parseAgentSessionKey } from "../../routing/session-key.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import { sessionDeliveryChannel } from "../../utils/delivery-context.read.js";
@@ -138,13 +139,12 @@ function* createMessageToolSteps(
   const supportsPromptReactions = supportsMessageToolPromptReactions(options, sessionEntry);
   const preparedMessageToolCatalog =
     options?.preparedMessageToolCatalog ?? getPreparedMessageToolCatalog();
-  const currentThreadTs =
+  const defaultThreadTs =
     options?.currentThreadTs ??
     (options?.agentThreadId != null
       ? stringifyRouteThreadId(options.agentThreadId)
       : inferredCurrentChannel.currentThreadTs);
-  const replyToMode = options?.replyToMode ?? (currentThreadTs ? "all" : undefined);
-  const agentAccountId =
+  const defaultAccountId =
     resolveAgentAccountId(options?.agentAccountId) ?? inferredCurrentChannel.accountId;
   const sourceReplySinkDeliveryMode = resolveSourceReplySinkDeliveryMode(
     inferredCurrentChannel.currentChannelProvider,
@@ -280,9 +280,24 @@ function* createMessageToolSteps(
       } = turnAuthority.beginInvocation(action);
       const messageActionAuthorization: turnCapability.MessageActionAuthorization =
         trustedTurnContext ?? {};
+      const requestedChannel = normalizeOptionalLowercaseString(params.channel);
+      const attachedCaller =
+        (action === "react" || action === "emoji-list") &&
+        (!requestedChannel || requestedChannel === "telegram")
+          ? getPluginRuntimeGatewayRequestScope()?.attachedMessageCaller
+          : undefined;
+      const attached = attachedCaller?.attachedMessage;
+      attached?.assertCurrent(params);
+      const defaults = attached?.toolContext;
+      const currentThreadTs = defaultThreadTs ?? defaults?.currentThreadTs;
+      const replyToMode = options?.replyToMode ?? (currentThreadTs ? "all" : undefined);
+      const agentAccountId = defaultAccountId ?? attached?.requesterAccountId;
+      const currentChannelProvider =
+        options?.currentChannelProvider ?? defaults?.currentChannelProvider;
+      const currentChannelId = options?.currentChannelId ?? defaults?.currentChannelId;
       const requestedAccountId = readToolStringParam(params, "accountId");
       const effectiveCurrentChannel = await resolveEffectiveCurrentChannelContextForRequest(
-        options,
+        defaults ? { ...options, currentChannelProvider, currentChannelId } : options,
         {
           config: rawConfig,
           action,
@@ -367,13 +382,12 @@ function* createMessageToolSteps(
       if (explicitTargetGuard) {
         decisions.runBoundary(() => explicitTargetGuard.require(params, action));
       }
-      const requestedChannel = normalizeOptionalLowercaseString(params.channel);
       const reactionChannel =
         requestedChannel ??
         (currentPromptReaction ||
-        parseAgentSessionKey(options?.agentSessionKey)?.rest.startsWith("dashboard:")
+        (!attached && parseAgentSessionKey(options?.agentSessionKey)?.rest.startsWith("dashboard:"))
           ? "webchat"
-          : normalizeMessageChannel(options?.currentChannelProvider)) ??
+          : normalizeMessageChannel(currentChannelProvider)) ??
         "webchat";
       const reactsToCurrentPrompt = action === "react" && reactionChannel === "webchat";
       if (reactsToCurrentPrompt && !currentPromptReaction) {
@@ -425,6 +439,7 @@ function* createMessageToolSteps(
 
       const gatewayContext = { ...options, messageActionTurnCapability: gatewayTurnCapability };
       const gateway = createMessageToolGateway(params, gatewayContext, signal, {
+        attachedCaller,
         resolveConfig: () => cfg,
         preserveWriteOutcome: Boolean(
           messageActionAuthorization.scheduled &&

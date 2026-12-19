@@ -1,3 +1,4 @@
+import type { TrustedAgentToolCaller } from "../../gateway/server-methods/client-types.js";
 import type {
   GatewayContextResolver,
   GatewayRequestContext,
@@ -19,6 +20,7 @@ export type GatewayRequestAuthorityV1 = Readonly<{
 }>;
 
 export type PluginRuntimeGatewayRequestScope = {
+  attachedMessageCaller?: TrustedAgentToolCaller;
   sessionSendCompletionOwner?: {
     pluginId: string;
     requesterSessionKey: unknown;

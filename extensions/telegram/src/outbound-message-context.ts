@@ -56,10 +56,7 @@ export async function recordOutboundMessageForPromptContext(params: {
   ownerAgentId?: string;
 }): Promise<boolean> {
   try {
-    const providerObservedThread = resolveTelegramProviderObservedThreadSpec({
-      message: params.message,
-      successfulSendThread: params.successfulSendThread,
-    });
+    const providerObservedThread = resolveTelegramProviderObservedThreadSpec(params);
     const messageThreadId = providerObservedThread?.id ?? params.messageThreadId;
     const chat = params.message.chat ?? {};
     const text = params.message.text ?? params.message.caption ?? params.text;

@@ -139,11 +139,7 @@ export function createMessageActionRuntimeAuthority(
 
 export function resolveTrustedMessageActionToolContext(params: {
   client: Parameters<GatewayRequestHandlers["message.action"]>[0]["client"];
-  request: {
-    agentId?: string;
-    sessionKey?: string;
-    sessionId?: string;
-  };
+  request: Partial<MessageActionParams>;
 }):
   | ({
       ok: true;
@@ -160,10 +156,21 @@ export function resolveTrustedMessageActionToolContext(params: {
   const identity = params.client?.internal?.agentRuntimeIdentity;
   const messageActionContext = identity?.messageActionContext;
   if (!identity || !messageActionContext) {
+    const caller = params.client?.internal?.agentToolCaller;
+    const { action, channel, agentId, sessionKey } = params.request;
+    const attached =
+      caller?.attachedMessage &&
+      caller.sessionKey === sessionKey &&
+      (action === "react" || action === "emoji-list") &&
+      (channel ?? caller.attachedMessage.toolContext.currentChannelProvider) === "telegram" &&
+      (agentId ?? parseAgentSessionKey(sessionKey)?.agentId) === caller.agentId
+        ? caller.attachedMessage
+        : undefined;
+    attached?.assertCurrent();
     return {
       ok: true,
-      toolContext: undefined,
-      ...selectMessageActionRequesterIdentity(undefined),
+      toolContext: attached?.toolContext,
+      ...selectMessageActionRequesterIdentity(attached),
       sessionId: undefined,
       sourceReplySessionKey: undefined,
       sourceReplyFinal: undefined,

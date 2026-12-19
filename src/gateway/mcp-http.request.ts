@@ -48,6 +48,7 @@ export function logMcpLoopbackTraffic(step: string, details: Record<string, unkn
 type McpLoopbackRequestAuth = {
   senderIsOwner: boolean;
   boundSessionKey?: string;
+  isAttachCurrent?: () => boolean;
   boundAgentId?: string;
   boundClientGrant?: NonNullable<ReturnType<typeof resolveMcpLoopbackClientGrant>>;
 };
@@ -122,6 +123,7 @@ function resolveMcpSender(params: {
     return {
       senderIsOwner: false,
       boundSessionKey: grant.sessionKey,
+      isAttachCurrent: () => resolveAttachGrant(grant.token) === grant,
       ...(grant.agentId ? { boundAgentId: grant.agentId } : {}),
     };
   }

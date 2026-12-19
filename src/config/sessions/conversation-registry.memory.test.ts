@@ -16,6 +16,7 @@ import { acquireSessionActorStorage } from "./session-actor-storage-acquisition.
 import { runWithSessionActorStorage } from "./session-actor-storage-binding.js";
 import type { SessionActorStorageWrites } from "./session-actor-storage-contract.js";
 import { readSessionActorStorageResult } from "./session-actor-storage-result.js";
+import { captureSessionEntryCurrentCheckAsyncInternal } from "./session-entry-current-check.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 function mutate<Key extends keyof SessionActorStorageWrites>(
@@ -105,6 +106,30 @@ const fixture = () =>
   });
 
 describe("memory conversation registry", () => {
+  it("invalidates a captured delivery when the observed origin changes under the same primary", async () => {
+    const { actor } = await fixture();
+    const original = await primary("first");
+    const captured = await captureSessionEntryCurrentCheckAsyncInternal({
+      ...scope,
+      sessionKey,
+      fields: ["delivery"],
+    });
+    try {
+      captured.source();
+      const delivery = captured.entry?.delivery;
+      if (delivery?.kind !== "external") {
+        throw new Error("missing external delivery");
+      }
+      await patch(actor, {
+        delivery: { ...delivery, origin: { ...delivery.origin, from: "channel:other" } },
+      });
+      expect(await primary("first")).toMatchObject({ conversationRef: original!.conversationRef });
+      expect(() => captured.source()).toThrow(/session changed/);
+    } finally {
+      captured.release();
+    }
+  });
+
   it("observes a memory owner created after capturing absent conversation authority", async () => {
     const identity = buildConversationIdentity({
       channel: "discord",
@@ -120,6 +145,8 @@ describe("memory conversation registry", () => {
       expect(captured.currentSessionKey(identity.conversationRef)).toBeNull();
       await fixture();
       expect(captured.currentSessionKey(identity.conversationRef)).toBe(sessionKey);
+      expect(captured.currentSessionKey(identity.conversationRef, "first")).toBe(sessionKey);
+      expect(captured.currentSessionKey(identity.conversationRef, "replaced")).toBeNull();
     } finally {
       captured.release();
     }

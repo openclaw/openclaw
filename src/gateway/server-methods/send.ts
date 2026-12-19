@@ -86,13 +86,20 @@ import { assertValidParams } from "./validation.js";
 
 export const sendHandlers: GatewayRequestHandlers = {
   "message.action": async ({
-    params: request,
+    params,
     respond,
     context,
     client,
     signal,
     sessionMutationCommitGuard,
   }) => {
+    const attached = client?.internal?.agentToolCaller?.attachedMessage;
+    const request =
+      attached &&
+      params.channel === undefined &&
+      (params.action === "react" || params.action === "emoji-list")
+        ? { ...params, channel: attached.toolContext.currentChannelProvider }
+        : params;
     if (!assertValidParams(request, validateMessageActionParams, "message.action", respond)) {
       return;
     }
@@ -154,7 +161,7 @@ export const sendHandlers: GatewayRequestHandlers = {
       conflictMessage: "message.action accountId does not match params.accountId",
       authority: messageAuthority,
       assertNewInputAllowed: assertClientUploadAllowed,
-      replayResults: !scopedRead && messageAuthority.assertReadCurrent === undefined,
+      replayResults: !attached && !scopedRead && messageAuthority.assertReadCurrent === undefined,
       resolveChannel: async (requestChannel) => {
         const resolved = await resolveRequestedChannel({
           requestChannel,

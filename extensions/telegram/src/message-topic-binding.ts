@@ -1,4 +1,8 @@
 import { normalizeOptionalAccountId } from "openclaw/plugin-sdk/account-core";
+import {
+  readPositiveIntegerParam,
+  readStringOrNumberParam,
+} from "openclaw/plugin-sdk/channel-actions";
 import type {
   ChannelMessageActionContext,
   ChannelThreadingToolContext,
@@ -8,7 +12,10 @@ import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { resolveDefaultTelegramAccountId } from "./accounts.js";
-import { hasProviderObservedTelegramThreadBinding } from "./message-cache-codec.js";
+import {
+  hasProviderObservedTelegramThreadBinding,
+  resolveProviderObservedTelegramThreadSpec,
+} from "./message-cache-codec.js";
 import { resolveTelegramMessageCacheScope } from "./message-cache-persistence.js";
 import { createTelegramMessageCache } from "./message-cache.js";
 import { parseTelegramTarget } from "./targets.js";
@@ -28,32 +35,52 @@ const TOPIC_BINDING_ERROR =
 const CONVERSATION_BINDING_ERROR =
   "Delegated Telegram conversation read requires the exact current chat and account.";
 
-type CurrentTelegramConversation = {
-  matchesChat: boolean;
-  threadId?: number;
-};
-
-function resolveCurrentTelegramConversation(
+export function resolveCurrentTelegramConversation(
   toolContext: ChannelThreadingToolContext | undefined,
-  chatId: string,
-): CurrentTelegramConversation {
+  args: Record<string, unknown> | undefined,
+  error: string,
+) {
   if (toolContext?.currentChannelProvider?.trim().toLowerCase() !== "telegram") {
-    return { matchesChat: false };
+    throw new Error(error);
   }
-  const targets = [toolContext.currentChannelId, toolContext.currentMessagingTarget].filter(
-    (value): value is string => typeof value === "string" && Boolean(value.trim()),
+  const currentTargets = [toolContext.currentChannelId, toolContext.currentMessagingTarget]
+    .filter((value): value is string => typeof value === "string" && Boolean(value.trim()))
+    .map(parseTelegramTarget);
+  const chatId = currentTargets[0]?.chatId;
+  const contextThread = parseStrictPositiveInteger(toolContext.currentThreadTs);
+  if (args && toolContext.currentThreadTs != null && contextThread === undefined) {
+    throw new Error(error);
+  }
+  const threaded = currentTargets.find(
+    (target) =>
+      target.messageThreadId !== undefined || (args && target.directMessagesTopicId !== undefined),
   );
-  const parsedTargets = targets.map((value) => parseTelegramTarget(value));
-  const threadIds = [
-    ...parsedTargets.map((target) => target.messageThreadId),
-    parseStrictPositiveInteger(toolContext.currentThreadTs),
-  ].filter((value): value is number => value !== undefined);
-  const threadId = threadIds[0];
-  const matchesChat =
-    targets.length > 0 &&
-    parsedTargets.every((target) => target.chatId === chatId) &&
-    (threadId === undefined || threadIds.every((value) => value === threadId));
-  return { matchesChat, threadId };
+  const directTopic = threaded?.directMessagesTopicId !== undefined;
+  const threadId = contextThread ?? threaded?.directMessagesTopicId ?? threaded?.messageThreadId;
+  const matches = (target: ReturnType<typeof parseTelegramTarget>) =>
+    target.chatId === chatId &&
+    (!args ||
+      target.directMessagesTopicId === undefined ||
+      (directTopic && target.directMessagesTopicId === threadId)) &&
+    (target.messageThreadId === undefined || (!directTopic && target.messageThreadId === threadId));
+  if (!chatId || !currentTargets.every(matches)) {
+    throw new Error(error);
+  }
+  if (args) {
+    for (const key of ["target", "to", "chatId", "channelId"]) {
+      const requested = readStringOrNumberParam(args, key);
+      if (requested !== undefined && !matches(parseTelegramTarget(requested))) {
+        throw new Error(error);
+      }
+    }
+    for (const key of ["threadId", "messageThreadId"]) {
+      const requested = readPositiveIntegerParam(args, key);
+      if (requested !== undefined && requested !== threadId) {
+        throw new Error(error);
+      }
+    }
+  }
+  return { chatId, threadId, directTopic };
 }
 
 function resolveMatchingTelegramRequesterAccount(params: {
@@ -69,38 +96,35 @@ function resolveMatchingTelegramRequesterAccount(params: {
 }
 
 export function resolveTelegramConversationReadChatId(params: {
-  chatId?: string | number;
+  args: Record<string, unknown>;
   cfg: OpenClawConfig;
   accountId?: string | null;
   context?: TelegramMessageMutationContext;
 }): string {
-  const currentTarget =
+  const requestedTarget =
+    readStringOrNumberParam(params.args, "chatId") ??
+    readStringOrNumberParam(params.args, "channelId") ??
+    readStringOrNumberParam(params.args, "to") ??
     params.context?.toolContext?.currentChannelId ??
     params.context?.toolContext?.currentMessagingTarget;
-  const requestedTarget = params.chatId ?? currentTarget;
   if (requestedTarget == null || !String(requestedTarget).trim()) {
     throw new Error("Telegram emoji-list requires a chatId or current Telegram conversation.");
   }
-  const target = parseTelegramTarget(String(requestedTarget));
   if (params.context?.conversationReadOrigin === "direct-operator") {
-    return target.chatId;
+    return parseTelegramTarget(String(requestedTarget)).chatId;
   }
-  const currentConversation = resolveCurrentTelegramConversation(
-    params.context?.toolContext,
-    target.chatId,
-  );
-  if (
-    !resolveMatchingTelegramRequesterAccount(params) ||
-    !currentConversation.matchesChat ||
-    (target.messageThreadId !== undefined &&
-      target.messageThreadId !== currentConversation.threadId)
-  ) {
+  if (!resolveMatchingTelegramRequesterAccount(params)) {
     throw new Error(CONVERSATION_BINDING_ERROR);
   }
-  return target.chatId;
+  return resolveCurrentTelegramConversation(
+    params.context?.toolContext,
+    params.args,
+    CONVERSATION_BINDING_ERROR,
+  ).chatId;
 }
 
 export async function resolveTelegramMessageMutationChatId(params: {
+  reaction?: Record<string, unknown>;
   chatId: string | number;
   messageId: number;
   cfg: OpenClawConfig;
@@ -112,23 +136,25 @@ export async function resolveTelegramMessageMutationChatId(params: {
     return target.messageThreadId === undefined ? params.chatId : target.chatId;
   }
 
-  const currentConversation = resolveCurrentTelegramConversation(
+  const { chatId, threadId, directTopic } = resolveCurrentTelegramConversation(
     params.context?.toolContext,
-    target.chatId,
+    params.reaction,
+    TOPIC_BINDING_ERROR,
   );
   const selectedAccountId = resolveMatchingTelegramRequesterAccount(params);
-  if (!selectedAccountId || !currentConversation.matchesChat) {
+  if (
+    !selectedAccountId ||
+    target.chatId !== chatId ||
+    (target.messageThreadId !== undefined && target.messageThreadId !== threadId)
+  ) {
     throw new Error(TOPIC_BINDING_ERROR);
   }
-
-  const threadId = target.messageThreadId ?? currentConversation.threadId;
-  if (threadId === undefined) {
+  if (
+    threadId === undefined &&
+    !(params.reaction && params.context?.toolContext?.sameChannelThreadRequired)
+  ) {
     return target.chatId;
   }
-  if (currentConversation.threadId !== threadId) {
-    throw new Error(TOPIC_BINDING_ERROR);
-  }
-
   const currentMessageId = parseStrictPositiveInteger(
     params.context?.toolContext?.currentMessageId,
   );
@@ -151,7 +177,17 @@ export async function resolveTelegramMessageMutationChatId(params: {
     chatId: target.chatId,
     messageId: String(params.messageId),
   });
-  if (!hasProviderObservedTelegramThreadBinding(cached, threadId)) {
+  if (params.reaction) {
+    const observed = resolveProviderObservedTelegramThreadSpec(cached);
+    if (
+      !cached?.threadBinding ||
+      cached.threadId !== threadId?.toString() ||
+      observed?.id !== threadId ||
+      (observed?.scope === "direct-messages") !== directTopic
+    ) {
+      throw new Error(TOPIC_BINDING_ERROR);
+    }
+  } else if (!hasProviderObservedTelegramThreadBinding(cached, threadId)) {
     throw new Error(TOPIC_BINDING_ERROR);
   }
   return target.chatId;
