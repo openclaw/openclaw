@@ -74,6 +74,7 @@ export type OfficialExternalChannelSecretContract = {
 };
 
 type OfficialExternalCatalogChannel = PluginPackageChannel & {
+  dmInheritsDefaultAccount?: boolean;
   envVars?: readonly string[];
 };
 

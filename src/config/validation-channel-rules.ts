@@ -1,6 +1,7 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
   type ChannelDmAllowFromMode,
+  resolveChannelDmAccess,
   resolveChannelDmAllowFrom,
   resolveChannelDmPolicy,
 } from "../channels/plugins/dm-access.js";
@@ -8,6 +9,8 @@ import {
   type JsonSchemaValidationError,
   validateJsonSchemaValue,
 } from "../plugins/schema-validator.js";
+import { DEFAULT_ACCOUNT_ID } from "../routing/account-id.js";
+import { resolveAccountKey } from "../routing/account-lookup.js";
 import { isRecord } from "../utils.js";
 import { GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA } from "./bundled-channel-config-metadata.generated.js";
 import type { ChannelDmPolicyMetadata } from "./channel-config-metadata.js";
@@ -81,7 +84,19 @@ export function collectChannelDmPolicyDependencyWarnings(
     const allowFromKey = customAllowFromKey ?? (nested ? "dm.allowFrom" : "allowFrom");
     const policyAlternatives =
       metadata?.dmSupportsPairing === false ? '"allowlist"' : '"pairing"/"allowlist"';
+    const accounts = isRecord(channelValue.accounts) ? channelValue.accounts : undefined;
+    const defaultKey = metadata?.dmInheritsDefaultAccount
+      ? resolveAccountKey(accounts, DEFAULT_ACCOUNT_ID)
+      : undefined;
+    const shared = defaultKey ? accounts?.[defaultKey] : undefined;
+    const hasSharedList = isRecord(shared) && hasConfiguredDmAllowFrom(shared);
+    const sharedAccess =
+      isRecord(shared) && (hasSharedList || hasDefinedConfigValue(shared, "dmPolicy"))
+        ? resolveChannelDmAccess({ account: shared, parent: channelValue, mode })
+        : undefined;
     const appendWarning = (account: Record<string, unknown>, accountId?: string) => {
+      const defaults =
+        accountId !== undefined && accountId !== defaultKey ? sharedAccess : undefined;
       const parent = accountId === undefined ? undefined : channelValue;
       const accountDm = isRecord(account.dm) ? account.dm : undefined;
       const parentDm = parent && isRecord(parent.dm) ? parent.dm : undefined;
@@ -90,7 +105,7 @@ export function collectChannelDmPolicyDependencyWarnings(
       }
       const access = {
         account: nested ? { dm: accountDm } : account,
-        parent: nested ? { dm: parentDm } : parent,
+        parent: defaults ?? (nested ? { dm: parentDm } : parent),
         mode,
       };
       const configured = customAllowFromKey ? account[customAllowFromKey] : undefined;
@@ -101,10 +116,8 @@ export function collectChannelDmPolicyDependencyWarnings(
       if (customAllowFromKey && allowFrom === undefined) {
         return;
       }
-      const violation = evaluateDmPolicyAllowFromDependency({
-        policy: resolveChannelDmPolicy(access),
-        allowFrom,
-      });
+      const policy = resolveChannelDmPolicy(access);
+      const violation = evaluateDmPolicyAllowFromDependency({ policy, allowFrom });
       if (
         violation &&
         (violation !== "open_requires_wildcard" || openDmRequiresAllowFromWildcard)
@@ -112,18 +125,24 @@ export function collectChannelDmPolicyDependencyWarnings(
         const channelBase = `channels.${channelId}`;
         const scope = accountId ? `${channelBase}.accounts.${accountId}` : channelBase;
         const allowFromPath = `${scope}.${allowFromKey}`;
-        const channelAllowFromPath = `${channelBase}.${allowFromKey}`;
+        const parentAllowFromPath =
+          defaults && hasSharedList
+            ? `${channelBase}.accounts.${defaultKey}.${allowFromKey}`
+            : `${channelBase}.${allowFromKey}`;
         const policyPath = `${scope}.${policyKey}`;
         const inherited =
           Boolean(accountId) &&
           !(customAllowFromKey ? configured != null : hasConfiguredDmAllowFrom(access.account));
         const allowFromSubject = inherited
-          ? `${allowFromPath} is unset and ${channelAllowFromPath}`
+          ? `${allowFromPath} is unset and ${parentAllowFromPath}`
           : allowFromPath;
-        const accountInheritedTarget = inherited ? ` or ${channelAllowFromPath}` : "";
+        const accountInheritedTarget = inherited ? ` or ${parentAllowFromPath}` : "";
+        const canInherit =
+          !defaults ||
+          evaluateDmPolicyAllowFromDependency({ policy, allowFrom: defaults.allowFrom }) === null;
         const accountOverrideFix =
-          accountId && !inherited
-            ? `, remove ${allowFromPath} to inherit ${channelAllowFromPath},`
+          accountId && !inherited && canInherit
+            ? `, remove ${allowFromPath} to inherit ${parentAllowFromPath},`
             : "";
         const message =
           violation === "open_requires_wildcard"
@@ -133,10 +152,10 @@ export function collectChannelDmPolicyDependencyWarnings(
       }
     };
     appendWarning(channelValue);
-    if (!isRecord(channelValue.accounts)) {
+    if (!accounts) {
       continue;
     }
-    for (const [accountId, accountValue] of Object.entries(channelValue.accounts)) {
+    for (const [accountId, accountValue] of Object.entries(accounts)) {
       if (!isRecord(accountValue) || accountValue.enabled === false) {
         continue;
       }
