@@ -87,10 +87,18 @@ with an AppIndicator extension.
 Global shortcuts work on X11. On Wayland they are unavailable; use the tray's
 **Quick Chat** entry when your desktop provides a tray host.
 
-The companion asks before allowing microphone capture in a Gateway dashboard:
-choose **Allow** or **Deny** in the **Microphone access** dialog, which names
-the requesting Gateway origin. This prompt does not grant camera or screen
-capture. Use HTTPS or a loopback Gateway address.
+The **Microphone access** dialog names the requesting Gateway. Choose **Deny**
+or **Allow for Now**. For a trusted Primary or saved Gateway, **Always Allow**
+remembers your choice across restarts. This covers microphone input only.
+Use HTTPS or a loopback Gateway address.
+
+To remove a saved permission, open that Gateway and go to **Settings → Gateway**.
+Under **Microphone access**, choose **Forget microphone access**.
+
+If the Gateway is offline or its settings lack that button, choose **Microphone
+access…** in the OpenClaw tray menu or press `Ctrl+Shift+M` in a dashboard.
+Select the Gateway and choose **Forget microphone access**. Other Gateways keep
+their permissions. Restart OpenClaw to clear temporary access in open windows.
 
 [Talk mode](/nodes/talk) over WebRTC requires WebRTC support in the system
 WebKitGTK. Gateway relay and provider WebSocket transports use Web Audio and need

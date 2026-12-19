@@ -13,7 +13,11 @@ export type NativeGateway = {
   health: "ok" | "error" | "unknown";
 };
 
-export type NativeGatewaysSnapshot = { gateways: NativeGateway[]; currentId: string };
+export type NativeGatewaysSnapshot = {
+  gateways: NativeGateway[];
+  currentId: string;
+  microphoneAccessRemembered?: boolean;
+};
 type NativeGatewaysWindow = Window & {
   __OPENCLAW_NATIVE_GATEWAYS__?: unknown;
 };
@@ -26,6 +30,7 @@ export type NativeGatewaysCapability = {
   select: (id: string) => void;
   setPrimary: (id: string) => void;
   openSettings: () => void;
+  forgetMicrophoneAccess?: () => void;
   openWindow?: (id: string) => void;
   reconnect?: (id: string) => void;
 };
@@ -110,6 +115,7 @@ function createNativeGatewaysCapability(): NativeGatewaysCapability | null {
     setPrimary: (id) => post({ type: "set-primary", id }),
     openSettings: () => post({ type: "open-settings" }),
     ...(!embedded && {
+      forgetMicrophoneAccess: () => post({ type: "forget-microphone" }),
       openWindow: (id: string) => post({ type: "open-window", id }),
       reconnect: (id: string) => post({ type: "reconnect", id }),
     }),

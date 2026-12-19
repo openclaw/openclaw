@@ -956,6 +956,11 @@ const enSettings = {
         reconnecting: "Reconnecting…",
         "reload-required": "Reload required",
       },
+      microphone: "Microphone access",
+      microphoneAllowed: "{gateway} can use your microphone on this computer without asking again.",
+      microphoneAsk:
+        "No saved permission for {gateway}. Temporary access ends when you restart OpenClaw.",
+      forgetMicrophone: "Forget microphone access",
       gatewayUrl: "Gateway URL",
       gatewayUrlHint: "Use wss:// when the Gateway sits behind HTTPS or Tailscale Serve.",
       secret: "Gateway secret",

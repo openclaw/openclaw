@@ -643,6 +643,19 @@ impl GatewayClient {
     }
 
     #[cfg(target_os = "linux")]
+    pub(crate) fn remote_microphone_scope(&self, dashboard: &Url) -> Option<String> {
+        let state = self.inner.config.lock().ok()?;
+        let config = state.config.as_ref()?;
+        let gateway = Url::parse(&config.ws_url).ok()?;
+        if config.ownership != GatewayOwnership::Remote
+            || crate::remote_gateway::dashboard_url(&gateway).ok()? != *dashboard
+        {
+            return None;
+        }
+        Some(config.node_identity_scope.clone())
+    }
+
+    #[cfg(target_os = "linux")]
     pub(crate) fn desktop_state(&self) -> (u64, bool) {
         let _config = self
             .inner
@@ -2331,6 +2344,32 @@ fn dispatch_gateway_event<R: tauri::Runtime>(
 pub(crate) mod tests {
     use super::*;
     use std::convert::Infallible;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn microphone_tracks_the_ssh_gateway_across_tunnel_changes() {
+        let client = GatewayClient::new();
+        let scope = "ssh://studio.example:22/18789";
+        for port in [41001, 41002] {
+            let config = GatewayWsConfig::new(
+                format!("ws://127.0.0.1:{port}/"),
+                None,
+                None,
+                None,
+                GatewayOwnership::Remote,
+            )
+            .with_node_identity_scope(scope.into());
+            client.replace_configuration(Some(config));
+            let url = Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+            assert_eq!(client.remote_microphone_scope(&url).as_deref(), Some(scope));
+            assert!(client
+                .remote_microphone_scope(&url.join("other/").unwrap())
+                .is_none());
+        }
+        assert!(client
+            .remote_microphone_scope(&Url::parse("http://127.0.0.1:41001/").unwrap())
+            .is_none());
+    }
 
     async fn accept_test_session(
         stream: tokio::net::TcpStream,

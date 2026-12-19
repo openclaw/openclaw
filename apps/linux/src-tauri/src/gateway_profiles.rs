@@ -1,7 +1,7 @@
 use crate::remote_gateway::{self, RemoteGatewayRequest};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 #[cfg(any(target_os = "linux", test))]
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -74,6 +74,8 @@ struct Registry {
     keep_computer_awake: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     desktop_sharing_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    microphone_access: BTreeSet<String>,
 }
 
 impl Default for Registry {
@@ -84,6 +86,7 @@ impl Default for Registry {
             selected: None,
             keep_computer_awake: false,
             desktop_sharing_enabled: None,
+            microphone_access: BTreeSet::new(),
         }
     }
 }
@@ -291,6 +294,9 @@ impl GatewayProfiles {
             browser_storage,
         };
         let summary = saved.summary();
+        if let Some(previous) = replacing.filter(|previous| *previous != saved.id) {
+            next.microphone_access.remove(previous);
+        }
         next.profiles
             .retain(|profile| profile.id != saved.id && Some(profile.id.as_str()) != replacing);
         if replacing.is_some()
@@ -312,10 +318,51 @@ impl GatewayProfiles {
             return Err(NOT_FOUND.to_string());
         }
         next.profiles.retain(|profile| profile.id != id);
+        next.microphone_access.remove(id);
         if next.selected.as_deref() == Some(id) {
             next.selected = None;
         }
         self.commit(&mut cache, next)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn microphone_access(&self) -> Result<BTreeSet<String>, String> {
+        let mut cache = self.registry.lock().map_err(|_| CORRUPT)?;
+        Ok(self.load(&mut cache)?.microphone_access.clone())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn microphone_choices(&self) -> Result<Vec<(String, String)>, String> {
+        let mut cache = self.registry.lock().map_err(|_| CORRUPT)?;
+        let registry = self.load(&mut cache)?;
+        let mut choices = Vec::new();
+        for key in &registry.microphone_access {
+            let label = match registry.profiles.iter().find(|profile| profile.id == *key) {
+                Some(profile) => {
+                    let (_, endpoint) = canonical_request(profile.request.clone())?;
+                    format!("{} (saved) — {endpoint}", profile.name)
+                }
+                None => format!("Primary Gateway — {key}"),
+            };
+            choices.push((key.clone(), label));
+        }
+        choices.sort_by(|a, b| a.1.cmp(&b.1));
+        Ok(choices)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn set_microphone_access(&self, key: &str, allowed: bool) -> Result<(), String> {
+        let mut cache = self.registry.lock().map_err(|_| CORRUPT)?;
+        let mut next = self.load(&mut cache)?.clone();
+        let changed = if allowed {
+            next.microphone_access.insert(key.to_owned())
+        } else {
+            next.microphone_access.remove(key)
+        };
+        if changed {
+            self.commit(&mut cache, next)?;
+        }
+        Ok(())
     }
 
     pub fn keep_computer_awake(&self) -> Result<bool, String> {
@@ -543,6 +590,95 @@ mod tests {
             remote_port: None,
             tls_fingerprint: None,
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn microphone_consent_survives_restart_but_not_removal_or_replacement() {
+        let vault = MemoryCredential::default();
+        vault.0.lock().unwrap().value =
+            Some(br#"{"version":1,"profiles":[],"selected":null}"#.to_vec());
+        let profiles = store(&vault);
+        assert!(profiles.microphone_access().unwrap().is_empty());
+        let primary = "wss://example.org/home";
+        let studio = request("https://example.org/studio", Some("fixture"));
+        let id = profiles.save("Studio", None, studio.clone()).unwrap().id;
+        profiles.set_microphone_access(primary, true).unwrap();
+        profiles.set_microphone_access(&id, true).unwrap();
+        let profiles = store(&vault);
+        assert_eq!(
+            profiles.microphone_access().unwrap(),
+            BTreeSet::from([id.clone(), primary.into()])
+        );
+        profiles.set_microphone_access(primary, false).unwrap();
+        assert_eq!(
+            store(&vault).microphone_access().unwrap(),
+            BTreeSet::from([id.clone()])
+        );
+        profiles.remove(&id).unwrap();
+        profiles.save("Studio", None, studio).unwrap();
+        assert!(store(&vault).microphone_access().unwrap().is_empty());
+        profiles.set_microphone_access(&id, true).unwrap();
+        profiles
+            .save(
+                "Office",
+                Some(&id),
+                request("https://example.org/office", None),
+            )
+            .unwrap();
+        assert!(store(&vault).microphone_access().unwrap().is_empty());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn native_microphone_choices_revoke_one_grant_without_an_open_dashboard() {
+        let vault = MemoryCredential::default();
+        let profiles = store(&vault);
+        let primary = "wss://example.org/studio";
+        let studio = profiles
+            .save("Studio", None, request(primary, Some("fixture")))
+            .unwrap();
+        profiles
+            .save("Other", None, request("wss://other.example.org", None))
+            .unwrap();
+        let ssh = "ssh://host:22/18789/office";
+        for key in [primary, studio.id.as_str(), ssh] {
+            profiles.set_microphone_access(key, true).unwrap();
+        }
+
+        let profiles = store(&vault);
+        let choices = profiles.microphone_choices().unwrap();
+        assert_eq!(
+            choices,
+            [
+                (ssh.to_owned(), format!("Primary Gateway — {ssh}")),
+                (primary.to_owned(), format!("Primary Gateway — {primary}")),
+                (studio.id.clone(), format!("Studio (saved) — {primary}")),
+            ]
+        );
+        let (key, _) = &choices[1];
+        vault.0.lock().unwrap().fail_write = true;
+        assert!(profiles.set_microphone_access(key, false).is_err());
+        assert_eq!(profiles.microphone_choices().unwrap(), choices);
+        vault.0.lock().unwrap().fail_write = false;
+        profiles.set_microphone_access(key, false).unwrap();
+        assert_eq!(
+            store(&vault).microphone_access().unwrap(),
+            BTreeSet::from([studio.id, ssh.into()])
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn failed_microphone_save_does_not_silently_grant_access() {
+        let vault = MemoryCredential::default();
+        let profiles = store(&vault);
+        vault.0.lock().unwrap().fail_write = true;
+        assert!(profiles
+            .set_microphone_access("wss://example.org", true)
+            .is_err());
+        assert!(profiles.microphone_access().unwrap().is_empty());
+        assert!(store(&vault).microphone_access().unwrap().is_empty());
     }
 
     #[test]

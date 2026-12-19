@@ -1151,23 +1151,20 @@ impl DocumentRegistration {
                 let app = app.clone();
                 let label = label.clone();
                 let lifetime = lifetime.clone();
-                crate::native_browser_platform::install_dashboard_microphone(&view, move |url| {
-                    app.state::<GatewayWindows>()
-                        .routing
-                        .lock()
-                        .is_ok_and(|state| {
-                            !state.closing
-                                && state
-                                    .windows
-                                    .get(&label)
-                                    .and_then(|route| route.document.as_ref())
-                                    .is_some_and(|doc| {
-                                        doc.lifetime == lifetime
-                                            && doc.phase == NavigationPhase::Active
-                                            && matches_route(url, &doc.url)
-                                    })
-                        })
-                })
+                let profiles = app.state::<GatewayWindows>().profiles.clone();
+                let notify = app.clone();
+                crate::native_browser_platform::install_dashboard_microphone(
+                    &view,
+                    move |url| {
+                        app.state::<GatewayWindows>()
+                            .microphone_consent(&app, &label, &lifetime, url)
+                    },
+                    move |key| {
+                        profiles.set_microphone_access(key, true)?;
+                        notify.state::<GatewayWindows>().publish(&notify);
+                        Ok(())
+                    },
+                )
                 .await
             };
             let observer_app = app.clone();
@@ -1358,6 +1355,93 @@ fn scoped_script(document: &Document, body: &str) -> String {
 }
 
 impl GatewayWindows {
+    #[cfg(target_os = "linux")]
+    fn forget_microphone(&self, app: &AppHandle, key: &str) -> Result<(), String> {
+        self.profiles.set_microphone_access(key, false)?;
+        self.publish(app);
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn microphone_consent(
+        &self,
+        app: &AppHandle,
+        label: &str,
+        lifetime: &str,
+        url: &Url,
+    ) -> Option<crate::microphone_linux::Consent> {
+        use crate::microphone_linux::Consent;
+        let (gateway, key) = self.microphone_target(app, label, lifetime, url)?;
+        let Some(key) = key else {
+            return Some(Consent::Ask { gateway, key: None });
+        };
+        Some(match self.profiles.microphone_access() {
+            Ok(keys) if keys.contains(&key) => Consent::Allow,
+            Ok(_) => Consent::Ask {
+                gateway,
+                key: Some(key),
+            },
+            Err(_) => Consent::Ask { gateway, key: None },
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn microphone_target(
+        &self,
+        app: &AppHandle,
+        label: &str,
+        lifetime: &str,
+        url: &Url,
+    ) -> Option<(String, Option<String>)> {
+        let state = self.routing.lock().ok()?;
+        let route = state.windows.get(label)?;
+        let doc = route.document.as_ref()?;
+        if state.closing
+            || doc.lifetime != lifetime
+            || doc.phase != NavigationPhase::Active
+            || !matches_route(url, &doc.url)
+        {
+            return None;
+        }
+        let mut gateway = format!(
+            "{}{}",
+            doc.url.origin().ascii_serialization(),
+            doc.url.path().trim_end_matches('/')
+        );
+        let key = if route.target == PRIMARY {
+            if route.primary_generation != Some(state.primary_generation) {
+                return None;
+            }
+            let key = match state.primary_ownership? {
+                GatewayOwnership::Remote => {
+                    let scope = app
+                        .try_state::<crate::gateway_ws::GatewayClient>()?
+                        .remote_microphone_scope(&doc.url)?;
+                    if scope.starts_with("ssh://") {
+                        gateway = format!("{scope} ({gateway})");
+                    }
+                    scope
+                }
+                GatewayOwnership::Local => gateway.clone(),
+            };
+            drop(state);
+            key
+        } else if let Some(revision) = &doc.profile_revision {
+            let id = route.target.clone();
+            let revision = revision.clone();
+            drop(state);
+            let profile = self.profiles.get(&id).ok()?;
+            if profile.revision != revision {
+                return None;
+            }
+            gateway = format!("{} ({gateway})", profile.name);
+            id
+        } else {
+            return Some((gateway, None));
+        };
+        Some((gateway, Some(key)))
+    }
+
     pub(crate) fn has_saved_profiles(&self) -> Result<bool, String> {
         self.profiles.list().map(|profiles| !profiles.is_empty())
     }
@@ -1910,6 +1994,18 @@ impl GatewayWindows {
         for (label, doc) in documents {
             if let Some(view) = app.get_webview(&label) {
                 let snapshot = self.snapshot(&label);
+                #[cfg(target_os = "linux")]
+                let snapshot = {
+                    let mut snapshot = snapshot;
+                    if let Some((_, Some(key))) =
+                        self.microphone_target(app, &label, &doc.lifetime, &doc.url)
+                    {
+                        if let Ok(keys) = self.profiles.microphone_access() {
+                            snapshot["microphoneAccessRemembered"] = json!(keys.contains(&key));
+                        }
+                    }
+                    snapshot
+                };
                 let _ = view.eval(scoped_script(&doc, &format!("window.dispatchEvent(new CustomEvent('openclaw:native-gateways-changed',{{detail:{snapshot}}}));")));
             }
         }
@@ -2983,6 +3079,24 @@ pub(crate) async fn gateway_request(
             })
             .await;
         }
+        #[cfg(target_os = "linux")]
+        "forget-microphone" => {
+            if message.get("id").is_some() {
+                return Err("Microphone access belongs to the current Gateway.".into());
+            }
+            on_main(&app, move |app| {
+                let view = app.get_webview(&label).ok_or(STALE)?;
+                let owner = app.state::<GatewayWindows>();
+                owner.authorize(&view, &source.nonce)?;
+                let url = view.url().map_err(|_| STALE)?;
+                let key = owner
+                    .microphone_target(app, &label, &source.lifetime, &url)
+                    .and_then(|(_, key)| key)
+                    .ok_or(STALE)?;
+                owner.forget_microphone(app, &key)
+            })
+            .await?;
+        }
         "select" | "reconnect" => {
             let selection = WindowSelection::Current {
                 label,
@@ -3249,6 +3363,15 @@ pub(crate) fn show_error(app: &AppHandle, label: &str, error: &str) {
         let allowed = json!([index, local.as_str()]);
         let _=view.eval(format!("if(window===window.top){{const current=new URL(location.href);current.search='';current.hash='';if({allowed}.includes(current.href)){{{notice}}}}}"));
     }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn show_microphone_access(app: &AppHandle, parent: Option<&gtk::Window>) {
+    let choices = app.state::<GatewayWindows>().profiles.microphone_choices();
+    let app = app.clone();
+    crate::microphone_linux::show_access(parent, choices, move |key| {
+        app.state::<GatewayWindows>().forget_microphone(&app, key)
+    });
 }
 
 fn fill_menu(app: &AppHandle, menu: &Submenu<tauri::Wry>, snapshot: &Value) -> tauri::Result<()> {

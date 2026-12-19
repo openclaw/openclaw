@@ -119,10 +119,28 @@ async fn native<T: Send + 'static>(
 #[cfg(target_os = "linux")]
 pub async fn install_dashboard_microphone(
     webview: &Webview,
-    admit: impl Fn(&tauri::Url) -> bool + Send + 'static,
+    admit: impl Fn(&tauri::Url) -> Option<crate::microphone_linux::Consent> + Send + 'static,
+    remember: impl Fn(&str) -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
+    let app = webview.app_handle().clone();
     native(webview, move |platform| {
-        crate::microphone_linux::install(&platform.inner(), admit);
+        use gtk::{gdk::ModifierType, prelude::*};
+        let view = platform.inner();
+        crate::microphone_linux::install(&view, admit, remember);
+        view.connect_key_press_event(move |view, event| {
+            if event.keyval().to_lower() == gtk::gdk::keys::constants::m
+                && event.state() & gtk::accelerator_get_default_mod_mask()
+                    == (ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK)
+            {
+                let parent = view
+                    .toplevel()
+                    .and_then(|widget| widget.downcast::<gtk::Window>().ok());
+                crate::gateway_windows::show_microphone_access(&app, parent.as_ref());
+                gtk::glib::Propagation::Stop
+            } else {
+                gtk::glib::Propagation::Proceed
+            }
+        });
         Ok(())
     })
     .await
