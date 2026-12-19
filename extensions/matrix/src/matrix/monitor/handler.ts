@@ -28,6 +28,7 @@ import {
   hasBundledMatrixReplacementRelation,
   markTrackedRoomIfFirst,
   resolveMatrixCurrentContent,
+  resolveMatrixReasoningPayloadsEnabled,
   shouldDeferMatrixAudioPreflightForRoomIngress,
 } from "./handler-helpers.js";
 import {
@@ -330,6 +331,12 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
       });
       const { draftStream } = draftController;
       draftControllerRef = draftController;
+      const reasoningPayloadsEnabled = await resolveMatrixReasoningPayloadsEnabled({
+        cfg,
+        agentId: _route.agentId,
+        storePath,
+        sessionKey: ctxPayload.SessionKey,
+      });
       const replyDispatcher = createMatrixReplyDispatcher({
         cfg,
         prefixOptions,
@@ -346,6 +353,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
         replyToEventId: replyToEventId ?? undefined,
         accountId: _route.accountId,
         mediaLocalRoots,
+        reasoningPayloadsEnabled,
         logVerboseMessage,
       });
       const { deliverReply, onReplyError, turnDispatcherOptions } = replyDispatcher;
@@ -447,6 +455,7 @@ export function createMatrixRoomMessageHandler(params: MatrixMonitorHandlerParam
             replyOptions: {
               skillFilter: roomConfig?.skills,
               disableBlockStreaming: !blockStreamingEnabled,
+              reasoningPayloadsEnabled,
               onPartialReply: draftStream
                 ? (payload) => draftController.onPartialReply(payload.text ?? "")
                 : undefined,
