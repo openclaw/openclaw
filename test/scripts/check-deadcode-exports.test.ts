@@ -792,6 +792,7 @@ function other(lineageCompletion: typeof lineageWriter) {
     const wrapper = fs.readFileSync(wrapperPath, "utf8");
     const expected = [
       "claimCreatedAnchor",
+      "collectUnusedDependencyCaches",
       "dependencyCacheRoot",
       "holdDependencyCache",
       "publishDependencyCache",
