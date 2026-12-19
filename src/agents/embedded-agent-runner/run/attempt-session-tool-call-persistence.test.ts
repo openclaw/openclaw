@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import {
   createAssistant,
   registerAgentSessionLoopTestLifecycle,
@@ -28,14 +29,9 @@ describe("prepared session tool-call persistence", () => {
           ["call_missing", "missing_tool", "Tool missing_tool not found"],
           ["call_read", "read", "fixture"],
         ] as const) {
-          await sessionManager.appendMessageAsync({
-            role: "toolResult",
-            toolCallId,
-            toolName,
-            content: [{ type: "text", text }],
-            isError: toolName === "missing_tool",
-            timestamp: Date.now(),
-          });
+          await sessionManager.appendMessageAsync(
+            makeTextToolResult(toolCallId, toolName, text, toolName === "missing_tool", Date.now()),
+          );
         }
         const stored = SessionManager.open(fixture.target)
           .buildSessionContext()

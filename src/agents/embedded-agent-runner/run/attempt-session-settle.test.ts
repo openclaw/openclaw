@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
+import { makeUserMessage } from "../../../../test/helpers/user-message.js";
 import { collectAgentCleanupMetrics } from "../../../infra/agent-cleanup-metrics.js";
 import { createAssistantMessageEventStream } from "../../../llm/utils/event-stream.js";
 import { createDiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run-activity.js";
@@ -314,11 +315,7 @@ it.each([
   { label: "a caller-supplied manager", owned: false, drained: true },
 ])("releases the loaded transcript at turn end only for $label", async ({ owned, drained }) => {
   const { session, sessionManager } = await createTestSession();
-  await sessionManager.appendMessageAsync({
-    role: "user",
-    content: "Synthetic history",
-    timestamp: 1,
-  });
+  await sessionManager.appendMessageAsync(makeUserMessage("Synthetic history", 1));
   session.agent.state.messages = sessionManager.buildSessionContext().messages;
   const completedMessages: WeakRef<object>[] = [];
   const prompt = "Synthetic current-turn retention probe";
@@ -393,11 +390,7 @@ it.each([false, true])(
     const write = lifecycle.withTranscriptWrite(async () => {
       entered.resolve();
       await finish.promise;
-      return await sessionManager.appendMessageAsync({
-        role: "user",
-        content: "Accepted before cleanup",
-        timestamp: 1,
-      });
+      return await sessionManager.appendMessageAsync(makeUserMessage("Accepted before cleanup", 1));
     });
     await entered.promise;
     vi.useFakeTimers();

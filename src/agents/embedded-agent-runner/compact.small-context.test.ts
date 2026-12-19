@@ -6,6 +6,7 @@ import type { StreamFn } from "@openclaw/llm-core";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { requestBody } from "../../../packages/ai/src/transports/openai-responses-prompt-observer.test-support.js";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { providerResponse } from "../embedded-agent-runner.wire.test-support.js";
 import {
   createAssistant,
@@ -89,19 +90,16 @@ async function compactWithSentTools(
     createOpenClawCodingToolsMock.mockReturnValueOnce([sent, ...registry] as never);
   }
   for (let turn = 0; turn < 8; turn++) {
-    await manager.appendMessageAsync({
-      role: "user",
-      content: `Remember code word copper. Document ${turn}. ${"older context ".repeat(failOver ? 800 : 200)}`,
-      timestamp: turn * 2 + 1,
-    });
+    await manager.appendMessageAsync(
+      makeUserMessage(
+        `Remember code word copper. Document ${turn}. ${"older context ".repeat(failOver ? 800 : 200)}`,
+        turn * 2 + 1,
+      ),
+    );
     await manager.appendMessageAsync(createAssistant(model, [{ type: "text", text: "ACK" }]));
   }
   if (trigger === "overflow") {
-    await manager.appendMessageAsync({
-      role: "user",
-      content: pendingRequest,
-      timestamp: Date.now(),
-    });
+    await manager.appendMessageAsync(makeUserMessage(pendingRequest, Date.now()));
   }
   const settingsManager = SettingsManager.inMemory({
     compaction: { enabled: false, keepRecentTokens: 300, reserveTokens: 1_024 },

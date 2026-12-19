@@ -5,6 +5,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
@@ -233,11 +234,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
             }
             add("thinking", { type: "thinking_level_change", thinkingLevel: "high" });
             for (let turn = 0; turn < 80; turn++) {
-              message(`user-${turn}`, {
-                role: "user",
-                content: `Question ${turn}`,
-                timestamp: turn,
-              });
+              message(`user-${turn}`, makeUserMessage(`Question ${turn}`, turn));
               message(`assistant-${turn}`, {
                 role: "assistant",
                 provider: "openai",

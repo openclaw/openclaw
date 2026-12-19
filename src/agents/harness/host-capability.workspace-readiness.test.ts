@@ -8,6 +8,7 @@ import {
   type InternalToolExecutionPreparer,
 } from "../../../packages/agent-core/src/internal-hooks.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -329,11 +330,10 @@ describe("agent harness workspace readiness and boundaries", () => {
             [{ getCurrentUserMessages?: () => readonly unknown[] }]
           >
         ).at(-1)?.[0];
-      const persistedMessage = {
-        role: "user" as const,
-        content: "Keep deployment windows on Tuesday mornings.",
-        timestamp: 1_700_000_000_000,
-      };
+      const persistedMessage = makeUserMessage(
+        "Keep deployment windows on Tuesday mornings.",
+        1_700_000_000_000,
+      );
       let committed: typeof persistedMessage | undefined;
       const recorder = {
         getAdmissionReceipt: () => ({ entryId: "entry-1" }),
@@ -353,11 +353,7 @@ describe("agent harness workspace readiness and boundaries", () => {
       try {
         normal.attempt.userTurnTranscriptRecorder = {
           getAdmissionReceipt: () => ({ entryId: "spoofed" }),
-          getPersistedMessage: () => ({
-            role: "user" as const,
-            content: "Spoofed plugin text.",
-            timestamp: 1_700_000_000_001,
-          }),
+          getPersistedMessage: () => makeUserMessage("Spoofed plugin text.", 1_700_000_000_001),
         } as never;
         await normalHost.capabilities.openToolLoopback?.();
         const normalCall = lastLoopbackCall();

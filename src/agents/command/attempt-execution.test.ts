@@ -26,6 +26,7 @@ vi.mock(import("../../gateway/cli-session-history.claude.js"), async (importOrig
   readClaudeCliFallbackSeed: mocks.readClaudeCliFallbackSeed,
 }));
 
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
   buildClaudeCliFallbackContextPrelude,
   claudeCliSessionTranscriptHasContent,
@@ -152,11 +153,7 @@ describe("sessionTranscriptHasContent", () => {
       usage: buildUsageWithNoCost({}),
       timestamp: 2,
     });
-  const userMessage = (content: string, timestamp: number) => ({
-    role: "user" as const,
-    content,
-    timestamp,
-  });
+  const userMessage = (content: string, timestamp: number) => makeUserMessage(content, timestamp);
   async function expectHistory(manager: SessionManager, expected: boolean) {
     manager.flushPendingPersistence();
     expect(await sessionTranscriptHasContent(target)).toBe(expected);

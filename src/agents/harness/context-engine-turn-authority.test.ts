@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import {
@@ -53,11 +54,7 @@ async function recordTurn(
   source: Parameters<typeof readRunOperatorAuthority>[0] = {},
 ) {
   const manager = await SessionManager.openAsync(target);
-  const user = await manager.appendMessageWithTranscriptAnchorAsync({
-    role: "user",
-    content: "Question",
-    timestamp: 1,
-  });
+  const user = await manager.appendMessageWithTranscriptAnchorAsync(makeUserMessage("Question", 1));
   const anchor = manager[sessionManagerReadMessageAnchor](user.entryId)!;
   const terminal = await manager.appendMessageWithTranscriptAnchorAsync(
     makeAssistantMessageFixture({

@@ -4,6 +4,7 @@ import type { Api, Context } from "openclaw/plugin-sdk/llm";
 import { expect, it } from "vitest";
 import { transformMessages } from "../../packages/ai/src/transcript-transform.js";
 import { buildAnthropicRequest } from "../../packages/ai/src/transports/anthropic-messages.js";
+import { makeUserMessage } from "../../test/helpers/user-message.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
@@ -17,11 +18,8 @@ const makeModel = (api: Api, provider: string, id: string) =>
 
 type ToolResultMessage = Extract<Context["messages"][number], { role: "toolResult" }>;
 type AssistantMessage = Extract<Context["messages"][number], { role: "assistant" }>;
-const userMessage = (content: string, timestamp = Date.now()) => ({
-  role: "user" as const,
-  content,
-  timestamp,
-});
+const userMessage = (content: string, timestamp = Date.now()) =>
+  makeUserMessage(content, timestamp);
 const text = (value: string) => ({ type: "text" as const, text: value });
 const openai = makeModel("openai-responses", "openai", "gpt-5.4");
 

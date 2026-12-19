@@ -3,6 +3,7 @@ import { assert, describe, expect, it, vi } from "vitest";
 import { buildOpenAIResponsesParams } from "../../../../packages/ai/src/transports/openai-responses-params-internal.js";
 import { buildOpenAIResponsesReasoningReplayMetadata } from "../../../../packages/ai/src/transports/provider-replay-context.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
+import { makeUserMessage } from "../../../../test/helpers/user-message.js";
 import { setRuntimeConfigSnapshot } from "../../../config/runtime-snapshot.js";
 import {
   appendTranscriptEvent,
@@ -216,11 +217,7 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
         }),
       };
       const history = Array.from({ length: 6 }, (_, index) => [
-        {
-          role: "user" as const,
-          content: `question ${index} ` + "q".repeat(400),
-          timestamp: index,
-        },
+        makeUserMessage(`question ${index} ` + "q".repeat(400), index),
         makeAssistantMessageFixture({
           stopReason: "stop",
           errorMessage: undefined,
@@ -329,11 +326,7 @@ describe("prepareEmbeddedAttemptSessionBoundary orphan recovery", () => {
           const previousInputs = ["orphan wake"];
           if (recoveryNotice === "before-later-orphan") {
             previousInputs.push("later orphan wake");
-            await manager.appendMessageAsync({
-              role: "user",
-              content: "later orphan wake",
-              timestamp: 3,
-            });
+            await manager.appendMessageAsync(makeUserMessage("later orphan wake", 3));
             input.activeSession.agent.state.messages = manager.buildSessionContext().messages;
           }
           const boundary = await prepareEmbeddedAttemptSessionBoundary(input);

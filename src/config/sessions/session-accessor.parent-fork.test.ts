@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { afterAll, afterEach, assert, expect, it, vi } from "vitest";
+import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-support.js";
 import { sanitizeToolUseResultPairingForModel } from "../../agents/session-transcript-repair.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
@@ -519,14 +520,7 @@ it.each(["linear", "side", "root"] as const)(
       name: id === "spawn" ? "sessions_spawn" : "read",
       arguments: {},
     }));
-    const completed = {
-      role: "toolResult",
-      toolCallId: "completed",
-      toolName: "read",
-      content: [{ type: "text", text: "real tool failure" }],
-      isError: true,
-      timestamp: 0,
-    };
+    const completed = makeTextToolResult("completed", "read", "real tool failure", true, 0);
     await seedParentTranscript(storePath, parentSessionId, [
       header(parentSessionId, root),
       messageEvent("context", null, "user", "CONTEXT_MARKER"),

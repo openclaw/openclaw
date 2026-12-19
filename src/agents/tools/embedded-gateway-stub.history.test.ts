@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   appendTranscriptEvent,
@@ -235,11 +236,7 @@ describe("embedded session history anchors", () => {
       timestamp: "2026-09-07T16:00:00.000Z",
       reason: "new",
     });
-    await append("fresh", {
-      role: "user",
-      content: "fresh after reset",
-      timestamp: 1_700_000_000_400,
-    });
+    await append("fresh", makeUserMessage("fresh after reset", 1_700_000_000_400));
 
     const current = await history({ sessionKey: scope.sessionKey, limit: 10 });
     expect(messageIds(current)).toEqual(["reset", "fresh"]);

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readPluginDoctorContracts } from "../../plugins/doctor-contract-registry.js";
 import type { AgentMessage } from "../runtime/index.js";
@@ -7,11 +8,7 @@ import { getHistoryLimitFromSessionKey, limitHistoryTurns } from "./history.js";
 const sentinel = Number.MAX_SAFE_INTEGER;
 
 function transcript(turns: number): AgentMessage[] {
-  return Array.from({ length: turns }, (_, index) => ({
-    role: "user",
-    content: "turn " + index,
-    timestamp: index,
-  }));
+  return Array.from({ length: turns }, (_, index) => makeUserMessage("turn " + index, index));
 }
 
 function retained(cfg: OpenClawConfig, key: string, messages: AgentMessage[], accountId?: string) {

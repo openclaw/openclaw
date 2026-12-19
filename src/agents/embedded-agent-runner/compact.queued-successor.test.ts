@@ -5,6 +5,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ContextEngine, ContextEngineRuntimeContext } from "../../context-engine/types.js";
@@ -172,11 +173,7 @@ async function transcriptFixture() {
   });
   restoreTranscriptBridge = () => openAsync.mockRestore();
   const manager = PersistentSessionManager.open(target(), workspaceDir);
-  const entryId = manager.appendMessage({
-    role: "user",
-    content: "original history ".repeat(20),
-    timestamp: 1,
-  });
+  const entryId = manager.appendMessage(makeUserMessage("original history ".repeat(20), 1));
   const request: Parameters<TranscriptRewrite>[0] = {
     replacements: [{ entryId, message: { role: "user", content: "rewritten", timestamp: 2 } }],
   };

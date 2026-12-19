@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { drainStoreWriterQueuesForTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
   loadTranscriptEvents,
   replaceSessionEntry,
@@ -535,11 +536,7 @@ describe("model transitions after SQLite write admission", () => {
         await replaceSessionEntry(replacement, { sessionId: replacement.sessionId, updatedAt: 2 });
       }
       const external = SessionManager.open(target);
-      const externalEntry = external.appendMessage({
-        role: "user",
-        content: "A newer durable turn",
-        timestamp: 2,
-      });
+      const externalEntry = external.appendMessage(makeUserMessage("A newer durable turn", 2));
       using observer = observeMetadataCommit(
         () => {
           if (changedOwner === "extension") {

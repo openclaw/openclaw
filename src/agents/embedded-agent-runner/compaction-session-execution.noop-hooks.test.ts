@@ -1,4 +1,5 @@
 import { beforeEach, expect, it } from "vitest";
+import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { agentSessionAutomaticCompaction } from "../sessions/agent-session-compaction.js";
 import { useDirectCompactionSessionFixture } from "./compact.hooks.fixture.test-support.js";
 import {
@@ -20,11 +21,7 @@ it.each(["heartbeat", "retention"] as const)(
   async (kind) => {
     const { compact, storePath, prepared } = fixture;
     if (kind === "heartbeat") {
-      sessionMessages.splice(0, sessionMessages.length, {
-        role: "user",
-        content: "HEARTBEAT_OK",
-        timestamp: 1,
-      });
+      sessionMessages.splice(0, sessionMessages.length, makeUserMessage("HEARTBEAT_OK", 1));
     } else {
       const createSession = createAgentSessionMock.getMockImplementation();
       if (!createSession) {

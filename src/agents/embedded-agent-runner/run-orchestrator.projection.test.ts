@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -312,14 +313,7 @@ describe("embedded retry transcript ownership", () => {
           stopReason: "toolUse",
           content: toolCalls.map((id) => ({ type: "toolCall", id, name: "exec", arguments: {} })),
         }),
-        ...toolCalls.map((id) => ({
-          role: "toolResult" as const,
-          toolCallId: id,
-          toolName: "exec",
-          content: [{ type: "text" as const, text: "completed" }],
-          isError: false,
-          timestamp: 2,
-        })),
+        ...toolCalls.map((id) => makeTextToolResult(id, "exec", "completed", false, 2)),
       ] satisfies EmbeddedRunAttemptResult["messagesSnapshot"];
       history.push(erroredAssistant);
       const waiting = createDeferred();

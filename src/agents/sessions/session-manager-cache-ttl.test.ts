@@ -1,6 +1,7 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, expect, it, vi } from "vitest";
+import { makeTextToolResult } from "../../../test/helpers/text-tool-result.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { seedUnindexedTranscriptForTest } from "../../config/sessions/session-accessor.sqlite-import.test-support.js";
@@ -31,14 +32,7 @@ async function createSessionScope(sessionId: string) {
 }
 
 function tool(text: string): Extract<AgentMessage, { role: "toolResult" }> {
-  return {
-    role: "toolResult",
-    toolCallId: "reused",
-    toolName: "read",
-    content: [{ type: "text", text: `${text}:${"x".repeat(5_000)}` }],
-    isError: false,
-    timestamp: 42,
-  };
+  return makeTextToolResult("reused", "read", `${text}:${"x".repeat(5_000)}`, false, 42);
 }
 
 async function seedProjection(sessionId: string, afterReset = false, cacheTouches = 0) {
