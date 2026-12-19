@@ -350,6 +350,11 @@ describe("attempt result projection", () => {
       "<function=read>\n<parameter=path>\nnotes\n<function=write>\n<parameter=content>\nthen </parameter> and </function> seen\n</parameter>\n</function>",
       true,
     ],
+    [
+      "a call that quotes closing lines followed by prose",
+      "<function=read>\n<parameter=path>\nnotes\n</parameter>\n</function> seen in the log\n</parameter>\n</function>",
+      true,
+    ],
   ] as const)("flags a reply that ends in an inline text call: %s", (_name, text, expected) => {
     expect(
       completeResult({

@@ -141,6 +141,17 @@ describe("handleMessageEnd", () => {
     },
   );
 
+  it("does not diagnose an XML call example in an unfinished code fence", async () => {
+    const warn = vi.fn();
+    const ctx = createMessageEndContext({ warn, builtinToolNames: new Set(["exec"]) });
+    await endText(
+      ctx,
+      "Example:\n```xml\n<function=exec>\n<parameter=command>\npwd\n</parameter>\n</function>",
+      { provider: "vllm", model: "qwen-local", stopReason: "stop" },
+    );
+    expect(warn.mock.calls).toEqual([]);
+  });
+
   it("diagnoses spoiler-wrapped transcript turns without logging their text", async () => {
     const warn = vi.fn();
     const ctx = createMessageEndContext({ warn });

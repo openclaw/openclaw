@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { findMarkdownCodeRegions as resolveCodeRanges } from "../../markdown-core/src/reasoning-tags.js";
 import { detectToolCallShapedText } from "./attempt.js";
 
 describe("detectToolCallShapedText", () => {
@@ -66,8 +67,9 @@ describe("detectToolCallShapedText", () => {
     `Let me save that note.\n\n${consumedOpenerCall}\n</tool_call>`,
     `${consumedOpenerCall}\n</tool_call>`,
     `Let me save that note.\n${consumedOpenerCall}`,
+    `<function=NO_REPLY>\n<parameter=x>\nquiet\n${consumedOpenerCall}`,
   ])("detects a registered XML call whose <tool_call> opener was consumed: %j", (text) => {
-    expect(detectToolCallShapedText(text, isExec)).toEqual({
+    expect(detectToolCallShapedText(text, isExec, resolveCodeRanges)).toEqual({
       kind: "xml_tool_call",
       toolName: "exec",
     });
@@ -87,8 +89,28 @@ describe("detectToolCallShapedText", () => {
       "The model wrote <function=exec><parameter=command>ls</parameter></function>",
       isExec,
     ],
+    [
+      "an unfinished fenced example",
+      "Example:\n```xml\n<function=exec>\n<parameter=command>\npwd\n</parameter>\n</function>",
+      isExec,
+    ],
+    [
+      "an indented example",
+      "Example:\n\n    <function=exec>\n    <parameter=command>\n    pwd\n    </parameter>\n    </function>",
+      isExec,
+    ],
+    [
+      "a fenced opener before a bare closing tag",
+      "Format:\n```xml\n<function=exec>\n<parameter=command>\n```\nThen:\n</parameter>\n</function>",
+      isExec,
+    ],
+    [
+      "closing tags in an unfinished fence",
+      "<function=exec>\n<parameter=command>\npwd\nIt ends with:\n```xml\n</parameter>\n</function>",
+      isExec,
+    ],
   ] as const)("ignores an opener-less XML call in %s", (_label, text, hasToolName) => {
-    expect(detectToolCallShapedText(text, hasToolName)).toBeNull();
+    expect(detectToolCallShapedText(text, hasToolName, resolveCodeRanges)).toBeNull();
   });
 
   it("detects legacy uppercase TOOL_CALL assistant text", () => {

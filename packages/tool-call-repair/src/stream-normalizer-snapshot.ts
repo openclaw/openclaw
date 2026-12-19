@@ -1,5 +1,6 @@
 import { asNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import { findQuotingTextToolCallOpener } from "./attempt.js";
 import {
   isOffsetInProtectedRanges,
   type PlainTextToolCallNameMatcher,
@@ -379,32 +380,29 @@ export function projectScrubbedPlainTextToolCallMessage(params: {
   if (!last) {
     return undefined;
   }
-  const after = candidate.text.slice(last.end);
-  const call = candidate.text.slice(last.start, last.end);
-  const closer =
-    /(?<=\n)[^\S\n]*<\/parameter>[^\S\n]*\n[^\S\n]*<\/function>\s*(?:<\/?tool_calls?>\s*)*$/i.exec(
-      after,
-    );
   const endsReply =
     last.activeStart !== undefined ||
-    !after.replace(/<\/?tool_calls?>/gi, "").trim() ||
-    // A call in Qwen's template layout whose argument quotes its closing tags parses short at
-    // those mid-line tags, and the rest of its argument then ends the reply with the real
-    // closers on their own lines, outside code.
-    (closer !== null &&
-      !isOffsetInProtectedRanges(
-        last.end + closer.index,
-        params.resolveProtectedRanges?.(candidate.text) ?? [],
-      ) &&
-      /^\s*(?:<tool_calls?>\s*)?<function=[^<>\s]+>[^\S\n]*\n[^\S\n]*<parameter=[^<>\n]+>[^\S\n]*\n/i.test(
-        call,
-      ) &&
-      !/\n[^\S\n]*<\/parameter>[^\S\n]*\n[^\S\n]*<\/function>\s*(?:<\/tool_calls?>\s*)?$/i.test(
-        call,
-      ));
+    !candidate.text
+      .slice(last.end)
+      .replace(/<\/?tool_calls?>/gi, "")
+      .trim();
+  const quoting = endsReply
+    ? undefined
+    : findQuotingTextToolCallOpener(
+        candidate.text,
+        (name) => params.matcher.hasExactName(name),
+        params.resolveProtectedRanges,
+      );
+  // A quoting call parses short, so the removed text may be only part of it, or a call quoted
+  // in its argument. It cannot be delimited; its opening lines carry its identity.
+  const endingCall = endsReply
+    ? candidate.text.slice(last.start, last.end)
+    : quoting
+      ? candidate.text.slice(quoting.start, quoting.end)
+      : undefined;
   return {
     ...projectRangesOntoMessage(record, candidate, ranges, params.preserveEmptyTextBlocks === true),
-    ...(endsReply ? { endingCall: call } : {}),
+    ...(endingCall === undefined ? {} : { endingCall }),
     ranges,
   };
 }

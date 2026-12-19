@@ -1,5 +1,8 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { classifyPlainTextToolCall } from "../../../../packages/tool-call-repair/src/index.js";
+import {
+  classifyPlainTextToolCall,
+  findQuotingTextToolCallOpener,
+} from "../../../../packages/tool-call-repair/src/index.js";
 import { freezeDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import { isTransientNetworkError } from "../../../infra/retryable-network-errors.js";
 import {
@@ -125,45 +128,6 @@ function isTransientSettledTurnFailure(failure: unknown): boolean {
   return (
     INCOMPLETE_ASSISTANT_STREAM_RE.test(message) || TERMINATED_TRANSPORT_MESSAGE_RE.test(message)
   );
-}
-
-// vLLM returns a Qwen call whose argument quotes call tags as plain text, so the quoted
-// closers cannot delimit the call. Its template puts `<function=NAME>`, `<parameter=NAME>`
-// and the final `</parameter>` and `</function>` on their own lines. When the reply ends in
-// such closers, take the first such opener of an offered tool that no line-start closer pair
-// outside code closes earlier; later openers sit inside its argument. Neither the opener nor
-// the final closers may sit in code.
-function findQuotingTextToolCallName(
-  text: string,
-  isOffered: (name: string) => boolean,
-): string | undefined {
-  const closer =
-    /(?<=\n)[^\S\n]*<\/parameter>[^\S\n]*\n[^\S\n]*<\/function>\s*(?:<\/?tool_calls?>\s*)*$/i.exec(
-      text,
-    );
-  if (!closer) {
-    return undefined;
-  }
-  const codeRegions = findCodeRegions(text);
-  if (isInsideCode(closer.index, codeRegions)) {
-    return undefined;
-  }
-  const lastClose =
-    Array.from(
-      text
-        .slice(0, closer.index)
-        .matchAll(/\n[^\S\n]*<\/parameter>[^\S\n]*\n[^\S\n]*<\/function>/gi),
-    ).findLast((match) => !isInsideCode(match.index + 1, codeRegions))?.index ?? -1;
-  return Array.from(
-    text.matchAll(
-      /^[^\S\n]*<function=([^<>\s]+)>[^\S\n]*\n[^\S\n]*<parameter=[^<>\n]+>[^\S\n]*\n/gm,
-    ),
-  ).find(
-    (match) =>
-      match.index > lastClose &&
-      isOffered(match[1] ?? "") &&
-      !isInsideCode(match.index, codeRegions),
-  )?.[1];
 }
 
 export function completeEmbeddedAttemptResult(
@@ -350,9 +314,11 @@ export function completeEmbeddedAttemptResult(
         !isInsideCode(inlineStart, findCodeRegions(sourceText))
           ? inlineCall[1]
           : undefined) ??
-        findQuotingTextToolCallName(sourceText, (candidate) =>
-          Boolean(resolveToolCallName(candidate, allowedToolNames, undefined, true)),
-        );
+        findQuotingTextToolCallOpener(
+          sourceText,
+          (candidate) => Boolean(resolveToolCallName(candidate, allowedToolNames, undefined, true)),
+          findCodeRegions,
+        )?.name;
       const tagged = sourceText.trim();
       const taggedCall =
         (tagged.endsWith("</tool_call>") ||

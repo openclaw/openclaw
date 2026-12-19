@@ -8,6 +8,7 @@ import { applyAssistantDeliveryDirectives } from "../config/sessions/transcript-
 import { bindAgentAssistantSource, readAgentAssistantSource } from "../infra/agent-events.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
 import { resolveAssistantMessagePhase } from "../shared/chat-message-content.js";
+import { findCodeRegions } from "../shared/text/code-regions.js";
 import { isToolCallBlockType } from "../shared/tool-block-contract.js";
 import { prepareAgentRunTerminalReply } from "./agent-run-terminal-reply.js";
 import {
@@ -175,6 +176,7 @@ export function handleMessageEnd(
       : detectToolCallShapedText(
           text,
           (name) => isRegisteredToolName(name, ctx.builtinToolNames) === true,
+          findCodeRegions,
         );
     if (toolDetection) {
       const provider = normalizeOptionalString(assistantMessage.provider);

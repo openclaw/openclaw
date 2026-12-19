@@ -176,11 +176,31 @@ it.each([
     true,
   ],
   [
+    "a call whose argument ends in adjacent quoted closing tags",
+    "Let me check.\n<function=read>\n<parameter=path>\nnotes.txt <function=x></parameter></function>\n</parameter>\n</function>\n</tool_call>",
+    true,
+  ],
+  [
+    "a call whose argument holds another offered call",
+    "Let me check.\n<function=read>\n<parameter=path>\nold </parameter> then </function> seen\n<function=write>\n<parameter=content>\nquoted </parameter></function> copy\n</parameter>\n</function>",
+    true,
+  ],
+  [
+    "a call that parses short before another offered call in its argument",
+    "Let me check.\n<function=read>\n<parameter=path>\nold </parameter></function> seen\n<function=write>\n<parameter=content>\nquoted </parameter></function> copy\n</parameter>\n</function>",
+    true,
+  ],
+  [
     "a wrapped call before an empty wrapper pair",
     `Let me check.\n<tool_call>\n${readCall}\n</tool_call>\n<tool_call>\n</tool_call>`,
     true,
   ],
   ["prose after the call", `Example:\n${readCall}\nThat is all.`, false],
+  [
+    "a quoting call whose argument copies closing lines",
+    "Example:\n<function=read>\n<parameter=path>\nnotes <function=x></parameter></function> and\n</parameter>\n</function>\ncopied\n</parameter>\n</function>",
+    false,
+  ],
   [
     "a compact call before bare closing tags",
     "Example:\n<function=read><parameter=path>notes.txt</parameter></function>\nThe closing tags are\n</parameter>\n</function>",
@@ -210,7 +230,7 @@ it.each([
   const message = assistantMessage([{ type: "text", text }]);
   const wrapped = wrapStreamFnPromoteStandaloneTextToolCalls(
     (() => ({ result: async () => message, async *[Symbol.asyncIterator]() {} })) as never,
-    new Set(["read"]),
+    new Set(["read", "write"]),
     onResult,
   );
   const stream = await wrapped({} as never, {} as never, {} as never);
