@@ -276,6 +276,23 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
     },
   );
 
+  reportTest(
+    "keeps rebuilt validator diagnostics off JSON inventory stdout",
+    async ({ expect, reports }) => {
+      const result = await reports.run("changed-selection", {
+        entry: "projects",
+        report: false,
+        validatorOutput: true,
+        wrapperArgs: ["--changed", "HEAD"],
+        nativeArgs: ["list", "--filesOnly", "--json"],
+        env: { OPENCLAW_E2E_SKIP_BUILD: "1" },
+      });
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stderr).toContain("[gateway:validators] fixture generated");
+      expect(JSON.parse(result.stdout)).toHaveLength(1);
+    },
+  );
+
   reportTest.for([false, true])(
     "keeps execution when a filename filter is list (implicit=%s)",
     async (implicitRun, { expect, reports }) => {
@@ -430,6 +447,27 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
       });
       expect(result.code, result.stderr).toBe(0);
       expect(result.stdout).toContain("packages/sdk/src/app-sdk-external-boundary.e2e.test.ts");
+      expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
+    },
+  );
+
+  reportTest(
+    "lists the selected package project across mixed E2E files",
+    async ({ expect, reports }) => {
+      const ordinary = "src/commands/models.set.e2e.test.ts";
+      fs.mkdirSync(path.join(reports.root, "src/commands"), { recursive: true });
+      fs.writeFileSync(path.join(reports.root, ordinary), "");
+      const packaged = "packages/sdk/src/app-sdk-external-boundary.e2e.test.ts";
+      const result = await reports.run("changed-package", {
+        entry: "projects",
+        report: false,
+        wrapperArgs: [packaged, ordinary],
+        nativeArgs: ["list", "--project", "package-contract", "--filesOnly"],
+        env: { OPENCLAW_E2E_SKIP_BUILD: "1" },
+      });
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stdout).toContain(packaged);
+      expect(result.stdout).not.toContain(ordinary);
       expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
     },
   );

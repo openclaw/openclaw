@@ -885,6 +885,16 @@ console.log(JSON.stringify(directImporterTests));`,
     ).toEqual([expectedPlan("e2e", null, args), expectedPlan("package-contract", null, args)]);
   });
 
+  it("retains the package project when listing mixed file targets", () => {
+    const packaged = "packages/sdk/src/app-sdk-external-boundary.e2e.test.ts";
+    const ordinary = "src/commands/models.set.e2e.test.ts";
+    const args = ["list", "--project", "package-contract", "--filesOnly"];
+    expect(planRuns([packaged, ordinary, "--", ...args])).toEqual([
+      expectedPlan("e2e", [ordinary], args),
+      expectedPlan("package-contract", [packaged], args),
+    ]);
+  });
+
   it("keeps native listing out of mixed-suite watch planning", () => {
     const args = ["list", "--watch", "--filesOnly"];
     expect(

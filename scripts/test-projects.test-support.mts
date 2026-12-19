@@ -4604,12 +4604,13 @@ export function buildVitestRunPlans(
       kind === "packageContract" && relative !== PACKAGE_CONTRACT_VITEST_CONFIG,
   );
   const hasE2eTarget =
-    classifiedTargets.some(({ kind }) => kind === "e2e") ||
-    (nativeCommand !== "list" &&
-      !explicitConfigTargets.includes(PACKAGE_CONTRACT_VITEST_CONFIG) &&
-      hasPackageFileTarget &&
-      collectVitestFileFilters(nativeCommand === "run" ? nonTargetArgs : ["run", ...nonTargetArgs])
-        .length > 0);
+    nativeCommand !== "list" &&
+    (classifiedTargets.some(({ kind }) => kind === "e2e") ||
+      (!explicitConfigTargets.includes(PACKAGE_CONTRACT_VITEST_CONFIG) &&
+        hasPackageFileTarget &&
+        collectVitestFileFilters(
+          nativeCommand === "run" ? nonTargetArgs : ["run", ...nonTargetArgs],
+        ).length > 0));
   if (
     explicitConfigTargets.every(isVitestConfigFileTarget) &&
     impliedDatabaseWorkerTargets.length === 0
@@ -4620,10 +4621,7 @@ export function buildVitestRunPlans(
       );
     }
     return explicitConfigTargets
-      .filter(
-        (config) =>
-          nativeCommand === "list" || !hasE2eTarget || config !== PACKAGE_CONTRACT_VITEST_CONFIG,
-      )
+      .filter((config) => !hasE2eTarget || config !== PACKAGE_CONTRACT_VITEST_CONFIG)
       .filter(
         (config) => !hasGatewayAggregateTarget || config !== GATEWAY_DATABASE_WORKERS_VITEST_CONFIG,
       )

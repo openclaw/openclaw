@@ -145,6 +145,7 @@ export default config;`,
       configOutput?: boolean;
       crashSignal?: "SIGABRT" | "SIGKILL";
       finalIndexFailure?: boolean;
+      validatorOutput?: boolean;
       env?: NodeJS.ProcessEnv;
     } = {},
   ) => {
@@ -504,6 +505,27 @@ ${index === 0 ? "test('alpha/two',()=>expect(2).toBe(2));" : "test.skip('beta/sk
       ].includes(mode)
     ) {
       write(output, "old report");
+    }
+    if (options.validatorOutput) {
+      for (const relative of [
+        ".oxfmtrc.jsonc",
+        "pnpm-lock.yaml",
+        "packages/gateway-protocol/src/schema/protocol-schemas.ts",
+        "packages/normalization-core/src/index.ts",
+        "packages/plugin-package-contract/src/recommended-prompts.ts",
+        "scripts/lib/bundled-plugin-source-utils.mts",
+        "scripts/lib/generated-output-utils.mts",
+        "scripts/lib/typebox-standalone.mts",
+        "scripts/prepare-protocol-validators.mjs",
+        "scripts/runtime-postbuild-shared.mjs",
+        "scripts/tsx.mjs",
+      ]) {
+        write(path.join(root, relative), "");
+      }
+      write(
+        path.join(root, "scripts/generate-gateway-validators.mts"),
+        "import fs from 'node:fs';const out='packages/gateway-protocol/src/compiled/protocol.generated';fs.mkdirSync(out,{recursive:true});fs.writeFileSync(out+'/index.js','export {};');console.log('[gateway:validators] fixture generated');",
+      );
     }
     let command = [
       path.join(repoRoot, "scripts/run-vitest.mjs"),
