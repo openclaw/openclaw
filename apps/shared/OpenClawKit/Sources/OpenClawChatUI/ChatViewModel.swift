@@ -879,11 +879,20 @@ public final class OpenClawChatViewModel {
         agentID: String? = nil,
         focusComposer: Bool = false,
         quoting excerpt: OpenClawChatReplyTarget? = nil,
+        onRefused: (String) -> Void = { _ in },
         onAccepted: () -> Void = {}) -> Bool
     {
         let carriesComposer = agentID != nil && self.canCarryNewChatDraft
-        guard !self.isCreatingSession,
-              carriesComposer || self.canCreateSessionForImmediateSwitch() else { return false }
+        guard !self.isCreatingSession else {
+            onRefused(String(localized: "Creating a chat. Wait, then try again."))
+            return false
+        }
+        guard carriesComposer || self.canCreateSessionForImmediateSwitch() else {
+            if let errorText = self.errorText {
+                onRefused(errorText)
+            }
+            return false
+        }
         let agentID = ChatPayloadDecoding.trimmedNonEmptyString(agentID)?.lowercased()
             ?? self.selectedAgentID
         let key = self.generatedNewSessionKey(agentID: agentID)

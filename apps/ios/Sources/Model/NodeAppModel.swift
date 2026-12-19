@@ -3822,6 +3822,7 @@ extension NodeAppModel {
         selecting agentID: String? = nil,
         focusComposer: Bool = false,
         quoting excerpt: OpenClawChatReplyTarget? = nil,
+        onRefused: (String) -> Void = { _ in },
         onAccepted: () -> Void = {}) -> Bool
     {
         guard let target = agentID ?? self.activeAgentID,
@@ -3833,6 +3834,7 @@ extension NodeAppModel {
             agentID: isRestartingSameDraft ? nil : target,
             focusComposer: focusComposer,
             quoting: excerpt,
+            onRefused: onRefused,
             onAccepted: onAccepted)
         else { return false }
         if let agentID {
@@ -3843,26 +3845,52 @@ extension NodeAppModel {
 
     @discardableResult
     func requestNewChat(from source: OpenClawChatViewModel? = nil, onAccepted: () -> Void = {}) -> Bool {
-        if self.canStartNewChat {
-            if source == nil {
-                self.chatPresentation.sync(appModel: self)
-            }
-            if let viewModel = self.chatPresentation.viewModel,
-               source == nil || (source === viewModel && viewModel.sessionKey == self.chatSessionKey),
-               self.chatPresentation.isCurrent(appModel: self),
-               self.startNewChatDraft(
-                   in: viewModel,
-                   focusComposer: UIDevice.current.userInterfaceIdiom == .phone,
-                   onAccepted: onAccepted)
-            {
-                self.chatPresentation.sync(appModel: self)
-                return true
-            }
+        guard self.canStartNewChat else {
+            return self.refuseNewChat(self.newChatUnavailableMessage)
         }
-        self.toasts.post(OpenClawToast(
-            String(localized: "Couldn’t start a new chat."),
-            systemImage: "exclamationmark.bubble",
-            kind: .warning))
+        if source == nil {
+            self.chatPresentation.sync(appModel: self)
+        }
+        guard let viewModel = self.chatPresentation.viewModel,
+              source == nil || (source === viewModel && viewModel.sessionKey == self.chatSessionKey),
+              self.chatPresentation.isCurrent(appModel: self)
+        else {
+            return self.refuseNewChat(String(localized: "Chat changed. Try again in the current chat."))
+        }
+        var refusal: String?
+        guard self.startNewChatDraft(
+            in: viewModel,
+            focusComposer: UIDevice.current.userInterfaceIdiom == .phone,
+            onRefused: { refusal = $0 },
+            onAccepted: onAccepted)
+        else {
+            return self.refuseNewChat(refusal ?? String(
+                localized: "Draft unavailable. Try again in the current chat."))
+        }
+        self.chatPresentation.sync(appModel: self)
+        return true
+    }
+
+    private var newChatUnavailableMessage: String {
+        if !self.isOperatorGatewayConnected {
+            return String(localized: "Gateway disconnected. Reconnect and try again.")
+        }
+        if self.showsGatewayAgentRosterRetry, !self.isRetryingGatewayAgentRoster {
+            return String(
+                format: String(
+                    localized: "Can’t load agents. Tap “%@” in the sidebar.",
+                    comment: "%@ is the Try again button in the sidebar that reloads the agent list."),
+                String(localized: "Try again"))
+        }
+        if self.gatewayAgentRoster == nil {
+            return String(localized: "Agents are loading. Try again shortly.")
+        }
+        return String(
+            localized: "No agents available. Ask your admin for access.")
+    }
+
+    private func refuseNewChat(_ message: String) -> Bool {
+        self.toasts.post(OpenClawToast(message, systemImage: "exclamationmark.bubble", kind: .warning))
         return false
     }
 

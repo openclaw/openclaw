@@ -289,16 +289,24 @@ struct ChatSessionRoutingRestoreTests {
             onConnected: {},
             onDisconnected: { _ in },
             onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+        #expect(!app.requestNewChat())
+        #expect(app.toasts.current?.toast.text == "Gateway disconnected. Reconnect and try again.")
+
         app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
         #expect(app.selectableGatewayAgents == nil)
         #expect(!app.showsGatewayAgentRosterRetry)
         #expect(!app.canStartNewChat)
         #expect(!app.requestNewChat())
 
+        #expect(app.toasts.current?.toast
+            .text == "Agents are loading. Try again shortly.")
+
         await app.refreshGatewayOverviewIfConnected()
         #expect(app.showsGatewayAgentRosterRetry)
         #expect(!app.canStartNewChat)
         #expect(!app.requestNewChat())
+        #expect(app.toasts.current?.toast.text ==
+            "Can’t load agents. Tap “Try again” in the sidebar.")
 
         await app.retryGatewayAgentRoster()
         #expect(app.showsGatewayAgentRosterRetry)
