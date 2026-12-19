@@ -61,6 +61,8 @@ const sendRun = (
   options: Parameters<typeof directSessionReq>[2],
 ) => requestOk("chat.send", { agentId: "main", sessionKey, message, idempotencyKey }, options);
 const gitUrl = "https://github.com/openclaw/openclaw.git";
+const alternatePort = "https://github.com:8443/openclaw/openclaw.git";
+const otherOrigin = "https://github.com/example/other.git";
 const projectCloneMocks = vi.hoisted(() => ({ materialize: vi.fn() }));
 
 function operatorClient(scopes = ["operator.admin"]): GatewayClient {
@@ -426,6 +428,10 @@ test.each([
   { project: "matching", deferred: true, allowed: true },
   { project: "local", deferred: true, allowed: true },
   { project: "removed", deferred: false, allowed: false },
+  { project: "nondefault port", deferred: false, allowed: false },
+  { project: "recorded port", deferred: true, allowed: false },
+  { project: "multiple origins", deferred: false, allowed: false },
+  { project: "rewrite at launch", deferred: true, allowed: false },
 ] as const)(
   "project ID setup checks the selected checkout ($project, deferred: $deferred)",
   async ({ project, deferred, allowed }) => {
@@ -437,26 +443,37 @@ test.each([
       expect((await git(repo, "remote")).stdout.trim()).toBe("");
     } else {
       await git(repo, "config", "protocol.https.allow", "never");
-      await git(
-        repo,
-        "remote",
-        "set-url",
-        "origin",
-        project === "other origin" ? "https://github.com/example/other.git" : gitUrl,
-      );
+      const origin = project === "nondefault port" ? alternatePort : gitUrl;
+      const other = project === "other origin" || project === "multiple origins";
+      await git(repo, "remote", "set-url", "origin", other ? otherOrigin : origin);
+      if (project === "multiple origins") {
+        await git(repo, "remote", "set-url", "--add", "origin", gitUrl);
+        expect((await git(repo, "remote", "get-url", "origin")).stdout.trim()).toBe(otherOrigin);
+        expect((await git(repo, "config", "--get", "remote.origin.url")).stdout.trim()).toBe(
+          gitUrl,
+        );
+      }
     }
     const selected =
       project === "local"
         ? await registerProjectRegistry({ path: repo })
-        : await registerClonedProjectRegistry({ path: repo, name: "Selected", originUrl: gitUrl });
+        : await registerClonedProjectRegistry({
+            path: repo,
+            name: "Selected",
+            originUrl: project === "recorded port" ? alternatePort : gitUrl,
+          });
     const key = "agent:main:dashboard:project-identity";
     const context = runContext();
     using setup = await observeSetup(repo, true);
     const complete = repositorySetup.completeRepositoryWorktreeSetup;
     using preparation = vi.spyOn(repositorySetup, "completeRepositoryWorktreeSetup");
-    if (project === "removed") {
+    if (project === "removed" || project === "rewrite at launch") {
       preparation.mockImplementationOnce(async (...args) => {
-        expect(await removeProjectRegistry(selected)).toBe(true);
+        if (project === "removed") {
+          expect(await removeProjectRegistry(selected)).toBe(true);
+        } else {
+          await git(repo, "config", `url.${otherOrigin}.insteadOf`, gitUrl);
+        }
         return complete(...args);
       });
     }
@@ -478,9 +495,61 @@ test.each([
         projectId: selected.id,
         worktree: { repoRoot: repo },
       });
-      if (project === "removed") {
+      if (project === "removed" || project === "rewrite at launch") {
         expect(preparation.mock.calls[0]?.[3].runRepositorySetup).toBe(true);
       }
+      expect(setup.start).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    } finally {
+      await cleanupRun(context, storePath, key);
+    }
+  },
+);
+
+test.each([
+  { origin: "missing", deferred: false, allowed: false },
+  { origin: "other", deferred: true, allowed: false },
+  { origin: "matching", deferred: true, allowed: true },
+  { origin: "local", deferred: false, allowed: true },
+] as const)(
+  "nested cwd preserves the selected folder and verifies the source ($origin)",
+  async ({ origin, deferred, allowed }) => {
+    const { workspace, storePath } = await workspaceFixture("nested-clone");
+    const repo = await initializeRepository(workspace, "selected");
+    const cwd = path.join(repo, "packages", "app");
+    await fs.mkdir(cwd, { recursive: true });
+    await git(repo, "branch", "base");
+    await git(repo, "config", "protocol.https.allow", "never");
+    if (origin === "missing" || origin === "local") {
+      await git(repo, "remote", "remove", "origin");
+    } else {
+      await git(repo, "remote", "set-url", "origin", origin === "matching" ? gitUrl : otherOrigin);
+    }
+    if (origin !== "local") {
+      await registerClonedProjectRegistry({ path: repo, name: "Selected", originUrl: gitUrl });
+    }
+    const key = "agent:main:dashboard:nested-clone";
+    const context = runContext();
+    using setup = await observeSetup(repo, true);
+    try {
+      await createRun(
+        {
+          key,
+          cwd,
+          worktreeName: "nested",
+          worktreeBaseRef: "base",
+          ...(deferred ? { message: "start" } : {}),
+        },
+        { client: operatorClient(), context },
+      );
+      if (deferred) {
+        await settleWorkspaceRuns(context, storePath, key);
+      }
+      const owned = await managedWorktrees.findLiveByOwner("session", key);
+      expect(owned).toBeDefined();
+      expect(readSession(storePath, key)).toMatchObject({
+        spawnedCwd: path.join(owned!.path, "packages", "app"),
+        worktree: { repoRoot: repo, canonicalWorkspaceDir: cwd },
+      });
       expect(setup.start).toHaveBeenCalledTimes(allowed ? 1 : 0);
     } finally {
       await cleanupRun(context, storePath, key);
@@ -613,7 +682,7 @@ test("a changed pending checkout vetoes deferred setup at the process boundary",
   }
 });
 
-test.each(["fresh", "late reuse", "wrong origin"] as const)(
+test.each(["fresh", "late reuse", "wrong origin", "requested port"] as const)(
   "deferred clone setup verifies the original project (%s)",
   async (kind) => {
     const { workspace, storePath } = await workspaceFixture("deferred-clone");
@@ -631,7 +700,7 @@ test.each(["fresh", "late reuse", "wrong origin"] as const)(
         name: "Project",
         originUrl: gitUrl,
       });
-    if (kind === "wrong origin") {
+    if (kind === "wrong origin" || kind === "requested port") {
       await register();
     }
     using setup = await observeSetup(workspace, kind !== "fresh");
@@ -655,7 +724,7 @@ test.each(["fresh", "late reuse", "wrong origin"] as const)(
       await createRun(
         {
           key,
-          projectGitUrl: gitUrl,
+          projectGitUrl: kind === "requested port" ? alternatePort : gitUrl,
           worktreeBaseRef: "base",
           worktreeName: "deferred",
           message: "start",

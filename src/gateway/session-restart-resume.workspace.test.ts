@@ -6,6 +6,7 @@ import { expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
+import * as baseFetch from "../agents/worktrees/base-fetch.js";
 import { requireGit } from "../agents/worktrees/git.js";
 import { resolveRepository } from "../agents/worktrees/repository-paths.js";
 import { ManagedWorktreeService } from "../agents/worktrees/service.js";
@@ -19,6 +20,7 @@ import {
 import * as storeCandidates from "../config/sessions/session-store-read-candidates.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as cloneRuntime from "../projects/project-clone-runtime.js";
+import * as projectClone from "../projects/project-clone.js";
 import { registerClonedProjectRegistry } from "../projects/project-registry.test-support.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -71,8 +73,13 @@ it(
       const upstream = path.join(state.workspaceDir, "upstream.git");
       await requireGit(root, ["clone", "--bare", root, upstream]);
       await requireGit(root, ["config", "protocol.https.allow", "never"]);
-      await requireGit(root, ["config", `url.${upstream}.insteadOf`, originUrl]);
       await requireGit(root, ["remote", "add", "origin", originUrl]);
+      const fetch = baseFetch.fetchRemoteDefault;
+      using remote = vi
+        .spyOn(baseFetch, "fetchRemoteDefault")
+        .mockImplementation((repo, options) =>
+          fetch(repo, options, { cwd: repo, remote: upstream }),
+        );
       const project = await registerClonedProjectRegistry({
         path: root,
         name: "Project",
@@ -106,6 +113,7 @@ it(
           }),
         );
       }
+      expect(remote).toHaveBeenCalledWith(await fs.realpath(root), expect.anything());
     } finally {
       if (gateway) {
         await disconnectGatewayClient(gateway.client);
@@ -179,7 +187,15 @@ async function prepareRestartSetup(store: string, stateDir: string, workspaceDir
 
 it.for(
   ["default", "shared"].flatMap((store) =>
-    ["fresh", "later registration", "different turn", "missing consent"].map((source) => ({
+    [
+      "fresh",
+      "before base",
+      "later registration",
+      "different turn",
+      "missing consent",
+      "cancelled",
+      "replaced",
+    ].map((source) => ({
       store,
       source,
     })),
@@ -200,7 +216,7 @@ it.for(
         projectRequester: projectRequesterForClient(client, cfg),
         projectGitUrl: gitUrl,
         name: "restart-clone",
-        baseRef: "chosen",
+        baseRef: source === "before base" ? undefined : "chosen",
         deferWorktree: true,
         hasInitialTurn: true,
         titleSource: "",
@@ -224,6 +240,39 @@ it.for(
       if (source === "later registration") {
         await registerClonedProjectRegistry({ path: selected, name: "Later", originUrl: gitUrl });
       }
+      const cancellation = new AbortController();
+      const materialize = projectClone.materializeProjectClone;
+      using clone = vi.spyOn(projectClone, "materializeProjectClone");
+      if (source === "cancelled" || source === "replaced") {
+        clone.mockImplementationOnce((input, options) =>
+          materialize(input, {
+            ...options,
+            observeFreshClone: async (project, assertOwned) => {
+              if (source === "cancelled") {
+                cancellation.abort();
+              } else {
+                replaceSessionEntrySync(target, {
+                  ...entry,
+                  ...workspace,
+                  sessionId: "replacement",
+                  updatedAt: Date.now(),
+                });
+              }
+              await options?.observeFreshClone?.(project, assertOwned);
+            },
+          }),
+        );
+      }
+      using base = vi
+        .spyOn(projectClone, "prepareProjectCloneDefaultBase")
+        .mockImplementationOnce(async () => {
+          cancellation.abort();
+          throw cancellation.signal.reason;
+        })
+        .mockResolvedValue({
+          baseRef: "origin/main",
+          baseCommit: await requireGit(selected, ["rev-parse", "HEAD"]),
+        });
       using transport = vi
         .spyOn(cloneRuntime, "cloneProjectCheckout")
         .mockImplementation(async ({ target: destination }) => {
@@ -264,9 +313,45 @@ it.for(
           operatorSource,
         },
       });
-      const context = createContext([], () => currentConfig);
-      context.resolveGatewayContext = () => context;
-      await restartResume.resumeMarkedSessions({ context, signal, log: { warn: vi.fn() } });
+      const resume = (runSignal: AbortSignal) => {
+        const context = createContext([], () => currentConfig);
+        context.resolveGatewayContext = () => context;
+        return restartResume.resumeMarkedSessions({
+          context,
+          signal: runSignal,
+          log: { warn: vi.fn() },
+        });
+      };
+      const first = resume(AbortSignal.any([signal, cancellation.signal]));
+      if (source === "cancelled" || source === "before base") {
+        await expect(first).rejects.toMatchObject({ name: "AbortError" });
+      } else {
+        await first;
+      }
+      if (source === "cancelled" || source === "replaced") {
+        const stopped = await readSessionEntryReadOnlyInWorker(target);
+        expect(stopped?.sessionId).toBe(source === "cancelled" ? entry.sessionId : "replacement");
+        expect(stopped?.pendingWorktree).toEqual(workspace.pendingWorktree);
+        expect(transport).toHaveBeenCalledOnce();
+        expect(checkout).not.toHaveBeenCalled();
+        expect(base).not.toHaveBeenCalled();
+        return;
+      }
+      let interruptedConsent: string | undefined;
+      if (source === "before base") {
+        expect(base).toHaveBeenCalledOnce();
+        expect(checkout).not.toHaveBeenCalled();
+        const stopped = await readSessionEntryReadOnlyInWorker(target);
+        if (!stopped?.pendingWorktree?.setupConsent) {
+          throw new Error("Expected the pending checkout to survive base interruption");
+        }
+        expect(stopped.pendingWorktree.baseCommit).toBeUndefined();
+        interruptedConsent = stopped.pendingWorktree.setupConsent;
+        expect(stopped.resumeAfterRestart?.sourceRunId).toBe("opening");
+        await resume(signal);
+        expect(clone).toHaveBeenCalledTimes(2);
+        expect(base).toHaveBeenCalledTimes(2);
+      }
       expect(transport).toHaveBeenCalledTimes(source === "later registration" ? 0 : 1);
       expect(checkout).toHaveBeenCalledOnce();
       const saved = await readSessionEntryReadOnlyInWorker(target);
@@ -274,8 +359,13 @@ it.for(
         await requireGit(selected, ["rev-parse", "HEAD"]),
       );
       expect(pinned).toEqual(saved?.pendingWorktree);
-      expect(starts).toEqual(source === "fresh" ? [true, false] : [false]);
-      if (source === "fresh") {
+      const allowed = source === "fresh" || source === "before base";
+      expect(starts).toEqual(allowed ? [true, false] : [false]);
+      if (source === "before base") {
+        expect(interruptedConsent).not.toBe(workspace.pendingWorktree?.setupConsent);
+        expect(interruptedConsent).not.toBe(saved?.pendingWorktree?.setupConsent);
+      }
+      if (allowed) {
         expect(saved?.pendingWorktree?.setupConsent).toEqual(expect.any(String));
         expect(saved?.pendingWorktree?.setupConsent).not.toBe(
           workspace.pendingWorktree?.setupConsent,

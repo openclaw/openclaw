@@ -36,7 +36,7 @@ import {
   WorktreeSlotLimitError,
   type WorktreeCapacityRefusal,
 } from "../agents/worktrees/errors.js";
-import { insideGitCheckout } from "../agents/worktrees/git.js";
+import { insideGitCheckout, runGit } from "../agents/worktrees/git.js";
 import {
   captureWorktreeRegistryReadGuard,
   readRegistryWorktree,
@@ -61,11 +61,13 @@ import {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasInternalHookListeners } from "../hooks/internal-hooks.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { requireGitCommandOutput } from "../infra/git-exec.js";
 import { parseConfiguredProjectGitUrl } from "../projects/project-git-url.runtime.js";
 import {
   findProjectsByCanonicalGitUrl,
   listWorkspaceProjects,
   resolveProjectRegistry,
+  resolveRecordedProjectByRoot,
 } from "../projects/project-registry.js";
 import type { ProjectRegistryRecord } from "../projects/project-registry.types.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
@@ -235,9 +237,20 @@ export function canInitializeSessionRepository(params: SessionSetupCaller) {
   return Boolean(params.client) && isSessionSetupOperator(params, true);
 }
 
+function setupGitUrl(value: string | undefined) {
+  if (!value || /[\r\n]/u.test(value)) {
+    return undefined;
+  }
+  const endpoint = URL.parse(value);
+  if (endpoint?.protocol === "https:" && endpoint.port) {
+    return undefined;
+  }
+  return parseConfiguredProjectGitUrl(value)?.url;
+}
+
 export async function captureSessionSetupRepository(
   workspace: string,
-  clone?: { gitUrl: string; project: ProjectRegistryRecord },
+  clone?: { gitUrl?: string; project: ProjectRegistryRecord },
   checkout?: ResolvedRepository,
 ) {
   try {
@@ -245,19 +258,32 @@ export async function captureSessionSetupRepository(
     const repository = await resolveRepositoryFromRealPath(directory, workspace);
     const { sourceRoot, repoRoot, commonDir, originUrl } = repository;
     if (
-      (checkout &&
-        (checkout.sourceRoot !== sourceRoot ||
-          checkout.repoRoot !== repoRoot ||
-          checkout.commonDir !== commonDir ||
-          checkout.originUrl !== originUrl)) ||
-      (clone &&
-        (clone.project.repoRoot !== directory ||
-          sourceRoot !== directory ||
-          parseConfiguredProjectGitUrl(originUrl)?.url !== clone.gitUrl ||
-          !clone.project.originUrl ||
-          parseConfiguredProjectGitUrl(clone.project.originUrl)?.url !== clone.gitUrl))
+      checkout &&
+      (checkout.sourceRoot !== sourceRoot ||
+        checkout.repoRoot !== repoRoot ||
+        checkout.commonDir !== commonDir ||
+        checkout.originUrl !== originUrl)
     ) {
       return undefined;
+    }
+    const project =
+      clone?.project ?? (await resolveRecordedProjectByRoot(sourceRoot, { source: "cloned" }));
+    if (project) {
+      const registered = setupGitUrl(project.originUrl);
+      if (
+        !registered ||
+        project.repoRoot !== sourceRoot ||
+        (clone && directory !== sourceRoot) ||
+        (clone?.gitUrl && clone.gitUrl !== registered) ||
+        setupGitUrl(originUrl) !== registered
+      ) {
+        return undefined;
+      }
+      const origins = await runGit(sourceRoot, ["remote", "get-url", "--all", "origin"]);
+      const effective = requireGitCommandOutput("git remote get-url --all origin", origins);
+      if (setupGitUrl(effective.replace(/\r?\n$/u, "")) !== registered) {
+        return undefined;
+      }
     }
     const roots = await Promise.all(
       [...new Set([directory, sourceRoot, repoRoot, commonDir])].map(async (root) => {
@@ -277,7 +303,7 @@ export async function captureSessionSetupRepository(
             commonDir,
             originUrl,
             roots,
-            clone?.project.id,
+            project?.id,
           ]),
         )
       : undefined;
@@ -299,15 +325,12 @@ export async function requestedSetupRepository(
         return undefined;
       }
       if (project.source === "cloned") {
-        const gitUrl = project.originUrl && parseConfiguredProjectGitUrl(project.originUrl)?.url;
-        return gitUrl
-          ? captureSessionSetupRepository(workspace, { gitUrl, project }, checkout)
-          : undefined;
+        return captureSessionSetupRepository(workspace, { project }, checkout);
       }
     }
     return captureSessionSetupRepository(workspace, undefined, checkout);
   }
-  const gitUrl = parseConfiguredProjectGitUrl(projectGitUrl)?.url;
+  const gitUrl = setupGitUrl(projectGitUrl);
   if (!gitUrl) {
     return undefined;
   }

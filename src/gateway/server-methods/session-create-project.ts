@@ -473,7 +473,6 @@ export async function prepareSessionWorkspaceForRun(params: {
         throw new Error(SESSION_PROJECT_OWNERSHIP_ERROR);
       }
       let saved = initial;
-      let pending = saved.pendingWorktree;
       const assertSavedWorkspaceIntent = (current: Partial<typeof saved> | undefined) => {
         assertRunOwnership();
         if (
@@ -494,7 +493,7 @@ export async function prepareSessionWorkspaceForRun(params: {
       ) {
         throw new Error("Saved project repository is invalid; select the repository and retry.");
       }
-      if (!pending && !gitUrl) {
+      if (!saved.pendingWorktree && !gitUrl) {
         Object.assign(entry, saved);
         delete entry.pendingProjectGitUrl;
         delete entry.pendingWorktree;
@@ -524,13 +523,42 @@ export async function prepareSessionWorkspaceForRun(params: {
         assertCurrent: assertProjectCurrent,
         startRun: projectIdentity?.start,
       };
+      let pending = saved.pendingWorktree ?? { titleSource: "" };
       const request =
-        params.setup && pending?.setupConsent && (metadata || fileSetup) ? params.setup : undefined;
+        params.setup && pending.setupConsent && (metadata || fileSetup) ? params.setup : undefined;
       const database = readSource?.databaseIdentity;
+      const pinPending = async (
+        intent: NonNullable<InternalSessionEntry["pendingWorktree"]>,
+        source: string | undefined,
+      ) => {
+        const next = {
+          ...intent,
+          setupConsent: sessionWorktreeSetupConsent(source, database, saved, intent),
+        };
+        const updated = await patchSessionEntryCore(
+          target,
+          (current) => {
+            assertSavedWorkspaceIntent(current);
+            if (next.setupConsent) {
+              fileSetup?.pin({ ...saved, pendingWorktree: next });
+            }
+            return { pendingWorktree: next };
+          },
+          {
+            ...sessionEntryCommitGuardOptions(assertRunOwnership),
+            requireWriteSuccess: true,
+            skipMaintenance: true,
+          },
+        );
+        if (!updated) {
+          throw new Error(SESSION_PROJECT_OWNERSHIP_ERROR);
+        }
+        saved = { ...saved, ...updated };
+        pending = next;
+      };
       const expectsFreshClone =
         gitUrl &&
         request &&
-        pending &&
         !pending.baseCommit &&
         pending.setupConsent ===
           sessionWorktreeSetupConsent(
@@ -539,7 +567,6 @@ export async function prepareSessionWorkspaceForRun(params: {
             saved,
             pending,
           );
-      let freshRepository: string | undefined;
       const project = gitUrl
         ? await materializeProjectClone(
             { cfg, gitUrl },
@@ -552,8 +579,11 @@ export async function prepareSessionWorkspaceForRun(params: {
                       gitUrl,
                       project: created,
                     });
-                    await assertOwned();
-                    freshRepository = identity;
+                    const source = request.sourceFor(target, identity);
+                    if (source) {
+                      await assertOwned();
+                      await pinPending(pending, source);
+                    }
                   }
                 : undefined,
             },
@@ -563,7 +593,7 @@ export async function prepareSessionWorkspaceForRun(params: {
       assertRunOwnership();
       const directory = project
         ? await resolveProjectDirectory(project.repoRoot)
-        : pending?.workspace;
+        : pending.workspace;
       assertRunOwnership();
       if (!directory) {
         throw new Error("Saved worktree workspace is invalid; select the repository and retry.");
@@ -572,7 +602,6 @@ export async function prepareSessionWorkspaceForRun(params: {
         assertRunOwnership();
         emitAgentRunStatusEvent({ runId: clientRunId, sessionKey, agentId, phase });
       };
-      pending ??= { titleSource: "" };
       const repository = request
         ? project && gitUrl
           ? await captureSessionSetupRepository(directory, { gitUrl, project })
@@ -582,9 +611,7 @@ export async function prepareSessionWorkspaceForRun(params: {
       assertProjectCurrent();
       const setup =
         setupSource &&
-        (repository === freshRepository ||
-          pending.setupConsent ===
-            sessionWorktreeSetupConsent(setupSource, database, saved, pending))
+        pending.setupConsent === sessionWorktreeSetupConsent(setupSource, database, saved, pending)
           ? request
           : undefined;
       let acceptedBase: { baseRef?: string; baseCommit: string } | undefined;
@@ -624,31 +651,8 @@ export async function prepareSessionWorkspaceForRun(params: {
         }
         acceptedBase = { baseCommit: resolved.value };
       }
-      if (acceptedBase || (setup && freshRepository)) {
-        const next = { ...pending, ...acceptedBase };
-        next.setupConsent = setup
-          ? sessionWorktreeSetupConsent(setupSource, database, saved, next)
-          : undefined;
-        const updated = await patchSessionEntryCore(
-          target,
-          (current) => {
-            assertSavedWorkspaceIntent(current);
-            if (setup) {
-              fileSetup?.pin({ ...saved, pendingWorktree: next });
-            }
-            return { pendingWorktree: next };
-          },
-          {
-            ...sessionEntryCommitGuardOptions(assertRunOwnership),
-            requireWriteSuccess: true,
-            skipMaintenance: true,
-          },
-        );
-        if (!updated) {
-          throw new Error(SESSION_PROJECT_OWNERSHIP_ERROR);
-        }
-        saved = { ...saved, ...updated };
-        pending = next;
+      if (acceptedBase) {
+        await pinPending({ ...pending, ...acceptedBase }, setup ? setupSource : undefined);
       }
       const worktreeTarget = {
         ...target,
