@@ -487,6 +487,8 @@ describe("CodexNativeSubagentMonitor", () => {
     { status: "completed", outcome: "unbound stale error" },
     { status: "failed", outcome: "recovered" },
     { status: "failed", outcome: "unavailable" },
+    { status: "failed", outcome: "alternating outages" },
+    { status: "failed", outcome: "late system error" },
     { status: "failed", outcome: "late empty success" },
     { status: "failed", outcome: "late empty success with details" },
   ] as const)(
@@ -522,11 +524,15 @@ describe("CodexNativeSubagentMonitor", () => {
           ],
         });
         let ready = false;
+        let failedPage = false;
         const request = client.request.getMockImplementation();
         if (!request) {
           throw new Error("missing fixture request");
         }
         client.request.mockImplementation(async (method, params, options) => {
+          if (failedPage && method === "thread/turns/list") {
+            throw new Error("unavailable turn page");
+          }
           if (method !== "thread/items/list") {
             return request(method, params, options);
           }
@@ -571,7 +577,15 @@ describe("CodexNativeSubagentMonitor", () => {
         } else {
           await client.notify(nativeCompletionNotification({ result: null }));
         }
+        failedPage = outcome === "alternating outages" || outcome === "late system error";
+        if (outcome === "late system error") {
+          await client.notify({
+            method: "thread/status/changed",
+            params: { threadId: "child-thread", status: { type: "systemError" } },
+          });
+        }
         await vi.advanceTimersByTimeAsync(2_000);
+        failedPage = false;
         expect(client.request).toHaveBeenCalledWith(
           "thread/items/list",
           expect.objectContaining({ turnId: "turn-1", cursor: "tail" }),

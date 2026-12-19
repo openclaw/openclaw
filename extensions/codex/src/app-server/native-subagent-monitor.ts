@@ -38,7 +38,7 @@ import {
 import {
   CodexNativeSubagentHistoryRecovery,
   type HistoryCompletion,
-  awaitsFinalMessage,
+  awaitsTurnDetails,
   readNativeTurnEnd,
   readTurnCompletion,
   retainTurnCompletion,
@@ -495,7 +495,7 @@ class Monitor {
           }
           if (
             existing.nativeTurnId === recovery.nativeTurnId &&
-            awaitsFinalMessage(existing) &&
+            awaitsTurnDetails(existing) &&
             existing.completionCustody?.isCurrent() !== false
           ) {
             await this.processRecoveredCompletion(state, existing, recovery);
@@ -1497,7 +1497,7 @@ class Monitor {
           this.recovery.clearSystemErrorFallback(childState);
         }
       } else {
-        if (childState && !childState.settledWithoutCompletion && !awaitsFinalMessage(childState)) {
+        if (childState && !childState.settledWithoutCompletion && !awaitsTurnDetails(childState)) {
           this.resumeChild(childState, { scheduleRecovery: false });
           this.recovery.setRecoveryFallback(
             childState,
@@ -1573,7 +1573,7 @@ class Monitor {
           child.deliveryReceipts === known.deliveryReceipts &&
           !child.terminal &&
           !child.cancellationRequested &&
-          awaitsFinalMessage(child)
+          awaitsTurnDetails(child)
         ) {
           return child;
         }
@@ -1753,7 +1753,7 @@ class Monitor {
       await this.processCompletion(state, childState, completion, completion.completedAt);
       return;
     }
-    if (!awaitsFinalMessage(childState)) {
+    if (!awaitsTurnDetails(childState)) {
       this.resumeChild(childState, { scheduleRecovery: false });
       this.recovery.setRecoveryFallback(
         childState,
@@ -1809,7 +1809,7 @@ class Monitor {
     }
     if (
       recovery.interruptedTurnIds?.size &&
-      !awaitsFinalMessage(childState) &&
+      !awaitsTurnDetails(childState) &&
       (await this.assignments.reconcileInterruption(
         state,
         childState,
@@ -1839,7 +1839,7 @@ class Monitor {
       this.registerAgentPath(state, childState.childThreadId, recovery.agentPath);
     }
     if (
-      awaitsFinalMessage(childState) &&
+      awaitsTurnDetails(childState) &&
       (recovery.threadState === "active" || recovery.resumable || recovery.interruptedTurnIds?.size)
     ) {
       return false;
@@ -1876,7 +1876,7 @@ class Monitor {
     const fallback = recovery.completion ?? recovery.fallbackCompletion;
     // A failed turn outranks an empty parent success even when its detail
     // page is offline. A thread-level system error cannot identify that turn.
-    if (fallback && (fallback.statusLabel === "task_failed" || !awaitsFinalMessage(child))) {
+    if (fallback && (fallback.statusLabel === "task_failed" || !awaitsTurnDetails(child))) {
       this.recovery.setRecoveryFallback(child, fallback, fallback.completedAt ?? Date.now());
     }
     return undefined;

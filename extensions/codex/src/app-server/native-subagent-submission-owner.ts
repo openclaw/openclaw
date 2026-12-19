@@ -12,7 +12,7 @@ import {
   type NativeSubagentAssignment,
 } from "./native-subagent-assignment.js";
 import {
-  awaitsFinalMessage,
+  awaitsTurnDetails,
   readHistoryCompletion,
   type HistoryCompletion,
   readNativeTurnEnd,
@@ -1450,7 +1450,7 @@ export class CodexNativeSubagentSubmissionOwner {
       if (
         (nativeState === "active" || nativeState === "interrupted") &&
         child.nativeTurnId === receipt.submissionId &&
-        awaitsFinalMessage(child)
+        awaitsTurnDetails(child)
       ) {
         return true;
       }

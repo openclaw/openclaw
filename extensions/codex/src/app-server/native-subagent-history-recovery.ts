@@ -436,14 +436,16 @@ export class CodexNativeSubagentHistoryRecovery {
       fallbackCompletion = undefined;
       threadState = "other";
     }
-    // Delayed starts for earlier interruptions must not restart a restored
-    // worker. Read this optional tail after the answer so an outage cannot erase it.
+    // Keep active recovery independent of an already delivered turn. An
+    // interruption chain can still span pages, so check it after reading the
+    // answer. A delayed start must not restart a restored worker.
+    const activeAfterDelivery = nativeTurnState === "active" && replacesRecorded;
     if (
       older &&
       interruptedToPageEdge &&
+      (!activeAfterDelivery || priorInterruptions) &&
       options.restoreParentThreadId &&
-      identity.parentThreadId === options.restoreParentThreadId &&
-      nativeTurnState !== "active"
+      identity.parentThreadId === options.restoreParentThreadId
     ) {
       try {
         for await (const { data } of older) {
@@ -524,16 +526,18 @@ export async function readHistoryCompletion(
     (turn.status === "completed" || (turn.status === "failed" && !readTurnErrorMessage(turn.error)))
   ) {
     try {
-      const items: CodexTurn["items"] = [];
+      // Items arrive newest first. Keep only the newest unphased reply
+      // until an explicit final answer wins, never the worker's tool output.
+      let candidate: CodexTurn["items"][number] | undefined;
       for await (const page of history.itemPages(turn.id)) {
-        items.push(...page);
-        // Pages arrive newest first. Older items cannot replace an explicit
-        // final answer, but can still outrank a message without a phase.
-        if (page.some((item) => readAgentReply(item)?.final)) {
+        const final = page.find((item) => readAgentReply(item)?.final);
+        if (final) {
+          candidate = final;
           break;
         }
+        candidate ??= page.find(readAgentReply);
       }
-      detailed = { ...turn, items: items.toReversed() };
+      detailed = { ...turn, items: candidate ? [candidate] : [] };
     } catch (error) {
       if (!options.retryMissingItems) {
         throw error;
@@ -595,9 +599,14 @@ export function systemErrorFallbackCompletion(childThreadId: string): RecoveredC
   };
 }
 
-export function awaitsFinalMessage(child: ChildState): boolean {
+export function awaitsTurnDetails(child: ChildState): boolean {
+  const pending = child.fallbackCompletion;
+  // Missing reply or error text gets the same bounded recovery window.
+  // A thread-level error must not reset the clock for a known terminal turn.
   return Boolean(
-    child.nativeTurnId && child.fallbackCompletion && isNoFinalCompletion(child.fallbackCompletion),
+    child.nativeTurnId &&
+    pending &&
+    (pending.statusLabel === "task_failed" || isNoFinalCompletion(pending)),
   );
 }
 

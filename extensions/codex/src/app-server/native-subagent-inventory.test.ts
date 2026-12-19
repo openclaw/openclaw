@@ -5565,9 +5565,15 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
-  it.each(["at", "across"])(
-    "keeps interrupted turns from restarting a worker resumed %s the page boundary",
-    async (position) => {
+  it.each([
+    { active: false, prior: 0, offline: false },
+    { active: false, prior: 99, offline: false },
+    { active: true, prior: 0, offline: false },
+    { active: true, prior: 99, offline: false },
+    { active: true, prior: 99, offline: true },
+  ])(
+    "keeps interrupted turns from restarting a resumed worker (active=$active, preceding=$prior, offline=$offline)",
+    async ({ active, prior, offline }) => {
       const f = await fixture();
       const { first } = initialAndRecorded(f);
       expect(await f.record({ ...first, nativeTurnId: "resumed-turn" })).toBe(true);
@@ -5578,6 +5584,7 @@ describe("native pending assignment inventory through registered monitor admissi
       });
       const request = client.request.getMockImplementation();
       assert(request);
+      let status = active ? "inProgress" : "completed";
       const turns = vi.fn();
       const interrupted = (id: string) => ({ id, status: "interrupted", items: [] });
       client.request.mockImplementation(async (method, params, options) => {
@@ -5585,19 +5592,19 @@ describe("native pending assignment inventory through registered monitor admissi
           const cursor = (params as { cursor?: string }).cursor;
           turns(cursor);
           if (cursor) {
+            if (offline) {
+              throw new Error("interruptions unavailable");
+            }
             return {
               data: [interrupted("first-turn"), { id: "prior", status: "completed", items: [] }],
               nextCursor: "unrelated",
             };
           }
           return {
-            data:
-              position === "at"
-                ? [{ id: "resumed-turn", status: "completed", items: [] }]
-                : [
-                    { id: "resumed-turn", status: "completed", items: [] },
-                    ...Array.from({ length: 99 }, (_, i) => interrupted(`middle-${i}`)),
-                  ],
+            data: [
+              { id: "resumed-turn", status, items: [] },
+              ...Array.from({ length: prior }, (_, i) => interrupted(`middle-${i}`)),
+            ],
             nextCursor: "older",
           };
         }
@@ -5614,10 +5621,19 @@ describe("native pending assignment inventory through registered monitor admissi
       onTestFinished(() => closeAssignment(parent, client));
       await parent.ready;
       parent.bindTurn("parent-turn");
+      if (active) {
+        expect(workerRoster(f, client)).toEqual([["child-thread", "running"]]);
+        status = "completed";
+        await vi.advanceTimersByTimeAsync(2_000);
+      }
       expect(workerRoster(f, client)).toEqual([["child-thread", "completed"]]);
-      await client.startTurn("first-turn");
-      expect(workerRoster(f, client)).toEqual([["child-thread", "completed"]]);
-      expect(turns.mock.calls).toEqual([[undefined], ["older"]]);
+      if (!offline) {
+        await client.startTurn("first-turn");
+        expect(workerRoster(f, client)).toEqual([["child-thread", "completed"]]);
+      }
+      expect(turns.mock.calls).toEqual(
+        active ? [[undefined], ["older"], [undefined]] : [[undefined], ["older"]],
+      );
     },
   );
 

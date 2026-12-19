@@ -1,6 +1,10 @@
 import { describe, expect, it, onTestFinished } from "vitest";
 import { createFakeCodexAppServerClient } from "./codex-app-server.test-fixtures.js";
-import { CodexNativeSubagentHistoryRecovery } from "./native-subagent-history-recovery.js";
+import {
+  CodexNativeSubagentHistoryRecovery,
+  readHistoryCompletion,
+} from "./native-subagent-history-recovery.js";
+import { CodexThreadHistory } from "./thread-history.js";
 
 const childThreadId = "child";
 const assignment = {
@@ -119,6 +123,55 @@ describe("native child history", () => {
         "thread/turns/list",
         "thread/items/list",
       ]);
+    },
+  );
+
+  it.each(["final", "legacy", "none"])(
+    "keeps tool output out of paginated replay (%s reply)",
+    async (kind) => {
+      const unphased = (id: string) => ({
+        turnId: "second",
+        item: { type: "agentMessage", id, text: id },
+      });
+      const output = (id: string) => ({
+        turnId: "second",
+        item: { id, type: "commandExecution", aggregatedOutput: "x".repeat(65_536) },
+      });
+      const { client, close } = createFakeCodexAppServerClient(async (method, params) => {
+        if (method !== "thread/items/list") {
+          throw new Error(method);
+        }
+        return (params as { cursor?: string }).cursor
+          ? {
+              data: [
+                output("tool-2"),
+                ...(kind === "final"
+                  ? [message("final", "final")]
+                  : kind === "legacy"
+                    ? [unphased("older")]
+                    : []),
+              ],
+            }
+          : {
+              data: [
+                output("tool-1"),
+                message("note", "nearly there", "commentary"),
+                ...(kind === "none" ? [] : [unphased("legacy")]),
+              ],
+              nextCursor: "older",
+            };
+      });
+      onTestFinished(() => close());
+      const result = await readHistoryCompletion(
+        new CodexThreadHistory(client, childThreadId),
+        { id: childThreadId, projectId: null, historyMode: "paginated" },
+        second,
+        { retryMissingItems: false },
+      );
+      expect(result.turn.items.map((item) => item.id)).toEqual(kind === "none" ? [] : [kind]);
+      expect(result.completion?.result).toBe(
+        kind === "none" ? "Subagent completed without a final assistant message." : kind,
+      );
     },
   );
 
