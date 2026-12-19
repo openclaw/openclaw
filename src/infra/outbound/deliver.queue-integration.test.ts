@@ -5,10 +5,12 @@ import { buffer } from "node:stream/consumers";
 import { afterEach, assert, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { listenLoopback, replyJson } from "../../../test/telegram-http.test-support.js";
+import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import type { TrustedMessageAuditEvent } from "../../audit/message-audit-events.js";
 import { onTrustedMessageAuditEventForTest as onTrustedMessageAuditEvent } from "../../audit/message-audit-events.test-support.js";
 import { chunkText } from "../../auto-reply/chunk.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import { trackReplyDestination } from "../../auto-reply/reply/active-reply-destinations.js";
 import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
 import { sendDurableMessageBatchCore } from "../../channels/message/send.js";
 import type {
@@ -21,6 +23,11 @@ import type { OpenClawConfig } from "../../config/config.js";
 import { sendCronAnnouncePayloadStrict } from "../../cron/delivery.js";
 import { makeJob } from "../../cron/isolated-agent.test-harness.js";
 import { buildDirectCronDeliveryIdempotencyKey } from "../../cron/isolated-agent/delivery-dispatch-policy.js";
+import { dispatchCronDelivery } from "../../cron/isolated-agent/delivery-dispatch.js";
+import {
+  makeBaseParams,
+  makeResolvedDelivery,
+} from "../../cron/isolated-agent/delivery-dispatch.test-fixtures.js";
 import { cronTestDeps } from "../../cron/service.fixture-builders.test-support.js";
 import { CronService } from "../../cron/service.js";
 import { saveCronStore } from "../../cron/store.js";
@@ -30,6 +37,11 @@ import {
 } from "../../cron/store/run-receipt-store.test-support.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
+import { createReplyOperation } from "../../sessions/session-controller.operation.js";
+import {
+  closeOpenClawStateDatabaseForTest,
+  openOpenClawStateDatabase,
+} from "../../state/openclaw-state-db.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
@@ -37,7 +49,9 @@ import {
   captureDeliveryQueueStateContext,
   inspectDeliveryQueueReceipt,
 } from "../delivery-queue-sqlite.js";
+import { updateDeliveryQueueEntryInDatabase } from "../delivery-queue-sqlite.kernel.js";
 import { getDeliveryQueueEntryStatus } from "../delivery-queue-sqlite.test-support.js";
+import { createDeliveryRecoveryCoordinator } from "../delivery-recovery.shared.js";
 import { reserveSqliteWorkerInputPreparation } from "../sqlite-worker-store.js";
 import { isOutboundDeliveryError, PlatformMessageNotDispatchedError } from "./deliver-types.js";
 import { installQueueTestPlugin, matrixDeliveryResult } from "./deliver.custody.test-support.js";
@@ -49,6 +63,7 @@ import {
 import { registerMatrix } from "./delivery-completion.shard-test-support.js";
 import { collectEntrySpoolPaths, stageQueuePayloadMedia } from "./delivery-queue-media-spool.js";
 import { OUTBOUND_DELIVERY_QUEUE_NAME } from "./delivery-queue-media-staging.js";
+import { recoveryCoordinator } from "./delivery-queue-recovery-coordinator.js";
 import { recoverPendingDeliveries, type DeliverFn } from "./delivery-queue-recovery.js";
 import * as queueStorage from "./delivery-queue-storage.js";
 import {
@@ -118,6 +133,129 @@ describe("durable outbound queue delivery", () => {
     resetPluginRuntimeStateForTest();
     setActivePluginRegistry(createEmptyPluginRegistry());
   });
+
+  it.each(["crash", "restart", "cancel"])(
+    "keeps a waiting cron report in queue custody through %s",
+    async (mode) => {
+      const target = { channel: "matrix", to: "!room:example" };
+      const sessionKey = "agent:main:matrix:group:room";
+      const turn = createReplyOperation({
+        sessionKey,
+        sessionId: "matrix-turn",
+        resetTriggered: false,
+      });
+      trackReplyDestination(turn, target);
+      const job = makeJob({ kind: "agentTurn", message: "Daily report" });
+      job.agentId = "main";
+      job.delivery = { mode: "announce", ...target };
+      const storePath = path.join(tmpDir, "cron", "jobs.json");
+      await saveCronStore(storePath, { version: 1, jobs: [job] });
+      const started = Date.now();
+      const handle = claimCronRunReceiptForTest(storePath, job, started);
+      const send = vi.fn().mockResolvedValue({ messageId: "report" });
+      const waiting = createDeferred();
+      const params = makeBaseParams({ synthesizedText: "Prepared report", runStartedAt: started });
+      const controller = new AbortController();
+      params.abortSignal = controller.signal;
+      params.job = job;
+      params.deps = { matrix: send };
+      params.deliveryAttemptFence = receiptFenceForTest(handle);
+      params.onLaneWait = (info) => {
+        if (info?.waiting) {
+          waiting.resolve();
+        }
+      };
+      params.resolvedDelivery = makeResolvedDelivery({
+        ...target,
+        sessionRoute: {
+          sessionKey,
+          baseSessionKey: sessionKey,
+          peer: { kind: "group", id: target.to },
+          chatType: "group",
+          from: target.to,
+          to: target.to,
+        },
+      });
+      const pending = dispatchCronDelivery(params);
+      try {
+        await Promise.race([waiting.promise, pending]);
+        expect(send).not.toHaveBeenCalled();
+        const [row] = await loadPendingDeliveries(tmpDir);
+        if (!row) {
+          throw new Error("Expected a queued report before delivery");
+        }
+        expect(row).toMatchObject({
+          recoveryState: "producer_claimed",
+          cronRunReceipt: { receiptId: handle.receiptId },
+        });
+        expect(acceptedPreparedOutboundEntries(row.preparedBatch)[0]?.payload.text).toContain(
+          "Prepared report",
+        );
+        const recover = () =>
+          recoverPendingDeliveries({
+            stateDir: tmpDir,
+            cfg: {},
+            log: createRecoveryLog(),
+            deliver: (delivery) => deliverOutboundPayloads({ ...delivery, deps: { matrix: send } }),
+          });
+        await recover();
+        expect(send).not.toHaveBeenCalled();
+        if (mode === "cancel") {
+          controller.abort(new Error("cancelled by operator"));
+          expect((await pending).delivered).not.toBe(true);
+          expect(await loadPendingDeliveries(tmpDir)).toHaveLength(0);
+          await recover();
+          expect(send).not.toHaveBeenCalled();
+          return;
+        }
+        if (mode === "restart") {
+          controller.abort(createAgentRunRestartAbortError());
+          expect((await pending).delivered).not.toBe(true);
+          expect(send).not.toHaveBeenCalled();
+        }
+        if (!row.availableAt) {
+          throw new Error("Expected a renewable producer claim");
+        }
+        const restarted = createDeliveryRecoveryCoordinator<QueuedDelivery>({
+          maxConcurrentLanes: 4,
+        });
+        vi.spyOn(recoveryCoordinator, "scan").mockImplementation(restarted.scan.bind(restarted));
+        updateDeliveryQueueEntryInDatabase(
+          openOpenClawStateDatabase({ env: { ...process.env, OPENCLAW_STATE_DIR: tmpDir } }),
+          OUTBOUND_DELIVERY_QUEUE_NAME,
+          row.id,
+          (entry) => ({ ...entry, availableAt: Date.now() - 1 }),
+        );
+        closeOpenClawStateDatabaseForTest();
+        await expect(recover()).resolves.toMatchObject({ recovered: 1 });
+        expect(send).toHaveBeenCalledOnce();
+        const receipt = await inspectDeliveryQueueReceipt(
+          OUTBOUND_DELIVERY_QUEUE_NAME,
+          row.id,
+          false,
+          captureDeliveryQueueStateContext(),
+        );
+        expect(receipt).toMatchObject({
+          status: "completed",
+          cronRunReceipt: { receiptId: handle.receiptId },
+        });
+        await recover();
+        turn.complete();
+        await pending;
+        const retry = await dispatchCronDelivery({
+          ...params,
+          abortSignal: new AbortController().signal,
+          deliveryAttemptFence: receiptFenceForTest(handle),
+        });
+        expect(retry).toMatchObject({ delivered: true, deliveryError: undefined });
+        expect(send).toHaveBeenCalledOnce();
+      } finally {
+        vi.restoreAllMocks();
+        turn.complete();
+        await pending;
+      }
+    },
+  );
 
   it("never lets startup or reconnect impersonate a permanent live producer", async () => {
     const deliveryIntentId = "permanent-matrix-active-producer";
