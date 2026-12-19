@@ -173,9 +173,13 @@ describe("monitorZaloProvider lifecycle", () => {
       monitor = await startLifecycleMonitor({ statusSink });
       const { abort, run } = monitor;
 
-      await vi.advanceTimersByTimeAsync(0);
-      expect(statusSink).toHaveBeenCalledWith(
-        recovering(expect.stringContaining("zalo poll transport failed")),
+      await vi.waitFor(
+        () => {
+          expect(statusSink).toHaveBeenCalledWith(
+            recovering(expect.stringContaining("zalo poll transport failed")),
+          );
+        },
+        { interval: 0 },
       );
       await vi.advanceTimersByTimeAsync(4_999);
       expect(getUpdatesMock).toHaveBeenCalledTimes(1);
@@ -184,7 +188,9 @@ describe("monitorZaloProvider lifecycle", () => {
       await run;
       // The shared ingress database owns its worker's idle-retirement timer.
       await closeOpenClawStateDatabaseAsync();
-      expect(vi.getTimerCount()).toBe(0);
+      // Schema lease release stops its heartbeat asynchronously. Keep fake time at
+      // 4,999 ms so a leaked poll backoff cannot expire while the worker closes.
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(0), { interval: 0 });
       await vi.advanceTimersByTimeAsync(5_000);
       expect(getUpdatesMock).toHaveBeenCalledTimes(1);
     } finally {
